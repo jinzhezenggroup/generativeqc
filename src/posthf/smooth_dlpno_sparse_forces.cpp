@@ -1554,8 +1554,7 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
         tensor::cpu_gemm('N', 'N', nbf, d, n_vir, st.c_vir->data(), sp.p_pao_eff.data(),
                          c_pao.data(), 1.0, 0.0, plan);
         flops_acc += 2 * nbf * d * n_vir;
-        auto gather_h_mp2 = [&](std::size_t occ_idx, std::vector<double>& h_out,
-                                bool& all_cached) {
+        auto gather_h_mp2 = [&](std::size_t occ_idx, std::vector<double>& h_out, bool& all_cached) {
           h_out.assign(m_aux * nbf, 0.0);
           all_cached = has_local_3c_cache;
           if (all_cached) {
@@ -1694,7 +1693,8 @@ void pullback_lmp2_pno_pao_and_fit(const SparseReverseState& st, const SparseDlp
     }
   }
 
-  // Single batched AO 3-center sweep flushing accumulated bar_h_orb_mp2 -> bar_l_occ & bar_3c_ao_extra!
+  // Single batched AO 3-center sweep flushing accumulated bar_h_orb_mp2 -> bar_l_occ &
+  // bar_3c_ao_extra!
   if (has_local_3c_cache) {
     bool any_touched = false;
     for (unsigned char t : bar_h_orb_touched) {
@@ -5815,7 +5815,8 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
 
       const auto t_sub_vv1 = Clock::now();
       if (use_lfit_this_triple) {
-        // g_dbc = e3_ab_t^T * g_ov_mc where g_ov_mc = L_t^T * bov_t[m_c] (avoids O(m_aux_t^2*rab*rt)!).
+        // g_dbc = e3_ab_t^T * g_ov_mc where g_ov_mc = L_t^T * bov_t[m_c] (avoids
+        // O(m_aux_t^2*rab*rt)!).
         const double* l_ptr = t_fit.use_ref_w_metric ? ref.w_metric.data() : t_fit.l_fit.data();
         std::vector<double> g_ov_mc(m_aux_t * rt, 0.0);
         tensor::cpu_gemm('T', 'N', m_aux_t, rt, m_aux_t, l_ptr, bov_t[m_c].data(), g_ov_mc.data(),
@@ -5856,7 +5857,8 @@ void pullback_sparse_triples(const SparseReverseState& st, const SparseDlpnoOpti
           tensor::cpu_gemm('N', 'N', m_u, m_rt, rab, c_ab_u_split[sp_idx].data(),
                            bar_e3_rab_qt.data(), z_half_trip.data(), 1.0, 1.0, plan);
           z_half_touched = true;
-          flops_acc += 2 * (m_u * rab * m_rt + 3 * m_aux_t * m_aux_t * rt + 2 * m_aux_t * rab * rt2);
+          flops_acc +=
+              2 * (m_u * rab * m_rt + 3 * m_aux_t * m_aux_t * rt + 2 * m_aux_t * rab * rt2);
         }
       } else {
         // g_dbc = bvv_ab_t^T * bov_t[m_c]
@@ -6558,10 +6560,10 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
     // Direct derivatives of e_t1t1 = sum_p mult * w_cc * sum_P (2 v_ii v_jj - v_ij v_ji),
     // where v[P, i, j] = sum_a b_ov[P, i, a] * t1[j, a].
     if (st.use_cc_lfit) {
-      (void)eval_sparse_local_cc_t1t1_energy(
-          ref, *st.local_cc_ctx, *st.local_3c_orb_half_ao, *st.local_3c_orb_aux_slot, *st.c_vir,
-          pairs, *st.t1, options, &de_dt1, &pno_adj_cc, &cot_cc, st.aux_atoms, st.w_fit_atom,
-          rev_flops);
+      (void)eval_sparse_local_cc_t1t1_energy(ref, *st.local_cc_ctx, *st.local_3c_orb_half_ao,
+                                             *st.local_3c_orb_aux_slot, *st.c_vir, pairs, *st.t1,
+                                             options, &de_dt1, &pno_adj_cc, &cot_cc, st.aux_atoms,
+                                             st.w_fit_atom, rev_flops);
     } else {
       std::vector<double> v_ij(naux * oo, 0.0), bar_v_ij(naux * oo, 0.0);
       for (std::size_t p = 0; p < naux; ++p) {
@@ -6601,13 +6603,13 @@ void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
       }
     }
 
-    solve_sparse_ccsd_lambda_and_pullback(
-        st, options, st.use_cc_lfit ? nullptr : &cc_cache,
-        st.use_cc_lfit ? &local_cc_cache : nullptr, de_dt1, de_dt2, pno_adj_cc, cot_cc,
-        result.ccsd_lambda_iterations, result.ccsd_lambda_residual_norm, rev_flops
+    solve_sparse_ccsd_lambda_and_pullback(st, options, st.use_cc_lfit ? nullptr : &cc_cache,
+                                          st.use_cc_lfit ? &local_cc_cache : nullptr, de_dt1,
+                                          de_dt2, pno_adj_cc, cot_cc, result.ccsd_lambda_iterations,
+                                          result.ccsd_lambda_residual_norm, rev_flops
 #if GENERATIVEQC_HAS_CUDA
-        ,
-        &rev_cuda_tel
+                                          ,
+                                          &rev_cuda_tel
 #endif
     );
     result.timing.reverse_ccsd_lambda_sec += elapsed_sec(t_cc_rev, Clock::now());

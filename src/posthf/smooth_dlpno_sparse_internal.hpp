@@ -295,74 +295,76 @@ struct SparseCcsdAdjointOut {
 };
 
 /** Reverse-mode pullback of build_local_fit_factor (defined in smooth_dlpno_sparse_forces.cpp). */
-void pullback_local_fit_factor(const LocalFitFactor& fit, std::size_t naux,
-                               const std::vector<double>& bar_l_fit,
-                               std::vector<double>& bar_j_ao_extra,
-                               std::vector<double>& bar_w_metric_extra,
-                               std::vector<double>& bar_p_proj_extra,
-                               std::vector<double>& bar_j_kept_extra,
-                               std::vector<double>& bar_w_act_out,
-                               const tensor::CpuLinalgPlan& plan, std::size_t& flops_acc);
+void pullback_local_fit_factor(
+    const LocalFitFactor& fit, std::size_t naux, const std::vector<double>& bar_l_fit,
+    std::vector<double>& bar_j_ao_extra, std::vector<double>& bar_w_metric_extra,
+    std::vector<double>& bar_p_proj_extra, std::vector<double>& bar_j_kept_extra,
+    std::vector<double>& bar_w_act_out, const tensor::CpuLinalgPlan& plan, std::size_t& flops_acc);
 
 /** O(N) precomputed per-orbital / per-pair local-fitting context for Stage 4 & Stage R4 CCSD
  *  when options.enable_local_fitting is enabled (zero global b_oo, b_ov, b_vv, bt_oo, bt_vo!). */
 struct SparseLocalCcContext {
-  std::vector<LocalFitFactor> orb_fit;                   // [n_occ]
-  std::vector<std::vector<std::size_t>> aux_union_k;     // [n_occ]
-  std::vector<std::vector<std::size_t>> aux_pos_k;       // [n_occ][naux] -> slot in aux_union_k[k]
-  std::vector<std::vector<std::size_t>> ao_ovlp_nbrs;    // [nbf]
-  std::vector<std::vector<double>> c_pno_ao;             // [n_pairs][nbf * r_pno]
-  std::vector<std::vector<std::size_t>> ao_pno;          // [n_pairs]
-  std::vector<std::vector<std::size_t>> ao_k_cc;         // [n_occ]
-  std::vector<std::vector<std::size_t>> ao_k_exch;       // [n_occ]
-  std::vector<std::vector<std::size_t>> ao_rho_k_exch;   // [n_occ]
-  std::vector<std::vector<std::size_t>> u_k_exch;        // [n_occ] (only when use_ao_ring)
-  std::vector<double> l_occ_cols;                        // [n_occ * nbf]
+  std::vector<LocalFitFactor> orb_fit;                  // [n_occ]
+  std::vector<std::vector<std::size_t>> aux_union_k;    // [n_occ]
+  std::vector<std::vector<std::size_t>> aux_pos_k;      // [n_occ][naux] -> slot in aux_union_k[k]
+  std::vector<std::vector<std::size_t>> ao_ovlp_nbrs;   // [nbf]
+  std::vector<std::vector<double>> c_pno_ao;            // [n_pairs][nbf * r_pno]
+  std::vector<std::vector<std::size_t>> ao_pno;         // [n_pairs]
+  std::vector<std::vector<std::size_t>> ao_k_cc;        // [n_occ]
+  std::vector<std::vector<std::size_t>> ao_k_exch;      // [n_occ]
+  std::vector<std::vector<std::size_t>> ao_rho_k_exch;  // [n_occ]
+  std::vector<std::vector<std::size_t>> u_k_exch;       // [n_occ] (only when use_ao_ring)
+  std::vector<double> l_occ_cols;                       // [n_occ * nbf]
   // Static O(N) caches populated once after local_3c (reused across all CC & Lambda iterations):
-  std::vector<std::vector<double>> g_h_k;                // [n_occ][mk * nbf] = (L_k^T L_k) H_k
-  std::vector<std::vector<double>> s_c_pno;              // [n_pairs][nbf * r] = S_ao * C_pno
-  std::vector<std::vector<std::size_t>> pair_occ_list;   // [n_pairs] unique occs in overlapping_pairs
-  std::vector<std::vector<std::size_t>> pair_occ_pos;    // [n_pairs][n_occ] -> slot in pair_occ_list
-  std::vector<std::vector<double>> b_ov_pair;            // [n_pairs][n_loc_occ * mp * r]
-  // Compact O(1) orbitals ko whose ao_h_orb[ko] intersects ao_pno[pid] (exact nonzero b_ov(ko, pid)):
-  std::vector<std::vector<std::size_t>> pair_bov_occ;    // [n_pairs] active ko for 4.4a & 4.4c
-  std::vector<std::vector<std::size_t>> pair_bov_pos;    // [n_pairs][n_occ] -> slot in pair_bov_occ
-  std::vector<std::vector<double>> b_ov_dress;           // [n_pairs][n_bov * mp * r]
-  std::vector<std::vector<std::size_t>> exch_l_list;     // [n_occ] active l orbitals for 4.4e
-  std::vector<std::vector<std::size_t>> exch_l_pos;      // [n_occ][n_occ] -> slot in exch_l_list
+  std::vector<std::vector<double>> g_h_k;    // [n_occ][mk * nbf] = (L_k^T L_k) H_k
+  std::vector<std::vector<double>> s_c_pno;  // [n_pairs][nbf * r] = S_ao * C_pno
+  std::vector<std::vector<std::size_t>>
+      pair_occ_list;                                   // [n_pairs] unique occs in overlapping_pairs
+  std::vector<std::vector<std::size_t>> pair_occ_pos;  // [n_pairs][n_occ] -> slot in pair_occ_list
+  std::vector<std::vector<double>> b_ov_pair;          // [n_pairs][n_loc_occ * mp * r]
+  // Compact O(1) orbitals ko whose ao_h_orb[ko] intersects ao_pno[pid] (exact nonzero b_ov(ko,
+  // pid)):
+  std::vector<std::vector<std::size_t>> pair_bov_occ;  // [n_pairs] active ko for 4.4a & 4.4c
+  std::vector<std::vector<std::size_t>> pair_bov_pos;  // [n_pairs][n_occ] -> slot in pair_bov_occ
+  std::vector<std::vector<double>> b_ov_dress;         // [n_pairs][n_bov * mp * r]
+  std::vector<std::vector<std::size_t>> exch_l_list;   // [n_occ] active l orbitals for 4.4e
+  std::vector<std::vector<std::size_t>> exch_l_pos;    // [n_occ][n_occ] -> slot in exch_l_list
   // Compact O(1) AO support lists for strictly O(N) CC/Lambda iterations:
-  std::vector<std::vector<std::size_t>> ao_occ;          // [n_occ] active AOs of L_occ[:, o]
-  std::vector<std::vector<std::size_t>> ao_h_orb;        // [n_occ] exact O(1) AO support of H_o
-  std::vector<std::vector<std::size_t>> ao_h_k;          // [n_occ] active AOs of H_k
-  std::vector<std::vector<double>> g_h_k_sub;            // [n_occ][mk * d_h_orb] = g_h_k[:, ao_h_orb[k]]
-  std::vector<std::vector<std::size_t>> ao_s_pno;        // [n_pairs] active AOs of S_ao * C_pno
-  std::vector<std::vector<double>> f_vv0_pairs;          // [n_pairs][r * r] = Q_p^T F_loc[vv] Q_p
-  std::vector<std::vector<std::size_t>> pair_ao_ol;      // [n_pairs] active AOs of pair_occ_list
-  std::vector<std::vector<double>> b_oo0_pair_i;         // [n_pairs][mp * n_loc_occ] static L_p (H_i * L_sub)
-  std::vector<std::vector<double>> b_oo0_pair_j;         // [n_pairs][mp * n_loc_occ] static L_p (H_j * L_sub)
+  std::vector<std::vector<std::size_t>> ao_occ;    // [n_occ] active AOs of L_occ[:, o]
+  std::vector<std::vector<std::size_t>> ao_h_orb;  // [n_occ] exact O(1) AO support of H_o
+  std::vector<std::vector<std::size_t>> ao_h_k;    // [n_occ] active AOs of H_k
+  std::vector<std::vector<double>> g_h_k_sub;      // [n_occ][mk * d_h_orb] = g_h_k[:, ao_h_orb[k]]
+  std::vector<std::vector<std::size_t>> ao_s_pno;  // [n_pairs] active AOs of S_ao * C_pno
+  std::vector<std::vector<double>> f_vv0_pairs;    // [n_pairs][r * r] = Q_p^T F_loc[vv] Q_p
+  std::vector<std::vector<std::size_t>> pair_ao_ol;  // [n_pairs] active AOs of pair_occ_list
+  std::vector<std::vector<double>>
+      b_oo0_pair_i;  // [n_pairs][mp * n_loc_occ] static L_p (H_i * L_sub)
+  std::vector<std::vector<double>>
+      b_oo0_pair_j;  // [n_pairs][mp * n_loc_occ] static L_p (H_j * L_sub)
   // Static precomputed g_ov_kp = g_h_k_sub[k] * C_pno[pid][ao_h_orb[k], :] + PNO overlap pack
   // S_all[r_sum_k, r_tot] for O(N) Step 4.3(3) (inner dim r_sum_k ~ 45 instead of m_ao_k ~ 150!).
-  std::vector<std::vector<std::size_t>> fvv_k_pids;      // [n_occ] active overlapping pids per orb k
-  std::vector<std::vector<std::size_t>> fvv_k_offs;      // [n_occ] packed column offsets in r_tot
-  std::vector<std::size_t> fvv_k_rtot;                   // [n_occ] total packed PNO cols per orb k
-  std::vector<std::vector<std::size_t>> fvv_k_qids;      // [n_occ] active neighbor qids for orb k
-  std::vector<std::vector<std::size_t>> fvv_k_qoffs;     // [n_occ] packed row offsets in r_sum_k
-  std::vector<std::size_t> fvv_k_rsum;                   // [n_occ] total packed neighbor PNO rows
-  std::vector<std::vector<double>> fvv_s_all;            // [n_occ][r_sum_k * r_tot] packed S_{q, p}
+  std::vector<std::vector<std::size_t>> fvv_k_pids;   // [n_occ] active overlapping pids per orb k
+  std::vector<std::vector<std::size_t>> fvv_k_offs;   // [n_occ] packed column offsets in r_tot
+  std::vector<std::size_t> fvv_k_rtot;                // [n_occ] total packed PNO cols per orb k
+  std::vector<std::vector<std::size_t>> fvv_k_qids;   // [n_occ] active neighbor qids for orb k
+  std::vector<std::vector<std::size_t>> fvv_k_qoffs;  // [n_occ] packed row offsets in r_sum_k
+  std::vector<std::size_t> fvv_k_rsum;                // [n_occ] total packed neighbor PNO rows
+  std::vector<std::vector<double>> fvv_s_all;         // [n_occ][r_sum_k * r_tot] packed S_{q, p}
   std::vector<std::vector<std::vector<double>>> fvv_g_ov_kp;  // [n_occ][idx][mk * rp]
   // Per-orbital union of pair_occ_list across pairs touching orb o for once-per-orb 4.4c e_oo_t1!
-  std::vector<std::vector<std::size_t>> orb_occ_nbrs;      // [n_occ] unique ko needed by pairs of o
-  std::vector<std::vector<std::size_t>> orb_occ_nbr_pos;   // [n_occ][n_occ] -> slot in orb_occ_nbrs
-  std::vector<std::vector<std::size_t>> orb_ao_occ_nbrs;   // [n_occ] AO support of orb_occ_nbrs[o]
+  std::vector<std::vector<std::size_t>> orb_occ_nbrs;     // [n_occ] unique ko needed by pairs of o
+  std::vector<std::vector<std::size_t>> orb_occ_nbr_pos;  // [n_occ][n_occ] -> slot in orb_occ_nbrs
+  std::vector<std::vector<std::size_t>> orb_ao_occ_nbrs;  // [n_occ] AO support of orb_occ_nbrs[o]
   // Static O(N) Step 4.4e exchange ring caches (eliminate d_hl = ao_h_orb[l] from CC & Lambda!):
-  std::vector<std::vector<std::size_t>> exch_i_list;       // [n_occ] active i in cc_neighbors[k]
-  std::vector<std::vector<std::size_t>> exch_i_offs;       // [n_occ] packed col offsets in r_k_tot
-  std::vector<std::vector<std::size_t>> exch_i_pos;        // [n_occ][n_occ] -> idx in exch_i_list
-  std::vector<std::size_t> exch_i_rtot;                    // [n_occ] sum r_{ik} over i in cc_nbrs[k]
-  std::vector<std::vector<std::vector<double>>> exch_e_kl; // [n_occ][ls][mk * r_k_tot] = H_l * C_ik
-  std::vector<std::vector<std::size_t>> exch_g_qids;       // [n_occ] unique qid=(j,l) for orb k
-  std::vector<std::vector<std::size_t>> exch_g_qpos;       // [n_occ][n_pairs] -> idx in exch_g_qids
-  std::vector<std::vector<std::vector<double>>> exch_g_kq; // [n_occ][idx][mk * rl] = g_h_k * C_pno
+  std::vector<std::vector<std::size_t>> exch_i_list;  // [n_occ] active i in cc_neighbors[k]
+  std::vector<std::vector<std::size_t>> exch_i_offs;  // [n_occ] packed col offsets in r_k_tot
+  std::vector<std::vector<std::size_t>> exch_i_pos;   // [n_occ][n_occ] -> idx in exch_i_list
+  std::vector<std::size_t> exch_i_rtot;               // [n_occ] sum r_{ik} over i in cc_nbrs[k]
+  std::vector<std::vector<std::vector<double>>>
+      exch_e_kl;                                      // [n_occ][ls][mk * r_k_tot] = H_l * C_ik
+  std::vector<std::vector<std::size_t>> exch_g_qids;  // [n_occ] unique qid=(j,l) for orb k
+  std::vector<std::vector<std::size_t>> exch_g_qpos;  // [n_occ][n_pairs] -> idx in exch_g_qids
+  std::vector<std::vector<std::vector<double>>> exch_g_kq;  // [n_occ][idx][mk * rl] = g_h_k * C_pno
   std::vector<std::vector<std::pair<std::size_t, std::size_t>>> exch_nz_pairs_static;  // [n_occ]
   std::vector<std::vector<std::size_t>> exch_ao_ik_static;                             // [n_occ]
   std::vector<std::vector<std::size_t>> exch_ao_rho_static;                            // [n_occ]
@@ -372,39 +374,42 @@ struct SparseLocalCcContext {
 /** Compact O(N) forward cache saved at converged CCSD for exact reverse-mode Lambda & pullback. */
 struct SparseLocalCcForwardCache {
   bool t1_nonzero{false};
-  std::vector<double> t1_ao;                             // [n_occ * nbf]
-  std::vector<double> lam_p_ao;                          // [n_occ * nbf]
-  std::vector<std::vector<double>> h_t1_orb;             // [n_occ][m_union * nbf]
-  std::vector<double> l_bra;                             // [n_mo * n_mo]
-  std::vector<double> l_ket;                             // [n_mo * n_mo]
-  std::vector<double> n_ao;                              // [nbf * n_mo]
-  std::vector<double> m_ao;                              // [nbf * n_mo]
-  std::vector<double> c_aux_ft;                          // [naux]
-  std::vector<double> df_ao;                             // [nbf * nbf]
-  std::vector<double> f_t;                               // [n_mo * n_mo]
-  std::vector<double> df_oo;                             // [oo]
-  std::vector<double> f_oo;                              // [oo]
-  std::vector<double> r1;                                // [ov]
-  std::vector<std::vector<double>> r2_pno;               // [n_pairs][r_p * r_p]
-  std::vector<std::vector<double>> c_pno_eff;            // [n_pairs][nbf * r_p] = (C_vir - L_occ T1) Q_p
-  std::vector<std::vector<double>> e_x_pair_ij;          // [n_pairs][m_ui * r_p]
-  std::vector<std::vector<double>> e_x_pair_ji;          // [n_pairs][m_uj * r_p]
-  std::vector<std::vector<double>> f_vv_pairs;           // [n_pairs][r_p * r_p]
-  std::vector<std::vector<double>> xa_q;                 // [n_pairs][m_p * r_p]
-  std::vector<std::vector<double>> xb_q;                 // [n_pairs][m_p * r_p]
-  std::vector<std::vector<double>> bvo_q_i;              // [n_pairs][m_p * r_p]
-  std::vector<std::vector<double>> bvo_q_j;              // [n_pairs][m_p * r_p]
-  std::vector<std::vector<double>> bt_oo_i;              // [n_pairs][m_p * n_loc_occ]
-  std::vector<std::vector<double>> bt_oo_j;              // [n_pairs][m_p * n_loc_occ]
-  std::vector<std::vector<double>> bt_vv_p;              // [n_pairs][m_p * r_p * r_p]
-  std::vector<std::vector<std::size_t>> dress_act_k;     // [n_pairs]
-  std::vector<std::vector<double>> b_ov_loc_kq;          // [n_pairs][m_p * nk * r_p]
+  std::vector<double> t1_ao;                     // [n_occ * nbf]
+  std::vector<double> lam_p_ao;                  // [n_occ * nbf]
+  std::vector<std::vector<double>> h_t1_orb;     // [n_occ][m_union * nbf]
+  std::vector<double> l_bra;                     // [n_mo * n_mo]
+  std::vector<double> l_ket;                     // [n_mo * n_mo]
+  std::vector<double> n_ao;                      // [nbf * n_mo]
+  std::vector<double> m_ao;                      // [nbf * n_mo]
+  std::vector<double> c_aux_ft;                  // [naux]
+  std::vector<double> df_ao;                     // [nbf * nbf]
+  std::vector<double> f_t;                       // [n_mo * n_mo]
+  std::vector<double> df_oo;                     // [oo]
+  std::vector<double> f_oo;                      // [oo]
+  std::vector<double> r1;                        // [ov]
+  std::vector<std::vector<double>> r2_pno;       // [n_pairs][r_p * r_p]
+  std::vector<std::vector<double>> c_pno_eff;    // [n_pairs][nbf * r_p] = (C_vir - L_occ T1) Q_p
+  std::vector<std::vector<double>> e_x_pair_ij;  // [n_pairs][m_ui * r_p]
+  std::vector<std::vector<double>> e_x_pair_ji;  // [n_pairs][m_uj * r_p]
+  std::vector<std::vector<double>> f_vv_pairs;   // [n_pairs][r_p * r_p]
+  std::vector<std::vector<double>> xa_q;         // [n_pairs][m_p * r_p]
+  std::vector<std::vector<double>> xb_q;         // [n_pairs][m_p * r_p]
+  std::vector<std::vector<double>> bvo_q_i;      // [n_pairs][m_p * r_p]
+  std::vector<std::vector<double>> bvo_q_j;      // [n_pairs][m_p * r_p]
+  std::vector<std::vector<double>> bt_oo_i;      // [n_pairs][m_p * n_loc_occ]
+  std::vector<std::vector<double>> bt_oo_j;      // [n_pairs][m_p * n_loc_occ]
+  std::vector<std::vector<double>> bt_vv_p;      // [n_pairs][m_p * r_p * r_p]
+  std::vector<std::vector<std::size_t>> dress_act_k;  // [n_pairs]
+  std::vector<std::vector<double>> b_ov_loc_kq;       // [n_pairs][m_p * nk * r_p]
   // Factored O(N) exchange ring cache for fast Lambda iterations (!need_integral_vjp):
-  std::vector<std::vector<std::pair<std::size_t, std::size_t>>> exch_nz_pairs;  // [n_occ][(rho, nu)]
-  std::vector<std::vector<std::size_t>> exch_ao_rho_k;                          // [n_occ] active rho AOs
-  std::vector<std::vector<double>> exch_g_nz_all;                               // [n_occ][nj * n_nz]
-  std::vector<std::vector<std::vector<std::vector<double>>>> exch_g1_ksl;       // [n_occ][nj][nl_j][mk * rl]
-  std::vector<std::vector<std::vector<std::vector<double>>>> exch_g2_ksl;       // [n_occ][nj][nl_j][mk * rl]
+  std::vector<std::vector<std::pair<std::size_t, std::size_t>>>
+      exch_nz_pairs;                                    // [n_occ][(rho, nu)]
+  std::vector<std::vector<std::size_t>> exch_ao_rho_k;  // [n_occ] active rho AOs
+  std::vector<std::vector<double>> exch_g_nz_all;       // [n_occ][nj * n_nz]
+  std::vector<std::vector<std::vector<std::vector<double>>>>
+      exch_g1_ksl;  // [n_occ][nj][nl_j][mk * rl]
+  std::vector<std::vector<std::vector<std::vector<double>>>>
+      exch_g2_ksl;  // [n_occ][nj][nl_j][mk * rl]
 };
 
 /** Populate static O(N) caches inside SparseLocalCcContext once local_3c is ready. */
@@ -428,8 +433,8 @@ SparseLocalCcContext build_sparse_local_cc_context(
     const std::vector<std::vector<std::size_t>>& overlapping_pairs, bool use_ao_ring,
     const std::vector<std::vector<std::size_t>>& ao_pno_u,
     const std::vector<std::vector<std::size_t>>& precomputed_ao_ovlp_nbrs,
-    const SparseDlpnoOptions& options,
-    std::vector<std::vector<std::size_t>>& req_aux_for_occ_out, std::size_t& flops_acc);
+    const SparseDlpnoOptions& options, std::vector<std::vector<std::size_t>>& req_aux_for_occ_out,
+    std::size_t& flops_acc);
 
 /** Evaluate local-fit T1 x T1 energy contribution (and optional direct gradients for reverse). */
 double eval_sparse_local_cc_t1t1_energy(

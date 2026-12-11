@@ -209,9 +209,8 @@ TrialStats summarize_trials(std::vector<double> vals) {
   std::sort(vals.begin(), vals.end());
   st.min_v = vals.front();
   st.max_v = vals.back();
-  st.median = (vals.size() % 2 == 1)
-                  ? vals[vals.size() / 2]
-                  : 0.5 * (vals[vals.size() / 2 - 1] + vals[vals.size() / 2]);
+  st.median = (vals.size() % 2 == 1) ? vals[vals.size() / 2]
+                                     : 0.5 * (vals[vals.size() / 2 - 1] + vals[vals.size() / 2]);
   double sum = 0.0;
   for (double v : vals) sum += v;
   st.mean = sum / static_cast<double>(vals.size());
@@ -349,8 +348,7 @@ OrdinaryRow run_ordinary_case(std::size_t n_c, bool dual_on, bool with_forces, b
     const auto t0 = Clock::now();
     auto r = compute_sparse_dlpno_cpu(obs, aux, opts);
     const double dt = elapsed_sec(t0, Clock::now());
-    const double post =
-        std::max(1.0e-9, dt - r.timing.df_rhf_sec - r.timing.reverse_cphf_cpl_sec);
+    const double post = std::max(1.0e-9, dt - r.timing.df_rhf_sec - r.timing.reverse_cphf_cpl_sec);
     wall_ts.push_back(dt);
     post_ts.push_back(post);
     results.push_back(std::move(r));
@@ -390,9 +388,8 @@ OrdinaryRow run_ordinary_case(std::size_t n_c, bool dual_on, bool with_forces, b
 void print_ordinary_summary(const std::vector<OrdinaryRow>& rows,
                             const std::string& chain_kind = "alkane") {
   const std::string unit_pfx = (chain_kind == "alkane") ? "C" : "W";
-  const std::string chain_label = (chain_kind == "alkane")
-                                      ? "Linear Alkanes, 6-31G, frz=C1s"
-                                      : "1D Water Chain, 6-31G, frz=O1s";
+  const std::string chain_label = (chain_kind == "alkane") ? "Linear Alkanes, 6-31G, frz=C1s"
+                                                           : "1D Water Chain, 6-31G, frz=O1s";
   std::cout << "\n=== ORDINARY SPARSE DLPNO-CCSD(T0) PAIRED SCALING (" << chain_label << ") ===\n";
   std::cout << "Size | Backend | Mode    | EF |  nAO nAux Oact  V | "
             << "HF(s)  Dom(s) MP2(s)  CC(s)  T0(s) Rev(s) Tot(s) Jitter | T/AO(ms) | "
@@ -464,11 +461,10 @@ void print_ordinary_summary(const std::vector<OrdinaryRow>& rows,
               << t.cuda_d2h_sec << " " << t.cuda_sync_sec << "\n";
     if (r.with_forces && t.reverse_triples_sec > 0.0) {
       std::cout << "  [revTri substeps] C" << r.n_c << " " << r.mode << " total=" << std::fixed
-                << std::setprecision(3) << t.reverse_triples_sec
-                << "s lfit=" << t.rev_tri_lfit_sec << "s ov=" << t.rev_tri_ov_sec
-                << "s vv=" << t.rev_tri_vv_sec << "s oo=" << t.rev_tri_oo_sec
-                << "s tno=" << t.rev_tri_tno_sec << "s ao_sweep=" << t.rev_tri_ao_sweep_sec
-                << "s\n";
+                << std::setprecision(3) << t.reverse_triples_sec << "s lfit=" << t.rev_tri_lfit_sec
+                << "s ov=" << t.rev_tri_ov_sec << "s vv=" << t.rev_tri_vv_sec
+                << "s oo=" << t.rev_tri_oo_sec << "s tno=" << t.rev_tri_tno_sec
+                << "s ao_sweep=" << t.rev_tri_ao_sweep_sec << "s\n";
     }
   }
 
@@ -585,11 +581,11 @@ struct FocalRow {
 FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, double water_sep,
                         const std::string& chain_kind = "apwater", bool focal_pao = false,
                         int n_trials = 1) {
-  const auto atoms = (chain_kind == "water")
-                         ? water_chain_atoms(n_w, water_sep)
-                         : ((chain_kind == "stacked_water")
-                                ? stacked_water_chain_atoms(n_w, water_sep)
-                                : antiparallel_water_chain_atoms(n_w, water_sep));
+  const auto atoms =
+      (chain_kind == "water")
+          ? water_chain_atoms(n_w, water_sep)
+          : ((chain_kind == "stacked_water") ? stacked_water_chain_atoms(n_w, water_sep)
+                                             : antiparallel_water_chain_atoms(n_w, water_sep));
   f12::F12FocalRequest req{};
   req.primary_slot.obs_system = build_bundled_obs(atoms, "STO-3G");
   req.primary_slot.cabs_system = build_compact_cabs(atoms);
@@ -650,8 +646,7 @@ FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, double 
     auto r = f12::execute_f12_focal_cpu(req);
     const double dt = elapsed_sec(t0, Clock::now());
     const double post = std::max(1.0e-9, dt - r.smooth_df_rhf_session_sec -
-                                             r.smooth_cabs_singles_sec -
-                                             r.smooth_reverse_cphf_sec);
+                                             r.smooth_cabs_singles_sec - r.smooth_reverse_cphf_sec);
     wall_ts.push_back(dt);
     post_ts.push_back(post);
     results.push_back(std::move(r));
@@ -691,7 +686,8 @@ FocalRow run_focal_case(std::size_t n_w, bool dual_on, bool with_forces, double 
 
 void print_focal_summary(const std::vector<FocalRow>& rows) {
   std::cout << "\n=== PUBLIC FOCAL P4 PAIR-LOCAL CCSD-F12b + LOCAL ΔCV SCALING ===\n";
-  std::cout << "Size    | Mode    | EF | nAO_hi nCABS | Wall(s) Jit(s) Sess   CABS   DomFit MP2F12 CC     "
+  std::cout << "Size    | Mode    | EF | nAO_hi nCABS | Wall(s) Jit(s) Sess   CABS   DomFit MP2F12 "
+               "CC     "
                "revMP2 revCC  CPHFL  PostHF Post/u | CorrWork   CW/u      | mFit  rCABS rPNO  | "
                "RSS(MiB) | E_HF+CABS    E_MP2F12   E_dCC      E_dCV\n";
   for (const auto& r : rows) {
@@ -765,14 +761,14 @@ void print_focal_summary(const std::vector<FocalRow>& rows) {
                             a.res.smooth_reverse_cphf_sec;
         const double mf_b = b.res.smooth_df_rhf_session_sec + b.res.smooth_cabs_singles_sec +
                             b.res.smooth_reverse_cphf_sec;
-        const double p_post = scaling_exponent(a.posthf_stats.median, b.posthf_stats.median, n1, n2);
+        const double p_post =
+            scaling_exponent(a.posthf_stats.median, b.posthf_stats.median, n1, n2);
         const double p_post_ub = exponent_sem_upper_bound(a.posthf_stats, b.posthf_stats, n1, n2);
         const double p_post_hi =
             scaling_exponent(a.posthf_stats.min_v, b.posthf_stats.max_v, n1, n2);
         std::cout << std::fixed << std::setprecision(2) << "Focal " << md << " "
                   << (wf ? "E+F" : "E  ") << " (H2O)" << a.n_w << "->(H2O)" << b.n_w
-                  << ": p_HF+CABS+CPHF=" << scaling_exponent(mf_a, mf_b, n1, n2)
-                  << " p_DomFit="
+                  << ": p_HF+CABS+CPHF=" << scaling_exponent(mf_a, mf_b, n1, n2) << " p_DomFit="
                   << scaling_exponent(a.res.smooth_domain_and_fit_sec,
                                       b.res.smooth_domain_and_fit_sec, n1, n2)
                   << " p_MP2F12="
@@ -783,8 +779,7 @@ void print_focal_summary(const std::vector<FocalRow>& rows) {
         if (a.posthf_stats.n > 1 && b.posthf_stats.n > 1) {
           std::cout << " (ub95=" << p_post_ub << ", max_env=" << p_post_hi << ")";
         }
-        std::cout << " p_Tot=" << scaling_exponent(a.wall_sec, b.wall_sec, n1, n2)
-                  << " p_CorrWork="
+        std::cout << " p_Tot=" << scaling_exponent(a.wall_sec, b.wall_sec, n1, n2) << " p_CorrWork="
                   << scaling_exponent(static_cast<double>(a.res.smooth_correlation_work),
                                       static_cast<double>(b.res.smooth_correlation_work), n1, n2)
                   << " p_Work="
@@ -907,8 +902,7 @@ int main(int argc, char** argv) {
       for (std::size_t n_w : focal_sizes) {
         for (bool dual_on : modes) {
           for (bool wf : force_flags) {
-            auto row =
-                run_focal_case(n_w, dual_on, wf, water_sep, chain_kind, focal_pao, n_trials);
+            auto row = run_focal_case(n_w, dual_on, wf, water_sep, chain_kind, focal_pao, n_trials);
             std::cerr << "[done] (H2O)" << n_w << " " << row.mode << " " << (wf ? "E+F" : "E  ")
                       << " wall=" << std::fixed << std::setprecision(3) << row.wall_sec
                       << "s (jit=" << row.wall_jitter_sec << "s n=" << row.wall_stats.n << ")\n"

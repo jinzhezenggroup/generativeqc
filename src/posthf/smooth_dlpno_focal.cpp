@@ -1131,21 +1131,20 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
   auto slot_wall_sec = [&](const SmoothPairLocalF12TimingBreakdown& tm) {
     return tm.df_rhf_session_sec + tm.cabs_singles_sec + tm.reverse_cphf_sec + slot_posthf_sec(tm);
   };
-  auto push_comp = [&](std::string name, double weight, double energy,
-                       const std::vector<double>& forces, double& bucket_e,
-                       std::vector<double>& bucket_f, int cardinal, std::size_t n_obs_ao,
-                       std::size_t n_cabs, std::size_t n_aux, std::size_t n_aux_jk,
-                       std::string method_id, std::string backend, double comp_wall_sec = 0.0,
-                       double comp_posthf_sec = 0.0) {
-    bucket_e += weight * energy;
-    if (do_forces) {
-      for (std::size_t c = 0; c < ncoord; ++c) bucket_f[c] += weight * forces[c];
-    }
-    res.components.push_back(SmoothDlpnoFocalComponent{
-        std::move(name), weight, energy, do_forces ? forces : std::vector<double>{}, cardinal,
-        n_obs_ao, n_cabs, n_aux, n_aux_jk, std::move(method_id), std::move(backend), comp_wall_sec,
-        comp_posthf_sec});
-  };
+  auto push_comp =
+      [&](std::string name, double weight, double energy, const std::vector<double>& forces,
+          double& bucket_e, std::vector<double>& bucket_f, int cardinal, std::size_t n_obs_ao,
+          std::size_t n_cabs, std::size_t n_aux, std::size_t n_aux_jk, std::string method_id,
+          std::string backend, double comp_wall_sec = 0.0, double comp_posthf_sec = 0.0) {
+        bucket_e += weight * energy;
+        if (do_forces) {
+          for (std::size_t c = 0; c < ncoord; ++c) bucket_f[c] += weight * forces[c];
+        }
+        res.components.push_back(SmoothDlpnoFocalComponent{
+            std::move(name), weight, energy, do_forces ? forces : std::vector<double>{}, cardinal,
+            n_obs_ao, n_cabs, n_aux, n_aux_jk, std::move(method_id), std::move(backend),
+            comp_wall_sec, comp_posthf_sec});
+      };
 
   const bool cc_on_primary = !request.ccsd_slot.has_value();
   const bool independent_triples = request.triples_slot.has_value();
@@ -1286,12 +1285,12 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_cpu(const SmoothDlpnoFocalRequ
               prim.timing.df_rhf_session_sec + prim.timing.cabs_singles_sec +
                   prim.timing.reverse_cphf_sec,
               0.0);
-    push_comp("hf_cabs_high", w_hf_hi, hi.hf_cabs_e, hi.hf_cabs_f, res.hf_cabs_energy,
-              res.hf_cabs_forces, hi.cardinal, hi.n_obs_ao, hi.cabs_rank, hi.n_aux, hi.n_aux_jk,
-              hi.solver_identity, hi.backend_name,
-              hi.timing.df_rhf_session_sec + hi.timing.cabs_singles_sec +
-                  hi.timing.reverse_cphf_sec,
-              0.0);
+    push_comp(
+        "hf_cabs_high", w_hf_hi, hi.hf_cabs_e, hi.hf_cabs_f, res.hf_cabs_energy, res.hf_cabs_forces,
+        hi.cardinal, hi.n_obs_ao, hi.cabs_rank, hi.n_aux, hi.n_aux_jk, hi.solver_identity,
+        hi.backend_name,
+        hi.timing.df_rhf_session_sec + hi.timing.cabs_singles_sec + hi.timing.reverse_cphf_sec,
+        0.0);
     push_comp("local_mp2_f12_low", w_mp2_lo, prim.mp2_f12_e, prim.mp2_f12_f,
               res.local_mp2_f12_energy, res.local_mp2_f12_forces, prim.cardinal, prim.n_obs_ao,
               prim.cabs_rank, prim.n_aux, prim.n_aux_jk, prim.solver_identity, prim.backend_name,

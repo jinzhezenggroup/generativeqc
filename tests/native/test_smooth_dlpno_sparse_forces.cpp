@@ -600,10 +600,10 @@ void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
                                         r1_glob.ccsd_adjoint_state.r2_pno_final[pid], n_vir);
         dr2_1 = std::max(dr2_1, max_abs_diff(a, b));
       }
-      const double dr1_1 = max_abs_diff(r1_loc.ccsd_adjoint_state.r1_final,
-                                        r1_glob.ccsd_adjoint_state.r1_final);
-      const double dfoo_1 = max_abs_diff(r1_loc.ccsd_adjoint_state.f_oo_final,
-                                         r1_glob.ccsd_adjoint_state.f_oo_final);
+      const double dr1_1 =
+          max_abs_diff(r1_loc.ccsd_adjoint_state.r1_final, r1_glob.ccsd_adjoint_state.r1_final);
+      const double dfoo_1 =
+          max_abs_diff(r1_loc.ccsd_adjoint_state.f_oo_final, r1_glob.ccsd_adjoint_state.f_oo_final);
       std::cout << "  Part A1-iter1 (t1==0): dR1=" << dr1_1 << " dR2=" << dr2_1
                 << " dFoo=" << dfoo_1 << "\n";
       require(dr1_1 < 1.0e-12 && dr2_1 < 1.0e-12 && dfoo_1 < 1.0e-12,
@@ -648,11 +648,11 @@ void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
     const double d_f_cc = max_abs_diff(r_loc.cc_increment_forces, r_glob.cc_increment_forces);
     const double d_f_t1 = max_abs_diff(r_loc.triples_forces, r_glob.triples_forces);
     const double d_f_tot = max_abs_diff(r_loc.total_forces, r_glob.total_forces);
-    std::cout << std::scientific << std::setprecision(3) << "  Part A2 (converged, max|T1|="
-              << max_t1 << "): dT1=" << d_t1 << " dT2=" << d_t2 << " |dE|(MP2=" << d_e_mp2
-              << ", CC_inc=" << d_e_cc << ", T1=" << d_e_t1 << ", TOT=" << d_e_tot
-              << ") max|dF|(MP2=" << d_f_mp2 << ", CC_inc=" << d_f_cc << ", T1=" << d_f_t1
-              << ", TOT=" << d_f_tot << ")\n";
+    std::cout << std::scientific << std::setprecision(3)
+              << "  Part A2 (converged, max|T1|=" << max_t1 << "): dT1=" << d_t1 << " dT2=" << d_t2
+              << " |dE|(MP2=" << d_e_mp2 << ", CC_inc=" << d_e_cc << ", T1=" << d_e_t1
+              << ", TOT=" << d_e_tot << ") max|dF|(MP2=" << d_f_mp2 << ", CC_inc=" << d_f_cc
+              << ", T1=" << d_f_t1 << ", TOT=" << d_f_tot << ")\n";
     require(max_t1 > 1.0e-3, "expected genuinely nonzero converged T1");
     require(d_t1 < 1.0e-10 && d_t2 < 1.0e-10, "converged nonzero-T1 amplitude parity failed");
     require(d_e_mp2 < 1.0e-11 && d_e_cc < 1.0e-10 && d_e_t1 < 1.0e-10 && d_e_tot < 1.0e-10,
@@ -665,14 +665,12 @@ void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
   // on a 5-atom stretched H2O + H2 complex so even pair-union fitting domains drop distant auxes!
   {
     const std::vector<core::Atom> complex_atoms = {
-        core::Atom{8, {0.0, 0.0, 0.0}},
-        core::Atom{1, {0.0, 1.55, 1.15}},
-        core::Atom{1, {0.0, -1.30, 1.05}},
-        core::Atom{1, {0.0, 0.0, 5.80}},
+        core::Atom{8, {0.0, 0.0, 0.0}},    core::Atom{1, {0.0, 1.55, 1.15}},
+        core::Atom{1, {0.0, -1.30, 1.05}}, core::Atom{1, {0.0, 0.0, 5.80}},
         core::Atom{1, {0.0, 0.25, 7.25}},
     };
-    const std::vector<double> dir = {0.0, 0.0, 0.0, 0.0, 0.6, 0.5, 0.0, -0.2, 0.3,
-                                     0.0, 0.1, 0.4, 0.0, -0.1, 0.5};
+    const std::vector<double> dir = {0.0, 0.0, 0.0, 0.0, 0.6, 0.5,  0.0, -0.2,
+                                     0.3, 0.0, 0.1, 0.4, 0.0, -0.1, 0.5};
     auto [obs_c, aux_c] = make_system(complex_atoms, "sto-3g", "def2-svp-rifit");
     auto opts_sub = make_finite_domain_opts(/*use_local_fit=*/true);
     opts_sub.fit_lo = 1.0e-2;
@@ -681,11 +679,12 @@ void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
     const auto r_sub = compute_sparse_dlpno_cpu(obs_c, aux_c, opts_sub);
     const double max_t1 = max_abs_val(r_sub.ccsd_adjoint_state.t1);
     const auto fd = verify_directional_fd(complex_atoms, dir, "sto-3g", "def2-svp-rifit", opts_sub);
-    std::cout << std::scientific << std::setprecision(3) << "  Part B (sub-unit fit m_fit_max="
-              << r_sub.stats.ccsd_max_active_aux << "/" << r_sub.stats.n_aux
-              << ", mean_fit=" << r_sub.stats.mean_fit_dim << ", max|T1|=" << max_t1
-              << "): FD_err(MP2=" << fd.mp2_err << ", CC_inc=" << fd.cc_inc_err
-              << ", T1=" << fd.trip_err << ", TOT=" << fd.total_err << ") Eh/bohr\n";
+    std::cout << std::scientific << std::setprecision(3)
+              << "  Part B (sub-unit fit m_fit_max=" << r_sub.stats.ccsd_max_active_aux << "/"
+              << r_sub.stats.n_aux << ", mean_fit=" << r_sub.stats.mean_fit_dim
+              << ", max|T1|=" << max_t1 << "): FD_err(MP2=" << fd.mp2_err
+              << ", CC_inc=" << fd.cc_inc_err << ", T1=" << fd.trip_err << ", TOT=" << fd.total_err
+              << ") Eh/bohr\n";
     require(r_sub.stats.global_setup_bytes == 0,
             "sub-unit local-fit sparse CCSD must have zero global_setup_bytes");
     require(r_sub.stats.mean_fit_dim < 0.75 * static_cast<double>(r_sub.stats.n_aux),

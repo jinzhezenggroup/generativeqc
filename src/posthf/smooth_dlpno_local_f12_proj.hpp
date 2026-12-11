@@ -27,7 +27,7 @@ namespace generativeqc::local_cc::f12_proj_detail {
 
 struct SmoothProjectorOp {
   bool use_global{true};
-  bool has_ao_factor{false};               // true when !use_global && d > 0 && d < n_orb
+  bool has_ao_factor{false};  // true when !use_global && d > 0 && d < n_orb
   std::size_t n_orb{0};
   std::size_t r{0};
   std::vector<std::size_t> fixed_indices;  // 0..2 fixed basis vectors (weight 1)
@@ -37,17 +37,19 @@ struct SmoothProjectorOp {
   std::vector<double> q_basis;             // [n_orb, r] orthonormal columns
   std::vector<double> lam;                 // [r] eigenvalues in [0, 1]
   std::vector<double> u_q;                 // [d, r] = u_act * q_basis
-  std::vector<double> t_ao;                // [d, r]: Q = U_raw[active_ao,:]^T * t_ao + E_fix * t_fix
-  std::vector<double> t_fix;               // [n_fix, r]
-  std::vector<double> g0_ao;               // [d, d] = u_act * u_act^T
+  std::vector<double> t_ao;   // [d, r]: Q = U_raw[active_ao,:]^T * t_ao + E_fix * t_fix
+  std::vector<double> t_fix;  // [n_fix, r]
+  std::vector<double> g0_ao;  // [d, d] = u_act * u_act^T
   double effective_rank{0.0};
 };
 
-inline SmoothProjectorOp build_smooth_projector_op(
-    const std::vector<double>& u_full, std::size_t n_ao, std::size_t n_orb,
-    const std::vector<double>& w_ao, const std::vector<std::size_t>& fixed_indices,
-    bool enable_local, const tensor::CpuLinalgPlan& plan,
-    const std::vector<double>* p_ao_opt = nullptr) {
+inline SmoothProjectorOp build_smooth_projector_op(const std::vector<double>& u_full,
+                                                   std::size_t n_ao, std::size_t n_orb,
+                                                   const std::vector<double>& w_ao,
+                                                   const std::vector<std::size_t>& fixed_indices,
+                                                   bool enable_local,
+                                                   const tensor::CpuLinalgPlan& plan,
+                                                   const std::vector<double>* p_ao_opt = nullptr) {
   SmoothProjectorOp op{};
   op.n_orb = n_orb;
   op.fixed_indices = fixed_indices;
@@ -508,14 +510,11 @@ inline void pullback_slice_right_ri(const std::vector<double>& src,
 
 /** Exact pullback of a low-rank cotangent `bar_y_extra = a_m [m, k] * b_n [k, n]` (including
  * components orthogonal to `span(Q)`) through `Y = X * M` into `bar_x` and `u_bar_m`. */
-inline void pullback_slice_right_block_extra(const double* src, std::size_t m, std::size_t src_ld,
-                                             std::size_t col_off, const double* a_m,
-                                             const double* b_n, std::size_t k_rank,
-                                             const SmoothProjectorOp& op, double* bar_x,
-                                             std::size_t bar_x_ld, std::size_t bar_x_off,
-                                             std::vector<double>& u_bar_m,
-                                             const tensor::CpuLinalgPlan& plan,
-                                             std::size_t& work_acc) {
+inline void pullback_slice_right_block_extra(
+    const double* src, std::size_t m, std::size_t src_ld, std::size_t col_off, const double* a_m,
+    const double* b_n, std::size_t k_rank, const SmoothProjectorOp& op, double* bar_x,
+    std::size_t bar_x_ld, std::size_t bar_x_off, std::vector<double>& u_bar_m,
+    const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
   const std::size_t n = op.n_orb;
   const std::size_t r = op.r;
   if (m == 0 || k_rank == 0 || n == 0) return;
@@ -562,15 +561,12 @@ inline void pullback_slice_right_block_extra(const double* src, std::size_t m, s
                    d * n * k_rank);
 }
 
-/** Exact pullback of a purely Q-orthogonal low-rank cotangent `bar_y_perp = a_m [m, k] * b_n [k, n]`
- * (satisfying `b_n * Q == 0`, so `bar_x == 0` identically) into `u_bar_m`. */
-inline void pullback_slice_right_block_perp(const double* src, std::size_t m, std::size_t src_ld,
-                                            std::size_t col_off, const double* a_m,
-                                            const double* b_n, std::size_t k_rank,
-                                            const SmoothProjectorOp& op,
-                                            std::vector<double>& u_bar_m,
-                                            const tensor::CpuLinalgPlan& plan,
-                                            std::size_t& work_acc) {
+/** Exact pullback of a purely Q-orthogonal low-rank cotangent `bar_y_perp = a_m [m, k] * b_n [k,
+ * n]` (satisfying `b_n * Q == 0`, so `bar_x == 0` identically) into `u_bar_m`. */
+inline void pullback_slice_right_block_perp(
+    const double* src, std::size_t m, std::size_t src_ld, std::size_t col_off, const double* a_m,
+    const double* b_n, std::size_t k_rank, const SmoothProjectorOp& op,
+    std::vector<double>& u_bar_m, const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
   const std::size_t n = op.n_orb;
   const std::size_t d = op.active_ao.size();
   if (op.use_global || m == 0 || k_rank == 0 || n == 0 || d == 0) return;
@@ -657,7 +653,8 @@ inline std::vector<double> proj_basis_row(const SmoothProjectorOp& op, std::size
   return v;
 }
 
-/** Return `Q_a - Q_b * S_ba` (`[n, r_a]`, zero if `op_b.use_global`), where `S_ba = Q_b^T * Q_a`. */
+/** Return `Q_a - Q_b * S_ba` (`[n, r_a]`, zero if `op_b.use_global`), where `S_ba = Q_b^T * Q_a`.
+ */
 inline std::vector<double> compute_proj_perp_diff(const SmoothProjectorOp& op_b,
                                                   const SmoothProjectorOp& op_a,
                                                   const std::vector<double>& s_ba,
@@ -734,8 +731,8 @@ inline std::vector<double> project_mat_ri(const std::vector<double>& mat,
   const std::size_t rdims[3] = {ro, rv, rc};
   for (int bi = 0; bi < 3; ++bi) {
     for (int bj = 0; bj < 3; ++bj) {
-      const auto sub =
-          project_mat_block(mat.data(), n_ri, offs[bi], offs[bj], *ops[bi], *ops[bj], plan, work_acc);
+      const auto sub = project_mat_block(mat.data(), n_ri, offs[bi], offs[bj], *ops[bi], *ops[bj],
+                                         plan, work_acc);
       for (std::size_t i = 0; i < rdims[bi]; ++i) {
         std::copy_n(sub.data() + i * rdims[bj], rdims[bj],
                     out.data() + (roffs[bi] + i) * r_ri + roffs[bj]);
@@ -887,10 +884,9 @@ inline void pullback_mat_ri(const std::vector<double>& mat, const double* bar_re
   }
 }
 
-/** Scatter per-pair `u_bar_m [d, n_orb]` and `bar_w_extra [d]` into global `bar_u_acc [n_ao, n_orb]`
- * and `bar_w_ao`. */
-inline void finalize_smooth_projector_adj(const SmoothProjectorOp& op,
-                                          std::vector<double>& u_bar_m,
+/** Scatter per-pair `u_bar_m [d, n_orb]` and `bar_w_extra [d]` into global `bar_u_acc [n_ao,
+ * n_orb]` and `bar_w_ao`. */
+inline void finalize_smooth_projector_adj(const SmoothProjectorOp& op, std::vector<double>& u_bar_m,
                                           const std::vector<double>& bar_w_extra,
                                           std::vector<double>& bar_u_acc,
                                           std::vector<double>& bar_w_ao) {
@@ -968,13 +964,10 @@ struct RiAoBasisCache {
   std::vector<double> p_ao[3];  // p_ao[b] = U_b * U_b^T [n_ao[b], n_ao[b]]
 };
 
-inline RiAoBasisCache build_ri_ao_basis_cache(const std::vector<double>& u_occ,
-                                              const std::vector<double>& u_vir,
-                                              const std::vector<double>& u_cabs,
-                                              std::size_t n_obs_ao, std::size_t n_ri_ao,
-                                              std::size_t n_occ, std::size_t n_vir,
-                                              std::size_t n_cabs,
-                                              const tensor::CpuLinalgPlan& plan) {
+inline RiAoBasisCache build_ri_ao_basis_cache(
+    const std::vector<double>& u_occ, const std::vector<double>& u_vir,
+    const std::vector<double>& u_cabs, std::size_t n_obs_ao, std::size_t n_ri_ao, std::size_t n_occ,
+    std::size_t n_vir, std::size_t n_cabs, const tensor::CpuLinalgPlan& plan) {
   RiAoBasisCache c{};
   c.active = true;
   c.n_ao[0] = n_obs_ao;
@@ -1224,9 +1217,8 @@ inline std::vector<double> project_mat_block_fast(int b1, int b2, const RiMatAoC
     std::vector<double> m_ff(nfl * nfr, 0.0), tmp(nfl * rr, 0.0);
     for (std::size_t fl = 0; fl < nfl; ++fl) {
       for (std::size_t fr = 0; fr < nfr; ++fr) {
-        m_ff[fl * nfr + fr] =
-            cache.mat_ptr[(offs[b1] + op_l.fixed_indices[fl]) * cache.n_ri +
-                          (offs[b2] + op_r.fixed_indices[fr])];
+        m_ff[fl * nfr + fr] = cache.mat_ptr[(offs[b1] + op_l.fixed_indices[fl]) * cache.n_ri +
+                                            (offs[b2] + op_r.fixed_indices[fr])];
       }
     }
     tensor::cpu_gemm('N', 'N', nfl, rr, nfr, m_ff.data(), op_r.t_fix.data(), tmp.data(), 1.0, 0.0,
@@ -1270,14 +1262,14 @@ inline std::vector<double> project_mat_ri_fast(const RiMatAoCache& cache,
 struct RiMatAoAdj {
   bool active{false};
   bool touched{false};
-  std::vector<double> bar_m_ao[3][3];     // [n_ao[b1], n_ao[b2]]
-  std::vector<double> bar_m_fix_ao[3];    // [n_occ, n_ao[b2]]
-  std::vector<double> bar_m_ao_fix[3];    // [n_ao[b1], n_occ]
-  std::vector<double> bar_m_ff;           // [n_occ, n_occ]
-  std::vector<double> bar_u_from_u[3];    // [n_ao[b], n_ao[b]]
-  std::vector<double> bar_u_from_um[3][3];// [n_ao[b1], n_ao[b2]]
-  std::vector<double> bar_u_from_mfix[3]; // [n_ao[b1], n_occ]
-  std::vector<double> bar_u_direct_occ;   // [n_obs_ao, n_occ]
+  std::vector<double> bar_m_ao[3][3];       // [n_ao[b1], n_ao[b2]]
+  std::vector<double> bar_m_fix_ao[3];      // [n_occ, n_ao[b2]]
+  std::vector<double> bar_m_ao_fix[3];      // [n_ao[b1], n_occ]
+  std::vector<double> bar_m_ff;             // [n_occ, n_occ]
+  std::vector<double> bar_u_from_u[3];      // [n_ao[b], n_ao[b]]
+  std::vector<double> bar_u_from_um[3][3];  // [n_ao[b1], n_ao[b2]]
+  std::vector<double> bar_u_from_mfix[3];   // [n_ao[b1], n_occ]
+  std::vector<double> bar_u_direct_occ;     // [n_obs_ao, n_occ]
 
   explicit RiMatAoAdj(const RiAoBasisCache& basis) : active(basis.active) {
     if (!active) return;
@@ -1393,7 +1385,8 @@ inline void pullback_mat_one_side_fast(int b1, int b2, const RiMatAoCache& cache
     }
   }
 
-  // Term 2: D2 [d1, r2] = 0.5 * u_q1 * br_lr; X2 [d1, d2] = D2 * T_ao2^T; Y2 [d1, nf2] = D2 * T_fix2^T
+  // Term 2: D2 [d1, r2] = 0.5 * u_q1 * br_lr; X2 [d1, d2] = D2 * T_ao2^T; Y2 [d1, nf2] = D2 *
+  // T_fix2^T
   std::vector<double> d2_mat(d1 * r2, 0.0);
   tensor::cpu_gemm('N', 'N', d1, r2, r1, op_1.u_q.data(), br_lr.data(), d2_mat.data(), 0.5, 0.0,
                    plan);
@@ -1499,7 +1492,8 @@ inline void pullback_mat_ri_fast(const std::vector<double>& mat, const RiMatAoCa
       // 1. Accumulate bar_M in AO space: Q_l * (diag(lam_l) * br * diag(lam_r)) * Q_r^T.
       std::vector<double> b_lr(rl * rr, 0.0);
       for (std::size_t i = 0; i < rl; ++i) {
-        for (std::size_t j = 0; j < rr; ++j) b_lr[i * rr + j] = op_l.lam[i] * br[i * rr + j] * op_r.lam[j];
+        for (std::size_t j = 0; j < rr; ++j)
+          b_lr[i * rr + j] = op_l.lam[i] * br[i * rr + j] * op_r.lam[j];
       }
       const std::size_t dl = op_l.active_ao.size(), dr = op_r.active_ao.size();
       const std::size_t nfl = op_l.fixed_indices.size(), nfr = op_r.fixed_indices.size();
@@ -1535,8 +1529,8 @@ inline void pullback_mat_ri_fast(const std::vector<double>& mat, const RiMatAoCa
       }
       if (nfl > 0) {
         std::vector<double> fb(nfl * rr, 0.0);
-        tensor::cpu_gemm('N', 'N', nfl, rr, rl, op_l.t_fix.data(), b_lr.data(), fb.data(), 1.0,
-                         0.0, plan);
+        tensor::cpu_gemm('N', 'N', nfl, rr, rl, op_l.t_fix.data(), b_lr.data(), fb.data(), 1.0, 0.0,
+                         plan);
         work_acc += 2 * nfl * rr * rl;
         if (dr > 0) {
           std::vector<double> sub(nfl * dr, 0.0);
@@ -1650,10 +1644,10 @@ struct RiSliceAoCache {
   std::size_t n_aux{0};
   std::size_t n_ri{0};
   std::vector<std::size_t> active_occ;
-  std::vector<std::vector<std::size_t>> aux_union;       // [n_act][m_u]
-  std::vector<std::vector<int>> aux_to_loc;              // [n_act][n_aux]
-  std::vector<std::vector<std::size_t>> ao_union[3];     // [blk][n_act][d_u]
-  std::vector<std::vector<int>> ao_to_loc[3];            // [blk][n_act][n_ao[blk]]
+  std::vector<std::vector<std::size_t>> aux_union;    // [n_act][m_u]
+  std::vector<std::vector<int>> aux_to_loc;           // [n_act][n_aux]
+  std::vector<std::vector<std::size_t>> ao_union[3];  // [blk][n_act][d_u]
+  std::vector<std::vector<int>> ao_to_loc[3];         // [blk][n_act][n_ao[blk]]
   // xu[i_act * kNumFamilies + fam][blk]: [m_u, d_u]
   std::vector<std::vector<double>> xu[3];
   bool family_present[kNumFamilies]{false, false, false, false, false, false};
@@ -1663,9 +1657,9 @@ inline RiSliceAoCache build_ri_slice_ao_cache(
     std::size_t n_act, std::size_t n_aux, const std::vector<std::size_t>& active_occ,
     const std::vector<std::vector<std::size_t>>& aux_unions,
     const std::vector<std::vector<std::size_t>>& obs_ao_unions,
-    const std::vector<std::vector<std::size_t>>& ri_ao_unions,
-    const RiAoBasisCache& basis, const std::vector<std::vector<double>>* fam_ptrs[6],
-    const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
+    const std::vector<std::vector<std::size_t>>& ri_ao_unions, const RiAoBasisCache& basis,
+    const std::vector<std::vector<double>>* fam_ptrs[6], const tensor::CpuLinalgPlan& plan,
+    std::size_t& work_acc) {
   RiSliceAoCache c{};
   if (!basis.active || n_act == 0) return c;
   c.active = true;
@@ -1775,8 +1769,8 @@ inline std::vector<double> project_slice_right_ri_fast(
   const std::size_t offs[3] = {0, basis.n_orb[0], basis.n_orb[0] + basis.n_orb[1]};
   const std::size_t roffs[3] = {0, ro, ro + rv};
   const std::size_t rdims[3] = {ro, rv, rc};
-  const bool cache_ok = scache.active && scache.family_present[fam] &&
-                        !scache.aux_union[i_act].empty();
+  const bool cache_ok =
+      scache.active && scache.family_present[fam] && !scache.aux_union[i_act].empty();
   std::vector<std::size_t> loc_p;
   if (cache_ok) {
     loc_p.resize(m_fit);
@@ -1790,7 +1784,8 @@ inline std::vector<double> project_slice_right_ri_fast(
     const std::size_t rb = rdims[b];
     if (rb == 0) continue;
     std::vector<double> out_b;
-    if (cache_ok && op.has_ao_factor && !scache.xu[b][i_act * RiSliceAoCache::kNumFamilies + fam].empty()) {
+    if (cache_ok && op.has_ao_factor &&
+        !scache.xu[b][i_act * RiSliceAoCache::kNumFamilies + fam].empty()) {
       const std::size_t d = op.active_ao.size();
       const std::size_t d_u = scache.ao_union[b][i_act].size();
       const double* xu_src = scache.xu[b][i_act * RiSliceAoCache::kNumFamilies + fam].data();
@@ -1847,10 +1842,10 @@ inline std::vector<double> project_slice_right_ri_fast(
 struct RiSliceAoAdj {
   bool active{false};
   bool touched{false};
-  std::vector<double> bar_u_from_u[3];     // [n_ao[b], n_ao[b]]
-  std::vector<double> bar_u_direct_occ;    // [n_obs_ao, n_occ]
-  std::vector<std::vector<double>> bar_xu[3];       // [i_act * 6 + fam]: [m_u, d_u]
-  std::vector<std::vector<double>> bar_u_from_x[3]; // [i_act * 6 + fam]: [d_u, m_u]
+  std::vector<double> bar_u_from_u[3];               // [n_ao[b], n_ao[b]]
+  std::vector<double> bar_u_direct_occ;              // [n_obs_ao, n_occ]
+  std::vector<std::vector<double>> bar_xu[3];        // [i_act * 6 + fam]: [m_u, d_u]
+  std::vector<std::vector<double>> bar_u_from_x[3];  // [i_act * 6 + fam]: [d_u, m_u]
   std::vector<unsigned char> slot_touched[3];
 
   RiSliceAoAdj(const RiSliceAoCache& scache, const RiAoBasisCache& basis)
@@ -2117,8 +2112,8 @@ inline void flush_ri_slice_ao_adj(const RiSliceAoAdj& sadj, const RiSliceAoCache
             std::copy_n(x_full.data() + scache.aux_union[i][p] * scache.n_ri + offs[b], n_o,
                         x_sub.data() + p * n_o);
           }
-          tensor::cpu_gemm('N', 'N', d_u, n_o, m_u, sadj.bar_u_from_x[b][slot].data(),
-                           x_sub.data(), bu_sub.data(), 1.0, 0.0, plan);
+          tensor::cpu_gemm('N', 'N', d_u, n_o, m_u, sadj.bar_u_from_x[b][slot].data(), x_sub.data(),
+                           bu_sub.data(), 1.0, 0.0, plan);
           work_acc += 2 * d_u * n_o * m_u;
           for (std::size_t u = 0; u < d_u; ++u) {
             double* drow = bar_u[b]->data() + scache.ao_union[b][i][u] * n_o;

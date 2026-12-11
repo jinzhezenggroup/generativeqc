@@ -582,16 +582,16 @@ void test_ao_factorized_compressed_ri_trimer_fd() {
   const auto rp = run_trimer(shift_coord(atoms, coord, +h), false);
   const auto rm = run_trimer(shift_coord(atoms, coord, -h), false);
   auto fd = [&](double ep, double em) { return -(ep - em) / (2.0 * h); };
-  const double err_mp2 =
-      std::abs(r0.local_mp2_f12_forces[coord] - fd(rp.local_mp2_f12_energy, rm.local_mp2_f12_energy));
-  const double err_dcc = std::abs(r0.delta_local_ccsd_f12b_forces[coord] -
-                                  fd(rp.delta_local_ccsd_f12b_energy, rm.delta_local_ccsd_f12b_energy));
+  const double err_mp2 = std::abs(r0.local_mp2_f12_forces[coord] -
+                                  fd(rp.local_mp2_f12_energy, rm.local_mp2_f12_energy));
+  const double err_dcc =
+      std::abs(r0.delta_local_ccsd_f12b_forces[coord] -
+               fd(rp.delta_local_ccsd_f12b_energy, rm.delta_local_ccsd_f12b_energy));
   const double err_tot = std::abs(r0.total_forces[coord] - fd(rp.total_energy, rm.total_energy));
   std::cout << std::scientific << std::setprecision(3)
             << "  (H2O)3 AO-factorized compressed-RI: E_mp2f12=" << r0.local_mp2_f12_energy
-            << " E_dCC=" << r0.delta_local_ccsd_f12b_energy
-            << " | FD_err(MP2F12=" << err_mp2 << ", dCC=" << err_dcc << ", TOT=" << err_tot
-            << ") Eh/bohr\n";
+            << " E_dCC=" << r0.delta_local_ccsd_f12b_energy << " | FD_err(MP2F12=" << err_mp2
+            << ", dCC=" << err_dcc << ", TOT=" << err_tot << ") Eh/bohr\n";
   require(err_mp2 < 1.0e-6 && err_dcc < 1.0e-6 && err_tot < 1.0e-6,
           "AO-factorized compressed-RI (H2O)3 directional FD error exceeded 1e-6 Eh/bohr");
 }

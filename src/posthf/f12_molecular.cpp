@@ -1755,9 +1755,8 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
 
   std::vector<double> bar_raw_coul_corr = cot.bar_raw_coul_corr;
   std::vector<double> bar_metric_corr(n_aux * n_aux, 0.0);
-  if (!cot.bar_fit_corr.empty() &&
-      std::any_of(cot.bar_fit_corr.begin(), cot.bar_fit_corr.end(),
-                  [](double x) { return x != 0.0; })) {
+  if (!cot.bar_fit_corr.empty() && std::any_of(cot.bar_fit_corr.begin(), cot.bar_fit_corr.end(),
+                                               [](double x) { return x != 0.0; })) {
     const std::size_t pairs = n_occ * n_ri;
     std::vector<double> fit_arena(fit_aot::coulomb_fit_response_arena_elements(n_aux, pairs), 0.0);
     fit_aot::coulomb_fit_response_Inputs cf_in{};
@@ -2131,8 +2130,8 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
           if (has_bar_3c_obs_ao) {
             for (std::size_t mu = 0; mu < n_obs_ao; ++mu) {
               for (std::size_t nu = 0; nu < n_obs_ao; ++nu) {
-                const double* src = cot.bar_3c_obs_ao_extra.data() +
-                                    (mu * n_obs_ao + nu) * n_aux + tile.row_begin;
+                const double* src =
+                    cot.bar_3c_obs_ao_extra.data() + (mu * n_obs_ao + nu) * n_aux + tile.row_begin;
                 double* dst = bar_3c_ao_tile.data() + (mu * n_ri_ao + nu) * tile.row_count;
                 for (std::size_t la = 0; la < tile.row_count; ++la) dst[la] += src[la];
               }
