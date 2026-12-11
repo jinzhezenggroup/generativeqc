@@ -453,6 +453,259 @@ void test_frozen_core_and_truncated_metric_fd() {
           "FrozenCore+TruncMetric T1 FD exceeded 1e-6 Eh/bohr");
 }
 
+void test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity() {
+  std::cout << "[Test 6] #3621 §4 Same-finite-domain nonzero-T1 sparse local-fit vs dense parity "
+               "(residual, energy, force)..."
+            << std::endl;
+  // Non-planar asymmetric distorted H2O2 so no mirror plane can zero out a lone-pair atomic
+  // population d_atom[i, A] under exact symmetry (guarantees w_fit_atom == 1.0 across every pair
+  // on both LAPACK and scalar Jacobi eigensolvers).
+  const std::vector<core::Atom> atoms = {
+      core::Atom{8, {0.00, 0.00, 0.00}},
+      core::Atom{8, {0.00, 0.00, 2.78}},
+      core::Atom{1, {1.48, 0.36, -0.52}},
+      core::Atom{1, {-0.72, 1.38, 3.31}},
+  };
+  auto [obs, aux] = make_system(atoms, "6-31g", "def2-svp-rifit");
+
+  auto make_finite_domain_opts = [](bool use_local_fit) {
+    SparseDlpnoOptions opts{};
+    opts.mode = SmoothPnoMode::SmoothQuintic;
+    opts.n_frozen_core = 2;
+    opts.pno_lo = 1.0e-5;
+    opts.pno_hi = 5.0e-4;
+    opts.kappa = 1.0;
+    opts.localize_occupied = true;
+    opts.enable_pao_domain = true;
+    opts.pao_lo = 1.0e-4;
+    opts.pao_hi = 5.0e-2;
+    opts.enable_local_fitting = use_local_fit;
+    // Unit fit weights on every atom (min d_atom >> 1e-12 on non-planar distorted H2O2) so the
+    // local-fit sparse CCSD engine (zero global b_oo/b_ov/b_vv) solves the EXACT same finite
+    // PAO+PNO+pair-screened nonzero-T1 algebraic equations as the dense global-T1-dressed path!
+    opts.fit_lo = 0.0;
+    opts.fit_hi = 1.0e-12;
+    opts.fit_gamma = 1.0;
+    opts.enable_pair_screening = true;
+    opts.pair_lo = 1.0e-4;
+    opts.pair_hi = 5.0e-1;
+    opts.enable_pair_energy_screening = true;
+    opts.pair_energy_lo = 1.0e-4;
+    opts.pair_energy_hi = 5.0e-3;
+    opts.include_ccsd = true;
+    opts.filter_singles = true;
+    opts.triples_model = SmoothTriplesModel::LocalT1;
+    opts.enable_tno_filter = true;
+    opts.tno_lo = 1.0e-5;
+    opts.tno_hi = 5.0e-4;
+    opts.enable_triple_screening = true;
+    opts.triple_lo = 1.0e-5;
+    opts.triple_hi = 5.0e-2;
+    opts.lmp2_tolerance = 1.0e-12;
+    opts.lmp2_adjoint_tolerance = 1.0e-12;
+    opts.ccsd_amplitude_tolerance = 1.0e-11;
+    opts.ccsd_energy_tolerance = 1.0e-12;
+    opts.ccsd_lambda_tolerance = 1.0e-11;
+    opts.t1_tolerance = 1.0e-11;
+    opts.t1_adjoint_tolerance = 1.0e-11;
+    opts.export_ccsd_adjoint_state = true;
+    return opts;
+  };
+
+  auto max_abs_diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+    require(a.size() == b.size(), "vector size mismatch in sparse-vs-dense parity");
+    double m = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+    return m;
+  };
+  auto max_abs_val = [](const std::vector<double>& a) {
+    double m = 0.0;
+    for (double v : a) m = std::max(m, std::abs(v));
+    return m;
+  };
+  auto lift_pair_to_vir = [](const std::vector<double>& q_pno, const std::vector<double>& m_pno,
+                             std::size_t n_vir) {
+    const std::size_t r = (n_vir > 0) ? (q_pno.size() / n_vir) : 0;
+    std::vector<double> tmp(n_vir * r, 0.0), out(n_vir * n_vir, 0.0);
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t p = 0; p < r; ++p) {
+        double acc = 0.0;
+        for (std::size_t q = 0; q < r; ++q) acc += q_pno[a * r + q] * m_pno[q * r + p];
+        tmp[a * r + p] = acc;
+      }
+    }
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        double acc = 0.0;
+        for (std::size_t p = 0; p < r; ++p) acc += tmp[a * r + p] * q_pno[b * r + p];
+        out[a * n_vir + b] = acc;
+      }
+    }
+    return out;
+  };
+
+  // Part A1: Non-converged intermediate nonzero-T1 residual parity (stops after a few iterations
+  // with both max|T1| > 1e-3 and nonzero residual R1, R2 > 1e-4, verifying direct residual parity).
+  {
+    auto opts_loc = make_finite_domain_opts(/*use_local_fit=*/true);
+    auto opts_glob = make_finite_domain_opts(/*use_local_fit=*/false);
+    opts_loc.triples_model = SmoothTriplesModel::None;
+    opts_glob.triples_model = SmoothTriplesModel::None;
+    opts_loc.ccsd_amplitude_tolerance = 5.0e-4;
+    opts_loc.ccsd_energy_tolerance = 1.0e-1;
+    opts_glob.ccsd_amplitude_tolerance = 5.0e-4;
+    opts_glob.ccsd_energy_tolerance = 1.0e-1;
+
+    const auto r_loc = compute_sparse_dlpno_cpu(obs, aux, opts_loc);
+    const auto r_glob = compute_sparse_dlpno_cpu(obs, aux, opts_glob);
+    require(r_loc.stats.global_setup_bytes == 0,
+            "local-fit sparse CCSD must have zero global_setup_bytes");
+    require(r_glob.stats.global_setup_bytes > 0,
+            "global-fit reference must exercise global_setup_bytes");
+    require(r_loc.ccsd_iterations == r_glob.ccsd_iterations && r_loc.ccsd_iterations >= 2,
+            "expected matching intermediate nonzero-T1 CCSD iteration count >= 2");
+    const double max_t1 = max_abs_val(r_loc.ccsd_adjoint_state.t1);
+    const double max_r1 = max_abs_val(r_loc.ccsd_adjoint_state.r1_final);
+    const double d_t1 = max_abs_diff(r_loc.ccsd_adjoint_state.t1, r_glob.ccsd_adjoint_state.t1);
+    const double d_r1 =
+        max_abs_diff(r_loc.ccsd_adjoint_state.r1_final, r_glob.ccsd_adjoint_state.r1_final);
+    const double d_foo =
+        max_abs_diff(r_loc.ccsd_adjoint_state.f_oo_final, r_glob.ccsd_adjoint_state.f_oo_final);
+    require(r_loc.ccsd_adjoint_state.r2_pno_final.size() ==
+                r_glob.ccsd_adjoint_state.r2_pno_final.size(),
+            "pair count mismatch in residual parity");
+    double max_r2 = 0.0;
+    double d_r2 = 0.0;
+    const std::size_t n_vir = r_loc.ccsd_adjoint_state.n_vir;
+    for (std::size_t pid = 0; pid < r_loc.ccsd_adjoint_state.r2_pno_final.size(); ++pid) {
+      const auto r2_loc_v = lift_pair_to_vir(r_loc.ccsd_adjoint_state.q_pno[pid],
+                                             r_loc.ccsd_adjoint_state.r2_pno_final[pid], n_vir);
+      const auto r2_glob_v = lift_pair_to_vir(r_glob.ccsd_adjoint_state.q_pno[pid],
+                                              r_glob.ccsd_adjoint_state.r2_pno_final[pid], n_vir);
+      max_r2 = std::max(max_r2, max_abs_val(r2_loc_v));
+      d_r2 = std::max(d_r2, max_abs_diff(r2_loc_v, r2_glob_v));
+    }
+    std::cout << std::scientific << std::setprecision(3)
+              << "  Part A1 (iter=" << r_loc.ccsd_iterations << "/" << r_glob.ccsd_iterations
+              << ", m_fit=" << r_loc.stats.ccsd_max_active_aux << "/" << r_loc.stats.n_aux
+              << ", |dE_mp2|=" << std::abs(r_loc.mp2_corr_energy - r_glob.mp2_corr_energy)
+              << ", |dE_cc|=" << std::abs(r_loc.ccsd_corr_energy - r_glob.ccsd_corr_energy)
+              << ", max|T1|=" << max_t1 << ", max|R1|=" << max_r1 << ", max|R2|=" << max_r2
+              << "): dT1=" << d_t1 << " dR1=" << d_r1 << " dR2=" << d_r2 << " dFoo=" << d_foo
+              << "\n";
+    // Also check iter=1 (t1 == 0)!
+    {
+      auto o1_loc = opts_loc;
+      auto o1_glob = opts_glob;
+      o1_loc.ccsd_amplitude_tolerance = 10.0;
+      o1_glob.ccsd_amplitude_tolerance = 10.0;
+      const auto r1_loc = compute_sparse_dlpno_cpu(obs, aux, o1_loc);
+      const auto r1_glob = compute_sparse_dlpno_cpu(obs, aux, o1_glob);
+      double dr2_1 = 0.0;
+      for (std::size_t pid = 0; pid < r1_loc.ccsd_adjoint_state.r2_pno_final.size(); ++pid) {
+        const auto a = lift_pair_to_vir(r1_loc.ccsd_adjoint_state.q_pno[pid],
+                                        r1_loc.ccsd_adjoint_state.r2_pno_final[pid], n_vir);
+        const auto b = lift_pair_to_vir(r1_glob.ccsd_adjoint_state.q_pno[pid],
+                                        r1_glob.ccsd_adjoint_state.r2_pno_final[pid], n_vir);
+        dr2_1 = std::max(dr2_1, max_abs_diff(a, b));
+      }
+      const double dr1_1 =
+          max_abs_diff(r1_loc.ccsd_adjoint_state.r1_final, r1_glob.ccsd_adjoint_state.r1_final);
+      const double dfoo_1 =
+          max_abs_diff(r1_loc.ccsd_adjoint_state.f_oo_final, r1_glob.ccsd_adjoint_state.f_oo_final);
+      std::cout << "  Part A1-iter1 (t1==0): dR1=" << dr1_1 << " dR2=" << dr2_1
+                << " dFoo=" << dfoo_1 << "\n";
+      require(dr1_1 < 1.0e-12 && dr2_1 < 1.0e-12 && dfoo_1 < 1.0e-12,
+              "same-finite-domain iter-1 (t1==0) residual parity failed");
+    }
+    require(max_t1 > 1.0e-3 && (max_r1 > 1.0e-5 || max_r2 > 1.0e-5),
+            "expected genuinely nonzero T1 and nonzero residual at intermediate iterate");
+    require(d_t1 < 1.0e-11 && d_r1 < 1.0e-11 && d_r2 < 1.0e-11 && d_foo < 1.0e-11,
+            "same-finite-domain nonzero-T1 residual parity failed");
+  }
+
+  // Part A2: Converged CCSD(T1) E+F parity on the identical finite nonzero-T1 domain!
+  {
+    auto opts_loc = make_finite_domain_opts(/*use_local_fit=*/true);
+    auto opts_glob = make_finite_domain_opts(/*use_local_fit=*/false);
+    opts_loc.compute_forces = true;
+    opts_glob.compute_forces = true;
+    const auto r_loc = compute_sparse_dlpno_cpu(obs, aux, opts_loc);
+    const auto r_glob = compute_sparse_dlpno_cpu(obs, aux, opts_glob);
+    require(r_loc.stats.global_setup_bytes == 0,
+            "converged local-fit sparse CCSD must have zero global_setup_bytes");
+    require(r_glob.stats.global_setup_bytes > 0,
+            "converged global-fit reference must exercise global_setup_bytes");
+
+    const double max_t1 = max_abs_val(r_loc.ccsd_adjoint_state.t1);
+    const double d_t1 = max_abs_diff(r_loc.ccsd_adjoint_state.t1, r_glob.ccsd_adjoint_state.t1);
+    double d_t2 = 0.0;
+    const std::size_t n_vir = r_loc.ccsd_adjoint_state.n_vir;
+    for (std::size_t pid = 0; pid < r_loc.ccsd_adjoint_state.t2_pno.size(); ++pid) {
+      const auto t2_loc_v = lift_pair_to_vir(r_loc.ccsd_adjoint_state.q_pno[pid],
+                                             r_loc.ccsd_adjoint_state.t2_pno[pid], n_vir);
+      const auto t2_glob_v = lift_pair_to_vir(r_glob.ccsd_adjoint_state.q_pno[pid],
+                                              r_glob.ccsd_adjoint_state.t2_pno[pid], n_vir);
+      d_t2 = std::max(d_t2, max_abs_diff(t2_loc_v, t2_glob_v));
+    }
+    const double d_e_mp2 = std::abs(r_loc.mp2_corr_energy - r_glob.mp2_corr_energy);
+    const double d_e_cc =
+        std::abs(r_loc.local_cc_increment_energy - r_glob.local_cc_increment_energy);
+    const double d_e_t1 = std::abs(r_loc.triples_energy - r_glob.triples_energy);
+    const double d_e_tot = std::abs(r_loc.total_energy - r_glob.total_energy);
+    const double d_f_mp2 = max_abs_diff(r_loc.mp2_forces, r_glob.mp2_forces);
+    const double d_f_cc = max_abs_diff(r_loc.cc_increment_forces, r_glob.cc_increment_forces);
+    const double d_f_t1 = max_abs_diff(r_loc.triples_forces, r_glob.triples_forces);
+    const double d_f_tot = max_abs_diff(r_loc.total_forces, r_glob.total_forces);
+    std::cout << std::scientific << std::setprecision(3)
+              << "  Part A2 (converged, max|T1|=" << max_t1 << "): dT1=" << d_t1 << " dT2=" << d_t2
+              << " |dE|(MP2=" << d_e_mp2 << ", CC_inc=" << d_e_cc << ", T1=" << d_e_t1
+              << ", TOT=" << d_e_tot << ") max|dF|(MP2=" << d_f_mp2 << ", CC_inc=" << d_f_cc
+              << ", T1=" << d_f_t1 << ", TOT=" << d_f_tot << ")\n";
+    require(max_t1 > 1.0e-3, "expected genuinely nonzero converged T1");
+    require(d_t1 < 1.0e-10 && d_t2 < 1.0e-10, "converged nonzero-T1 amplitude parity failed");
+    require(d_e_mp2 < 1.0e-11 && d_e_cc < 1.0e-10 && d_e_t1 < 1.0e-10 && d_e_tot < 1.0e-10,
+            "converged nonzero-T1 energy parity failed");
+    require(d_f_mp2 < 1.0e-10 && d_f_cc < 1.0e-10 && d_f_t1 < 1.0e-10 && d_f_tot < 1.0e-10,
+            "converged nonzero-T1 analytic force parity failed");
+  }
+
+  // Part B: True sub-unit local-fitting (ccsd_max_active_aux < n_aux) with nonzero T1 + FD
+  // on a 5-atom stretched H2O + H2 complex so even pair-union fitting domains drop distant auxes!
+  {
+    const std::vector<core::Atom> complex_atoms = {
+        core::Atom{8, {0.0, 0.0, 0.0}},    core::Atom{1, {0.0, 1.55, 1.15}},
+        core::Atom{1, {0.0, -1.30, 1.05}}, core::Atom{1, {0.0, 0.0, 5.80}},
+        core::Atom{1, {0.0, 0.25, 7.25}},
+    };
+    const std::vector<double> dir = {0.0, 0.0, 0.0, 0.0, 0.6, 0.5,  0.0, -0.2,
+                                     0.3, 0.0, 0.1, 0.4, 0.0, -0.1, 0.5};
+    auto [obs_c, aux_c] = make_system(complex_atoms, "sto-3g", "def2-svp-rifit");
+    auto opts_sub = make_finite_domain_opts(/*use_local_fit=*/true);
+    opts_sub.n_frozen_core = 0;
+    opts_sub.fit_lo = 1.0e-2;
+    opts_sub.fit_hi = 2.0e-1;
+    opts_sub.compute_forces = true;
+    const auto r_sub = compute_sparse_dlpno_cpu(obs_c, aux_c, opts_sub);
+    const double max_t1 = max_abs_val(r_sub.ccsd_adjoint_state.t1);
+    const auto fd = verify_directional_fd(complex_atoms, dir, "sto-3g", "def2-svp-rifit", opts_sub);
+    std::cout << std::scientific << std::setprecision(3)
+              << "  Part B (sub-unit fit m_fit_max=" << r_sub.stats.ccsd_max_active_aux << "/"
+              << r_sub.stats.n_aux << ", mean_fit=" << r_sub.stats.mean_fit_dim
+              << ", max|T1|=" << max_t1 << "): FD_err(MP2=" << fd.mp2_err
+              << ", CC_inc=" << fd.cc_inc_err << ", T1=" << fd.trip_err << ", TOT=" << fd.total_err
+              << ") Eh/bohr\n";
+    require(r_sub.stats.global_setup_bytes == 0,
+            "sub-unit local-fit sparse CCSD must have zero global_setup_bytes");
+    require(r_sub.stats.mean_fit_dim < 0.75 * static_cast<double>(r_sub.stats.n_aux),
+            "expected strict sub-unit local-fit aux truncation (mean_fit < 0.75 * n_aux)");
+    require(max_t1 > 1.0e-3, "expected genuinely nonzero T1 in sub-unit local-fit test");
+    require(fd.mp2_err < 1.0e-8 && fd.cc_inc_err < 1.0e-8 && fd.trip_err < 1.0e-8 &&
+                fd.total_err < 1.0e-8,
+            "sub-unit local-fit nonzero-T1 directional FD exceeded 1e-8 Eh/bohr");
+  }
+}
+
 #if GENERATIVEQC_HAS_CUDA
 void test_cuda_sparse_ef_parity_and_directional_fd() {
   std::cout << "[Test 6] #3605 §6.5 Live CUDA sparse E+F forward/reverse CPU-vs-GPU parity & FD..."
@@ -634,6 +887,7 @@ int main() {
     test_overlapping_spatial_pno_tno_screening_fd();
     test_tracked_fixed_window_edge_continuity();
     test_frozen_core_and_truncated_metric_fd();
+    test_same_finite_domain_nonzero_t1_sparse_vs_dense_parity();
 #if GENERATIVEQC_HAS_CUDA
     if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
       test_cuda_sparse_ef_parity_and_directional_fd();

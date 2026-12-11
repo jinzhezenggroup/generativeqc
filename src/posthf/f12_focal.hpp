@@ -207,6 +207,8 @@ struct F12FocalComponentRecord {
    * empty only when unavailable). */
   std::string method_identity;
   F12ExecutionBackends execution_backends{};
+  double wall_sec{0.0};
+  double posthf_sec{0.0};
 };
 
 /** Per-slot occupied MO and CABS rank record for same-root displacement validation (#3206). */
@@ -388,6 +390,17 @@ struct F12FocalResult {
   double smooth_mean_pno_rank{0.0};
   double smooth_mean_local_fit_rank{0.0};
   double smooth_mean_local_cabs_rank{0.0};
+  /** Aggregated Smooth pair-local stage timings (seconds, #3621 §4). */
+  double smooth_df_rhf_session_sec{0.0};
+  double smooth_cabs_singles_sec{0.0};
+  double smooth_domain_and_fit_sec{0.0};
+  double smooth_mp2_f12_sec{0.0};
+  double smooth_ccsd_f12_sec{0.0};
+  double smooth_triples_sec{0.0};
+  double smooth_reverse_mp2_f12_sec{0.0};
+  double smooth_reverse_ccsd_lambda_sec{0.0};
+  double smooth_reverse_cphf_sec{0.0};
+  std::size_t smooth_correlation_work{0};
   std::vector<F12FocalComponentRecord> components;
   std::size_t contraction_work{0};
   /** Reference primary-slot state for same-root displacement validation (#3206). */

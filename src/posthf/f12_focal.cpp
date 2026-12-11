@@ -1147,6 +1147,16 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     out.smooth_mean_pno_rank = sres.provenance.mean_pno_rank;
     out.smooth_mean_local_fit_rank = sres.provenance.mean_local_fit_rank;
     out.smooth_mean_local_cabs_rank = sres.provenance.mean_local_cabs_rank;
+    out.smooth_df_rhf_session_sec = sres.provenance.timing.df_rhf_session_sec;
+    out.smooth_cabs_singles_sec = sres.provenance.timing.cabs_singles_sec;
+    out.smooth_domain_and_fit_sec = sres.provenance.timing.domain_and_fit_sec;
+    out.smooth_mp2_f12_sec = sres.provenance.timing.mp2_f12_sec;
+    out.smooth_ccsd_f12_sec = sres.provenance.timing.ccsd_f12_sec;
+    out.smooth_triples_sec = sres.provenance.timing.triples_sec;
+    out.smooth_reverse_mp2_f12_sec = sres.provenance.timing.reverse_mp2_f12_sec;
+    out.smooth_reverse_ccsd_lambda_sec = sres.provenance.timing.reverse_ccsd_lambda_sec;
+    out.smooth_reverse_cphf_sec = sres.provenance.timing.reverse_cphf_sec;
+    out.smooth_correlation_work = sres.provenance.correlation_work;
     out.effective_triples_model = sres.provenance.effective_triples_model;
     out.tplus_decomposition_slot = sres.provenance.tplus_decomposition_slot;
     out.tplus_decomposition_weight = sres.provenance.tplus_decomposition_weight;
@@ -1274,6 +1284,8 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
       rec.n_aux_jk = c.n_aux_jk;
       rec.method_identity = c.method_identity;
       rec.execution_backends = make_smooth_backends(c.backend_name);
+      rec.wall_sec = c.wall_sec;
+      rec.posthf_sec = c.posthf_sec;
       if (first_comp) {
         out.execution_backends = rec.execution_backends;
         first_comp = false;
