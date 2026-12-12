@@ -1085,6 +1085,14 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     ro.triple_fit_hi = sd.triple_fit_hi;
     ro.triple_fit_gamma = sd.triple_fit_gamma;
 
+    const bool effective_uhf =
+        request.unrestricted || (request.primary_slot.obs_system.multiplicity != 1u);
+    if (effective_uhf && !sd.full_canonical && sd.enable_triple_local_fitting &&
+        request.triples_model != F12TriplesModel::None) {
+      throw std::invalid_argument(
+          "F12FocalRequest smooth_dlpno enable_triple_local_fitting is not supported on UHF "
+          "triples requests");
+    }
     auto& uo = sreq.uhf_options;
     uo.mode = sd.full_canonical ? local_cc::SmoothPnoMode::FullCanonical
                                 : local_cc::SmoothPnoMode::SmoothQuintic;

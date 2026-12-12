@@ -660,6 +660,141 @@ GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_tplus_orb
     double* out_mp2_occ, double* out_f12_occ, double* out_triples_occ, double* out_scale_factors,
     size_t* out_count);
 
+/** Bitflags for `generativeqc_f12_focal_smooth_dlpno_options_v1::flags` (#3621 §3b). */
+enum {
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLED = 1u << 0,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_FULL_CANONICAL = 1u << 1,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_DISABLE_LOCALIZE_OCCUPIED = 1u << 2,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_MP2_PNO = 1u << 3,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_PAO_DOMAIN = 1u << 4,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_LOCAL_FITTING = 1u << 5,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_PAIR_SCREENING = 1u << 6,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_USE_LOCAL_T1 = 1u << 7,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TNO_FILTER = 1u << 8,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TRIPLE_SCREENING = 1u << 9,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TRIPLE_LOCAL_FITTING = 1u << 10,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_USE_PAIR_LOCAL_F12 = 1u << 11,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_LOCAL_CABS = 1u << 12,
+  GENERATIVEQC_F12_SMOOTH_DLPNO_USE_LOCAL_DELTA_CV = 1u << 13
+};
+
+/** Versioned Smooth DLPNO focal provider options for `generativeqc_f12_focal_request_v3`
+ * (#3621 §3b). Floating-point window fields equal to 0.0 select the documented C++ defaults.
+ */
+typedef struct generativeqc_f12_focal_smooth_dlpno_options_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t flags;
+  uint32_t reserved;
+  /** Optional Smooth-slot frozen-core count (0 inherits base request n_frozen_core / policy). */
+  uint64_t n_frozen_core;
+  /** Smooth C2 quintic CC-PNO window (0 defaults to [1e-7, 3.33e-7]). */
+  double pno_n_lo;
+  double pno_n_hi;
+  /** Independent smooth MP2-PNO window (0 defaults to [5e-9, 1e-8]). */
+  double mp2_n_lo;
+  double mp2_n_hi;
+  /** Smooth PAO virtual domain window (0 defaults to [1e-4, 1e-2]). */
+  double pao_lo;
+  double pao_hi;
+  /** Smooth embedded local fitting window and ridge gamma (0 defaults to [1e-4, 1e-2], 1.0). */
+  double fit_lo;
+  double fit_hi;
+  double fit_gamma;
+  /** Smooth occupied-pair screening window (0 defaults to [1e-6, 1e-3]). */
+  double pair_lo;
+  double pair_hi;
+  /** Smooth TNO filter window (0 defaults to [1e-7, 1e-5]). */
+  double tno_lo;
+  double tno_hi;
+  /** Smooth occupied-triple screening window (0 defaults to [1e-7, 1e-4]). */
+  double triple_lo;
+  double triple_hi;
+  /** Smooth triple local fitting window and ridge gamma (0 defaults to [1e-4, 1e-2], 1.0). */
+  double triple_fit_lo;
+  double triple_fit_hi;
+  double triple_fit_gamma;
+  /** Smooth basis-invariant local CABS+ window (0 defaults to [1e-4, 1e-2]). */
+  double cabs_lo;
+  double cabs_hi;
+} generativeqc_f12_focal_smooth_dlpno_options_v1;
+
+/** Versioned v3 focal request extending v2 with optional Smooth DLPNO configuration (#3621 §3b).
+ */
+typedef struct generativeqc_f12_focal_request_v3 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  generativeqc_f12_focal_request_v2 base;
+  /** Optional Smooth DLPNO provider options (NULL disables Smooth DLPNO -> canonical focal). */
+  const generativeqc_f12_focal_smooth_dlpno_options_v1* smooth_dlpno;
+} generativeqc_f12_focal_request_v3;
+
+/** Smooth DLPNO execution provenance, effective ranks, and CUDA telemetry read from a focal
+ * diagnostic report (`generativeqc_f12_focal_report_v1`, #3621 §3b).
+ */
+typedef struct generativeqc_f12_focal_smooth_dlpno_report_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t used_smooth_dlpno;
+  uint32_t is_hybrid_f12_conventional_cc;
+  uint32_t is_pair_local_f12;
+  uint32_t used_local_delta_cv;
+  uint32_t pao_domain_active;
+  uint32_t mp2_pno_active;
+  uint32_t cc_pno_active;
+  uint32_t reserved;
+  /** Null-terminated executed Smooth F12/CC method identity (empty on canonical runs). */
+  char method_identity[64];
+  /** Null-terminated active low-order MP2/MP2-F12 model identity (empty on canonical runs). */
+  char low_order_model_identity[64];
+  double mean_pao_rank;
+  double mean_mp2_pno_rank;
+  double mean_pno_rank;
+  double mean_local_fit_rank;
+  double mean_local_cabs_rank;
+  uint64_t correlation_work;
+  uint64_t cuda_forward_batches;
+  uint64_t cuda_forward_kernels;
+  uint64_t cuda_reverse_batches;
+  uint64_t cuda_reverse_kernels;
+  uint64_t cuda_h2d_bytes;
+  uint64_t cuda_d2h_bytes;
+  uint64_t cuda_sync_count;
+  uint64_t cuda_peak_device_bytes;
+} generativeqc_f12_focal_smooth_dlpno_report_v1;
+
+/** @native-contract generativeqc_f12_focal_execute_v3
+ * @behavior Execute a canonical or Dual-Domain Smooth DLPNO layered RHF/UHF F12 focal-point
+ * transaction (energy-only or energy-plus-forces) on CPU or CUDA contexts with optional host/device
+ * memory budgets and caller-owned opaque diagnostic report (`out_report`) (#3621 §3b).
+ * @inputs Validated context, current-ABI v3 request (embedding v2/v1 base requests and optional
+ * `smooth_dlpno` options), v1 summary result buffer, optional component/force buffers, and optional
+ * `out_report` handle output.
+ * @outputs Atomically writes energies, diagnostics, per-stage executed backends, components,
+ * requested Cartesian forces (-dE/dR, Hartree/Bohr), and optional
+ * `generativeqc_f12_focal_report_v1` containing sanity-gate, stability, split-HF, frozen-core,
+ * (T+), and Smooth DLPNO provenance.
+ * @errors INVALID_ARGUMENT for NULL/inconsistent inputs, unknown flags, non-finite or inverted
+ * Smooth DLPNO windows, or unsupported combinations; ABI_MISMATCH for incompatible struct headers;
+ * NOT_IMPLEMENTED for CUDA context on CPU-only build.
+ * @lifetime Borrows all inputs and output buffers synchronously; caller owns `*out_report` and must
+ * release it with `generativeqc_f12_focal_report_destroy_v1`. Existing v1/v2 callers are
+ * unaffected.
+ * @execution Synchronous and serialized by the context lock. Zero Python execution.
+ * @units Energies are Hartree, forces are Hartree/Bohr, slater_beta is bohr^-1.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_execute_v3(
+    generativeqc_context* context, const generativeqc_f12_focal_request_v3* request,
+    generativeqc_f12_focal_result_v1* output, size_t component_capacity,
+    generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
+    double* component_forces, generativeqc_f12_focal_report_v1** out_report);
+
+/** Read Smooth DLPNO provenance, ranks, and CUDA telemetry from an opaque focal report (#3621 §3b).
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_smooth_dlpno_v1(
+    const generativeqc_f12_focal_report_v1* report,
+    generativeqc_f12_focal_smooth_dlpno_report_v1* out_smooth);
+
 #ifdef __cplusplus
 }
 #endif

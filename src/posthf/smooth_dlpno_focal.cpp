@@ -907,6 +907,9 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
     out.n_occ = lr.n_occ_full;
     out.n_occ_beta = 0;
     out.n_frozen_core = lr.n_frozen_core;
+    out.frozen_occupied_indices = lr.frozen_occupied_indices;
+    out.has_boundary_shell_gap = lr.has_boundary_shell_gap;
+    out.boundary_shell_gap_eh = lr.boundary_shell_gap_eh;
     out.n_obs_ao = lr.n_obs_ao;
     out.cabs_rank = lr.n_cabs;
     out.n_aux = lr.n_aux;
@@ -1701,8 +1704,22 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_impl(const SmoothDlpnoFocalReq
                    ? f12::F12FrozenCoreSelectionMethod::ShellCharacterPolicy
                    : f12::F12FrozenCoreSelectionMethod::EnergyOrderedPolicy)
             : f12::F12FrozenCoreSelectionMethod::NumericCount;
+    const bool allow_prefix_fallback =
+        srec.frozen_selection_method != f12::F12FrozenCoreSelectionMethod::ShellCharacterPolicy;
     srec.frozen_occupied_indices = ev.frozen_occupied_indices;
+    if (allow_prefix_fallback && srec.frozen_occupied_indices.empty() && ev.n_frozen_core > 0 &&
+        ev.n_occ > 0) {
+      const std::size_t n_frz_a = std::min(ev.n_frozen_core, ev.n_occ);
+      srec.frozen_occupied_indices.resize(n_frz_a);
+      for (std::size_t fi = 0; fi < n_frz_a; ++fi) srec.frozen_occupied_indices[fi] = fi;
+    }
     srec.frozen_occupied_indices_beta = ev.frozen_occupied_indices_beta;
+    if (allow_prefix_fallback && use_uhf && srec.frozen_occupied_indices_beta.empty() &&
+        ev.n_frozen_core > 0 && ev.n_occ_beta > 0) {
+      const std::size_t n_frz_b = std::min(ev.n_frozen_core, ev.n_occ_beta);
+      srec.frozen_occupied_indices_beta.resize(n_frz_b);
+      for (std::size_t fi = 0; fi < n_frz_b; ++fi) srec.frozen_occupied_indices_beta[fi] = fi;
+    }
     srec.has_boundary_shell_gap = ev.has_boundary_shell_gap;
     srec.boundary_shell_gap_eh = ev.boundary_shell_gap_eh;
     res.slot_stability_reports.push_back(std::move(srec));
