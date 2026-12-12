@@ -461,10 +461,9 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
                                       ? std::span<const posthf::BorrowedMOBlock>(borrowed_blocks)
                                       : std::span<const posthf::BorrowedMOBlock>{};
               return execution_.cuda_requested()
-                         ? mp2::conventional_force_cuda(*state.reference, *source, budget,
-                                                        mp2_threshold, 1e-10, options,
-                                                        execution_.device_id(), ovov, blocks,
-                                                        state.frozen_core)
+                         ? mp2::conventional_force_cuda(
+                               *state.reference, *source, budget, mp2_threshold, 1e-10, options,
+                               execution_.device_id(), ovov, blocks, state.frozen_core)
                          : mp2::conventional_force_cpu(*state.reference, *source, budget,
                                                        mp2_threshold, 1e-10, options, ovov, blocks,
                                                        state.frozen_core);

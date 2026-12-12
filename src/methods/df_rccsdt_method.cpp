@@ -193,9 +193,9 @@ class CpuDfRccsdtPrepared final : public PreparedCalculation {
       spin_ref.source_multiplicity = system_.multiplicity;
 
       scf::PreparedFockInteractionSourceView exact_source(exact_plan);
-      posthf::DensityFittedInteractionSource fitted(
-          exact_source, spin_ref, auxiliary_, threshold, budget, false, 0, compute_forces,
-          unrestricted_integral_backend());
+      posthf::DensityFittedInteractionSource fitted(exact_source, spin_ref, auxiliary_, threshold,
+                                                    budget, false, 0, compute_forces,
+                                                    unrestricted_integral_backend());
 
       cc::SolverOptions cc_opts;
       cc_opts.max_bytes = budget;
@@ -269,8 +269,7 @@ class CpuDfRccsdtPrepared final : public PreparedCalculation {
       if (solved.status == cc::SolveStatus::NumericalFailure)
         throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, solved.reason);
       if (!solved.converged())
-        throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED,
-                          "CPU DF-RCCSD(T) did not converge");
+        throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED, "CPU DF-RCCSD(T) did not converge");
       const auto triples = cc::triples::generated::evaluate(
           o, v, problem.ovvv.data(), problem.ovoo.data(), problem.ovov.data(), problem.fov.data(),
           solved.t1.data(), solved.t2.data(), eps_o.data(), eps_v.data(),
@@ -294,8 +293,8 @@ class CpuDfRccsdtPrepared final : public PreparedCalculation {
           std::min(problem.minimum_absolute_denominator, triples.minimum_absolute_denominator);
 
       if (compute_forces) {
-        auto force = cc::rccsdt_force_cpu(system_, exact_source, ref, problem, solved, eps_o,
-                                          eps_v, budget, cc_opts.denominator_threshold, &fitted);
+        auto force = cc::rccsdt_force_cpu(system_, exact_source, ref, problem, solved, eps_o, eps_v,
+                                          budget, cc_opts.denominator_threshold, &fitted);
         result.forces = std::move(force.forces);
         diagnostic.response_iterations = force.orbital_response.iterations;
         diagnostic.response_restarts = force.orbital_response.restarts;

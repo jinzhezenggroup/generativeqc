@@ -67,7 +67,9 @@ MOLECULES: dict[str, list[tuple[str, tuple[float, float, float]]]] = {
 HAS_SLURM_GPU = bool(os.environ.get("SLURM_JOB_ID"))
 
 
-def _pyscf_basis_dict(basis_name: str, atoms: list[tuple[str, tuple[float, float, float]]]) -> tuple[BasisSet, dict[str, Any]]:
+def _pyscf_basis_dict(
+    basis_name: str, atoms: list[tuple[str, tuple[float, float, float]]]
+) -> tuple[BasisSet, dict[str, Any]]:
     """Load GenerativeQC BasisSet and export an exact matching PySCF basis dict."""
     basis = snapshot_basis(basis_name)
     pyscf_dict: dict[str, Any] = {}
@@ -112,15 +114,25 @@ def _central_fd_forces(
     for a in range(natoms):
         for axis in range(3):
             plus = [
-                (sym, (xyz[0] + (step if i == a and axis == 0 else 0.0),
-                       xyz[1] + (step if i == a and axis == 1 else 0.0),
-                       xyz[2] + (step if i == a and axis == 2 else 0.0)))
+                (
+                    sym,
+                    (
+                        xyz[0] + (step if i == a and axis == 0 else 0.0),
+                        xyz[1] + (step if i == a and axis == 1 else 0.0),
+                        xyz[2] + (step if i == a and axis == 2 else 0.0),
+                    ),
+                )
                 for i, (sym, xyz) in enumerate(atoms)
             ]
             minus = [
-                (sym, (xyz[0] - (step if i == a and axis == 0 else 0.0),
-                       xyz[1] - (step if i == a and axis == 1 else 0.0),
-                       xyz[2] - (step if i == a and axis == 2 else 0.0)))
+                (
+                    sym,
+                    (
+                        xyz[0] - (step if i == a and axis == 0 else 0.0),
+                        xyz[1] - (step if i == a and axis == 1 else 0.0),
+                        xyz[2] - (step if i == a and axis == 2 else 0.0),
+                    ),
+                )
                 for i, (sym, xyz) in enumerate(atoms)
             ]
             e_plus = calc.singlepoint(plus, properties=("energy",)).energy
@@ -148,21 +160,33 @@ def _pyscf_ccsdt_fd_forces(
     def _energy(geom: list[tuple[str, tuple[float, float, float]]]) -> float:
         _, mol = _make_pyscf_mol(geom, basis_name)
         mf = scf.RHF(mol).set(conv_tol=1e-13, conv_tol_grad=1e-12).run()
-        mcc = cc.CCSD(mf, frozen=n_frozen).set(conv_tol=1e-13, conv_tol_normt=1e-11).run()
+        mcc = (
+            cc.CCSD(mf, frozen=n_frozen).set(conv_tol=1e-13, conv_tol_normt=1e-11).run()
+        )
         return float(mcc.e_tot + mcc.ccsd_t())
 
     for a in range(natoms):
         for axis in range(3):
             plus = [
-                (sym, (xyz[0] + (step if i == a and axis == 0 else 0.0),
-                       xyz[1] + (step if i == a and axis == 1 else 0.0),
-                       xyz[2] + (step if i == a and axis == 2 else 0.0)))
+                (
+                    sym,
+                    (
+                        xyz[0] + (step if i == a and axis == 0 else 0.0),
+                        xyz[1] + (step if i == a and axis == 1 else 0.0),
+                        xyz[2] + (step if i == a and axis == 2 else 0.0),
+                    ),
+                )
                 for i, (sym, xyz) in enumerate(atoms)
             ]
             minus = [
-                (sym, (xyz[0] - (step if i == a and axis == 0 else 0.0),
-                       xyz[1] - (step if i == a and axis == 1 else 0.0),
-                       xyz[2] - (step if i == a and axis == 2 else 0.0)))
+                (
+                    sym,
+                    (
+                        xyz[0] - (step if i == a and axis == 0 else 0.0),
+                        xyz[1] - (step if i == a and axis == 1 else 0.0),
+                        xyz[2] - (step if i == a and axis == 2 else 0.0),
+                    ),
+                )
                 for i, (sym, xyz) in enumerate(atoms)
             ]
             fd[a, axis] = -(_energy(plus) - _energy(minus)) / (2.0 * step)
@@ -230,7 +254,12 @@ def test_cpu_ri_mp2_frozen_core_matches_pyscf_and_fd(
     atoms = MOLECULES[mol_name]
     basis, mol = _make_pyscf_mol(atoms, basis_name)
     aux_basis, aux_dict = _pyscf_basis_dict(aux_name, atoms)
-    mf = scf.RHF(mol).density_fit(auxbasis=aux_dict).set(conv_tol=1e-13, conv_tol_grad=1e-10, max_cycle=200).run()
+    mf = (
+        scf.RHF(mol)
+        .density_fit(auxbasis=aux_dict)
+        .set(conv_tol=1e-13, conv_tol_grad=1e-10, max_cycle=200)
+        .run()
+    )
     assert mf.converged
     mmp = mp.MP2(mf, frozen=n_frozen).density_fit(auxbasis=aux_dict).run()
     calc = Calculator(
@@ -436,12 +465,19 @@ def test_noble_gas_auto_frozen_core_resolution_and_parity() -> None:
     assert noble_gas_frozen_core_orbitals(MOLECULES["co"]) == 2
     assert noble_gas_frozen_core_orbitals(MOLECULES["h2s"]) == 5
     assert noble_gas_frozen_core_orbitals(MOLECULES["clf"]) == 6
-    assert noble_gas_frozen_core_orbitals([("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))]) == 0
+    assert (
+        noble_gas_frozen_core_orbitals([("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))])
+        == 0
+    )
 
     atoms = MOLECULES["h2o"]
     for spec in (True, "auto", "noble_gas", "valence"):
-        calc_auto = Calculator(method="mp2", basis="sto-3g", device="cpu", frozen_core=spec)
-        calc_explicit = Calculator(method="mp2", basis="sto-3g", device="cpu", frozen_core=1)
+        calc_auto = Calculator(
+            method="mp2", basis="sto-3g", device="cpu", frozen_core=spec
+        )
+        calc_explicit = Calculator(
+            method="mp2", basis="sto-3g", device="cpu", frozen_core=1
+        )
         r_auto = calc_auto.singlepoint(atoms, properties=("energy", "forces"))
         r_exp = calc_explicit.singlepoint(atoms, properties=("energy", "forces"))
         assert r_auto.energy == pytest.approx(r_exp.energy, abs=1e-13)
@@ -451,9 +487,9 @@ def test_noble_gas_auto_frozen_core_resolution_and_parity() -> None:
 def test_frozen_core_zero_matches_default_all_electron() -> None:
     atoms = MOLECULES["h2o"]
     for method in ("mp2", "rccsd", "rccsd(t)"):
-        r0 = Calculator(method=method, basis="sto-3g", device="cpu", frozen_core=0).singlepoint(
-            atoms, properties=("energy", "forces")
-        )
+        r0 = Calculator(
+            method=method, basis="sto-3g", device="cpu", frozen_core=0
+        ).singlepoint(atoms, properties=("energy", "forces"))
         r_def = Calculator(method=method, basis="sto-3g", device="cpu").singlepoint(
             atoms, properties=("energy", "forces")
         )
@@ -465,7 +501,9 @@ def test_frozen_core_zero_matches_default_all_electron() -> None:
 @pytest.mark.parametrize("bad_frozen", (5, 6))
 def test_frozen_core_ge_nocc_fails_cleanly(method: str, bad_frozen: int) -> None:
     # H2O has 10 electrons -> n_occ = 5. frozen_core >= 5 must fail cleanly.
-    calc = Calculator(method=method, basis="sto-3g", device="cpu", frozen_core=bad_frozen)
+    calc = Calculator(
+        method=method, basis="sto-3g", device="cpu", frozen_core=bad_frozen
+    )
     with pytest.raises((ValueError, RuntimeError), match=r"frozen_core|occupied"):
         calc.singlepoint(MOLECULES["h2o"], properties=("energy",))
 
@@ -504,7 +542,9 @@ def test_cbs_frozen_core_energy_and_forces_cpu() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)")
+@pytest.mark.skipif(
+    not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)"
+)
 @pytest.mark.parametrize(
     "method,mol_name,basis_name,n_frozen",
     [
@@ -548,7 +588,9 @@ def test_canonical_frozen_core_cuda_matches_cpu_and_fd(
     np.testing.assert_allclose(gpu.forces, fd, atol=1e-7, rtol=0.0)
 
 
-@pytest.mark.skipif(not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)")
+@pytest.mark.skipif(
+    not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)"
+)
 @pytest.mark.parametrize(
     "mol_name,basis_name,aux_name,n_frozen",
     [
@@ -588,7 +630,9 @@ def test_cuda_df_rccsdt_frozen_core_matches_pyscf_and_fd(
     np.testing.assert_allclose(res.forces, fd, atol=1e-7, rtol=0.0)
 
 
-@pytest.mark.skipif(not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)")
+@pytest.mark.skipif(
+    not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)"
+)
 @pytest.mark.parametrize("df_mode", ("correlation_cuda", "full_cuda"))
 def test_cuda_df_mp2_frozen_core_energy_and_fd_forces(df_mode: str) -> None:
     atoms = MOLECULES["h2o"]
@@ -608,7 +652,12 @@ def test_cuda_df_mp2_frozen_core_energy_and_fd_forces(df_mode: str) -> None:
     res = calc.singlepoint(atoms, properties=("energy", "forces"))
     assert res.converged and res.forces is not None
     if df_mode == "full_cuda":
-        mf = scf.RHF(mol).density_fit(auxbasis=aux_dict).set(conv_tol=1e-13, conv_tol_grad=1e-10, max_cycle=200).run()
+        mf = (
+            scf.RHF(mol)
+            .density_fit(auxbasis=aux_dict)
+            .set(conv_tol=1e-13, conv_tol_grad=1e-10, max_cycle=200)
+            .run()
+        )
     else:
         mf = scf.RHF(mol).set(conv_tol=1e-13, conv_tol_grad=1e-10, max_cycle=200).run()
     assert mf.converged
@@ -618,7 +667,9 @@ def test_cuda_df_mp2_frozen_core_energy_and_fd_forces(df_mode: str) -> None:
     np.testing.assert_allclose(res.forces, fd, atol=1e-7, rtol=0.0)
 
 
-@pytest.mark.skipif(not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)")
+@pytest.mark.skipif(
+    not HAS_SLURM_GPU, reason="requires Slurm GPU allocation (SLURM_JOB_ID)"
+)
 def test_cuda_ri_mp2_frozen_core_energy_matches_cpu() -> None:
     atoms = MOLECULES["h2s"]
     cpu = Calculator(

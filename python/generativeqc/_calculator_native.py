@@ -72,7 +72,9 @@ def _atom_atomic_number(atom: typing.Any) -> int:
     raise TypeError(f"unsupported atom entry for frozen_core resolution: {atom!r}")
 
 
-def _noble_gas_core_orbitals_for_atom(atomic_number: int, ecp_core_electrons: int = 0) -> int:
+def _noble_gas_core_orbitals_for_atom(
+    atomic_number: int, ecp_core_electrons: int = 0
+) -> int:
     """Return standard noble-gas frozen-core spatial orbital count for one atom.
 
     Follows the periodic noble-gas shells:
@@ -96,12 +98,16 @@ def _noble_gas_core_orbitals_for_atom(atomic_number: int, ecp_core_electrons: in
     elif atomic_number <= 118:
         total = 43
     else:
-        raise ValueError(f"unsupported atomic number for automatic frozen_core: {atomic_number}")
+        raise ValueError(
+            f"unsupported atomic number for automatic frozen_core: {atomic_number}"
+        )
     ecp_pairs = max(0, int(ecp_core_electrons) // 2)
     return max(0, total - ecp_pairs)
 
 
-def noble_gas_frozen_core_orbitals(atoms: typing.Sequence[typing.Any], basis: typing.Any = None) -> int:
+def noble_gas_frozen_core_orbitals(
+    atoms: typing.Sequence[typing.Any], basis: typing.Any = None
+) -> int:
     """Compute the automatic noble-gas frozen-core spatial orbital count for a molecule."""
     by_element = getattr(basis, "by_element", None)
     total = 0
@@ -121,7 +127,11 @@ def normalize_frozen_core_option(
 
     Returns ``(explicit_count, auto_noble_gas)``.
     """
-    if type(ccsd_frozen_core) is not int or ccsd_frozen_core < 0 or ccsd_frozen_core >= 2**32:
+    if (
+        type(ccsd_frozen_core) is not int
+        or ccsd_frozen_core < 0
+        or ccsd_frozen_core >= 2**32
+    ):
         raise ValueError("ccsd_frozen_core must be a non-negative uint32 integer")
     if frozen_core is not None and ccsd_frozen_core != 0:
         raise ValueError("specify either frozen_core or ccsd_frozen_core, not both")

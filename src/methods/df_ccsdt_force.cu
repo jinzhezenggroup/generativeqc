@@ -335,7 +335,8 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     bar_c.resize(nn);
     for (std::size_t occupied = 0; occupied < o; ++occupied)
       for (std::size_t partner = 0; partner < o; ++partner)
-        bar_f[(n_frz + occupied) * n + (n_frz + partner)] = state.df_mp2.foo[occupied * o + partner];
+        bar_f[(n_frz + occupied) * n + (n_frz + partner)] =
+            state.df_mp2.foo[occupied * o + partner];
     for (std::size_t virtual_orbital = 0; virtual_orbital < v; ++virtual_orbital)
       for (std::size_t partner = 0; partner < v; ++partner)
         bar_f[(o_full + virtual_orbital) * n + o_full + partner] =

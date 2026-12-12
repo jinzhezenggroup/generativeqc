@@ -18,8 +18,8 @@
 
 namespace generativeqc::mp2 {
 namespace {
-void validate_reference(const hf::PhysicalReference& ref, double threshold,
-                        unsigned requested_tile, std::size_t frozen_core) {
+void validate_reference(const hf::PhysicalReference& ref, double threshold, unsigned requested_tile,
+                        std::size_t frozen_core) {
   if (!ref.nocc || frozen_core >= ref.nocc || ref.nocc >= ref.nbf ||
       ref.orbital_energies.size() != ref.nbf || !std::isfinite(threshold) || threshold <= 0 ||
       !requested_tile)

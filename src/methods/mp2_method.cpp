@@ -444,10 +444,9 @@ class Mp2Prepared final : public PreparedCalculation,
                      ? mp2::density_fitted_energy(ref, *raw_source, correlation_budget, threshold_,
                                                   options_.density_fitting_relative_threshold, 8,
                                                   fitted_cuda_, context_.device_id, frozen_core_)
-                     : mp2::conventional_energy(ref, *conventional_source,
-                                                correlation_budget - cache.bytes, threshold_, 8,
-                                                cuda, context_.device_id, cache.blocks[0],
-                                                frozen_core_);
+                     : mp2::conventional_energy(
+                           ref, *conventional_source, correlation_budget - cache.bytes, threshold_,
+                           8, cuda, context_.device_id, cache.blocks[0], frozen_core_);
         };
         auto energy = [&] {
           try {
@@ -535,14 +534,13 @@ class Mp2Prepared final : public PreparedCalculation,
           runtime::df_progress::Scope::number("mp2_force_mo_cache_bytes", 0);
           response_options.max_workspace_bytes = correlation_budget;
           return density_fitted_
-                     ? mp2::density_fitted_force_cpu(
-                           ref, *raw_source, correlation_budget, threshold_,
-                           options_.density_fitting_relative_threshold, 1e-10, response_options,
-                           frozen_core_)
-                     : (cuda ? mp2::conventional_force_cuda(ref, *conventional_source,
-                                                            correlation_budget, threshold_, 1e-10,
-                                                            response_options, context_.device_id,
-                                                            {}, {}, frozen_core_)
+                     ? mp2::density_fitted_force_cpu(ref, *raw_source, correlation_budget,
+                                                     threshold_,
+                                                     options_.density_fitting_relative_threshold,
+                                                     1e-10, response_options, frozen_core_)
+                     : (cuda ? mp2::conventional_force_cuda(
+                                   ref, *conventional_source, correlation_budget, threshold_, 1e-10,
+                                   response_options, context_.device_id, {}, {}, frozen_core_)
                              : mp2::conventional_force_cpu(ref, *conventional_source,
                                                            correlation_budget, threshold_, 1e-10,
                                                            response_options, {}, {}, frozen_core_));

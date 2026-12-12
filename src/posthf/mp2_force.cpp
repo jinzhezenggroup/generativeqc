@@ -54,10 +54,10 @@ EnergyAdjoint energy_adjoint(const hf::PhysicalReference& reference,
   const auto virtuals = range(no, n);
   const auto active_size = posthf::checked_mul(square(no_active), square(nv));
   const auto full_size = posthf::checked_mul(square(no), square(nv));
-  const auto owned = cached_ovov.empty() ? provider.get({active_occupied, virtuals, active_occupied,
-                                                         virtuals},
-                                                        cuda, device_id)
-                                         : std::vector<double>{};
+  const auto owned =
+      cached_ovov.empty()
+          ? provider.get({active_occupied, virtuals, active_occupied, virtuals}, cuda, device_id)
+          : std::vector<double>{};
   const auto raw = cached_ovov.empty() ? std::span<const double>(owned) : cached_ovov;
   bool active_layout = false;
   if (raw.size() == active_size) {

@@ -206,8 +206,7 @@ cc::Problem build_problem(
     for (std::size_t a = 0; a < v; ++a) p.fov[i * v + a] = fmo[(frozen_core + i) * n + o_full + a];
   }
   for (std::size_t a = 0; a < v; ++a)
-    for (std::size_t b = 0; b < v; ++b)
-      p.fvv[a * v + b] = fmo[(o_full + a) * n + o_full + b];
+    for (std::size_t b = 0; b < v; ++b) p.fvv[a * v + b] = fmo[(o_full + a) * n + o_full + b];
 
   std::vector<double> active_orbital_energies;
   active_orbital_energies.reserve(o + v);
@@ -243,10 +242,10 @@ cc::Problem build_problem(
     // The DF builder already charges the caller's original orbital/auxiliary
     // systems. No compatibility RawSource or duplicate AO expansion is needed.
     const auto caller_bytes = posthf::checked_mul(caller_elements, sizeof(double));
-    auto fitted = cc::build_df_source_cuda(
-        system, *correlation_auxiliary, ref, options.max_bytes, 1e-10, device, caller_bytes,
-        retained_df_response != nullptr, correlation_policy, df_mp2_mode, shared_reference,
-        frozen_core);
+    auto fitted =
+        cc::build_df_source_cuda(system, *correlation_auxiliary, ref, options.max_bytes, 1e-10,
+                                 device, caller_bytes, retained_df_response != nullptr,
+                                 correlation_policy, df_mp2_mode, shared_reference, frozen_core);
     attach_df_source(p, std::move(fitted), provider_work, provider_metrics);
     if (retained_df_response) {
       p.reference_retained_bytes = posthf::checked_add(

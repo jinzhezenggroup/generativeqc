@@ -522,12 +522,12 @@ static RccsdtForcePlan plan_relaxed_rccsd_force_cpu(const core::System& system,
                                                generated::parameter_ovoo_arena_elements(o, v),
                                                generated::parameter_oooo_arena_elements(o, v),
                                                generated::parameter_vvvv_arena_elements(o, v)}));
-  const auto before_raw = sum({plan.retained_input_bytes, triples_retained, bytes(amplitudes),
-                               full_parameter_retained});
-  const auto embed_peak =
-      n_frz ? sum({plan.retained_input_bytes, triples_retained, bytes(amplitudes),
-                   active_parameter_retained, full_parameter_retained})
-            : 0;
+  const auto before_raw = sum(
+      {plan.retained_input_bytes, triples_retained, bytes(amplitudes), full_parameter_retained});
+  const auto embed_peak = n_frz
+                              ? sum({plan.retained_input_bytes, triples_retained, bytes(amplitudes),
+                                     active_parameter_retained, full_parameter_retained})
+                              : 0;
   plan.parameter_phase_bytes =
       std::max(sum({plan.retained_input_bytes, triples_retained, bytes(amplitudes),
                     active_parameter_retained, fock_retained, parameter_arena}),
@@ -822,8 +822,8 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
     raw_df.density = raw.density;
     raw_df.rotation = raw.rotation;
     const auto all = range(n);
-    raw_df.g = fitted_correlation_source->factor_block(
-        {{all, all, all, all}, {0, 0, 0, 0}}, false, 0, max_bytes, nullptr);
+    raw_df.g = fitted_correlation_source->factor_block({{all, all, all, all}, {0, 0, 0, 0}}, false,
+                                                       0, max_bytes, nullptr);
     if (raw_df.g.size() != fourth(n))
       throw std::runtime_error("CPU DF-RCCSD(T) full MO ERI shape mismatch");
     ParameterWeights eri_only;

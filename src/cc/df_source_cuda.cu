@@ -98,7 +98,8 @@ __global__ void slice_active_bmo_kernel(const double* full_bmo, double* active_b
   }
 }
 
-// Scatter active-orbital cotangent (n_act, n_act, q) into zero-initialized full (n, n, q) MO tensor.
+// Scatter active-orbital cotangent (n_act, n_act, q) into zero-initialized full (n, n, q) MO
+// tensor.
 __global__ void scatter_active_bar_bmo_kernel(const double* active_bar, double* full_bar,
                                               std::size_t n, std::size_t frozen, std::size_t n_act,
                                               std::size_t q) {
@@ -126,14 +127,11 @@ class DFSourceState {
   std::mutex response_mutex;
 };
 
-DFSourceResult build_df_source_cuda(const core::System& orbital, const core::System& auxiliary,
-                                    const hf::PhysicalReference& ref, std::size_t budget,
-                                    double relative_threshold, int device, std::size_t caller_bytes,
-                                    bool retain_response_state,
-                                    const scf::cuda_execution::CudaDfSourcePolicy* policy,
-                                    bool factors_only,
-                                    std::shared_ptr<hf::DFReference> shared_reference,
-                                    std::size_t frozen_core) {
+DFSourceResult build_df_source_cuda(
+    const core::System& orbital, const core::System& auxiliary, const hf::PhysicalReference& ref,
+    std::size_t budget, double relative_threshold, int device, std::size_t caller_bytes,
+    bool retain_response_state, const scf::cuda_execution::CudaDfSourcePolicy* policy,
+    bool factors_only, std::shared_ptr<hf::DFReference> shared_reference, std::size_t frozen_core) {
   runtime::df_progress::Scope trace("df_correlation_source");
   runtime::df_progress::Scope::number("factors_only", factors_only ? 1 : 0);
   const auto started = Clock::now();
@@ -210,9 +208,8 @@ DFSourceResult build_df_source_cuda(const core::System& orbital, const core::Sys
     result.metric_absolute_threshold = retained_diagnostic.absolute_threshold;
     result.metric_condition_number = retained_diagnostic.condition_number;
     result.numeric_capacity_bytes = checked_add(external, execution_payload);
-    result.device_capacity_bytes =
-        std::max({full_layout.transform_bytes, packing_bytes,
-                  blocks_bytes - result.host_output_bytes});
+    result.device_capacity_bytes = std::max(
+        {full_layout.transform_bytes, packing_bytes, blocks_bytes - result.host_output_bytes});
     admit(result.numeric_capacity_bytes, budget);
     result.source_seconds = elapsed(stage);
   } else {
@@ -285,9 +282,8 @@ DFSourceResult build_df_source_cuda(const core::System& orbital, const core::Sys
     admit(execution_peak, budget);
     result.numeric_capacity_bytes =
         std::max({construction_peak, source_peak, setup_bound, execution_peak});
-    const auto device_payload =
-        std::max({full_layout.transform_bytes, packing_bytes,
-                  blocks_bytes - result.host_output_bytes});
+    const auto device_payload = std::max(
+        {full_layout.transform_bytes, packing_bytes, blocks_bytes - result.host_output_bytes});
     result.device_capacity_bytes =
         std::max({construction.device_bytes, source_device, diag.peak_device_bytes,
                   checked_add(diag.device_resident_bytes, device_payload)});
@@ -381,8 +377,8 @@ DFSourceResult build_df_source_cuda(const core::System& orbital, const core::Sys
     // Compact active orbitals [frozen_core, n) into (n_act, n_act, q) before
     // factor packing so Boo/Bov/Bvv and all retained CC blocks live strictly on (o_act, v).
     runtime::OwnedCudaBuffer<double> active_bmo(device, layout.source_values, stream);
-    const auto grid = static_cast<unsigned>(
-        std::min<std::size_t>((layout.source_values + 255) / 256, 65535));
+    const auto grid =
+        static_cast<unsigned>(std::min<std::size_t>((layout.source_values + 255) / 256, 65535));
     slice_active_bmo_kernel<<<grid, 256, 0, stream>>>(bmo.get(), active_bmo.get(), n, frozen_core,
                                                       n_act, q);
     runtime::cuda_resource_check(cudaGetLastError());
@@ -783,8 +779,8 @@ DFSourceResponseDiagnostic pullback_df_source_cuda(std::shared_ptr<DFSourceState
     bar_bmo_full = full_bar_bmo;
   }
   result.transform = posthf::pullback_df_mo_source_cuda(
-      {n, q, source->coefficients.get(), plan.inverse_square_roots, bar_bmo_full},
-      plan.device_id, stream,
+      {n, q, source->coefficients.get(), plan.inverse_square_roots, bar_bmo_full}, plan.device_id,
+      stream,
       [&](std::size_t mu, double* row, cudaStream_t source_stream) {
         std::string detail;
         const auto status = scf::generate_cuda_density_fitting_raw_tile(
