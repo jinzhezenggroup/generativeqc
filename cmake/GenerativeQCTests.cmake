@@ -380,6 +380,32 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_audit_calibration.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_audit_calibration_tests PROPERTIES TIMEOUT 900)
   endif()
+  # Schedule the longest native CTest binaries first so parallel CI runners
+  # avoid straggler tails without altering any test coverage or assertions.
+  foreach(_cost_entry IN ITEMS
+      "generativeqc_smooth_dlpno_sparse_tests:490"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:365"
+      "generativeqc_smooth_dlpno_phase4_uhf_tests:225"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:215"
+      "generativeqc_f12_3203_3204_tests:160"
+      "generativeqc_smooth_dlpno_phase1_tests:155"
+      "generativeqc_smooth_dlpno_local_f12_uhf_tests:125"
+      "generativeqc_smooth_dlpno_phase3_tests:95"
+      "generativeqc_smooth_dlpno_audit_calibration_tests:85"
+      "generativeqc_f12_3588_part3_track_d_tests:70"
+      "generativeqc_f12_3529_tests:63"
+      "generativeqc_smooth_dlpno_audit_crossings_tests:47"
+      "generativeqc_smooth_dlpno_phase4_focal_tests:42"
+      "generativeqc_f12_3588_part6_sec43_forces_tests:40"
+      "generativeqc_smooth_dlpno_3621_m1b_tests:36"
+      "generativeqc_smooth_dlpno_phase2_tests:35")
+    string(REPLACE ":" ";" _cost_pair "${_cost_entry}")
+    list(GET _cost_pair 0 _cost_test)
+    list(GET _cost_pair 1 _cost_value)
+    if(TEST ${_cost_test})
+      set_tests_properties(${_cost_test} PROPERTIES COST ${_cost_value})
+    endif()
+  endforeach()
   if(GENERATIVEQC_ENABLE_CUDA)
     if(GENERATIVEQC_CUDA_PROVIDER STREQUAL "nvidia")
       # Both FTZ modes must preserve the incumbent FP64 admission decisions.
