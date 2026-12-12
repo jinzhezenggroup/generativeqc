@@ -140,7 +140,7 @@ int generativeqc_posthf_df_read_v1(void* pointer, int kind, const size_t* b, con
     const generativeqc::runtime::CudaDeviceScope device_scope(p.device);
     if (kind == 3) {
       if (b[0] > p.naux || n[0] > p.naux - b[0] || b[1] > p.naux || n[1] > p.naux - b[1] ||
-          n[0] && n[1] > SIZE_MAX / n[0] || n[0] * n[1] != elements)
+          (n[0] && n[1] > SIZE_MAX / n[0]) || n[0] * n[1] != elements)
         throw std::invalid_argument("invalid DF metric tile");
       for (size_t i = 0; i < n[0]; ++i)
         std::copy_n(p.metric.data() + (b[0] + i) * p.naux + b[1], n[1], out + i * n[1]);

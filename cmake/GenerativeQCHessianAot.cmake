@@ -222,6 +222,18 @@ function(generativeqc_add_hessian_aot target inventory)
     "${PROJECT_SOURCE_DIR}/src/integrals/cuda_df_nuclear_response.cu"
     "${PROJECT_SOURCE_DIR}/src/integrals/cuda_ecp_nuclear_response.cu"
     "${PROJECT_SOURCE_DIR}/src/response/cuda_gmres.cu")
+  if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE
+     AND NOT CMAKE_SCRIPT_MODE_FILE
+     AND NOT GENERATIVEQC_CUDA_PROVIDER STREQUAL "cumetal")
+    # Pure host-only orchestration files (zero __global__/__device__ kernels):
+    # compile with host CXX rather than nvcc.
+    set_source_files_properties(
+      "${PROJECT_SOURCE_DIR}/src/dft/cuda_ks_one_electron_response.cu"
+      "${PROJECT_SOURCE_DIR}/src/dft/cuda_ks_wb97mv_df_nuclear.cu"
+      "${PROJECT_SOURCE_DIR}/src/dft/cuda_ks_wb97mv_df_response.cu"
+      "${PROJECT_SOURCE_DIR}/src/dft/cuda_ks_wb97mv_nuclear_jk.cu"
+      PROPERTIES LANGUAGE CXX)
+  endif()
   generativeqc_set_cuda_compile_pool(${target} "${_generativeqc_aot_compile_pool}")
   # A standalone Hessian build must generate its dispersion headers without
   # relying on the core library's independent consumers to build them first.
@@ -233,7 +245,8 @@ function(generativeqc_add_hessian_aot target inventory)
   target_compile_features(${target} PUBLIC cxx_std_20)
   target_include_directories(${target} PUBLIC "${PROJECT_SOURCE_DIR}/src"
     PRIVATE "${PROJECT_SOURCE_DIR}/include")
-  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    ${GENERATIVEQC_CUDA_TOOLKIT_INCLUDE_DIRS})
   if(GENERATIVEQC_PYTHON_WHEEL)
     # The final wheel binaries resolve CUDA imports; a static leaf archive
     # only needs the compiler headers and the wheel's link interface.
