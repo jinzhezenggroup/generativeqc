@@ -98,9 +98,13 @@ def test_cuda_presets_follow_ninja_parallelism() -> None:
 def test_release_presets_are_architecture_neutral_and_auto_tuned() -> None:
     presets = json.loads((ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
     configured = {preset["name"]: preset for preset in presets["configurePresets"]}
-    expected = {"cuda-dev-fast", "cuda-release", "cuda-release-cli"}
+    expected = {"cpu-dev", "cuda-dev-fast", "cuda-release", "cuda-release-cli"}
     assert set(configured) == expected
     assert {preset["name"] for preset in presets["buildPresets"]} == expected
+    assert configured["cpu-dev"]["cacheVariables"]["GENERATIVEQC_ENABLE_CUDA"] == "OFF"
+    assert (
+        configured["cpu-dev"]["cacheVariables"]["GENERATIVEQC_ENABLE_CXX_PCH"] == "ON"
+    )
     assert (
         configured["cuda-release"]["cacheVariables"]["GENERATIVEQC_AOT_PROFILE"]
         == "auto"
