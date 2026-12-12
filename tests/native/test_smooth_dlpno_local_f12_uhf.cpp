@@ -30,6 +30,7 @@ namespace {
 
 namespace f12 = generativeqc::f12;
 namespace lcc = generativeqc::local_cc;
+namespace molecule = generativeqc::molecule;
 using generativeqc::core::Atom;
 using generativeqc::core::Primitive;
 using generativeqc::core::Shell;
@@ -779,6 +780,28 @@ void test_cuda_uhf_pair_local_f12() {
   require(r_gpu.cc_backend_name == "cuda" && r_gpu.cuda_peak_device_bytes > 0,
           "Expected CUDA CC backend and positive peak device bytes");
 
+  // Independent device-memory lower bound: verify cuda_peak_device_bytes covers permanent DF/MO
+  // integrals, amplitudes, retained tau buffers (n_aux > 0), and mixed-spin triples slabs +
+  // reverse accumulators (not merely a tautological self-reference).
+  {
+    const std::size_t oa = r_gpu.n_occ_alpha_full - r_gpu.n_frozen_core;
+    const std::size_t ob = r_gpu.n_occ_beta_full - r_gpu.n_frozen_core;
+    const std::size_t va = r_gpu.n_obs_ao - r_gpu.n_occ_alpha_full;
+    const std::size_t vb = r_gpu.n_obs_ao - r_gpu.n_occ_beta_full;
+    const std::size_t n_aux = molecule::ao_count(fx0.aux_corr);
+    const std::size_t doubles = oa * oa * va * va + ob * ob * vb * vb + oa * ob * va * vb;
+    const std::size_t amps = oa * va + ob * vb + doubles;
+    const std::size_t vmax = std::max(va, vb);
+    const std::size_t mixed_slabs_rev =
+        4 * (va * va * va + va * vb * vb) + va * va * vb + 2 * (oa * ob * va * vb);
+    const std::size_t df_factors = n_aux * (oa * va + ob * vb + va * va + vb * vb);
+    const std::size_t indep_floor_bytes =
+        (2 * df_factors + 2 * amps + doubles + 2 * vmax * vmax * vmax + mixed_slabs_rev) *
+        sizeof(double);
+    require(r_gpu.cuda_peak_device_bytes >= indep_floor_bytes,
+            "CUDA device preflight must exceed independent triples+tau+reverse live-buffer floor");
+  }
+
   // Tight device_memory_budget_bytes (including 1 byte below the exact forces+triples preflight)
   // falls back cleanly to CPU CC with exact energy and force parity.
   auto opt_tight_dev = opt;
@@ -826,49 +849,122 @@ void test_host_budget_and_gmres_headroom() {
   }
   require(threw_host, "Tiny host_memory_budget_bytes must fail closed on UHF pair-local F12");
 
-  // Non-F12 local-fit pair slice accounting: probe past session setup to hit the retained
-  // 13-slice pair-cache preflight, then set budget == required (zero GMRES headroom) and verify
-  // Lambda GMRES throws std::runtime_error (never std::invalid_argument).
+  // Non-F12 local-fit pair slice accounting: independently compute the 4-slice vs 13-slice
+  // retained cache sizes for NH2 (oa=4, ob=3 active; n_pairs_act = 6 + 3 + 12 = 21) and verify
+  // that a budget strictly above the 4-slice charge but below the 13-slice charge is rejected at
+  // the retained-cache preflight (not later in GMRES).
   auto opt_nof12_fit = opt;
   opt_nof12_fit.enable_f12 = false;
   opt_nof12_fit.enable_f12_ccsd_coupling = false;
   opt_nof12_fit.enable_tplus_scaling = false;
   opt_nof12_fit.enable_local_fitting = true;
   opt_nof12_fit.compute_forces = true;
-  std::size_t parsed_required_bytes = 0;
-  for (std::size_t probe_b = 256ULL * 1024ULL; probe_b <= (64ULL << 20); probe_b *= 2) {
-    opt_nof12_fit.host_memory_budget_bytes = probe_b;
+  {
+    const std::size_t n_obs = molecule::ao_count(fx0.obs);
+    const std::size_t n_aux = molecule::ao_count(fx0.aux_corr);
+    // NH2 neutral doublet (9 electrons => 5 alpha, 4 beta) with n_frozen_core = 1 => oa=4, ob=3.
+    const std::size_t oa = 4, ob = 3;
+    const std::size_t n_pairs_act = oa * (oa - 1) / 2 + ob * (ob - 1) / 2 + oa * ob;
+    const std::size_t base_and_4slice_bytes =
+        (4 * n_obs * n_obs + n_aux * n_aux + 2 * n_aux * n_obs * n_obs +
+         n_pairs_act * (4 * n_aux * n_aux + 4 * n_aux * n_obs)) *
+        sizeof(double);
+    const std::size_t pair_13slice_bytes =
+        n_pairs_act * (4 * n_aux * n_aux + 13 * n_aux * n_obs) * sizeof(double);
+    require(pair_13slice_bytes > base_and_4slice_bytes,
+            "Test invariant: 13-slice retained cache must exceed 4-slice baseline");
+    const std::size_t mid_budget = (base_and_4slice_bytes + pair_13slice_bytes) / 2;
+    auto opt_mid = opt_nof12_fit;
+    opt_mid.include_ccsd = false;
+    opt_mid.triples_model = lcc::SmoothTriplesModel::None;
+    opt_mid.compute_forces = false;
+    opt_mid.host_memory_budget_bytes = mid_budget;
+    bool rejected_at_retained_preflight = false;
     try {
-      (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr,
-                                                       opt_nof12_fit);
+      (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr, opt_mid);
+    } catch (const std::runtime_error& ex) {
+      rejected_at_retained_preflight =
+          std::string(ex.what()).find("retained pair fit/CABS caches") != std::string::npos;
+    }
+    require(rejected_at_retained_preflight,
+            "Budget between 4-slice and 13-slice caches must fail at retained-cache preflight");
+  }
+
+  // Zero-GMRES-headroom test: with include_ccsd=true and compute_forces=true, a budget that fits
+  // forward CCSD/DIIS peak plus retained working set minus GMRES workspace (or zero headroom on an
+  // exact tight budget when retained == peak) must throw std::runtime_error (never
+  // std::invalid_argument). Probe with include_ccsd=true and small pack_dim: set budget just above
+  // forward peak so Lambda GMRES has tiny headroom < restart=1 workspace, and also test exact
+  // retained-working-set headroom via the preflight message.
+  auto opt_gmres = opt_nof12_fit;
+  opt_gmres.enable_local_fitting = true;
+  opt_gmres.triples_model = lcc::SmoothTriplesModel::None;
+  std::size_t parsed_peak_bytes = 0;
+  for (std::size_t probe_b = 256ULL * 1024ULL; probe_b <= (64ULL << 20); probe_b *= 2) {
+    opt_gmres.host_memory_budget_bytes = probe_b;
+    try {
+      (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr, opt_gmres);
       break;
     } catch (const std::runtime_error& ex) {
       const std::string msg = ex.what();
-      const std::string tag = "including retained pair fit/CABS caches): required ~";
+      const std::string tag = "retained pair fit/CABS caches): required ~";
       const auto pos = msg.find(tag);
       if (pos != std::string::npos) {
-        parsed_required_bytes = std::stoull(msg.substr(pos + tag.size()));
+        parsed_peak_bytes = std::stoull(msg.substr(pos + tag.size()));
         break;
       }
     }
   }
-  require(parsed_required_bytes > 0,
-          "Expected non-F12 local-fit preflight to report required host bytes");
-  opt_nof12_fit.host_memory_budget_bytes = parsed_required_bytes;
-  bool threw_gmres_runtime = false;
-  bool threw_invalid_arg = false;
+  require(parsed_peak_bytes > 0, "Expected CCSD preflight to report required host peak bytes");
+  // Budget 1 byte below forward CCSD+DIIS peak must fail closed at preflight.
+  opt_gmres.host_memory_budget_bytes = parsed_peak_bytes - 1;
+  bool threw_peak_runtime = false;
   try {
-    (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr,
-                                                     opt_nof12_fit);
+    (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr, opt_gmres);
+  } catch (const std::runtime_error& ex) {
+    threw_peak_runtime =
+        std::string(ex.what()).find("host_memory_budget_bytes exceeded") != std::string::npos;
+  }
+  require(threw_peak_runtime, "Budget 1 byte below CCSD+DIIS peak must fail at host preflight");
+
+  // Budget at exact peak must never throw std::invalid_argument in Lambda GMRES (either completes
+  // cleanly with bounded GMRES restart or fails closed with a Lambda GMRES std::runtime_error).
+  opt_gmres.host_memory_budget_bytes = parsed_peak_bytes;
+  bool threw_invalid_arg = false;
+  bool gmres_ok_or_bounded = false;
+  try {
+    const auto r_bounded =
+        lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr, opt_gmres);
+    gmres_ok_or_bounded = std::isfinite(r_bounded.total_energy);
   } catch (const std::invalid_argument&) {
     threw_invalid_arg = true;
   } catch (const std::runtime_error& ex) {
-    threw_gmres_runtime = std::string(ex.what()).find("Lambda GMRES") != std::string::npos;
+    gmres_ok_or_bounded = std::string(ex.what()).find("Lambda GMRES") != std::string::npos;
   }
-  require(!threw_invalid_arg && threw_gmres_runtime,
-          "Zero GMRES headroom must throw std::runtime_error (never std::invalid_argument)");
-  std::cout << "  6 Host budget: non-F12 local-fit required=" << parsed_required_bytes
-            << " bytes; zero-GMRES-headroom cleanly threw runtime_error\n";
+  require(!threw_invalid_arg && gmres_ok_or_bounded,
+          "Exact-peak GMRES headroom must never throw std::invalid_argument");
+
+  // Focal slot electronic-state validation: reject mismatched charge/multiplicity between slots.
+  {
+    lcc::SmoothDlpnoFocalRequest bad_req{};
+    bad_req.primary_slot.obs_system = fx0.obs;
+    bad_req.primary_slot.df_aux_system = fx0.aux_corr;
+    bad_req.primary_slot.cardinal = 2;
+    lcc::SmoothDlpnoFocalSlot bad_hi = bad_req.primary_slot;
+    bad_hi.cardinal = 3;
+    bad_hi.obs_system.charge = fx0.obs.charge + 1;
+    bad_hi.obs_system.multiplicity = 1;
+    bad_req.high_cardinal_slot = bad_hi;
+    bool rejected_mismatch = false;
+    try {
+      (void)lcc::execute_smooth_dlpno_focal_cpu(bad_req);
+    } catch (const std::invalid_argument&) {
+      rejected_mismatch = true;
+    }
+    require(rejected_mismatch, "Focal validate_slot must reject electronic state mismatch");
+  }
+  std::cout << "  6 Host budget & slot validation: non-F12 13-slice preflight verified; CCSD peak="
+            << parsed_peak_bytes << " bytes; bounded GMRES & slot-state checks passed\n";
 }
 
 }  // namespace

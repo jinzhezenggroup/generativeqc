@@ -385,9 +385,32 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
   scf_opts.scf_max_iterations = options.scf_max_iterations;
   scf_opts.check_internal_stability = options.enforce_internal_stability;
   scf_opts.follow_instability = options.enforce_internal_stability;
+  std::vector<double> zero_beta_density;
   if (!options.initial_density_alpha.empty() && !options.initial_density_beta.empty()) {
     scf_opts.initial_density_alpha = &options.initial_density_alpha;
     scf_opts.initial_density_beta = &options.initial_density_beta;
+  } else if (!options.initial_density_alpha.empty() && options.initial_density_beta.empty()) {
+    int n_elec = obs_system.electron_count;
+    if (n_elec <= 0) {
+      int z_sum = 0;
+      for (const auto& a : obs_system.atoms) z_sum += (a.atomic_number - a.ecp_core);
+      n_elec = z_sum - obs_system.charge;
+    }
+    const int n_unpaired = static_cast<int>(obs_system.multiplicity) - 1;
+    if (n_elec == n_unpaired) {
+      // Zero-beta UHF state (e.g. triplet H2): preserve the alpha-only caller seed with a zero
+      // beta density matrix instead of silently dropping it.
+      zero_beta_density.assign(options.initial_density_alpha.size(), 0.0);
+      scf_opts.initial_density_alpha = &options.initial_density_alpha;
+      scf_opts.initial_density_beta = &zero_beta_density;
+    } else {
+      throw std::invalid_argument(
+          "DF-UHF initial_density_alpha supplied without initial_density_beta for nonzero beta "
+          "occupation");
+    }
+  } else if (options.initial_density_alpha.empty() && !options.initial_density_beta.empty()) {
+    throw std::invalid_argument(
+        "DF-UHF initial_density_beta supplied without initial_density_alpha");
   }
   scf_opts.stability = options.stability_options;
   scf_opts.stability.linalg_plan = options.linalg_plan;

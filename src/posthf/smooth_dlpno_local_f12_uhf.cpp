@@ -1596,9 +1596,11 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
   const std::size_t oa = active_occ_a.size();
   const std::size_t ob = active_occ_b.size();
   std::size_t estimated_live_host_bytes = 0;
+  std::size_t estimated_peak_host_bytes = 0;
   {
-    // Charge molecular panels + retained per-pair local-fit / local-CABS caches + amplitudes
-    // against `host_memory_budget_bytes` before allocating pair caches (#3621 §2c).
+    // Charge molecular panels + dense MP2/UccsdIntegrals working set + retained per-pair
+    // local-fit / local-CABS caches + amplitudes (and forward CCSD DIIS peak) against
+    // `host_memory_budget_bytes` before allocation (#3621 §2c).
     auto checked_mul = [](std::size_t a, std::size_t b) -> std::size_t {
       if (a > 0 && b > std::numeric_limits<std::size_t>::max() / a) {
         throw std::overflow_error("SmoothPairLocalF12Uhf host memory estimate overflow");
@@ -1615,6 +1617,36 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
     std::size_t est_elems =
         checked_add(checked_add(checked_mul(4, ri2), checked_mul(n_aux, n_aux)),
                     checked_mul(checked_mul(2, n_aux), checked_mul(n_mo, n_mo)));
+    // Dense integral blocks built unconditionally in `g` + `g_loc` + `s_ord` + `t2_mp2_ord`
+    // (always allocated even when include_ccsd == false).
+    const std::size_t s2aa_est = checked_mul(checked_mul(oa, oa), checked_mul(va, va));
+    const std::size_t s2bb_est = checked_mul(checked_mul(ob, ob), checked_mul(vb, vb));
+    const std::size_t s2ab_est = checked_mul(checked_mul(oa, ob), checked_mul(va, vb));
+    const std::size_t doubles_est = checked_add(checked_add(s2aa_est, s2bb_est), s2ab_est);
+    const std::size_t amp_elems =
+        checked_add(checked_add(checked_mul(oa, va), checked_mul(ob, vb)), doubles_est);
+    const std::size_t goooo_est =
+        checked_add(checked_add(checked_mul(checked_mul(oa, oa), checked_mul(oa, oa)),
+                                checked_mul(checked_mul(ob, ob), checked_mul(ob, ob))),
+                    checked_mul(checked_mul(oa, ob), checked_mul(oa, ob)));
+    const std::size_t gooov_est =
+        checked_add(checked_add(checked_mul(checked_mul(oa, oa), checked_mul(oa, va)),
+                                checked_mul(checked_mul(ob, ob), checked_mul(ob, vb))),
+                    checked_add(checked_mul(checked_mul(oa, ob), checked_mul(oa, vb)),
+                                checked_mul(checked_mul(ob, oa), checked_mul(ob, va))));
+    const std::size_t g_int_elems = checked_add(
+        checked_add(goooo_est, gooov_est),
+        checked_add(
+            checked_add(checked_mul(2, doubles_est), s2ab_est),
+            checked_mul(n_aux,
+                        checked_add(checked_add(checked_mul(oa, va), checked_mul(ob, vb)),
+                                    checked_add(checked_mul(va, va), checked_mul(vb, vb))))));
+    // Retained dense MP2 arrays: g + g_loc + s_ord + t2_mp2_ord (+ F12 c/v/c_eff/s_f12/t2_f12
+    // only when f12_active).
+    est_elems = checked_add(est_elems, checked_add(g_int_elems, checked_mul(3, doubles_est)));
+    if (f12_active) {
+      est_elems = checked_add(est_elems, checked_mul(5, doubles_est));
+    }
     const std::size_t n_pairs_act = checked_add(
         checked_add((oa > 1 ? (oa * (oa - 1) / 2) : 0), (ob > 1 ? (ob * (ob - 1) / 2) : 0)),
         checked_mul(oa, ob));
@@ -1633,21 +1665,27 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
       }
       est_elems = checked_add(est_elems, checked_mul(n_pairs_act, per_pair_elems));
     }
+    std::size_t peak_elems = est_elems;
     if (options.include_ccsd) {
-      const std::size_t amp_elems = checked_add(
-          checked_add(checked_mul(oa, va), checked_mul(ob, vb)),
-          checked_add(checked_add(checked_mul(checked_mul(oa, oa), checked_mul(va, va)),
-                                  checked_mul(checked_mul(ob, ob), checked_mul(vb, vb))),
-                      checked_mul(checked_mul(oa, ob), checked_mul(va, vb))));
-      est_elems = checked_add(est_elems, checked_mul(compute_forces ? 6 : 4, amp_elems));
+      if (ccsd_f12_coupling) {
+        est_elems = checked_add(est_elems, doubles_est);
+      }
+      // Retained during Lambda GMRES (t1/t2, converged r/inc caches, lambda/rhs/diag).
+      const std::size_t retained_cc_elems = checked_mul(compute_forces ? 6 : 2, amp_elems);
+      // Forward CCSD peak adds up to 8 DIIS amplitude + 8 DIIS error vectors + residual/step
+      // buffers (freed once the forward CCSD loop exits, before Lambda GMRES starts).
+      const std::size_t forward_diis_elems = checked_mul(20, amp_elems);
+      peak_elems = checked_add(est_elems, std::max(retained_cc_elems, forward_diis_elems));
+      est_elems = checked_add(est_elems, retained_cc_elems);
     }
     estimated_live_host_bytes = checked_mul(est_elems, sizeof(double));
+    estimated_peak_host_bytes = checked_mul(peak_elems, sizeof(double));
     if (options.host_memory_budget_bytes > 0 &&
-        estimated_live_host_bytes > options.host_memory_budget_bytes) {
+        estimated_peak_host_bytes > options.host_memory_budget_bytes) {
       throw std::runtime_error(
-          "SmoothPairLocalF12Uhf host_memory_budget_bytes exceeded (including retained pair "
-          "fit/CABS caches): required ~" +
-          std::to_string(estimated_live_host_bytes) + " bytes > budget " +
+          "SmoothPairLocalF12Uhf host_memory_budget_bytes exceeded (including dense MP2/CC "
+          "working set and retained pair fit/CABS caches): required ~" +
+          std::to_string(estimated_peak_host_bytes) + " bytes > budget " +
           std::to_string(options.host_memory_budget_bytes) + " bytes");
     }
   }
@@ -2051,13 +2089,14 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
   }
 
   // Pair-local storage for g_loc, C, V, V_vo, V_ov, uncoupled F12 energies, and pair slices.
+  // Skip F12-only c/v tensors when F12 is disabled (#3621 §2c).
   std::vector<double> g_loc_aa = g.goovv_aa;
   std::vector<double> g_loc_bb = g.goovv_bb;
   std::vector<double> g_loc_ab = g.goovv_ab;
-  std::vector<double> c_aa(oa * oa * va * va, 0.0), c_bb(ob * ob * vb * vb, 0.0),
-      c_ab(oa * ob * va * vb, 0.0);
-  std::vector<double> v_aa(oa * oa * va * va, 0.0), v_bb(ob * ob * vb * vb, 0.0),
-      v_ab(oa * ob * va * vb, 0.0);
+  std::vector<double> c_aa(f12_active ? oa * oa * va * va : 0, 0.0),
+      c_bb(f12_active ? ob * ob * vb * vb : 0, 0.0), c_ab(f12_active ? oa * ob * va * vb : 0, 0.0);
+  std::vector<double> v_aa(f12_active ? oa * oa * va * va : 0, 0.0),
+      v_bb(f12_active ? ob * ob * vb * vb : 0, 0.0), v_ab(f12_active ? oa * ob * va * vb : 0, 0.0);
   std::vector<double> v_vo_aa(f12_active ? oa * oa * va * oa : 0, 0.0);
   std::vector<double> v_vo_bb(f12_active ? ob * ob * vb * ob : 0, 0.0);
   std::vector<double> v_vo_ab(f12_active ? oa * ob * va * ob : 0, 0.0);
@@ -2916,11 +2955,13 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
     }
 
   std::vector<double> c_mp2_eff_aa, c_mp2_eff_bb, c_mp2_eff_ab;
-  std::vector<double> s_f12_aa = s_ord_aa, s_f12_bb = s_ord_bb, s_f12_ab = s_ord_ab;
-  std::vector<double> t2_mp2_f12_aa = t2_mp2_ord_aa, t2_mp2_f12_bb = t2_mp2_ord_bb,
-                      t2_mp2_f12_ab = t2_mp2_ord_ab;
+  std::vector<double> s_f12_aa, s_f12_bb, s_f12_ab;
+  std::vector<double> t2_mp2_f12_aa, t2_mp2_f12_bb, t2_mp2_f12_ab;
   double e_c_coupled = 0.0;
   if (f12_active) {
+    s_f12_aa = s_ord_aa;
+    s_f12_bb = s_ord_bb;
+    s_f12_ab = s_ord_ab;
     project_tensor_pairs(c_aa, c_bb, c_ab, w_mp2_aa, w_mp2_bb, w_mp2_ab_a, w_mp2_ab_b, c_mp2_eff_aa,
                          c_mp2_eff_bb, c_mp2_eff_ab);
     for (std::size_t k = 0; k < s_f12_aa.size(); ++k) s_f12_aa[k] += c_mp2_eff_aa[k];
@@ -3088,8 +3129,9 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
 
   // Smooth pair/PNO-projected UCCSD-F12b blocks (v_eff, v_vo_eff, v_ov_eff) via compiler AOT
   // `uhf_f12_pair_project_{ss,ab}`. Note c_eff uses c_mp2_eff (already in R2_mp2_lin).
-  std::vector<double> v_aa_eff(oa * oa * va * va, 0.0), v_bb_eff(ob * ob * vb * vb, 0.0),
-      v_ab_eff(oa * ob * va * vb, 0.0);
+  std::vector<double> v_aa_eff(ccsd_f12_coupling ? oa * oa * va * va : 0, 0.0),
+      v_bb_eff(ccsd_f12_coupling ? ob * ob * vb * vb : 0, 0.0),
+      v_ab_eff(ccsd_f12_coupling ? oa * ob * va * vb : 0, 0.0);
   std::vector<double> v_vo_aa_eff(ccsd_f12_coupling ? oa * oa * va * oa : 0, 0.0);
   std::vector<double> v_vo_bb_eff(ccsd_f12_coupling ? ob * ob * vb * ob : 0, 0.0);
   std::vector<double> v_vo_ab_eff(ccsd_f12_coupling ? oa * ob * va * ob : 0, 0.0);
@@ -3774,8 +3816,8 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
       std::vector<double> bar_s_ord_aa = rev.bar_s_ord_aa;
       std::vector<double> bar_s_ord_bb = rev.bar_s_ord_bb;
       std::vector<double> bar_s_ord_ab = rev.bar_s_ord_ab;
-      std::vector<double> bar_s_f12_aa(s_t2aa, 0.0), bar_s_f12_bb(s_t2bb, 0.0),
-          bar_s_f12_ab(s_t2ab, 0.0);
+      std::vector<double> bar_s_f12_aa(f12_active ? s_t2aa : 0, 0.0),
+          bar_s_f12_bb(f12_active ? s_t2bb : 0, 0.0), bar_s_f12_ab(f12_active ? s_t2ab : 0, 0.0);
 
       pullback_weighted_quad(oa, oa, va, va, true, rev.w_ord_occ_a, rev.w_ord_occ_a, g.foo_a,
                              g.foo_a, eps_va, eps_va, s_ord_aa, t2_mp2_ord_aa, bar_s_ord_aa,
@@ -3787,6 +3829,9 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
                              g.foo_b, eps_va, eps_vb, s_ord_ab, t2_mp2_ord_ab, bar_s_ord_ab,
                              bar_foo_a, bar_foo_b, bar_eps_va, bar_eps_vb);
 
+      std::vector<double> bar_c_mp2_eff_aa = rev.bar_c_mp2_eff_aa;
+      std::vector<double> bar_c_mp2_eff_bb = rev.bar_c_mp2_eff_bb;
+      std::vector<double> bar_c_mp2_eff_ab = rev.bar_c_mp2_eff_ab;
       if (f12_active) {
         pullback_weighted_quad(oa, oa, va, va, true, rev.w_f12_occ_a, rev.w_f12_occ_a, g.foo_a,
                                g.foo_a, eps_va, eps_va, s_f12_aa, t2_mp2_f12_aa, bar_s_f12_aa,
@@ -3797,30 +3842,27 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
         pullback_weighted_quad(oa, ob, va, vb, false, rev.w_f12_occ_a, rev.w_f12_occ_b, g.foo_a,
                                g.foo_b, eps_va, eps_vb, s_f12_ab, t2_mp2_f12_ab, bar_s_f12_ab,
                                bar_foo_a, bar_foo_b, bar_eps_va, bar_eps_vb);
-      }
-
-      // s_f12 = s_ord + c_mp2_eff.
-      std::vector<double> bar_c_mp2_eff_aa = rev.bar_c_mp2_eff_aa;
-      std::vector<double> bar_c_mp2_eff_bb = rev.bar_c_mp2_eff_bb;
-      std::vector<double> bar_c_mp2_eff_ab = rev.bar_c_mp2_eff_ab;
-      for (std::size_t k = 0; k < s_t2aa; ++k) {
-        bar_s_ord_aa[k] += bar_s_f12_aa[k];
-        bar_c_mp2_eff_aa[k] += bar_s_f12_aa[k];
-      }
-      for (std::size_t k = 0; k < s_t2bb; ++k) {
-        bar_s_ord_bb[k] += bar_s_f12_bb[k];
-        bar_c_mp2_eff_bb[k] += bar_s_f12_bb[k];
-      }
-      for (std::size_t k = 0; k < s_t2ab; ++k) {
-        bar_s_ord_ab[k] += bar_s_f12_ab[k];
-        bar_c_mp2_eff_ab[k] += bar_s_f12_ab[k];
+        // s_f12 = s_ord + c_mp2_eff.
+        for (std::size_t k = 0; k < s_t2aa; ++k) {
+          bar_s_ord_aa[k] += bar_s_f12_aa[k];
+          bar_c_mp2_eff_aa[k] += bar_s_f12_aa[k];
+        }
+        for (std::size_t k = 0; k < s_t2bb; ++k) {
+          bar_s_ord_bb[k] += bar_s_f12_bb[k];
+          bar_c_mp2_eff_bb[k] += bar_s_f12_bb[k];
+        }
+        for (std::size_t k = 0; k < s_t2ab; ++k) {
+          bar_s_ord_ab[k] += bar_s_f12_ab[k];
+          bar_c_mp2_eff_ab[k] += bar_s_f12_ab[k];
+        }
       }
 
       // 10b. Pull back project_tensor_pairs for s_ord and c_mp2_eff -> bar_g_loc, bar_c, bar_w_mp2,
       // bar_w_pair.
       std::vector<double> bar_g_loc_aa(s_t2aa, 0.0), bar_g_loc_bb(s_t2bb, 0.0),
           bar_g_loc_ab(s_t2ab, 0.0);
-      std::vector<double> bar_c_aa(s_t2aa, 0.0), bar_c_bb(s_t2bb, 0.0), bar_c_ab(s_t2ab, 0.0);
+      std::vector<double> bar_c_aa(f12_active ? s_t2aa : 0, 0.0),
+          bar_c_bb(f12_active ? s_t2bb : 0, 0.0), bar_c_ab(f12_active ? s_t2ab : 0, 0.0);
       std::vector<double> bar_w_pair_aa = rev.bar_w_pair_aa;
       std::vector<double> bar_w_pair_bb = rev.bar_w_pair_bb;
       std::vector<double> bar_w_pair_ab = rev.bar_w_pair_ab;

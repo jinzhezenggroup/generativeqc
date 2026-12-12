@@ -164,8 +164,11 @@ std::size_t UhfCcsdCudaEngine::estimate_device_bytes(const UccsdIntegralsView& g
       g.goovv_aa.size() + g.goovv_bb.size() + g.goovv_ab.size() + g.govov_aa.size() +
       g.govov_bb.size() + g.govov_ab.size() + g.govov_ba.size() + g.ba_ov.size() + g.ba_vv.size() +
       g.bb_ov.size() + g.bb_vv.size() + 1;
-  const std::size_t amp_elems =
-      oa * va + ob * vb + oa * oa * va * va + ob * ob * vb * vb + oa * ob * va * vb;
+  const std::size_t doubles_elems = oa * oa * va * va + ob * ob * vb * vb + oa * ob * va * vb;
+  const std::size_t amp_elems = oa * va + ob * vb + doubles_elems;
+  // When n_aux > 0, eval_residuals allocates d_tau_{aa,ab,bb} inside Impl and keeps them resident
+  // across subsequent VJP and triples calls on the same engine.
+  const std::size_t tau_elems = (n_aux > 0) ? doubles_elems : 0;
 
   std::size_t arena_elems = core_aot::df_uccsd_core_primal_arena_elements(oa, ob, va, vb, 0);
   if (n_aux > 0) {
@@ -191,7 +194,8 @@ std::size_t UhfCcsdCudaEngine::estimate_device_bytes(const UccsdIntegralsView& g
     }
   }
 
-  std::size_t stage_extra_elems = (with_forces ? 5 : 2) * amp_elems + (with_forces ? int_elems : 0);
+  std::size_t stage_extra_elems =
+      (with_forces ? 5 : 2) * amp_elems + tau_elems + (with_forces ? int_elems : 0);
   if (with_triples) {
     if (oa >= 3 && va > 0) {
       arena_elems = std::max(arena_elems, ss_aot::uhf_triple_ss_primal_arena_elements(oa, va));
@@ -255,7 +259,7 @@ std::size_t UhfCcsdCudaEngine::estimate_device_bytes(const UccsdIntegralsView& g
     const std::size_t triples_scratch_elems =
         (with_forces ? 2 : 1) * (vmax * vmax * vmax) + oa + ob + va + vb + 4 + channel_extra +
         (with_forces ? (amp_elems + int_elems + oa + ob + va + vb) : 0);
-    stage_extra_elems = std::max(stage_extra_elems, triples_scratch_elems + amp_elems);
+    stage_extra_elems = std::max(stage_extra_elems, triples_scratch_elems + amp_elems + tau_elems);
   }
 
   constexpr std::size_t kFixedOverheadBytes =
