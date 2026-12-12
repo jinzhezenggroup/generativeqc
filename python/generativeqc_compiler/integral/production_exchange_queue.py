@@ -303,9 +303,9 @@ __device__ __forceinline__ void {prefix}_streaming_fock(
       {high_pair_class}U * stride + topology.batch_size];
   while (true) {{
     if (threadIdx.x == 0U) bra_ordinal = atomicAdd(bra_head, 1U);
-    __syncthreads();
+    {barrier}
     const std::uint32_t claimed_bra = bra_ordinal;
-    __syncthreads();
+    {barrier}
     if (claimed_bra >= bra_end - bra_begin) return;
     const std::uint32_t bra_pair = topology.pair_order[bra_begin + claimed_bra];
     const std::int32_t system = topology.shell_pair_systems[bra_pair];
@@ -433,10 +433,10 @@ __device__ __forceinline__ void {prefix}_streaming_fock(
       {high_pair_class}U * stride + topology.batch_size];
   while (true) {{
     if (threadIdx.x == 0U) bra_ordinal = atomicAdd(bra_head, 1U);
-    __syncthreads();
+    {barrier}
     const std::uint32_t claimed_bra = bra_ordinal;
     // An empty row must not let a leader overwrite a late lane's claim.
-    __syncthreads();
+    {barrier}
     if (claimed_bra >= bra_end - bra_begin) return;
     const std::uint32_t bra_pair = topology.pair_order[bra_begin + claimed_bra];
     const std::int32_t system = topology.shell_pair_systems[bra_pair];
