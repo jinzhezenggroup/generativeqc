@@ -375,6 +375,7 @@ DFSourceResult build_df_source_cuda(
   if (frozen_core > 0) {
     // Compact active orbitals [frozen_core, n) into (n_act, n_act, q) before
     // factor packing so Boo/Bov/Bvv and all retained CC blocks live strictly on (o_act, v).
+    const auto n_act = o + v;
     runtime::OwnedCudaBuffer<double> active_bmo(device, layout.source_values, stream);
     const auto grid =
         static_cast<unsigned>(std::min<std::size_t>((layout.source_values + 255) / 256, 65535));
