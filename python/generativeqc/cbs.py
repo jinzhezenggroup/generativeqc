@@ -35,7 +35,7 @@ from ._result_translation import (
     correlation_result_from_diagnostic,
 )
 from .basis import BasisSet
-from .calculator import Calculator
+from .calculator import Calculator, _validate_frozen_core
 from .ecp import resolve_ecp
 from .elements import checked_integer, electron_state
 from .initial_guess import decode_initial_guess_diagnostic
@@ -790,10 +790,7 @@ class CCSDTCBSCalculator:
                 "CBS native execution does not accept an external ResourceBudget; "
                 "use correlation_memory_budget_bytes for per-group correlation storage"
             )
-        frozen_core = options.get("ccsd_frozen_core", 0)
-        if type(frozen_core) is not int or frozen_core < 0:
-            raise ValueError("ccsd_frozen_core must be a non-negative integer")
-        self._frozen_core = frozen_core
+        self._frozen_core = _validate_frozen_core(options.get("ccsd_frozen_core", 0))
         self.device = device
         self.device_id = device_id
         self.correlation_exponent = float(correlation_exponent)
