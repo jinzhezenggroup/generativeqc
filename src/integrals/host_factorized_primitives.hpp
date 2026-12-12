@@ -19,6 +19,16 @@ bool full_range_primitive_value_cpu(const unsigned* angular, unsigned component,
 bool full_range_primitive_first_cpu(const unsigned* angular, unsigned component,
                                     const double* record, double* output);
 
+/** Canonical full-range Cartesian s--f value, gradient, and directional mixed
+ * derivative operation. Record packing matches full_range_primitive_first_cpu;
+ * direction supplies the 12 mathematical-center displacement components. Output
+ * has 25 elements: value, 12 first partials, and 12 directional mixed partials.
+ * Isolated in its own translation unit so consumers do not include the large
+ * generated factorized-second header directly.
+ */
+bool full_range_primitive_mixed_cpu(const unsigned* angular, unsigned component,
+                                    const double* record, const double* direction, double* output);
+
 /** Canonical full-range Cartesian s--f value and physical-owner matrix.
  * Uses the same record/component packing and external scaling as first/mixed.
  * incidence maps four mathematical slots onto one to three non-origin owners

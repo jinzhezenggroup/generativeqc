@@ -142,6 +142,7 @@ function(generativeqc_add_host_ks_response target leaves core)
     "${PROJECT_SOURCE_DIR}/src/dft/host_xc_nuclear.cpp"
     "${PROJECT_SOURCE_DIR}/src/dft/host_xc_curvature.cpp"
     "${PROJECT_SOURCE_DIR}/src/dft/host_xc_column.cpp"
+    "${PROJECT_SOURCE_DIR}/src/dft/host_factorized_second_cpu.cpp"
     "${PROJECT_SOURCE_DIR}/src/dft/host_nuclear_integrals.cpp"
     "${PROJECT_SOURCE_DIR}/src/dft/host_ks_nuclear_response.cpp"
     "${PROJECT_SOURCE_DIR}/src/dft/host_ks_nuclear_hessian.cpp"

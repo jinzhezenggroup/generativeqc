@@ -123,6 +123,7 @@ def _build_native_probe(
             mixed_source,
             *sources,
             registry,
+            ROOT / "src/dft/host_factorized_second_cpu.cpp",
             ROOT / "src/dft/host_nuclear_integrals.cpp",
             ROOT / "tests/native/host_nuclear_integrals_probe.cpp",
         ],

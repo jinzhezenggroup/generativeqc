@@ -13,7 +13,6 @@
 
 #include "dft/host_hessian_aot.hpp"
 #include "generated_one_electron_cpu.hpp"
-#include "host_factorized_second.hpp"
 #include "host_nuclear_integral_maps.hpp"
 #include "integrals/eri_symmetry.hpp"
 #include "integrals/host_factorized_primitives.hpp"
@@ -1855,9 +1854,9 @@ class HostKsNuclearIntegralCurvature::Impl : public IntegralFrame {
                                                               record.data(), primitive_jet.data());
           } else {
             census.eri_mixed_primitives = add(census.eri_mixed_primitives, 1);
-            valid =
-                scf::factorized_second::primitive(0, 0, angular.data(), component, record.data(),
-                                                  moving_right.data(), primitive_jet.data());
+            valid = integrals::full_range_primitive_mixed_cpu(angular.data(), component,
+                                                              record.data(), moving_right.data(),
+                                                              primitive_jet.data());
           }
           if (!valid) throw std::domain_error("canonical mixed ERI primitive failed");
           const auto weight = scale * quartet_weight[0], moving_weight = scale * quartet_weight[1];
