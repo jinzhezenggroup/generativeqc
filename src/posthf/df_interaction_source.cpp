@@ -64,16 +64,19 @@ DensityFittedInteractionSource::DensityFittedInteractionSource(
   // Phase 1 generates value-only raw 3-center/metric tensors (freed on return).
   // Phase 2 retains host raw/AO/spin factors (4x) plus optional CUDA factor
   // blocks (2x) while transform/pullback kernels hold bounded arena/staging.
-  // Nuclear derivatives stream in bounded tiles via execute_cuda_df_gradient
-  // (CUDA) or contract_weighted_density_fitting_derivative (CPU), so neither
-  // phase materializes simultaneous (1 + 3*N_atom) derivative tensors.
+  // Nuclear derivatives stream in bounded tiles via
+  // contract_df_nuclear_gradient_cuda (CUDA) or
+  // contract_weighted_density_fitting_derivative (CPU), so neither phase
+  // materializes simultaneous (1 + 3*N_atom) derivative tensors.
   const auto orbital_matrix = checked_mul(orbital_count, orbital_count);
   const auto phase1_generation =
       checked_add(checked_mul(3, checked_add(raw_cartesian, metric_cartesian)),
                   checked_add(raw_count, metric_count));
+  // Retain 3 orbital_matrix planes to include the live identity matrix at the
+  // spin == 2 evaluation peak alongside both spin coefficient matrices.
   const auto retained_elements =
       checked_add(checked_mul(cuda ? 6 : 4, raw_count),
-                  checked_add(checked_mul(2, metric_count), checked_mul(2, orbital_matrix)));
+                  checked_add(checked_mul(2, metric_count), checked_mul(3, orbital_matrix)));
   const auto transform_elements =
       checked_add(checked_mul(cuda ? 2 : 1, arena),
                   cuda ? checked_mul(2, checked_add(raw_count, metric_count)) : std::size_t{0});

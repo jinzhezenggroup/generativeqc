@@ -28,16 +28,25 @@ struct UnrestrictedFitting {
   std::size_t reference_capacity(const core::System& system, unsigned history,
                                  bool include_derivatives = true, bool cuda = false) const {
     auto result = posthf::uhf_reference_capacity(system, history, !full_reference && !cuda);
-    if (!full_reference) return result;
     const auto nbf = molecule::ao_count(system);
+    if (include_derivatives) {
+      // PreparedFockPlan materializes coordinate-indexed one-electron overlap
+      // and core-Hamiltonian derivative tensors (H', S') on force calls, while
+      // two-electron DF nuclear derivatives remain streamed in bounded tiles.
+      const auto coords = posthf::checked_mul(system.atoms.size(), 3U);
+      const auto one_e_deriv_bytes = posthf::checked_mul(
+          sizeof(double),
+          posthf::checked_mul(2U, posthf::checked_mul(coords, posthf::checked_mul(nbf, nbf))));
+      result = posthf::checked_add(result, one_e_deriv_bytes);
+    }
+    if (!full_reference) return result;
     const auto naux = molecule::ao_count(*auxiliary);
     const auto metric = posthf::checked_mul(naux, naux);
     const auto three_center = posthf::checked_mul(posthf::checked_mul(nbf, nbf), naux);
     // DF-UHF retains value tensors (metric + raw/whitened three-center) while
     // nuclear gradients stream via execute_cuda_df_hf_gradient (CUDA) or
     // contract_weighted_density_fitting_derivative (CPU) without materializing
-    // (1 + 3*N_atom) simultaneous derivative tensors.
-    (void)include_derivatives;
+    // (1 + 3*N_atom) simultaneous two-electron DF derivative tensors.
     auto value_elements =
         posthf::checked_add(posthf::checked_mul(2, metric), posthf::checked_mul(3, three_center));
     if (!cuda) {
