@@ -14,13 +14,13 @@
 
 #include "f12/generated_f12_cabs_singles_cpu.hpp"
 #include "f12/generated_f12_ccsd_v_tile_cpu.hpp"
-#include "f12/generated_f12_df_rccsd_core_cpu.hpp"
 #include "f12/generated_f12_mp2_molecular_pair_cpu.hpp"
 #include "f12/generated_f12_robust_df_pair_cpu.hpp"
 #include "f12/generated_smooth_local_f12_cpu.hpp"
 #include "f12/generated_smooth_spatial_cpu.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/s_integrals.hpp"
+#include "posthf/f12_ccsd_rhf_core_internal.hpp"
 #include "posthf/f12_runtime.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "posthf/f12_ccsd_cuda_kernels.hpp"
@@ -6820,6 +6820,7 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
   std::size_t lam_iters = 0;
   double lam_res_norm = 0.0;
   bool dense_cc_used_cpu_fallback = false;
+  (void)dense_cc_used_cpu_fallback;
   if (options.compute_forces) {
     delta_ccsd_f12b_forces.assign(ncoord, 0.0);
     triples_forces.assign(ncoord, 0.0);
@@ -10536,25 +10537,15 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       }
 
       // 8c. Compiler-owned RCCSD + smooth pair/PNO-weighted F12b residual evaluator and VJP.
-      namespace core_aot = generativeqc::cc::df_rccsd_core_aot;
-      std::vector<double> virt_arena(
-          std::max({core_aot::df_rccsd_virtual_primal_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_virtual_amplitude_vjp_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_virtual_factor_vjp_arena_elements(n_act, n_vir)}),
-          0.0);
-      std::vector<double> core_arena(
-          std::max({core_aot::df_rccsd_core_primal_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_rhs_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_transpose_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_foo_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_fov_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_fvv_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_ovov_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_ovvo_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_oovv_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_ovoo_arena_elements(n_act, n_vir),
-                    core_aot::df_rccsd_core_parameter_oooo_arena_elements(n_act, n_vir)}),
-          0.0);
+      const auto core_sizes = f12::detail::df_rccsd_core_arena_sizes(
+          n_act, n_vir, /*include_forces=*/options.compute_forces);
+      std::vector<double> virt_arena(core_sizes.virt_arena_elements, 0.0);
+      std::vector<double> core_arena(core_sizes.core_arena_elements, 0.0);
+      const f12::detail::DfRccsdCoreView core_view{
+          n_act,         n_vir,         n_aux,         g_foo.data(),  g_fov.data(),
+          g_fvv.data(),  g_oooo.data(), g_oovv.data(), g_ovoo.data(), g_ovov.data(),
+          g_ovvo.data(), b_oo.data(),   b_ov.data(),   b_vv.data(),
+      };
 
       // Evaluate `r2_mp2_lin(t2)` [oo * vv] = rhs_cc_mp2 + A(F_oo, eps_v) * t2.
       const std::vector<double>& rhs_cc_mp2 = f12_cc_active ? rhs_mp2_f12 : g_mp2;
@@ -10641,14 +10632,7 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
                                             b_ov.size() + b_vv.size() + 1;
         const bool dense_forces = options.compute_forces;
         const std::size_t dense_work_elems =
-            (dense_forces ? 3 : 2) * (ov + oo * vv) +
-            std::max({core_aot::df_rccsd_virtual_primal_arena_elements(n_act, n_vir),
-                      core_aot::df_rccsd_core_primal_arena_elements(n_act, n_vir),
-                      dense_forces ? core_aot::df_rccsd_core_transpose_arena_elements(n_act, n_vir)
-                                   : std::size_t{0},
-                      dense_forces
-                          ? core_aot::df_rccsd_virtual_amplitude_vjp_arena_elements(n_act, n_vir)
-                          : std::size_t{0}});
+            (dense_forces ? 3 : 2) * (ov + oo * vv) + core_sizes.cuda_dense_work_elements;
         // RhfCcsdCudaEngine creates its own CudaContractionContext (default 4 MiB optional
         // workspace) + nonfinite audit flag. Only construct it when within the caller budget;
         // otherwise fall back to the exact bounded CPU dense-CC path.
@@ -10686,41 +10670,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         } else
 #endif
         {
-          std::vector<double> df_s(ov, 0.0), df_d(oo * vv, 0.0);
-          for (std::size_t q = 0; q < n_aux; ++q) {
-            core_aot::df_rccsd_virtual_primal_Inputs vin{};
-            vin.bov = b_ov.data() + q * ov;
-            vin.bvv = b_vv.data() + q * vv;
-            vin.t1 = t1_in.data();
-            vin.t2 = t2_in.data();
-            const auto vout = core_aot::run_df_rccsd_virtual_primal_cpu(
-                n_act, n_vir, vin, virt_arena.data(), virt_arena.size(),
-                &detail::dispatch_smooth_gemm);
-            for (std::size_t k = 0; k < ov; ++k) df_s[k] += vout.df_virtual_singles[k];
-            for (std::size_t k = 0; k < oo * vv; ++k) df_d[k] += vout.df_virtual_doubles[k];
-          }
-          total_work += n_aux * core_aot::df_rccsd_virtual_primal_contraction_work(n_act, n_vir);
-
-          core_aot::df_rccsd_core_primal_Inputs cin{};
-          cin.df_virtual_doubles = df_d.data();
-          cin.df_virtual_singles = df_s.data();
-          cin.foo = g_foo.data();
-          cin.fov = g_fov.data();
-          cin.fvv = g_fvv.data();
-          cin.oooo = g_oooo.data();
-          cin.oovv = g_oovv.data();
-          cin.ovoo = g_ovoo.data();
-          cin.ovov = g_ovov.data();
-          cin.ovvo = g_ovvo.data();
-          cin.t1 = t1_in.data();
-          cin.t2 = t2_in.data();
-          const auto cout = core_aot::run_df_rccsd_core_primal_cpu(
-              n_act, n_vir, cin, core_arena.data(), core_arena.size(),
-              &detail::dispatch_smooth_gemm);
-          total_work += core_aot::df_rccsd_core_primal_contraction_work(n_act, n_vir);
-          e_conv_out = *cout.correlation_energy;
-          r1_tot.assign(cout.singles_residual, cout.singles_residual + ov);
-          r2_tot.assign(cout.doubles_residual, cout.doubles_residual + oo * vv);
+          f12::detail::eval_df_rccsd_core_primal_cpu(
+              core_view, t1_in.data(), t2_in.data(), e_conv_out, r1_tot, r2_tot, virt_arena,
+              core_arena, &detail::dispatch_smooth_gemm, total_work);
         }
 
         if (f12_cc_active) {
@@ -11348,209 +11300,55 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
             } else
 #endif
             {
-              core_aot::df_rccsd_core_transpose_Inputs tin{};
-              tin.bar_doubles_residual = bar_r2_tot.data();
-              tin.bar_singles_residual = bar_r1_tot.data();
-              tin.foo = g_foo.data();
-              tin.fov = g_fov.data();
-              tin.fvv = g_fvv.data();
-              tin.oooo = g_oooo.data();
-              tin.oovv = g_oovv.data();
-              tin.ovoo = g_ovoo.data();
-              tin.ovov = g_ovov.data();
-              tin.ovvo = g_ovvo.data();
-              tin.t1 = t1.data();
-              tin.t2 = t2.data();
-              const auto tout = core_aot::run_df_rccsd_core_transpose_cpu(
-                  n_act, n_vir, tin, core_arena.data(), core_arena.size(),
-                  &detail::dispatch_smooth_gemm);
-              total_work += core_aot::df_rccsd_core_transpose_contraction_work(n_act, n_vir);
-              for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += tout.bar_t1[k];
-              for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += tout.bar_t2[k];
-
-              for (std::size_t q = 0; q < n_aux; ++q) {
-                core_aot::df_rccsd_virtual_amplitude_vjp_Inputs vvin{};
-                vvin.bar_df_virtual_doubles = bar_r2_tot.data();
-                vvin.bar_df_virtual_singles = bar_r1_tot.data();
-                vvin.bov = b_ov.data() + q * ov;
-                vvin.bvv = b_vv.data() + q * vv;
-                vvin.t1 = t1.data();
-                vvin.t2 = t2.data();
-                const auto vvout = core_aot::run_df_rccsd_virtual_amplitude_vjp_cpu(
-                    n_act, n_vir, vvin, virt_arena.data(), virt_arena.size(),
-                    &detail::dispatch_smooth_gemm);
-                for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += vvout.bar_t1[k];
-                for (std::size_t k = 0; k < oo * vv; ++k) bar_t2_out[k] += vvout.bar_t2[k];
-              }
-              total_work +=
-                  n_aux * core_aot::df_rccsd_virtual_amplitude_vjp_contraction_work(n_act, n_vir);
+              f12::detail::eval_df_rccsd_core_amplitude_vjp_cpu(
+                  core_view, t1.data(), t2.data(), bar_r1_tot.data(), bar_r2_tot.data(), bar_t1_out,
+                  bar_t2_out, virt_arena, core_arena, &detail::dispatch_smooth_gemm, total_work);
             }
           } else {
-            {
-              core_aot::df_rccsd_core_parameter_foo_Inputs in{};
-              in.bar_doubles_residual = bar_r2_tot.data();
-              in.bar_singles_residual = bar_r1_tot.data();
-              in.t1 = t1.data();
-              in.t2 = t2.data();
-              const auto out = core_aot::run_df_rccsd_core_parameter_foo_cpu(
-                  n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                  &detail::dispatch_smooth_gemm);
-              total_work += core_aot::df_rccsd_core_parameter_foo_contraction_work(n_act, n_vir);
-              for (std::size_t i = 0; i < n_act; ++i)
-                for (std::size_t j = 0; j < n_act; ++j)
-                  acc_io.bar_fock_rot[active_occ[i] * n_ri + active_occ[j]] +=
-                      out.bar_foo[i * n_act + j];
-            }
-            {
-              core_aot::df_rccsd_core_parameter_fov_Inputs in{};
-              in.bar_correlation_energy = &bar_e_conv;
-              in.bar_doubles_residual = bar_r2_tot.data();
-              in.bar_singles_residual = bar_r1_tot.data();
-              in.t1 = t1.data();
-              in.t2 = t2.data();
-              const auto out = core_aot::run_df_rccsd_core_parameter_fov_cpu(
-                  n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                  &detail::dispatch_smooth_gemm);
-              total_work += core_aot::df_rccsd_core_parameter_fov_contraction_work(n_act, n_vir);
-              for (std::size_t i = 0; i < n_act; ++i) {
-                for (std::size_t a = 0; a < n_vir; ++a) {
-                  const double val = out.bar_fov[i * n_vir + a];
-                  acc_io.bar_fock_rot[active_occ[i] * n_ri + vir_full[a]] += 0.5 * val;
-                  acc_io.bar_fock_rot[vir_full[a] * n_ri + active_occ[i]] += 0.5 * val;
-                }
+            f12::detail::DfRccsdCoreParamCotangents pcot{};
+            f12::detail::eval_df_rccsd_core_parameter_vjp_cpu(
+                core_view, t1.data(), t2.data(), bar_e_conv, bar_r1_tot.data(), bar_r2_tot.data(),
+                /*has_bar_r=*/true, pcot, virt_arena, core_arena, plan,
+                &detail::dispatch_smooth_gemm, total_work);
+            for (std::size_t i = 0; i < n_act; ++i)
+              for (std::size_t j = 0; j < n_act; ++j)
+                acc_io.bar_fock_rot[active_occ[i] * n_ri + active_occ[j]] +=
+                    pcot.bar_foo[i * n_act + j];
+            for (std::size_t i = 0; i < n_act; ++i) {
+              for (std::size_t a = 0; a < n_vir; ++a) {
+                const double val = pcot.bar_fov[i * n_vir + a];
+                acc_io.bar_fock_rot[active_occ[i] * n_ri + vir_full[a]] += 0.5 * val;
+                acc_io.bar_fock_rot[vir_full[a] * n_ri + active_occ[i]] += 0.5 * val;
               }
             }
-            {
-              core_aot::df_rccsd_core_parameter_fvv_Inputs in{};
-              in.bar_doubles_residual = bar_r2_tot.data();
-              in.bar_singles_residual = bar_r1_tot.data();
-              in.t1 = t1.data();
-              in.t2 = t2.data();
-              const auto out = core_aot::run_df_rccsd_core_parameter_fvv_cpu(
-                  n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                  &detail::dispatch_smooth_gemm);
-              total_work += core_aot::df_rccsd_core_parameter_fvv_contraction_work(n_act, n_vir);
-              for (std::size_t a = 0; a < n_vir; ++a)
-                for (std::size_t b = 0; b < n_vir; ++b)
-                  acc_io.bar_fock_rot[vir_full[a] * n_ri + vir_full[b]] +=
-                      out.bar_fvv[a * n_vir + b];
-            }
-            {
-              core_aot::df_rccsd_core_parameter_ovov_Inputs in{};
-              in.bar_correlation_energy = &bar_e_conv;
-              in.bar_doubles_residual = bar_r2_tot.data();
-              in.bar_singles_residual = bar_r1_tot.data();
-              in.t1 = t1.data();
-              in.t2 = t2.data();
-              const auto out = core_aot::run_df_rccsd_core_parameter_ovov_cpu(
-                  n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                  &detail::dispatch_smooth_gemm);
-              total_work += core_aot::df_rccsd_core_parameter_ovov_contraction_work(n_act, n_vir);
-              for (std::size_t i = 0; i < n_act; ++i)
-                for (std::size_t j = 0; j < n_act; ++j)
-                  for (std::size_t a = 0; a < n_vir; ++a)
-                    for (std::size_t b = 0; b < n_vir; ++b)
-                      bar_g_mp2_io[(i * n_act + j) * vv + a * n_vir + b] +=
-                          out.bar_ovov[(i * n_vir + a) * ov + (j * n_vir + b)];
-            }
-            {
-              core_aot::df_rccsd_core_parameter_ovvo_Inputs in{};
-              in.bar_doubles_residual = bar_r2_tot.data();
-              in.bar_singles_residual = bar_r1_tot.data();
-              in.t1 = t1.data();
-              in.t2 = t2.data();
-              const auto out = core_aot::run_df_rccsd_core_parameter_ovvo_cpu(
-                  n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                  &detail::dispatch_smooth_gemm);
-              total_work += core_aot::df_rccsd_core_parameter_ovvo_contraction_work(n_act, n_vir);
-              for (std::size_t i = 0; i < n_act; ++i)
-                for (std::size_t j = 0; j < n_act; ++j)
-                  for (std::size_t a = 0; a < n_vir; ++a)
-                    for (std::size_t b = 0; b < n_vir; ++b)
-                      bar_g_mp2_io[(i * n_act + j) * vv + a * n_vir + b] +=
-                          out.bar_ovvo[((i * n_vir + a) * n_vir + b) * n_act + j];
-            }
-            std::vector<double> bar_b_oo(n_aux * oo, 0.0), bar_b_ov(n_aux * ov, 0.0),
-                bar_b_vv(n_aux * vv, 0.0);
-            if (n_aux > 0) {
-              {
-                core_aot::df_rccsd_core_parameter_oovv_Inputs in{};
-                in.bar_doubles_residual = bar_r2_tot.data();
-                in.bar_singles_residual = bar_r1_tot.data();
-                in.t1 = t1.data();
-                in.t2 = t2.data();
-                const auto out = core_aot::run_df_rccsd_core_parameter_oovv_cpu(
-                    n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                    &detail::dispatch_smooth_gemm);
-                total_work += core_aot::df_rccsd_core_parameter_oovv_contraction_work(n_act, n_vir);
-                tensor::cpu_gemm('N', 'T', n_aux, oo, vv, b_vv.data(), out.bar_oovv,
-                                 bar_b_oo.data(), 1.0, 1.0, plan);
-                tensor::cpu_gemm('N', 'N', n_aux, vv, oo, b_oo.data(), out.bar_oovv,
-                                 bar_b_vv.data(), 1.0, 1.0, plan);
-              }
-              {
-                core_aot::df_rccsd_core_parameter_ovoo_Inputs in{};
-                in.bar_doubles_residual = bar_r2_tot.data();
-                in.bar_singles_residual = bar_r1_tot.data();
-                in.t1 = t1.data();
-                in.t2 = t2.data();
-                const auto out = core_aot::run_df_rccsd_core_parameter_ovoo_cpu(
-                    n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                    &detail::dispatch_smooth_gemm);
-                total_work += core_aot::df_rccsd_core_parameter_ovoo_contraction_work(n_act, n_vir);
-                tensor::cpu_gemm('N', 'T', n_aux, ov, oo, b_oo.data(), out.bar_ovoo,
-                                 bar_b_ov.data(), 1.0, 1.0, plan);
-                tensor::cpu_gemm('N', 'N', n_aux, oo, ov, b_ov.data(), out.bar_ovoo,
-                                 bar_b_oo.data(), 1.0, 1.0, plan);
-              }
-              {
-                core_aot::df_rccsd_core_parameter_oooo_Inputs in{};
-                in.bar_doubles_residual = bar_r2_tot.data();
-                in.t1 = t1.data();
-                in.t2 = t2.data();
-                const auto out = core_aot::run_df_rccsd_core_parameter_oooo_cpu(
-                    n_act, n_vir, in, core_arena.data(), core_arena.size(),
-                    &detail::dispatch_smooth_gemm);
-                total_work += core_aot::df_rccsd_core_parameter_oooo_contraction_work(n_act, n_vir);
-                std::vector<double> sym_oooo(oo * oo, 0.0);
-                for (std::size_t p = 0; p < oo; ++p)
-                  for (std::size_t q = 0; q < oo; ++q)
-                    sym_oooo[p * oo + q] = out.bar_oooo[p * oo + q] + out.bar_oooo[q * oo + p];
-                tensor::cpu_gemm('N', 'N', n_aux, oo, oo, b_oo.data(), sym_oooo.data(),
-                                 bar_b_oo.data(), 1.0, 1.0, plan);
-              }
-              for (std::size_t q = 0; q < n_aux; ++q) {
-                core_aot::df_rccsd_virtual_factor_vjp_Inputs vvin{};
-                vvin.bar_df_virtual_doubles = bar_r2_tot.data();
-                vvin.bar_df_virtual_singles = bar_r1_tot.data();
-                vvin.bov = b_ov.data() + q * ov;
-                vvin.bvv = b_vv.data() + q * vv;
-                vvin.t1 = t1.data();
-                vvin.t2 = t2.data();
-                const auto vvout = core_aot::run_df_rccsd_virtual_factor_vjp_cpu(
-                    n_act, n_vir, vvin, virt_arena.data(), virt_arena.size(),
-                    &detail::dispatch_smooth_gemm);
-                for (std::size_t k = 0; k < ov; ++k) bar_b_ov[q * ov + k] += vvout.bar_bov[k];
-                for (std::size_t k = 0; k < vv; ++k) bar_b_vv[q * vv + k] += vvout.bar_bvv[k];
-              }
-              total_work +=
-                  n_aux * core_aot::df_rccsd_virtual_factor_vjp_contraction_work(n_act, n_vir);
-            }
+            for (std::size_t a = 0; a < n_vir; ++a)
+              for (std::size_t b = 0; b < n_vir; ++b)
+                acc_io.bar_fock_rot[vir_full[a] * n_ri + vir_full[b]] +=
+                    pcot.bar_fvv[a * n_vir + b];
+            for (std::size_t i = 0; i < n_act; ++i)
+              for (std::size_t j = 0; j < n_act; ++j)
+                for (std::size_t a = 0; a < n_vir; ++a)
+                  for (std::size_t b = 0; b < n_vir; ++b) {
+                    const std::size_t g_idx = (i * n_act + j) * vv + a * n_vir + b;
+                    bar_g_mp2_io[g_idx] += pcot.bar_ovov[(i * n_vir + a) * ov + (j * n_vir + b)] +
+                                           pcot.bar_ovvo[((i * n_vir + a) * n_vir + b) * n_act + j];
+                  }
             for (std::size_t p = 0; p < n_aux; ++p) {
               double* bdst = acc_io.bar_b_mo_rot.data() + p * n_mo_full * n_mo_full;
               for (std::size_t i = 0; i < n_act; ++i) {
                 const std::size_t i_f = active_occ[i];
                 for (std::size_t j = 0; j < n_act; ++j) {
-                  bdst[i_f * n_mo_full + active_occ[j]] += bar_b_oo[(p * n_act + i) * n_act + j];
+                  bdst[i_f * n_mo_full + active_occ[j]] +=
+                      pcot.bar_b_oo[(p * n_act + i) * n_act + j];
                 }
                 for (std::size_t a = 0; a < n_vir; ++a) {
-                  bdst[i_f * n_mo_full + vir_full[a]] += bar_b_ov[(p * n_act + i) * n_vir + a];
+                  bdst[i_f * n_mo_full + vir_full[a]] += pcot.bar_b_ov[(p * n_act + i) * n_vir + a];
                 }
               }
               for (std::size_t a = 0; a < n_vir; ++a) {
                 for (std::size_t b = 0; b < n_vir; ++b) {
                   bdst[vir_full[a] * n_mo_full + vir_full[b]] +=
-                      bar_b_vv[(p * n_vir + a) * n_vir + b];
+                      pcot.bar_b_vv[(p * n_vir + a) * n_vir + b];
                 }
               }
             }
@@ -11880,20 +11678,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         std::vector<double> bar_g_mp2_cc(oo * vv, 0.0);
 
         // Direct energy gradient wrt (t1, t2) from `df_rccsd_core_rhs`.
-        {
-          const double bar_e = 1.0;
-          core_aot::df_rccsd_core_rhs_Inputs rin{};
-          rin.bar_correlation_energy = &bar_e;
-          rin.fov = g_fov.data();
-          rin.ovov = g_ovov.data();
-          rin.t1 = t1.data();
-          const auto rout =
-              core_aot::run_df_rccsd_core_rhs_cpu(n_act, n_vir, rin, core_arena.data(),
-                                                  core_arena.size(), &detail::dispatch_smooth_gemm);
-          total_work += core_aot::df_rccsd_core_rhs_contraction_work(n_act, n_vir);
-          for (std::size_t k = 0; k < ov; ++k) grad_t1[k] += rout.bar_t1[k];
-          for (std::size_t k = 0; k < oo * vv; ++k) grad_t2[k] += rout.bar_t2[k];
-        }
+        f12::detail::eval_df_rccsd_core_rhs_cpu(
+            n_act, n_vir, /*bar_energy=*/1.0, g_fov.data(), g_ovov.data(), t1.data(), grad_t1,
+            grad_t2, core_arena, &detail::dispatch_smooth_gemm, total_work);
 
         // Subtract matched E_cc_mp2_base direct derivative (-1.0 * e_cc_mp2_base).
         {
