@@ -1498,7 +1498,16 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     const bool wide_action_grid_domain =
         wide_action && factored_grid_domain &&
         (shape.nao <= 96 || owner->options.grid.supports_wide_cartesian_grid());
-    if (grid_admission == cudaErrorInvalidValue && factored_grid_domain &&
+    const bool wide_dense_grid_domain =
+        dense && factored_grid_domain && has_wide_dense_cuda_hessian_lease(owner->options) &&
+        (shape.nao <= 96 || owner->options.grid.supports_wide_cartesian_grid());
+    // Above 96 AOs with an explicit wide lease, prefer the tiled FP64 wide grid
+    // even when a coarse quadrature fits the legacy affine fallback.
+    const bool prefer_wide_grid =
+        shape.nao > 96 && shape.points >= 4096 && factored_grid_domain &&
+        owner->options.grid.supports_wide_cartesian_grid() &&
+        (wide_dense_grid_domain || wide_action_grid_domain);
+    if ((grid_admission == cudaErrorInvalidValue || prefer_wide_grid) && factored_grid_domain &&
         (dense || wide_action_grid_domain)) {
       // The required adjoints are charged to the original shared grid arena.
       // They replace the over-work affine fallback, not other consumers' budgets.
@@ -1508,22 +1517,36 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           wide_factored_exact = has_wide_dense_cuda_hessian_lease(owner->options);
         } else {
           owner->options.grid.max_nuclear_adjoint_bytes = owner->options.grid.max_workspace_bytes;
+          owner->options.grid.max_nuclear_affine_terms = 1ULL << 37;
+          owner->options.geometry.max_ao_jet_values = 1ULL << 29;
+          owner->options.geometry.max_ao_primitive_terms = 1ULL << 31;
         }
+        if (owner->options.grid.max_nuclear_adjoint_bytes)
+          grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
       } else if (owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
-        // not by the larger generated affine map. Keep both limits explicit.
-        owner->options.grid.wide_cartesian_grid = true;
-        owner->options.grid.max_nuclear_adjoint_bytes = 2ULL << 30;
-        owner->options.grid.max_nuclear_affine_terms = 1ULL << 37;
+        // not by the larger generated affine map. Size the mandatory adjoint
+        // panels from the caller's grid workspace lease rather than a fixed
+        // 2 GiB cap so 100-200 AO grids fit their explicit budget.
+        auto wide_grid = owner->options.grid;
+        wide_grid.wide_cartesian_grid = true;
+        wide_grid.max_nuclear_adjoint_bytes = wide_grid.max_workspace_bytes;
+        wide_grid.max_nuclear_affine_terms = 1ULL << 38;
+        std::size_t wide_bytes{};
+        const auto wide_status = cuda_wb97mv_grid_workspace(shape, wide_grid, wide_bytes);
+        if (wide_status == cudaSuccess || grid_admission != cudaSuccess) {
+          owner->options.grid = wide_grid;
+          owner->grid_bytes = wide_bytes;
+          grid_admission = wide_status;
+        }
       }
-      if (owner->options.grid.max_nuclear_adjoint_bytes)
-        grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
     }
     check(grid_admission, "stationary Hessian XC/VV10 workspace admission");
     // The work bound for exact sources does not depend on whether the grid
     // needed a retry with factored adjoints.
-    wide_factored_exact = (wide_factored_exact || wide_action_grid_domain) && !owner->has_df &&
-                          !owner->fock.correction;
+    wide_factored_exact =
+        (wide_factored_exact || wide_dense_grid_domain || wide_action_grid_domain) &&
+        !owner->has_df && !owner->fock.correction;
     if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
       owner->options.geometry.max_partition_pairs =
           std::max<std::uint64_t>(owner->options.geometry.max_partition_pairs, 1ULL << 29);
@@ -1533,8 +1556,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       // A non-s basis retains all twenty spatial planes. The geometry owner
       // independently checks the authenticated primitive-incidence count and
       // charges the actual residency to the overall device lease below.
-      owner->options.geometry.max_ao_jet_values = 1ULL << 29;
-      owner->options.geometry.max_ao_primitive_terms = 1ULL << 31;
+      owner->options.geometry.max_ao_jet_values = 1ULL << 31;
+      owner->options.geometry.max_ao_primitive_terms = 1ULL << 33;
     }
     auto vv10_grid_options = owner->options.grid;
     if (separate) {
@@ -1662,6 +1685,19 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.grid.wide_cartesian_grid = true;
       induced_options.grid.max_nuclear_affine_terms = owner->options.grid.max_nuclear_affine_terms;
     }
+    if (wide_action &&
+        (owner->options.grid.wide_cartesian_grid || owner->options.grid.max_nuclear_adjoint_bytes)) {
+      // Action-only wide callers bypass configure_wide_dense_cuda_hessian(), so
+      // raise the induced-Fock device cap out of its 512 MiB default while
+      // staying strictly bounded by owner->remaining below.
+      induced_options.max_device_bytes =
+          std::max<std::size_t>(induced_options.max_device_bytes, 4ULL << 30);
+    }
+    if (owner->options.grid.wide_cartesian_grid && owner->has_df && !owner->fock.correction &&
+        shape.spins == 1) {
+      induced_options.max_affine_term_visits = 1ULL << 29;
+      induced_options.max_matrix_terms = 1ULL << 34;
+    }
     if ((owner->options.grid.wide_cartesian_grid || (wide_action && wide_factored_exact)) &&
         !owner->has_df && !owner->fock.correction) {
       // The response owner admits against the unscreened Cartesian quartic
@@ -1694,12 +1730,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       const bool range = source == &owner->range_df;
       auto fitted_options = options.fitted;
       fitted_options.coulomb = !range;
-      if (owner->options.grid.wide_cartesian_grid && !range && shape.spins == 1 &&
-          !owner->fock.primary->strategy().spec.exchange.present) {
-        // J-only maps stream a fixed number of cubic AO/aux panels. Keep the
-        // generated term census and the independent arena/matrix limits.
+      if (owner->options.grid.wide_cartesian_grid && !range && shape.spins == 1) {
+        // Wide fitted maps (both pure Coulomb and hybrid exchange) stream a
+        // fixed number of AO/aux panels. Keep the generated term census and
+        // independent arena/matrix limits; split Coulomb remains pure-J only.
         fitted_options.max_affine_term_visits = 1ULL << 29;
-        fitted_options.split_coulomb_action = dense;
+        fitted_options.max_matrix_terms = 1ULL << 34;
+        fitted_options.split_coulomb_action =
+            dense && !owner->fock.primary->strategy().spec.exchange.present;
       }
       fitted_options.max_workspace_bytes =
           std::min(fitted_options.max_workspace_bytes, owner->remaining);
@@ -1719,12 +1757,21 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       raw_options.range_omega = range ? owner->fock.correction->spec.exchange.omega : 0;
       raw_options.retain_directional_source = false;
       if (owner->options.grid.wide_cartesian_grid && !range) {
-        // Subordinate to the measured arena and the complete s/p AOT closure.
-        // Do not admit millions of groups via the ordered host launch loop.
-        raw_options.batch_cartesian_sp = true;
-        // Unlike the optional all-s tape, this tape is a required part of the
-        // bounded s/p provider's schedule and included in its mandatory arena.
-        raw_options.retain_directional_source = true;
+        const auto& orbital = owner->fock.primary->system();
+        const auto* auxiliary = owner->fock.primary->auxiliary_system();
+        const auto is_cartesian_sp = [](const core::System& system) {
+          return system.basis_representation == core::kCartesianBasis &&
+                 std::all_of(system.shells.begin(), system.shells.end(),
+                             [](const auto& shell) { return shell.angular_momentum <= 1; });
+        };
+        if (auxiliary && is_cartesian_sp(orbital) && is_cartesian_sp(*auxiliary)) {
+          // Subordinate to the measured arena and the complete s/p AOT closure.
+          // Do not admit millions of groups via the ordered host launch loop.
+          raw_options.batch_cartesian_sp = true;
+          // Unlike the optional all-s tape, this tape is a required part of the
+          // bounded s/p provider's schedule and included in its mandatory arena.
+          raw_options.retain_directional_source = true;
+        }
         raw_options.max_component_evaluations = 1ULL << 29;
         raw_options.max_projection_terms = 1ULL << 30;
         raw_options.max_reduction_terms_bound = 1ULL << 35;
