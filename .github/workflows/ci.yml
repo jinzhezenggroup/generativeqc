@@ -222,12 +222,6 @@ jobs:
       # compiler, instrumentation, and source identities separate internally.
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESSIONLEVEL: "6"
-      # Keep BLAS/OpenMP single-threaded so `ctest --parallel 4` owns the
-      # 4-vCPU runner cleanly without thread oversubscription.
-      OMP_NUM_THREADS: 1
-      OPENBLAS_NUM_THREADS: 1
-      MKL_NUM_THREADS: 1
-      NUMEXPR_NUM_THREADS: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -353,7 +347,10 @@ jobs:
         run: python3 tools/report_ci_ccache.py --label "CPU CTest ${{ matrix.compiler }}"
       - name: Test
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        run: ctest --test-dir build --output-on-failure --parallel 4
+        # Keep --parallel 2 on 4-vCPU (2 physical FMA core) hosted runners:
+        # --parallel 4 + OPENBLAS_NUM_THREADS=1 caused 2.1-2.4x SMT contention
+        # on FP64 DLPNO/F12 tests (smooth_dlpno_sparse_tests 488s -> >900s).
+        run: ctest --test-dir build --output-on-failure --parallel 2
       - name: Generate current CUDA ownership report
         if: matrix.compiler == 'gcc'
         run: |

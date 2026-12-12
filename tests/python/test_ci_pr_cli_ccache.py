@@ -489,7 +489,7 @@ def test_fast_cuda_compiler_delta_does_not_weaken_required_build() -> None:
     assert "steps.pr_fast_ccache_restore.outputs.cache-matched-key == ''" in field(
         bound, "if"
     )
-    assert "ctest --test-dir build --output-on-failure --parallel 4" in WORKFLOW
+    assert "ctest --test-dir build --output-on-failure --parallel 2" in WORKFLOW
 
 
 def test_fast_cuda_remote_and_publication_follow_exact_pr_cache_state() -> None:
