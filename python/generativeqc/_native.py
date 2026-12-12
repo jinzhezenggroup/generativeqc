@@ -523,6 +523,14 @@ class CorrelationExecutionMethodDescriptor(ApplicationPrecisionMethodDescriptor)
     ]
 
 
+class CorrelationAuxiliaryMethodDescriptor(CorrelationExecutionMethodDescriptor):
+    """Additive dual-auxiliary extension preserving legacy precision offsets."""
+
+    _fields_ = [
+        ("correlation_auxiliary_basis", ctypes.c_void_p),
+    ]
+
+
 class MethodCapabilitiesDescriptor(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),

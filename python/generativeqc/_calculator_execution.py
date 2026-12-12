@@ -1487,6 +1487,7 @@ class _CalculatorExecutionMixin:
             )
         system = ctypes.c_void_p()
         auxiliary_system = ctypes.c_void_p()
+        correlation_auxiliary_system = ctypes.c_void_p()
         calculation = ctypes.c_void_p()
         ledger = None
         resource_prepare = None
@@ -1525,8 +1526,21 @@ class _CalculatorExecutionMixin:
                 )
                 if provider_transaction is not None:
                     provider_transaction.auxiliary_system = auxiliary_system
+            if getattr(self, "_correlation_auxiliary_basis", None) is not None:
+                correlation_auxiliary_system = self._create_native_system(
+                    context,
+                    native_atoms,
+                    charge,
+                    multiplicity,
+                    self._correlation_auxiliary_basis,
+                )
             method_descriptor = self._method_descriptor(
                 auxiliary_system if auxiliary_system.value else None,
+                correlation_auxiliary_basis=(
+                    correlation_auxiliary_system
+                    if correlation_auxiliary_system.value
+                    else None
+                ),
                 resource_plan=resource_plan,
                 ks_options=effective_ks_options,
                 systems=(native_atoms,),
@@ -1791,6 +1805,10 @@ class _CalculatorExecutionMixin:
                     self._library.generativeqc_calculation_destroy(calculation)
                 if system.value:
                     self._library.generativeqc_system_destroy(system)
+                if correlation_auxiliary_system.value:
+                    self._library.generativeqc_system_destroy(
+                        correlation_auxiliary_system
+                    )
                 if auxiliary_system.value:
                     self._library.generativeqc_system_destroy(auxiliary_system)
                 if self._singlepoint_context is None:

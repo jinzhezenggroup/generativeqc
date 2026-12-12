@@ -106,7 +106,7 @@ RccsdNativeState execute_rccsd_prepared(runtime::ExecutionContext&,const core::S
                                       bool retain_df_response,
                                       const scf::cuda_execution::CudaDfSourcePolicy*,
                                       scf::CudaRhfBucketPlan** reference_plan, bool df_mp2_mode, bool df_reference,
-                                      std::size_t = 0) {
+                                      const core::System* = nullptr, std::size_t = 0) {
   admitted_solver_scale=options.convergence.scale;
   admitted_q_batch=options.df_auxiliary_batch_limit;
   admitted_derived_denominators=options.derived_denominators;
