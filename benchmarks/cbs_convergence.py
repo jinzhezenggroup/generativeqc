@@ -16,6 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from benchmarks._retention import raw_output_path
+from benchmarks._support import track_peak_vram, vram_summary_fields
 from benchmarks.readme_cbs import HF_WEIGHTS, MP2_WEIGHTS, checkpoint, digest
 
 WATER = [(8, (0.0, 0.0, 0.0)), (1, (1.4, 0.0, 1.1)), (1, (-1.4, 0.0, 1.1))]
@@ -140,22 +141,31 @@ def native(
     """Time fresh owner construction through returned host observables."""
     from generativeqc import CBSBasis, CCSDTCBSCalculator
 
-    started = time.perf_counter()
-    owner = CCSDTCBSCalculator(
-        tuple(CBSBasis(b, n) for b, n in zip(orbital, (2, 3), strict=True)),
-        auxiliary_bases=auxiliary,
-        hf_reference="df" if args.model == "full-df" else "exact",
-        device="cuda",
-        policy=policy,
-        preconvergence=args.preconvergence,
-        calculator_options={"correlation_memory_budget_bytes": args.budget_mib << 20},
-    )
-    result = owner.singlepoint(
-        case["atoms"],
-        charge=case.get("charge", 0),
-        properties=("energy",) if energy_only else ("energy", "forces"),
-    )
-    return {**asdict(result), "complete_seconds": time.perf_counter() - started}
+    with track_peak_vram() as vram:
+        started = time.perf_counter()
+        owner = CCSDTCBSCalculator(
+            tuple(CBSBasis(b, n) for b, n in zip(orbital, (2, 3), strict=True)),
+            auxiliary_bases=auxiliary,
+            hf_reference="df" if args.model == "full-df" else "exact",
+            device="cuda",
+            policy=policy,
+            preconvergence=args.preconvergence,
+            calculator_options={
+                "correlation_memory_budget_bytes": args.budget_mib << 20
+            },
+        )
+        result = owner.singlepoint(
+            case["atoms"],
+            charge=case.get("charge", 0),
+            properties=("energy",) if energy_only else ("energy", "forces"),
+        )
+        elapsed = time.perf_counter() - started
+        vram.record_native_result(result)
+    return {
+        **asdict(result),
+        "complete_seconds": elapsed,
+        **vram_summary_fields(vram.telemetry),
+    }
 
 
 def reference_point(

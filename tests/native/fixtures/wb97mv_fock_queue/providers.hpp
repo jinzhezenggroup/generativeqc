@@ -397,7 +397,7 @@ inline generativeqc_status enqueue_cuda_direct_jk_compensated_device(
 }
 }  // namespace scf
 namespace dft {
-enum class SemilocalFamily { Wb97mv, Pbe, R2scan, B3lyp };
+enum class SemilocalFamily { Wb97mv, Pbe, R2scan, B3lyp, Lda };
 struct Family {
   SemilocalFamily family;
   unsigned domain_version;

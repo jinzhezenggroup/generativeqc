@@ -1,9 +1,12 @@
 // xtbloom's CUDA/MKL additional permission is in CUDA_MKL_LINKING_EXCEPTION.
-// Device kernels extracted from gfn2_scc_iteration.cu so the ~3,930-LOC host
-// binding validation and orchestration layer compiles with the host C++ compiler.
+// Device kernels extracted from gfn2_scc_iteration.cu,
+// gfn2_scc_iteration_initialize.cu, and gfn2_scc_setup_eigensolver.cu so their
+// host validation and orchestration layers compile with the host C++ compiler.
 
 #include <cuda_runtime_api.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 #include "backends/cuda/gfn2_scc_iteration_test.cuh"
@@ -90,6 +93,36 @@ __global__ void inject_test_stage_fault_kernel(Gfn2SccStageDeviceReport report, 
 }
 #endif
 
+__global__ void restore_initial_state_if_admitted_kernel(const std::byte* source,
+                                                         std::byte* destination, std::size_t bytes,
+                                                         const std::uint32_t* request_error) {
+  if (*request_error != 0u) return;
+  const std::size_t index = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+  constexpr std::size_t kWordBytes = sizeof(uint4);
+  const std::size_t word_count = bytes / kWordBytes;
+  const auto* source_words = reinterpret_cast<const uint4*>(source);
+  auto* destination_words = reinterpret_cast<uint4*>(destination);
+  for (std::size_t word = index; word < word_count; word += stride) {
+    destination_words[word] = source_words[word];
+  }
+  /* Arena images are 256-byte aligned today, but retaining a byte tail keeps
+   * the copy correct if a future compatible checkpoint has a shorter suffix. */
+  for (std::size_t byte = word_count * kWordBytes + index; byte < bytes; byte += stride) {
+    destination[byte] = source[byte];
+  }
+}
+
+__global__ void snapshot_refactor_activity_kernel(std::int64_t batch_size,
+                                                  const std::uint8_t* source,
+                                                  const std::uint32_t* request_error,
+                                                  std::uint8_t* destination) {
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (system < batch_size) {
+    destination[system] = request_error != nullptr && *request_error != 0u ? 0u : source[system];
+  }
+}
+
 }  // namespace
 
 cudaError_t launch_open_stage_sequence(const Gfn2SccStageDeviceReport& report,
@@ -116,5 +149,32 @@ cudaError_t launch_inject_test_stage_fault(const Gfn2SccStageDeviceReport& repor
   return cudaPeekAtLastError();
 }
 #endif
+
+cudaError_t launch_restore_initial_state_if_admitted(const void* source, void* destination,
+                                                     std::size_t bytes,
+                                                     const std::uint32_t* request_error,
+                                                     cudaStream_t stream) noexcept {
+  constexpr int kThreads = 256;
+  constexpr std::size_t kWordBytes = sizeof(uint4);
+  const std::size_t work_items = std::max<std::size_t>((bytes + kWordBytes - 1u) / kWordBytes, 1u);
+  const auto blocks = static_cast<unsigned int>(
+      std::min<std::size_t>((work_items + kThreads - 1u) / kThreads, 65535u));
+  restore_initial_state_if_admitted_kernel<<<blocks, kThreads, 0, stream>>>(
+      static_cast<const std::byte*>(source), static_cast<std::byte*>(destination), bytes,
+      request_error);
+  return cudaPeekAtLastError();
+}
+
+cudaError_t launch_snapshot_refactor_activity(std::int64_t batch_size, const std::uint8_t* source,
+                                              const std::uint32_t* request_error,
+                                              std::uint8_t* destination,
+                                              cudaStream_t stream) noexcept {
+  constexpr int kActivityThreads = 256;
+  const auto activity_blocks =
+      static_cast<unsigned int>((batch_size + kActivityThreads - 1) / kActivityThreads);
+  snapshot_refactor_activity_kernel<<<activity_blocks, kActivityThreads, 0, stream>>>(
+      batch_size, source, request_error, destination);
+  return cudaPeekAtLastError();
+}
 
 }  // namespace generativeqc::xtb::detail::cuda::scc_iteration_kernels

@@ -647,8 +647,20 @@ def test_bounded_private_ao_adjoint_matches_expanded_contraction() -> None:
     np.testing.assert_array_equal(tight["mixed"], full["mixed"])
 
 
-@pytest.mark.parametrize("family", ("r2scan", "pbe"))
-def test_wide_nuclear_tiles_match_reference_actions(family: str) -> None:
+@pytest.mark.parametrize(
+    ("family", "scales"),
+    (
+        ("r2scan", (1.0, 1.0)),
+        ("pbe", (1.0, 1.0)),
+        ("pbe", (0.75, 1.0)),
+        ("b3lyp", (1.0, 1.0)),
+        ("lda", (1.0, 1.0)),
+    ),
+    ids=("r2scan", "pbe", "pbe0", "b3lyp", "lda"),
+)
+def test_wide_nuclear_tiles_match_reference_actions(
+    family: str, scales: tuple[float, float]
+) -> None:
     """Check wide fixed, moving, and mixed responses on a partial final tile."""
     if not os.environ.get("GENERATIVEQC_CUDA_WB97MV_GRID_PROBE"):
         pytest.skip("requires optional native CUDA WB97M-V grid probe")
@@ -656,7 +668,6 @@ def test_wide_nuclear_tiles_match_reference_actions(family: str) -> None:
     fixture = _data(1, points=points, orbital_replicas=25)
     for field in ("weights", "weight_left", "weight_right", "weight_mixed"):
         fixture[field] /= points
-    scales = (1.0, 1.0)
     baseline = _native_action(fixture, tile=0, mode=f"nuclear-{family}", scales=scales)
     wide = _native_action(fixture, tile=0, mode=f"nuclear-{family}-wide", scales=scales)
     fixed = _native_action(fixture, tile=0, mode=f"fixed-{family}-wide", scales=scales)
