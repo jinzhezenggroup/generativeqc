@@ -1856,6 +1856,7 @@ class Calculator(
                 ),
                 full_df_reference=self._density_fitting_mode
                 == _native.DENSITY_FITTING_FULL_CUDA,
+                frozen_core=self._ccsd_frozen_core,
             )
         )
 

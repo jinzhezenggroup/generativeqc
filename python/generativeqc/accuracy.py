@@ -71,6 +71,7 @@ class ResolvedModel:
     metric_relative_threshold: float | None = None
     schema_version: int = SCHEMA_VERSION
     reference_approximation: str | None = None
+    frozen_core: int = 0
 
     def __post_init__(self) -> None:
         """Validate model identity, spin populations, and conventional/fitted metadata."""
@@ -141,12 +142,25 @@ class ResolvedModel:
             or self.reference_approximation not in ("conventional", "density_fitting")
         ):
             raise ValueError("invalid unrestricted reference approximation")
+        object.__setattr__(
+            self,
+            "frozen_core",
+            checked_integer(self.frozen_core, "frozen_core", low=0, high=0xFFFFFFFF),
+        )
+        if self.frozen_core > 0:
+            if self.method in ("rhf", "uhf"):
+                raise ValueError("frozen_core requires a correlated method")
+            beta = (self.electron_count - unpaired) // 2
+            if self.frozen_core > beta:
+                raise ValueError("frozen_core exceeds occupied spin orbitals")
 
     def _payload(self) -> dict:
-        """Preserve legacy identities when the new reference choice is absent."""
+        """Preserve legacy identities when optional fields take their defaults."""
         payload = asdict(self)
         if self.reference_approximation is None:
             payload.pop("reference_approximation")
+        if self.frozen_core == 0:
+            payload.pop("frozen_core")
         return payload
 
     @property

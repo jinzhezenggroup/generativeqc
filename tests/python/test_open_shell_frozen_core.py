@@ -114,6 +114,13 @@ def test_cpu_exact_ump2_frozen_core_energy_and_fd_forces() -> None:
     assert res_fc.converged and res_fc.forces is not None
     assert abs(res_fc.energy - res_ae.energy) > 1e-6
 
+    model_ae = calc_ae.resolved_model(OH_ATOMS, charge=0, multiplicity=2)
+    model_fc = calc_fc.resolved_model(OH_ATOMS, charge=0, multiplicity=2)
+    assert model_ae.identity != model_fc.identity
+    assert "frozen_core" not in model_ae.to_dict()
+    assert model_fc.to_dict()["frozen_core"] == 1
+    assert type(model_fc).from_dict(model_fc.to_dict()) == model_fc
+
     step = 1e-4
     ep = calc_fc.singlepoint(
         _displace(OH_ATOMS, 1, 2, step),
@@ -147,6 +154,19 @@ def test_cpu_df_uccsd_frozen_core_energy_and_fd_forces(method: str) -> None:
         OH_ATOMS, properties=("energy", "forces"), charge=0, multiplicity=2
     )
     assert res_fc.converged and res_fc.forces is not None
+    calc_ae = Calculator(
+        method=method,
+        basis="sto-3g",
+        auxiliary_basis="sto-3g",
+        density_fitting="cpu_reference",
+        device="cpu",
+        ccsd_frozen_core=0,
+        initial_guess=None,
+    )
+    assert (
+        calc_fc.resolved_model(OH_ATOMS, charge=0, multiplicity=2).identity
+        != calc_ae.resolved_model(OH_ATOMS, charge=0, multiplicity=2).identity
+    )
 
     step = 1e-4
     ep = calc_fc.singlepoint(
