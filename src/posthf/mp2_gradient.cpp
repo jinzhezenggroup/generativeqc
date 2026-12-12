@@ -304,9 +304,11 @@ double two_electron_weight(const LagrangianWeights& weights, std::size_t p, std:
 
 EnergyAdjoint canonical_energy_adjoint(std::span<const double> integrals_iajb,
                                        std::span<const double> orbital_energies,
-                                       std::size_t occupied, double denominator_threshold) {
-  if (!occupied || occupied >= orbital_energies.size() || !std::isfinite(denominator_threshold) ||
-      denominator_threshold <= 0.0 || !finite(integrals_iajb) || !finite(orbital_energies))
+                                       std::size_t occupied, double denominator_threshold,
+                                       std::size_t frozen_core) {
+  if (!occupied || frozen_core >= occupied || occupied >= orbital_energies.size() ||
+      !std::isfinite(denominator_threshold) || denominator_threshold <= 0.0 ||
+      !finite(integrals_iajb) || !finite(orbital_energies))
     throw std::invalid_argument("invalid canonical MP2 adjoint inputs");
   const auto n = orbital_energies.size(), virtuals = n - occupied;
   const auto expected = posthf::checked_mul(square(occupied), square(virtuals));
@@ -318,8 +320,13 @@ EnergyAdjoint canonical_energy_adjoint(std::span<const double> integrals_iajb,
   result.integrals_iajb.assign(expected, 0.0);
   result.orbital_energies.assign(n, 0.0);
   result.equation_hash = energy_adjoint_hash;
-  for (std::size_t i = 0; i < occupied; ++i)
-    for (std::size_t j = 0; j < occupied; ++j)
+  // Frozen core orbitals [0, frozen_core) have zero direct correlation weight.
+  // Downstream canonical_orbital_rhs* solves the resulting nonzero frozen-active
+  // occupied-occupied stationarity (L_{i_f,i_a} - L_{i_a,i_f}) via the same-space
+  // Fock multiplier -lambda_{q,p} F_{q,p} with lambda_{q,p} = dL/dk_{p,q} / (eps_p - eps_q),
+  // which automatically feeds A[D_oo^rel] into the ov Z-vector RHS and Pulay weights.
+  for (std::size_t i = frozen_core; i < occupied; ++i)
+    for (std::size_t j = frozen_core; j < occupied; ++j)
       for (std::size_t a = 0; a < virtuals; ++a)
         for (std::size_t b = 0; b < virtuals; ++b) {
           const auto index = g_index(occupied, virtuals, i, j, a, b);

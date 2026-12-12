@@ -21,6 +21,7 @@
 #include "cc/triples_response_internal.hpp"
 #include "generated_rccsd_cpu.hpp"
 #include "posthf/capacity.hpp"
+#include "posthf/df_interaction_source.hpp"
 #include "posthf/mp2_derivative.hpp"
 #include "posthf/mp2_gradient.hpp"
 #include "posthf/native_provider.hpp"
@@ -155,6 +156,64 @@ void add_triples_parameter_sources(ParameterWeights& target, const TriplesRespon
   add(target.ovov, triples.ovov);
   add(target.ovvv, triples.ovvv);
   add(target.ovoo, triples.ovoo);
+}
+
+/** Embed active-space (o_act, v) fixed-orbital parameter cotangents into the
+ * full canonical occupied-virtual space (o_full, v) by zero-padding frozen
+ * occupied indices [0, o_full - o_act). All-electron (o_act == o_full) moves
+ * directly with zero overhead. */
+ParameterWeights embed_active_parameters(ParameterWeights&& active, std::size_t o_act,
+                                         std::size_t o_full, std::size_t v) {
+  if (o_act == o_full) return std::move(active);
+  if (o_act > o_full)
+    throw std::invalid_argument("RCCSD(T) active occupied count exceeds reference occupied count");
+  const auto n_frz = o_full - o_act;
+  ParameterWeights full;
+  full.foo.assign(square(o_full), 0.0);
+  full.fov.assign(checked_mul(o_full, v), 0.0);
+  full.fvv = std::move(active.fvv);
+  full.ovov.assign(checked_mul(square(o_full), square(v)), 0.0);
+  full.ovvo.assign(checked_mul(square(o_full), square(v)), 0.0);
+  full.oovv.assign(checked_mul(square(o_full), square(v)), 0.0);
+  full.ovvv.assign(checked_mul(o_full, checked_mul(v, square(v))), 0.0);
+  full.ovoo.assign(checked_mul(checked_mul(o_full, v), square(o_full)), 0.0);
+  full.oooo.assign(fourth(o_full), 0.0);
+  full.vvvv = std::move(active.vvvv);
+
+  for (std::size_t i = 0; i < o_act; ++i) {
+    const auto fi = n_frz + i;
+    for (std::size_t j = 0; j < o_act; ++j)
+      full.foo[fi * o_full + (n_frz + j)] = active.foo[i * o_act + j];
+    for (std::size_t a = 0; a < v; ++a) full.fov[fi * v + a] = active.fov[i * v + a];
+  }
+  for (std::size_t i = 0; i < o_act; ++i) {
+    const auto fi = n_frz + i;
+    for (std::size_t a = 0; a < v; ++a) {
+      for (std::size_t j = 0; j < o_act; ++j) {
+        const auto fj = n_frz + j;
+        for (std::size_t b = 0; b < v; ++b) {
+          full.ovov[((fi * v + a) * o_full + fj) * v + b] =
+              active.ovov[((i * v + a) * o_act + j) * v + b];
+          full.ovvo[((fi * v + a) * v + b) * o_full + fj] =
+              active.ovvo[((i * v + a) * v + b) * o_act + j];
+          full.oovv[((fi * o_full + fj) * v + a) * v + b] =
+              active.oovv[((i * o_act + j) * v + a) * v + b];
+        }
+        for (std::size_t k = 0; k < o_act; ++k)
+          full.ovoo[((fi * v + a) * o_full + fj) * o_full + (n_frz + k)] =
+              active.ovoo[((i * v + a) * o_act + j) * o_act + k];
+      }
+      for (std::size_t b = 0; b < v; ++b)
+        for (std::size_t c = 0; c < v; ++c)
+          full.ovvv[((fi * v + a) * v + b) * v + c] = active.ovvv[((i * v + a) * v + b) * v + c];
+    }
+    for (std::size_t j = 0; j < o_act; ++j)
+      for (std::size_t k = 0; k < o_act; ++k)
+        for (std::size_t l = 0; l < o_act; ++l)
+          full.oooo[(((fi * o_full + (n_frz + j)) * o_full + (n_frz + k)) * o_full) + (n_frz + l)] =
+              active.oooo[(((i * o_act + j) * o_act + k) * o_act) + l];
+  }
+  return full;
 }
 
 // A borrowed interaction source must describe the same nuclear Hamiltonian.
@@ -386,12 +445,13 @@ static RccsdtForcePlan plan_relaxed_rccsd_force_cpu(const core::System& system,
                                                     std::size_t max_bytes, bool include_triples,
                                                     std::size_t source_bytes,
                                                     bool cuda_transform = false) {
-  const auto o = p.nocc, v = p.nvir, n = checked_add(o, v);
-  if (!o || !v || reference.nbf != n || reference.nocc != o || molecule::ao_count(system) != n ||
-      !max_bytes)
+  const auto o = p.nocc, v = p.nvir, o_full = reference.nocc, n = reference.nbf;
+  if (!o || !v || !o_full || o > o_full || checked_add(o_full, v) != n ||
+      molecule::ao_count(system) != n || !max_bytes)
     throw std::invalid_argument("invalid RCCSD(T) force resource dimensions");
+  const auto n_frz = o_full - o;
   const auto n2 = square(n), n4 = fourth(n), ov = checked_mul(o, v),
-             amplitudes = checked_add(ov, square(ov));
+             ov_full = checked_mul(o_full, v), amplitudes = checked_add(ov, square(ov));
   auto sum = [](std::initializer_list<std::size_t> values) {
     std::size_t result = 0;
     for (const auto value : values) result = checked_add(result, value);
@@ -405,8 +465,8 @@ static RccsdtForcePlan plan_relaxed_rccsd_force_cpu(const core::System& system,
   RccsdtForcePlan plan;
   plan.full_triples_fock_response = include_triples && reference.orbital_energies.size() != n;
   if (include_triples && reference.orbital_energies.size() == n) {
-    for (const auto& bounds :
-         {std::pair<std::size_t, std::size_t>{0, o}, std::pair<std::size_t, std::size_t>{o, n}})
+    for (const auto& bounds : {std::pair<std::size_t, std::size_t>{n_frz, o_full},
+                               std::pair<std::size_t, std::size_t>{o_full, n}})
       for (std::size_t i = bounds.first; i < bounds.second; ++i)
         for (std::size_t j = i + 1; j < bounds.second; ++j)
           if (std::abs(reference.orbital_energies[i] - reference.orbital_energies[j]) <=
@@ -450,7 +510,8 @@ static RccsdtForcePlan plan_relaxed_rccsd_force_cpu(const core::System& system,
   if (lambda_capacity < lambda_borrowed) throw std::logic_error("Lambda capacity underflow");
   plan.lambda_phase_bytes = sum({plan.retained_input_bytes, triples_retained, fock_retained,
                                  lambda_capacity - lambda_borrowed});
-  const auto parameter_retained = bytes(parameter_elements(o, v));
+  const auto active_parameter_retained = bytes(parameter_elements(o, v));
+  const auto full_parameter_retained = bytes(parameter_elements(o_full, v));
   const auto parameter_arena = bytes(std::max({generated::parameter_foo_arena_elements(o, v),
                                                generated::parameter_fov_arena_elements(o, v),
                                                generated::parameter_fvv_arena_elements(o, v),
@@ -461,9 +522,16 @@ static RccsdtForcePlan plan_relaxed_rccsd_force_cpu(const core::System& system,
                                                generated::parameter_ovoo_arena_elements(o, v),
                                                generated::parameter_oooo_arena_elements(o, v),
                                                generated::parameter_vvvv_arena_elements(o, v)}));
-  const auto before_raw =
-      sum({plan.retained_input_bytes, triples_retained, bytes(amplitudes), parameter_retained});
-  plan.parameter_phase_bytes = sum({before_raw, fock_retained, parameter_arena});
+  const auto before_raw = sum(
+      {plan.retained_input_bytes, triples_retained, bytes(amplitudes), full_parameter_retained});
+  const auto embed_peak = n_frz
+                              ? sum({plan.retained_input_bytes, triples_retained, bytes(amplitudes),
+                                     active_parameter_retained, full_parameter_retained})
+                              : 0;
+  plan.parameter_phase_bytes =
+      std::max(sum({plan.retained_input_bytes, triples_retained, bytes(amplitudes),
+                    active_parameter_retained, fock_retained, parameter_arena}),
+               embed_peak);
   std::size_t shell = 0;
   for (const auto& basis_shell : system.shells) {
     const auto l = static_cast<std::size_t>(basis_shell.angular_momentum);
@@ -491,35 +559,36 @@ static RccsdtForcePlan plan_relaxed_rccsd_force_cpu(const core::System& system,
            checked_mul(checked_mul(13, n), sizeof(std::size_t))});
   plan.raw_phase_bytes = std::max(rank2_transform_phase, provider_phase);
   const auto raw_retained = bytes(sum({n4, checked_mul(3, n2)}));
-  const auto small_response_retained = bytes(sum({checked_mul(4, n2), ov}));
+  const auto small_response_retained = bytes(sum({checked_mul(4, n2), ov_full}));
   const auto eri_response_retained = bytes(n4);
   const auto hamiltonian_small_arena =
-      bytes(generated::hamiltonian_small_weights_arena_elements(o, v));
-  const auto hamiltonian_eri_arena = bytes(generated::hamiltonian_eri_weights_arena_elements(o, v));
-  const auto control_arena = bytes(generated::hamiltonian_control_arena_elements(o, v));
+      bytes(generated::hamiltonian_small_weights_arena_elements(o_full, v));
+  const auto hamiltonian_eri_arena =
+      bytes(generated::hamiltonian_eri_weights_arena_elements(o_full, v));
+  const auto control_arena = bytes(generated::hamiltonian_control_arena_elements(o_full, v));
   const auto core = checked_add(before_raw, raw_retained);
   // Retain the conservative split-response envelope while introducing the
   // control-only CPU arena. The control owner is smaller than this bound and
   // is released before final small/ERI publication; no admission cap is relaxed.
   const auto response_base =
       sum({core, checked_mul(2, small_response_retained),
-           bytes(generated::orbital_jvp_arena_elements(o, v)),
-           bytes(sum({checked_mul(3, n2), square(ov), checked_mul(2, ov)}))});
+           bytes(generated::orbital_jvp_arena_elements(o_full, v)),
+           bytes(sum({checked_mul(3, n2), square(ov_full), checked_mul(2, ov_full)}))});
   response::GmresOptions z_options;
   z_options.restart = 30;
   z_options.max_workspace_bytes = max_bytes;
-  const auto gmres = response::prepare_gmres(ov, z_options);
+  const auto gmres = response::prepare_gmres(ov_full, z_options);
   // This remains an upper bound after early control-workspace release.
   // Moving final weights into the derivative consumer does not free their data.
-  const auto final_response_base = checked_add(response_base, bytes(checked_mul(2, ov)));
+  const auto final_response_base = checked_add(response_base, bytes(checked_mul(2, ov_full)));
   plan.response_phase_bytes =
       std::max({sum({core, checked_mul(2, small_response_retained), hamiltonian_small_arena}),
                 sum({core, checked_mul(2, small_response_retained), bytes(checked_mul(2, n2)),
                      control_arena}),
                 // Scalar eigensolver: matrix copy, working and sorted eigenvectors,
                 // eigenvalues and the size_t permutation coexist at publication.
-                sum({response_base, bytes(sum({checked_mul(3, square(ov)), ov})),
-                     checked_mul(ov, sizeof(std::size_t))}),
+                sum({response_base, bytes(sum({checked_mul(3, square(ov_full)), ov_full})),
+                     checked_mul(ov_full, sizeof(std::size_t))}),
                 checked_add(response_base, gmres.workspace_bytes),
                 sum({final_response_base, small_response_retained, hamiltonian_small_arena}),
                 sum({final_response_base, small_response_retained, eri_response_retained,
@@ -605,22 +674,26 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
     const hf::PhysicalReference& reference, const Problem& problem, const SolverResult& cc_result,
     std::span<const double> eps_o, std::span<const double> eps_v, std::size_t max_bytes,
     bool include_triples, bool cuda_derivative, int device_id, std::size_t derivative_stage_budget,
-    double denominator_threshold, bool resident_lambda_krylov = false) {
+    double denominator_threshold, bool resident_lambda_krylov = false,
+    const posthf::DensityFittedInteractionSource* fitted_correlation_source = nullptr) {
   validate_problem(problem);
 #if !GENERATIVEQC_HAS_CUDA
   if (cuda_derivative) throw std::runtime_error("RCCSD(T) CUDA force is unavailable in this build");
 #endif
+  if (fitted_correlation_source && cuda_derivative)
+    throw std::invalid_argument("CPU DF correlation source requires CPU RCCSD(T) force");
   if (!cc_result.converged())
     throw std::invalid_argument("RCCSD(T) force requires converged RCCSD amplitudes");
   const auto convergence = cc_result.convergence;
   convergence.validate();
-  if (!max_bytes || reference.nbf != checked_add(problem.nocc, problem.nvir) ||
-      reference.nocc != problem.nocc || eps_o.size() != problem.nocc ||
-      eps_v.size() != problem.nvir || !std::isfinite(denominator_threshold) ||
+  const auto o_act = problem.nocc, v = problem.nvir, o_full = reference.nocc, n = reference.nbf;
+  if (!max_bytes || !o_act || o_act > o_full || checked_add(o_full, v) != n ||
+      eps_o.size() != o_act || eps_v.size() != v || !std::isfinite(denominator_threshold) ||
       denominator_threshold <= 0.0 ||
       (cuda_derivative && (device_id < 0 || !derivative_stage_budget)))
     throw std::invalid_argument("RCCSD(T) force is outside the qualified conventional domain");
-  const auto o = problem.nocc, v = problem.nvir, n = reference.nbf;
+  const auto n_frz = o_full - o_act;
+  const auto o = o_full;
   if (reference.orbital_energies.size() != n || !finite(reference.orbital_energies))
     throw std::invalid_argument("RCCSD(T) force requires finite canonical orbital energies");
   if (source.nbf() != reference.nbf ||
@@ -723,12 +796,58 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
       parameters.fvv[k] += triples_fock->fvv[k];
     std::vector<double>().swap(triples_fock->foo);
     std::vector<double>().swap(triples_fock->fvv);
+  } else if (triples) {
+    // Canonical-orbital denominator sources are diagonal active-space Fock cotangents.
+    for (std::size_t i = 0; i < o_act; ++i) parameters.foo[i * o_act + i] += triples->eps_o[i];
+    for (std::size_t a = 0; a < v; ++a) parameters.fvv[a * v + a] += triples->eps_v[a];
   }
+  // Lift active-space (o_act, v) cotangents into the full canonical space (o_full, v)
+  // so frozen-active occupied rotations and full CPHF/Pulay response execute uniformly.
+  parameters = embed_active_parameters(std::move(parameters), o_act, o_full, v);
+
   const auto raw_started = Clock::now();
   posthf::ProviderWork raw_work;
   auto raw = raw_hamiltonian(source, reference, max_bytes, cuda_derivative,
                              cuda_derivative ? device_id : 0, resources.raw_provider_budget_bytes,
                              resources.raw_provider_axis_tile, raw_work);
+
+  // When correlation integrals come from a separate CPU DF source while the RHF
+  // reference is exact, pull back the four-index correlation blocks through the
+  // DF Hamiltonian once and keep only Fock/reference terms on the exact RHF Hamiltonian.
+  std::optional<SmallResponseWeights> df_small;
+  std::vector<double> df_eri;
+  if (fitted_correlation_source) {
+    RawHamiltonian raw_df;
+    raw_df.h = raw.h;
+    raw_df.density = raw.density;
+    raw_df.rotation = raw.rotation;
+    const auto all = range(n);
+    raw_df.g = fitted_correlation_source->factor_block({{all, all, all, all}, {0, 0, 0, 0}}, false,
+                                                       0, max_bytes, nullptr);
+    if (raw_df.g.size() != fourth(n))
+      throw std::runtime_error("CPU DF-RCCSD(T) full MO ERI shape mismatch");
+    ParameterWeights eri_only;
+    eri_only.foo.assign(square(o), 0.0);
+    eri_only.fov.assign(checked_mul(o, v), 0.0);
+    eri_only.fvv.assign(square(v), 0.0);
+    eri_only.ovov = std::move(parameters.ovov);
+    eri_only.ovvo = std::move(parameters.ovvo);
+    eri_only.oovv = std::move(parameters.oovv);
+    eri_only.ovvv = std::move(parameters.ovvv);
+    eri_only.ovoo = std::move(parameters.ovoo);
+    eri_only.oooo = std::move(parameters.oooo);
+    eri_only.vvvv = std::move(parameters.vvvv);
+    parameters.ovov.assign(eri_only.ovov.size(), 0.0);
+    parameters.ovvo.assign(eri_only.ovvo.size(), 0.0);
+    parameters.oovv.assign(eri_only.oovv.size(), 0.0);
+    parameters.ovvv.assign(eri_only.ovvv.size(), 0.0);
+    parameters.ovoo.assign(eri_only.ovoo.size(), 0.0);
+    parameters.oooo.assign(eri_only.oooo.size(), 0.0);
+    parameters.vvvv.assign(eri_only.vvvv.size(), 0.0);
+    df_small.emplace(hamiltonian_small_pullback(eri_only, 0.0, raw_df, o, v, max_bytes));
+    df_eri = hamiltonian_eri_pullback(eri_only, 0.0, raw_df, o, v, max_bytes);
+  }
+
   const auto orbital_started = Clock::now();
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<CudaHamiltonianResponseOwner> cuda_response;
@@ -744,7 +863,17 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
       return detach_cuda_small(
           cuda_response->hamiltonian_small(cuda_parameter_view(bar), reference_seed));
 #endif
-    return hamiltonian_small_pullback(bar, reference_seed, raw, o, v, max_bytes);
+    auto out = hamiltonian_small_pullback(bar, reference_seed, raw, o, v, max_bytes);
+    if (df_small) {
+      for (std::size_t idx = 0; idx < out.overlap.size(); ++idx) {
+        out.overlap[idx] += df_small->overlap[idx];
+        out.rotation_gradient[idx] += df_small->rotation_gradient[idx];
+        out.stationarity[idx] += df_small->stationarity[idx];
+      }
+      for (std::size_t idx = 0; idx < out.orbital_rhs.size(); ++idx)
+        out.orbital_rhs[idx] += df_small->orbital_rhs[idx];
+    }
+    return out;
   };
   auto eri_dispatch = [&](const ParameterWeights& bar, double reference_seed) {
 #if GENERATIVEQC_HAS_CUDA
@@ -762,38 +891,50 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
       return {std::move(full.stationarity), std::move(full.orbital_rhs)};
     }
 #endif
-    return hamiltonian_control_pullback(bar, reference_seed, raw, o, v, max_bytes);
+    auto out = hamiltonian_control_pullback(bar, reference_seed, raw, o, v, max_bytes);
+    if (df_small) {
+      for (std::size_t idx = 0; idx < out.stationarity.size(); ++idx)
+        out.stationarity[idx] += df_small->stationarity[idx];
+      for (std::size_t idx = 0; idx < out.orbital_rhs.size(); ++idx)
+        out.orbital_rhs[idx] += df_small->orbital_rhs[idx];
+    }
+    return out;
   };
 
-  // Canonical-orbital denominator sources are same-space Fock cotangents.
-  // Fold them into the already-declared foo/fvv parameter seeds so every
-  // intermediate orbital-control query can use the pruned Hamiltonian VJP.
-  std::vector<double> bar_fock(square(n), 0.0);
-  if (triples && !triples_fock) {
-    for (std::size_t i = 0; i < o; ++i) bar_fock[i * n + i] = triples->eps_o[i];
-    for (std::size_t a = 0; a < v; ++a) bar_fock[(o + a) * n + o + a] = triples->eps_v[a];
-    add_same_space_fock_seed(parameters, bar_fock, o, v);
-    std::fill(bar_fock.begin(), bar_fock.end(), 0.0);
-  }
   auto correlation = control_dispatch(parameters, 0.0);
 
+  // Solve canonical same-space orbital rotations via symmetric Fock multipliers:
+  // adding bar_fock[p,q] = bar_fock[q,p] = -stationarity[p,q] / (2 * (eps_p - eps_q))
+  // cancels stationarity[p,q] = (eps_p - eps_q) * (bar_fock[p,q] + bar_fock[q,p]) while
+  // propagating A[D_oo^rel] into orbital_rhs and Pulay weights on the next pullback.
+  // When triples_fock already resolved active-active and virtual-virtual degeneracies,
+  // frozen-active occupied rotations (p < n_frz <= q < o_full) still require this solve.
+  std::vector<double> bar_fock(square(n), 0.0);
   double minimum_same_space_gap = std::numeric_limits<double>::infinity();
+  bool updated_same_space = false;
+  const double stationarity_tol = convergence.stationarity(kStationarityTolerance);
   for (const auto& bounds :
        {std::pair<std::size_t, std::size_t>{0, o}, std::pair<std::size_t, std::size_t>{o, n}}) {
     for (std::size_t p = bounds.first; p < bounds.second; ++p)
       for (std::size_t q = p + 1; q < bounds.second; ++q) {
         const double gap = reference.orbital_energies[p] - reference.orbital_energies[q];
         minimum_same_space_gap = std::min(minimum_same_space_gap, std::abs(gap));
-        if (!triples_fock) {
-          if (std::abs(gap) <= kMinimumSameSpaceGap)
-            throw std::runtime_error("degenerate RCCSD(T) canonical occupied/virtual subspace");
-          const double value = -correlation.stationarity[p * n + q] / (2.0 * gap);
+        const bool is_frozen_active = (p < n_frz && q >= n_frz && q < o);
+        if (!triples_fock || is_frozen_active) {
+          const double st = correlation.stationarity[p * n + q];
+          if (std::abs(gap) <= kMinimumSameSpaceGap) {
+            if (std::abs(st) > stationarity_tol)
+              throw std::runtime_error("degenerate RCCSD(T) canonical occupied/virtual subspace");
+            continue;
+          }
+          const double value = -st / (2.0 * gap);
           bar_fock[p * n + q] = value;
           bar_fock[q * n + p] = value;
+          updated_same_space = true;
         }
       }
   }
-  if (!triples_fock) {
+  if (updated_same_space) {
     add_same_space_fock_seed(parameters, bar_fock, o, v);
     correlation = ControlWeights{};
     correlation = control_dispatch(parameters, 0.0);
@@ -933,6 +1074,25 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
                       ? mp2::conventional_derivative_cuda(system, reference, weights, device_id,
                                                           derivative_stage_budget)
                       : mp2::conventional_derivative_cpu(system, reference, weights);
+  if (fitted_correlation_source) {
+    const auto factor_count = fitted_correlation_source->spin_factors(0).size();
+    std::array<std::vector<double>, 2> seeds{std::vector<double>(factor_count, 0.0),
+                                             std::vector<double>(factor_count, 0.0)};
+    for (std::size_t p = 0; p < n; ++p)
+      for (std::size_t q = 0; q < n; ++q)
+        for (std::size_t r = 0; r < n; ++r)
+          for (std::size_t s = 0; s < n; ++s) {
+            const double w = df_eri[((p * n + q) * n + r) * n + s];
+            if (w != 0.0)
+              fitted_correlation_source->add_pair_cotangent(seeds, 0, 0, {p, q, r, s}, w);
+          }
+    const auto bars = fitted_correlation_source->pullback_factors(0, seeds[0]);
+    const auto df_gradient =
+        fitted_correlation_source->nuclear_derivative(bars.three_center, bars.inverse_root);
+    if (df_gradient.size() != gradient.size())
+      throw std::runtime_error("CPU DF-RCCSD(T) nuclear derivative dimension mismatch");
+    for (std::size_t idx = 0; idx < gradient.size(); ++idx) gradient[idx] += df_gradient[idx];
+  }
   for (double& value : gradient) value = -value;
   if (!finite(gradient)) throw std::runtime_error("nonfinite RCCSD(T) analytic force");
 
@@ -1090,14 +1250,15 @@ RccsdtForceResult rccsd_force_cuda(const core::System& system,
                           device_id, derivative_stage_budget, resident_lambda_krylov);
 }
 
-RccsdtForceResult rccsdt_force_cpu(const core::System& system,
-                                   const integrals::ElectronInteractionSource& source,
-                                   const hf::PhysicalReference& reference, const Problem& problem,
-                                   const SolverResult& cc_result, std::span<const double> eps_o,
-                                   std::span<const double> eps_v, std::size_t max_bytes,
-                                   double denominator_threshold) {
+RccsdtForceResult rccsdt_force_cpu(
+    const core::System& system, const integrals::ElectronInteractionSource& source,
+    const hf::PhysicalReference& reference, const Problem& problem, const SolverResult& cc_result,
+    std::span<const double> eps_o, std::span<const double> eps_v, std::size_t max_bytes,
+    double denominator_threshold,
+    const posthf::DensityFittedInteractionSource* fitted_correlation_source) {
   return relaxed_rccsd_force_impl(system, source, reference, problem, cc_result, eps_o, eps_v,
-                                  max_bytes, true, false, 0, 0, denominator_threshold);
+                                  max_bytes, true, false, 0, 0, denominator_threshold, false,
+                                  fitted_correlation_source);
 }
 
 RccsdtForceResult rccsdt_force_cpu(const core::System& system,

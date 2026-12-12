@@ -33,6 +33,7 @@ struct RiMp2CudaEnergy {
 
 RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& reference,
                                            const posthf::RawSource& source, std::size_t budget,
-                                           double metric_relative_threshold, int device);
+                                           double metric_relative_threshold, int device,
+                                           std::size_t frozen_core = 0);
 
 }  // namespace generativeqc::mp2

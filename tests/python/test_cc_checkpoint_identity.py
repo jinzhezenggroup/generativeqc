@@ -36,8 +36,9 @@ def test_cc_model_identity_is_closed_shell_conventional_only(
     )
     with pytest.raises(NotImplementedError, match="target_accuracy"):
         Calculator(method=method, target_accuracy=target)
-    with pytest.raises(NotImplementedError, match="frozen-core"):
-        Calculator(method=method, ccsd_frozen_core=1)
+    with pytest.raises(ValueError, match="ccsd_frozen_core"):
+        Calculator(method=method, ccsd_frozen_core=-1)
+    assert Calculator(method=method, ccsd_frozen_core=1)._ccsd_frozen_core == 1
 
 
 @pytest.mark.parametrize(

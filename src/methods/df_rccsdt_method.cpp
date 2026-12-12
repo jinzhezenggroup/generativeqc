@@ -1,13 +1,31 @@
 #include "methods/df_rccsdt_method.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "cc/rccsdt_force.hpp"
+#include "cc/reference_input.hpp"
+#include "cc/solver.hpp"
+#include "generated_rccsdt_cpu.hpp"
 #include "methods/correlation_convergence.hpp"
+#include "methods/unrestricted_integrals.hpp"
+#include "molecule/basis.hpp"
+#include "posthf/capacity.hpp"
+#include "posthf/df_interaction_source.hpp"
+#include "posthf/native_provider.hpp"
+#include "scf/fock_prepared.hpp"
+#include "scf/interaction_source_view.hpp"
+#include "scf/mean_field.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
 #include "methods/df_ccsdt_force.hpp"
@@ -62,10 +80,254 @@ void validate_descriptor(const generativeqc_method_descriptor& descriptor,
                       "DF-RCCSD(T) requires screening_tolerance=0");
   if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "DF-RCCSD(T) requires FP64 precision");
-  if (descriptor.ccsd_frozen_core != 0)
-    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "DF-RCCSD(T) frozen-core references are not implemented");
 }
+
+/** CPU restricted DF-RCCSD(T) owner for frozen-core calculations.
+ * Uses exact CPU RHF for the reference/Fock/orbital response and CPU DF factors
+ * for correlation integrals and their three-center/metric nuclear pullback. */
+class CpuDfRccsdtPrepared final : public PreparedCalculation {
+ public:
+  CpuDfRccsdtPrepared(Capabilities capabilities, runtime::ExecutionContext execution,
+                      core::System system, core::System auxiliary,
+                      const generativeqc_method_descriptor& descriptor)
+      : PreparedCalculation(execution.backend(), execution.device_id()),
+        capabilities_(capabilities),
+        execution_(std::move(execution)),
+        system_(std::move(system)),
+        auxiliary_(std::move(auxiliary)),
+        descriptor_(descriptor) {
+    descriptor_.struct_size = sizeof(descriptor_);
+    descriptor_.density_fitting_auxiliary_basis = nullptr;
+    descriptor_.ks_options = nullptr;
+    descriptor_.initial_guess = nullptr;
+  }
+
+  std::size_t atom_count() const noexcept override { return system_.atoms.size(); }
+  const Capabilities& capabilities() const noexcept override { return capabilities_; }
+
+  runtime::ExecutionResourceSnapshot execution_resources() const noexcept override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return execution_.resources();
+  }
+  std::optional<generativeqc_correlation_diagnostic> correlation_diagnostic() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_correlation_;
+  }
+  std::optional<CcPerformanceDiagnostic> cc_performance_diagnostic() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_performance_;
+  }
+  void invalidate_result() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_correlation_.reset();
+    last_performance_.reset();
+  }
+
+  Result execute_impl(bool compute_forces) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_correlation_.reset();
+    last_performance_.reset();
+    try {
+      const std::size_t budget =
+          descriptor_.correlation_memory_budget_bytes
+              ? static_cast<std::size_t>(descriptor_.correlation_memory_budget_bytes)
+              : (256ULL << 20);
+      const double threshold = descriptor_.density_fitting_relative_threshold == 0.0
+                                   ? kQualifiedMetricThreshold
+                                   : descriptor_.density_fitting_relative_threshold;
+      scf::ScfOptions scf_options;
+      scf_options.max_iterations = descriptor_.max_iterations ? descriptor_.max_iterations : 100;
+      scf_options.diis_history = descriptor_.diis_history ? descriptor_.diis_history : 8;
+      scf_options.energy_tolerance =
+          descriptor_.energy_tolerance > 0 ? std::min(descriptor_.energy_tolerance, 1e-11) : 1e-11;
+      scf_options.density_tolerance = descriptor_.density_tolerance > 0
+                                          ? std::min(descriptor_.density_tolerance, 1e-11)
+                                          : 1e-11;
+      scf_options.screening_tolerance = 0.0;
+      scf_options.compute_forces = false;
+      scf_options.export_physical_reference = true;
+      scf_options.reference_memory_budget_bytes = budget;
+      scf_options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+      scf_options.precision_mode = GENERATIVEQC_PRECISION_FP64;
+
+      auto spec = scf::make_hf_fock_spec(scf::FockSpin::Restricted);
+      spec.derivative_order = 0;
+      const auto strategy = scf::resolve_fock_build(spec, scf::FockBackend::Cpu, 0.0);
+      scf::PreparedFockPlan exact_plan(system_, nullptr, strategy);
+      scf_options.resolved_fock_build = exact_plan.strategy();
+      auto hf = scf::run_prepared_fock_strategy(exact_plan, scf_options, nullptr);
+      if (!hf.converged || !hf.reference)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED,
+                          "CPU DF-RCCSD(T) did not produce a converged RHF reference");
+      const auto& ref = *hf.reference;
+      const auto o_full = ref.nocc;
+      const auto n = ref.nbf;
+      const auto frozen_core = static_cast<std::size_t>(descriptor_.ccsd_frozen_core);
+      if (frozen_core >= o_full)
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "DF-RCCSD(T) frozen_core must be strictly less than occupied count");
+      const auto o = o_full - frozen_core;
+      const auto v = n - o_full;
+
+      // Lift the converged exact RHF frame into the two identical spin channels
+      // expected by DensityFittedInteractionSource.
+      hf::UnrestrictedPhysicalReference spin_ref;
+      spin_ref.nbf = n;
+      spin_ref.nocc = {o_full, o_full};
+      spin_ref.overlap = ref.overlap;
+      spin_ref.hcore = ref.hcore;
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        spin_ref.fock[spin] = ref.fock;
+        spin_ref.coefficients[spin] = ref.coefficients;
+        spin_ref.orbital_energies[spin] = ref.orbital_energies;
+        spin_ref.density[spin] = ref.density;
+        for (auto& value : spin_ref.density[spin]) value *= 0.5;
+      }
+      spin_ref.energy = ref.energy;
+      spin_ref.commutator_residual = ref.commutator_residual;
+      spin_ref.canonical_density_drift = ref.canonical_density_drift;
+      spin_ref.canonical_error = ref.eigen_residual;
+      spin_ref.source_identity.emplace(system_);
+      spin_ref.source_charge = system_.charge;
+      spin_ref.source_electrons = system_.electron_count;
+      spin_ref.source_multiplicity = system_.multiplicity;
+
+      scf::PreparedFockInteractionSourceView exact_source(exact_plan);
+      posthf::DensityFittedInteractionSource fitted(exact_source, spin_ref, auxiliary_, threshold,
+                                                    budget, false, 0, compute_forces,
+                                                    unrestricted_integral_backend());
+
+      cc::SolverOptions cc_opts;
+      cc_opts.max_bytes = budget;
+      if (descriptor_.ccsd_max_iterations) cc_opts.max_iterations = descriptor_.ccsd_max_iterations;
+      cc_opts.diis_size = descriptor_.ccsd_diis_history;
+      if (descriptor_.ccsd_energy_tolerance)
+        cc_opts.energy_tolerance = descriptor_.ccsd_energy_tolerance;
+      if (descriptor_.ccsd_residual_tolerance)
+        cc_opts.residual_tolerance = descriptor_.ccsd_residual_tolerance;
+      if (descriptor_.ccsd_denominator_threshold)
+        cc_opts.denominator_threshold = descriptor_.ccsd_denominator_threshold;
+      cc_opts.damping = descriptor_.ccsd_damping;
+      cc_opts.level_shift = descriptor_.ccsd_level_shift;
+      cc::validate_options(cc_opts);
+
+      const auto canonical = cc::prepare_canonical_reference_input(ref.electronic_reference());
+      cc::Problem problem;
+      problem.nocc = o;
+      problem.nvir = v;
+      problem.reference_energy = canonical.reference_energy;
+      const auto& fmo = canonical.fock_mo;
+      problem.foo.resize(o * o);
+      problem.fov.resize(o * v);
+      problem.fvv.resize(v * v);
+      for (std::size_t i = 0; i < o; ++i) {
+        for (std::size_t j = 0; j < o; ++j)
+          problem.foo[i * o + j] = fmo[(frozen_core + i) * n + (frozen_core + j)];
+        for (std::size_t a = 0; a < v; ++a)
+          problem.fov[i * v + a] = fmo[(frozen_core + i) * n + (o_full + a)];
+      }
+      for (std::size_t a = 0; a < v; ++a)
+        for (std::size_t b = 0; b < v; ++b)
+          problem.fvv[a * v + b] = fmo[(o_full + a) * n + (o_full + b)];
+
+      std::vector<double> eps_o(ref.orbital_energies.begin() + frozen_core,
+                                ref.orbital_energies.begin() + o_full);
+      std::vector<double> eps_v(ref.orbital_energies.begin() + o_full, ref.orbital_energies.end());
+      std::vector<double> active_eps;
+      active_eps.reserve(o + v);
+      active_eps.insert(active_eps.end(), eps_o.begin(), eps_o.end());
+      active_eps.insert(active_eps.end(), eps_v.begin(), eps_v.end());
+      cc::initialize_canonical_denominators(problem, active_eps, cc_opts, false);
+
+      std::vector<std::size_t> occ(o), vir(v);
+      std::iota(occ.begin(), occ.end(), frozen_core);
+      std::iota(vir.begin(), vir.end(), o_full);
+      auto fetch = [&](const std::vector<std::size_t>& s0, const std::vector<std::size_t>& s1,
+                       const std::vector<std::size_t>& s2, const std::vector<std::size_t>& s3) {
+        return fitted.factor_block({{s0, s1, s2, s3}, {0, 0, 0, 0}}, false, 0, budget, nullptr);
+      };
+      problem.ovov = fetch(occ, vir, occ, vir);
+      problem.ovvo = fetch(occ, vir, vir, occ);
+      problem.oovv = fetch(occ, occ, vir, vir);
+      problem.ovvv = fetch(occ, vir, vir, vir);
+      problem.ovoo = fetch(occ, vir, occ, occ);
+      problem.oooo = fetch(occ, occ, occ, occ);
+      problem.vvvv = fetch(vir, vir, vir, vir);
+
+      problem.initial_t1.assign(o * v, 0.0);
+      problem.initial_t2.resize(o * o * v * v);
+      for (std::size_t i = 0; i < o; ++i)
+        for (std::size_t j = 0; j < o; ++j)
+          for (std::size_t a = 0; a < v; ++a)
+            for (std::size_t b = 0; b < v; ++b) {
+              const auto t = ((i * o + j) * v + a) * v + b;
+              const auto g = ((i * v + a) * o + j) * v + b;
+              problem.initial_t2[t] = problem.ovov[g] / cc::doubles_denominator_at(problem, t);
+            }
+
+      auto solved = cc::solve_cpu(problem, cc_opts);
+      if (solved.status == cc::SolveStatus::NumericalFailure)
+        throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, solved.reason);
+      if (!solved.converged())
+        throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED, "CPU DF-RCCSD(T) did not converge");
+      const auto triples = cc::triples::generated::evaluate(
+          o, v, problem.ovvv.data(), problem.ovoo.data(), problem.ovov.data(), problem.fov.data(),
+          solved.t1.data(), solved.t2.data(), eps_o.data(), eps_v.data(),
+          cc_opts.denominator_threshold, budget);
+
+      Result result;
+      result.energy = solved.total_energy + triples.energy;
+      result.convergence = {solved.diagnostic.iterations, solved.diagnostic.energy_change,
+                            std::max(solved.diagnostic.r1_max, solved.diagnostic.r2_max), true};
+      result.executed_backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+
+      generativeqc_correlation_diagnostic diagnostic{};
+      diagnostic.struct_size = sizeof(diagnostic);
+      diagnostic.abi_version = GENERATIVEQC_ABI_VERSION;
+      diagnostic.reference_energy = ref.energy;
+      diagnostic.reference_residual = ref.commutator_residual;
+      diagnostic.ccsd_iterations = solved.diagnostic.iterations;
+      diagnostic.ccsd_correlation_energy = solved.correlation_energy;
+      diagnostic.ccsd_t_triples_energy = triples.energy;
+      diagnostic.minimum_absolute_denominator =
+          std::min(problem.minimum_absolute_denominator, triples.minimum_absolute_denominator);
+
+      if (compute_forces) {
+        auto force = cc::rccsdt_force_cpu(system_, exact_source, ref, problem, solved, eps_o, eps_v,
+                                          budget, cc_opts.denominator_threshold, &fitted);
+        result.forces = std::move(force.forces);
+        diagnostic.response_iterations = force.orbital_response.iterations;
+        diagnostic.response_restarts = force.orbital_response.restarts;
+        diagnostic.response_absolute_residual =
+            std::max(force.orbital_response.residual_norm, force.independent_orbital_residual);
+        diagnostic.response_relative_residual = force.orbital_response.relative_residual;
+        diagnostic.force_provenance_flags = 0x7;
+      }
+      last_correlation_ = diagnostic;
+      last_performance_.emplace();
+      return result;
+    } catch (const MethodError&) {
+      throw;
+    } catch (const std::length_error& error) {
+      throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY, error.what());
+    } catch (const std::bad_alloc&) {
+      throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                        "CPU DF-RCCSD(T) memory allocation failed");
+    } catch (const std::runtime_error& error) {
+      throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, error.what());
+    }
+  }
+
+ private:
+  Capabilities capabilities_;
+  runtime::ExecutionContext execution_;
+  core::System system_;
+  core::System auxiliary_;
+  generativeqc_method_descriptor descriptor_{};
+  std::optional<generativeqc_correlation_diagnostic> last_correlation_;
+  std::optional<CcPerformanceDiagnostic> last_performance_;
+  mutable std::mutex mutex_;
+};
 
 class DfRccsdtPrepared final : public PreparedCalculation {
  public:
@@ -205,10 +467,17 @@ std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation(
         auxiliary.atoms[atom].position != system.atoms[atom].position)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "DF-RCCSD(T) auxiliary geometry differs from the orbital system");
+  if (static_cast<std::size_t>(descriptor.ccsd_frozen_core) >=
+      static_cast<std::size_t>(system.electron_count / 2))
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "DF-RCCSD(T) frozen_core must be strictly less than occupied orbital count");
   if (!execution.cuda_requested()) {
     if (correlation_convergence(descriptor).relaxed())
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "CPU DF-RCCSD(T) requires the strict convergence profile");
+    if (descriptor.ccsd_frozen_core != 0)
+      return std::make_unique<CpuDfRccsdtPrepared>(capabilities, std::move(execution), system,
+                                                   std::move(auxiliary), descriptor);
     return prepare_uccsd_calculation(capabilities, context, system, descriptor, &auxiliary);
   }
   return std::make_unique<DfRccsdtPrepared>(capabilities, std::move(execution), system,

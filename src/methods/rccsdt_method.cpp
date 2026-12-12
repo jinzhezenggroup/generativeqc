@@ -413,7 +413,7 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
           const auto energy = run_companion([&](std::size_t budget) {
             return mp2::conventional_energy(*state.reference, *source, budget, mp2_threshold, 8,
                                             execution_.cuda_requested(), execution_.device_id(),
-                                            ovov);
+                                            ovov, state.frozen_core);
           });
           state.result.mp2_component.emplace();
           runtime::df_progress::Scope::number("mp2_companion_energy_source_reads",
@@ -455,15 +455,18 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
             options.max_iterations = 200;
             auto force = run_companion([&](std::size_t budget) {
               options.max_workspace_bytes = budget;
-              const auto blocks = cache_available
+              // Cached CC MO blocks cover only active occupied orbitals when frozen_core > 0,
+              // whereas full orbital-response/CPHF requires the full occupied space.
+              const auto blocks = (cache_available && state.frozen_core == 0)
                                       ? std::span<const posthf::BorrowedMOBlock>(borrowed_blocks)
                                       : std::span<const posthf::BorrowedMOBlock>{};
               return execution_.cuda_requested()
-                         ? mp2::conventional_force_cuda(*state.reference, *source, budget,
-                                                        mp2_threshold, 1e-10, options,
-                                                        execution_.device_id(), ovov, blocks)
+                         ? mp2::conventional_force_cuda(
+                               *state.reference, *source, budget, mp2_threshold, 1e-10, options,
+                               execution_.device_id(), ovov, blocks, state.frozen_core)
                          : mp2::conventional_force_cpu(*state.reference, *source, budget,
-                                                       mp2_threshold, 1e-10, options, ovov, blocks);
+                                                       mp2_threshold, 1e-10, options, ovov, blocks,
+                                                       state.frozen_core);
             });
             diagnostic.numeric_capacity_bytes = std::max<std::uint64_t>(
                 diagnostic.numeric_capacity_bytes,
@@ -548,6 +551,10 @@ std::unique_ptr<PreparedCalculation> prepare_rccsdt_calculation(
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "native RCCSD(T) CUDA owner is not compiled in this library");
 #endif
+  if (static_cast<std::size_t>(descriptor.ccsd_frozen_core) >=
+      static_cast<std::size_t>(system.electron_count / 2))
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "RCCSD(T) frozen_core must be strictly less than occupied orbital count");
   return std::make_unique<RccsdtPrepared>(capabilities, std::move(execution), system, descriptor);
 }
 

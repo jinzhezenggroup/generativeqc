@@ -38,7 +38,7 @@ struct ExecutionContext {
 };
 namespace df_progress { struct Scope { explicit Scope(const char*) {} }; }
 }
-struct generativeqc_method_descriptor {};
+struct generativeqc_method_descriptor { unsigned ccsd_frozen_core = 0; };
 struct MethodError : std::runtime_error {
   MethodError(int, const std::string& message) : std::runtime_error(message) {}
 };
@@ -104,7 +104,7 @@ RccsdNativeState execute_rccsd_prepared(
     scf::PreparedFockPlan*, const std::vector<double>*, bool* warm_fallback,
     std::unique_ptr<scf::PreparedFockPlan>*, const core::System* auxiliary, bool retain_df_response,
     const scf::cuda_execution::CudaDfSourcePolicy* policy, scf::CudaRhfBucketPlan** plan,
-    bool df_mp2_mode, bool df_reference) {
+    bool df_mp2_mode, bool df_reference, std::size_t = 0) {
   assert(plan == nullptr);
   assert(!df_mp2_mode && !df_reference);
   ++rhf_calls;
@@ -140,6 +140,7 @@ int main(int argc, char** argv) {
   const bool admitted = expected >= 0;
   expected_math = admitted ? unsigned(expected) : 0U;
   core::System orbital, auxiliary;
+  orbital.electron_count = 2;
   orbital.shells = {{0, unsigned(std::atoi(argv[3])), {{1.0, 1.0}}}};
   auxiliary.shells = {{0, unsigned(std::atoi(argv[4])), {{1.0, 1.0}}}};
   if (endpoint == "range" || endpoint == "export") {

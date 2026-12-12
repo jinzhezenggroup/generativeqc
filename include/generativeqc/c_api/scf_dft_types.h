@@ -530,8 +530,10 @@ typedef struct generativeqc_method_descriptor {
   double ccsd_denominator_threshold;
   double ccsd_damping;
   double ccsd_level_shift;
-  /** Frozen occupied orbitals are not implemented for the native CCSD owners.
-   * Zero means all occupied orbitals are correlated. */
+  /** Number of lowest-energy canonical occupied spatial orbitals frozen from
+   * post-HF correlation (MP2, DF-MP2, RCCSD, RCCSD(T), DF-RCCSD(T)).
+   * Must be strictly less than the number of occupied spatial orbitals;
+   * zero correlates all occupied orbitals. */
   uint32_t ccsd_frozen_core;
   /** Optional execution-only cold-start policy. Pointee is copied at preparation.
    * Existing explicit/imported/retained density always takes precedence. */

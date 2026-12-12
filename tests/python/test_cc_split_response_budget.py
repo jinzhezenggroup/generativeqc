@@ -52,7 +52,7 @@ Plan prepare_gmres(std::size_t n,GmresOptions) {return {64*n+128};}
 }
 int main() {
   for(std::size_t o=1;o<=5;++o) for(std::size_t v=1;v<=7;++v) {
-    const auto n=o+v,n2=n*n,n4=n2*n2,ov=o*v;
+    const auto n=o+v,n2=n*n,n4=n2*n2,ov=o*v,o_full=o,ov_full=o_full*v;
     const std::size_t before_raw=12345,raw_retained=8*(n4+3*n2);
     const auto max_bytes=std::numeric_limits<std::size_t>::max();
     for(unsigned dominant=0;dominant<4;++dominant) {

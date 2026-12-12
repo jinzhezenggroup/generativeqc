@@ -335,13 +335,35 @@ def _execute_native_cbs(
     started: float,
 ) -> CBSResult:
     """Run one admitted native transaction using the requested backend."""
+    from ._calculator_native import noble_gas_frozen_core_orbitals
+
     unrestricted = multiplicity != 1
+    frozen_count = getattr(workflow, "_frozen_core_count", 0)
+    frozen_auto = getattr(workflow, "_frozen_core_auto", False)
+    if (frozen_auto or frozen_count > 0) and unrestricted:
+        raise NotImplementedError(
+            "frozen_core is not implemented for unrestricted open-shell CBS workflows"
+        )
+    resolved_frozen_core = (
+        noble_gas_frozen_core_orbitals(geometry, basis_slots[0])
+        if frozen_auto
+        else int(frozen_count)
+    )
     calculators = []
     fitted_correction = None
     for group in schedule:
         basis = basis_slots[group.basis_slot]
         primary = group.components[0].method
         group_options = {**options, **_cbs_preconvergence_options(workflow, primary)}
+        if resolved_frozen_core > 0 and primary in (
+            "mp2",
+            "rccsd",
+            "rccsd(t)",
+            "ccsd(t)",
+            "df-rccsd(t)",
+            "df-ccsd(t)",
+        ):
+            group_options["frozen_core"] = resolved_frozen_core
         auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
         if auxiliary_basis is not None:
             group_options["density_fitting"] = group.density_fitting
@@ -608,7 +630,7 @@ def _execute_native_cbs(
             "hf_extrapolation": workflow.hf_extrapolation,
             "hf_exponent": workflow.hf_exponent,
             "correlation_exponent": workflow.correlation_exponent,
-            "frozen_core": 0,
+            "frozen_core": resolved_frozen_core,
             "ecp_core_electrons": tuple(
                 workflow.mp2_bases[0]
                 .basis.by_element[atom.atomic_number]
@@ -690,6 +712,7 @@ class CCSDTCBSCalculator:
         calculator_options: Mapping[str, typing.Any] | None = None,
         policy: PrecisionPolicy | str = "standard",
         preconvergence: str = "auto",
+        frozen_core: int | bool | str = 0,
     ) -> None:
         """Bind basis/cardinal snapshots and the shared correlation Hamiltonian.
 
@@ -792,6 +815,11 @@ class CCSDTCBSCalculator:
         self.correlation_exponent = float(correlation_exponent)
         self.hf_extrapolation = hf_extrapolation
         self.hf_exponent = float(hf_exponent)
+        from ._calculator_native import normalize_frozen_core_option
+
+        self._frozen_core_count, self._frozen_core_auto = normalize_frozen_core_option(
+            frozen_core, 0
+        )
         self._options = options
         self._lock = threading.Lock()
         policy_library = _native.load_library(device="cpu", device_id=0)

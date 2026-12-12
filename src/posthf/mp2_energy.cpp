@@ -18,22 +18,25 @@
 
 namespace generativeqc::mp2 {
 namespace {
-void validate_reference(const hf::PhysicalReference& ref, double threshold,
-                        unsigned requested_tile) {
-  if (!ref.nocc || ref.nocc >= ref.nbf || ref.orbital_energies.size() != ref.nbf ||
-      !std::isfinite(threshold) || threshold <= 0 || !requested_tile)
+void validate_reference(const hf::PhysicalReference& ref, double threshold, unsigned requested_tile,
+                        std::size_t frozen_core) {
+  if (!ref.nocc || frozen_core >= ref.nocc || ref.nocc >= ref.nbf ||
+      ref.orbital_energies.size() != ref.nbf || !std::isfinite(threshold) || threshold <= 0 ||
+      !requested_tile)
     throw std::invalid_argument("invalid canonical MP2 reference/denominator settings");
   if (!std::all_of(ref.orbital_energies.begin(), ref.orbital_energies.end(),
                    [](double x) { return std::isfinite(x); }))
     throw std::invalid_argument("nonfinite MP2 orbital energies");
 }
 
-std::pair<double, double> denominator_bounds(const hf::PhysicalReference& ref, double threshold) {
+std::pair<double, double> denominator_bounds(const hf::PhysicalReference& ref, double threshold,
+                                             std::size_t frozen_core) {
   const auto& eps = ref.orbital_energies;
-  const double hi = *std::max_element(eps.begin(), eps.begin() + ref.nocc);
+  const double hi = *std::max_element(eps.begin() + frozen_core, eps.begin() + ref.nocc);
   const double lo = *std::min_element(eps.begin() + ref.nocc, eps.end());
   const double largest = hi + hi - lo - lo;
-  const double lowest_occupied = *std::min_element(eps.begin(), eps.begin() + ref.nocc);
+  const double lowest_occupied =
+      *std::min_element(eps.begin() + frozen_core, eps.begin() + ref.nocc);
   const double highest_virtual = *std::max_element(eps.begin() + ref.nocc, eps.end());
   const double smallest = lowest_occupied + lowest_occupied - highest_virtual - highest_virtual;
   if (!std::isfinite(largest) || !std::isfinite(smallest))
@@ -55,18 +58,29 @@ unsigned resolved_tile(std::size_t virtuals, unsigned requested) {
 Energy conventional_energy(const hf::PhysicalReference& ref,
                            const integrals::ElectronInteractionSource& source, std::size_t budget,
                            double threshold, unsigned requested_tile, bool cuda, int device,
-                           std::span<const double> ovov) {
-  validate_reference(ref, threshold, requested_tile);
+                           std::span<const double> ovov, std::size_t frozen_core) {
+  validate_reference(ref, threshold, requested_tile, frozen_core);
   if (source.nbf() != ref.nbf || !source.supports(integrals::ElectronInteractionOperator::eri) ||
       ref.coefficients.size() != posthf::checked_mul(ref.nbf, ref.nbf))
     throw std::invalid_argument("native MP2 source/reference dimensions or capability mismatch");
   const auto& eps = ref.orbital_energies;
-  const auto [minimum_denominator, maximum_denominator] = denominator_bounds(ref, threshold);
+  const auto [minimum_denominator, maximum_denominator] =
+      denominator_bounds(ref, threshold, frozen_core);
   (void)maximum_denominator;
+  const auto no_active = ref.nocc - frozen_core;
   const auto nv = ref.nbf - ref.nocc;
-  if (!ovov.empty() && ovov.size() != posthf::checked_mul(posthf::checked_mul(ref.nocc, ref.nocc),
-                                                          posthf::checked_mul(nv, nv)))
-    throw std::invalid_argument("borrowed MP2 OVOV block has the wrong shape");
+  const auto active_ovov_size =
+      posthf::checked_mul(posthf::checked_mul(no_active, no_active), posthf::checked_mul(nv, nv));
+  const auto full_ovov_size =
+      posthf::checked_mul(posthf::checked_mul(ref.nocc, ref.nocc), posthf::checked_mul(nv, nv));
+  bool ovov_active_layout = false;
+  if (!ovov.empty()) {
+    if (ovov.size() == active_ovov_size) {
+      ovov_active_layout = true;
+    } else if (ovov.size() != full_ovov_size) {
+      throw std::invalid_argument("borrowed MP2 OVOV block has the wrong shape");
+    }
+  }
   const unsigned tile = resolved_tile(nv, requested_tile);
   const auto cpu = generated::cpu_plan(tile);
   generated::CudaPlan gpu{};
@@ -98,7 +112,7 @@ Energy conventional_energy(const hf::PhysicalReference& ref,
   if (ovov.empty()) {
     const std::array<std::size_t, 4> block_shape{1, tile, 1, tile};
     const auto virtual_tiles = (nv + tile - 1) / tile;
-    const auto total_jobs = posthf::checked_mul(posthf::checked_mul(ref.nocc, ref.nocc),
+    const auto total_jobs = posthf::checked_mul(posthf::checked_mul(no_active, no_active),
                                                 posthf::checked_mul(virtual_tiles, virtual_tiles));
     const auto provider_budget = budget - kernel_reserve;
     const auto* tile_override = std::getenv("GENERATIVEQC_MP2_ENERGY_SOURCE_TILING");
@@ -223,10 +237,13 @@ Energy conventional_energy(const hf::PhysicalReference& ref,
             if (job.va[first] == posthf::padded_mo || job.vb[second] == posthf::padded_mo) continue;
             const auto virtual_a = job.va[first] - ref.nocc;
             const auto virtual_b = job.vb[second] - ref.nocc;
+            const auto ovov_nocc = ovov_active_layout ? no_active : ref.nocc;
+            const auto ovov_i = ovov_active_layout ? (job.i - frozen_core) : job.i;
+            const auto ovov_j = ovov_active_layout ? (job.j - frozen_core) : job.j;
             direct[first * tile + second] =
-                ovov[((job.i * nv + virtual_a) * ref.nocc + job.j) * nv + virtual_b];
+                ovov[((ovov_i * nv + virtual_a) * ovov_nocc + ovov_j) * nv + virtual_b];
             exchange[second * tile + first] =
-                ovov[((job.i * nv + virtual_b) * ref.nocc + job.j) * nv + virtual_a];
+                ovov[((ovov_i * nv + virtual_b) * ovov_nocc + ovov_j) * nv + virtual_a];
           }
         consume(job, direct, exchange);
       }
@@ -257,8 +274,9 @@ Energy conventional_energy(const hf::PhysicalReference& ref,
     jobs.clear();
   };
 
-  for (std::size_t i = 0; i < ref.nocc; ++i)
-    for (std::size_t j = 0; j < ref.nocc; ++j)
+  // Frozen core orbitals [0, frozen_core) are excluded from the correlation sum.
+  for (std::size_t i = frozen_core; i < ref.nocc; ++i)
+    for (std::size_t j = frozen_core; j < ref.nocc; ++j)
       for (std::size_t a = ref.nocc; a < ref.nbf; a += tile)
         for (std::size_t b = ref.nocc; b < ref.nbf; b += tile) {
           Job job;
@@ -304,22 +322,25 @@ Energy conventional_energy(const hf::PhysicalReference& ref,
 
 Energy density_fitted_energy(const hf::PhysicalReference& ref, const posthf::RawSource& source,
                              std::size_t budget, double threshold, double metric_relative_threshold,
-                             unsigned requested_tile, bool cuda, int device) {
+                             unsigned requested_tile, bool cuda, int device,
+                             std::size_t frozen_core) {
   (void)device;  // Referenced only by the compiled CUDA branch below.
-  validate_reference(ref, threshold, requested_tile);
+  validate_reference(ref, threshold, requested_tile, frozen_core);
   if (!(metric_relative_threshold > 0.0) || !(metric_relative_threshold < 1.0) ||
       !std::isfinite(metric_relative_threshold) || source.naux() == 0)
     throw std::invalid_argument("invalid RI-MP2 metric or auxiliary basis");
-  const auto [minimum_denominator, maximum_denominator] = denominator_bounds(ref, threshold);
+  const auto [minimum_denominator, maximum_denominator] =
+      denominator_bounds(ref, threshold, frozen_core);
   (void)maximum_denominator;
-  const std::size_t n = ref.nbf, no = ref.nocc, nv = n - no, na = source.naux();
+  const std::size_t n = ref.nbf, no_full = ref.nocc, no = no_full - frozen_core, nv = n - no_full,
+                    na = source.naux();
   const unsigned tile = resolved_tile(nv, requested_tile);
   const auto cpu = generated::cpu_plan(tile);
 
   if (cuda) {
 #if GENERATIVEQC_HAS_CUDA
-    const auto gpu =
-        density_fitted_energy_cuda(ref, source, budget, metric_relative_threshold, device);
+    const auto gpu = density_fitted_energy_cuda(ref, source, budget, metric_relative_threshold,
+                                                device, frozen_core);
     Energy result;
     result.minimum_denominator = minimum_denominator;
     result.numeric_capacity_bytes = gpu.numeric_capacity_bytes;
@@ -355,8 +376,8 @@ Energy density_fitted_energy(const hf::PhysicalReference& ref, const posthf::Raw
       for (std::size_t a = 0; a < nv; ++a)
         for (std::size_t mu = 0; mu < n; ++mu)
           for (std::size_t nu = 0; nu < n; ++nu)
-            bia[bia_index(q, i, a)] += ref.coefficients[mu * n + i] *
-                                       ref.coefficients[nu * n + no + a] *
+            bia[bia_index(q, i, a)] += ref.coefficients[mu * n + frozen_core + i] *
+                                       ref.coefficients[nu * n + no_full + a] *
                                        whitened.values[(mu * n + nu) * na + q];
 
   Energy result;
@@ -370,21 +391,21 @@ Energy density_fitted_energy(const hf::PhysicalReference& ref, const posthf::Raw
         for (std::size_t b0 = 0; b0 < nv; b0 += tile) {
           const auto tile_elements = static_cast<std::size_t>(tile) * tile;
           std::vector<double> g(tile_elements), x(tile_elements);
-          std::vector<double> ea(tile, ref.orbital_energies[no]);
-          std::vector<double> eb(tile, ref.orbital_energies[no]);
+          std::vector<double> ea(tile, ref.orbital_energies[no_full]);
+          std::vector<double> eb(tile, ref.orbital_energies[no_full]);
           for (unsigned a = 0; a < tile; ++a)
             for (unsigned b = 0; b < tile; ++b) {
               if (a0 + a >= nv || b0 + b >= nv) continue;
-              ea[a] = ref.orbital_energies[no + a0 + a];
-              eb[b] = ref.orbital_energies[no + b0 + b];
+              ea[a] = ref.orbital_energies[no_full + a0 + a];
+              eb[b] = ref.orbital_energies[no_full + b0 + b];
               for (std::size_t q = 0; q < na; ++q) {
                 g[a * tile + b] += bia[bia_index(q, i, a0 + a)] * bia[bia_index(q, j, b0 + b)];
                 x[a * tile + b] += bia[bia_index(q, i, b0 + b)] * bia[bia_index(q, j, a0 + a)];
               }
             }
           double out[2]{};
-          cpu.run(g.data(), x.data(), ref.orbital_energies[i], ref.orbital_energies[j], ea.data(),
-                  eb.data(), out);
+          cpu.run(g.data(), x.data(), ref.orbital_energies[frozen_core + i],
+                  ref.orbital_energies[frozen_core + j], ea.data(), eb.data(), out);
           for (unsigned k = 0; k < 2; ++k) {
             const double adjusted = out[k] - correction[k], next = sum[k] + adjusted;
             correction[k] = (next - sum[k]) - adjusted;

@@ -223,7 +223,10 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
   const auto budget = state.budget - retained_host_bytes;
   const auto device = execution.device_id();
   auto& p = state.problem;
-  const auto o = p.nocc, v = p.nvir, n = o + v, q = p.naux, nn = checked_mul(n, n);
+  const auto o = p.nocc, v = p.nvir, q = p.naux;
+  const auto o_full = state.reference->nocc, n_full = state.reference->nbf;
+  const auto n_frz = o_full - o;
+  const auto n = n_full, nn = checked_mul(n_full, n_full);
   const auto coords = checked_mul(system.atoms.size(), 3);
   auto base = checked_add(
       p.reference_retained_bytes,
@@ -332,10 +335,11 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     bar_c.resize(nn);
     for (std::size_t occupied = 0; occupied < o; ++occupied)
       for (std::size_t partner = 0; partner < o; ++partner)
-        bar_f[occupied * n + partner] = state.df_mp2.foo[occupied * o + partner];
+        bar_f[(n_frz + occupied) * n + (n_frz + partner)] =
+            state.df_mp2.foo[occupied * o + partner];
     for (std::size_t virtual_orbital = 0; virtual_orbital < v; ++virtual_orbital)
       for (std::size_t partner = 0; partner < v; ++partner)
-        bar_f[(o + virtual_orbital) * n + o + partner] =
+        bar_f[(o_full + virtual_orbital) * n + o_full + partner] =
             state.df_mp2.fvv[virtual_orbital * v + partner];
     factors = std::move(state.df_mp2.factors);
     std::vector<double>().swap(state.df_mp2.eps_o);
@@ -412,11 +416,14 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     bar_f.assign(nn, 0.0);
     bar_c.resize(nn);
     for (std::size_t i = 0; i < o; ++i) {
-      for (std::size_t j = 0; j < o; ++j) bar_f[i * n + j] = parameters.foo[i * o + j];
-      for (std::size_t a = 0; a < v; ++a) bar_f[i * n + o + a] = parameters.fov[i * v + a];
+      for (std::size_t j = 0; j < o; ++j)
+        bar_f[(n_frz + i) * n + (n_frz + j)] = parameters.foo[i * o + j];
+      for (std::size_t a = 0; a < v; ++a)
+        bar_f[(n_frz + i) * n + o_full + a] = parameters.fov[i * v + a];
     }
     for (std::size_t a = 0; a < v; ++a)
-      for (std::size_t b = 0; b < v; ++b) bar_f[(o + a) * n + o + b] = parameters.fvv[a * v + b];
+      for (std::size_t b = 0; b < v; ++b)
+        bar_f[(o_full + a) * n + o_full + b] = parameters.fvv[a * v + b];
     auto live = checked_add(base, checked_add(parameter_bytes, capacity({&bar_f, &bar_c})));
     const cc::DFFactorResponseView view{p.df_boo,
                                         p.df_bov,
@@ -541,7 +548,7 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     orbital_options.gmres.absolute_tolerance = state.convergence.response_solve();
   orbital_options.df_reference = state.df_reference;
   hf::RHFFrameDFPreconditionerPreparation preconditioner;
-  if (orbital_options.df_preconditioning) {
+  if (orbital_options.df_preconditioning && n_frz == 0) {
     // Preparation precedes source release so it consumes the very same frame
     // and factors, without rebuilding either source. Charge all surviving CC
     // payloads while the generated map, copies and identity snapshot coexist.
@@ -913,9 +920,11 @@ DFCCSDTResult run_df_correlation_group_native(
   // Strict mixed warmup costs a fresh FP64 iteration/history. Lambda's shared
   // transpose contractions amortize that work earlier than energy-only CCSD.
   // Small strict endpoints retain FP64; explicit Mixed remains an ablation.
+  const int active_electrons =
+      system.electron_count - 2 * static_cast<int>(descriptor.ccsd_frozen_core);
   const auto selection = df_retry::select_group_schedule(
-      forces, demand.mp2, molecule::ao_count(system), system.electron_count, preconvergence,
-      convergence, cc::SolverOptions{}.df_mixed_precision_switch_residual,
+      forces, demand.mp2, molecule::ao_count(system), active_electrons, preconvergence, convergence,
+      cc::SolverOptions{}.df_mixed_precision_switch_residual,
       [](std::size_t occupied, std::size_t virtuals) {
         return cc::default_df_ccsd_mixed_precision(occupied, virtuals);
       });

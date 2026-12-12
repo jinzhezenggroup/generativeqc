@@ -52,6 +52,112 @@ _CORRELATED_METHODS = frozenset(
 )
 
 
+_RESTRICTED_CORRELATED_METHODS = frozenset(
+    (
+        _native.METHOD_MP2,
+        _native.METHOD_RCCSD,
+        _native.METHOD_RCCSD_T,
+        _native.METHOD_DF_RCCSD_T,
+    )
+)
+
+
+def _atom_atomic_number(atom: typing.Any) -> int:
+    if hasattr(atom, "atomic_number"):
+        return int(atom.atomic_number)
+    if isinstance(atom, tuple | list) and len(atom) >= 1:
+        from .elements import atomic_number
+
+        return int(atomic_number(atom[0]))
+    raise TypeError(f"unsupported atom entry for frozen_core resolution: {atom!r}")
+
+
+def _noble_gas_core_orbitals_for_atom(
+    atomic_number: int, ecp_core_electrons: int = 0
+) -> int:
+    """Return standard noble-gas frozen-core spatial orbital count for one atom.
+
+    Follows the periodic noble-gas shells:
+      H-He (1-2): 0; Li-Ne (3-10): 1 (1s); Na-Ar (11-18): 5 (1s2s2p);
+      K-Kr (19-36): 9 (Ar); Rb-Xe (37-54): 18 (Kr); Cs-Rn (55-86): 27 (Xe);
+      Fr-Og (87-118): 43 (Rn).
+    Any electrons already replaced by a scalar ECP are subtracted in pairs.
+    """
+    if atomic_number <= 2:
+        total = 0
+    elif atomic_number <= 10:
+        total = 1
+    elif atomic_number <= 18:
+        total = 5
+    elif atomic_number <= 36:
+        total = 9
+    elif atomic_number <= 54:
+        total = 18
+    elif atomic_number <= 86:
+        total = 27
+    elif atomic_number <= 118:
+        total = 43
+    else:
+        raise ValueError(
+            f"unsupported atomic number for automatic frozen_core: {atomic_number}"
+        )
+    ecp_pairs = max(0, int(ecp_core_electrons) // 2)
+    return max(0, total - ecp_pairs)
+
+
+def noble_gas_frozen_core_orbitals(
+    atoms: typing.Sequence[typing.Any], basis: typing.Any = None
+) -> int:
+    """Compute the automatic noble-gas frozen-core spatial orbital count for a molecule."""
+    by_element = getattr(basis, "by_element", None)
+    total = 0
+    for atom in atoms:
+        z = _atom_atomic_number(atom)
+        ecp_core = 0
+        if by_element is not None and z in by_element:
+            ecp_core = int(getattr(by_element[z], "ecp_core_electrons", 0))
+        total += _noble_gas_core_orbitals_for_atom(z, ecp_core)
+    return total
+
+
+def normalize_frozen_core_option(
+    frozen_core: int | bool | str | None, ccsd_frozen_core: int
+) -> tuple[int, bool]:
+    """Validate and normalize ``frozen_core`` / ``ccsd_frozen_core`` options.
+
+    Returns ``(explicit_count, auto_noble_gas)``.
+    """
+    if (
+        type(ccsd_frozen_core) is not int
+        or ccsd_frozen_core < 0
+        or ccsd_frozen_core >= 2**32
+    ):
+        raise ValueError("ccsd_frozen_core must be a non-negative uint32 integer")
+    if frozen_core is not None and ccsd_frozen_core != 0:
+        raise ValueError("specify either frozen_core or ccsd_frozen_core, not both")
+    raw: typing.Any = ccsd_frozen_core if frozen_core is None else frozen_core
+    if raw is False or (raw == 0 and type(raw) is int):
+        return 0, False
+    if raw is True:
+        return 0, True
+    if isinstance(raw, str):
+        key = raw.strip().lower()
+        if key in ("none", "all", "0"):
+            return 0, False
+        if key in ("auto", "noble_gas", "noble-gas", "valence"):
+            return 0, True
+        raise ValueError(
+            "frozen_core string must be one of 'auto', 'noble_gas', 'valence', or 'none'"
+        )
+    if type(raw) is int:
+        if raw < 0 or raw >= 2**32:
+            raise ValueError("frozen_core must be a non-negative uint32 integer")
+        return raw, False
+    raise ValueError(
+        "frozen_core must be a non-negative integer, bool, or 'auto'/'noble_gas'/'valence'/'none'"
+    )
+
+
 class _CalculatorNativeMixin:
     """Native descriptor, system construction, basis, and diagnostic helpers."""
 
@@ -189,7 +295,8 @@ class _CalculatorNativeMixin:
             descriptor.ccsd_denominator_threshold = self._ccsd_denominator_threshold
             descriptor.ccsd_damping = self._ccsd_damping
             descriptor.ccsd_level_shift = self._ccsd_level_shift
-            descriptor.ccsd_frozen_core = self._ccsd_frozen_core
+        if self._method in _RESTRICTED_CORRELATED_METHODS:
+            descriptor.ccsd_frozen_core = self._resolve_frozen_core(systems)
         from .initial_guess import (
             _uses_native_automatic_cpu,
             initial_guess_for_systems,
@@ -213,6 +320,21 @@ class _CalculatorNativeMixin:
             prefix._extension_owner = descriptor
             return prefix
         return descriptor
+
+    def _resolve_frozen_core(self, systems: typing.Any = None) -> int:
+        if not getattr(self, "_frozen_core_auto", False):
+            return int(getattr(self, "_ccsd_frozen_core", 0))
+        if not systems:
+            return 0
+        counts = {
+            noble_gas_frozen_core_orbitals(geom, getattr(self, "_basis", None))
+            for geom in systems
+        }
+        if len(counts) > 1:
+            raise ValueError(
+                "automatic frozen_core requires all batch geometries to share one core orbital count"
+            )
+        return next(iter(counts))
 
     def _precision_provenance(
         self, calculation: ctypes.c_void_p, index: int | None = None
@@ -593,6 +715,11 @@ class _CalculatorNativeMixin:
                     {
                         "correlation_memory_budget_bytes": self._correlation_memory_budget_bytes,
                         "mp2_denominator_threshold": self._mp2_denominator_threshold,
+                        "frozen_core": (
+                            "auto"
+                            if getattr(self, "_frozen_core_auto", False)
+                            else self._ccsd_frozen_core
+                        ),
                     }
                     if self._method in {_native.METHOD_MP2, _native.METHOD_UMP2}
                     else {}
@@ -607,7 +734,11 @@ class _CalculatorNativeMixin:
                         "ccsd_denominator_threshold": self._ccsd_denominator_threshold,
                         "ccsd_damping": self._ccsd_damping,
                         "ccsd_level_shift": self._ccsd_level_shift,
-                        "ccsd_frozen_core": self._ccsd_frozen_core,
+                        "ccsd_frozen_core": (
+                            "auto"
+                            if getattr(self, "_frozen_core_auto", False)
+                            else self._ccsd_frozen_core
+                        ),
                     }
                     if self._method in _COUPLED_CLUSTER_METHODS
                     else {}
