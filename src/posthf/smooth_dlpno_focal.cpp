@@ -337,22 +337,49 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
   if (use_uhf) {
     const bool f12_available = slot_enable_f12 && slot.cabs_system.has_value();
     const bool do_f12 = f12_available && contribute_f12_energy;
+    // Inspect only slots that are actually evaluated by this focal request so unused CC/triples
+    // slots never alter primary MP2 dispatch (#3621 §2c).
+    const bool eval_ccsd = req.include_ccsd;
+    const bool eval_triples = req.include_ccsd && (t_parent != SmoothTriplesModel::None);
     const bool any_slot_jk =
         slot.df_jk_aux_system.has_value() || req.primary_slot.df_jk_aux_system.has_value() ||
         (req.high_cardinal_slot.has_value() &&
          req.high_cardinal_slot->df_jk_aux_system.has_value()) ||
-        (req.ccsd_slot.has_value() && req.ccsd_slot->df_jk_aux_system.has_value()) ||
-        (req.high_ccsd_slot.has_value() && req.high_ccsd_slot->df_jk_aux_system.has_value()) ||
-        (req.triples_slot.has_value() && req.triples_slot->df_jk_aux_system.has_value()) ||
-        (req.high_triples_slot.has_value() && req.high_triples_slot->df_jk_aux_system.has_value());
-    const bool use_native_uhf_local_f12 =
-        req.use_pair_local_f12 || want_tplus || is_tplus_model(req.triples_model) || any_slot_jk ||
+        (eval_ccsd && req.ccsd_slot.has_value() && req.ccsd_slot->df_jk_aux_system.has_value()) ||
+        (eval_ccsd && req.high_ccsd_slot.has_value() &&
+         req.high_ccsd_slot->df_jk_aux_system.has_value()) ||
+        (eval_triples && req.triples_slot.has_value() &&
+         req.triples_slot->df_jk_aux_system.has_value()) ||
+        (eval_triples && req.high_triples_slot.has_value() &&
+         req.high_triples_slot->df_jk_aux_system.has_value());
+    const bool requires_native_uhf_only =
+        want_tplus || is_tplus_model(req.triples_model) || any_slot_jk ||
         (do_f12 && resolved_n_frz != 0) ||
         (req.frozen_core_policy.has_value() && req.use_shell_character_frozen_core);
+    // Preserve previously supported screened-TNO/triple LocalT0 and localized iterative LocalT1
+    // focal requests on the existing SmoothUhfDlpno route when no native-only feature is required.
+    const bool needs_legacy_uhf_triples =
+        run_ccsd && (t_parent != SmoothTriplesModel::None) &&
+        (req.uhf_options.enable_tno_filter || req.uhf_options.enable_triple_screening ||
+         (t_parent == SmoothTriplesModel::LocalT1 && req.uhf_options.localize_occupied));
+    const bool needs_legacy_hard_mp2_pno = (req.uhf_options.mp2_mode == SmoothMp2Mode::HardMp2Pno);
+    const bool use_native_uhf_local_f12 =
+        requires_native_uhf_only ||
+        (req.use_pair_local_f12 && !needs_legacy_uhf_triples && !needs_legacy_hard_mp2_pno);
 
     if (use_native_uhf_local_f12) {
+      if (req.uhf_options.mp2_mode == SmoothMp2Mode::HardMp2Pno) {
+        throw std::invalid_argument(
+            "SmoothDlpnoFocal native UHF pair-local F12 solver does not support "
+            "SmoothMp2Mode::HardMp2Pno; use SmoothMp2Mode::FullParent or SmoothMp2Pno");
+      }
       const bool slot_f12_active = slot_enable_f12 && slot.cabs_system.has_value() &&
                                    (contribute_f12_energy || run_ccsd || want_tplus);
+      // When an F12 CC slot requests TPlusConventionalAmplitudes, keep the coupled F12b CC
+      // increment and split only the conventional-amplitude (T+) triples evaluation (matching
+      // canonical UHF and RHF focal behavior).
+      const bool split_uhf_tplus_conv = slot_f12_active && run_ccsd && !triples_only_slot &&
+                                        want_tplus && req.tplus_conventional_amplitudes;
       SmoothPairLocalF12UhfOptions uo{};
       if (slot.df_jk_aux_system.has_value()) uo.df_jk_aux_system = &(*slot.df_jk_aux_system);
       uo.slater_beta = slot.slater_beta;
@@ -364,7 +391,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       uo.frozen_core_min_shell_gap_eh = req.frozen_core_min_shell_gap_eh;
       uo.enable_f12 = slot_f12_active;
       uo.enable_f12_ccsd_coupling =
-          slot_f12_active && !(want_tplus && req.tplus_conventional_amplitudes);
+          slot_f12_active &&
+          (split_uhf_tplus_conv || !(want_tplus && req.tplus_conventional_amplitudes));
       uo.include_ccsd = run_ccsd;
       uo.compute_forces = compute_forces;
       uo.localize_occupied = req.uhf_options.localize_occupied;
@@ -388,8 +416,8 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
       uo.pno_n_lo = req.uhf_options.n_lo;
       uo.pno_n_hi = req.uhf_options.n_hi;
       uo.kappa = req.uhf_options.kappa;
-      uo.triples_model = run_ccsd ? t_parent : SmoothTriplesModel::None;
-      uo.enable_tplus_scaling = run_ccsd && want_tplus && slot_f12_active;
+      uo.triples_model = (run_ccsd && !split_uhf_tplus_conv) ? t_parent : SmoothTriplesModel::None;
+      uo.enable_tplus_scaling = run_ccsd && !split_uhf_tplus_conv && want_tplus && slot_f12_active;
       uo.enable_tno_filter = req.uhf_options.enable_tno_filter;
       uo.tno_lo = req.uhf_options.tno_lo;
       uo.tno_hi = req.uhf_options.tno_hi;
@@ -419,15 +447,20 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
 
       core::System empty_cabs = slot.obs_system;
       empty_cabs.shells.clear();
+      empty_cabs.ecp_terms.clear();
       const core::System& cabs_ref = slot_f12_active ? *slot.cabs_system : empty_cabs;
-      const auto ur =
+      auto run_uhf_pair_local = [&](const SmoothPairLocalF12UhfOptions& opt_in) {
 #if GENERATIVEQC_HAS_CUDA
-          use_cuda ? compute_smooth_pair_local_f12_uhf_cuda_device(
-                         slot.obs_system, cabs_ref, slot.df_aux_system, device_id, uo)
-                   :
+        return use_cuda ? compute_smooth_pair_local_f12_uhf_cuda_device(
+                              slot.obs_system, cabs_ref, slot.df_aux_system, device_id, opt_in)
+                        : compute_smooth_pair_local_f12_uhf_cpu(slot.obs_system, cabs_ref,
+                                                                slot.df_aux_system, opt_in);
+#else
+        return compute_smooth_pair_local_f12_uhf_cpu(slot.obs_system, cabs_ref, slot.df_aux_system,
+                                                     opt_in);
 #endif
-                   compute_smooth_pair_local_f12_uhf_cpu(slot.obs_system, cabs_ref,
-                                                         slot.df_aux_system, uo);
+      };
+      const auto ur = run_uhf_pair_local(uo);
 
       out.used_f12 = ur.f12_active;
       out.used_pair_local_f12 = ur.f12_active;
@@ -503,6 +536,45 @@ SlotEval eval_slot(const SmoothDlpnoFocalSlot& slot, const SmoothDlpnoFocalReque
           out.mp2_f12_f[c] = ur.local_mp2_f12_forces[c];
           out.cc_inc_f[c] = ur.delta_local_ccsd_f12b_forces[c];
           out.triples_f[c] = ur.triples_forces[c];
+        }
+      }
+      if (split_uhf_tplus_conv) {
+        SmoothPairLocalF12UhfOptions uo_t = uo;
+        uo_t.enable_f12_ccsd_coupling = false;
+        uo_t.triples_model = t_parent;
+        uo_t.enable_tplus_scaling = true;
+        uo_t.skip_hf_forces = true;
+        uo_t.skip_separate_mp2_ord_forces = true;
+        uo_t.skip_low_order_forces = true;
+        uo_t.skip_delta_ccsd_forces = true;
+        const auto ur_t = run_uhf_pair_local(uo_t);
+        out.triples_e = ur_t.triples_energy;
+        out.effective_triples_model = ur_t.effective_triples_model;
+        out.tplus_scale = ur_t.tplus_scale_factor;
+        out.tplus_orbital_scales = ur_t.tplus_orbital_scales_alpha;
+        out.tplus_mp2_occ = ur_t.tplus_mp2_occ_alpha;
+        out.tplus_f12_occ = ur_t.tplus_f12_occ_alpha;
+        out.tplus_triples_occ = ur_t.tplus_triples_occ_alpha;
+        out.tplus_orbital_scales_beta = ur_t.tplus_orbital_scales_beta;
+        out.tplus_mp2_occ_beta = ur_t.tplus_mp2_occ_beta;
+        out.tplus_f12_occ_beta = ur_t.tplus_f12_occ_beta;
+        out.tplus_triples_occ_beta = ur_t.tplus_triples_occ_beta;
+        out.tplus_c_mp2 = ur_t.tplus_cotangent_mp2;
+        out.tplus_c_f12 = ur_t.tplus_cotangent_f12;
+        out.tplus_c_t = ur_t.tplus_cotangent_triples;
+        out.work += ur_t.contraction_work;
+        out.corr_work += ur_t.correlation_work;
+        out.cuda_forward_batches += ur_t.cuda_forward_batches;
+        out.cuda_forward_kernels += ur_t.cuda_forward_kernels;
+        out.cuda_reverse_batches += ur_t.cuda_reverse_batches;
+        out.cuda_reverse_kernels += ur_t.cuda_reverse_kernels;
+        out.cuda_h2d_bytes += ur_t.cuda_h2d_bytes;
+        out.cuda_d2h_bytes += ur_t.cuda_d2h_bytes;
+        out.cuda_sync_count += ur_t.cuda_sync_count;
+        out.cuda_peak_device_bytes =
+            std::max(out.cuda_peak_device_bytes, ur_t.cuda_peak_device_bytes);
+        if (compute_forces) {
+          for (std::size_t c = 0; c < ncoord; ++c) out.triples_f[c] = ur_t.triples_forces[c];
         }
       }
       return out;
@@ -2119,6 +2191,7 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_impl(const SmoothDlpnoFocalReq
         }
         core::System empty_cabs = cv_slot.obs_system;
         empty_cabs.shells.clear();
+        empty_cabs.ecp_terms.clear();
         auto run_uhf_cv = [&](SmoothPairLocalF12UhfOptions opts) {
           try {
             return compute_smooth_pair_local_f12_uhf_cpu(cv_slot.obs_system, empty_cabs,
@@ -2135,10 +2208,33 @@ SmoothDlpnoFocalResult execute_smooth_dlpno_focal_impl(const SmoothDlpnoFocalReq
         };
         lcv.n_frozen_core = resolved_cv_opts->n_frozen_cv;
         lcv.frozen_core_policy = resolved_cv_opts->cv_frozen_core_policy;
+        lcv.frozen_occupied_indices = resolved_cv_opts->frozen_cv_indices;
+        lcv.frozen_occupied_indices_beta = resolved_cv_opts->frozen_cv_indices_beta.empty()
+                                               ? resolved_cv_opts->frozen_cv_indices
+                                               : resolved_cv_opts->frozen_cv_indices_beta;
         const auto r_cv = run_uhf_cv(lcv);
         lcv.n_frozen_core = resolved_cv_opts->n_frozen_valence;
         lcv.frozen_core_policy = resolved_cv_opts->frozen_core_policy;
+        lcv.frozen_occupied_indices = resolved_cv_opts->frozen_valence_indices;
+        lcv.frozen_occupied_indices_beta = resolved_cv_opts->frozen_valence_indices_beta.empty()
+                                               ? resolved_cv_opts->frozen_valence_indices
+                                               : resolved_cv_opts->frozen_valence_indices_beta;
         const auto r_val = run_uhf_cv(lcv);
+        auto check_cv_subset = [](const std::vector<std::size_t>& cv_idx,
+                                  const std::vector<std::size_t>& val_idx, const char* spin_lbl) {
+          for (std::size_t idx : cv_idx) {
+            if (std::find(val_idx.begin(), val_idx.end(), idx) == val_idx.end()) {
+              throw std::invalid_argument(std::string("SmoothDlpnoFocal UHF delta_cv (") +
+                                          spin_lbl + "): CV frozen orbital index " +
+                                          std::to_string(idx) +
+                                          " is not a subset of the valence frozen-core space");
+            }
+          }
+        };
+        check_cv_subset(r_cv.frozen_occupied_indices_alpha, r_val.frozen_occupied_indices_alpha,
+                        "alpha");
+        check_cv_subset(r_cv.frozen_occupied_indices_beta, r_val.frozen_occupied_indices_beta,
+                        "beta");
         const double e_dcv = r_cv.mp2_ordinary_energy - r_val.mp2_ordinary_energy;
         std::vector<double> f_dcv;
         if (do_forces) {

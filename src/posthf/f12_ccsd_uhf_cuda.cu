@@ -147,6 +147,97 @@ UhfCcsdCudaEngine::UhfCcsdCudaEngine(int device_id, const UccsdIntegralsView& g)
 
 UhfCcsdCudaEngine::~UhfCcsdCudaEngine() noexcept = default;
 
+std::size_t UhfCcsdCudaEngine::estimate_device_bytes(const UccsdIntegralsView& g,
+                                                     std::size_t aux_tile, bool with_forces,
+                                                     bool with_triples) noexcept {
+  namespace core_aot = generativeqc::cc::df_uccsd_core_cuda_aot;
+  namespace ladder_aot = generativeqc::cc::ucc_df_ladder_cuda_aot;
+  namespace ss_aot = generativeqc::cc::uhf_triples_ss_cuda_aot;
+  namespace aab_aot = generativeqc::cc::uhf_triples_aab_cuda_aot;
+
+  const std::size_t oa = g.oa, ob = g.ob, va = g.va, vb = g.vb, n_aux = g.n_aux;
+  const std::size_t slice_max = std::min(aux_tile, n_aux);
+  const std::size_t int_elems =
+      g.foo_a.size() + g.fov_a.size() + g.fvv_a.size() + g.foo_b.size() + g.fov_b.size() +
+      g.fvv_b.size() + g.goooo_aa.size() + g.goooo_bb.size() + g.goooo_ab.size() +
+      g.gooov_aa.size() + g.gooov_bb.size() + g.gooov_ab.size() + g.gooov_ba.size() +
+      g.goovv_aa.size() + g.goovv_bb.size() + g.goovv_ab.size() + g.govov_aa.size() +
+      g.govov_bb.size() + g.govov_ab.size() + g.govov_ba.size() + g.ba_ov.size() + g.ba_vv.size() +
+      g.bb_ov.size() + g.bb_vv.size() + 1;
+  const std::size_t amp_elems =
+      oa * va + ob * vb + oa * oa * va * va + ob * ob * vb * vb + oa * ob * va * vb;
+
+  std::size_t arena_elems = core_aot::df_uccsd_core_primal_arena_elements(oa, ob, va, vb, 0);
+  if (n_aux > 0) {
+    arena_elems = std::max(
+        arena_elems, core_aot::df_uccsd_ovvv_tile_primal_arena_elements(oa, ob, va, vb, slice_max));
+    arena_elems = std::max(
+        arena_elems, ladder_aot::ucc_df_ladder_primal_arena_elements(oa, ob, va, vb, slice_max));
+  }
+  if (with_forces) {
+    arena_elems =
+        std::max(arena_elems, core_aot::df_uccsd_core_amp_vjp_arena_elements(oa, ob, va, vb, 0));
+    arena_elems =
+        std::max(arena_elems, core_aot::df_uccsd_core_param_vjp_arena_elements(oa, ob, va, vb, 0));
+    if (n_aux > 0) {
+      arena_elems = std::max(arena_elems, core_aot::df_uccsd_ovvv_tile_amp_vjp_arena_elements(
+                                              oa, ob, va, vb, slice_max));
+      arena_elems = std::max(
+          arena_elems, ladder_aot::ucc_df_ladder_tau_vjp_arena_elements(oa, ob, va, vb, slice_max));
+      arena_elems = std::max(arena_elems, core_aot::df_uccsd_ovvv_tile_factor_vjp_arena_elements(
+                                              oa, ob, va, vb, slice_max));
+      arena_elems = std::max(arena_elems, ladder_aot::ucc_df_ladder_factor_vjp_arena_elements(
+                                              oa, ob, va, vb, slice_max));
+    }
+  }
+
+  std::size_t stage_extra_elems = (with_forces ? 5 : 2) * amp_elems + (with_forces ? int_elems : 0);
+  if (with_triples) {
+    if (oa >= 3 && va > 0) {
+      arena_elems = std::max(arena_elems, ss_aot::uhf_triple_ss_primal_arena_elements(oa, va));
+      if (with_forces) {
+        arena_elems = std::max(arena_elems, ss_aot::uhf_triple_ss_vjp_arena_elements(oa, va));
+      }
+    }
+    if (ob >= 3 && vb > 0) {
+      arena_elems = std::max(arena_elems, ss_aot::uhf_triple_ss_primal_arena_elements(ob, vb));
+      if (with_forces) {
+        arena_elems = std::max(arena_elems, ss_aot::uhf_triple_ss_vjp_arena_elements(ob, vb));
+      }
+    }
+    if (oa >= 2 && ob >= 1 && va > 0 && vb > 0) {
+      arena_elems =
+          std::max(arena_elems, aab_aot::uhf_triple_aab_primal_arena_elements(oa, ob, va, vb));
+      if (with_forces) {
+        arena_elems =
+            std::max(arena_elems, aab_aot::uhf_triple_aab_vjp_arena_elements(oa, ob, va, vb));
+      }
+    }
+    if (ob >= 2 && oa >= 1 && vb > 0 && va > 0) {
+      arena_elems =
+          std::max(arena_elems, aab_aot::uhf_triple_aab_primal_arena_elements(ob, oa, vb, va));
+      if (with_forces) {
+        arena_elems =
+            std::max(arena_elems, aab_aot::uhf_triple_aab_vjp_arena_elements(ob, oa, vb, va));
+      }
+    }
+    const std::size_t vmax = std::max(va, vb);
+    const std::size_t triples_scratch_elems =
+        (with_forces ? 2 : 1) * vmax * vmax * vmax + oa + ob + va + vb +
+        (with_forces ? (2 * amp_elems + int_elems + oa + ob + va + vb) : 0);
+    stage_extra_elems = std::max(stage_extra_elems, triples_scratch_elems + amp_elems);
+  }
+
+  constexpr std::size_t kFixedOverheadBytes =
+      tensor::CudaContractionContext::kOptionalWorkspaceBytes + sizeof(int);
+  const std::size_t total_elems = int_elems + arena_elems + stage_extra_elems;
+  if (total_elems >
+      (std::numeric_limits<std::size_t>::max() - kFixedOverheadBytes) / sizeof(double)) {
+    return std::numeric_limits<std::size_t>::max();
+  }
+  return total_elems * sizeof(double) + kFixedOverheadBytes;
+}
+
 void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<const double> t1b,
                                        std::span<const double> t2aa, std::span<const double> t2ab,
                                        std::span<const double> t2bb, std::size_t aux_tile,

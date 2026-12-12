@@ -436,6 +436,67 @@ void test_radical_parity_and_fd() {
     require(err_tp < 1.0e-8, "partial-weight UHF (T+) FD failed");
     require(err_tot < 1.0e-8, "partial-weight UHF total FD failed");
   }
+
+  // (1F) Truncated DF metric (metric_relative_threshold=0.05) full-support local-fit recovery +
+  //      exact Daleckii-Krein spectral pullback directional FD (#3621 §2c).
+  {
+    lcc::SmoothPairLocalF12UhfOptions opt_glob{};
+    opt_glob.df_jk_aux_system = &fx.aux_jk;
+    opt_glob.slater_beta = 1.0;
+    opt_glob.n_frozen_core = 1;
+    opt_glob.enable_f12 = true;
+    opt_glob.include_ccsd = false;
+    opt_glob.compute_forces = true;
+    opt_glob.enable_local_fitting = false;
+    opt_glob.metric_relative_threshold = 0.05;
+    const auto rg =
+        lcc::compute_smooth_pair_local_f12_uhf_cpu(fx.obs, fx.cabs, fx.aux_corr, opt_glob);
+
+    auto opt_loc = opt_glob;
+    opt_loc.enable_local_fitting = true;
+    opt_loc.fit_lo = 0.0;
+    opt_loc.fit_hi = 1.0e-6;  // saturated weights: w_aux == 1 everywhere
+    const auto rl =
+        lcc::compute_smooth_pair_local_f12_uhf_cpu(fx.obs, fx.cabs, fx.aux_corr, opt_loc);
+    const double dE_trunc = std::abs(rl.total_energy - rg.total_energy);
+    const double dF_trunc = max_abs_diff(rl.total_forces, rg.total_forces);
+
+    auto opt_part = opt_glob;
+    opt_part.enable_local_fitting = true;
+    opt_part.fit_lo = 0.1;
+    opt_part.fit_hi = 0.9;
+    const auto rp0 =
+        lcc::compute_smooth_pair_local_f12_uhf_cpu(fx.obs, fx.cabs, fx.aux_corr, opt_part);
+    opt_part.compute_forces = false;
+    const double h = 1.0e-4;
+    const std::vector<double> dir = {0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -0.5, 0.0};
+    auto eval_trunc = [&](double step) {
+      const auto fxs = build_fixture(nh2_atoms(step), 0, 2, 2, false, true);
+      auto o = opt_part;
+      o.df_jk_aux_system = &fxs.aux_jk;
+      return lcc::compute_smooth_pair_local_f12_uhf_cpu(fxs.obs, fxs.cabs, fxs.aux_corr, o);
+    };
+    const auto rpp1 = eval_trunc(+h);
+    const auto rpm1 = eval_trunc(-h);
+    const auto rpp2 = eval_trunc(+2.0 * h);
+    const auto rpm2 = eval_trunc(-2.0 * h);
+    const double rich_e =
+        -(8.0 * (rpp1.total_energy - rpm1.total_energy) - (rpp2.total_energy - rpm2.total_energy)) /
+        (12.0 * h);
+    const double rich_mp2 = -(8.0 * (rpp1.local_mp2_f12_energy - rpm1.local_mp2_f12_energy) -
+                              (rpp2.local_mp2_f12_energy - rpm2.local_mp2_f12_energy)) /
+                            (12.0 * h);
+    const double fd_trunc = std::abs(directional_force(rp0.total_forces, dir) - rich_e);
+    const double fd_mp2 = std::abs(directional_force(rp0.local_mp2_f12_forces, dir) - rich_mp2);
+    std::cout << std::scientific << std::setprecision(3)
+              << "  1F truncated-metric local fit: full-support |dE|=" << dE_trunc
+              << " max|dF|=" << dF_trunc << " partial-weight Richardson FD err(tot)=" << fd_trunc
+              << " err(MP2-F12)=" << fd_mp2 << "\n";
+    require(dE_trunc < 1.0e-12 && dF_trunc < 1.0e-10,
+            "Full-support truncated-metric local fit diverged from global fit");
+    require(fd_trunc < 1.0e-8 && fd_mp2 < 1.0e-9,
+            "Partial-weight truncated-metric local-fit FD failed");
+  }
 }
 
 void test_separated_fragment_and_zero_denom() {

@@ -54,17 +54,20 @@ double elapsed_sec(Clock::time_point t0, Clock::time_point t1) noexcept {
   return std::chrono::duration<double>(t1 - t0).count();
 }
 
-std::vector<int> ao_atom_map(const core::System& sys) {
+std::vector<int> ao_atom_map(const core::System& sys,
+                             generativeqc_basis_representation repr_override) {
   std::vector<int> map;
-  map.reserve(molecule::ao_count(sys));
   for (const auto& shell : sys.shells) {
     const std::size_t l = shell.angular_momentum;
-    const std::size_t n = (sys.basis_representation == GENERATIVEQC_BASIS_SPHERICAL)
-                              ? (2 * l + 1)
-                              : ((l + 1) * (l + 2) / 2);
+    const std::size_t n =
+        (repr_override == GENERATIVEQC_BASIS_SPHERICAL) ? (2 * l + 1) : ((l + 1) * (l + 2) / 2);
     for (std::size_t k = 0; k < n; ++k) map.push_back(static_cast<int>(shell.atom_index));
   }
   return map;
+}
+
+std::vector<int> ao_atom_map(const core::System& sys) {
+  return ao_atom_map(sys, sys.basis_representation);
 }
 
 // Build full [n_dim, n_dim] orthogonal rotation matrix R that equals U on `active_idx` and I
@@ -288,19 +291,129 @@ void pullback_rotate_obs_3c(const std::vector<double>& src, const std::vector<do
   }
 }
 
+// Globally retained correlation metric subspace matching `metric_relative_threshold`, so
+// full-support local fitting (w_p == 1) recovers the exact global truncated metric operator and
+// reverse-mode pullback differentiates all retained/discarded spectral cross-terms (#3621 §2c).
+struct GlobalMetricSubspace {
+  std::size_t n_aux{0};
+  std::size_t r_kept{0};
+  bool truncated{false};
+  tensor::CpuSymmetricEigenResult j_eig;
+  std::vector<std::size_t> kept_idx;
+  std::vector<double> s_kept;  // [n_aux, r_kept]
+  std::vector<double> j_kept;  // [n_aux, n_aux] = S_kept diag(lam_kept) S_kept^T
+};
+
+GlobalMetricSubspace build_global_metric_subspace(const std::vector<double>& j_corr,
+                                                  std::size_t n_aux, double rel_thresh,
+                                                  const tensor::CpuLinalgPlan& plan) {
+  GlobalMetricSubspace sub{};
+  sub.n_aux = n_aux;
+  if (n_aux == 0) return sub;
+  sub.j_eig = tensor::cpu_symmetric_eigen(j_corr, n_aux, plan);
+  double max_ev = 0.0;
+  for (double ev : sub.j_eig.values) max_ev = std::max(max_ev, ev);
+  const double cut = max_ev * std::max(0.0, rel_thresh);
+  for (std::size_t k = 0; k < n_aux; ++k) {
+    if (sub.j_eig.values[k] > cut) sub.kept_idx.push_back(k);
+  }
+  sub.r_kept = sub.kept_idx.size();
+  sub.truncated = (sub.r_kept < n_aux);
+  if (!sub.truncated) return sub;
+  sub.s_kept.assign(n_aux * sub.r_kept, 0.0);
+  std::vector<double> s_scaled(n_aux * sub.r_kept, 0.0);
+  for (std::size_t a = 0; a < sub.r_kept; ++a) {
+    const std::size_t k = sub.kept_idx[a];
+    const double lam = sub.j_eig.values[k];
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      const double v = sub.j_eig.vectors[p * n_aux + k];
+      sub.s_kept[p * sub.r_kept + a] = v;
+      s_scaled[p * sub.r_kept + a] = v * lam;
+    }
+  }
+  sub.j_kept.assign(n_aux * n_aux, 0.0);
+  if (sub.r_kept > 0) {
+    tensor::cpu_gemm('N', 'T', n_aux, n_aux, sub.r_kept, s_scaled.data(), sub.s_kept.data(),
+                     sub.j_kept.data(), 1.0, 0.0, plan);
+  }
+  return sub;
+}
+
+void pullback_global_metric_subspace(const GlobalMetricSubspace& sub,
+                                     const std::vector<double>& bar_j_kept,
+                                     const std::vector<double>& bar_s_kept,
+                                     std::vector<double>& bar_j_corr,
+                                     const tensor::CpuLinalgPlan& plan) {
+  if (!sub.truncated || sub.r_kept == 0) return;
+  const std::size_t n = sub.n_aux;
+  const std::size_t r = sub.r_kept;
+  std::vector<double> bjk(n * n, 0.0);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t q = 0; q < n; ++q)
+      bjk[p * n + q] = 0.5 * (bar_j_kept[p * n + q] + bar_j_kept[q * n + p]);
+  // Direct eigenvalue cotangents bar_lam[a] = s_a^T bjk s_a and total bar_s = bar_s_kept + 2 bjk s
+  // diag(lam).
+  std::vector<double> tmp_nr(n * r, 0.0);
+  tensor::cpu_gemm('N', 'N', n, r, n, bjk.data(), sub.s_kept.data(), tmp_nr.data(), 1.0, 0.0, plan);
+  std::vector<double> bar_s_tot = bar_s_kept;
+  for (std::size_t a = 0; a < r; ++a) {
+    const std::size_t ka = sub.kept_idx[a];
+    const double la = sub.j_eig.values[ka];
+    double blam = 0.0;
+    for (std::size_t p = 0; p < n; ++p) {
+      blam += sub.s_kept[p * r + a] * tmp_nr[p * r + a];
+      bar_s_tot[p * r + a] += 2.0 * la * tmp_nr[p * r + a];
+    }
+    for (std::size_t p = 0; p < n; ++p) {
+      const double vp = sub.s_kept[p * r + a];
+      for (std::size_t q = 0; q < n; ++q) {
+        bar_j_corr[p * n + q] += blam * vp * sub.s_kept[q * r + a];
+      }
+    }
+  }
+  // Eigenvector pullback: V^T bar_s_tot [n, r] gives cross-terms (bar_v_a^T v_b)/(lam_a - lam_b).
+  std::vector<double> vt_bs(n * r, 0.0);
+  tensor::cpu_gemm('T', 'N', n, r, n, sub.j_eig.vectors.data(), bar_s_tot.data(), vt_bs.data(), 1.0,
+                   0.0, plan);
+  std::vector<double> coeff(n * n, 0.0);
+  for (std::size_t a = 0; a < r; ++a) {
+    const std::size_t ka = sub.kept_idx[a];
+    const double la = sub.j_eig.values[ka];
+    for (std::size_t kb = 0; kb < n; ++kb) {
+      if (kb == ka) continue;
+      const double diff = la - sub.j_eig.values[kb];
+      if (std::abs(diff) <= 1.0e-14) continue;
+      const double c = 0.5 * vt_bs[kb * r + a] / diff;
+      coeff[kb * n + ka] += c;
+      coeff[ka * n + kb] += c;
+    }
+  }
+  std::vector<double> vc(n * n, 0.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, sub.j_eig.vectors.data(), coeff.data(), vc.data(), 1.0, 0.0,
+                   plan);
+  tensor::cpu_gemm('N', 'T', n, n, n, vc.data(), sub.j_eig.vectors.data(), bar_j_corr.data(), 1.0,
+                   1.0, plan);
+}
+
 // Compute embedded smooth pair-local correlation fitting operator
-//   K = W * (W J W + gamma (I - W^2))^{-1} * W
-// and cache M^{-1} for exact reverse-mode pullback.
+//   K = W * S_kept * (S_kept^T (W J_kept W + gamma (I - W^2)) S_kept)^+ * S_kept^T * W
+// (reducing to W (W J W + gamma (I - W^2))^+ W when J_corr is untruncated) and retain the
+// spectral decomposition of M_red for exact cutoff-aware Daleckii-Krein reverse pullback.
 struct EmbeddedLocalFitOp {
   bool active{false};
-  std::vector<double> w_aux;  // [n_aux]
-  std::vector<double> dw_ds;  // [n_aux]
-  std::vector<double> m_inv;  // [n_aux, n_aux]
-  std::vector<double> k_fit;  // [n_aux, n_aux]
+  std::size_t r_dim{0};
+  double spectral_cut{1.0e-14};
+  std::vector<double> w_aux;       // [n_aux]
+  std::vector<double> dw_ds;       // [n_aux]
+  std::vector<double> m_inv_red;   // [r_dim, r_dim]
+  std::vector<double> m_inv_full;  // [n_aux, n_aux] = S_kept m_inv_red S_kept^T
+  std::vector<double> k_fit;       // [n_aux, n_aux]
+  tensor::CpuSymmetricEigenResult m_eig;
   double eff_rank{0.0};
 };
 
-EmbeddedLocalFitOp build_embedded_local_fit(const std::vector<double>& j_corr, std::size_t n_aux,
+EmbeddedLocalFitOp build_embedded_local_fit(const std::vector<double>& j_corr,
+                                            const GlobalMetricSubspace& sub, std::size_t n_aux,
                                             const std::vector<int>& aux_atoms, const double* d_i,
                                             const double* d_j, double fit_lo, double fit_hi,
                                             double fit_gamma, const tensor::CpuLinalgPlan& plan) {
@@ -318,67 +431,171 @@ EmbeddedLocalFitOp build_embedded_local_fit(const std::vector<double>& j_corr, s
   }
   op.eff_rank = rank_sum;
 
-  std::vector<double> m(n_aux * n_aux, 0.0);
+  const std::vector<double>& j_src = sub.truncated ? sub.j_kept : j_corr;
+  std::vector<double> m_full(n_aux * n_aux, 0.0);
   for (std::size_t p = 0; p < n_aux; ++p) {
     const double wp = op.w_aux[p];
     for (std::size_t q = 0; q < n_aux; ++q) {
-      m[p * n_aux + q] = wp * j_corr[p * n_aux + q] * op.w_aux[q];
+      m_full[p * n_aux + q] = wp * j_src[p * n_aux + q] * op.w_aux[q];
     }
-    m[p * n_aux + p] += fit_gamma * (1.0 - wp * wp);
+    m_full[p * n_aux + p] += fit_gamma * (1.0 - wp * wp);
   }
-  // Invert SPD matrix M via symmetric eigendecomposition (matches RHF regularized fit).
-  const auto eig = tensor::cpu_symmetric_eigen(m, n_aux, plan);
-  op.m_inv.assign(n_aux * n_aux, 0.0);
-  std::vector<double> v_scaled(n_aux * n_aux, 0.0);
-  for (std::size_t k = 0; k < n_aux; ++k) {
-    const double inv_l = (eig.values[k] > 1.0e-14) ? (1.0 / eig.values[k]) : 0.0;
-    for (std::size_t p = 0; p < n_aux; ++p) {
-      v_scaled[p * n_aux + k] = eig.vectors[p * n_aux + k] * inv_l;
-    }
-  }
-  tensor::cpu_gemm('N', 'T', n_aux, n_aux, n_aux, v_scaled.data(), eig.vectors.data(),
-                   op.m_inv.data(), 1.0, 0.0, plan);
+
+  op.r_dim = sub.truncated ? sub.r_kept : n_aux;
+  op.m_inv_full.assign(n_aux * n_aux, 0.0);
   op.k_fit.assign(n_aux * n_aux, 0.0);
+  if (op.r_dim == 0) return op;
+
+  std::vector<double> m_red;
+  if (sub.truncated) {
+    std::vector<double> ms(n_aux * op.r_dim, 0.0);
+    tensor::cpu_gemm('N', 'N', n_aux, op.r_dim, n_aux, m_full.data(), sub.s_kept.data(), ms.data(),
+                     1.0, 0.0, plan);
+    m_red.assign(op.r_dim * op.r_dim, 0.0);
+    tensor::cpu_gemm('T', 'N', op.r_dim, op.r_dim, n_aux, sub.s_kept.data(), ms.data(),
+                     m_red.data(), 1.0, 0.0, plan);
+  } else {
+    m_red = std::move(m_full);
+  }
+  for (std::size_t a = 0; a < op.r_dim; ++a) {
+    for (std::size_t b = a + 1; b < op.r_dim; ++b) {
+      const double sym = 0.5 * (m_red[a * op.r_dim + b] + m_red[b * op.r_dim + a]);
+      m_red[a * op.r_dim + b] = m_red[b * op.r_dim + a] = sym;
+    }
+  }
+
+  op.m_eig = tensor::cpu_symmetric_eigen(m_red, op.r_dim, plan);
+  op.m_inv_red.assign(op.r_dim * op.r_dim, 0.0);
+  std::vector<double> v_scaled(op.r_dim * op.r_dim, 0.0);
+  for (std::size_t k = 0; k < op.r_dim; ++k) {
+    const double inv_l = (op.m_eig.values[k] > op.spectral_cut) ? (1.0 / op.m_eig.values[k]) : 0.0;
+    for (std::size_t p = 0; p < op.r_dim; ++p) {
+      v_scaled[p * op.r_dim + k] = op.m_eig.vectors[p * op.r_dim + k] * inv_l;
+    }
+  }
+  tensor::cpu_gemm('N', 'T', op.r_dim, op.r_dim, op.r_dim, v_scaled.data(), op.m_eig.vectors.data(),
+                   op.m_inv_red.data(), 1.0, 0.0, plan);
+
+  if (sub.truncated) {
+    std::vector<double> sm(n_aux * op.r_dim, 0.0);
+    tensor::cpu_gemm('N', 'N', n_aux, op.r_dim, op.r_dim, sub.s_kept.data(), op.m_inv_red.data(),
+                     sm.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'T', n_aux, n_aux, op.r_dim, sm.data(), sub.s_kept.data(),
+                     op.m_inv_full.data(), 1.0, 0.0, plan);
+  } else {
+    op.m_inv_full = op.m_inv_red;
+  }
   for (std::size_t p = 0; p < n_aux; ++p) {
     for (std::size_t q = 0; q < n_aux; ++q) {
-      op.k_fit[p * n_aux + q] = op.w_aux[p] * op.m_inv[p * n_aux + q] * op.w_aux[q];
+      op.k_fit[p * n_aux + q] = op.w_aux[p] * op.m_inv_full[p * n_aux + q] * op.w_aux[q];
     }
   }
   return op;
 }
 
 void pullback_embedded_local_fit(const EmbeddedLocalFitOp& op, const std::vector<double>& j_corr,
-                                 std::size_t n_aux, const std::vector<int>& aux_atoms,
-                                 double fit_gamma, const std::vector<double>& bar_k,
-                                 std::vector<double>& bar_j_corr, double* bar_d_i, double* bar_d_j,
+                                 const GlobalMetricSubspace& sub, std::size_t n_aux,
+                                 const std::vector<int>& aux_atoms, double fit_gamma,
+                                 const std::vector<double>& bar_k, std::vector<double>& bar_j_corr,
+                                 std::vector<double>& bar_j_kept, std::vector<double>& bar_s_kept,
+                                 double* bar_d_i, double* bar_d_j,
                                  const tensor::CpuLinalgPlan& plan) {
-  if (!op.active) return;
-  // Symmetrize bar_k.
+  if (!op.active || op.r_dim == 0) return;
+  const std::size_t r = op.r_dim;
   std::vector<double> bk(n_aux * n_aux, 0.0);
   for (std::size_t p = 0; p < n_aux; ++p) {
     for (std::size_t q = 0; q < n_aux; ++q) {
       bk[p * n_aux + q] = 0.5 * (bar_k[p * n_aux + q] + bar_k[q * n_aux + p]);
     }
   }
-  // bar_A = W * bk * W, bar_M = -A * bar_A * A.
-  std::vector<double> ba(n_aux * n_aux, 0.0), tmp(n_aux * n_aux, 0.0), bm(n_aux * n_aux, 0.0);
+  std::vector<double> ba(n_aux * n_aux, 0.0);
   for (std::size_t p = 0; p < n_aux; ++p)
     for (std::size_t q = 0; q < n_aux; ++q)
       ba[p * n_aux + q] = op.w_aux[p] * bk[p * n_aux + q] * op.w_aux[q];
-  tensor::cpu_gemm('N', 'N', n_aux, n_aux, n_aux, op.m_inv.data(), ba.data(), tmp.data(), -1.0, 0.0,
+
+  std::vector<double> ba_red;
+  if (sub.truncated) {
+    std::vector<double> bas(n_aux * r, 0.0);
+    tensor::cpu_gemm('N', 'N', n_aux, r, n_aux, ba.data(), sub.s_kept.data(), bas.data(), 1.0, 0.0,
+                     plan);
+    // K = (W S_kept) M_red^+ (W S_kept)^T contributes 2 * ba * S_kept * M_red^+ to bar_s_kept.
+    tensor::cpu_gemm('N', 'N', n_aux, r, r, bas.data(), op.m_inv_red.data(), bar_s_kept.data(), 2.0,
+                     1.0, plan);
+    ba_red.assign(r * r, 0.0);
+    tensor::cpu_gemm('T', 'N', r, r, n_aux, sub.s_kept.data(), bas.data(), ba_red.data(), 1.0, 0.0,
+                     plan);
+  } else {
+    ba_red = std::move(ba);
+  }
+
+  // Exact cutoff-aware Daleckii-Krein spectral pullback of f(M_red) = sum_{mu > cut} (1/mu) u u^T,
+  // including both retained-retained (-1/(mu_a mu_b)) and retained-discarded (+1/(mu_a(mu_a -
+  // mu_b))) contributions (#3621 §2c).
+  std::vector<double> tmp_r(r * r, 0.0), g_eig(r * r, 0.0);
+  tensor::cpu_gemm('T', 'N', r, r, r, op.m_eig.vectors.data(), ba_red.data(), tmp_r.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('N', 'N', r, r, r, tmp_r.data(), op.m_eig.vectors.data(), g_eig.data(), 1.0, 0.0,
                    plan);
-  tensor::cpu_gemm('N', 'N', n_aux, n_aux, n_aux, tmp.data(), op.m_inv.data(), bm.data(), 1.0, 0.0,
-                   plan);
-  for (std::size_t p = 0; p < n_aux; ++p) {
-    for (std::size_t q = 0; q < n_aux; ++q) {
-      bar_j_corr[p * n_aux + q] += op.w_aux[p] * bm[p * n_aux + q] * op.w_aux[q];
+  for (std::size_t a = 0; a < r; ++a) {
+    const double la = op.m_eig.values[a];
+    const bool ret_a = (la > op.spectral_cut);
+    for (std::size_t b = 0; b < r; ++b) {
+      const double lb = op.m_eig.values[b];
+      const bool ret_b = (lb > op.spectral_cut);
+      double d = 0.0;
+      if (ret_a && ret_b) {
+        d = -1.0 / (la * lb);
+      } else if (ret_a && !ret_b) {
+        d = 1.0 / (la * (la - lb));
+      } else if (!ret_a && ret_b) {
+        d = 1.0 / (lb * (lb - la));
+      }
+      g_eig[a * r + b] *= d;
     }
   }
+  std::vector<double> bm_red(r * r, 0.0);
+  tensor::cpu_gemm('N', 'N', r, r, r, op.m_eig.vectors.data(), g_eig.data(), tmp_r.data(), 1.0, 0.0,
+                   plan);
+  tensor::cpu_gemm('N', 'T', r, r, r, tmp_r.data(), op.m_eig.vectors.data(), bm_red.data(), 1.0,
+                   0.0, plan);
+
+  const std::vector<double>& j_src = sub.truncated ? sub.j_kept : j_corr;
+  std::vector<double> bm_full;
+  if (sub.truncated) {
+    // M_red = S_kept^T M_full S_kept contributes 2 * M_full * S_kept * bm_red to bar_s_kept.
+    std::vector<double> m_full(n_aux * n_aux, 0.0);
+    for (std::size_t p = 0; p < n_aux; ++p) {
+      const double wp = op.w_aux[p];
+      for (std::size_t q = 0; q < n_aux; ++q) {
+        m_full[p * n_aux + q] = wp * j_src[p * n_aux + q] * op.w_aux[q];
+      }
+      m_full[p * n_aux + p] += fit_gamma * (1.0 - wp * wp);
+    }
+    std::vector<double> ms(n_aux * r, 0.0);
+    tensor::cpu_gemm('N', 'N', n_aux, r, n_aux, m_full.data(), sub.s_kept.data(), ms.data(), 1.0,
+                     0.0, plan);
+    tensor::cpu_gemm('N', 'N', n_aux, r, r, ms.data(), bm_red.data(), bar_s_kept.data(), 2.0, 1.0,
+                     plan);
+    std::vector<double> sb(n_aux * r, 0.0);
+    tensor::cpu_gemm('N', 'N', n_aux, r, r, sub.s_kept.data(), bm_red.data(), sb.data(), 1.0, 0.0,
+                     plan);
+    bm_full.assign(n_aux * n_aux, 0.0);
+    tensor::cpu_gemm('N', 'T', n_aux, n_aux, r, sb.data(), sub.s_kept.data(), bm_full.data(), 1.0,
+                     0.0, plan);
+    for (std::size_t p = 0; p < n_aux; ++p)
+      for (std::size_t q = 0; q < n_aux; ++q)
+        bar_j_kept[p * n_aux + q] += op.w_aux[p] * bm_full[p * n_aux + q] * op.w_aux[q];
+  } else {
+    bm_full = std::move(bm_red);
+    for (std::size_t p = 0; p < n_aux; ++p)
+      for (std::size_t q = 0; q < n_aux; ++q)
+        bar_j_corr[p * n_aux + q] += op.w_aux[p] * bm_full[p * n_aux + q] * op.w_aux[q];
+  }
   for (std::size_t p = 0; p < n_aux; ++p) {
-    double bw = -2.0 * fit_gamma * op.w_aux[p] * bm[p * n_aux + p];
+    double bw = -2.0 * fit_gamma * op.w_aux[p] * bm_full[p * n_aux + p];
     for (std::size_t q = 0; q < n_aux; ++q) {
-      bw += 2.0 * bk[p * n_aux + q] * op.w_aux[q] * op.m_inv[q * n_aux + p];
-      bw += 2.0 * bm[p * n_aux + q] * op.w_aux[q] * j_corr[q * n_aux + p];
+      bw += 2.0 * bk[p * n_aux + q] * op.w_aux[q] * op.m_inv_full[q * n_aux + p];
+      bw += 2.0 * bm_full[p * n_aux + q] * op.w_aux[q] * j_src[q * n_aux + p];
     }
     const double bs = bw * op.dw_ds[p];
     const int atom = aux_atoms[p];
@@ -961,22 +1178,23 @@ struct UhfPairLocalSlices {
 
 UhfPairLocalSlices build_uhf_pair_local_slices(
     bool enable_local_fit, bool enable_local_cabs, std::size_t n_aux, std::size_t n_mo,
-    std::size_t n_cabs, const std::vector<double>& j_corr, const std::vector<int>& aux_atoms,
-    const std::vector<double>& c_cabs, const std::vector<double>& s_ri, std::size_t n_ri_ao,
-    const std::vector<int>& ri_atoms, const double* d_i, const double* d_j, double fit_lo,
-    double fit_hi, double fit_gamma, double cabs_lo, double cabs_hi,
-    const std::vector<double>& fit_i_glob, const std::vector<double>& fit_j_glob,
-    const std::vector<double>& rc_i_glob, const std::vector<double>& rc_j_glob,
-    const std::vector<double>& rf_i_glob, const std::vector<double>& rf_j_glob,
-    const std::vector<double>& rfs_i_glob, const std::vector<double>& rfs_j_glob,
-    const std::vector<double>& rfg_i_glob, const std::vector<double>& rfg_j_glob,
-    const std::vector<double>& rcm_i_glob, const std::vector<double>& rcm_j_glob,
-    std::vector<double>& lf12_arena, const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
+    std::size_t n_cabs, const std::vector<double>& j_corr, const GlobalMetricSubspace& metric_sub,
+    const std::vector<int>& aux_atoms, const std::vector<double>& c_cabs,
+    const std::vector<double>& s_ri, std::size_t n_ri_ao, const std::vector<int>& ri_atoms,
+    const double* d_i, const double* d_j, double fit_lo, double fit_hi, double fit_gamma,
+    double cabs_lo, double cabs_hi, const std::vector<double>& fit_i_glob,
+    const std::vector<double>& fit_j_glob, const std::vector<double>& rc_i_glob,
+    const std::vector<double>& rc_j_glob, const std::vector<double>& rf_i_glob,
+    const std::vector<double>& rf_j_glob, const std::vector<double>& rfs_i_glob,
+    const std::vector<double>& rfs_j_glob, const std::vector<double>& rfg_i_glob,
+    const std::vector<double>& rfg_j_glob, const std::vector<double>& rcm_i_glob,
+    const std::vector<double>& rcm_j_glob, std::vector<double>& lf12_arena,
+    const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
   const std::size_t n_ri = n_mo + n_cabs;
   UhfPairLocalSlices s;
   if (enable_local_fit) {
-    s.fit_op = build_embedded_local_fit(j_corr, n_aux, aux_atoms, d_i, d_j, fit_lo, fit_hi,
-                                        fit_gamma, plan);
+    s.fit_op = build_embedded_local_fit(j_corr, metric_sub, n_aux, aux_atoms, d_i, d_j, fit_lo,
+                                        fit_hi, fit_gamma, plan);
     s.fit_i_pre_cabs =
         apply_local_fit_slice(s.fit_op.k_fit, rc_i_glob, n_aux, n_ri, lf12_arena, work_acc);
     s.fit_j_pre_cabs =
@@ -1044,22 +1262,24 @@ void pullback_uhf_pair_local_slices(
     const UhfPairLocalSlices& s, const UhfPairLocalCotangents& bc, std::size_t n_aux,
     std::size_t n_mo, std::size_t n_cabs, std::size_t n_occ_l, std::size_t n_occ_r,
     std::size_t ifull, std::size_t jfull, const std::vector<double>& j_corr,
-    const std::vector<int>& aux_atoms, double fit_gamma, const std::vector<double>& c_cabs,
-    const std::vector<double>& s_ri, std::size_t n_ri_ao, const std::vector<int>& ri_atoms,
-    const std::vector<double>& rc_i_glob, const std::vector<double>& rc_j_glob,
-    const std::vector<double>& rf_i_glob, const std::vector<double>& rf_j_glob,
-    const std::vector<double>& rfs_i_glob, const std::vector<double>& rfs_j_glob,
-    const std::vector<double>& rfg_i_glob, const std::vector<double>& rfg_j_glob,
-    const std::vector<double>& rcm_i_glob, const std::vector<double>& rcm_j_glob,
-    std::vector<double>& bar_fit_l_all, std::vector<double>& bar_fit_r_all,
-    std::vector<double>& bar_rc_l_all, std::vector<double>& bar_rc_r_all,
-    std::vector<double>& bar_rf_l_all, std::vector<double>& bar_rf_r_all,
-    std::vector<double>& bar_rfs_l_all, std::vector<double>& bar_rfs_r_all,
-    std::vector<double>& bar_rfg_l_all, std::vector<double>& bar_rfg_r_all,
-    std::vector<double>& bar_rcm_l_all, std::vector<double>& bar_rcm_r_all,
-    std::vector<double>& bar_j_corr, std::vector<double>& bar_c_cabs, std::vector<double>& bar_s_ri,
-    double* bar_d_i, double* bar_d_j, std::vector<double>& lf12_arena,
-    const tensor::CpuLinalgPlan& plan, std::size_t& work_acc) {
+    const GlobalMetricSubspace& metric_sub, const std::vector<int>& aux_atoms, double fit_gamma,
+    const std::vector<double>& c_cabs, const std::vector<double>& s_ri, std::size_t n_ri_ao,
+    const std::vector<int>& ri_atoms, const std::vector<double>& rc_i_glob,
+    const std::vector<double>& rc_j_glob, const std::vector<double>& rf_i_glob,
+    const std::vector<double>& rf_j_glob, const std::vector<double>& rfs_i_glob,
+    const std::vector<double>& rfs_j_glob, const std::vector<double>& rfg_i_glob,
+    const std::vector<double>& rfg_j_glob, const std::vector<double>& rcm_i_glob,
+    const std::vector<double>& rcm_j_glob, std::vector<double>& bar_fit_l_all,
+    std::vector<double>& bar_fit_r_all, std::vector<double>& bar_rc_l_all,
+    std::vector<double>& bar_rc_r_all, std::vector<double>& bar_rf_l_all,
+    std::vector<double>& bar_rf_r_all, std::vector<double>& bar_rfs_l_all,
+    std::vector<double>& bar_rfs_r_all, std::vector<double>& bar_rfg_l_all,
+    std::vector<double>& bar_rfg_r_all, std::vector<double>& bar_rcm_l_all,
+    std::vector<double>& bar_rcm_r_all, std::vector<double>& bar_j_corr,
+    std::vector<double>& bar_j_kept, std::vector<double>& bar_s_kept,
+    std::vector<double>& bar_c_cabs, std::vector<double>& bar_s_ri, double* bar_d_i,
+    double* bar_d_j, std::vector<double>& lf12_arena, const tensor::CpuLinalgPlan& plan,
+    std::size_t& work_acc) {
   const std::size_t n_ri = n_mo + n_cabs;
   const std::size_t sz = n_aux * n_ri;
   auto scatter_occ = [&](std::vector<double>& dst, std::size_t n_occ_s, std::size_t idx,
@@ -1126,8 +1346,8 @@ void pullback_uhf_pair_local_slices(
     pullback_local_fit_slice(s.fit_op.k_fit, rc_j_glob, bar_fit_j_pre, n_aux, n_ri, bar_k,
                              bar_rc_j_g, lf12_arena, work_acc);
     scatter_occ(bar_rc_l_all, n_occ_l, ifull, bar_rc_i_g);
-    pullback_embedded_local_fit(s.fit_op, j_corr, n_aux, aux_atoms, fit_gamma, bar_k, bar_j_corr,
-                                bar_d_i, bar_d_j, plan);
+    pullback_embedded_local_fit(s.fit_op, j_corr, metric_sub, n_aux, aux_atoms, fit_gamma, bar_k,
+                                bar_j_corr, bar_j_kept, bar_s_kept, bar_d_i, bar_d_j, plan);
   } else {
     scatter_occ(bar_fit_l_all, n_occ_l, ifull, bar_fit_i_pre);
     scatter_occ(bar_fit_r_all, n_occ_r, jfull, bar_fit_j_pre);
@@ -1367,6 +1587,60 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
                                         "compute_smooth_pair_local_f12_uhf(beta)");
   const std::size_t oa = active_occ_a.size();
   const std::size_t ob = active_occ_b.size();
+  std::size_t estimated_live_host_bytes = 0;
+  {
+    // Charge molecular panels + retained per-pair local-fit / local-CABS caches + amplitudes
+    // against `host_memory_budget_bytes` before allocating pair caches (#3621 §2c).
+    auto checked_mul = [](std::size_t a, std::size_t b) -> std::size_t {
+      if (a > 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::overflow_error("SmoothPairLocalF12Uhf host memory estimate overflow");
+      }
+      return a * b;
+    };
+    auto checked_add = [](std::size_t a, std::size_t b) -> std::size_t {
+      if (b > std::numeric_limits<std::size_t>::max() - a) {
+        throw std::overflow_error("SmoothPairLocalF12Uhf host memory estimate overflow");
+      }
+      return a + b;
+    };
+    const std::size_t ri2 = checked_mul(n_ri, n_ri);
+    std::size_t est_elems =
+        checked_add(checked_add(checked_mul(4, ri2), checked_mul(n_aux, n_aux)),
+                    checked_mul(checked_mul(2, n_aux), checked_mul(n_mo, n_mo)));
+    const std::size_t n_pairs_act = checked_add(
+        checked_add((oa > 1 ? (oa * (oa - 1) / 2) : 0), (ob > 1 ? (ob * (ob - 1) / 2) : 0)),
+        checked_mul(oa, ob));
+    if (options.enable_local_fitting && n_pairs_act > 0) {
+      // Each retained pair stores m_inv_red + m_inv_full + k_fit + eigenvectors (~4*n_aux^2) plus
+      // pair-local slices (2..13 * n_aux * n_ri).
+      const std::size_t per_pair_fit =
+          checked_add(checked_mul(4, checked_mul(n_aux, n_aux)),
+                      checked_mul(f12_active ? 13 : 4, checked_mul(n_aux, n_ri)));
+      est_elems = checked_add(est_elems, checked_mul(n_pairs_act, per_pair_fit));
+    }
+    if (f12_active && options.enable_local_cabs && n_cabs > 0 && n_pairs_act > 0) {
+      const std::size_t per_pair_cabs =
+          checked_add(checked_mul(n_cabs, n_cabs), checked_mul(11, checked_mul(n_aux, n_ri)));
+      est_elems = checked_add(est_elems, checked_mul(n_pairs_act, per_pair_cabs));
+    }
+    if (options.include_ccsd) {
+      const std::size_t amp_elems = checked_add(
+          checked_add(checked_mul(oa, va), checked_mul(ob, vb)),
+          checked_add(checked_add(checked_mul(checked_mul(oa, oa), checked_mul(va, va)),
+                                  checked_mul(checked_mul(ob, ob), checked_mul(vb, vb))),
+                      checked_mul(checked_mul(oa, ob), checked_mul(va, vb))));
+      est_elems = checked_add(est_elems, checked_mul(compute_forces ? 6 : 4, amp_elems));
+    }
+    estimated_live_host_bytes = checked_mul(est_elems, sizeof(double));
+    if (options.host_memory_budget_bytes > 0 &&
+        estimated_live_host_bytes > options.host_memory_budget_bytes) {
+      throw std::runtime_error(
+          "SmoothPairLocalF12Uhf host_memory_budget_bytes exceeded (including retained pair "
+          "fit/CABS caches): required ~" +
+          std::to_string(estimated_live_host_bytes) + " bytes > budget " +
+          std::to_string(options.host_memory_budget_bytes) + " bytes");
+    }
+  }
   std::vector<std::size_t> vir_a_full(va, 0), vir_b_full(vb, 0);
   for (std::size_t a = 0; a < va; ++a) vir_a_full[a] = oa_full + a;
   for (std::size_t b = 0; b < vb; ++b) vir_b_full[b] = ob_full + b;
@@ -1534,9 +1808,20 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
   const auto aux_atoms = ao_atom_map(df_aux_system);
   std::vector<int> ri_atoms = obs_atoms;
   if (n_ri_ao > n_obs_ao) {
-    const auto cabs_atoms = ao_atom_map(cabs_system);
+    // The RI integral builder appends CABS shells using the OBS basis representation (#3621 §2c).
+    const auto cabs_atoms = ao_atom_map(cabs_system, obs_system.basis_representation);
     ri_atoms.insert(ri_atoms.end(), cabs_atoms.begin(), cabs_atoms.end());
+    if (ri_atoms.size() != n_ri_ao) {
+      throw std::runtime_error("compute_smooth_pair_local_f12_uhf: RI atom map size mismatch (" +
+                               std::to_string(ri_atoms.size()) + " != " + std::to_string(n_ri_ao) +
+                               ")");
+    }
   }
+  const GlobalMetricSubspace metric_sub =
+      options.enable_local_fitting
+          ? build_global_metric_subspace(session.corr_coulomb_metric(), n_aux,
+                                         options.metric_relative_threshold, plan)
+          : GlobalMetricSubspace{};
   std::vector<double> c_cabs(n_ri_ao * n_cabs, 0.0);
   if (n_cabs > 0) {
     const auto& cri = session.c_ri_alpha();
@@ -1853,10 +2138,10 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
         if (options.enable_local_fitting || (f12_active && options.enable_local_cabs)) {
           slices[pid] = build_uhf_pair_local_slices(
               options.enable_local_fitting, f12_active && options.enable_local_cabs, n_aux, n_mo,
-              n_cabs, session.corr_coulomb_metric(), aux_atoms, c_cabs, session.s_ri(), n_ri_ao,
-              ri_atoms, d_atom.data() + i * n_atoms, d_atom.data() + j * n_atoms, options.fit_lo,
-              options.fit_hi, options.fit_gamma, options.cabs_lo, options.cabs_hi, fit_glob[ifull],
-              fit_glob[jfull], rc_glob[ifull], rc_glob[jfull],
+              n_cabs, session.corr_coulomb_metric(), metric_sub, aux_atoms, c_cabs, session.s_ri(),
+              n_ri_ao, ri_atoms, d_atom.data() + i * n_atoms, d_atom.data() + j * n_atoms,
+              options.fit_lo, options.fit_hi, options.fit_gamma, options.cabs_lo, options.cabs_hi,
+              fit_glob[ifull], fit_glob[jfull], rc_glob[ifull], rc_glob[jfull],
               f12_active ? rf_glob[ifull] : rc_glob[ifull],
               f12_active ? rf_glob[jfull] : rc_glob[jfull],
               f12_active ? rfs_glob[ifull] : rc_glob[ifull],
@@ -2038,8 +2323,8 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
         if (options.enable_local_fitting || (f12_active && options.enable_local_cabs)) {
           slices_ab[pid] = build_uhf_pair_local_slices(
               options.enable_local_fitting, f12_active && options.enable_local_cabs, n_aux, n_mo,
-              n_cabs, session.corr_coulomb_metric(), aux_atoms, c_cabs, session.s_ri(), n_ri_ao,
-              ri_atoms, d_atom_a.data() + i * n_atoms, d_atom_b.data() + j * n_atoms,
+              n_cabs, session.corr_coulomb_metric(), metric_sub, aux_atoms, c_cabs, session.s_ri(),
+              n_ri_ao, ri_atoms, d_atom_a.data() + i * n_atoms, d_atom_b.data() + j * n_atoms,
               options.fit_lo, options.fit_hi, options.fit_gamma, options.cabs_lo, options.cabs_hi,
               fit_a_rot[ifull], fit_b_rot[jfull], rc_a_rot[ifull], rc_b_rot[jfull],
               f12_active ? rf_a_rot[ifull] : rc_a_rot[ifull],
@@ -2889,52 +3174,42 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<f12::detail::UhfCcsdCudaEngine> cuda_engine;
   if (cuda_device_id >= 0 && options.include_ccsd && (oa > 0 || ob > 0)) {
-    const std::size_t eng_int_elems =
-        g.foo_a.size() + g.fov_a.size() + g.fvv_a.size() + g.foo_b.size() + g.fov_b.size() +
-        g.fvv_b.size() + g.goooo_aa.size() + g.goooo_bb.size() + g.goooo_ab.size() +
-        g.gooov_aa.size() + g.gooov_bb.size() + g.gooov_ab.size() + g.gooov_ba.size() +
-        g.goovv_aa.size() + g.goovv_bb.size() + g.goovv_ab.size() + g.govov_aa.size() +
-        g.govov_bb.size() + g.govov_ab.size() + g.govov_ba.size() + g.ba_ov.size() +
-        g.ba_vv.size() + g.bb_ov.size() + g.bb_vv.size();
-    const std::size_t amp_elems =
-        oa * va + ob * vb + oa * oa * va * va + ob * ob * vb * vb + oa * ob * va * vb;
-    constexpr std::size_t kUhfEngineFixedBytes = (4ULL << 20) + sizeof(int);
-    const std::size_t uhf_eng_est_bytes =
-        (eng_int_elems + (compute_forces ? 6 : 4) * amp_elems) * sizeof(double) +
-        kUhfEngineFixedBytes;
+    f12::detail::UccsdIntegralsView view{};
+    view.oa = g.oa;
+    view.ob = g.ob;
+    view.va = g.va;
+    view.vb = g.vb;
+    view.n_aux = g.n_aux;
+    view.foo_a = g.foo_a;
+    view.fov_a = g.fov_a;
+    view.fvv_a = g.fvv_a;
+    view.foo_b = g.foo_b;
+    view.fov_b = g.fov_b;
+    view.fvv_b = g.fvv_b;
+    view.goooo_aa = g.goooo_aa;
+    view.goooo_bb = g.goooo_bb;
+    view.goooo_ab = g.goooo_ab;
+    view.gooov_aa = g.gooov_aa;
+    view.gooov_bb = g.gooov_bb;
+    view.gooov_ab = g.gooov_ab;
+    view.gooov_ba = g.gooov_ba;
+    view.goovv_aa = g.goovv_aa;
+    view.goovv_bb = g.goovv_bb;
+    view.goovv_ab = g.goovv_ab;
+    view.govov_aa = g.govov_aa;
+    view.govov_bb = g.govov_bb;
+    view.govov_ab = g.govov_ab;
+    view.govov_ba = g.govov_ba;
+    view.ba_ov = g.ba_ov;
+    view.ba_vv = g.ba_vv;
+    view.bb_ov = g.bb_ov;
+    view.bb_vv = g.bb_vv;
+    const std::size_t aux_tile = std::max<std::size_t>(1, options.v_tile_size);
+    const std::size_t uhf_eng_est_bytes = f12::detail::UhfCcsdCudaEngine::estimate_device_bytes(
+        view, aux_tile, compute_forces, options.triples_model != SmoothTriplesModel::None);
     const bool uhf_cuda_fits = (options.device_memory_budget_bytes == 0) ||
                                (uhf_eng_est_bytes <= options.device_memory_budget_bytes);
     if (uhf_cuda_fits) {
-      f12::detail::UccsdIntegralsView view{};
-      view.oa = g.oa;
-      view.ob = g.ob;
-      view.va = g.va;
-      view.vb = g.vb;
-      view.n_aux = g.n_aux;
-      view.foo_a = g.foo_a;
-      view.fov_a = g.fov_a;
-      view.fvv_a = g.fvv_a;
-      view.foo_b = g.foo_b;
-      view.fov_b = g.fov_b;
-      view.fvv_b = g.fvv_b;
-      view.goooo_aa = g.goooo_aa;
-      view.goooo_bb = g.goooo_bb;
-      view.goooo_ab = g.goooo_ab;
-      view.gooov_aa = g.gooov_aa;
-      view.gooov_bb = g.gooov_bb;
-      view.gooov_ab = g.gooov_ab;
-      view.gooov_ba = g.gooov_ba;
-      view.goovv_aa = g.goovv_aa;
-      view.goovv_bb = g.goovv_bb;
-      view.goovv_ab = g.goovv_ab;
-      view.govov_aa = g.govov_aa;
-      view.govov_bb = g.govov_bb;
-      view.govov_ab = g.govov_ab;
-      view.govov_ba = g.govov_ba;
-      view.ba_ov = g.ba_ov;
-      view.ba_vv = g.ba_vv;
-      view.bb_ov = g.bb_ov;
-      view.bb_vv = g.bb_vv;
       cuda_engine = std::make_unique<f12::detail::UhfCcsdCudaEngine>(cuda_device_id, view);
       cuda_peak_device_bytes = uhf_eng_est_bytes;
     }
@@ -4211,6 +4486,9 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
 
       // 10f. Pull back per-pair F12, V, C, g_loc, local fitting, and local CABS+.
       std::vector<double> bar_j_corr_extra(n_aux * n_aux, 0.0);
+      std::vector<double> bar_j_kept_extra(metric_sub.truncated ? n_aux * n_aux : 0, 0.0);
+      std::vector<double> bar_s_kept_extra(metric_sub.truncated ? n_aux * metric_sub.r_kept : 0,
+                                           0.0);
       std::vector<double> bar_c_cabs_extra(n_ri_ao * n_cabs, 0.0);
       std::vector<double> bar_s_ri_extra(n_ri_ao * n_ri_ao, 0.0);
 
@@ -4542,8 +4820,8 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
 
             pullback_uhf_pair_local_slices(
                 slices[pid], bc, n_aux, n_mo, n_cabs, o_full, o_full, ifull, jfull,
-                session.corr_coulomb_metric(), aux_atoms, options.fit_gamma, c_cabs, session.s_ri(),
-                n_ri_ao, ri_atoms, rc_glob[ifull], rc_glob[jfull],
+                session.corr_coulomb_metric(), metric_sub, aux_atoms, options.fit_gamma, c_cabs,
+                session.s_ri(), n_ri_ao, ri_atoms, rc_glob[ifull], rc_glob[jfull],
                 f12_active ? rf_glob[ifull] : rc_glob[ifull],
                 f12_active ? rf_glob[jfull] : rc_glob[jfull],
                 f12_active ? rfs_glob[ifull] : rc_glob[ifull],
@@ -4553,8 +4831,9 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
                 f12_active ? rcm_glob[ifull] : rc_glob[ifull],
                 f12_active ? rcm_glob[jfull] : rc_glob[jfull], bfit_all, bfit_all, brc_all, brc_all,
                 brf_all, brf_all, brfs_all, brfs_all, brfg_all, brfg_all, brcm_all, brcm_all,
-                bar_j_corr_extra, bar_c_cabs_extra, bar_s_ri_extra, bd_atom.data() + i * n_atoms,
-                bd_atom.data() + j * n_atoms, lf12_arena, plan, corr_work);
+                bar_j_corr_extra, bar_j_kept_extra, bar_s_kept_extra, bar_c_cabs_extra,
+                bar_s_ri_extra, bd_atom.data() + i * n_atoms, bd_atom.data() + j * n_atoms,
+                lf12_arena, plan, corr_work);
           }
         }
       };
@@ -4845,8 +5124,8 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
 
             pullback_uhf_pair_local_slices(
                 slices_ab[pid], bc, n_aux, n_mo, n_cabs, oa_full, ob_full, ifull, jfull,
-                session.corr_coulomb_metric(), aux_atoms, options.fit_gamma, c_cabs, session.s_ri(),
-                n_ri_ao, ri_atoms, rc_a_rot[ifull], rc_b_rot[jfull],
+                session.corr_coulomb_metric(), metric_sub, aux_atoms, options.fit_gamma, c_cabs,
+                session.s_ri(), n_ri_ao, ri_atoms, rc_a_rot[ifull], rc_b_rot[jfull],
                 f12_active ? rf_a_rot[ifull] : rc_a_rot[ifull],
                 f12_active ? rf_b_rot[jfull] : rc_b_rot[jfull],
                 f12_active ? rfs_a_rot[ifull] : rc_a_rot[ifull],
@@ -4860,10 +5139,15 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
                 cot_rot.bar_raw_f12_sq_alpha, cot_rot.bar_raw_f12_sq_beta,
                 cot_rot.bar_raw_f12_over_r_alpha, cot_rot.bar_raw_f12_over_r_beta,
                 cot_rot.bar_raw_comm_alpha, cot_rot.bar_raw_comm_beta, bar_j_corr_extra,
-                bar_c_cabs_extra, bar_s_ri_extra, bar_d_atom_a.data() + i * n_atoms,
-                bar_d_atom_b.data() + j * n_atoms, lf12_arena, plan, corr_work);
+                bar_j_kept_extra, bar_s_kept_extra, bar_c_cabs_extra, bar_s_ri_extra,
+                bar_d_atom_a.data() + i * n_atoms, bar_d_atom_b.data() + j * n_atoms, lf12_arena,
+                plan, corr_work);
           }
         }
+      }
+      if (metric_sub.truncated) {
+        pullback_global_metric_subspace(metric_sub, bar_j_kept_extra, bar_s_kept_extra,
+                                        bar_j_corr_extra, plan);
       }
 
       // 10g. Pull back bar_foo_a/b, bar_eps_va/b, and rev.bg into cot_rot.
@@ -5885,8 +6169,34 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
       gmres_opts.absolute_tolerance = 1.0e-13;
       gmres_opts.restart = std::min<std::size_t>(pack_dim, 64);
       gmres_opts.max_iterations = 256;
-      gmres_opts.max_workspace_bytes =
-          std::max<std::size_t>(64ULL << 20, pack_dim * 160 * sizeof(double));
+      if (options.host_memory_budget_bytes > 0) {
+        // Bound Lambda GMRES workspace by remaining host headroom, reducing restart before
+        // failing closed if even restart=1 exceeds the caller's host budget (#3621 §2c).
+        const std::size_t gmres_rem_bytes =
+            (options.host_memory_budget_bytes > estimated_live_host_bytes)
+                ? (options.host_memory_budget_bytes - estimated_live_host_bytes)
+                : 0;
+        gmres_opts.max_workspace_bytes = gmres_rem_bytes;
+        std::size_t best_restart = 0;
+        for (std::size_t r_try = gmres_opts.restart; r_try >= 1; --r_try) {
+          response::GmresOptions probe = gmres_opts;
+          probe.restart = r_try;
+          if (response::prepare_gmres(pack_dim, probe).workspace_bytes <= gmres_rem_bytes) {
+            best_restart = r_try;
+            break;
+          }
+        }
+        if (best_restart == 0) {
+          throw std::runtime_error(
+              "SmoothPairLocalF12Uhf host_memory_budget_bytes exceeded by Lambda GMRES workspace: "
+              "remaining=" +
+              std::to_string(gmres_rem_bytes) + " bytes, pack_dim=" + std::to_string(pack_dim));
+        }
+        gmres_opts.restart = best_restart;
+      } else {
+        gmres_opts.max_workspace_bytes =
+            std::max<std::size_t>(64ULL << 20, pack_dim * 160 * sizeof(double));
+      }
       const auto gmres_plan = response::prepare_gmres(pack_dim, gmres_opts);
       const response::LinearOperator right_precond = [&](std::span<const double> in_v,
                                                          std::span<double> out_v) {
