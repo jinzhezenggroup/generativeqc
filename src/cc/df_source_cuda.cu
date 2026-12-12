@@ -147,7 +147,6 @@ DFSourceResult build_df_source_cuda(
     throw std::invalid_argument("invalid native CUDA DF-CC source request");
   const auto o = o_full - frozen_core;
   const auto v = n - o_full;
-  const auto n_act = o + v;
   const auto full_layout = generated::df_source::source_layout(o_full, v, q, factors_only);
   const auto layout = generated::df_source::source_layout(o, v, q, factors_only);
   // Every packed BLAS dimension is checked before any source is generated.

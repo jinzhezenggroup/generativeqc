@@ -40,7 +40,7 @@ struct ExecutionContext {
   int device_id() const { return 0; }
 };
 }
-struct generativeqc_method_descriptor { std::size_t budget=100; bool valid=true; };
+struct generativeqc_method_descriptor { std::size_t budget=100; bool valid=true; unsigned ccsd_frozen_core=0; };
 struct MethodError : std::runtime_error {
   MethodError(int,const std::string& msg) : std::runtime_error(msg) {}
 };
@@ -105,7 +105,8 @@ RccsdNativeState execute_rccsd_prepared(runtime::ExecutionContext&,const core::S
                                       std::unique_ptr<scf::PreparedFockPlan>*, const core::System*,
                                       bool retain_df_response,
                                       const scf::cuda_execution::CudaDfSourcePolicy*,
-                                      scf::CudaRhfBucketPlan** reference_plan, bool df_mp2_mode, bool df_reference) {
+                                      scf::CudaRhfBucketPlan** reference_plan, bool df_mp2_mode, bool df_reference,
+                                      std::size_t = 0) {
   admitted_solver_scale=options.convergence.scale;
   admitted_q_batch=options.df_auxiliary_batch_limit;
   admitted_derived_denominators=options.derived_denominators;
