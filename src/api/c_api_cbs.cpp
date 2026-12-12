@@ -5,13 +5,16 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <vector>
 
+#include "api/device_resources.hpp"
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "generativeqc/cbs_execution.h"
 #include "runtime/bounded_workspace.hpp"
+#include "runtime/resource_ledger.hpp"
 
 extern "C" generativeqc_status generativeqc_calculation_get_cc_precision_v1(
     const generativeqc_calculation*, std::uint64_t*, std::uint32_t);
@@ -255,6 +258,21 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
       return forces ? staged_forces.data() + (kCompositeBlocks + role) * coordinates : nullptr;
     };
     std::uint32_t covered_roles = 0;
+
+    // Bind a shared CUDA device-resource ledger across all sequential basis
+    // groups so nested per-group prepare/execute scopes preserve the true
+    // transaction-wide peak and allocation counters while each group still
+    // releases its live device bytes to zero before the next group prepares.
+    std::optional<runtime::DeviceResourceScope> resource_scope;
+    if (descriptor->device_resources) {
+      const auto& resource_owner = api::device_resource_owner(descriptor->device_resources);
+      if (!resource_owner) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      if (context->state.executed_backend != core::kCudaBackend)
+        return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+      if (context->state.device_id != resource_owner->device)
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      resource_scope.emplace(resource_owner);
+    }
 
     for (std::uint32_t slot = 0; slot < schedule.group_count; ++slot) {
       const auto started = std::chrono::steady_clock::now();

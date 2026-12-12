@@ -336,35 +336,41 @@ def _execute_native_cbs(
 ) -> CBSResult:
     """Run one admitted native transaction using the requested backend."""
     unrestricted = multiplicity != 1
-    calculators = []
+    calculators: list[Calculator] = []
     fitted_correction = None
-    for group in schedule:
-        basis = basis_slots[group.basis_slot]
-        primary = group.components[0].method
-        group_options = {**options, **_cbs_preconvergence_options(workflow, primary)}
-        auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
-        if auxiliary_basis is not None:
-            group_options["density_fitting"] = group.density_fitting
-            group_options["auxiliary_basis"] = auxiliary_basis
-        calculator = Calculator(
-            method=primary,
-            basis=basis,
-            device=workflow.device,
-            device_id=workflow.device_id,
-            precision="fp64",
-            **group_options,
-        )
-        if primary == "df-ccsd(t)":
-            fitted_correction = calculator
-        calculator._preflight_hf_basis(geometry, compute_forces=forces_requested)
-        calculators.append(calculator)
-
-    library = calculators[0]._library
+    library: typing.Any = None
     context = ctypes.c_void_p()
     systems = []
     auxiliaries = []
     group_inputs = []
     try:
+        # Wrap group calculator construction and preflight in the same cleanup
+        # scope so a failure on a later basis group still clears earlier caches.
+        for group in schedule:
+            basis = basis_slots[group.basis_slot]
+            primary = group.components[0].method
+            group_options = {
+                **options,
+                **_cbs_preconvergence_options(workflow, primary),
+            }
+            auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
+            if auxiliary_basis is not None:
+                group_options["density_fitting"] = group.density_fitting
+                group_options["auxiliary_basis"] = auxiliary_basis
+            calculator = Calculator(
+                method=primary,
+                basis=basis,
+                device=workflow.device,
+                device_id=workflow.device_id,
+                precision="fp64",
+                **group_options,
+            )
+            calculators.append(calculator)
+            if primary == "df-ccsd(t)":
+                fitted_correction = calculator
+            calculator._preflight_hf_basis(geometry, compute_forces=forces_requested)
+
+        library = calculators[0]._library
         descriptor = calculators[0]._context_descriptor()
         _native.check(
             library,
@@ -407,13 +413,14 @@ def _execute_native_cbs(
             force_atom_count=len(geometry) if forces_requested else 0,
         )
     finally:
-        for auxiliary in reversed(auxiliaries):
-            library.generativeqc_system_destroy(auxiliary)
-        for system in reversed(systems):
-            library.generativeqc_system_destroy(system)
-        if context.value:
-            library.generativeqc_context_destroy(context)
-        for calculator in calculators:
+        if library is not None:
+            for auxiliary in reversed(auxiliaries):
+                library.generativeqc_system_destroy(auxiliary)
+            for system in reversed(systems):
+                library.generativeqc_system_destroy(system)
+            if context.value:
+                library.generativeqc_context_destroy(context)
+        for calculator in reversed(calculators):
             calculator.clear_cache()
 
     expected_backend = "cuda" if workflow.device == "cuda" else "cpu_reference"
