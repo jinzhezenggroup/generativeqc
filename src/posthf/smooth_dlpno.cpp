@@ -19,6 +19,7 @@
 #include "integrals/s_integrals.hpp"
 #include "posthf/smooth_dlpno_internal.hpp"
 #include "response/solve.hpp"
+#include "solver/dense_linear.hpp"
 
 namespace generativeqc::local_cc {
 namespace detail {
@@ -61,49 +62,6 @@ std::size_t shell_ao_count(int l, core::BasisRepresentation rep) {
                                       : static_cast<std::size_t>((l + 1) * (l + 2) / 2);
 }
 
-bool solve_linear_pivoted(std::vector<double> a, std::vector<double>& b, std::size_t n) {
-  for (std::size_t col = 0; col < n; ++col) {
-    std::size_t pivot = col;
-    double best = std::abs(a[col * n + col]);
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double cand = std::abs(a[row * n + col]);
-      if (cand > best) {
-        best = cand;
-        pivot = row;
-      }
-    }
-    if (!std::isfinite(best) || best < 1.0e-14) {
-      return false;
-    }
-    if (pivot != col) {
-      for (std::size_t j = col; j < n; ++j) {
-        std::swap(a[col * n + j], a[pivot * n + j]);
-      }
-      std::swap(b[col], b[pivot]);
-    }
-    const double diag = a[col * n + col];
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double factor = a[row * n + col] / diag;
-      a[row * n + col] = 0.0;
-      for (std::size_t j = col + 1; j < n; ++j) {
-        a[row * n + j] -= factor * a[col * n + j];
-      }
-      b[row] -= factor * b[col];
-    }
-  }
-  for (std::size_t row = n; row-- > 0;) {
-    double sum = b[row];
-    for (std::size_t j = row + 1; j < n; ++j) {
-      sum -= a[row * n + j] * b[j];
-    }
-    b[row] = sum / a[row * n + row];
-    if (!std::isfinite(b[row])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // Symmetric-equilibrated Pulay DIIS extrapolation (maintains O(1) conditioning across 12+ orders
 // of magnitude in residual norm so DIIS stays active down to 1e-13 convergence).
 bool extrapolate_pulay_diis(std::vector<std::vector<double>>& vecs,
@@ -144,7 +102,7 @@ bool extrapolate_pulay_diis(std::vector<std::vector<double>>& vecs,
       bmat[m * dim + p] = c;
     }
     rhs[m] = -1.0 / max_inv_scale;
-    if (solve_linear_pivoted(bmat, rhs, dim)) {
+    if (solver::solve_dense_linear_in_place(bmat, rhs, dim)) {
       std::fill(out_1.begin(), out_1.end(), 0.0);
       std::fill(out_2.begin(), out_2.end(), 0.0);
       for (std::size_t p = 0; p < m; ++p) {
@@ -424,7 +382,7 @@ SmoothDfRhfRef run_df_rhf_ref(const core::System& obs_system, const core::System
         bmat[m * dim + i] = -1.0;
       }
       rhs[m] = -1.0;
-      if (solve_linear_pivoted(bmat, rhs, dim)) {
+      if (solver::solve_dense_linear_in_place(bmat, rhs, dim)) {
         std::fill(fock_extrap.begin(), fock_extrap.end(), 0.0);
         for (std::size_t i = 0; i < m; ++i) {
           for (std::size_t k = 0; k < nbf_sq; ++k) {

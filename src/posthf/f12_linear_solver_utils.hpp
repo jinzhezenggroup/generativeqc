@@ -20,6 +20,7 @@
 #include "response/native_gmres.hpp"
 #include "response/resident_minres.hpp"
 #include "response/solve.hpp"
+#include "solver/dense_linear.hpp"
 
 namespace generativeqc::f12::detail {
 
@@ -243,38 +244,7 @@ struct LambdaSolveResult {
  */
 inline bool solve_small_diis_system(std::vector<double> mat, std::vector<double>& rhs,
                                     std::size_t n) {
-  for (std::size_t col = 0; col < n; ++col) {
-    std::size_t pivot = col;
-    double best = std::abs(mat[col * n + col]);
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double cand = std::abs(mat[row * n + col]);
-      if (cand > best) {
-        best = cand;
-        pivot = row;
-      }
-    }
-    if (!std::isfinite(best) || best < 1.0e-15) {
-      return false;
-    }
-    if (pivot != col) {
-      for (std::size_t j = col; j < n; ++j) std::swap(mat[col * n + j], mat[pivot * n + j]);
-      std::swap(rhs[col], rhs[pivot]);
-    }
-    const double diag = mat[col * n + col];
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double factor = mat[row * n + col] / diag;
-      mat[row * n + col] = 0.0;
-      for (std::size_t j = col + 1; j < n; ++j) mat[row * n + j] -= factor * mat[col * n + j];
-      rhs[row] -= factor * rhs[col];
-    }
-  }
-  for (std::size_t row = n; row-- > 0;) {
-    double sum = rhs[row];
-    for (std::size_t j = row + 1; j < n; ++j) sum -= mat[row * n + j] * rhs[j];
-    rhs[row] = sum / mat[row * n + row];
-    if (!std::isfinite(rhs[row])) return false;
-  }
-  return true;
+  return solver::solve_dense_linear_in_place(std::move(mat), rhs, n, 1.0e-15);
 }
 
 /**
