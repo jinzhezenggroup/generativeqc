@@ -6,6 +6,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "core/types.hpp"
 #include "generativeqc/generativeqc.h"
@@ -65,5 +66,15 @@ class CudaEriDerivativeBatch {
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+/** Stream weighted 3-center and 2-center DF nuclear derivatives on CUDA in
+ * bounded device tiles without materializing simultaneous (3 * N_atom) AO
+ * derivative tensors. Implemented in posthf/bridge.cpp to preserve the
+ * post-HF -> SCF boundary.
+ */
+generativeqc_status contract_df_nuclear_gradient_cuda(
+    int device_id, const core::System& orbital, const core::System& auxiliary,
+    std::span<const double> three_center_weights, std::span<const double> metric_weights,
+    std::size_t stage_budget, std::vector<double>& gradient, std::string& detail);
 
 }  // namespace generativeqc::posthf
