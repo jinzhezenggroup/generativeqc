@@ -282,6 +282,95 @@ void probe_factored_admission() {
           "wide canonical J/K admission failed: " + detail);
 }
 
+void probe_wide_admission() {
+  // Above 96 spherical AOs (HORM-like 6-31G* topology: 20 atoms, 160 spherical AOs),
+  // verify wide grid admission for B3LYP, PBE0 (scaled PBE), and LDA including
+  // >2 GiB adjoint panels, and verify wide unscreened exact J/K admission at 160 AOs.
+  dft::CudaKsWb97mvHessianOptions leased;
+  leased.max_device_bytes = 20ULL << 30;
+  leased.grid.nuclear_response = true;
+  leased.grid.replay_nuclear_maps = false;
+  leased.grid.max_workspace_bytes = leased.geometry.max_workspace_bytes = 32ULL << 30;
+  leased.exact.max_workspace_bytes = 16ULL << 30;
+  dft::configure_wide_dense_cuda_hessian(leased);
+  std::size_t bytes{};
+  const dft::CudaWb97mvGridShape wide_horm_160{20, 210, 160, 260'000, 1};
+  for (const auto& [family, exchange_scale] :
+       {std::pair{dft::SemilocalFamily::B3lyp, 1.0}, std::pair{dft::SemilocalFamily::Pbe, 0.75},
+        std::pair{dft::SemilocalFamily::Lda, 1.0}}) {
+    auto wide_grid = leased.grid;
+    wide_grid.functional_code = dft::semilocal_family_code(family);
+    wide_grid.exchange_scale = exchange_scale;
+    wide_grid.correlation_scale = 1.0;
+    wide_grid.wide_cartesian_grid = true;
+    wide_grid.max_workspace_bytes = 16ULL << 30;
+    wide_grid.max_nuclear_adjoint_bytes = wide_grid.max_workspace_bytes;
+    wide_grid.max_nuclear_affine_terms = 1ULL << 38;
+    require(wide_grid.supports_wide_cartesian_grid(),
+            "wide grid rejected canonical B3LYP/PBE0/LDA family");
+    check(dft::cuda_wb97mv_grid_workspace(wide_horm_160, wide_grid, bytes));
+    require(bytes && bytes <= wide_grid.max_workspace_bytes,
+            "160-AO HORM wide grid exceeded its arena");
+    // Adjoint panels alone exceed 2 GiB (2 * 4 * 160 * 260,000 * 8 ~= 2.66 GB).
+    auto capped_2gib = wide_grid;
+    capped_2gib.max_nuclear_adjoint_bytes = 2ULL << 30;
+    require(dft::cuda_wb97mv_grid_workspace(wide_horm_160, capped_2gib, bytes) ==
+                    cudaErrorInvalidValue &&
+                !bytes,
+            "160-AO HORM grid should require >2 GiB adjoint budget");
+  }
+  // Verify wide unscreened exact J/K admission on 160 spherical AOs (80 shells,
+  // 5.25M canonical source groups > legacy 2^22 cap, admitted under 2^24 cap).
+  core::System spherical_160;
+  spherical_160.basis_representation = core::kSphericalBasis;
+  spherical_160.atoms.resize(20);
+  for (std::uint32_t atom = 0; atom < 20; ++atom) {
+    const auto add_shell = [&](std::uint32_t angular, std::size_t count) {
+      spherical_160.shells.push_back(
+          {atom, angular, std::vector<core::Primitive>(count, {1.0, 1.0})});
+    };
+    add_shell(0, atom < 10 ? 6 : 3);
+    add_shell(0, 1);
+    if (atom < 10) {
+      add_shell(0, 3);
+      add_shell(1, 3);
+      add_shell(1, 1);
+      add_shell(2, 1);
+    }
+  }
+  dft::CudaWb97mvJkShape jk_shape{spherical_160.atoms.size(), 0, 0, 1};
+  std::vector<integrals::CudaOneElectronShell> shells;
+  for (const auto& shell : spherical_160.shells) {
+    const std::size_t angular = shell.angular_momentum;
+    const auto components = 2 * angular + 1;
+    shells.push_back({shell.atom_index, angular, jk_shape.primitives, shell.primitives.size(),
+                      jk_shape.nao, components});
+    jk_shape.primitives += shell.primitives.size();
+    jk_shape.nao += components;
+  }
+  require(jk_shape.nao == 160, "expected 160 spherical AOs");
+  auto exact_options = leased.exact;
+  exact_options.part = dft::CudaWb97mvJkPart::full_hybrid;
+  exact_options.full_exchange_fraction = 0.2;
+  exact_options.prefer_fresh_direction_batches = true;
+  exact_options.stream_frozen_windows = true;
+  std::string detail;
+  std::size_t jk_bytes{};
+  const auto admitted_160 = dft::admit_cuda_hessian_exact_jk(
+      exact_options, false, true,
+      [&](const auto& limits, dft::CudaWb97mvJkAdmissionFailure* failure) {
+        const auto error = dft::cuda_wb97mv_jk_workspace(jk_shape, shells, limits, jk_bytes,
+                                                         &detail, nullptr, failure);
+        return error == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
+                                    : GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      },
+      [](const auto&) { return GENERATIVEQC_STATUS_INVALID_ARGUMENT; });
+  require(admitted_160 == GENERATIVEQC_STATUS_SUCCESS && jk_bytes &&
+              jk_bytes <= exact_options.max_workspace_bytes,
+          "wide canonical J/K admission failed at 160 spherical AOs: " + detail);
+  std::cout << "{\"wide_admission\":true,\"nao\":160,\"jk_bytes\":" << jk_bytes << "}\n";
+}
+
 void probe_response_pairs(bool include_exchange, bool wide, bool windowed) {
   core::System system;
   for (std::uint32_t atom = 0; atom < (wide ? 26U : 8U); ++atom) {
@@ -1380,6 +1469,11 @@ int main(int argc, char** argv) {
     const auto mode = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
     if (mode == "factored-admission") {
       probe_factored_admission();
+      probe_wide_admission();
+      return 0;
+    }
+    if (mode == "wide-admission") {
+      probe_wide_admission();
       return 0;
     }
     if (mode == "coulomb-pairs" || mode == "hybrid-pairs" || mode == "coulomb-pairs-wide" ||

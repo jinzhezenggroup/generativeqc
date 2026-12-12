@@ -580,9 +580,11 @@ __global__ void finish_private_mixed(const double* candidate, double* output, co
     atomicOr(transaction_status, 1);
     *output = nan("");
   } else {
-    // The enclosing HVP audit still rejects this row via the sticky status.
-    // Do not turn a valid local value into a second synthetic numerical fault.
-    *output = atomicAdd(transaction_status, 0) ? 0.0 : *candidate;
+    const auto flags = atomicAdd(transaction_status, 0);
+    // Preserve finite 0.0 only for retryable Cartesian repair exhaustion so the
+    // enclosing HVP finite gate does not mask that status with bit 1; any other
+    // failed upstream transaction poisons the private mixed output with NaN.
+    *output = !flags ? *candidate : (cuda_grid_use_repair_placeholder(flags) ? 0.0 : nan(""));
   }
 }
 
@@ -1145,8 +1147,9 @@ __global__ void correct_transition_tile(std::size_t points, unsigned axes, std::
       if constexpr (family == SemilocalFamily::B3lyp)
         b3lyp_point(1, rho, gradient, delta_rho, delta_gradient, primal, tangent);
       else
-        tangent = point::restricted_response(true, rho[0], gradient[0], delta_rho[0],
-                                             delta_gradient[0], exchange, correlation);
+        tangent =
+            point::restricted_response(family == SemilocalFamily::Pbe, rho[0], gradient[0],
+                                       delta_rho[0], delta_gradient[0], exchange, correlation);
       valid = valid && primal.valid && tangent.valid;
       action[0] = tangent.rho[0];
       for (unsigned axis = 0; axis < 3; ++axis) action[axis + 1] = tangent.gradient[0][axis];
@@ -2295,7 +2298,8 @@ unsigned CudaWb97mvGridResponse::transition_axes() const noexcept {
   if (code == semilocal_family_code(SemilocalFamily::R2scan)) return fixed_point_axes_ == 5 ? 5 : 0;
   // Split hybrids can arrive here with a generated selector that is not a
   // semilocal-family code. Only these explicit selectors have tiled kernels.
-  return fixed_point_axes_ == 4 && (code == semilocal_family_code(SemilocalFamily::Pbe) ||
+  return fixed_point_axes_ == 4 && (code == semilocal_family_code(SemilocalFamily::Lda) ||
+                                    code == semilocal_family_code(SemilocalFamily::Pbe) ||
                                     code == semilocal_family_code(SemilocalFamily::B3lyp))
              ? 4
              : 0;
@@ -2397,6 +2401,9 @@ cudaError_t CudaWb97mvGridResponse::enqueue_transition_tile(
         refused);
   };
   switch (semilocal_family_from_code(options_.functional_code)) {
+    case SemilocalFamily::Lda:
+      launch.template operator()<SemilocalFamily::Lda>();
+      break;
     case SemilocalFamily::Pbe:
       launch.template operator()<SemilocalFamily::Pbe>();
       break;
