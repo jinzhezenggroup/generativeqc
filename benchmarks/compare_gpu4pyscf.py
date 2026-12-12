@@ -30,6 +30,8 @@ from _support import (
     cuda_accelerator_metadata,
     environment_metadata,
     raw_output_path,
+    track_peak_vram,
+    vram_summary_fields,
     write_result,
 )
 from generativeqc import Calculator
@@ -63,20 +65,25 @@ def main() -> None:
         energy_tolerance=1.0e-12,
         density_tolerance=1.0e-10,
     )
-    with calculator.prepare_batch(
-        [case.atoms],
-        charges=[case.charge],
-        multiplicities=[case.multiplicity],
-        warm_start=True,
-    ) as batch:
+    with (
+        track_peak_vram(cupy_module=cp, synchronize=False) as gqc_vram,
+        calculator.prepare_batch(
+            [case.atoms],
+            charges=[case.charge],
+            multiplicities=[case.multiplicity],
+            warm_start=True,
+        ) as batch,
+    ):
         start = time.perf_counter()
         generativeqc_result = batch.execute(strict=True)
         generativeqc_cold = time.perf_counter() - start
+        gqc_vram.record_native_result(generativeqc_result)
         generativeqc_warm: list[float] = []
         for _ in range(args.repeats):
             start = time.perf_counter()
             generativeqc_result = batch.execute(strict=True)
             generativeqc_warm.append(time.perf_counter() - start)
+            gqc_vram.record_native_result(generativeqc_result)
 
     molecule = gto.M(
         atom=case.atoms,
@@ -95,21 +102,22 @@ def main() -> None:
     gpu4pyscf.direct_scf_tol = 1.0e-14
 
     cp.cuda.Stream.null.synchronize()
-    start = time.perf_counter()
-    gpu4pyscf_energy = gpu4pyscf.kernel()
-    gpu4pyscf_gradient = gpu4pyscf.nuc_grad_method().kernel()
-    cp.cuda.Stream.null.synchronize()
-    gpu4pyscf_cold = time.perf_counter() - start
-
-    gpu4pyscf_warm: list[float] = []
-    for _ in range(args.repeats):
-        density = gpu4pyscf.make_rdm1()
-        cp.cuda.Stream.null.synchronize()
+    with track_peak_vram(cupy_module=cp, synchronize=False) as gpu_vram:
         start = time.perf_counter()
-        gpu4pyscf_energy = gpu4pyscf.kernel(dm0=density)
+        gpu4pyscf_energy = gpu4pyscf.kernel()
         gpu4pyscf_gradient = gpu4pyscf.nuc_grad_method().kernel()
         cp.cuda.Stream.null.synchronize()
-        gpu4pyscf_warm.append(time.perf_counter() - start)
+        gpu4pyscf_cold = time.perf_counter() - start
+
+        gpu4pyscf_warm: list[float] = []
+        for _ in range(args.repeats):
+            density = gpu4pyscf.make_rdm1()
+            cp.cuda.Stream.null.synchronize()
+            start = time.perf_counter()
+            gpu4pyscf_energy = gpu4pyscf.kernel(dm0=density)
+            gpu4pyscf_gradient = gpu4pyscf.nuc_grad_method().kernel()
+            cp.cuda.Stream.null.synchronize()
+            gpu4pyscf_warm.append(time.perf_counter() - start)
 
     generativeqc_item = generativeqc_result.items[0]
     print(
@@ -170,6 +178,7 @@ def main() -> None:
                 "warm_seconds": generativeqc_warm,
                 "warm_median_seconds": statistics.median(generativeqc_warm),
                 "warm_minimum_seconds": min(generativeqc_warm),
+                **vram_summary_fields(gqc_vram.telemetry),
             },
             "gpu4pyscf": {
                 "energy_hartree": float(gpu4pyscf_energy),
@@ -178,6 +187,7 @@ def main() -> None:
                 "warm_seconds": gpu4pyscf_warm,
                 "warm_median_seconds": statistics.median(gpu4pyscf_warm),
                 "warm_minimum_seconds": min(gpu4pyscf_warm),
+                **vram_summary_fields(gpu_vram.telemetry),
             },
         }
         destination = write_result(args.output, payload)

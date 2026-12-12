@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from benchmarks._support import raw_output_path
+from benchmarks._support import (
+    raw_output_path,
+    track_peak_vram,
+    vram_summary_fields,
+)
 
 if TYPE_CHECKING:
     from generativeqc.basis import BasisSet
@@ -154,102 +158,104 @@ def measure(args: argparse.Namespace) -> None:
         monitor = subprocess.Popen(
             (*query, "--query-gpu=memory.used", "-lms", "250"), stdout=csv
         )
-        try:
-            started = perf_counter()
-            if args.engine == "native":
-                calculator = Calculator(
-                    method=f"{args.method}-rks",
-                    device="cuda",
-                    precision="fp64",
-                    basis=basis,
-                    basis_representation="cartesian",
-                    density_fitting="cuda" if fitted else "none",
-                    auxiliary_basis=basis if fitted else None,
-                    ks_options=KsOptions(grid=grid),
-                    resource_budget=ResourceBudget(
-                        device_bytes=28 << 30, device_reserve_bytes=1 << 30
-                    ),
-                    max_iterations=400,
-                    energy_tolerance=1e-13,
-                    density_tolerance=1e-9,
-                )
-                result = calculator.hessian(
-                    atoms,
-                    block_size=1,
-                    solver_options=GMRESOptions(atol=1e-12, rtol=1e-11),
-                    grid_budget_bytes=8192 << 20,
-                    integral_budget_bytes=6144 << 20,
-                )
-                matrix = result.matrix
-                elapsed = perf_counter() - started
-                diagnostics = {
-                    key: value
-                    for key, value in result.diagnostics.items()
-                    if key != "resources"
-                }
-                if (diagnostics["df_workspace_bytes"] > 0) != fitted:
-                    raise ValueError("native endpoint used the wrong provider")
-                orbital_hash = _digest(primitives)
-                auxiliary_hash = orbital_hash if fitted else None
-            else:
-                import gpu4pyscf
-
-                from benchmarks.readme_wb97mv import reference_engine
-
-                reference = reference_engine(
-                    atoms, primitives, grid, xc=args.method.upper()
-                )
-                reference.mol.cart = True
-                orbital_hash = _reference_basis(reference.mol, primitives)
-                if fitted:
-                    reference = reference.density_fit(auxbasis=primitives)
-                # Use the same reference stationarity targets for Direct and
-                # DF; a looser Direct SCF can obscure Hessian errors at 2e-8.
-                reference.conv_tol = 1e-13
-                reference.conv_tol_grad = 1e-9
-                reference.conv_tol_cpscf = 1e-11
-                reference.direct_scf_tol = 1e-14
-                if not fitted:
-                    # Incremental Direct J exhibited energy drift above the
-                    # convergence threshold after the orbital gradient settled.
-                    reference.direct_scf = False
-                    reference.diis_space = 12
-                reference.max_cycle = 400
-                energy = float(reference.kernel())
-                if not reference.converged or reference.mol.nao != 7 * args.waters:
-                    raise RuntimeError(
-                        "reference SCF failed its convergence/basis gate: "
-                        f"converged={reference.converged}, nao={reference.mol.nao}, "
-                        f"energy={energy:.16g}"
+        with track_peak_vram(cupy_module=cp, synchronize=False) as vram:
+            try:
+                started = perf_counter()
+                if args.engine == "native":
+                    calculator = Calculator(
+                        method=f"{args.method}-rks",
+                        device="cuda",
+                        precision="fp64",
+                        basis=basis,
+                        basis_representation="cartesian",
+                        density_fitting="cuda" if fitted else "none",
+                        auxiliary_basis=basis if fitted else None,
+                        ks_options=KsOptions(grid=grid),
+                        resource_budget=ResourceBudget(
+                            device_bytes=28 << 30, device_reserve_bytes=1 << 30
+                        ),
+                        max_iterations=400,
+                        energy_tolerance=1e-13,
+                        density_tolerance=1e-9,
                     )
-                cp.cuda.Stream.null.synchronize()
-                scf_seconds = perf_counter() - started
-                auxiliary_hash = (
-                    _reference_basis(reference.with_df.auxmol, primitives)
-                    if fitted
-                    else None
-                )
-                hessian = reference.Hessian()
-                hessian.grid_response = True
-                if fitted:
-                    hessian.auxbasis_response = 2
-                matrix = (
-                    cp.asnumpy(hessian.kernel())
-                    .transpose(0, 2, 1, 3)
-                    .reshape(3 * len(atoms), -1)
-                    .copy()
-                )
-                elapsed = perf_counter() - started
-                diagnostics = {
-                    "energy": energy,
-                    "scf_seconds": scf_seconds,
-                    "scf_energy_tolerance": reference.conv_tol,
-                    "scf_gradient_tolerance": reference.conv_tol_grad,
-                    "version": gpu4pyscf.__version__,
-                }
-        finally:
-            monitor.terminate()
-            monitor.wait(timeout=15)
+                    result = calculator.hessian(
+                        atoms,
+                        block_size=1,
+                        solver_options=GMRESOptions(atol=1e-12, rtol=1e-11),
+                        grid_budget_bytes=8192 << 20,
+                        integral_budget_bytes=6144 << 20,
+                    )
+                    vram.record_native_result(result)
+                    matrix = result.matrix
+                    elapsed = perf_counter() - started
+                    diagnostics = {
+                        key: value
+                        for key, value in result.diagnostics.items()
+                        if key != "resources"
+                    }
+                    if (diagnostics["df_workspace_bytes"] > 0) != fitted:
+                        raise ValueError("native endpoint used the wrong provider")
+                    orbital_hash = _digest(primitives)
+                    auxiliary_hash = orbital_hash if fitted else None
+                else:
+                    import gpu4pyscf
+
+                    from benchmarks.readme_wb97mv import reference_engine
+
+                    reference = reference_engine(
+                        atoms, primitives, grid, xc=args.method.upper()
+                    )
+                    reference.mol.cart = True
+                    orbital_hash = _reference_basis(reference.mol, primitives)
+                    if fitted:
+                        reference = reference.density_fit(auxbasis=primitives)
+                    # Use the same reference stationarity targets for Direct and
+                    # DF; a looser Direct SCF can obscure Hessian errors at 2e-8.
+                    reference.conv_tol = 1e-13
+                    reference.conv_tol_grad = 1e-9
+                    reference.conv_tol_cpscf = 1e-11
+                    reference.direct_scf_tol = 1e-14
+                    if not fitted:
+                        # Incremental Direct J exhibited energy drift above the
+                        # convergence threshold after the orbital gradient settled.
+                        reference.direct_scf = False
+                        reference.diis_space = 12
+                    reference.max_cycle = 400
+                    energy = float(reference.kernel())
+                    if not reference.converged or reference.mol.nao != 7 * args.waters:
+                        raise RuntimeError(
+                            "reference SCF failed its convergence/basis gate: "
+                            f"converged={reference.converged}, nao={reference.mol.nao}, "
+                            f"energy={energy:.16g}"
+                        )
+                    cp.cuda.Stream.null.synchronize()
+                    scf_seconds = perf_counter() - started
+                    auxiliary_hash = (
+                        _reference_basis(reference.with_df.auxmol, primitives)
+                        if fitted
+                        else None
+                    )
+                    hessian = reference.Hessian()
+                    hessian.grid_response = True
+                    if fitted:
+                        hessian.auxbasis_response = 2
+                    matrix = (
+                        cp.asnumpy(hessian.kernel())
+                        .transpose(0, 2, 1, 3)
+                        .reshape(3 * len(atoms), -1)
+                        .copy()
+                    )
+                    elapsed = perf_counter() - started
+                    diagnostics = {
+                        "energy": energy,
+                        "scf_seconds": scf_seconds,
+                        "scf_energy_tolerance": reference.conv_tol,
+                        "scf_gradient_tolerance": reference.conv_tol_grad,
+                        "version": gpu4pyscf.__version__,
+                    }
+            finally:
+                monitor.terminate()
+                monitor.wait(timeout=15)
     samples = out.with_suffix(".csv").read_text().splitlines()
     peak = max(int(sample) for sample in samples if sample.strip().isdigit())
     matrix_path = out.with_suffix(".npy")
@@ -261,6 +267,7 @@ def measure(args: argparse.Namespace) -> None:
         "gpu_uuid": uuid,
         "capacity_mib": int(capacity),
         "peak_mib": peak,
+        **vram_summary_fields(vram.telemetry),
         "endpoint_seconds": elapsed,
         "orbital_hash": orbital_hash,
         "auxiliary_hash": auxiliary_hash,
