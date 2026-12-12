@@ -208,6 +208,7 @@ function(generativeqc_add_integrals_scf_sources target)
       src/scf/cuda/df_metric_shell_derivatives.cu
       src/scf/cuda/df_shell_derivatives.cu
       src/scf/cuda/df_gradient_bridge.cu
+      src/scf/cuda/df_gradient_bridge_kernels.cu
       src/scf/cuda/df_response_weights.cu
       src/scf/cuda/one_electron_values.cu
       src/scf/cuda/one_electron_values_f.cu
@@ -311,6 +312,7 @@ function(generativeqc_add_integrals_scf_sources target)
         src/runtime/cuda_runtime.cu
         src/methods/df_ccsdt_force.cu
         src/posthf/df_bridge.cu
+        src/scf/cuda/df_gradient_bridge.cu
         src/scf/cuda/one_electron_gradient_bridge.cu
         PROPERTIES LANGUAGE CXX)
     endif()
