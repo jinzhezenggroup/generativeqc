@@ -24,6 +24,7 @@
 #include "f12/generated_f12_uhf_triples_ss_cpu.hpp"
 #include "posthf/f12_ccsd.hpp"
 #include "posthf/f12_ccsd_cuda_kernels.hpp"
+#include "posthf/f12_ccsd_uhf_internal.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_linear_solver_utils.hpp"
 #include "posthf/f12_molecular.hpp"
@@ -40,28 +41,25 @@ namespace {
 thread_local const tensor::CpuLinalgPlan* g_uccsd_linalg_plan = nullptr;
 thread_local bool g_uccsd_use_compensated_pair_gemm = false;
 
-class ScopedUccsdLinalgPlan {
- public:
-  explicit ScopedUccsdLinalgPlan(const tensor::CpuLinalgPlan& plan,
-                                 bool use_compensated_pair_gemm = false) noexcept
-      : previous_(g_uccsd_linalg_plan), previous_compensated_(g_uccsd_use_compensated_pair_gemm) {
-    g_uccsd_linalg_plan = &plan;
-    g_uccsd_use_compensated_pair_gemm = use_compensated_pair_gemm;
-  }
-  ~ScopedUccsdLinalgPlan() noexcept {
-    g_uccsd_linalg_plan = previous_;
-    g_uccsd_use_compensated_pair_gemm = previous_compensated_;
-  }
-  void set_compensated_pair_gemm(bool enable) noexcept {
-    g_uccsd_use_compensated_pair_gemm = enable;
-  }
-  ScopedUccsdLinalgPlan(const ScopedUccsdLinalgPlan&) = delete;
-  ScopedUccsdLinalgPlan& operator=(const ScopedUccsdLinalgPlan&) = delete;
+}  // namespace
 
- private:
-  const tensor::CpuLinalgPlan* previous_;
-  bool previous_compensated_;
-};
+namespace detail {
+
+ScopedUccsdLinalgPlan::ScopedUccsdLinalgPlan(const tensor::CpuLinalgPlan& plan,
+                                             bool use_compensated_pair_gemm) noexcept
+    : previous_(g_uccsd_linalg_plan), previous_compensated_(g_uccsd_use_compensated_pair_gemm) {
+  g_uccsd_linalg_plan = &plan;
+  g_uccsd_use_compensated_pair_gemm = use_compensated_pair_gemm;
+}
+
+ScopedUccsdLinalgPlan::~ScopedUccsdLinalgPlan() noexcept {
+  g_uccsd_linalg_plan = previous_;
+  g_uccsd_use_compensated_pair_gemm = previous_compensated_;
+}
+
+void ScopedUccsdLinalgPlan::set_compensated_pair_gemm(bool enable) noexcept {
+  g_uccsd_use_compensated_pair_gemm = enable;
+}
 
 void dispatch_uccsd_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,
                          double alpha, const double* a, std::size_t lda, const double* b,
@@ -307,22 +305,6 @@ void compute_uhf_amplitude_diagnostics(std::size_t oa, std::size_t ob, std::size
 
 // Canonical antisymmetrized spin-orbital physicists' ERI blocks built from DF factors B_a, B_b
 // (ZERO O(V^4) allocation: gvvvv is never formed; the 4-virtual ladder streams via AOT tiles).
-struct UccsdIntegrals {
-  std::size_t oa{0}, ob{0}, va{0}, vb{0}, oa_full{0}, ob_full{0}, n_mo{0}, n_aux{0};
-  std::vector<std::size_t> active_occ_a, active_occ_b;
-  // Subblocks of B_mo [n_aux, n_mo, n_mo].
-  std::vector<double> ba_oo, ba_ov, ba_vv;
-  std::vector<double> bb_oo, bb_ov, bb_vv;
-  // Spin-blocked Fock matrices in OBS MO basis.
-  std::vector<double> foo_a, fov_a, fvv_a;
-  std::vector<double> foo_b, fov_b, fvv_b;
-  // Antisymmetrized physicists' integrals <pq||rs> = (pr|qs) - (ps|qr) (ZERO O(OV^3) govvv!).
-  std::vector<double> goooo_aa, goooo_bb, goooo_ab;            // [o,o,o,o]
-  std::vector<double> gooov_aa, gooov_bb, gooov_ab, gooov_ba;  // [o,o,o,v]
-  std::vector<double> goovv_aa, goovv_bb, goovv_ab;            // [o,o,v,v]
-  std::vector<double> govov_aa, govov_bb, govov_ab, govov_ba;  // [o,v,o,v]
-};
-
 UccsdIntegrals build_uccsd_integrals(
     const std::vector<std::size_t>& active_occ_a, const std::vector<std::size_t>& active_occ_b,
     std::size_t oa_full, std::size_t ob_full, std::size_t va, std::size_t vb, std::size_t n_aux,
@@ -564,43 +546,6 @@ UccsdIntegrals build_uccsd_integrals(
 
   return g;
 }
-
-struct UccsdIntegralCotangents {
-  std::vector<double> bar_foo_a, bar_fov_a, bar_fvv_a;
-  std::vector<double> bar_foo_b, bar_fov_b, bar_fvv_b;
-  std::vector<double> bar_goooo_aa, bar_goooo_bb, bar_goooo_ab;
-  std::vector<double> bar_gooov_aa, bar_gooov_bb, bar_gooov_ab, bar_gooov_ba;
-  std::vector<double> bar_goovv_aa, bar_goovv_bb, bar_goovv_ab;
-  std::vector<double> bar_govov_aa, bar_govov_bb, bar_govov_ab, bar_govov_ba;
-  std::vector<double> bar_ba_ov, bar_bb_ov;
-  std::vector<double> bar_ba_vv, bar_bb_vv;
-
-  explicit UccsdIntegralCotangents(const UccsdIntegrals& g)
-      : bar_foo_a(g.oa * g.oa, 0.0),
-        bar_fov_a(g.oa * g.va, 0.0),
-        bar_fvv_a(g.va * g.va, 0.0),
-        bar_foo_b(g.ob * g.ob, 0.0),
-        bar_fov_b(g.ob * g.vb, 0.0),
-        bar_fvv_b(g.vb * g.vb, 0.0),
-        bar_goooo_aa(g.goooo_aa.size(), 0.0),
-        bar_goooo_bb(g.goooo_bb.size(), 0.0),
-        bar_goooo_ab(g.goooo_ab.size(), 0.0),
-        bar_gooov_aa(g.gooov_aa.size(), 0.0),
-        bar_gooov_bb(g.gooov_bb.size(), 0.0),
-        bar_gooov_ab(g.gooov_ab.size(), 0.0),
-        bar_gooov_ba(g.gooov_ba.size(), 0.0),
-        bar_goovv_aa(g.goovv_aa.size(), 0.0),
-        bar_goovv_bb(g.goovv_bb.size(), 0.0),
-        bar_goovv_ab(g.goovv_ab.size(), 0.0),
-        bar_govov_aa(g.govov_aa.size(), 0.0),
-        bar_govov_bb(g.govov_bb.size(), 0.0),
-        bar_govov_ab(g.govov_ab.size(), 0.0),
-        bar_govov_ba(g.govov_ba.size(), 0.0),
-        bar_ba_ov(g.ba_ov.size(), 0.0),
-        bar_bb_ov(g.bb_ov.size(), 0.0),
-        bar_ba_vv(g.ba_vv.size(), 0.0),
-        bar_bb_vv(g.bb_vv.size(), 0.0) {}
-};
 
 // Pull back UccsdIntegralCotangents into bar_fock_{alpha,beta} and bar_b_mo_corr_{alpha,beta}.
 void pullback_uccsd_integrals(const UccsdIntegrals& g, const UccsdIntegralCotangents& bg,
@@ -1226,24 +1171,6 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
 // Spin-blocked UHF (T) evaluator + exact reverse-mode VJP (aaa, bbb, aab, abb).
 // Evaluates both per-occupied-spin-orbital energy partition (for (T+)) and optional reverse-mode
 // cotangents wrt (t1a, t1b, t2aa, t2ab, t2bb) and UccsdIntegrals without storing O(O^3 V^3) T3!
-struct UhfTriplesEvalResult {
-  double e_total{0.0};
-  std::array<double, 4> sector_energies{};  // aaa, aab, abb, bbb
-  std::array<double, 4> sector_triples{};   // triple counts per sector
-  std::vector<double> e_occ_alpha;          // [oa]
-  std::vector<double> e_occ_beta;           // [ob]
-  std::size_t work{0};
-};
-
-// Reverse-mode accumulation targets for UHF (T)/(T+). If null, forward-only energy/partition.
-struct UhfTriplesAdjoint {
-  std::vector<double> bar_t1a, bar_t1b;
-  std::vector<double> bar_t2aa, bar_t2ab, bar_t2bb;
-  UccsdIntegralCotangents* bg{nullptr};
-  std::span<const double> w_occ_alpha;  // [oa] weight per alpha occupied orbital (1.0 for (T))
-  std::span<const double> w_occ_beta;   // [ob] weight per beta occupied orbital (1.0 for (T))
-};
-
 UhfTriplesEvalResult run_uhf_spin_blocked_triples(
     const UccsdIntegrals& g, const std::vector<double>& eps_oa, const std::vector<double>& eps_va,
     const std::vector<double>& eps_ob, const std::vector<double>& eps_vb,
@@ -1814,10 +1741,6 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
   }
   return out;
 }
-
-}  // namespace
-
-namespace detail {
 
 MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     const core::System& obs_system, const core::System& cabs_system,

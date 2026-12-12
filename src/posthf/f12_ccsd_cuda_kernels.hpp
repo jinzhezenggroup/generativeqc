@@ -210,6 +210,13 @@ class UhfCcsdCudaEngine {
                     std::vector<double>* bar_t2ab, std::vector<double>* bar_t2bb,
                     UccsdIntegralCotangentsView* bg, std::size_t& work_acc);
 
+  /** Conservative upper bound (bytes) on peak device allocations required by this engine for the
+   *  requested forward/reverse/triples stages, including resident integrals, generated AOT arenas,
+   *  triples O(V^3) scratch, and optional cuBLAS workspace (#3621 §2c). */
+  [[nodiscard]] static std::size_t estimate_device_bytes(const UccsdIntegralsView& g,
+                                                         std::size_t aux_tile, bool with_forces,
+                                                         bool with_triples) noexcept;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
