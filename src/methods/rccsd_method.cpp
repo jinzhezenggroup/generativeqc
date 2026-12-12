@@ -374,10 +374,13 @@ RccsdNativeState execute_rccsd_prepared(
     const core::System* correlation_auxiliary = nullptr, bool retain_df_response = false,
     const scf::cuda_execution::CudaDfSourcePolicy* correlation_policy = nullptr,
     scf::CudaRhfBucketPlan** cuda_reference_plan = nullptr, bool df_mp2_mode = false,
-    bool df_reference = false) {
+    bool df_reference = false, const core::System* reference_auxiliary = nullptr) {
   const char* allocation_stage = "HF reference";
   try {
     const bool cuda = execution.cuda_requested();
+    const core::System* ref_auxiliary =
+        df_reference ? (reference_auxiliary ? reference_auxiliary : correlation_auxiliary)
+                     : nullptr;
     if (warm_start_fallback) *warm_start_fallback = false;
     // CPU retains its shared Fock owner. CUDA receives the resident RHF source
     // when eligible, otherwise compact immutable metadata from this execution.
@@ -395,12 +398,13 @@ RccsdNativeState execute_rccsd_prepared(
       borrowed_reference_source.reset();
       reference_source = {};
       if (df_reference) {
-        if (!cuda || !correlation_auxiliary || cuda_reference_plan || prepared_exact)
+        if (!cuda || !ref_auxiliary || cuda_reference_plan || prepared_exact)
           throw std::invalid_argument("full DF reference requires its native CUDA source");
         // A retry retires the entire old source before creating a new metric/frame.
+        // In dual-aux mode, ref_auxiliary is JKFIT while correlation_auxiliary is RIFIT.
         fitted_reference.reset();
         fitted_reference = std::make_shared<hf::DFReference>();
-        return fitted_reference->solve(system, *correlation_auxiliary, reference_options,
+        return fitted_reference->solve(system, *ref_auxiliary, reference_options,
                                        execution.device_id(), seed);
       }
       if (prepared_exact) {
@@ -625,11 +629,14 @@ RccsdNativeState execute_rccsd_prepared(
     }
     diagnostic.reference_residual = reference->commutator_residual;
     diagnostic.minimum_absolute_denominator = state.problem.minimum_absolute_denominator;
+    const auto aux_source_capacity = posthf::checked_add(
+        correlation_auxiliary ? posthf::source_capacity(*correlation_auxiliary) : 0,
+        ref_auxiliary && ref_auxiliary != correlation_auxiliary
+            ? posthf::source_capacity(*ref_auxiliary)
+            : 0);
     diagnostic.numeric_capacity_bytes = std::max(
         {fitted_reference ? reference_options.reference_memory_budget_bytes : reference_capacity,
-         posthf::checked_add(
-             reference->numeric_capacity_bytes,
-             correlation_auxiliary ? posthf::source_capacity(*correlation_auxiliary) : 0),
+         posthf::checked_add(reference->numeric_capacity_bytes, aux_source_capacity),
          source_preparation_peak, provider_phase_peak,
          posthf::checked_add(state.reference_execution_plan_bytes,
                              state.solved.diagnostic.numeric_capacity_bytes)});
@@ -975,37 +982,43 @@ RccsdNativeState run_rccsd_native_state(
     scf::CudaRhfBucketPlan** cuda_reference_plan, std::size_t df_auxiliary_batch_limit,
     bool derived_denominators, bool packed_diis, std::optional<bool> df_mixed_precision,
     double df_mixed_precision_switch_residual, bool df_mp2_mode, bool df_reference,
-    core::CorrelationConvergence convergence) {
+    core::CorrelationConvergence convergence, const core::System* reference_auxiliary) {
   validate_descriptor(descriptor, execution);
   if (retain_df_response && !correlation_auxiliary)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "DF response retention requires an auxiliary source");
-  if (correlation_auxiliary && !execution.cuda_requested())
+  if ((correlation_auxiliary || reference_auxiliary) && !execution.cuda_requested())
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "native molecular DF-CC source requires CUDA");
+  if (reference_auxiliary && !df_reference)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "separate reference auxiliary basis requires full-DF reference");
+  const core::System* ref_auxiliary =
+      df_reference ? (reference_auxiliary ? reference_auxiliary : correlation_auxiliary) : nullptr;
   scf::cuda_execution::CudaDfSourcePolicy correlation_policy;
 #if GENERATIVEQC_HAS_CUDA
   if (!df_reference && std::any_of(system.shells.begin(), system.shells.end(),
                                    [](const auto& shell) { return shell.angular_momentum > 3; }))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "CUDA orbital g correlation requires a full-DF reference");
-  if (correlation_auxiliary) {
+  const auto validate_df_auxiliary = [&](const core::System& aux) {
     // Only the complete closed-shell RI-JK/correlation owner admits h. Other
     // reference models retain their independently qualified auxiliary-g bound.
-    if (std::any_of(correlation_auxiliary->shells.begin(), correlation_auxiliary->shells.end(),
-                    [df_reference](const auto& shell) {
-                      return shell.angular_momentum > (df_reference ? 5U : 4U);
-                    }))
+    if (std::any_of(aux.shells.begin(), aux.shells.end(), [df_reference](const auto& shell) {
+          return shell.angular_momentum > (df_reference ? 5U : 4U);
+        }))
       throw MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
           df_reference ? "CUDA full-DF auxiliary shells beyond h are unsupported"
                        : "CUDA DF correlation auxiliary shells beyond g (l > 4) are unsupported");
     std::string detail;
     if (!scf::cuda_execution::resolve_cuda_df_source_policy(correlation_policy, detail) ||
-        !scf::cuda_execution::cuda_df_value_domain(system, *correlation_auxiliary,
-                                                   correlation_policy, detail))
+        !scf::cuda_execution::cuda_df_value_domain(system, aux, correlation_policy, detail))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, detail);
-  }
+  };
+  if (correlation_auxiliary) validate_df_auxiliary(*correlation_auxiliary);
+  if (ref_auxiliary && ref_auxiliary != correlation_auxiliary)
+    validate_df_auxiliary(*ref_auxiliary);
 #endif
   const auto budget = correlation_budget(descriptor);
   if (external_reservation_bytes >= budget)
@@ -1031,8 +1044,11 @@ RccsdNativeState run_rccsd_native_state(
   // intermediates. Optional batching preserves ordered Q checks and admission.
   solver_options.df_replay_auxiliary_batch = execution.cuda_requested() && correlation_auxiliary;
   auto reference = reference_options(descriptor, phase_budget, convergence);
-  const auto auxiliary_reference_bytes =
-      correlation_auxiliary ? posthf::source_capacity(*correlation_auxiliary) : 0;
+  const auto auxiliary_reference_bytes = posthf::checked_add(
+      correlation_auxiliary ? posthf::source_capacity(*correlation_auxiliary) : 0,
+      ref_auxiliary && ref_auxiliary != correlation_auxiliary
+          ? posthf::source_capacity(*ref_auxiliary)
+          : 0);
   if (auxiliary_reference_bytes >= phase_budget)
     throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                       "DF auxiliary basis exhausts the reference budget");
@@ -1063,7 +1079,7 @@ RccsdNativeState run_rccsd_native_state(
       execution, system, reference, solver_options, reference_capacity, prepared_exact,
       initial_density, warm_start_fallback, prepared_exact_cache, correlation_auxiliary,
       retain_df_response, correlation_auxiliary ? &correlation_policy : nullptr,
-      cuda_reference_plan, df_mp2_mode, df_reference);
+      cuda_reference_plan, df_mp2_mode, df_reference, ref_auxiliary);
   state.external_reservation_bytes = external_reservation_bytes;
   state.diagnostic.numeric_capacity_bytes =
       posthf::checked_add(state.diagnostic.numeric_capacity_bytes, external_reservation_bytes);

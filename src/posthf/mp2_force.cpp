@@ -311,16 +311,34 @@ ConventionalForceResult reference_force(const hf::PhysicalReference& reference,
 ConventionalForceResult density_fitted_force_cpu(
     const hf::PhysicalReference& reference, const posthf::RawSource& source,
     std::size_t budget_bytes, double denominator_threshold, double metric_relative_threshold,
-    double same_space_threshold, const response::GmresOptions& response_options) {
+    double same_space_threshold, const response::GmresOptions& response_options,
+    const posthf::RawSource* correlation_source) {
   if (!reference.nocc || reference.nocc >= reference.nbf || source.nbf() != reference.nbf ||
       !source.naux() || !budget_bytes || !std::isfinite(denominator_threshold) ||
       denominator_threshold <= 0.0 || !std::isfinite(metric_relative_threshold) ||
       metric_relative_threshold <= 0.0 || metric_relative_threshold >= 1.0 ||
       !std::isfinite(same_space_threshold) || same_space_threshold <= 0.0)
     throw std::invalid_argument("invalid RI-MP2 force request");
+  const bool dual_aux = correlation_source != nullptr && correlation_source != &source;
+  if (dual_aux && (correlation_source->nbf() != reference.nbf || !correlation_source->naux()))
+    throw std::invalid_argument("invalid dual-aux RI-MP2 correlation source");
 
   posthf::DensityFittedBlockProvider provider(source, reference, budget_bytes,
                                               metric_relative_threshold);
+  std::optional<posthf::DensityFittedBlockProvider> corr_provider_storage;
+  if (dual_aux) {
+    if (provider.provider_bytes() >= budget_bytes)
+      throw std::length_error("dual-aux RI-MP2 JKFIT provider exhausts memory budget");
+    corr_provider_storage.emplace(*correlation_source, reference,
+                                  budget_bytes - provider.provider_bytes(),
+                                  metric_relative_threshold);
+  }
+  const auto& corr_provider = corr_provider_storage ? *corr_provider_storage : provider;
+  const auto combined_provider_bytes =
+      corr_provider_storage
+          ? posthf::checked_add(provider.provider_bytes(), corr_provider.provider_bytes())
+          : provider.provider_bytes();
+  // CPHF / Z-vector orbital Hessian uses the reference JKFIT provider.
   const auto problem = response_problem(reference, provider, false, 0);
   const auto response_plan = response::prepare_response(problem, response_options);
   const auto coordinate_count = posthf::checked_mul(source.orbital().atoms.size(), std::size_t{3});
@@ -335,15 +353,26 @@ ConventionalForceResult density_fitted_force_cpu(
       });
   const auto endpoint_budget = detail::remaining_force_budget(budget_bytes, streamed_workspace);
   const auto resources = density_fitted_gradient_plan(
-      reference.nbf, reference.nocc, provider.auxiliary_count(), provider.provider_bytes(),
+      reference.nbf, reference.nocc, provider.auxiliary_count(), combined_provider_bytes,
       response_plan, molecule::cartesian_ao_count(source.orbital()),
       molecule::cartesian_ao_count(source.auxiliary()), coordinate_count, candidate_output_bytes,
       endpoint_budget);
+  std::optional<DensityFittedGradientResourcePlan> corr_resources;
+  if (dual_aux) {
+    corr_resources = density_fitted_gradient_plan(
+        reference.nbf, reference.nocc, corr_provider.auxiliary_count(), combined_provider_bytes,
+        response_plan, molecule::cartesian_ao_count(correlation_source->orbital()),
+        molecule::cartesian_ao_count(correlation_source->auxiliary()), coordinate_count,
+        candidate_output_bytes, endpoint_budget);
+  }
 
   const auto h = hcore_mo(reference);
-  auto adjoint = energy_adjoint(reference, provider, denominator_threshold, false, 0);
-  auto orbital = canonical_orbital_rhs_streamed(reference, h, provider, adjoint,
-                                                same_space_threshold, false, 0);
+  // MP2 energy adjoint uses RIFIT (corr_provider) (ia|jb) integrals.
+  auto adjoint = energy_adjoint(reference, corr_provider, denominator_threshold, false, 0);
+  // Orbital RHS mixes JKFIT Fock terms (provider) with RIFIT correlation terms (corr_provider).
+  auto orbital =
+      canonical_orbital_rhs_streamed(reference, h, provider, adjoint, same_space_threshold, false,
+                                     0, dual_aux ? &corr_provider : nullptr);
   const auto virtuals = reference.nbf - reference.nocc;
   std::vector<double> diagonal(posthf::checked_mul(reference.nocc, virtuals));
   for (std::size_t i = 0; i < reference.nocc; ++i)
@@ -355,27 +384,89 @@ ConventionalForceResult density_fitted_force_cpu(
   if (!response_result.converged())
     throw std::runtime_error("RI-MP2 orbital response did not converge");
 
-  auto weights = canonical_lagrangian_weights_streamed(reference, h, provider, std::move(adjoint),
-                                                       std::move(orbital), response_result.solution,
-                                                       same_space_threshold, false, 0);
+  auto weights = canonical_lagrangian_weights_streamed(
+      reference, h, provider, std::move(adjoint), std::move(orbital), response_result.solution,
+      same_space_threshold, false, 0, dual_aux ? &corr_provider : nullptr);
   if (!std::isfinite(weights.stationarity_residual) || weights.stationarity_residual > 1e-7)
     throw std::runtime_error("RI-MP2 relaxed Lagrangian is not stationary");
-  auto fitted = density_fitted_lagrangian_weights(reference, provider, weights, endpoint_budget);
-  if (fitted.planned_peak_bytes > resources.peak_bytes)
-    throw std::runtime_error("RI-MP2 reverse exceeded its composed resource plan");
 
-  auto derivative = density_fitted_derivative_cpu(source.orbital(), source.auxiliary(), fitted,
-                                                  resources.derivative_staging_bytes);
+  std::vector<double> derivative;
+  std::size_t derivative_workspace_bytes = 0;
+  std::size_t planned_peak_bytes = resources.peak_bytes;
+  if (!dual_aux) {
+    auto fitted = density_fitted_lagrangian_weights(reference, provider, weights, endpoint_budget);
+    if (fitted.planned_peak_bytes > resources.peak_bytes)
+      throw std::runtime_error("RI-MP2 reverse exceeded its composed resource plan");
+    derivative = density_fitted_derivative_cpu(source.orbital(), source.auxiliary(), fitted,
+                                               resources.derivative_staging_bytes);
+    derivative_workspace_bytes =
+        posthf::checked_add(fitted.workspace_bytes, resources.derivative_staging_bytes);
+  } else {
+    // Dual-aux nuclear gradient decomposition:
+    // 1. One-electron (hcore, Pulay overlap), nuclear repulsion, and Fock-like
+    //    (reference + orbital-energy + Z-vector) 3-center/metric derivatives
+    //    contract through the JKFIT auxiliary basis (source).
+    // 2. Unrelaxed correlated 2-RDM (ia|jb) 3-center/metric derivatives
+    //    contract through the RIFIT auxiliary basis (correlation_source).
+    const auto jk_budget = endpoint_budget - corr_provider.provider_bytes();
+    const auto ri_budget = endpoint_budget - provider.provider_bytes();
+    {
+      LagrangianWeights jk_weights;
+      jk_weights.orbitals = weights.orbitals;
+      jk_weights.occupied = weights.occupied;
+      jk_weights.one_electron = weights.one_electron;
+      jk_weights.overlap = weights.overlap;
+      jk_weights.two_electron_factors.orbitals = weights.two_electron_factors.orbitals;
+      jk_weights.two_electron_factors.occupied = weights.two_electron_factors.occupied;
+      jk_weights.two_electron_factors.fock = weights.two_electron_factors.fock;
+      jk_weights.two_electron_factors.correlation_iajb.assign(
+          weights.two_electron_factors.correlation_iajb.size(), 0.0);
+      auto jk_fitted =
+          density_fitted_lagrangian_weights(reference, provider, jk_weights, jk_budget);
+      if (posthf::checked_add(jk_fitted.planned_peak_bytes, corr_provider.provider_bytes()) >
+          resources.peak_bytes)
+        throw std::runtime_error("dual-aux RI-MP2 JKFIT reverse exceeded its resource plan");
+      derivative = density_fitted_derivative_cpu(source.orbital(), source.auxiliary(), jk_fitted,
+                                                 resources.derivative_staging_bytes);
+      derivative_workspace_bytes =
+          posthf::checked_add(jk_fitted.workspace_bytes, resources.derivative_staging_bytes);
+    }
+    {
+      LagrangianWeights ri_weights;
+      ri_weights.orbitals = weights.orbitals;
+      ri_weights.occupied = weights.occupied;
+      ri_weights.one_electron.assign(weights.one_electron.size(), 0.0);
+      ri_weights.overlap.assign(weights.overlap.size(), 0.0);
+      ri_weights.two_electron_factors.orbitals = weights.two_electron_factors.orbitals;
+      ri_weights.two_electron_factors.occupied = weights.two_electron_factors.occupied;
+      ri_weights.two_electron_factors.fock.assign(weights.two_electron_factors.fock.size(), 0.0);
+      ri_weights.two_electron_factors.correlation_iajb =
+          std::move(weights.two_electron_factors.correlation_iajb);
+      auto ri_fitted =
+          density_fitted_lagrangian_weights(reference, corr_provider, ri_weights, ri_budget);
+      if (posthf::checked_add(ri_fitted.planned_peak_bytes, provider.provider_bytes()) >
+          corr_resources->peak_bytes)
+        throw std::runtime_error("dual-aux RI-MP2 RIFIT reverse exceeded its resource plan");
+      auto corr_grad = density_fitted_two_electron_derivative_cpu(
+          correlation_source->orbital(), correlation_source->auxiliary(), ri_fitted,
+          corr_resources->derivative_staging_bytes);
+      if (corr_grad.size() != derivative.size())
+        throw std::runtime_error("dual-aux RI-MP2 gradient dimensions differ");
+      for (std::size_t c = 0; c < derivative.size(); ++c) derivative[c] += corr_grad[c];
+      derivative_workspace_bytes = std::max(
+          derivative_workspace_bytes,
+          posthf::checked_add(ri_fitted.workspace_bytes, corr_resources->derivative_staging_bytes));
+      planned_peak_bytes = std::max(planned_peak_bytes, corr_resources->peak_bytes);
+    }
+  }
   for (double& value : derivative) value = -value;
 
   ConventionalForceResult result;
   result.forces = std::move(derivative);
   result.response = std::move(response_result);
   result.stationarity_residual = weights.stationarity_residual;
-  result.derivative_workspace_bytes =
-      posthf::checked_add(fitted.workspace_bytes, resources.derivative_staging_bytes);
-  result.planned_endpoint_peak_bytes =
-      posthf::checked_add(resources.peak_bytes, streamed_workspace);
+  result.derivative_workspace_bytes = derivative_workspace_bytes;
+  result.planned_endpoint_peak_bytes = posthf::checked_add(planned_peak_bytes, streamed_workspace);
   result.measured_endpoint_peak_bytes = 0;
   return result;
 }
