@@ -1298,6 +1298,7 @@ class _CalculatorExecutionMixin:
         properties: Iterable[str] | None = None,
         component_methods: tuple[str, ...] = (),
         component_outputs: dict[str, Result] | None = None,
+        stability_check: typing.Any = None,
     ) -> Result:
         """Execute under the retained context's transaction lock, when present."""
         intent = getattr(self, "_provider_initialization_intent", None)
@@ -1390,8 +1391,10 @@ class _CalculatorExecutionMixin:
                 multiplicities=[multiplicity],
                 properties=requested_properties,
             ).require_feasible()
-        if self._dispersion_method_ir is not None or (
-            self._capabilities.family == "density_functional"
+        if (
+            self._dispersion_method_ir is not None
+            or self._capabilities.family == "density_functional"
+            or stability_check is not None
         ):
             # For ordinary CPU KS and CPU force requests, the owner plans the
             # electronic and any correction work together for the requested outputs.
@@ -1400,16 +1403,25 @@ class _CalculatorExecutionMixin:
             # scientific implementation in the single-system path. Energy-only
             # uses the same SCF owner and physical convergence gates. An explicit
             # energy-only request does not promise a canonical derivative export.
+            # Optional Davidson SCF stability checks also reuse this live batch
+            # owner so the converged density/KS snapshot is inspected with zero
+            # duplicate SCF solves.
+            is_ks_family = self._capabilities.family == "density_functional"
+            need_hf_density_export = stability_check is not None and not is_ks_family
             with self.prepare_batch(
                 [native_atoms],
                 charges=[charge],
                 multiplicities=[multiplicity],
-                warm_start=False,
-                ks_export=not (
-                    not default_properties
-                    and requested_properties == {"energy"}
-                    and self._device_name == "cpu"
-                    and self._capabilities.family == "density_functional"
+                warm_start=need_hf_density_export,
+                ks_export=(
+                    True
+                    if stability_check is not None and is_ks_family
+                    else not (
+                        not default_properties
+                        and requested_properties == {"energy"}
+                        and self._device_name == "cpu"
+                        and is_ks_family
+                    )
                 ),
                 resource_plan=resource_plan,
                 _resource_properties=requested_properties
@@ -1417,10 +1429,7 @@ class _CalculatorExecutionMixin:
                 else None,
             ) as batch:
                 execution_properties = requested_properties - PROPERTY_NAMES
-                if (
-                    default_properties
-                    and self._capabilities.family == "density_functional"
-                ):
+                if default_properties and is_ks_family:
                     execution_properties = self._default_properties(
                         native_forces=batch._native_dft_force_eligible()
                     )
@@ -1432,6 +1441,18 @@ class _CalculatorExecutionMixin:
                     if density_capture is not None
                     else {}
                 )
+                stability_report = None
+                if stability_check is not None:
+                    from .orbital_stability import evaluate_batch_orbital_stability
+
+                    stability_report = evaluate_batch_orbital_stability(
+                        self,
+                        batch,
+                        native_atoms,
+                        charge=charge,
+                        multiplicity=multiplicity,
+                        options=stability_check,
+                    )
                 return Result(
                     energy=item.energy,
                     forces=item.forces,
@@ -1456,6 +1477,7 @@ class _CalculatorExecutionMixin:
                     initial_guess=item.initial_guess,
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
+                    stability=stability_report,
                     **electronic_outputs,
                 )
         effective_ks_options = self._effective_ks_options(

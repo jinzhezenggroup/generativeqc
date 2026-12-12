@@ -61,6 +61,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_response_recycled_sequence_solve_v2](#native-c-generativeqc-response-recycled-sequence-solve-v2)
 - [generativeqc_response_block_workspace_v1](#native-c-generativeqc-response-block-workspace-v1)
 - [generativeqc_response_block_solve_v1](#native-c-generativeqc-response-block-solve-v1)
+- [generativeqc_orbital_stability_davidson_v1](#native-c-generativeqc-orbital-stability-davidson-v1)
 - [generativeqc_method_available](#native-c-generativeqc-method-available)
 - [generativeqc_method_from_name](#native-c-generativeqc-method-from-name)
 - [generativeqc_method_get_name](#native-c-generativeqc-method-get-name)
@@ -1617,6 +1618,35 @@ callback statuses propagate; allocation failures return OUT_OF_MEMORY.
 **Execution.** Synchronous CPU response control; no method symmetry or device execution is inferred.
 
 **Units.** FP64 vector units belong to the method; workspace bytes bound solver numeric buffers.
+
+(native-c-generativeqc-orbital-stability-davidson-v1)=
+## generativeqc_orbital_stability_davidson_v1
+
+Source: [response.h](../../include/generativeqc/c_api/response.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_orbital_stability_davidson_v1 ( uint64_t dimension , const double * diagonal , generativeqc_response_action_v1 action , void * user_data , const generativeqc_orbital_stability_options_v1 * options , generativeqc_orbital_stability_result_v1 * result , double * lowest_eigenvector ) ;
+```
+
+**Behavior.** Run the native Seeger-Pople / preconditioned block-Davidson orbital
+stability solver (with exact full-space diagonalization up to complete_space_limit
+and orthogonal-complement confirmation probing) over a caller-supplied real symmetric
+orbital Hessian matrix-vector product.
+
+**Inputs.** dimension, finite FP64 diagonal[dimension], callback action (when dimension > 0),
+optional current-ABI options (NULL uses native defaults), initialized current-ABI result,
+and optional lowest_eigenvector[dimension] buffer.
+
+**Outputs.** Writes result (and lowest_eigenvector if non-NULL and available) on SUCCESS only.
+
+**Errors.** ABI_MISMATCH for bad headers; INVALID_ARGUMENT for invalid pointers/options/nonfinite
+diagonal; callback statuses propagate; allocation failures return OUT_OF_MEMORY.
+
+**Lifetime.** Borrows diagonal, options, callback, and eigenvector buffers synchronously.
+
+**Execution.** Synchronous CPU eigensolver; caller owns physical operator and state leases.
+
+**Units.** Eigenvalues, diagonal, and tolerances share the caller's orbital-Hessian units (Hartree).
 
 (native-c-generativeqc-method-available)=
 ## generativeqc_method_available
