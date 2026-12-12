@@ -265,6 +265,67 @@ class PreparedBatch:
         additionally requires an admitted CPU KS, Direct CPU Hessian, or Direct
         CUDA KS resource plan.
         """
+        self._validate_init_arguments(
+            calculator=calculator,
+            systems=systems,
+            ks_export=ks_export,
+            resource_plan=resource_plan,
+            host_resources=host_resources,
+            host_hessian_workspace_bytes=host_hessian_workspace_bytes,
+            _cold_rks_fock=_cold_rks_fock,
+            _hessian_request=_hessian_request,
+            shell_class_profiling=shell_class_profiling,
+            inactive_eigensolver_profiling=inactive_eigensolver_profiling,
+        )
+        self._initialize_batch_systems_and_state(
+            calculator=calculator,
+            systems=systems,
+            charges=charges,
+            multiplicities=multiplicities,
+            warm_start=warm_start,
+            ks_export=ks_export,
+            resource_plan=resource_plan,
+            host_hessian_workspace_bytes=host_hessian_workspace_bytes,
+            _hessian_request=_hessian_request,
+            _resource_properties=_resource_properties,
+        )
+        plan_ctx = self._resolve_batch_resource_plan(
+            calculator=calculator,
+            ks_export=ks_export,
+            resource_plan=resource_plan,
+            host_resources=host_resources,
+            host_hessian_workspace_bytes=host_hessian_workspace_bytes,
+            _cold_rks_fock=_cold_rks_fock,
+            _hessian_request=_hessian_request,
+            shell_class_profiling=shell_class_profiling,
+            inactive_eigensolver_profiling=inactive_eigensolver_profiling,
+        )
+        self._prepare_native_batch(
+            calculator=calculator,
+            warm_start=warm_start,
+            ks_export=ks_export,
+            shell_class_profiling=shell_class_profiling,
+            inactive_eigensolver_profiling=inactive_eigensolver_profiling,
+            host_resources=host_resources,
+            _cold_rks_fock=_cold_rks_fock,
+            plan_ctx=plan_ctx,
+        )
+
+    def _validate_init_arguments(
+        self,
+        *,
+        calculator: Calculator,
+        systems: Sequence[Iterable[Atom | tuple[str | int, Sequence[float]]]],
+        ks_export: bool,
+        resource_plan: typing.Any,
+        host_resources: HostResources | None,
+        host_hessian_workspace_bytes: int | None,
+        _cold_rks_fock: _native.RksColdFockOptions | None,
+        _hessian_request: typing.Any,
+        shell_class_profiling: bool,
+        inactive_eigensolver_profiling: bool,
+    ) -> None:
+        """Fail closed on invalid constructor arguments before allocating native or Python state."""
         if not systems:
             raise ValueError("a batch requires at least one system")
         if (
@@ -296,7 +357,6 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "host Hessian workspace requires an ordinary linked CPU derivative batch"
                 )
-        self._host_hessian_workspace_bytes = host_hessian_workspace_bytes
         if _cold_rks_fock is not None and (
             resource_plan is not None or len(systems) != 1
         ):
@@ -310,11 +370,28 @@ class PreparedBatch:
             and calculator._capabilities.family == "density_functional"
         ):
             raise ValueError("ks_export=False requires a CPU DFT calculator")
-        self._ks_export = ks_export
         if _hessian_request is not None and resource_plan is None:
             raise ValueError(
                 "native Hessian capacity requires its composed resource plan"
             )
+
+    def _initialize_batch_systems_and_state(
+        self,
+        *,
+        calculator: Calculator,
+        systems: Sequence[Iterable[Atom | tuple[str | int, Sequence[float]]]],
+        charges: Sequence[int] | None,
+        multiplicities: Sequence[int] | None,
+        warm_start: bool,
+        ks_export: bool,
+        resource_plan: typing.Any,
+        host_hessian_workspace_bytes: int | None,
+        _hessian_request: typing.Any,
+        _resource_properties: frozenset[str] | None,
+    ) -> None:
+        """Normalize input systems/charges/multiplicities and initialize baseline batch attributes."""
+        self._host_hessian_workspace_bytes = host_hessian_workspace_bytes
+        self._ks_export = ks_export
         self._hessian_request = _hessian_request
         self._last_statuses = None
         self._dispersion_batch: typing.Any = None
@@ -398,10 +475,26 @@ class PreparedBatch:
         self._resource_prepare = None
         self._fixed_ks_resource_replay = None
         self._allow_native_dense_force_replay = True
+
+    def _resolve_batch_resource_plan(
+        self,
+        *,
+        calculator: Calculator,
+        ks_export: bool,
+        resource_plan: typing.Any,
+        host_resources: HostResources | None,
+        host_hessian_workspace_bytes: int | None,
+        _cold_rks_fock: _native.RksColdFockOptions | None,
+        _hessian_request: typing.Any,
+        shell_class_profiling: bool,
+        inactive_eigensolver_profiling: bool,
+    ) -> dict[str, typing.Any]:
+        """Compose or validate the global ResourcePlan, bind host/device leases, and compute basis metadata."""
         dispersion_request = None
         resource_native_name = None
         native_graph = calculator._dispersion_method_ir
         request = None
+        requests: tuple[typing.Any, ...] = ()
         if (
             resource_plan is not None
             or calculator._resource_budget is not None
@@ -779,6 +872,34 @@ class PreparedBatch:
         self._atomic_numbers = tuple(
             tuple(atom.atomic_number for atom in system) for system in self._systems
         )
+        return {
+            "request": request,
+            "dispersion_request": dispersion_request,
+            "resource_native_name": resource_native_name,
+            "native_graph": native_graph,
+            "host_hessian_budget": host_hessian_budget,
+        }
+
+    def _prepare_native_batch(
+        self,
+        *,
+        calculator: Calculator,
+        warm_start: bool,
+        ks_export: bool,
+        shell_class_profiling: bool,
+        inactive_eigensolver_profiling: bool,
+        host_resources: HostResources | None,
+        _cold_rks_fock: _native.RksColdFockOptions | None,
+        plan_ctx: dict[str, typing.Any],
+    ) -> None:
+        """Create native context/system/batch handles, invoke preparation, and attach dispersion state."""
+        request = plan_ctx["request"]
+        dispersion_request = plan_ctx["dispersion_request"]
+        resource_native_name = plan_ctx["resource_native_name"]
+        native_graph = plan_ctx["native_graph"]
+        host_hessian_budget = plan_ctx["host_hessian_budget"]
+        count = len(self._systems)
+
         self._context = ctypes.c_void_p()
         self._batch = ctypes.c_void_p()
         self._owns_context = True
@@ -891,221 +1012,17 @@ class PreparedBatch:
                 )
 
             def prepare() -> typing.Any:
-                if calculator._compiled_user_xc is not None:
-                    return calculator._compiled_user_xc._prepare(
-                        self._library,
-                        self._context,
-                        handle_array,
-                        count,
-                        method,
-                        flags,
-                        ctypes.byref(self._batch),
-                        cuda=calculator._device_name == "cuda",
-                    )
-                cpu_direct_host_budget = None
-                if self._cpu_direct_host_plan:
-                    from generativeqc_compiler.common.resources import MAX_BYTES
-
-                    cpu_direct_host_budget = (
-                        self.resource_plan.budget.limits().get("host", MAX_BYTES),
-                        _native.PROPERTY_ENERGY
-                        | (
-                            _native.PROPERTY_FORCES
-                            if self._cpu_direct_host_force_plan
-                            else 0
-                        ),
-                    )
-                if self._cuda_ks_host_plan:
-                    from generativeqc_compiler.common.resources import MAX_BYTES
-
-                    if native_name is not None:
-                        raise NotImplementedError(
-                            "shared CUDA KS host resources do not admit named KS descriptors"
-                        )
-                    prepare_host_v2 = getattr(
-                        self._library,
-                        "generativeqc_internal_ks_batch_prepare_with_host_device_v2",
-                        None,
-                    )
-                    prepare_host_v1 = getattr(
-                        self._library,
-                        "generativeqc_internal_ks_batch_prepare_with_host_device_v1",
-                        None,
-                    )
-                    if prepare_host_v2 is None and self._cuda_ks_host_force_plan:
-                        raise NotImplementedError(
-                            "native shared CUDA KS force host preparation is unavailable"
-                        )
-                    prepare_host = prepare_host_v2 or prepare_host_v1
-                    if prepare_host is None:
-                        raise NotImplementedError(
-                            "native shared CUDA KS host preparation is unavailable"
-                        )
-                    prepare_host.argtypes = [
-                        ctypes.c_void_p,
-                        ctypes.POINTER(ctypes.c_void_p),
-                        ctypes.c_uint32,
-                        ctypes.POINTER(_native.MethodDescriptor),
-                        ctypes.c_uint32,
-                        ctypes.c_void_p,
-                        ctypes.c_void_p,
-                        ctypes.c_uint64,
-                    ]
-                    if prepare_host_v2 is not None:
-                        prepare_host.argtypes.extend(
-                            [ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
-                        )
-                    else:
-                        prepare_host.argtypes.append(ctypes.POINTER(ctypes.c_void_p))
-                    prepare_host.restype = ctypes.c_int
-                    limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
-                    with host_resources._borrow(self._library) as shared:
-                        arguments = (
-                            self._context,
-                            handle_array,
-                            count,
-                            ctypes.byref(method),
-                            flags,
-                            self._resource_ledger.handle,
-                            shared,
-                            limit,
-                        )
-                        if prepare_host_v2 is not None:
-                            return prepare_host(
-                                *arguments,
-                                int(self._cuda_ks_host_force_plan),
-                                ctypes.byref(self._batch),
-                            )
-                        return prepare_host(*arguments, ctypes.byref(self._batch))
-                if native_name is not None:
-                    from ._named_ks import prepare_named_batch
-
-                    # The prepared lease owns the ledger after this local handle
-                    # closes. A caller-supplied shared pool is only borrowed.
-                    pool_scope = (
-                        HostResources(self.resource_plan.peak_bytes["host"])
-                        if cpu_direct_host_budget and host_resources is None
-                        else nullcontext(host_resources)
-                    )
-                    with (
-                        pool_scope as active_pool,
-                        (
-                            active_pool._borrow(self._library)
-                            if active_pool is not None
-                            else nullcontext()
-                        ) as shared,
-                    ):
-                        return prepare_named_batch(
-                            self._library,
-                            self._context,
-                            handle_array,
-                            count,
-                            method,
-                            flags,
-                            ctypes.byref(self._batch),
-                            native_name,
-                            native_graph,
-                            calculator._dispersion_memory_budget_bytes,
-                            resources=(
-                                self._resource_ledger.handle
-                                if self._resource_ledger is not None
-                                else None
-                            ),
-                            cpu_packed_eri_maximum_bytes=calculator._cpu_packed_eri_maximum_bytes,
-                            cold_rks_fock=_cold_rks_fock,
-                            **(
-                                {"host_hessian_budget": host_hessian_budget}
-                                if host_hessian_budget is not None
-                                else {}
-                            ),
-                            **(
-                                {"host_resources": shared} if shared is not None else {}
-                            ),
-                            **(
-                                {"cpu_direct_host_budget": cpu_direct_host_budget}
-                                if cpu_direct_host_budget is not None
-                                else {}
-                            ),
-                            **(
-                                {
-                                    "cpu_df_host_budget": (
-                                        self.resource_plan.peak_bytes["host"],
-                                        _native.PROPERTY_ENERGY
-                                        | (
-                                            _native.PROPERTY_FORCES
-                                            if self._cpu_df_force_plan
-                                            else 0
-                                        ),
-                                    )
-                                }
-                                if self._cpu_df_plan
-                                else {}
-                            ),
-                        )
-                if _cold_rks_fock is not None:
-                    raise NotImplementedError(
-                        "cold RKS Fock damping requires named native KS"
-                    )
-                if self._cpu_hf_host_plan:
-                    from generativeqc_compiler.common.resources import MAX_BYTES
-
-                    prepare_hf_host = getattr(
-                        self._library,
-                        "generativeqc_batch_prepare_with_host_resources_v1",
-                        None,
-                    )
-                    if prepare_hf_host is None:
-                        raise NotImplementedError(
-                            "native CPU HF shared host preparation is unavailable"
-                        )
-                    prepare_hf_host.argtypes = [
-                        ctypes.c_void_p,
-                        ctypes.POINTER(ctypes.c_void_p),
-                        ctypes.c_uint32,
-                        ctypes.POINTER(_native.MethodDescriptor),
-                        ctypes.c_uint32,
-                        ctypes.c_void_p,
-                        ctypes.c_uint64,
-                        ctypes.POINTER(ctypes.c_void_p),
-                    ]
-                    prepare_hf_host.restype = ctypes.c_int
-                    limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
-                    pool_scope = (
-                        HostResources(self.resource_plan.peak_bytes["host"])
-                        if host_resources is None
-                        else nullcontext(host_resources)
-                    )
-                    with (
-                        pool_scope as active_pool,
-                        active_pool._borrow(self._library) as shared,
-                    ):
-                        return prepare_hf_host(
-                            self._context,
-                            handle_array,
-                            count,
-                            ctypes.byref(method),
-                            flags,
-                            shared,
-                            limit,
-                            ctypes.byref(self._batch),
-                        )
-                if self._resource_prepare is not None:
-                    return self._resource_prepare(
-                        self._context,
-                        handle_array,
-                        count,
-                        ctypes.byref(method),
-                        flags,
-                        self._resource_ledger.handle,
-                        ctypes.byref(self._batch),
-                    )
-                return self._library.generativeqc_batch_prepare(
-                    self._context,
-                    handle_array,
-                    count,
-                    ctypes.byref(method),
-                    flags,
-                    ctypes.byref(self._batch),
+                return self._dispatch_native_prepare(
+                    calculator=calculator,
+                    handle_array=handle_array,
+                    count=count,
+                    method=method,
+                    flags=flags,
+                    native_name=native_name,
+                    native_graph=native_graph,
+                    host_resources=host_resources,
+                    host_hessian_budget=host_hessian_budget,
+                    _cold_rks_fock=_cold_rks_fock,
                 )
 
             if self.resource_plan is None:
@@ -1175,127 +1092,12 @@ class PreparedBatch:
                     raise NotImplementedError(
                         "native dense force plans require native derivatives for every prepared item"
                     )
-            if native_name is not None and (
-                calculator._dispersion_method_ir is not None
-                or (dispersion_request is not None and calculator._device_name == "cpu")
-            ):
-                from ._named_ks import NativeKsDispersion
-
-                self._native_dispersion = NativeKsDispersion(self, native_graph)
-                self._intrinsic_dispersion_energy = True
-            elif (
-                native_name is not None
-                and self._intrinsic_dispersion_energy
-                and calculator._ks_options is not None
-                and hasattr(self._library, "generativeqc_ks_batch_dispersion_result_v1")
-            ):
-                # Intrinsic native PBE-D4 owns its D4 evaluation inside the C++
-                # batch and subtracts the D4 gradient from native analytic forces;
-                # borrow its native receipt instead of spawning a duplicate
-                # Python D4CorrectionBatch and double-subtracting the gradient.
-                from ._named_ks import NativeKsDispersion
-
-                self._native_dispersion = NativeKsDispersion(
-                    self, calculator._ks_options.method_ir
-                )
-            if (
-                calculator._dispersion_method_ir is not None
-                and self._native_dispersion is None
-            ):
-                from generativeqc_compiler.method import (
-                    D4Spec,
-                    DispersionCorrectionPrimitive,
-                    GeometricCounterpoisePrimitive,
-                )
-
-                from .dispersion import (
-                    D3CorrectionBatch,
-                    D4CorrectionBatch,
-                    R2SCAN3CCorrectionBatch,
-                )
-
-                graph = calculator._dispersion_method_ir
-                correction_nodes = tuple(
-                    node
-                    for node in graph.primitives
-                    if isinstance(node, DispersionCorrectionPrimitive)
-                )
-                gcp_nodes = tuple(
-                    node
-                    for node in graph.primitives
-                    if isinstance(node, GeometricCounterpoisePrimitive)
-                )
-                correction = correction_nodes[0].specification
-                if isinstance(correction, D4Spec):
-                    d4_systems = [
-                        (
-                            self._atomic_numbers[index],
-                            [atom.position for atom in atoms],
-                            self._charges[index],
-                        )
-                        for index, atoms in enumerate(self._systems)
-                    ]
-                    if gcp_nodes:
-                        if len(gcp_nodes) != 1:
-                            raise RuntimeError(
-                                "D4 composite execution requires exactly one gCP primitive"
-                            )
-                        self._dispersion_batch = R2SCAN3CCorrectionBatch(
-                            graph,
-                            d4_systems,
-                            device=calculator._device_name,
-                            device_id=calculator._device_id,
-                            maximum_bytes=calculator._dispersion_memory_budget_bytes,
-                        )
-                    else:
-                        self._dispersion_batch = D4CorrectionBatch(
-                            graph,
-                            d4_systems,
-                            device=calculator._device_name,
-                            device_id=calculator._device_id,
-                            maximum_bytes=calculator._dispersion_memory_budget_bytes,
-                        )
-                else:
-                    self._dispersion_batch = D3CorrectionBatch(
-                        graph,
-                        [
-                            (
-                                self._atomic_numbers[index],
-                                [atom.position for atom in atoms],
-                            )
-                            for index, atoms in enumerate(self._systems)
-                        ],
-                        device=calculator._device_name,
-                        device_id=calculator._device_id,
-                        maximum_bytes=calculator._dispersion_memory_budget_bytes,
-                    )
-            if self.resource_plan is not None and dispersion_request is not None:
-                selected = dict(self.resource_plan.selections)[dispersion_request.name]
-                candidate = next(
-                    candidate
-                    for candidate in dispersion_request.candidates
-                    if candidate.name == selected
-                )
-                planned = dict(candidate.decisions)
-                diagnostic = self.dispersion_diagnostic
-                from .dispersion import R2SCAN3CRuntimeDiagnostic
-
-                if isinstance(diagnostic, R2SCAN3CRuntimeDiagnostic):
-                    # The D4 sub-plan has an exact typed receipt; gCP's native
-                    # allocations are charged by the same device ledger.
-                    diagnostic = diagnostic.d4
-                actual = {
-                    "plan_host_bytes": diagnostic.plan_host_bytes,
-                    "execution_host_bytes": diagnostic.execution_host_bytes,
-                    "device_bytes": diagnostic.device_bytes,
-                    "table_bytes": diagnostic.table_bytes,
-                    "workspace_bytes": diagnostic.workspace_bytes,
-                }
-                expected = {key: int(planned[key]) for key in actual}
-                if actual != expected:
-                    raise RuntimeError(
-                        "prepared dispersion resource inventory differs from the global ResourcePlan"
-                    )
+            self._attach_batch_dispersion(
+                calculator=calculator,
+                native_name=native_name,
+                native_graph=native_graph,
+                dispersion_request=dispersion_request,
+            )
         except Exception:
             # Construction owns native handles before resource-status conversion,
             # which can raise MemoryError as well as ordinary validation errors.
@@ -1306,6 +1108,361 @@ class PreparedBatch:
                 self._library.generativeqc_system_destroy(auxiliary_handle)
             for handle in system_handles:
                 self._library.generativeqc_system_destroy(handle)
+
+    def _dispatch_native_prepare(
+        self,
+        *,
+        calculator: Calculator,
+        handle_array: typing.Any,
+        count: int,
+        method: _native.MethodDescriptor,
+        flags: int,
+        native_name: str | None,
+        native_graph: typing.Any,
+        host_resources: HostResources | None,
+        host_hessian_budget: tuple[int, int] | None,
+        _cold_rks_fock: _native.RksColdFockOptions | None,
+    ) -> typing.Any:
+        """Invoke the backend- and resource-specific C ABI batch preparation entry point."""
+        if calculator._compiled_user_xc is not None:
+            return calculator._compiled_user_xc._prepare(
+                self._library,
+                self._context,
+                handle_array,
+                count,
+                method,
+                flags,
+                ctypes.byref(self._batch),
+                cuda=calculator._device_name == "cuda",
+            )
+        cpu_direct_host_budget = None
+        if self._cpu_direct_host_plan:
+            from generativeqc_compiler.common.resources import MAX_BYTES
+
+            cpu_direct_host_budget = (
+                self.resource_plan.budget.limits().get("host", MAX_BYTES),
+                _native.PROPERTY_ENERGY
+                | (_native.PROPERTY_FORCES if self._cpu_direct_host_force_plan else 0),
+            )
+        if self._cuda_ks_host_plan:
+            from generativeqc_compiler.common.resources import MAX_BYTES
+
+            if native_name is not None:
+                raise NotImplementedError(
+                    "shared CUDA KS host resources do not admit named KS descriptors"
+                )
+            prepare_host_v2 = getattr(
+                self._library,
+                "generativeqc_internal_ks_batch_prepare_with_host_device_v2",
+                None,
+            )
+            prepare_host_v1 = getattr(
+                self._library,
+                "generativeqc_internal_ks_batch_prepare_with_host_device_v1",
+                None,
+            )
+            if prepare_host_v2 is None and self._cuda_ks_host_force_plan:
+                raise NotImplementedError(
+                    "native shared CUDA KS force host preparation is unavailable"
+                )
+            prepare_host = prepare_host_v2 or prepare_host_v1
+            if prepare_host is None:
+                raise NotImplementedError(
+                    "native shared CUDA KS host preparation is unavailable"
+                )
+            prepare_host.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_uint32,
+                ctypes.POINTER(_native.MethodDescriptor),
+                ctypes.c_uint32,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_uint64,
+            ]
+            if prepare_host_v2 is not None:
+                prepare_host.argtypes.extend(
+                    [ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+                )
+            else:
+                prepare_host.argtypes.append(ctypes.POINTER(ctypes.c_void_p))
+            prepare_host.restype = ctypes.c_int
+            limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
+            with host_resources._borrow(self._library) as shared:
+                arguments = (
+                    self._context,
+                    handle_array,
+                    count,
+                    ctypes.byref(method),
+                    flags,
+                    self._resource_ledger.handle,
+                    shared,
+                    limit,
+                )
+                if prepare_host_v2 is not None:
+                    return prepare_host(
+                        *arguments,
+                        int(self._cuda_ks_host_force_plan),
+                        ctypes.byref(self._batch),
+                    )
+                return prepare_host(*arguments, ctypes.byref(self._batch))
+        if native_name is not None:
+            from ._named_ks import prepare_named_batch
+
+            # The prepared lease owns the ledger after this local handle
+            # closes. A caller-supplied shared pool is only borrowed.
+            pool_scope = (
+                HostResources(self.resource_plan.peak_bytes["host"])
+                if cpu_direct_host_budget and host_resources is None
+                else nullcontext(host_resources)
+            )
+            with (
+                pool_scope as active_pool,
+                (
+                    active_pool._borrow(self._library)
+                    if active_pool is not None
+                    else nullcontext()
+                ) as shared,
+            ):
+                return prepare_named_batch(
+                    self._library,
+                    self._context,
+                    handle_array,
+                    count,
+                    method,
+                    flags,
+                    ctypes.byref(self._batch),
+                    native_name,
+                    native_graph,
+                    calculator._dispersion_memory_budget_bytes,
+                    resources=(
+                        self._resource_ledger.handle
+                        if self._resource_ledger is not None
+                        else None
+                    ),
+                    cpu_packed_eri_maximum_bytes=calculator._cpu_packed_eri_maximum_bytes,
+                    cold_rks_fock=_cold_rks_fock,
+                    **(
+                        {"host_hessian_budget": host_hessian_budget}
+                        if host_hessian_budget is not None
+                        else {}
+                    ),
+                    **({"host_resources": shared} if shared is not None else {}),
+                    **(
+                        {"cpu_direct_host_budget": cpu_direct_host_budget}
+                        if cpu_direct_host_budget is not None
+                        else {}
+                    ),
+                    **(
+                        {
+                            "cpu_df_host_budget": (
+                                self.resource_plan.peak_bytes["host"],
+                                _native.PROPERTY_ENERGY
+                                | (
+                                    _native.PROPERTY_FORCES
+                                    if self._cpu_df_force_plan
+                                    else 0
+                                ),
+                            )
+                        }
+                        if self._cpu_df_plan
+                        else {}
+                    ),
+                )
+        if _cold_rks_fock is not None:
+            raise NotImplementedError("cold RKS Fock damping requires named native KS")
+        if self._cpu_hf_host_plan:
+            from generativeqc_compiler.common.resources import MAX_BYTES
+
+            prepare_hf_host = getattr(
+                self._library,
+                "generativeqc_batch_prepare_with_host_resources_v1",
+                None,
+            )
+            if prepare_hf_host is None:
+                raise NotImplementedError(
+                    "native CPU HF shared host preparation is unavailable"
+                )
+            prepare_hf_host.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_uint32,
+                ctypes.POINTER(_native.MethodDescriptor),
+                ctypes.c_uint32,
+                ctypes.c_void_p,
+                ctypes.c_uint64,
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            prepare_hf_host.restype = ctypes.c_int
+            limit = self.resource_plan.budget.limits().get("host", MAX_BYTES)
+            pool_scope = (
+                HostResources(self.resource_plan.peak_bytes["host"])
+                if host_resources is None
+                else nullcontext(host_resources)
+            )
+            with (
+                pool_scope as active_pool,
+                active_pool._borrow(self._library) as shared,
+            ):
+                return prepare_hf_host(
+                    self._context,
+                    handle_array,
+                    count,
+                    ctypes.byref(method),
+                    flags,
+                    shared,
+                    limit,
+                    ctypes.byref(self._batch),
+                )
+        if self._resource_prepare is not None:
+            return self._resource_prepare(
+                self._context,
+                handle_array,
+                count,
+                ctypes.byref(method),
+                flags,
+                self._resource_ledger.handle,
+                ctypes.byref(self._batch),
+            )
+        return self._library.generativeqc_batch_prepare(
+            self._context,
+            handle_array,
+            count,
+            ctypes.byref(method),
+            flags,
+            ctypes.byref(self._batch),
+        )
+
+    def _attach_batch_dispersion(
+        self,
+        *,
+        calculator: Calculator,
+        native_name: str | None,
+        native_graph: typing.Any,
+        dispersion_request: typing.Any,
+    ) -> None:
+        """Bind native or Python D3/D4/r2SCAN-3c correction owners and verify ResourcePlan parity."""
+        if native_name is not None and (
+            calculator._dispersion_method_ir is not None
+            or (dispersion_request is not None and calculator._device_name == "cpu")
+        ):
+            from ._named_ks import NativeKsDispersion
+
+            self._native_dispersion = NativeKsDispersion(self, native_graph)
+            self._intrinsic_dispersion_energy = True
+        elif (
+            native_name is not None
+            and self._intrinsic_dispersion_energy
+            and calculator._ks_options is not None
+            and hasattr(self._library, "generativeqc_ks_batch_dispersion_result_v1")
+        ):
+            # Intrinsic native PBE-D4 owns its D4 evaluation inside the C++
+            # batch and subtracts the D4 gradient from native analytic forces;
+            # borrow its native receipt instead of spawning a duplicate
+            # Python D4CorrectionBatch and double-subtracting the gradient.
+            from ._named_ks import NativeKsDispersion
+
+            self._native_dispersion = NativeKsDispersion(
+                self, calculator._ks_options.method_ir
+            )
+        if (
+            calculator._dispersion_method_ir is not None
+            and self._native_dispersion is None
+        ):
+            from generativeqc_compiler.method import (
+                D4Spec,
+                DispersionCorrectionPrimitive,
+                GeometricCounterpoisePrimitive,
+            )
+
+            from .dispersion import (
+                D3CorrectionBatch,
+                D4CorrectionBatch,
+                R2SCAN3CCorrectionBatch,
+            )
+
+            graph = calculator._dispersion_method_ir
+            correction_nodes = tuple(
+                node
+                for node in graph.primitives
+                if isinstance(node, DispersionCorrectionPrimitive)
+            )
+            gcp_nodes = tuple(
+                node
+                for node in graph.primitives
+                if isinstance(node, GeometricCounterpoisePrimitive)
+            )
+            correction = correction_nodes[0].specification
+            if isinstance(correction, D4Spec):
+                d4_systems = [
+                    (
+                        self._atomic_numbers[index],
+                        [atom.position for atom in atoms],
+                        self._charges[index],
+                    )
+                    for index, atoms in enumerate(self._systems)
+                ]
+                if gcp_nodes:
+                    if len(gcp_nodes) != 1:
+                        raise RuntimeError(
+                            "D4 composite execution requires exactly one gCP primitive"
+                        )
+                    self._dispersion_batch = R2SCAN3CCorrectionBatch(
+                        graph,
+                        d4_systems,
+                        device=calculator._device_name,
+                        device_id=calculator._device_id,
+                        maximum_bytes=calculator._dispersion_memory_budget_bytes,
+                    )
+                else:
+                    self._dispersion_batch = D4CorrectionBatch(
+                        graph,
+                        d4_systems,
+                        device=calculator._device_name,
+                        device_id=calculator._device_id,
+                        maximum_bytes=calculator._dispersion_memory_budget_bytes,
+                    )
+            else:
+                self._dispersion_batch = D3CorrectionBatch(
+                    graph,
+                    [
+                        (
+                            self._atomic_numbers[index],
+                            [atom.position for atom in atoms],
+                        )
+                        for index, atoms in enumerate(self._systems)
+                    ],
+                    device=calculator._device_name,
+                    device_id=calculator._device_id,
+                    maximum_bytes=calculator._dispersion_memory_budget_bytes,
+                )
+        if self.resource_plan is not None and dispersion_request is not None:
+            selected = dict(self.resource_plan.selections)[dispersion_request.name]
+            candidate = next(
+                candidate
+                for candidate in dispersion_request.candidates
+                if candidate.name == selected
+            )
+            planned = dict(candidate.decisions)
+            diagnostic = self.dispersion_diagnostic
+            from .dispersion import R2SCAN3CRuntimeDiagnostic
+
+            if isinstance(diagnostic, R2SCAN3CRuntimeDiagnostic):
+                # The D4 sub-plan has an exact typed receipt; gCP's native
+                # allocations are charged by the same device ledger.
+                diagnostic = diagnostic.d4
+            actual = {
+                "plan_host_bytes": diagnostic.plan_host_bytes,
+                "execution_host_bytes": diagnostic.execution_host_bytes,
+                "device_bytes": diagnostic.device_bytes,
+                "table_bytes": diagnostic.table_bytes,
+                "workspace_bytes": diagnostic.workspace_bytes,
+            }
+            expected = {key: int(planned[key]) for key in actual}
+            if actual != expected:
+                raise RuntimeError(
+                    "prepared dispersion resource inventory differs from the global ResourcePlan"
+                )
 
     @property
     def system_count(self) -> int:
