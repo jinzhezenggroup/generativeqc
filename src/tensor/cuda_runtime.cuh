@@ -158,6 +158,7 @@ struct Context {
   }
 };
 
+#if defined(__CUDACC__)
 template <class T>
 __device__ inline T finite(T value, int* error, int node) {
   if (!isfinite(value)) atomicCAS(error, 0, node + 1);
@@ -279,6 +280,7 @@ inline void accumulate_fp32_into_fp64(Context& context, const float* source, dou
       source, target, count, alpha, beta, context.error, node);
   cuda_check(cudaGetLastError());
 }
+#endif  // defined(__CUDACC__)
 
 // Produce a scalar directly into a device buffer while keeping the prepared
 // handle's HOST scalar mode for all following GEMMs. Restore before checking

@@ -97,6 +97,8 @@ function(generativeqc_add_gfn2_runtime target)
       set_source_files_properties(
         ${_gfn2_root}/src/runtime/cuda_descriptor_validation.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_initialize.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_eigensolver.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_inputs.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_arena.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_topology.cu

@@ -22,9 +22,9 @@
     "src/backends/cuda/gfn2_repulsion.cuh": "Add explicit generated-pair nonfinite arithmetic status.",
     "src/backends/cuda/gfn2_scc_iteration.cu": "Extract the 3 small device kernels into gfn2_scc_iteration_kernels.cu so the ~3,930-LOC host validation and orchestration layer compiles with the host CXX compiler.",
     "src/backends/cuda/gfn2_scc_iteration.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
-    "src/backends/cuda/gfn2_scc_iteration_kernels.cu": "Device-only kernel translation unit split from gfn2_scc_iteration.cu without changing kernel semantics, launch geometry, or public ABI.",
+    "src/backends/cuda/gfn2_scc_iteration_kernels.cu": "Device-only kernel translation unit split from gfn2_scc_iteration.cu, gfn2_scc_iteration_initialize.cu, and gfn2_scc_setup_eigensolver.cu without changing kernel semantics, launch geometry, or public ABI.",
     "src/backends/cuda/gfn2_scc_mixer.cu": "Consume candidate-selected shared ordered-history TensorIR scalar algebra and chronological-overlay, full Gram/RHS, strided Cholesky and seeded-correction schedules. Retain native packing, norms, weight/convergence policy, activity guards, launch/barrier order, error wrappers, scratch and persistent publication, and existing compiler FMA policy. Add default-off CTA stage-cycle and actual history-visit receipts without changing the ordered arithmetic.",
-    "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header. Use the configured inverse-iteration launch capacity consistently for workspace admission and large-bucket capture decisions.",
+    "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp and extract the 1 small activity-snapshot kernel into gfn2_scc_iteration_kernels.cu so the ~1,330-LOC host orchestration layer compiles with the host CXX compiler; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace checks.",
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
     "src/backends/cuda/gfn2_scc_setup_inputs.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy. Supply the maximum atom count as an ATM launch bound, not a batch-wide eligibility gate.",
     "src/backends/cuda/gfn2_scc_setup_topology.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
@@ -33,7 +33,8 @@
     "src/runtime/cuda_descriptor_validation.cu": "Delegate temporary device selection and restoration to the shared runtime CUDA device-scope owner; preserve xTB status/diagnostic translation, same-device admission, cleanup-error consumption and failed-restoration retries. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
     "src/runtime/cuda_descriptor_validation.hpp": "Replace the private device-state lease with the shared runtime CUDA device scope, retaining the xTB status-returning adapter and borrowed descriptor contracts.",
     "src/runtime/gfn2_cuda_execution.cu": "Reuse GenerativeQC canonical packed D4 tables and expand the C6 matrix once in host setup; no duplicate generated D4 table is vendored. Retire standalone asynchronous request/plan APIs, their request graph and cell staging; preserve synchronous molecular SCC graph and bounded fallback. Build topology storage with neutral numerical images and identity overlap; remove artificial-geometry CPU evaluators and synthetic energy/force smoke. Retain provider factorization checks, invalidate placeholder factor provenance, and require real CUDA epoch-one refresh before SCC/publication. Transfer solver/Params/Jacobi handle lifetime to the shared prepared symmetric-eigen owner; retain context device restoration, staged provider/BLAS call order, epsilon Jacobi settings, numeric arenas and graph/SCC paths. Add separate default-off, bounded call-owned mixer and density receipts with graph execution-mode and synchronous endpoint evidence. Retain bounded host receipts from settled rejected topology candidates without retaining their device arenas; report actual submitted graph count on bounded fallback. The density diagnostic has a distinct opt-in compiled artifact and an internal before-preparation enable gate. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
-    "src/runtime/gfn2_cuda_topology_staging.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy."
+    "src/runtime/gfn2_cuda_topology_staging.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
+    "src/backends/cuda/gfn2_scc_iteration_initialize.cu": "Extract the 1 small device copy kernel into gfn2_scc_iteration_kernels.cu so the ~1,420-LOC host initialization and validation layer compiles with the host CXX compiler."
   },
   "backports": {
     "9881f3ef1c63364cecfc3c1226101b96fc38fd96": "fix(cuda): pass kernel descriptors by value (#487)"
@@ -472,7 +473,7 @@
     "src/backends/cuda/gfn2_scc_iteration_initialize.cu": {
       "adapted": true,
       "upstream_sha256": "b01a899eb4c5d99c6f804824ce3532804b2ccbfc6a6f0628c8179c2e65416b87",
-      "vendored_sha256": "eea68ff36e327f3c030119698d379b0a9b9c0c6b179102d8271f4e8adcf93624"
+      "vendored_sha256": "4037db42c0ccef7a5dfcf3a00233264a7e9784aa22043f6838c8e3af2c19717d"
     },
     "src/backends/cuda/gfn2_scc_iteration_initialize.cuh": {
       "adapted": true,
@@ -482,7 +483,7 @@
     "src/backends/cuda/gfn2_scc_iteration_kernels.cu": {
       "adapted": true,
       "upstream_sha256": "e7eff14cec8cd351edaf52bbf37072bf1f5f1cf981ccaaf38debea5f633e4b2b",
-      "vendored_sha256": "71c522f9846720a08a78d537925ff0a6d0401c650426136babd0723be96c01eb"
+      "vendored_sha256": "47fa78f4bbb591914de70363a160c14ccaa93f4481a9d5260b47bcfb5031913a"
     },
     "src/backends/cuda/gfn2_scc_iteration_reports.cu": {
       "adapted": true,
@@ -542,7 +543,7 @@
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": {
       "adapted": true,
       "upstream_sha256": "b53efa1527059556065800aa9c455a3ab361a3e0f639b24a201f9edae81e7f07",
-      "vendored_sha256": "11fba51129130dcd50b7cd42771e3675933f68b94c2c83e9f00dd9e0ea6e05f5"
+      "vendored_sha256": "8f2c1e06b6831eae8a32239a9963e8238cbe7bc2a333a67aff5d0f7c59e9bab3"
     },
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cuh": {
       "adapted": true,
