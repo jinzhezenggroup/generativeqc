@@ -14,8 +14,11 @@
     "generativeqc.vibrations.HarmonicAnalysis": "generativeqc/vibrations.py:HarmonicAnalysis",
     "generativeqc.vibrations.analyze_harmonic_modes": "generativeqc/vibrations.py:analyze_harmonic_modes",
     "generativeqc.AccuracyAssessment": "generativeqc/accuracy.py:AccuracyAssessment",
+    "generativeqc.AdaptiveHFPlan": "generativeqc/progressive_controller.py:AdaptiveHFPlan",
+    "generativeqc.AdaptiveHFPolicy": "generativeqc/progressive_controller.py:AdaptiveHFPolicy",
     "generativeqc.AdaptiveNumericsPolicy": "generativeqc/force_aware_numerics.py:AdaptiveNumericsPolicy",
     "generativeqc.AdaptiveNumericsState": "generativeqc/force_aware_numerics.py:AdaptiveNumericsState",
+    "generativeqc.AdaptiveProgressiveHFResult": "generativeqc/progressive_controller.py:AdaptiveProgressiveHFResult",
     "generativeqc.ArithmeticPolicy": "generativeqc/progressive_controller.py:ArithmeticPolicy",
     "generativeqc.Atom": "generativeqc/_api_types.py:Atom",
     "generativeqc.BasisProvenance": "generativeqc/basis.py:BasisProvenance",
@@ -404,6 +407,7 @@
     "generativeqc.import_bse": "generativeqc/basis_import.py:import_bse",
     "generativeqc.load_basis": "generativeqc/basis.py:load_basis",
     "generativeqc.load_r2scan3c_basis": "generativeqc/r2scan3c.py:load_r2scan3c_basis",
+    "generativeqc.make_adaptive_hf_plan": "generativeqc/progressive_controller.py:make_adaptive_hf_plan",
     "generativeqc.make_deterministic_hf_plan": "generativeqc/progressive_controller.py:make_deterministic_hf_plan",
     "generativeqc.method_capabilities": "generativeqc/calculator.py:method_capabilities",
     "generativeqc.plan_resources": "generativeqc/resources_planning.py:plan_resources",
@@ -436,6 +440,7 @@
     "generativeqc.rks_hessian_integrals.rks_integral_topology": "generativeqc/rks_hessian_integrals.py:rks_integral_topology",
     "generativeqc.rks_response.NativeRKSResponse": "generativeqc/rks_response.py:NativeRKSResponse",
     "generativeqc.rks_response.RKSResponseReference": "generativeqc/rks_response.py:RKSResponseReference",
+    "generativeqc.run_adaptive_progressive_hf": "generativeqc/progressive_controller.py:run_adaptive_progressive_hf",
     "generativeqc.run_progressive_hf": "generativeqc/progressive_controller.py:run_progressive_hf",
     "generativeqc.stationary_nuclear.StationaryNuclearBatchResponse": "generativeqc/stationary_nuclear.py:StationaryNuclearBatchResponse",
     "generativeqc.stationary_nuclear.StationaryNuclearResponse": "generativeqc/stationary_nuclear.py:StationaryNuclearResponse",
@@ -6308,6 +6313,72 @@
         "values": "docs/reference/python_contracts.md#python-progressive-values"
       }
     },
+    "generativeqc/progressive_controller.py:AdaptiveHFPlan": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
+        "values": "docs/reference/python_contracts.md#python-accuracy-values"
+      }
+    },
+    "generativeqc/progressive_controller.py:AdaptiveHFPlan.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
+        "values": "docs/reference/python_contracts.md#python-accuracy-values"
+      }
+    },
+    "generativeqc/progressive_controller.py:AdaptiveHFPlan.identity": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/progressive_controller.py:AdaptiveHFPolicy": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
+        "values": "docs/reference/python_contracts.md#python-accuracy-values"
+      }
+    },
+    "generativeqc/progressive_controller.py:AdaptiveHFPolicy.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
+        "values": "docs/reference/python_contracts.md#python-accuracy-values"
+      }
+    },
+    "generativeqc/progressive_controller.py:AdaptiveHFPolicy.to_dict": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/progressive_controller.py:AdaptiveProgressiveHFResult": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
+        "values": "docs/reference/python_contracts.md#python-accuracy-values"
+      }
+    },
+    "generativeqc/progressive_controller.py:AdaptiveProgressiveHFResult.succeeded": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
     "generativeqc/progressive_controller.py:ArithmeticPolicy": {
       "kind": "class",
       "profile": "record",
@@ -6537,6 +6608,16 @@
         "values": "docs/reference/python_contracts.md#python-accuracy-values"
       }
     },
+    "generativeqc/progressive_controller.py:make_adaptive_hf_plan": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
+        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
+        "values": "docs/reference/python_contracts.md#python-accuracy-values"
+      }
+    },
     "generativeqc/progressive_controller.py:make_deterministic_hf_plan": {
       "kind": "function",
       "profile": "transformation",
@@ -6545,6 +6626,17 @@
         "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
         "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
         "values": "docs/reference/python_contracts.md#python-accuracy-values"
+      }
+    },
+    "generativeqc/progressive_controller.py:run_adaptive_progressive_hf": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "backends": "docs/reference/python_contracts.md#python-progressive-backends",
+        "errors": "docs/reference/python_contracts.md#python-progressive-errors",
+        "ownership": "docs/reference/python_contracts.md#python-progressive-ownership",
+        "values": "docs/reference/python_contracts.md#python-progressive-values"
       }
     },
     "generativeqc/progressive_controller.py:run_progressive_hf": {

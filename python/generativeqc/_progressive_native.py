@@ -973,3 +973,850 @@ def execute_progressive_hf(
         source_cleanup_seconds=result.source_cleanup_seconds,
         verification_seconds=result.verification_seconds,
     )
+
+
+_ADAPTIVE_MAX_SOURCES = 4
+
+_SOURCE_COST_PRESENT = 1 << 0
+_SOURCE_ERROR_PRESENT = 1 << 1
+_SOURCE_EVIDENCE_OBSERVED = 1 << 2
+_SOURCE_CONDITION_PRESENT = 1 << 3
+
+_ADAPTIVE_FOCK_BUDGET_PRESENT = 1 << 0
+_ADAPTIVE_COST_BUDGET_PRESENT = 1 << 1
+_ADAPTIVE_TARGET_COST_PRESENT = 1 << 2
+_ADAPTIVE_START_ACTIVE = 1 << 3
+
+_ADAPTIVE_DECISIONS = {
+    0: "target_only",
+    1: "single_source",
+    2: "promoted_source",
+    3: "fallback_target_only",
+}
+
+_ADAPTIVE_REASONS = {
+    0: "none",
+    1: "no_sources",
+    2: "tiny_target",
+    3: "cost_ratio",
+    4: "overlap_conditioning",
+    5: "estimator_conditioning",
+    6: "budget_exceeded",
+    7: "projection_unsupported",
+    8: "source_failed",
+    9: "projection_rejected",
+    10: "stopped_within_hysteresis",
+    11: "promoted_beyond_hysteresis",
+    12: "promotion_stopped_by_budget",
+}
+
+_ADAPTIVE_DISPOSITIONS = {
+    0: "not_evaluated",
+    1: "skipped_cost",
+    2: "skipped_conditioning",
+    3: "skipped_budget",
+    4: "skipped_unsupported",
+    5: "skipped_stopped_earlier",
+    6: "executed_seeded_target",
+    7: "executed_promoted",
+    8: "executed_failed",
+    9: "executed_projection_rejected",
+}
+
+
+class _AdaptiveSourceSpecV1(ctypes.Structure):
+    """One candidate source stage specification for execute_adaptive_v1."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("context", ctypes.POINTER(_native.ContextDescriptor)),
+        ("system", ctypes.c_void_p),
+        ("auxiliary", ctypes.c_void_p),
+        ("method", ctypes.POINTER(_native.MethodDescriptor)),
+        ("estimated_cost_units", ctypes.c_double),
+        ("error_estimate", ctypes.c_double),
+        ("error_allowance", ctypes.c_double),
+        ("estimator_condition", ctypes.c_double),
+    ]
+
+
+class _AdaptiveControlsV1(ctypes.Structure):
+    """Caller-owned conditioning, budget, cost, and hysteresis limits."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("minimum_target_ao", ctypes.c_uint32),
+        ("maximum_total_iterations", ctypes.c_uint64),
+        ("maximum_total_fock_builds", ctypes.c_uint64),
+        ("reserved_target_iterations", ctypes.c_uint64),
+        ("maximum_estimated_cost_units", ctypes.c_double),
+        ("target_estimated_cost_units", ctypes.c_double),
+        ("maximum_source_cost_fraction", ctypes.c_double),
+        ("maximum_overlap_condition", ctypes.c_double),
+        ("maximum_condition_estimate", ctypes.c_double),
+        ("enter_ratio", ctypes.c_double),
+        ("release_ratio", ctypes.c_double),
+        ("promotion_residual_target", ctypes.c_double),
+    ]
+
+
+class _AdaptiveRequestV1(ctypes.Structure):
+    """Borrowed descriptors and caller buffers for native adaptive progressive HF."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("source_count", ctypes.c_uint32),
+        ("sources", ctypes.POINTER(_AdaptiveSourceSpecV1)),
+        ("adaptive_controls", ctypes.POINTER(_AdaptiveControlsV1)),
+        ("target_context", ctypes.POINTER(_native.ContextDescriptor)),
+        ("target_system", ctypes.c_void_p),
+        ("target_auxiliary", ctypes.c_void_p),
+        ("target_method", ctypes.POINTER(_native.MethodDescriptor)),
+        ("target_coordinates", ctypes.POINTER(ctypes.c_double)),
+        ("target_coordinate_count", ctypes.c_uint64),
+        ("projection_controls", ctypes.POINTER(_fleet_projection_native.Controls)),
+        ("audit_controls", ctypes.POINTER(_hf_physical_native._Controls)),
+        ("audit_min_provider_host_bytes", ctypes.c_uint64),
+        ("audit_device_budget_bytes", ctypes.c_uint64),
+        ("target_forces", ctypes.POINTER(ctypes.c_double)),
+        ("target_force_capacity", ctypes.c_uint64),
+        ("target_density", ctypes.POINTER(ctypes.c_double)),
+        ("target_density_capacity", ctypes.c_uint64),
+        ("audit_overlap", ctypes.POINTER(ctypes.c_double)),
+        ("audit_overlap_capacity", ctypes.c_uint64),
+    ]
+
+
+class _AdaptiveSourceResultV1(ctypes.Structure):
+    """Detached per-candidate source decision, diagnostics, and execution receipt."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("disposition", ctypes.c_uint32),
+        ("reason_code", ctypes.c_uint32),
+        ("executed", ctypes.c_uint32),
+        ("hysteresis_active_after", ctypes.c_uint32),
+        ("trial_projection_available", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("ao_count", ctypes.c_uint64),
+        ("overlap_condition_number", ctypes.c_double),
+        ("relative_cost_ratio", ctypes.c_double),
+        ("trial_projection_residual", ctypes.c_double),
+        ("decision_ratio", ctypes.c_double),
+        ("setup_seconds", ctypes.c_double),
+        ("execution_seconds", ctypes.c_double),
+        ("projection_seconds", ctypes.c_double),
+        ("cleanup_seconds", ctypes.c_double),
+        ("stage", _ProgressiveStageResultV1),
+        ("projection_item", _fleet_projection_native.Item),
+        ("reason_detail", ctypes.c_char * 256),
+    ]
+
+
+class _AdaptiveResultV1(ctypes.Structure):
+    """Detached end-to-end adaptive progressive HF receipt."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("decision", ctypes.c_uint32),
+        ("reason_code", ctypes.c_uint32),
+        ("source_count", ctypes.c_uint32),
+        ("executed_source_count", ctypes.c_uint32),
+        ("selected_source_index", ctypes.c_int32),
+        ("projection_status", ctypes.c_uint32),
+        ("audit_status", ctypes.c_uint32),
+        ("target_density_retained", ctypes.c_uint32),
+        ("target_spin_count", ctypes.c_uint32),
+        ("hysteresis_active_final", ctypes.c_uint32),
+        ("total_fock_builds_available", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("target_ao_count", ctypes.c_uint64),
+        ("total_iterations", ctypes.c_uint64),
+        ("total_fock_builds", ctypes.c_uint64),
+        ("target_overlap_condition_number", ctypes.c_double),
+        ("preflight_seconds", ctypes.c_double),
+        ("target_setup_seconds", ctypes.c_double),
+        ("final_projection_seconds", ctypes.c_double),
+        ("target_execution_seconds", ctypes.c_double),
+        ("target_cleanup_seconds", ctypes.c_double),
+        ("verification_seconds", ctypes.c_double),
+        ("sources", _AdaptiveSourceResultV1 * _ADAPTIVE_MAX_SOURCES),
+        ("target", _ProgressiveStageResultV1),
+        ("final_projection_item", _fleet_projection_native.Item),
+        ("audit_energy", ctypes.c_double),
+        ("audit_energy_difference", ctypes.c_double),
+        ("audit_maximum_commutator", ctypes.c_double),
+        ("audit_rms_commutator", ctypes.c_double),
+        ("audit_fock_builds", ctypes.c_uint64),
+        ("audit_auxiliary_rank", ctypes.c_uint64),
+        ("decision_detail", ctypes.c_char * 512),
+        ("audit_error", ctypes.c_char * 512),
+        ("error_detail", ctypes.c_char * 512),
+    ]
+
+
+@dataclass(frozen=True)
+class NativeAdaptiveProgressiveExecution:
+    """Detached outputs from one synchronous native adaptive progressive HF run."""
+
+    execution_owner: str
+    decision: str
+    reason: str
+    decision_detail: str
+    selected_source_index: int | None
+    hysteresis_active_final: bool
+    target_overlap_condition_number: float
+    sources: tuple[typing.Any, ...]
+    source_records: tuple[dict, ...]
+    target: typing.Any
+    projection: dict
+    target_density: np.ndarray | None
+    physical_audit: typing.Any
+    physical_audit_error: str | None
+    physical_audit_budget_exhausted: bool
+    preflight_seconds: float
+    target_setup_seconds: float
+    final_projection_seconds: float
+    target_execution_seconds: float
+    target_cleanup_seconds: float
+    verification_seconds: float
+    total_iterations: int
+    total_fock_builds: int | None
+
+
+def _bind_execute_adaptive_v1(library: typing.Any) -> typing.Any | None:
+    func = getattr(library, "generativeqc_progressive_hf_execute_adaptive_v1", None)
+    if func is None:
+        return None
+    func.argtypes = [
+        ctypes.POINTER(_AdaptiveRequestV1),
+        ctypes.POINTER(_AdaptiveResultV1),
+    ]
+    func.restype = ctypes.c_int32
+    return func
+
+
+def _require_adaptive_native_calculators(
+    source_calculators: tuple,
+    target_calculator: typing.Any,
+    projection_policy: typing.Any,
+) -> typing.Any:
+    """Validate built-in Calculator ownership and native adaptive ABI availability."""
+    from .calculator import Calculator
+
+    if type(target_calculator) is not Calculator:
+        raise TypeError(
+            "adaptive progressive HF requires built-in Calculator instances owned by the native controller"
+        )
+    if target_calculator._method not in (_native.METHOD_RHF, _native.METHOD_UHF):
+        raise ValueError("adaptive progressive HF only supports RHF and UHF")
+    if target_calculator._device_name not in ("cpu", "cuda"):
+        raise ValueError("adaptive progressive HF requires cpu or cuda device")
+    if target_calculator._resource_budget is not None:
+        raise NotImplementedError(
+            "adaptive progressive HF does not support external ResourceBudget leases"
+        )
+    for source_calc in source_calculators:
+        if type(source_calc) is not Calculator:
+            raise TypeError(
+                "adaptive progressive HF requires built-in Calculator source instances"
+            )
+        if source_calc._method != target_calculator._method:
+            raise ValueError(
+                "adaptive source and target calculators must share HF spin method"
+            )
+        if source_calc._device_name not in ("cpu", "cuda"):
+            raise ValueError("adaptive source calculators require cpu or cuda device")
+        if source_calc._resource_budget is not None:
+            raise NotImplementedError(
+                "adaptive progressive HF does not support external ResourceBudget leases"
+            )
+        if not _same_native_library(source_calc._library, target_calculator._library):
+            raise ValueError(
+                "adaptive source and target calculators must share the same native library"
+            )
+    if projection_policy is not None and not _projection_native._supported_policy(
+        projection_policy
+    ):
+        raise TypeError(
+            "adaptive progressive HF requires the built-in ProjectionPolicy contract"
+        )
+    execute = _bind_execute_adaptive_v1(target_calculator._library)
+    if execute is None:
+        raise RuntimeError(
+            "selected native library lacks generativeqc_progressive_hf_execute_adaptive_v1; "
+            "install a matching native library"
+        )
+    return execute
+
+
+def _extract_source_error_evidence(
+    problem: typing.Any, stage: typing.Any
+) -> tuple[bool, bool, bool, float, float, float]:
+    """Extract dominant actionable error evidence via progressive_policy ranking."""
+    from .accuracy import EvidenceKind
+    from .progressive_policy import rank_refinement_candidates
+
+    if not stage.error_evidence:
+        return (False, False, False, 0.0, 0.0, 0.0)
+    candidates = rank_refinement_candidates(problem, stage)
+    if not candidates:
+        return (False, False, False, 0.0, 0.0, 0.0)
+    dominant = candidates[0]
+    matches = tuple(
+        item
+        for item in stage.error_evidence
+        if (
+            item.scope == problem.accuracy.scope
+            and item.source == dominant.source
+            and item.observable == dominant.observable
+            and item.norm == dominant.norm
+            and item.unit == dominant.unit
+        )
+    )
+    if len(matches) != 1:
+        raise ValueError("adaptive stage error evidence does not resolve uniquely")
+    evidence = matches[0]
+    observed = evidence.kind is EvidenceKind.OBSERVED
+    cond_present = evidence.condition_estimate is not None
+    cond_value = float(evidence.condition_estimate) if cond_present else 0.0
+    return (
+        True,
+        observed,
+        cond_present,
+        float(dominant.error_value),
+        float(dominant.allowance),
+        cond_value,
+    )
+
+
+def execute_adaptive_progressive_hf(
+    plan: typing.Any,
+    source_calculators: tuple,
+    target_calculator: typing.Any,
+    atoms: tuple,
+    *,
+    charge: int,
+    multiplicity: int,
+    compute_forces: bool,
+    run_audit: bool,
+    projection_policy: ProjectionPolicy | None = None,
+) -> NativeAdaptiveProgressiveExecution:
+    """Run the bounded adaptive progressive HF controller in one native call."""
+    execute = _require_adaptive_native_calculators(
+        source_calculators, target_calculator, projection_policy
+    )
+    library = target_calculator._library
+    budget = plan.budget
+    adaptive_policy = plan.policy
+    problem = plan.problem
+    maximum_host_bytes = budget.maximum_host_bytes
+    maximum_verification_host_bytes = budget.maximum_verification_host_bytes
+    if type(maximum_host_bytes) is not int or not 0 < maximum_host_bytes < 2**64:
+        raise ValueError("maximum_host_bytes must be a positive 64-bit integer")
+    if run_audit and (
+        type(maximum_verification_host_bytes) is not int
+        or not 0 < maximum_verification_host_bytes < 2**64
+    ):
+        raise ValueError("maximum verification host bytes must be positive")
+    policy = (
+        ProjectionPolicy(maximum_ao=sys.maxsize)
+        if projection_policy is None
+        else projection_policy
+    )
+
+    source_metadatas = tuple(
+        calc.basis_metadata(atoms, charge=charge, multiplicity=multiplicity)
+        for calc in source_calculators
+    )
+    target_metadata = target_calculator.basis_metadata(
+        atoms, charge=charge, multiplicity=multiplicity
+    )
+    unrestricted = target_calculator._method == _native.METHOD_UHF
+    spins = 2 if unrestricted else 1
+    n_target = _ao_count(target_calculator, atoms)
+    natoms = len(atoms)
+
+    audit_min_provider_bytes = 0
+    if run_audit and (
+        target_calculator._initial_guess is not None
+        or target_calculator._device_name == "cuda"
+    ):
+        try:
+            plan_est = target_calculator.estimate_resources(
+                [atoms], charges=[charge], multiplicities=[multiplicity]
+            )
+            audit_min_provider_bytes = int(plan_est.peak_bytes["host"])
+        except NotImplementedError:
+            audit_min_provider_bytes = 0
+
+    target_ctx_desc = target_calculator._context_descriptor()
+    coords = np.ascontiguousarray([atom.position for atom in atoms], dtype=np.float64)
+    coords_flat = coords.reshape(-1)
+    forces_buf = (
+        np.empty((natoms, 3), dtype=np.float64)
+        if compute_forces
+        else np.empty(0, dtype=np.float64)
+    )
+    density_buf = np.empty((spins, n_target, n_target), dtype=np.float64)
+    overlap_buf = (
+        np.empty((n_target, n_target), dtype=np.float64)
+        if run_audit
+        else np.empty(0, dtype=np.float64)
+    )
+
+    projection_controls = _fleet_projection_native.Controls(
+        ctypes.sizeof(_fleet_projection_native.Controls),
+        _native.ABI_VERSION,
+        0,
+        0,
+        min(policy.maximum_ao, (1 << 64) - 1),
+        maximum_host_bytes,
+        policy.relative_threshold,
+        policy.validation_tolerance,
+        policy.maximum_residual,
+    )
+    fitted_target = (
+        target_calculator._density_fitting_mode != _native.DENSITY_FITTING_NONE
+    )
+    audit_controls = _hf_physical_native._Controls(
+        ctypes.sizeof(_hf_physical_native._Controls),
+        _native.ABI_VERSION,
+        int(unrestricted),
+        int(fitted_target),
+        target_calculator._diis_history,
+        0,
+        maximum_verification_host_bytes if run_audit else 1,
+        target_calculator._screening_tolerance,
+        target_calculator._density_fitting_relative_threshold,
+    )
+
+    adaptive_flags = 0
+    if budget.maximum_total_fock_builds is not None:
+        adaptive_flags |= _ADAPTIVE_FOCK_BUDGET_PRESENT
+    if budget.maximum_estimated_cost_units is not None:
+        adaptive_flags |= _ADAPTIVE_COST_BUDGET_PRESENT
+    if plan.target_stage.estimated_cost_units is not None:
+        adaptive_flags |= _ADAPTIVE_TARGET_COST_PRESENT
+    if adaptive_policy.start_active:
+        adaptive_flags |= _ADAPTIVE_START_ACTIVE
+
+    adaptive_controls = _AdaptiveControlsV1(
+        struct_size=ctypes.sizeof(_AdaptiveControlsV1),
+        abi_version=_native.ABI_VERSION,
+        flags=adaptive_flags,
+        minimum_target_ao=adaptive_policy.minimum_target_ao,
+        maximum_total_iterations=budget.maximum_total_iterations,
+        maximum_total_fock_builds=(
+            0
+            if budget.maximum_total_fock_builds is None
+            else budget.maximum_total_fock_builds
+        ),
+        reserved_target_iterations=adaptive_policy.reserved_target_iterations,
+        maximum_estimated_cost_units=(
+            0.0
+            if budget.maximum_estimated_cost_units is None
+            else budget.maximum_estimated_cost_units
+        ),
+        target_estimated_cost_units=(
+            0.0
+            if plan.target_stage.estimated_cost_units is None
+            else plan.target_stage.estimated_cost_units
+        ),
+        maximum_source_cost_fraction=adaptive_policy.maximum_source_cost_fraction,
+        maximum_overlap_condition=adaptive_policy.maximum_overlap_condition,
+        maximum_condition_estimate=adaptive_policy.maximum_condition_estimate,
+        enter_ratio=adaptive_policy.enter_ratio,
+        release_ratio=adaptive_policy.release_ratio,
+        promotion_residual_target=adaptive_policy.promotion_residual_target,
+    )
+
+    meta_ctx = ctypes.c_void_p()
+    target_sys = ctypes.c_void_p()
+    target_aux = ctypes.c_void_p()
+    source_handles: list[ctypes.c_void_p] = []
+    source_ctx_descs: list[_native.ContextDescriptor] = []
+    source_method_descs: list[_native.MethodDescriptor] = []
+
+    _native.check(
+        library,
+        library.generativeqc_context_create(
+            ctypes.byref(target_ctx_desc), ctypes.byref(meta_ctx)
+        ),
+    )
+    try:
+        source_specs_array = (_AdaptiveSourceSpecV1 * len(source_calculators))()
+        for idx, (src_calc, src_stage) in enumerate(
+            zip(source_calculators, plan.source_stages, strict=True)
+        ):
+            src_ctx_desc = src_calc._context_descriptor()
+            source_ctx_descs.append(src_ctx_desc)
+            src_sys = src_calc._create_native_system(
+                meta_ctx, atoms, charge, multiplicity
+            )
+            source_handles.append(src_sys)
+            src_aux = ctypes.c_void_p()
+            if src_calc._auxiliary_basis is not None:
+                src_aux = src_calc._create_native_system(
+                    meta_ctx, atoms, charge, multiplicity, src_calc._auxiliary_basis
+                )
+                source_handles.append(src_aux)
+            src_method_desc = src_calc._method_descriptor(
+                src_aux if src_aux.value else None, systems=(atoms,)
+            )
+            source_method_descs.append(src_method_desc)
+            (
+                err_present,
+                ev_observed,
+                cond_present,
+                err_val,
+                err_allow,
+                cond_val,
+            ) = _extract_source_error_evidence(problem, src_stage)
+            src_flags = 0
+            if src_stage.estimated_cost_units is not None:
+                src_flags |= _SOURCE_COST_PRESENT
+            if err_present:
+                src_flags |= _SOURCE_ERROR_PRESENT
+            if ev_observed:
+                src_flags |= _SOURCE_EVIDENCE_OBSERVED
+            if cond_present:
+                src_flags |= _SOURCE_CONDITION_PRESENT
+            source_specs_array[idx] = _AdaptiveSourceSpecV1(
+                struct_size=ctypes.sizeof(_AdaptiveSourceSpecV1),
+                abi_version=_native.ABI_VERSION,
+                flags=src_flags,
+                reserved=0,
+                context=ctypes.pointer(source_ctx_descs[-1]),
+                system=src_sys,
+                auxiliary=src_aux if src_aux.value else None,
+                method=ctypes.pointer(source_method_descs[-1]),
+                estimated_cost_units=(
+                    0.0
+                    if src_stage.estimated_cost_units is None
+                    else src_stage.estimated_cost_units
+                ),
+                error_estimate=err_val,
+                error_allowance=err_allow,
+                estimator_condition=cond_val,
+            )
+
+        target_sys = target_calculator._create_native_system(
+            meta_ctx, atoms, charge, multiplicity
+        )
+        if target_calculator._auxiliary_basis is not None:
+            target_aux = target_calculator._create_native_system(
+                meta_ctx,
+                atoms,
+                charge,
+                multiplicity,
+                target_calculator._auxiliary_basis,
+            )
+        target_method_desc = target_calculator._method_descriptor(
+            target_aux if target_aux.value else None, systems=(atoms,)
+        )
+
+        flags = (_FLAG_COMPUTE_TARGET_FORCES if compute_forces else 0) | (
+            _FLAG_RUN_PHYSICAL_AUDIT if run_audit else 0
+        )
+        request = _AdaptiveRequestV1(
+            struct_size=ctypes.sizeof(_AdaptiveRequestV1),
+            abi_version=_native.ABI_VERSION,
+            flags=flags,
+            source_count=len(source_calculators),
+            sources=(
+                ctypes.cast(source_specs_array, ctypes.POINTER(_AdaptiveSourceSpecV1))
+                if source_calculators
+                else None
+            ),
+            adaptive_controls=ctypes.pointer(adaptive_controls),
+            target_context=ctypes.pointer(target_ctx_desc),
+            target_system=target_sys,
+            target_auxiliary=target_aux if target_aux.value else None,
+            target_method=ctypes.pointer(target_method_desc),
+            target_coordinates=coords_flat.ctypes.data_as(
+                ctypes.POINTER(ctypes.c_double)
+            ),
+            target_coordinate_count=coords_flat.size,
+            projection_controls=ctypes.pointer(projection_controls),
+            audit_controls=ctypes.pointer(audit_controls) if run_audit else None,
+            audit_min_provider_host_bytes=audit_min_provider_bytes,
+            audit_device_budget_bytes=(
+                target_calculator._density_fitting_memory_budget_bytes or 0
+            ),
+            target_forces=(
+                forces_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+                if compute_forces
+                else None
+            ),
+            target_force_capacity=forces_buf.size if compute_forces else 0,
+            target_density=density_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            target_density_capacity=density_buf.size,
+            audit_overlap=(
+                overlap_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+                if run_audit
+                else None
+            ),
+            audit_overlap_capacity=overlap_buf.size if run_audit else 0,
+        )
+        result = _AdaptiveResultV1(
+            struct_size=ctypes.sizeof(_AdaptiveResultV1),
+            abi_version=_native.ABI_VERSION,
+        )
+        status = execute(ctypes.byref(request), ctypes.byref(result))
+        if status != _native.STATUS_SUCCESS:
+            detail = result.error_detail.decode() if result.error_detail else ""
+            message = detail or status_message(library, status)
+            error_cls = {
+                _native.STATUS_INVALID_ARGUMENT: ValueError,
+                _native.STATUS_NOT_IMPLEMENTED: NotImplementedError,
+                _native.STATUS_OUT_OF_MEMORY: MemoryError,
+            }.get(status, RuntimeError)
+            raise error_cls(message)
+    finally:
+        for handle in (target_aux, target_sys):
+            if handle.value:
+                library.generativeqc_system_destroy(handle)
+        for handle in reversed(source_handles):
+            if handle.value:
+                library.generativeqc_system_destroy(handle)
+        if meta_ctx.value:
+            library.generativeqc_context_destroy(meta_ctx)
+
+    decision_name = _ADAPTIVE_DECISIONS.get(result.decision)
+    reason_name = _ADAPTIVE_REASONS.get(result.reason_code)
+    if decision_name is None or reason_name is None:
+        raise RuntimeError(
+            "native adaptive progressive HF controller returned an unknown decision code"
+        )
+    selected_idx = (
+        None if result.selected_source_index < 0 else int(result.selected_source_index)
+    )
+    projection_accepted = result.projection_status == _PROJECTION_ACCEPTED
+
+    decoded_sources: list[typing.Any] = []
+    source_records: list[dict] = []
+    for idx in range(len(source_calculators)):
+        src_out = result.sources[idx]
+        disp_name = _ADAPTIVE_DISPOSITIONS.get(src_out.disposition, "unknown")
+        src_reason = _ADAPTIVE_REASONS.get(src_out.reason_code, "unknown")
+        if src_out.executed:
+            src_item = _stage_to_batch_item(
+                library,
+                source_calculators[idx],
+                src_out.stage,
+                atoms=atoms,
+                charge=charge,
+                multiplicity=multiplicity,
+                basis_metadata=source_metadatas[idx],
+                forces=None,
+                projection_accepted=bool(src_out.projection_item.accepted),
+            )
+        else:
+            src_item = None
+        decoded_sources.append(src_item)
+        source_records.append(
+            {
+                "index": idx,
+                "stage_id": plan.source_stages[idx].stage_id,
+                "disposition": disp_name,
+                "reason": src_reason,
+                "reason_detail": (
+                    src_out.reason_detail.decode() if src_out.reason_detail else ""
+                ),
+                "executed": bool(src_out.executed),
+                "ao_count": int(src_out.ao_count),
+                "overlap_condition_number": float(src_out.overlap_condition_number),
+                "relative_cost_ratio": float(src_out.relative_cost_ratio),
+                "trial_projection_residual": (
+                    float(src_out.trial_projection_residual)
+                    if src_out.trial_projection_available
+                    else None
+                ),
+                "decision_ratio": float(src_out.decision_ratio),
+                "hysteresis_active_after": bool(src_out.hysteresis_active_after),
+                "setup_seconds": float(src_out.setup_seconds),
+                "execution_seconds": float(src_out.execution_seconds),
+                "projection_seconds": float(src_out.projection_seconds),
+                "cleanup_seconds": float(src_out.cleanup_seconds),
+            }
+        )
+
+    target_forces = forces_buf.copy() if compute_forces else None
+    target_item = _stage_to_batch_item(
+        library,
+        target_calculator,
+        result.target,
+        atoms=atoms,
+        charge=charge,
+        multiplicity=multiplicity,
+        basis_metadata=target_metadata,
+        forces=target_forces,
+        projection_accepted=projection_accepted,
+    )
+    target_density = (
+        _immutable(density_buf.copy()) if result.target_density_retained else None
+    )
+
+    row = result.final_projection_item
+    if result.projection_status == _PROJECTION_NOT_ATTEMPTED:
+        projection: dict = {
+            "schema": "generativeqc.progressive_hf.transfer",
+            "status": "not_attempted",
+            "reason": (
+                result.decision_detail.decode() if result.decision_detail else None
+            ),
+        }
+    elif result.projection_status == _PROJECTION_SKIPPED_FAILED_SOURCE:
+        projection = {
+            "schema": "generativeqc.progressive_hf.transfer",
+            "status": "skipped_failed_source",
+            "reason": row.reason.decode() if row.reason else "source stage failed",
+        }
+    else:
+        src_meta = (
+            source_metadatas[selected_idx]
+            if selected_idx is not None
+            else source_metadatas[-1]
+        )
+        item_report: dict = {
+            "index": 0,
+            "accepted": projection_accepted,
+            "reason": row.reason.decode() if row.reason else None,
+            "source_model_identity": src_meta["model_identity"],
+            "target_model_identity": target_metadata["model_identity"],
+            "spins": [],
+        }
+        if projection_accepted:
+            item_report.update(
+                spins=[
+                    {
+                        name: getattr(row.spins[spin], name)
+                        for name, _ in _fleet_projection_native.Spin._fields_
+                    }
+                    for spin in range(row.spin_count)
+                ],
+                projection_owners=["native_cpu_system"] * row.spin_count,
+                numeric_workspace_bound_bytes=row.numeric_workspace_bytes,
+                source_energy=row.source_energy,
+                source_iterations=row.source_iterations,
+            )
+        projection = {
+            "schema": "generativeqc.basis_projection",
+            "version": 1,
+            "policy": asdict(policy),
+            "items": [item_report],
+            "seconds": result.final_projection_seconds,
+            "placement": "native adaptive progressive HF controller",
+            "execution_owner": "native_adaptive_progressive_hf",
+            "status": "accepted" if projection_accepted else "rejected",
+            "reason": item_report["reason"],
+            "target_verification": "executed",
+        }
+
+    physical_audit = None
+    physical_audit_error = None
+    physical_audit_budget_exhausted = False
+    if run_audit:
+        if result.audit_status == _AUDIT_SUCCEEDED:
+            from .progressive_controller import HFPhysicalResidualAudit
+
+            if result.audit_fock_builds != 1 or not np.isfinite(overlap_buf).all():
+                raise RuntimeError("inconsistent native physical audit result receipt")
+            operator = canonical_hash(
+                {
+                    "schema": "generativeqc.hf-physical-audit/v1",
+                    "model": problem.model.identity,
+                    "provider": problem.provider_identity,
+                    "unrestricted": unrestricted,
+                    "fitted": fitted_target,
+                    "screening": target_calculator._screening_tolerance,
+                    "metric_cutoff": (
+                        target_calculator._density_fitting_relative_threshold
+                        if fitted_target
+                        else None
+                    ),
+                    "precision": "float64",
+                }
+            )
+            execution = canonical_hash(
+                {
+                    "operator": operator,
+                    "backend": target_item.executed_backend,
+                    "owner": "native-adaptive-progressive-hf-v1",
+                    "source": library.generativeqc_get_source_identity().decode(),
+                    "auxiliary_rank": result.audit_auxiliary_rank,
+                }
+            )
+            physical_audit = HFPhysicalResidualAudit(
+                model_identity=problem.model.identity,
+                provider_identity=problem.provider_identity,
+                operator_identity=operator,
+                execution_identity=execution,
+                density_sha256=sha256(target_density.tobytes()).hexdigest(),
+                overlap_sha256=sha256(overlap_buf.tobytes()).hexdigest(),
+                maximum_commutator=result.audit_maximum_commutator,
+                rms_commutator=result.audit_rms_commutator,
+                fixed_density_energy=result.audit_energy,
+                energy_difference=result.audit_energy_difference,
+                seconds=result.verification_seconds,
+            )
+        elif result.audit_status == _AUDIT_BUDGET_EXHAUSTED:
+            physical_audit_budget_exhausted = True
+            physical_audit_error = (
+                result.audit_error.decode()
+                if result.audit_error
+                else "physical verification host budget exhausted"
+            )
+        elif result.audit_status == _AUDIT_FAILED:
+            physical_audit_error = (
+                result.audit_error.decode()
+                if result.audit_error
+                else "native physical residual audit failed"
+            )
+
+    owner_tag = (
+        "native-adaptive-v1-cuda"
+        if target_item.executed_backend == "cuda"
+        else "native-adaptive-v1-cpu"
+    )
+    return NativeAdaptiveProgressiveExecution(
+        execution_owner=owner_tag,
+        decision=decision_name,
+        reason=reason_name,
+        decision_detail=(
+            result.decision_detail.decode() if result.decision_detail else ""
+        ),
+        selected_source_index=selected_idx,
+        hysteresis_active_final=bool(result.hysteresis_active_final),
+        target_overlap_condition_number=float(result.target_overlap_condition_number),
+        sources=tuple(decoded_sources),
+        source_records=tuple(source_records),
+        target=target_item,
+        projection=projection,
+        target_density=target_density,
+        physical_audit=physical_audit,
+        physical_audit_error=physical_audit_error,
+        physical_audit_budget_exhausted=physical_audit_budget_exhausted,
+        preflight_seconds=float(result.preflight_seconds),
+        target_setup_seconds=float(result.target_setup_seconds),
+        final_projection_seconds=float(result.final_projection_seconds),
+        target_execution_seconds=float(result.target_execution_seconds),
+        target_cleanup_seconds=float(result.target_cleanup_seconds),
+        verification_seconds=float(result.verification_seconds),
+        total_iterations=int(result.total_iterations),
+        total_fock_builds=(
+            int(result.total_fock_builds)
+            if result.total_fock_builds_available
+            else None
+        ),
+    )

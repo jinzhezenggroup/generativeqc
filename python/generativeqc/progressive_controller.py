@@ -22,6 +22,7 @@ from ._progressive_native import (
     HFEvent,
     HFOperationResult,
     can_execute_natively,
+    execute_adaptive_progressive_hf,
     execute_progressive_hf,
     has_any_protocol,
     run_hf_schedule,
@@ -1451,4 +1452,503 @@ def run_progressive_hf(
         verification,
         diagnostics,
         target_density,
+    )
+
+
+@dataclass(frozen=True)
+class AdaptiveHFPolicy:
+    """Caller-owned conditioning, cost, budget, and hysteresis thresholds for adaptive HF.
+
+    Governs whether the native progressive controller skips staging (target-only),
+    stops at an earlier coarse source, or promotes through finer intermediate
+    sources. Never relaxes exact target convergence or verification contracts.
+    """
+
+    enter_ratio: float = 1.2
+    release_ratio: float = 0.8
+    maximum_overlap_condition: float = 1.0e6
+    maximum_condition_estimate: float = 10.0
+    maximum_source_cost_fraction: float = 0.35
+    minimum_target_ao: int = 16
+    promotion_residual_target: float = 0.08
+    reserved_target_iterations: int = 10
+    start_active: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate finite hysteresis, conditioning, cost-ratio, and reservation bounds."""
+        for name in (
+            "enter_ratio",
+            "release_ratio",
+            "maximum_overlap_condition",
+            "maximum_condition_estimate",
+            "maximum_source_cost_fraction",
+            "promotion_residual_target",
+        ):
+            object.__setattr__(self, name, _positive(getattr(self, name), name))
+        if self.enter_ratio <= 1.0:
+            raise ValueError("enter_ratio must exceed 1.0")
+        if self.release_ratio >= 1.0:
+            raise ValueError("release_ratio must be below 1.0")
+        if self.maximum_overlap_condition <= 1.0:
+            raise ValueError("maximum_overlap_condition must exceed 1.0")
+        if self.maximum_source_cost_fraction > 1.0:
+            raise ValueError("maximum_source_cost_fraction must lie in (0, 1]")
+        if self.promotion_residual_target > 1.0:
+            raise ValueError("promotion_residual_target must lie in (0, 1]")
+        if type(self.minimum_target_ao) is not int or self.minimum_target_ao < 0:
+            raise ValueError("minimum_target_ao must be a nonnegative integer")
+        if (
+            type(self.reserved_target_iterations) is not int
+            or self.reserved_target_iterations < 1
+        ):
+            raise ValueError("reserved_target_iterations must be a positive integer")
+        if type(self.start_active) is not bool:
+            raise TypeError("start_active must be boolean")
+
+    def to_dict(self) -> dict:
+        """Return a canonical dictionary representation of the adaptive policy."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class AdaptiveHFPlan:
+    """Bounded ordered candidate source schedule (0 to 4 stages) and mandatory exact target."""
+
+    problem: TargetProblem
+    source_stages: tuple[StagePlan, ...]
+    target_stage: StagePlan
+    budget: ProgressiveBudget = ProgressiveBudget(maximum_stages=5)
+    policy: AdaptiveHFPolicy = AdaptiveHFPolicy()
+
+    def __post_init__(self) -> None:
+        """Validate candidate source count, target identity, tolerances, and bounds."""
+        if (
+            not isinstance(self.problem, TargetProblem)
+            or not isinstance(self.budget, ProgressiveBudget)
+            or not isinstance(self.policy, AdaptiveHFPolicy)
+            or not isinstance(self.target_stage, StagePlan)
+        ):
+            raise TypeError(
+                "AdaptiveHFPlan requires typed TargetProblem, StagePlan, ProgressiveBudget, and AdaptiveHFPolicy"
+            )
+        sources = tuple(self.source_stages)
+        object.__setattr__(self, "source_stages", sources)
+        if any(not isinstance(stage, StagePlan) for stage in sources):
+            raise TypeError("source_stages must contain StagePlan instances")
+        if len(sources) > 4:
+            raise ValueError(
+                "bounded adaptive HF supports at most 4 candidate source stages"
+            )
+        if len(sources) + 1 > self.budget.maximum_stages:
+            raise ValueError(
+                "planned adaptive stage count exceeds budget.maximum_stages"
+            )
+        if (
+            self.policy.reserved_target_iterations
+            > self.budget.maximum_total_iterations
+        ):
+            raise ValueError(
+                "reserved_target_iterations cannot exceed budget.maximum_total_iterations"
+            )
+        if self.target_stage.role is not StageRole.TARGET:
+            raise ValueError("target_stage must have StageRole.TARGET")
+        if self.target_stage.transfer is not TransferOperation.NONE:
+            raise ValueError("the final target stage cannot transfer onward")
+        if self.target_stage.allowed_next_stages:
+            raise ValueError("the final target stage cannot declare successor stages")
+        if (
+            self.target_stage.model != self.problem.model
+            or self.target_stage.provider_identity != self.problem.provider_identity
+            or self.target_stage.provider_hashes != self.problem.provider_hashes
+        ):
+            raise ValueError(
+                "target stage must preserve the exact TargetProblem identity"
+            )
+        if self.target_stage.convergence != self.problem.convergence:
+            raise ValueError("target stage changed target convergence requirements")
+        if not self.target_stage.arithmetic.is_strict_target:
+            raise ValueError("target stage must establish a strict FP64 target state")
+
+        seen_ids = {self.target_stage.stage_id}
+        for stage in sources:
+            if stage.stage_id in seen_ids:
+                raise ValueError("adaptive stage ids must be unique")
+            seen_ids.add(stage.stage_id)
+            if stage.role is not StageRole.INITIALIZATION:
+                raise ValueError(
+                    "candidate source stages must have StageRole.INITIALIZATION"
+                )
+            if stage.transfer is not TransferOperation.METRIC_PROJECTED_DENSITY:
+                raise ValueError(
+                    "candidate source stages must use metric density projection"
+                )
+            for name in (
+                "method",
+                "geometry_hash",
+                "electron_count",
+                "multiplicity",
+                "charge",
+                "hamiltonian",
+            ):
+                if getattr(stage.model, name) != getattr(self.problem.model, name):
+                    raise ValueError(f"source stage changed target-compatible {name}")
+            if (
+                stage.convergence.energy_change < self.problem.convergence.energy_change
+                or stage.convergence.density_rms < self.problem.convergence.density_rms
+            ):
+                raise ValueError(
+                    "an adaptive initialization stage cannot be stricter than the target"
+                )
+            if (
+                stage.convergence.maximum_iterations
+                > self.budget.maximum_source_iterations
+            ):
+                raise ValueError(
+                    "candidate source iteration limit exceeds budget.maximum_source_iterations"
+                )
+        for stage in (*sources, self.target_stage):
+            for evidence in stage.error_evidence:
+                if evidence.model_id != self.problem.model.identity:
+                    raise ValueError(
+                        "stage error evidence changed the requested target"
+                    )
+                if evidence.evaluated_model_id != stage.model.identity:
+                    raise ValueError(
+                        "stage error evidence names a different evaluated model"
+                    )
+
+    @property
+    def identity(self) -> str:
+        """Hash the target, candidate sources, budget, and adaptive policy into one identity."""
+        return canonical_hash(
+            {
+                "schema": "generativeqc.adaptive_hf_plan/v1",
+                "problem": self.problem.to_dict(),
+                "source_stages": [
+                    {
+                        **asdict(stage),
+                        "role": stage.role.value,
+                        "transfer": stage.transfer.value,
+                        "error_evidence": [
+                            item.to_dict() for item in stage.error_evidence
+                        ],
+                    }
+                    for stage in self.source_stages
+                ],
+                "target_stage": {
+                    **asdict(self.target_stage),
+                    "role": self.target_stage.role.value,
+                    "transfer": self.target_stage.transfer.value,
+                    "error_evidence": [
+                        item.to_dict() for item in self.target_stage.error_evidence
+                    ],
+                },
+                "budget": asdict(self.budget),
+                "policy": self.policy.to_dict(),
+            }
+        )
+
+
+def make_adaptive_hf_plan(
+    problem: TargetProblem,
+    source_calculators: typing.Sequence[typing.Any],
+    target_calculator: typing.Any,
+    atoms: typing.Iterable[typing.Any],
+    *,
+    charge: int = 0,
+    multiplicity: int = 1,
+    budget: ProgressiveBudget | None = None,
+    policy: AdaptiveHFPolicy | None = None,
+    source_estimated_cost_units: typing.Sequence[float | None] | None = None,
+    target_estimated_cost_units: float | None = None,
+    source_error_evidence: typing.Sequence[tuple[ErrorEvidence, ...]] | None = None,
+    target_error_evidence: tuple[ErrorEvidence, ...] = (),
+) -> AdaptiveHFPlan:
+    """Resolve a bounded adaptive HF schedule (0 to 4 candidate sources plus exact target)."""
+    if not isinstance(problem, TargetProblem):
+        raise TypeError("problem must be a TargetProblem")
+    atoms = tuple(Atom.from_value(atom) for atom in atoms)
+    source_list = tuple(source_calculators)
+    if len(source_list) > 4:
+        raise ValueError(
+            "bounded adaptive HF supports at most 4 candidate source stages"
+        )
+    if target_calculator._target_accuracy != problem.accuracy:
+        raise ValueError(
+            "target calculator does not carry the TargetProblem accuracy request"
+        )
+    current_target = TargetProblem.from_calculator(
+        target_calculator,
+        atoms,
+        charge=charge,
+        multiplicity=multiplicity,
+        accuracy=problem.accuracy,
+        physical_residual_tolerance=problem.convergence.physical_residual_rms,
+    )
+    if current_target != problem:
+        raise ValueError(
+            "target calculator no longer matches the TargetProblem snapshot"
+        )
+    if source_estimated_cost_units is None:
+        costs: tuple[float | None, ...] = (None,) * len(source_list)
+    else:
+        costs = tuple(source_estimated_cost_units)
+        if len(costs) != len(source_list):
+            raise ValueError(
+                "source_estimated_cost_units must match source_calculators length"
+            )
+    if source_error_evidence is None:
+        evidences: tuple[tuple[ErrorEvidence, ...], ...] = ((),) * len(source_list)
+    else:
+        evidences = tuple(tuple(items) for items in source_error_evidence)
+        if len(evidences) != len(source_list):
+            raise ValueError(
+                "source_error_evidence must match source_calculators length"
+            )
+
+    stage_ids = tuple(f"source-hf-{index}" for index in range(len(source_list)))
+    source_stages: list[StagePlan] = []
+    for index, calc in enumerate(source_list):
+        metadata = calc.basis_metadata(atoms, charge=charge, multiplicity=multiplicity)
+        allowed_next = (
+            (stage_ids[index + 1], "target-hf")
+            if index + 1 < len(source_list)
+            else ("target-hf",)
+        )
+        source_stages.append(
+            StagePlan(
+                stage_ids[index],
+                StageRole.INITIALIZATION,
+                calc.resolved_model(atoms, charge=charge, multiplicity=multiplicity),
+                metadata["model_identity"],
+                _provider_hashes(metadata),
+                _arithmetic(calc),
+                _convergence(calc),
+                TransferOperation.METRIC_PROJECTED_DENSITY,
+                costs[index],
+                evidences[index],
+                allowed_next,
+            )
+        )
+    target_stage = StagePlan(
+        "target-hf",
+        StageRole.TARGET,
+        problem.model,
+        problem.provider_identity,
+        problem.provider_hashes,
+        _arithmetic(target_calculator),
+        problem.convergence,
+        TransferOperation.NONE,
+        target_estimated_cost_units,
+        target_error_evidence,
+    )
+    resolved_budget = (
+        ProgressiveBudget(maximum_stages=max(2, len(source_list) + 1))
+        if budget is None
+        else budget
+    )
+    resolved_policy = AdaptiveHFPolicy() if policy is None else policy
+    return AdaptiveHFPlan(
+        problem,
+        tuple(source_stages),
+        target_stage,
+        resolved_budget,
+        resolved_policy,
+    )
+
+
+@dataclass(frozen=True)
+class AdaptiveProgressiveHFResult:
+    """Adaptive progressive HF result with native decision provenance and strict verification."""
+
+    target: BatchItemResult
+    sources: tuple[BatchItemResult | None, ...]
+    plan: AdaptiveHFPlan
+    executions: tuple[StageExecution, ...]
+    verification: FinalVerification
+    decision: str
+    reason: str
+    selected_source_index: int | None
+    diagnostics: dict
+    target_density: np.ndarray | None
+
+    @property
+    def succeeded(self) -> bool:
+        """Report whether the adaptive progressive result passed final target verification."""
+        return self.verification.succeeded
+
+
+def run_adaptive_progressive_hf(
+    plan: AdaptiveHFPlan,
+    source_calculators: typing.Sequence[typing.Any],
+    target_calculator: typing.Any,
+    atoms: typing.Iterable[typing.Any],
+    *,
+    charge: int = 0,
+    multiplicity: int = 1,
+    projection_policy: ProjectionPolicy | None = None,
+    accuracy: AccuracyAssessment | None = None,
+) -> AdaptiveProgressiveHFResult:
+    """Execute the bounded adaptive HF schedule natively and verify the exact target."""
+    if not isinstance(plan, AdaptiveHFPlan):
+        raise TypeError("plan must be an AdaptiveHFPlan")
+    atoms = tuple(Atom.from_value(atom) for atom in atoms)
+    source_list = tuple(source_calculators)
+    if len(source_list) != len(plan.source_stages):
+        raise ValueError("source_calculators length must match plan.source_stages")
+    current = make_adaptive_hf_plan(
+        plan.problem,
+        source_list,
+        target_calculator,
+        atoms,
+        charge=charge,
+        multiplicity=multiplicity,
+        budget=plan.budget,
+        policy=plan.policy,
+        source_estimated_cost_units=tuple(
+            stage.estimated_cost_units for stage in plan.source_stages
+        ),
+        target_estimated_cost_units=plan.target_stage.estimated_cost_units,
+        source_error_evidence=tuple(
+            stage.error_evidence for stage in plan.source_stages
+        ),
+        target_error_evidence=plan.target_stage.error_evidence,
+    )
+    if current != plan:
+        raise ValueError(
+            "calculator state changed after the adaptive progressive plan was built"
+        )
+    started = time.perf_counter()
+    requested_properties = tuple(
+        sorted({item.observable for item in plan.problem.accuracy.observables})
+    )
+    native_run = execute_adaptive_progressive_hf(
+        plan,
+        source_list,
+        target_calculator,
+        atoms,
+        charge=charge,
+        multiplicity=multiplicity,
+        compute_forces="forces" in requested_properties,
+        run_audit=True,
+        projection_policy=projection_policy,
+    )
+    executions: list[StageExecution] = []
+    source_cleanup_seconds = 0.0
+    for idx, (src_item, src_record) in enumerate(
+        zip(native_run.sources, native_run.source_records, strict=True)
+    ):
+        source_cleanup_seconds += src_record["cleanup_seconds"]
+        if src_item is None:
+            continue
+        stage = plan.source_stages[idx]
+        executions.append(
+            StageExecution(
+                stage.stage_id,
+                StageRole.INITIALIZATION,
+                "succeeded" if src_item.succeeded else "failed",
+                stage.model.identity,
+                src_item.basis_metadata["model_identity"],
+                src_item.iterations,
+                src_item.fock_builds,
+                src_record["setup_seconds"] + src_record["execution_seconds"],
+                src_item.physical_residual_rms,
+                src_record["disposition"],
+                src_item.restart_origin,
+                src_item.status_message,
+            )
+        )
+    target_result = native_run.target
+    physical_audit = native_run.physical_audit
+    physical_audit_error = native_run.physical_audit_error
+    physical_audit_budget_exhausted = native_run.physical_audit_budget_exhausted
+    target_fock_builds = target_result.fock_builds
+    if physical_audit is not None and target_fock_builds is not None:
+        target_fock_builds += 1
+    elif physical_audit_error is not None:
+        target_fock_builds = None
+    target_residual = (
+        physical_audit.rms_commutator
+        if physical_audit is not None
+        else target_result.physical_residual_rms
+    )
+    executions.append(
+        StageExecution(
+            plan.target_stage.stage_id,
+            StageRole.TARGET,
+            "succeeded" if target_result.succeeded else "failed",
+            target_calculator.resolved_model(
+                atoms, charge=charge, multiplicity=multiplicity
+            ).identity,
+            target_result.basis_metadata["model_identity"],
+            target_result.iterations,
+            target_fock_builds,
+            native_run.target_setup_seconds
+            + native_run.target_execution_seconds
+            + native_run.verification_seconds,
+            target_residual,
+            "none",
+            target_result.restart_origin,
+            target_result.status_message,
+        )
+    )
+    actual_model = target_calculator.resolved_model(
+        atoms, charge=charge, multiplicity=multiplicity
+    )
+    actual_hashes = _provider_hashes(target_result.basis_metadata)
+    execution_tuple = tuple(executions)
+    verification = _finalize_hf_verification(
+        plan.problem,
+        plan.target_stage,
+        target_result,
+        actual_model,
+        actual_hashes,
+        plan.budget,
+        execution_tuple,
+        accuracy=accuracy,
+        physical_audit=physical_audit,
+        physical_audit_error=physical_audit_error,
+        physical_audit_budget_exhausted=physical_audit_budget_exhausted,
+        library=target_calculator._library,
+    )
+    diagnostics = {
+        "schema": "generativeqc.adaptive_progressive_hf",
+        "version": 1,
+        "execution_owner": native_run.execution_owner,
+        "plan_identity": plan.identity,
+        "decision": native_run.decision,
+        "reason": native_run.reason,
+        "decision_detail": native_run.decision_detail,
+        "selected_source_index": native_run.selected_source_index,
+        "hysteresis_active_final": native_run.hysteresis_active_final,
+        "target_overlap_condition_number": native_run.target_overlap_condition_number,
+        "preflight_seconds": native_run.preflight_seconds,
+        "final_projection_seconds": native_run.final_projection_seconds,
+        "target_setup_seconds": native_run.target_setup_seconds,
+        "target_execution_seconds": native_run.target_execution_seconds,
+        "final_verification_seconds": native_run.verification_seconds,
+        "cleanup_seconds": source_cleanup_seconds + native_run.target_cleanup_seconds,
+        "total_seconds": time.perf_counter() - started,
+        "total_iterations": native_run.total_iterations,
+        "total_fock_builds": native_run.total_fock_builds,
+        "sources": deepcopy(list(native_run.source_records)),
+        "projection": deepcopy(native_run.projection),
+        "physical_residual_audit": (
+            asdict(physical_audit)
+            if physical_audit is not None
+            else {"status": "unavailable", "reason": physical_audit_error}
+        ),
+        "verification_status": verification.status,
+    }
+    return AdaptiveProgressiveHFResult(
+        target=target_result,
+        sources=native_run.sources,
+        plan=plan,
+        executions=execution_tuple,
+        verification=verification,
+        decision=native_run.decision,
+        reason=native_run.reason,
+        selected_source_index=native_run.selected_source_index,
+        diagnostics=diagnostics,
+        target_density=native_run.target_density,
     )
