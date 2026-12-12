@@ -27,7 +27,13 @@ from generativeqc_compiler.dft.nonlocal_policy import (
 )
 
 from benchmarks._retained_basis import load_retained_comparison_basis
-from benchmarks._support import environment_metadata, raw_output_path
+from benchmarks._support import (
+    environment_metadata,
+    raw_output_path,
+    summarize_vram_records,
+    track_peak_vram,
+    vram_summary_fields,
+)
 from benchmarks.compare_df_direct_endpoint import check_endpoint, reference_work_counter
 from benchmarks.compare_gpu4pyscf_batch import (
     gpu_convergence_payload,
@@ -1009,6 +1015,7 @@ def main(benchmark: EndpointSpec = OMOL25, argv: list[str] | None = None) -> Non
                     """Bind the geometry owner; density copies remain inside the timer."""
                     save(f"{phase}/{repeat}")
                     with (
+                        track_peak_vram(cupy_module=cp, synchronize=False) as vram,
                         reference_work_counter(engine) as work,
                         (
                             reference_vv10_domain(
@@ -1045,6 +1052,7 @@ def main(benchmark: EndpointSpec = OMOL25, argv: list[str] | None = None) -> Non
                         "seconds": seconds,
                         "prepare_seconds": prepare,
                         "complete_seconds": seconds + prepare,
+                        **vram_summary_fields(vram.telemetry),
                     }
 
                 baseline = execute_reference(phase, 0, density, prepare_seconds)
@@ -1191,14 +1199,16 @@ def main(benchmark: EndpointSpec = OMOL25, argv: list[str] | None = None) -> Non
                     )
                     save(f"{phase}/{max(0, repeat - 1)}")
                     cp.cuda.Stream.null.synchronize()
-                    started = perf_counter()
-                    force_work = None
-                    batch_result = owner.execute(
-                        coords, strict=False, properties=("energy", "forces")
-                    )
-                    item = batch_result.items[0]
-                    cp.cuda.Stream.null.synchronize()
-                    seconds = perf_counter() - started
+                    with track_peak_vram(cupy_module=cp, synchronize=False) as vram:
+                        started = perf_counter()
+                        force_work = None
+                        batch_result = owner.execute(
+                            coords, strict=False, properties=("energy", "forces")
+                        )
+                        item = batch_result.items[0]
+                        cp.cuda.Stream.null.synchronize()
+                        seconds = perf_counter() - started
+                        vram.record_native_result(batch_result)
                     prepare = prepare_seconds if phase == "cold" else 0
                     row = native_endpoint_record(
                         item,
@@ -1211,6 +1221,7 @@ def main(benchmark: EndpointSpec = OMOL25, argv: list[str] | None = None) -> Non
                         force_work=force_work,
                         has_xc=benchmark.method != "hf",
                     )
+                    row.update(vram_summary_fields(vram.telemetry))
                     if precision_policy is not None:
                         # Never dereference a suspended candidate or relabel its
                         # counters as work performed by a returned FP64 auditor.
@@ -1244,6 +1255,13 @@ def main(benchmark: EndpointSpec = OMOL25, argv: list[str] | None = None) -> Non
             record["native_force_components"] = (
                 normalize_force_work(force_work) if force_work is not None else None
             )
+        vram_records = [
+            row["vram"]
+            for row in record["records"]
+            if isinstance(row.get("vram"), dict)
+        ]
+        if vram_records:
+            record.update(vram_summary_fields(summarize_vram_records(vram_records)))
         record["status"] = (
             "completed_unchecked"
             if any(row["gate"] is None for row in record["records"])

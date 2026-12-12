@@ -46,6 +46,9 @@ from benchmarks._retention import raw_output_path
 from benchmarks._support import (
     cuda_accelerator_metadata,
     environment_metadata,
+    summarize_vram_records,
+    track_peak_vram,
+    vram_summary_fields,
 )
 
 if TYPE_CHECKING:
@@ -439,7 +442,14 @@ def _summarize(rows: list[dict[str, Any]], tolerance: float) -> dict[str, Any]:
         for engine, samples in groups.items()
     }
     accepted = bool(errors) and max(errors) <= tolerance
-    return {
+    vram_by_engine = {
+        engine: summarize_vram_records(
+            row["vram"] for row in samples if isinstance(row.get("vram"), dict)
+        )
+        for engine, samples in groups.items()
+        if any(isinstance(row.get("vram"), dict) for row in samples)
+    }
+    summary = {
         "maximum_hessian_error_hartree_per_bohr2": max(errors) if errors else None,
         "hessian_absolute_tolerance": tolerance,
         "accepted": accepted,
@@ -450,6 +460,9 @@ def _summarize(rows: list[dict[str, Any]], tolerance: float) -> dict[str, Any]:
             else None
         ),
     }
+    if vram_by_engine:
+        summary["vram_by_engine"] = vram_by_engine
+    return summary
 
 
 def main() -> None:
@@ -721,12 +734,14 @@ def _measure(
                 try:
                     if resource_options:
                         check_memory()
-                    row = _run_child(
-                        command,
-                        logs / label,
-                        arguments.timeout_seconds,
-                        **resource_options,
-                    )
+                    with track_peak_vram(cupy_module=cp, synchronize=False) as vram:
+                        row = _run_child(
+                            command,
+                            logs / label,
+                            arguments.timeout_seconds,
+                            **resource_options,
+                        )
+                        vram.record_native_result(row.get("result"))
                 except BaseException as error:
                     attempt.update(
                         status="failed",
@@ -740,7 +755,7 @@ def _measure(
                     status="completed",
                     comparator_elapsed_seconds=time.perf_counter() - attempt_started,
                 )
-                row.update(engine=engine, repeat=repeat)
+                row.update(engine=engine, repeat=repeat, **vram_summary_fields(vram.telemetry))
                 rows.append(row)
                 save()
                 if _portable_report(row).get("nonfinite_values"):

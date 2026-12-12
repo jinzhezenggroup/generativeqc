@@ -23,8 +23,10 @@ from tools.generativeqc_validation.correlation_df_oracle import basis_snapshot, 
 
 try:
     from benchmarks._retention import raw_output_path
+    from benchmarks._support import track_peak_vram, vram_summary_fields
 except ModuleNotFoundError:
     from _retention import raw_output_path
+    from _support import track_peak_vram, vram_summary_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_FILES = (
@@ -155,9 +157,12 @@ def main() -> None:
         )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     try:
-        started = time.perf_counter()
-        result = owner.singlepoint(atoms, properties=("energy", "forces"))
-        payload["complete_endpoint_seconds"] = time.perf_counter() - started
+        with track_peak_vram() as vram:
+            started = time.perf_counter()
+            result = owner.singlepoint(atoms, properties=("energy", "forces"))
+            payload["complete_endpoint_seconds"] = time.perf_counter() - started
+            vram.record_native_result(result)
+        payload.update(vram_summary_fields(vram.telemetry))
         payload["native_energy"] = result.energy
         payload["native_forces"] = result.forces.tolist()
         payload["executed_backend"] = result.executed_backend

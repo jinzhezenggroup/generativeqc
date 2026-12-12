@@ -22,7 +22,12 @@ from typing import Any
 import numpy as np
 
 from benchmarks._retention import raw_output_path
-from benchmarks._support import environment_metadata
+from benchmarks._support import (
+    environment_metadata,
+    summarize_vram_records,
+    track_peak_vram,
+    vram_summary_fields,
+)
 
 SCHEMA = "generativeqc.readme-df-cbs.v1"
 QM7_SHA256 = "fd6c26c1086887310518e6a6da778253bc5d3ceb8166007a679a740fff9ee6ea"
@@ -152,20 +157,23 @@ def native_call(
     from generativeqc import CBSBasis, CCSDTCBSCalculator
 
     options = {"hf_reference": "df"} if hf_reference == "df" else {}
-    started = time.perf_counter()
-    owner = CCSDTCBSCalculator(
-        (CBSBasis(orbital[0], 2), CBSBasis(orbital[1], 3)),
-        auxiliary_bases=auxiliary,
-        policy=policy,
-        preconvergence=preconvergence,
-        device="cuda",
-        calculator_options={"correlation_memory_budget_bytes": budget},
-        **options,
-    )
-    result = owner.singlepoint(atoms, properties=("energy", "forces"))
-    seconds = time.perf_counter() - started
+    with track_peak_vram() as vram:
+        started = time.perf_counter()
+        owner = CCSDTCBSCalculator(
+            (CBSBasis(orbital[0], 2), CBSBasis(orbital[1], 3)),
+            auxiliary_bases=auxiliary,
+            policy=policy,
+            preconvergence=preconvergence,
+            device="cuda",
+            calculator_options={"correlation_memory_budget_bytes": budget},
+            **options,
+        )
+        result = owner.singlepoint(atoms, properties=("energy", "forces"))
+        seconds = time.perf_counter() - started
+        vram.record_native_result(result)
     record = asdict(result)
     record["complete_seconds"] = seconds
+    record.update(vram_summary_fields(vram.telemetry))
     return record
 
 
@@ -317,6 +325,15 @@ def main() -> None:
                     args.preconvergence,
                 )
                 payload["samples"].append(record)
+                payload.update(
+                    vram_summary_fields(
+                        summarize_vram_records(
+                            item["vram"]
+                            for item in payload["samples"]
+                            if "vram" in item
+                        )
+                    )
+                )
                 checkpoint(args.output, payload)
                 print(
                     f"C{args.carbon} sample={sample} {record['complete_seconds']:.6f} s",
