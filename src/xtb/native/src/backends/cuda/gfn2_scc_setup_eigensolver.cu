@@ -1,6 +1,6 @@
-#include "runtime/bounded_workspace.hpp"
-
 #include <algorithm>
+
+#include "runtime/bounded_workspace.hpp"
 // xtbloom's CUDA/MKL additional permission is in CUDA_MKL_LINKING_EXCEPTION.
 
 #include <array>
@@ -16,6 +16,15 @@
 #include "backends/cuda/gfn2_scc_setup_eigensolver.cuh"
 
 namespace generativeqc::xtb::detail::cuda {
+namespace scc_iteration_kernels {
+
+cudaError_t launch_snapshot_refactor_activity(std::int64_t batch_size, const std::uint8_t* source,
+                                              const std::uint32_t* request_error,
+                                              std::uint8_t* destination,
+                                              cudaStream_t stream) noexcept;
+
+}  // namespace scc_iteration_kernels
+
 namespace {
 
 using SetupDiagnostic = Gfn2SccSetupEigensolverDiagnostic;
@@ -77,8 +86,8 @@ bool append_array(std::size_t elements, std::size_t& cursor, std::size_t& offset
   std::size_t aligned = 0u;
   std::size_t bytes = 0u;
   std::size_t end = 0u;
-  if (!checked_align_up(cursor, alignof(T), aligned) || !checked_multiply(elements, sizeof(T), bytes) ||
-      !checked_add(aligned, bytes, end)) {
+  if (!checked_align_up(cursor, alignof(T), aligned) ||
+      !checked_multiply(elements, sizeof(T), bytes) || !checked_add(aligned, bytes, end)) {
     return false;
   }
   offset = aligned;
@@ -341,16 +350,6 @@ bool cuda_accessible(const void* pointer, cudaPointerAttributes& attributes,
   return attributes.type == cudaMemoryTypeDevice || attributes.type == cudaMemoryTypeManaged;
 }
 
-__global__ void snapshot_refactor_activity_kernel(std::int64_t batch_size,
-                                                  const std::uint8_t* source,
-                                                  const std::uint32_t* request_error,
-                                                  std::uint8_t* destination) {
-  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (system < batch_size) {
-    destination[system] = request_error != nullptr && *request_error != 0u ? 0u : source[system];
-  }
-}
-
 const Gfn2SccSetupEigensolverRequirements& empty_requirements() noexcept {
   static const Gfn2SccSetupEigensolverRequirements empty{};
   return empty;
@@ -417,7 +416,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::create(
   const Gfn2RaggedTopologyView& host_topology = topology.host_topology();
   const Gfn2WavefunctionLayoutView& host_wavefunction = topology.host_wavefunction_layout();
   if (plan_token == 0u || host_topology.plan_token != plan_token) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kCrossPlan, SetupField::kPlanToken);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kCrossPlan,
+                   SetupField::kPlanToken);
   }
   if (geometry_generation == 0u) {
     return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidGeneration,
@@ -485,7 +485,7 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::create(
         !checked_multiply(static_cast<std::size_t>(candidate->total_spin_orbitals), sizeof(double),
                           query_orbital_bytes) ||
         !checked_align_up(query_matrix_bytes, kGfn2SccSetupEigensolverArenaAlignment,
-                  query_orbital_offset) ||
+                          query_orbital_offset) ||
         !checked_add(query_orbital_offset, query_orbital_bytes, query_bytes)) {
       return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kCountOverflow,
                      SetupField::kWorkspaceQuery);
@@ -530,7 +530,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::create(
         break;
       }
       if (requests_tridiagonal &&
-          (fits_tridiagonal || options.strategy == Gfn2EigensolverStrategy::kTridiagonalBisection)) {
+          (fits_tridiagonal ||
+           options.strategy == Gfn2EigensolverStrategy::kTridiagonalBisection)) {
         query_result = query_gfn2_tridiagonal_bucket_workspace_cuda(
             solver, bucket, shared_memory_bytes, query_matrix, query_eigenvalues,
             candidate->requirements.provider);
@@ -653,8 +654,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::bind_and_factor_overl
                                                        expected_iteration_requirements);
   if (!iteration_query.success() ||
       !same_iteration_requirements(iteration_requirements, expected_iteration_requirements)) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kIterationArena);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kIterationArena);
   }
   if (device_topology.memory_space != Gfn2PlanMemorySpace::kCudaDevice ||
       device_topology.plan_token != own.plan_token ||
@@ -752,8 +753,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::bind_and_factor_overl
       iteration_requirements.provider_device_offset % kGfn2SccIterationArenaAlignment == 0u &&
       iteration_requirements.total_bytes % kGfn2SccIterationArenaAlignment == 0u;
   if (!valid_iteration_requirements) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kIterationArena);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kIterationArena);
   }
 
   AddressRange setup_range{};
@@ -761,8 +762,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::bind_and_factor_overl
   if (!make_range(setup_device_arena, own.setup_device_bytes, setup_range) ||
       !make_range(iteration_arena, iteration_requirements.total_bytes, iteration_range) ||
       overlaps(setup_range, iteration_range)) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kIterationArena);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kIterationArena);
   }
 
   const std::int64_t batch = impl_->batch_size;
@@ -809,8 +810,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::bind_and_factor_overl
                       ? nullptr
                       : iteration_bytes + iteration_requirements.provider_device_offset,
                   iteration_requirements.provider_device_bytes, provider_segment)) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kIterationArena);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kIterationArena);
   }
 
   std::array<AddressRange, 13> workspace_ranges{};
@@ -841,8 +842,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::bind_and_factor_overl
   }
   for (const AddressRange& range : workspace_ranges) {
     if (!contains(workspace_segment, range)) {
-      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                     SetupField::kIterationWorkspace);
+      return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                     SetupError::kInvalidIterationProvenance, SetupField::kIterationWorkspace);
     }
   }
   if ((iteration_requirements.provider_device_bytes == 0u &&
@@ -853,8 +854,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::bind_and_factor_overl
         reinterpret_cast<std::uintptr_t>(eigensolver_workspace.solver_device_workspace) %
                 kGfn2SccIterationArenaAlignment !=
             0u))) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kIterationWorkspace);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kIterationWorkspace);
   }
   AddressRange provider_workspace_range{};
   if (!make_range(eigensolver_workspace.solver_device_workspace,
@@ -862,8 +863,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::bind_and_factor_overl
       (iteration_requirements.provider_device_bytes != 0u &&
        (!contains(provider_segment, provider_workspace_range) ||
         overlaps(workspace_segment, provider_workspace_range)))) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kIterationWorkspace);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kIterationWorkspace);
   }
 
   if (provider_host_workspace_bytes < own.provider.solver_host_workspace_bytes ||
@@ -1160,8 +1161,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::refactor_overlap_impl
       binding.provenance_seal != 0u &&
       binding.provenance_seal == binding_provenance_seal(binding, impl_->binding_salt);
   if (!valid_binding) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kOverlapFactorization);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kOverlapFactorization);
   }
   if ((!dynamic_epoch && binding.geometry_epoch != nullptr) ||
       (dynamic_epoch && binding.geometry_epoch != nullptr &&
@@ -1241,8 +1242,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::refactor_overlap_impl
       !make_elements_range(binding.workspace.bucket_activity,
                            binding.workspace.bucket_activity_elements, protected_ranges[21]) ||
       !pairwise_disjoint(protected_ranges)) {
-    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT, SetupError::kInvalidIterationProvenance,
-                   SetupField::kOverlapFactorization);
+    return failure(GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT,
+                   SetupError::kInvalidIterationProvenance, SetupField::kOverlapFactorization);
   }
   for (const AddressRange& range : protected_ranges) {
     if (overlaps(input_range, range) || overlaps(epoch_range, range) ||
@@ -1258,12 +1259,8 @@ Gfn2SccSetupEigensolverDiagnostic Gfn2SccSetupEigensolver::refactor_overlap_impl
     /* Snapshot the runtime's canonical eligibility ledger before any solver
      * kernel. This keeps peer activity coherent for the complete factorization
      * even if a downstream SCC stage later mutates its public ledger. */
-    constexpr int kActivityThreads = 256;
-    const auto activity_blocks =
-        static_cast<unsigned int>((impl_->batch_size + kActivityThreads - 1) / kActivityThreads);
-    snapshot_refactor_activity_kernel<<<activity_blocks, kActivityThreads, 0, stream>>>(
-        impl_->batch_size, binding.batch.active, request_error, setup_active);
-    cuda_status = cudaPeekAtLastError();
+    cuda_status = scc_iteration_kernels::launch_snapshot_refactor_activity(
+        impl_->batch_size, binding.batch.active, request_error, setup_active, stream);
   } else {
     cuda_status =
         cudaMemsetAsync(setup_active, 1, static_cast<std::size_t>(impl_->batch_size), stream);

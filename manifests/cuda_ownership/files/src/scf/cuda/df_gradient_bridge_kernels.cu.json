@@ -1,0 +1,7 @@
+{
+  "path": "src/scf/cuda/df_gradient_bridge_kernels.cu",
+  "reason": "DF shell-pair force norm and auxiliary value norm screening kernels invoking compiler-generated radial envelopes, extracted from df_gradient_bridge.cu so host orchestration compiles with the host C++ compiler.",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "df_derivatives"
+}
