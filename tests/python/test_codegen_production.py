@@ -1501,6 +1501,8 @@ def test_production_codegen_cmake_tracks_transitive_generator_inputs(
         "python/generativeqc_compiler/integral/production_profile.py",
         "python/generativeqc_compiler/integral/production_contracts.py",
         "python/generativeqc_compiler/integral/rys.py",
+        "python/generativeqc_compiler/integral/_rys_table_store.py",
+        "python/generativeqc_compiler/integral/_rys_tables.json",
         "python/generativeqc_compiler/integral/rys3_data.py",
         "python/generativeqc_compiler/integral/rys5_data.py",
         "python/generativeqc_compiler/integral/shell_class.py",

@@ -41,6 +41,21 @@ def _local_python_dependencies(source_root: Path) -> list[Path]:
             continue
         if resolved.suffix == ".py" and resolved.is_file():
             dependencies.add(resolved)
+        module_dict = getattr(module, "__dict__", None)
+        extras = (
+            module_dict.get("__codegen_data_dependencies__")
+            if isinstance(module_dict, dict)
+            else None
+        )
+        if isinstance(extras, (list, tuple, set, frozenset)):
+            for extra in extras:
+                try:
+                    extra_resolved = Path(extra).resolve()
+                    extra_resolved.relative_to(root)
+                except (OSError, TypeError, ValueError):
+                    continue
+                if extra_resolved.is_file():
+                    dependencies.add(extra_resolved)
     return sorted(dependencies)
 
 
