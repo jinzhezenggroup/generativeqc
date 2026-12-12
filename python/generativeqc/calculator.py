@@ -309,6 +309,183 @@ class Calculator(
         contribute their retained host/device capacity to the global ResourceBudget,
         including the native gCP inventory for canonical CUDA r2SCAN-3c.
         """
+        self._validate_common_init_options(
+            method=method,
+            device=device,
+            density_fitting=density_fitting,
+            auxiliary_basis=auxiliary_basis,
+            ks_options=ks_options,
+            target_accuracy=target_accuracy,
+            resource_budget=resource_budget,
+            provider_initialization=provider_initialization,
+            initial_guess=initial_guess,
+            dispersion_memory_budget_bytes=dispersion_memory_budget_bytes,
+            cpu_packed_eri_maximum_bytes=cpu_packed_eri_maximum_bytes,
+        )
+        requested_ks_options = ks_options
+        method_ctx = self._resolve_method_input(
+            method=method,
+            device=device,
+            device_id=device_id,
+            density_fitting=density_fitting,
+            auxiliary_basis=auxiliary_basis,
+            precision=precision,
+            initial_guess=initial_guess,
+            resource_budget=resource_budget,
+            cpu_packed_eri_maximum_bytes=cpu_packed_eri_maximum_bytes,
+            ks_options=ks_options,
+            selected_library=_selected_library,
+        )
+        method = method_ctx["method"]
+        ks_options = method_ctx["ks_options"]
+        selected_library = method_ctx["selected_library"]
+        canonical_method = method_ctx["canonical_method"]
+        discovered_native_graph = method_ctx["discovered_native_graph"]
+        named_model = method_ctx["named_model"]
+        supplied_method_ir = method_ctx["supplied_method_ir"]
+        automatic_libxc_resolution = method_ctx["automatic_libxc_resolution"]
+        automatic_libxc_public_name = method_ctx["automatic_libxc_public_name"]
+        discovered_method_name = method_ctx["discovered_method_name"]
+        method_id = method_ctx["method_id"]
+
+        basis_ctx = self._resolve_basis_and_density_fitting(
+            method_id=method_id,
+            basis=basis,
+            basis_representation=basis_representation,
+            auxiliary_basis=auxiliary_basis,
+            density_fitting=density_fitting,
+            density_fitting_relative_threshold=density_fitting_relative_threshold,
+            density_fitting_memory_budget_bytes=density_fitting_memory_budget_bytes,
+            device=device,
+            device_id=device_id,
+            supplied_method_ir=supplied_method_ir,
+            selected_library=selected_library,
+        )
+        basis = basis_ctx["basis"]
+        auxiliary_basis = basis_ctx["auxiliary_basis"]
+        basis_representation = basis_ctx["basis_representation"]
+        representations = basis_ctx["representations"]
+        fixed_method_basis = basis_ctx["fixed_method_basis"]
+        resolve_orbital_name = basis_ctx["resolve_orbital_name"]
+        resolve_auxiliary_name = basis_ctx["resolve_auxiliary_name"]
+        selected_library = basis_ctx["selected_library"]
+        density_fitting_mode = basis_ctx["density_fitting_mode"]
+        intrinsic_df_rccsdt = basis_ctx["intrinsic_df_rccsdt"]
+        unrestricted_correlated = basis_ctx["unrestricted_correlated"]
+
+        self._native_method_name = method.lower()
+        self._method_name = (
+            automatic_libxc_public_name
+            or discovered_method_name
+            or self._native_method_name
+        )
+        self._automatic_libxc_name = (
+            None
+            if automatic_libxc_resolution is None
+            else automatic_libxc_resolution.capability.name
+        )
+        self._method = method_id
+        precision_modes = {
+            "fp64": _native.PRECISION_FP64,
+            "auto": _native.PRECISION_AUTO,
+        }
+        try:
+            self._precision_mode = precision_modes[str(precision).lower()]
+        except KeyError as error:
+            raise ValueError("precision must be 'fp64' or 'auto'") from error
+        self._validate_correlation_budgets(
+            device=device,
+            _application_precision_budget=_application_precision_budget,
+            _correlation_convergence_budget=_correlation_convergence_budget,
+            _correlation_preconvergence=_correlation_preconvergence,
+        )
+        selected_library = self._resolve_ks_and_dispersion_options(
+            ks_options=ks_options,
+            requested_ks_options=requested_ks_options,
+            supplied_method_ir=supplied_method_ir,
+            discovered_native_graph=discovered_native_graph,
+            named_model=named_model,
+            canonical_method=canonical_method,
+            device=device,
+            device_id=device_id,
+            density_fitting_mode=density_fitting_mode,
+            auxiliary_basis=auxiliary_basis,
+            resource_budget=resource_budget,
+            precision=precision,
+            fixed_method_basis=fixed_method_basis,
+            basis=basis,
+            selected_library=selected_library,
+        )
+        self._validate_method_controls_and_bind_state(
+            device=device,
+            device_id=device_id,
+            basis_representation=basis_representation,
+            representations=representations,
+            density_fitting_mode=density_fitting_mode,
+            density_fitting_relative_threshold=density_fitting_relative_threshold,
+            density_fitting_memory_budget_bytes=density_fitting_memory_budget_bytes,
+            cpu_packed_eri_maximum_bytes=cpu_packed_eri_maximum_bytes,
+            target_accuracy=target_accuracy,
+            resource_budget=resource_budget,
+            max_iterations=max_iterations,
+            energy_tolerance=energy_tolerance,
+            density_tolerance=density_tolerance,
+            diis_history=diis_history,
+            screening_tolerance=screening_tolerance,
+            correlation_memory_budget_bytes=correlation_memory_budget_bytes,
+            mp2_denominator_threshold=mp2_denominator_threshold,
+            ccsd_max_iterations=ccsd_max_iterations,
+            ccsd_diis_history=ccsd_diis_history,
+            ccsd_energy_tolerance=ccsd_energy_tolerance,
+            ccsd_residual_tolerance=ccsd_residual_tolerance,
+            ccsd_denominator_threshold=ccsd_denominator_threshold,
+            ccsd_damping=ccsd_damping,
+            ccsd_level_shift=ccsd_level_shift,
+            ccsd_frozen_core=ccsd_frozen_core,
+        )
+        basis, auxiliary_basis = self._bind_library_and_transport(
+            selected_library=selected_library,
+            device=device,
+            basis=basis,
+            auxiliary_basis=auxiliary_basis,
+            basis_representation=basis_representation,
+            resolve_orbital_name=resolve_orbital_name,
+            resolve_auxiliary_name=resolve_auxiliary_name,
+            ccsd_energy_tolerance=ccsd_energy_tolerance,
+            ccsd_residual_tolerance=ccsd_residual_tolerance,
+            _correlation_convergence_budget=_correlation_convergence_budget,
+            _correlation_preconvergence=_correlation_preconvergence,
+        )
+        self._finalize_execution_configuration(
+            method=method,
+            auxiliary_basis=auxiliary_basis,
+            density_fitting_mode=density_fitting_mode,
+            device=device,
+            target_accuracy=target_accuracy,
+            energy_tolerance=energy_tolerance,
+            density_tolerance=density_tolerance,
+            intrinsic_df_rccsdt=intrinsic_df_rccsdt,
+            unrestricted_correlated=unrestricted_correlated,
+            precision_modes=precision_modes,
+            _execution_selector=_execution_selector,
+        )
+
+    def _validate_common_init_options(
+        self,
+        *,
+        method: typing.Any,
+        device: str,
+        density_fitting: str | bool,
+        auxiliary_basis: typing.Any,
+        ks_options: typing.Any,
+        target_accuracy: TargetAccuracy | None,
+        resource_budget: typing.Any,
+        provider_initialization: typing.Any,
+        initial_guess: InitialGuessSpec | typing.Literal["auto"] | None,
+        dispersion_memory_budget_bytes: int,
+        cpu_packed_eri_maximum_bytes: int,
+    ) -> None:
+        """Validate device, budget, initial-guess, and provider-intent arguments before library loading."""
         if target_accuracy is not None and not isinstance(
             target_accuracy, TargetAccuracy
         ):
@@ -371,17 +548,31 @@ class Calculator(
                 "cpu_packed_eri_maximum_bytes must be a nonnegative uint64 integer"
             )
         self._cpu_packed_eri_maximum_bytes = cpu_packed_eri_maximum_bytes
-        requested_ks_options = ks_options
         self._dispersion_method_ir = None
         if device not in {"cpu", "cuda"}:
             raise ValueError("device must be 'cpu' or 'cuda'")
 
+    def _resolve_method_input(
+        self,
+        *,
+        method: typing.Any,
+        device: str,
+        device_id: int,
+        density_fitting: str | bool,
+        auxiliary_basis: typing.Any,
+        precision: str,
+        initial_guess: typing.Any,
+        resource_budget: typing.Any,
+        cpu_packed_eri_maximum_bytes: int,
+        ks_options: typing.Any,
+        selected_library: typing.Any,
+    ) -> dict[str, typing.Any]:
+        """Resolve string selectors, automatic Libxc, compiled user XC, and MethodIR inputs to a native method ID."""
         automatic_libxc_resolution = None
         automatic_libxc_public_name = None
         automatic_libxc_transport = None
         discovered_native_graph = None
         named_model = None
-        selected_library = _selected_library
         canonical_method = None
         native_method_id = None
 
@@ -392,7 +583,6 @@ class Calculator(
             GeometricCounterpoisePrimitive,
             MethodIR,
             resolve_method,
-            validate_basis_snapshot,
         )
 
         from ._xc_user_ks import CompiledExpressionMethod, user_xc
@@ -605,6 +795,7 @@ class Calculator(
                         ks_options = replace(ks_options, composition=execution_ir)
                     discovered_method_name = canonical_method
                     method = carrier
+
         supplied_method_ir = method if isinstance(method, MethodIR) else None
         if supplied_method_ir is not None:
             corrections = tuple(
@@ -725,12 +916,45 @@ class Calculator(
             method_id = _METHODS.get(resolved_name)
         if method_id is None:
             raise ValueError(f"unknown method {method!r}")
+        return {
+            "method": method,
+            "ks_options": ks_options,
+            "selected_library": selected_library,
+            "canonical_method": canonical_method,
+            "discovered_native_graph": discovered_native_graph,
+            "named_model": named_model,
+            "supplied_method_ir": supplied_method_ir,
+            "automatic_libxc_resolution": automatic_libxc_resolution,
+            "automatic_libxc_public_name": automatic_libxc_public_name,
+            "discovered_method_name": discovered_method_name,
+            "method_id": method_id,
+        }
+
+    def _resolve_basis_and_density_fitting(
+        self,
+        *,
+        method_id: int,
+        basis: typing.Any,
+        basis_representation: str | None,
+        auxiliary_basis: typing.Any,
+        density_fitting: str | bool,
+        density_fitting_relative_threshold: float,
+        density_fitting_memory_budget_bytes: int,
+        device: str,
+        device_id: int,
+        supplied_method_ir: typing.Any,
+        selected_library: typing.Any,
+    ) -> dict[str, typing.Any]:
+        """Validate and snapshot orbital/auxiliary basis settings and density-fitting mode."""
+        from generativeqc_compiler.method import validate_basis_snapshot
+
         representations = {
             "cartesian": _native.BASIS_CARTESIAN,
             "spherical": _native.BASIS_SPHERICAL,
         }
         intrinsic_xtb_basis = method_id == _native.METHOD_GFN2_XTB
         resolve_orbital_name = resolve_auxiliary_name = False
+        fixed_method_basis = False
         if intrinsic_xtb_basis:
             if basis is not None:
                 raise ValueError(
@@ -875,26 +1099,29 @@ class Calculator(
             )
         if int(density_fitting_memory_budget_bytes) < 0:
             raise ValueError("density_fitting_memory_budget_bytes must be non-negative")
-        self._native_method_name = method.lower()
-        self._method_name = (
-            automatic_libxc_public_name
-            or discovered_method_name
-            or self._native_method_name
-        )
-        self._automatic_libxc_name = (
-            None
-            if automatic_libxc_resolution is None
-            else automatic_libxc_resolution.capability.name
-        )
-        self._method = method_id
-        precision_modes = {
-            "fp64": _native.PRECISION_FP64,
-            "auto": _native.PRECISION_AUTO,
+        return {
+            "basis": basis,
+            "auxiliary_basis": auxiliary_basis,
+            "basis_representation": basis_representation,
+            "representations": representations,
+            "fixed_method_basis": fixed_method_basis,
+            "resolve_orbital_name": resolve_orbital_name,
+            "resolve_auxiliary_name": resolve_auxiliary_name,
+            "selected_library": selected_library,
+            "density_fitting_mode": density_fitting_mode,
+            "intrinsic_df_rccsdt": intrinsic_df_rccsdt,
+            "unrestricted_correlated": unrestricted_correlated,
         }
-        try:
-            self._precision_mode = precision_modes[str(precision).lower()]
-        except KeyError as error:
-            raise ValueError("precision must be 'fp64' or 'auto'") from error
+
+    def _validate_correlation_budgets(
+        self,
+        *,
+        device: str,
+        _application_precision_budget: typing.Any,
+        _correlation_convergence_budget: typing.Any,
+        _correlation_preconvergence: str | None,
+    ) -> None:
+        """Validate internal correlation convergence, preconvergence, and precision budgets."""
         # CBS convergence allowances share the size-tagged transport, but have
         # a separate capability. An independent execution extension can request
         # bounded auxiliary warmup without relaxing any final stopping limit.
@@ -924,6 +1151,34 @@ class Calculator(
         self._correlation_preconvergence = None
         self._correlation_preconvergence_fallback = None
         self._application_precision_budget = _application_precision_budget
+
+    def _resolve_ks_and_dispersion_options(
+        self,
+        *,
+        ks_options: typing.Any,
+        requested_ks_options: typing.Any,
+        supplied_method_ir: typing.Any,
+        discovered_native_graph: typing.Any,
+        named_model: typing.Any,
+        canonical_method: str | None,
+        device: str,
+        device_id: int,
+        density_fitting_mode: int,
+        auxiliary_basis: typing.Any,
+        resource_budget: typing.Any,
+        precision: str,
+        fixed_method_basis: bool,
+        basis: typing.Any,
+        selected_library: typing.Any,
+    ) -> typing.Any:
+        """Resolve KS execution options, COSX-v1 admission, and dispersion resource-budget support."""
+        from generativeqc_compiler.method import (
+            D3Spec,
+            D4Spec,
+            DispersionCorrectionPrimitive,
+            GeometricCounterpoisePrimitive,
+        )
+
         self._ks_options = None
         if self._method in _method_manifest.NATIVE_DFT_METHOD_IDS:
             from .ks import KsOptions, resolve_ks_options
@@ -1108,6 +1363,38 @@ class Calculator(
                     "global resource_budget supports individual D3/D4, native CUDA "
                     "r2SCAN-3c, or explicit Hcore Direct/DF CPU r2SCAN-3c"
                 )
+        return selected_library
+
+    def _validate_method_controls_and_bind_state(
+        self,
+        *,
+        device: str,
+        device_id: int,
+        basis_representation: str,
+        representations: dict[str, int],
+        density_fitting_mode: int,
+        density_fitting_relative_threshold: float,
+        density_fitting_memory_budget_bytes: int,
+        cpu_packed_eri_maximum_bytes: int,
+        target_accuracy: TargetAccuracy | None,
+        resource_budget: typing.Any,
+        max_iterations: int,
+        energy_tolerance: float | None,
+        density_tolerance: float | None,
+        diis_history: int,
+        screening_tolerance: float | None,
+        correlation_memory_budget_bytes: int,
+        mp2_denominator_threshold: float,
+        ccsd_max_iterations: int,
+        ccsd_diis_history: int,
+        ccsd_energy_tolerance: float,
+        ccsd_residual_tolerance: float,
+        ccsd_denominator_threshold: float,
+        ccsd_damping: float,
+        ccsd_level_shift: float,
+        ccsd_frozen_core: int,
+    ) -> None:
+        """Validate method-specific iteration, tolerance, and correlation controls and bind instance fields."""
         if self._method == _native.METHOD_GFN2_XTB:
             # Backend-specific admission is owned by native calculation preparation.
             # Native SDK builds may include GFN2 CUDA while CUDA wheels currently do not.
@@ -1256,6 +1543,23 @@ class Calculator(
             and self._precision_mode != _native.PRECISION_FP64
         ):
             raise ValueError("canonical correlated methods require precision='fp64'")
+
+    def _bind_library_and_transport(
+        self,
+        *,
+        selected_library: typing.Any,
+        device: str,
+        basis: typing.Any,
+        auxiliary_basis: typing.Any,
+        basis_representation: str,
+        resolve_orbital_name: bool,
+        resolve_auxiliary_name: bool,
+        ccsd_energy_tolerance: float,
+        ccsd_residual_tolerance: float,
+        _correlation_convergence_budget: typing.Any,
+        _correlation_preconvergence: str | None,
+    ) -> tuple[typing.Any, typing.Any]:
+        """Load the native shared library, resolve built-in basis names, and probe correlated transports."""
         self._library = (
             selected_library
             if selected_library is not None
@@ -1338,6 +1642,24 @@ class Calculator(
                 raise NotImplementedError(
                     "native library lacks correlated FP32 telemetry"
                 )
+        return basis, auxiliary_basis
+
+    def _finalize_execution_configuration(
+        self,
+        *,
+        method: typing.Any,
+        auxiliary_basis: typing.Any,
+        density_fitting_mode: int,
+        device: str,
+        target_accuracy: TargetAccuracy | None,
+        energy_tolerance: float | None,
+        density_tolerance: float | None,
+        intrinsic_df_rccsdt: bool,
+        unrestricted_correlated: bool,
+        precision_modes: dict[str, int],
+        _execution_selector: typing.Callable[..., None] | None,
+    ) -> None:
+        """Initialize execution capabilities and run any unpublished precision-selection callback."""
         execution_arguments = {
             "method": method,
             "auxiliary_basis": auxiliary_basis,
