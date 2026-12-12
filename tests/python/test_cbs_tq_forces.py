@@ -116,7 +116,11 @@ def _require_allocated_cuda() -> None:
             "requires explicitly allocated CUDA library "
             "(set GENERATIVEQC_CBS_CUDA_TEST=1 under srun)"
         )
-    if not os.environ.get("SLURM_JOB_ID"):
+    if not os.environ.get("SLURM_JOB_ID") or os.environ.get("SLURM_STEP_ID") in {
+        None,
+        "batch",
+        "extern",
+    }:
         pytest.fail("real GPU CBS qualification must run through srun")
 
 
@@ -355,6 +359,9 @@ def _measure_single_group_peak_bytes(
             ),
             context=context,
         )
+        # Read prepare-phase peak before execute re-binds the ledger and resets
+        # the window peak, matching the combined CBS scope accounting.
+        prepare_snapshot = _read_device_resources(library, ledger)
         coords = len(geometry) * 3
         primary_buf = np.empty(coords, dtype=np.float64) if compute_forces else None
         companion_buf = np.empty(coords, dtype=np.float64) if compute_forces else None
@@ -391,7 +398,11 @@ def _measure_single_group_peak_bytes(
         assert primary_res.converged == 1
         library.generativeqc_calculation_destroy(owner)
         owner = ctypes.c_void_p()
-        return _read_device_resources(library, ledger)
+        execute_snapshot = _read_device_resources(library, ledger)
+        execute_snapshot.numeric_peak_bytes = max(
+            prepare_snapshot.numeric_peak_bytes, execute_snapshot.numeric_peak_bytes
+        )
+        return execute_snapshot
     finally:
         if owner.value:
             library.generativeqc_calculation_destroy(owner)
@@ -684,37 +695,38 @@ def test_three_basis_sequential_lifecycle_cleanup_and_error_recovery(
     low, high, small = _compact_water_three_bases()
     bases = (CBSBasis(low, 3), CBSBasis(high, 4))
 
-    # 1. Preflight failure on the 3rd group must still clear_cache earlier calculators.
-    cleared: list[str] = []
+    # 1. Preflight failure on the correction basis must still clear_cache every
+    # constructed calculator (checked by basis identity, not exact call count).
+    expected_bases = {low.identity, high.identity, small.identity}
+    cleared_bases: set[str] = set()
     original_clear = Calculator.clear_cache
     original_preflight = Calculator._preflight_hf_basis
-    preflight_calls = 0
 
     def tracked_clear(self: Calculator) -> None:
-        cleared.append(self._method_name)
+        cleared_bases.add(self._basis.identity)
         original_clear(self)
 
-    def failing_third_preflight(
+    def failing_correction_preflight(
         self: Calculator, atoms: object, *, compute_forces: bool = True
     ) -> None:
-        nonlocal preflight_calls
-        preflight_calls += 1
-        if preflight_calls == 3:
+        if self._basis.identity == small.identity:
             raise NotImplementedError("injected third-group preflight failure")
         original_preflight(self, atoms, compute_forces=compute_forces)
 
     monkeypatch.setattr(Calculator, "clear_cache", tracked_clear)
-    monkeypatch.setattr(Calculator, "_preflight_hf_basis", failing_third_preflight)
+    monkeypatch.setattr(
+        Calculator, "_preflight_hf_basis", failing_correction_preflight
+    )
 
     workflow = CCSDTCBSCalculator(
         bases, correction_basis=small, device="cpu", policy="tight"
     )
     with pytest.raises(NotImplementedError, match="injected third-group preflight"):
         workflow.singlepoint(H2O_BOHR)
-    assert len(cleared) == 3
+    assert cleared_bases == expected_bases
 
     monkeypatch.setattr(Calculator, "_preflight_hf_basis", original_preflight)
-    cleared.clear()
+    cleared_bases.clear()
 
     # 2. Failure inside the 3rd basis group (CC nonconvergence) releases all native
     # resources cleanly and never breaks a subsequent valid 3-basis run.
@@ -725,11 +737,11 @@ def test_three_basis_sequential_lifecycle_cleanup_and_error_recovery(
         policy="tight",
         calculator_options={"ccsd_max_iterations": 1},
     )
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match=r"CCSD\(T\).*did not converge"):
         nonconverging.singlepoint(H2O_BOHR)
-    assert len(cleared) == 3
+    assert cleared_bases == expected_bases
 
-    cleared.clear()
+    cleared_bases.clear()
     # 3. Native memory-budget refusal on a 3-basis run cleans up and recovers.
     tiny_budget = CCSDTCBSCalculator(
         bases,
@@ -740,12 +752,12 @@ def test_three_basis_sequential_lifecycle_cleanup_and_error_recovery(
     )
     with pytest.raises(RuntimeError, match="memory budget"):
         tiny_budget.singlepoint(H2O_BOHR)
-    assert len(cleared) == 3
+    assert cleared_bases == expected_bases
 
-    cleared.clear()
+    cleared_bases.clear()
     recovered = workflow.singlepoint(H2O_BOHR, properties=("energy",))
     assert recovered.converged and len(recovered.execution_groups) == 3
-    assert len(cleared) == 3
+    assert cleared_bases == expected_bases
 
 
 # ---------------------------------------------------------------------------
@@ -943,7 +955,7 @@ def test_gpu_three_basis_tq_dz_bounded_vram_and_clean_release() -> None:
         f"VRAM grew after first repeated 3-basis CBS call: baseline={used_baseline}, "
         f"after_call1={observed_used[0]}"
     )
-    assert observed_used[1] - observed_used[0] <= 16 << 20, (
+    assert observed_used[1] - used_baseline <= 16 << 20, (
         f"VRAM grew across repeated 3-basis CBS calls: baseline={used_baseline}, "
         f"after_call1={observed_used[0]}, after_call2={observed_used[1]}"
     )
