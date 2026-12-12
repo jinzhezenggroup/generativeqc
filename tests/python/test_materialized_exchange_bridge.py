@@ -35,6 +35,7 @@ def _write_materialized_headers(tmp_path: Path) -> None:
         "inline unsigned atomicOr(unsigned* p,unsigned value) { unsigned old=*p; *p|=value; return old; }\n"
         "inline void __syncthreads() {}\ninline void __syncwarp() {}\n"
         "inline bool __syncthreads_or(bool value) { return value; }\n"
+        "inline int __any_sync(unsigned, int value) { return value ? 1 : 0; }\n"
     )
     (tmp_path / "scatter.hpp").write_text(emit_direct_fock_accumulation_header())
 

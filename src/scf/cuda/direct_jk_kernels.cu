@@ -732,6 +732,23 @@ __global__ void independent_jk_kernel(DeviceBatch batch, std::size_t system_begi
                   mixed_coulomb_work);
     }
   }
+  // kIndependentJkThreads is one full warp (32). Use warp-shuffle reduction on
+  // 1-warp launches to avoid unnecessary CTA barriers after divergent
+  // __noinline__ integral calls (sm_120 synccheck/hang hazard), while keeping
+  // the shared-memory tree reduction if wider blocks are ever launched.
+  if (blockDim.x == warpSize) {
+    for (unsigned offset = warpSize / 2; offset; offset /= 2) {
+      coulomb += __shfl_down_sync(0xffffffffU, coulomb, offset);
+      alpha_exchange += __shfl_down_sync(0xffffffffU, alpha_exchange, offset);
+      beta_exchange += __shfl_down_sync(0xffffffffU, beta_exchange, offset);
+    }
+    if (threadIdx.x == 0) {
+      if (want_j) j_out[item] = coulomb;
+      if (want_k) ka_out[item] = alpha_exchange;
+      if (want_k && unrestricted) kb_out[item] = beta_exchange;
+    }
+    return;
+  }
   sums[0][threadIdx.x] = coulomb;
   sums[1][threadIdx.x] = alpha_exchange;
   sums[2][threadIdx.x] = beta_exchange;

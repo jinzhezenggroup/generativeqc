@@ -116,6 +116,20 @@ __device__ inline void consume_materialized_direct_pair(
     MaterializedDirectPairValueSink source = {}, CanonicalDirectSourceSink resident = {}) {
   constexpr bool value_only = Sink == MaterializedDirectPairSink::CanonicalValues;
   constexpr bool resident_only = Sink == MaterializedDirectPairSink::ResidentValues;
+  // Single-warp materialized consumers (ComponentLanes == 32) use warp-scoped
+  // primitives so sm_120 device-tail graph replay avoids unnecessary CTA barriers.
+  const auto sync_lanes = []() {
+    if constexpr (ComponentLanes == 32U)
+      __syncwarp();
+    else
+      __syncthreads();
+  };
+  const auto any_lane = [](bool predicate) -> bool {
+    if constexpr (ComponentLanes == 32U)
+      return __any_sync(0xffffffffU, predicate) != 0;
+    else
+      return __syncthreads_or(predicate) != 0;
+  };
   static_assert(!value_only || (std::is_same_v<Scalar, double> &&
       AngularOrder >= 3 && AngularOrder <= 5 && ComponentLanes == 32 &&
       ComponentSlots == canonical_materialized_component_slots(AngularOrder)));
@@ -162,7 +176,7 @@ __device__ inline void consume_materialized_direct_pair(
         !source.component_slots || !source.values || source.component_count != count ||
         source.map_count != ComponentSlots * ComponentLanes || count > source.map_count ||
         source.value_count > 192;
-    if (__syncthreads_or(invalid)) {
+    if (any_lane(invalid)) {
       if (threadIdx.x == 0 && source.refusal) atomicOr(source.refusal, 1U);
       return;
     }
@@ -210,12 +224,12 @@ __device__ inline void consume_materialized_direct_pair(
           invalid |= source.component_slots[previous] == target;
       }
     }
-    if (__syncthreads_or(invalid)) {
+    if (any_lane(invalid)) {
       if (threadIdx.x == 0 && source.refusal) atomicOr(source.refusal, 2U);
       return;
     }
   }
-  if (!__syncthreads_or(any_admitted)) return;
+  if (!any_lane(any_admitted)) return;
   const auto first = atom_position<double>(batch, batch.shell_atoms[si], -1);
   const auto second = atom_position<double>(batch, batch.shell_atoms[sj], -1);
   const auto third = atom_position<double>(batch, batch.shell_atoms[sk], -1);
@@ -242,7 +256,7 @@ __device__ inline void consume_materialized_direct_pair(
       shared.coefficients[1] = batch.primitive_coefficients[b];
       if (work) atomicAdd(&work->bra_preparations, 1ULL);
     }
-    __syncthreads();
+    sync_lanes();
     for (auto ket = ket_begin; ket < batch.shell_pair_primitive_offsets[second_pair + 1]; ++ket) {
       // All three axes retire with the unchanged Coulomb publication barrier.
       if constexpr (parallel_pair_axes) {
@@ -288,7 +302,7 @@ __device__ inline void consume_materialized_direct_pair(
           atomicAdd(&work->coulomb_preparations, 1ULL);
         }
       }
-      __syncthreads();
+      sync_lanes();
       for (unsigned slot = 0; slot < ComponentSlots; ++slot) {
         if (!admitted[slot]) continue;
         const double coefficient = batch.direct_ao_coefficients[ao_begin + i[slot]] *
@@ -305,7 +319,7 @@ __device__ inline void consume_materialized_direct_pair(
         if (work) atomicAdd(&work->component_contractions, 1ULL);
       }
       // Retire all readers before the next ket replaces the shared recurrence.
-      __syncthreads();
+      sync_lanes();
     }
   }
   for (unsigned slot = 0; slot < ComponentSlots; ++slot) {
