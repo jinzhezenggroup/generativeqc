@@ -77,7 +77,9 @@ def _calculator(
 ) -> Calculator:
     if device == "cuda":
         if os.environ.get("GENERATIVEQC_TEST_GFN2_CUDA") != "1":
-            pytest.skip("set GENERATIVEQC_TEST_GFN2_CUDA=1 in a qualified GPU allocation")
+            pytest.skip(
+                "set GENERATIVEQC_TEST_GFN2_CUDA=1 in a qualified GPU allocation"
+            )
         if not os.environ.get("SLURM_JOB_ID"):
             pytest.fail("GFN2 CUDA qualification requires a Slurm allocation")
     return Calculator(

@@ -175,7 +175,9 @@ def test_cuda_public_runtime_uses_canonical_fresh_restore_plus_warm_overlay() ->
     assert public.index(
         "validate_molecular_request(batch, options, error)"
     ) < public.index("execute_inference_locked")
-    assert "execute_inference_locked(*working, apply_mask, update_mask, error)" in public
+    assert (
+        "execute_inference_locked(*working, apply_mask, update_mask, error)" in public
+    )
 
 
 def test_retired_runtime_and_external_api_cannot_reenter_production() -> None:
