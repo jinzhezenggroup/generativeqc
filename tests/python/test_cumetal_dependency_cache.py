@@ -63,3 +63,11 @@ def test_immutable_toolchain_has_no_cross_dependency_fallback() -> None:
     step = step.split("      - name:", 1)[0]
     assert "${{ steps.cumetal_dependencies.outputs.fingerprint }}" in step
     assert "restore-keys:" not in step
+
+
+def test_cumetal_job_hashes_compiler_content_for_ccache() -> None:
+    """Homebrew LLVM and cached fake-nvcc get fresh mtimes on every runner."""
+    job_env = (
+        WORKFLOW.read_text().split("  cuda-tests:\n", 1)[1].split("    steps:\n", 1)[0]
+    )
+    assert "CCACHE_COMPILERCHECK: content" in job_env

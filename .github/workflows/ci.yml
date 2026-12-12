@@ -347,6 +347,9 @@ jobs:
         run: python3 tools/report_ci_ccache.py --label "CPU CTest ${{ matrix.compiler }}"
       - name: Test
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        # Keep --parallel 2 on 4-vCPU (2 physical FMA core) hosted runners:
+        # --parallel 4 + OPENBLAS_NUM_THREADS=1 caused 2.1-2.4x SMT contention
+        # on FP64 DLPNO/F12 tests (smooth_dlpno_sparse_tests 488s -> >900s).
         run: ctest --test-dir build --output-on-failure --parallel 2
       - name: Generate current CUDA ownership report
         if: matrix.compiler == 'gcc'
@@ -639,7 +642,7 @@ jobs:
       # Merge groups retain their independent earlier verified restore path.
       - name: Restore trusted master CUDA ccache after ordinary cache miss
         id: nonqueue_cuda_ccache_download
-        if: (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && steps.cuda_ccache.outputs.cache-matched-key == '' && (github.event_name != 'pull_request' || steps.pr_fast_ccache_restore.outputs.cache-matched-key == '') && steps.trusted_cuda_ccache.outputs.run_id != '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && steps.trusted_cuda_ccache_activate.outcome != 'success' && steps.cuda_ccache.outputs.cache-matched-key == '' && (github.event_name != 'pull_request' || steps.pr_fast_ccache_restore.outputs.cache-matched-key == '') && steps.trusted_cuda_ccache.outputs.run_id != '' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         continue-on-error: true
         timeout-minutes: 4
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
