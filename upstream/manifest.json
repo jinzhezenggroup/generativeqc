@@ -117,10 +117,12 @@
         "gpu4pyscf-rys"
       ],
       "outputs": {
-        "python/generativeqc_compiler/integral/rys2_data.py": "970899c5e2a00d7910db4a198a663c47b847d425efc4e69af9375dcb371cb0bf",
-        "python/generativeqc_compiler/integral/rys3_data.py": "198d4f1141236dcfd2d2c444a0e016e51f89981a6946688a6fb40f00438787ba",
-        "python/generativeqc_compiler/integral/rys4_data.py": "c3ce5ef1c3244442215b3911ec474f7074803399ad941593908688908c248c58",
-        "python/generativeqc_compiler/integral/rys5_data.py": "d0146bf9e4ddebc7a6a31979547d3ceacb1cf7925c816b8901b9c3d3691e13eb"
+        "python/generativeqc_compiler/integral/_rys_table_store.py": "8d134cf9fe0a4b33d5ce91a20cc26d0b0fb5710449d79787ebe382c0b1495620",
+        "python/generativeqc_compiler/integral/_rys_tables.json": "31cc5f5246c620bc375b32b36552ca43076921ecea0d5b786f4ee10ecbe41bbb",
+        "python/generativeqc_compiler/integral/rys2_data.py": "3a2f93ee7809c0539d93747875cc64c988fc5f290e3bde4c2664aac7591593e2",
+        "python/generativeqc_compiler/integral/rys3_data.py": "c8d7b6d1315ac257a9e6e8f5d56449cbbb13245295a195be841dca43529d7a44",
+        "python/generativeqc_compiler/integral/rys4_data.py": "d45b636d9cdc723f38ecb627a8cc59a4f3278c43d33b68b8ae6d03fe2bff620a",
+        "python/generativeqc_compiler/integral/rys5_data.py": "a6c3cf83fc74c5b0c689575c91e80f48d6dd9ec27bb12596d731617e6a0188f9"
       }
     },
     "libxc-bulk-graph-catalog": {
@@ -224,7 +226,7 @@
       "input_identity_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
       "inputs": [],
       "outputs": {
-        "python/generativeqc_compiler/integral/rys_high_accuracy_data.py": "1ec410b10b761a38da92b040392399cd491a2426641b6a1a9559ec5c3474a1cb"
+        "python/generativeqc_compiler/integral/rys_high_accuracy_data.py": "4d6d38f75a8b6c6bcb4cc93a39f628e1712b2c4b4ba79ec6449d7bde8380bb66"
       }
     }
   },
