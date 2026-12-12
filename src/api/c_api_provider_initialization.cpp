@@ -3,6 +3,7 @@
 
 #include "api/provider_initialization_intent.hpp"
 #include "generativeqc/provider_initialization.h"
+#include "methods/application_precision.hpp"
 
 extern "C" {
 
@@ -32,11 +33,13 @@ generativeqc_status generativeqc_calculation_prepare_with_provider_initializatio
   }
   if (snapshot.mode != GENERATIVEQC_PROVIDER_INITIALIZATION_PENDING)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-  if (method->struct_size < sizeof(*method) || method->abi_version != GENERATIVEQC_ABI_VERSION)
+  if (method->struct_size < sizeof(*method) || method->abi_version != GENERATIVEQC_ABI_VERSION ||
+      !generativeqc::methods::detail::valid_method_descriptor_layout(*method))
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   if ((method->method != GENERATIVEQC_METHOD_MP2 && method->method != GENERATIVEQC_METHOD_RCCSD) ||
       method->density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-      method->density_fitting_auxiliary_basis || method->ks_options)
+      method->density_fitting_auxiliary_basis ||
+      generativeqc::methods::detail::correlation_auxiliary_handle(*method) || method->ks_options)
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   try {
     const generativeqc::scf::ProviderInitializationIntent pending(snapshot.allowance_bytes);

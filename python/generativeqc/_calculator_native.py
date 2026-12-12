@@ -114,6 +114,7 @@ class _CalculatorNativeMixin:
         self,
         auxiliary_basis: ctypes.c_void_p | None = None,
         *,
+        correlation_auxiliary_basis: ctypes.c_void_p | None = None,
         resource_plan: typing.Any = None,
         ks_options: typing.Any = None,
         systems: typing.Any = None,
@@ -133,7 +134,9 @@ class _CalculatorNativeMixin:
             budget = getattr(self, "_correlation_convergence_budget", None)
         preconvergence = getattr(self, "_correlation_preconvergence", None)
         descriptor_type = (
-            _native.CorrelationExecutionMethodDescriptor
+            _native.CorrelationAuxiliaryMethodDescriptor
+            if correlation_auxiliary_basis is not None
+            else _native.CorrelationExecutionMethodDescriptor
             if preconvergence is not None
             else _native.ApplicationPrecisionMethodDescriptor
             if budget is not None
@@ -200,6 +203,8 @@ class _CalculatorNativeMixin:
             descriptor.initial_guess = ctypes.pointer(
                 policy.native(automatic_cpu=_uses_native_automatic_cpu(self))
             )
+        if correlation_auxiliary_basis is not None:
+            descriptor.correlation_auxiliary_basis = correlation_auxiliary_basis
         if budget is not None:
             descriptor.application_energy_budget = budget.energy_abs
             descriptor.application_max_force_budget = budget.force_max_abs
@@ -208,7 +213,11 @@ class _CalculatorNativeMixin:
             descriptor.df_preconvergence = {"fp64": 1, "mixed": 2, "auto": 3}[
                 preconvergence
             ]
-        if budget is not None or preconvergence is not None:
+        if (
+            budget is not None
+            or preconvergence is not None
+            or correlation_auxiliary_basis is not None
+        ):
             prefix = _native.MethodDescriptor.from_buffer(descriptor)
             prefix._extension_owner = descriptor
             return prefix
@@ -566,6 +575,15 @@ class _CalculatorNativeMixin:
             {
                 "orbital": identity(self._basis),
                 "auxiliary": identity(self._auxiliary_basis),
+                **(
+                    {
+                        "correlation_auxiliary": identity(
+                            self._correlation_auxiliary_basis
+                        )
+                    }
+                    if getattr(self, "_correlation_auxiliary_basis", None) is not None
+                    else {}
+                ),
                 "representation": self._basis_representation,
                 "method": self._method,
                 **(
@@ -691,10 +709,15 @@ class _CalculatorNativeMixin:
                 ),
             }
         result = {}
-        for role, basis in (
+        basis_roles: list[tuple[str, typing.Any]] = [
             ("orbital", self._basis),
             ("auxiliary", self._auxiliary_basis),
-        ):
+        ]
+        if getattr(self, "_correlation_auxiliary_basis", None) is not None:
+            basis_roles.append(
+                ("correlation_auxiliary", self._correlation_auxiliary_basis)
+            )
+        for role, basis in basis_roles:
             if basis is None:
                 continue
             shells = self._shells_for_atoms(atoms, None if role == "orbital" else basis)
@@ -710,7 +733,7 @@ class _CalculatorNativeMixin:
                 representation=mode,
                 charge=charge,
                 multiplicity=multiplicity,
-                role=role,
+                role="auxiliary" if role == "correlation_auxiliary" else role,
             )
         result["model_identity"] = canonical_hash(
             {

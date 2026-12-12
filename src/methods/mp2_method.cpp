@@ -48,14 +48,16 @@ class Mp2Prepared final : public PreparedCalculation,
                           public ProviderInitializationCloseable {
  public:
   Mp2Prepared(Capabilities caps, core::ContextState& context, core::System system,
-              std::optional<core::System> auxiliary, scf::ScfOptions options, std::size_t budget,
-              std::size_t reference_capacity, double threshold, bool density_fitted,
-              bool fitted_cuda, core::CorrelationConvergence convergence)
+              std::optional<core::System> auxiliary,
+              std::optional<core::System> correlation_auxiliary, scf::ScfOptions options,
+              std::size_t budget, std::size_t reference_capacity, double threshold,
+              bool density_fitted, bool fitted_cuda, core::CorrelationConvergence convergence)
       : PreparedCalculation(context.requested_backend, context.device_id),
         caps_(caps),
         context_(context),
         system_(std::move(system)),
         auxiliary_(std::move(auxiliary)),
+        correlation_auxiliary_(std::move(correlation_auxiliary)),
         options_(options),
         budget_(budget),
         reference_capacity_(reference_capacity),
@@ -228,6 +230,7 @@ class Mp2Prepared final : public PreparedCalculation,
       hf.density.clear();
       hf.density.shrink_to_fit();
       std::unique_ptr<posthf::RawSource> raw_source;
+      std::unique_ptr<posthf::RawSource> corr_raw_source;
       std::optional<scf::PreparedFockInteractionSourceView> prepared_source;
       const integrals::ElectronInteractionSource* conventional_source = nullptr;
       if (prepared_exact) {
@@ -242,6 +245,8 @@ class Mp2Prepared final : public PreparedCalculation,
         if ((!prepared_exact || density_fitted_) && !raw_source)
           raw_source =
               std::make_unique<posthf::RawSource>(system_, auxiliary_ ? &*auxiliary_ : nullptr);
+        if (density_fitted_ && correlation_auxiliary_ && !corr_raw_source)
+          corr_raw_source = std::make_unique<posthf::RawSource>(system_, &*correlation_auxiliary_);
         if (raw_source) conventional_source = raw_source.get();
       };
       Result result;
@@ -439,13 +444,15 @@ class Mp2Prepared final : public PreparedCalculation,
         if (cache.bytes >= correlation_budget) cache = {};
         runtime::df_progress::Scope::number("mp2_energy_mo_cache_bytes", cache.bytes);
         const auto evaluate = [&] {
-          return density_fitted_
-                     ? mp2::density_fitted_energy(ref, *raw_source, correlation_budget, threshold_,
-                                                  options_.density_fitting_relative_threshold, 8,
-                                                  fitted_cuda_, context_.device_id)
-                     : mp2::conventional_energy(ref, *conventional_source,
-                                                correlation_budget - cache.bytes, threshold_, 8,
-                                                cuda, context_.device_id, cache.blocks[0]);
+          if (density_fitted_) {
+            const auto& df_corr_source = corr_raw_source ? *corr_raw_source : *raw_source;
+            return mp2::density_fitted_energy(ref, df_corr_source, correlation_budget, threshold_,
+                                              options_.density_fitting_relative_threshold, 8,
+                                              fitted_cuda_, context_.device_id);
+          }
+          return mp2::conventional_energy(ref, *conventional_source,
+                                          correlation_budget - cache.bytes, threshold_, 8, cuda,
+                                          context_.device_id, cache.blocks[0]);
         };
         auto energy = [&] {
           try {
@@ -533,9 +540,10 @@ class Mp2Prepared final : public PreparedCalculation,
           runtime::df_progress::Scope::number("mp2_force_mo_cache_bytes", 0);
           response_options.max_workspace_bytes = correlation_budget;
           return density_fitted_
-                     ? mp2::density_fitted_force_cpu(
-                           ref, *raw_source, correlation_budget, threshold_,
-                           options_.density_fitting_relative_threshold, 1e-10, response_options)
+                     ? mp2::density_fitted_force_cpu(ref, *raw_source, correlation_budget,
+                                                     threshold_,
+                                                     options_.density_fitting_relative_threshold,
+                                                     1e-10, response_options, corr_raw_source.get())
                      : (cuda ? mp2::conventional_force_cuda(ref, *conventional_source,
                                                             correlation_budget, threshold_, 1e-10,
                                                             response_options, context_.device_id)
@@ -628,6 +636,7 @@ class Mp2Prepared final : public PreparedCalculation,
   core::ContextState& context_;
   core::System system_;
   std::optional<core::System> auxiliary_;
+  std::optional<core::System> correlation_auxiliary_;
   scf::ScfOptions options_;
   std::size_t budget_;
   std::size_t reference_capacity_;
@@ -671,12 +680,14 @@ namespace {
 std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
     const Capabilities& caps, core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& d, const core::System* auxiliary_basis,
+    const core::System* correlation_auxiliary_basis,
     std::optional<scf::ProviderInitializationIntent> pending) {
   if (pending) require_provider_initialization_intent_scope(context, system, d);
   const auto density_fitting_mode = d.density_fitting_mode;
   if (density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA ||
       density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_FULL_CUDA)
-    return prepare_df_rccsdt_calculation(caps, context, system, d, auxiliary_basis);
+    return prepare_df_rccsdt_calculation_with_correlation_auxiliary(
+        caps, context, system, d, auxiliary_basis, correlation_auxiliary_basis);
   if (std::any_of(system.shells.begin(), system.shells.end(),
                   [](const auto& shell) { return shell.angular_momentum > 3; }))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -703,30 +714,44 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
   if (d.precision_mode != GENERATIVEQC_PRECISION_FP64)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "canonical MP2 requires FP64 precision");
   std::optional<core::System> auxiliary;
-  if (density_fitted) {
-    if (d.density_fitting_auxiliary_basis != nullptr && auxiliary_basis == nullptr)
-      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
-                        "auxiliary basis must be resolved at the API boundary");
-    auxiliary = d.density_fitting_auxiliary_basis ? *auxiliary_basis : system;
-    if (auxiliary->atoms.size() != system.atoms.size())
+  std::optional<core::System> correlation_auxiliary;
+  const auto validate_and_normalize_aux = [&](core::System& candidate) {
+    if (candidate.atoms.size() != system.atoms.size())
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "RI-MP2 auxiliary basis must contain the same atoms");
     for (std::size_t atom = 0; atom < system.atoms.size(); ++atom) {
-      if (auxiliary->atoms[atom].atomic_number != system.atoms[atom].atomic_number ||
-          auxiliary->atoms[atom].position != system.atoms[atom].position)
+      if (candidate.atoms[atom].atomic_number != system.atoms[atom].atomic_number ||
+          candidate.atoms[atom].position != system.atoms[atom].position)
         throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                           "RI-MP2 auxiliary basis must share the orbital geometry");
     }
-    for (const auto& shell : auxiliary->shells) {
+    for (const auto& shell : candidate.shells) {
       if (shell.atom_index >= system.atoms.size())
         throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                           "RI-MP2 auxiliary shell atom is out of range");
     }
-    auxiliary->atoms = system.atoms;
-    auxiliary->charge = system.charge;
-    auxiliary->multiplicity = system.multiplicity;
-    auxiliary->electron_count = system.electron_count;
-  } else if (d.density_fitting_auxiliary_basis) {
+    candidate.atoms = system.atoms;
+    candidate.charge = system.charge;
+    candidate.multiplicity = system.multiplicity;
+    candidate.electron_count = system.electron_count;
+  };
+  if (density_fitted) {
+    if (d.density_fitting_auxiliary_basis != nullptr && auxiliary_basis == nullptr)
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "auxiliary basis must be resolved at the API boundary");
+    if (correlation_auxiliary_handle(d) != nullptr && correlation_auxiliary_basis == nullptr)
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "correlation auxiliary basis must be resolved at the API boundary");
+    if (correlation_auxiliary_basis != nullptr && d.density_fitting_auxiliary_basis == nullptr)
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "correlation_auxiliary_basis requires an explicit primary auxiliary basis");
+    auxiliary = d.density_fitting_auxiliary_basis ? *auxiliary_basis : system;
+    validate_and_normalize_aux(*auxiliary);
+    if (correlation_auxiliary_basis != nullptr) {
+      correlation_auxiliary = *correlation_auxiliary_basis;
+      validate_and_normalize_aux(*correlation_auxiliary);
+    }
+  } else if (d.density_fitting_auxiliary_basis || correlation_auxiliary_handle(d)) {
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "an auxiliary basis requires an explicit RI-MP2 mode");
   }
@@ -794,11 +819,14 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
   // RI-MP2 generates/whitens bounded device rows and plans B blocks separately;
   // applying the CPU bound here would make that bounded production route
   // unreachable before its own exact planner can run.
-  if (density_fitted && !fitted_cuda &&
-      posthf::ri_mp2_capacity(system, *auxiliary,
-                              static_cast<std::size_t>(system.electron_count / 2)) > budget)
-    throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
-                      "RI-MP2 reference and correlation exceed numeric memory budget");
+  if (density_fitted && !fitted_cuda) {
+    const auto nocc = static_cast<std::size_t>(system.electron_count / 2);
+    if (posthf::ri_mp2_capacity(system, *auxiliary, nocc) > budget ||
+        (correlation_auxiliary &&
+         posthf::ri_mp2_capacity(system, *correlation_auxiliary, nocc) > budget))
+      throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                        "RI-MP2 reference and correlation exceed numeric memory budget");
+  }
   const std::size_t reference_capacity =
       density_fitted && !fitted_cuda
           ? posthf::ri_mp2_reference_capacity(system, *auxiliary, options.diis_history)
@@ -808,17 +836,25 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
   if (reference_capacity > budget)
     throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                       "RI-MP2 DF reference state exceeds numeric memory budget");
-  return std::make_unique<Mp2Prepared>(caps, context, system, std::move(auxiliary), options, budget,
-                                       reference_capacity, threshold, density_fitted, fitted_cuda,
-                                       convergence);
+  return std::make_unique<Mp2Prepared>(
+      caps, context, system, std::move(auxiliary), std::move(correlation_auxiliary), options,
+      budget, reference_capacity, threshold, density_fitted, fitted_cuda, convergence);
 }
 
 }  // namespace
 
+std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_with_correlation_auxiliary(
+    const Capabilities& caps, core::ContextState& context, const core::System& system,
+    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary,
+    const core::System* correlation_auxiliary) {
+  return prepare_mp2_calculation_impl(caps, context, system, descriptor, auxiliary,
+                                      correlation_auxiliary, {});
+}
+
 std::unique_ptr<PreparedCalculation> prepare_mp2_calculation(
     const Capabilities& caps, core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary) {
-  return prepare_mp2_calculation_impl(caps, context, system, descriptor, auxiliary, {});
+  return prepare_mp2_calculation_impl(caps, context, system, descriptor, auxiliary, nullptr, {});
 }
 
 void prepare_mp2_calculation_with_provider_initialization_intent_into(
@@ -828,7 +864,8 @@ void prepare_mp2_calculation_with_provider_initialization_intent_into(
   if (destination) throw std::invalid_argument("pending MP2 destination is already occupied");
   // The common factory constructs metadata/inert ownership only. The retained
   // destination is published before execute can create the first CUDA resource.
-  destination = prepare_mp2_calculation_impl(caps, context, system, descriptor, auxiliary, pending);
+  destination =
+      prepare_mp2_calculation_impl(caps, context, system, descriptor, auxiliary, nullptr, pending);
 }
 
 std::unique_ptr<PreparedBatch> prepare_mp2_batch(const Capabilities& capabilities,

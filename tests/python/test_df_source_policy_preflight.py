@@ -104,7 +104,7 @@ RccsdNativeState execute_rccsd_prepared(
     scf::PreparedFockPlan*, const std::vector<double>*, bool* warm_fallback,
     std::unique_ptr<scf::PreparedFockPlan>*, const core::System* auxiliary, bool retain_df_response,
     const scf::cuda_execution::CudaDfSourcePolicy* policy, scf::CudaRhfBucketPlan** plan,
-    bool df_mp2_mode, bool df_reference) {
+    bool df_mp2_mode, bool df_reference, const core::System* = nullptr) {
   assert(plan == nullptr);
   assert(!df_mp2_mode && !df_reference);
   ++rhf_calls;

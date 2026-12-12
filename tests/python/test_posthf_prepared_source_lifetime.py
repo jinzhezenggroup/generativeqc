@@ -178,6 +178,7 @@ int mp2_case(bool prepared,bool compute_forces,bool share_reference_source=false
   std::shared_ptr<const integrals::ElectronInteractionSource> reference_source;
   int system_=0;
   std::optional<int> auxiliary_;
+  std::optional<int> correlation_auxiliary_;
   std::unique_ptr<posthf::RawSource> raw_source;
 """
         + mp2_setup

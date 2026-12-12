@@ -58,6 +58,10 @@ struct RccsdNativeState {
 // energy-only calls release it normally. Public method registration is separate.
 // An absent mixed request selects the qualified native DF auto policy; explicit
 // true/false retain diagnostic warmup and exact-FP64 ablations at every size.
+// When df_reference is true, reference_auxiliary (if non-null) supplies the
+// RI-JK SCF/response auxiliary basis (JKFIT), while correlation_auxiliary
+// supplies the correlated three-center/metric basis (RIFIT/MP2FIT). When
+// reference_auxiliary is null, both phases reuse correlation_auxiliary.
 RccsdNativeState run_rccsd_native_state(
     runtime::ExecutionContext&, const core::System&, const generativeqc_method_descriptor&,
     std::unique_ptr<scf::PreparedFockPlan>* prepared_exact_cache = nullptr,
@@ -70,7 +74,8 @@ RccsdNativeState run_rccsd_native_state(
     double df_mixed_precision_switch_residual =
         cc::SolverOptions{}.df_mixed_precision_switch_residual,
     bool df_mp2_mode = false, bool df_reference = false,
-    core::CorrelationConvergence convergence = {});
+    core::CorrelationConvergence convergence = {},
+    const core::System* reference_auxiliary = nullptr);
 generativeqc_status validate_rccsd_system(generativeqc_method, const core::System&, std::string&);
 std::unique_ptr<PreparedCalculation> prepare_rccsd_calculation(
     const Capabilities&, core::ContextState&, const core::System&,
