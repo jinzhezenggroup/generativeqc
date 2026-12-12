@@ -3,13 +3,12 @@
 // single translation unit avoids compiling it redundantly in both f12_ccsd.cpp and
 // smooth_dlpno_local_f12.cpp while deduplicating primal/VJP dispatch (#3632).
 
-#include "posthf/f12_ccsd_rhf_core_internal.hpp"
-
 #include <algorithm>
 #include <cstddef>
 #include <vector>
 
 #include "f12/generated_f12_df_rccsd_core_cpu.hpp"
+#include "posthf/f12_ccsd_rhf_core_internal.hpp"
 
 namespace generativeqc::f12::detail {
 
@@ -72,8 +71,8 @@ void eval_df_rccsd_core_primal_cpu(const DfRccsdCoreView& g, const double* t1, c
     vin.bvv = g.b_vv + q * vv;
     vin.t1 = t1;
     vin.t2 = t2;
-    const auto vout = core_aot::run_df_rccsd_virtual_primal_cpu(
-        o, v, vin, virt_arena.data(), virt_arena.size(), gemm);
+    const auto vout = core_aot::run_df_rccsd_virtual_primal_cpu(o, v, vin, virt_arena.data(),
+                                                                virt_arena.size(), gemm);
     for (std::size_t k = 0; k < ov; ++k) df_s[k] += vout.df_virtual_singles[k];
     for (std::size_t k = 0; k < oovv_sz; ++k) df_d[k] += vout.df_virtual_doubles[k];
   }
@@ -93,8 +92,8 @@ void eval_df_rccsd_core_primal_cpu(const DfRccsdCoreView& g, const double* t1, c
   cin.ovvo = g.ovvo;
   cin.t1 = t1;
   cin.t2 = t2;
-  const auto cout = core_aot::run_df_rccsd_core_primal_cpu(
-      o, v, cin, core_arena.data(), core_arena.size(), gemm);
+  const auto cout =
+      core_aot::run_df_rccsd_core_primal_cpu(o, v, cin, core_arena.data(), core_arena.size(), gemm);
   work_acc += core_aot::df_rccsd_core_primal_contraction_work(o, v);
   e_conv_out = *cout.correlation_energy;
   r1_out.assign(cout.singles_residual, cout.singles_residual + ov);
@@ -145,8 +144,8 @@ void eval_df_rccsd_core_amplitude_vjp_cpu(const DfRccsdCoreView& g, const double
   tin.ovvo = g.ovvo;
   tin.t1 = t1;
   tin.t2 = t2;
-  const auto tout = core_aot::run_df_rccsd_core_transpose_cpu(
-      o, v, tin, core_arena.data(), core_arena.size(), gemm);
+  const auto tout = core_aot::run_df_rccsd_core_transpose_cpu(o, v, tin, core_arena.data(),
+                                                              core_arena.size(), gemm);
   work_acc += core_aot::df_rccsd_core_transpose_contraction_work(o, v);
   for (std::size_t k = 0; k < ov; ++k) bar_t1_acc[k] += tout.bar_t1[k];
   for (std::size_t k = 0; k < oovv_sz; ++k) bar_t2_acc[k] += tout.bar_t2[k];
@@ -160,22 +159,19 @@ void eval_df_rccsd_core_amplitude_vjp_cpu(const DfRccsdCoreView& g, const double
     din.bvv = g.b_vv + q * vv;
     din.t1 = t1;
     din.t2 = t2;
-    const auto dout = core_aot::run_df_rccsd_virtual_amplitude_vjp_cpu(
-        o, v, din, virt_arena.data(), virt_arena.size(), gemm);
+    const auto dout = core_aot::run_df_rccsd_virtual_amplitude_vjp_cpu(o, v, din, virt_arena.data(),
+                                                                       virt_arena.size(), gemm);
     for (std::size_t k = 0; k < ov; ++k) bar_t1_acc[k] += dout.bar_t1[k];
     for (std::size_t k = 0; k < oovv_sz; ++k) bar_t2_acc[k] += dout.bar_t2[k];
   }
   work_acc += n_aux * core_aot::df_rccsd_virtual_amplitude_vjp_contraction_work(o, v);
 }
 
-void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double* t1,
-                                          const double* t2, double bar_energy, const double* bar_r1,
-                                          const double* bar_r2, bool has_bar_r,
-                                          DfRccsdCoreParamCotangents& out,
-                                          std::vector<double>& virt_arena,
-                                          std::vector<double>& core_arena,
-                                          const tensor::CpuLinalgPlan& plan, DfRccsdGemmFn gemm,
-                                          std::size_t& work_acc) {
+void eval_df_rccsd_core_parameter_vjp_cpu(
+    const DfRccsdCoreView& g, const double* t1, const double* t2, double bar_energy,
+    const double* bar_r1, const double* bar_r2, bool has_bar_r, DfRccsdCoreParamCotangents& out,
+    std::vector<double>& virt_arena, std::vector<double>& core_arena,
+    const tensor::CpuLinalgPlan& plan, DfRccsdGemmFn gemm, std::size_t& work_acc) {
   namespace core_aot = generativeqc::cc::df_rccsd_core_aot;
   const std::size_t o = g.n_occ, v = g.n_vir, n_aux = g.n_aux;
   const std::size_t oo = o * o, ov = o * v, vv = v * v;
@@ -199,8 +195,8 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
     in.bar_singles_residual = bar_r1;
     in.t1 = t1;
     in.t2 = t2;
-    const auto res = core_aot::run_df_rccsd_core_parameter_foo_cpu(
-        o, v, in, core_arena.data(), core_arena.size(), gemm);
+    const auto res = core_aot::run_df_rccsd_core_parameter_foo_cpu(o, v, in, core_arena.data(),
+                                                                   core_arena.size(), gemm);
     work_acc += core_aot::df_rccsd_core_parameter_foo_contraction_work(o, v);
     std::copy_n(res.bar_foo, oo, out.bar_foo.data());
   }
@@ -211,8 +207,8 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
     in.bar_singles_residual = bar_r1;
     in.t1 = t1;
     in.t2 = t2;
-    const auto res = core_aot::run_df_rccsd_core_parameter_fov_cpu(
-        o, v, in, core_arena.data(), core_arena.size(), gemm);
+    const auto res = core_aot::run_df_rccsd_core_parameter_fov_cpu(o, v, in, core_arena.data(),
+                                                                   core_arena.size(), gemm);
     work_acc += core_aot::df_rccsd_core_parameter_fov_contraction_work(o, v);
     std::copy_n(res.bar_fov, ov, out.bar_fov.data());
   }
@@ -222,8 +218,8 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
     in.bar_singles_residual = bar_r1;
     in.t1 = t1;
     in.t2 = t2;
-    const auto res = core_aot::run_df_rccsd_core_parameter_fvv_cpu(
-        o, v, in, core_arena.data(), core_arena.size(), gemm);
+    const auto res = core_aot::run_df_rccsd_core_parameter_fvv_cpu(o, v, in, core_arena.data(),
+                                                                   core_arena.size(), gemm);
     work_acc += core_aot::df_rccsd_core_parameter_fvv_contraction_work(o, v);
     std::copy_n(res.bar_fvv, vv, out.bar_fvv.data());
   }
@@ -234,8 +230,8 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
     in.bar_singles_residual = bar_r1;
     in.t1 = t1;
     in.t2 = t2;
-    const auto res = core_aot::run_df_rccsd_core_parameter_ovov_cpu(
-        o, v, in, core_arena.data(), core_arena.size(), gemm);
+    const auto res = core_aot::run_df_rccsd_core_parameter_ovov_cpu(o, v, in, core_arena.data(),
+                                                                    core_arena.size(), gemm);
     work_acc += core_aot::df_rccsd_core_parameter_ovov_contraction_work(o, v);
     std::copy_n(res.bar_ovov, ov * ov, out.bar_ovov.data());
   }
@@ -245,8 +241,8 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
     in.bar_singles_residual = bar_r1;
     in.t1 = t1;
     in.t2 = t2;
-    const auto res = core_aot::run_df_rccsd_core_parameter_ovvo_cpu(
-        o, v, in, core_arena.data(), core_arena.size(), gemm);
+    const auto res = core_aot::run_df_rccsd_core_parameter_ovvo_cpu(o, v, in, core_arena.data(),
+                                                                    core_arena.size(), gemm);
     work_acc += core_aot::df_rccsd_core_parameter_ovvo_contraction_work(o, v);
     std::copy_n(res.bar_ovvo, ov * ov, out.bar_ovvo.data());
   }
@@ -257,13 +253,13 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
       in.bar_singles_residual = bar_r1;
       in.t1 = t1;
       in.t2 = t2;
-      const auto res = core_aot::run_df_rccsd_core_parameter_oovv_cpu(
-          o, v, in, core_arena.data(), core_arena.size(), gemm);
+      const auto res = core_aot::run_df_rccsd_core_parameter_oovv_cpu(o, v, in, core_arena.data(),
+                                                                      core_arena.size(), gemm);
       work_acc += core_aot::df_rccsd_core_parameter_oovv_contraction_work(o, v);
-      tensor::cpu_gemm('N', 'T', n_aux, oo, vv, g.b_vv, res.bar_oovv, out.bar_b_oo.data(), 1.0,
-                       1.0, plan);
-      tensor::cpu_gemm('N', 'N', n_aux, vv, oo, g.b_oo, res.bar_oovv, out.bar_b_vv.data(), 1.0,
-                       1.0, plan);
+      tensor::cpu_gemm('N', 'T', n_aux, oo, vv, g.b_vv, res.bar_oovv, out.bar_b_oo.data(), 1.0, 1.0,
+                       plan);
+      tensor::cpu_gemm('N', 'N', n_aux, vv, oo, g.b_oo, res.bar_oovv, out.bar_b_vv.data(), 1.0, 1.0,
+                       plan);
     }
     {
       core_aot::df_rccsd_core_parameter_ovoo_Inputs in{};
@@ -271,21 +267,21 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
       in.bar_singles_residual = bar_r1;
       in.t1 = t1;
       in.t2 = t2;
-      const auto res = core_aot::run_df_rccsd_core_parameter_ovoo_cpu(
-          o, v, in, core_arena.data(), core_arena.size(), gemm);
+      const auto res = core_aot::run_df_rccsd_core_parameter_ovoo_cpu(o, v, in, core_arena.data(),
+                                                                      core_arena.size(), gemm);
       work_acc += core_aot::df_rccsd_core_parameter_ovoo_contraction_work(o, v);
-      tensor::cpu_gemm('N', 'T', n_aux, ov, oo, g.b_oo, res.bar_ovoo, out.bar_b_ov.data(), 1.0,
-                       1.0, plan);
-      tensor::cpu_gemm('N', 'N', n_aux, oo, ov, g.b_ov, res.bar_ovoo, out.bar_b_oo.data(), 1.0,
-                       1.0, plan);
+      tensor::cpu_gemm('N', 'T', n_aux, ov, oo, g.b_oo, res.bar_ovoo, out.bar_b_ov.data(), 1.0, 1.0,
+                       plan);
+      tensor::cpu_gemm('N', 'N', n_aux, oo, ov, g.b_ov, res.bar_ovoo, out.bar_b_oo.data(), 1.0, 1.0,
+                       plan);
     }
     {
       core_aot::df_rccsd_core_parameter_oooo_Inputs in{};
       in.bar_doubles_residual = bar_r2;
       in.t1 = t1;
       in.t2 = t2;
-      const auto res = core_aot::run_df_rccsd_core_parameter_oooo_cpu(
-          o, v, in, core_arena.data(), core_arena.size(), gemm);
+      const auto res = core_aot::run_df_rccsd_core_parameter_oooo_cpu(o, v, in, core_arena.data(),
+                                                                      core_arena.size(), gemm);
       work_acc += core_aot::df_rccsd_core_parameter_oooo_contraction_work(o, v);
       std::vector<double> sym_oooo(oo * oo, 0.0);
       for (std::size_t p = 0; p < oo; ++p)
@@ -302,8 +298,8 @@ void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double
       din.bvv = g.b_vv + q * vv;
       din.t1 = t1;
       din.t2 = t2;
-      const auto dout = core_aot::run_df_rccsd_virtual_factor_vjp_cpu(
-          o, v, din, virt_arena.data(), virt_arena.size(), gemm);
+      const auto dout = core_aot::run_df_rccsd_virtual_factor_vjp_cpu(o, v, din, virt_arena.data(),
+                                                                      virt_arena.size(), gemm);
       for (std::size_t k = 0; k < ov; ++k) out.bar_b_ov[q * ov + k] += dout.bar_bov[k];
       for (std::size_t k = 0; k < vv; ++k) out.bar_b_vv[q * vv + k] += dout.bar_bvv[k];
     }

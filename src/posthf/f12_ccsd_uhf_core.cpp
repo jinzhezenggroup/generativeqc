@@ -410,5 +410,4 @@ void uccsd_residual_vjp_aot(const UccsdIntegrals& g, const std::vector<double>& 
   }
 }
 
-
 }  // namespace generativeqc::f12::detail

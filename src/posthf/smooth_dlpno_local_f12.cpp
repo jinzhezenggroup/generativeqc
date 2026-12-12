@@ -10542,9 +10542,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
       std::vector<double> virt_arena(core_sizes.virt_arena_elements, 0.0);
       std::vector<double> core_arena(core_sizes.core_arena_elements, 0.0);
       const f12::detail::DfRccsdCoreView core_view{
-          n_act,        n_vir,        n_aux,        g_foo.data(),  g_fov.data(),
-          g_fvv.data(), g_oooo.data(), g_oovv.data(), g_ovoo.data(), g_ovov.data(),
-          g_ovvo.data(), b_oo.data(),  b_ov.data(),  b_vv.data(),
+          n_act,         n_vir,         n_aux,         g_foo.data(),  g_fov.data(),
+          g_fvv.data(),  g_oooo.data(), g_oovv.data(), g_ovoo.data(), g_ovov.data(),
+          g_ovvo.data(), b_oo.data(),   b_ov.data(),   b_vv.data(),
       };
 
       // Evaluate `r2_mp2_lin(t2)` [oo * vv] = rhs_cc_mp2 + A(F_oo, eps_v) * t2.
@@ -10670,10 +10670,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         } else
 #endif
         {
-          f12::detail::eval_df_rccsd_core_primal_cpu(core_view, t1_in.data(), t2_in.data(),
-                                                     e_conv_out, r1_tot, r2_tot, virt_arena,
-                                                     core_arena, &detail::dispatch_smooth_gemm,
-                                                     total_work);
+          f12::detail::eval_df_rccsd_core_primal_cpu(
+              core_view, t1_in.data(), t2_in.data(), e_conv_out, r1_tot, r2_tot, virt_arena,
+              core_arena, &detail::dispatch_smooth_gemm, total_work);
         }
 
         if (f12_cc_active) {
@@ -11339,7 +11338,8 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
               for (std::size_t i = 0; i < n_act; ++i) {
                 const std::size_t i_f = active_occ[i];
                 for (std::size_t j = 0; j < n_act; ++j) {
-                  bdst[i_f * n_mo_full + active_occ[j]] += pcot.bar_b_oo[(p * n_act + i) * n_act + j];
+                  bdst[i_f * n_mo_full + active_occ[j]] +=
+                      pcot.bar_b_oo[(p * n_act + i) * n_act + j];
                 }
                 for (std::size_t a = 0; a < n_vir; ++a) {
                   bdst[i_f * n_mo_full + vir_full[a]] += pcot.bar_b_ov[(p * n_act + i) * n_vir + a];
@@ -11678,10 +11678,9 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
         std::vector<double> bar_g_mp2_cc(oo * vv, 0.0);
 
         // Direct energy gradient wrt (t1, t2) from `df_rccsd_core_rhs`.
-        f12::detail::eval_df_rccsd_core_rhs_cpu(n_act, n_vir, /*bar_energy=*/1.0, g_fov.data(),
-                                                g_ovov.data(), t1.data(), grad_t1, grad_t2,
-                                                core_arena, &detail::dispatch_smooth_gemm,
-                                                total_work);
+        f12::detail::eval_df_rccsd_core_rhs_cpu(
+            n_act, n_vir, /*bar_energy=*/1.0, g_fov.data(), g_ovov.data(), t1.data(), grad_t1,
+            grad_t2, core_arena, &detail::dispatch_smooth_gemm, total_work);
 
         // Subtract matched E_cc_mp2_base direct derivative (-1.0 * e_cc_mp2_base).
         {

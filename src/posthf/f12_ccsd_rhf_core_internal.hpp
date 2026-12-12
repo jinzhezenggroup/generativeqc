@@ -80,14 +80,11 @@ void eval_df_rccsd_core_amplitude_vjp_cpu(const DfRccsdCoreView& g, const double
                                           std::size_t& work_acc);
 
 /** Evaluate DF-RCCSD parameter/integral cotangents wrt Fock, ovov/ovvo, and DF factors. */
-void eval_df_rccsd_core_parameter_vjp_cpu(const DfRccsdCoreView& g, const double* t1,
-                                          const double* t2, double bar_energy, const double* bar_r1,
-                                          const double* bar_r2, bool has_bar_r,
-                                          DfRccsdCoreParamCotangents& out,
-                                          std::vector<double>& virt_arena,
-                                          std::vector<double>& core_arena,
-                                          const tensor::CpuLinalgPlan& plan, DfRccsdGemmFn gemm,
-                                          std::size_t& work_acc);
+void eval_df_rccsd_core_parameter_vjp_cpu(
+    const DfRccsdCoreView& g, const double* t1, const double* t2, double bar_energy,
+    const double* bar_r1, const double* bar_r2, bool has_bar_r, DfRccsdCoreParamCotangents& out,
+    std::vector<double>& virt_arena, std::vector<double>& core_arena,
+    const tensor::CpuLinalgPlan& plan, DfRccsdGemmFn gemm, std::size_t& work_acc);
 
 }  // namespace generativeqc::f12::detail
 

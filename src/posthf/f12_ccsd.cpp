@@ -336,8 +336,8 @@ RccsdDfIntegrals build_rccsd_df_integrals(const std::vector<std::size_t>& active
 // loops and ZERO scalar virtual-ladder loops!).
 detail::DfRccsdCoreView make_rccsd_core_view(const RccsdDfIntegrals& g) noexcept {
   return detail::DfRccsdCoreView{
-      g.n_occ,      g.n_vir,      g.n_aux,      g.foo.data(),  g.fov.data(),
-      g.fvv.data(), g.oooo.data(), g.oovv.data(), g.ovoo.data(), g.ovov.data(),
+      g.n_occ,       g.n_vir,       g.n_aux,       g.foo.data(),  g.fov.data(),
+      g.fvv.data(),  g.oooo.data(), g.oovv.data(), g.ovoo.data(), g.ovov.data(),
       g.ovvo.data(), g.b_oo.data(), g.b_ov.data(), g.b_vv.data(),
   };
 }
@@ -387,10 +387,9 @@ void rccsd_residual_vjp_aot(const RccsdDfIntegrals& g, const std::vector<double>
 
   if (cot_out != nullptr) {
     detail::DfRccsdCoreParamCotangents pcot{};
-    detail::eval_df_rccsd_core_parameter_vjp_cpu(view, t1.data(), t2.data(), bar_energy,
-                                                 bar_r1.data(), bar_r2.data(), has_bar_r, pcot,
-                                                 virt_arena, core_arena, plan, &dispatch_ccsd_gemm,
-                                                 work_acc);
+    detail::eval_df_rccsd_core_parameter_vjp_cpu(
+        view, t1.data(), t2.data(), bar_energy, bar_r1.data(), bar_r2.data(), has_bar_r, pcot,
+        virt_arena, core_arena, plan, &dispatch_ccsd_gemm, work_acc);
     if (has_bar_r) {
       for (std::size_t i = 0; i < o; ++i)
         for (std::size_t j = 0; j < o; ++j)

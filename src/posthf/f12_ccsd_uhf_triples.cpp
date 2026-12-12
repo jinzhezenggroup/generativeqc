@@ -590,5 +590,4 @@ UhfTriplesEvalResult run_uhf_spin_blocked_triples(
   return out;
 }
 
-
 }  // namespace generativeqc::f12::detail
