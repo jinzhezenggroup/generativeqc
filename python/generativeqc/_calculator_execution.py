@@ -56,31 +56,16 @@ _CORRELATED_METHODS = frozenset(
 class _CalculatorExecutionMixin:
     """Execution initialization, property dispatch, and singlepoint helpers."""
 
-    def _initialize_execution(
+    def _validate_execution_abi_and_precision(
         self,
         *,
         method: typing.Any,
-        auxiliary_basis: typing.Any,
         density_fitting_mode: int,
         device: str,
-        target_accuracy: TargetAccuracy | None,
         energy_tolerance: float | None,
         density_tolerance: float | None,
-        intrinsic_df_rccsdt: bool,
-        unrestricted_correlated: bool,
     ) -> None:
-        """Admit arithmetic, capabilities and guesses without resolving a new model.
-
-        Ordinary calculators and application profiles use the same validation.
-        This construction-only phase allocates no molecular workspace; failed
-        optional arithmetic can therefore retry the immutable resolved model.
-        """
-        from generativeqc_compiler.method import (
-            D4Spec,
-            DispersionCorrectionPrimitive,
-            resolve_method,
-        )
-
+        """Validate native precision/KS-options ABIs, method availability, and base capabilities."""
         if self._application_precision_budget is not None:
             from .force_aware_numerics import TargetErrorBudget
 
@@ -170,19 +155,34 @@ class _CalculatorExecutionMixin:
             _native.DENSITY_FITTING_FULL_CUDA,
         ):
             self._capabilities = replace(self._capabilities, supports_batch=False)
+
+    def _admit_dft_force_capabilities(
+        self,
+        *,
+        basis_has_ecp: bool,
+        density_fitting_mode: int,
+    ) -> tuple[bool, bool]:
+        """Promote public DFT force capabilities for qualified native/stationary routes."""
+        from generativeqc_compiler.method import (
+            D4Spec,
+            DispersionCorrectionPrimitive,
+            resolve_method,
+        )
+
         from ._cpu_force_resources import (
             qualified_all_electron_basis,
             qualified_basis,
             qualified_direct_semilocal_context,
         )
-
-        basis_has_ecp = isinstance(self._basis, BasisSet) and any(
-            element.ecp_core_electrons for element in self._basis.elements
-        )
         from .ks import (
             cpu_stationary_all_electron_force_eligible,
+            cuda_global_hybrid_force_eligible,
+            cuda_mixed_density_fitted_force_eligible,
+            cuda_nonlocal_force_basis_eligible,
+            cuda_range_only_force_basis_eligible,
             find_host_range_point,
-            stationary_second_order_eligible,
+            mixed_density_fitted_force_eligible,
+            split_hybrid_df_force_admitted,
         )
 
         cpu_composed_all_electron_force = (
@@ -320,15 +320,6 @@ class _CalculatorExecutionMixin:
                 )
             )
         )
-        from .ks import (
-            cuda_global_hybrid_force_eligible,
-            cuda_mixed_density_fitted_force_eligible,
-            cuda_nonlocal_force_basis_eligible,
-            cuda_range_only_force_basis_eligible,
-            mixed_density_fitted_force_eligible,
-            split_hybrid_df_force_admitted,
-        )
-
         cuda_hybrid_force = (
             self._device_name == "cuda"
             and not basis_has_ecp
@@ -363,8 +354,6 @@ class _CalculatorExecutionMixin:
             and self._ks_options is not None
             and not self._ks_options.uses_host_xc_schedule
         ):
-            from generativeqc_compiler.method import resolve_method
-
             fitted_pbe_auto = (
                 self._ks_options.method_ir.identity
                 == resolve_method("PBE", spin="unpolarized").identity
@@ -454,6 +443,27 @@ class _CalculatorExecutionMixin:
                 supported_properties=self._capabilities.supported_properties
                 | {"forces"},
             )
+        return fitted_budget, fitted_pbe_auto
+
+    def _admit_second_order_capabilities(
+        self,
+        *,
+        basis_has_ecp: bool,
+        density_fitting_mode: int,
+        device: str,
+        fitted_pbe_auto: bool,
+    ) -> None:
+        """Resolve native CPU/CUDA second-order (HVP/Hessian) ownership and capabilities."""
+        from generativeqc_compiler.method import resolve_method
+
+        from ._named_ks import matches_catalog_method
+        from .ks import (
+            cuda_pbe_range_stationary_second_order_eligible,
+            cuda_semilocal_stationary_second_order_eligible,
+            full_range_stationary_second_order_eligible,
+            stationary_second_order_eligible,
+        )
+
         second_order_basis = self._basis is not None and (
             isinstance(self._basis, str)
             or (
@@ -470,13 +480,6 @@ class _CalculatorExecutionMixin:
                 and all(shell.angular_momentum <= 3 for shell in self._basis)
             )
         )
-        from ._named_ks import matches_catalog_method
-        from .ks import (
-            cuda_pbe_range_stationary_second_order_eligible,
-            cuda_semilocal_stationary_second_order_eligible,
-            full_range_stationary_second_order_eligible,
-        )
-
         graph = None if self._ks_options is None else self._ks_options.method_ir
         spin_suffix = (
             "uks" if graph is not None and graph.spin == "polarized" else "rks"
@@ -791,6 +794,20 @@ class _CalculatorExecutionMixin:
                 self._capabilities,
                 supported_second_order=frozenset(("hvp", "hessian")),
             )
+
+    def _validate_method_specific_execution_options(
+        self,
+        *,
+        auxiliary_basis: typing.Any,
+        density_fitting_mode: int,
+        device: str,
+        target_accuracy: TargetAccuracy | None,
+        intrinsic_df_rccsdt: bool,
+        unrestricted_correlated: bool,
+        fitted_budget: bool,
+        fitted_pbe_auto: bool,
+    ) -> None:
+        """Enforce coupled-cluster and DFT precision/DF/target-accuracy guards."""
         if (
             self._method in _COUPLED_CLUSTER_METHODS
             and not intrinsic_df_rccsdt
@@ -837,6 +854,8 @@ class _CalculatorExecutionMixin:
                     "DFT accuracy-model identities are not implemented yet"
                 )
 
+    def _configure_initial_guess_capabilities(self, *, basis_has_ecp: bool) -> None:
+        """Resolve automatic/explicit initial guess admission and update capabilities."""
         restricted = self._method == _native.METHOD_RHF or (
             self._ks_options is not None
             and self._ks_options.method_ir.spin == "unpolarized"
@@ -915,6 +934,57 @@ class _CalculatorExecutionMixin:
                     else frozenset()
                 ),
             )
+
+    def _initialize_execution(
+        self,
+        *,
+        method: typing.Any,
+        auxiliary_basis: typing.Any,
+        density_fitting_mode: int,
+        device: str,
+        target_accuracy: TargetAccuracy | None,
+        energy_tolerance: float | None,
+        density_tolerance: float | None,
+        intrinsic_df_rccsdt: bool,
+        unrestricted_correlated: bool,
+    ) -> None:
+        """Admit arithmetic, capabilities and guesses without resolving a new model.
+
+        Ordinary calculators and application profiles use the same validation.
+        This construction-only phase allocates no molecular workspace; failed
+        optional arithmetic can therefore retry the immutable resolved model.
+        """
+        self._validate_execution_abi_and_precision(
+            method=method,
+            density_fitting_mode=density_fitting_mode,
+            device=device,
+            energy_tolerance=energy_tolerance,
+            density_tolerance=density_tolerance,
+        )
+        basis_has_ecp = isinstance(self._basis, BasisSet) and any(
+            element.ecp_core_electrons for element in self._basis.elements
+        )
+        fitted_budget, fitted_pbe_auto = self._admit_dft_force_capabilities(
+            basis_has_ecp=basis_has_ecp,
+            density_fitting_mode=density_fitting_mode,
+        )
+        self._admit_second_order_capabilities(
+            basis_has_ecp=basis_has_ecp,
+            density_fitting_mode=density_fitting_mode,
+            device=device,
+            fitted_pbe_auto=fitted_pbe_auto,
+        )
+        self._validate_method_specific_execution_options(
+            auxiliary_basis=auxiliary_basis,
+            density_fitting_mode=density_fitting_mode,
+            device=device,
+            target_accuracy=target_accuracy,
+            intrinsic_df_rccsdt=intrinsic_df_rccsdt,
+            unrestricted_correlated=unrestricted_correlated,
+            fitted_budget=fitted_budget,
+            fitted_pbe_auto=fitted_pbe_auto,
+        )
+        self._configure_initial_guess_capabilities(basis_has_ecp=basis_has_ecp)
 
     def _density_fitted_composite_force_eligible(self) -> bool:
         """Keep DF correction admission separate from fitted electronic forces.
