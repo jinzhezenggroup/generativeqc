@@ -34,6 +34,7 @@ struct RccsdNativeState {
   // Correlation-only MP2 bypasses CC iteration and retains only its demanded VJP.
   cc::DFMP2Result df_mp2;
   bool df_mp2_mode{};
+  std::size_t frozen_core{};
   std::vector<double> eps_o, eps_v;
   generativeqc_correlation_diagnostic diagnostic{};
   CcPerformanceDiagnostic performance{};

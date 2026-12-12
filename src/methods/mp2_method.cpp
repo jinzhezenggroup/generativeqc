@@ -50,7 +50,7 @@ class Mp2Prepared final : public PreparedCalculation,
   Mp2Prepared(Capabilities caps, core::ContextState& context, core::System system,
               std::optional<core::System> auxiliary, scf::ScfOptions options, std::size_t budget,
               std::size_t reference_capacity, double threshold, bool density_fitted,
-              bool fitted_cuda, core::CorrelationConvergence convergence)
+              bool fitted_cuda, core::CorrelationConvergence convergence, std::size_t frozen_core)
       : PreparedCalculation(context.requested_backend, context.device_id),
         caps_(caps),
         context_(context),
@@ -63,6 +63,7 @@ class Mp2Prepared final : public PreparedCalculation,
         convergence_(convergence),
         density_fitted_(density_fitted),
         fitted_cuda_(fitted_cuda),
+        frozen_core_(frozen_core),
         cuda_reference_plan_(options.reference_provider_initialization_owner) {}
   generativeqc_status close_provider_initialization_current(std::string& detail) override {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -442,10 +443,11 @@ class Mp2Prepared final : public PreparedCalculation,
           return density_fitted_
                      ? mp2::density_fitted_energy(ref, *raw_source, correlation_budget, threshold_,
                                                   options_.density_fitting_relative_threshold, 8,
-                                                  fitted_cuda_, context_.device_id)
+                                                  fitted_cuda_, context_.device_id, frozen_core_)
                      : mp2::conventional_energy(ref, *conventional_source,
                                                 correlation_budget - cache.bytes, threshold_, 8,
-                                                cuda, context_.device_id, cache.blocks[0]);
+                                                cuda, context_.device_id, cache.blocks[0],
+                                                frozen_core_);
         };
         auto energy = [&] {
           try {
@@ -516,7 +518,7 @@ class Mp2Prepared final : public PreparedCalculation,
               }};
               auto force = mp2::conventional_force_cuda(
                   ref, *conventional_source, correlation_budget - cache.bytes, threshold_, 1e-10,
-                  response_options, context_.device_id, cache.blocks[0], blocks);
+                  response_options, context_.device_id, cache.blocks[0], blocks, frozen_core_);
               force.planned_endpoint_peak_bytes =
                   posthf::checked_add(force.planned_endpoint_peak_bytes, cache.bytes);
               force.measured_endpoint_peak_bytes = 0;
@@ -535,13 +537,15 @@ class Mp2Prepared final : public PreparedCalculation,
           return density_fitted_
                      ? mp2::density_fitted_force_cpu(
                            ref, *raw_source, correlation_budget, threshold_,
-                           options_.density_fitting_relative_threshold, 1e-10, response_options)
+                           options_.density_fitting_relative_threshold, 1e-10, response_options,
+                           frozen_core_)
                      : (cuda ? mp2::conventional_force_cuda(ref, *conventional_source,
                                                             correlation_budget, threshold_, 1e-10,
-                                                            response_options, context_.device_id)
+                                                            response_options, context_.device_id,
+                                                            {}, {}, frozen_core_)
                              : mp2::conventional_force_cpu(ref, *conventional_source,
                                                            correlation_budget, threshold_, 1e-10,
-                                                           response_options));
+                                                           response_options, {}, {}, frozen_core_));
         });
         result.forces = force_diagnostic->forces;
       }
@@ -635,6 +639,7 @@ class Mp2Prepared final : public PreparedCalculation,
   core::CorrelationConvergence convergence_;
   bool density_fitted_{};
   bool fitted_cuda_{};
+  std::size_t frozen_core_{};
   std::unique_ptr<scf::PreparedFockPlan> cpu_exact_plan_;
   CorrelatedCudaReferencePlan cuda_reference_plan_;
   std::optional<generativeqc_correlation_diagnostic> last_;
@@ -702,6 +707,11 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
                       "unknown floating-point precision mode");
   if (d.precision_mode != GENERATIVEQC_PRECISION_FP64)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "canonical MP2 requires FP64 precision");
+  const auto nocc_full = static_cast<std::size_t>(system.electron_count / 2);
+  const auto frozen_core = static_cast<std::size_t>(d.ccsd_frozen_core);
+  if (frozen_core >= nocc_full)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "MP2 frozen_core must be strictly less than the number of occupied orbitals");
   std::optional<core::System> auxiliary;
   if (density_fitted) {
     if (d.density_fitting_auxiliary_basis != nullptr && auxiliary_basis == nullptr)
@@ -795,8 +805,7 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
   // applying the CPU bound here would make that bounded production route
   // unreachable before its own exact planner can run.
   if (density_fitted && !fitted_cuda &&
-      posthf::ri_mp2_capacity(system, *auxiliary,
-                              static_cast<std::size_t>(system.electron_count / 2)) > budget)
+      posthf::ri_mp2_capacity(system, *auxiliary, nocc_full - frozen_core) > budget)
     throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                       "RI-MP2 reference and correlation exceed numeric memory budget");
   const std::size_t reference_capacity =
@@ -810,7 +819,7 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
                       "RI-MP2 DF reference state exceeds numeric memory budget");
   return std::make_unique<Mp2Prepared>(caps, context, system, std::move(auxiliary), options, budget,
                                        reference_capacity, threshold, density_fitted, fitted_cuda,
-                                       convergence);
+                                       convergence, frozen_core);
 }
 
 }  // namespace

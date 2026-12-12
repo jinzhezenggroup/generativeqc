@@ -44,23 +44,39 @@ std::vector<double> hcore_mo(const hf::PhysicalReference& reference) {
 
 EnergyAdjoint energy_adjoint(const hf::PhysicalReference& reference,
                              const posthf::MOBlockProvider& provider, double denominator_threshold,
-                             bool cuda, int device_id, std::span<const double> cached_ovov = {}) {
+                             bool cuda, int device_id, std::span<const double> cached_ovov = {},
+                             std::size_t frozen_core = 0) {
   const auto no = reference.nocc, n = reference.nbf, nv = n - no;
-  const auto occupied = range(0, no);
+  if (frozen_core >= no)
+    throw std::invalid_argument("MP2 frozen_core must be strictly less than occupied count");
+  const auto no_active = no - frozen_core;
+  const auto active_occupied = range(frozen_core, no);
   const auto virtuals = range(no, n);
-  const auto owned = cached_ovov.empty()
-                         ? provider.get({occupied, virtuals, occupied, virtuals}, cuda, device_id)
-                         : std::vector<double>{};
+  const auto active_size = posthf::checked_mul(square(no_active), square(nv));
+  const auto full_size = posthf::checked_mul(square(no), square(nv));
+  const auto owned = cached_ovov.empty() ? provider.get({active_occupied, virtuals, active_occupied,
+                                                         virtuals},
+                                                        cuda, device_id)
+                                         : std::vector<double>{};
   const auto raw = cached_ovov.empty() ? std::span<const double>(owned) : cached_ovov;
-  if (raw.size() != posthf::checked_mul(square(no), square(nv)))
+  bool active_layout = false;
+  if (raw.size() == active_size) {
+    active_layout = true;
+  } else if (raw.size() != full_size) {
     throw std::invalid_argument("borrowed MP2 OVOV block has the wrong shape");
-  std::vector<double> ordered(posthf::checked_mul(square(no), square(nv)));
-  for (std::size_t i = 0; i < no; ++i)
+  }
+  std::vector<double> ordered(full_size, 0.0);
+  const auto raw_no = active_layout ? no_active : no;
+  for (std::size_t i = frozen_core; i < no; ++i)
     for (std::size_t a = 0; a < nv; ++a)
-      for (std::size_t j = 0; j < no; ++j)
-        for (std::size_t b = 0; b < nv; ++b)
-          ordered[((i * no + j) * nv + a) * nv + b] = raw[((i * nv + a) * no + j) * nv + b];
-  return canonical_energy_adjoint(ordered, reference.orbital_energies, no, denominator_threshold);
+      for (std::size_t j = frozen_core; j < no; ++j)
+        for (std::size_t b = 0; b < nv; ++b) {
+          const auto ri = active_layout ? (i - frozen_core) : i;
+          const auto rj = active_layout ? (j - frozen_core) : j;
+          ordered[((i * no + j) * nv + a) * nv + b] = raw[((ri * nv + a) * raw_no + rj) * nv + b];
+        }
+  return canonical_energy_adjoint(ordered, reference.orbital_energies, no, denominator_threshold,
+                                  frozen_core);
 }
 
 response::LinearResponseProblem response_problem(const hf::PhysicalReference& reference,
@@ -98,13 +114,15 @@ ConventionalForceResult conventional_force_impl(
     const hf::PhysicalReference& reference, const integrals::ElectronInteractionSource& source,
     std::size_t budget_bytes, double denominator_threshold, double same_space_threshold,
     const response::GmresOptions& response_options, bool cuda, int device_id,
-    std::span<const double> ovov, std::span<const posthf::BorrowedMOBlock> blocks) {
+    std::span<const double> ovov, std::span<const posthf::BorrowedMOBlock> blocks,
+    std::size_t frozen_core) {
 #if !GENERATIVEQC_HAS_CUDA
   if (cuda) throw std::runtime_error("CUDA conventional force is unavailable in this build");
 #endif
-  if (!reference.nocc || reference.nocc >= reference.nbf || source.nbf() != reference.nbf ||
-      !budget_bytes || !std::isfinite(denominator_threshold) || denominator_threshold <= 0.0 ||
-      !std::isfinite(same_space_threshold) || same_space_threshold <= 0.0 || device_id < 0)
+  if (!reference.nocc || frozen_core >= reference.nocc || reference.nocc >= reference.nbf ||
+      source.nbf() != reference.nbf || !budget_bytes || !std::isfinite(denominator_threshold) ||
+      denominator_threshold <= 0.0 || !std::isfinite(same_space_threshold) ||
+      same_space_threshold <= 0.0 || device_id < 0)
     throw std::invalid_argument("invalid conventional MP2 force request");
   auto provider = std::make_unique<posthf::NativeBlockProvider>(source, reference, budget_bytes);
   auto problem = response_problem(reference, *provider, cuda, device_id);
@@ -190,7 +208,8 @@ ConventionalForceResult conventional_force_impl(
       reference.nbf, reference.nocc, provider_bytes, plan, maximum_shell, coordinate_count,
       posthf::checked_mul(coordinate_count, sizeof(double)), endpoint_budget, backend_stage_bytes);
   const auto h = hcore_mo(reference);
-  auto adjoint = energy_adjoint(reference, *provider, denominator_threshold, cuda, device_id, ovov);
+  auto adjoint = energy_adjoint(reference, *provider, denominator_threshold, cuda, device_id, ovov,
+                                frozen_core);
   auto orbital = canonical_orbital_rhs_streamed(reference, h, *provider, adjoint,
                                                 same_space_threshold, cuda, device_id);
   std::vector<double> diagonal(dimension);
@@ -232,19 +251,20 @@ ConventionalForceResult conventional_force_cpu(
     const hf::PhysicalReference& reference, const integrals::ElectronInteractionSource& source,
     std::size_t budget_bytes, double denominator_threshold, double same_space_threshold,
     const response::GmresOptions& response_options, std::span<const double> ovov,
-    std::span<const posthf::BorrowedMOBlock> blocks) {
+    std::span<const posthf::BorrowedMOBlock> blocks, std::size_t frozen_core) {
   return conventional_force_impl(reference, source, budget_bytes, denominator_threshold,
-                                 same_space_threshold, response_options, false, 0, ovov, blocks);
+                                 same_space_threshold, response_options, false, 0, ovov, blocks,
+                                 frozen_core);
 }
 
 ConventionalForceResult conventional_force_cuda(
     const hf::PhysicalReference& reference, const integrals::ElectronInteractionSource& source,
     std::size_t budget_bytes, double denominator_threshold, double same_space_threshold,
     const response::GmresOptions& response_options, int device_id, std::span<const double> ovov,
-    std::span<const posthf::BorrowedMOBlock> blocks) {
+    std::span<const posthf::BorrowedMOBlock> blocks, std::size_t frozen_core) {
   return conventional_force_impl(reference, source, budget_bytes, denominator_threshold,
                                  same_space_threshold, response_options, true, device_id, ovov,
-                                 blocks);
+                                 blocks, frozen_core);
 }
 
 ConventionalForceResult reference_force(const hf::PhysicalReference& reference,
@@ -311,12 +331,14 @@ ConventionalForceResult reference_force(const hf::PhysicalReference& reference,
 ConventionalForceResult density_fitted_force_cpu(
     const hf::PhysicalReference& reference, const posthf::RawSource& source,
     std::size_t budget_bytes, double denominator_threshold, double metric_relative_threshold,
-    double same_space_threshold, const response::GmresOptions& response_options) {
-  if (!reference.nocc || reference.nocc >= reference.nbf || source.nbf() != reference.nbf ||
-      !source.naux() || !budget_bytes || !std::isfinite(denominator_threshold) ||
-      denominator_threshold <= 0.0 || !std::isfinite(metric_relative_threshold) ||
-      metric_relative_threshold <= 0.0 || metric_relative_threshold >= 1.0 ||
-      !std::isfinite(same_space_threshold) || same_space_threshold <= 0.0)
+    double same_space_threshold, const response::GmresOptions& response_options,
+    std::size_t frozen_core) {
+  if (!reference.nocc || frozen_core >= reference.nocc || reference.nocc >= reference.nbf ||
+      source.nbf() != reference.nbf || !source.naux() || !budget_bytes ||
+      !std::isfinite(denominator_threshold) || denominator_threshold <= 0.0 ||
+      !std::isfinite(metric_relative_threshold) || metric_relative_threshold <= 0.0 ||
+      metric_relative_threshold >= 1.0 || !std::isfinite(same_space_threshold) ||
+      same_space_threshold <= 0.0)
     throw std::invalid_argument("invalid RI-MP2 force request");
 
   posthf::DensityFittedBlockProvider provider(source, reference, budget_bytes,
@@ -341,7 +363,8 @@ ConventionalForceResult density_fitted_force_cpu(
       endpoint_budget);
 
   const auto h = hcore_mo(reference);
-  auto adjoint = energy_adjoint(reference, provider, denominator_threshold, false, 0);
+  auto adjoint =
+      energy_adjoint(reference, provider, denominator_threshold, false, 0, {}, frozen_core);
   auto orbital = canonical_orbital_rhs_streamed(reference, h, provider, adjoint,
                                                 same_space_threshold, false, 0);
   const auto virtuals = reference.nbf - reference.nocc;

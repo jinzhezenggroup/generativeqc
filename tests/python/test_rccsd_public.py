@@ -151,8 +151,9 @@ def test_public_rccsd_rejects_unsupported_reference_precision_df_and_frozen_core
         calc.singlepoint(atoms, multiplicity=3, properties=("energy",))
     with pytest.raises(ValueError, match=r"precision=.*fp64"):
         Calculator(method="rccsd", precision="auto")
-    with pytest.raises(NotImplementedError, match=r"frozen-core"):
-        Calculator(method="rccsd", ccsd_frozen_core=1)
+    with pytest.raises(ValueError, match=r"ccsd_frozen_core"):
+        Calculator(method="rccsd", ccsd_frozen_core=-1)
+    assert Calculator(method="rccsd", ccsd_frozen_core=1)._ccsd_frozen_core == 1
     with pytest.raises(NotImplementedError, match=r"density fitting"):
         Calculator(method="rccsd", density_fitting="cpu")
 

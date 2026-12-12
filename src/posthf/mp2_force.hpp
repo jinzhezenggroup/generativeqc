@@ -46,7 +46,7 @@ ConventionalForceResult conventional_force_cpu(
     const hf::PhysicalReference& reference, const integrals::ElectronInteractionSource& source,
     std::size_t budget_bytes, double denominator_threshold, double same_space_threshold,
     const response::GmresOptions& response_options, std::span<const double> ovov = {},
-    std::span<const posthf::BorrowedMOBlock> blocks = {});
+    std::span<const posthf::BorrowedMOBlock> blocks = {}, std::size_t frozen_core = 0);
 
 /** Complete conventional canonical RHF-MP2 analytic force on CUDA.
  * The source may borrow the exact RHF device integrals or generate bounded
@@ -56,7 +56,8 @@ ConventionalForceResult conventional_force_cuda(
     const hf::PhysicalReference& reference, const integrals::ElectronInteractionSource& source,
     std::size_t budget_bytes, double denominator_threshold, double same_space_threshold,
     const response::GmresOptions& response_options, int device_id,
-    std::span<const double> ovov = {}, std::span<const posthf::BorrowedMOBlock> blocks = {});
+    std::span<const double> ovov = {}, std::span<const posthf::BorrowedMOBlock> blocks = {},
+    std::size_t frozen_core = 0);
 
 /** Complete CPU RI-MP2 analytic force for the same fitted RHF Hamiltonian.
  *
@@ -67,6 +68,7 @@ ConventionalForceResult conventional_force_cuda(
 ConventionalForceResult density_fitted_force_cpu(
     const hf::PhysicalReference& reference, const posthf::RawSource& source,
     std::size_t budget_bytes, double denominator_threshold, double metric_relative_threshold,
-    double same_space_threshold, const response::GmresOptions& response_options);
+    double same_space_threshold, const response::GmresOptions& response_options,
+    std::size_t frozen_core = 0);
 
 }  // namespace generativeqc::mp2

@@ -836,13 +836,50 @@ static RHFFrameResponseResult rhf_frame_response_cuda_attempt(
   owner.weights(seed, bar_c);
   result.weights_seconds = seconds(phase);
   if (options.relax_orbitals) {
+    // Same-space orbital-rotation stationarity vanishes for all-electron canonical
+    // correlation, but frozen-core correlation breaks invariance between frozen and
+    // active occupied orbitals. Because stationarity[p, q] = (eps_p - eps_q) *
+    // (seed[p, q] + seed[q, p]) and G(bar_Fao) is symmetric in occ-occ, adding
+    // symmetric seed[p, q] = seed[q, p] = -stationarity[p, q] / (2 * (eps_p - eps_q))
+    // eliminates frozen-active stationarity exactly while propagating A[D_oo^rel]
+    // into orbital_rhs and the Pulay/nuclear weights on the re-evaluation pass.
+    const double stationarity_tol = options.convergence.stationarity(kStationarityTolerance);
+    double initial_same_space = 0;
+    for (std::size_t p = 0; p < n; ++p)
+      for (std::size_t q = 0; q < n; ++q)
+        if ((p < o) == (q < o))
+          initial_same_space =
+              std::max(initial_same_space, std::abs(result.stationarity[p * n + q]));
+    if (initial_same_space > stationarity_tol) {
+      bool updated_same_space = false;
+      for (const auto& bounds :
+           {std::pair<std::size_t, std::size_t>{0, o}, std::pair<std::size_t, std::size_t>{o, n}}) {
+        for (std::size_t p = bounds.first; p < bounds.second; ++p) {
+          for (std::size_t q = p + 1; q < bounds.second; ++q) {
+            const double st = result.stationarity[p * n + q];
+            if (std::abs(st) <= stationarity_tol) continue;
+            const double gap = ref.orbital_energies[p] - ref.orbital_energies[q];
+            require(std::abs(gap) > 1e-10,
+                    "RHF same-space source has a nonstationary degenerate subspace");
+            const double value = -st / (2.0 * gap);
+            seed[p * n + q] += value;
+            seed[q * n + p] += value;
+            updated_same_space = true;
+          }
+        }
+      }
+      if (updated_same_space) {
+        phase = Clock::now();
+        owner.weights(seed, bar_c);
+        result.weights_seconds += seconds(phase);
+      }
+    }
     double same_space = 0;
     for (std::size_t p = 0; p < n; ++p)
       for (std::size_t q = 0; q < n; ++q)
         if ((p < o) == (q < o))
           same_space = std::max(same_space, std::abs(result.stationarity[p * n + q]));
-    require(same_space <= options.convergence.stationarity(kStationarityTolerance),
-            "RHF same-space source stationarity failed");
+    require(same_space <= stationarity_tol, "RHF same-space source stationarity failed");
     std::vector<double> diagonal(o * v);
     for (std::size_t i = 0; i < o; ++i)
       for (std::size_t a = 0; a < v; ++a)

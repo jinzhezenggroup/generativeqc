@@ -134,7 +134,8 @@ struct DensityFittedGradientResourcePlan {
 
 EnergyAdjoint canonical_energy_adjoint(std::span<const double> integrals_iajb,
                                        std::span<const double> orbital_energies,
-                                       std::size_t occupied, double denominator_threshold);
+                                       std::size_t occupied, double denominator_threshold,
+                                       std::size_t frozen_core = 0);
 OrbitalRhs canonical_orbital_rhs(std::span<const double> hcore_mo, std::span<const double> eri_mo,
                                  const EnergyAdjoint& adjoint, double same_space_threshold);
 /** Dense small-only oracle with an explicit owned-payload budget. The original
