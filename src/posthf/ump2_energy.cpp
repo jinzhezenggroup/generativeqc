@@ -16,7 +16,8 @@ namespace {
 
 constexpr std::array<std::array<unsigned, 2>, 3> kChannels{{{0, 0}, {1, 1}, {0, 1}}};
 
-double checked_denominators(const core::ElectronicReferenceView& reference, double threshold) {
+double checked_denominators(const core::ElectronicReferenceView& reference, double threshold,
+                            std::size_t frozen_core) {
   if (!std::isfinite(threshold) || threshold <= 0)
     throw std::invalid_argument("UMP2 denominator threshold must be finite and positive");
   double minimum = std::numeric_limits<double>::infinity();
@@ -24,9 +25,13 @@ double checked_denominators(const core::ElectronicReferenceView& reference, doub
   for (const auto [left, right] : kChannels) {
     const auto& a = reference.channels[left];
     const auto& b = reference.channels[right];
-    if (!a.occupied || !b.occupied || a.occupied == n || b.occupied == n) continue;
-    const auto occupied_a = a.orbital_energies.first(a.occupied);
-    const auto occupied_b = b.orbital_energies.first(b.occupied);
+    if (frozen_core > a.occupied || frozen_core > b.occupied)
+      throw std::invalid_argument("UMP2 frozen-core count exceeds occupied spin orbitals");
+    if (a.occupied <= frozen_core || b.occupied <= frozen_core || a.occupied == n ||
+        b.occupied == n)
+      continue;
+    const auto occupied_a = a.orbital_energies.subspan(frozen_core, a.occupied - frozen_core);
+    const auto occupied_b = b.orbital_energies.subspan(frozen_core, b.occupied - frozen_core);
     const auto virtual_a = a.orbital_energies.subspan(a.occupied);
     const auto virtual_b = b.orbital_energies.subspan(b.occupied);
     const double nearest = *std::max_element(occupied_a.begin(), occupied_a.end()) +
@@ -52,11 +57,13 @@ double checked_denominators(const core::ElectronicReferenceView& reference, doub
 
 double validate_unrestricted_energy_input(const hf::UnrestrictedPhysicalReference& owned,
                                           const integrals::ElectronInteractionSource& source,
-                                          double threshold) {
+                                          double threshold, std::size_t frozen_core) {
   const auto reference = owned.electronic_reference();
   core::validate_electronic_reference_shape(reference);
   if (reference.spin_channels != 2 || !std::isfinite(reference.energy))
     throw std::invalid_argument("UMP2 requires a finite validated UHF reference");
+  if (frozen_core > owned.nocc[0] || frozen_core > owned.nocc[1])
+    throw std::invalid_argument("UMP2 frozen-core count exceeds occupied spin orbitals");
   const auto& source_system = source.orbital();
   if (!owned.source_identity || !owned.source_identity->matches(source_system) ||
       owned.source_charge != source_system.charge ||
@@ -69,21 +76,23 @@ double validate_unrestricted_energy_input(const hf::UnrestrictedPhysicalReferenc
       throw std::invalid_argument("nonfinite UMP2 orbital energies");
   }
   // Check every active spin denominator before the first AO source read.
-  return checked_denominators(reference, threshold);
+  return checked_denominators(reference, threshold, frozen_core);
 }
 
 std::size_t unrestricted_cuda_energy_host_capacity(
-    const hf::UnrestrictedPhysicalReference& reference,
-    const posthf::NativeBlockProvider& provider) {
+    const hf::UnrestrictedPhysicalReference& reference, const posthf::NativeBlockProvider& provider,
+    std::size_t frozen_core) {
   const auto basis_count = reference.nbf;
-  if (reference.nocc[0] > basis_count || reference.nocc[1] > basis_count)
-    throw std::invalid_argument("UMP2 occupied count exceeds the orbital frame");
+  if (reference.nocc[0] > basis_count || reference.nocc[1] > basis_count ||
+      frozen_core > reference.nocc[0] || frozen_core > reference.nocc[1])
+    throw std::invalid_argument("UMP2 occupied or frozen-core count exceeds the orbital frame");
   auto peak = provider.batch_bytes({1, 1, 1, 1}, 1, true);
   for (const auto& channel : kChannels) {
     const auto left = channel[0], right = channel[1];
-    const auto occupied_left = reference.nocc[left], occupied_right = reference.nocc[right];
-    const auto virtual_left = basis_count - occupied_left;
-    const auto virtual_right = basis_count - occupied_right;
+    const auto occupied_left = reference.nocc[left] - frozen_core;
+    const auto occupied_right = reference.nocc[right] - frozen_core;
+    const auto virtual_left = basis_count - reference.nocc[left];
+    const auto virtual_right = basis_count - reference.nocc[right];
     if (!occupied_left || !occupied_right || !virtual_left || !virtual_right) continue;
     const std::array<std::size_t, 4> extents{occupied_left, virtual_left, occupied_right,
                                              virtual_right};
@@ -103,9 +112,10 @@ std::size_t unrestricted_cuda_energy_host_capacity(
 UnrestrictedEnergy conventional_unrestricted_energy(
     const hf::UnrestrictedPhysicalReference& owned,
     const integrals::ElectronInteractionSource& source, std::size_t budget, double threshold,
-    bool cuda, int device) {
+    bool cuda, int device, std::size_t frozen_core) {
   UnrestrictedEnergy result;
-  result.minimum_denominator = validate_unrestricted_energy_input(owned, source, threshold);
+  result.minimum_denominator =
+      validate_unrestricted_energy_input(owned, source, threshold, frozen_core);
   const auto reference = owned.electronic_reference();
   if (budget == 0) throw std::length_error("UMP2 numeric memory budget is zero");
   posthf::NativeBlockProvider provider(
@@ -126,15 +136,19 @@ UnrestrictedEnergy conventional_unrestricted_energy(
 
   if (cuda) {
 #if GENERATIVEQC_HAS_CUDA
-    const auto peak = unrestricted_cuda_energy_host_capacity(owned, provider);
+    const auto active_alpha = owned.nocc[0] - frozen_core;
+    const auto active_beta = owned.nocc[1] - frozen_core;
+    if (active_alpha == 0 && active_beta == 0) return result;
+    const auto peak = unrestricted_cuda_energy_host_capacity(owned, provider, frozen_core);
     if (peak >= budget) throw std::length_error("UMP2 CUDA host/provider capacity exceeds budget");
-    auto executor = cc::make_unrestricted_cuda_executor(n, owned.nocc[0], owned.nocc[1], device,
-                                                        budget - peak, false, true);
+    auto executor = cc::make_unrestricted_cuda_executor(n - frozen_core, active_alpha, active_beta,
+                                                        device, budget - peak, false, true);
     result.numeric_capacity_bytes = posthf::checked_add(peak, executor->numeric_capacity_bytes());
     for (unsigned channel = 0; channel < 3; ++channel) {
       const auto [left, right] = kChannels[channel];
-      const auto no_left = owned.nocc[left], no_right = owned.nocc[right], nv_left = n - no_left,
-                 nv_right = n - no_right;
+      const auto no_left = owned.nocc[left] - frozen_core;
+      const auto no_right = owned.nocc[right] - frozen_core;
+      const auto nv_left = n - owned.nocc[left], nv_right = n - owned.nocc[right];
       if (!no_left || !no_right || !nv_left || !nv_right) continue;
       const std::array<std::size_t, 4> extents{no_left, nv_left, no_right, nv_right};
       posthf::SpinMOSlots request;
@@ -142,7 +156,7 @@ UnrestrictedEnergy conventional_unrestricted_energy(
       for (unsigned axis = 0; axis < 4; ++axis) {
         request.slots[axis].resize(extents[axis]);
         std::iota(request.slots[axis].begin(), request.slots[axis].end(),
-                  axis % 2 ? owned.nocc[request.spins[axis]] : 0);
+                  axis % 2 ? owned.nocc[request.spins[axis]] : frozen_core);
       }
       const auto block = provider.get_spin(request, nullptr, true, device);
       cc::UnrestrictedFeeds inputs;
@@ -170,13 +184,13 @@ UnrestrictedEnergy conventional_unrestricted_energy(
                     direct[((first * no_right + second) * nv_left + second_virtual) * nv_right +
                            first_virtual];
       }
-      inputs["ei"].assign(owned.orbital_energies[left].begin(),
-                          owned.orbital_energies[left].begin() + no_left);
-      inputs["ej"].assign(owned.orbital_energies[right].begin(),
-                          owned.orbital_energies[right].begin() + no_right);
-      inputs["ea"].assign(owned.orbital_energies[left].begin() + no_left,
+      inputs["ei"].assign(owned.orbital_energies[left].begin() + frozen_core,
+                          owned.orbital_energies[left].begin() + owned.nocc[left]);
+      inputs["ej"].assign(owned.orbital_energies[right].begin() + frozen_core,
+                          owned.orbital_energies[right].begin() + owned.nocc[right]);
+      inputs["ea"].assign(owned.orbital_energies[left].begin() + owned.nocc[left],
                           owned.orbital_energies[left].end());
-      inputs["eb"].assign(owned.orbital_energies[right].begin() + no_right,
+      inputs["eb"].assign(owned.orbital_energies[right].begin() + owned.nocc[right],
                           owned.orbital_energies[right].end());
       const std::array<std::string, 3> names{"alpha_alpha", "beta_beta", "alpha_beta"};
       result.channels[channel] =
@@ -194,10 +208,12 @@ UnrestrictedEnergy conventional_unrestricted_energy(
     const auto [left, right] = kChannels[channel];
     const auto& a = reference.channels[left];
     const auto& b = reference.channels[right];
-    if (!a.occupied || !b.occupied || a.occupied == n || b.occupied == n) continue;
+    if (a.occupied <= frozen_core || b.occupied <= frozen_core || a.occupied == n ||
+        b.occupied == n)
+      continue;
     const auto program = generated::ump2_cpu_plan(channel);
-    for (std::size_t i = 0; i < a.occupied; ++i)
-      for (std::size_t j = 0; j < b.occupied; ++j)
+    for (std::size_t i = frozen_core; i < a.occupied; ++i)
+      for (std::size_t j = frozen_core; j < b.occupied; ++j)
         for (std::size_t av = a.occupied; av < n; ++av)
           for (std::size_t bv = b.occupied; bv < n; ++bv) {
             const posthf::SpinMOSlots direct_request{
