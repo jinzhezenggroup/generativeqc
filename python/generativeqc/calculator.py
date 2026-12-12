@@ -2678,7 +2678,7 @@ class Calculator(
         from .orbital_stability import normalize_stability_check
 
         resolved_stability = (
-            self._stability_check
+            getattr(self, "_stability_check", None)
             if stability_check is _UNSET
             else normalize_stability_check(stability_check)
         )
