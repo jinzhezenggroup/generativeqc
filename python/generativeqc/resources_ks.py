@@ -14,7 +14,7 @@ import json
 import math
 import os
 import typing
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 
 from generativeqc_compiler.common.resources import (
     MAX_BYTES,
@@ -1540,46 +1540,114 @@ def _standalone_named_ks_options(
     )
 
 
-def ks_resource_request(
-    systems: typing.Any,
-    *,
-    method: typing.Any = "pbe-rks",
-    basis: typing.Any = "sto-3g",
-    backend: typing.Any = "cpu",
-    precision: typing.Any = "fp64",
-    basis_representation: typing.Any = None,
-    charges: typing.Any = None,
-    multiplicities: typing.Any = None,
-    diis_history: typing.Any = 8,
-    max_iterations: typing.Any = 100,
-    energy_tolerance: typing.Any = 1e-10,
-    density_tolerance: typing.Any = 1e-8,
-    screening_tolerance: typing.Any = 1e-12,
-    ks_options: typing.Any = None,
-    device_id: typing.Any = 0,
-    library: typing.Any = None,
-    include_forces: typing.Any = False,
-    cpu_packed_eri_maximum_bytes: int = 0,
-    name: typing.Any = "ks",
-    first_phase: typing.Any = 0,
-    last_phase: typing.Any = 0,
-    _fitted: tuple[typing.Any, int, float] | None = None,
-    _application_precision_budget: typing.Any = None,
-    _cuda_energy_only: bool = False,
-    _allow_native_dense_forces: bool = True,
-    _cpu_df_catalog_program: tuple[bytes, str] | None = None,
-    _cpu_direct_3c_catalog_program: tuple[bytes, str] | None = None,
-    _cpu_df_explicit: bool = False,
-) -> typing.Any:
-    """Resolve one complete KS request for the shared global planner.
+@dataclass(frozen=True)
+class _KsRequestPolicy:
+    """Validated backend, functional, precision, and fitting flags for one KS request."""
 
-    A positive ``cpu_packed_eri_maximum_bytes`` gates the exact retained value
-    arrays for the whole fleet, independently of the composed host budget.
-    This opt-in requires native named full-range CPU execution. Forces need
-    the separate native force inventory and prepared derivative capability.
-    With a selected library, standalone named requests use its authenticated
-    graph and backend grid policy, without creating an execution context.
-    """
+    model: KsOptions
+    library: typing.Any
+    backend: str
+    precision: str
+    include_forces: bool
+    packed_cap: int
+    packed_forces: bool
+    cpu_fitted: bool
+    cpu_fitted_forces: bool
+    cpu_fitted_r2scan3c: bool
+    cpu_direct_r2scan3c: bool
+    cpu_r2scan3c: bool
+    cpu_df_name: bytes | None
+    cpu_fitted_exchange: bool
+    automatic_name: str | None
+    automatic: bool
+    libxc_recipe: bool
+    wb97x_rks: bool
+    wb97x_df: bool
+    automatic_df: bool
+    automatic_cuda: bool
+    rvv10: bool
+    wb97mv: bool
+    range_pbe: bool
+    cuda_nonlocal: bool
+    split_hybrid_energy: bool
+    requires_tau: bool
+    fitted_exchange: bool | None
+    requires_native_fitted_force: bool
+    native_nonlocal_forces: bool
+
+
+@dataclass(frozen=True)
+class _KsRequestItems:
+    """Normalized per-system orbital/auxiliary/grid descriptors and controls."""
+
+    items: list[dict[str, typing.Any]]
+    selected: typing.Any
+    library: typing.Any
+    diis_history: int
+    max_iterations: int
+    requires_first_ao_derivatives: bool
+    incremental_controls: dict[str, typing.Any]
+    incremental_requested: bool
+    automatic_cuda_force_model: bool
+    fitted_budget: int
+    metric_threshold: float
+
+
+@dataclass
+class _KsControlsContext:
+    """Mutable resource-identity controls, exclusions, and force caps for one request."""
+
+    library: typing.Any
+    controls: dict[str, typing.Any]
+    identity: ResourceIdentity
+    exclusions: tuple[str, ...]
+    cpu_forces: bool
+    cuda_force_inventory: bool
+    has_ecp: bool
+    force_device_cap: int
+    force_host_cap: int
+    force_policy_error: str | None
+    variable_ao_cache: bool
+    history_iterations: int
+
+
+@dataclass
+class _KsHostInventoryResult:
+    """Resolved host fleet inventory, optional streamed fallback, and host estimates."""
+
+    host: list[dict[str, typing.Any]]
+    host_phase_peak: int
+    streamed_inventory: typing.Any
+    ao_cache_bytes: int | None
+    estimates: list[ResourceEstimate]
+
+
+@dataclass
+class _KsCudaDeviceResult:
+    """Resolved CUDA device fleet inventory and optional stationary consumer maps."""
+
+    device: list[dict[str, typing.Any]]
+    device_totals: dict[str, int] | None
+    stationary: list[typing.Any]
+    native_stationary: bool
+
+
+def _resolve_ks_request_policy(
+    *,
+    method: typing.Any,
+    backend: typing.Any,
+    precision: typing.Any,
+    ks_options: typing.Any,
+    library: typing.Any,
+    include_forces: typing.Any,
+    cpu_packed_eri_maximum_bytes: int,
+    fitted: tuple[typing.Any, int, float] | None,
+    application_precision_budget: typing.Any,
+    cpu_df_catalog_program: tuple[bytes, str] | None,
+    cpu_direct_3c_catalog_program: tuple[bytes, str] | None,
+    cpu_df_explicit: bool,
+) -> _KsRequestPolicy:
+    """Validate request-level backend/precision/fitting policy and resolve KsOptions."""
     if type(include_forces) is not bool:
         raise TypeError("include_forces must be boolean")
     if backend not in ("cpu", "cuda"):
@@ -1588,14 +1656,14 @@ def ks_resource_request(
     if type(packed_cap) is not int or not 0 <= packed_cap < 2**64:
         raise ValueError("CPU packed ERI capacity must be a nonnegative uint64 integer")
     if packed_cap and (
-        backend != "cpu" or str(precision).lower() != "fp64" or _fitted is not None
+        backend != "cpu" or str(precision).lower() != "fp64" or fitted is not None
     ):
         raise NotImplementedError("packed ERI plans require direct FP64 CPU KS")
     packed_forces = bool(packed_cap and include_forces)
-    if _application_precision_budget is not None:
+    if application_precision_budget is not None:
         from .force_aware_numerics import TargetErrorBudget
 
-        if not isinstance(_application_precision_budget, TargetErrorBudget):
+        if not isinstance(application_precision_budget, TargetErrorBudget):
             raise TypeError(
                 "application precision requires an immutable TargetErrorBudget"
             )
@@ -1616,7 +1684,7 @@ def ks_resource_request(
             and ks_options._resolved_selector == method
             and (
                 backend == "cuda"
-                or _fitted is not None
+                or fitted is not None
                 or ks_options._named_has_nonlocal is not None
             )
         ):
@@ -1636,31 +1704,31 @@ def ks_resource_request(
         )
     from .ks import _automatic_semilocal_name
 
-    cpu_fitted = backend == "cpu" and _fitted is not None
+    cpu_fitted = backend == "cpu" and fitted is not None
     cpu_fitted_forces = cpu_fitted and include_forces
-    if _cpu_df_catalog_program is not None:
+    if cpu_df_catalog_program is not None:
         if (
             not cpu_fitted
-            or not isinstance(_cpu_df_catalog_program, tuple)
-            or len(_cpu_df_catalog_program) != 2
-            or not isinstance(_cpu_df_catalog_program[0], bytes)
-            or not _cpu_df_catalog_program[0]
-            or not _cpu_df_catalog_program[1].isascii()
-            or len(_cpu_df_catalog_program[1]) != 64
+            or not isinstance(cpu_df_catalog_program, tuple)
+            or len(cpu_df_catalog_program) != 2
+            or not isinstance(cpu_df_catalog_program[0], bytes)
+            or not cpu_df_catalog_program[0]
+            or not cpu_df_catalog_program[1].isascii()
+            or len(cpu_df_catalog_program[1]) != 64
             or any(
                 character not in "0123456789abcdef"
-                for character in _cpu_df_catalog_program[1]
+                for character in cpu_df_catalog_program[1]
             )
         ):
             raise ValueError("invalid bound CPU DF catalog program")
-        if _cpu_df_catalog_program[0].decode("ascii") not in (
+        if cpu_df_catalog_program[0].decode("ascii") not in (
             "libxc:r2scan-3c",
             "r2scan-3c-rks",
             "r2scan-3c-uks",
         ):
             raise ValueError("unsupported CPU DF composite catalog selector")
-    cpu_fitted_r2scan3c = _cpu_df_catalog_program is not None
-    cpu_direct_r2scan3c = _cpu_direct_3c_catalog_program is not None
+    cpu_fitted_r2scan3c = cpu_df_catalog_program is not None
+    cpu_direct_r2scan3c = cpu_direct_3c_catalog_program is not None
     cpu_r2scan3c = cpu_fitted_r2scan3c or cpu_direct_r2scan3c
     if cpu_direct_r2scan3c and (backend != "cpu" or cpu_fitted or packed_cap):
         raise ValueError(
@@ -1677,8 +1745,8 @@ def ks_resource_request(
         and libxc_point.plan.method.identifier == "WB97X"
         and model.method_ir.spin == "unpolarized"
     )
-    wb97x_df = wb97x_rks and _fitted is not None
-    automatic_df = backend == "cuda" and automatic and _fitted is not None
+    wb97x_df = wb97x_rks and fitted is not None
+    automatic_df = backend == "cuda" and automatic and fitted is not None
     automatic_cuda = backend == "cuda" and (automatic or libxc_recipe)
     rvv10 = (
         backend == "cuda"
@@ -1694,10 +1762,7 @@ def ks_resource_request(
         model.method_ir
     )
     cuda_nonlocal = rvv10 or wb97mv or (libxc_recipe and model.has_nonlocal_correlation)
-    from ._native_hessian import (
-        canonical_cuda_split_hybrid_domain,
-        has_cuda_r2scan_stationary_domain,
-    )
+    from ._native_hessian import canonical_cuda_split_hybrid_domain
 
     split_hybrid_energy = (
         backend == "cuda"
@@ -1706,8 +1771,8 @@ def ks_resource_request(
         and precision == "fp64"
         and model.xc_schedule == "device_fused"
         and model.grid.partition_iterations == 3
-        and _application_precision_budget is None
-        and (_fitted is None or _fitted[0] is not None)
+        and application_precision_budget is None
+        and (fitted is None or fitted[0] is not None)
         and canonical_cuda_split_hybrid_domain(library, model.method_ir) is not None
     )
     if model.has_separate_nonlocal_grid and not cuda_nonlocal:
@@ -1751,7 +1816,7 @@ def ks_resource_request(
             or precision != "fp64"
             or model.xc_schedule != "device_fused"
             or model.grid.partition_iterations != 3
-            or _application_precision_budget is not None
+            or application_precision_budget is not None
         )
     ):
         raise NotImplementedError(
@@ -1763,17 +1828,12 @@ def ks_resource_request(
             "automatic CUDA KS requires strict-FP64 device-fused execution"
         )
     if libxc_recipe and (
-        _application_precision_budget is not None
-        or model.grid.partition_iterations != 3
+        application_precision_budget is not None or model.grid.partition_iterations != 3
     ):
         raise NotImplementedError(
             "CUDA Libxc recipe capacity requires strict FP64 and order-3 grids"
         )
-    if (
-        libxc_recipe
-        and _fitted is not None
-        and not (wb97x_df and _fitted[0] is not None)
-    ):
+    if libxc_recipe and fitted is not None and not (wb97x_df and fitted[0] is not None):
         raise NotImplementedError(
             "CUDA Libxc recipe fitting requires WB97X RKS with an explicit auxiliary"
         )
@@ -1789,17 +1849,17 @@ def ks_resource_request(
         from ._named_ks import select_cpu_df_energy_program, select_cpu_df_jk_program
 
         if cpu_fitted_r2scan3c:
-            cpu_df_name = _cpu_df_catalog_program[0]
+            cpu_df_name = cpu_df_catalog_program[0]
         elif precision == "fp64":
             cpu_df_name = select_cpu_df_energy_program(library, model.method_ir)
-            if cpu_df_name is None and _cpu_df_explicit:
+            if cpu_df_name is None and cpu_df_explicit:
                 cpu_df_name = select_cpu_df_jk_program(library, model.method_ir)
                 cpu_fitted_exchange = cpu_df_name is not None
         if cpu_df_name is None:
             raise NotImplementedError(
                 "CPU DF KS host resource plans require linked FP64 LDA/PBE DF-J or explicit PBE0 DF-JK energy or forces"
             )
-    elif _fitted is not None:
+    elif fitted is not None:
         requires_native_fitted_force = (
             include_forces and method in _CUDA_FITTED_NATIVE_FORCE_METHODS
         )
@@ -1826,7 +1886,7 @@ def ks_resource_request(
                 or wb97x_df
                 or automatic_df
             )
-            or _application_precision_budget is not None
+            or application_precision_budget is not None
             or (
                 cuda_nonlocal
                 and not _matches_cuda_fitted_provider_catalog(
@@ -1843,7 +1903,7 @@ def ks_resource_request(
     if cuda_nonlocal and (
         precision != "fp64"
         or model.xc_schedule != "device_fused"
-        or _application_precision_budget is not None
+        or application_precision_budget is not None
         or model.grid.partition_iterations != 3
         or (
             model.nonlocal_grid is not None
@@ -1862,6 +1922,63 @@ def ks_resource_request(
         raise NotImplementedError(
             "CUDA nonlocal KS resource planning does not cover forces"
         )
+    return _KsRequestPolicy(
+        model=model,
+        library=library,
+        backend=backend,
+        precision=precision,
+        include_forces=include_forces,
+        packed_cap=packed_cap,
+        packed_forces=packed_forces,
+        cpu_fitted=cpu_fitted,
+        cpu_fitted_forces=cpu_fitted_forces,
+        cpu_fitted_r2scan3c=cpu_fitted_r2scan3c,
+        cpu_direct_r2scan3c=cpu_direct_r2scan3c,
+        cpu_r2scan3c=cpu_r2scan3c,
+        cpu_df_name=cpu_df_name,
+        cpu_fitted_exchange=cpu_fitted_exchange,
+        automatic_name=automatic_name,
+        automatic=automatic,
+        libxc_recipe=libxc_recipe,
+        wb97x_rks=wb97x_rks,
+        wb97x_df=wb97x_df,
+        automatic_df=automatic_df,
+        automatic_cuda=automatic_cuda,
+        rvv10=rvv10,
+        wb97mv=wb97mv,
+        range_pbe=range_pbe,
+        cuda_nonlocal=cuda_nonlocal,
+        split_hybrid_energy=split_hybrid_energy,
+        requires_tau=requires_tau,
+        fitted_exchange=fitted_exchange,
+        requires_native_fitted_force=requires_native_fitted_force,
+        native_nonlocal_forces=native_nonlocal_forces,
+    )
+
+
+def _build_ks_request_items(
+    systems: typing.Any,
+    *,
+    policy: _KsRequestPolicy,
+    basis: typing.Any,
+    basis_representation: typing.Any,
+    charges: typing.Any,
+    multiplicities: typing.Any,
+    diis_history: typing.Any,
+    max_iterations: typing.Any,
+    energy_tolerance: typing.Any,
+    density_tolerance: typing.Any,
+    screening_tolerance: typing.Any,
+    device_id: typing.Any,
+    fitted: tuple[typing.Any, int, float] | None,
+) -> _KsRequestItems:
+    """Validate batch inputs and construct per-system orbital/auxiliary/grid descriptors."""
+    from ._basis_builtin import resolve_record_if_selected
+    from ._native_hessian import has_cuda_r2scan_stationary_domain
+
+    model = policy.model
+    library = policy.library
+    backend = policy.backend
     incremental_controls = _incremental_direct_jk_controls()
     incremental_requested = any(incremental_controls.values())
     systems = tuple(tuple(Atom.from_value(a) for a in atoms) for atoms in systems)
@@ -1885,7 +2002,7 @@ def ks_resource_request(
         if not math.isfinite(value) or value <= 0:
             raise ValueError("KS numerical tolerances must be positive finite")
     automatic_cuda_force_model = False
-    if automatic_cuda:
+    if policy.automatic_cuda:
         if library is None:
             from . import _native
 
@@ -1893,25 +2010,32 @@ def ks_resource_request(
         automatic_cuda_force_model = native_cuda_stationary_model_available(
             library,
             model,
-            precision=precision,
+            precision=policy.precision,
             max_iterations=max_iterations,
             diis_history=diis_history,
             energy_tolerance=energy_tolerance,
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
-            fitted=(_fitted[1], _fitted[2]) if (wb97x_df or automatic_df) else None,
+            fitted=(fitted[1], fitted[2])
+            if (policy.wb97x_df or policy.automatic_df)
+            else None,
         )
-        if libxc_recipe and include_forces and not automatic_cuda_force_model:
+        if (
+            policy.libxc_recipe
+            and policy.include_forces
+            and not automatic_cuda_force_model
+        ):
             raise NotImplementedError(
                 "CUDA KS forces require a linked stationary binding"
             )
-    from ._basis_builtin import resolve_record_if_selected
-
     selected = resolve_record_if_selected(library, basis, basis_representation)
     if selected is None:
         selected = _snapshot_basis(basis, basis_representation)
-    if _fitted is not None:
-        auxiliary_basis, fitted_budget, metric_threshold = _fitted
+    auxiliary_basis = None
+    fitted_budget = 0
+    metric_threshold = 0.0
+    if fitted is not None:
+        auxiliary_basis, fitted_budget, metric_threshold = fitted
         checked_bytes(fitted_budget, "DF native memory budget")
         if auxiliary_basis is not None and len(systems) != 1:
             raise NotImplementedError(
@@ -1921,7 +2045,7 @@ def ks_resource_request(
     # as GGA; tau and its point differential are fixed-size stack values.
     requires_first_ao_derivatives = bool(model.ao_order)
     unrestricted = model.method_ir.spin == "polarized"
-    items = []
+    items: list[dict[str, typing.Any]] = []
     for atoms, charge, multiplicity in zip(
         systems, charges, multiplicities, strict=True
     ):
@@ -1953,7 +2077,7 @@ def ks_resource_request(
             or max(electrons.nalpha, electrons.nbeta) > orbital["nbf"]
         ):
             raise ValueError("KS spin populations do not fit the AO space")
-        if packed_cap and (
+        if policy.packed_cap and (
             orbital["representation"] != "spherical" or orbital["maximum_angular"] > 3
         ):
             raise ValueError(
@@ -1977,8 +2101,12 @@ def ks_resource_request(
                 "grid_points": model.grid.point_count(a.atomic_number for a in atoms),
             }
         )
-        if _fitted is not None:
-            if range_pbe and orbital.get("ecp_terms") and auxiliary_basis is None:
+        if fitted is not None:
+            if (
+                policy.range_pbe
+                and orbital.get("ecp_terms")
+                and auxiliary_basis is None
+            ):
                 raise NotImplementedError(
                     "CUDA range-PBE ECP density fitting requires an explicit "
                     "ECP-free auxiliary basis"
@@ -1998,9 +2126,9 @@ def ks_resource_request(
                     library=library,
                     operator="df_three_center",
                     consumer=None
-                    if cpu_fitted
+                    if policy.cpu_fitted
                     else "wb97mv_df_values"
-                    if wb97mv
+                    if policy.wb97mv
                     else "scf_df",
                 )
             )
@@ -2011,11 +2139,19 @@ def ks_resource_request(
                 raise NotImplementedError(
                     "a fitted KS auxiliary basis must not carry ECPs"
                 )
-            if cpu_fitted and orbital.get("ecp_terms") and auxiliary_basis is None:
+            if (
+                policy.cpu_fitted
+                and orbital.get("ecp_terms")
+                and auxiliary_basis is None
+            ):
                 raise NotImplementedError(
                     "CPU DF KS ECP plans require an explicit auxiliary"
                 )
-            if not cpu_fitted and include_forces and orbital.get("ecp_terms"):
+            if (
+                not policy.cpu_fitted
+                and policy.include_forces
+                and orbital.get("ecp_terms")
+            ):
                 raise NotImplementedError(
                     "fitted KS ECP resource planning does not cover forces"
                 )
@@ -2023,16 +2159,16 @@ def ks_resource_request(
             # checks second-order closure independently of this SCF envelope.
             orbital_limit, auxiliary_limit = (
                 (3, 3)
-                if cpu_fitted
+                if policy.cpu_fitted
                 else (3, 4)
-                if automatic_df
+                if policy.automatic_df
                 else (2, 4)
-                if wb97x_df
+                if policy.wb97x_df
                 else (1, 1)
-                if include_forces
+                if policy.include_forces
                 else (3, 4)
             )
-            if wb97x_df and (
+            if policy.wb97x_df and (
                 orbital["representation"] != "spherical"
                 or auxiliary["representation"] != "spherical"
                 or orbital.get("ecp_terms")
@@ -2051,7 +2187,7 @@ def ks_resource_request(
                 )
             items[-1]["auxiliary"] = auxiliary
         if (
-            rvv10
+            policy.rvv10
             and (orbital.get("ecp_terms") or any(orbital.get("ecp_core_electrons", ())))
             and (
                 library is None
@@ -2063,11 +2199,11 @@ def ks_resource_request(
                 "r2SCAN+rVV10 ECP planning requires linked variational CUDA "
                 "and orbital shells through f"
             )
-        if split_hybrid_energy and (
+        if policy.split_hybrid_energy and (
             orbital.get("ecp_terms") or any(orbital.get("ecp_core_electrons", ()))
         ):
             spaces = [(orbital, 3)]
-            if _fitted is not None:
+            if fitted is not None:
                 spaces.append((items[-1]["auxiliary"], 4))
             if any(
                 space["maximum_angular"]
@@ -2078,7 +2214,7 @@ def ks_resource_request(
                     "split-hybrid ECP planning requires orbital shells through f and "
                     "auxiliary shells through g (spherical for d and higher)"
                 )
-        if cuda_nonlocal:
+        if policy.cuda_nonlocal:
             row = items[-1]
             nonlocal_grid = (
                 model.nonlocal_grid if model.has_separate_nonlocal_grid else model.grid
@@ -2101,30 +2237,67 @@ def ks_resource_request(
                     + 512 * (atom_count + orbital["shells"] + orbital["primitives"])
                     + 64 * orbital.get("ecp_terms", 0)
                 )
+    return _KsRequestItems(
+        items=items,
+        selected=selected,
+        library=library,
+        diis_history=diis_history,
+        max_iterations=max_iterations,
+        requires_first_ao_derivatives=requires_first_ao_derivatives,
+        incremental_controls=incremental_controls,
+        incremental_requested=incremental_requested,
+        automatic_cuda_force_model=automatic_cuda_force_model,
+        fitted_budget=fitted_budget,
+        metric_threshold=metric_threshold,
+    )
+
+
+def _build_ks_controls_and_identity(
+    *,
+    policy: _KsRequestPolicy,
+    item_ctx: _KsRequestItems,
+    method: typing.Any,
+    device_id: typing.Any,
+    energy_tolerance: typing.Any,
+    density_tolerance: typing.Any,
+    screening_tolerance: typing.Any,
+    fitted: tuple[typing.Any, int, float] | None,
+    application_precision_budget: typing.Any,
+    cuda_energy_only: bool,
+    cpu_df_catalog_program: tuple[bytes, str] | None,
+    cpu_direct_3c_catalog_program: tuple[bytes, str] | None,
+) -> _KsControlsContext:
+    """Assemble schedule controls, force retention caps, ResourceIdentity, and exclusions."""
+    model = policy.model
+    library = item_ctx.library
+    backend = policy.backend
+    items = item_ctx.items
     # Preserve conservative s/p/d ECP force capacity, including all-electron
     # fragments of an ECP catalog. Only active shells determine this capacity:
     # an unused higher-angular element must not erase the force reservation.
     # This is not the narrower compatibility consumer's admission predicate.
     cpu_forces = (
         backend == "cpu"
-        and not cpu_fitted
+        and not policy.cpu_fitted
         and (
-            include_forces
+            policy.include_forces
             or (
-                not packed_cap
-                and isinstance(selected, BasisSet)
-                and any(element.ecp_core_electrons for element in selected.elements)
+                not policy.packed_cap
+                and isinstance(item_ctx.selected, BasisSet)
+                and any(
+                    element.ecp_core_electrons for element in item_ctx.selected.elements
+                )
                 and all(item["orbital"]["maximum_angular"] <= 2 for item in items)
             )
         )
     )
     cuda_force_inventory = (
         backend == "cuda"
-        and not cuda_nonlocal
-        and not range_pbe
+        and not policy.cuda_nonlocal
+        and not policy.range_pbe
         and (
-            include_forces
-            or (not automatic_cuda and _fitted is None and not _cuda_energy_only)
+            policy.include_forces
+            or (not policy.automatic_cuda and fitted is None and not cuda_energy_only)
         )
     )
     # Graph receipts canonicalize component order and may label the same
@@ -2134,15 +2307,15 @@ def ks_resource_request(
     options_identity["functional"] = SemilocalXCPrimitive(
         model.functional
     ).semantic_payload()["functional"]
-    controls = {
-        "diis_history": diis_history,
-        "max_iterations": max_iterations,
+    controls: dict[str, typing.Any] = {
+        "diis_history": item_ctx.diis_history,
+        "max_iterations": item_ctx.max_iterations,
         "energy_tolerance": energy_tolerance,
         "density_tolerance": density_tolerance,
         "screening_tolerance": screening_tolerance,
         "ks_options": options_identity,
         "outputs": "energy+forces"
-        if cuda_force_inventory or cpu_forces or native_nonlocal_forces
+        if cuda_force_inventory or cpu_forces or policy.native_nonlocal_forces
         else "energy",
         "inventory_version": 1,
         "schedule": "ordinary-stream-round-robin"
@@ -2150,7 +2323,7 @@ def ks_resource_request(
         else "serialized-native",
     }
     has_ecp = any(item["orbital"].get("ecp_terms") for item in items)
-    if native_nonlocal_forces and (
+    if policy.native_nonlocal_forces and (
         has_ecp
         or any(any(item["orbital"].get("ecp_core_electrons", ())) for item in items)
     ):
@@ -2158,13 +2331,13 @@ def ks_resource_request(
             "budgeted CUDA nonlocal forces require an all-electron basis"
         )
     if (
-        libxc_recipe
-        and include_forces
+        policy.libxc_recipe
+        and policy.include_forces
         and any(
             item["orbital"]["maximum_angular"]
             > (
                 2
-                if wb97x_rks and item["orbital"]["representation"] == "spherical"
+                if policy.wb97x_rks and item["orbital"]["representation"] == "spherical"
                 else 1
             )
             or any(item["orbital"].get("ecp_core_electrons", ()))
@@ -2185,8 +2358,8 @@ def ks_resource_request(
     force_policy_error = None
     if (
         cuda_force_inventory
-        and not incremental_requested
-        and (not automatic_cuda or automatic_cuda_force_model)
+        and not item_ctx.incremental_requested
+        and (not policy.automatic_cuda or item_ctx.automatic_cuda_force_model)
     ):
         from . import _native
 
@@ -2196,7 +2369,7 @@ def ks_resource_request(
             for item in items:
                 device, host = ordinary_cuda_force_limits(
                     item["atoms"],
-                    density_fitted=_fitted is not None,
+                    density_fitted=fitted is not None,
                     hamiltonian="scalar-semilocal-ecp"
                     if item["orbital"].get("ecp_terms")
                     else "all-electron",
@@ -2210,23 +2383,24 @@ def ks_resource_request(
         controls["ecp_host_inventory"] = _ecp_inventory_owner(
             library, cuda=backend == "cuda"
         )
-    if _application_precision_budget is not None:
-        controls["application_precision_budget"] = asdict(_application_precision_budget)
+    if application_precision_budget is not None:
+        controls["application_precision_budget"] = asdict(application_precision_budget)
+    variable_ao_cache = False
     if backend == "cpu":
         has_fleet_v2 = (
             getattr(library, "generativeqc_resource_ks_cpu_fleet_v2", None) is not None
         )
-        cpu_meta_gga = requires_tau and not cpu_r2scan3c
+        cpu_meta_gga = policy.requires_tau and not policy.cpu_r2scan3c
         variable_ao_cache = (
-            cpu_r2scan3c
+            policy.cpu_r2scan3c
             or (cpu_meta_gga and has_fleet_v2)
             or (
-                requires_first_ao_derivatives
+                item_ctx.requires_first_ao_derivatives
                 and any(item["spins"] == 1 for item in items)
                 and has_fleet_v2
             )
         )
-        if cpu_r2scan3c:
+        if policy.cpu_r2scan3c:
             controls["ao_grid_cache_policy"] = "disabled-native-cpu-r2scan3c-v1"
             controls["ao_grid_cache_cap"] = 0
         elif cpu_meta_gga and (library is None or has_fleet_v2):
@@ -2247,47 +2421,45 @@ def ks_resource_request(
             else "unavailable"
         )
         controls.update(host_inventory=cpu_inventory, fleet_inventory=cpu_inventory)
-        if cpu_direct_r2scan3c:
-            selector, manifest = _cpu_direct_3c_catalog_program
+        if policy.cpu_direct_r2scan3c:
+            selector, manifest = cpu_direct_3c_catalog_program
             controls.update(
                 cpu_direct_3c_named_program=selector.decode("ascii"),
                 cpu_direct_3c_catalog_manifest_identity=manifest,
             )
-        if cpu_df_name is not None:
+        if policy.cpu_df_name is not None:
             inventory_name = (
                 (
                     "native-cpu-df-r2scan3c-force-v1"
-                    if cpu_fitted_forces
+                    if policy.cpu_fitted_forces
                     else "native-cpu-df-r2scan3c-v1"
                 )
-                if cpu_fitted_r2scan3c
+                if policy.cpu_fitted_r2scan3c
                 else (
                     "native-cpu-df-jk-force-v1"
-                    if cpu_fitted_forces
+                    if policy.cpu_fitted_forces
                     else "native-cpu-df-jk-v1"
                 )
-                if cpu_fitted_exchange
+                if policy.cpu_fitted_exchange
                 else "native-cpu-df-force-v1"
-                if cpu_fitted_forces
+                if policy.cpu_fitted_forces
                 else "native-cpu-df-v1"
             )
             controls.update(
                 host_inventory=inventory_name,
                 fleet_inventory=inventory_name,
-                cpu_df_named_program=cpu_df_name.decode("ascii"),
+                cpu_df_named_program=policy.cpu_df_name.decode("ascii"),
             )
-            if cpu_fitted_r2scan3c:
-                controls["cpu_df_catalog_manifest_identity"] = _cpu_df_catalog_program[
-                    1
-                ]
-        if packed_cap:
+            if policy.cpu_fitted_r2scan3c:
+                controls["cpu_df_catalog_manifest_identity"] = cpu_df_catalog_program[1]
+        if policy.packed_cap:
             inventory_name = (
                 "native-cpu-packed-force-v1"
-                if packed_forces
+                if policy.packed_forces
                 else "native-cpu-packed-v1"
             )
             controls.update(
-                cpu_packed_eri_maximum_bytes=packed_cap,
+                cpu_packed_eri_maximum_bytes=policy.packed_cap,
                 host_inventory=inventory_name,
                 fleet_inventory=inventory_name,
             )
@@ -2304,35 +2476,39 @@ def ks_resource_request(
                 "GENERATIVEQC_EXPERIMENT_DDDD_FORCE_CLASS_MAJOR"
             ),
         )
-    if incremental_requested:
-        controls["incremental_direct_jk"] = incremental_controls
-    if _fitted is not None:
+    if item_ctx.incremental_requested:
+        controls["incremental_direct_jk"] = item_ctx.incremental_controls
+    if fitted is not None:
         controls["fitted_fock"] = {
-            "budget_bytes": fitted_budget,
-            "metric_threshold": metric_threshold,
+            "budget_bytes": item_ctx.fitted_budget,
+            "metric_threshold": item_ctx.metric_threshold,
             "value_storage": os.environ.get("GENERATIVEQC_DF_VALUE_STORAGE", "auto"),
         }
     # AUTO runs two separately bounded nonlinear stages. Reserve the native
     # owner and exported history for both stages plus strict closure corrections.
-    history_iterations = max_iterations
-    if precision == "auto":
-        history_iterations = checked_bytes(2 * max_iterations + 4, "KS mixed history")
+    history_iterations = item_ctx.max_iterations
+    if policy.precision == "auto":
+        history_iterations = checked_bytes(
+            2 * item_ctx.max_iterations + 4, "KS mixed history"
+        )
         controls["history_iterations"] = history_iterations
-    elif automatic_cuda:
+    elif policy.automatic_cuda:
         # Automatic RKS/UKS share a bounded physical F[D] closure after DIIS.
-        history_iterations = checked_bytes(max_iterations + 4, "KS automatic history")
+        history_iterations = checked_bytes(
+            item_ctx.max_iterations + 4, "KS automatic history"
+        )
         controls["history_iterations"] = history_iterations
     identity = ResourceIdentity(
         method,
-        "native-ks-direct-v1" if _fitted is None else "native-ks-fitted-v1",
+        "native-ks-direct-v1" if fitted is None else "native-ks-fitted-v1",
         backend,
-        precision,
+        policy.precision,
         json.dumps({"items": items}),
         ("energy", "forces")
         if cuda_force_inventory
         or cpu_forces
-        or cpu_fitted_forces
-        or native_nonlocal_forces
+        or policy.cpu_fitted_forces
+        or policy.native_nonlocal_forces
         else ("energy",),
         json.dumps(controls, sort_keys=True),
     )
@@ -2344,64 +2520,65 @@ def ks_resource_request(
         exclusions += (
             "CUDA driver/context/modules, compiler-managed stacks and pool/page retention",
         )
-    if force_policy_error is not None:
-        return ResourceRequest(
-            name, identity, (), exclusions, unsupported_reason=force_policy_error
-        )
-    if incremental_requested:
-        # Inventory v1 has no incremental-mode input. Its ordinary device
-        # layout and strict host-history bound omit the anchor/delta buffers
-        # and final-closure records. Fail before querying/loading a library;
-        # never admit that experimental owner under an ordinary resource plan.
-        return ResourceRequest(
-            name,
-            identity,
-            (),
-            exclusions,
-            unsupported_reason=(
-                "KS resource planning does not support experimental incremental "
-                "Direct-J/K storage and closure history; unset "
-                "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK and "
-                "GENERATIVEQC_PBE0_INCREMENTAL_DIRECT_JK or set both to 0/off"
-            ),
-        )
-    if backend == "cuda" and library is None:
-        from . import _native
+    return _KsControlsContext(
+        library=library,
+        controls=controls,
+        identity=identity,
+        exclusions=exclusions,
+        cpu_forces=cpu_forces,
+        cuda_force_inventory=cuda_force_inventory,
+        has_ecp=has_ecp,
+        force_device_cap=force_device_cap,
+        force_host_cap=force_host_cap,
+        force_policy_error=force_policy_error,
+        variable_ao_cache=variable_ao_cache,
+        history_iterations=history_iterations,
+    )
 
-        try:
-            library = _native.load_library(device="cpu")
-        except (NotImplementedError, RuntimeError, OSError) as error:
-            return ResourceRequest(
-                name, identity, (), exclusions, unsupported_reason=str(error)
-            )
-        if has_ecp:
-            controls["ecp_host_inventory"] = _ecp_inventory_owner(library, cuda=True)
+
+def _resolve_ks_host_inventory(
+    *,
+    name: typing.Any,
+    policy: _KsRequestPolicy,
+    item_ctx: _KsRequestItems,
+    ctrl_ctx: _KsControlsContext,
+    first_phase: typing.Any,
+    last_phase: typing.Any,
+    allow_native_dense_forces: bool,
+) -> _KsHostInventoryResult | ResourceRequest:
+    """Resolve host fleet capacity (native or portable) and host ResourceEstimates."""
+    backend = policy.backend
+    library = ctrl_ctx.library
+    items = item_ctx.items
+    model = policy.model
     try:
         dense_forces = False
         native_inventory = None
         streamed_inventory = None
         ao_cache_bytes = None
-        variable_ao_cache = backend == "cpu" and variable_ao_cache
+        variable_ao_cache = backend == "cpu" and ctrl_ctx.variable_ao_cache
 
         def quote_host(*, dense: bool) -> typing.Any:
             nonlocal streamed_inventory, ao_cache_bytes
             arguments = {
                 "backend": backend,
                 "workspace_floor": CPU_FORCE_HOST_CAP
-                if cpu_forces and not packed_forces and not dense
+                if ctrl_ctx.cpu_forces and not policy.packed_forces and not dense
                 else 0,
-                "retained_allowance": (SNAPSHOT_GRID_CACHE_BYTES + force_host_cap)
+                "retained_allowance": (
+                    SNAPSHOT_GRID_CACHE_BYTES + ctrl_ctx.force_host_cap
+                )
                 if backend == "cuda"
                 else 0,
-                "packed_cap": packed_cap,
-                "packed_forces": packed_forces,
+                "packed_cap": policy.packed_cap,
+                "packed_forces": policy.packed_forces,
                 "dense_forces": dense,
-                "cpu_fitted": cpu_fitted,
-                "cpu_fitted_forces": cpu_fitted_forces,
-                "cpu_fitted_exchange": cpu_fitted_exchange,
-                "diis_history": diis_history,
-                "max_iterations": history_iterations,
-                "requires_first_ao_derivatives": requires_first_ao_derivatives,
+                "cpu_fitted": policy.cpu_fitted,
+                "cpu_fitted_forces": policy.cpu_fitted_forces,
+                "cpu_fitted_exchange": policy.cpu_fitted_exchange,
+                "diis_history": item_ctx.diis_history,
+                "max_iterations": ctrl_ctx.history_iterations,
+                "requires_first_ao_derivatives": item_ctx.requires_first_ao_derivatives,
                 "model": model,
             }
             if not variable_ao_cache:
@@ -2411,7 +2588,7 @@ def ks_resource_request(
             )
             if streamed_inventory is None:
                 return None
-            if cpu_r2scan3c or (backend == "cpu" and requires_tau):
+            if policy.cpu_r2scan3c or (backend == "cpu" and policy.requires_tau):
                 return streamed_inventory
             _, retained, workspace = streamed_inventory
             # The serialized cache must fit alongside the complete mandatory
@@ -2433,20 +2610,20 @@ def ks_resource_request(
                 library, items, ao_cache_bytes=ao_cache_bytes, **arguments
             )
 
-        if cpu_direct_r2scan3c:
-            native_inventory = quote_host(dense=include_forces)
+        if policy.cpu_direct_r2scan3c:
+            native_inventory = quote_host(dense=policy.include_forces)
             if native_inventory is None:
                 raise _MissingCpuKsInventory(
                     "bound CPU Direct 3c requires a native fleet inventory"
                 )
-            dense_forces = include_forces
+            dense_forces = policy.include_forces
         elif (
             backend == "cpu"
-            and cpu_forces
-            and not packed_cap
-            and _allow_native_dense_forces
+            and ctrl_ctx.cpu_forces
+            and not policy.packed_cap
+            and allow_native_dense_forces
             and hasattr(library, _CPU_FORCE_FLEET_SYMBOL)
-            and not automatic
+            and not policy.automatic
             and not model.has_range_exchange
             and not model.has_nonlocal_correlation
             and all(item["orbital"]["maximum_angular"] <= 3 for item in items)
@@ -2460,29 +2637,38 @@ def ks_resource_request(
                 native_inventory = quote_host(dense=True)
                 dense_forces = native_inventory is not None
         if dense_forces:
-            controls.update(
+            ctrl_ctx.controls.update(
                 host_inventory="native-cpu-force-v1",
                 fleet_inventory="native-cpu-force-v1",
             )
-            identity = replace(identity, schedule=json.dumps(controls, sort_keys=True))
-        elif not cpu_direct_r2scan3c:
+            ctrl_ctx.identity = replace(
+                ctrl_ctx.identity,
+                schedule=json.dumps(ctrl_ctx.controls, sort_keys=True),
+            )
+        elif not policy.cpu_direct_r2scan3c:
             native_inventory = quote_host(dense=False)
     except _PackedEriCapacityExceeded as error:
         return ResourceRequest(
-            name, identity, (), exclusions, infeasible_reason=str(error)
+            name,
+            ctrl_ctx.identity,
+            (),
+            ctrl_ctx.exclusions,
+            infeasible_reason=str(error),
         )
-    except _MissingCpuKsInventory as error:
+    except (_MissingCpuKsInventory, _MissingCudaKsInventory) as error:
         return ResourceRequest(
-            name, identity, (), exclusions, unsupported_reason=str(error)
-        )
-    except _MissingCudaKsInventory as error:
-        return ResourceRequest(
-            name, identity, (), exclusions, unsupported_reason=str(error)
+            name,
+            ctrl_ctx.identity,
+            (),
+            ctrl_ctx.exclusions,
+            unsupported_reason=str(error),
         )
     if native_inventory is not None:
         host, totals, host_phase_peak = native_inventory
         if backend == "cuda":
-            controls["cuda_host_fleet_composition"] = "native-declared-capacity"
+            ctrl_ctx.controls["cuda_host_fleet_composition"] = (
+                "native-declared-capacity"
+            )
     else:
         if backend == "cuda" and library is not None:
             raise _MissingCudaKsInventory(
@@ -2491,9 +2677,9 @@ def ks_resource_request(
         host = [
             _item_host_inventory(
                 item,
-                diis_history=diis_history,
-                max_iterations=history_iterations,
-                requires_first_ao_derivatives=requires_first_ao_derivatives,
+                diis_history=item_ctx.diis_history,
+                max_iterations=ctrl_ctx.history_iterations,
+                requires_first_ao_derivatives=item_ctx.requires_first_ao_derivatives,
                 backend=backend,
                 model=model,
                 library=library,
@@ -2508,9 +2694,9 @@ def ks_resource_request(
             max(inventory["setup_workspace"], inventory["scf_workspace"])
             for inventory in host
         )
-        if cpu_forces:
+        if ctrl_ctx.cpu_forces:
             host_phase_peak = max(host_phase_peak, CPU_FORCE_HOST_CAP)
-    estimates = []
+    estimates: list[ResourceEstimate] = []
     for key in _CPU_HOST_PERSISTENT_KEYS:
         estimates.append(
             ResourceEstimate(
@@ -2526,12 +2712,12 @@ def ks_resource_request(
     # retained across calls and overlaps the next setup/SCF replay; reserve it
     # separately rather than treating serialized execution as retired storage.
     # Keep the established diagnostic labels; kind records allocation lifetime.
-    if packed_forces or dense_forces:
-        exclusions += (
+    if policy.packed_forces or dense_forces:
+        ctrl_ctx.exclusions += (
             "native integral recurrence temporaries and BLAS/runtime internals",
         )
-    elif cpu_forces:
-        exclusions += (
+    elif ctrl_ctx.cpu_forces:
+        ctrl_ctx.exclusions += (
             "force JIT/compiler processes, loaded code, BLAS/runtime internal storage",
         )
     if backend == "cuda":
@@ -2550,7 +2736,7 @@ def ks_resource_request(
         estimates.append(
             ResourceEstimate(
                 "serialized generated KS force host staging cap",
-                force_host_cap,
+                ctrl_ctx.force_host_cap,
                 "pageable",
                 first_phase,
                 last_phase,
@@ -2566,8 +2752,41 @@ def ks_resource_request(
             last_phase,
         )
     )
-    device = []
+    return _KsHostInventoryResult(
+        host=host,
+        host_phase_peak=host_phase_peak,
+        streamed_inventory=streamed_inventory,
+        ao_cache_bytes=ao_cache_bytes,
+        estimates=estimates,
+    )
+
+
+def _resolve_ks_cuda_device_inventory(
+    *,
+    name: typing.Any,
+    method: typing.Any,
+    policy: _KsRequestPolicy,
+    item_ctx: _KsRequestItems,
+    ctrl_ctx: _KsControlsContext,
+    estimates: list[ResourceEstimate],
+    device_id: typing.Any,
+    energy_tolerance: typing.Any,
+    density_tolerance: typing.Any,
+    screening_tolerance: typing.Any,
+    first_phase: typing.Any,
+    last_phase: typing.Any,
+    fitted: tuple[typing.Any, int, float] | None,
+    application_precision_budget: typing.Any,
+    cuda_energy_only: bool,
+) -> _KsCudaDeviceResult | ResourceRequest:
+    """Verify native ABI versions and compose CUDA Fock, stationary, and device inventories."""
+    library = ctrl_ctx.library
+    backend = policy.backend
+    model = policy.model
+    items = item_ctx.items
+    device: list[dict[str, typing.Any]] = []
     device_totals = None
+    stationary: list[typing.Any] = []
     native_stationary = False
     try:
         if library is not None:
@@ -2588,7 +2807,7 @@ def ks_resource_request(
                     "native library does not implement KS allocation inventory v1"
                 )
         if backend == "cuda":
-            if _application_precision_budget is not None:
+            if application_precision_budget is not None:
                 transport = getattr(
                     library, "generativeqc_application_precision_version_v2", None
                 )
@@ -2601,22 +2820,22 @@ def ks_resource_request(
             from .ks import cuda_semilocal_stationary_second_order_eligible
 
             direct_hybrid_energy = (
-                _cuda_energy_only
-                and _fitted is None
-                and not include_forces
-                and precision == "fp64"
+                cuda_energy_only
+                and fitted is None
+                and not policy.include_forces
+                and policy.precision == "fp64"
                 and model.xc_schedule == "device_fused"
-                and _application_precision_budget is None
+                and application_precision_budget is None
                 and bool(model.coefficients[2])
                 and (
-                    split_hybrid_energy
+                    policy.split_hybrid_energy
                     or cuda_semilocal_stationary_second_order_eligible(model.method_ir)
                 )
             )
             fock = None
             direct_semilocal_host_fock = (
-                (include_forces or _cuda_energy_only)
-                and _fitted is None
+                (policy.include_forces or cuda_energy_only)
+                and fitted is None
                 and method
                 in (
                     "lda-rks",
@@ -2630,17 +2849,17 @@ def ks_resource_request(
                     "r2scan-rks",
                     "r2scan-uks",
                 )
-                and precision == "fp64"
+                and policy.precision == "fp64"
                 and model.xc_schedule == "device_fused"
                 and hasattr(
                     library, "generativeqc_resource_ks_cuda_direct_host_fock_v1"
                 )
             )
             radial_fock = (
-                wb97mv
-                or range_pbe
-                or libxc_recipe
-                or (rvv10 and _fitted is None)
+                policy.wb97mv
+                or policy.range_pbe
+                or policy.libxc_recipe
+                or (policy.rvv10 and fitted is None)
                 or direct_hybrid_energy
             )
             if radial_fock:
@@ -2649,41 +2868,49 @@ def ks_resource_request(
                         _native_radial_fock_inventory(
                             library,
                             item,
-                            memory_budget=fitted_budget if _fitted is not None else 0,
+                            memory_budget=item_ctx.fitted_budget
+                            if fitted is not None
+                            else 0,
                             radial_model=1
-                            if wb97mv
+                            if policy.wb97mv
                             else 2
-                            if range_pbe
+                            if policy.range_pbe
                             else 3
-                            if wb97x_rks
+                            if policy.wb97x_rks
                             else 0,
                         )
                         for item in items
                     ]
                 except MemoryError as error:
                     return ResourceRequest(
-                        name, identity, (), exclusions, infeasible_reason=str(error)
+                        name,
+                        ctrl_ctx.identity,
+                        (),
+                        ctrl_ctx.exclusions,
+                        infeasible_reason=str(error),
                     )
                 fock, modes = zip(*entries, strict=True)
                 if len(set(modes)) != 1:
                     raise ValueError(
                         "inconsistent LR exchange policy across one resource request"
                     )
-                if wb97mv:
-                    controls["wb97mv_range_exchange"] = modes[0]
-                if range_pbe:
-                    controls["pbe_range_exchange"] = modes[0]
-                if wb97x_rks:
-                    controls["wb97x_range_exchange"] = "df" if wb97x_df else "direct"
+                if policy.wb97mv:
+                    ctrl_ctx.controls["wb97mv_range_exchange"] = modes[0]
+                if policy.range_pbe:
+                    ctrl_ctx.controls["pbe_range_exchange"] = modes[0]
+                if policy.wb97x_rks:
+                    ctrl_ctx.controls["wb97x_range_exchange"] = (
+                        "df" if policy.wb97x_df else "direct"
+                    )
                     if modes[0] == "auto":
-                        controls["wb97x_lr_metric_response_fallback"] = "exact"
-            elif _fitted is not None:
+                        ctrl_ctx.controls["wb97x_lr_metric_response_fallback"] = "exact"
+            elif fitted is not None:
                 fock = [
                     _native_fitted_fock_inventory(
                         library,
                         item,
-                        memory_budget=fitted_budget,
-                        exchange=fitted_exchange,
+                        memory_budget=item_ctx.fitted_budget,
+                        exchange=policy.fitted_exchange,
                     )
                     for item in items
                 ]
@@ -2735,51 +2962,55 @@ def ks_resource_request(
                     )
                 )
             if (
-                (_fitted is not None and not include_forces)
-                or range_pbe
-                or (cuda_nonlocal and not include_forces)
-                or (automatic_cuda and not automatic_cuda_force_model)
+                (fitted is not None and not policy.include_forces)
+                or policy.range_pbe
+                or (policy.cuda_nonlocal and not policy.include_forces)
+                or (policy.automatic_cuda and not item_ctx.automatic_cuda_force_model)
             ):
                 stationary = [None for _ in items]
             else:
                 descriptor = _cuda_stationary_descriptor(
                     model,
                     library=library,
-                    precision=precision,
-                    max_iterations=max_iterations,
-                    diis_history=diis_history,
+                    precision=policy.precision,
+                    max_iterations=item_ctx.max_iterations,
+                    diis_history=item_ctx.diis_history,
                     energy_tolerance=energy_tolerance,
                     density_tolerance=density_tolerance,
                     screening_tolerance=screening_tolerance,
-                    application_precision_budget=_application_precision_budget,
-                    fitted=(fitted_budget, metric_threshold)
-                    if _fitted is not None
+                    application_precision_budget=application_precision_budget,
+                    fitted=(item_ctx.fitted_budget, item_ctx.metric_threshold)
+                    if fitted is not None
                     else None,
                 )
                 stationary = [
                     _native_cuda_stationary_inventory(
                         library, item, descriptor, require_representation=True
                     )
-                    if wb97x_df
-                    or (wb97x_rks and item["orbital"]["maximum_angular"] == 2)
+                    if policy.wb97x_df
+                    or (policy.wb97x_rks and item["orbital"]["maximum_angular"] == 2)
                     or (
-                        automatic
-                        and _fitted is None
+                        policy.automatic
+                        and fitted is None
                         and item["orbital"]["maximum_angular"] == 3
                     )
                     else _native_cuda_stationary_inventory(library, item, descriptor)
                     for item in items
                 ]
             native_stationary = all(item is not None for item in stationary)
-            if native_nonlocal_forces and not native_stationary:
+            if policy.native_nonlocal_forces and not native_stationary:
                 raise NotImplementedError(
                     "budgeted CUDA nonlocal forces require a native stationary inventory"
                 )
-            if requires_native_fitted_force and not native_stationary:
+            if policy.requires_native_fitted_force and not native_stationary:
                 raise NotImplementedError(
                     "budgeted fitted CUDA LDA and r2SCAN forces require a native stationary inventory"
                 )
-            if automatic_cuda and include_forces and not native_stationary:
+            if (
+                policy.automatic_cuda
+                and policy.include_forces
+                and not native_stationary
+            ):
                 raise NotImplementedError(
                     "automatic CUDA KS forces require a packaged native stationary "
                     "profile and an admitted all-electron FP64 context"
@@ -2787,42 +3018,43 @@ def ks_resource_request(
             if (
                 model.has_nondefault_composition
                 and not native_stationary
-                and not automatic_cuda
+                and not policy.automatic_cuda
                 and fock is None
             ):
                 raise NotImplementedError(
                     "CUDA KS planning does not claim this scaled/global-hybrid execution"
                 )
-            if has_ecp:
-                controls["ecp_device_inventory"] = _ecp_inventory_owner(
+            if ctrl_ctx.has_ecp:
+                ctrl_ctx.controls["ecp_device_inventory"] = _ecp_inventory_owner(
                     library, cuda=True
                 )
-            identity = replace(
-                identity,
+            ctrl_ctx.identity = replace(
+                ctrl_ctx.identity,
                 schedule=json.dumps(
-                    {**controls, **_cuda_library_identity(library)}, sort_keys=True
+                    {**ctrl_ctx.controls, **_cuda_library_identity(library)},
+                    sort_keys=True,
                 ),
             )
             device_options = {
-                "diis_history": diis_history,
-                "requires_first_ao_derivatives": requires_first_ao_derivatives,
+                "diis_history": item_ctx.diis_history,
+                "requires_first_ao_derivatives": item_ctx.requires_first_ao_derivatives,
                 "functional_code": _native_semilocal_code(model.method_ir),
-                "requires_tau": requires_tau,
+                "requires_tau": policy.requires_tau,
                 "tile": model.tile_points or 256,
                 "rebuild_exchange": (
                     bool(model.coefficients[2])
-                    if range_pbe or libxc_recipe
+                    if policy.range_pbe or policy.libxc_recipe
                     else True
                     if direct_hybrid_energy
-                    else fitted_exchange
+                    else policy.fitted_exchange
                 ),
-                "rebuild_range": range_pbe
-                or (libxc_recipe and model.has_range_exchange),
+                "rebuild_range": policy.range_pbe
+                or (policy.libxc_recipe and model.has_range_exchange),
                 "nonlocal_limit": model.nonlocal_memory_budget_bytes
-                if cuda_nonlocal
+                if policy.cuda_nonlocal
                 else None,
-                "wb97mv": wb97mv,
-                "libxc_recipe": libxc_recipe,
+                "wb97mv": policy.wb97mv,
+                "libxc_recipe": policy.libxc_recipe,
             }
             native_device = _native_cuda_fleet_inventory(
                 library,
@@ -2837,7 +3069,7 @@ def ks_resource_request(
                     "selected CUDA KS plans require native device fleet composition"
                 )
             device, device_totals = native_device
-            if cuda_nonlocal:
+            if policy.cuda_nonlocal:
                 estimates.append(
                     ResourceEstimate(
                         "all KS nonlocal host envelopes",
@@ -2903,11 +3135,15 @@ def ks_resource_request(
                     last_phase,
                 )
             )
-            if not native_stationary and cuda_force_inventory and not automatic_cuda:
+            if (
+                not native_stationary
+                and ctrl_ctx.cuda_force_inventory
+                and not policy.automatic_cuda
+            ):
                 estimates.append(
                     ResourceEstimate(
                         "serialized generated KS force device staging cap",
-                        force_device_cap,
+                        ctrl_ctx.force_device_cap,
                         f"device:{device_id}",
                         first_phase,
                         last_phase,
@@ -2916,11 +3152,36 @@ def ks_resource_request(
                 )
     except (NotImplementedError, RuntimeError, OSError) as error:
         return ResourceRequest(
-            name, identity, (), exclusions, unsupported_reason=str(error)
+            name,
+            ctrl_ctx.identity,
+            (),
+            ctrl_ctx.exclusions,
+            unsupported_reason=str(error),
         )
-    cuda_composition_decisions = ()
+    return _KsCudaDeviceResult(
+        device=device,
+        device_totals=device_totals,
+        stationary=stationary,
+        native_stationary=native_stationary,
+    )
+
+
+def _build_ks_resource_candidates(
+    *,
+    name: typing.Any,
+    policy: _KsRequestPolicy,
+    ctrl_ctx: _KsControlsContext,
+    host_res: _KsHostInventoryResult,
+    device_res: _KsCudaDeviceResult,
+    device_id: typing.Any,
+    first_phase: typing.Any,
+    last_phase: typing.Any,
+) -> ResourceRequest:
+    """Assemble resident, CPU streamed-AO, and CUDA stationary candidate variants."""
+    backend = policy.backend
+    cuda_composition_decisions: tuple[tuple[str, str], ...] = ()
     if backend == "cuda":
-        if device_totals is None and library is not None:
+        if device_res.device_totals is None and ctrl_ctx.library is not None:
             raise _MissingCudaKsInventory(
                 "selected CUDA KS plans require native device fleet composition"
             )
@@ -2928,22 +3189,22 @@ def ks_resource_request(
             (
                 "cuda_fleet_composition",
                 "native-declared-capacity"
-                if device_totals is not None
+                if device_res.device_totals is not None
                 else "library-free-portable-metadata",
             ),
         )
     candidate = ResourceCandidate(
         f"{backend}-ks-resident",
         "resident",
-        tuple(estimates),
+        tuple(host_res.estimates),
         decisions=(
-            ("batch_execution", controls["schedule"]),
+            ("batch_execution", ctrl_ctx.controls["schedule"]),
             ("cpu_worker_limit", "1"),
-            ("item_host_inventory", json.dumps(host, sort_keys=True)),
-            ("item_device_inventory", json.dumps(device, sort_keys=True)),
+            ("item_host_inventory", json.dumps(host_res.host, sort_keys=True)),
+            ("item_device_inventory", json.dumps(device_res.device, sort_keys=True)),
             *(
-                ((_CPU_AO_CACHE_DECISION, str(ao_cache_bytes)),)
-                if ao_cache_bytes is not None
+                ((_CPU_AO_CACHE_DECISION, str(host_res.ao_cache_bytes)),)
+                if host_res.ao_cache_bytes is not None
                 else ()
             ),
             *cuda_composition_decisions,
@@ -2969,9 +3230,12 @@ def ks_resource_request(
             ),
         ),
     )
-    if not native_stationary:
-        if streamed_inventory is not None and streamed_inventory[2] < host_phase_peak:
-            host_streamed, _, streamed_peak = streamed_inventory
+    if not device_res.native_stationary:
+        if (
+            host_res.streamed_inventory is not None
+            and host_res.streamed_inventory[2] < host_res.host_phase_peak
+        ):
+            host_streamed, _, streamed_peak = host_res.streamed_inventory
             streamed = replace(
                 candidate,
                 name="cpu-ks-streamed-ao",
@@ -2993,15 +3257,19 @@ def ks_resource_request(
                     for key, value in candidate.decisions
                 ),
             )
-            return ResourceRequest(name, identity, (candidate, streamed), exclusions)
-        return ResourceRequest(name, identity, (candidate,), exclusions)
+            return ResourceRequest(
+                name, ctrl_ctx.identity, (candidate, streamed), ctrl_ctx.exclusions
+            )
+        return ResourceRequest(
+            name, ctrl_ctx.identity, (candidate,), ctrl_ctx.exclusions
+        )
     candidates = []
     for mode, cost in (("cached", 0), ("minimum", 1)):
         consumer = ResourceEstimate(
             "all native KS stationary CUDA consumers",
-            device_totals[mode]
-            if device_totals is not None
-            else checked_bytes(sum(item[mode] for item in stationary)),
+            device_res.device_totals[mode]
+            if device_res.device_totals is not None
+            else checked_bytes(sum(item[mode] for item in device_res.stationary)),
             f"device:{device_id}",
             first_phase,
             last_phase,
@@ -3016,7 +3284,176 @@ def ks_resource_request(
                 decisions=(*candidate.decisions, ("cuda_stationary_cache", mode)),
             )
         )
-    return ResourceRequest(name, identity, tuple(candidates), exclusions)
+    return ResourceRequest(
+        name, ctrl_ctx.identity, tuple(candidates), ctrl_ctx.exclusions
+    )
+
+
+def ks_resource_request(
+    systems: typing.Any,
+    *,
+    method: typing.Any = "pbe-rks",
+    basis: typing.Any = "sto-3g",
+    backend: typing.Any = "cpu",
+    precision: typing.Any = "fp64",
+    basis_representation: typing.Any = None,
+    charges: typing.Any = None,
+    multiplicities: typing.Any = None,
+    diis_history: typing.Any = 8,
+    max_iterations: typing.Any = 100,
+    energy_tolerance: typing.Any = 1e-10,
+    density_tolerance: typing.Any = 1e-8,
+    screening_tolerance: typing.Any = 1e-12,
+    ks_options: typing.Any = None,
+    device_id: typing.Any = 0,
+    library: typing.Any = None,
+    include_forces: typing.Any = False,
+    cpu_packed_eri_maximum_bytes: int = 0,
+    name: typing.Any = "ks",
+    first_phase: typing.Any = 0,
+    last_phase: typing.Any = 0,
+    _fitted: tuple[typing.Any, int, float] | None = None,
+    _application_precision_budget: typing.Any = None,
+    _cuda_energy_only: bool = False,
+    _allow_native_dense_forces: bool = True,
+    _cpu_df_catalog_program: tuple[bytes, str] | None = None,
+    _cpu_direct_3c_catalog_program: tuple[bytes, str] | None = None,
+    _cpu_df_explicit: bool = False,
+) -> typing.Any:
+    """Resolve one complete KS request for the shared global planner.
+
+    A positive ``cpu_packed_eri_maximum_bytes`` gates the exact retained value
+    arrays for the whole fleet, independently of the composed host budget.
+    This opt-in requires native named full-range CPU execution. Forces need
+    the separate native force inventory and prepared derivative capability.
+    With a selected library, standalone named requests use its authenticated
+    graph and backend grid policy, without creating an execution context.
+    """
+    policy = _resolve_ks_request_policy(
+        method=method,
+        backend=backend,
+        precision=precision,
+        ks_options=ks_options,
+        library=library,
+        include_forces=include_forces,
+        cpu_packed_eri_maximum_bytes=cpu_packed_eri_maximum_bytes,
+        fitted=_fitted,
+        application_precision_budget=_application_precision_budget,
+        cpu_df_catalog_program=_cpu_df_catalog_program,
+        cpu_direct_3c_catalog_program=_cpu_direct_3c_catalog_program,
+        cpu_df_explicit=_cpu_df_explicit,
+    )
+    item_ctx = _build_ks_request_items(
+        systems,
+        policy=policy,
+        basis=basis,
+        basis_representation=basis_representation,
+        charges=charges,
+        multiplicities=multiplicities,
+        diis_history=diis_history,
+        max_iterations=max_iterations,
+        energy_tolerance=energy_tolerance,
+        density_tolerance=density_tolerance,
+        screening_tolerance=screening_tolerance,
+        device_id=device_id,
+        fitted=_fitted,
+    )
+    ctrl_ctx = _build_ks_controls_and_identity(
+        policy=policy,
+        item_ctx=item_ctx,
+        method=method,
+        device_id=device_id,
+        energy_tolerance=energy_tolerance,
+        density_tolerance=density_tolerance,
+        screening_tolerance=screening_tolerance,
+        fitted=_fitted,
+        application_precision_budget=_application_precision_budget,
+        cuda_energy_only=_cuda_energy_only,
+        cpu_df_catalog_program=_cpu_df_catalog_program,
+        cpu_direct_3c_catalog_program=_cpu_direct_3c_catalog_program,
+    )
+    if ctrl_ctx.force_policy_error is not None:
+        return ResourceRequest(
+            name,
+            ctrl_ctx.identity,
+            (),
+            ctrl_ctx.exclusions,
+            unsupported_reason=ctrl_ctx.force_policy_error,
+        )
+    if item_ctx.incremental_requested:
+        # Inventory v1 has no incremental-mode input. Its ordinary device
+        # layout and strict host-history bound omit the anchor/delta buffers
+        # and final-closure records. Fail before querying/loading a library;
+        # never admit that experimental owner under an ordinary resource plan.
+        return ResourceRequest(
+            name,
+            ctrl_ctx.identity,
+            (),
+            ctrl_ctx.exclusions,
+            unsupported_reason=(
+                "KS resource planning does not support experimental incremental "
+                "Direct-J/K storage and closure history; unset "
+                "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK and "
+                "GENERATIVEQC_PBE0_INCREMENTAL_DIRECT_JK or set both to 0/off"
+            ),
+        )
+    if policy.backend == "cuda" and ctrl_ctx.library is None:
+        from . import _native
+
+        try:
+            ctrl_ctx.library = _native.load_library(device="cpu")
+        except (NotImplementedError, RuntimeError, OSError) as error:
+            return ResourceRequest(
+                name,
+                ctrl_ctx.identity,
+                (),
+                ctrl_ctx.exclusions,
+                unsupported_reason=str(error),
+            )
+        if ctrl_ctx.has_ecp:
+            ctrl_ctx.controls["ecp_host_inventory"] = _ecp_inventory_owner(
+                ctrl_ctx.library, cuda=True
+            )
+    host_res = _resolve_ks_host_inventory(
+        name=name,
+        policy=policy,
+        item_ctx=item_ctx,
+        ctrl_ctx=ctrl_ctx,
+        first_phase=first_phase,
+        last_phase=last_phase,
+        allow_native_dense_forces=_allow_native_dense_forces,
+    )
+    if isinstance(host_res, ResourceRequest):
+        return host_res
+    device_res = _resolve_ks_cuda_device_inventory(
+        name=name,
+        method=method,
+        policy=policy,
+        item_ctx=item_ctx,
+        ctrl_ctx=ctrl_ctx,
+        estimates=host_res.estimates,
+        device_id=device_id,
+        energy_tolerance=energy_tolerance,
+        density_tolerance=density_tolerance,
+        screening_tolerance=screening_tolerance,
+        first_phase=first_phase,
+        last_phase=last_phase,
+        fitted=_fitted,
+        application_precision_budget=_application_precision_budget,
+        cuda_energy_only=_cuda_energy_only,
+    )
+    if isinstance(device_res, ResourceRequest):
+        return device_res
+    return _build_ks_resource_candidates(
+        name=name,
+        policy=policy,
+        ctrl_ctx=ctrl_ctx,
+        host_res=host_res,
+        device_res=device_res,
+        device_id=device_id,
+        first_phase=first_phase,
+        last_phase=last_phase,
+    )
 
 
 def estimate_ks_resources(
