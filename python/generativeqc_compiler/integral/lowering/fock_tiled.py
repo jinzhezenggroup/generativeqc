@@ -189,6 +189,43 @@ def _emit_packed_fock_consumer_cuda(
         if k_block
         else ("", "")
     )
+    persistent_body = (
+        f"""  {lane_storage_declaration}
+  while (true) {{
+    // Single-warp CTAs use warp-scoped broadcast and sync to avoid CTA
+    // barriers inside persistent loops during sm_120 device-tail graph replay.
+    std::uint32_t task_base = 0U;
+    if (threadIdx.x == 0U) task_base = atomicAdd(task_head, {task_width}U);
+    task_base = __shfl_sync(0xffffffffU, task_base, 0);
+    if (task_base >= *task_count) return;
+    const std::uint32_t task_index = task_base + threadIdx.x;
+    if (task_index < *task_count) {{
+      generated_dppp_packed_fock_lane<Unrestricted>(
+          tasks, primitive_pairs, primitive_pair_offsets, ao_coefficients,
+          atom_positions, screening_tolerance, schwarz_bounds, density, fock,
+          static_cast<std::size_t>(*task_offset + task_index),
+          {lane_storage_reference});
+    }}
+    __syncwarp();
+  }}"""
+        if task_width == 32
+        else f"""  __shared__ std::uint32_t task_base;
+  {lane_storage_declaration}
+  while (true) {{
+    if (threadIdx.x == 0U) task_base = atomicAdd(task_head, {task_width}U);
+    __syncthreads();
+    if (task_base >= *task_count) return;
+    const std::uint32_t task_index = task_base + threadIdx.x;
+    if (task_index < *task_count) {{
+      generated_dppp_packed_fock_lane<Unrestricted>(
+          tasks, primitive_pairs, primitive_pair_offsets, ao_coefficients,
+          atom_positions, screening_tolerance, schwarz_bounds, density, fock,
+          static_cast<std::size_t>(*task_offset + task_index),
+          {lane_storage_reference});
+    }}
+    __syncthreads();
+  }}"""
+    )
     return f"""struct GeneratedDpppPackedFockLaneStorage {{
   GeneratedDpppVec3 positions[4];
   GeneratedDpppPrimitiveGeometry primitive;
@@ -339,22 +376,7 @@ __device__ __forceinline__ void generated_dppp_packed_fock_persistent(
     const std::uint32_t* task_offset,
     const std::uint32_t* task_count,
     std::uint32_t* task_head) {{
-  __shared__ std::uint32_t task_base;
-  {lane_storage_declaration}
-  while (true) {{
-    if (threadIdx.x == 0U) task_base = atomicAdd(task_head, {task_width}U);
-    __syncthreads();
-    if (task_base >= *task_count) return;
-    const std::uint32_t task_index = task_base + threadIdx.x;
-    if (task_index < *task_count) {{
-      generated_dppp_packed_fock_lane<Unrestricted>(
-          tasks, primitive_pairs, primitive_pair_offsets, ao_coefficients,
-          atom_positions, screening_tolerance, schwarz_bounds, density, fock,
-          static_cast<std::size_t>(*task_offset + task_index),
-          {lane_storage_reference});
-    }}
-    __syncthreads();
-  }}
+{persistent_body}
 }}
 
 extern "C" __global__ {kernel_qualifier}

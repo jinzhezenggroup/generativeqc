@@ -98,13 +98,13 @@ def _emit_shell_class_fock_cuda(
     coulomb_setup = ""
     if plan.schedule.shared_coulomb:
         if plan.schedule.kind == ScheduleKind.TILED_COMPONENTS:
-            coulomb_setup = """          for (unsigned state = lane;
+            coulomb_setup = f"""          for (unsigned state = lane;
                state < kGeneratedDpppFockCoulombStateCount;
-               state += kGeneratedDpppFockBlockThreads) {
+               state += kGeneratedDpppFockBlockThreads) {{
             shared.coulomb[state] = generated_dppp_coulomb(
                 generated_dppp_coulomb_states[state], shared.primitive);
-          }
-          __syncthreads();
+          }}
+          {barrier}
 """
         else:
             coulomb_setup = (
@@ -125,7 +125,7 @@ def _emit_shell_class_fock_cuda(
   const bool component_lane = tile_component < kGeneratedDpppComponentCount;
   const unsigned component = component_lane ? tile_component : 0U;
 """
-        component_schedule_close = "  __syncthreads();\n  }\n"
+        component_schedule_close = f"  {barrier}\n  }}\n"
     else:
         component_schedule_setup = """  const bool component_lane =
       lane < kGeneratedDpppComponentCount;

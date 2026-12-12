@@ -70,7 +70,12 @@ __global__ void sanitize_inactive_solver_input_kernel(
     matrix_nonfinite = 0U;
     submission_nonfinite = 0U;
   }
-  __syncthreads();
+  // Captured SCF eigensolver helpers launch one full warp (32); use warp-scoped
+  // sync on 1-warp launches to avoid unnecessary CTA barriers on sm_120.
+  if (blockDim.x == warpSize)
+    __syncwarp();
+  else
+    __syncthreads();
   DeviceInactiveEigensolverProfileEntry* profile = nullptr;
   if (profile_entries != nullptr && profile_count != nullptr && *profile_count != 0U &&
       *profile_count <= profile_capacity) {
@@ -92,7 +97,10 @@ __global__ void sanitize_inactive_solver_input_kernel(
     const std::size_t column = element / n;
     matrices[offset + element] = row == column ? 1.0 : 0.0;
   }
-  __syncthreads();
+  if (blockDim.x == warpSize)
+    __syncwarp();
+  else
+    __syncthreads();
   if (profile != nullptr && threadIdx.x == 0 && matrix_nonfinite != 0U) {
     atomicAdd(&profile->inactive_input_nonfinite_count, 1U);
   }
@@ -102,7 +110,10 @@ __global__ void sanitize_inactive_solver_input_kernel(
         atomicExch(&submission_nonfinite, 1U);
       }
     }
-    __syncthreads();
+    if (blockDim.x == warpSize)
+      __syncwarp();
+    else
+      __syncthreads();
     if (threadIdx.x == 0 && submission_nonfinite != 0U) {
       atomicAdd(&profile->inactive_submission_nonfinite_count, 1U);
     }

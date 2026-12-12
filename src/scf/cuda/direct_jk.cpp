@@ -4106,13 +4106,37 @@ static generativeqc_status execute_cuda_direct_jk_range(
     if (spec.coulomb.present || spec.exchange.present) {
       DirectJkDownloadFence fence{plan->stream};
       direct_jk_upload_density(*plan, density, beta, offset);
-      launch_independent_jk_kernel(
-          static_cast<unsigned>(density.size()), kIndependentJkThreads, 0, plan->stream,
-          plan->batch, begin, spec.coulomb.present, spec.exchange.present, unrestricted, false,
-          direct_exchange_range(spec.exchange), spec.exchange.present ? spec.exchange.omega : 0.0,
-          plan->screening_tolerance, plan->bounds, plan->density, plan->beta, plan->coulomb,
-          plan->alpha_exchange, plan->beta_exchange, nullptr);
-      direct_jk_check(cudaGetLastError());
+      int numerical_failure = 0;
+      const bool use_prepared_device_dispatch =
+          begin == 0 && count == plan->diagnostic.batch_size && plan->numerical_failure != nullptr;
+      if (use_prepared_device_dispatch) {
+        // Route full-plan host J/K builds through the prepared CUDA direct
+        // dispatcher (MD-J, compiler-generated J/K, Rys, resident/canonical
+        // pairs) rather than unconditionally dropping into independent_jk_kernel.
+        // Clear derivative_order on the local value spec because this entry
+        // point computes J/K values only.
+        auto value_spec = spec;
+        value_spec.derivative_order = 0;
+        std::string enqueue_detail;
+        const auto enqueue_status = enqueue_cuda_direct_jk_device_impl(
+            plan, value_spec, plan->density, unrestricted ? plan->beta : nullptr, density.size(),
+            spec.coulomb.present ? plan->coulomb : nullptr,
+            spec.exchange.present ? plan->alpha_exchange : nullptr,
+            (spec.exchange.present && unrestricted) ? plan->beta_exchange : nullptr,
+            plan->numerical_failure, false, nullptr, -1.0, nullptr, enqueue_detail);
+        if (enqueue_status != GENERATIVEQC_STATUS_SUCCESS)
+          throw DirectJkFailure{enqueue_status, enqueue_detail};
+        direct_jk_check(cudaMemcpyAsync(&numerical_failure, plan->numerical_failure, sizeof(int),
+                                        cudaMemcpyDeviceToHost, plan->stream));
+      } else {
+        launch_independent_jk_kernel(
+            static_cast<unsigned>(density.size()), kIndependentJkThreads, 0, plan->stream,
+            plan->batch, begin, spec.coulomb.present, spec.exchange.present, unrestricted, false,
+            direct_exchange_range(spec.exchange), spec.exchange.present ? spec.exchange.omega : 0.0,
+            plan->screening_tolerance, plan->bounds, plan->density, plan->beta, plan->coulomb,
+            plan->alpha_exchange, plan->beta_exchange, nullptr);
+        direct_jk_check(cudaGetLastError());
+      }
       auto download = [&](std::vector<double>& out, const double* input) {
         if (!out.empty())
           direct_jk_check(cudaMemcpyAsync(out.data(), input + offset, out.size() * sizeof(double),
@@ -4122,6 +4146,9 @@ static generativeqc_status execute_cuda_direct_jk_range(
       download(ka, plan->alpha_exchange);
       download(kb, plan->beta_exchange);
       fence.complete();
+      if (numerical_failure)
+        throw DirectJkFailure{GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                              "non-finite direct J/K input or output"};
       direct_jk_finite_result(j);
       direct_jk_finite_result(ka);
       direct_jk_finite_result(kb);

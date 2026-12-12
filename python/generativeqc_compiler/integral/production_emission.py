@@ -701,6 +701,9 @@ __device__ __forceinline__ void {prefix}_stream_populate_task(
         and schedule.block_threads >= 32
         else ""
     )
+    stream_barrier = (
+        "__syncwarp();" if schedule.block_threads == 32 else "__syncthreads();"
+    )
     if schedule.kind in (ScheduleKind.PACKED_TASKS, ScheduleKind.SUBGROUP_TASKS):
         packed = schedule.kind == ScheduleKind.PACKED_TASKS
         make_worker = partial(
@@ -809,7 +812,7 @@ __device__ __forceinline__ void {prefix}_streaming_fock(
         break;
       }}
     }}
-    __syncthreads();
+    {stream_barrier}
     if (stream_state == 2U) return;
     if (stream_state == 1U) {{
       {fock_task}(
@@ -827,7 +830,7 @@ __device__ __forceinline__ void {prefix}_streaming_fock(
             if supports_mixed_fock
             else ""
         }
-    __syncthreads();
+    {stream_barrier}
   }}
 }}
 """
@@ -852,7 +855,7 @@ __device__ __forceinline__ void {prefix}_streaming_fock(
   {component_admission}
   while (true) {{
     if (threadIdx.x == 0U) bra_ordinal = atomicAdd(bra_head, 1U);
-    __syncthreads();
+    {stream_barrier}
     if (bra_ordinal >= bra_end - bra_begin) return;
     const std::uint32_t bra_pair =
         topology.pair_order[bra_begin + bra_ordinal];
@@ -887,7 +890,7 @@ __device__ __forceinline__ void {prefix}_streaming_fock(
               topology, bra_pair, ket_pair, stream_task[0]);
         }}
       }}
-      __syncthreads();
+      {stream_barrier}
       if (stream_state == 2U) break;
       if (stream_state == 1U) {{
         {fock_task}(
@@ -905,7 +908,7 @@ __device__ __forceinline__ void {prefix}_streaming_fock(
             if supports_mixed_fock
             else ""
         }
-      __syncthreads();
+      {stream_barrier}
     }}
   }}
 }}

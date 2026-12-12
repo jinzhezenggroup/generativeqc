@@ -227,8 +227,8 @@
     },
     "generated_sm120_dsss_shell_class_fock_rhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 118,
-      "SHARED": 17416,
+      "REG": 120,
+      "SHARED": 17408,
       "STACK": 0
     },
     "generated_sm120_dsss_shell_class_fock_rhf_streaming_kernel": {
@@ -252,7 +252,7 @@
     "generated_sm120_dsss_shell_class_fock_uhf_persistent_kernel": {
       "LOCAL": 0,
       "REG": 168,
-      "SHARED": 17416,
+      "SHARED": 17408,
       "STACK": 0
     },
     "generated_sm120_dsss_shell_class_fock_uhf_streaming_kernel": {
@@ -383,8 +383,8 @@
     },
     "generated_sm120_k_block_dsss_shell_class_fock_rhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 118,
-      "SHARED": 24584,
+      "REG": 120,
+      "SHARED": 24576,
       "STACK": 0
     },
     "generated_sm120_k_block_dsss_shell_class_fock_rhf_streaming_kernel": {
@@ -402,7 +402,7 @@
     "generated_sm120_k_block_dsss_shell_class_fock_uhf_persistent_kernel": {
       "LOCAL": 0,
       "REG": 168,
-      "SHARED": 24584,
+      "SHARED": 24576,
       "STACK": 0
     },
     "generated_sm120_k_block_dsss_shell_class_fock_uhf_streaming_kernel": {
@@ -641,10 +641,10 @@
     }
   },
   "manifest_sha256": "0b8e367ec3387a07a15f6f922de3c7e9aa0019a9362e34e2fc78f581196a0890",
-  "preprocessed_sha256": "f4d6c6f026d60a795b7dec4ddca14cf4c4cc83967bea71d893ae80498d38f417",
+  "preprocessed_sha256": "3c47caef8b5bb92858a966d7a3c1a9d0830f74645ba322f342da27265bdb4a43",
   "schema": "generativeqc.direct-jk-aot-resource-ledger",
   "schema_version": 1,
-  "shard_source_sha256": "270747aa1910fe2c92634511a44dadeb1fc5019e56e2e885aace2b8fb8d86076",
+  "shard_source_sha256": "58b872d94bb86ec3c2a3eb61ad9f6c6347d4d36250664786c087d174471a10b8",
   "toolchain": {
     "cuobjdump": "cuobjdump: NVIDIA (R) fat binary listing tool\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Mon_May_19_08:50:03_PDT_2025\nCuda compilation tools, release 12.9, V12.9.82\nBuild cuda_12.9.r12.9/compiler.36001619_0",
     "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Tue_May_27_02:21:03_PDT_2025\nCuda compilation tools, release 12.9, V12.9.86\nBuild cuda_12.9.r12.9/compiler.36037853_0",
