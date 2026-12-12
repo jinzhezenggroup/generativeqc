@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "core/work_budget.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/nuclear_gradient.hpp"
 #include "posthf/capacity.hpp"
@@ -563,23 +564,9 @@ std::vector<double> pullback_nuclear_forces(const DfUccsdRequest& req,
   return gradient;
 }
 
-}  // namespace
-
-std::size_t estimate_df_uccsd_capacity(std::size_t nbf, std::size_t naux, std::size_t alpha,
-                                       std::size_t beta, std::size_t frozen_core,
-                                       const cc::SolverOptions& options, bool triples,
-                                       bool compute_forces, bool cuda,
-                                       std::size_t reference_capacity) {
-  if (!nbf || !naux || alpha > nbf || beta > nbf || frozen_core > alpha || frozen_core > beta)
-    throw std::invalid_argument("invalid DF-UCCSD spin/frozen-core populations");
-  const std::size_t oa = alpha - frozen_core;
-  const std::size_t ob = beta - frozen_core;
-  const std::size_t va = nbf - alpha;
-  const std::size_t vb = nbf - beta;
-  const std::size_t aux_tile = choose_aux_tile(naux);
-  const std::size_t vmax = std::max(va, vb);
-
-  // Active-space antisymmetrized ERI blocks (NO O(V^4) gvvvv, NO O(OV^3) govvv).
+/** Active-space antisymmetrized DF-UCCSD ERI + factor element count (zero O(V^4)/O(OV^3)). */
+std::size_t df_uccsd_integral_elements(std::size_t oa, std::size_t ob, std::size_t va,
+                                       std::size_t vb, std::size_t naux) {
   std::size_t int_elems = 0;
   auto add_e = [&](std::size_t v) { int_elems = posthf::checked_add(int_elems, v); };
   auto mul = [](std::size_t a, std::size_t b) { return posthf::checked_mul(a, b); };
@@ -594,18 +581,104 @@ std::size_t estimate_df_uccsd_capacity(std::size_t nbf, std::size_t naux, std::s
         mul(mul(oa, vb), mul(oa, vb)) + mul(mul(ob, va), mul(ob, va)));
   add_e(
       mul(naux, mul(oa, oa) + mul(oa, va) + mul(va, va) + mul(ob, ob) + mul(ob, vb) + mul(vb, vb)));
+  return int_elems;
+}
 
-  const std::size_t amp_elems = posthf::checked_add(
-      posthf::checked_add(mul(oa, va), mul(ob, vb)),
-      posthf::checked_add(
-          posthf::checked_add(mul(mul(oa, oa), mul(va, va)), mul(mul(ob, ob), mul(vb, vb))),
-          mul(mul(oa, ob), mul(va, vb))));
+/** Active-space T1/T2 spin-amplitude element count. */
+std::size_t df_uccsd_amplitude_elements(std::size_t oa, std::size_t ob, std::size_t va,
+                                        std::size_t vb) {
+  auto mul = [](std::size_t a, std::size_t b) { return posthf::checked_mul(a, b); };
+  return posthf::checked_add(posthf::checked_add(mul(oa, va), mul(ob, vb)),
+                             posthf::checked_add(posthf::checked_add(mul(mul(oa, oa), mul(va, va)),
+                                                                     mul(mul(ob, ob), mul(vb, vb))),
+                                                 mul(mul(oa, ob), mul(va, vb))));
+}
+
+/** Peak temporary numeric workspace (bytes) owned by the active (T) backend sectors. */
+std::size_t df_uccsd_triples_workspace_bytes(std::size_t oa, std::size_t ob, std::size_t va,
+                                             std::size_t vb, bool compute_forces, bool cuda) {
+  auto mul = [](std::size_t a, std::size_t b) { return posthf::checked_mul(a, b); };
+  std::size_t peak_slab = 0;
+  if (oa >= 3 && va >= 3) peak_slab = std::max(peak_slab, mul(mul(va, va), va));
+  if (ob >= 3 && vb >= 3) peak_slab = std::max(peak_slab, mul(mul(vb, vb), vb));
+  if (oa >= 2 && ob >= 1 && va >= 2 && vb >= 1)
+    peak_slab = std::max(peak_slab, mul(mul(va, va), vb));
+  if (oa >= 1 && ob >= 2 && va >= 1 && vb >= 2)
+    peak_slab = std::max(peak_slab, mul(mul(va, vb), vb));
+  if (peak_slab == 0) return 0U;
+  // CPU spin-blocked sectors hold 3 occupied integral slabs + 1 transform slab
+  // (excluding generated AOT arenas and force cotangents); CUDA holds 1 (primal)
+  // or 2 (forward+VJP) device V^3 scratch slabs.
+  const std::size_t slabs = cuda ? (compute_forces ? 2U : 1U) : 4U;
+  return mul(sizeof(double), mul(slabs, peak_slab));
+}
+
+/** Semantic contraction work for the DF-UCCSD / spin-blocked (T) schedule. */
+std::size_t df_uccsd_contraction_work(std::size_t oa, std::size_t ob, std::size_t va,
+                                      std::size_t vb, std::size_t naux,
+                                      const cc::SolverOptions& options, bool triples,
+                                      bool compute_forces) {
+  auto add = [](std::size_t a, std::size_t b) { return posthf::checked_add(a, b); };
+  auto mul = [](std::size_t a, std::size_t b) { return posthf::checked_mul(a, b); };
+  const std::size_t oa2 = mul(oa, oa), ob2 = mul(ob, ob), oab = mul(oa, ob);
+  const std::size_t va2 = mul(va, va), vb2 = mul(vb, vb), vab = mul(va, vb);
+  // Per-iteration DF-UCCSD work: factorized PPL + ring/ladder contractions.
+  std::size_t per_iter =
+      add(add(mul(oa2, mul(va2, va2)), mul(ob2, mul(vb2, vb2))), mul(oab, mul(va2, vb2)));
+  per_iter = add(per_iter, mul(naux, add(add(mul(oa2, va2), mul(ob2, vb2)), mul(oab, vab))));
+  const std::size_t eval_ceiling = add(options.max_iterations, 1U);
+  std::size_t work = mul(per_iter, compute_forces ? mul(2U, eval_ceiling) : eval_ceiling);
+  if (triples) {
+    std::size_t triples_work = 0;
+    if (oa >= 3 && va >= 3) {
+      const std::size_t n_aaa = (oa * (oa - 1) * (oa - 2)) / 6;
+      triples_work = add(triples_work, mul(mul(n_aaa, mul(va2, va)), add(oa, va)));
+    }
+    if (ob >= 3 && vb >= 3) {
+      const std::size_t n_bbb = (ob * (ob - 1) * (ob - 2)) / 6;
+      triples_work = add(triples_work, mul(mul(n_bbb, mul(vb2, vb)), add(ob, vb)));
+    }
+    if (oa >= 2 && ob >= 1 && va >= 2 && vb >= 1) {
+      const std::size_t n_aab = mul((oa * (oa - 1)) / 2, ob);
+      triples_work =
+          add(triples_work, mul(mul(n_aab, mul(va2, vb)), add(add(oa, ob), add(va, vb))));
+    }
+    if (oa >= 1 && ob >= 2 && va >= 1 && vb >= 2) {
+      const std::size_t n_abb = mul(oa, (ob * (ob - 1)) / 2);
+      triples_work =
+          add(triples_work, mul(mul(n_abb, mul(va, vb2)), add(add(oa, ob), add(va, vb))));
+    }
+    work = add(work, compute_forces ? mul(2U, triples_work) : triples_work);
+  }
+  return work;
+}
+
+}  // namespace
+
+std::size_t estimate_df_uccsd_capacity(std::size_t nbf, std::size_t naux, std::size_t alpha,
+                                       std::size_t beta, std::size_t frozen_core,
+                                       const cc::SolverOptions& options, bool triples,
+                                       bool compute_forces, bool cuda,
+                                       std::size_t reference_capacity) {
+  if (!nbf || !naux || alpha > nbf || beta > nbf || frozen_core > alpha || frozen_core > beta)
+    throw std::invalid_argument("invalid DF-UCCSD spin/frozen-core populations");
+  const std::size_t oa = alpha - frozen_core;
+  const std::size_t ob = beta - frozen_core;
+  const std::size_t va = nbf - alpha;
+  const std::size_t vb = nbf - beta;
+  const std::size_t aux_tile = choose_aux_tile(naux);
+  auto mul = [](std::size_t a, std::size_t b) { return posthf::checked_mul(a, b); };
+
+  const std::size_t int_elems = df_uccsd_integral_elements(oa, ob, va, vb, naux);
+  const std::size_t amp_elems = df_uccsd_amplitude_elements(oa, ob, va, vb);
   const std::size_t diis_depth = options.diis_size ? options.diis_size : 8U;
   const std::size_t host_amp_elems = mul(amp_elems, posthf::checked_add(6, 2 * diis_depth));
   const std::size_t ladder_tile_elems =
       mul(aux_tile, posthf::checked_add(mul(va, va), mul(vb, vb)));
   const std::size_t triples_elems =
-      triples ? mul(compute_forces ? 4U : 2U, mul(mul(vmax, vmax), vmax)) : 0U;
+      triples ? (df_uccsd_triples_workspace_bytes(oa, ob, va, vb, compute_forces, cuda) /
+                 sizeof(double))
+              : 0U;
   const std::size_t factor_transpose_elems = mul(2U, mul(naux, mul(nbf, nbf)));
   std::size_t total_elems = posthf::checked_add(
       mul(compute_forces ? 2U : 1U, int_elems),
@@ -625,6 +698,10 @@ std::size_t estimate_df_uccsd_capacity(std::size_t nbf, std::size_t naux, std::s
       posthf::checked_add(reference_capacity, posthf::checked_mul(sizeof(double), total_elems));
   if (capacity > options.max_bytes)
     throw std::length_error("DF-UCCSD endpoint exceeds numeric memory budget");
+  const std::size_t estimated_work =
+      df_uccsd_contraction_work(oa, ob, va, vb, naux, options, triples, compute_forces);
+  core::admit_correlation_work(triples ? "df_uccsd_t" : "df_uccsd", estimated_work, capacity, nbf,
+                               alpha, beta, options.max_iterations);
   return capacity;
 }
 
@@ -686,6 +763,8 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
       throw std::length_error("CUDA DF-UCCSD engine exceeds numeric memory budget");
     out.numeric_capacity_bytes = std::max(out.numeric_capacity_bytes, total_cap);
     cuda_engine = std::make_unique<f12::detail::UhfCcsdCudaEngine>(req.device, view);
+    // build_active_integrals assembled MO blocks on host and UhfCcsdCudaEngine uploaded them.
+    out.mo_host_staged = true;
   }
 #endif
 
@@ -768,7 +847,9 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
   double prev_e = std::numeric_limits<double>::quiet_NaN();
   SpinAmplitudes res;
 
-  for (std::size_t iter = 1; iter <= req.options.max_iterations; ++iter) {
+  // Primal DF-UCCSD Jacobi + DIIS iterations: evaluate the initial state and
+  // re-evaluate after every permitted update (including update #max_iterations).
+  for (std::size_t update = 0;; ++update) {
     const auto iter_started = Clock::now();
     double e_conv = 0.0;
     eval_res(amp, e_conv, res);
@@ -781,13 +862,14 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
         std::isfinite(prev_e) ? std::abs(e_conv - prev_e) : std::numeric_limits<double>::infinity();
     prev_e = e_conv;
     out.correlation_energy = e_conv;
-    out.iterations = iter;
 
     if (std::max(out.singles_residual, out.doubles_residual) <= req.options.residual_tolerance &&
         out.energy_change <= req.options.energy_tolerance) {
       out.converged = true;
       break;
     }
+    if (update == req.options.max_iterations) break;
+    out.iterations = update + 1;
 
     std::vector<double> step(full_sz, 0.0);
     std::size_t off = 0;
@@ -881,9 +963,8 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
 
   if (req.triples) {
     const auto triples_started = Clock::now();
-    const std::size_t vmax = std::max(va, vb);
-    out.triples_workspace_bytes = posthf::checked_mul(
-        sizeof(double), posthf::checked_mul(req.compute_forces ? 2U : 1U, vmax * vmax * vmax));
+    out.triples_workspace_bytes =
+        df_uccsd_triples_workspace_bytes(oa, ob, va, vb, req.compute_forces, req.cuda);
     f12::detail::UhfTriplesEvalResult t_res{};
     std::vector<double> w_occ_a(oa, 1.0), w_occ_b(ob, 1.0);
     f12::detail::UhfTriplesAdjoint t_adj{};
@@ -964,9 +1045,17 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
     std::vector<double> rhs_lam(layout.dim, 0.0);
     layout.pack_grad(grad_t, rhs_lam, -1.0);
     const auto diag = layout.diagonal_preconditioner(space);
-    const std::size_t host_budget = req.options.max_bytes > req.charged_reference_capacity
-                                        ? (req.options.max_bytes - req.charged_reference_capacity)
-                                        : 0U;
+    // Reserve integral/cotangent and amplitude tensors that remain live on the
+    // host throughout the Lambda solve before sizing the solver budget.
+    const std::size_t int_elems = df_uccsd_integral_elements(oa, ob, va, vb, n_aux);
+    const std::size_t amp_elems = df_uccsd_amplitude_elements(oa, ob, va, vb);
+    const std::size_t live_host_bytes = posthf::checked_add(
+        req.charged_reference_capacity,
+        posthf::checked_mul(sizeof(double),
+                            posthf::checked_add(posthf::checked_mul(2U, int_elems),
+                                                posthf::checked_mul(4U, amp_elems))));
+    const std::size_t host_budget =
+        req.options.max_bytes > live_host_bytes ? (req.options.max_bytes - live_host_bytes) : 0U;
     const auto lam_res = f12::detail::solve_lambda_budgeted_diis_or_gmres(lambda_problem, rhs_lam,
                                                                           diag, host_budget);
     if (!lam_res.converged)

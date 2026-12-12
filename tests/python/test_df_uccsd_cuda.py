@@ -142,8 +142,8 @@ def test_ch2o_cation_full_cuda_df_uccsd_and_triples_match_pyscf_and_fd() -> None
             CH2O_ATOMS, properties=("energy", "forces"), charge=1, multiplicity=2
         )
         assert res.converged and res.forces is not None and res.correlation is not None
-        assert res.correlation.mo_host_staging is False
-        assert res.correlation.force_provenance_flags == 0x7
+        assert res.correlation.mo_host_staging is True
+        assert res.correlation.force_provenance_flags == 0x3
         assert abs(res.energy - ref_energy) < 1e-7
         if expect_triples:
             # Spin-blocked occupied triples (455 for CH2O+) rather than 33.8M singleton tiles.

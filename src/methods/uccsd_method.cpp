@@ -295,7 +295,7 @@ class UccsdPrepared final : public PreparedCalculation {
         diagnostic.abi_version = GENERATIVEQC_ABI_VERSION;
         diagnostic.reference_energy = reference.energy;
         diagnostic.reference_residual = reference.commutator_residual;
-        diagnostic.mo_host_staging = 0;
+        diagnostic.mo_host_staging = df_res.mo_host_staged ? 1 : 0;
         diagnostic.minimum_absolute_denominator = df_res.minimum_denominator;
         diagnostic.numeric_capacity_bytes = df_res.numeric_capacity_bytes;
         if (compute_forces) {
@@ -310,7 +310,10 @@ class UccsdPrepared final : public PreparedCalculation {
               df_res.orbital_response.measured_workspace_peak_bytes;
           diagnostic.response_workspace_allocation_count =
               df_res.orbital_response.workspace_allocation_count;
-          diagnostic.force_provenance_flags = 0x7;
+          // Bit 0=response converged, bit 1=shell-streamed 2e derivative,
+          // bit 2=no global derivative tensors (CUDA PreparedFockPlan retains
+          // coordinate-indexed 1e H'/S' tensors when derivative_order=1).
+          diagnostic.force_provenance_flags = cuda_ ? 0x3U : 0x7U;
         }
         if (result.mp2_component)
           diagnostic.numeric_capacity_bytes =

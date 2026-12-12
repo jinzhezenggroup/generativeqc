@@ -49,6 +49,7 @@ struct DfUccsdResult {
   std::size_t triples_count{};
   std::size_t numeric_capacity_bytes{};
   std::size_t triples_workspace_bytes{};
+  bool mo_host_staged{};
   std::vector<double> forces;
   response::GmresResult orbital_response;
   double problem_seconds{};
