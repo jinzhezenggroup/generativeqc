@@ -8,13 +8,11 @@
 #include "generated_df_ao_source.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/capacity.hpp"
+#include "posthf/cuda_derivative.hpp"
 #include "posthf/df_ao_source.hpp"
 #include "posthf/df_factor_blocks.hpp"
 #include "posthf/native_provider.hpp"
 #include "runtime/df_progress_trace.hpp"
-#if GENERATIVEQC_HAS_CUDA
-#include "scf/cuda_df_gradient.hpp"
-#endif
 
 namespace generativeqc::posthf {
 namespace {
@@ -355,24 +353,22 @@ std::vector<double> DensityFittedInteractionSource::nuclear_derivative(
   if (!cuda_)
     return integrals::contract_weighted_density_fitting_derivative(
         orbital(), auxiliary_, raw_cotangent, metric_bar, budget_);
-#if GENERATIVEQC_HAS_CUDA
   // Stream the weighted 3-center and 2-center DF nuclear derivatives in bounded
-  // device tiles via the shared CUDA DF gradient primitive rather than
+  // device tiles through the post-HF CUDA gradient bridge rather than
   // materializing simultaneous (3 * N_atom) Cartesian derivative tensors.
   std::vector<double> gradient;
   std::string detail;
-  const auto status = scf::execute_cuda_df_gradient(device_, orbital(), auxiliary_, raw_cotangent,
-                                                    metric_bar, 0U, budget_, 0U, gradient, detail);
+  const auto status = contract_df_nuclear_gradient_cuda(
+      device_, orbital(), auxiliary_, raw_cotangent, metric_bar, budget_, gradient, detail);
   if (status == GENERATIVEQC_STATUS_OUT_OF_MEMORY)
     throw std::length_error(detail.empty() ? "unrestricted DF nuclear response exceeds budget"
                                            : detail);
+  if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
+    throw std::invalid_argument(detail.empty() ? "CUDA DF response requires a CUDA build" : detail);
   if (status != GENERATIVEQC_STATUS_SUCCESS)
     throw std::runtime_error(detail.empty() ? "CUDA unrestricted DF nuclear response failed"
                                             : detail);
   if (!finite(gradient)) throw std::runtime_error("nonfinite unrestricted DF nuclear response");
   return gradient;
-#else
-  throw std::invalid_argument("CUDA DF response requires a CUDA build");
-#endif
 }
 }  // namespace generativeqc::posthf
