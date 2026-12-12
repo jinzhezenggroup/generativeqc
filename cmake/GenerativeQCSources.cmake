@@ -424,7 +424,10 @@ function(generativeqc_add_cpu_component_object_targets target)
   generativeqc_add_host_object_component(${target} generativeqc_host_integrals
     SOURCES
       src/integrals/s_integrals.cpp
+      src/integrals/s_integrals_df.cpp
+      src/integrals/s_integrals_derivatives.cpp
       src/integrals/generated_df_cpu.cpp
+      src/integrals/generated_df_derivatives_cpu.cpp
       src/integrals/ecp.cpp
       src/integrals/ecp_f12_catalog.cpp
       src/integrals/x2c_1e.cpp
