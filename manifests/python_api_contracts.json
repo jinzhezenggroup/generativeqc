@@ -449,6 +449,15 @@
     "generativeqc.SpinRootPolicy": "generativeqc/spin_roots.py:SpinRootPolicy",
     "generativeqc.SpinRootReference": "generativeqc/spin_roots.py:SpinRootReference",
     "generativeqc.SpinRootResult": "generativeqc/spin_roots.py:SpinRootResult",
+    "generativeqc.StabilityChannelResult": "generativeqc/orbital_stability.py:StabilityChannelResult",
+    "generativeqc.StabilityCheckOptions": "generativeqc/orbital_stability.py:StabilityCheckOptions",
+    "generativeqc.StabilityReport": "generativeqc/orbital_stability.py:StabilityReport",
+    "generativeqc.orbital_stability.StabilityChannelResult": "generativeqc/orbital_stability.py:StabilityChannelResult",
+    "generativeqc.orbital_stability.StabilityCheckOptions": "generativeqc/orbital_stability.py:StabilityCheckOptions",
+    "generativeqc.orbital_stability.StabilityReport": "generativeqc/orbital_stability.py:StabilityReport",
+    "generativeqc.orbital_stability.evaluate_batch_orbital_stability": "generativeqc/orbital_stability.py:evaluate_batch_orbital_stability",
+    "generativeqc.orbital_stability.normalize_stability_check": "generativeqc/orbital_stability.py:normalize_stability_check",
+    "generativeqc.orbital_stability.solve_orbital_stability_davidson": "generativeqc/orbital_stability.py:solve_orbital_stability_davidson",
     "generativeqc.extensions.xc.UserExpression": "generativeqc_compiler/xc/user_expression.py:UserExpression",
     "generativeqc.extensions.xc.expression": "generativeqc/extensions/xc.py:expression",
     "generativeqc.extensions.xc.NativeUserExpression": "generativeqc/_xc_user_expression.py:NativeUserExpression",
@@ -10058,6 +10067,140 @@
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
+      }
+    },
+    "generativeqc/calculator.py:Calculator.check_stability": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
+        "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityCheckOptions": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-results-values",
+        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityCheckOptions.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityChannelResult": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-results-values",
+        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityChannelResult.stable": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityChannelResult.unstable": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityChannelResult.to_dict": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityReport": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-results-values",
+        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityReport.is_internally_stable": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityReport.is_externally_stable": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityReport.has_instability": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityReport.all_certified_stable": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:StabilityReport.to_dict": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/orbital_stability.py:normalize_stability_check": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors"
+      }
+    },
+    "generativeqc/orbital_stability.py:solve_orbital_stability_davidson": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
+        "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends"
+      }
+    },
+    "generativeqc/orbital_stability.py:evaluate_batch_orbital_stability": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
+        "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends"
       }
     }
   }

@@ -47,7 +47,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from .host_resources import HostResources
+    from .orbital_stability import StabilityCheckOptions, StabilityReport
     from .spin_roots import SpinRootPolicy, SpinRootResult
+
+_UNSET: typing.Any = object()
 
 
 def _scf_grid_fingerprint(grid: typing.Any) -> str:
@@ -246,6 +249,7 @@ class Calculator(
         provider_initialization: typing.Any = None,
         ks_options: typing.Any = None,
         initial_guess: InitialGuessSpec | typing.Literal["auto"] | None = "auto",
+        stability_check: bool | str | StabilityCheckOptions | None = None,
         dispersion_memory_budget_bytes: int = 256 * 1024 * 1024,
         cpu_packed_eri_maximum_bytes: int = 0,
         _application_precision_budget: typing.Any = None,
@@ -319,6 +323,7 @@ class Calculator(
             resource_budget=resource_budget,
             provider_initialization=provider_initialization,
             initial_guess=initial_guess,
+            stability_check=stability_check,
             dispersion_memory_budget_bytes=dispersion_memory_budget_bytes,
             cpu_packed_eri_maximum_bytes=cpu_packed_eri_maximum_bytes,
         )
@@ -482,6 +487,7 @@ class Calculator(
         resource_budget: typing.Any,
         provider_initialization: typing.Any,
         initial_guess: InitialGuessSpec | typing.Literal["auto"] | None,
+        stability_check: bool | str | StabilityCheckOptions | None = None,
         dispersion_memory_budget_bytes: int,
         cpu_packed_eri_maximum_bytes: int,
     ) -> None:
@@ -532,6 +538,9 @@ class Calculator(
         ):
             raise TypeError("initial_guess must be 'auto', an InitialGuessSpec or None")
         self._initial_guess = None if self._automatic_initial_guess else initial_guess
+        from .orbital_stability import normalize_stability_check
+
+        self._stability_check = normalize_stability_check(stability_check)
         if (
             type(dispersion_memory_budget_bytes) is not int
             or not 0 < dispersion_memory_budget_bytes < 2**64
@@ -2584,6 +2593,50 @@ class Calculator(
                 previous=previous,
             )
 
+    def check_stability(
+        self,
+        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        *,
+        charge: int = 0,
+        multiplicity: int = 1,
+        internal: bool = True,
+        external: bool = False,
+        options: StabilityCheckOptions | None = None,
+    ) -> StabilityReport:
+        """Run an optional full Davidson orbital-Hessian stability check on a converged SCF state.
+
+        Alongside the default lightweight closed-shell HOMO->LUMO frontier probe,
+        this opt-in workflow calls the native C++ preconditioned block-Davidson
+        stability solver (``src/solver/orbital_stability.cpp``) to test:
+
+        - ``internal=True``: real internal stability (``RKS->RKS``, ``RHF->RHF``,
+          ``UKS->UKS``, ``UHF->UHF``);
+        - ``external=True``: closed-shell real external spin-symmetry-breaking
+          stability (``RKS->UKS``, ``RHF->UHF``), useful for bond breaking,
+          diradicals, and transition states.
+
+        When ``options`` is provided, it supersedes the ``internal`` / ``external``
+        shorthand booleans.
+        """
+        from .orbital_stability import StabilityCheckOptions
+
+        resolved = (
+            StabilityCheckOptions(internal=internal, external=external)
+            if options is None
+            else options
+        )
+        if not isinstance(resolved, StabilityCheckOptions):
+            raise TypeError("options must be a StabilityCheckOptions instance or None")
+        result = self.singlepoint(
+            atoms,
+            charge=charge,
+            multiplicity=multiplicity,
+            properties=("energy",),
+            stability_check=resolved,
+        )
+        assert result.stability is not None
+        return result.stability
+
     def singlepoint(
         self,
         atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
@@ -2591,6 +2644,7 @@ class Calculator(
         charge: int = 0,
         multiplicity: int = 1,
         properties: Iterable[str] | None = None,
+        stability_check: bool | str | StabilityCheckOptions | None = _UNSET,
     ) -> Result:
         """Compute energy, optional analytic forces and mean-field electronic properties.
 
@@ -2621,10 +2675,21 @@ class Calculator(
         Result. Resource-aware failures can carry allocation diagnostics.
         Returned force storage outlives the synchronous call.
         See :ref:`python-calculation-errors` and :ref:`python-calculation-ownership`."""
+        from .orbital_stability import normalize_stability_check
+
+        resolved_stability = (
+            self._stability_check
+            if stability_check is _UNSET
+            else normalize_stability_check(stability_check)
+        )
         owner = self._singlepoint_context
         with owner.lock if owner is not None else nullcontext():
             return self._singlepoint(
-                atoms, charge=charge, multiplicity=multiplicity, properties=properties
+                atoms,
+                charge=charge,
+                multiplicity=multiplicity,
+                properties=properties,
+                stability_check=resolved_stability,
             )
 
     def singlepoint_components(

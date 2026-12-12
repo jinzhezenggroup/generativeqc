@@ -107,6 +107,11 @@ from .mean_field import (
     assemble_fixed_density_exchange,
     exchange_operator_key,
 )
+from .orbital_stability import (
+    StabilityChannelResult,
+    StabilityCheckOptions,
+    StabilityReport,
+)
 from .overlap import cross_overlap
 from .precision_policy import (
     PrecisionBudgetError,
@@ -270,6 +275,9 @@ __all__ = [
     "SpinRootReference",
     "SpinRootResult",
     "SpinRootUnqualified",
+    "StabilityChannelResult",
+    "StabilityCheckOptions",
+    "StabilityReport",
     "StageExecution",
     "StagePlan",
     "StageRole",
