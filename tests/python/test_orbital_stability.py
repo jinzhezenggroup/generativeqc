@@ -210,7 +210,9 @@ def test_native_davidson_c_abi_empty_stable_and_unstable_exact() -> None:
     assert res_pos.full_space_certified is True
     assert res_pos.lowest_eigenvalue == pytest.approx(0.25, abs=1e-11)
 
-    evals_neg = np.array([-0.18, 0.10, 0.4, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5])
+    evals_neg = np.array(
+        [-0.18, 0.10, 0.4, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5]
+    )
     mat_neg = q @ np.diag(evals_neg) @ q.T
     res_neg = solve_orbital_stability_davidson(
         np.diag(mat_neg),
@@ -221,19 +223,25 @@ def test_native_davidson_c_abi_empty_stable_and_unstable_exact() -> None:
     assert res_neg.unstable is True
     assert res_neg.lowest_eigenvalue == pytest.approx(-0.18, abs=1e-11)
     assert res_neg.lowest_eigenvector is not None
-    rayleigh = float(res_neg.lowest_eigenvector @ (mat_neg @ res_neg.lowest_eigenvector))
+    rayleigh = float(
+        res_neg.lowest_eigenvector @ (mat_neg @ res_neg.lowest_eigenvector)
+    )
     assert rayleigh == pytest.approx(-0.18, abs=1e-11)
 
 
 @_requires_native_stability
-def test_native_davidson_c_abi_large_space_hidden_instability_and_inconclusive_contract() -> None:
+def test_native_davidson_c_abi_large_space_hidden_instability_and_inconclusive_contract() -> (
+    None
+):
     """In >60D spaces, Davidson finds hidden negative curvature and never over-certifies."""
     n = 80
     # Construct a block-diagonal operator where the first 40 directions are strictly
     # positive with SMALL diagonal entries (so lowest-diagonal unit seeds land there),
     # while a rotated negative-curvature block hides in the last 40 indices with larger diagonals.
     rng = np.random.default_rng(2026)
-    mat = np.diag(np.concatenate([np.linspace(0.15, 0.5, 40), np.linspace(1.0, 3.0, 40)]))
+    mat = np.diag(
+        np.concatenate([np.linspace(0.15, 0.5, 40), np.linspace(1.0, 3.0, 40)])
+    )
     q_hi, _ = np.linalg.qr(rng.normal(size=(40, 40)))
     hi_evals = np.linspace(1.0, 3.0, 40)
     hi_evals[0] = -0.22
@@ -346,7 +354,9 @@ def test_stretched_h2_detects_external_instability_matching_pyscf(
     # Internal channel: certified stable, eigenvalue matches PySCF.
     assert ref_int_stable is True
     assert res.stability.internal.stable is True
-    assert res.stability.internal.transition == ("RHF->RHF" if pyscf_xc is None else "RKS->RKS")
+    assert res.stability.internal.transition == (
+        "RHF->RHF" if pyscf_xc is None else "RKS->RKS"
+    )
     assert res.stability.internal.lowest_eigenvalue == pytest.approx(
         ref_int_eval, abs=2e-4
     )
@@ -354,7 +364,9 @@ def test_stretched_h2_detects_external_instability_matching_pyscf(
     # External channel: RHF->UHF / RKS->UKS instability detected!
     assert ref_ext_stable is False
     assert res.stability.external.unstable is True
-    assert res.stability.external.transition == ("RHF->UHF" if pyscf_xc is None else "RKS->UKS")
+    assert res.stability.external.transition == (
+        "RHF->UHF" if pyscf_xc is None else "RKS->UKS"
+    )
     assert res.stability.external.lowest_eigenvalue < -1e-2
     assert res.stability.external.lowest_eigenvalue == pytest.approx(
         ref_ext_eval, abs=2e-4

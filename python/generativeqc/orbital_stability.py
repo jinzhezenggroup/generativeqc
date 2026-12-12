@@ -176,9 +176,7 @@ def normalize_stability_check(
             f"unknown stability_check mode {value!r}; expected one of "
             "'none', 'internal', 'external', 'both', 'full', bool, or StabilityCheckOptions"
         )
-    raise TypeError(
-        "stability_check must be None, bool, str, or StabilityCheckOptions"
-    )
+    raise TypeError("stability_check must be None, bool, str, or StabilityCheckOptions")
 
 
 @dataclass(frozen=True, eq=False)
@@ -332,21 +330,31 @@ def solve_orbital_stability_davidson(
 
     failures: list[BaseException] = []
 
-    def invoke(_user_data: typing.Any, source: typing.Any, dest: typing.Any, count: int) -> int:
+    def invoke(
+        _user_data: typing.Any, source: typing.Any, dest: typing.Any, count: int
+    ) -> int:
         try:
             # Copy native input so callbacks never hold views into temporary C++ memory.
             vec = np.ctypeslib.as_array(source, shape=(count,)).copy()
             vec.flags.writeable = False
             out = np.asarray(action(vec), dtype=np.float64)
-            if out.shape != (count,) or np.iscomplexobj(out) or not np.isfinite(out).all():
-                raise ValueError("orbital stability Hessian action returned invalid output")
+            if (
+                out.shape != (count,)
+                or np.iscomplexobj(out)
+                or not np.isfinite(out).all()
+            ):
+                raise ValueError(
+                    "orbital stability Hessian action returned invalid output"
+                )
             np.ctypeslib.as_array(dest, shape=(count,))[:] = out
             return _native.STATUS_SUCCESS
         except BaseException as error:  # noqa: BLE001 - ctypes callbacks must not unwind into C++
             failures.append(error)
             return _native.STATUS_INTERNAL_ERROR
 
-    callback = _native.ResponseAction(invoke) if dimension > 0 else _native.ResponseAction(0)
+    callback = (
+        _native.ResponseAction(invoke) if dimension > 0 else _native.ResponseAction(0)
+    )
     eigenvector_buf = np.zeros(dimension, dtype=np.float64) if dimension > 0 else None
     diag_ptr = (
         diag.ctypes.data_as(ct.POINTER(ct.c_double))
@@ -374,7 +382,9 @@ def solve_orbital_stability_davidson(
 
     status_name = _STATUS_NAMES.get(c_result.status)
     if status_name is None:
-        raise RuntimeError(f"unknown native orbital stability status: {c_result.status}")
+        raise RuntimeError(
+            f"unknown native orbital stability status: {c_result.status}"
+        )
     lowest_vec = (
         immutable(eigenvector_buf)
         if eigenvector_buf is not None and c_result.searched_subspace_dim > 0
@@ -460,7 +470,9 @@ class _StabilityXCKernel(FixedDensityXCDerivativeKernel):
             return np.zeros((2, self.basis.nao, self.basis.nao), dtype=np.float64)
         if np.all(mask):
             return super()._response_tile(jets, density, direction, weights)
-        return super()._response_tile(jets[:, mask, :], density, direction, weights[mask])
+        return super()._response_tile(
+            jets[:, mask, :], density, direction, weights[mask]
+        )
 
 
 def _symmetric_canonical_orbitals(
@@ -604,9 +616,7 @@ def _build_jk_evaluators(
     if need_coulomb or exact_exchange != 0.0:
         # For restricted FockPlan, F(D_tot) = Hcore + J[D_tot] - (c_x / 2) K[D_tot].
         # For unrestricted FockPlan, F^s(D^a, D^b) = Hcore + J[D^a + D^b] - c_x K[D^s].
-        k_coeff = (
-            -exact_exchange if spin == "unrestricted" else -0.5 * exact_exchange
-        )
+        k_coeff = -exact_exchange if spin == "unrestricted" else -0.5 * exact_exchange
         jk_spec = FockBuildSpec(
             spin=spin,
             derivative_order=0,
@@ -708,9 +718,7 @@ def evaluate_batch_orbital_stability(
     """
     started = time.perf_counter()
     if calculator._precision_mode != _native.PRECISION_FP64:
-        raise NotImplementedError(
-            "Davidson orbital stability requires FP64 precision"
-        )
+        raise NotImplementedError("Davidson orbital stability requires FP64 precision")
     metadata = calculator.basis_metadata(
         atoms, charge=charge, multiplicity=multiplicity
     )
@@ -855,6 +863,7 @@ def evaluate_batch_orbital_stability(
             )
 
             if options.internal:
+
                 def internal_action(vec: np.ndarray) -> np.ndarray:
                     x_ia = vec.reshape(n_occ, n_vir)
                     left = c_occ @ x_ia @ c_vir.T
@@ -865,9 +874,7 @@ def evaluate_batch_orbital_stability(
                         jk_eval = jk_plan.evaluate(2.0 * delta)
                         induced += np.asarray(jk_eval.fock - jk_hcore, dtype=np.float64)
                     if xc_kernel is not None:
-                        xc_resp = xc_kernel.apply_spin(
-                            np.stack([delta, delta], axis=0)
-                        )
+                        xc_resp = xc_kernel.apply_spin(np.stack([delta, delta], axis=0))
                         induced += np.asarray(xc_resp[0], dtype=np.float64)
                     out_ia = diag_2d * x_ia + (c_occ.T @ induced @ c_vir)
                     return out_ia.reshape(-1)
@@ -926,8 +933,12 @@ def evaluate_batch_orbital_stability(
             dim_a = n_occ_a * n_vir_a
             c_occ_a, c_vir_a = coeffs[0, :, :n_occ_a], coeffs[0, :, n_occ_a:]
             c_occ_b, c_vir_b = coeffs[1, :, :n_occ_b], coeffs[1, :, n_occ_b:]
-            diag_a = orb_energies[0, n_occ_a:][None, :] - orb_energies[0, :n_occ_a, None]
-            diag_b = orb_energies[1, n_occ_b:][None, :] - orb_energies[1, :n_occ_b, None]
+            diag_a = (
+                orb_energies[0, n_occ_a:][None, :] - orb_energies[0, :n_occ_a, None]
+            )
+            diag_b = (
+                orb_energies[1, n_occ_b:][None, :] - orb_energies[1, :n_occ_b, None]
+            )
             diag_1d = np.concatenate([diag_a.reshape(-1), diag_b.reshape(-1)])
 
             jk_plan, jk_hcore, _, _ = _build_jk_evaluators(
@@ -952,7 +963,9 @@ def evaluate_batch_orbital_stability(
                 induced = np.zeros((2, nbf, nbf), dtype=np.float64)
                 if jk_plan is not None and jk_hcore is not None:
                     jk_eval = jk_plan.evaluate(delta)
-                    induced += np.asarray(jk_eval.fock - jk_hcore[None], dtype=np.float64)
+                    induced += np.asarray(
+                        jk_eval.fock - jk_hcore[None], dtype=np.float64
+                    )
                 if xc_kernel is not None:
                     induced += np.asarray(xc_kernel.apply_spin(delta), dtype=np.float64)
                 out_a = diag_a * x_a + (c_occ_a.T @ induced[0] @ c_vir_a)
