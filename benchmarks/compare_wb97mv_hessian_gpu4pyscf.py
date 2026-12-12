@@ -755,7 +755,9 @@ def _measure(
                     status="completed",
                     comparator_elapsed_seconds=time.perf_counter() - attempt_started,
                 )
-                row.update(engine=engine, repeat=repeat, **vram_summary_fields(vram.telemetry))
+                row.update(
+                    engine=engine, repeat=repeat, **vram_summary_fields(vram.telemetry)
+                )
                 rows.append(row)
                 save()
                 if _portable_report(row).get("nonfinite_values"):

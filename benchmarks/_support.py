@@ -611,15 +611,11 @@ def summarize_vram_records(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
         )
 
     def _max_field(key: str) -> int | None:
-        values = [
-            int(item[key]) for item in available if item.get(key) is not None
-        ]
+        values = [int(item[key]) for item in available if item.get(key) is not None]
         return max(values) if values else None
 
     def _min_field(key: str) -> int | None:
-        values = [
-            int(item[key]) for item in available if item.get(key) is not None
-        ]
+        values = [int(item[key]) for item in available if item.get(key) is not None]
         return min(values) if values else None
 
     peak_bytes = _max_field("peak_vram_bytes")
@@ -689,9 +685,7 @@ class PeakVramTracker:
             )
         )
         self._sync_fn = sync_fn or (
-            lambda: _synchronize_cuda(
-                cupy_module=self._cupy, torch_module=self._torch
-            )
+            lambda: _synchronize_cuda(cupy_module=self._cupy, torch_module=self._torch)
         )
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -746,10 +740,7 @@ class PeakVramTracker:
         if native_peak is None:
             return
         with self._lock:
-            if (
-                self._native_peak_bytes is None
-                or native_peak > self._native_peak_bytes
-            ):
+            if self._native_peak_bytes is None or native_peak > self._native_peak_bytes:
                 self._native_peak_bytes = native_peak
         if not self._active:
             self.telemetry = self._build_telemetry()
