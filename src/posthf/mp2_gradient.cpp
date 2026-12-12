@@ -139,13 +139,11 @@ std::vector<double> streamed_fock(std::span<const double> h,
   return fock;
 }
 
-std::vector<double> rotation_gradient_streamed(std::span<const double> one,
-                                               std::span<const double> fock_weights,
-                                               std::span<const double> correlation_iajb,
-                                               std::span<const double> h,
-                                               const posthf::MOBlockProvider& provider,
-                                               std::size_t n, std::size_t occupied, bool cuda,
-                                               int device_id) {
+std::vector<double> rotation_gradient_streamed(
+    std::span<const double> one, std::span<const double> fock_weights,
+    std::span<const double> correlation_iajb, std::span<const double> h,
+    const posthf::MOBlockProvider& provider, std::size_t n, std::size_t occupied, bool cuda,
+    int device_id, const posthf::MOBlockProvider* correlation_provider = nullptr) {
   const auto virtuals = n - occupied;
   const auto correlation_elements = posthf::checked_mul(square(occupied), square(virtuals));
   if (one.size() != square(n) || fock_weights.size() != square(n) ||
@@ -161,8 +159,12 @@ std::vector<double> rotation_gradient_streamed(std::span<const double> one,
       }
 
   // Traverse only the structural support of the relaxed MP2 cotangent:
-  // O(N^2*Nocc) Fock-like terms plus the existing ijab correlation adjoint.
-  // This deliberately avoids the former dense t*p*q*r*s traversal.
+  // O(N^2*Nocc) Fock-like terms (contracted with the JKFIT / reference provider)
+  // plus the ijab correlation adjoint (contracted with the RIFIT / correlation
+  // provider). In single-aux mode both share one traversal; in dual-aux mode
+  // each sector reads from its respective auxiliary provider.
+  const bool separate_correlation =
+      correlation_provider != nullptr && correlation_provider != &provider;
   const auto all = all_orbitals(n);
   for (std::size_t t = 0; t < n; ++t) {
     const std::vector<std::size_t> orbital{t};
@@ -187,12 +189,37 @@ std::vector<double> rotation_gradient_streamed(std::span<const double> one,
           accumulate(p, i, i, q, -weight);
         }
       }
-    for (std::size_t i = 0; i < occupied; ++i)
-      for (std::size_t j = 0; j < occupied; ++j)
-        for (std::size_t a = 0; a < virtuals; ++a)
-          for (std::size_t b = 0; b < virtuals; ++b)
-            accumulate(i, occupied + a, j, occupied + b,
-                       correlation_iajb[g_index(occupied, virtuals, i, j, a, b)]);
+    if (!separate_correlation) {
+      for (std::size_t i = 0; i < occupied; ++i)
+        for (std::size_t j = 0; j < occupied; ++j)
+          for (std::size_t a = 0; a < virtuals; ++a)
+            for (std::size_t b = 0; b < virtuals; ++b)
+              accumulate(i, occupied + a, j, occupied + b,
+                         correlation_iajb[g_index(occupied, virtuals, i, j, a, b)]);
+    }
+  }
+  if (separate_correlation) {
+    for (std::size_t t = 0; t < n; ++t) {
+      const std::vector<std::size_t> orbital{t};
+      const auto first = correlation_provider->get({orbital, all, all, all}, cuda, device_id);
+      const auto second = correlation_provider->get({all, orbital, all, all}, cuda, device_id);
+      const auto third = correlation_provider->get({all, all, orbital, all}, cuda, device_id);
+      const auto fourth = correlation_provider->get({all, all, all, orbital}, cuda, device_id);
+      auto accumulate = [&](std::size_t p, std::size_t q, std::size_t r, std::size_t s,
+                            double weight) {
+        if (weight == 0.0) return;
+        result[t * n + p] += weight * first[(q * n + r) * n + s];
+        result[t * n + q] += weight * second[(p * n + r) * n + s];
+        result[t * n + r] += weight * third[(p * n + q) * n + s];
+        result[t * n + s] += weight * fourth[(p * n + q) * n + r];
+      };
+      for (std::size_t i = 0; i < occupied; ++i)
+        for (std::size_t j = 0; j < occupied; ++j)
+          for (std::size_t a = 0; a < virtuals; ++a)
+            for (std::size_t b = 0; b < virtuals; ++b)
+              accumulate(i, occupied + a, j, occupied + b,
+                         correlation_iajb[g_index(occupied, virtuals, i, j, a, b)]);
+    }
   }
   if (!finite(result)) throw std::runtime_error("nonfinite streamed MP2 rotation gradient");
   return result;
@@ -414,12 +441,15 @@ OrbitalRhs canonical_orbital_rhs_streamed(const hf::PhysicalReference& reference
                                           std::span<const double> hcore_mo,
                                           const posthf::MOBlockProvider& provider,
                                           const EnergyAdjoint& adjoint, double same_space_threshold,
-                                          bool cuda, int device_id) {
+                                          bool cuda, int device_id,
+                                          const posthf::MOBlockProvider* correlation_provider) {
   validate_adjoint(adjoint);
   const auto n = adjoint.orbitals, occupied = adjoint.occupied;
-  if (&provider.reference() != &reference || reference.nbf != n || reference.nocc != occupied ||
-      reference.orbital_energies.size() != n || hcore_mo.size() != square(n) || !finite(hcore_mo) ||
-      !std::isfinite(same_space_threshold) || same_space_threshold <= 0.0)
+  if (&provider.reference() != &reference ||
+      (correlation_provider && &correlation_provider->reference() != &reference) ||
+      reference.nbf != n || reference.nocc != occupied || reference.orbital_energies.size() != n ||
+      hcore_mo.size() != square(n) || !finite(hcore_mo) || !std::isfinite(same_space_threshold) ||
+      same_space_threshold <= 0.0)
     throw std::invalid_argument("streamed MP2 orbital RHS reference/provider mismatch");
   auto fock = streamed_fock(hcore_mo, provider, n, occupied, cuda, device_id);
   for (std::size_t p = 0; p < n; ++p)
@@ -427,9 +457,9 @@ OrbitalRhs canonical_orbital_rhs_streamed(const hf::PhysicalReference& reference
       throw std::invalid_argument("streamed MP2 Fock spectrum differs from the reference");
   auto result = initial_orbital_weights_streamed(adjoint);
   const auto virtuals = n - occupied;
-  auto gradient =
-      rotation_gradient_streamed(result.one_electron, result.fock_weights, adjoint.integrals_iajb,
-                                 hcore_mo, provider, n, occupied, cuda, device_id);
+  auto gradient = rotation_gradient_streamed(result.one_electron, result.fock_weights,
+                                             adjoint.integrals_iajb, hcore_mo, provider, n,
+                                             occupied, cuda, device_id, correlation_provider);
   result.energy_gradient.resize(occupied * virtuals);
   for (std::size_t i = 0; i < occupied; ++i)
     for (std::size_t a = 0; a < virtuals; ++a)
@@ -452,9 +482,9 @@ OrbitalRhs canonical_orbital_rhs_streamed(const hf::PhysicalReference& reference
   };
   correct_block(0, occupied);
   correct_block(occupied, n);
-  gradient =
-      rotation_gradient_streamed(result.one_electron, result.fock_weights, adjoint.integrals_iajb,
-                                 hcore_mo, provider, n, occupied, cuda, device_id);
+  gradient = rotation_gradient_streamed(result.one_electron, result.fock_weights,
+                                        adjoint.integrals_iajb, hcore_mo, provider, n, occupied,
+                                        cuda, device_id, correlation_provider);
   result.response_rhs.resize(occupied * virtuals);
   for (std::size_t i = 0; i < occupied; ++i)
     for (std::size_t a = 0; a < virtuals; ++a)
@@ -515,15 +545,17 @@ LagrangianWeights canonical_lagrangian_weights_with_budget(
 LagrangianWeights canonical_lagrangian_weights_streamed(
     const hf::PhysicalReference& reference, std::span<const double> hcore_mo,
     const posthf::MOBlockProvider& provider, EnergyAdjoint adjoint, OrbitalRhs orbital,
-    std::span<const double> response, double same_space_threshold, bool cuda, int device_id) {
+    std::span<const double> response, double same_space_threshold, bool cuda, int device_id,
+    const posthf::MOBlockProvider* correlation_provider) {
   validate_adjoint(adjoint);
   const auto n = adjoint.orbitals, occupied = adjoint.occupied;
   const auto virtuals = n - occupied;
-  if (&provider.reference() != &reference || reference.nbf != n || reference.nocc != occupied ||
-      reference.orbital_energies.size() != n || hcore_mo.size() != square(n) || !finite(hcore_mo) ||
-      !std::isfinite(same_space_threshold) || same_space_threshold <= 0.0 ||
-      response.size() != posthf::checked_mul(occupied, virtuals) || !finite(response) ||
-      orbital.orbitals != n || orbital.occupied != occupied ||
+  if (&provider.reference() != &reference ||
+      (correlation_provider && &correlation_provider->reference() != &reference) ||
+      reference.nbf != n || reference.nocc != occupied || reference.orbital_energies.size() != n ||
+      hcore_mo.size() != square(n) || !finite(hcore_mo) || !std::isfinite(same_space_threshold) ||
+      same_space_threshold <= 0.0 || response.size() != posthf::checked_mul(occupied, virtuals) ||
+      !finite(response) || orbital.orbitals != n || orbital.occupied != occupied ||
       orbital.one_electron.size() != square(n) || orbital.fock_weights.size() != square(n) ||
       !orbital.two_electron.empty() || !finite(orbital.one_electron) ||
       !finite(orbital.fock_weights))
@@ -546,7 +578,7 @@ LagrangianWeights canonical_lagrangian_weights_streamed(
   const auto gradient =
       rotation_gradient_streamed(result.one_electron, result.two_electron_factors.fock,
                                  result.two_electron_factors.correlation_iajb, hcore_mo, provider,
-                                 n, occupied, cuda, device_id);
+                                 n, occupied, cuda, device_id, correlation_provider);
   result.overlap.resize(square(n));
   std::vector<double> stationarity(square(n));
   for (std::size_t p = 0; p < n; ++p)

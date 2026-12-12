@@ -190,6 +190,8 @@ int probe() {
   core::ContextState context;
   runtime::ExecutionContext execution(context);
   core::System system,auxiliary;
+  const core::System* correlation_auxiliary = nullptr;
+  const core::CorrelationConvergence convergence{};
   generativeqc_method_descriptor descriptor{};
   for (double ccsd_mixed_switch_residual :
        {cc::SolverOptions{}.df_mixed_precision_switch_residual,1e-4})

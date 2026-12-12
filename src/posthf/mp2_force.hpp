@@ -58,15 +58,18 @@ ConventionalForceResult conventional_force_cuda(
     const response::GmresOptions& response_options, int device_id,
     std::span<const double> ovov = {}, std::span<const posthf::BorrowedMOBlock> blocks = {});
 
-/** Complete CPU RI-MP2 analytic force for the same fitted RHF Hamiltonian.
+/** Complete CPU RI-MP2 analytic force for a fitted RHF Hamiltonian.
  *
- * The response uses the factorized MO provider, the metric reverse delegates
- * to the shared fixed-rank matrix-function VJP, and raw A/M cotangents are
- * consumed by the bounded generated DF derivative path.
+ * When correlation_source is null (single-aux), the same auxiliary basis serves
+ * both RI-JK reference/response and MP2 correlation. When correlation_source is
+ * non-null (dual-aux), source provides JKFIT for Fock/CPHF/Z-vector and
+ * reference 3-center/metric derivatives, while correlation_source provides
+ * RIFIT for MP2 amplitudes and correlated 3-center/metric derivatives.
  */
 ConventionalForceResult density_fitted_force_cpu(
     const hf::PhysicalReference& reference, const posthf::RawSource& source,
     std::size_t budget_bytes, double denominator_threshold, double metric_relative_threshold,
-    double same_space_threshold, const response::GmresOptions& response_options);
+    double same_space_threshold, const response::GmresOptions& response_options,
+    const posthf::RawSource* correlation_source = nullptr);
 
 }  // namespace generativeqc::mp2

@@ -622,7 +622,7 @@ def test_input_residual_default_is_cuda_df_including_retained_response() -> None
         "execution.cuda_requested() && correlation_auxiliary"
     )
     force = (ROOT / "src/methods/df_ccsdt_force.cu").read_text()
-    assert "&auxiliary, forces," in force
+    assert "&corr_auxiliary, forces," in force
 
 
 @pytest.mark.parametrize("o,v,q,diis", [(1, 1, 1, 0), (2, 3, 4, 6), (3, 2, 3, 6)])
