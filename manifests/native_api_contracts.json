@@ -3827,6 +3827,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_progressive_hf_execute_adaptive_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/progressive_hf.h",
+      "signature_sha256": "ff1a4c59274b44aea482fef508f9d3b56f2381d8c98668185961834c10f7d72a",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_progressive_hf_execute_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/progressive_hf.h",

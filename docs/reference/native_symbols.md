@@ -308,6 +308,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_cbs_execute_v1](#native-c-generativeqc-cbs-execute-v1)
 - [generativeqc_cbs_execution_result_release_v1](#native-c-generativeqc-cbs-execution-result-release-v1)
 - [generativeqc_progressive_hf_execute_v1](#native-c-generativeqc-progressive-hf-execute-v1)
+- [generativeqc_progressive_hf_execute_adaptive_v1](#native-c-generativeqc-progressive-hf-execute-adaptive-v1)
 - [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
 - [generativeqc_builtin_basis_record_query_v1](#native-c-generativeqc-builtin-basis-record-query-v1)
 
@@ -8292,6 +8293,63 @@ source and target context descriptors with no Python stage callbacks.
 
 **Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr,
 timings in seconds, capacities in element counts, and budgets in bytes.
+
+(native-c-generativeqc-progressive-hf-execute-adaptive-v1)=
+## generativeqc_progressive_hf_execute_adaptive_v1
+
+Source: [progressive_hf.h](../../include/generativeqc/progressive_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_progressive_hf_execute_adaptive_v1 ( const generativeqc_progressive_hf_adaptive_request_v1 * request , generativeqc_progressive_hf_adaptive_result_v1 * output ) ;
+```
+
+**Behavior.** Execute the bounded adaptive native progressive HF controller in
+one synchronous transaction: preflight target and candidate source overlap
+conditioning, cost ratios, estimator conditioning, and remaining work/cost
+budgets; adaptively skip staging (target-only), stop at a cheaper
+intermediate source, or promote through up to four ordered candidate sources
+using overlap-projection diagnostics and enter/release hysteresis; always
+finish by executing the exact target model with strict cold fallback on any
+source failure, conditioning refusal, or projection rejection; close all
+prepared owners before running the optional independent fixed-density target
+physical residual audit.
+
+**Inputs.** Current-ABI adaptive request and output pointers (set struct_size
+and abi_version on both), zero to four ordered candidate source descriptors,
+caller-owned adaptive controls (conditioning, cost, budget, and hysteresis
+thresholds), borrowed target context, system, optional auxiliary, and RHF/UHF
+method descriptors, projection controls, optional target coordinate
+overrides, optional audit controls and caps, and optional caller-owned output
+buffers for target forces, retained target density, and target overlap.
+
+**Outputs.** Detached adaptive decision and reason codes, per-candidate source
+conditioning/cost/projection/hysteresis provenance and stage receipts,
+selected source index (-1 for target-only or cold fallback), total executed
+iterations and Fock builds, exact target stage receipt, final projection
+disposition, phase timings, optional target forces and retained density, and
+optional independent physical audit diagnostics.
+
+**Lifetime.** Borrows all descriptor and buffer pointers synchronously; candidate
+source and target native contexts and prepared batches are owned inside the
+call via RAII, at most two prepared HF owners are live simultaneously, and
+every prepared owner is destroyed before the independent physical audit runs
+or before returning on error.
+
+**Errors.** Pre-execution validation failures (null or ABI-mismatched
+descriptors, source_count above four, unknown or reserved flags, invalid
+hysteresis or conditioning bounds, malformed capacities, aliased buffers, or
+method mismatches) return non-SUCCESS before modifying output; native setup
+or unrecoverable execution failures return non-SUCCESS with error_detail
+populated while closing every opened native owner; conditioning refusals,
+budget limits, source nonconvergence, and projection rejections fail closed
+to strict cold target execution and report honest provenance.
+
+**Execution.** Synchronous CPU or CUDA native HF execution using the supplied
+source and target context descriptors with no Python stage callbacks.
+
+**Units.** Coordinates in Bohr, energies in Hartree, forces in Hartree/Bohr,
+timings in seconds, capacities in element counts, condition numbers and
+hysteresis ratios dimensionless, and memory budgets in bytes.
 
 (native-c-generativeqc-r2scan3c-basis-record-v1)=
 ## generativeqc_r2scan3c_basis_record_v1
