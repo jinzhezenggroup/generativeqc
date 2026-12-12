@@ -5,7 +5,10 @@ once, and derivative center/axis slots are restored before physical scattering.
 The existing first-derivative graphs remain the sole mathematical lowering.
 """
 
+import multiprocessing
+import os
 import typing
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from itertools import combinations_with_replacement, permutations, product
@@ -106,6 +109,75 @@ def derivative_requests(
     return tuple(sorted(requests))
 
 
+_EMIT_FIRST_DERIVATIVE_CPU = emit_first_derivative_cpu
+_EMIT_FIRST_DERIVATIVE_CUDA = emit_first_derivative_cuda
+
+
+def _codegen_worker_count(task_count: int) -> int:
+    """Return bounded worker count for deterministic parallel shard emission."""
+    if task_count <= 1:
+        return 1
+    override = os.environ.get("GENERATIVEQC_CODEGEN_WORKERS")
+    if override is not None:
+        try:
+            requested = int(override)
+        except ValueError:
+            requested = 1
+        return max(1, min(requested, task_count))
+    return max(1, min(os.cpu_count() or 1, 16, task_count))
+
+
+def _emit_cpu_unit_worker(
+    args: tuple[tuple[DerivativeRequest, ...], str | None, bool],
+) -> str:
+    """Top-level picklable worker for parallel CPU derivative shard emission."""
+    selected, symbol, positive_full_moments = args
+    if symbol is None:
+        return _EMIT_FIRST_DERIVATIVE_CPU(selected)
+    return _EMIT_FIRST_DERIVATIVE_CPU(
+        selected, symbol=symbol, positive_full_moments=positive_full_moments
+    )
+
+
+def _emit_cuda_unit_worker(
+    args: tuple[tuple[DerivativeRequest, ...], str],
+) -> str:
+    """Top-level picklable worker for parallel CUDA derivative shard emission."""
+    selected, symbol = args
+    return _EMIT_FIRST_DERIVATIVE_CUDA(selected, symbol=symbol)
+
+
+def _map_shards_deterministic(
+    worker: typing.Callable[[typing.Any], str],
+    tasks: list[typing.Any],
+    *,
+    allow_parallel: bool,
+) -> list[str]:
+    """Emit shard 0 in-process (warming depfile imports) and rest in parallel."""
+    if not tasks:
+        return []
+    # Running shard 0 in-process guarantees parent sys.modules captures all
+    # lazy imports for tools/run_codegen.py Ninja depfile generation.
+    first = worker(tasks[0])
+    rest = tasks[1:]
+    if not rest:
+        return [first]
+    workers = _codegen_worker_count(len(rest)) if allow_parallel else 1
+    if workers <= 1:
+        return [first, *(worker(task) for task in rest)]
+    try:
+        start_method = (
+            "forkserver"
+            if "forkserver" in multiprocessing.get_all_start_methods()
+            else "spawn"
+        )
+        mp_ctx = multiprocessing.get_context(start_method)
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as pool:
+            return [first, *pool.map(worker, rest)]
+    except (OSError, PermissionError):
+        return [first, *(worker(task) for task in rest)]
+
+
 @lru_cache(maxsize=4)
 def derivative_sources(
     domain: tuple[str, ...],
@@ -117,10 +189,21 @@ def derivative_sources(
     toolchain identities through the common compile_runtime cache each time.
     """
     requests = derivative_requests(domain)
+    slices = [
+        requests[begin : begin + REQUESTS_PER_UNIT]
+        for begin in range(0, len(requests), REQUESTS_PER_UNIT)
+    ]
+    allow_parallel = emit_first_derivative_cpu is _EMIT_FIRST_DERIVATIVE_CPU
+    if allow_parallel:
+        sources = _map_shards_deterministic(
+            _emit_cpu_unit_worker,
+            [(selected, None, False) for selected in slices],
+            allow_parallel=True,
+        )
+    else:
+        sources = [emit_first_derivative_cpu(selected) for selected in slices]
     units, total = [], 0
-    for begin in range(0, len(requests), REQUESTS_PER_UNIT):
-        selected = requests[begin : begin + REQUESTS_PER_UNIT]
-        source = emit_first_derivative_cpu(selected)
+    for selected, source in zip(slices, sources, strict=True):
         size = len(source.encode("utf-8"))
         total += size
         if size > MAX_UNIT_BYTES or total > MAX_PROGRAM_BYTES:
@@ -142,12 +225,26 @@ def derivative_cpu_aot_sources() -> tuple[
     """Emit the full s/p/d CPU inventory with link-safe exported dispatchers."""
 
     requests = derivative_requests(CPU_AOT_COMPONENTS)
-    units, total = [], 0
-    for shard, begin in enumerate(range(0, len(requests), REQUESTS_PER_UNIT)):
-        selected = requests[begin : begin + REQUESTS_PER_UNIT]
-        source = emit_first_derivative_cpu(
-            selected, symbol=cpu_aot_symbol(shard), positive_full_moments=True
+    slices = [
+        (shard, requests[begin : begin + REQUESTS_PER_UNIT])
+        for shard, begin in enumerate(range(0, len(requests), REQUESTS_PER_UNIT))
+    ]
+    allow_parallel = emit_first_derivative_cpu is _EMIT_FIRST_DERIVATIVE_CPU
+    if allow_parallel:
+        sources = _map_shards_deterministic(
+            _emit_cpu_unit_worker,
+            [(selected, cpu_aot_symbol(shard), True) for shard, selected in slices],
+            allow_parallel=True,
         )
+    else:
+        sources = [
+            emit_first_derivative_cpu(
+                selected, symbol=cpu_aot_symbol(shard), positive_full_moments=True
+            )
+            for shard, selected in slices
+        ]
+    units, total = [], 0
+    for (_, selected), source in zip(slices, sources, strict=True):
         size = len(source.encode("utf-8"))
         total += size
         if size > MAX_UNIT_BYTES or total > MAX_PROGRAM_BYTES:
@@ -165,12 +262,26 @@ def derivative_cuda_sources(
     """Bound the s/p/d CUDA derivative inventory across relocatable objects."""
 
     requests = derivative_requests(domain)
-    units, total = [], 0
-    for unit, begin in enumerate(range(0, len(requests), CUDA_REQUESTS_PER_UNIT)):
-        selected = requests[begin : begin + CUDA_REQUESTS_PER_UNIT]
-        source = emit_first_derivative_cuda(
-            selected, symbol=f"first_derivative_shard_{unit}"
+    slices = [
+        (unit, requests[begin : begin + CUDA_REQUESTS_PER_UNIT])
+        for unit, begin in enumerate(range(0, len(requests), CUDA_REQUESTS_PER_UNIT))
+    ]
+    allow_parallel = emit_first_derivative_cuda is _EMIT_FIRST_DERIVATIVE_CUDA
+    if allow_parallel:
+        sources = _map_shards_deterministic(
+            _emit_cuda_unit_worker,
+            [(selected, f"first_derivative_shard_{unit}") for unit, selected in slices],
+            allow_parallel=True,
         )
+    else:
+        sources = [
+            emit_first_derivative_cuda(
+                selected, symbol=f"first_derivative_shard_{unit}"
+            )
+            for unit, selected in slices
+        ]
+    units, total = [], 0
+    for (_, selected), source in zip(slices, sources, strict=True):
         size = len(source.encode("utf-8"))
         total += size
         if size > MAX_UNIT_BYTES or total > MAX_PROGRAM_BYTES:
