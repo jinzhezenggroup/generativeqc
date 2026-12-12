@@ -1503,10 +1503,9 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         (shape.nao <= 96 || owner->options.grid.supports_wide_cartesian_grid());
     // Above 96 AOs with an explicit wide lease, prefer the tiled FP64 wide grid
     // even when a coarse quadrature fits the legacy affine fallback.
-    const bool prefer_wide_grid =
-        shape.nao > 96 && shape.points >= 4096 && factored_grid_domain &&
-        owner->options.grid.supports_wide_cartesian_grid() &&
-        (wide_dense_grid_domain || wide_action_grid_domain);
+    const bool prefer_wide_grid = shape.nao > 96 && shape.points >= 4096 && factored_grid_domain &&
+                                  owner->options.grid.supports_wide_cartesian_grid() &&
+                                  (wide_dense_grid_domain || wide_action_grid_domain);
     if ((grid_admission == cudaErrorInvalidValue || prefer_wide_grid) && factored_grid_domain &&
         (dense || wide_action_grid_domain)) {
       // The required adjoints are charged to the original shared grid arena.
@@ -1522,7 +1521,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           owner->options.geometry.max_ao_primitive_terms = 1ULL << 31;
         }
         if (owner->options.grid.max_nuclear_adjoint_bytes)
-          grid_admission = cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
+          grid_admission =
+              cuda_wb97mv_grid_workspace(shape, owner->options.grid, owner->grid_bytes);
       } else if (owner->options.grid.supports_wide_cartesian_grid()) {
         // This route is bounded by the fused AO adjoint and tiled FP64 products,
         // not by the larger generated affine map. Size the mandatory adjoint
@@ -1685,8 +1685,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.grid.wide_cartesian_grid = true;
       induced_options.grid.max_nuclear_affine_terms = owner->options.grid.max_nuclear_affine_terms;
     }
-    if (wide_action &&
-        (owner->options.grid.wide_cartesian_grid || owner->options.grid.max_nuclear_adjoint_bytes)) {
+    if (wide_action && (owner->options.grid.wide_cartesian_grid ||
+                        owner->options.grid.max_nuclear_adjoint_bytes)) {
       // Action-only wide callers bypass configure_wide_dense_cuda_hessian(), so
       // raise the induced-Fock device cap out of its 512 MiB default while
       // staying strictly bounded by owner->remaining below.

@@ -1147,9 +1147,9 @@ __global__ void correct_transition_tile(std::size_t points, unsigned axes, std::
       if constexpr (family == SemilocalFamily::B3lyp)
         b3lyp_point(1, rho, gradient, delta_rho, delta_gradient, primal, tangent);
       else
-        tangent = point::restricted_response(family == SemilocalFamily::Pbe, rho[0], gradient[0],
-                                             delta_rho[0], delta_gradient[0], exchange,
-                                             correlation);
+        tangent =
+            point::restricted_response(family == SemilocalFamily::Pbe, rho[0], gradient[0],
+                                       delta_rho[0], delta_gradient[0], exchange, correlation);
       valid = valid && primal.valid && tangent.valid;
       action[0] = tangent.rho[0];
       for (unsigned axis = 0; axis < 3; ++axis) action[axis + 1] = tangent.gradient[0][axis];
