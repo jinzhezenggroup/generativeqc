@@ -83,7 +83,7 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
     if (warm_start_fallback) *warm_start_fallback = false;
     try {
       const auto reference_capacity =
-          fitting_.reference_capacity(system_, options_.diis_history, compute_forces);
+          fitting_.reference_capacity(system_, options_.diis_history, compute_forces, cuda_);
       const auto warm_capacity = warm_reference::reservation_bytes(
           system_, initial_state, retained_warm_state != nullptr, 2);
       if (warm_capacity >= budget_ || reference_capacity > budget_ - warm_capacity)
@@ -326,7 +326,8 @@ std::unique_ptr<PreparedCalculation> prepare_ump2_calculation(
                         "unrestricted orbital g UMP2 requires an all-electron real-spherical "
                         "basis");
   }
-  const auto reference_capacity = fitting.reference_capacity(system, options.diis_history, false);
+  const auto reference_capacity = fitting.reference_capacity(
+      system, options.diis_history, false, context.requested_backend == GENERATIVEQC_BACKEND_CUDA);
   if (reference_capacity > budget)
     throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                       "UMP2 complete UHF reference exceeds numeric memory budget");

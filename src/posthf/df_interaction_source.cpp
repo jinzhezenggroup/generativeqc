@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 #include <stdexcept>
 
 #include "core/work_budget.hpp"
@@ -13,6 +12,9 @@
 #include "posthf/df_factor_blocks.hpp"
 #include "posthf/native_provider.hpp"
 #include "runtime/df_progress_trace.hpp"
+#if GENERATIVEQC_HAS_CUDA
+#include "scf/cuda_df_gradient.hpp"
+#endif
 
 namespace generativeqc::posthf {
 namespace {
@@ -61,13 +63,24 @@ DensityFittedInteractionSource::DensityFittedInteractionSource(
   const auto arena =
       std::max(graph::required_factors(orbital_count, auxiliary_count),
                forces ? graph::required_factor_pullback(orbital_count, auxiliary_count) : 0);
-  auto count = checked_add(checked_mul(24, checked_add(raw_count, metric_count)),
-                           checked_mul(cuda ? 4 : 2, arena));
-  auto raw_generation = checked_mul(4, checked_add(raw_cartesian, metric_cartesian));
-  if (forces && cuda)
-    raw_generation = checked_mul(raw_generation,
-                                 checked_add(1, checked_mul(3, reference.orbital().atoms.size())));
-  count = checked_add(count, raw_generation);
+  // Phase 1 generates value-only raw 3-center/metric tensors (freed on return).
+  // Phase 2 retains host raw/AO/spin factors (4x) plus optional CUDA factor
+  // blocks (2x) while transform/pullback kernels hold bounded arena/staging.
+  // Nuclear derivatives stream in bounded tiles via execute_cuda_df_gradient
+  // (CUDA) or contract_weighted_density_fitting_derivative (CPU), so neither
+  // phase materializes simultaneous (1 + 3*N_atom) derivative tensors.
+  const auto orbital_matrix = checked_mul(orbital_count, orbital_count);
+  const auto phase1_generation =
+      checked_add(checked_mul(3, checked_add(raw_cartesian, metric_cartesian)),
+                  checked_add(raw_count, metric_count));
+  const auto retained_elements =
+      checked_add(checked_mul(cuda ? 6 : 4, raw_count),
+                  checked_add(checked_mul(2, metric_count), checked_mul(2, orbital_matrix)));
+  const auto transform_elements =
+      checked_add(checked_mul(cuda ? 2 : 1, arena),
+                  cuda ? checked_mul(2, checked_add(raw_count, metric_count)) : std::size_t{0});
+  const auto phase2_transform = checked_add(retained_elements, transform_elements);
+  const auto count = std::max(phase1_generation, phase2_transform);
   capacity_ = checked_add(checked_mul(count, sizeof(double)), checked_mul(2, source_scratch_bytes));
   capacity_ = checked_add(
       capacity_, checked_add(source_capacity(reference.orbital()), source_capacity(auxiliary_)));
@@ -343,24 +356,19 @@ std::vector<double> DensityFittedInteractionSource::nuclear_derivative(
     return integrals::contract_weighted_density_fitting_derivative(
         orbital(), auxiliary_, raw_cotangent, metric_bar, budget_);
 #if GENERATIVEQC_HAS_CUDA
-  // Detached coordinate tensors are an explicit bounded hybrid DF consumer;
-  // unlike the conventional shell path this must not claim streaming flags.
-  const auto derivative = backend_.density_fitting(device_, orbital(), auxiliary_, true);
-  const auto coordinates = checked_mul(3, orbital().atoms.size());
-  if (derivative.metric_derivative.size() != checked_mul(coordinates, raw_.metric.size()) ||
-      derivative.three_center_derivative.size() !=
-          checked_mul(coordinates, raw_.three_center.size()))
-    throw std::runtime_error("unrestricted DF derivative source shape mismatch");
-  std::vector<double> gradient(coordinates);
-  for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
-    gradient[coordinate] = std::inner_product(
-        metric_bar.begin(), metric_bar.end(),
-        derivative.metric_derivative.begin() + coordinate * metric_bar.size(), 0.0);
-    gradient[coordinate] = std::inner_product(
-        raw_cotangent.begin(), raw_cotangent.end(),
-        derivative.three_center_derivative.begin() + coordinate * raw_cotangent.size(),
-        gradient[coordinate]);
-  }
+  // Stream the weighted 3-center and 2-center DF nuclear derivatives in bounded
+  // device tiles via the shared CUDA DF gradient primitive rather than
+  // materializing simultaneous (3 * N_atom) Cartesian derivative tensors.
+  std::vector<double> gradient;
+  std::string detail;
+  const auto status = scf::execute_cuda_df_gradient(device_, orbital(), auxiliary_, raw_cotangent,
+                                                    metric_bar, 0U, budget_, 0U, gradient, detail);
+  if (status == GENERATIVEQC_STATUS_OUT_OF_MEMORY)
+    throw std::length_error(detail.empty() ? "unrestricted DF nuclear response exceeds budget"
+                                           : detail);
+  if (status != GENERATIVEQC_STATUS_SUCCESS)
+    throw std::runtime_error(detail.empty() ? "CUDA unrestricted DF nuclear response failed"
+                                            : detail);
   if (!finite(gradient)) throw std::runtime_error("nonfinite unrestricted DF nuclear response");
   return gradient;
 #else

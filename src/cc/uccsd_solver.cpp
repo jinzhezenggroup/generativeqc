@@ -8,6 +8,7 @@
 #include <map>
 #include <numeric>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cc/iteration_driver.hpp"
@@ -308,15 +309,20 @@ std::size_t unrestricted_capacity(std::size_t nbf, std::size_t alpha, std::size_
     throw std::invalid_argument("native unrestricted CC requires valid spin populations");
   const Shape sizes{alpha, beta, nbf - alpha, nbf - beta};
   std::size_t feed_elements = 0;
-  for (const auto& feed : graph::kFeeds)
-    feed_elements = posthf::checked_add(feed_elements, elements(feed_shape(feed, sizes)));
+  std::size_t amplitude_elements = 0;
+  for (const auto& feed : graph::kFeeds) {
+    const auto count = elements(feed_shape(feed, sizes));
+    feed_elements = posthf::checked_add(feed_elements, count);
+    if (std::string_view(feed.name).starts_with('t'))
+      amplitude_elements = posthf::checked_add(amplitude_elements, count);
+  }
   const auto arena = graph::required(sizes[0], sizes[1], sizes[2], sizes[3]);
   const auto triples_arena = triples ? triples_required(sizes) : 0;
   const auto n4 = graph::checked_product({nbf, nbf, nbf, nbf});
-  // Dense feed elements bound packed excitation coordinates, without relying
-  // on equality of either spin population or a particular DIIS history rank.
+  // DIIS history and iteration buffers scale with excitation amplitudes (t1/t2),
+  // not with static integral feeds (g*) which are retained once.
   const auto state =
-      posthf::checked_mul(feed_elements, posthf::checked_add(12, 2 * options.diis_size));
+      posthf::checked_mul(amplitude_elements, posthf::checked_add(12, 2 * options.diis_size));
   auto retained = posthf::checked_add(feed_elements, std::max(arena, triples_arena));
   retained = posthf::checked_add(retained, state);
   // Provider transform outputs/scratch plus every singleton tile input. The
