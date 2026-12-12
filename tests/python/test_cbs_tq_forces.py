@@ -714,9 +714,7 @@ def test_three_basis_sequential_lifecycle_cleanup_and_error_recovery(
         original_preflight(self, atoms, compute_forces=compute_forces)
 
     monkeypatch.setattr(Calculator, "clear_cache", tracked_clear)
-    monkeypatch.setattr(
-        Calculator, "_preflight_hf_basis", failing_correction_preflight
-    )
+    monkeypatch.setattr(Calculator, "_preflight_hf_basis", failing_correction_preflight)
 
     workflow = CCSDTCBSCalculator(
         bases, correction_basis=small, device="cpu", policy="tight"
