@@ -3540,6 +3540,850 @@ def _stationary_resident_ao_cache(
     return owner
 
 
+def _validate_stationary_cuda_compiler_and_budgets(
+    state: typing.Any,
+    basis: typing.Any,
+    *,
+    compiler: typing.Any,
+    aot_directory: typing.Any,
+    native_grid_library: typing.Any,
+    target: CudaTargetInfo | None,
+    integral_terms: typing.Any,
+    primitive_tile: typing.Any,
+    max_device_bytes: typing.Any,
+    max_host_bytes: typing.Any,
+    max_primitive_records: typing.Any,
+    max_ecp_pair_samples: int,
+    fp32_semilocal_geometry: bool,
+    contract_cls: typing.Any = StationaryDerivativeContract,
+    geometry_identity_fn: typing.Any = native_ao_geometry_identity,
+    compiler_adapter_cls: typing.Any = CudaCompilerAdapter,
+) -> tuple[typing.Any, bool, CudaTargetInfo]:
+    """Validate snapshot contract, ECP electron count, compiler target, and scalar bounds."""
+    if type(fp32_semilocal_geometry) is not bool:
+        raise TypeError("FP32 semilocal geometry selection must be boolean")
+    contract = contract_cls.for_native_force(state)
+    contract.validate(state)
+    if state._source.backend != "cuda":
+        raise NotImplementedError("CUDA diagnostic requires a native CUDA KS state")
+    if state._source.metadata[0] not in (3, 5, 8) or state._source.grid_spec is None:
+        raise NotImplementedError(
+            "CUDA diagnostic requires supported raw-measure/composition snapshots"
+        )
+    if (
+        basis.identity != state.identity.basis_identity
+        or geometry_identity_fn(basis) != state.identity.geometry_identity
+    ):
+        raise ValueError("stationary CUDA basis/geometry mismatch")
+    ecp = state._source.hamiltonian == "scalar-semilocal-ecp"
+    # Legacy v3 has no Hamiltonian records. Core-adjusted v3 remains rejected.
+    if (
+        float(np.sum(state.occupations))
+        != sum(a.atomic_number for a in basis.atoms)
+        - sum(state._source.ecp_cores)
+        - basis.charge
+    ):
+        raise NotImplementedError("CUDA gradient diagnostic requires bound ECP states")
+    if compiler is None:
+        if ecp or aot_directory is None or native_grid_library is None:
+            raise TypeError(
+                "runtime compilation requires an explicit CUDA compiler adapter"
+            )
+        if not isinstance(target, CudaTargetInfo):
+            raise TypeError(
+                "packaged stationary CUDA requires an explicit execution target"
+            )
+    elif not isinstance(compiler, compiler_adapter_cls):
+        raise TypeError("an explicit CUDA compiler adapter is required")
+    elif target is not None and target != compiler.target:
+        raise ValueError("stationary CUDA compiler/execution target mismatch")
+    else:
+        target = compiler.target
+    for value, name, cap in (
+        (primitive_tile, "primitive_tile", 4096),
+        (integral_terms, "integral_terms", 128),
+        (max_device_bytes, "max_device_bytes", 1 << 40),
+        (max_host_bytes, "max_host_bytes", 1 << 40),
+        (max_primitive_records, "max_primitive_records", 1 << 40),
+        (max_ecp_pair_samples, "max_ecp_pair_samples", 1 << 40),
+    ):
+        if type(value) is not int or not 1 <= value <= cap:
+            raise ValueError(f"{name} must be an integer in [1,{cap}]")
+    return contract, ecp, target
+
+
+def _load_unprepared_stationary_artifacts(
+    *,
+    contract: typing.Any,
+    ecp: bool,
+    target: CudaTargetInfo,
+    requests: typing.Any,
+    expansions: typing.Any,
+    component_mode: typing.Any,
+    functional: int,
+    plan: StationaryGradientPlan,
+    range_only: bool,
+    compiler: typing.Any,
+    cache: Path,
+    aot_directory: typing.Any,
+    native_grid_library: typing.Any,
+    spec: typing.Any,
+    timeline: _ExclusiveWallTimeline,
+    compile_stationary_fn: typing.Any = compile_stationary_cuda,
+    load_aot_fn: typing.Any = load_stationary_aot_artifact,
+    compile_grid_fn: typing.Any = compile_grid,
+    native_grid_artifact_fn: typing.Any = _native_grid_artifact,
+) -> tuple[typing.Any, typing.Any, list[typing.Any]]:
+    """Compile or load stationary and grid artifacts for an unprepared execution."""
+    with timeline.phase("artifact_lookup_compile"):
+        artifact = (
+            compile_stationary_fn(
+                lambda: cached_derivative_cuda_source(
+                    requests,
+                    cache=cache,
+                    target=compiler.target,
+                    component_domain=_component_domain(expansions)
+                    if component_mode
+                    else None,
+                    enabled=_stationary_source_cache_enabled(),
+                ),
+                functional=functional,
+                plan=plan,
+                iterations=spec.partition_iterations,
+                compiler=compiler,
+                cache=cache,
+                primitive_shard_width=CUDA_REQUESTS_PER_UNIT
+                if component_mode
+                else None,
+                cache_generated_sources=_stationary_source_cache_enabled(),
+                include_external=range_only,
+            )
+            if aot_directory is None or ecp
+            else load_aot_fn(
+                aot_directory,
+                functional=functional,
+                spin=contract.spin,
+                plan=plan,
+                architecture=target.architecture,
+                iterations=spec.partition_iterations,
+                component_domain=(QUALIFIED_SPD_COMPONENTS if component_mode else None),
+            )
+        )
+        grid_artifact = (
+            compile_grid_fn(compiler, cache)
+            if native_grid_library is None
+            else native_grid_artifact_fn(native_grid_library, target.architecture)
+        )
+    return artifact, grid_artifact, [artifact, grid_artifact]
+
+
+def _resolve_stationary_native_integrals(
+    *,
+    state: typing.Any,
+    basis: typing.Any,
+    ecp: bool,
+    na: int,
+    n: int,
+    range_only: bool,
+    prepared: PreparedStationaryCudaExecution | None,
+    ao_producer: str,
+    ao_map_reserve: int,
+    max_device_bytes: int,
+    max_host_bytes: int,
+    peak: int,
+    host_bound: int,
+    native_integral_host_reserve: int,
+    timeline: _ExclusiveWallTimeline,
+    direct_force_reduction: str,
+) -> tuple[
+    typing.Any,
+    typing.Mapping[str, int],
+    bool,
+    bool,
+    int,
+    int,
+    int,
+]:
+    """Query prepared native DF/Direct/ECP-complement integral derivatives."""
+    native_integral_components = None
+    native_integral_resources: typing.Mapping[str, int] = MappingProxyType({})
+    fitted_integral_provider = getattr(
+        state._source, "density_fitted_integral_derivatives", None
+    )
+    direct_integral_provider = getattr(state._source, "cuda_integral_derivatives", None)
+    use_fitted_integrals = bool(getattr(state._source, "density_fitted", False))
+    # Total forces can combine the canonical J/K cotangents before the
+    # derivative program. Explicit source exports keep their separate ABI.
+    native_combined_integrals = False
+    combined_requested = (
+        not ecp and not use_fitted_integrals and direct_force_reduction == "combined"
+    )
+    integral_provider = (
+        direct_integral_provider
+        if range_only
+        else fitted_integral_provider
+        if use_fitted_integrals
+        else direct_integral_provider
+    )
+    native_integral_budget = max_device_bytes - peak
+    native_integral = None
+    if (
+        ecp
+        and not use_fitted_integrals
+        and getattr(state._source, "has_cuda_ecp_integral_complement", False)
+        and callable(direct_integral_provider)
+    ):
+        # Keep optional complement admission inside the original cap. Grid
+        # and maps are already admitted independently of this provider.
+        if prepared is None and ao_producer in {
+            "pre-ao-envelope-native-csr",
+            "exact-jets-native-bitmask",
+        }:
+            native_integral_budget -= ao_map_reserve
+        complement_reserve = stationary_native_pair_reserve(
+            atoms=na, aos=n, primitives=basis.nprimitive
+        )
+        retained_host = host_bound if prepared is None else prepared.host_bound
+        if (
+            complement_reserve <= native_integral_budget
+            and retained_host + ao_map_reserve + complement_reserve <= max_host_bytes
+        ):
+            with timeline.phase("prepared_stationary_integral_derivatives"):
+                native_integral = direct_integral_provider(
+                    na,
+                    native_integral_budget,
+                    range_exchange=False,
+                    separate_ecp=True,
+                )
+            if native_integral is not None:
+                native_integral_host_reserve = complement_reserve
+                host_bound += complement_reserve
+    elif not ecp and native_integral_budget > 0 and callable(integral_provider):
+        with timeline.phase("prepared_stationary_integral_derivatives"):
+            native_integral = (
+                integral_provider(na, native_integral_budget)
+                if use_fitted_integrals and not range_only
+                else integral_provider(
+                    na,
+                    native_integral_budget,
+                    range_exchange=range_only,
+                    **({"combined_two_electron": True} if combined_requested else {}),
+                )
+            )
+            if combined_requested and native_integral is None:
+                # An older native library may expose only v1. Preserve its
+                # complete bounded owner before considering an AO fallback;
+                # errors or malformed combined outputs still fail closed.
+                native_integral = integral_provider(
+                    na, native_integral_budget, range_exchange=False
+                )
+                combined_requested = False
+    if native_integral is not None:
+        native_integral_components, native_integral_resources = native_integral
+        native_integral_components = np.asarray(native_integral_components)
+        if (
+            native_integral_components.shape
+            != (3 if combined_requested else 5 if range_only else 4, na, 3)
+            or not np.isfinite(native_integral_components).all()
+        ):
+            raise RuntimeError(
+                "prepared stationary integral source returned invalid output"
+            )
+        native_combined_integrals = combined_requested
+    if (use_fitted_integrals or range_only) and native_integral_components is None:
+        raise NotImplementedError(
+            "density-fitted stationary derivative provider is unavailable; "
+            "Direct derivative fallback would change the Hamiltonian"
+        )
+    return (
+        native_integral_components,
+        native_integral_resources,
+        use_fitted_integrals,
+        native_combined_integrals,
+        native_integral_budget,
+        native_integral_host_reserve,
+        host_bound,
+    )
+
+
+def _resolve_stationary_grid_residency(
+    *,
+    state: typing.Any,
+    basis: typing.Any,
+    spec: typing.Any,
+    device: int,
+    profile_device: bool,
+) -> tuple[typing.Any, int, dict[str, typing.Any]]:
+    """Validate optional resident molecular-grid lease and report H2D accounting."""
+    grid_points = len(state.grid.points)
+    resident_grid_provider = getattr(state._source, "cuda_resident_grid", None)
+    resident_grid = (
+        resident_grid_provider() if callable(resident_grid_provider) else None
+    )
+    if resident_grid is not None:
+        if resident_grid.device != device or resident_grid.point_count != grid_points:
+            raise ValueError(
+                "resident molecular-grid lease differs from stationary state"
+            )
+        points_per_atom = 0 if spec.version == 4 else spec.points_per_atom
+        if grid_points != spec.point_count(a.atomic_number for a in basis.atoms):
+            raise ValueError(
+                "resident molecular grid is not the expected atom-major GridSpec"
+            )
+        if profile_device:
+            grid_residency = {
+                "grid_owner_source": "profile-host-materialized-atom-major-index",
+                "grid_owner_h2d_bytes": grid_points * 8,
+                "grid_point_source": "exact-native-resident-grid",
+                "grid_point_h2d_bytes": 0,
+                "grid_weight_source": "profile-host-snapshot",
+                "grid_weight_h2d_bytes": grid_points * 8,
+                "grid_atomic_measure_source": "profile-host-snapshot",
+                "grid_atomic_measure_h2d_bytes": grid_points * 8,
+            }
+        else:
+            grid_residency = {
+                "grid_owner_source": "implicit-atom-major-index",
+                "grid_owner_h2d_bytes": 0,
+                "grid_point_source": "exact-native-resident-grid",
+                "grid_point_h2d_bytes": 0,
+                "grid_weight_source": "exact-native-resident-grid",
+                "grid_weight_h2d_bytes": 0,
+                "grid_atomic_measure_source": "exact-native-resident-grid",
+                "grid_atomic_measure_h2d_bytes": 0,
+            }
+    else:
+        points_per_atom = 0
+        grid_residency = {
+            "grid_owner_source": "host-grid-owners",
+            "grid_owner_h2d_bytes": grid_points * 8,
+            "grid_point_source": "host-grid-points",
+            "grid_point_h2d_bytes": 3 * grid_points * 8,
+            "grid_weight_source": "host-grid-weights",
+            "grid_weight_h2d_bytes": grid_points * 8,
+            "grid_atomic_measure_source": "host-grid-atomic-measures",
+            "grid_atomic_measure_h2d_bytes": grid_points * 8,
+        }
+    return resident_grid, points_per_atom, grid_residency
+
+
+def _assemble_and_reduce_stationary_gradient(
+    *,
+    sources: _CudaSources,
+    state: typing.Any,
+    ecp: bool,
+    na: int,
+    n: int,
+    device: int,
+    plan: StationaryGradientPlan,
+    has_exchange: bool,
+    range_only: bool,
+    prepared: PreparedStationaryCudaExecution | None,
+    grid_plan: typing.Any,
+    tensor_plans: typing.Mapping[str, typing.Any],
+    source_bytes: int,
+    compiler: typing.Any,
+    cache: Path,
+    artifacts: list[typing.Any],
+    timeline: _ExclusiveWallTimeline,
+    record_tensor: typing.Callable[[typing.Any, typing.Any], None],
+    components: dict[str, np.ndarray],
+    native_complete_integrals: bool,
+    native_combined_integrals: bool,
+    native_integral_components: typing.Any,
+    native_shell_full_range: bool,
+    shell_full_range: typing.Any,
+    ecp_gradient: typing.Any,
+    derivatives: typing.Any,
+    peak: int,
+) -> tuple[np.ndarray, int]:
+    """Merge native/ECP gradient components, validate coverage, and reduce total."""
+    if native_complete_integrals:
+        components["one_electron"] = np.ascontiguousarray(native_integral_components[0])
+        components["overlap_pulay"] = np.ascontiguousarray(
+            native_integral_components[1]
+        )
+        if native_combined_integrals:
+            components.pop("coulomb", None)
+            components.pop("exact_exchange", None)
+            components["two_electron"] = np.ascontiguousarray(
+                native_integral_components[2]
+            )
+        else:
+            components["coulomb"] = np.ascontiguousarray(native_integral_components[2])
+        if range_only:
+            # Native rows already contain the primary full-range exchange
+            # and its exact LR correction in the plan's SR/LR convention.
+            # Never replace either row with an exact full-range derivative.
+            for index, source in enumerate(plan.range_exchange_sources, start=3):
+                components[source.name] = np.ascontiguousarray(
+                    native_integral_components[index]
+                )
+        elif has_exchange and not native_combined_integrals:
+            components["exact_exchange"] = np.ascontiguousarray(
+                native_integral_components[3]
+            )
+        elif not native_combined_integrals and np.any(
+            native_integral_components[3] != 0
+        ):
+            raise RuntimeError(
+                "semilocal prepared stationary source published unexpected K"
+            )
+    elif native_shell_full_range:
+        components["coulomb"] = np.ascontiguousarray(shell_full_range[0])
+        if has_exchange:
+            components["exact_exchange"] = np.ascontiguousarray(shell_full_range[1])
+        elif np.any(shell_full_range[1] != 0):
+            raise RuntimeError(
+                "semilocal Direct shell derivative published unexpected K"
+            )
+    if ecp_gradient is not None:
+        if ecp_gradient.shape != (2, na, 3) or not np.isfinite(ecp_gradient).all():
+            raise RuntimeError("invalid compact CUDA ECP gradient")
+        components["ecp_local"], components["ecp_nonlocal"] = ecp_gradient
+    elif ecp:
+        # Full ordered AO-pair contraction; the existing TensorIR supplies
+        # spin summation and every scientific weight/reduction on CUDA.
+        for k, name in enumerate(("ecp_local", "ecp_nonlocal")):
+            tp = tensor_plans[name]
+            if prepared is None:
+                peak = max(peak, grid_plan.peak_bytes + source_bytes + tp.peak_bytes)
+            feeds = {
+                "density_left": np.ascontiguousarray(
+                    state.density.reshape(plan.spin_blocks, n * n)
+                ),
+                "integral_derivatives": np.ascontiguousarray(
+                    derivatives[k].reshape(3 * na, n * n).T
+                ),
+            }
+            with _tensor_execution(
+                prepared, name, tp, compiler, cache, device, artifacts, timeline
+            ) as contraction:
+                with timeline.phase("tensorir_weight_execution"):
+                    result = contraction.execute(feeds)
+                record_tensor(result, feeds)
+                components[name] = result.outputs["gradient"].reshape(na, 3)
+    # Validate actual coverage before the complete reduction. All-electron
+    # plan-owned work reduces inside the stationary owner; ECP retains the
+    # generated TensorIR sum because its two extra sources are separate owners.
+    plan.validate_source_coverage(
+        sources=components,
+        combined_two_electron=native_combined_integrals,
+    )
+    if ecp:
+        tp = tensor_plans["reduction"]
+        if prepared is None:
+            peak = max(peak, grid_plan.peak_bytes + source_bytes + tp.peak_bytes)
+        with _tensor_execution(
+            prepared,
+            "reduction",
+            tp,
+            compiler,
+            cache,
+            device,
+            artifacts,
+            timeline,
+        ) as reduction:
+            with timeline.phase("final_reduction"):
+                reduced = reduction.execute(components)
+            record_tensor(reduced, components)
+            gradient = reduced.outputs["gradient"]
+    else:
+        with timeline.phase("final_reduction"):
+            gradient = sources.reduced()
+            if native_complete_integrals:
+                gradient = (
+                    gradient
+                    + components["one_electron"]
+                    + components["overlap_pulay"]
+                    + components[
+                        "two_electron" if native_combined_integrals else "coulomb"
+                    ]
+                )
+                if has_exchange and not native_combined_integrals:
+                    gradient = gradient + components["exact_exchange"]
+                if range_only:
+                    for source in plan.range_exchange_sources:
+                        gradient = gradient + components[source.name]
+            elif native_shell_full_range:
+                gradient = gradient + components["coulomb"]
+                if has_exchange:
+                    gradient = gradient + components["exact_exchange"]
+    return gradient, peak
+
+
+def _publish_stationary_diagnostic_gradient(
+    *,
+    state: typing.Any,
+    contract: typing.Any,
+    ecp: bool,
+    n: int,
+    device: int,
+    plan: StationaryGradientPlan,
+    has_exchange: bool,
+    range_only: bool,
+    requires_native_integrals: bool,
+    primitive_demand: typing.Any,
+    density: typing.Any,
+    gradient: np.ndarray,
+    components: dict[str, np.ndarray],
+    work: dict[str, typing.Any],
+    records: int,
+    pair_visits: int,
+    grid_work: typing.Any,
+    grid_plan: typing.Any,
+    artifacts: list[typing.Any],
+    artifact: typing.Any,
+    grid_artifact: typing.Any,
+    timeline: _ExclusiveWallTimeline,
+    fp32_semilocal_geometry: bool,
+    ecp_gradient: typing.Any,
+    ecp_workspace: int,
+    derivatives: typing.Any,
+    ecp_pair_samples: int,
+    max_ecp_pair_samples: int,
+    resident_indexed_grid_chunk: bool,
+    resident_grid_chunk: bool,
+    requested_resident_ao_cutoff: float | None,
+    ao_capacity_fallback: str | None,
+    resident_ao_cutoff: float | None,
+    ao_maps: typing.Any,
+    ao_producer: str,
+    resident_ao_cache_bytes: int,
+    ao_map_reserve: int,
+    ao_max_active_fraction: float,
+    requested_tile_points: int | None,
+    native_complete_integrals: bool,
+    native_combined_integrals: bool,
+    native_shell_full_range: bool,
+    native_integral_resources: typing.Mapping[str, int],
+    native_integral_host_reserve: int,
+    native_integral_device_peak: int,
+    peak: int,
+    prepared: PreparedStationaryCudaExecution | None,
+    force_memory: typing.Mapping[str, typing.Any],
+    max_device_bytes: int,
+    max_host_bytes: int,
+    tensor_work: dict[str, typing.Any],
+    resident_grid_density: typing.Any,
+    fixed_task_capacity: int,
+    primitive_tile: int,
+    max_primitive_records: int,
+    task_executions: list[dict[str, typing.Any]],
+    host_bound: int,
+    use_fitted_integrals: bool,
+) -> DiagnosticStationaryGradient:
+    """Validate final work counters and assemble immutable DiagnosticStationaryGradient."""
+    timeline.switch("publication_validation")
+    contract.validate(state)  # Replay/replacement/closure revokes publication.
+    if (
+        work["primitive_records"] != records
+        or work["grid_pair_visits"] != pair_visits
+        or work["xc_points"] != grid_work.grid_points
+    ):
+        raise RuntimeError("CUDA executed work disagrees with admitted source coverage")
+    published_gradient = immutable(gradient)
+    published_components = MappingProxyType(
+        {key: immutable(value) for key, value in components.items()}
+    )
+    artifacts_record = tuple(
+        {
+            "library": str(item.library),
+            "binary_sha256": item.metadata["binary_sha256"],
+            "key": item.metadata["key"],
+        }
+        for item in artifacts
+    )
+    timeline.switch("publication_metadata")
+    work.update(
+        fp32_semilocal_geometry_requested=fp32_semilocal_geometry,
+        fp64_geometry_retries=0,
+        ecp_provider=(
+            "generated-cuda/two-grid/compact-gradient"
+            if ecp_gradient is not None
+            else "generated-cuda/two-grid/dense-host-export"
+            if ecp
+            else None
+        ),
+        ecp_provider_workspace_bound=ecp_workspace,
+        ecp_state_export=(
+            "one additional live final-state read/validation before CUDA ECP export"
+            if derivatives is not None
+            else None
+        ),
+        ecp_derivative_export_bytes=derivatives.nbytes
+        if derivatives is not None
+        else 0,
+        ecp_compact_export_bytes=ecp_gradient.nbytes if ecp_gradient is not None else 0,
+        ecp_ordered_pairs=2 * n * n if ecp else 0,
+        ecp_quadrature_pair_samples=ecp_pair_samples,
+        ecp_pair_sample_budget=max_ecp_pair_samples,
+        grid_tile_submit_owner=(
+            "native-resident-indexed-window"
+            if resident_indexed_grid_chunk
+            else "native-resident-window"
+            if resident_grid_chunk
+            else "python-per-tile"
+        ),
+        grid_work_plan={
+            "schema": "generativeqc.stationary-grid-work.v1",
+            **asdict(grid_work),
+        },
+        resident_ao_selection={
+            "schema": "generativeqc.stationary-resident-ao-selection.v1",
+            "requested_cutoff": requested_resident_ao_cutoff,
+            "capacity_fallback": ao_capacity_fallback,
+            "mode": "dense-capacity-fallback"
+            if ao_capacity_fallback is not None
+            else "disabled"
+            if resident_ao_cutoff is None
+            else ("dense-no-resident-grid" if ao_maps is None else ao_producer),
+            "cutoff": resident_ao_cutoff,
+            "cache_budget_requested_bytes": resident_ao_cache_bytes,
+            "cache_host_reserve_bytes": ao_map_reserve,
+            "cache_device_reserve_bytes": (
+                ao_map_reserve
+                if ao_producer
+                in {"pre-ao-envelope-native-csr", "exact-jets-native-bitmask"}
+                else 0
+            ),
+            "full_ao_capacity": n,
+            "derivative_order": grid_plan.order,
+            "max_active_fraction": ao_max_active_fraction,
+            "work": None if ao_maps is None else ao_maps.work,
+        },
+        grid_tile_schedule=(
+            "budget-auto" if requested_tile_points is None else "explicit"
+        ),
+        grid_tile_points_requested=requested_tile_points,
+        native_integrals_required=requires_native_integrals,
+        primitive_integral_roots_retained=primitive_demand.integral_derivatives,
+        ordered_pairs=n * n,
+        ordered_quartets=(1 + int(has_exchange) + len(plan.range_exchange_sources))
+        * n**4,
+        exchange_ordered_quartets=(int(has_exchange) + len(plan.range_exchange_sources))
+        * n**4,
+        full_range_derivative_route=(
+            "prepared-native-stationary"
+            if native_complete_integrals
+            else (
+                "prepared-direct-shell"
+                if native_shell_full_range
+                else "bounded-ao-task"
+            )
+        ),
+        full_range_ao_task_domain_elided=bool(
+            native_complete_integrals or native_shell_full_range
+        ),
+        full_range_shell_sources=(
+            ("coulomb", "exact_exchange")
+            if (native_complete_integrals or native_shell_full_range) and has_exchange
+            else (
+                ("coulomb",)
+                if native_complete_integrals or native_shell_full_range
+                else ()
+            )
+        ),
+        stationary_integral_derivative_route=(
+            "prepared-native-ecp-complement"
+            if ecp and native_complete_integrals
+            else "prepared-native-complete"
+            if native_complete_integrals
+            else (
+                "prepared-shell-two-electron"
+                if native_shell_full_range
+                else "bounded-ao-task"
+            )
+        ),
+        stationary_native_integral_sources=(
+            (
+                "one_electron",
+                "overlap_pulay",
+                "two_electron" if native_combined_integrals else "coulomb",
+                *(
+                    ("exact_exchange",)
+                    if has_exchange and not native_combined_integrals
+                    else ()
+                ),
+                *(source.name for source in plan.range_exchange_sources),
+            )
+            if native_complete_integrals
+            else ()
+        ),
+        native_integral_resources=dict(native_integral_resources),
+        native_range_exchange_sources=tuple(
+            source.name for source in plan.range_exchange_sources
+        ),
+        native_range_work_scope=(
+            "independent mixed radial providers; executed quartet counts unavailable"
+            if range_only
+            else "not requested"
+        ),
+        native_integral_host_reserve=native_integral_host_reserve,
+        additional_device_peak_bound=peak
+        + (
+            ao_map_reserve
+            if prepared is None
+            and ao_producer
+            in {"pre-ao-envelope-native-csr", "exact-jets-native-bitmask"}
+            else 0
+        )
+        + native_integral_device_peak,
+        scf_force_memory=force_memory if prepared is None else prepared.force_memory,
+        additional_device_budget=max_device_bytes,
+        device_ordinal=device,
+        tensor_executions=tensor_work["executions"],
+        tensor_work=tensor_work,
+        stationary_weight_lowering="generated-tensorir/device-pointwise-v1",
+        stationary_weight_plan_identity=plan.identity,
+        stationary_weight_programs=(
+            dict(artifact.metadata["weight_programs"])
+            if artifact.metadata.get("artifact_kind") == "packaged-aot"
+            else {
+                name: plan.integral_block(name, terms=1).weights.logical_hash
+                for name in (
+                    "one_electron",
+                    "overlap_pulay",
+                    "coulomb",
+                    *(("exact_exchange",) if has_exchange else ()),
+                )
+            }
+        ),
+        stationary_weight_tensor_executions=0,
+        stationary_weight_roundtrip_bytes=0,
+        stationary_final_reduction=(
+            "generated-tensorir-v1"
+            if ecp
+            else (
+                "native-plan-source-device-sum-plus-prepared-integrals-v1"
+                if native_complete_integrals
+                else (
+                    "native-plan-source-device-sum-plus-direct-shell-compose-v1"
+                    if native_shell_full_range
+                    else (
+                        "native-plan-source-device-sum-v1"
+                        if has_exchange
+                        else "native-seven-source-device-sum-v1"
+                    )
+                )
+            )
+        ),
+        stationary_state_dw_upload_bytes=(
+            0
+            if native_complete_integrals
+            else state.density.nbytes + state.weighted_density.nbytes
+        ),
+        grid_density_source=(
+            "exact-final-scf-device-binding"
+            if resident_grid_density is not None
+            else "host-snapshot-density"
+        ),
+        grid_density_h2d_bytes=(
+            0 if resident_grid_density is not None else np.asarray(density).nbytes
+        ),
+        stationary_task_executor={
+            "schema": "generativeqc.stationary-bounded-task-executor.v2",
+            "fixed_capacity": fixed_task_capacity,
+            "resident_capacity": primitive_tile,
+            "page_capacity": primitive_tile,
+            "primitive_record_page_budget": max_primitive_records,
+            "logical_primitive_records": records,
+            "sources": tuple(task_executions),
+        },
+        additional_host_numeric_bound=(
+            host_bound
+            if prepared is None
+            else prepared.host_bound + (native_integral_host_reserve if ecp else 0)
+        ),
+        additional_host_budget=max_host_bytes,
+        prepared_execution=prepared is not None,
+        prepared_execution_identity=None if prepared is None else prepared.identity,
+        prepared_execution_reused=(
+            False if prepared is None else prepared._lease.executions > 0
+        ),
+        prepared_execution_index=(
+            None if prepared is None else prepared._lease.executions + 1
+        ),
+        prepared_owner_preparation_seconds=(
+            0.0 if prepared is None else prepared.preparation_seconds
+        ),
+        stationary_source_cache=artifact.metadata.get("source_cache"),
+        prepared_geometry_rebinds=(
+            0 if prepared is None else prepared._lease.refreshes
+        ),
+        snapshot_host_bytes=state._source.values.nbytes,
+        snapshot_grid_cache_work=dict(state._source.grid_cache_work),
+        snapshot_export_work=dict(state._source.export_work),
+        snapshot_export="explicit native CUDA final-state export; W/frame validation is host work",
+        host_scope=(
+            "snapshot validation; bounded geometry scheduling; immutable result copies"
+            if native_complete_integrals
+            else "snapshot validation; AO task descriptor packing/sorting; one D/W owner upload; final TensorIR reduction; immutable result copies"
+        ),
+        measurement_profile_enabled=bool(work.get("device_profile_enabled", False)),
+        transfer_work={
+            "source_h2d_bytes": work["h2d_bytes"],
+            "source_d2h_bytes": work["d2h_bytes"],
+            "source_h2d_calls": work.get("h2d_calls", 0),
+            "source_d2h_calls": work.get("d2h_calls", 0),
+            "source_synchronizations": work.get("synchronizations", 0),
+            "tensor_h2d_numeric_bytes": tensor_work["h2d_numeric_bytes"],
+            "tensor_d2h_bytes": tensor_work["d2h_bytes"],
+        },
+        stationary_artifact_kind=artifact.metadata.get("artifact_kind", "runtime-jit"),
+        stationary_runtime_module_load=True,
+        stationary_driver_ptx_jit_possible=artifact.metadata.get(
+            "driver_ptx_jit_possible", True
+        ),
+        stationary_driver_ptx_jit_required=artifact.metadata.get(
+            "driver_ptx_jit_required", False
+        ),
+        grid_artifact_kind=grid_artifact.metadata.get("artifact_kind", "runtime-jit"),
+        artifacts=artifacts_record,
+    )
+    if use_fitted_integrals:
+        work["density_fitted_response_resources_included"] = False
+        resident_df_one_electron = bool(
+            native_integral_resources.get(
+                "density_fitted_one_electron_resident_cuda", 0
+            )
+        )
+        work["native_integral_resource_scope"] = (
+            "compact-publication-one-electron-and-lazy-lr-derivative-owner"
+            if range_only
+            else "compact-publication-and-resident-cuda-one-electron"
+            if resident_df_one_electron
+            else "compact-publication-and-host-one-electron-fallback"
+        )
+        work["additional_device_peak_bound_scope"] = (
+            "stationary-consumer-only; excludes DF-provider response scratch"
+        )
+        work["transfer_work"]["density_fitted_response_included"] = False
+        work["host_scope"] += (
+            "; final D/W remain resident for H'/S' contraction"
+            if resident_df_one_electron
+            else "; retained H'/S' source contraction fallback"
+        )
+    timeline_record = timeline.finish()
+    work.update(
+        endpoint_seconds=timeline_record["endpoint_seconds"],
+        timeline=timeline_record,
+    )
+    return DiagnosticStationaryGradient(
+        published_gradient,
+        published_components,
+        plan.identity,
+        state.identity,
+        MappingProxyType(work),
+        execution=(
+            "cuda-nine-source"
+            if ecp
+            else ("cuda-eight-source" if has_exchange else "cuda-seven-source")
+        )
+        + "/generated-device-stationary-weights-v1",
+    )
+
+
 def _complete_rks_cuda_gradient_diagnostic(
     state: typing.Any,
     basis: typing.Any,
@@ -3593,58 +4437,27 @@ def _complete_rks_cuda_gradient_diagnostic(
     It does not itself grant Fast admission. The public policy validates the
     complete fitted model separately; the wrapper owns bounded retry.
     """
-    if type(fp32_semilocal_geometry) is not bool:
-        raise TypeError("FP32 semilocal geometry selection must be boolean")
     if prepared is not None:
         prepared._attempt_source_metrics = None
     timeline = _ExclusiveWallTimeline()
-    contract = StationaryDerivativeContract.for_native_force(state)
-    contract.validate(state)
-    if state._source.backend != "cuda":
-        raise NotImplementedError("CUDA diagnostic requires a native CUDA KS state")
-    if state._source.metadata[0] not in (3, 5, 8) or state._source.grid_spec is None:
-        raise NotImplementedError(
-            "CUDA diagnostic requires supported raw-measure/composition snapshots"
-        )
-    if (
-        basis.identity != state.identity.basis_identity
-        or native_ao_geometry_identity(basis) != state.identity.geometry_identity
-    ):
-        raise ValueError("stationary CUDA basis/geometry mismatch")
-    ecp = state._source.hamiltonian == "scalar-semilocal-ecp"
-    # Legacy v3 has no Hamiltonian records. Core-adjusted v3 remains rejected.
-    if (
-        float(np.sum(state.occupations))
-        != sum(a.atomic_number for a in basis.atoms)
-        - sum(state._source.ecp_cores)
-        - basis.charge
-    ):
-        raise NotImplementedError("CUDA gradient diagnostic requires bound ECP states")
-    if compiler is None:
-        if ecp or aot_directory is None or native_grid_library is None:
-            raise TypeError(
-                "runtime compilation requires an explicit CUDA compiler adapter"
-            )
-        if not isinstance(target, CudaTargetInfo):
-            raise TypeError(
-                "packaged stationary CUDA requires an explicit execution target"
-            )
-    elif not isinstance(compiler, CudaCompilerAdapter):
-        raise TypeError("an explicit CUDA compiler adapter is required")
-    elif target is not None and target != compiler.target:
-        raise ValueError("stationary CUDA compiler/execution target mismatch")
-    else:
-        target = compiler.target
-    for value, name, cap in (
-        (primitive_tile, "primitive_tile", 4096),
-        (integral_terms, "integral_terms", 128),
-        (max_device_bytes, "max_device_bytes", 1 << 40),
-        (max_host_bytes, "max_host_bytes", 1 << 40),
-        (max_primitive_records, "max_primitive_records", 1 << 40),
-        (max_ecp_pair_samples, "max_ecp_pair_samples", 1 << 40),
-    ):
-        if type(value) is not int or not 1 <= value <= cap:
-            raise ValueError(f"{name} must be an integer in [1,{cap}]")
+    contract, ecp, target = _validate_stationary_cuda_compiler_and_budgets(
+        state,
+        basis,
+        compiler=compiler,
+        aot_directory=aot_directory,
+        native_grid_library=native_grid_library,
+        target=target,
+        integral_terms=integral_terms,
+        primitive_tile=primitive_tile,
+        max_device_bytes=max_device_bytes,
+        max_host_bytes=max_host_bytes,
+        max_primitive_records=max_primitive_records,
+        max_ecp_pair_samples=max_ecp_pair_samples,
+        fp32_semilocal_geometry=fp32_semilocal_geometry,
+        contract_cls=StationaryDerivativeContract,
+        geometry_identity_fn=native_ao_geometry_identity,
+        compiler_adapter_cls=CudaCompilerAdapter,
+    )
     na, n = basis.natom, basis.nao
     requires_native_integrals = stationary_cuda_requires_native_integrals(
         atoms=na, aos=n, primitives=basis.nprimitive
@@ -3876,48 +4689,27 @@ def _complete_rks_cuda_gradient_diagnostic(
     cache = Path(cache)
     spec = state._source.grid_spec
     if prepared is None:
-        with timeline.phase("artifact_lookup_compile"):
-            artifact = (
-                compile_stationary_cuda(
-                    lambda: cached_derivative_cuda_source(
-                        requests,
-                        cache=cache,
-                        target=compiler.target,
-                        component_domain=_component_domain(expansions)
-                        if component_mode
-                        else None,
-                        enabled=_stationary_source_cache_enabled(),
-                    ),
-                    functional=functional,
-                    plan=plan,
-                    iterations=spec.partition_iterations,
-                    compiler=compiler,
-                    cache=cache,
-                    primitive_shard_width=CUDA_REQUESTS_PER_UNIT
-                    if component_mode
-                    else None,
-                    cache_generated_sources=_stationary_source_cache_enabled(),
-                    include_external=range_only,
-                )
-                if aot_directory is None or ecp
-                else load_stationary_aot_artifact(
-                    aot_directory,
-                    functional=functional,
-                    spin=contract.spin,
-                    plan=plan,
-                    architecture=target.architecture,
-                    iterations=spec.partition_iterations,
-                    component_domain=(
-                        QUALIFIED_SPD_COMPONENTS if component_mode else None
-                    ),
-                )
-            )
-            grid_artifact = (
-                compile_grid(compiler, cache)
-                if native_grid_library is None
-                else _native_grid_artifact(native_grid_library, target.architecture)
-            )
-        artifacts = [artifact, grid_artifact]
+        artifact, grid_artifact, artifacts = _load_unprepared_stationary_artifacts(
+            contract=contract,
+            ecp=ecp,
+            target=target,
+            requests=requests,
+            expansions=expansions,
+            component_mode=component_mode,
+            functional=functional,
+            plan=plan,
+            range_only=range_only,
+            compiler=compiler,
+            cache=cache,
+            aot_directory=aot_directory,
+            native_grid_library=native_grid_library,
+            spec=spec,
+            timeline=timeline,
+            compile_stationary_fn=compile_stationary_cuda,
+            load_aot_fn=load_stationary_aot_artifact,
+            compile_grid_fn=compile_grid,
+            native_grid_artifact_fn=_native_grid_artifact,
+        )
     else:
         with timeline.phase("prepared_owner_lookup_or_construction"):
             prepared.ensure(
@@ -4054,106 +4846,34 @@ def _complete_rks_cuda_gradient_diagnostic(
         sources.configure_grid(spec, basis.atoms)
         if profile_device:
             ao.profile_stages()
-        native_integral_components = None
-        native_integral_resources: typing.Mapping[str, int] = MappingProxyType({})
-        fitted_integral_provider = getattr(
-            state._source, "density_fitted_integral_derivatives", None
+        (
+            native_integral_components,
+            native_integral_resources,
+            use_fitted_integrals,
+            native_combined_integrals,
+            native_integral_budget,
+            native_integral_host_reserve,
+            host_bound,
+        ) = _resolve_stationary_native_integrals(
+            state=state,
+            basis=basis,
+            ecp=ecp,
+            na=na,
+            n=n,
+            range_only=range_only,
+            prepared=prepared,
+            ao_producer=resident_ao_producer,
+            ao_map_reserve=ao_map_reserve,
+            max_device_bytes=max_device_bytes,
+            max_host_bytes=max_host_bytes,
+            peak=peak,
+            host_bound=host_bound,
+            native_integral_host_reserve=native_integral_host_reserve,
+            timeline=timeline,
+            direct_force_reduction=os.environ.get(
+                "GENERATIVEQC_DIRECT_FORCE_REDUCTION", "combined"
+            ),
         )
-        direct_integral_provider = getattr(
-            state._source, "cuda_integral_derivatives", None
-        )
-        use_fitted_integrals = bool(getattr(state._source, "density_fitted", False))
-        # Total forces can combine the canonical J/K cotangents before the
-        # derivative program. Explicit source exports keep their separate ABI.
-        native_combined_integrals = False
-        combined_requested = (
-            not ecp
-            and not use_fitted_integrals
-            and os.environ.get("GENERATIVEQC_DIRECT_FORCE_REDUCTION", "combined")
-            == "combined"
-        )
-        integral_provider = (
-            direct_integral_provider
-            if range_only
-            else fitted_integral_provider
-            if use_fitted_integrals
-            else direct_integral_provider
-        )
-        native_integral_budget = max_device_bytes - peak
-        native_integral = None
-        if (
-            ecp
-            and not use_fitted_integrals
-            and getattr(state._source, "has_cuda_ecp_integral_complement", False)
-            and callable(direct_integral_provider)
-        ):
-            # Keep optional complement admission inside the original cap. Grid
-            # and maps are already admitted independently of this provider.
-            if prepared is None and resident_ao_producer in {
-                "pre-ao-envelope-native-csr",
-                "exact-jets-native-bitmask",
-            }:
-                native_integral_budget -= ao_map_reserve
-            complement_reserve = stationary_native_pair_reserve(
-                atoms=na, aos=n, primitives=basis.nprimitive
-            )
-            retained_host = host_bound if prepared is None else prepared.host_bound
-            if (
-                complement_reserve <= native_integral_budget
-                and retained_host + ao_map_reserve + complement_reserve
-                <= max_host_bytes
-            ):
-                with timeline.phase("prepared_stationary_integral_derivatives"):
-                    native_integral = direct_integral_provider(
-                        na,
-                        native_integral_budget,
-                        range_exchange=False,
-                        separate_ecp=True,
-                    )
-                if native_integral is not None:
-                    native_integral_host_reserve = complement_reserve
-                    host_bound += complement_reserve
-        elif not ecp and native_integral_budget > 0 and callable(integral_provider):
-            with timeline.phase("prepared_stationary_integral_derivatives"):
-                native_integral = (
-                    integral_provider(na, native_integral_budget)
-                    if use_fitted_integrals and not range_only
-                    else integral_provider(
-                        na,
-                        native_integral_budget,
-                        range_exchange=range_only,
-                        **(
-                            {"combined_two_electron": True}
-                            if combined_requested
-                            else {}
-                        ),
-                    )
-                )
-                if combined_requested and native_integral is None:
-                    # An older native library may expose only v1. Preserve its
-                    # complete bounded owner before considering an AO fallback;
-                    # errors or malformed combined outputs still fail closed.
-                    native_integral = integral_provider(
-                        na, native_integral_budget, range_exchange=False
-                    )
-                    combined_requested = False
-        if native_integral is not None:
-            native_integral_components, native_integral_resources = native_integral
-            native_integral_components = np.asarray(native_integral_components)
-            if (
-                native_integral_components.shape
-                != (3 if combined_requested else 5 if range_only else 4, na, 3)
-                or not np.isfinite(native_integral_components).all()
-            ):
-                raise RuntimeError(
-                    "prepared stationary integral source returned invalid output"
-                )
-            native_combined_integrals = combined_requested
-        if (use_fitted_integrals or range_only) and native_integral_components is None:
-            raise NotImplementedError(
-                "density-fitted stationary derivative provider is unavailable; "
-                "Direct derivative fallback would change the Hamiltonian"
-            )
         native_complete_integrals = native_integral_components is not None
         # The mixed decoder includes the lazy LR owner, not just H'/S'
         # staging. Validate and publish the same concurrent-consumer peak.
@@ -4317,58 +5037,15 @@ def _complete_rks_cuda_gradient_diagnostic(
         # summation order while native code owns the entire nuclear source.
         sources.nuclear_all(charges)
         grid = state.grid
-        grid_points = len(grid.points)
-        resident_grid_provider = getattr(state._source, "cuda_resident_grid", None)
-        resident_grid = (
-            resident_grid_provider() if callable(resident_grid_provider) else None
+        resident_grid, points_per_atom, grid_residency = (
+            _resolve_stationary_grid_residency(
+                state=state,
+                basis=basis,
+                spec=spec,
+                device=device,
+                profile_device=profile_device,
+            )
         )
-        if resident_grid is not None:
-            if (
-                resident_grid.device != device
-                or resident_grid.point_count != grid_points
-            ):
-                raise ValueError(
-                    "resident molecular-grid lease differs from stationary state"
-                )
-            points_per_atom = 0 if spec.version == 4 else spec.points_per_atom
-            if grid_points != spec.point_count(a.atomic_number for a in basis.atoms):
-                raise ValueError(
-                    "resident molecular grid is not the expected atom-major GridSpec"
-                )
-            if profile_device:
-                grid_residency = {
-                    "grid_owner_source": "profile-host-materialized-atom-major-index",
-                    "grid_owner_h2d_bytes": grid_points * 8,
-                    "grid_point_source": "exact-native-resident-grid",
-                    "grid_point_h2d_bytes": 0,
-                    "grid_weight_source": "profile-host-snapshot",
-                    "grid_weight_h2d_bytes": grid_points * 8,
-                    "grid_atomic_measure_source": "profile-host-snapshot",
-                    "grid_atomic_measure_h2d_bytes": grid_points * 8,
-                }
-            else:
-                grid_residency = {
-                    "grid_owner_source": "implicit-atom-major-index",
-                    "grid_owner_h2d_bytes": 0,
-                    "grid_point_source": "exact-native-resident-grid",
-                    "grid_point_h2d_bytes": 0,
-                    "grid_weight_source": "exact-native-resident-grid",
-                    "grid_weight_h2d_bytes": 0,
-                    "grid_atomic_measure_source": "exact-native-resident-grid",
-                    "grid_atomic_measure_h2d_bytes": 0,
-                }
-        else:
-            points_per_atom = 0
-            grid_residency = {
-                "grid_owner_source": "host-grid-owners",
-                "grid_owner_h2d_bytes": grid_points * 8,
-                "grid_point_source": "host-grid-points",
-                "grid_point_h2d_bytes": 3 * grid_points * 8,
-                "grid_weight_source": "host-grid-weights",
-                "grid_weight_h2d_bytes": grid_points * 8,
-                "grid_atomic_measure_source": "host-grid-atomic-measures",
-                "grid_atomic_measure_h2d_bytes": grid_points * 8,
-            }
         ao_maps = _stationary_resident_ao_cache(
             prepared,
             ao,
@@ -4464,116 +5141,35 @@ def _complete_rks_cuda_gradient_diagnostic(
                 sources.drain_geometry()
         with timeline.phase("source_d2h_publication"):
             components = sources.finish()
-        if native_complete_integrals:
-            components["one_electron"] = np.ascontiguousarray(
-                native_integral_components[0]
-            )
-            components["overlap_pulay"] = np.ascontiguousarray(
-                native_integral_components[1]
-            )
-            if native_combined_integrals:
-                components.pop("coulomb", None)
-                components.pop("exact_exchange", None)
-                components["two_electron"] = np.ascontiguousarray(
-                    native_integral_components[2]
-                )
-            else:
-                components["coulomb"] = np.ascontiguousarray(
-                    native_integral_components[2]
-                )
-            if range_only:
-                # Native rows already contain the primary full-range exchange
-                # and its exact LR correction in the plan's SR/LR convention.
-                # Never replace either row with an exact full-range derivative.
-                for index, source in enumerate(plan.range_exchange_sources, start=3):
-                    components[source.name] = np.ascontiguousarray(
-                        native_integral_components[index]
-                    )
-            elif has_exchange and not native_combined_integrals:
-                components["exact_exchange"] = np.ascontiguousarray(
-                    native_integral_components[3]
-                )
-            elif not native_combined_integrals and np.any(
-                native_integral_components[3] != 0
-            ):
-                raise RuntimeError(
-                    "semilocal prepared stationary source published unexpected K"
-                )
-        elif native_shell_full_range:
-            components["coulomb"] = np.ascontiguousarray(shell_full_range[0])
-            if has_exchange:
-                components["exact_exchange"] = np.ascontiguousarray(shell_full_range[1])
-            elif np.any(shell_full_range[1] != 0):
-                raise RuntimeError(
-                    "semilocal Direct shell derivative published unexpected K"
-                )
-        if ecp_gradient is not None:
-            if ecp_gradient.shape != (2, na, 3) or not np.isfinite(ecp_gradient).all():
-                raise RuntimeError("invalid compact CUDA ECP gradient")
-            components["ecp_local"], components["ecp_nonlocal"] = ecp_gradient
-        elif ecp:
-            # Full ordered AO-pair contraction; the existing TensorIR supplies
-            # spin summation and every scientific weight/reduction on CUDA.
-            for k, name in enumerate(("ecp_local", "ecp_nonlocal")):
-                tp = tensor_plans[name]
-                if prepared is None:
-                    peak = max(
-                        peak, grid_plan.peak_bytes + source_bytes + tp.peak_bytes
-                    )
-                feeds = {
-                    "density_left": np.ascontiguousarray(
-                        state.density.reshape(plan.spin_blocks, n * n)
-                    ),
-                    "integral_derivatives": np.ascontiguousarray(
-                        derivatives[k].reshape(3 * na, n * n).T
-                    ),
-                }
-                with _tensor_execution(
-                    prepared, name, tp, compiler, cache, device, artifacts, timeline
-                ) as contraction:
-                    with timeline.phase("tensorir_weight_execution"):
-                        result = contraction.execute(feeds)
-                    record_tensor(result, feeds)
-                    components[name] = result.outputs["gradient"].reshape(na, 3)
-        # Validate actual coverage before the complete reduction. All-electron
-        # plan-owned work reduces inside the stationary owner; ECP retains the
-        # generated TensorIR sum because its two extra sources are separate owners.
-        plan.validate_source_coverage(
-            sources=components,
-            combined_two_electron=native_combined_integrals,
+        gradient, peak = _assemble_and_reduce_stationary_gradient(
+            sources=sources,
+            state=state,
+            ecp=ecp,
+            na=na,
+            n=n,
+            device=device,
+            plan=plan,
+            has_exchange=has_exchange,
+            range_only=range_only,
+            prepared=prepared,
+            grid_plan=grid_plan,
+            tensor_plans=tensor_plans,
+            source_bytes=source_bytes,
+            compiler=compiler,
+            cache=cache,
+            artifacts=artifacts,
+            timeline=timeline,
+            record_tensor=record_tensor,
+            components=components,
+            native_complete_integrals=native_complete_integrals,
+            native_combined_integrals=native_combined_integrals,
+            native_integral_components=native_integral_components,
+            native_shell_full_range=native_shell_full_range,
+            shell_full_range=shell_full_range,
+            ecp_gradient=ecp_gradient,
+            derivatives=derivatives,
+            peak=peak,
         )
-        if ecp:
-            tp = tensor_plans["reduction"]
-            if prepared is None:
-                peak = max(peak, grid_plan.peak_bytes + source_bytes + tp.peak_bytes)
-            with _tensor_execution(
-                prepared, "reduction", tp, compiler, cache, device, artifacts, timeline
-            ) as reduction:
-                with timeline.phase("final_reduction"):
-                    reduced = reduction.execute(components)
-                record_tensor(reduced, components)
-                gradient = reduced.outputs["gradient"]
-        else:
-            with timeline.phase("final_reduction"):
-                gradient = sources.reduced()
-                if native_complete_integrals:
-                    gradient = (
-                        gradient
-                        + components["one_electron"]
-                        + components["overlap_pulay"]
-                        + components[
-                            "two_electron" if native_combined_integrals else "coulomb"
-                        ]
-                    )
-                    if has_exchange and not native_combined_integrals:
-                        gradient = gradient + components["exact_exchange"]
-                    if range_only:
-                        for source in plan.range_exchange_sources:
-                            gradient = gradient + components[source.name]
-                elif native_shell_full_range:
-                    gradient = gradient + components["coulomb"]
-                    if has_exchange:
-                        gradient = gradient + components["exact_exchange"]
         with timeline.phase("metrics_collection"):
             source_after = sources.metrics()
             grid_after = ao.metrics()
@@ -4620,315 +5216,65 @@ def _complete_rks_cuda_gradient_diagnostic(
         ):
             raise RuntimeError("stationary allocation disagrees with admitted bytes")
         timeline.switch("owner_cleanup")
-    timeline.switch("publication_validation")
-    contract.validate(state)  # Replay/replacement/closure revokes publication.
-    if (
-        work["primitive_records"] != records
-        or work["grid_pair_visits"] != pair_visits
-        or work["xc_points"] != grid_work.grid_points
-    ):
-        raise RuntimeError("CUDA executed work disagrees with admitted source coverage")
-    published_gradient = immutable(gradient)
-    published_components = MappingProxyType(
-        {key: immutable(value) for key, value in components.items()}
-    )
-    artifacts_record = tuple(
-        {
-            "library": str(item.library),
-            "binary_sha256": item.metadata["binary_sha256"],
-            "key": item.metadata["key"],
-        }
-        for item in artifacts
-    )
-    timeline.switch("publication_metadata")
-    work.update(
-        fp32_semilocal_geometry_requested=fp32_semilocal_geometry,
-        fp64_geometry_retries=0,
-        ecp_provider=(
-            "generated-cuda/two-grid/compact-gradient"
-            if ecp_gradient is not None
-            else "generated-cuda/two-grid/dense-host-export"
-            if ecp
-            else None
-        ),
-        ecp_provider_workspace_bound=ecp_workspace,
-        ecp_state_export=(
-            "one additional live final-state read/validation before CUDA ECP export"
-            if derivatives is not None
-            else None
-        ),
-        ecp_derivative_export_bytes=derivatives.nbytes
-        if derivatives is not None
-        else 0,
-        ecp_compact_export_bytes=ecp_gradient.nbytes if ecp_gradient is not None else 0,
-        ecp_ordered_pairs=2 * n * n if ecp else 0,
-        ecp_quadrature_pair_samples=ecp_pair_samples,
-        ecp_pair_sample_budget=max_ecp_pair_samples,
-        grid_tile_submit_owner=(
-            "native-resident-indexed-window"
-            if resident_indexed_grid_chunk
-            else "native-resident-window"
-            if resident_grid_chunk
-            else "python-per-tile"
-        ),
-        grid_work_plan={
-            "schema": "generativeqc.stationary-grid-work.v1",
-            **asdict(grid_work),
-        },
-        resident_ao_selection={
-            "schema": "generativeqc.stationary-resident-ao-selection.v1",
-            "requested_cutoff": requested_resident_ao_cutoff,
-            "capacity_fallback": ao_capacity_fallback,
-            "mode": "dense-capacity-fallback"
-            if ao_capacity_fallback is not None
-            else "disabled"
-            if resident_ao_cutoff is None
-            else (
-                "dense-no-resident-grid" if ao_maps is None else resident_ao_producer
-            ),
-            "cutoff": resident_ao_cutoff,
-            "cache_budget_requested_bytes": resident_ao_cache_bytes,
-            "cache_host_reserve_bytes": ao_map_reserve,
-            "cache_device_reserve_bytes": (
-                ao_map_reserve
-                if resident_ao_producer
-                in {"pre-ao-envelope-native-csr", "exact-jets-native-bitmask"}
-                else 0
-            ),
-            "full_ao_capacity": n,
-            "derivative_order": grid_plan.order,
-            "max_active_fraction": resident_ao_max_active_fraction,
-            "work": None if ao_maps is None else ao_maps.work,
-        },
-        grid_tile_schedule=(
-            "budget-auto" if requested_tile_points is None else "explicit"
-        ),
-        grid_tile_points_requested=requested_tile_points,
-        native_integrals_required=requires_native_integrals,
-        primitive_integral_roots_retained=primitive_demand.integral_derivatives,
-        ordered_pairs=n * n,
-        ordered_quartets=(1 + int(has_exchange) + len(plan.range_exchange_sources))
-        * n**4,
-        exchange_ordered_quartets=(int(has_exchange) + len(plan.range_exchange_sources))
-        * n**4,
-        full_range_derivative_route=(
-            "prepared-native-stationary"
-            if native_complete_integrals
-            else (
-                "prepared-direct-shell"
-                if native_shell_full_range
-                else "bounded-ao-task"
-            )
-        ),
-        full_range_ao_task_domain_elided=bool(
-            native_complete_integrals or native_shell_full_range
-        ),
-        full_range_shell_sources=(
-            ("coulomb", "exact_exchange")
-            if (native_complete_integrals or native_shell_full_range) and has_exchange
-            else (
-                ("coulomb",)
-                if native_complete_integrals or native_shell_full_range
-                else ()
-            )
-        ),
-        stationary_integral_derivative_route=(
-            "prepared-native-ecp-complement"
-            if ecp and native_complete_integrals
-            else "prepared-native-complete"
-            if native_complete_integrals
-            else (
-                "prepared-shell-two-electron"
-                if native_shell_full_range
-                else "bounded-ao-task"
-            )
-        ),
-        stationary_native_integral_sources=(
-            (
-                "one_electron",
-                "overlap_pulay",
-                "two_electron" if native_combined_integrals else "coulomb",
-                *(
-                    ("exact_exchange",)
-                    if has_exchange and not native_combined_integrals
-                    else ()
-                ),
-                *(source.name for source in plan.range_exchange_sources),
-            )
-            if native_complete_integrals
-            else ()
-        ),
-        native_integral_resources=dict(native_integral_resources),
-        native_range_exchange_sources=tuple(
-            source.name for source in plan.range_exchange_sources
-        ),
-        native_range_work_scope=(
-            "independent mixed radial providers; executed quartet counts unavailable"
-            if range_only
-            else "not requested"
-        ),
+    return _publish_stationary_diagnostic_gradient(
+        state=state,
+        contract=contract,
+        ecp=ecp,
+        n=n,
+        device=device,
+        plan=plan,
+        has_exchange=has_exchange,
+        range_only=range_only,
+        requires_native_integrals=requires_native_integrals,
+        primitive_demand=primitive_demand,
+        density=density,
+        gradient=gradient,
+        components=components,
+        work=work,
+        records=records,
+        pair_visits=pair_visits,
+        grid_work=grid_work,
+        grid_plan=grid_plan,
+        artifacts=artifacts,
+        artifact=artifact,
+        grid_artifact=grid_artifact,
+        timeline=timeline,
+        fp32_semilocal_geometry=fp32_semilocal_geometry,
+        ecp_gradient=ecp_gradient,
+        ecp_workspace=ecp_workspace,
+        derivatives=derivatives,
+        ecp_pair_samples=ecp_pair_samples,
+        max_ecp_pair_samples=max_ecp_pair_samples,
+        resident_indexed_grid_chunk=resident_indexed_grid_chunk,
+        resident_grid_chunk=resident_grid_chunk,
+        requested_resident_ao_cutoff=requested_resident_ao_cutoff,
+        ao_capacity_fallback=ao_capacity_fallback,
+        resident_ao_cutoff=resident_ao_cutoff,
+        ao_maps=ao_maps,
+        ao_producer=resident_ao_producer,
+        resident_ao_cache_bytes=resident_ao_cache_bytes,
+        ao_map_reserve=ao_map_reserve,
+        ao_max_active_fraction=resident_ao_max_active_fraction,
+        requested_tile_points=requested_tile_points,
+        native_complete_integrals=native_complete_integrals,
+        native_combined_integrals=native_combined_integrals,
+        native_shell_full_range=native_shell_full_range,
+        native_integral_resources=native_integral_resources,
         native_integral_host_reserve=native_integral_host_reserve,
-        additional_device_peak_bound=peak
-        + (
-            ao_map_reserve
-            if prepared is None
-            and resident_ao_producer
-            in {"pre-ao-envelope-native-csr", "exact-jets-native-bitmask"}
-            else 0
-        )
-        + native_integral_device_peak,
-        scf_force_memory=force_memory if prepared is None else prepared.force_memory,
-        additional_device_budget=max_device_bytes,
-        device_ordinal=device,
-        tensor_executions=tensor_work["executions"],
+        native_integral_device_peak=native_integral_device_peak,
+        peak=peak,
+        prepared=prepared,
+        force_memory=force_memory,
+        max_device_bytes=max_device_bytes,
+        max_host_bytes=max_host_bytes,
         tensor_work=tensor_work,
-        stationary_weight_lowering="generated-tensorir/device-pointwise-v1",
-        stationary_weight_plan_identity=plan.identity,
-        stationary_weight_programs=(
-            dict(artifact.metadata["weight_programs"])
-            if artifact.metadata.get("artifact_kind") == "packaged-aot"
-            else {
-                name: plan.integral_block(name, terms=1).weights.logical_hash
-                for name in (
-                    "one_electron",
-                    "overlap_pulay",
-                    "coulomb",
-                    *(("exact_exchange",) if has_exchange else ()),
-                )
-            }
-        ),
-        stationary_weight_tensor_executions=0,
-        stationary_weight_roundtrip_bytes=0,
-        stationary_final_reduction=(
-            "generated-tensorir-v1"
-            if ecp
-            else (
-                "native-plan-source-device-sum-plus-prepared-integrals-v1"
-                if native_complete_integrals
-                else (
-                    "native-plan-source-device-sum-plus-direct-shell-compose-v1"
-                    if native_shell_full_range
-                    else (
-                        "native-plan-source-device-sum-v1"
-                        if has_exchange
-                        else "native-seven-source-device-sum-v1"
-                    )
-                )
-            )
-        ),
-        stationary_state_dw_upload_bytes=(
-            0
-            if native_complete_integrals
-            else state.density.nbytes + state.weighted_density.nbytes
-        ),
-        grid_density_source=(
-            "exact-final-scf-device-binding"
-            if resident_grid_density is not None
-            else "host-snapshot-density"
-        ),
-        grid_density_h2d_bytes=(
-            0 if resident_grid_density is not None else np.asarray(density).nbytes
-        ),
-        stationary_task_executor={
-            "schema": "generativeqc.stationary-bounded-task-executor.v2",
-            "fixed_capacity": fixed_task_capacity,
-            "resident_capacity": primitive_tile,
-            "page_capacity": primitive_tile,
-            "primitive_record_page_budget": max_primitive_records,
-            "logical_primitive_records": records,
-            "sources": tuple(task_executions),
-        },
-        additional_host_numeric_bound=(
-            host_bound
-            if prepared is None
-            else prepared.host_bound + (native_integral_host_reserve if ecp else 0)
-        ),
-        additional_host_budget=max_host_bytes,
-        prepared_execution=prepared is not None,
-        prepared_execution_identity=None if prepared is None else prepared.identity,
-        prepared_execution_reused=(
-            False if prepared is None else prepared._lease.executions > 0
-        ),
-        prepared_execution_index=(
-            None if prepared is None else prepared._lease.executions + 1
-        ),
-        prepared_owner_preparation_seconds=(
-            0.0 if prepared is None else prepared.preparation_seconds
-        ),
-        stationary_source_cache=artifact.metadata.get("source_cache"),
-        prepared_geometry_rebinds=(
-            0 if prepared is None else prepared._lease.refreshes
-        ),
-        snapshot_host_bytes=state._source.values.nbytes,
-        snapshot_grid_cache_work=dict(state._source.grid_cache_work),
-        snapshot_export_work=dict(state._source.export_work),
-        snapshot_export="explicit native CUDA final-state export; W/frame validation is host work",
-        host_scope=(
-            "snapshot validation; bounded geometry scheduling; immutable result copies"
-            if native_complete_integrals
-            else "snapshot validation; AO task descriptor packing/sorting; one D/W owner upload; final TensorIR reduction; immutable result copies"
-        ),
-        measurement_profile_enabled=bool(work.get("device_profile_enabled", False)),
-        transfer_work={
-            "source_h2d_bytes": work["h2d_bytes"],
-            "source_d2h_bytes": work["d2h_bytes"],
-            "source_h2d_calls": work.get("h2d_calls", 0),
-            "source_d2h_calls": work.get("d2h_calls", 0),
-            "source_synchronizations": work.get("synchronizations", 0),
-            "tensor_h2d_numeric_bytes": tensor_work["h2d_numeric_bytes"],
-            "tensor_d2h_bytes": tensor_work["d2h_bytes"],
-        },
-        stationary_artifact_kind=artifact.metadata.get("artifact_kind", "runtime-jit"),
-        stationary_runtime_module_load=True,
-        stationary_driver_ptx_jit_possible=artifact.metadata.get(
-            "driver_ptx_jit_possible", True
-        ),
-        stationary_driver_ptx_jit_required=artifact.metadata.get(
-            "driver_ptx_jit_required", False
-        ),
-        grid_artifact_kind=grid_artifact.metadata.get("artifact_kind", "runtime-jit"),
-        artifacts=artifacts_record,
-    )
-    if use_fitted_integrals:
-        work["density_fitted_response_resources_included"] = False
-        resident_df_one_electron = bool(
-            native_integral_resources.get(
-                "density_fitted_one_electron_resident_cuda", 0
-            )
-        )
-        work["native_integral_resource_scope"] = (
-            "compact-publication-one-electron-and-lazy-lr-derivative-owner"
-            if range_only
-            else "compact-publication-and-resident-cuda-one-electron"
-            if resident_df_one_electron
-            else "compact-publication-and-host-one-electron-fallback"
-        )
-        work["additional_device_peak_bound_scope"] = (
-            "stationary-consumer-only; excludes DF-provider response scratch"
-        )
-        work["transfer_work"]["density_fitted_response_included"] = False
-        work["host_scope"] += (
-            "; final D/W remain resident for H'/S' contraction"
-            if resident_df_one_electron
-            else "; retained H'/S' source contraction fallback"
-        )
-    timeline_record = timeline.finish()
-    work.update(
-        endpoint_seconds=timeline_record["endpoint_seconds"],
-        timeline=timeline_record,
-    )
-    return DiagnosticStationaryGradient(
-        published_gradient,
-        published_components,
-        plan.identity,
-        state.identity,
-        MappingProxyType(work),
-        execution=(
-            "cuda-nine-source"
-            if ecp
-            else ("cuda-eight-source" if has_exchange else "cuda-seven-source")
-        )
-        + "/generated-device-stationary-weights-v1",
+        resident_grid_density=resident_grid_density,
+        fixed_task_capacity=fixed_task_capacity,
+        primitive_tile=primitive_tile,
+        max_primitive_records=max_primitive_records,
+        task_executions=task_executions,
+        host_bound=host_bound,
+        use_fitted_integrals=use_fitted_integrals,
     )
 
 
