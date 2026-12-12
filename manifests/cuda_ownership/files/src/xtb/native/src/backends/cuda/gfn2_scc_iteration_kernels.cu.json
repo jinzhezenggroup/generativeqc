@@ -1,0 +1,7 @@
+{
+  "path": "src/xtb/native/src/backends/cuda/gfn2_scc_iteration_kernels.cu",
+  "reason": "Device-only kernel translation unit extracted from vendored transitional GFN2 CUDA source gfn2_scc_iteration.cu (#3631) so the host validation and orchestration layer compiles with the host CXX compiler.",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "gfn2"
+}

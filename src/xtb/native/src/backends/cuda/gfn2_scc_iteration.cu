@@ -10,6 +10,17 @@
 #include "backends/cuda/gfn2_scc_iteration_test.cuh"
 
 namespace generativeqc::xtb::detail::cuda {
+namespace scc_iteration_kernels {
+cudaError_t launch_open_stage_sequence(const Gfn2SccStageDeviceReport& report,
+                                       cudaStream_t stream) noexcept;
+cudaError_t launch_stage_active_mixer(const Gfn2SccIterationBinding& binding,
+                                      cudaStream_t stream) noexcept;
+#if defined(GENERATIVEQC_XTB_CUDA_TEST_HOOKS)
+cudaError_t launch_inject_test_stage_fault(const Gfn2SccStageDeviceReport& report,
+                                           const Gfn2SccIterationTestFault& fault,
+                                           cudaStream_t stream) noexcept;
+#endif
+}  // namespace scc_iteration_kernels
 namespace {
 
 using BindingError = Gfn2SccIterationBindingError;
@@ -451,9 +462,9 @@ bool validate_plan_tokens(const Gfn2SccIterationDevicePlan& plan,
   }
   if (component_enabled(plan, Gfn2SccPotentialComponent::kExplicitPointCharge)) {
     GENERATIVEQC_XTB_CHECK_TOKEN(plan.explicit_point_charge_batch.plan_token,
-                        BindingField::kExplicitPointCharge);
+                                 BindingField::kExplicitPointCharge);
     GENERATIVEQC_XTB_CHECK_TOKEN(plan.explicit_point_charge_cache.plan_token,
-                        BindingField::kExplicitPointCharge);
+                                 BindingField::kExplicitPointCharge);
   }
   if (component_enabled(plan, Gfn2SccPotentialComponent::kPeriodicEmbedding)) {
     GENERATIVEQC_XTB_CHECK_TOKEN(plan.periodic_batch.plan_token, BindingField::kPeriodicEmbedding);
@@ -462,8 +473,9 @@ bool validate_plan_tokens(const Gfn2SccIterationDevicePlan& plan,
    * attachment is represented by zero vectors, not by an optional descriptor. */
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.electric_field_batch.plan_token, BindingField::kElectricField);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.classical_energy_batch.electric_field.plan_token,
-                      BindingField::kElectricField);
-  GENERATIVEQC_XTB_CHECK_TOKEN(plan.scalar_bridge_batch.topology.plan_token, BindingField::kScalarBridge);
+                               BindingField::kElectricField);
+  GENERATIVEQC_XTB_CHECK_TOKEN(plan.scalar_bridge_batch.topology.plan_token,
+                               BindingField::kScalarBridge);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.hamiltonian_batch.plan_token, BindingField::kHamiltonian);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.eigensolver_batch.plan_token, BindingField::kEigensolver);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.overlap_cache.plan_token, BindingField::kEigensolver);
@@ -471,8 +483,10 @@ bool validate_plan_tokens(const Gfn2SccIterationDevicePlan& plan,
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.occupations_batch.plan_token, BindingField::kOccupations);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.density_batch.plan_token, BindingField::kDensity);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.mulliken_batch.plan_token, BindingField::kMulliken);
-  GENERATIVEQC_XTB_CHECK_TOKEN(plan.electronic_energy_batch.plan_token, BindingField::kElectronicEnergy);
-  GENERATIVEQC_XTB_CHECK_TOKEN(plan.classical_energy_batch.plan_token, BindingField::kClassicalEnergy);
+  GENERATIVEQC_XTB_CHECK_TOKEN(plan.electronic_energy_batch.plan_token,
+                               BindingField::kElectronicEnergy);
+  GENERATIVEQC_XTB_CHECK_TOKEN(plan.classical_energy_batch.plan_token,
+                               BindingField::kClassicalEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.free_energy_batch.plan_token, BindingField::kFreeEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(plan.publication_plan.plan_token, BindingField::kStatePublication);
 
@@ -498,11 +512,12 @@ bool validate_plan_tokens(const Gfn2SccIterationDevicePlan& plan,
   GENERATIVEQC_XTB_CHECK_TOKEN(input.free_energy.plan_token, BindingField::kFreeEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(input.raw_multipoles.plan_token, BindingField::kMulliken);
   GENERATIVEQC_XTB_CHECK_TOKEN(input.electric_field.plan_token, BindingField::kElectricField);
-  GENERATIVEQC_XTB_CHECK_TOKEN(input.electric_field_potentials.plan_token, BindingField::kElectricField);
+  GENERATIVEQC_XTB_CHECK_TOKEN(input.electric_field_potentials.plan_token,
+                               BindingField::kElectricField);
   GENERATIVEQC_XTB_CHECK_TOKEN(input.classical_energy.electric_field_multipoles.plan_token,
-                      BindingField::kElectricField);
+                               BindingField::kElectricField);
   GENERATIVEQC_XTB_CHECK_TOKEN(input.classical_energy.electric_field_potentials.plan_token,
-                      BindingField::kElectricField);
+                               BindingField::kElectricField);
 
   GENERATIVEQC_XTB_CHECK_TOKEN(state.plan_token, BindingField::kPlan);
   GENERATIVEQC_XTB_CHECK_TOKEN(state.eigenpairs.plan_token, BindingField::kEigensolver);
@@ -514,61 +529,76 @@ bool validate_plan_tokens(const Gfn2SccIterationDevicePlan& plan,
   GENERATIVEQC_XTB_CHECK_TOKEN(state.mixer.plan_token, BindingField::kMixer);
   GENERATIVEQC_XTB_CHECK_TOKEN(state.published.plan_token, BindingField::kStatePublication);
   GENERATIVEQC_XTB_CHECK_TOKEN(state.scc.plan_token, BindingField::kStatePublication);
-  GENERATIVEQC_XTB_CHECK_TOKEN(state.scc.current_inputs.plan_token, BindingField::kStatePublication);
+  GENERATIVEQC_XTB_CHECK_TOKEN(state.scc.current_inputs.plan_token,
+                               BindingField::kStatePublication);
   GENERATIVEQC_XTB_CHECK_TOKEN(state.publication.plan_token, BindingField::kStatePublication);
-  GENERATIVEQC_XTB_CHECK_TOKEN(state.publication.wavefunction.plan_token, BindingField::kStatePublication);
-  GENERATIVEQC_XTB_CHECK_TOKEN(state.publication.energy.plan_token, BindingField::kStatePublication);
+  GENERATIVEQC_XTB_CHECK_TOKEN(state.publication.wavefunction.plan_token,
+                               BindingField::kStatePublication);
+  GENERATIVEQC_XTB_CHECK_TOKEN(state.publication.energy.plan_token,
+                               BindingField::kStatePublication);
 
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.plan_token, BindingField::kWorkspace);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.ledger.plan_token, BindingField::kActivity);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.activity.plan_token, BindingField::kActivity);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.potential_activity.plan_token, BindingField::kPotential);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.hamiltonian_activity.plan_token, BindingField::kHamiltonian);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.hamiltonian_activity.plan_token,
+                               BindingField::kHamiltonian);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.mulliken_activity.plan_token, BindingField::kMulliken);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.classical_energy_activity.plan_token,
-                      BindingField::kClassicalEnergy);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.free_energy_activity.plan_token, BindingField::kFreeEnergy);
+                               BindingField::kClassicalEnergy);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.free_energy_activity.plan_token,
+                               BindingField::kFreeEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.mixed_topology.plan_token, BindingField::kPotential);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.physical_topology.plan_token, BindingField::kPotential);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.components.plan_token, BindingField::kPotential);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.potential_components.plan_token, BindingField::kPotential);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.complete_potentials.plan_token, BindingField::kPotential);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.scalar_bridge.plan_token, BindingField::kScalarBridge);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.scalar_bridge.fields.plan_token, BindingField::kScalarBridge);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.scalar_bridge.workspace.plan_token, BindingField::kScalarBridge);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.scalar_bridge.fields.plan_token,
+                               BindingField::kScalarBridge);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.scalar_bridge.workspace.plan_token,
+                               BindingField::kScalarBridge);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.hamiltonian.plan_token, BindingField::kHamiltonian);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_eigenpairs.plan_token, BindingField::kEigensolver);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_occupations.plan_token, BindingField::kOccupations);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_density.plan_token, BindingField::kDensity);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_raw_population.plan_token, BindingField::kMulliken);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_classical_energy.plan_token, BindingField::kClassicalEnergy);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_classical_energy.plan_token,
+                               BindingField::kClassicalEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_free_energy.plan_token, BindingField::kFreeEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_mixer.plan_token, BindingField::kMixer);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.next_mixed.plan_token, BindingField::kMixer);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_publication.plan_token, BindingField::kStatePublication);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_publication.plan_token,
+                               BindingField::kStatePublication);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_publication.wavefunction.plan_token,
-                      BindingField::kStatePublication);
+                               BindingField::kStatePublication);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.staged_publication.energy.plan_token,
-                      BindingField::kStatePublication);
+                               BindingField::kStatePublication);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.geometry_workspace.plan_token, BindingField::kGeometry);
   if (component_enabled(plan, Gfn2SccPotentialComponent::kPeriodicEmbedding)) {
-    GENERATIVEQC_XTB_CHECK_TOKEN(workspace.periodic_workspace.plan_token, BindingField::kPeriodicEmbedding);
+    GENERATIVEQC_XTB_CHECK_TOKEN(workspace.periodic_workspace.plan_token,
+                                 BindingField::kPeriodicEmbedding);
   }
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.potential_workspace.plan_token, BindingField::kPotential);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.hamiltonian_workspace.plan_token, BindingField::kHamiltonian);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.eigensolver_workspace.plan_token, BindingField::kEigensolver);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.occupations_workspace.plan_token, BindingField::kOccupations);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.hamiltonian_workspace.plan_token,
+                               BindingField::kHamiltonian);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.eigensolver_workspace.plan_token,
+                               BindingField::kEigensolver);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.occupations_workspace.plan_token,
+                               BindingField::kOccupations);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.density_workspace.plan_token, BindingField::kDensity);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.mulliken_workspace.plan_token, BindingField::kMulliken);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.spin_output.plan_token, BindingField::kSpin);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.spin_workspace.plan_token, BindingField::kSpin);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.electronic_energy_workspace.plan_token,
-                      BindingField::kElectronicEnergy);
+                               BindingField::kElectronicEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.classical_energy_workspace.plan_token,
-                      BindingField::kClassicalEnergy);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.free_energy_workspace.plan_token, BindingField::kFreeEnergy);
+                               BindingField::kClassicalEnergy);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.free_energy_workspace.plan_token,
+                               BindingField::kFreeEnergy);
   GENERATIVEQC_XTB_CHECK_TOKEN(workspace.mixer_workspace.plan_token, BindingField::kMixer);
-  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.publication_workspace.plan_token, BindingField::kStatePublication);
+  GENERATIVEQC_XTB_CHECK_TOKEN(workspace.publication_workspace.plan_token,
+                               BindingField::kStatePublication);
 #undef GENERATIVEQC_XTB_CHECK_TOKEN
   return true;
 }
@@ -2225,8 +2255,8 @@ bool validate_core_buffers(const Gfn2SccIterationDevicePlan& plan,
              BindingField::kStatePublication, 6) ||
       !write(state.scc.iterations, batch, sizeof(std::uint64_t), alignof(std::uint64_t),
              BindingField::kStatePublication, 7) ||
-      !write(state.scc.system_statuses, batch, sizeof(generativeqc_xtb_status_t), alignof(generativeqc_xtb_status_t),
-             BindingField::kStatePublication, 8) ||
+      !write(state.scc.system_statuses, batch, sizeof(generativeqc_xtb_status_t),
+             alignof(generativeqc_xtb_status_t), BindingField::kStatePublication, 8) ||
       !write(state.scc.converged, batch, sizeof(std::uint8_t), alignof(std::uint8_t),
              BindingField::kStatePublication, 9)) {
     return false;
@@ -2255,8 +2285,8 @@ bool validate_core_buffers(const Gfn2SccIterationDevicePlan& plan,
                  8) &&
            write(mixer.restart_counts, batch, sizeof(std::uint64_t), alignof(std::uint64_t), field,
                  9) &&
-           write(mixer.system_statuses, batch, sizeof(generativeqc_xtb_status_t), alignof(generativeqc_xtb_status_t),
-                 field, 10) &&
+           write(mixer.system_statuses, batch, sizeof(generativeqc_xtb_status_t),
+                 alignof(generativeqc_xtb_status_t), field, 10) &&
            write(mixer.initialized, batch, sizeof(std::uint8_t), alignof(std::uint8_t), field,
                  11) &&
            write(mixer.residual_converged, batch, sizeof(std::uint8_t), alignof(std::uint8_t),
@@ -3008,8 +3038,8 @@ bool validate_workspace_buffers(const Gfn2SccIterationDevicePlan& plan,
       !scratch(publication.next_converged, publication.batch_elements, batch, sizeof(std::uint8_t),
                alignof(std::uint8_t), BindingField::kStatePublication, 29) ||
       !scratch(publication.next_statuses, publication.batch_elements, batch,
-               sizeof(generativeqc_xtb_status_t), alignof(generativeqc_xtb_status_t), BindingField::kStatePublication,
-               30)) {
+               sizeof(generativeqc_xtb_status_t), alignof(generativeqc_xtb_status_t),
+               BindingField::kStatePublication, 30)) {
     return false;
   }
   (void)history;
@@ -3081,81 +3111,14 @@ Gfn2SccIterationLaunchResult provider_launch_failure(
   return result;
 }
 
-__global__ void open_stage_sequence_kernel(std::uint32_t* sequence_active) {
-  if (blockIdx.x == 0 && threadIdx.x == 0) {
-    *sequence_active = 1u;
-  }
-}
-
 cudaError_t open_stage_sequence(const Gfn2SccStageDeviceReport& report,
                                 cudaStream_t stream) noexcept {
-  open_stage_sequence_kernel<<<1, 1, 0, stream>>>(
-      const_cast<std::uint32_t*>(report.stage_sequence_active));
-  return cudaPeekAtLastError();
-}
-
-template <typename T>
-__device__ void copy_device_range(const T* source, T* destination, std::int64_t begin,
-                                  std::int64_t end) {
-  for (std::int64_t index = begin + threadIdx.x; index < end; index += blockDim.x) {
-    destination[index] = source[index];
-  }
-}
-
-/*
- * The CPU driver clones mixer history before every transition. Mirroring that
- * transaction is essential after a failed publication or replay: staged
- * scratch may be dirty while the public history is still authoritative.
- */
-__global__ void stage_active_mixer_kernel(Gfn2WavefunctionLayoutView wavefunction_layout,
-                                          std::int64_t history_size,
-                                          Gfn2SccIterationDeviceActivity activity,
-                                          Gfn2SccMixerDeviceState source,
-                                          Gfn2SccMixerDeviceState destination) {
-  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
-  if (*activity.sequence_active != 1u || activity.active_mask[system] != 1u) {
-    return;
-  }
-  /* Mixer vectors contain every charge/magnetization qsh, dipole, and
-   * quadrupole channel. Physical topology offsets are therefore insufficient
-   * for a mixed-spin batch: use the canonical nspin-expanded partitions.
-   * Restricted layouts carry identical physical and spin-aware offsets, so
-   * this preserves the historical byte ranges exactly. */
-  const std::int64_t vector_begin = wavefunction_layout.spin_shell_offsets[system] +
-                                    9 * wavefunction_layout.spin_atom_offsets[system];
-  const std::int64_t vector_end = wavefunction_layout.spin_shell_offsets[system + 1] +
-                                  9 * wavefunction_layout.spin_atom_offsets[system + 1];
-  const std::int64_t history_begin = vector_begin * history_size;
-  const std::int64_t history_end = vector_end * history_size;
-  const std::int64_t omega_begin = system * history_size;
-  const std::int64_t omega_end = omega_begin + history_size;
-
-  copy_device_range(source.current_inputs, destination.current_inputs, vector_begin, vector_end);
-  copy_device_range(source.previous_inputs, destination.previous_inputs, vector_begin, vector_end);
-  copy_device_range(source.previous_residuals, destination.previous_residuals, vector_begin,
-                    vector_end);
-  copy_device_range(source.df_history, destination.df_history, history_begin, history_end);
-  copy_device_range(source.u_history, destination.u_history, history_begin, history_end);
-  copy_device_range(source.omega, destination.omega, omega_begin, omega_end);
-  __syncthreads();
-  if (threadIdx.x == 0) {
-    destination.residual_rms[system] = source.residual_rms[system];
-    destination.residual_maximum[system] = source.residual_maximum[system];
-    destination.iterations[system] = source.iterations[system];
-    destination.restart_counts[system] = source.restart_counts[system];
-    destination.system_statuses[system] = source.system_statuses[system];
-    destination.initialized[system] = source.initialized[system];
-    destination.residual_converged[system] = source.residual_converged[system];
-  }
+  return scc_iteration_kernels::launch_open_stage_sequence(report, stream);
 }
 
 cudaError_t stage_active_mixer(const Gfn2SccIterationBinding& binding,
                                cudaStream_t stream) noexcept {
-  stage_active_mixer_kernel<<<static_cast<unsigned int>(binding.plan.topology.batch_size), 256, 0,
-                              stream>>>(
-      binding.plan.wavefunction_layout, binding.plan.mixer_policy.history_size,
-      binding.workspace.activity, binding.state.mixer, binding.workspace.staged_mixer);
-  return cudaPeekAtLastError();
+  return scc_iteration_kernels::launch_stage_active_mixer(binding, stream);
 }
 
 cudaError_t normalize_stage(const Gfn2SccStageDeviceReport& report,
@@ -3165,27 +3128,10 @@ cudaError_t normalize_stage(const Gfn2SccStageDeviceReport& report,
 }
 
 #if defined(GENERATIVEQC_XTB_CUDA_TEST_HOOKS)
-__global__ void inject_test_stage_fault_kernel(Gfn2SccStageDeviceReport report, std::int64_t system,
-                                               std::uint32_t raw_code) {
-  if (blockIdx.x != 0 || threadIdx.x != 0) {
-    return;
-  }
-  if (report.system_code_format == Gfn2SccStageCodeFormat::kGenerativeQCXtbStatus) {
-    auto* statuses =
-        const_cast<generativeqc_xtb_status_t*>(static_cast<const generativeqc_xtb_status_t*>(report.system_codes));
-    statuses[system] = static_cast<generativeqc_xtb_status_t>(raw_code);
-  } else {
-    auto* codes =
-        const_cast<std::uint32_t*>(static_cast<const std::uint32_t*>(report.system_codes));
-    codes[system] = raw_code;
-  }
-}
-
 cudaError_t inject_test_stage_fault(const Gfn2SccStageDeviceReport& report,
                                     const Gfn2SccIterationTestFault& fault,
                                     cudaStream_t stream) noexcept {
-  inject_test_stage_fault_kernel<<<1, 1, 0, stream>>>(report, fault.system, fault.raw_code);
-  return cudaPeekAtLastError();
+  return scc_iteration_kernels::launch_inject_test_stage_fault(report, fault, stream);
 }
 #endif
 
