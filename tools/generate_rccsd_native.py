@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import importlib
 import multiprocessing
 import os
 import sys
@@ -44,6 +45,7 @@ from generativeqc_compiler.cc.triples_fock_response import (
 )
 from generativeqc_compiler.cc.triples_tiles import build_runtime_tile_triples_program
 from generativeqc_compiler.method.cc_denominators import canonical_denominators_cpp
+from generativeqc_compiler.tensor import native_dynamic_cpu as _native_dynamic_cpu
 from generativeqc_compiler.tensor.ad_program import transpose_program
 from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
@@ -68,6 +70,9 @@ from generativeqc_compiler.tensor.native_dynamic import (
 )
 from generativeqc_compiler.tensor.program import Program
 from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
+
+_ORIGINAL_EMIT_CPU_FUNCTION = emit_cpu_function
+_ORIGINAL_EMIT_INDEPENDENT_CPU = emit_independent_cpu
 
 _RESPONSE_SEED_SIGNATURE = (
     "const Inputs& inputs,const double* bar_correlation_energy,"
@@ -514,7 +519,14 @@ def cpu_header() -> str:
         "fock_weights",
         "triples",
     )
-    workers = _resolve_worker_count(len(groups))
+    # Preserve in-process monkeypatch hooks (e.g. test_rccsd_arena_liveness.py)
+    # that intercept emission boundaries inside the caller process.
+    emitters_patched = (
+        emit_cpu_function is not _ORIGINAL_EMIT_CPU_FUNCTION
+        or _native_dynamic_cpu.emit_cpu_function is not _ORIGINAL_EMIT_CPU_FUNCTION
+        or emit_independent_cpu is not _ORIGINAL_EMIT_INDEPENDENT_CPU
+    )
+    workers = 1 if emitters_patched else _resolve_worker_count(len(groups))
     sections: dict[str, dict[str, object]] = {}
     if workers <= 1:
         for group in groups:
@@ -525,7 +537,13 @@ def cpu_header() -> str:
         sections[groups[0]] = _emit_cpu_section(groups[0])
         cross_size_arena = cross_size_arena_selected()
         remaining = [(group, cross_size_arena) for group in groups[1:]]
-        from tools.generate_rccsd_native import _cpu_section_worker as worker
+        worker = (
+            _cpu_section_worker
+            if __name__ == "tools.generate_rccsd_native"
+            else importlib.import_module(
+                "tools.generate_rccsd_native"
+            )._cpu_section_worker
+        )
 
         prior_pythonpath = os.environ.get("PYTHONPATH")
         required_paths = [str(ROOT / "python"), str(ROOT)]
