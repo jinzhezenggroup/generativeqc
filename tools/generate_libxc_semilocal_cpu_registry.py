@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import multiprocessing
+import os
 import sys
 from pathlib import Path
 
@@ -266,19 +269,78 @@ def write_if_changed(path: Path, content: str) -> None:
         path.write_text(content, encoding="utf-8")
 
 
+def _resolve_worker_count(requested: int | None, task_count: int) -> int:
+    """Resolve deterministic worker parallelism without oversubscribing tiny tasks."""
+    if task_count <= 1:
+        return 1
+    if requested is None:
+        raw = os.environ.get("GENERATIVEQC_CODEGEN_JOBS", "").strip()
+        if raw:
+            try:
+                requested = int(raw)
+            except ValueError:
+                requested = 0
+        else:
+            requested = 0
+    if requested <= 0:
+        requested = min(os.cpu_count() or 1, 8)
+    return max(1, min(requested, task_count))
+
+
+def _emit_shard_worker(index: int) -> tuple[int, str]:
+    """Worker entrypoint for rendering one independent Libxc CPU shard."""
+    return index, emit_shard(index, registry_entries())
+
+
+def _emit_all_shards(entries: tuple[RegistryEntry, ...], workers: int) -> list[str]:
+    """Render all shards deterministically, keeping shard 0 in-process for depfiles."""
+    rendered: list[str | None] = [None] * SHARD_COUNT
+    if workers <= 1 or SHARD_COUNT <= 1:
+        return [emit_shard(index, entries) for index in range(SHARD_COUNT)]
+
+    # Run shard 0 in-process first so tools/run_codegen.py records every transitive
+    # compiler import in its Ninja depfile before fanning out remaining shards.
+    rendered[0] = emit_shard(0, entries)
+    remaining = list(range(1, SHARD_COUNT))
+    # Import worker via its module path so runpy.run_path(__main__) remains picklable.
+    from tools.generate_libxc_semilocal_cpu_registry import _emit_shard_worker as worker
+
+    prior_pythonpath = os.environ.get("PYTHONPATH")
+    required_paths = [str(ROOT / "python"), str(ROOT)]
+    existing_paths = prior_pythonpath.split(os.pathsep) if prior_pythonpath else []
+    os.environ["PYTHONPATH"] = os.pathsep.join(
+        [*required_paths, *[p for p in existing_paths if p and p not in required_paths]]
+    )
+    try:
+        methods = multiprocessing.get_all_start_methods()
+        start_method = "forkserver" if "forkserver" in methods else "spawn"
+        mp_context = multiprocessing.get_context(start_method)
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=min(workers, len(remaining)),
+            mp_context=mp_context,
+        ) as executor:
+            for index, content in executor.map(worker, remaining):
+                rendered[index] = content
+    finally:
+        if prior_pythonpath is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = prior_pythonpath
+    return [content for content in rendered if content is not None]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-directory", required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=None)
     args = parser.parse_args()
     entries = registry_entries()
     output = args.output_directory
     write_if_changed(output / "generated_libxc_semilocal_registry.hpp", emit_header())
     write_if_changed(output / "generated_libxc_semilocal_registry.cpp", emit_registry())
-    for index in range(SHARD_COUNT):
-        write_if_changed(
-            output / f"generated_libxc_semilocal_{index}.cpp",
-            emit_shard(index, entries),
-        )
+    workers = _resolve_worker_count(args.jobs, SHARD_COUNT)
+    for index, content in enumerate(_emit_all_shards(entries, workers)):
+        write_if_changed(output / f"generated_libxc_semilocal_{index}.cpp", content)
 
 
 if __name__ == "__main__":
