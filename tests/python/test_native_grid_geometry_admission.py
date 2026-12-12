@@ -67,6 +67,19 @@ void check_dense_hessian_geometry() {
   short_arena.max_workspace_bytes = minimum - 1;
   assert(cuda_grid_geometry_workspace(shape, short_arena, bytes) == cudaErrorInvalidValue);
   assert(bytes == 0);
+
+  // Wide >96 AO HORM-like 6-31G* spherical topology (10 heavy + 10 H = 160 AOs,
+  // 260k points, 410 AO primitive incidences) must fit the widened wide-grid geometry bounds.
+  const CudaGridGeometryShape wide_horm{20, 210, 160, 260'000, 0, 410};
+  auto wide_geometry = leased.geometry;
+  wide_geometry.max_ao_jet_values = 1ULL << 31;
+  wide_geometry.max_ao_primitive_terms = 1ULL << 33;
+  assert(cuda_grid_geometry_workspace(wide_horm, wide_geometry, bytes, &minimum) == cudaSuccess);
+  assert(minimum && minimum <= bytes && bytes <= wide_geometry.max_workspace_bytes);
+  auto old_jet_cap = wide_geometry;
+  old_jet_cap.max_ao_jet_values = 1ULL << 29;
+  assert(cuda_grid_geometry_workspace(wide_horm, old_jet_cap, bytes) == cudaErrorInvalidValue);
+  assert(bytes == 0);
 }
 
 int main() {
