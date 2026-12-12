@@ -10,6 +10,7 @@
 #include "cc/uccsd_force.hpp"
 #include "cc/uccsd_solver.hpp"
 #include "methods/correlated_warm_reference.hpp"
+#include "methods/df_uccsd_engine.hpp"
 #include "methods/ump2_method.hpp"
 #include "methods/unrestricted_df.hpp"
 #include "methods/unrestricted_integrals.hpp"
@@ -121,9 +122,14 @@ class UccsdPrepared final : public PreparedCalculation {
         const auto nbf = molecule::ao_count(system_);
         const auto alpha =
             static_cast<std::size_t>((system_.electron_count + system_.multiplicity - 1) / 2);
-        cc::unrestricted_force_capacity(
-            nbf, alpha, system_.electron_count - alpha, options_, triples, reference_capacity,
-            fitting_.auxiliary && !fitting_.full_reference, derivative_capacity);
+        const auto beta = static_cast<std::size_t>(system_.electron_count) - alpha;
+        if (fitting_.auxiliary) {
+          estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting_.auxiliary), alpha, beta, 0,
+                                     options_, triples, true, cuda_, reference_capacity);
+        } else {
+          cc::unrestricted_force_capacity(nbf, alpha, beta, options_, triples, reference_capacity,
+                                          false, derivative_capacity);
+        }
       }
       const auto started = std::chrono::steady_clock::now();
       std::optional<scf::ScfResult> restricted_reference;
@@ -132,12 +138,13 @@ class UccsdPrepared final : public PreparedCalculation {
       const auto strategy = scf::resolve_fock_build(
           fitting_.reference_spec(compute_forces),
           cuda_ ? scf::FockBackend::Cuda : scf::FockBackend::Cpu, 0, fitting_.threshold);
+      const bool need_reference_deriv =
+          compute_forces && (fitting_.auxiliary || (components & kHfComponent));
       scf::PreparedFockPlan reference_plan(
           system_, fitting_.full_reference ? &*fitting_.auxiliary : nullptr, strategy,
           cuda_ ? device_ : -1, cuda_ ? options_.max_bytes : 0,
-          cuda_ && !fitting_.full_reference && compute_forces && (components & kHfComponent) ? 1
-                                                                                             : 0,
-          fitting_.full_reference && compute_forces && (components & kHfComponent) ? 1 : 0);
+          cuda_ && !fitting_.full_reference && need_reference_deriv ? 1 : 0,
+          fitting_.full_reference && need_reference_deriv ? 1 : 0);
       auto reference_options = reference_options_;
       reference_options.compute_forces =
           (cuda_ || fitting_.full_reference) && compute_forces && (components & kHfComponent);
@@ -187,7 +194,7 @@ class UccsdPrepared final : public PreparedCalculation {
                  : reference_source;
       const auto* independent_reference =
           fitted && !fitting_.full_reference ? &reference_source : nullptr;
-      if (compute_forces)
+      if (compute_forces && !fitted)
         cc::unrestricted_force_capacity(reference.nbf, reference.nocc[0], reference.nocc[1],
                                         options_, triples, retained_reference_capacity,
                                         independent_reference != nullptr, derivative_capacity);
@@ -261,6 +268,84 @@ class UccsdPrepared final : public PreparedCalculation {
           diagnostic.force_provenance_flags = fitted && cuda_ ? 0x1 : 0x7;
         }
         std::copy_n(mp2::generated::kUmp2InventoryHash, 64, diagnostic.equation_hash);
+      }
+      // Route DF-backed unrestricted CC through the compiler-generated
+      // device-resident DF-UCCSD(T) engine (zero O(V^4)/O(OV^3) storage,
+      // spin-blocked (T), and streamed DF nuclear derivatives).
+      if (fitted) {
+        auto df_res = run_df_uccsd(DfUccsdRequest{
+            reference, *fitted, reference_plan, orbital_problem ? &*orbital_problem : nullptr,
+            options_, unrestricted_integral_backend(), 0U, triples, compute_forces, cuda_, device_,
+            charged_reference_capacity});
+        if (!df_res.converged)
+          throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED,
+                            "DF-UCCSD physical residual convergence gates did not pass");
+        result.energy = reference.energy + df_res.correlation_energy + df_res.triples_energy;
+        if (!std::isfinite(result.energy))
+          throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                            "nonfinite DF unrestricted CC total energy");
+        result.convergence = {static_cast<unsigned>(df_res.iterations), df_res.energy_change,
+                              std::max(df_res.singles_residual, df_res.doubles_residual), true};
+        result.physical_residual_rms = reference.commutator_residual;
+        result.fock_builds = reference_result.fock_builds;
+        result.executed_backend =
+            cuda_ ? GENERATIVEQC_BACKEND_CUDA : GENERATIVEQC_BACKEND_CPU_REFERENCE;
+        generativeqc_correlation_diagnostic diagnostic{};
+        diagnostic.struct_size = sizeof(diagnostic);
+        diagnostic.abi_version = GENERATIVEQC_ABI_VERSION;
+        diagnostic.reference_energy = reference.energy;
+        diagnostic.reference_residual = reference.commutator_residual;
+        diagnostic.mo_host_staging = df_res.mo_host_staged ? 1 : 0;
+        diagnostic.minimum_absolute_denominator = df_res.minimum_denominator;
+        diagnostic.numeric_capacity_bytes = df_res.numeric_capacity_bytes;
+        if (compute_forces) {
+          result.forces = std::move(df_res.forces);
+          diagnostic.planned_endpoint_peak_bytes = df_res.numeric_capacity_bytes;
+          diagnostic.response_iterations = df_res.orbital_response.iterations;
+          diagnostic.response_restarts = df_res.orbital_response.restarts;
+          diagnostic.response_absolute_residual = df_res.orbital_response.residual_norm;
+          diagnostic.response_relative_residual = df_res.orbital_response.relative_residual;
+          diagnostic.response_workspace_bytes = df_res.orbital_response.workspace_bytes;
+          diagnostic.measured_response_workspace_peak_bytes =
+              df_res.orbital_response.measured_workspace_peak_bytes;
+          diagnostic.response_workspace_allocation_count =
+              df_res.orbital_response.workspace_allocation_count;
+          // Bit 0=response converged, bit 1=shell-streamed 2e derivative,
+          // bit 2=no global derivative tensors (CUDA PreparedFockPlan retains
+          // coordinate-indexed 1e H'/S' tensors when derivative_order=1).
+          diagnostic.force_provenance_flags = cuda_ ? 0x3U : 0x7U;
+        }
+        if (result.mp2_component)
+          diagnostic.numeric_capacity_bytes =
+              std::max(diagnostic.numeric_capacity_bytes,
+                       result.mp2_component->correlation->numeric_capacity_bytes);
+        diagnostic.planned_endpoint_peak_bytes =
+            std::max(diagnostic.planned_endpoint_peak_bytes, diagnostic.numeric_capacity_bytes);
+        diagnostic.ccsd_iterations = df_res.iterations;
+        diagnostic.ccsd_correlation_energy = df_res.correlation_energy;
+        diagnostic.ccsd_energy_change = df_res.energy_change;
+        diagnostic.ccsd_singles_residual_max = df_res.singles_residual;
+        diagnostic.ccsd_doubles_residual_max = df_res.doubles_residual;
+        diagnostic.ccsd_replay_singles_residual_max = df_res.singles_residual;
+        diagnostic.ccsd_replay_doubles_residual_max = df_res.doubles_residual;
+        std::copy_n(cc::unrestricted_equation_hash(), 64, diagnostic.equation_hash);
+        std::copy_n(cc::unrestricted_equation_hash(), 64, diagnostic.ccsd_replay_equation_hash);
+        if (triples) {
+          diagnostic.ccsd_t_triples_energy = df_res.triples_energy;
+          diagnostic.ccsd_t_virtual_triples = df_res.triples_count;
+          diagnostic.ccsd_t_workspace_bytes = df_res.triples_workspace_bytes;
+          std::copy_n(cc::unrestricted_triples_hash(), 64, diagnostic.ccsd_t_equation_hash);
+        }
+        CcPerformanceDiagnostic performance;
+        performance.reference_seconds = reference_seconds;
+        performance.problem_seconds = df_res.problem_seconds;
+        performance.solver_seconds = df_res.solver_seconds;
+        performance.iteration_seconds = df_res.iteration_seconds;
+        performance.triples_seconds = df_res.triples_seconds;
+        performance.iteration_graph_calls = df_res.graph_calls;
+        last_ = diagnostic;
+        performance_ = performance;
+        return result;
       }
       const auto solved =
           cc::solve_unrestricted(reference, source, options_, triples, charged_reference_capacity,
@@ -385,8 +470,8 @@ generativeqc_status validate_uccsd_system(generativeqc_method method, const core
     return status;
   }
   if (std::any_of(system.shells.begin(), system.shells.end(),
-                  [](const auto& shell) { return shell.angular_momentum > 2; })) {
-    detail = "native unrestricted CC is qualified for s/p/d references";
+                  [](const auto& shell) { return shell.angular_momentum > 3; })) {
+    detail = "native unrestricted CC is qualified for s/p/d/f references";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
   return GENERATIVEQC_STATUS_SUCCESS;
@@ -440,25 +525,33 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   reference_options.export_physical_reference = true;
   reference_options.reference_memory_budget_bytes = options.max_bytes;
   auto fitting = unrestricted_fitting(descriptor, auxiliary, options.max_bytes);
+  if (!fitting.auxiliary &&
+      std::any_of(system.shells.begin(), system.shells.end(),
+                  [](const auto& shell) { return shell.angular_momentum > 2; }))
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "native non-DF unrestricted CC is qualified for s/p/d references");
+  const bool cuda = context.requested_backend == GENERATIVEQC_BACKEND_CUDA;
+  const bool triples = capabilities.method == GENERATIVEQC_METHOD_UCCSD_T ||
+                       capabilities.method == GENERATIVEQC_METHOD_DF_RCCSD_T;
   const auto reference_capacity =
-      fitting.reference_capacity(system, reference_options.diis_history, false,
-                                 context.requested_backend == GENERATIVEQC_BACKEND_CUDA);
+      fitting.reference_capacity(system, reference_options.diis_history, false, cuda);
   const auto nbf = molecule::ao_count(system);
   const auto alpha =
       static_cast<std::size_t>((system.electron_count + system.multiplicity - 1) / 2);
   const auto beta = static_cast<std::size_t>(system.electron_count) - alpha;
   try {
-    cc::unrestricted_capacity(nbf, alpha, beta, options,
-                              capabilities.method == GENERATIVEQC_METHOD_UCCSD_T ||
-                                  capabilities.method == GENERATIVEQC_METHOD_DF_RCCSD_T,
-                              reference_capacity);
+    if (fitting.auxiliary) {
+      estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting.auxiliary), alpha, beta, 0,
+                                 options, triples, false, cuda, reference_capacity);
+    } else {
+      cc::unrestricted_capacity(nbf, alpha, beta, options, triples, reference_capacity);
+    }
   } catch (const std::length_error& error) {
     throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY, error.what());
   }
   return std::make_unique<UccsdPrepared>(capabilities, system, reference_options, options,
-                                         reference_capacity, mp2_threshold,
-                                         context.requested_backend == GENERATIVEQC_BACKEND_CUDA,
-                                         context.device_id, std::move(fitting));
+                                         reference_capacity, mp2_threshold, cuda, context.device_id,
+                                         std::move(fitting));
 }
 
 }  // namespace generativeqc::methods::detail
