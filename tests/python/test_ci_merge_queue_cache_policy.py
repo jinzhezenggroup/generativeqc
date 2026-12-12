@@ -394,8 +394,16 @@ def test_pr_master_trusted_snapshot_fallback_is_cache_miss_only() -> None:
     assert stage == _field(activate, "TRUSTED_CUDA_CCACHE_MISS_DIR")
     assert stage == _field(discard, "TRUSTED_CUDA_CCACHE_MISS_DIR")
     assert stage != _field(_step(DOWNLOAD), "path")
-    for event, matched, pr_matched, source_id, scope_case in itertools.product(
+    for (
+        event,
+        trusted_active,
+        matched,
+        pr_matched,
+        source_id,
+        scope_case,
+    ) in itertools.product(
         ("pull_request", "push", "merge_group", "workflow_dispatch"),
+        ("", "skipped", "failure", "success"),
         ("", "matched-cache-key"),
         ("", "pr-cache-key"),
         ("", "12345"),
@@ -405,6 +413,7 @@ def test_pr_master_trusted_snapshot_fallback_is_cache_miss_only() -> None:
         context = {
             "github.event_name": event,
             "github.ref": "refs/heads/master",
+            "steps.trusted_cuda_ccache_activate.outcome": trusted_active,
             "steps.cuda_ccache.outputs.cache-matched-key": matched,
             "steps.pr_fast_ccache_restore.outputs.cache-matched-key": pr_matched,
             "steps.trusted_cuda_ccache.outputs.run_id": source_id,
@@ -414,6 +423,7 @@ def test_pr_master_trusted_snapshot_fallback_is_cache_miss_only() -> None:
         expected = (
             active
             and event in ("pull_request", "push")
+            and trusted_active != "success"
             and not matched
             and (event != "pull_request" or not pr_matched)
             and bool(source_id)
