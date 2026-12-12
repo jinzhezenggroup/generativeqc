@@ -190,6 +190,18 @@ def method_capabilities(method: str) -> MethodCapabilities:
     return _native_method_capabilities(library, canonical, method_id)
 
 
+_MAX_FROZEN_CORE = 0xFFFFFFFF  # Matches native c_uint32 descriptor field.
+
+
+def _validate_frozen_core(value: object) -> int:
+    """Validate that ccsd_frozen_core fits the native uint32 descriptor field."""
+    if type(value) is not int or value < 0 or value > _MAX_FROZEN_CORE:
+        raise ValueError(
+            f"ccsd_frozen_core must be an integer in [0, {_MAX_FROZEN_CORE}]"
+        )
+    return value
+
+
 class Calculator(
     _CalculatorExecutionMixin,
     _CalculatorNativeMixin,
@@ -1472,8 +1484,7 @@ class Calculator(
                 raise ValueError("ccsd_damping must be finite and in [0, 1)")
             if not np.isfinite(ccsd_level_shift) or ccsd_level_shift < 0.0:
                 raise ValueError("ccsd_level_shift must be finite and non-negative")
-            if type(ccsd_frozen_core) is not int or ccsd_frozen_core < 0:
-                raise ValueError("ccsd_frozen_core must be a non-negative integer")
+            _validate_frozen_core(ccsd_frozen_core)
             if ccsd_frozen_core and self._method not in {
                 _native.METHOD_UCCSD,
                 _native.METHOD_UCCSD_T,
@@ -1481,10 +1492,8 @@ class Calculator(
                 raise NotImplementedError(
                     "native coupled-cluster frozen-core references are not implemented"
                 )
-        if self._method == _native.METHOD_UMP2 and (
-            type(ccsd_frozen_core) is not int or ccsd_frozen_core < 0
-        ):
-            raise ValueError("ccsd_frozen_core must be a non-negative integer")
+        if self._method == _native.METHOD_UMP2:
+            _validate_frozen_core(ccsd_frozen_core)
         self._correlation_memory_budget_bytes = correlation_memory_budget_bytes
         self._mp2_denominator_threshold = float(mp2_denominator_threshold)
         self._ccsd_max_iterations = int(ccsd_max_iterations)

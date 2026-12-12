@@ -199,6 +199,28 @@ def test_cpu_open_shell_cbs_frozen_core_metadata_and_fd_forces() -> None:
 
 def test_open_shell_frozen_core_validation_rejections() -> None:
     """Invalid or unsupported frozen-core requests fail closed."""
+    for bad_value in (-1, True, 2**32):
+        with pytest.raises(ValueError, match="ccsd_frozen_core"):
+            Calculator(
+                method="ump2", basis="sto-3g", device="cpu", ccsd_frozen_core=bad_value
+            )
+        with pytest.raises(ValueError, match="ccsd_frozen_core"):
+            Calculator(
+                method="uccsd(t)",
+                basis="sto-3g",
+                auxiliary_basis="sto-3g",
+                density_fitting="cpu_reference",
+                device="cpu",
+                ccsd_frozen_core=bad_value,
+            )
+        with pytest.raises(ValueError, match="ccsd_frozen_core"):
+            CCSDTCBSCalculator(
+                mp2_bases=(CBSBasis("sto-3g", 2), CBSBasis("6-31g", 3)),
+                auxiliary_bases=("sto-3g", "6-31g"),
+                hf_reference="exact",
+                device="cpu",
+                calculator_options={"ccsd_frozen_core": bad_value},
+            )
     with pytest.raises(NotImplementedError, match="non-DF unrestricted CC frozen-core"):
         Calculator(
             method="uccsd(t)",
