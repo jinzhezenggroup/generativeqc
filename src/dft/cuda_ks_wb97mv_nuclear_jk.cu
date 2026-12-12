@@ -84,11 +84,11 @@ generativeqc_status CudaKsWb97mvNuclearJk::prepare(methods::PreparedBatch& batch
     } else {
       require(!candidate->fock.fitted_range && options.part != CudaWb97mvJkPart::full_hybrid,
               "exact nuclear J/K cannot substitute for an accepted fitted LR correction");
-      if (expected.identity.model.functional == semilocal_family_code(SemilocalFamily::Pbe)) {
+      if (expected.identity.model.functional != semilocal_family_code(SemilocalFamily::Wb97mv)) {
         const auto& primary = candidate->fock.primary->strategy().spec;
         const bool fitted = primary.coulomb.approximation == scf::FockApproximation::DensityFitted;
         require(options.part == (fitted ? CudaWb97mvJkPart::correction : CudaWb97mvJkPart::exact),
-                "native range-PBE response requires the complete exact source for its primary");
+                "native range-separated response requires the complete exact source for its primary");
         const auto& correction = candidate->fock.correction->spec.exchange;
         const double occupation = candidate->fock.spins == 1 ? 2.0 : 1.0;
         bound_options.range_exchange = CudaWb97mvJkOptions::RangeExchange{

@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include "dft/host_range_program.hpp"
 #include "dft/nonlocal_correlation/vv10_parameters.hpp"
 #include "dft/semilocal_family.hpp"
 
@@ -67,7 +68,8 @@ struct CudaWb97mvGridOptions {
   /** Point families independently admitted to the wide FP64 product layout. */
   [[nodiscard]] bool supports_wide_cartesian_grid() const noexcept {
     return functional_code == semilocal_family_code(SemilocalFamily::R2scan) ||
-           functional_code == semilocal_family_code(SemilocalFamily::Pbe);
+           functional_code == semilocal_family_code(SemilocalFamily::Pbe) ||
+           functional_code == generated::kWb97xFunctionalCode;
   }
 
   [[nodiscard]] bool includes_nonlocal() const noexcept {

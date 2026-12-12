@@ -1663,11 +1663,15 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.grid.max_nuclear_affine_terms = owner->options.grid.max_nuclear_affine_terms;
     }
     if ((owner->options.grid.wide_cartesian_grid || (wide_action && wide_factored_exact)) &&
-        !owner->has_df && !owner->fock.correction) {
+        owner->has_exact) {
       // The response owner admits against the unscreened Cartesian quartic
       // or, for deferred pure Coulomb, against the resident pair products.
+      // Wide-grid range-separated exact providers (e.g. >96 AO Direct WB97X)
+      // share this direct ERI work bound without altering the pure-Coulomb
+      // resident-table specialization below.
       induced_options.max_direct_eri_evaluations = 1ULL << 32;
-      if (mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
+      if (!owner->has_df && !owner->fock.correction &&
+          mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
           !owner->fock.primary->strategy().spec.exchange.present &&
           induced_options.max_resident_integral_bytes) {
         // Budget the contiguous pair rows and their producer's temporary
@@ -1694,12 +1698,18 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       const bool range = source == &owner->range_df;
       auto fitted_options = options.fitted;
       fitted_options.coulomb = !range;
-      if (owner->options.grid.wide_cartesian_grid && !range && shape.spins == 1 &&
-          !owner->fock.primary->strategy().spec.exchange.present) {
-        // J-only maps stream a fixed number of cubic AO/aux panels. Keep the
-        // generated term census and the independent arena/matrix limits.
-        fitted_options.max_affine_term_visits = 1ULL << 29;
-        fitted_options.split_coulomb_action = dense;
+      if (owner->options.grid.wide_cartesian_grid && shape.spins == 1) {
+        if (!range && !owner->fock.primary->strategy().spec.exchange.present) {
+          // J-only maps stream a fixed number of cubic AO/aux panels. Keep the
+          // generated term census and the independent arena/matrix limits.
+          fitted_options.max_affine_term_visits = 1ULL << 29;
+          fitted_options.split_coulomb_action = dense;
+        } else {
+          // Wide DF hybrids (e.g. >96 AO WB97X) need elevated affine/matrix
+          // term bounds while remaining strictly governed by workspace caps.
+          fitted_options.max_affine_term_visits = 1ULL << 30;
+          fitted_options.max_matrix_terms = 1ULL << 34;
+        }
       }
       fitted_options.max_workspace_bytes =
           std::min(fitted_options.max_workspace_bytes, owner->remaining);
@@ -1718,13 +1728,26 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       auto raw_options = options.raw_df;
       raw_options.range_omega = range ? owner->fock.correction->spec.exchange.omega : 0;
       raw_options.retain_directional_source = false;
-      if (owner->options.grid.wide_cartesian_grid && !range) {
-        // Subordinate to the measured arena and the complete s/p AOT closure.
-        // Do not admit millions of groups via the ordered host launch loop.
-        raw_options.batch_cartesian_sp = true;
-        // Unlike the optional all-s tape, this tape is a required part of the
-        // bounded s/p provider's schedule and included in its mandatory arena.
-        raw_options.retain_directional_source = true;
+      if (owner->options.grid.wide_cartesian_grid) {
+        const auto& provider = range ? *owner->fock.fitted_range : *owner->fock.primary;
+        const auto& orb_system = provider.system();
+        const auto* aux_system = provider.auxiliary_system();
+        const bool cartesian_sp =
+            !range && aux_system &&
+            orb_system.basis_representation == core::kCartesianBasis &&
+            aux_system->basis_representation == core::kCartesianBasis &&
+            std::all_of(orb_system.shells.begin(), orb_system.shells.end(),
+                        [](const auto& shell) { return shell.angular_momentum <= 1; }) &&
+            std::all_of(aux_system->shells.begin(), aux_system->shells.end(),
+                        [](const auto& shell) { return shell.angular_momentum <= 1; });
+        if (cartesian_sp) {
+          // Subordinate to the measured arena and the complete s/p AOT closure.
+          // Do not admit millions of groups via the ordered host launch loop.
+          raw_options.batch_cartesian_sp = true;
+          // Unlike the optional all-s tape, this tape is a required part of the
+          // bounded s/p provider's schedule and included in its mandatory arena.
+          raw_options.retain_directional_source = true;
+        }
         raw_options.max_component_evaluations = 1ULL << 29;
         raw_options.max_projection_terms = 1ULL << 30;
         raw_options.max_reduction_terms_bound = 1ULL << 35;
@@ -1749,11 +1772,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     // Reserve every mandatory consumer before optional integral residency.
     auto exact_options = options.exact;
     exact_options.replay_unscreened_sources = mode == CudaKsWb97mvHessianMode::action_only;
-    if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
+    if (owner->options.grid.wide_cartesian_grid && owner->has_exact) {
       // Bound both the envelope census and the retained canonical windows.
-      // This admits the wider topology without relaxing the omission ledger.
+      // This admits the wider topology (including >96 AO Direct/exact-LR
+      // range-separated hybrids) without relaxing the omission ledger.
       exact_options.max_frozen_replay_candidates = 1ULL << 26;
       exact_options.max_primitive_component_evaluations = 1ULL << 34;
+      exact_options.max_projection_terms =
+          std::max<std::uint64_t>(exact_options.max_projection_terms, 1ULL << 34);
       exact_options.max_reduction_terms = 1ULL << 35;
       exact_options.frozen_atom_block_size = 16;
       exact_options.source_tile = 4096;

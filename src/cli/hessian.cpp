@@ -35,6 +35,10 @@ bool is_wb97mv(std::string_view method) {
   return method == "wb97m-v" || method == "wb97m-v-rks" || method == "wb97m-v-uks";
 }
 
+bool is_wb97x(std::string_view method) {
+  return method == "wb97x-rks" || method == "wb97x-uks";
+}
+
 bool is_split_hybrid(std::string_view method) {
   return method == "m06-2x-rks" || method == "m06-2x-uks" || method == "mn15-rks" ||
          method == "mn15-uks";
@@ -101,6 +105,7 @@ std::string_view semilocal_catalog_selector(std::string_view method) {
   if (dft::kCudaR2scanVariational && (method == "r2scan-rks" || method == "r2scan-uks" ||
                                       method == "r2scan-3c-rks" || method == "r2scan-3c-uks"))
     return method;
+  if (is_wb97x(method)) return method;
 #endif
   return {};
 }
@@ -574,7 +579,7 @@ Json execute_native(const RunOptions& options, const std::vector<generativeqc_at
       identity = supplied.identity;
     }
     method_generated::validate_bound_basis(*entry, system);
-    if (split_hybrid) method = entry->carrier;
+    if (split_hybrid || is_wb97x(options.method_name)) method = entry->carrier;
     if (entry->dispersion.kind) {
       // Use the catalog's bare electronic carrier; the legacy PBE-D4 enum
       // would otherwise create a second D4 owner alongside the descriptor.
@@ -1088,6 +1093,14 @@ int hessian_command(const RunOptions& options, const std::vector<generativeqc_at
            !options.auxiliary_basis_explicit))))
       throw UsageError(
           "CUDA split-hybrid Hessian/HVP requires FP64, Becke-3 and Direct or explicit CUDA DF");
+    if (is_wb97x(options.method_name) &&
+        (options.precision != GENERATIVEQC_PRECISION_FP64 ||
+         options.grid.partition_iterations != 3 ||
+         (options.density_fitting != GENERATIVEQC_DENSITY_FITTING_NONE &&
+          (options.density_fitting != GENERATIVEQC_DENSITY_FITTING_CUDA ||
+           !options.auxiliary_basis_explicit))))
+      throw UsageError(
+          "CUDA WB97X Hessian/HVP requires FP64, Becke-3 and Direct or explicit CUDA DF");
     const bool auto_fitted_pbe = options.method_name == "pbe-rks" &&
                                  (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CUDA ||
                                   options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO);

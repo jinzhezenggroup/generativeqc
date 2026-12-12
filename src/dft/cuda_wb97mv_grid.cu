@@ -24,6 +24,7 @@
 #include "response/r2scan_stationary.cuh"
 #include "response/wb97mv_grid_response.cuh"
 #include "response/wb97mv_nuclear_grid.cuh"
+#include "response/wb97x_stationary.cuh"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "tensor/cuda_contraction.cuh"
@@ -129,13 +130,15 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
                  Layout& plan, bool factored) noexcept {
   const auto code = options.functional_code;
   const bool wb97mv = code == semilocal_family_code(SemilocalFamily::Wb97mv);
+  const bool wb97x = code == generated::kWb97xFunctionalCode;
   const bool split_hybrid = cuda_split_hybrid_variational_domain(code) != 0;
   const bool nonlocal = options.includes_nonlocal();
-  const bool unscaled = split_hybrid || code == semilocal_family_code(SemilocalFamily::B3lyp) ||
+  const bool unscaled = split_hybrid || wb97x ||
+                        code == semilocal_family_code(SemilocalFamily::B3lyp) ||
                         code == semilocal_family_code(SemilocalFamily::R2scan);
   if ((!wb97mv && !options.revised_nonlocal &&
        options.component != CudaWb97mvGridComponent::combined) ||
-      (split_hybrid && nonlocal) ||
+      ((split_hybrid || wb97x) && nonlocal) ||
       (!wb97mv && !unscaled && code != semilocal_family_code(SemilocalFamily::Lda) &&
        code != semilocal_family_code(SemilocalFamily::Pbe)) ||
       ((wb97mv || unscaled) && (options.exchange_scale != 1 || options.correlation_scale != 1)) ||
@@ -450,7 +453,8 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       (code == semilocal_family_code(SemilocalFamily::Lda) ||
        code == semilocal_family_code(SemilocalFamily::Pbe) ||
        code == semilocal_family_code(SemilocalFamily::B3lyp) ||
-       code == semilocal_family_code(SemilocalFamily::R2scan))) {
+       code == semilocal_family_code(SemilocalFamily::R2scan) ||
+       code == generated::kWb97xFunctionalCode)) {
     const unsigned axes = code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
     const auto before = elements;
     std::size_t coefficients{};
@@ -858,7 +862,12 @@ __global__ void stationary_points(const double* fields, const double* direction,
           return generated::mn15_stationary_value(point);
       } else
 #endif
-      {
+          if constexpr (domain == generated::kHostRangeDomainVersion) {
+        if constexpr (response)
+          return generated::wb97x_stationary_action(point, delta);
+        else
+          return generated::wb97x_stationary_value(point);
+      } else {
         if constexpr (response)
           return generated::r2scan_stationary_action(point, delta);
         else
@@ -932,12 +941,15 @@ void launch_stationary_points(const double* fields, const double* direction, con
   if (code == generated::kMN15FunctionalCode)
     return launch.template operator()<kCudaMN15VariationalDomain>();
 #endif
+  if (code == generated::kWb97xFunctionalCode)
+    return launch.template operator()<generated::kHostRangeDomainVersion>();
   (void)code;
   launch.template operator()<kCudaR2scanVariationalDomain>();
 }
 
 bool uses_stationary_point(std::uint32_t code) noexcept {
   return code == semilocal_family_code(SemilocalFamily::R2scan) ||
+         code == generated::kWb97xFunctionalCode ||
          cuda_split_hybrid_variational_domain(code) != 0;
 }
 
