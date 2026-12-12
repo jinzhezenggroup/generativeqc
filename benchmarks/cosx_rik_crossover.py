@@ -187,13 +187,25 @@ def _trans_alkane_atoms(
         sign = 1.0 if (i % 2 == 0) else -1.0
         if i == 0:
             # Terminal CH3: one in-plane anti-H plus two out-of-plane H atoms.
-            atoms_angstrom.append(("H", (cx - 0.89 * ch_bond, cy + 0.45 * sign * ch_bond, 0.0)))
-            atoms_angstrom.append(("H", (cx + 0.25 * h_in_xy, cy + sign * h_in_xy, h_out_z)))
-            atoms_angstrom.append(("H", (cx + 0.25 * h_in_xy, cy + sign * h_in_xy, -h_out_z)))
+            atoms_angstrom.append(
+                ("H", (cx - 0.89 * ch_bond, cy + 0.45 * sign * ch_bond, 0.0))
+            )
+            atoms_angstrom.append(
+                ("H", (cx + 0.25 * h_in_xy, cy + sign * h_in_xy, h_out_z))
+            )
+            atoms_angstrom.append(
+                ("H", (cx + 0.25 * h_in_xy, cy + sign * h_in_xy, -h_out_z))
+            )
         elif i == num_carbons - 1:
-            atoms_angstrom.append(("H", (cx + 0.89 * ch_bond, cy + 0.45 * sign * ch_bond, 0.0)))
-            atoms_angstrom.append(("H", (cx - 0.25 * h_in_xy, cy + sign * h_in_xy, h_out_z)))
-            atoms_angstrom.append(("H", (cx - 0.25 * h_in_xy, cy + sign * h_in_xy, -h_out_z)))
+            atoms_angstrom.append(
+                ("H", (cx + 0.89 * ch_bond, cy + 0.45 * sign * ch_bond, 0.0))
+            )
+            atoms_angstrom.append(
+                ("H", (cx - 0.25 * h_in_xy, cy + sign * h_in_xy, h_out_z))
+            )
+            atoms_angstrom.append(
+                ("H", (cx - 0.25 * h_in_xy, cy + sign * h_in_xy, -h_out_z))
+            )
         else:
             # Interior CH2: two out-of-plane H atoms pointing away from backbone apex.
             atoms_angstrom.append(("H", (cx, cy + sign * h_in_xy, h_out_z)))
@@ -622,7 +634,9 @@ def _library_identity() -> dict[str, Any]:
     }
 
 
-def _cosx_v1_theoretical_work(case: CrossoverCase, tile_points: int = 16) -> dict[str, int]:
+def _cosx_v1_theoretical_work(
+    case: CrossoverCase, tile_points: int = 16
+) -> dict[str, int]:
     """Derived per-build unscreened COSX-v1 work & staging sizes (analytical, not profiler)."""
     n_grid = case.atom_count * PUBLIC_COSX_V1_K_GRID["points_per_atom"]
     nao = case.expected_orbital_aos
@@ -1057,7 +1071,9 @@ def summarize_paired_case(
 
     arm_summaries: dict[str, Any] = {}
     for arm, records in by_arm.items():
-        measured = [r for r in records if r.get("status") == "measured" and r.get("converged")]
+        measured = [
+            r for r in records if r.get("status") == "measured" and r.get("converged")
+        ]
         refused = [r for r in records if r.get("status") == "refused_by_public_gate"]
         arm_summaries[arm] = {
             "total_samples": len(records),
@@ -1129,7 +1145,9 @@ def summarize_paired_case(
             if measured:
                 f_arm = np.asarray(measured[0]["forces"], dtype=float)
                 deltas[f"{arm}_vs_direct"] = {
-                    "abs_energy_diff_hartree": float(abs(measured[0]["energy"] - e_dir)),
+                    "abs_energy_diff_hartree": float(
+                        abs(measured[0]["energy"] - e_dir)
+                    ),
                     "max_abs_force_diff_hartree_per_bohr": float(
                         np.max(np.abs(f_arm - f_dir))
                     ),
@@ -1257,7 +1275,10 @@ def run_campaign(
 ) -> dict[str, Any]:
     """Run the full ABBA/BAAB cold-process campaign and persist incremental receipts."""
     if mode == "gpu":
-        if not os.environ.get("SLURM_JOB_ID") or "CUDA_VISIBLE_DEVICES" not in os.environ:
+        if (
+            not os.environ.get("SLURM_JOB_ID")
+            or "CUDA_VISIBLE_DEVICES" not in os.environ
+        ):
             raise RuntimeError(
                 "real GPU crossover measurements require a finite Slurm allocation "
                 "with SLURM_JOB_ID and CUDA_VISIBLE_DEVICES preserved"

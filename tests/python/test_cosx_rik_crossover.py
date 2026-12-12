@@ -77,7 +77,9 @@ def test_crossover_ladder_geometries_and_public_admission() -> None:
 
     for case in extended:
         admission = case.public_cosx_v1_admission()
-        assert not admission["admitted"], f"{case.name} should exceed current public gate"
+        assert not admission["admitted"], (
+            f"{case.name} should exceed current public gate"
+        )
         assert admission["reasons"]
 
     # Every geometry must be physically non-overlapping (>0.85 Angstrom min spacing).
@@ -184,7 +186,9 @@ def test_summarize_paired_case_and_bootstrap_determinism() -> None:
     )
     delta = summary["approximation_deltas"]["cosx-v1_vs_rik"]
     assert delta["abs_energy_diff_hartree"] == pytest.approx(5e-3, abs=1e-12)
-    assert delta["max_abs_force_diff_hartree_per_bohr"] == pytest.approx(1e-3, abs=1e-12)
+    assert delta["max_abs_force_diff_hartree_per_bohr"] == pytest.approx(
+        1e-3, abs=1e-12
+    )
 
     # Public-gate refusal case reports honest verdict instead of crashing.
     refused_case = crossover_cases()["water4-def2svp"]
@@ -294,7 +298,9 @@ def test_cpu_rik_and_direct_same_model_energy_force_parity(method: str) -> None:
         assert rec["status"] == "measured"
         assert rec["converged"] is True
         assert rec["forces"] is not None
-        assert rec["fock_builds"] is not None and rec["fock_builds"] >= rec["iterations"]
+        assert (
+            rec["fock_builds"] is not None and rec["fock_builds"] >= rec["iterations"]
+        )
         assert rec["translation_invariance_max_abs"] < 1e-7
 
         # Same-model central finite-difference force verification.
