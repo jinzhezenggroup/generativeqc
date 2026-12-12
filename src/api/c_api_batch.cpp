@@ -455,6 +455,7 @@ static generativeqc_status prepare_batch(
     candidate->ks_diagnostics.resize(system_count);
     candidate->initial_guesses.resize(system_count);
     candidate->dispersion.resize(system_count);
+    candidate->gfn2_scc_states.resize(system_count);
     candidate->plan = generativeqc::methods::prepare_batch(
         context->state, std::move(native_systems), *descriptor, flags,
         generativeqc::api::native_auxiliary_basis(*descriptor),
@@ -879,6 +880,24 @@ generativeqc_internal_batch_get_nonlocal_history_scopes_v1(const generativeqc_ba
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+/** Narrow GFN2 SCC warm-state vs workspace-reuse provenance.
+ * Writes 4 uint32 values: [workspace_reused, warm_scc_state_used,
+ * warm_scc_fallback, disposition]. Returns NOT_IMPLEMENTED for other methods
+ * or before execution. */
+extern "C" GENERATIVEQC_API generativeqc_status generativeqc_internal_batch_get_gfn2_scc_state_v1(
+    const generativeqc_batch* batch, uint32_t index, uint32_t* values, size_t count) {
+  if (!batch || !values || count != 4 || index >= batch->gfn2_scc_states.size())
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  const auto& diagnostic = batch->gfn2_scc_states[index];
+  if (!diagnostic) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  values[0] = diagnostic->workspace_reused ? 1u : 0u;
+  values[1] = diagnostic->warm_scc_state_used ? 1u : 0u;
+  values[2] = diagnostic->warm_scc_fallback ? 1u : 0u;
+  values[3] = diagnostic->disposition;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 generativeqc_status generativeqc_batch_get_ks_ao_selection_diagnostic_v1(
     const generativeqc_batch* batch, uint32_t index,
     generativeqc_ks_ao_selection_diagnostic_v1* out) {
@@ -1182,7 +1201,8 @@ generativeqc_status generativeqc_batch_set_warm_start_updates(generativeqc_batch
   }
   std::lock_guard<std::recursive_mutex> context_lock(batch->context->mutex);
   try {
-    auto* capability = dynamic_cast<generativeqc::methods::BatchWarmStarts*>(batch->plan.get());
+    auto* capability =
+        dynamic_cast<generativeqc::methods::BatchWarmStartControls*>(batch->plan.get());
     if (!capability) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     capability->set_warm_start_updates(enabled != 0);
     return GENERATIVEQC_STATUS_SUCCESS;
@@ -1296,6 +1316,7 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
   std::fill(batch->scf_diagnostics.begin(), batch->scf_diagnostics.end(), std::nullopt);
   std::fill(batch->ks_diagnostics.begin(), batch->ks_diagnostics.end(), std::nullopt);
   std::fill(batch->dispersion.begin(), batch->dispersion.end(), std::nullopt);
+  std::fill(batch->gfn2_scc_states.begin(), batch->gfn2_scc_states.end(), std::nullopt);
   // Method-owned tokens must follow the same invalidation boundary as the
   // cached diagnostics, including malformed descriptors and output counts.
   try {
@@ -1442,6 +1463,9 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
       if (output.status == GENERATIVEQC_STATUS_SUCCESS ||
           output.status == GENERATIVEQC_STATUS_NOT_CONVERGED) {
         batch->precision_work[i] = std::move(item.calculation.precision_work);
+      }
+      if (item.gfn2_scc_state) {
+        batch->gfn2_scc_states[i] = *item.gfn2_scc_state;
       }
       if ((batch->flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) != 0) {
         output.warm_start_used = item.warm_start_used ? 1 : 0;

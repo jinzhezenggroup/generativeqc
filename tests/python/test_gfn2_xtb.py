@@ -32,7 +32,7 @@ def test_gfn2_capability_and_intrinsic_basis_contract() -> None:
     capability = method_capabilities("gfn2-xtb")
     assert capability.family == "semiempirical"
     assert capability.available
-    assert not capability.supports_batch
+    assert capability.supports_batch
     assert capability.supported_properties == frozenset(("energy", "forces"))
 
     calculator = Calculator(method="gfn2-xtb", device="cpu")

@@ -273,6 +273,13 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request){
                                  double(request.maximum_iterations)});
   Gfn2RuntimeResult result;result.status=Gfn2RuntimeStatus::kSuccess;return result;
 }
+Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRequest& request){
+  Gfn2RuntimeBatchResult result;result.status=Gfn2RuntimeStatus::kSuccess;
+  result.items.resize(request.items.size());
+  for(auto& item:result.items){item.status=Gfn2RuntimeStatus::kSuccess;item.converged=true;}
+  return result;
+}
+void Gfn2RuntimeBridge::clear_warm_states() noexcept {}
 const char* gfn2_runtime_status_name(Gfn2RuntimeStatus) noexcept {return "stub";}
 }
 int main(){

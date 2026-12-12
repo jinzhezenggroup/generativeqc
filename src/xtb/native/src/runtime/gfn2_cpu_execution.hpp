@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "runtime/cpu_isa.hpp"
+#include "runtime/gfn2_warm_control.hpp"
 #include "runtime/types.hpp"
 
 namespace generativeqc::xtb::detail {
@@ -29,8 +30,8 @@ struct Gfn2CpuOrbitalSnapshot {
   std::vector<double> occupations;
 };
 
-// Retains molecular topology and numerical workspaces across synchronous calls.
-// Every call resets SCC from the SAD state; GenerativeQC has no public warm-start API.
+// Retains molecular topology, numerical workspaces, and optional per-system
+// converged SCC multipole checkpoints across synchronous calls.
 class Gfn2CpuExecutionCache {
  public:
   explicit Gfn2CpuExecutionCache(
@@ -40,6 +41,10 @@ class Gfn2CpuExecutionCache {
   Gfn2CpuExecutionCache(const Gfn2CpuExecutionCache&) = delete;
   Gfn2CpuExecutionCache& operator=(const Gfn2CpuExecutionCache&) = delete;
 
+  // Clear all retained converged SCC multipole checkpoints while keeping
+  // prepared topology and workspaces resident.
+  void clear_warm_checkpoints() noexcept;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
@@ -47,6 +52,11 @@ class Gfn2CpuExecutionCache {
   friend generativeqc_xtb_status_t execute_restricted_gfn2_cpu(
       Gfn2CpuExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
       const generativeqc_xtb_compute_options_t& options, generativeqc_xtb_batch_result_t& result,
+      std::string& error);
+  friend generativeqc_xtb_status_t execute_restricted_gfn2_cpu(
+      Gfn2CpuExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
+      const generativeqc_xtb_compute_options_t& options, const Gfn2BatchExecutionControl* control,
+      generativeqc_xtb_batch_result_t& result, Gfn2BatchExecutionTelemetry* telemetry,
       std::string& error);
   friend generativeqc_xtb_status_t copy_restricted_gfn2_orbital_snapshot_cpu(
       Gfn2CpuExecutionCache& cache, Gfn2CpuOrbitalSnapshot& snapshot, std::string& error);
@@ -65,6 +75,12 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cpu(Gfn2CpuExecutionCache& cac
                                                 const generativeqc_xtb_compute_options_t& options,
                                                 generativeqc_xtb_batch_result_t& result,
                                                 std::string& error);
+
+generativeqc_xtb_status_t execute_restricted_gfn2_cpu(
+    Gfn2CpuExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
+    const generativeqc_xtb_compute_options_t& options, const Gfn2BatchExecutionControl* control,
+    generativeqc_xtb_batch_result_t& result, Gfn2BatchExecutionTelemetry* telemetry,
+    std::string& error);
 
 /* Copy the last converged one-system restricted GFN2 orbital state.
  * This is an internal bridge for SCF initialization, not a public xTB result
