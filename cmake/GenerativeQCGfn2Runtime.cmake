@@ -72,6 +72,7 @@ function(generativeqc_add_gfn2_runtime target)
       ${_gfn2_root}/src/backends/cuda/gfn2_scc_energy.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_scc_free_energy.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration.cu
+      ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_kernels.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_scc_loop.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_arena.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_control.cu
@@ -95,6 +96,7 @@ function(generativeqc_add_gfn2_runtime target)
       # without altering file paths, ABI, or provenance records.
       set_source_files_properties(
         ${_gfn2_root}/src/runtime/cuda_descriptor_validation.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_inputs.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_arena.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_topology.cu
