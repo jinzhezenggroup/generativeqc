@@ -47,6 +47,7 @@ from generativeqc_compiler.xc.spec import UnsupportedXC
 
 from . import _native
 from ._dft_gradient import StationaryKsState
+from ._generated_methods import METHOD_CONSTANTS
 from .checkpoint import _descriptor as _warm_descriptor
 from .checkpoint import _pointer as _warm_pointer
 from .elements import checked_integer
@@ -729,8 +730,8 @@ def evaluate_batch_orbital_stability(
         )
 
     is_ks = calculator._capabilities.family == "density_functional"
-    is_rhf = calculator._method == _native.METHOD_RHF
-    is_uhf = calculator._method == _native.METHOD_UHF
+    is_rhf = calculator._method == METHOD_CONSTANTS["METHOD_RHF"]
+    is_uhf = calculator._method == METHOD_CONSTANTS["METHOD_UHF"]
     if not (is_ks or is_rhf or is_uhf):
         raise NotImplementedError(
             f"Davidson orbital stability is supported for HF and KS methods, not {calculator._method_name!r}"
