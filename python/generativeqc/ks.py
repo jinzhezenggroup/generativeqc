@@ -868,6 +868,20 @@ def composite_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
     )
 
 
+def wb97x_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
+    """Admit canonical physical-spin WB97X (RKS/UKS) without post-SCF dispersion.
+
+    Matches the exact resolved MethodIR (HYB_GGA_XC_WB97X + SR/LR exchange at
+    omega=3/10, sr=78853/500000, lr=1, no VV10) rather than display aliases.
+    """
+    return (
+        isinstance(method_ir, MethodIR)
+        and method_ir.spin in ("unpolarized", "polarized")
+        and method_ir.semantic_payload()
+        == resolve_method("WB97X", spin=method_ir.spin).semantic_payload()
+    )
+
+
 def is_canonical_r2scan_rvv10(method_ir: MethodIR) -> bool:
     """Recognize the matched r²SCAN+rVV10 electronic model by its resolved graph."""
     return (

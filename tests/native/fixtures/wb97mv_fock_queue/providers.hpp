@@ -422,6 +422,20 @@ bool cuda_split_hybrid_variational_model(Args&&...) {
 }
 inline int semilocal_family_domain_version(SemilocalFamily) { return 1; }
 inline int semilocal_family_code(SemilocalFamily) { return 1; }
+namespace generated {
+struct HostRangePoint {
+  struct Program {
+    unsigned domain_version{1};
+  };
+  const Program* program{};
+};
+inline const HostRangePoint* host_range_point(unsigned) { return nullptr; }
+inline bool is_wb97x_point(const HostRangePoint*) { return false; }
+template <class... Args>
+bool range_point_fock_matches(Args&&...) {
+  return false;
+}
+}  // namespace generated
 struct Model {
   int version{1}, scf_domain_version{1}, functional{1};
   unsigned spins{1};

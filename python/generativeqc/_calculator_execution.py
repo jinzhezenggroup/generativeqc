@@ -443,7 +443,7 @@ class _CalculatorExecutionMixin:
                 supported_properties=self._capabilities.supported_properties
                 | {"forces"},
             )
-        return fitted_budget, fitted_pbe_auto
+        return fitted_budget, fitted_pbe_auto, wb97x_df
 
     def _admit_second_order_capabilities(
         self,
@@ -452,6 +452,7 @@ class _CalculatorExecutionMixin:
         density_fitting_mode: int,
         device: str,
         fitted_pbe_auto: bool,
+        wb97x_df: bool,
     ) -> None:
         """Resolve native CPU/CUDA second-order (HVP/Hessian) ownership and capabilities."""
         from generativeqc_compiler.method import resolve_method
@@ -462,6 +463,7 @@ class _CalculatorExecutionMixin:
             cuda_semilocal_stationary_second_order_eligible,
             full_range_stationary_second_order_eligible,
             stationary_second_order_eligible,
+            wb97x_stationary_second_order_eligible,
         )
 
         second_order_basis = self._basis is not None and (
@@ -512,6 +514,17 @@ class _CalculatorExecutionMixin:
             )
             or (
                 self._device_name == "cpu"
+                and not basis_has_ecp
+                and self._dispersion_method_ir is None
+                and density_fitting_mode
+                in (
+                    _native.DENSITY_FITTING_NONE,
+                    _native.DENSITY_FITTING_CPU_REFERENCE,
+                )
+                and wb97x_stationary_second_order_eligible(self._ks_options.method_ir)
+            )
+            or (
+                self._device_name == "cpu"
                 and (not basis_has_ecp or native_cpu_b3lyp)
                 and density_fitting_mode == _native.DENSITY_FITTING_NONE
                 and full_range_stationary_second_order_eligible(
@@ -521,6 +534,7 @@ class _CalculatorExecutionMixin:
         )
         self._cuda_r2scan_stationary = False
         self._cuda_pbe_range_stationary = False
+        self._cuda_wb97x_stationary = False
         self._cuda_split_hybrid_stationary: tuple[str, str] | None = None
         self._cuda_direct_hybrid_energy_plan = False
         cuda_named_correction = False
@@ -555,6 +569,12 @@ class _CalculatorExecutionMixin:
                 )
                 and hasattr(self._library, "generativeqc_resource_ks_cuda_rebuild_v1")
                 and cuda_pbe_range_stationary_second_order_eligible(electronic)
+            )
+            self._cuda_wb97x_stationary = (
+                self._dispersion_method_ir is None
+                and not basis_has_ecp
+                and (density_fitting_mode == _native.DENSITY_FITTING_NONE or wb97x_df)
+                and wb97x_stationary_second_order_eligible(electronic)
             )
             self._cuda_direct_hybrid_energy_plan = (
                 density_fitting_mode == _native.DENSITY_FITTING_NONE
@@ -632,6 +652,7 @@ class _CalculatorExecutionMixin:
                     and (
                         self._cuda_r2scan_stationary
                         or self._cuda_pbe_range_stationary
+                        or self._cuda_wb97x_stationary
                         or self._cuda_split_hybrid_stationary is not None
                         or cuda_intrinsic_pbe_d4
                         or cuda_semilocal_stationary_second_order_eligible(
@@ -964,7 +985,7 @@ class _CalculatorExecutionMixin:
         basis_has_ecp = isinstance(self._basis, BasisSet) and any(
             element.ecp_core_electrons for element in self._basis.elements
         )
-        fitted_budget, fitted_pbe_auto = self._admit_dft_force_capabilities(
+        fitted_budget, fitted_pbe_auto, wb97x_df = self._admit_dft_force_capabilities(
             basis_has_ecp=basis_has_ecp,
             density_fitting_mode=density_fitting_mode,
         )
@@ -973,6 +994,7 @@ class _CalculatorExecutionMixin:
             density_fitting_mode=density_fitting_mode,
             device=device,
             fitted_pbe_auto=fitted_pbe_auto,
+            wb97x_df=wb97x_df,
         )
         self._validate_method_specific_execution_options(
             auxiliary_basis=auxiliary_basis,
@@ -1127,6 +1149,8 @@ class _CalculatorExecutionMixin:
                 "and qualified catalog D3/D4; opt-in CUDA FP64 "
                 "PBE plus explicit range-separated HF; "
                 "variational M06-2X or MN15 RKS/UKS with orbital shells through f; "
+                "canonical FP64 all-electron WB97X RKS/UKS (CPU Direct/DF, "
+                "CUDA Direct, and CUDA spherical RKS DF); "
                 "or canonical FP64 WB97M-V RKS/UKS with "
                 "CPU/CUDA, Cartesian/spherical, admitted DF and scalar ECPs"
             )

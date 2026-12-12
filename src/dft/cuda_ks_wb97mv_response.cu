@@ -14,6 +14,7 @@
 #include "dft/cuda_ks_wb97mv_model.hpp"
 #include "dft/cuda_ks_wb97mv_response.hpp"
 #include "dft/cuda_xc_transition_integer.cuh"
+#include "dft/host_range_program.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/split_hybrid_cuda_selection.hpp"
@@ -140,10 +141,48 @@ bool cuda_ks_hessian_model_matches(const CudaKsFinalStateToken& expected,
   const auto& model = expected.identity.model;
   const auto* family = semilocal_family_metadata_from_code(model.functional);
   const auto split_domain = cuda_split_hybrid_variational_domain(model.functional);
-  if (!family && !split_domain) return false;
+  const auto* range_point = generated::host_range_point(model.functional);
+  const bool wb97x = generated::is_wb97x_point(range_point);
+  if (!family && !split_domain && !wb97x) return false;
   bool revised = false;
   if (family && family->family == SemilocalFamily::Wb97mv) {
     if (!cuda_ks_wb97mv_model_matches(expected, source)) return false;
+  } else if (wb97x) {
+    // Authenticate the complete WB97X range-separated hybrid GGA model:
+    // compiler-owned SR/LR fractions and omega, strict FP64, Becke-3 grid,
+    // zero VV10 nonlocal correlation, and matched Direct or DF radial providers.
+    const auto& strategy = source.primary->strategy();
+    const auto& spec = strategy.spec;
+    const auto approximation = spec.coulomb.approximation;
+    if (!expected.strict_physical_fock || expected.relaxed_stationarity || model.version != 1 ||
+        model.scf_domain_version != range_point->program->domain_version ||
+        model.spins != source.spins || (source.spins != 1 && source.spins != 2) ||
+        model.device != source.device_id || model.semilocal_exchange_scale != 1 ||
+        model.semilocal_correlation_scale != 1 || model.nonlocal_correlation ||
+        model.nonlocal_grid || model.grid.partition_iterations != 3 ||
+        strategy != expected.identity.determinant.model ||
+        strategy.backend != scf::FockBackend::Cuda ||
+        strategy.precision != scf::FockPrecision::Float64 || spec.version != 1 ||
+        spec.derivative_order != 0 ||
+        spec.spin !=
+            (source.spins == 1 ? scf::FockSpin::Restricted : scf::FockSpin::Unrestricted) ||
+        !spec.coulomb.present || spec.coulomb.coefficient != 1 ||
+        spec.coulomb.op != scf::FockOperator::FullRange || spec.coulomb.omega != 0 ||
+        (approximation != scf::FockApproximation::Exact &&
+         approximation != scf::FockApproximation::DensityFitted) ||
+        !spec.exchange.present || spec.exchange.approximation != approximation ||
+        !source.correction || !model.range_correction ||
+        *source.correction != *model.range_correction)
+      return false;
+    const auto& correction = *source.correction;
+    if (!(correction.backend == scf::FockBackend::Cuda &&
+          correction.precision == scf::FockPrecision::Float64 && correction.spec.version == 1 &&
+          correction.spec.derivative_order == 0 && correction.spec.spin == spec.spin &&
+          !correction.spec.coulomb.present &&
+          correction.screening_tolerance == strategy.screening_tolerance &&
+          generated::range_point_fock_matches(*range_point, spec, &correction) &&
+          range_provider_matches(source)))
+      return false;
   } else {
     const auto& strategy = source.primary->strategy();
     const auto& spec = strategy.spec;
