@@ -156,7 +156,7 @@ def test_cuda_runtime_retires_unreachable_host_attachment_staging() -> None:
     assert "interaction_host_staging_arena" not in source
 
 
-def test_cuda_public_runtime_is_fresh_only() -> None:
+def test_cuda_public_runtime_uses_canonical_fresh_restore_plus_warm_overlay() -> None:
     source = (ROOT / "src/xtb/native/src/runtime/gfn2_cuda_execution.cu").read_text()
     for retired in (
         "Gfn2CudaSccStartMode",
@@ -170,11 +170,12 @@ def test_cuda_public_runtime_is_fresh_only() -> None:
     ].split("generativeqc_xtb_status_t settle_public_submissions_locked(", 1)[0]
     assert "Gfn2CudaSccStartMode" not in inference
     assert "upload_if_admitted_async" in inference
+    assert "apply_gfn2_warm_checkpoint_multipoles_kernel" in inference
     public = source.split("execute_restricted_gfn2_cuda_impl(", 1)[1]
     assert public.index(
         "validate_molecular_request(batch, options, error)"
     ) < public.index("execute_inference_locked")
-    assert "execute_inference_locked(*working, error)" in public
+    assert "execute_inference_locked(*working, apply_mask, update_mask, error)" in public
 
 
 def test_retired_runtime_and_external_api_cannot_reenter_production() -> None:
@@ -288,10 +289,16 @@ int main() {
     assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
     batch = original;
   }
-  batch.batch_size = 2;
+  batch.batch_size = 0;
   assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
+  batch.batch_size = -1;
+  assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
+  batch.batch_size = 2;
+  assert(validate() == GENERATIVEQC_XTB_STATUS_SUCCESS);
   batch = original;
   options.scc_start_mode = GENERATIVEQC_XTB_SCC_START_WARM;
+  assert(validate() == GENERATIVEQC_XTB_STATUS_SUCCESS);
+  options.scc_start_mode = 99;
   assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
   options.scc_start_mode = GENERATIVEQC_XTB_SCC_START_FRESH;
   options.flags |= GENERATIVEQC_XTB_COMPUTE_STRAIN_DERIVATIVES;

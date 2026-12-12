@@ -92,7 +92,7 @@ constexpr MethodDefinition register_method(const generated::MethodManifestEntry&
     case generated::PublicProvider::Xtb:
       validate = detail::validate_xtb_system;
       prepare = detail::prepare_xtb_calculation;
-      batch = nullptr;
+      batch = detail::prepare_xtb_batch;
       break;
     case generated::PublicProvider::Reserved:
       break;

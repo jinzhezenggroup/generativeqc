@@ -141,6 +141,7 @@ struct generativeqc_batch {
   std::vector<std::optional<generativeqc::scf::initial_guess::PreliminaryDiagnostic>>
       initial_guesses;
   std::vector<std::optional<generativeqc::methods::DispersionResult>> dispersion;
+  std::vector<std::optional<generativeqc::methods::Gfn2SccStateDiagnostic>> gfn2_scc_states;
 };
 
 #endif

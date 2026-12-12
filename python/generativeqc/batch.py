@@ -56,6 +56,18 @@ if typing.TYPE_CHECKING:
     from .precision_policy import PrecisionValidation
 
 
+_GFN2_SCC_DISPOSITION_NAMES: tuple[str, ...] = (
+    "fresh_requested",
+    "warm_state_reused",
+    "warm_fallback_to_fresh",
+    "fresh_no_prior_state",
+    "fresh_cleared",
+    "fresh_prior_solve_failed",
+    "fresh_topology_or_policy_changed",
+    "fresh_invalidated_state",
+)
+
+
 @dataclass(frozen=True)
 class BatchItemResult:
     "Result for one input-indexed ragged-batch member.\n\nEnergy is in Hartree and optional forces are in Hartree/Bohr. Inspect\n``succeeded`` or ``status`` before consuming a member's numerical outputs."
@@ -92,6 +104,7 @@ class BatchItemResult:
     initial_guess: dict | None = None
     precision_validation: PrecisionValidation | None = None
     status_detail: str | None = None
+    scc_state: dict[str, typing.Any] | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -2233,6 +2246,40 @@ class PreparedBatch:
         )
         return buffer.value.decode("utf-8", errors="replace") or None
 
+    def _gfn2_scc_state_diagnostic(self, index: int) -> dict[str, typing.Any] | None:
+        """Read narrow GFN2 SCC state-reuse vs workspace-reuse provenance."""
+        if self._calculator._method != _native.METHOD_GFN2_XTB:
+            return None
+        getter = getattr(
+            self._library, "generativeqc_internal_batch_get_gfn2_scc_state_v1", None
+        )
+        if getter is None:
+            return None
+        getter.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_size_t,
+        ]
+        getter.restype = ctypes.c_int
+        values = (ctypes.c_uint32 * 4)()
+        status = getter(self._batch, index, values, 4)
+        if status == _native.STATUS_NOT_IMPLEMENTED:
+            return None
+        _native.check(self._library, status)
+        disposition_code = int(values[3])
+        disposition = (
+            _GFN2_SCC_DISPOSITION_NAMES[disposition_code]
+            if 0 <= disposition_code < len(_GFN2_SCC_DISPOSITION_NAMES)
+            else f"unknown_{disposition_code}"
+        )
+        return {
+            "workspace_reused": bool(values[0]),
+            "warm_scc_state_used": bool(values[1]),
+            "warm_scc_fallback": bool(values[2]),
+            "disposition": disposition,
+        }
+
     def execute(
         self,
         coordinates: Sequence[Sequence[Sequence[float]] | np.ndarray | None]
@@ -2774,6 +2821,7 @@ class PreparedBatch:
                     else None,
                     status_message=message,
                     status_detail=detail,
+                    scc_state=self._gfn2_scc_state_diagnostic(index),
                     energy=total_energy,
                     forces=forces,
                     converged=bool(output.converged),

@@ -28,7 +28,7 @@ PROVIDERS = {
     "uccsd": ("Uccsd", True, False),
     "df_rccsdt": ("DfRccsdt", True, False),
     "dft": ("Dft", True, True),
-    "xtb": ("Xtb", True, False),
+    "xtb": ("Xtb", True, True),
 }
 PROPERTIES = {
     "energy": "GENERATIVEQC_PROPERTY_ENERGY",

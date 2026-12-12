@@ -3,46 +3,76 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "methods/batch_capabilities.hpp"
 #include "methods/geometry.hpp"
 #include "methods/gfn2_runtime_bridge.hpp"
 
 namespace generativeqc::methods::detail {
 namespace {
 
-[[noreturn]] void throw_gfn2_runtime(Gfn2RuntimeStatus status, const char* stage,
-                                     const std::string& detail = {}) {
-  generativeqc_status mapped = GENERATIVEQC_STATUS_INTERNAL_ERROR;
+generativeqc_status map_gfn2_runtime_status(Gfn2RuntimeStatus status) noexcept {
   switch (status) {
     case Gfn2RuntimeStatus::kInvalidArgument:
-      mapped = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-      break;
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     case Gfn2RuntimeStatus::kBackendUnavailable:
     case Gfn2RuntimeStatus::kNotSupported:
     case Gfn2RuntimeStatus::kNotImplemented:
-      mapped = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-      break;
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     case Gfn2RuntimeStatus::kAllocationFailed:
-      mapped = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
-      break;
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
     case Gfn2RuntimeStatus::kNotConverged:
-      mapped = GENERATIVEQC_STATUS_NOT_CONVERGED;
-      break;
+      return GENERATIVEQC_STATUS_NOT_CONVERGED;
     case Gfn2RuntimeStatus::kEigensolverFailed:
-      mapped = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
-      break;
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
     case Gfn2RuntimeStatus::kSuccess:
     case Gfn2RuntimeStatus::kInternalError:
-      mapped = GENERATIVEQC_STATUS_INTERNAL_ERROR;
-      break;
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
   }
+  return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+}
+
+[[noreturn]] void throw_gfn2_runtime(Gfn2RuntimeStatus status, const char* stage,
+                                     const std::string& detail = {}) {
+  const generativeqc_status mapped = map_gfn2_runtime_status(status);
   std::string message = std::string("GFN2-xTB ") + stage + " failed: ";
   message += detail.empty() ? gfn2_runtime_status_name(status) : detail;
   throw MethodError(mapped, message);
+}
+
+void validate_xtb_descriptor_options(const generativeqc_method_descriptor& descriptor,
+                                     core::ContextState& context) {
+  if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+      context.requested_backend != GENERATIVEQC_BACKEND_CUDA)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "unsupported GFN2-xTB execution backend");
+#if !defined(GENERATIVEQC_HAS_GFN2_CUDA)
+  if (context.requested_backend == GENERATIVEQC_BACKEND_CUDA)
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "GFN2-xTB native CUDA execution is not included in this build");
+#endif
+  if (descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "GFN2-xTB does not use Gaussian density fitting");
+  if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64)
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "GFN2-xTB currently exposes FP64 execution only");
+  if (descriptor.max_iterations == 0u ||
+      descriptor.max_iterations > std::numeric_limits<std::int32_t>::max())
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "GFN2-xTB maximum iterations must fit positive int32");
+  if (descriptor.diis_history == 0u || descriptor.diis_history > 64u)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "GFN2-xTB mixer history must lie in [1, 64]");
+  if (!(descriptor.energy_tolerance > 0.0) || !std::isfinite(descriptor.energy_tolerance) ||
+      !(descriptor.density_tolerance > 0.0) || !std::isfinite(descriptor.density_tolerance))
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "GFN2-xTB SCC tolerances must be positive finite values");
 }
 
 Gfn2RuntimeBackend runtime_backend(generativeqc_backend backend) {
@@ -136,6 +166,175 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
   std::shared_ptr<Gfn2RuntimeBridge> runtime_;
 };
 
+class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartControls {
+ public:
+  Gfn2PreparedBatch(const Capabilities& capabilities, core::ContextState& context,
+                    std::vector<core::System> systems,
+                    const generativeqc_method_descriptor& descriptor,
+                    generativeqc_batch_flags flags)
+      : PreparedBatch(context.requested_backend, context.device_id),
+        capabilities_(capabilities),
+        systems_(std::move(systems)),
+        backend_(context.requested_backend),
+        warm_enabled_((flags & GENERATIVEQC_BATCH_ENABLE_WARM_STARTS) != 0u),
+        maximum_iterations_(descriptor.max_iterations),
+        mixer_history_(descriptor.diis_history),
+        energy_tolerance_(descriptor.energy_tolerance),
+        charge_tolerance_(descriptor.density_tolerance),
+        runtime_(
+            std::make_unique<Gfn2RuntimeBridge>(runtime_backend(backend_), context.device_id)) {
+    const std::size_t count = systems_.size();
+    atomic_numbers_.resize(count);
+    last_valid_coordinates_.resize(count);
+    bucket_ids_.resize(count);
+    std::map<std::vector<std::int32_t>, std::size_t> buckets;
+    for (std::size_t i = 0u; i < count; ++i) {
+      atomic_numbers_[i].reserve(systems_[i].atoms.size());
+      for (const core::Atom& atom : systems_[i].atoms) {
+        atomic_numbers_[i].push_back(atom.atomic_number);
+      }
+      last_valid_coordinates_[i] = geometry::coordinates(systems_[i]);
+      auto [it, inserted] = buckets.emplace(atomic_numbers_[i], buckets.size());
+      (void)inserted;
+      bucket_ids_[i] = it->second;
+    }
+  }
+
+  [[nodiscard]] std::size_t size() const noexcept override { return systems_.size(); }
+
+  [[nodiscard]] std::optional<generativeqc_property_flags> supported_properties(
+      std::size_t index) const noexcept override {
+    if (index >= systems_.size()) return std::nullopt;
+    return capabilities_.supported_properties;
+  }
+
+  void clear_warm_starts() override {
+    if (runtime_) runtime_->clear_warm_states();
+  }
+
+  void set_warm_start_updates(bool enabled) override { warm_updates_ = enabled; }
+
+ protected:
+  std::vector<BatchItemResult> execute_impl(const Coordinates& coordinates,
+                                            bool compute_forces) override {
+    if (!coordinates.empty() && coordinates.size() != size()) {
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "GFN2-xTB batch coordinates do not match system count");
+    }
+
+    const std::size_t count = size();
+    std::vector<BatchItemResult> results(count);
+    std::vector<std::uint8_t> item_valid(count, 0u);
+    std::vector<std::vector<double>> target_positions(count);
+    std::vector<Gfn2RuntimeBatchItemRequest> runtime_items(count);
+    bool any_valid = false;
+
+    for (std::size_t i = 0u; i < count; ++i) {
+      auto& result = results[i];
+      try {
+        auto target = geometry::bind_batch_item(systems_[i], coordinates, i, result, backend_,
+                                                bucket_ids_[i]);
+        target_positions[i] = geometry::coordinates(target);
+        item_valid[i] = 1u;
+        any_valid = true;
+        runtime_items[i] = {atomic_numbers_[i],
+                            target_positions[i],
+                            systems_[i].charge,
+                            systems_[i].multiplicity,
+                            /*active=*/true,
+                            /*warm_start=*/warm_enabled_,
+                            /*update_warm_state=*/warm_enabled_ && warm_updates_};
+      } catch (const std::invalid_argument& error) {
+        // Isolate malformed coordinates without mutating this slot's retained
+        // warm checkpoint or rebuilding the ragged batch topology.
+        item_valid[i] = 0u;
+        result.status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        result.detail = error.what();
+        result.warm_start_used = false;
+        result.warm_start_fallback = false;
+        result.gfn2_scc_state = Gfn2SccStateDiagnostic{
+            false, false, false,
+            static_cast<std::uint32_t>(Gfn2SccStateDisposition::kFreshInvalidatedState)};
+        runtime_items[i] = {atomic_numbers_[i],         last_valid_coordinates_[i],
+                            systems_[i].charge,         systems_[i].multiplicity,
+                            /*active=*/false,
+                            /*warm_start=*/false,
+                            /*update_warm_state=*/false};
+      }
+    }
+
+    if (!any_valid) return results;
+
+    Gfn2RuntimeBatchRequest batch_request;
+    batch_request.items = runtime_items;
+    batch_request.compute_forces = compute_forces;
+    batch_request.allow_warm_fallback = true;
+    batch_request.maximum_iterations = static_cast<std::int32_t>(maximum_iterations_);
+    batch_request.mixer_history = static_cast<std::int32_t>(mixer_history_);
+    batch_request.energy_tolerance = energy_tolerance_;
+    batch_request.charge_tolerance = charge_tolerance_;
+
+    Gfn2RuntimeBatchResult batch_result = runtime_->execute_batch(batch_request);
+    if (batch_result.status != Gfn2RuntimeStatus::kSuccess) {
+      throw_gfn2_runtime(batch_result.status, "batch execution", batch_result.detail);
+    }
+    if (batch_result.items.size() != count) {
+      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                        "GFN2-xTB batch runtime returned an incomplete result vector");
+    }
+
+    for (std::size_t i = 0u; i < count; ++i) {
+      if (item_valid[i] == 0u) {
+        if (results[i].gfn2_scc_state) {
+          results[i].gfn2_scc_state->workspace_reused = batch_result.items[i].workspace_reused;
+        }
+        continue;
+      }
+      last_valid_coordinates_[i] = std::move(target_positions[i]);
+      auto& src = batch_result.items[i];
+      auto& dst = results[i];
+      dst.bucket_id = bucket_ids_[i];
+      dst.warm_start_used = src.warm_scc_state_used || src.warm_scc_fallback;
+      dst.warm_start_fallback = src.warm_scc_fallback;
+      dst.gfn2_scc_state = Gfn2SccStateDiagnostic{
+          src.workspace_reused, src.warm_scc_state_used, src.warm_scc_fallback,
+          static_cast<std::uint32_t>(src.scc_state_disposition)};
+      dst.calculation.executed_backend = backend_;
+      dst.calculation.convergence.iterations = src.iterations;
+      dst.calculation.convergence.energy_change = std::numeric_limits<double>::quiet_NaN();
+      dst.calculation.convergence.residual_rms = std::numeric_limits<double>::quiet_NaN();
+      dst.calculation.convergence.converged = src.converged;
+
+      if (src.status == Gfn2RuntimeStatus::kSuccess && src.converged) {
+        dst.status = GENERATIVEQC_STATUS_SUCCESS;
+        dst.calculation.energy = src.energy;
+        dst.calculation.forces = std::move(src.forces);
+      } else {
+        dst.status = map_gfn2_runtime_status(src.status);
+        dst.detail = src.detail.empty() ? gfn2_runtime_status_name(src.status) : src.detail;
+        dst.calculation.energy = std::numeric_limits<double>::quiet_NaN();
+        dst.calculation.forces.clear();
+      }
+    }
+    return results;
+  }
+
+ private:
+  const Capabilities& capabilities_;
+  std::vector<core::System> systems_;
+  std::vector<std::vector<std::int32_t>> atomic_numbers_;
+  std::vector<std::vector<double>> last_valid_coordinates_;
+  std::vector<std::size_t> bucket_ids_;
+  generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
+  bool warm_enabled_{};
+  bool warm_updates_{true};
+  unsigned maximum_iterations_{};
+  unsigned mixer_history_{};
+  double energy_tolerance_{};
+  double charge_tolerance_{};
+  std::unique_ptr<Gfn2RuntimeBridge> runtime_;
+};
+
 }  // namespace
 
 generativeqc_status validate_xtb_system(generativeqc_method method, const core::System& system,
@@ -170,22 +369,29 @@ generativeqc_status validate_xtb_system(generativeqc_method method, const core::
 std::unique_ptr<PreparedCalculation> prepare_xtb_calculation(
     const Capabilities& capabilities, core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System*) {
-  if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
-      context.requested_backend != GENERATIVEQC_BACKEND_CUDA)
-    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
-                      "unsupported GFN2-xTB execution backend");
-#if !defined(GENERATIVEQC_HAS_GFN2_CUDA)
-  if (context.requested_backend == GENERATIVEQC_BACKEND_CUDA)
-    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "GFN2-xTB native CUDA execution is not included in this build");
-#endif
-  if (descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE)
-    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
-                      "GFN2-xTB does not use Gaussian density fitting");
-  if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64)
-    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "GFN2-xTB currently exposes FP64 execution only");
+  validate_xtb_descriptor_options(descriptor, context);
   return std::make_unique<Gfn2PreparedCalculation>(capabilities, system, descriptor, context);
+}
+
+std::unique_ptr<PreparedBatch> prepare_xtb_batch(const Capabilities& capabilities,
+                                                 core::ContextState& context,
+                                                 std::vector<core::System> systems,
+                                                 const generativeqc_method_descriptor& descriptor,
+                                                 generativeqc_batch_flags flags,
+                                                 const core::System*) {
+  validate_xtb_descriptor_options(descriptor, context);
+  if (systems.empty()) {
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "GFN2-xTB prepared batch requires at least one system");
+  }
+  const generativeqc_batch_flags unsupported_flags =
+      flags & ~static_cast<generativeqc_batch_flags>(GENERATIVEQC_BATCH_ENABLE_WARM_STARTS);
+  if (unsupported_flags != 0u) {
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "GFN2-xTB prepared batch supports only warm-start flags");
+  }
+  return std::make_unique<Gfn2PreparedBatch>(capabilities, context, std::move(systems), descriptor,
+                                             flags);
 }
 
 }  // namespace generativeqc::methods::detail

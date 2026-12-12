@@ -994,12 +994,23 @@ __global__ void commit_gfn2_numerical_refresh_kernel(NumericalRefreshDeviceBindi
 
 struct WarmCheckpointPublicationDeviceBinding {
   std::int64_t batch_size = 0;
+  const std::int64_t* atom_offsets = nullptr;
+  const std::int64_t* shell_offsets = nullptr;
   Gfn2GeometryEpochDevice geometry_epoch{};
   const std::uint8_t* eligible = nullptr;
   const std::uint64_t* committed_generations = nullptr;
   const std::uint32_t* publication_plan_error = nullptr;
   const generativeqc_xtb_status_t* result_statuses = nullptr;
   const std::uint8_t* result_converged = nullptr;
+  const std::uint8_t* update_warm_mask = nullptr;
+  const double* raw_qsh = nullptr;
+  const double* raw_qat = nullptr;
+  const double* raw_dipole = nullptr;
+  const double* raw_quadrupole = nullptr;
+  double* checkpoint_qsh = nullptr;
+  double* checkpoint_qat = nullptr;
+  double* checkpoint_dipole = nullptr;
+  double* checkpoint_quadrupole = nullptr;
   std::uint64_t* warm_checkpoint_generations = nullptr;
   std::uint32_t* batch_ready = nullptr;
   const std::uint8_t* committed_field_attached = nullptr;
@@ -1013,35 +1024,181 @@ static_assert(std::is_trivially_copyable_v<WarmCheckpointPublicationDeviceBindin
 
 __global__ void publish_gfn2_warm_checkpoint_generation_kernel(
     WarmCheckpointPublicationDeviceBinding binding) {
-  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
   if (system >= binding.batch_size) return;
   const Gfn2DeviceAdmission admission{binding.request_error, 1, 0u};
   if (!gfn2_request_mutation_allowed(admission)) return;
+
+  if (binding.update_warm_mask[system] == 0u) {
+    if (threadIdx.x == 0 && binding.warm_checkpoint_generations[system] == 0u) {
+      atomicExch(binding.batch_ready, 0u);
+    }
+    return;
+  }
+
+  __shared__ int finite_ok;
+  if (threadIdx.x == 0) finite_ok = 1;
+  __syncthreads();
+
   const std::uint64_t epoch = *binding.geometry_epoch.value;
-  const bool publish =
+  const bool converged_publish =
       atomicAdd(const_cast<std::uint32_t*>(binding.publication_plan_error), 0u) == 0u &&
       epoch != 0u && binding.eligible[system] == 1u &&
       binding.committed_generations[system] == epoch &&
       binding.result_statuses[system] == GENERATIVEQC_XTB_STATUS_SUCCESS &&
       binding.result_converged[system] == 1u;
-  binding.warm_checkpoint_generations[system] = publish ? epoch : 0u;
-  if (publish) {
-    binding.checkpoint_field_attached[system] = binding.committed_field_attached[system];
-    binding.checkpoint_field_vectors[3 * system] = binding.committed_field_vectors[3 * system];
-    binding.checkpoint_field_vectors[3 * system + 1] =
-        binding.committed_field_vectors[3 * system + 1];
-    binding.checkpoint_field_vectors[3 * system + 2] =
-        binding.committed_field_vectors[3 * system + 2];
+
+  const std::int64_t atom_begin = binding.atom_offsets[system];
+  const std::int64_t atom_end = binding.atom_offsets[system + 1];
+  const std::int64_t shell_begin = binding.shell_offsets[system];
+  const std::int64_t shell_end = binding.shell_offsets[system + 1];
+
+  if (converged_publish) {
+    for (std::int64_t idx = shell_begin + threadIdx.x; idx < shell_end; idx += blockDim.x) {
+      if (!isfinite(binding.raw_qsh[idx])) atomicExch(&finite_ok, 0);
+    }
+    for (std::int64_t idx = atom_begin + threadIdx.x; idx < atom_end; idx += blockDim.x) {
+      if (!isfinite(binding.raw_qat[idx])) atomicExch(&finite_ok, 0);
+    }
+    for (std::int64_t idx = 3 * atom_begin + threadIdx.x; idx < 3 * atom_end; idx += blockDim.x) {
+      if (!isfinite(binding.raw_dipole[idx])) atomicExch(&finite_ok, 0);
+    }
+    for (std::int64_t idx = 6 * atom_begin + threadIdx.x; idx < 6 * atom_end; idx += blockDim.x) {
+      if (!isfinite(binding.raw_quadrupole[idx])) atomicExch(&finite_ok, 0);
+    }
   }
-  if (!publish) atomicExch(binding.batch_ready, 0u);
+  __syncthreads();
+
+  const bool publish = converged_publish && finite_ok != 0;
+  if (publish) {
+    for (std::int64_t idx = shell_begin + threadIdx.x; idx < shell_end; idx += blockDim.x) {
+      binding.checkpoint_qsh[idx] = binding.raw_qsh[idx];
+    }
+    for (std::int64_t idx = atom_begin + threadIdx.x; idx < atom_end; idx += blockDim.x) {
+      binding.checkpoint_qat[idx] = binding.raw_qat[idx];
+    }
+    for (std::int64_t idx = 3 * atom_begin + threadIdx.x; idx < 3 * atom_end; idx += blockDim.x) {
+      binding.checkpoint_dipole[idx] = binding.raw_dipole[idx];
+    }
+    for (std::int64_t idx = 6 * atom_begin + threadIdx.x; idx < 6 * atom_end; idx += blockDim.x) {
+      binding.checkpoint_quadrupole[idx] = binding.raw_quadrupole[idx];
+    }
+  }
+  __syncthreads();
+
+  if (threadIdx.x == 0) {
+    binding.warm_checkpoint_generations[system] = publish ? epoch : 0u;
+    if (publish) {
+      binding.checkpoint_field_attached[system] = binding.committed_field_attached[system];
+      binding.checkpoint_field_vectors[3 * system] = binding.committed_field_vectors[3 * system];
+      binding.checkpoint_field_vectors[3 * system + 1] =
+          binding.committed_field_vectors[3 * system + 1];
+      binding.checkpoint_field_vectors[3 * system + 2] =
+          binding.committed_field_vectors[3 * system + 2];
+    } else {
+      atomicExch(binding.batch_ready, 0u);
+    }
+  }
 }
 
-__global__ void invalidate_gfn2_warm_checkpoint_if_admitted_kernel(
-    std::uint64_t* generations, std::int64_t elements, const std::uint32_t* request_error) {
-  const std::int64_t index = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  const Gfn2DeviceAdmission admission{request_error, 1, 0u};
-  if (gfn2_request_mutation_allowed(admission) && index < elements) generations[index] = 0u;
+struct WarmCheckpointApplyDeviceBinding {
+  std::int64_t batch_size = 0;
+  const std::int64_t* atom_offsets = nullptr;
+  const std::int64_t* shell_offsets = nullptr;
+  const std::uint8_t* apply_warm_mask = nullptr;
+  const std::uint8_t* update_warm_mask = nullptr;
+  std::uint64_t* warm_checkpoint_generations = nullptr;
+  const double* checkpoint_qsh = nullptr;
+  const double* checkpoint_qat = nullptr;
+  const double* checkpoint_dipole = nullptr;
+  const double* checkpoint_quadrupole = nullptr;
+  double* raw_qsh = nullptr;
+  double* raw_qat = nullptr;
+  double* raw_dipole = nullptr;
+  double* raw_quadrupole = nullptr;
+  double* scc_current_qsh = nullptr;
+  double* scc_current_dipole = nullptr;
+  double* scc_current_quadrupole = nullptr;
+  double* mixer_current_inputs = nullptr;
+  std::uint8_t* warm_applied = nullptr;
+  const std::uint32_t* request_error = nullptr;
+};
+
+static_assert(std::is_trivially_copyable_v<WarmCheckpointApplyDeviceBinding>);
+
+__global__ void apply_gfn2_warm_checkpoint_multipoles_kernel(
+    WarmCheckpointApplyDeviceBinding binding) {
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  if (system >= binding.batch_size) return;
+  const Gfn2DeviceAdmission admission{binding.request_error, 1, 0u};
+  if (!gfn2_request_mutation_allowed(admission)) return;
+
+  __shared__ int finite_ok;
+  if (threadIdx.x == 0) finite_ok = 1;
+  __syncthreads();
+
+  const bool want_warm =
+      binding.apply_warm_mask[system] != 0u && binding.warm_checkpoint_generations[system] != 0u;
+  const std::int64_t atom_begin = binding.atom_offsets[system];
+  const std::int64_t atom_end = binding.atom_offsets[system + 1];
+  const std::int64_t shell_begin = binding.shell_offsets[system];
+  const std::int64_t shell_end = binding.shell_offsets[system + 1];
+  const std::int64_t atoms = atom_end - atom_begin;
+  const std::int64_t shells = shell_end - shell_begin;
+  const std::int64_t vector_begin = shell_begin + 9 * atom_begin;
+
+  if (want_warm) {
+    for (std::int64_t idx = shell_begin + threadIdx.x; idx < shell_end; idx += blockDim.x) {
+      if (!isfinite(binding.checkpoint_qsh[idx])) atomicExch(&finite_ok, 0);
+    }
+    for (std::int64_t idx = atom_begin + threadIdx.x; idx < atom_end; idx += blockDim.x) {
+      if (!isfinite(binding.checkpoint_qat[idx])) atomicExch(&finite_ok, 0);
+    }
+    for (std::int64_t idx = 3 * atom_begin + threadIdx.x; idx < 3 * atom_end; idx += blockDim.x) {
+      if (!isfinite(binding.checkpoint_dipole[idx])) atomicExch(&finite_ok, 0);
+    }
+    for (std::int64_t idx = 6 * atom_begin + threadIdx.x; idx < 6 * atom_end; idx += blockDim.x) {
+      if (!isfinite(binding.checkpoint_quadrupole[idx])) atomicExch(&finite_ok, 0);
+    }
+  }
+  __syncthreads();
+
+  const bool apply = want_warm && finite_ok != 0;
+  if (apply) {
+    for (std::int64_t local = threadIdx.x; local < shells; local += blockDim.x) {
+      const double value = binding.checkpoint_qsh[shell_begin + local];
+      binding.raw_qsh[shell_begin + local] = value;
+      binding.scc_current_qsh[shell_begin + local] = value;
+      binding.mixer_current_inputs[vector_begin + local] = value;
+    }
+    for (std::int64_t local = threadIdx.x; local < atoms; local += blockDim.x) {
+      binding.raw_qat[atom_begin + local] = binding.checkpoint_qat[atom_begin + local];
+    }
+    for (std::int64_t local = threadIdx.x; local < 3 * atoms; local += blockDim.x) {
+      const double value = binding.checkpoint_dipole[3 * atom_begin + local];
+      binding.raw_dipole[3 * atom_begin + local] = value;
+      binding.scc_current_dipole[3 * atom_begin + local] = value;
+      binding.mixer_current_inputs[vector_begin + shells + local] = value;
+    }
+    for (std::int64_t local = threadIdx.x; local < 6 * atoms; local += blockDim.x) {
+      const double value = binding.checkpoint_quadrupole[6 * atom_begin + local];
+      binding.raw_quadrupole[6 * atom_begin + local] = value;
+      binding.scc_current_quadrupole[6 * atom_begin + local] = value;
+      binding.mixer_current_inputs[vector_begin + shells + 3 * atoms + local] = value;
+    }
+  }
+  __syncthreads();
+
+  if (threadIdx.x == 0) {
+    binding.warm_applied[system] = apply ? 1u : 0u;
+    // Consume any mutable checkpoint token before SCC runs so a failed or
+    // aborted solve can never leave a stale warm generation behind.
+    if (binding.update_warm_mask[system] != 0u) {
+      binding.warm_checkpoint_generations[system] = 0u;
+    }
+  }
 }
+
 
 __global__ void initialize_gfn2_warm_checkpoint_batch_if_admitted_kernel(
     std::uint32_t* batch_ready, Gfn2DeviceAdmission admission) {
@@ -1718,12 +1875,24 @@ struct InferenceState {
   std::uint64_t* warm_checkpoint_generations = nullptr;
   /* Device aggregate: nonzero only when every peer published a checkpoint. */
   std::uint32_t* warm_checkpoint_batch_ready = nullptr;
+  /* Device-resident converged SCC multipole checkpoint (restricted packing). */
+  double* warm_checkpoint_qsh = nullptr;
+  double* warm_checkpoint_qat = nullptr;
+  double* warm_checkpoint_dipole = nullptr;
+  double* warm_checkpoint_quadrupole = nullptr;
+  std::uint8_t* warm_checkpoint_apply_mask = nullptr;
+  std::uint8_t* warm_checkpoint_update_mask = nullptr;
+  std::uint8_t* warm_checkpoint_applied = nullptr;
   /* Single-flight asynchronous request control and the checkpoint token moved
    * out of public storage at accepted admission. */
   std::uint32_t* request_start_mode = nullptr;
   std::uint64_t* admitted_warm_checkpoint_generations = nullptr;
   std::uint8_t* warm_checkpoint_field_attached = nullptr;
   double* warm_checkpoint_field_vectors = nullptr;
+  /* Host-side per-system checkpoint provenance mirrors. */
+  std::vector<std::uint8_t> host_warm_ready;
+  std::vector<std::uint8_t> host_warm_cleared;
+  std::vector<std::uint8_t> host_warm_prior_failed;
   bool ready = false;
   bool warm_checkpoint_ready = false;
 };
@@ -1746,6 +1915,10 @@ struct PublicResultState {
   Gfn2PublicResultBridgeControl* host_control = nullptr;
   /* Pinned mirror copied under the existing public completion event. */
   std::uint32_t* warm_checkpoint_ready = nullptr;
+  std::uint8_t* warm_checkpoint_applied = nullptr;
+  std::uint64_t* warm_checkpoint_generations_host = nullptr;
+  std::uint8_t* warm_checkpoint_apply_mask_host = nullptr;
+  std::uint8_t* warm_checkpoint_update_mask_host = nullptr;
   /* The request flag and canonical topology arrays share the plan-owned
    * result arena. They are reset/compared on the owner stream before
    * inference, then consumed by the public-result preflight gate. */
@@ -2107,10 +2280,25 @@ struct Gfn2CudaExecutionCache::Impl {
     }
 
     const auto& inference = candidate.inference;
+    const std::int64_t shells = candidate.host.basis.total_shells;
     GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint aggregate", inference.warm_checkpoint_batch_ready, 1,
                             std::uint32_t);
     GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint generation publication",
                             inference.warm_checkpoint_generations, batch, std::uint64_t);
+    GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint qsh publication", inference.warm_checkpoint_qsh,
+                            shells, double);
+    GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint qat publication", inference.warm_checkpoint_qat,
+                            atoms, double);
+    GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint dipole publication",
+                            inference.warm_checkpoint_dipole, 3 * atoms, double);
+    GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint quadrupole publication",
+                            inference.warm_checkpoint_quadrupole, 6 * atoms, double);
+    GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint apply mask",
+                            inference.warm_checkpoint_apply_mask, batch, std::uint8_t);
+    GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint update mask",
+                            inference.warm_checkpoint_update_mask, batch, std::uint8_t);
+    GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint applied flags",
+                            inference.warm_checkpoint_applied, batch, std::uint8_t);
     GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint attachment publication",
                             inference.warm_checkpoint_field_attached, batch, std::uint8_t);
     GENERATIVEQC_XTB_REJECT_WRITE("warm checkpoint field publication",
@@ -4438,6 +4626,13 @@ struct Gfn2CudaExecutionCache::Impl {
       std::size_t publication_plan_error = 0u;
       std::size_t warm_checkpoint_generations = 0u;
       std::size_t warm_checkpoint_batch_ready = 0u;
+      std::size_t warm_checkpoint_qsh = 0u;
+      std::size_t warm_checkpoint_qat = 0u;
+      std::size_t warm_checkpoint_dipole = 0u;
+      std::size_t warm_checkpoint_quadrupole = 0u;
+      std::size_t warm_checkpoint_apply_mask = 0u;
+      std::size_t warm_checkpoint_update_mask = 0u;
+      std::size_t warm_checkpoint_applied = 0u;
       std::size_t request_start_mode = 0u;
       std::size_t admitted_warm_checkpoint_generations = 0u;
       std::size_t warm_checkpoint_field_attached = 0u;
@@ -4476,8 +4671,21 @@ struct Gfn2CudaExecutionCache::Impl {
     offset.publication_epoch_snapshot = layout.append<std::uint64_t>(1);
     offset.publication_system_errors = layout.append<std::uint32_t>(batch);
     offset.publication_plan_error = layout.append<std::uint32_t>(1);
+    const std::int64_t shells = candidate.host.basis.total_shells;
+    std::int64_t quadrupole_elements = 0;
+    if (!checked_elements(atoms, 6, quadrupole_elements)) {
+      error = "CUDA warm checkpoint quadrupole extent overflows int64_t";
+      return GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED;
+    }
     offset.warm_checkpoint_generations = layout.append<std::uint64_t>(batch);
     offset.warm_checkpoint_batch_ready = layout.append<std::uint32_t>(1);
+    offset.warm_checkpoint_qsh = layout.append<double>(shells);
+    offset.warm_checkpoint_qat = layout.append<double>(atoms);
+    offset.warm_checkpoint_dipole = layout.append<double>(coordinates);
+    offset.warm_checkpoint_quadrupole = layout.append<double>(quadrupole_elements);
+    offset.warm_checkpoint_apply_mask = layout.append<std::uint8_t>(batch);
+    offset.warm_checkpoint_update_mask = layout.append<std::uint8_t>(batch);
+    offset.warm_checkpoint_applied = layout.append<std::uint8_t>(batch);
     offset.request_start_mode = layout.append<std::uint32_t>(1);
     offset.admitted_warm_checkpoint_generations = layout.append<std::uint64_t>(batch);
     offset.warm_checkpoint_field_attached = layout.append<std::uint8_t>(batch);
@@ -4677,6 +4885,17 @@ struct Gfn2CudaExecutionCache::Impl {
         arena_pointer<std::uint64_t>(arena, offset.warm_checkpoint_generations);
     inference.warm_checkpoint_batch_ready =
         arena_pointer<std::uint32_t>(arena, offset.warm_checkpoint_batch_ready);
+    inference.warm_checkpoint_qsh = arena_pointer<double>(arena, offset.warm_checkpoint_qsh);
+    inference.warm_checkpoint_qat = arena_pointer<double>(arena, offset.warm_checkpoint_qat);
+    inference.warm_checkpoint_dipole = arena_pointer<double>(arena, offset.warm_checkpoint_dipole);
+    inference.warm_checkpoint_quadrupole =
+        arena_pointer<double>(arena, offset.warm_checkpoint_quadrupole);
+    inference.warm_checkpoint_apply_mask =
+        arena_pointer<std::uint8_t>(arena, offset.warm_checkpoint_apply_mask);
+    inference.warm_checkpoint_update_mask =
+        arena_pointer<std::uint8_t>(arena, offset.warm_checkpoint_update_mask);
+    inference.warm_checkpoint_applied =
+        arena_pointer<std::uint8_t>(arena, offset.warm_checkpoint_applied);
     inference.request_start_mode = arena_pointer<std::uint32_t>(arena, offset.request_start_mode);
     inference.admitted_warm_checkpoint_generations =
         arena_pointer<std::uint64_t>(arena, offset.admitted_warm_checkpoint_generations);
@@ -4684,6 +4903,9 @@ struct Gfn2CudaExecutionCache::Impl {
         arena_pointer<std::uint8_t>(arena, offset.warm_checkpoint_field_attached);
     inference.warm_checkpoint_field_vectors =
         arena_pointer<double>(arena, offset.warm_checkpoint_field_vectors);
+    inference.host_warm_ready.assign(static_cast<std::size_t>(batch), 0u);
+    inference.host_warm_cleared.assign(static_cast<std::size_t>(batch), 0u);
+    inference.host_warm_prior_failed.assign(static_cast<std::size_t>(batch), 0u);
     inference.ready = true;
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
   }
@@ -4724,6 +4946,10 @@ struct Gfn2CudaExecutionCache::Impl {
       std::size_t system_statuses = 0u;
       std::size_t control = 0u;
       std::size_t warm_checkpoint_ready = 0u;
+      std::size_t warm_checkpoint_applied = 0u;
+      std::size_t warm_checkpoint_generations_host = 0u;
+      std::size_t warm_checkpoint_apply_mask_host = 0u;
+      std::size_t warm_checkpoint_update_mask_host = 0u;
       std::size_t lattice_cells = 0u;
       std::size_t periodic_axes = 0u;
     } host_offset;
@@ -4760,6 +4986,10 @@ struct Gfn2CudaExecutionCache::Impl {
     host_offset.system_statuses = host_layout.append<generativeqc_xtb_status_t>(batch);
     host_offset.control = host_layout.append<Gfn2PublicResultBridgeControl>(1);
     host_offset.warm_checkpoint_ready = host_layout.append<std::uint32_t>(1);
+    host_offset.warm_checkpoint_applied = host_layout.append<std::uint8_t>(batch);
+    host_offset.warm_checkpoint_generations_host = host_layout.append<std::uint64_t>(batch);
+    host_offset.warm_checkpoint_apply_mask_host = host_layout.append<std::uint8_t>(batch);
+    host_offset.warm_checkpoint_update_mask_host = host_layout.append<std::uint8_t>(batch);
     host_offset.lattice_cells = host_layout.append<double>(lattice_elements);
     host_offset.periodic_axes = host_layout.append<std::int32_t>(batch);
 
@@ -4829,6 +5059,14 @@ struct Gfn2CudaExecutionCache::Impl {
         arena_pointer<Gfn2PublicResultBridgeControl>(host_arena, host_offset.control);
     state.warm_checkpoint_ready =
         arena_pointer<std::uint32_t>(host_arena, host_offset.warm_checkpoint_ready);
+    state.warm_checkpoint_applied =
+        arena_pointer<std::uint8_t>(host_arena, host_offset.warm_checkpoint_applied);
+    state.warm_checkpoint_generations_host =
+        arena_pointer<std::uint64_t>(host_arena, host_offset.warm_checkpoint_generations_host);
+    state.warm_checkpoint_apply_mask_host =
+        arena_pointer<std::uint8_t>(host_arena, host_offset.warm_checkpoint_apply_mask_host);
+    state.warm_checkpoint_update_mask_host =
+        arena_pointer<std::uint8_t>(host_arena, host_offset.warm_checkpoint_update_mask_host);
     void* const device_arena = candidate.public_result_device_arena.get();
     state.request_topology_error =
         arena_pointer<std::uint32_t>(device_arena, device_offset.request_topology_error);
@@ -5912,12 +6150,23 @@ struct Gfn2CudaExecutionCache::Impl {
 
     const WarmCheckpointPublicationDeviceBinding checkpoint{
         current.host.basis.batch_size,
+        current.scc_binding.plan.scc_batch.atom_offsets,
+        current.scc_binding.plan.scc_batch.shell_offsets,
         inference.epoch_consumer.epoch,
         inference.epoch_consumer.eligible_mask,
         inference.epoch_consumer.committed_generations,
         inference.publication_diagnostics.plan_error,
         inference.publication_results.system_statuses,
         inference.publication_results.converged,
+        inference.warm_checkpoint_update_mask,
+        current.scc_binding.state.raw_population.qsh,
+        current.scc_binding.state.raw_population.qat,
+        current.scc_binding.state.raw_population.dipole,
+        current.scc_binding.state.raw_population.quadrupole,
+        inference.warm_checkpoint_qsh,
+        inference.warm_checkpoint_qat,
+        inference.warm_checkpoint_dipole,
+        inference.warm_checkpoint_quadrupole,
         inference.warm_checkpoint_generations,
         inference.warm_checkpoint_batch_ready,
         current.numerical.device.committed_field_attached,
@@ -5927,8 +6176,7 @@ struct Gfn2CudaExecutionCache::Impl {
         current.public_result.request_topology_error,
     };
     constexpr int kThreads = 256;
-    const auto blocks = static_cast<unsigned int>(
-        (static_cast<std::uint64_t>(checkpoint.batch_size) + kThreads - 1u) / kThreads);
+    const auto blocks = static_cast<unsigned int>(checkpoint.batch_size);
     publish_gfn2_warm_checkpoint_generation_kernel<<<blocks, kThreads, 0, execution_stream>>>(
         checkpoint);
     cuda_status = cudaPeekAtLastError();
@@ -5968,18 +6216,29 @@ struct Gfn2CudaExecutionCache::Impl {
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
   }
 
-  generativeqc_xtb_status_t execute_inference_locked(Prepared& current, std::string& error) {
+  generativeqc_xtb_status_t execute_inference_locked(Prepared& current,
+                                                     const std::vector<std::uint8_t>& apply_mask,
+                                                     const std::vector<std::uint8_t>& update_mask,
+                                                     std::string& error) {
     if (!current.inference.ready || !current.numerical.ready) {
       error = "CUDA GFN2 inference requires a prepared numerical/runtime binding";
       return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
     }
     if (current.numerical.device.refresh_predecessor_generations == nullptr ||
         current.inference.warm_checkpoint_generations == nullptr ||
-        current.inference.warm_checkpoint_batch_ready == nullptr) {
+        current.inference.warm_checkpoint_batch_ready == nullptr ||
+        current.inference.warm_checkpoint_apply_mask == nullptr ||
+        current.inference.warm_checkpoint_update_mask == nullptr ||
+        current.inference.warm_checkpoint_applied == nullptr) {
       error = "CUDA GFN2 inference has an incomplete warm-checkpoint binding";
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
     }
     auto& inference = current.inference;
+    const auto batch_count = static_cast<std::size_t>(current.host.basis.batch_size);
+    if (apply_mask.size() != batch_count || update_mask.size() != batch_count) {
+      error = "CUDA GFN2 warm control masks do not match batch size";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
 
     cudaError_t cuda_status = cudaSetDevice(device_id);
     if (cuda_status != cudaSuccess) {
@@ -6012,27 +6271,30 @@ struct Gfn2CudaExecutionCache::Impl {
     }
 #endif
 
-    /*
-     * Public admission requires FRESH SCC. Invalidate every old checkpoint
-     * before restoring the canonical fresh state so a failed attempt cannot
-     * leave a stale warm token associated with the new request.
-     */
-    const auto checkpoint_elements = current.host.basis.batch_size;
-    constexpr int kInvalidateThreads = 256;
-    const auto invalidate_blocks = static_cast<unsigned int>(
-        (static_cast<std::uint64_t>(checkpoint_elements) + kInvalidateThreads - 1u) /
-        kInvalidateThreads);
-    invalidate_gfn2_warm_checkpoint_if_admitted_kernel<<<invalidate_blocks, kInvalidateThreads, 0,
-                                                         stream>>>(
-        inference.warm_checkpoint_generations, checkpoint_elements,
-        current.public_result.request_topology_error);
-    cuda_status = cudaPeekAtLastError();
+    // Upload per-system warm apply/update masks through pinned host staging.
+    std::memcpy(current.public_result.warm_checkpoint_apply_mask_host, apply_mask.data(),
+                batch_count);
+    std::memcpy(current.public_result.warm_checkpoint_update_mask_host, update_mask.data(),
+                batch_count);
+    cuda_status = cudaMemcpyAsync(inference.warm_checkpoint_apply_mask,
+                                  current.public_result.warm_checkpoint_apply_mask_host,
+                                  batch_count, cudaMemcpyHostToDevice, stream);
+    if (cuda_status == cudaSuccess) {
+      cuda_status = cudaMemcpyAsync(inference.warm_checkpoint_update_mask,
+                                    current.public_result.warm_checkpoint_update_mask_host,
+                                    batch_count, cudaMemcpyHostToDevice, stream);
+    }
     if (cuda_status != cudaSuccess) {
-      error = cuda_error_message("CUDA fresh warm-checkpoint invalidation", cuda_status);
+      error = cuda_error_message("CUDA warm-checkpoint mask upload", cuda_status);
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
     }
     current.submitted = true;
-    inference.warm_checkpoint_ready = false;
+
+    // Always restore the canonical FRESH arena image first so every energy
+    // trace, mixer history buffer, ledger, and report range starts in its exact
+    // canonical initial state; warm systems then overwrite only the multipole
+    // seed fields (qsh, qat, dipole, quadrupole, scc.current_inputs, and
+    // mixer.current_inputs) directly on device.
     const auto diagnostic = current.initializer.upload_if_admitted_async(
         current.iteration_arena.get(), current.iteration_arena.bytes(), current.ready,
         current.public_result.request_topology_error, stream);
@@ -6043,6 +6305,40 @@ struct Gfn2CudaExecutionCache::Impl {
       return diagnostic.status;
     }
     current.submitted = true;
+
+    const WarmCheckpointApplyDeviceBinding apply_binding{
+        current.host.basis.batch_size,
+        current.scc_binding.plan.scc_batch.atom_offsets,
+        current.scc_binding.plan.scc_batch.shell_offsets,
+        inference.warm_checkpoint_apply_mask,
+        inference.warm_checkpoint_update_mask,
+        inference.warm_checkpoint_generations,
+        inference.warm_checkpoint_qsh,
+        inference.warm_checkpoint_qat,
+        inference.warm_checkpoint_dipole,
+        inference.warm_checkpoint_quadrupole,
+        current.scc_binding.state.raw_population.qsh,
+        current.scc_binding.state.raw_population.qat,
+        current.scc_binding.state.raw_population.dipole,
+        current.scc_binding.state.raw_population.quadrupole,
+        current.scc_binding.state.scc.current_inputs.shell_charges,
+        current.scc_binding.state.scc.current_inputs.atomic_dipoles,
+        current.scc_binding.state.scc.current_inputs.atomic_quadrupoles,
+        current.scc_binding.state.mixer.current_inputs,
+        inference.warm_checkpoint_applied,
+        current.public_result.request_topology_error,
+    };
+    constexpr int kApplyThreads = 256;
+    apply_gfn2_warm_checkpoint_multipoles_kernel<<<
+        static_cast<unsigned int>(current.host.basis.batch_size), kApplyThreads, 0, stream>>>(
+        apply_binding);
+    cuda_status = cudaPeekAtLastError();
+    if (cuda_status != cudaSuccess) {
+      error = cuda_error_message("CUDA warm-checkpoint multipole apply", cuda_status);
+      return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+    }
+    current.submitted = true;
+    inference.warm_checkpoint_ready = false;
 
     const generativeqc_xtb_status_t body_status = execute_inference_body_locked(current, error);
     if (body_status != GENERATIVEQC_XTB_STATUS_SUCCESS) return body_status;
@@ -6234,6 +6530,18 @@ struct Gfn2CudaExecutionCache::Impl {
     cuda_status =
         cudaMemcpyAsync(public_state.warm_checkpoint_ready, inference.warm_checkpoint_batch_ready,
                         sizeof(std::uint32_t), cudaMemcpyDeviceToHost, stream);
+    if (cuda_status == cudaSuccess) {
+      cuda_status = cudaMemcpyAsync(public_state.warm_checkpoint_applied,
+                                    inference.warm_checkpoint_applied,
+                                    static_cast<std::size_t>(batch_size) * sizeof(std::uint8_t),
+                                    cudaMemcpyDeviceToHost, stream);
+    }
+    if (cuda_status == cudaSuccess) {
+      cuda_status = cudaMemcpyAsync(public_state.warm_checkpoint_generations_host,
+                                    inference.warm_checkpoint_generations,
+                                    static_cast<std::size_t>(batch_size) * sizeof(std::uint64_t),
+                                    cudaMemcpyDeviceToHost, stream);
+    }
     if (cuda_status != cudaSuccess) {
       error = cuda_error_message("CUDA warm-checkpoint readiness download", cuda_status);
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
@@ -6725,11 +7033,33 @@ bool Gfn2CudaExecutionCache::read_density_diagnostics(
 #endif
 }
 
-generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(Gfn2CudaExecutionCache& cache,
-                                                      const generativeqc_xtb_batch_t& batch,
-                                                      const generativeqc_xtb_compute_options_t& options,
-                                                      generativeqc_xtb_batch_result_t& result,
-                                                      std::string& error) {
+void Gfn2CudaExecutionCache::clear_warm_checkpoints() noexcept {
+  if (impl_ == nullptr) return;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  auto* const current = impl_->prepared.get();
+  if (current == nullptr || !current->inference.ready) return;
+  const auto batch_count = static_cast<std::size_t>(current->host.basis.batch_size);
+  current->inference.warm_checkpoint_ready = false;
+  current->inference.host_warm_ready.assign(batch_count, 0u);
+  current->inference.host_warm_cleared.assign(batch_count, 1u);
+  current->inference.host_warm_prior_failed.assign(batch_count, 0u);
+  std::string device_error;
+  ScopedCudaDevice device(impl_->device_id, device_error);
+  if (!device.ok()) return;
+  if (current->inference.warm_checkpoint_generations != nullptr) {
+    (void)cudaMemsetAsync(current->inference.warm_checkpoint_generations, 0,
+                          batch_count * sizeof(std::uint64_t), impl_->stream);
+    (void)cudaStreamSynchronize(impl_->stream);
+  }
+  std::string restore_error;
+  (void)device.restore(restore_error);
+}
+
+generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(
+    Gfn2CudaExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
+    const generativeqc_xtb_compute_options_t& options, const Gfn2BatchExecutionControl* control,
+    generativeqc_xtb_batch_result_t& result, Gfn2BatchExecutionTelemetry* telemetry,
+    std::string& error) {
   if (cache.impl_ == nullptr) {
     error = "CUDA GFN2 execution cache has no implementation";
     return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
@@ -6762,6 +7092,14 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(Gfn2CudaExecutionCac
 #endif
   const auto contract_status = validate_molecular_request(batch, options, error);
   if (contract_status != GENERATIVEQC_XTB_STATUS_SUCCESS) return contract_status;
+  const auto batch_count = static_cast<std::size_t>(batch.batch_size);
+  if (control != nullptr &&
+      ((!control->active_mask.empty() && control->active_mask.size() != batch_count) ||
+       (!control->warm_start_mask.empty() && control->warm_start_mask.size() != batch_count) ||
+       (!control->update_warm_mask.empty() && control->update_warm_mask.size() != batch_count))) {
+    error = "CUDA GFN2 warm/isolation control mask does not match batch_size";
+    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+  }
 
   ScopedCudaDevice device(implementation.device_id, error);
   if (!device.ok()) return device.status();
@@ -6810,6 +7148,7 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(Gfn2CudaExecutionCac
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
     }
 
+    const bool had_prior_prepared = implementation.prepared != nullptr;
     Gfn2CudaExecutionCache::Impl::Prepared* working = implementation.prepared.get();
     const bool reuse_runtime =
         working != nullptr && topology_snapshot_matches(*topology, options, working->host.key);
@@ -6888,10 +7227,52 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(Gfn2CudaExecutionCac
     status = implementation.reset_request_topology_error_locked(*working, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
 
+    const bool default_warm = options.scc_start_mode == GENERATIVEQC_XTB_SCC_START_WARM;
+    std::vector<std::uint8_t> apply_mask(batch_count, 0u);
+    std::vector<std::uint8_t> update_mask(batch_count, 1u);
+    std::vector<Gfn2SccDisposition> planned_disposition(batch_count,
+                                                        Gfn2SccDisposition::kFreshRequested);
+    for (std::size_t idx = 0u; idx < batch_count; ++idx) {
+      const bool active =
+          control == nullptr || control->active_mask.empty() || control->active_mask[idx] != 0u;
+      const bool warm_requested =
+          active && ((control != nullptr && !control->warm_start_mask.empty())
+                         ? (control->warm_start_mask[idx] != 0u)
+                         : default_warm);
+      const bool allow_update =
+          active && (control == nullptr
+                         ? true
+                         : (!control->update_warm_mask.empty()
+                                ? (control->update_warm_mask[idx] != 0u)
+                                : control->update_warm_checkpoints));
+      update_mask[idx] = allow_update ? 1u : 0u;
+      if (!warm_requested) {
+        apply_mask[idx] = 0u;
+        planned_disposition[idx] = Gfn2SccDisposition::kFreshRequested;
+      } else if (!reuse_runtime) {
+        apply_mask[idx] = 0u;
+        planned_disposition[idx] = had_prior_prepared
+                                       ? Gfn2SccDisposition::kFreshTopologyOrPolicyChanged
+                                       : Gfn2SccDisposition::kFreshNoPriorState;
+      } else if (working->inference.host_warm_ready[idx] != 0u) {
+        apply_mask[idx] = 1u;
+        planned_disposition[idx] = Gfn2SccDisposition::kWarmStateReused;
+      } else if (working->inference.host_warm_cleared[idx] != 0u) {
+        apply_mask[idx] = 0u;
+        planned_disposition[idx] = Gfn2SccDisposition::kFreshCleared;
+      } else if (working->inference.host_warm_prior_failed[idx] != 0u) {
+        apply_mask[idx] = 0u;
+        planned_disposition[idx] = Gfn2SccDisposition::kFreshPriorSolveFailed;
+      } else {
+        apply_mask[idx] = 0u;
+        planned_disposition[idx] = Gfn2SccDisposition::kFreshNoPriorState;
+      }
+    }
+
     const bool prior_warm_checkpoint_ready = working->inference.warm_checkpoint_ready;
     status = implementation.refresh_numerical_locked(*working, batch.positions, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
-    status = implementation.execute_inference_locked(*working, error);
+    status = implementation.execute_inference_locked(*working, apply_mask, update_mask, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
     /* Public synchronous readiness is finalized only after the completion
      * event and aggregate bridge diagnostics are known to have succeeded. */
@@ -6972,6 +7353,153 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(Gfn2CudaExecutionCac
     status = implementation.publish_public_results_locked(
         *working, options, result, public_result_transaction, ownership_published, true,
         completed_result_flags, error);
+    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+
+    // Update per-system host warm-checkpoint provenance from device mirrors.
+    std::vector<std::uint8_t> applied_host(batch_count, 0u);
+    std::vector<std::uint8_t> fallback_host(batch_count, 0u);
+    std::vector<std::uint8_t> retry_needed(batch_count, 0u);
+    bool any_retry = false;
+    const bool allow_fallback = control == nullptr || control->allow_warm_fallback;
+    for (std::size_t idx = 0u; idx < batch_count; ++idx) {
+      const bool applied = working->public_result.warm_checkpoint_applied[idx] != 0u;
+      const bool checkpoint_live = working->public_result.warm_checkpoint_generations_host[idx] != 0u;
+      const auto sys_status = working->public_result.system_statuses[idx];
+      applied_host[idx] = applied ? 1u : 0u;
+      if (apply_mask[idx] != 0u && !applied) {
+        planned_disposition[idx] = Gfn2SccDisposition::kFreshInvalidatedState;
+      }
+      if (update_mask[idx] != 0u) {
+        working->inference.host_warm_ready[idx] = checkpoint_live ? 1u : 0u;
+        working->inference.host_warm_cleared[idx] = 0u;
+        working->inference.host_warm_prior_failed[idx] = checkpoint_live ? 0u : 1u;
+      }
+      if (applied && allow_fallback &&
+          (sys_status == GENERATIVEQC_XTB_STATUS_SCC_NOT_CONVERGED ||
+           sys_status == GENERATIVEQC_XTB_STATUS_EIGENSOLVER_FAILED)) {
+        retry_needed[idx] = 1u;
+        any_retry = true;
+      }
+    }
+
+    // Rare fallback path: if any warm-started peer failed SCC, rerun only the
+    // failed warm peers from canonical FRESH SAD without perturbing healthy
+    // peers' results or checkpoints.
+    if (any_retry && result.energies.memory_space == GENERATIVEQC_XTB_MEMORY_HOST &&
+        result.scc_iterations.memory_space == GENERATIVEQC_XTB_MEMORY_HOST &&
+        result.scc_converged.memory_space == GENERATIVEQC_XTB_MEMORY_HOST &&
+        result.per_system_status.memory_space == GENERATIVEQC_XTB_MEMORY_HOST) {
+      std::vector<std::uint8_t> retry_apply(batch_count, 0u);
+      std::vector<std::uint8_t> retry_update(batch_count, 0u);
+      for (std::size_t idx = 0u; idx < batch_count; ++idx) {
+        retry_update[idx] = (retry_needed[idx] != 0u && update_mask[idx] != 0u) ? 1u : 0u;
+      }
+      // Snapshot already-published healthy outputs before the retry overwrites staging.
+      const auto total_atoms = static_cast<std::size_t>(working->host.basis.total_atoms);
+      const bool energy_req = (options.flags & GENERATIVEQC_XTB_COMPUTE_ENERGY) != 0u;
+      const bool force_req = (options.flags & GENERATIVEQC_XTB_COMPUTE_FORCES) != 0u;
+      const bool charge_req = (options.flags & GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES) != 0u;
+      std::vector<double> saved_energies(energy_req ? batch_count : 0u);
+      std::vector<double> saved_forces(force_req ? 3u * total_atoms : 0u);
+      std::vector<double> saved_charges(charge_req ? total_atoms : 0u);
+      std::vector<std::int32_t> saved_iterations(batch_count);
+      std::vector<std::uint8_t> saved_converged(batch_count);
+      std::vector<generativeqc_xtb_status_t> saved_statuses(batch_count);
+      if (energy_req) {
+        std::memcpy(saved_energies.data(), result.energies.data, batch_count * sizeof(double));
+      }
+      if (force_req && result.forces.memory_space == GENERATIVEQC_XTB_MEMORY_HOST) {
+        std::memcpy(saved_forces.data(), result.forces.data, 3u * total_atoms * sizeof(double));
+      }
+      if (charge_req && result.atomic_charges.memory_space == GENERATIVEQC_XTB_MEMORY_HOST) {
+        std::memcpy(saved_charges.data(), result.atomic_charges.data, total_atoms * sizeof(double));
+      }
+      std::memcpy(saved_iterations.data(), result.scc_iterations.data,
+                  batch_count * sizeof(std::int32_t));
+      std::memcpy(saved_converged.data(), result.scc_converged.data,
+                  batch_count * sizeof(std::uint8_t));
+      std::memcpy(saved_statuses.data(), result.per_system_status.data,
+                  batch_count * sizeof(generativeqc_xtb_status_t));
+
+      status = implementation.execute_inference_locked(*working, retry_apply, retry_update, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
+      PublicResultTransaction retry_tx;
+      retry_tx.prior_warm_checkpoint_ready = working->inference.warm_checkpoint_ready;
+      status = implementation.enqueue_public_result_prepare_locked(*working, batch, options, result,
+                                                                   retry_tx, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
+      status = implementation.record_public_result_completion_locked(
+          *working, retry_tx, PublicResultTransactionPhase::kPrepareSubmitted,
+          PublicResultTransactionPhase::kPrepareCompletionRecorded,
+          PublicResultTransactionPhase::kPrepareCompleted, false, "CUDA warm-fallback completion",
+          error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
+      status = implementation.wait_public_result_completion_locked(
+          *working, retry_tx, PublicResultTransactionPhase::kPrepareCompletionRecorded,
+          PublicResultTransactionPhase::kPrepareCompleted, "CUDA warm-fallback completion", error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
+      status = implementation.accept_public_result_prepare_locked(*working, retry_tx, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
+      status = implementation.settle_public_submissions_locked(*working, status, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+      status = implementation.enqueue_public_result_commit_locked(*working, retry_tx, false, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
+      status = implementation.record_public_result_completion_locked(
+          *working, retry_tx, PublicResultTransactionPhase::kCommitSubmitted,
+          PublicResultTransactionPhase::kCommitCompletionRecorded,
+          PublicResultTransactionPhase::kCommitCompleted, true, kCommitCompletionFailure, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+      status = implementation.wait_public_result_completion_locked(
+          *working, retry_tx, PublicResultTransactionPhase::kCommitCompletionRecorded,
+          PublicResultTransactionPhase::kCommitCompleted, kCommitCompletionFailure, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+      status = implementation.publish_public_results_locked(
+          *working, options, result, retry_tx, true, true, completed_result_flags, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+
+      // Restore healthy peers that did not need fallback, keeping retried peers.
+      auto* const out_energies = static_cast<double*>(result.energies.data);
+      auto* const out_forces = static_cast<double*>(result.forces.data);
+      auto* const out_charges = static_cast<double*>(result.atomic_charges.data);
+      auto* const out_iters = static_cast<std::int32_t*>(result.scc_iterations.data);
+      auto* const out_conv = static_cast<std::uint8_t*>(result.scc_converged.data);
+      auto* const out_statuses = static_cast<generativeqc_xtb_status_t*>(result.per_system_status.data);
+      for (std::size_t idx = 0u; idx < batch_count; ++idx) {
+        if (retry_needed[idx] != 0u) {
+          fallback_host[idx] = 1u;
+          planned_disposition[idx] = Gfn2SccDisposition::kWarmFallbackToFresh;
+          if (retry_update[idx] != 0u) {
+            const bool checkpoint_live =
+                working->public_result.warm_checkpoint_generations_host[idx] != 0u;
+            working->inference.host_warm_ready[idx] = checkpoint_live ? 1u : 0u;
+            working->inference.host_warm_cleared[idx] = 0u;
+            working->inference.host_warm_prior_failed[idx] = checkpoint_live ? 0u : 1u;
+          }
+          continue;
+        }
+        if (energy_req) out_energies[idx] = saved_energies[idx];
+        const auto atom_begin = static_cast<std::size_t>(working->host.key.atom_offsets[idx]);
+        const auto atom_end = static_cast<std::size_t>(working->host.key.atom_offsets[idx + 1u]);
+        if (force_req && result.forces.memory_space == GENERATIVEQC_XTB_MEMORY_HOST) {
+          std::copy(saved_forces.begin() + 3u * atom_begin, saved_forces.begin() + 3u * atom_end,
+                    out_forces + 3u * atom_begin);
+        }
+        if (charge_req && result.atomic_charges.memory_space == GENERATIVEQC_XTB_MEMORY_HOST) {
+          std::copy(saved_charges.begin() + atom_begin, saved_charges.begin() + atom_end,
+                    out_charges + atom_begin);
+        }
+        out_iters[idx] = saved_iterations[idx];
+        out_conv[idx] = saved_converged[idx];
+        out_statuses[idx] = saved_statuses[idx];
+      }
+    }
+
+    if (telemetry != nullptr) {
+      telemetry->workspace_reused.assign(batch_count, reuse_runtime ? 1u : 0u);
+      telemetry->warm_scc_state_used = std::move(applied_host);
+      telemetry->warm_scc_fallback = std::move(fallback_host);
+      telemetry->scc_disposition = std::move(planned_disposition);
+    }
     return status;
   }();
   if (implementation.mixer_diagnostics_enabled) {
@@ -6988,12 +7516,20 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(Gfn2CudaExecutionCac
   return final_status;
 }
 
-generativeqc_xtb_status_t execute_restricted_gfn2_cuda(Gfn2CudaExecutionCache& cache,
-                                                 const generativeqc_xtb_batch_t& batch,
-                                                 const generativeqc_xtb_compute_options_t& options,
-                                                 generativeqc_xtb_batch_result_t& result,
-                                                 std::string& error) {
-  return execute_restricted_gfn2_cuda_impl(cache, batch, options, result, error);
+generativeqc_xtb_status_t execute_restricted_gfn2_cuda(
+    Gfn2CudaExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
+    const generativeqc_xtb_compute_options_t& options, generativeqc_xtb_batch_result_t& result,
+    std::string& error) {
+  return execute_restricted_gfn2_cuda_impl(cache, batch, options, nullptr, result, nullptr, error);
+}
+
+generativeqc_xtb_status_t execute_restricted_gfn2_cuda(
+    Gfn2CudaExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
+    const generativeqc_xtb_compute_options_t& options, const Gfn2BatchExecutionControl* control,
+    generativeqc_xtb_batch_result_t& result, Gfn2BatchExecutionTelemetry* telemetry,
+    std::string& error) {
+  return execute_restricted_gfn2_cuda_impl(cache, batch, options, control, result, telemetry,
+                                           error);
 }
 
 }  // namespace generativeqc::xtb::detail

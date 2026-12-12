@@ -54,6 +54,11 @@ Gfn2RuntimeStatus map_status(generativeqc_xtb_status_t status) noexcept {
   }
 }
 
+Gfn2SccStateDisposition map_disposition(
+    generativeqc::xtb::detail::Gfn2SccDisposition disposition) noexcept {
+  return static_cast<Gfn2SccStateDisposition>(static_cast<std::uint32_t>(disposition));
+}
+
 double gfn2_radial_to_generativeqc(unsigned angular_momentum) {
   double odd_double_factorial = 1.0;
   for (unsigned factor = 1; factor < 2u * angular_momentum; factor += 2u)
@@ -264,7 +269,9 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   options.charge_tolerance = request.charge_tolerance;
   options.energy_tolerance = request.energy_tolerance;
   options.electronic_temperature = GENERATIVEQC_XTB_DEFAULT_ELECTRONIC_TEMPERATURE;
-  options.scc_start_mode = GENERATIVEQC_XTB_SCC_START_FRESH;
+  options.scc_start_mode = request.scc_start_mode == Gfn2SccStartMode::kWarm
+                               ? GENERATIVEQC_XTB_SCC_START_WARM
+                               : GENERATIVEQC_XTB_SCC_START_FRESH;
   options.scc_mixer = GENERATIVEQC_XTB_SCC_MIXER_MODIFIED_BROYDEN;
   options.scc_mixer_history = request.mixer_history;
   options.scc_mixer_damping = 0.4;
@@ -283,6 +290,11 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   output.scc_converged = output_buffer(converged);
   output.per_system_status = output_buffer(statuses);
 
+  generativeqc::xtb::detail::Gfn2BatchExecutionControl control;
+  control.update_warm_checkpoints = request.update_warm_state;
+  control.allow_warm_fallback = request.allow_warm_fallback;
+  generativeqc::xtb::detail::Gfn2BatchExecutionTelemetry telemetry;
+
   // Keep the completed cache state bound to this request until its optional
   // orbital snapshot has been detached; the cache locks each operation alone.
   std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
@@ -290,17 +302,24 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   generativeqc_xtb_status_t execution_status = GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED;
   if (impl_->backend == Gfn2RuntimeBackend::kCpu) {
     execution_status = generativeqc::xtb::detail::execute_restricted_gfn2_cpu(
-        impl_->cpu_cache, batch, options, output, execution_error);
+        impl_->cpu_cache, batch, options, &control, output, &telemetry, execution_error);
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
   } else if (impl_->backend == Gfn2RuntimeBackend::kCuda && impl_->cuda_cache) {
     execution_status = generativeqc::xtb::detail::execute_restricted_gfn2_cuda(
-        *impl_->cuda_cache, batch, options, output, execution_error);
+        *impl_->cuda_cache, batch, options, &control, output, &telemetry, execution_error);
 #endif
   }
   if (execution_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     result.status = map_status(execution_status);
     result.detail = std::move(execution_error);
     return result;
+  }
+
+  if (telemetry.workspace_reused.size() == 1u) {
+    result.workspace_reused = telemetry.workspace_reused[0] != 0u;
+    result.warm_scc_state_used = telemetry.warm_scc_state_used[0] != 0u;
+    result.warm_scc_fallback = telemetry.warm_scc_fallback[0] != 0u;
+    result.scc_state_disposition = map_disposition(telemetry.scc_disposition[0]);
   }
 
   const auto system_status = static_cast<generativeqc_xtb_status_t>(statuses[0]);
@@ -345,6 +364,208 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
     result.orbitals = std::move(orbitals);
   }
   return result;
+}
+
+Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRequest& request) {
+  Gfn2RuntimeBatchResult result;
+  if (request.items.empty()) {
+    result.status = Gfn2RuntimeStatus::kInvalidArgument;
+    result.detail = "GFN2 runtime batch requires at least one system";
+    return result;
+  }
+
+  const std::size_t batch_count = request.items.size();
+  std::vector<std::int64_t> atom_offsets;
+  atom_offsets.reserve(batch_count + 1u);
+  atom_offsets.push_back(0);
+  std::vector<std::int32_t> atomic_numbers;
+  std::vector<double> positions;
+  std::vector<double> molecular_charges;
+  molecular_charges.reserve(batch_count);
+  std::vector<std::int32_t> unpaired_electrons;
+  unpaired_electrons.reserve(batch_count);
+  std::vector<std::int32_t> spin_channels(batch_count, 1);
+
+  generativeqc::xtb::detail::Gfn2BatchExecutionControl control;
+  control.active_mask.reserve(batch_count);
+  control.warm_start_mask.reserve(batch_count);
+  control.update_warm_mask.reserve(batch_count);
+  control.allow_warm_fallback = request.allow_warm_fallback;
+  bool any_warm_requested = false;
+
+  for (std::size_t idx = 0u; idx < batch_count; ++idx) {
+    const auto& item = request.items[idx];
+    if (item.atomic_numbers.empty() || item.positions.size() != 3u * item.atomic_numbers.size()) {
+      result.status = Gfn2RuntimeStatus::kInvalidArgument;
+      result.detail = "GFN2 runtime batch item has inconsistent atom/position extents";
+      return result;
+    }
+    if (item.multiplicity == 0u) {
+      result.status = Gfn2RuntimeStatus::kInvalidArgument;
+      result.detail = "GFN2 runtime batch multiplicity must be positive";
+      return result;
+    }
+    atomic_numbers.insert(atomic_numbers.end(), item.atomic_numbers.begin(),
+                          item.atomic_numbers.end());
+    positions.insert(positions.end(), item.positions.begin(), item.positions.end());
+    atom_offsets.push_back(static_cast<std::int64_t>(atomic_numbers.size()));
+    molecular_charges.push_back(static_cast<double>(item.charge));
+    unpaired_electrons.push_back(static_cast<std::int32_t>(item.multiplicity - 1u));
+    control.active_mask.push_back(item.active ? 1u : 0u);
+    control.warm_start_mask.push_back(item.warm_start ? 1u : 0u);
+    control.update_warm_mask.push_back(item.update_warm_state ? 1u : 0u);
+    any_warm_requested = any_warm_requested || item.warm_start;
+  }
+
+  const auto total_atoms = static_cast<std::int64_t>(atomic_numbers.size());
+  generativeqc_xtb_batch_t batch{};
+  generativeqc_xtb_compute_options_t options{};
+  generativeqc_xtb_batch_result_t output{};
+  batch.struct_size = sizeof(batch);
+  batch.api_version = GENERATIVEQC_XTB_API_VERSION;
+  options.struct_size = sizeof(options);
+  options.api_version = GENERATIVEQC_XTB_API_VERSION;
+  output.struct_size = sizeof(output);
+  output.api_version = GENERATIVEQC_XTB_API_VERSION;
+
+  batch.batch_size = static_cast<std::int64_t>(batch_count);
+  batch.total_atoms = total_atoms;
+  batch.atom_offsets = input_buffer<std::int64_t>(atom_offsets);
+  batch.atomic_numbers = input_buffer<std::int32_t>(atomic_numbers);
+  batch.positions = input_buffer<double>(positions);
+  batch.molecular_charges = input_buffer<double>(molecular_charges);
+  batch.unpaired_electrons = input_buffer<std::int32_t>(unpaired_electrons);
+  batch.spin_channels = input_buffer<std::int32_t>(spin_channels);
+
+  options.model = GENERATIVEQC_XTB_MODEL_GFN2_XTB;
+  options.flags =
+      static_cast<std::uint32_t>(GENERATIVEQC_XTB_COMPUTE_ENERGY) |
+      (request.compute_forces ? static_cast<std::uint32_t>(GENERATIVEQC_XTB_COMPUTE_FORCES) : 0u) |
+      (request.compute_atomic_charges
+           ? static_cast<std::uint32_t>(GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES)
+           : 0u);
+  options.max_scc_iterations = request.maximum_iterations;
+  options.charge_tolerance = request.charge_tolerance;
+  options.energy_tolerance = request.energy_tolerance;
+  options.electronic_temperature = GENERATIVEQC_XTB_DEFAULT_ELECTRONIC_TEMPERATURE;
+  options.scc_start_mode =
+      any_warm_requested ? GENERATIVEQC_XTB_SCC_START_WARM : GENERATIVEQC_XTB_SCC_START_FRESH;
+  options.scc_mixer = GENERATIVEQC_XTB_SCC_MIXER_MODIFIED_BROYDEN;
+  options.scc_mixer_history = request.mixer_history;
+  options.scc_mixer_damping = 0.4;
+
+  std::vector<double> energies(batch_count, std::numeric_limits<double>::quiet_NaN());
+  std::vector<double> forces(request.compute_forces ? 3u * atomic_numbers.size() : 0u,
+                             std::numeric_limits<double>::quiet_NaN());
+  std::vector<double> atomic_charges(request.compute_atomic_charges ? atomic_numbers.size() : 0u,
+                                     std::numeric_limits<double>::quiet_NaN());
+  std::vector<std::int32_t> iterations(batch_count, 0);
+  std::vector<std::uint8_t> converged(batch_count, 0u);
+  std::vector<std::int32_t> statuses(batch_count, GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR);
+  output.energies = output_buffer(energies);
+  output.forces = output_buffer(forces);
+  output.atomic_charges = output_buffer(atomic_charges);
+  output.scc_iterations = output_buffer(iterations);
+  output.scc_converged = output_buffer(converged);
+  output.per_system_status = output_buffer(statuses);
+
+  generativeqc::xtb::detail::Gfn2BatchExecutionTelemetry telemetry;
+  std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
+  std::string execution_error;
+  generativeqc_xtb_status_t execution_status = GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED;
+  if (impl_->backend == Gfn2RuntimeBackend::kCpu) {
+    execution_status = generativeqc::xtb::detail::execute_restricted_gfn2_cpu(
+        impl_->cpu_cache, batch, options, &control, output, &telemetry, execution_error);
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+  } else if (impl_->backend == Gfn2RuntimeBackend::kCuda && impl_->cuda_cache) {
+    execution_status = generativeqc::xtb::detail::execute_restricted_gfn2_cuda(
+        *impl_->cuda_cache, batch, options, &control, output, &telemetry, execution_error);
+#endif
+  }
+  if (execution_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+    result.status = map_status(execution_status);
+    result.detail = std::move(execution_error);
+    return result;
+  }
+
+  result.status = Gfn2RuntimeStatus::kSuccess;
+  result.items.resize(batch_count);
+  for (std::size_t idx = 0u; idx < batch_count; ++idx) {
+    auto& out_item = result.items[idx];
+    const auto atom_begin = static_cast<std::size_t>(atom_offsets[idx]);
+    const auto atom_end = static_cast<std::size_t>(atom_offsets[idx + 1u]);
+    const auto system_status = static_cast<generativeqc_xtb_status_t>(statuses[idx]);
+    out_item.iterations = iterations[idx] < 0 ? 0u : static_cast<unsigned>(iterations[idx]);
+    out_item.converged = system_status == GENERATIVEQC_XTB_STATUS_SUCCESS && converged[idx] != 0u;
+    if (telemetry.workspace_reused.size() == batch_count) {
+      out_item.workspace_reused = telemetry.workspace_reused[idx] != 0u;
+      out_item.warm_scc_state_used = telemetry.warm_scc_state_used[idx] != 0u;
+      out_item.warm_scc_fallback = telemetry.warm_scc_fallback[idx] != 0u;
+      out_item.scc_state_disposition = map_disposition(telemetry.scc_disposition[idx]);
+    }
+    if (system_status == GENERATIVEQC_XTB_STATUS_SUCCESS && out_item.converged) {
+      out_item.status = Gfn2RuntimeStatus::kSuccess;
+      out_item.energy = energies[idx];
+      if (request.compute_forces) {
+        out_item.forces.assign(forces.begin() + 3u * atom_begin, forces.begin() + 3u * atom_end);
+      }
+      if (request.compute_atomic_charges) {
+        out_item.atomic_charges.assign(atomic_charges.begin() + atom_begin,
+                                       atomic_charges.begin() + atom_end);
+      }
+    } else if (system_status == GENERATIVEQC_XTB_STATUS_SCC_NOT_CONVERGED) {
+      out_item.status = Gfn2RuntimeStatus::kNotConverged;
+      out_item.detail = "GFN2-xTB SCC did not converge";
+      out_item.energy = std::numeric_limits<double>::quiet_NaN();
+    } else if (system_status == GENERATIVEQC_XTB_STATUS_EIGENSOLVER_FAILED) {
+      out_item.status = Gfn2RuntimeStatus::kEigensolverFailed;
+      out_item.detail = "generalized eigensolver failed";
+      out_item.energy = std::numeric_limits<double>::quiet_NaN();
+    } else if (system_status == GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT) {
+      out_item.status = Gfn2RuntimeStatus::kInvalidArgument;
+      out_item.detail = "invalid batch item input";
+      out_item.energy = std::numeric_limits<double>::quiet_NaN();
+    } else {
+      out_item.status = Gfn2RuntimeStatus::kInternalError;
+      out_item.detail = "unexpected per-system runtime status";
+      out_item.energy = std::numeric_limits<double>::quiet_NaN();
+    }
+  }
+  return result;
+}
+
+void Gfn2RuntimeBridge::clear_warm_states() noexcept {
+  if (!impl_) return;
+  std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
+  if (impl_->backend == Gfn2RuntimeBackend::kCpu) {
+    impl_->cpu_cache.clear_warm_checkpoints();
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+  } else if (impl_->backend == Gfn2RuntimeBackend::kCuda && impl_->cuda_cache) {
+    impl_->cuda_cache->clear_warm_checkpoints();
+#endif
+  }
+}
+
+const char* gfn2_scc_state_disposition_name(Gfn2SccStateDisposition disposition) noexcept {
+  switch (disposition) {
+    case Gfn2SccStateDisposition::kFreshRequested:
+      return "fresh_requested";
+    case Gfn2SccStateDisposition::kWarmStateReused:
+      return "warm_state_reused";
+    case Gfn2SccStateDisposition::kWarmFallbackToFresh:
+      return "warm_fallback_to_fresh";
+    case Gfn2SccStateDisposition::kFreshNoPriorState:
+      return "fresh_no_prior_state";
+    case Gfn2SccStateDisposition::kFreshCleared:
+      return "fresh_cleared";
+    case Gfn2SccStateDisposition::kFreshPriorSolveFailed:
+      return "fresh_prior_solve_failed";
+    case Gfn2SccStateDisposition::kFreshTopologyOrPolicyChanged:
+      return "fresh_topology_or_policy_changed";
+    case Gfn2SccStateDisposition::kFreshInvalidatedState:
+      return "fresh_invalidated_state";
+  }
+  return "fresh_invalidated_state";
 }
 
 const char* gfn2_runtime_status_name(Gfn2RuntimeStatus status) noexcept {
