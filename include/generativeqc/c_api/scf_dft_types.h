@@ -785,7 +785,7 @@ typedef struct generativeqc_correlation_diagnostic {
   char ccsd_replay_equation_hash[65];
   /** Standard canonical noniterative (T) correction; zero for methods without (T). */
   double ccsd_t_triples_energy;
-  /** Triangular virtual triples for RCCSD(T), ordered scalar tiles for UCCSD(T). */
+  /** Virtual triples (RCCSD(T)), scalar tiles (UCCSD(T)), or occupied triples (DF-CCSD(T)). */
   uint64_t ccsd_t_virtual_triples;
   /** Peak temporary numeric workspace owned by the native (T) evaluator. */
   uint64_t ccsd_t_workspace_bytes;
