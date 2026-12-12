@@ -296,6 +296,20 @@ function(generativeqc_add_integrals_scf_sources target)
       src/scf/cuda/eigensolver_kernels.cu
       src/scf/cuda/explicit_integral_backend.cu
       src/scf/cuda_hf_entry.cpp)
+    if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE
+       AND NOT CMAKE_SCRIPT_MODE_FILE
+       AND NOT GENERATIVEQC_CUDA_PROVIDER STREQUAL "cumetal")
+      # Compile verified host-only CUDA orchestration/bridge files (zero
+      # __global__/__device__ kernels or device header includes) with the host
+      # CXX compiler rather than nvcc to avoid multi-arch fatbin/ptxas overhead
+      # while preserving source paths, ABI, and CUDA ownership ledgers.
+      set_source_files_properties(
+        src/runtime/cuda_runtime.cu
+        src/methods/df_ccsdt_force.cu
+        src/posthf/df_bridge.cu
+        src/scf/cuda/one_electron_gradient_bridge.cu
+        PROPERTIES LANGUAGE CXX)
+    endif()
     if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE AND NOT CMAKE_SCRIPT_MODE_FILE)
       # Partition DF value and derivative source kernels into disjoint
       # whole-program TUs so the 132K-line derivative policy and 180K-line

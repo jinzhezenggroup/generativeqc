@@ -88,6 +88,19 @@ function(generativeqc_add_gfn2_runtime target)
       ${_gfn2_root}/src/backends/cuda/gfn2_total_energy.cu
     )
     add_library(generativeqc_gfn2_cuda STATIC ${_gfn2_cuda_sources})
+    if(NOT CMAKE_SCRIPT_MODE_FILE)
+      # Pure host-only C++ translation units (zero __global__/__device__ code
+      # or device header includes): compile with the host CXX compiler instead
+      # of nvcc + RDC device linking to cut cold/multi-arch compile overhead
+      # without altering file paths, ABI, or provenance records.
+      set_source_files_properties(
+        ${_gfn2_root}/src/runtime/cuda_descriptor_validation.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_inputs.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_arena.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_topology.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_reports.cu
+        PROPERTIES LANGUAGE CXX)
+    endif()
     option(GENERATIVEQC_GFN2_DENSITY_WORK_DIAGNOSTICS
       "Compile bounded GFN2 device density work receipts" OFF)
     if(GENERATIVEQC_GFN2_DENSITY_WORK_DIAGNOSTICS)
@@ -161,9 +174,9 @@ function(generativeqc_add_gfn2_runtime target)
       "${CMAKE_CURRENT_BINARY_DIR}/generated"
       ${_gfn2_root}
       ${_gfn2_root}/src
-      ${CMAKE_CURRENT_BINARY_DIR}/generated
       ${CMAKE_CURRENT_SOURCE_DIR}/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/src)
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${GENERATIVEQC_CUDA_TOOLKIT_INCLUDE_DIRS})
     target_compile_definitions(generativeqc_gfn2_cuda PRIVATE GENERATIVEQC_XTB_HAS_CUDA=1)
     set_target_properties(generativeqc_gfn2_cuda PROPERTIES
       POSITION_INDEPENDENT_CODE ON
