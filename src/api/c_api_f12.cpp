@@ -1171,6 +1171,16 @@ generativeqc_status execute_f12_focal_common(
     cpp_req.host_memory_budget_bytes = static_cast<std::size_t>(host_memory_budget_bytes);
     cpp_req.device_memory_budget_bytes = static_cast<std::size_t>(device_memory_budget_bytes);
     cpp_req.smooth_dlpno = cpp_smooth;
+    if (cpp_req.smooth_dlpno.enabled && !cpp_req.smooth_dlpno.full_canonical &&
+        cpp_req.smooth_dlpno.enable_triple_local_fitting &&
+        cpp_req.triples_model != generativeqc::f12::F12TriplesModel::None &&
+        (cpp_req.unrestricted || cpp_req.primary_slot.obs_system.multiplicity != 1u)) {
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail,
+          "F12 focal smooth_dlpno enable_triple_local_fitting is not supported on UHF triples "
+          "requests");
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
 
     if (!std::isfinite(request->hf_cbs_alpha) || !std::isfinite(request->hf_cbs_exponent) ||
         !std::isfinite(request->corr_cbs_exponent) || !std::isfinite(request->ccsd_cbs_exponent) ||

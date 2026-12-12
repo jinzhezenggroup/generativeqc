@@ -55,7 +55,10 @@ void require_near(double actual, double expected, double tol, const std::string&
 double max_abs_diff(const std::vector<double>& a, const std::vector<double>& b) {
   require(a.size() == b.size(), "vector size mismatch");
   double m = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    require(std::isfinite(a[i]) && std::isfinite(b[i]), "non-finite value in force comparison");
+    m = std::max(m, std::abs(a[i] - b[i]));
+  }
   return m;
 }
 
@@ -449,6 +452,37 @@ void test_validation_and_fail_closed_contracts() {
         generativeqc_f12_focal_execute_v3(ctx.ptr, &r, &out, 4, nullptr, 9, buf.data(), buf.data(),
                                           nullptr) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
         "overlapping total_forces/component_forces must return INVALID_ARGUMENT");
+  }
+  {
+    // UHF triples + enable_triple_local_fitting must fail closed with INVALID_ARGUMENT (both via
+    // unrestricted flag and via open-shell multiplicity > 1).
+    auto sm = make_c_smooth_opts();
+    sm.flags = GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLED |
+               GENERATIVEQC_F12_SMOOTH_DLPNO_ENABLE_TRIPLE_LOCAL_FITTING;
+    auto r = req;
+    r.base.base.flags = GENERATIVEQC_F12_FOCAL_UNRESTRICTED;
+    r.base.base.ccsd_slot = r.base.base.primary_slot;
+    r.base.base.triples_model = GENERATIVEQC_F12_TRIPLES_TPLUS;
+    r.smooth_dlpno = &sm;
+    require(generativeqc_f12_focal_execute_v3(ctx.ptr, &r, &out, 0, nullptr, 0, nullptr, nullptr,
+                                              nullptr) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "UHF triples with enable_triple_local_fitting must return INVALID_ARGUMENT");
+
+    const auto fx_nh2 = build_asymmetric_fixture(true);
+    ScopedSystem obs_nh2(ctx.ptr, fx_nh2.obs_d), cabs_nh2(ctx.ptr, fx_nh2.cabs_d),
+        aux_nh2(ctx.ptr, fx_nh2.aux_corr);
+    const auto slot_nh2 =
+        make_c_basis_slot(obs_nh2.ptr, cabs_nh2.ptr, aux_nh2.ptr, nullptr, 2, 1.0);
+    auto r_mult = req;
+    r_mult.base.base.primary_slot = &slot_nh2;
+    r_mult.base.base.ccsd_slot = &slot_nh2;
+    r_mult.base.base.triples_model = GENERATIVEQC_F12_TRIPLES_TPLUS;
+    r_mult.smooth_dlpno = &sm;
+    require(
+        generativeqc_f12_focal_execute_v3(ctx.ptr, &r_mult, &out, 0, nullptr, 0, nullptr, nullptr,
+                                          nullptr) == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+        "open-shell multiplicity > 1 with enable_triple_local_fitting must return "
+        "INVALID_ARGUMENT");
   }
   {
     // NULL / ABI mismatch on report getter.
