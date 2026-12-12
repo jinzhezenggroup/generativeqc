@@ -40,7 +40,12 @@ def test_all_release_cuda_presets_package_the_complete_libxc_catalog() -> None:
 
 
 def test_release_presets_remain_architecture_neutral() -> None:
-    assert set(BY_NAME) == {"cuda-dev-fast", "cuda-release", "cuda-release-cli"}
+    assert set(BY_NAME) == {
+        "cpu-dev",
+        "cuda-dev-fast",
+        "cuda-release",
+        "cuda-release-cli",
+    }
     for name in ("cuda-release", "cuda-release-cli"):
         options = _cache_variables(name)
         assert "GENERATIVEQC_CUDA_COMPILE_ARCHITECTURES" not in options

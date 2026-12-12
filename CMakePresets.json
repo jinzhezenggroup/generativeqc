@@ -2,6 +2,19 @@
   "version": 5,
   "configurePresets": [
     {
+      "name": "cpu-dev",
+      "displayName": "CPU development (fast iteration with PCH)",
+      "description": "CPU-only Ninja development build with C++ precompiled headers and automatic compiler caching.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpu-dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GENERATIVEQC_ENABLE_CUDA": "OFF",
+        "GENERATIVEQC_ENABLE_CXX_PCH": "ON",
+        "GENERATIVEQC_COMPILER_CACHE": "auto"
+      }
+    },
+    {
       "name": "cuda-dev-fast",
       "displayName": "CUDA development (fast iteration)",
       "description": "Explicit CUDA target, portable kernels, fast compiler mode, and no automatic Libxc catalog by default.",
@@ -61,6 +74,10 @@
     }
   ],
   "buildPresets": [
+    {
+      "name": "cpu-dev",
+      "configurePreset": "cpu-dev"
+    },
     {
       "name": "cuda-dev-fast",
       "configurePreset": "cuda-dev-fast"
