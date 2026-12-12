@@ -37,6 +37,9 @@ try:  # Keep both direct CLI execution and shared benchmark-module imports.
         cuda_accelerator_metadata,
         environment_metadata,
         raw_output_path,
+        summarize_vram_records,
+        track_peak_vram,
+        vram_summary_fields,
         write_result,
     )
 except ModuleNotFoundError:
@@ -46,6 +49,9 @@ except ModuleNotFoundError:
         cuda_accelerator_metadata,
         environment_metadata,
         raw_output_path,
+        summarize_vram_records,
+        track_peak_vram,
+        vram_summary_fields,
         write_result,
     )
 
@@ -560,13 +566,17 @@ def _generativeqc_sample(
 
     cupy_module.cuda.Stream.null.synchronize()
     endpoint = "energy_plus_force" if compute_forces else "energy"
-    with nvtx_range(cupy_module, f"generativeqc/warm/{endpoint.replace('_', '-')}"):
+    with (
+        track_peak_vram(cupy_module=cupy_module, synchronize=False) as vram,
+        nvtx_range(cupy_module, f"generativeqc/warm/{endpoint.replace('_', '-')}"),
+    ):
         start = time.perf_counter()
         result = batch.execute(
             strict=True, **({} if compute_forces else {"properties": ("energy",)})
         )
         cupy_module.cuda.Stream.null.synchronize()
         elapsed = time.perf_counter() - start
+        vram.record_native_result(result)
     return {
         "sequence_index": sequence_index,
         "seconds": elapsed,
@@ -576,6 +586,7 @@ def _generativeqc_sample(
         "forces_hartree_per_bohr": None
         if not compute_forces
         else np.stack([item.forces for item in result.items]).tolist(),
+        **vram_summary_fields(vram.telemetry),
     }
 
 
@@ -598,26 +609,27 @@ def _gpu_sample(
         engine.callback = tracker
 
     cupy_module.cuda.Stream.null.synchronize()
-    total_start = time.perf_counter()
-    with nvtx_range(cupy_module, "gpu4pyscf/warm/scf"):
-        scf_start = time.perf_counter()
-        energies = [
-            engine.kernel(dm0=density)
-            for engine, density in zip(engines, densities, strict=True)
-        ]
-        cupy_module.cuda.Stream.null.synchronize()
-        scf_seconds = time.perf_counter() - scf_start
-    host_forces, force_seconds = None, None
-    if compute_forces:
-        with nvtx_range(cupy_module, "gpu4pyscf/warm/force"):
-            force_start = time.perf_counter()
-            gradients = [engine.nuc_grad_method().kernel() for engine in engines]
-            # Native execute() already returns host forces. Include the same
-            # public-output transfer in the reference's complete endpoint.
-            host_forces = [cupy_module.asnumpy(-gradient) for gradient in gradients]
+    with track_peak_vram(cupy_module=cupy_module, synchronize=False) as vram:
+        total_start = time.perf_counter()
+        with nvtx_range(cupy_module, "gpu4pyscf/warm/scf"):
+            scf_start = time.perf_counter()
+            energies = [
+                engine.kernel(dm0=density)
+                for engine, density in zip(engines, densities, strict=True)
+            ]
             cupy_module.cuda.Stream.null.synchronize()
-            force_seconds = time.perf_counter() - force_start
-    elapsed = time.perf_counter() - total_start
+            scf_seconds = time.perf_counter() - scf_start
+        host_forces, force_seconds = None, None
+        if compute_forces:
+            with nvtx_range(cupy_module, "gpu4pyscf/warm/force"):
+                force_start = time.perf_counter()
+                gradients = [engine.nuc_grad_method().kernel() for engine in engines]
+                # Native execute() already returns host forces. Include the same
+                # public-output transfer in the reference's complete endpoint.
+                host_forces = [cupy_module.asnumpy(-gradient) for gradient in gradients]
+                cupy_module.cuda.Stream.null.synchronize()
+                force_seconds = time.perf_counter() - force_start
+        elapsed = time.perf_counter() - total_start
 
     return {
         "sequence_index": sequence_index,
@@ -631,6 +643,7 @@ def _gpu_sample(
         "forces_hartree_per_bohr": None
         if host_forces is None
         else np.stack(host_forces).tolist(),
+        **vram_summary_fields(vram.telemetry),
     }
 
 
@@ -916,10 +929,12 @@ def main() -> None:
         warm_start=True,
     ) as batch:
         cp.cuda.Stream.null.synchronize()
-        start = time.perf_counter()
-        generativeqc_cold_result = batch.execute(strict=True, properties=properties)
-        cp.cuda.Stream.null.synchronize()
-        generativeqc_cold = time.perf_counter() - start
+        with track_peak_vram(cupy_module=cp, synchronize=False) as gqc_cold_vram:
+            start = time.perf_counter()
+            generativeqc_cold_result = batch.execute(strict=True, properties=properties)
+            cp.cuda.Stream.null.synchronize()
+            generativeqc_cold = time.perf_counter() - start
+            gqc_cold_vram.record_native_result(generativeqc_cold_result)
         density_fitting_diagnostics = (
             [
                 diagnostic.to_dict()
@@ -933,6 +948,7 @@ def main() -> None:
             seconds=generativeqc_cold,
             convergence=convergence_payload(generativeqc_cold_result),
             metric=density_fitting_diagnostics,
+            **vram_summary_fields(gqc_cold_vram.telemetry),
         )
         # Freeze the converged post-cold density before collecting either
         # engine's warm samples.  The benchmark compares the same replay from
@@ -942,24 +958,31 @@ def main() -> None:
         batch.set_warm_start_updates(False)
 
         cp.cuda.Stream.null.synchronize()
-        start = time.perf_counter()
-        gpu_cold_trackers = [GpuCycleTracker() for _ in gpu_objects]
-        for engine, tracker in zip(gpu_objects, gpu_cold_trackers, strict=True):
-            engine.callback = tracker
-        gpu_cold_energies = [engine.kernel() for engine in gpu_objects]
-        gpu_cold_forces = (
-            None
-            if not compute_forces
-            else [
-                cp.asnumpy(-engine.nuc_grad_method().kernel()) for engine in gpu_objects
-            ]
-        )
-        cp.cuda.Stream.null.synchronize()
-        gpu_cold = time.perf_counter() - start
+        with track_peak_vram(cupy_module=cp, synchronize=False) as gpu_cold_vram:
+            start = time.perf_counter()
+            gpu_cold_trackers = [GpuCycleTracker() for _ in gpu_objects]
+            for engine, tracker in zip(gpu_objects, gpu_cold_trackers, strict=True):
+                engine.callback = tracker
+            gpu_cold_energies = [engine.kernel() for engine in gpu_objects]
+            gpu_cold_forces = (
+                None
+                if not compute_forces
+                else [
+                    cp.asnumpy(-engine.nuc_grad_method().kernel())
+                    for engine in gpu_objects
+                ]
+            )
+            cp.cuda.Stream.null.synchronize()
+            gpu_cold = time.perf_counter() - start
         gpu_cold_convergence = gpu_convergence_payload(
             gpu_objects, gpu_cold_trackers, warm_start_used=False
         )
-        progress("gpu4pyscf_cold", seconds=gpu_cold, convergence=gpu_cold_convergence)
+        progress(
+            "gpu4pyscf_cold",
+            seconds=gpu_cold,
+            convergence=gpu_cold_convergence,
+            **vram_summary_fields(gpu_cold_vram.telemetry),
+        )
         gpu_warm_densities = [engine.make_rdm1().copy() for engine in gpu_objects]
 
         # Establish a steady resident-state path before starting the captured
@@ -1231,10 +1254,19 @@ def main() -> None:
                 "convergence": final_generativeqc["convergence"],
                 "cold_seconds": generativeqc_cold,
                 "cold_convergence": convergence_payload(generativeqc_cold_result),
+                "cold_vram": gqc_cold_vram.telemetry,
                 "warm_samples": generativeqc_samples,
                 "warm_seconds": generativeqc_warm,
                 "warm_median_seconds": generativeqc_warm_median,
                 "warm_systems_per_second": args.batch / generativeqc_warm_median,
+                **vram_summary_fields(
+                    summarize_vram_records(
+                        [
+                            gqc_cold_vram.telemetry,
+                            *(sample["vram"] for sample in generativeqc_samples),
+                        ]
+                    )
+                ),
             },
             "gpu4pyscf": {
                 "energies_hartree": final_gpu["energies_hartree"],
@@ -1248,11 +1280,20 @@ def main() -> None:
                 if gpu_cold_forces is None
                 else np.stack(gpu_cold_forces).tolist(),
                 "cold_convergence": gpu_cold_convergence,
+                "cold_vram": gpu_cold_vram.telemetry,
                 "warm_samples": gpu_samples,
                 "warm_seconds": gpu_warm,
                 "warm_median_seconds": gpu_warm_median,
                 "warm_systems_per_second": args.batch / gpu_warm_median,
                 "interface": "sequential single-system objects",
+                **vram_summary_fields(
+                    summarize_vram_records(
+                        [
+                            gpu_cold_vram.telemetry,
+                            *(sample["vram"] for sample in gpu_samples),
+                        ]
+                    )
+                ),
             },
             "gate": {
                 "passed": not gate_failures,
