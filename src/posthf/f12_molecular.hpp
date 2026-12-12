@@ -693,6 +693,15 @@ struct MolecularF12UhfRiCotangents {
   std::vector<double> bar_b_mo_corr_beta;
   std::vector<double> bar_fit_coul_obs_beta;
   std::vector<double> bar_raw_coul_obs_beta;
+  /** Optional extra cotangents for UHF pair-local F12/UCCSD-F12b domain, metric, CABS+, and CPL
+   * pullbacks (#3621 §2c). Leave empty when unused. */
+  std::vector<double> bar_metric_corr_extra;  // [n_aux, n_aux]
+  std::vector<double> bar_c_ri_alpha_extra;   // [n_ri_ao, n_ri]
+  std::vector<double> bar_c_ri_beta_extra;    // [n_ri_ao, n_ri]
+  std::vector<double> bar_s_ri_ao_extra;      // [n_ri_ao, n_ri_ao]
+  std::vector<double> bar_c_obs_alpha_extra;  // [n_obs_ao, n_mo_obs]
+  std::vector<double> bar_c_obs_beta_extra;   // [n_obs_ao, n_mo_obs]
+  std::vector<double> bar_s_obs_ao_extra;     // [n_obs_ao, n_obs_ao]
 
   MolecularF12UhfRiCotangents() = default;
   MolecularF12UhfRiCotangents(std::size_t n_occ_alpha, std::size_t n_occ_beta, std::size_t n_ri,
@@ -730,6 +739,14 @@ class MolecularUhfF12ForceSession {
 
   [[nodiscard]] const PreparedMolecularUhfF12State& state() const;
   [[nodiscard]] std::size_t ncoord() const noexcept;
+  [[nodiscard]] std::size_t n_ri_ao() const noexcept;
+  [[nodiscard]] std::size_t n_cabs_ao() const noexcept;
+  [[nodiscard]] const std::vector<double>& c_ri_alpha() const;
+  [[nodiscard]] const std::vector<double>& c_ri_beta() const;
+  [[nodiscard]] const std::vector<double>& s_ri() const;
+  [[nodiscard]] const std::vector<double>& corr_coulomb_metric() const;
+  [[nodiscard]] const std::vector<double>& corr_coulomb_metric_whitener() const;
+  [[nodiscard]] std::size_t corr_coulomb_metric_rank() const noexcept;
   [[nodiscard]] const std::vector<double>& raw_coul_obs_alpha() const;
   [[nodiscard]] const std::vector<double>& b_mo_corr_alpha() const;
   [[nodiscard]] const std::vector<double>& fit_coul_obs_alpha() const;

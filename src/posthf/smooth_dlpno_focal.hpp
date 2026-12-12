@@ -10,6 +10,7 @@
 #include "core/types.hpp"
 #include "posthf/f12_focal.hpp"
 #include "posthf/smooth_dlpno_local_f12.hpp"
+#include "posthf/smooth_dlpno_local_f12_uhf.hpp"
 #include "posthf/smooth_dlpno_triples.hpp"
 #include "posthf/smooth_dlpno_uhf.hpp"
 #include "tensor/cpu_linalg.hpp"
@@ -224,6 +225,12 @@ struct SmoothDlpnoFocalProvenance {
   double tplus_high_scale_factor{1.0};
   std::vector<double> tplus_orbital_scales;
   std::vector<double> tplus_high_orbital_scales;
+  /** Spin-resolved beta-channel (T+) provenance for open-shell UHF (#3621 §2c). */
+  std::vector<double> tplus_mp2_occ_beta;
+  std::vector<double> tplus_f12_occ_beta;
+  std::vector<double> tplus_triples_occ_beta;
+  std::vector<double> tplus_orbital_scales_beta;
+  std::vector<double> tplus_high_orbital_scales_beta;
   double tplus_cotangent_mp2{0.0};
   double tplus_cotangent_f12{0.0};
   double tplus_cotangent_triples{0.0};
@@ -275,6 +282,34 @@ struct SmoothDlpnoFocalResult {
   /** Continuity state for every evaluated Smooth focal slot (primary, high_cardinal, ccsd,
    * high_ccsd), enabling same-root validation in Richardson FD drivers. */
   std::vector<f12::F12FocalSlotContinuityState> slot_continuity_states;
+  /** Per-slot warm-start projection provenance, initial-guess status, and post-SCF spin-resolved
+   * occupied subspace overlap records (#3621 §2c). */
+  struct SlotWarmStartProvenance {
+    std::string slot_name;
+    int cardinal{0};
+    bool is_unrestricted{false};
+    /** Initial-guess mode actually used: "caller_seed", "projected_warm_start", "cold_start",
+     * or "cold_start_fallback". */
+    std::string initial_guess_mode{"cold_start"};
+    bool warm_started{false};
+    double projection_min_singular_value_alpha{0.0};
+    double projection_min_singular_value_beta{0.0};
+    /** Post-SCF occupied subspace overlap sigma_min(C_primary^T S_cross C_slot) per spin channel
+     * (1.0 on primary slot; measured against primary slot on every upper/secondary slot). */
+    double post_scf_occupied_overlap_alpha{0.0};
+    double post_scf_occupied_overlap_beta{0.0};
+    std::string fallback_reason;
+  };
+  std::vector<SlotWarmStartProvenance> slot_warm_start_records;
+  std::vector<f12::F12FocalSlotStabilityRecord> slot_stability_reports;
+  /** Primary-slot UHF spin/orbital diagnostics (#3621 §2c). */
+  double primary_homo_energy{0.0};
+  double primary_lumo_energy{0.0};
+  double primary_homo_alpha{0.0};
+  double primary_homo_beta{0.0};
+  bool primary_has_spin_resolved_homo{false};
+  double primary_s_squared{0.0};
+  double primary_spin_contamination{0.0};
 };
 
 /** Execute the unified public Smooth DLPNO focal-point route (energy + optional analytic forces).

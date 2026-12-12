@@ -385,9 +385,32 @@ DfUhfResult run_open_shell_df_uhf(const core::System& obs_system, const core::Sy
   scf_opts.scf_max_iterations = options.scf_max_iterations;
   scf_opts.check_internal_stability = options.enforce_internal_stability;
   scf_opts.follow_instability = options.enforce_internal_stability;
+  std::vector<double> zero_beta_density;
   if (!options.initial_density_alpha.empty() && !options.initial_density_beta.empty()) {
     scf_opts.initial_density_alpha = &options.initial_density_alpha;
     scf_opts.initial_density_beta = &options.initial_density_beta;
+  } else if (!options.initial_density_alpha.empty() && options.initial_density_beta.empty()) {
+    int n_elec = obs_system.electron_count;
+    if (n_elec <= 0) {
+      int z_sum = 0;
+      for (const auto& a : obs_system.atoms) z_sum += (a.atomic_number - a.ecp_core);
+      n_elec = z_sum - obs_system.charge;
+    }
+    const int n_unpaired = static_cast<int>(obs_system.multiplicity) - 1;
+    if (n_elec == n_unpaired) {
+      // Zero-beta UHF state (e.g. triplet H2): preserve the alpha-only caller seed with a zero
+      // beta density matrix instead of silently dropping it.
+      zero_beta_density.assign(options.initial_density_alpha.size(), 0.0);
+      scf_opts.initial_density_alpha = &options.initial_density_alpha;
+      scf_opts.initial_density_beta = &zero_beta_density;
+    } else {
+      throw std::invalid_argument(
+          "DF-UHF initial_density_alpha supplied without initial_density_beta for nonzero beta "
+          "occupation");
+    }
+  } else if (options.initial_density_alpha.empty() && !options.initial_density_beta.empty()) {
+    throw std::invalid_argument(
+        "DF-UHF initial_density_beta supplied without initial_density_alpha");
   }
   scf_opts.stability = options.stability_options;
   scf_opts.stability.linalg_plan = options.linalg_plan;
@@ -1017,11 +1040,16 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
     bundle.df_aux_system = df_aux_system;
     bundle.slater = slater;
   } else {
+    // Release heavy 3-center DF tensors and one-electron derivatives when forces are not needed,
+    // while retaining the compact 2D RI overlap and correlation metric needed by pair-local
+    // CABS+ and embedded local fitting (#3621 §2c).
+    auto keep_s_ri = std::move(bundle.ri_one_e.overlap);
     bundle.ri_one_e = {};
-    bundle.df_coul_jk = {};
-    bundle.df_coul_corr_storage = {};
-    bundle.coul_metric_jk = {};
-    bundle.coul_metric_corr_storage = {};
+    bundle.ri_one_e.overlap = std::move(keep_s_ri);
+    bundle.df_coul_jk.three_center.clear();
+    bundle.df_coul_jk.three_center.shrink_to_fit();
+    bundle.df_coul_corr_storage.three_center.clear();
+    bundle.df_coul_corr_storage.three_center.shrink_to_fit();
   }
   return bundle;
 }
@@ -1721,6 +1749,16 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
       cot.bar_b_mo_corr_beta, cot.bar_fit_coul_obs_beta, cot.bar_raw_coul_obs_beta,
       bundle.raw_coul_obs_beta, bundle.b_mo_corr_beta, bundle.fit_coul_obs_beta);
 
+  if (!cot.bar_metric_corr_extra.empty()) {
+    if (cot.bar_metric_corr_extra.size() != n_aux * n_aux) {
+      throw std::invalid_argument(
+          "MolecularF12UhfRiCotangents::bar_metric_corr_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_aux * n_aux; ++k) {
+      bar_metric_corr[k] += cot.bar_metric_corr_extra[k];
+    }
+  }
+
   if (any_nonzero(bar_metric_corr) || any_nonzero(bar_raw_coul_corr_a) ||
       any_nonzero(bar_raw_coul_corr_b) || !bar_raw_obs_a.empty() || !bar_raw_obs_b.empty()) {
     std::vector<double> bar_3c_ao(n_ri_ao_sq * n_aux, 0.0);
@@ -1809,6 +1847,33 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
                    cot.bar_raw_f12_over_r_beta, cot.bar_metric_f12_over_r);
   pullback_geminal(integrals::GeminalProduct::gradient_product, cot.bar_raw_comm_alpha,
                    cot.bar_raw_comm_beta, cot.bar_metric_comm);
+
+  if (!cot.bar_c_ri_alpha_extra.empty()) {
+    if (cot.bar_c_ri_alpha_extra.size() != n_ri_ao * n_ri) {
+      throw std::invalid_argument(
+          "MolecularF12UhfRiCotangents::bar_c_ri_alpha_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_ri_ao * n_ri; ++k) bar_c_ri_a[k] += cot.bar_c_ri_alpha_extra[k];
+  }
+  if (!cot.bar_c_ri_beta_extra.empty()) {
+    if (cot.bar_c_ri_beta_extra.size() != n_ri_ao * n_ri) {
+      throw std::invalid_argument(
+          "MolecularF12UhfRiCotangents::bar_c_ri_beta_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_ri_ao * n_ri; ++k) bar_c_ri_b[k] += cot.bar_c_ri_beta_extra[k];
+  }
+  if (!cot.bar_s_ri_ao_extra.empty()) {
+    if (cot.bar_s_ri_ao_extra.size() != n_ri_ao_sq) {
+      throw std::invalid_argument(
+          "MolecularF12UhfRiCotangents::bar_s_ri_ao_extra has unexpected size");
+    }
+    for (std::size_t coord = 0; coord < ncoord; ++coord) {
+      const double* ds = bundle.ri_one_e.overlap_derivative.data() + coord * n_ri_ao_sq;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < n_ri_ao_sq; ++k) acc += cot.bar_s_ri_ao_extra[k] * ds[k];
+      grad[coord] += acc;
+    }
+  }
 
   // Step 4: Shared CABS+ frame pullback (combining CABS column cotangents from alpha and beta).
   std::vector<double> bar_c_obs_a(n_obs_ao * n_mo_obs, 0.0);
@@ -1916,6 +1981,25 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
         }
       }
       grad[coord] += acc;
+    }
+  }
+
+  if (!cot.bar_c_obs_alpha_extra.empty()) {
+    if (cot.bar_c_obs_alpha_extra.size() != n_obs_ao * n_mo_obs) {
+      throw std::invalid_argument(
+          "MolecularF12UhfRiCotangents::bar_c_obs_alpha_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_obs_ao * n_mo_obs; ++k) {
+      bar_c_obs_a[k] += cot.bar_c_obs_alpha_extra[k];
+    }
+  }
+  if (!cot.bar_c_obs_beta_extra.empty()) {
+    if (cot.bar_c_obs_beta_extra.size() != n_obs_ao * n_mo_obs) {
+      throw std::invalid_argument(
+          "MolecularF12UhfRiCotangents::bar_c_obs_beta_extra has unexpected size");
+    }
+    for (std::size_t k = 0; k < n_obs_ao * n_mo_obs; ++k) {
+      bar_c_obs_b[k] += cot.bar_c_obs_beta_extra[k];
     }
   }
 
@@ -2082,11 +2166,17 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
   const auto bar_s_b_ao = mo_to_ao(bundle.uhf.mo_beta, bar_s_b_mo);
 
   const std::size_t n_obs_ao_sq = n_obs_ao * n_obs_ao;
+  const bool has_bar_s_obs_extra = !cot.bar_s_obs_ao_extra.empty();
+  if (has_bar_s_obs_extra && cot.bar_s_obs_ao_extra.size() != n_obs_ao_sq) {
+    throw std::invalid_argument(
+        "MolecularF12UhfRiCotangents::bar_s_obs_ao_extra has unexpected size");
+  }
   for (std::size_t coord = 0; coord < ncoord; ++coord) {
     const double* ds = bundle.uhf.one_e.overlap_derivative.data() + coord * n_obs_ao_sq;
     double acc = 0.0;
     for (std::size_t k = 0; k < n_obs_ao_sq; ++k) {
-      acc += (bar_s_a_ao[k] + bar_s_b_ao[k]) * ds[k];
+      const double extra = has_bar_s_obs_extra ? cot.bar_s_obs_ao_extra[k] : 0.0;
+      acc += (bar_s_a_ao[k] + bar_s_b_ao[k] + extra) * ds[k];
     }
     grad[coord] += acc;
   }
@@ -2118,6 +2208,26 @@ const PreparedMolecularUhfF12State& MolecularUhfF12ForceSession::state() const {
   return impl_->state;
 }
 std::size_t MolecularUhfF12ForceSession::ncoord() const noexcept { return impl_->ncoord; }
+std::size_t MolecularUhfF12ForceSession::n_ri_ao() const noexcept { return impl_->n_ri_ao; }
+std::size_t MolecularUhfF12ForceSession::n_cabs_ao() const noexcept { return impl_->n_cabs_ao; }
+const std::vector<double>& MolecularUhfF12ForceSession::c_ri_alpha() const {
+  return impl_->c_ri_alpha;
+}
+const std::vector<double>& MolecularUhfF12ForceSession::c_ri_beta() const {
+  return impl_->c_ri_beta;
+}
+const std::vector<double>& MolecularUhfF12ForceSession::s_ri() const {
+  return impl_->ri_one_e.overlap;
+}
+const std::vector<double>& MolecularUhfF12ForceSession::corr_coulomb_metric() const {
+  return impl_->df_coul_corr().metric;
+}
+const std::vector<double>& MolecularUhfF12ForceSession::corr_coulomb_metric_whitener() const {
+  return impl_->coul_metric_corr().inverse_square_root;
+}
+std::size_t MolecularUhfF12ForceSession::corr_coulomb_metric_rank() const noexcept {
+  return impl_->coul_metric_corr().effective_rank;
+}
 const std::vector<double>& MolecularUhfF12ForceSession::raw_coul_obs_alpha() const {
   return impl_->raw_coul_obs_alpha;
 }

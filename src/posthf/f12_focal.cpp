@@ -1176,8 +1176,22 @@ F12FocalResult execute_f12_focal_impl(const F12FocalRequest& request, bool use_c
     out.tplus_f12_occ_alpha = sres.provenance.tplus_f12_occ;
     out.tplus_triples_occ_alpha = sres.provenance.tplus_triples_occ;
     out.tplus_scale_factors_alpha = sres.provenance.tplus_orbital_scales;
+    out.tplus_mp2_occ_beta = sres.provenance.tplus_mp2_occ_beta;
+    out.tplus_f12_occ_beta = sres.provenance.tplus_f12_occ_beta;
+    out.tplus_triples_occ_beta = sres.provenance.tplus_triples_occ_beta;
+    out.tplus_scale_factors_beta = sres.provenance.tplus_orbital_scales_beta;
     out.contraction_work = sres.provenance.contraction_work;
     out.slot_continuity_states = sres.slot_continuity_states;
+    out.diagnostics.slot_stability_reports = sres.slot_stability_reports;
+    if (sres.provenance.is_open_shell_uhf) {
+      out.diagnostics.homo_energy = sres.primary_homo_energy;
+      out.diagnostics.lumo_energy = sres.primary_lumo_energy;
+      out.diagnostics.homo_alpha = sres.primary_homo_alpha;
+      out.diagnostics.homo_beta = sres.primary_homo_beta;
+      out.diagnostics.has_spin_resolved_homo = sres.primary_has_spin_resolved_homo;
+      out.diagnostics.s_squared = sres.primary_s_squared;
+      out.diagnostics.spin_contamination = sres.primary_spin_contamination;
+    }
     if (!out.slot_continuity_states.empty()) {
       const auto& pstate = out.slot_continuity_states.front();
       out.primary_n_occ = pstate.n_occ;
