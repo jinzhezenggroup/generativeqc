@@ -118,8 +118,8 @@ generativeqc_status admit_cuda_hessian_exact_jk(const CudaWb97mvJkOptions& optio
   // Exhaust the ordinary and certified routes before widening the unscreened census.
   if (status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && allow_wide_factored) {
     auto wide = options;
-    wide.max_source_groups = 1ULL << 22;
-    wide.max_groups = 1ULL << 22;
+    wide.max_source_groups = 1ULL << 24;
+    wide.max_groups = 1ULL << 24;
     wide.max_primitive_component_evaluations = 1ULL << 36;
     wide.max_projection_terms = 1ULL << 36;
     wide.max_reduction_terms = 1ULL << 37;
