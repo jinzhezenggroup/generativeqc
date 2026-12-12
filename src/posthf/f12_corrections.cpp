@@ -26,6 +26,7 @@
 #include "posthf/f12_linear_solver_utils.hpp"
 #include "response/resident_minres.hpp"
 #include "response/solve.hpp"
+#include "solver/dense_linear.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -132,49 +133,6 @@ void dispatch_corr_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n
       c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * acc;
     }
   }
-}
-
-bool solve_linear_system(std::vector<double> a, std::vector<double>& b, std::size_t n) {
-  for (std::size_t col = 0; col < n; ++col) {
-    std::size_t pivot = col;
-    double best = std::abs(a[col * n + col]);
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double cand = std::abs(a[row * n + col]);
-      if (cand > best) {
-        best = cand;
-        pivot = row;
-      }
-    }
-    if (!std::isfinite(best) || best < 1.0e-14) {
-      return false;
-    }
-    if (pivot != col) {
-      for (std::size_t j = col; j < n; ++j) {
-        std::swap(a[col * n + j], a[pivot * n + j]);
-      }
-      std::swap(b[col], b[pivot]);
-    }
-    const double diag = a[col * n + col];
-    for (std::size_t row = col + 1; row < n; ++row) {
-      const double factor = a[row * n + col] / diag;
-      a[row * n + col] = 0.0;
-      for (std::size_t j = col + 1; j < n; ++j) {
-        a[row * n + j] -= factor * a[col * n + j];
-      }
-      b[row] -= factor * b[col];
-    }
-  }
-  for (std::size_t row = n; row-- > 0;) {
-    double sum = b[row];
-    for (std::size_t j = row + 1; j < n; ++j) {
-      sum -= a[row * n + j] * b[j];
-    }
-    b[row] = sum / a[row * n + row];
-    if (!std::isfinite(b[row])) {
-      return false;
-    }
-  }
-  return true;
 }
 
 double vec_dot(std::span<const double> a, std::span<const double> b) {
@@ -502,7 +460,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
           bmat[m * dim + i] = -1.0;
         }
         rhs[m] = -1.0;
-        if (solve_linear_system(bmat, rhs, dim)) {
+        if (solver::solve_dense_linear_in_place(bmat, rhs, dim)) {
           std::fill(f_use.begin(), f_use.end(), 0.0);
           for (std::size_t i = 0; i < m; ++i) {
             for (std::size_t k = 0; k < nbf_sq; ++k) f_use[k] += rhs[i] * diis_f[i][k];
@@ -1564,7 +1522,7 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
           bmat[m * dim + i] = -1.0;
         }
         rhs[m] = -1.0;
-        if (solve_linear_system(bmat, rhs, dim)) {
+        if (solver::solve_dense_linear_in_place(bmat, rhs, dim)) {
           std::fill(fa_use.begin(), fa_use.end(), 0.0);
           std::fill(fb_use.begin(), fb_use.end(), 0.0);
           for (std::size_t i = 0; i < m; ++i) {

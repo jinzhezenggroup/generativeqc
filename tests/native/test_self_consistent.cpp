@@ -420,6 +420,42 @@ void verify_eligibility_cannot_override_scalar_failure() {
   }
 }
 
+void verify_dense_linear_in_place() {
+  using generativeqc::solver::solve_dense_linear_in_place;
+
+  // Pivoted 3x3 system where row swaps are required (leading diagonal entry is zero).
+  std::vector<double> rhs{1.0, 2.0, 3.0};
+  const std::vector<double> pivoted_mat{0.0, 2.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0};
+  require(solve_dense_linear_in_place(pivoted_mat, rhs, 3),
+          "solve_dense_linear_in_place failed on nonsingular pivoted system");
+  require(std::abs(rhs[0] - 2.0) < 1.0e-14 && std::abs(rhs[1] - (-2.0)) < 1.0e-14 &&
+              std::abs(rhs[2] - 5.0) < 1.0e-14,
+          "solve_dense_linear_in_place returned inaccurate pivoted solution");
+
+  // Pivot tolerance boundary: 5e-15 fails default 1e-14 threshold and preserves rhs,
+  // while passing an explicit 1e-15 threshold succeeds (matching DIIS linear response).
+  const std::vector<double> small_pivot{5.0e-15};
+  std::vector<double> small_rhs{1.0e-14};
+  require(!solve_dense_linear_in_place(small_pivot, small_rhs, 1) && small_rhs[0] == 1.0e-14,
+          "default pivot tolerance accepted sub-1e-14 pivot or mutated rhs on failure");
+  require(solve_dense_linear_in_place(small_pivot, small_rhs, 1, 1.0e-15) &&
+              std::abs(small_rhs[0] - 2.0) < 1.0e-12,
+          "explicit 1e-15 pivot tolerance rejected valid system");
+
+  // Singular, nonfinite, and mismatched-dimension systems fail closed and leave rhs untouched.
+  std::vector<double> untouched{7.0, 9.0};
+  require(!solve_dense_linear_in_place({1.0, 2.0, 2.0, 4.0}, untouched, 2) &&
+              untouched == std::vector<double>({7.0, 9.0}),
+          "singular system succeeded or mutated rhs");
+  require(!solve_dense_linear_in_place({std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0, 1.0},
+                                       untouched, 2) &&
+              untouched == std::vector<double>({7.0, 9.0}),
+          "nonfinite system succeeded or mutated rhs");
+  require(!solve_dense_linear_in_place({1.0, 0.0, 0.0}, untouched, 2) &&
+              untouched == std::vector<double>({7.0, 9.0}),
+          "mismatched matrix size succeeded or mutated rhs");
+}
+
 }  // namespace
 
 int main() {
@@ -437,6 +473,7 @@ int main() {
     verify_method_neutral_diis();
     verify_three_history_diis_gram_symmetry();
     verify_diis_shape_rejection_preserves_history();
+    verify_dense_linear_in_place();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;
