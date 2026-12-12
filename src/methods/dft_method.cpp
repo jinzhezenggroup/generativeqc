@@ -4177,101 +4177,22 @@ class KsPreparedBatch final : public PreparedBatch,
     std::vector<bool> ready(size(), false);
 #if GENERATIVEQC_HAS_CUDA
     std::vector<bool> moved_batch_seed(size(), false);
+    std::vector<KsFrontierState> frontier(size());
 #endif
     std::vector<std::optional<std::vector<double>>> preliminary_seeds(size());
     std::vector<scf::initial_guess::PreliminaryDiagnostic> preliminary_diagnostics(size());
-#if GENERATIVEQC_HAS_CUDA
-    std::vector<KsFrontierState> frontier(size());
-#endif
     std::vector<bool> preliminary_requested(size(), false);
     // Allocate source-geometry metadata before launching any item. The success
     // path can then publish its last-good identity without a coordinate copy.
     std::vector<scf::HfWarmState> candidates(size());
-    for (std::size_t i = 0; i < size(); ++i) {
-      auto& result = results[i];
-      try {
-        auto target = geometry::bind_batch_item(systems_[i], coordinates, i, result, backend_, i);
-        auto& item = items_[i];
-        // Public CPU and CUDA forces cannot retry through a separate Python
-        // controller. Refuse an unqualified slot before rebuilding its owner
-        // or launching SCF; admit neighbors independently and leave the last
-        // good state available for replay.
-        if (wants_forces(i) && !(item.prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
-          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                            "native DFT analytic forces are unqualified for this prepared context");
-        candidates[i].coordinates = geometry::coordinates(target);
-        if (!item.plan || geometry::coordinates(item.plan->system()) != candidates[i].coordinates) {
-          // Preserve the last GOOD seed before freeing its device owner. This
-          // explicit rebuild download is never part of routine SCF iterations.
-          materialize_warm(i);
+    prepare_batch_item_owners(coordinates, compute_forces, selected_forces, results, candidates,
+                              ready, preliminary_seeds, preliminary_diagnostics,
+                              preliminary_requested
 #if GENERATIVEQC_HAS_CUDA
-          if (auto* cuda = item.plan ? item.plan->cuda_plan() : nullptr) {
-            // A resident seed belongs to a successful solve in this batch.
-            // Imported checkpoints and failed geometry rebuilds have no such lease.
-            moved_batch_seed[i] = item.resident_warm && item.warm &&
-                                  item.warm->coordinates != candidates[i].coordinates;
-            add_transfers(item.retired_transfers, cuda->transfers());
-          }
+                              ,
+                              moved_batch_seed
 #endif
-          item.plan.reset();
-          item.resident_warm = false;
-          item.plan = make_plan(target, item.stationary_device_allowance,
-                                item.density_fitted_range_exchange);
-          item.density_fitted_range_exchange = item.plan->density_fitted_range_exchange();
-        }
-        result.warm_start_used = warm_enabled_ && item.warm.has_value();
-#if GENERATIVEQC_HAS_CUDA
-        if (item.plan->cuda_plan() && item.plan->initial_guess_policy()) {
-          auto& diagnostic = preliminary_diagnostics[i];
-          preliminary_requested[i] = true;
-          diagnostic.requested_kind =
-              static_cast<std::uint32_t>(item.plan->initial_guess_policy()->kind);
-          diagnostic.target_attempts = 1;
-          if (result.warm_start_used) {
-            diagnostic.outcome = scf::initial_guess::PreliminaryOutcome::ExplicitDensity;
-          } else {
-            preliminary_seeds[i] = item.plan->prepare_cold_initial_guess(diagnostic);
-          }
-        }
-#endif
-        ready[i] = true;
-      } catch (...) {
-        items_[i].failure = std::current_exception();
-        result.status = item_exception_status();
-        result.detail = item_exception_detail();
-      }
-    }
-
-    const auto finish = [&](std::size_t i, scf::ScfResult native) {
-      auto& result = results[i];
-      auto& observed = target_coulomb_exchange_work[i];
-      observed.add(native.dft_diagnostic.coulomb_exchange_work);
-      native.dft_diagnostic.coulomb_exchange_work = observed;
-      if (execution_plan_.range_exchange)
-        native.dft_diagnostic.range_exchange_route = items_[i].density_fitted_range_exchange
-                                                         ? dft::RangeExchangeRoute::Fitted
-                                                         : dft::RangeExchangeRoute::Exact;
-      if (preliminary_requested[i] && !native.preliminary_guess.requested_kind)
-        native.preliminary_guess = preliminary_diagnostics[i];
-      result.calculation =
-          adapt_result(std::move(native), backend_, items_[i].plan->compact_range_df_eligible());
-      if (wants_forces(i) && result.calculation.convergence.converged)
-        items_[i].plan->add_prepared_native_forces(result.calculation);
-      items_[i].plan->apply_dispersion(result.calculation);
-      const auto& calculation = result.calculation;
-      result.status = calculation.convergence.converged ? GENERATIVEQC_STATUS_SUCCESS
-                                                        : GENERATIVEQC_STATUS_NOT_CONVERGED;
-      if (calculation.convergence.converged && warm_enabled_ && warm_updates_) {
-        items_[i].plan->publish_cosx_warm_density();
-        auto& state = candidates[i];
-        state.energy = calculation.energy;
-        state.energy_change = calculation.convergence.energy_change;
-        state.density_rms = calculation.convergence.residual_rms;
-        state.iterations = calculation.convergence.iterations;
-        items_[i].warm = std::move(state);
-        items_[i].resident_warm = true;
-      }
-    };
+    );
 
 #if GENERATIVEQC_HAS_CUDA
     // Closed-shell frontier stability (#3606). The probe runs after the
@@ -4282,167 +4203,13 @@ class KsPreparedBatch final : public PreparedBatch,
     const KsFrontierPolicy frontier_policy;
     const char* frontier_switch = std::getenv("GENERATIVEQC_CUDA_KS_FRONTIER_PROBE");
     const bool frontier_enabled = !(frontier_switch && std::strcmp(frontier_switch, "0") == 0);
-    const auto frontier_publish = [&](std::size_t i) {
-      auto& state = frontier[i];
-      auto& diagnostic = results[i].calculation.ks_diagnostic;
-      if (!diagnostic || !diagnostic->execution_selection) return;
-      auto& selection = *diagnostic->execution_selection;
-      selection.frontier_probe_energies = state.probe_energies;
-      selection.frontier_restarts = state.restarts;
-      selection.frontier_discarded_iterations = state.discarded_iterations;
-      selection.frontier_discarded_fock_builds = state.discarded_fock_builds;
-      selection.frontier_outcome = state.outcome;
-    };
-    // Returns true when a downhill restart has begun on the same owner.
-    const auto frontier_followup = [&](std::size_t i, auto& cuda) -> bool {
-      if (!frontier_enabled) return false;
-      auto& state = frontier[i];
-      auto& result = results[i];
-      const bool restarted = state.restarts != 0;
-      const auto number = [](double value) {
-        char text[32]{};
-        std::snprintf(text, sizeof(text), "%.10g", value);
-        return std::string(text);
-      };
-      const auto note = [&](const std::string& text) {
-        if (!state.record.empty()) state.record += "; ";
-        state.record += text;
-      };
-      const auto discard = [&] {
-        state.discarded_iterations += result.calculation.convergence.iterations;
-        state.discarded_fock_builds += result.calculation.fock_builds;
-      };
-      const auto restart_next = [&]() -> bool {
-        if (state.seeds.empty() || state.restarts >= frontier_policy.max_restarts) return false;
-        state.active_seed = std::move(state.seeds.front());
-        state.seeds.pop_front();
-        ++state.restarts;
-        // finish() moved this geometry's warm candidate into the discarded
-        // state's warm record. Return it so only the accepted state publishes.
-        if (warm_enabled_ && warm_updates_ && items_[i].warm) {
-          candidates[i] = std::move(*items_[i].warm);
-          items_[i].warm.reset();
-          items_[i].resident_warm = false;
-        }
-        result.target_fock_work->begin_attempt();
-        cuda.begin(&state.active_seed, false, dft::CudaKsSeedOrigin::External);
-        return true;
-      };
-      // Never publish the saddle, its warm seed or its final-state leases.
-      const auto invalidate_and_fail = [&](generativeqc_status status, const std::string& why,
-                                           const std::string& message) {
-        note(why);
-        state.seeds.clear();
-        state.terminal_failure = true;
-        cuda.invalidate_final_state();
-        cuda.clear_warm_start();
-        items_[i].warm.reset();
-        items_[i].resident_warm = false;
-        result.calculation.convergence.converged = false;
-        frontier_publish(i);
-        return MethodError(status, message);
-      };
-      const auto failure = [&](const std::string& why) {
-        return invalidate_and_fail(
-            GENERATIVEQC_STATUS_NUMERICAL_FAILURE, why,
-            "converged closed-shell KS state is an internal saddle along its "
-            "HOMO->LUMO rotation and no lower stable state was reached (" +
-                state.record + (state.record.empty() ? "" : "; ") + why + ")");
-      };
-      if (result.status != GENERATIVEQC_STATUS_SUCCESS ||
-          !result.calculation.convergence.converged) {
-        if (!restarted) return false;
-        note("restart " + std::to_string(state.restarts) + " did not converge");
-        discard();
-        if (restart_next()) return true;
-        throw failure("no further downhill seed");
-      }
-      dft::CudaKsFinalStateToken token;
-      dft::CudaKsFrontierRotationProbe probe;
-      std::string detail;
-      const auto token_status = cuda.final_state_token(token, detail);
-      if (token_status != GENERATIVEQC_STATUS_SUCCESS) {
-        if (token_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !restarted) {
-          // Owners outside the probe domain keep the incumbent unchecked state.
-          state.outcome = 3;
-          frontier_publish(i);
-          return false;
-        }
-        if (restarted) throw failure("restarted state could not be probed: " + detail);
-        throw invalidate_and_fail(token_status, "final state token unavailable: " + detail,
-                                  "CUDA KS frontier stability probe failed to obtain final-state "
-                                  "token: " +
-                                      detail);
-      }
-      const auto probe_status =
-          cuda.probe_frontier_rotation(token, {frontier_policy.probe_angle}, probe, detail);
-      if (probe_status != GENERATIVEQC_STATUS_SUCCESS) {
-        if (probe_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !restarted) {
-          // Owners outside the probe domain keep the incumbent unchecked state.
-          state.outcome = 3;
-          frontier_publish(i);
-          return false;
-        }
-        if (restarted) throw failure("restarted state could not be probed: " + detail);
-        throw invalidate_and_fail(probe_status, "frontier probe failed: " + detail,
-                                  "CUDA KS frontier stability probe failed: " + detail);
-      }
-      if (probe.energy_changes.empty()) {
-        if (restarted) throw failure("restarted state probe returned no energy change");
-        throw invalidate_and_fail(GENERATIVEQC_STATUS_INTERNAL_ERROR,
-                                  "frontier probe returned no energy change",
-                                  "CUDA KS frontier stability probe returned no energy change");
-      }
-      ++state.probe_energies;
-      const auto energy = probe.reference_energy;
-      const auto change = probe.energy_changes.front();
-      const auto verdict =
-          classify_frontier_state(energy, change, state.ceiling, frontier_policy.threshold);
-      if (verdict == KsFrontierVerdict::Accept) {
-        state.outcome = restarted ? 2 : 1;
-        if (restarted) {
-          note("accepted stable E=" + number(energy));
-          result.detail = state.record;
-        }
-        frontier_publish(i);
-        return false;
-      }
-      if (verdict == KsFrontierVerdict::Retry) {
-        note("restart " + std::to_string(state.restarts) + " reached E=" + number(energy));
-        discard();
-        if (restart_next()) return true;
-        throw failure("no further downhill seed");
-      }
-      // A strictly lower internal saddle: record the ceiling before any fallible
-      // line-search or seed-export work so no later recovery can publish a higher state.
-      state.ceiling = std::min(state.ceiling, energy);
-      note("E=" + number(energy) + " dE(" + number(frontier_policy.probe_angle) +
-           ")=" + number(change) + " gap=" + number(probe.homo_lumo_gap));
-      dft::CudaKsFrontierRotationProbe search;
-      const std::vector<double> angles(frontier_policy.search_angles.begin(),
-                                       frontier_policy.search_angles.end());
-      if (cuda.probe_frontier_rotation(token, angles, search, detail) !=
-          GENERATIVEQC_STATUS_SUCCESS)
-        throw failure("line search failed: " + detail);
-      state.probe_energies += search.angles.size();
-      search.angles.push_back(frontier_policy.probe_angle);
-      search.energy_changes.push_back(change);
-      const auto ranked =
-          rank_frontier_angles(search.angles, search.energy_changes, frontier_policy.threshold,
-                               frontier_policy.seeds_per_search);
-      state.seeds.clear();
-      for (const auto angle : ranked) {
-        std::vector<double> seed;
-        if (cuda.frontier_rotated_density(token, angle, seed, detail) !=
-            GENERATIVEQC_STATUS_SUCCESS)
-          throw failure("rotated seed export failed: " + detail);
-        state.seeds.push_back(std::move(seed));
-      }
-      discard();
-      if (restart_next()) return true;
-      throw failure("no downhill seed");
-    };
 #endif
+
+    const auto finish = [&](std::size_t i, scf::ScfResult native) {
+      finalize_batch_item_result(i, std::move(native), wants_forces(i),
+                                 target_coulomb_exchange_work[i], preliminary_requested[i],
+                                 preliminary_diagnostics[i], candidates[i], results[i]);
+    };
 
     // A rejected/nonconverged warm solve gets one cold retry. CUDA retries
     // retain the same per-item scheduler; a failed neighbor never halts it.
@@ -4564,7 +4331,9 @@ class KsPreparedBatch final : public PreparedBatch,
             finish(i, cuda->result(false));
             results[i].detail = cuda->failure_detail();
             results[i].target_fock_work->finish_attempt(cuda->completed_fock_builds());
-            if (frontier_followup(i, *cuda)) running[i] = true;
+            if (run_cuda_frontier_followup(i, *cuda, frontier_enabled, frontier_policy, frontier[i],
+                                           candidates[i], results[i]))
+              running[i] = true;
           } catch (...) {
             target_coulomb_exchange_work[i].complete = false;
             if (results[i].calculation.ks_diagnostic)
@@ -4595,6 +4364,278 @@ class KsPreparedBatch final : public PreparedBatch,
     }
     return std::move(result.calculation);
   }
+
+  /** Bind per-item coordinates, materialize/rebuild moved owners, and prepare cold seeds. */
+  void prepare_batch_item_owners(
+      const Coordinates& coordinates, bool compute_forces,
+      std::span<const std::uint8_t> selected_forces, std::vector<BatchItemResult>& results,
+      std::vector<scf::HfWarmState>& candidates, std::vector<bool>& ready,
+      std::vector<std::optional<std::vector<double>>>& preliminary_seeds,
+      std::vector<scf::initial_guess::PreliminaryDiagnostic>& preliminary_diagnostics,
+      std::vector<bool>& preliminary_requested
+#if GENERATIVEQC_HAS_CUDA
+      ,
+      std::vector<bool>& moved_batch_seed
+#endif
+  ) {
+    const auto wants_forces = [&](std::size_t index) {
+      return selected_forces.empty() ? compute_forces : selected_forces[index] != 0;
+    };
+    for (std::size_t i = 0; i < size(); ++i) {
+      auto& result = results[i];
+      try {
+        auto target = geometry::bind_batch_item(systems_[i], coordinates, i, result, backend_, i);
+        auto& item = items_[i];
+        // Public CPU and CUDA forces cannot retry through a separate Python
+        // controller. Refuse an unqualified slot before rebuilding its owner
+        // or launching SCF; admit neighbors independently and leave the last
+        // good state available for replay.
+        if (wants_forces(i) && !(item.prepared_properties & GENERATIVEQC_PROPERTY_FORCES))
+          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                            "native DFT analytic forces are unqualified for this prepared context");
+        candidates[i].coordinates = geometry::coordinates(target);
+        if (!item.plan || geometry::coordinates(item.plan->system()) != candidates[i].coordinates) {
+          // Preserve the last GOOD seed before freeing its device owner. This
+          // explicit rebuild download is never part of routine SCF iterations.
+          materialize_warm(i);
+#if GENERATIVEQC_HAS_CUDA
+          if (auto* cuda = item.plan ? item.plan->cuda_plan() : nullptr) {
+            // A resident seed belongs to a successful solve in this batch.
+            // Imported checkpoints and failed geometry rebuilds have no such lease.
+            moved_batch_seed[i] = item.resident_warm && item.warm &&
+                                  item.warm->coordinates != candidates[i].coordinates;
+            add_transfers(item.retired_transfers, cuda->transfers());
+          }
+#endif
+          item.plan.reset();
+          item.resident_warm = false;
+          item.plan = make_plan(target, item.stationary_device_allowance,
+                                item.density_fitted_range_exchange);
+          item.density_fitted_range_exchange = item.plan->density_fitted_range_exchange();
+        }
+        result.warm_start_used = warm_enabled_ && item.warm.has_value();
+#if GENERATIVEQC_HAS_CUDA
+        if (item.plan->cuda_plan() && item.plan->initial_guess_policy()) {
+          auto& diagnostic = preliminary_diagnostics[i];
+          preliminary_requested[i] = true;
+          diagnostic.requested_kind =
+              static_cast<std::uint32_t>(item.plan->initial_guess_policy()->kind);
+          diagnostic.target_attempts = 1;
+          if (result.warm_start_used) {
+            diagnostic.outcome = scf::initial_guess::PreliminaryOutcome::ExplicitDensity;
+          } else {
+            preliminary_seeds[i] = item.plan->prepare_cold_initial_guess(diagnostic);
+          }
+        }
+#else
+        (void)preliminary_seeds;
+        (void)preliminary_diagnostics;
+        (void)preliminary_requested;
+#endif
+        ready[i] = true;
+      } catch (...) {
+        items_[i].failure = std::current_exception();
+        result.status = item_exception_status();
+        result.detail = item_exception_detail();
+      }
+    }
+  }
+
+  /** Adapt one completed SCF result, attach prepared forces/dispersion, and publish warm state. */
+  void finalize_batch_item_result(
+      std::size_t i, scf::ScfResult native, bool item_wants_forces,
+      scf::CoulombExchangeWork& observed, bool item_preliminary_requested,
+      const scf::initial_guess::PreliminaryDiagnostic& item_preliminary_diagnostic,
+      scf::HfWarmState& candidate, BatchItemResult& result) {
+    observed.add(native.dft_diagnostic.coulomb_exchange_work);
+    native.dft_diagnostic.coulomb_exchange_work = observed;
+    if (execution_plan_.range_exchange)
+      native.dft_diagnostic.range_exchange_route = items_[i].density_fitted_range_exchange
+                                                       ? dft::RangeExchangeRoute::Fitted
+                                                       : dft::RangeExchangeRoute::Exact;
+    if (item_preliminary_requested && !native.preliminary_guess.requested_kind)
+      native.preliminary_guess = item_preliminary_diagnostic;
+    result.calculation =
+        adapt_result(std::move(native), backend_, items_[i].plan->compact_range_df_eligible());
+    if (item_wants_forces && result.calculation.convergence.converged)
+      items_[i].plan->add_prepared_native_forces(result.calculation);
+    items_[i].plan->apply_dispersion(result.calculation);
+    const auto& calculation = result.calculation;
+    result.status = calculation.convergence.converged ? GENERATIVEQC_STATUS_SUCCESS
+                                                      : GENERATIVEQC_STATUS_NOT_CONVERGED;
+    if (calculation.convergence.converged && warm_enabled_ && warm_updates_) {
+      items_[i].plan->publish_cosx_warm_density();
+      auto& state = candidate;
+      state.energy = calculation.energy;
+      state.energy_change = calculation.convergence.energy_change;
+      state.density_rms = calculation.convergence.residual_rms;
+      state.iterations = calculation.convergence.iterations;
+      items_[i].warm = std::move(state);
+      items_[i].resident_warm = true;
+    }
+  }
+
+#if GENERATIVEQC_HAS_CUDA
+  static void publish_cuda_frontier_state(const KsFrontierState& state,
+                                          BatchItemResult& result) noexcept {
+    auto& diagnostic = result.calculation.ks_diagnostic;
+    if (!diagnostic || !diagnostic->execution_selection) return;
+    auto& selection = *diagnostic->execution_selection;
+    selection.frontier_probe_energies = state.probe_energies;
+    selection.frontier_restarts = state.restarts;
+    selection.frontier_discarded_iterations = state.discarded_iterations;
+    selection.frontier_discarded_fock_builds = state.discarded_fock_builds;
+    selection.frontier_outcome = state.outcome;
+  }
+
+  /** Run closed-shell HOMO->LUMO frontier stability follow-up on a converged CUDA KS slot.
+   * Returns true when a downhill restart has begun on the same owner. */
+  template <class CudaPlan>
+  bool run_cuda_frontier_followup(std::size_t i, CudaPlan& cuda, bool frontier_enabled,
+                                  const KsFrontierPolicy& frontier_policy, KsFrontierState& state,
+                                  scf::HfWarmState& candidate, BatchItemResult& result) {
+    if (!frontier_enabled) return false;
+    const bool restarted = state.restarts != 0;
+    const auto number = [](double value) {
+      char text[32]{};
+      std::snprintf(text, sizeof(text), "%.10g", value);
+      return std::string(text);
+    };
+    const auto note = [&](const std::string& text) {
+      if (!state.record.empty()) state.record += "; ";
+      state.record += text;
+    };
+    const auto discard = [&] {
+      state.discarded_iterations += result.calculation.convergence.iterations;
+      state.discarded_fock_builds += result.calculation.fock_builds;
+    };
+    const auto restart_next = [&]() -> bool {
+      if (state.seeds.empty() || state.restarts >= frontier_policy.max_restarts) return false;
+      state.active_seed = std::move(state.seeds.front());
+      state.seeds.pop_front();
+      ++state.restarts;
+      // finalize_batch_item_result() moved this geometry's warm candidate into
+      // the discarded state's warm record. Return it so only the accepted state publishes.
+      if (warm_enabled_ && warm_updates_ && items_[i].warm) {
+        candidate = std::move(*items_[i].warm);
+        items_[i].warm.reset();
+        items_[i].resident_warm = false;
+      }
+      result.target_fock_work->begin_attempt();
+      cuda.begin(&state.active_seed, false, dft::CudaKsSeedOrigin::External);
+      return true;
+    };
+    // Never publish the saddle, its warm seed or its final-state leases.
+    const auto invalidate_and_fail = [&](generativeqc_status status, const std::string& why,
+                                         const std::string& message) {
+      note(why);
+      state.seeds.clear();
+      state.terminal_failure = true;
+      cuda.invalidate_final_state();
+      cuda.clear_warm_start();
+      items_[i].warm.reset();
+      items_[i].resident_warm = false;
+      result.calculation.convergence.converged = false;
+      publish_cuda_frontier_state(state, result);
+      return MethodError(status, message);
+    };
+    const auto failure = [&](const std::string& why) {
+      return invalidate_and_fail(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, why,
+                                 "converged closed-shell KS state is an internal saddle along its "
+                                 "HOMO->LUMO rotation and no lower stable state was reached (" +
+                                     state.record + (state.record.empty() ? "" : "; ") + why + ")");
+    };
+    if (result.status != GENERATIVEQC_STATUS_SUCCESS || !result.calculation.convergence.converged) {
+      if (!restarted) return false;
+      note("restart " + std::to_string(state.restarts) + " did not converge");
+      discard();
+      if (restart_next()) return true;
+      throw failure("no further downhill seed");
+    }
+    dft::CudaKsFinalStateToken token;
+    dft::CudaKsFrontierRotationProbe probe;
+    std::string detail;
+    const auto token_status = cuda.final_state_token(token, detail);
+    if (token_status != GENERATIVEQC_STATUS_SUCCESS) {
+      if (token_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !restarted) {
+        // Owners outside the probe domain keep the incumbent unchecked state.
+        state.outcome = 3;
+        publish_cuda_frontier_state(state, result);
+        return false;
+      }
+      if (restarted) throw failure("restarted state could not be probed: " + detail);
+      throw invalidate_and_fail(token_status, "final state token unavailable: " + detail,
+                                "CUDA KS frontier stability probe failed to obtain final-state "
+                                "token: " +
+                                    detail);
+    }
+    const auto probe_status =
+        cuda.probe_frontier_rotation(token, {frontier_policy.probe_angle}, probe, detail);
+    if (probe_status != GENERATIVEQC_STATUS_SUCCESS) {
+      if (probe_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !restarted) {
+        // Owners outside the probe domain keep the incumbent unchecked state.
+        state.outcome = 3;
+        publish_cuda_frontier_state(state, result);
+        return false;
+      }
+      if (restarted) throw failure("restarted state could not be probed: " + detail);
+      throw invalidate_and_fail(probe_status, "frontier probe failed: " + detail,
+                                "CUDA KS frontier stability probe failed: " + detail);
+    }
+    if (probe.energy_changes.empty()) {
+      if (restarted) throw failure("restarted state probe returned no energy change");
+      throw invalidate_and_fail(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                                "frontier probe returned no energy change",
+                                "CUDA KS frontier stability probe returned no energy change");
+    }
+    ++state.probe_energies;
+    const auto energy = probe.reference_energy;
+    const auto change = probe.energy_changes.front();
+    const auto verdict =
+        classify_frontier_state(energy, change, state.ceiling, frontier_policy.threshold);
+    if (verdict == KsFrontierVerdict::Accept) {
+      state.outcome = restarted ? 2 : 1;
+      if (restarted) {
+        note("accepted stable E=" + number(energy));
+        result.detail = state.record;
+      }
+      publish_cuda_frontier_state(state, result);
+      return false;
+    }
+    if (verdict == KsFrontierVerdict::Retry) {
+      note("restart " + std::to_string(state.restarts) + " reached E=" + number(energy));
+      discard();
+      if (restart_next()) return true;
+      throw failure("no further downhill seed");
+    }
+    // A strictly lower internal saddle: record the ceiling before any fallible
+    // line-search or seed-export work so no later recovery can publish a higher state.
+    state.ceiling = std::min(state.ceiling, energy);
+    note("E=" + number(energy) + " dE(" + number(frontier_policy.probe_angle) +
+         ")=" + number(change) + " gap=" + number(probe.homo_lumo_gap));
+    dft::CudaKsFrontierRotationProbe search;
+    const std::vector<double> angles(frontier_policy.search_angles.begin(),
+                                     frontier_policy.search_angles.end());
+    if (cuda.probe_frontier_rotation(token, angles, search, detail) != GENERATIVEQC_STATUS_SUCCESS)
+      throw failure("line search failed: " + detail);
+    state.probe_energies += search.angles.size();
+    search.angles.push_back(frontier_policy.probe_angle);
+    search.energy_changes.push_back(change);
+    const auto ranked =
+        rank_frontier_angles(search.angles, search.energy_changes, frontier_policy.threshold,
+                             frontier_policy.seeds_per_search);
+    state.seeds.clear();
+    for (const auto angle : ranked) {
+      std::vector<double> seed;
+      if (cuda.frontier_rotated_density(token, angle, seed, detail) != GENERATIVEQC_STATUS_SUCCESS)
+        throw failure("rotated seed export failed: " + detail);
+      state.seeds.push_back(std::move(seed));
+    }
+    discard();
+    if (restart_next()) return true;
+    throw failure("no downhill seed");
+  }
+#endif
 
   /** Borrow the sole scientific port; the facade never replaces this geometry. */
   KsSingleOwnerPort& single_owner() const { return *items_.at(0).plan; }
