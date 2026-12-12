@@ -35,7 +35,7 @@ from ._result_translation import (
     correlation_result_from_diagnostic,
 )
 from .basis import BasisSet
-from .calculator import Calculator
+from .calculator import Calculator, _validate_frozen_core
 from .ecp import resolve_ecp
 from .elements import checked_integer, electron_state
 from .initial_guess import decode_initial_guess_diagnostic
@@ -336,6 +336,8 @@ def _execute_native_cbs(
 ) -> CBSResult:
     """Run one admitted native transaction using the requested backend."""
     unrestricted = multiplicity != 1
+    if workflow._frozen_core and not unrestricted:
+        raise NotImplementedError("closed-shell CBS frozen-core is not implemented")
     calculators = []
     fitted_correction = None
     for group in schedule:
@@ -608,7 +610,7 @@ def _execute_native_cbs(
             "hf_extrapolation": workflow.hf_extrapolation,
             "hf_exponent": workflow.hf_exponent,
             "correlation_exponent": workflow.correlation_exponent,
-            "frozen_core": 0,
+            "frozen_core": workflow._frozen_core,
             "ecp_core_electrons": tuple(
                 workflow.mp2_bases[0]
                 .basis.by_element[atom.atomic_number]
@@ -769,6 +771,7 @@ class CCSDTCBSCalculator:
             "ccsd_denominator_threshold",
             "ccsd_damping",
             "ccsd_level_shift",
+            "ccsd_frozen_core",
             "max_iterations",
             "energy_tolerance",
             "density_tolerance",
@@ -787,6 +790,7 @@ class CCSDTCBSCalculator:
                 "CBS native execution does not accept an external ResourceBudget; "
                 "use correlation_memory_budget_bytes for per-group correlation storage"
             )
+        self._frozen_core = _validate_frozen_core(options.get("ccsd_frozen_core", 0))
         self.device = device
         self.device_id = device_id
         self.correlation_exponent = float(correlation_exponent)

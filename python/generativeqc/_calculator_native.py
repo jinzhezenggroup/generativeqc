@@ -190,6 +190,8 @@ class _CalculatorNativeMixin:
             descriptor.ccsd_damping = self._ccsd_damping
             descriptor.ccsd_level_shift = self._ccsd_level_shift
             descriptor.ccsd_frozen_core = self._ccsd_frozen_core
+        elif self._method == _native.METHOD_UMP2:
+            descriptor.ccsd_frozen_core = self._ccsd_frozen_core
         from .initial_guess import (
             _uses_native_automatic_cpu,
             initial_guess_for_systems,
@@ -593,6 +595,11 @@ class _CalculatorNativeMixin:
                     {
                         "correlation_memory_budget_bytes": self._correlation_memory_budget_bytes,
                         "mp2_denominator_threshold": self._mp2_denominator_threshold,
+                        **(
+                            {"ccsd_frozen_core": self._ccsd_frozen_core}
+                            if self._method == _native.METHOD_UMP2
+                            else {}
+                        ),
                     }
                     if self._method in {_native.METHOD_MP2, _native.METHOD_UMP2}
                     else {}

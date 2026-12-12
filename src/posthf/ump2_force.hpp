@@ -18,5 +18,5 @@ ConventionalForceResult unrestricted_force_cpu(
     double denominator_threshold, bool cuda = false, int device = 0,
     const posthf::DensityFittedInteractionSource* fitted = nullptr,
     const integrals::ElectronInteractionSource* independent_reference = nullptr,
-    const integrals::CorrelationIntegralBackend& backend = {});
+    const integrals::CorrelationIntegralBackend& backend = {}, std::size_t frozen_core = 0);
 }  // namespace generativeqc::mp2
