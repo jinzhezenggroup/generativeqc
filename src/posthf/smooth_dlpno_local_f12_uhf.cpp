@@ -1641,9 +1641,10 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
             checked_mul(n_aux,
                         checked_add(checked_add(checked_mul(oa, va), checked_mul(ob, vb)),
                                     checked_add(checked_mul(va, va), checked_mul(vb, vb))))));
-    // Retained dense MP2 arrays: g + g_loc + s_ord + t2_mp2_ord (+ F12 c/v/c_eff/s_f12/t2_f12
-    // only when f12_active).
-    est_elems = checked_add(est_elems, checked_add(g_int_elems, checked_mul(3, doubles_est)));
+    // Retained dense MP2 arrays: g + g_loc + s_pao_ord + t2_seed + s_ord + t2_mp2_ord
+    // (5 doubles-sized sets remain live simultaneously through MP2 and Lambda GMRES; F12 adds
+    // c/v/c_eff/s_f12/t2_f12 only when f12_active).
+    est_elems = checked_add(est_elems, checked_add(g_int_elems, checked_mul(5, doubles_est)));
     if (f12_active) {
       est_elems = checked_add(est_elems, checked_mul(5, doubles_est));
     }

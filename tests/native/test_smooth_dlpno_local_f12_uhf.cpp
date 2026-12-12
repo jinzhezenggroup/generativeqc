@@ -24,6 +24,8 @@
 
 #if GENERATIVEQC_HAS_CUDA
 #include <cuda_runtime_api.h>
+
+#include "posthf/f12_ccsd_cuda_kernels.hpp"
 #endif
 
 namespace {
@@ -780,10 +782,14 @@ void test_cuda_uhf_pair_local_f12() {
   require(r_gpu.cc_backend_name == "cuda" && r_gpu.cuda_peak_device_bytes > 0,
           "Expected CUDA CC backend and positive peak device bytes");
 
-  // Independent device-memory lower bound: verify cuda_peak_device_bytes covers permanent DF/MO
-  // integrals, amplitudes, retained tau buffers (n_aux > 0), and mixed-spin triples slabs +
-  // reverse accumulators (not merely a tautological self-reference).
+  // Independent device-memory lower bound: subtract the fixed cuBLAS optional workspace allowance
+  // before checking live NH2 buffers, and verify on a moderately virtual-rich UccsdIntegralsView
+  // that omitting either retained tau buffers or mixed-spin triples slabs would fail the bound.
   {
+    // Fixed overhead = CudaContractionContext::kOptionalWorkspaceBytes (4 MiB) + sizeof(int).
+    constexpr std::size_t kFixedOverheadBytes = (4ULL << 20) + sizeof(int);
+    require(r_gpu.cuda_peak_device_bytes > kFixedOverheadBytes,
+            "CUDA device preflight must exceed fixed cuBLAS workspace overhead");
     const std::size_t oa = r_gpu.n_occ_alpha_full - r_gpu.n_frozen_core;
     const std::size_t ob = r_gpu.n_occ_beta_full - r_gpu.n_frozen_core;
     const std::size_t va = r_gpu.n_obs_ao - r_gpu.n_occ_alpha_full;
@@ -798,8 +804,76 @@ void test_cuda_uhf_pair_local_f12() {
     const std::size_t indep_floor_bytes =
         (2 * df_factors + 2 * amps + doubles + 2 * vmax * vmax * vmax + mixed_slabs_rev) *
         sizeof(double);
-    require(r_gpu.cuda_peak_device_bytes >= indep_floor_bytes,
-            "CUDA device preflight must exceed independent triples+tau+reverse live-buffer floor");
+    require(r_gpu.cuda_peak_device_bytes - kFixedOverheadBytes >= indep_floor_bytes,
+            "CUDA device preflight (net of fixed workspace) must exceed live NH2 buffer floor");
+
+    // Sensitivity check with V >> O (oa=4, ob=3, va=12, vb=13, n_aux=32) so mixed-spin triples
+    // slabs strictly dominate the 4*amp reverse CC differential.
+    const std::size_t soa = 4, sob = 3, sva = 12, svb = 13, snaux = 32;
+    std::vector<double> foo_a(soa * soa, 0.0), fov_a(soa * sva, 0.0), fvv_a(sva * sva, 0.0);
+    std::vector<double> foo_b(sob * sob, 0.0), fov_b(sob * svb, 0.0), fvv_b(svb * svb, 0.0);
+    std::vector<double> goooo_aa(soa * soa * soa * soa, 0.0), goooo_bb(sob * sob * sob * sob, 0.0),
+        goooo_ab(soa * sob * soa * sob, 0.0);
+    std::vector<double> gooov_aa(soa * soa * soa * sva, 0.0), gooov_bb(sob * sob * sob * svb, 0.0),
+        gooov_ab(soa * sob * soa * svb, 0.0), gooov_ba(sob * soa * sob * sva, 0.0);
+    std::vector<double> goovv_aa(soa * soa * sva * sva, 0.0), goovv_bb(sob * sob * svb * svb, 0.0),
+        goovv_ab(soa * sob * sva * svb, 0.0);
+    std::vector<double> govov_aa(soa * sva * soa * sva, 0.0), govov_bb(sob * svb * sob * svb, 0.0),
+        govov_ab(soa * svb * soa * svb, 0.0), govov_ba(sob * sva * sob * sva, 0.0);
+    std::vector<double> ba_ov(snaux * soa * sva, 0.0), ba_vv(snaux * sva * sva, 0.0);
+    std::vector<double> bb_ov(snaux * sob * svb, 0.0), bb_vv(snaux * svb * svb, 0.0);
+    f12::detail::UccsdIntegralsView sv{};
+    sv.oa = soa;
+    sv.ob = sob;
+    sv.va = sva;
+    sv.vb = svb;
+    sv.n_aux = snaux;
+    sv.foo_a = foo_a;
+    sv.fov_a = fov_a;
+    sv.fvv_a = fvv_a;
+    sv.foo_b = foo_b;
+    sv.fov_b = fov_b;
+    sv.fvv_b = fvv_b;
+    sv.goooo_aa = goooo_aa;
+    sv.goooo_bb = goooo_bb;
+    sv.goooo_ab = goooo_ab;
+    sv.gooov_aa = gooov_aa;
+    sv.gooov_bb = gooov_bb;
+    sv.gooov_ab = gooov_ab;
+    sv.gooov_ba = gooov_ba;
+    sv.goovv_aa = goovv_aa;
+    sv.goovv_bb = goovv_bb;
+    sv.goovv_ab = goovv_ab;
+    sv.govov_aa = govov_aa;
+    sv.govov_bb = govov_bb;
+    sv.govov_ab = govov_ab;
+    sv.govov_ba = govov_ba;
+    sv.ba_ov = ba_ov;
+    sv.ba_vv = ba_vv;
+    sv.bb_ov = bb_ov;
+    sv.bb_vv = bb_vv;
+    const std::size_t s_doubles = goovv_aa.size() + goovv_bb.size() + goovv_ab.size();
+    const std::size_t s_amps = soa * sva + sob * svb + s_doubles;
+    const std::size_t s_ints =
+        foo_a.size() + fov_a.size() + fvv_a.size() + foo_b.size() + fov_b.size() + fvv_b.size() +
+        goooo_aa.size() + goooo_bb.size() + goooo_ab.size() + gooov_aa.size() + gooov_bb.size() +
+        gooov_ab.size() + gooov_ba.size() + goovv_aa.size() + goovv_bb.size() + goovv_ab.size() +
+        govov_aa.size() + govov_bb.size() + govov_ab.size() + govov_ba.size() + ba_ov.size() +
+        ba_vv.size() + bb_ov.size() + bb_vv.size();
+    const std::size_t est_fwd =
+        f12::detail::UhfCcsdCudaEngine::estimate_device_bytes(sv, 32, false, false);
+    require(est_fwd - kFixedOverheadBytes >= (s_ints + 2 * s_amps + s_doubles) * sizeof(double),
+            "Forward CUDA estimate must charge retained tau buffers when n_aux > 0");
+    const std::size_t est_rev_cc =
+        f12::detail::UhfCcsdCudaEngine::estimate_device_bytes(sv, 32, true, false);
+    const std::size_t est_rev_tri =
+        f12::detail::UhfCcsdCudaEngine::estimate_device_bytes(sv, 32, true, true);
+    const std::size_t abb_slabs =
+        4 * (svb * svb * svb) + 4 * (svb * sva * sva) + (svb * svb * sva) + 6 * goovv_ab.size();
+    const std::size_t min_tri_payload =
+        (2 * s_ints + 2 * s_amps + s_doubles + 2 * (svb * svb * svb) + abb_slabs) * sizeof(double);
+    require(est_rev_tri > est_rev_cc && est_rev_tri - kFixedOverheadBytes >= min_tri_payload,
+            "Triples CUDA estimate must price mixed-spin slabs, spin-flip buffers, and tau");
   }
 
   // Tight device_memory_budget_bytes (including 1 byte below the exact forces+triples preflight)
@@ -849,10 +923,15 @@ void test_host_budget_and_gmres_headroom() {
   }
   require(threw_host, "Tiny host_memory_budget_bytes must fail closed on UHF pair-local F12");
 
-  // Non-F12 local-fit pair slice accounting: independently compute the 4-slice vs 13-slice
-  // retained cache sizes for NH2 (oa=4, ob=3 active; n_pairs_act = 6 + 3 + 12 = 21) and verify
-  // that a budget strictly above the 4-slice charge but below the 13-slice charge is rejected at
-  // the retained-cache preflight (not later in GMRES).
+  // Non-F12 local-fit pair slice accounting: pass an empty CABS system so n_ri == n_obs exactly,
+  // compute the full dense MP2 working set (including s_pao_ord + t2_seed + s_ord + t2_mp2_ord +
+  // g_loc) plus 4-slice vs 13-slice retained caches independently, and verify:
+  //   (1) MP2-only non-local-fit rejects a budget below the 5-doubles-set dense MP2 footprint,
+  //   (2) a budget strictly between exact 4-slice and exact 13-slice requirements fails at the
+  //       retained-cache preflight (restoring 4-slice would let it pass and fail the test), and
+  //   (3) a budget just above the 13-slice requirement succeeds.
+  System empty_cabs = fx0.obs;
+  empty_cabs.shells.clear();
   auto opt_nof12_fit = opt;
   opt_nof12_fit.enable_f12 = false;
   opt_nof12_fit.enable_f12_ccsd_coupling = false;
@@ -864,16 +943,45 @@ void test_host_budget_and_gmres_headroom() {
     const std::size_t n_aux = molecule::ao_count(fx0.aux_corr);
     // NH2 neutral doublet (9 electrons => 5 alpha, 4 beta) with n_frozen_core = 1 => oa=4, ob=3.
     const std::size_t oa = 4, ob = 3;
+    const std::size_t va = n_obs - 5, vb = n_obs - 4;
+    const std::size_t s2aa = oa * oa * va * va, s2bb = ob * ob * vb * vb, s2ab = oa * ob * va * vb;
+    const std::size_t doubles = s2aa + s2bb + s2ab;
+    const std::size_t goooo = oa * oa * oa * oa + ob * ob * ob * ob + oa * ob * oa * ob;
+    const std::size_t gooov =
+        oa * oa * oa * va + ob * ob * ob * vb + oa * ob * oa * vb + ob * oa * ob * va;
+    const std::size_t g_int =
+        goooo + gooov + 2 * doubles + s2ab + n_aux * (oa * va + ob * vb + va * va + vb * vb);
+    const std::size_t mp2_base_elems =
+        4 * n_obs * n_obs + n_aux * n_aux + 2 * n_aux * n_obs * n_obs + g_int + 5 * doubles;
+    const std::size_t mp2_base_bytes = mp2_base_elems * sizeof(double);
+
+    // (1) Pure MP2-only (non-F12, non-local-fit) must reject budget == mp2_base_bytes - 1.
+    auto opt_mp2_only = opt_nof12_fit;
+    opt_mp2_only.enable_local_fitting = false;
+    opt_mp2_only.include_ccsd = false;
+    opt_mp2_only.triples_model = lcc::SmoothTriplesModel::None;
+    opt_mp2_only.compute_forces = false;
+    opt_mp2_only.host_memory_budget_bytes = mp2_base_bytes - 1;
+    bool rejected_mp2_base = false;
+    try {
+      (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, empty_cabs, fx0.aux_corr,
+                                                       opt_mp2_only);
+    } catch (const std::runtime_error& ex) {
+      rejected_mp2_base =
+          std::string(ex.what()).find("host_memory_budget_bytes exceeded") != std::string::npos;
+    }
+    require(rejected_mp2_base,
+            "MP2-only non-F12 run must reject budget 1 byte below dense MP2 + seed working set");
+
+    // (2) & (3) Exact 4-slice vs 13-slice bracket with n_ri == n_obs.
     const std::size_t n_pairs_act = oa * (oa - 1) / 2 + ob * (ob - 1) / 2 + oa * ob;
-    const std::size_t base_and_4slice_bytes =
-        (4 * n_obs * n_obs + n_aux * n_aux + 2 * n_aux * n_obs * n_obs +
-         n_pairs_act * (4 * n_aux * n_aux + 4 * n_aux * n_obs)) *
-        sizeof(double);
-    const std::size_t pair_13slice_bytes =
-        n_pairs_act * (4 * n_aux * n_aux + 13 * n_aux * n_obs) * sizeof(double);
-    require(pair_13slice_bytes > base_and_4slice_bytes,
-            "Test invariant: 13-slice retained cache must exceed 4-slice baseline");
-    const std::size_t mid_budget = (base_and_4slice_bytes + pair_13slice_bytes) / 2;
+    const std::size_t exact_4slice_bytes =
+        (mp2_base_elems + n_pairs_act * (4 * n_aux * n_aux + 4 * n_aux * n_obs)) * sizeof(double);
+    const std::size_t exact_13slice_bytes =
+        (mp2_base_elems + n_pairs_act * (4 * n_aux * n_aux + 13 * n_aux * n_obs)) * sizeof(double);
+    require(exact_13slice_bytes > exact_4slice_bytes,
+            "Test invariant: 13-slice retained cache must strictly exceed 4-slice baseline");
+    const std::size_t mid_budget = (exact_4slice_bytes + exact_13slice_bytes) / 2;
     auto opt_mid = opt_nof12_fit;
     opt_mid.include_ccsd = false;
     opt_mid.triples_model = lcc::SmoothTriplesModel::None;
@@ -881,13 +989,19 @@ void test_host_budget_and_gmres_headroom() {
     opt_mid.host_memory_budget_bytes = mid_budget;
     bool rejected_at_retained_preflight = false;
     try {
-      (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr, opt_mid);
+      (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, empty_cabs, fx0.aux_corr, opt_mid);
     } catch (const std::runtime_error& ex) {
       rejected_at_retained_preflight =
           std::string(ex.what()).find("retained pair fit/CABS caches") != std::string::npos;
     }
     require(rejected_at_retained_preflight,
-            "Budget between 4-slice and 13-slice caches must fail at retained-cache preflight");
+            "Budget strictly between exact 4-slice and 13-slice caches must fail at preflight");
+
+    opt_mid.host_memory_budget_bytes = exact_13slice_bytes;
+    const auto r_exact_13 =
+        lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, empty_cabs, fx0.aux_corr, opt_mid);
+    require(std::isfinite(r_exact_13.total_energy),
+            "Exact 13-slice budget with empty CABS should pass preflight cleanly");
   }
 
   // Zero-GMRES-headroom test: with include_ccsd=true and compute_forces=true, a budget that fits
