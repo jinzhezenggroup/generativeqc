@@ -698,6 +698,7 @@ std::size_t checked_add(std::size_t left, std::size_t right) { return left + rig
 int probe() {
   runtime::ExecutionContext execution;
   core::System system, auxiliary;
+  const core::System& corr_auxiliary = auxiliary;
   generativeqc_method_descriptor descriptor;
   RccsdNativeState* replay_state=nullptr;
   struct ReferenceExperiment { bool seed_fallback{}; };

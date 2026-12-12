@@ -134,7 +134,9 @@ class _CalculatorNativeMixin:
             budget = getattr(self, "_correlation_convergence_budget", None)
         preconvergence = getattr(self, "_correlation_preconvergence", None)
         descriptor_type = (
-            _native.CorrelationExecutionMethodDescriptor
+            _native.CorrelationAuxiliaryMethodDescriptor
+            if correlation_auxiliary_basis is not None
+            else _native.CorrelationExecutionMethodDescriptor
             if preconvergence is not None
             else _native.ApplicationPrecisionMethodDescriptor
             if budget is not None
@@ -211,7 +213,11 @@ class _CalculatorNativeMixin:
             descriptor.df_preconvergence = {"fp64": 1, "mixed": 2, "auto": 3}[
                 preconvergence
             ]
-        if budget is not None or preconvergence is not None:
+        if (
+            budget is not None
+            or preconvergence is not None
+            or correlation_auxiliary_basis is not None
+        ):
             prefix = _native.MethodDescriptor.from_buffer(descriptor)
             prefix._extension_owner = descriptor
             return prefix

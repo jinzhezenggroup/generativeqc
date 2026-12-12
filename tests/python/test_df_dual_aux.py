@@ -64,8 +64,8 @@ def test_dual_aux_descriptor_marshaling_and_backward_compat(method: str) -> None
         density_fitting="full_cuda",
     )
     single_desc = single._method_descriptor(auxiliary_basis=ctypes.c_void_p(1111))
+    assert single_desc.struct_size == ctypes.sizeof(_native.MethodDescriptor)
     assert single_desc.density_fitting_auxiliary_basis == 1111
-    assert single_desc.correlation_auxiliary_basis is None
 
     dual = Calculator(
         method=method,
@@ -79,8 +79,11 @@ def test_dual_aux_descriptor_marshaling_and_backward_compat(method: str) -> None
         auxiliary_basis=ctypes.c_void_p(1111),
         correlation_auxiliary_basis=ctypes.c_void_p(2222),
     )
+    assert dual_desc.struct_size == ctypes.sizeof(
+        _native.CorrelationAuxiliaryMethodDescriptor
+    )
     assert dual_desc.density_fitting_auxiliary_basis == 1111
-    assert dual_desc.correlation_auxiliary_basis == 2222
+    assert dual_desc._extension_owner.correlation_auxiliary_basis == 2222
     assert dual._model_signature() != single._model_signature()
 
 
@@ -297,7 +300,12 @@ def test_cpu_dual_aux_ri_mp2_energy_forces_vs_pyscf_and_fd(cartesian: bool) -> N
                 _displaced(WATER, direction, -step), properties=("energy",)
             ).energy
             fd_forces[atom_idx, axis] = -(e_plus - e_minus) / (2.0 * step)
-    np.testing.assert_allclose(res_dual.forces, fd_forces, atol=1e-7, rtol=0)
+    # Cartesian cc-pvdz-jkfit has a metric eigenvalue (9.06e-11) right near the
+    # 1e-10 cutoff, adding ~2e-11 Ha eigensolver jitter to displaced DF-RHF
+    # energies (~1.6e-7 Ha/Bohr at step=1e-4); independent PySCF FD below stays
+    # at strict 1e-7.
+    native_fd_tol = 3e-7 if cartesian else 1e-7
+    np.testing.assert_allclose(res_dual.forces, fd_forces, atol=native_fd_tol, rtol=0)
 
     # 5. Directional central finite-difference check against PySCF dual-aux oracle.
     direction = np.random.default_rng(42).normal(size=(len(WATER), 3))
@@ -374,6 +382,8 @@ def test_cuda_dual_aux_full_df_energy_forces_and_companions(
             df_reference=True,
             cartesian=cartesian,
         )
+        expected_names = {method, "mp2", "rhf"} if triples else {method, "rhf"}
+        assert set(components.keys()) == expected_names
         for name, comp in components.items():
             assert comp.converged and comp.executed_backend == "cuda"
             assert comp.energy == pytest.approx(expected[name], abs=5e-9)

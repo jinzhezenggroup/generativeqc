@@ -88,7 +88,6 @@ class DfRccsdtPrepared final : public PreparedCalculation {
     // demand carries the RI-JK model through reference, companions and response.
     descriptor_.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
     descriptor_.density_fitting_auxiliary_basis = nullptr;
-    descriptor_.correlation_auxiliary_basis = nullptr;
     descriptor_.density_fitting_memory_budget_bytes = 0;
     descriptor_.ks_options = nullptr;
     descriptor_.initial_guess = nullptr;

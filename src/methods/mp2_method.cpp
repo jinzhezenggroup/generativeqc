@@ -444,15 +444,15 @@ class Mp2Prepared final : public PreparedCalculation,
         if (cache.bytes >= correlation_budget) cache = {};
         runtime::df_progress::Scope::number("mp2_energy_mo_cache_bytes", cache.bytes);
         const auto evaluate = [&] {
-          const auto& df_corr_source = corr_raw_source ? *corr_raw_source : *raw_source;
-          return density_fitted_
-                     ? mp2::density_fitted_energy(ref, df_corr_source, correlation_budget,
-                                                  threshold_,
-                                                  options_.density_fitting_relative_threshold, 8,
-                                                  fitted_cuda_, context_.device_id)
-                     : mp2::conventional_energy(ref, *conventional_source,
-                                                correlation_budget - cache.bytes, threshold_, 8,
-                                                cuda, context_.device_id, cache.blocks[0]);
+          if (density_fitted_) {
+            const auto& df_corr_source = corr_raw_source ? *corr_raw_source : *raw_source;
+            return mp2::density_fitted_energy(ref, df_corr_source, correlation_budget, threshold_,
+                                              options_.density_fitting_relative_threshold, 8,
+                                              fitted_cuda_, context_.device_id);
+          }
+          return mp2::conventional_energy(ref, *conventional_source,
+                                          correlation_budget - cache.bytes, threshold_, 8, cuda,
+                                          context_.device_id, cache.blocks[0]);
         };
         auto energy = [&] {
           try {
@@ -739,7 +739,7 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
     if (d.density_fitting_auxiliary_basis != nullptr && auxiliary_basis == nullptr)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "auxiliary basis must be resolved at the API boundary");
-    if (d.correlation_auxiliary_basis != nullptr && correlation_auxiliary_basis == nullptr)
+    if (correlation_auxiliary_handle(d) != nullptr && correlation_auxiliary_basis == nullptr)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "correlation auxiliary basis must be resolved at the API boundary");
     if (correlation_auxiliary_basis != nullptr && d.density_fitting_auxiliary_basis == nullptr)
@@ -751,7 +751,7 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
       correlation_auxiliary = *correlation_auxiliary_basis;
       validate_and_normalize_aux(*correlation_auxiliary);
     }
-  } else if (d.density_fitting_auxiliary_basis || d.correlation_auxiliary_basis) {
+  } else if (d.density_fitting_auxiliary_basis || correlation_auxiliary_handle(d)) {
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "an auxiliary basis requires an explicit RI-MP2 mode");
   }

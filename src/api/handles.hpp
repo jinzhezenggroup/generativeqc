@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "methods/application_precision.hpp"
 #include "methods/method.hpp"
 #include "scf/types.hpp"
 
@@ -53,7 +54,7 @@ inline bool valid_system_roles(const generativeqc_system& orbital,
       orbital.f12_auxiliary)
     return false;
   const auto* auxiliary = descriptor.density_fitting_auxiliary_basis;
-  const auto* corr_aux = descriptor.correlation_auxiliary_basis;
+  const auto* corr_aux = methods::detail::correlation_auxiliary_handle(descriptor);
   if (auxiliary && auxiliary->f12_auxiliary) return false;
   // Validate the optional separate correlation auxiliary basis (RIFIT/MP2FIT)
   // before inspecting the primary JKFIT handle.

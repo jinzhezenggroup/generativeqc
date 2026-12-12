@@ -34,6 +34,37 @@ static_assert(offsetof(CorrelationExecutionMethodOptions, base) == 0);
 static_assert(offsetof(CorrelationExecutionMethodOptions, df_preconvergence) ==
               sizeof(ApplicationPrecisionMethodOptions));
 
+/** Additive dual-auxiliary extension placed after CorrelationExecutionMethodOptions
+ * so legacy generativeqc_method_descriptor and precision-extension callers retain
+ * identical field offsets and sizes without misinterpreting allowances as pointers. */
+struct CorrelationAuxiliaryMethodOptions {
+  CorrelationExecutionMethodOptions base;
+  const generativeqc_system* correlation_auxiliary_basis{};
+};
+static_assert(offsetof(CorrelationAuxiliaryMethodOptions, base) == 0);
+static_assert(offsetof(CorrelationAuxiliaryMethodOptions, correlation_auxiliary_basis) ==
+              sizeof(CorrelationExecutionMethodOptions));
+
+/** Reject truncated or misaligned extension sizes before reading any extended field. */
+[[nodiscard]] inline bool valid_method_descriptor_layout(
+    const generativeqc_method_descriptor& descriptor) noexcept {
+  if (descriptor.abi_version != GENERATIVEQC_ABI_VERSION) return false;
+  const auto sz = descriptor.struct_size;
+  return sz == sizeof(generativeqc_method_descriptor) ||
+         sz == sizeof(ApplicationPrecisionMethodOptions) ||
+         sz == sizeof(CorrelationExecutionMethodOptions) ||
+         sz >= sizeof(CorrelationAuxiliaryMethodOptions);
+}
+
+/** Read the optional correlation auxiliary basis only when the caller passed
+ * a complete CorrelationAuxiliaryMethodOptions extension. */
+[[nodiscard]] inline const generativeqc_system* correlation_auxiliary_handle(
+    const generativeqc_method_descriptor& descriptor) noexcept {
+  if (descriptor.struct_size < sizeof(CorrelationAuxiliaryMethodOptions)) return nullptr;
+  return reinterpret_cast<const CorrelationAuxiliaryMethodOptions&>(descriptor)
+      .correlation_auxiliary_basis;
+}
+
 /** Parse before family dispatch, including incomplete or invalid extensions.
  * An all-zero extension is equivalent to the legacy request. No mathematical
  * admission or inference of executed FP32 work occurs at this transport layer. */

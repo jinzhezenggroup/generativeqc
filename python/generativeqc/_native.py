@@ -501,7 +501,6 @@ class MethodDescriptor(ctypes.Structure):
         ("ccsd_level_shift", ctypes.c_double),
         ("ccsd_frozen_core", ctypes.c_uint32),
         ("initial_guess", ctypes.POINTER(InitialGuessOptionsDescriptor)),
-        ("correlation_auxiliary_basis", ctypes.c_void_p),
     ]
 
 
@@ -521,6 +520,14 @@ class CorrelationExecutionMethodDescriptor(ApplicationPrecisionMethodDescriptor)
     _fields_ = [
         ("df_preconvergence", ctypes.c_uint32),
         ("reserved", ctypes.c_uint32),
+    ]
+
+
+class CorrelationAuxiliaryMethodDescriptor(CorrelationExecutionMethodDescriptor):
+    """Additive dual-auxiliary extension preserving legacy precision offsets."""
+
+    _fields_ = [
+        ("correlation_auxiliary_basis", ctypes.c_void_p),
     ]
 
 

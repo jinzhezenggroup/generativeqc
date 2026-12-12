@@ -40,6 +40,7 @@ generativeqc_status prepare_candidate(
   }
   *calculation = nullptr;
   if (!generativeqc::api::valid_descriptor(descriptor) ||
+      !generativeqc::methods::detail::valid_method_descriptor_layout(*descriptor) ||
       (descriptor->initial_guess &&
        !generativeqc::api::valid_descriptor(descriptor->initial_guess))) {
     return GENERATIVEQC_STATUS_ABI_MISMATCH;

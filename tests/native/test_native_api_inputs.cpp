@@ -245,14 +245,22 @@ void dual_auxiliary_basis_contracts(generativeqc_context* cpu_context) {
   auto ri_aux = system(cpu_context, 0.5);
   auto mismatch = system(cpu_context, 0.5, 0.9);
 
+  auto make_dual_req = [&](generativeqc_method method, const generativeqc_system* jk,
+                           const generativeqc_system* ri) {
+    methods::detail::CorrelationAuxiliaryMethodOptions ext{};
+    ext.base.base.base = descriptor(method, jk);
+    ext.base.base.base.struct_size = sizeof(ext);
+    ext.correlation_auxiliary_basis = ri;
+    return ext;
+  };
+
   // 1. CPU RI-MP2 dual-aux: deep-copy lifetime + distinct energy vs single-aux + forces.
   auto single_req = descriptor(GENERATIVEQC_METHOD_MP2, jk_aux.get());
   auto single_calc = prepare(cpu_context, orbital.get(), single_req);
   const double single_energy = energy(single_calc.get());
 
-  auto dual_req = descriptor(GENERATIVEQC_METHOD_MP2, jk_aux.get());
-  dual_req.correlation_auxiliary_basis = ri_aux.get();
-  auto dual_calc = prepare(cpu_context, orbital.get(), dual_req);
+  auto dual_req = make_dual_req(GENERATIVEQC_METHOD_MP2, jk_aux.get(), ri_aux.get());
+  auto dual_calc = prepare(cpu_context, orbital.get(), dual_req.base.base.base);
 
   std::array<double, 6> dual_forces{};
   generativeqc_result_descriptor dual_res{};
@@ -291,34 +299,52 @@ void dual_auxiliary_basis_contracts(generativeqc_context* cpu_context) {
   jk_aux = system(cpu_context, 0.3);
   ri_aux = system(cpu_context, 0.5);
   generativeqc_calculation* out = nullptr;
-  auto bad_geom = descriptor(GENERATIVEQC_METHOD_MP2, jk_aux.get());
-  bad_geom.correlation_auxiliary_basis = mismatch.get();
-  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &bad_geom, &out) ==
-                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+  auto bad_geom = make_dual_req(GENERATIVEQC_METHOD_MP2, jk_aux.get(), mismatch.get());
+  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &bad_geom.base.base.base,
+                                           &out) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
               !out,
           "dual-aux RI-MP2 accepted mismatched correlation auxiliary geometry");
 
-  auto missing_jk = descriptor(GENERATIVEQC_METHOD_MP2, nullptr);
-  missing_jk.correlation_auxiliary_basis = ri_aux.get();
-  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &missing_jk, &out) ==
-                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+  auto missing_jk = make_dual_req(GENERATIVEQC_METHOD_MP2, nullptr, ri_aux.get());
+  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &missing_jk.base.base.base,
+                                           &out) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
               !out,
           "dual-aux RI-MP2 accepted correlation_auxiliary_basis without primary JK auxiliary");
 
-  auto rhf_req = descriptor(GENERATIVEQC_METHOD_RHF, jk_aux.get());
-  rhf_req.correlation_auxiliary_basis = ri_aux.get();
-  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &rhf_req, &out) ==
-                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+  auto rhf_req = make_dual_req(GENERATIVEQC_METHOD_RHF, jk_aux.get(), ri_aux.get());
+  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &rhf_req.base.base.base,
+                                           &out) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
               !out,
           "RHF accepted correlation_auxiliary_basis");
 
-  auto no_df = descriptor(GENERATIVEQC_METHOD_MP2, nullptr);
-  no_df.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
-  no_df.correlation_auxiliary_basis = ri_aux.get();
-  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &no_df, &out) ==
-                  GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+  auto no_df = make_dual_req(GENERATIVEQC_METHOD_MP2, nullptr, ri_aux.get());
+  no_df.base.base.base.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &no_df.base.base.base,
+                                           &out) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
               !out,
           "conventional MP2 accepted correlation_auxiliary_basis");
+
+  // 2b. Legacy ApplicationPrecisionMethodOptions with positive energy allowance must
+  // keep its original offset and never be dereferenced as a correlation_auxiliary_basis
+  // pointer; truncated extension sizes must return ABI_MISMATCH before field inspection.
+  methods::detail::ApplicationPrecisionMethodOptions legacy_precision{};
+  legacy_precision.base = descriptor(GENERATIVEQC_METHOD_RHF, jk_aux.get());
+  legacy_precision.base.struct_size = sizeof(legacy_precision);
+  legacy_precision.energy = 1e-4;
+  out = nullptr;
+  const auto legacy_status =
+      generativeqc_calculation_prepare(cpu_context, orbital.get(), &legacy_precision.base, &out);
+  if (out) generativeqc_calculation_destroy(out);
+  require(legacy_status == GENERATIVEQC_STATUS_SUCCESS ||
+              legacy_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED ||
+              legacy_status == GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "legacy ApplicationPrecisionMethodOptions returned unexpected status");
+  legacy_precision.base.struct_size = sizeof(generativeqc_method_descriptor) + sizeof(double);
+  out = nullptr;
+  require(generativeqc_calculation_prepare(cpu_context, orbital.get(), &legacy_precision.base,
+                                           &out) == GENERATIVEQC_STATUS_ABI_MISMATCH &&
+              !out,
+          "truncated method descriptor extension did not return ABI_MISMATCH");
 
   // 3. CUDA full-DF metadata preparation for DF-RCCSD(T) and MP2 (no GPU needed).
   generativeqc_context cuda_meta{};
@@ -329,12 +355,11 @@ void dual_auxiliary_basis_contracts(generativeqc_context* cpu_context) {
   cuda_jk->correlation_auxiliary = true;
   cuda_ri->correlation_auxiliary = true;
   for (const auto method : {GENERATIVEQC_METHOD_DF_RCCSD_T, GENERATIVEQC_METHOD_MP2}) {
-    auto full_req = descriptor(method, cuda_jk.get());
-    full_req.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_FULL_CUDA;
-    full_req.correlation_auxiliary_basis = cuda_ri.get();
+    auto full_req = make_dual_req(method, cuda_jk.get(), cuda_ri.get());
+    full_req.base.base.base.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_FULL_CUDA;
     out = nullptr;
-    require(generativeqc_calculation_prepare(&cuda_meta, orbital.get(), &full_req, &out) ==
-                    GENERATIVEQC_STATUS_SUCCESS &&
+    require(generativeqc_calculation_prepare(&cuda_meta, orbital.get(), &full_req.base.base.base,
+                                             &out) == GENERATIVEQC_STATUS_SUCCESS &&
                 out != nullptr,
             "CUDA full-DF dual-aux metadata preparation failed");
     Calculation prepared(out, generativeqc_calculation_destroy);
@@ -342,29 +367,28 @@ void dual_auxiliary_basis_contracts(generativeqc_context* cpu_context) {
     // Non-full_cuda DF modes must reject separate correlation_auxiliary_basis:
     // untyped handle hits semantic INVALID_ARGUMENT; typed CUDA handle hits role NOT_IMPLEMENTED.
     auto corr_only = full_req;
-    corr_only.density_fitting_mode = method == GENERATIVEQC_METHOD_MP2
-                                         ? GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA
-                                         : GENERATIVEQC_DENSITY_FITTING_CUDA;
+    corr_only.base.base.base.density_fitting_mode =
+        method == GENERATIVEQC_METHOD_MP2 ? GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA
+                                          : GENERATIVEQC_DENSITY_FITTING_CUDA;
     corr_only.correlation_auxiliary_basis = ri_aux.get();
     out = nullptr;
-    require(generativeqc_calculation_prepare(&cuda_meta, orbital.get(), &corr_only, &out) ==
-                    GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
+    require(generativeqc_calculation_prepare(&cuda_meta, orbital.get(), &corr_only.base.base.base,
+                                             &out) == GENERATIVEQC_STATUS_INVALID_ARGUMENT &&
                 !out,
             "correlation-only DF accepted separate untyped correlation_auxiliary_basis");
     corr_only.correlation_auxiliary_basis = cuda_ri.get();
     out = nullptr;
-    require(generativeqc_calculation_prepare(&cuda_meta, orbital.get(), &corr_only, &out) ==
-                    GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
+    require(generativeqc_calculation_prepare(&cuda_meta, orbital.get(), &corr_only.base.base.base,
+                                             &out) == GENERATIVEQC_STATUS_NOT_IMPLEMENTED &&
                 !out,
             "correlation-only DF accepted separate typed correlation_auxiliary_basis");
   }
   // SCF-only auxiliary role must be rejected in the correlation_auxiliary_basis slot.
   auto bad_role = system(cpu_context, 0.5);
   bad_role->scf_auxiliary = true;
-  auto role_req = descriptor(GENERATIVEQC_METHOD_DF_RCCSD_T, cuda_jk.get());
-  role_req.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_FULL_CUDA;
-  role_req.correlation_auxiliary_basis = bad_role.get();
-  require(!api::valid_system_roles(*orbital, role_req, core::kCudaBackend),
+  auto role_req = make_dual_req(GENERATIVEQC_METHOD_DF_RCCSD_T, cuda_jk.get(), bad_role.get());
+  role_req.base.base.base.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_FULL_CUDA;
+  require(!api::valid_system_roles(*orbital, role_req.base.base.base, core::kCudaBackend),
           "scf_auxiliary handle was accepted in correlation_auxiliary_basis slot");
 }
 

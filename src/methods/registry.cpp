@@ -248,7 +248,7 @@ void validate_option_family(const MethodDefinition& definition,
                         : minao   ? "MINAO requires FP64 exact restricted CPU HF/KS or CUDA KS"
                                   : "preliminary SCF requires CPU FP64 exact restricted HF/KS");
   }
-  if (descriptor.correlation_auxiliary_basis) {
+  if (detail::correlation_auxiliary_handle(descriptor)) {
     if (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "correlation_auxiliary_basis requires density fitting");
@@ -303,7 +303,8 @@ std::unique_ptr<PreparedCalculation> prepare_calculation(
     const core::System* correlation_auxiliary_basis) {
   const MethodDefinition& definition = require_available(descriptor.method);
   validate_option_family(definition, descriptor, context.requested_backend);
-  if (descriptor.correlation_auxiliary_basis != nullptr && correlation_auxiliary_basis == nullptr)
+  if (detail::correlation_auxiliary_handle(descriptor) != nullptr &&
+      correlation_auxiliary_basis == nullptr)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "correlation auxiliary basis must be resolved at the API boundary");
   validate_system(definition, system);
@@ -357,7 +358,7 @@ std::unique_ptr<PreparedBatch> prepare_batch(
     std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
   const MethodDefinition& definition = require_available(descriptor.method);
   validate_option_family(definition, descriptor, context.requested_backend);
-  if (descriptor.correlation_auxiliary_basis != nullptr)
+  if (detail::correlation_auxiliary_handle(descriptor) != nullptr)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "prepared batches do not support separate correlation auxiliary bases");
   if (!definition.provider.domain.supports_batch || definition.prepare_batch == nullptr) {
