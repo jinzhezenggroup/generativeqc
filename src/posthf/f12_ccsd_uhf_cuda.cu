@@ -222,9 +222,39 @@ std::size_t UhfCcsdCudaEngine::estimate_device_bytes(const UccsdIntegralsView& g
       }
     }
     const std::size_t vmax = std::max(va, vb);
+    const std::size_t s2ab = oa * ob * va * vb;
+    std::size_t channel_extra = 0;
+    if (oa >= 3 && va >= 3) {
+      const std::size_t n_aaa = (oa * (oa - 1) * (oa - 2)) / 6;
+      const std::size_t ch = (with_forces ? 5 : 3) * (va * va * va) + (with_forces ? 2 : 1) * n_aaa;
+      channel_extra = std::max(channel_extra, ch);
+    }
+    if (ob >= 3 && vb >= 3) {
+      const std::size_t n_bbb = (ob * (ob - 1) * (ob - 2)) / 6;
+      const std::size_t ch = (with_forces ? 5 : 3) * (vb * vb * vb) + (with_forces ? 2 : 1) * n_bbb;
+      channel_extra = std::max(channel_extra, ch);
+    }
+    if (oa >= 2 && ob >= 1 && va >= 2 && vb >= 1) {
+      const std::size_t n_aab = (oa * (oa - 1) / 2) * ob;
+      // Live mixed-spin slabs: d_gaa_i/j (2*va^3), d_gab_i/j (2*va*vb^2), d_gba_k (va^2*vb),
+      // plus reverse d_bgaa_i/j and d_bgab_i/j, plus d_t2_mn_by_k / d_bt2_mn_by_k and d_eo_sum/d_w.
+      const std::size_t slabs = (with_forces ? 4 : 2) * (va * va * va) +
+                                (with_forces ? 4 : 2) * (va * vb * vb) + (va * va * vb);
+      const std::size_t ch = slabs + (with_forces ? 2 : 1) * (s2ab + n_aab);
+      channel_extra = std::max(channel_extra, ch);
+    }
+    if (ob >= 2 && oa >= 1 && vb >= 2 && va >= 1) {
+      const std::size_t n_abb = (ob * (ob - 1) / 2) * oa;
+      // Same mixed-spin slabs with alpha<->beta swapped, plus outer d_t2ba/d_goovv_ba
+      // (+ d_bt2_ba/d_bgoovv_ba in reverse) alongside d_t2_mn_by_k (+ d_bt2_mn_by_k).
+      const std::size_t slabs = (with_forces ? 4 : 2) * (vb * vb * vb) +
+                                (with_forces ? 4 : 2) * (vb * va * va) + (vb * vb * va);
+      const std::size_t ch = slabs + (with_forces ? 6 : 3) * s2ab + (with_forces ? 2 : 1) * n_abb;
+      channel_extra = std::max(channel_extra, ch);
+    }
     const std::size_t triples_scratch_elems =
-        (with_forces ? 2 : 1) * vmax * vmax * vmax + oa + ob + va + vb +
-        (with_forces ? (2 * amp_elems + int_elems + oa + ob + va + vb) : 0);
+        (with_forces ? 2 : 1) * (vmax * vmax * vmax) + oa + ob + va + vb + 4 + channel_extra +
+        (with_forces ? (amp_elems + int_elems + oa + ob + va + vb) : 0);
     stage_extra_elems = std::max(stage_extra_elems, triples_scratch_elems + amp_elems);
   }
 

@@ -779,19 +779,43 @@ void test_cuda_uhf_pair_local_f12() {
   require(r_gpu.cc_backend_name == "cuda" && r_gpu.cuda_peak_device_bytes > 0,
           "Expected CUDA CC backend and positive peak device bytes");
 
-  // Tight device_memory_budget_bytes falls back cleanly to CPU CC with exact parity;
-  // tiny host_memory_budget_bytes fails closed.
+  // Tight device_memory_budget_bytes (including 1 byte below the exact forces+triples preflight)
+  // falls back cleanly to CPU CC with exact energy and force parity.
   auto opt_tight_dev = opt;
-  opt_tight_dev.compute_forces = false;
+  opt_tight_dev.compute_forces = true;
   opt_tight_dev.df_jk_aux_system = &fx0.aux_jk;
-  opt_tight_dev.device_memory_budget_bytes = 1024;
+  opt_tight_dev.device_memory_budget_bytes = r_gpu.cuda_peak_device_bytes - 1;
   const auto r_fb = lcc::compute_smooth_pair_local_f12_uhf_cuda_device(
       fx0.obs, fx0.cabs, fx0.aux_corr, 0, opt_tight_dev);
-  require(r_fb.cc_backend_name == "cpu" && std::abs(r_fb.total_energy - r_cpu.total_energy) < 1e-12,
-          "Tight device budget should fall back cleanly to CPU with exact parity");
+  require(r_fb.cc_backend_name == "cpu" &&
+              std::abs(r_fb.total_energy - r_cpu.total_energy) < 1e-12 &&
+              max_abs_diff(r_fb.total_forces, r_cpu.total_forces) < 1e-10,
+          "Near-budget CUDA forces+triples device_memory_budget_bytes should fall back cleanly "
+          "to CPU with exact energy and force parity");
+}
+#endif
 
-  auto opt_tiny_host = opt_tight_dev;
-  opt_tiny_host.device_memory_budget_bytes = 0;
+void test_host_budget_and_gmres_headroom() {
+  std::cout << "[Test 6] Host budget (non-F12 local-fit + zero GMRES headroom)...\n";
+  const auto fx0 = build_fixture(nh2_atoms(0.0), 0, 2, 2, false, true);
+  lcc::SmoothPairLocalF12UhfOptions opt{};
+  opt.df_jk_aux_system = &fx0.aux_jk;
+  opt.n_frozen_core = 1;
+  opt.enable_f12 = true;
+  opt.enable_f12_ccsd_coupling = true;
+  opt.include_ccsd = true;
+  opt.compute_forces = true;
+  opt.localize_occupied = true;
+  opt.enable_pair_screening = true;
+  opt.pair_lo = 0.01;
+  opt.pair_hi = 0.40;
+  opt.enable_pno_filter = true;
+  opt.pno_n_lo = 1.0e-4;
+  opt.pno_n_hi = 5.0e-3;
+  opt.triples_model = lcc::SmoothTriplesModel::LocalT0;
+  opt.enable_tplus_scaling = true;
+
+  auto opt_tiny_host = opt;
   opt_tiny_host.host_memory_budget_bytes = 256;
   bool threw_host = false;
   try {
@@ -801,8 +825,51 @@ void test_cuda_uhf_pair_local_f12() {
     threw_host = true;
   }
   require(threw_host, "Tiny host_memory_budget_bytes must fail closed on UHF pair-local F12");
+
+  // Non-F12 local-fit pair slice accounting: probe past session setup to hit the retained
+  // 13-slice pair-cache preflight, then set budget == required (zero GMRES headroom) and verify
+  // Lambda GMRES throws std::runtime_error (never std::invalid_argument).
+  auto opt_nof12_fit = opt;
+  opt_nof12_fit.enable_f12 = false;
+  opt_nof12_fit.enable_f12_ccsd_coupling = false;
+  opt_nof12_fit.enable_tplus_scaling = false;
+  opt_nof12_fit.enable_local_fitting = true;
+  opt_nof12_fit.compute_forces = true;
+  std::size_t parsed_required_bytes = 0;
+  for (std::size_t probe_b = 256ULL * 1024ULL; probe_b <= (64ULL << 20); probe_b *= 2) {
+    opt_nof12_fit.host_memory_budget_bytes = probe_b;
+    try {
+      (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr,
+                                                       opt_nof12_fit);
+      break;
+    } catch (const std::runtime_error& ex) {
+      const std::string msg = ex.what();
+      const std::string tag = "including retained pair fit/CABS caches): required ~";
+      const auto pos = msg.find(tag);
+      if (pos != std::string::npos) {
+        parsed_required_bytes = std::stoull(msg.substr(pos + tag.size()));
+        break;
+      }
+    }
+  }
+  require(parsed_required_bytes > 0,
+          "Expected non-F12 local-fit preflight to report required host bytes");
+  opt_nof12_fit.host_memory_budget_bytes = parsed_required_bytes;
+  bool threw_gmres_runtime = false;
+  bool threw_invalid_arg = false;
+  try {
+    (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, fx0.cabs, fx0.aux_corr,
+                                                     opt_nof12_fit);
+  } catch (const std::invalid_argument&) {
+    threw_invalid_arg = true;
+  } catch (const std::runtime_error& ex) {
+    threw_gmres_runtime = std::string(ex.what()).find("Lambda GMRES") != std::string::npos;
+  }
+  require(!threw_invalid_arg && threw_gmres_runtime,
+          "Zero GMRES headroom must throw std::runtime_error (never std::invalid_argument)");
+  std::cout << "  6 Host budget: non-F12 local-fit required=" << parsed_required_bytes
+            << " bytes; zero-GMRES-headroom cleanly threw runtime_error\n";
 }
-#endif
 
 }  // namespace
 
@@ -819,6 +886,7 @@ int main() {
       std::cout << "[Test 5] Skipped live CUDA UHF pair-local F12 test (no visible CUDA device).\n";
     }
 #endif
+    test_host_budget_and_gmres_headroom();
     std::cout << "ALL test_smooth_dlpno_local_f12_uhf checks PASSED.\n";
     return 0;
   } catch (const std::exception& ex) {

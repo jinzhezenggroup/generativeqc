@@ -306,10 +306,18 @@ struct GlobalMetricSubspace {
 
 GlobalMetricSubspace build_global_metric_subspace(const std::vector<double>& j_corr,
                                                   std::size_t n_aux, double rel_thresh,
+                                                  bool used_inverse_cholesky_whitening,
                                                   const tensor::CpuLinalgPlan& plan) {
   GlobalMetricSubspace sub{};
   sub.n_aux = n_aux;
   if (n_aux == 0) return sub;
+  if (used_inverse_cholesky_whitening) {
+    // Global RI inverse-Cholesky retry retains all n_aux modes even when some metric eigenvalues
+    // fall below metric_relative_threshold; keep full-support local fitting consistent with it.
+    sub.r_kept = n_aux;
+    sub.truncated = false;
+    return sub;
+  }
   sub.j_eig = tensor::cpu_symmetric_eigen(j_corr, n_aux, plan);
   double max_ev = 0.0;
   for (double ev : sub.j_eig.values) max_ev = std::max(max_ev, ev);
@@ -1610,18 +1618,20 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
     const std::size_t n_pairs_act = checked_add(
         checked_add((oa > 1 ? (oa * (oa - 1) / 2) : 0), (ob > 1 ? (ob * (ob - 1) / 2) : 0)),
         checked_mul(oa, ob));
-    if (options.enable_local_fitting && n_pairs_act > 0) {
-      // Each retained pair stores m_inv_red + m_inv_full + k_fit + eigenvectors (~4*n_aux^2) plus
-      // pair-local slices (2..13 * n_aux * n_ri).
-      const std::size_t per_pair_fit =
-          checked_add(checked_mul(4, checked_mul(n_aux, n_aux)),
-                      checked_mul(f12_active ? 13 : 4, checked_mul(n_aux, n_ri)));
-      est_elems = checked_add(est_elems, checked_mul(n_pairs_act, per_pair_fit));
-    }
-    if (f12_active && options.enable_local_cabs && n_cabs > 0 && n_pairs_act > 0) {
-      const std::size_t per_pair_cabs =
-          checked_add(checked_mul(n_cabs, n_cabs), checked_mul(11, checked_mul(n_aux, n_ri)));
-      est_elems = checked_add(est_elems, checked_mul(n_pairs_act, per_pair_cabs));
+    const bool keep_pair_slices =
+        options.enable_local_fitting || (f12_active && options.enable_local_cabs);
+    if (keep_pair_slices && n_pairs_act > 0) {
+      // build_uhf_pair_local_slices populates all 13 [n_aux, n_ri] pair slices whenever local
+      // fitting or local CABS is active (including non-F12 runs where unused F12 fields copy
+      // rc_glob), plus fit_op (~4*n_aux^2) and cabs_op (n_cabs^2) when enabled.
+      std::size_t per_pair_elems = checked_mul(13, checked_mul(n_aux, n_ri));
+      if (options.enable_local_fitting) {
+        per_pair_elems = checked_add(per_pair_elems, checked_mul(4, checked_mul(n_aux, n_aux)));
+      }
+      if (f12_active && options.enable_local_cabs && n_cabs > 0) {
+        per_pair_elems = checked_add(per_pair_elems, checked_mul(n_cabs, n_cabs));
+      }
+      est_elems = checked_add(est_elems, checked_mul(n_pairs_act, per_pair_elems));
     }
     if (options.include_ccsd) {
       const std::size_t amp_elems = checked_add(
@@ -1820,7 +1830,8 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
   const GlobalMetricSubspace metric_sub =
       options.enable_local_fitting
           ? build_global_metric_subspace(session.corr_coulomb_metric(), n_aux,
-                                         options.metric_relative_threshold, plan)
+                                         options.metric_relative_threshold,
+                                         state.used_inverse_cholesky_whitening, plan)
           : GlobalMetricSubspace{};
   std::vector<double> c_cabs(n_ri_ao * n_cabs, 0.0);
   if (n_cabs > 0) {
@@ -3204,7 +3215,6 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
     view.ba_vv = g.ba_vv;
     view.bb_ov = g.bb_ov;
     view.bb_vv = g.bb_vv;
-    const std::size_t aux_tile = std::max<std::size_t>(1, options.v_tile_size);
     const std::size_t uhf_eng_est_bytes = f12::detail::UhfCcsdCudaEngine::estimate_device_bytes(
         view, aux_tile, compute_forces, options.triples_model != SmoothTriplesModel::None);
     const bool uhf_cuda_fits = (options.device_memory_budget_bytes == 0) ||
@@ -6176,6 +6186,12 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
             (options.host_memory_budget_bytes > estimated_live_host_bytes)
                 ? (options.host_memory_budget_bytes - estimated_live_host_bytes)
                 : 0;
+        if (gmres_rem_bytes == 0) {
+          throw std::runtime_error(
+              "SmoothPairLocalF12Uhf host_memory_budget_bytes exceeded by Lambda GMRES workspace: "
+              "remaining=0 bytes, pack_dim=" +
+              std::to_string(pack_dim));
+        }
         gmres_opts.max_workspace_bytes = gmres_rem_bytes;
         std::size_t best_restart = 0;
         for (std::size_t r_try = gmres_opts.restart; r_try >= 1; --r_try) {
