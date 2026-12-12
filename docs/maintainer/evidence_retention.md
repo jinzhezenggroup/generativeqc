@@ -518,3 +518,15 @@ original decoded JSON bytes; the adjacent payload has its own checked SHA-256.
 An unchanged receiver that requires raw original bytes must receive those bytes,
 not the storage descriptor. This does not authorize implicit Git or network
 recovery of missing scientific observations.
+
+## Agent Notes and corpus-audit disposition
+
+Durable engineering rationale under `.agents/notes/` follows the append-only,
+conflict-free layout defined in `.agents/notes/AGENTS.md` (no central index
+file, and no notes for routine bug fixes or mechanical refactors). Historical
+benchmark campaigns in `benchmarks/results/` remain offline-verifiable in-tree
+unless each retired campaign has zero active numerical test consumers and a
+verified Git-snapshot recovery record, or a maintainer explicitly authorizes
+external storage under the Release Authority policy above. See the
+[2026-12-12 retention audit note](../../.agents/notes/implemented/architecture/2026-12-12-evidence-and-notes-retention-audit.md)
+for the measured corpus census and revisit triggers.
