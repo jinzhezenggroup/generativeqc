@@ -19,33 +19,54 @@ struct UnrestrictedFitting {
   double threshold{1e-10};
   std::size_t budget{};
 
-  /** Reserve fitted preparation, spectral conditioning and optional coordinate
-   * tensors before constructing the reference provider, including one-electron
-   * states for which an MP2 occupied/virtual capacity query is not applicable.
-   * Energy-only calls reserve value storage only (coordinates = 1); force calls
-   * reserve full 1 + 3 * natoms coordinate derivative storage. */
+  /** Reserve fitted preparation, spectral conditioning, and UHF reference
+   * storage before constructing the reference provider. On CUDA, exact UHF
+   * uses Direct J/K (no dense O(N^4) ERI tensor) and DF-UHF streams nuclear
+   * gradients via execute_cuda_df_hf_gradient (no simultaneous 1+3*N_atom
+   * derivative tensors); PreparedFockPlan's actual peak_device_bytes is added
+   * separately once constructed. */
   std::size_t reference_capacity(const core::System& system, unsigned history,
-                                 bool include_derivatives = true) const {
-    auto result = posthf::uhf_reference_capacity(system, history, !full_reference);
+                                 bool include_derivatives = true, bool cuda = false) const {
+    auto result = posthf::uhf_reference_capacity(system, history, !full_reference && !cuda);
+    const auto nbf = molecule::ao_count(system);
+    if (include_derivatives) {
+      // PreparedFockPlan materializes coordinate-indexed one-electron overlap
+      // and core-Hamiltonian derivative tensors (H', S') on force calls, while
+      // two-electron DF nuclear derivatives remain streamed in bounded tiles.
+      const auto coords = posthf::checked_mul(system.atoms.size(), 3U);
+      const auto one_e_deriv_bytes = posthf::checked_mul(
+          sizeof(double),
+          posthf::checked_mul(2U, posthf::checked_mul(coords, posthf::checked_mul(nbf, nbf))));
+      result = posthf::checked_add(result, one_e_deriv_bytes);
+    }
     if (!full_reference) return result;
-    const auto orbital = molecule::cartesian_ao_count(system);
-    const auto auxiliary_count = molecule::cartesian_ao_count(*auxiliary);
-    const auto metric = posthf::checked_mul(auxiliary_count, auxiliary_count);
-    const auto raw = posthf::checked_mul(posthf::checked_mul(orbital, orbital), auxiliary_count);
-    const auto coordinates =
-        include_derivatives ? posthf::checked_add(1, posthf::checked_mul(3, system.atoms.size()))
-                            : std::size_t{1};
-    auto fitted = posthf::checked_mul(
-        16 * sizeof(double), posthf::checked_mul(coordinates, posthf::checked_add(raw, metric)));
+    const auto naux = molecule::ao_count(*auxiliary);
+    const auto metric = posthf::checked_mul(naux, naux);
+    const auto three_center = posthf::checked_mul(posthf::checked_mul(nbf, nbf), naux);
+    // DF-UHF retains value tensors (metric + raw/whitened three-center) while
+    // nuclear gradients stream via execute_cuda_df_hf_gradient (CUDA) or
+    // contract_weighted_density_fitting_derivative (CPU) without materializing
+    // (1 + 3*N_atom) simultaneous two-electron DF derivative tensors.
+    auto value_elements =
+        posthf::checked_add(posthf::checked_mul(2, metric), posthf::checked_mul(3, three_center));
+    if (!cuda) {
+      const auto orbital_cart = molecule::cartesian_ao_count(system);
+      const auto aux_cart = molecule::cartesian_ao_count(*auxiliary);
+      const auto cart_metric = posthf::checked_mul(aux_cart, aux_cart);
+      const auto cart_raw =
+          posthf::checked_mul(posthf::checked_mul(orbital_cart, orbital_cart), aux_cart);
+      value_elements = posthf::checked_add(
+          value_elements, posthf::checked_mul(2, posthf::checked_add(cart_raw, cart_metric)));
+    }
+    auto fitted = posthf::checked_mul(sizeof(double), value_elements);
     fitted = posthf::checked_add(fitted, posthf::checked_mul(2, posthf::source_scratch_bytes));
     fitted = posthf::checked_add(fitted, posthf::source_capacity(*auxiliary));
     if (fitted > budget)
       throw std::length_error("unrestricted DF reference exceeds fitting memory budget");
-    const auto nbf = molecule::ao_count(system);
     const auto alpha =
         static_cast<std::size_t>((system.electron_count + system.multiplicity - 1) / 2);
-    core::admit_correlation_work("df_reference_metric",
-                                 posthf::checked_mul(metric, auxiliary_count), fitted, nbf, alpha,
+    core::admit_correlation_work("df_reference_metric", posthf::checked_mul(metric, naux), fitted,
+                                 nbf, alpha,
                                  static_cast<std::size_t>(system.electron_count) - alpha);
     return posthf::checked_add(result, fitted);
   }

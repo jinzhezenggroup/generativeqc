@@ -112,8 +112,8 @@ class UccsdPrepared final : public PreparedCalculation {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "unrestricted companions require UCCSD(T)");
     try {
-      const auto reference_capacity =
-          fitting_.reference_capacity(system_, reference_options_.diis_history, compute_forces);
+      const auto reference_capacity = fitting_.reference_capacity(
+          system_, reference_options_.diis_history, compute_forces, cuda_);
       const auto derivative_capacity = cuda_ && compute_forces
                                            ? posthf::one_electron_response_capacity(system_)
                                            : posthf::source_scratch_bytes;
@@ -441,7 +441,8 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   reference_options.reference_memory_budget_bytes = options.max_bytes;
   auto fitting = unrestricted_fitting(descriptor, auxiliary, options.max_bytes);
   const auto reference_capacity =
-      fitting.reference_capacity(system, reference_options.diis_history, false);
+      fitting.reference_capacity(system, reference_options.diis_history, false,
+                                 context.requested_backend == GENERATIVEQC_BACKEND_CUDA);
   const auto nbf = molecule::ao_count(system);
   const auto alpha =
       static_cast<std::size_t>((system.electron_count + system.multiplicity - 1) / 2);
