@@ -20,6 +20,7 @@ if typing.TYPE_CHECKING:
     from ._electronic_properties import ElectronicDensity
     from .accuracy import AccuracyAssessment
     from .ks_diagnostics import KsDiagnostic, KsTransportDiagnostic
+    from .orbital_stability import StabilityReport
     from .precision_policy import PrecisionValidation
 
 
@@ -231,6 +232,7 @@ class Result:
     lowdin_charges: np.ndarray | None = None
     density: ElectronicDensity | None = None
     fock_builds: int | None = None
+    stability: StabilityReport | None = None
 
     @property
     def dipole_debye(self) -> np.ndarray | None:

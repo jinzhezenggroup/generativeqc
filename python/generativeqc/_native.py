@@ -1702,6 +1702,70 @@ def optional_response_block_library() -> ctypes.CDLL | None:
     return library
 
 
+ORBITAL_STABILITY_CERTIFIED_STABLE = 1
+ORBITAL_STABILITY_UNSTABLE = 2
+ORBITAL_STABILITY_INCONCLUSIVE_SUBSPACE_LIMIT = 3
+ORBITAL_STABILITY_EXPLICIT_ZERO_COUNTS = 1
+
+
+class OrbitalStabilityOptions(ctypes.Structure):
+    """Controls for native Davidson orbital-Hessian stability analysis."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("max_subspace_directions", ctypes.c_uint64),
+        ("complete_space_limit", ctypes.c_uint64),
+        ("unit_seed_count", ctypes.c_uint64),
+        ("dense_seed_count", ctypes.c_uint64),
+        ("complement_probe_iterations", ctypes.c_uint64),
+        ("tracked_roots", ctypes.c_uint64),
+        ("max_davidson_iterations", ctypes.c_uint64),
+        ("instability_threshold", ctypes.c_double),
+        ("davidson_residual_tolerance", ctypes.c_double),
+    ]
+
+
+class OrbitalStabilityResult(ctypes.Structure):
+    """Output summary from native Davidson orbital-Hessian stability analysis."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("status", ctypes.c_int32),
+        ("full_space_certified", ctypes.c_int32),
+        ("lowest_eigenvalue", ctypes.c_double),
+        ("residual_norm", ctypes.c_double),
+        ("total_rotation_dim", ctypes.c_uint64),
+        ("searched_subspace_dim", ctypes.c_uint64),
+        ("hessian_actions", ctypes.c_uint64),
+    ]
+
+
+def bind_orbital_stability_library(
+    library: ctypes.CDLL | None = None,
+) -> ctypes.CDLL | None:
+    """Bind ``generativeqc_orbital_stability_davidson_v1`` if exported by the library."""
+    target = optional_response_library() if library is None else library
+    name = "generativeqc_orbital_stability_davidson_v1"
+    if target is None or not hasattr(target, name):
+        return None
+    function = getattr(target, name)
+    function.argtypes = [
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_double),
+        ResponseAction,
+        ctypes.c_void_p,
+        ctypes.POINTER(OrbitalStabilityOptions),
+        ctypes.POINTER(OrbitalStabilityResult),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    function.restype = ctypes.c_int32
+    return target
+
+
 def _installed_package_library() -> Path | None:
     """Return the native library bundled beside the installed Python package."""
     candidates: list[Path] = []
