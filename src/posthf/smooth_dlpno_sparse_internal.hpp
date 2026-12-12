@@ -1,9 +1,14 @@
 #ifndef GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPARSE_INTERNAL_HPP
 #define GENERATIVEQC_POSTHF_SMOOTH_DLPNO_SPARSE_INTERNAL_HPP
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <map>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -523,6 +528,148 @@ void eval_sparse_local_cc_residual_vjp(
 void compute_sparse_dlpno_forces_from_state(const SparseReverseState& st,
                                             const SparseDlpnoOptions& options,
                                             SparseDlpnoResult& result);
+
+using SparseClock = std::chrono::steady_clock;
+
+inline double elapsed_sec(SparseClock::time_point t0, SparseClock::time_point t1) noexcept {
+  return std::chrono::duration<double>(t1 - t0).count();
+}
+
+inline std::size_t checked_mul_size(std::size_t a, std::size_t b, const char* what) {
+  if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+    throw std::overflow_error(std::string("SparseDlpno size overflow in ") + what);
+  }
+  return a * b;
+}
+
+inline std::size_t checked_add_size(std::size_t a, std::size_t b, const char* what) {
+  if (b > std::numeric_limits<std::size_t>::max() - a) {
+    throw std::overflow_error(std::string("SparseDlpno size overflow in ") + what);
+  }
+  return a + b;
+}
+
+#if GENERATIVEQC_HAS_CUDA
+inline std::size_t checked_ceil_align(std::size_t n, std::size_t align) {
+  if (align <= 1 || n == 0) return n;
+  const std::size_t max_sz = std::numeric_limits<std::size_t>::max();
+  if (align - 1 > max_sz - n) {
+    throw std::overflow_error("SparseDlpno gpu_bucket_alignment overflow");
+  }
+  const std::size_t q = (n + align - 1) / align;
+  return checked_mul_size(q, align, "gpu_bucket_alignment padding");
+}
+#endif
+
+inline void check_host_budget(std::size_t required_bytes, std::size_t budget_bytes,
+                              const char* stage_label) {
+  if (budget_bytes > 0 && required_bytes > budget_bytes) {
+    throw std::runtime_error(std::string("SparseDlpno host memory budget exceeded at ") +
+                             stage_label + ": required=" + std::to_string(required_bytes) +
+                             " bytes > budget=" + std::to_string(budget_bytes) + " bytes");
+  }
+}
+
+/** On-demand O(N) cache of half-transformed local 3-center orbital slices H(s, i, :). */
+struct LocalThreeCenterProvider {
+  const std::vector<double>& three_center;  // [nbf, nbf, naux]
+  const std::vector<double>& l_occ;         // [nbf, n_occ]
+  const std::vector<std::vector<std::size_t>>& ao_ovlp_nbrs;
+  std::size_t nbf{0};
+  std::size_t n_occ{0};
+  std::size_t naux{0};
+  std::size_t host_budget_bytes{0};
+  const tensor::CpuLinalgPlan& plan;
+
+  static constexpr std::size_t kInvalidSlot = std::numeric_limits<std::size_t>::max();
+  std::vector<std::vector<std::size_t>> ao_occ;
+  std::vector<std::vector<double>> orb_half_ao;
+  std::vector<std::size_t> orb_aux_slot;  // [n_occ * naux] flat O(1) slot lookup
+  std::vector<std::size_t> orb_slot_count;
+  std::size_t blocks_built{0};
+  std::size_t storage_bytes{0};
+  double build_sec{0.0};
+
+  LocalThreeCenterProvider(const std::vector<double>& three_center_in,
+                           const std::vector<double>& l_occ_in,
+                           const std::vector<std::vector<std::size_t>>& ao_ovlp_nbrs_in,
+                           std::size_t nbf_in, std::size_t n_occ_in, std::size_t naux_in,
+                           std::size_t budget_in, const tensor::CpuLinalgPlan& plan_in);
+
+  /** Ensure H(s, i, :) is cached for every requested (i, s) in req_aux_for_occ. */
+  void ensure_orb_aux_map(const std::vector<std::vector<std::size_t>>& req_aux_for_occ,
+                          std::size_t live_other_bytes, std::size_t& flops_acc);
+
+  /** Convenience helper ensuring H(s, i, :) for all (s in aux_list, i in orb_list). */
+  void ensure_aux_for_orbs(const std::vector<std::size_t>& aux_list,
+                           const std::vector<std::size_t>& orb_list, std::size_t live_other_bytes,
+                           std::size_t& flops_acc);
+
+  /** Compute E_ov_local[m_aux, n_cols] = H(active_aux, i, :) * c_virt_ao [nbf, n_cols]
+   *  using exact nonzero AO row sparsity of c_virt_ao. */
+  void project_ov(std::size_t i, const std::vector<std::size_t>& active_aux,
+                  const std::vector<double>& c_virt_ao, std::size_t n_cols,
+                  std::vector<double>& out, std::size_t& flops_acc) const;
+
+  /** Compute E_oo_local[m_aux] = H(active_aux, occ_l, :) * L[:, occ_o1]. */
+  void project_oo_elem(std::size_t occ_l, std::size_t occ_o1,
+                       const std::vector<std::size_t>& active_aux, std::vector<double>& out,
+                       std::size_t& flops_acc) const;
+};
+
+/** Borrowed state bundle passed from compute_sparse_dlpno_cpu into Stage 5 (T0)/(T1) triples. */
+struct SparseTriplesStageContext {
+  const SparseDlpnoOptions& options;
+  const tensor::CpuLinalgPlan& plan;
+  const detail::SmoothDfRhfRef& ref;
+  std::size_t nbf{0};
+  std::size_t n_occ{0};
+  std::size_t n_vir{0};
+  std::size_t n_mo{0};
+  std::size_t naux{0};
+  std::size_t n_atoms{0};
+  std::size_t oo{0};
+  std::size_t vv{0};
+  const std::vector<double>& c_vir;
+  const std::vector<double>& eps_vir;
+  const std::vector<double>& f_loc;
+  const std::vector<double>& d_atom;
+  const std::vector<int>& aux_atoms;
+  const std::vector<double>& w_fit_atom;
+  const SparseRetainedMetricSubspace& retained_sub;
+  const std::vector<SparsePair>& pairs;
+  const std::vector<std::size_t>& pair_lookup;
+  const std::vector<std::size_t>& cc_pair_lookup;
+  const std::vector<std::vector<std::size_t>>& cc_neighbors;
+  bool need_global_b_mo{false};
+  bool use_cc_lfit{false};
+  const std::vector<double>& b_oo;
+  const std::vector<double>& b_vv;
+  const std::vector<std::vector<double>>& b_ov_by_occ;
+  const std::vector<double>& t1;
+  LocalThreeCenterProvider& local_3c;
+  const SparseLocalCcContext& local_cc_ctx;
+  std::size_t& base_df_bytes;
+  std::size_t pno_state_bytes{0};
+  std::size_t bvv_pno_bytes{0};
+  std::size_t diag_retained_bytes{0};
+  std::size_t persistent_force_bytes{0};
+  std::size_t ref_live_bytes{0};
+  std::size_t global_setup_bytes{0};
+  std::vector<SparseTriple>& triples;
+  std::map<std::tuple<std::size_t, std::size_t, std::size_t>, std::size_t>& triple_lookup;
+  bool& use_trip_lfit;
+  std::vector<std::vector<double>>& c_pno_ao_t;
+  std::vector<std::vector<std::size_t>>& ao_pno_t;
+  SparseDlpnoResult& result;
+#if GENERATIVEQC_HAS_CUDA
+  SparseCudaContext* ccsd_cuda_ctx{nullptr};
+  SparseCudaTelemetry* fwd_cuda_tel{nullptr};
+#endif
+};
+
+/** Execute Stage 5: Sparse Bounded TNO Perturbative Triples (T0) and Iterative (T1). */
+void run_sparse_dlpno_triples_stage(SparseTriplesStageContext& ctx);
 
 }  // namespace generativeqc::local_cc::sparse_detail
 
