@@ -21,11 +21,7 @@ namespace generativeqc::local_cc::sparse_detail {
 namespace {
 
 using namespace detail;
-using Clock = std::chrono::steady_clock;
-
-double elapsed_sec(Clock::time_point t0, Clock::time_point t1) noexcept {
-  return std::chrono::duration<double>(t1 - t0).count();
-}
+using Clock = SparseClock;
 
 void ensure_arena(std::vector<double>& arena, std::size_t required) {
   if (arena.size() < required) arena.resize(required, 0.0);
