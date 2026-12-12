@@ -9,8 +9,11 @@ adjoints lowered for arbitrary runtime orbital/auxiliary dimensions.
 from __future__ import annotations
 
 import argparse
+import multiprocessing
+import os
 import sys
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,19 +126,34 @@ from generativeqc_compiler.tensor.robust_density_fit import (
 
 HeaderSpec = tuple[str, Callable[[], str]]
 
+
+def _emit_same_spin_pair_cpu() -> str:
+    return emit_same_spin_pair_aot_cpu(with_df=True)
+
+
+def _emit_opposite_spin_pair_cpu() -> str:
+    return emit_opposite_spin_pair_aot_cpu(with_df=True)
+
+
+def _emit_same_spin_pair_cuda() -> str:
+    return emit_same_spin_pair_aot_cuda(with_df=True)
+
+
+def _emit_opposite_spin_pair_cuda() -> str:
+    return emit_opposite_spin_pair_aot_cuda(with_df=True)
+
+
+def _emit_tplus_cuda() -> str:
+    return emit_tplus_aot_cuda(namespace="generativeqc::cc::tplus_cuda_aot")
+
+
 CPU_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_cabs_singles_cpu.hpp", emit_cabs_singles_aot_cpu),
     ("generated_f12_coulomb_fit_cpu.hpp", emit_coulomb_fit_response_aot_cpu),
     ("generated_f12_robust_df_pair_cpu.hpp", emit_robust_df_pair_aot_cpu),
     ("generated_f12_mp2_molecular_pair_cpu.hpp", emit_molecular_pair_aot_cpu),
-    (
-        "generated_f12_mp2_same_spin_cpu.hpp",
-        lambda: emit_same_spin_pair_aot_cpu(with_df=True),
-    ),
-    (
-        "generated_f12_mp2_opp_spin_cpu.hpp",
-        lambda: emit_opposite_spin_pair_aot_cpu(with_df=True),
-    ),
+    ("generated_f12_mp2_same_spin_cpu.hpp", _emit_same_spin_pair_cpu),
+    ("generated_f12_mp2_opp_spin_cpu.hpp", _emit_opposite_spin_pair_cpu),
     ("generated_f12_ccsd_v_tile_cpu.hpp", emit_ccsd_f12_v_tile_aot_cpu),
     ("generated_f12_ccsd_pair_cpu.hpp", emit_ccsd_f12_pair_aot_cpu),
     ("generated_f12_df_rccsd_core_cpu.hpp", emit_df_rccsd_core_aot_cpu),
@@ -166,14 +184,8 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_coulomb_fit_cuda.cuh", emit_coulomb_fit_response_aot_cuda),
     ("generated_f12_robust_df_pair_cuda.cuh", emit_robust_df_pair_aot_cuda),
     ("generated_f12_mp2_molecular_pair_cuda.cuh", emit_molecular_pair_aot_cuda),
-    (
-        "generated_f12_mp2_same_spin_cuda.cuh",
-        lambda: emit_same_spin_pair_aot_cuda(with_df=True),
-    ),
-    (
-        "generated_f12_mp2_opp_spin_cuda.cuh",
-        lambda: emit_opposite_spin_pair_aot_cuda(with_df=True),
-    ),
+    ("generated_f12_mp2_same_spin_cuda.cuh", _emit_same_spin_pair_cuda),
+    ("generated_f12_mp2_opp_spin_cuda.cuh", _emit_opposite_spin_pair_cuda),
     ("generated_f12_ccsd_v_tile_cuda.cuh", emit_ccsd_f12_v_tile_aot_cuda),
     ("generated_f12_ccsd_pair_cuda.cuh", emit_ccsd_f12_pair_aot_cuda),
     ("generated_f12_df_rccsd_core_cuda.cuh", emit_df_rccsd_core_aot_cuda),
@@ -181,10 +193,7 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_ucc_f12_ss_cuda.cuh", emit_uccsd_f12_ss_aot_cuda),
     ("generated_f12_ucc_f12_ab_cuda.cuh", emit_uccsd_f12_ab_aot_cuda),
     ("generated_f12_ucc_df_ladder_cuda.cuh", emit_uccsd_df_virtual_ladder_aot_cuda),
-    (
-        "generated_f12_tplus_cuda.cuh",
-        lambda: emit_tplus_aot_cuda(namespace="generativeqc::cc::tplus_cuda_aot"),
-    ),
+    ("generated_f12_tplus_cuda.cuh", _emit_tplus_cuda),
     ("generated_f12_tf12_kohn_cuda.cuh", emit_kohn_tf12_aot_cuda),
     ("generated_f12_rhf_triples_cuda.cuh", emit_rhf_triples_aot_cuda),
     ("generated_f12_uhf_triples_ss_cuda.cuh", emit_uhf_triples_ss_aot_cuda),
@@ -201,6 +210,29 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_smooth_local_triples_cuda.cuh", emit_smooth_local_triples_aot_cuda),
     ("generated_smooth_uhf_pno_cuda.cuh", emit_smooth_uhf_pno_aot_cuda),
 )
+
+
+_ALL_SPECS_BY_NAME: dict[str, Callable[[], str]] = {
+    name: emitter for name, emitter in (*CPU_HEADERS, *CUDA_HEADERS)
+}
+
+
+def _emit_f12_header_worker(filename: str) -> str:
+    """Top-level picklable worker for parallel F12 AOT header emission."""
+    return _ALL_SPECS_BY_NAME[filename]()
+
+
+def _f12_worker_count(task_count: int) -> int:
+    if task_count <= 1:
+        return 1
+    override = os.environ.get("GENERATIVEQC_CODEGEN_WORKERS")
+    if override is not None:
+        try:
+            requested = int(override)
+        except ValueError:
+            requested = 1
+        return max(1, min(requested, task_count))
+    return max(1, min(os.cpu_count() or 1, 16, task_count))
 
 
 def _write_if_changed(path: Path, text: str) -> bool:
@@ -226,10 +258,35 @@ def generate_f12_headers(output_dir: Path, backend: str) -> list[Path]:
     if not specs:
         raise ValueError(f"unsupported backend {backend!r}; expected cpu, cuda, or all")
 
+    # Emit the first spec in-process so parent sys.modules captures any
+    # transitive imports before spawning workers for the remaining headers.
+    _first_name, first_emitter = specs[0]
+    first_text = first_emitter()
+    rest_specs = specs[1:]
+    workers = _f12_worker_count(len(rest_specs))
+    if workers > 1 and all(
+        _ALL_SPECS_BY_NAME.get(name) is emitter for name, emitter in rest_specs
+    ):
+        try:
+            start_method = (
+                "forkserver"
+                if "forkserver" in multiprocessing.get_all_start_methods()
+                else "spawn"
+            )
+            mp_ctx = multiprocessing.get_context(start_method)
+            with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as pool:
+                rest_texts = list(
+                    pool.map(_emit_f12_header_worker, [name for name, _ in rest_specs])
+                )
+        except (OSError, PermissionError):
+            rest_texts = [emitter() for _, emitter in rest_specs]
+    else:
+        rest_texts = [emitter() for _, emitter in rest_specs]
+
     written: list[Path] = []
-    for filename, emitter in specs:
+    for (filename, _), text in zip(specs, [first_text, *rest_texts], strict=True):
         destination = output_dir / filename
-        _write_if_changed(destination, emitter())
+        _write_if_changed(destination, text)
         written.append(destination)
     return written
 
