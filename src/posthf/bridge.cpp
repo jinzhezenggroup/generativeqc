@@ -1001,4 +1001,27 @@ GENERATIVEQC_API int generativeqc_posthf_mo_block_v1(void* source, int backend, 
     std::copy(values.begin(), values.end(), out);
   });
 }
+}  // extern "C"
+
+namespace generativeqc::posthf {
+generativeqc_status contract_df_nuclear_gradient_cuda(
+    int device_id, const core::System& orbital, const core::System& auxiliary,
+    std::span<const double> three_center_weights, std::span<const double> metric_weights,
+    std::size_t stage_budget, std::vector<double>& gradient, std::string& detail) {
+#if GENERATIVEQC_HAS_CUDA
+  return generativeqc::scf::execute_cuda_df_gradient(device_id, orbital, auxiliary,
+                                                     three_center_weights, metric_weights, 0U,
+                                                     stage_budget, 0U, gradient, detail);
+#else
+  (void)device_id;
+  (void)orbital;
+  (void)auxiliary;
+  (void)three_center_weights;
+  (void)metric_weights;
+  (void)stage_budget;
+  gradient.clear();
+  detail = "CUDA DF response requires a CUDA build";
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
 }
+}  // namespace generativeqc::posthf

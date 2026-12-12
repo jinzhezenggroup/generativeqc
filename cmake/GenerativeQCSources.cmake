@@ -126,6 +126,7 @@ function(generativeqc_add_posthf_cc_sources target)
     src/methods/ump2_method.cpp
     src/methods/rccsd_method.cpp
     src/methods/uccsd_method.cpp
+    src/methods/df_uccsd_engine.cpp
     src/methods/rccsdt_method.cpp
     src/methods/df_rccsdt_method.cpp
     src/methods/df_hf_guess.cpp
@@ -147,7 +148,11 @@ function(generativeqc_add_posthf_cc_sources target)
     src/posthf/smooth_dlpno_triples.cpp
     src/posthf/smooth_dlpno_uhf.cpp
     src/posthf/smooth_dlpno_local_f12.cpp
+    src/posthf/smooth_dlpno_local_f12_ops.cpp
+    src/posthf/smooth_dlpno_local_f12_pair_aot.cpp
     src/posthf/smooth_dlpno_local_f12_uhf.cpp
+    src/posthf/smooth_dlpno_local_f12_uhf_ops.cpp
+    src/posthf/smooth_dlpno_local_f12_uhf_pair_aot.cpp
     src/posthf/smooth_dlpno_focal.cpp
     src/posthf/smooth_dlpno_sparse.cpp
     src/posthf/smooth_dlpno_sparse_cc_local.cpp
@@ -208,6 +213,7 @@ function(generativeqc_add_integrals_scf_sources target)
       src/scf/cuda/df_metric_shell_derivatives.cu
       src/scf/cuda/df_shell_derivatives.cu
       src/scf/cuda/df_gradient_bridge.cu
+      src/scf/cuda/df_gradient_bridge_kernels.cu
       src/scf/cuda/df_response_weights.cu
       src/scf/cuda/one_electron_values.cu
       src/scf/cuda/one_electron_values_f.cu
@@ -311,6 +317,7 @@ function(generativeqc_add_integrals_scf_sources target)
         src/runtime/cuda_runtime.cu
         src/methods/df_ccsdt_force.cu
         src/posthf/df_bridge.cu
+        src/scf/cuda/df_gradient_bridge.cu
         src/scf/cuda/one_electron_gradient_bridge.cu
         PROPERTIES LANGUAGE CXX)
     endif()
@@ -424,7 +431,10 @@ function(generativeqc_add_cpu_component_object_targets target)
   generativeqc_add_host_object_component(${target} generativeqc_host_integrals
     SOURCES
       src/integrals/s_integrals.cpp
+      src/integrals/s_integrals_df.cpp
+      src/integrals/s_integrals_derivatives.cpp
       src/integrals/generated_df_cpu.cpp
+      src/integrals/generated_df_derivatives_cpu.cpp
       src/integrals/ecp.cpp
       src/integrals/ecp_f12_catalog.cpp
       src/integrals/x2c_1e.cpp

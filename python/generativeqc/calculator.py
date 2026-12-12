@@ -226,6 +226,11 @@ class Calculator(
         *,
         density_fitting: str | bool = "none",
         auxiliary_basis: str | Path | BasisSet | Sequence[Shell] | None = None,
+        correlation_auxiliary_basis: str
+        | Path
+        | BasisSet
+        | Sequence[Shell]
+        | None = None,
         density_fitting_relative_threshold: float = 1.0e-10,
         density_fitting_memory_budget_bytes: int = 0,
         correlation_memory_budget_bytes: int = 0,
@@ -318,6 +323,7 @@ class Calculator(
             device=device,
             density_fitting=density_fitting,
             auxiliary_basis=auxiliary_basis,
+            correlation_auxiliary_basis=correlation_auxiliary_basis,
             ks_options=ks_options,
             target_accuracy=target_accuracy,
             resource_budget=resource_budget,
@@ -358,6 +364,7 @@ class Calculator(
             basis=basis,
             basis_representation=basis_representation,
             auxiliary_basis=auxiliary_basis,
+            correlation_auxiliary_basis=correlation_auxiliary_basis,
             density_fitting=density_fitting,
             density_fitting_relative_threshold=density_fitting_relative_threshold,
             density_fitting_memory_budget_bytes=density_fitting_memory_budget_bytes,
@@ -368,11 +375,15 @@ class Calculator(
         )
         basis = basis_ctx["basis"]
         auxiliary_basis = basis_ctx["auxiliary_basis"]
+        correlation_auxiliary_basis = basis_ctx["correlation_auxiliary_basis"]
         basis_representation = basis_ctx["basis_representation"]
         representations = basis_ctx["representations"]
         fixed_method_basis = basis_ctx["fixed_method_basis"]
         resolve_orbital_name = basis_ctx["resolve_orbital_name"]
         resolve_auxiliary_name = basis_ctx["resolve_auxiliary_name"]
+        resolve_correlation_auxiliary_name = basis_ctx[
+            "resolve_correlation_auxiliary_name"
+        ]
         selected_library = basis_ctx["selected_library"]
         density_fitting_mode = basis_ctx["density_fitting_mode"]
         intrinsic_df_rccsdt = basis_ctx["intrinsic_df_rccsdt"]
@@ -453,9 +464,11 @@ class Calculator(
             device=device,
             basis=basis,
             auxiliary_basis=auxiliary_basis,
+            correlation_auxiliary_basis=correlation_auxiliary_basis,
             basis_representation=basis_representation,
             resolve_orbital_name=resolve_orbital_name,
             resolve_auxiliary_name=resolve_auxiliary_name,
+            resolve_correlation_auxiliary_name=resolve_correlation_auxiliary_name,
             ccsd_energy_tolerance=ccsd_energy_tolerance,
             ccsd_residual_tolerance=ccsd_residual_tolerance,
             _correlation_convergence_budget=_correlation_convergence_budget,
@@ -482,6 +495,7 @@ class Calculator(
         device: str,
         density_fitting: str | bool,
         auxiliary_basis: typing.Any,
+        correlation_auxiliary_basis: typing.Any = None,
         ks_options: typing.Any,
         target_accuracy: TargetAccuracy | None,
         resource_budget: typing.Any,
@@ -518,6 +532,7 @@ class Calculator(
                 or str(device).lower() != "cuda"
                 or not conventional
                 or auxiliary_basis is not None
+                or correlation_auxiliary_basis is not None
                 or ks_options is not None
                 or resource_budget is not None
             ):
@@ -946,6 +961,7 @@ class Calculator(
         basis: typing.Any,
         basis_representation: str | None,
         auxiliary_basis: typing.Any,
+        correlation_auxiliary_basis: typing.Any = None,
         density_fitting: str | bool,
         density_fitting_relative_threshold: float,
         density_fitting_memory_budget_bytes: int,
@@ -962,7 +978,9 @@ class Calculator(
             "spherical": _native.BASIS_SPHERICAL,
         }
         intrinsic_xtb_basis = method_id == _native.METHOD_GFN2_XTB
-        resolve_orbital_name = resolve_auxiliary_name = False
+        resolve_orbital_name = resolve_auxiliary_name = (
+            resolve_correlation_auxiliary_name
+        ) = False
         fixed_method_basis = False
         if intrinsic_xtb_basis:
             if basis is not None:
@@ -973,7 +991,7 @@ class Calculator(
                 raise ValueError(
                     "GFN2-xTB does not accept a Gaussian basis representation"
                 )
-            if auxiliary_basis is not None:
+            if auxiliary_basis is not None or correlation_auxiliary_basis is not None:
                 raise ValueError("GFN2-xTB does not accept an auxiliary Gaussian basis")
             basis_representation = "cartesian"
         else:
@@ -1026,6 +1044,23 @@ class Calculator(
                     or (
                         isinstance(auxiliary_basis, str)
                         and auxiliary_basis.endswith(".json")
+                    )
+                    else basis_representation,
+                )
+            resolve_correlation_auxiliary_name = isinstance(
+                correlation_auxiliary_basis, str
+            ) and not correlation_auxiliary_basis.endswith(".json")
+            if (
+                correlation_auxiliary_basis is not None
+                and not resolve_correlation_auxiliary_name
+            ):
+                correlation_auxiliary_basis = _snapshot_basis(
+                    correlation_auxiliary_basis,
+                    None
+                    if isinstance(correlation_auxiliary_basis, (BasisSet, os.PathLike))
+                    or (
+                        isinstance(correlation_auxiliary_basis, str)
+                        and correlation_auxiliary_basis.endswith(".json")
                     )
                     else basis_representation,
                 )
@@ -1102,6 +1137,33 @@ class Calculator(
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
         ):
             raise ValueError("auxiliary_basis requires density_fitting to be enabled")
+        if correlation_auxiliary_basis is not None:
+            if density_fitting_mode == _native.DENSITY_FITTING_NONE:
+                raise ValueError(
+                    "correlation_auxiliary_basis requires density_fitting to be enabled"
+                )
+            if auxiliary_basis is None:
+                raise ValueError(
+                    "correlation_auxiliary_basis requires an explicit auxiliary_basis (JKFIT)"
+                )
+            if unrestricted_correlated:
+                raise NotImplementedError(
+                    "separate correlation_auxiliary_basis is not yet implemented for unrestricted methods"
+                )
+            if method_id == _native.METHOD_DF_RCCSD_T:
+                if density_fitting_mode != _native.DENSITY_FITTING_FULL_CUDA:
+                    raise ValueError(
+                        "separate correlation_auxiliary_basis for df-ccsd(t) requires density_fitting='full_cuda'"
+                    )
+            elif method_id == _native.METHOD_MP2:
+                if density_fitting_mode == _native.DENSITY_FITTING_CORRELATION_CUDA:
+                    raise ValueError(
+                        "separate correlation_auxiliary_basis requires a density-fitted HF reference"
+                    )
+            else:
+                raise ValueError(
+                    "correlation_auxiliary_basis requires a density-fitted correlated method (mp2 or df-ccsd(t))"
+                )
         if not (0.0 < float(density_fitting_relative_threshold) < 1.0):
             raise ValueError(
                 "density_fitting_relative_threshold must lie between zero and one"
@@ -1111,11 +1173,13 @@ class Calculator(
         return {
             "basis": basis,
             "auxiliary_basis": auxiliary_basis,
+            "correlation_auxiliary_basis": correlation_auxiliary_basis,
             "basis_representation": basis_representation,
             "representations": representations,
             "fixed_method_basis": fixed_method_basis,
             "resolve_orbital_name": resolve_orbital_name,
             "resolve_auxiliary_name": resolve_auxiliary_name,
+            "resolve_correlation_auxiliary_name": resolve_correlation_auxiliary_name,
             "selected_library": selected_library,
             "density_fitting_mode": density_fitting_mode,
             "intrinsic_df_rccsdt": intrinsic_df_rccsdt,
@@ -1560,9 +1624,11 @@ class Calculator(
         device: str,
         basis: typing.Any,
         auxiliary_basis: typing.Any,
+        correlation_auxiliary_basis: typing.Any = None,
         basis_representation: str,
         resolve_orbital_name: bool,
         resolve_auxiliary_name: bool,
+        resolve_correlation_auxiliary_name: bool = False,
         ccsd_energy_tolerance: float,
         ccsd_residual_tolerance: float,
         _correlation_convergence_budget: typing.Any,
@@ -1574,7 +1640,11 @@ class Calculator(
             if selected_library is not None
             else _native.load_library(device=device, device_id=self._device_id)
         )
-        if resolve_orbital_name or resolve_auxiliary_name:
+        if (
+            resolve_orbital_name
+            or resolve_auxiliary_name
+            or resolve_correlation_auxiliary_name
+        ):
             from ._basis_builtin import resolve_record
 
             if resolve_orbital_name:
@@ -1583,8 +1653,13 @@ class Calculator(
                 auxiliary_basis = resolve_record(
                     self._library, auxiliary_basis, basis_representation
                 )
+            if resolve_correlation_auxiliary_name:
+                correlation_auxiliary_basis = resolve_record(
+                    self._library, correlation_auxiliary_basis, basis_representation
+                )
         self._basis = basis
         self._auxiliary_basis = auxiliary_basis
+        self._correlation_auxiliary_basis = correlation_auxiliary_basis
         if self._method in _COUPLED_CLUSTER_METHODS:
             from ._correlation_convergence import convergence_limits
 
@@ -1907,6 +1982,11 @@ class Calculator(
                 tuple(orbital_operators),
             ),
             ("auxiliary", self._auxiliary_basis, ("df_metric", "df_three_center")),
+            (
+                "auxiliary",
+                getattr(self, "_correlation_auxiliary_basis", None),
+                ("df_metric", "df_three_center"),
+            ),
         ):
             if basis is None:
                 continue

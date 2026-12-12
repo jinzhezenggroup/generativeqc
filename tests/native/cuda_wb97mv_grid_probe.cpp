@@ -161,25 +161,63 @@ void contract() {
   unindexable_wide.points = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
   reject(unindexable_wide, wide_options);
   const response::CudaWb97mvGridShape wide_shape{4, 512, 260, 4109, 1};
-  auto wide_settings = options;
-  wide_settings.functional_code = response::semilocal_family_code(response::SemilocalFamily::Pbe);
-  wide_settings.wide_cartesian_grid = true;
-  for (const bool nuclear : {false, true}) {
-    wide_settings.nuclear_response = nuclear;
-    wide_settings.max_nuclear_adjoint_bytes = 128ULL << 20;
-    std::size_t needed{};
-    check(response::cuda_wb97mv_grid_workspace(wide_shape, wide_settings, needed));
-    auto tight = wide_settings;
-    tight.max_workspace_bytes = needed;
-    check(response::cuda_wb97mv_grid_workspace(wide_shape, tight, needed));
-    tight.max_workspace_bytes = needed - 1;
-    reject(wide_shape, tight);
-    tight = wide_settings;
-    tight.max_nuclear_affine_terms = 1;
-    reject(wide_shape, tight);
-    auto too_wide = wide_shape;
-    too_wide.nao = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
-    reject(too_wide, wide_settings);
+  // Verify wide FP64 grid admission across all canonical RKS semilocal/global-hybrid
+  // point models (LDA, PBE, PBE0 exchange scaling, B3LYP, r2SCAN) and reject VV10/UKS/<=96 AO.
+  struct WideFamilyCase {
+    response::SemilocalFamily family;
+    double exchange_scale;
+    double correlation_scale;
+  };
+  for (const auto& entry : {WideFamilyCase{response::SemilocalFamily::Lda, 1.0, 1.0},
+                            WideFamilyCase{response::SemilocalFamily::Pbe, 1.0, 1.0},
+                            WideFamilyCase{response::SemilocalFamily::Pbe, 0.75, 1.0},
+                            WideFamilyCase{response::SemilocalFamily::B3lyp, 1.0, 1.0},
+                            WideFamilyCase{response::SemilocalFamily::R2scan, 1.0, 1.0}}) {
+    auto wide_settings = options;
+    wide_settings.functional_code = response::semilocal_family_code(entry.family);
+    wide_settings.exchange_scale = entry.exchange_scale;
+    wide_settings.correlation_scale = entry.correlation_scale;
+    wide_settings.wide_cartesian_grid = true;
+    require(wide_settings.supports_wide_cartesian_grid(),
+            "canonical semilocal/hybrid family was not admitted to wide grid");
+    for (const bool nuclear : {false, true}) {
+      wide_settings.nuclear_response = nuclear;
+      wide_settings.max_nuclear_adjoint_bytes = 128ULL << 20;
+      std::size_t needed{};
+      check(response::cuda_wb97mv_grid_workspace(wide_shape, wide_settings, needed));
+      auto tight = wide_settings;
+      tight.max_workspace_bytes = needed;
+      check(response::cuda_wb97mv_grid_workspace(wide_shape, tight, needed));
+      tight.max_workspace_bytes = needed - 1;
+      reject(wide_shape, tight);
+      tight = wide_settings;
+      tight.max_nuclear_affine_terms = 1;
+      reject(wide_shape, tight);
+      auto too_wide = wide_shape;
+      too_wide.nao = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
+      reject(too_wide, wide_settings);
+      auto narrow = wide_shape;
+      narrow.nao = 96;
+      reject(narrow, wide_settings);
+      auto unrestricted = wide_shape;
+      unrestricted.spins = 2;
+      reject(unrestricted, wide_settings);
+    }
+  }
+  {
+    auto unsupported_wide = options;
+    unsupported_wide.functional_code =
+        response::semilocal_family_code(response::SemilocalFamily::Wb97mv);
+    unsupported_wide.wide_cartesian_grid = true;
+    require(!unsupported_wide.supports_wide_cartesian_grid(),
+            "nonlocal wB97M-V must not be admitted to wide semilocal grid");
+    reject(wide_shape, unsupported_wide);
+    auto scaled_b3lyp = options;
+    scaled_b3lyp.functional_code =
+        response::semilocal_family_code(response::SemilocalFamily::B3lyp);
+    scaled_b3lyp.exchange_scale = 0.75;
+    scaled_b3lyp.wide_cartesian_grid = true;
+    reject(wide_shape, scaled_b3lyp);
   }
   response::CudaWb97mvGridResponse grid;
   const double* potential = reinterpret_cast<const double*>(8);
@@ -192,7 +230,9 @@ void contract() {
 
 void evaluate(std::string mode) {
   const bool wide_cartesian = mode == "nuclear-r2scan-wide" || mode == "fixed-r2scan-wide" ||
-                              mode == "nuclear-pbe-wide" || mode == "fixed-pbe-wide";
+                              mode == "nuclear-pbe-wide" || mode == "fixed-pbe-wide" ||
+                              mode == "nuclear-b3lyp-wide" || mode == "fixed-b3lyp-wide" ||
+                              mode == "nuclear-lda-wide" || mode == "fixed-lda-wide";
   if (wide_cartesian) mode.resize(mode.size() - 5);
   const bool bounded_factored = mode == "nuclear-pbe-factored";
   const bool tight_adjoint = mode == "nuclear-pbe-adjoint-tight";
@@ -210,8 +250,9 @@ void evaluate(std::string mode) {
     throw std::runtime_error("probe shape exceeds finite limits");
   response::CudaWb97mvGridOptions options;
   const bool nuclear = mode.rfind("nuclear", 0) == 0;
-  const bool scaled = mode == "nuclear-lda" || mode == "nuclear-pbe" || mode == "nuclear-b3lyp" ||
-                      mode == "nuclear-r2scan" || mode == "fixed-r2scan" || mode == "fixed-pbe" ||
+  const bool scaled = mode == "nuclear-lda" || mode == "fixed-lda" || mode == "nuclear-pbe" ||
+                      mode == "fixed-pbe" || mode == "nuclear-b3lyp" || mode == "fixed-b3lyp" ||
+                      mode == "nuclear-r2scan" || mode == "fixed-r2scan" ||
                       mode == "nuclear-m06-2x";
   options.nuclear_response = nuclear;
   options.replay_nuclear_maps = mode != "nuclear-serial";
@@ -233,7 +274,7 @@ void evaluate(std::string mode) {
   }
   if (scaled) {
     options.functional_code = response::semilocal_family_code(
-        mode == "nuclear-lda"      ? response::SemilocalFamily::Lda
+        mode.ends_with("lda")      ? response::SemilocalFamily::Lda
         : mode.ends_with("pbe")    ? response::SemilocalFamily::Pbe
         : mode.ends_with("r2scan") ? response::SemilocalFamily::R2scan
                                    : response::SemilocalFamily::B3lyp);

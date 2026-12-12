@@ -1489,7 +1489,8 @@ bool CudaKsWb97mvResponse::can_seed_direct_operator(
   const auto order = impl_->direct_projection_order();
   if (!order) return false;
   const auto code = impl_->options.grid.functional_code;
-  if (code != semilocal_family_code(SemilocalFamily::Pbe) &&
+  if (code != semilocal_family_code(SemilocalFamily::Lda) &&
+      code != semilocal_family_code(SemilocalFamily::Pbe) &&
       code != semilocal_family_code(SemilocalFamily::B3lyp) &&
       code != semilocal_family_code(SemilocalFamily::R2scan))
     return false;

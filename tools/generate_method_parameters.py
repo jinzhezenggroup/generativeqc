@@ -303,61 +303,111 @@ def _validate_python_parameters(parameters: dict[str, Any], category: str) -> No
 
 
 def render_python(payload: dict[str, Any], source_sha256: str) -> str:
+    """Render a compact, SHA-256-verified loader backed by method_parameters.json."""
     identity = payload["d3_data_identity"]
-    d3_records: list[tuple[str, dict[str, Any]]] = []
-    for record in payload["d3_bj"]:
-        params = dict(record["parameters"])
-        params["table_sha256"] = identity["table_sha256"]
-        params["radii_sha256"] = identity["radii_sha256"]
-        d3_records.append((record["name"], params))
-
-    d3_zero_records: list[tuple[str, dict[str, Any]]] = []
-    for record in payload["d3_zero"]:
-        params = dict(record["parameters"])
-        params["table_sha256"] = identity["table_sha256"]
-        params["radii_sha256"] = identity["radii_sha256"]
-        d3_zero_records.append((record["name"], params))
-
-    d4_records = [
-        (record["name"], dict(record["parameters"]))
-        for record in payload["d4"]
-        if record.get("python_spec")
-    ]
-    gcp_records = []
-    for record in payload["gcp"]:
-        params = dict(record["parameters"])
-        params["supported_atomic_numbers"] = tuple(params["supported_atomic_numbers"])
-        gcp_records.append((record["name"], params))
-
-    provenance: dict[str, dict[str, Any]] = {}
-    for category in ("d3_bj", "d4", "gcp", "d3_zero"):
-        for record in payload[category]:
-            provenance[f"{category}:{record['name']}"] = dict(
-                record.get("provenance", {})
-            )
-
     lines = [
         '"""Generated from method_parameters.json; do not edit by hand."""',
         "",
+        "import hashlib",
+        "import json",
         "import math",
+        "from pathlib import Path",
         "from types import MappingProxyType",
-        "from typing import TypedDict",
+        "from typing import Any, TypedDict",
         "",
         f"PARAMETER_SOURCE_SHA256 = {source_sha256!r}",
         f"D3_TABLE_SHA256 = {identity['table_sha256']!r}",
         f"D3_RADII_SHA256 = {identity['radii_sha256']!r}",
         "",
+        "_SOURCE_PATH = Path(__file__).with_name('method_parameters.json')",
+        "",
+        "",
+        "def _freeze_value(value: Any) -> Any:",
+        "    if isinstance(value, list):",
+        "        return tuple(value)",
+        "    return value",
+        "",
+        "",
+        "def _freeze_mapping(",
+        "    records: list[tuple[str, dict[str, Any]]],",
+        ") -> MappingProxyType[str, MappingProxyType[str, Any]]:",
+        "    return MappingProxyType(",
+        "        {",
+        "            name: MappingProxyType({k: _freeze_value(v) for k, v in params.items()})",
+        "            for name, params in records",
+        "        }",
+        "    )",
+        "",
+        "",
+        "def _load_parameter_tables() -> tuple[",
+        "    MappingProxyType[str, MappingProxyType[str, Any]],",
+        "    MappingProxyType[str, MappingProxyType[str, Any]],",
+        "    MappingProxyType[str, MappingProxyType[str, Any]],",
+        "    MappingProxyType[str, MappingProxyType[str, Any]],",
+        "    MappingProxyType[str, MappingProxyType[str, Any]],",
+        "]:",
+        "    raw_bytes = _SOURCE_PATH.read_bytes()",
+        "    actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()",
+        "    if actual_sha256 != PARAMETER_SOURCE_SHA256:",
+        "        raise ValueError(",
+        "            f'method_parameters.json SHA-256 mismatch: expected {PARAMETER_SOURCE_SHA256}, got {actual_sha256}'",
+        "        )",
+        "    payload = json.loads(raw_bytes.decode('utf-8'))",
+        "    identity = payload['d3_data_identity']",
+        "    d3_records = [",
+        "        (",
+        "            record['name'],",
+        "            {",
+        "                **record['parameters'],",
+        "                'table_sha256': identity['table_sha256'],",
+        "                'radii_sha256': identity['radii_sha256'],",
+        "            },",
+        "        )",
+        "        for record in payload['d3_bj']",
+        "    ]",
+        "    d3_zero_records = [",
+        "        (",
+        "            record['name'],",
+        "            {",
+        "                **record['parameters'],",
+        "                'table_sha256': identity['table_sha256'],",
+        "                'radii_sha256': identity['radii_sha256'],",
+        "            },",
+        "        )",
+        "        for record in payload['d3_zero']",
+        "    ]",
+        "    d4_records = [",
+        "        (record['name'], dict(record['parameters']))",
+        "        for record in payload['d4']",
+        "        if record.get('python_spec')",
+        "    ]",
+        "    gcp_records = [",
+        "        (record['name'], dict(record['parameters']))",
+        "        for record in payload['gcp']",
+        "    ]",
+        "    provenance = [",
+        "        (f\"{category}:{record['name']}\", dict(record.get('provenance', {})))",
+        "        for category in ('d3_bj', 'd4', 'gcp', 'd3_zero')",
+        "        for record in payload[category]",
+        "    ]",
+        "    return (",
+        "        _freeze_mapping(d3_records),",
+        "        _freeze_mapping(d4_records),",
+        "        _freeze_mapping(gcp_records),",
+        "        _freeze_mapping(d3_zero_records),",
+        "        _freeze_mapping(provenance),",
+        "    )",
+        "",
+        "",
+        "(",
+        "    D3_BJ_PARAMETER_SETS,",
+        "    D4_PARAMETER_SETS,",
+        "    GCP_PARAMETER_SETS,",
+        "    D3_ZERO_PARAMETER_SETS,",
+        "    PARAMETER_PROVENANCE,",
+        ") = _load_parameter_tables()",
+        "",
     ]
-    lines.extend(_render_py_mapping("D3_BJ_PARAMETER_SETS", d3_records))
-    lines.append("")
-    lines.extend(_render_py_mapping("D4_PARAMETER_SETS", d4_records))
-    lines.append("")
-    lines.extend(_render_py_mapping("GCP_PARAMETER_SETS", gcp_records))
-    lines.append("")
-    lines.extend(_render_py_mapping("D3_ZERO_PARAMETER_SETS", d3_zero_records))
-    lines.append("")
-    lines.extend(_render_py_mapping("PARAMETER_PROVENANCE", list(provenance.items())))
-    lines.append("")
     lines.extend(_render_parameter_accessors())
     return "\n".join(lines)
 

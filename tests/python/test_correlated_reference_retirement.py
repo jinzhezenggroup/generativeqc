@@ -752,6 +752,7 @@ void probe(int failure, bool fail_replay) {
   std::shared_ptr<const integrals::ElectronInteractionSource> reference_source;
   core::System system_;
   std::optional<core::System> auxiliary_;
+  std::optional<core::System> correlation_auxiliary_;
   const bool density_fitted_ = false;
   const std::size_t phase_budget = 100, component_capacity = 7;
   struct {
@@ -914,6 +915,7 @@ void mp2_probe(int failure, std::size_t warm_capacity) {
   struct { int device_id = 0; } context_;
   core::System system_;
   std::optional<core::System> auxiliary_;
+  std::optional<core::System> correlation_auxiliary_;
   std::unique_ptr<scf::PreparedFockPlan> cpu_exact_plan_;
   scf::PreparedFockPlan* prepared_exact = nullptr;
   std::shared_ptr<const integrals::ElectronInteractionSource> reference_source;
@@ -1201,6 +1203,7 @@ void probe(int stage, int failure, std::size_t budget = 1000, bool readable = tr
   expected_budget = budget;
   Source source{readable};
   Source* raw_source = &source;
+  std::unique_ptr<Source> corr_raw_source;
   const Source* conventional_source = &source;
   std::optional<int> prepared_source;
   Reference ref{2,1};
@@ -1299,6 +1302,7 @@ MP2_CACHE_STANDINS = r"""
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <new>
 #include <numeric>
 #include <optional>
@@ -1517,7 +1521,7 @@ void probe(bool compute_forces, std::size_t budget, bool energy_enabled, bool ti
   energy_calls = producer_calls = 0; energy_failure = failure;
   fail_stage = fail_kind = 0; pending_cuda_error = cudaSuccess;
   expected_budget = budget;
-  Source source{true}; const Source* conventional_source = &source; Source* raw_source = &source;
+  Source source{true}; const Source* conventional_source = &source; Source* raw_source = &source; Source* corr_raw_source = nullptr;
   Reference ref{2,1};
   const bool cuda = true, density_fitted_ = false, fitted_cuda_ = false;
   const double threshold_ = 1e-10;

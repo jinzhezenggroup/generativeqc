@@ -25,6 +25,14 @@ struct Response {
                                                Vec3 b_center, Angular b, double gamma,
                                                Vec3 c_center, Angular c, double omega = 0.0);
 
+namespace detail {
+[[nodiscard]] double metric_value_range(double alpha, Vec3 a_center, Angular a, double gamma,
+                                        Vec3 c_center, Angular c, double omega);
+[[nodiscard]] double three_center_value_range(double alpha, Vec3 a_center, Angular a, double beta,
+                                              Vec3 b_center, Angular b, double gamma, Vec3 c_center,
+                                              Angular c, double omega);
+}  // namespace detail
+
 }  // namespace generativeqc::integrals::generated_df_cpu
 
 #endif

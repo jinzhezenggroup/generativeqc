@@ -104,6 +104,12 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(const Capabilities&,co
  const core::System*,const named_ks::Dispersion*,std::uint64_t,std::uint64_t,
  const scf::RksColdFockDamping*, std::uint64_t,
  std::shared_ptr<const dft::SemilocalPointProgram>) {std::abort();}
+std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation_with_correlation_auxiliary(
+ const Capabilities&,core::ContextState&,const core::System&,
+ const generativeqc_method_descriptor&,const core::System*,const core::System*) {std::abort();}
+std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_with_correlation_auxiliary(
+ const Capabilities&,core::ContextState&,const core::System&,
+ const generativeqc_method_descriptor&,const core::System*,const core::System*) {std::abort();}
 }
 """
         + definition("void validate_option_family(")

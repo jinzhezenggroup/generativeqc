@@ -17,7 +17,25 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from _support import environment_metadata, raw_output_path, write_result
+
+try:
+    from _support import (
+        environment_metadata,
+        raw_output_path,
+        summarize_vram_records,
+        track_peak_vram,
+        vram_summary_fields,
+        write_result,
+    )
+except ModuleNotFoundError:
+    from benchmarks._support import (
+        environment_metadata,
+        raw_output_path,
+        summarize_vram_records,
+        track_peak_vram,
+        vram_summary_fields,
+        write_result,
+    )
 from generativeqc import CBSBasis, CCSDTCBSCalculator, load_basis
 from mp2_cuda_ef_endpoint import work_journal
 
@@ -137,8 +155,11 @@ def main() -> None:
     )
     results = []
     for index in range(arguments.repeats + 1):
-        result = workflow.singlepoint(reference["atoms"])
+        with track_peak_vram(enabled=(arguments.device == "cuda")) as vram:
+            result = workflow.singlepoint(reference["atoms"])
+            vram.record_native_result(result)
         record = result_record(result)
+        record.update(vram_summary_fields(vram.telemetry))
         if arguments.oracle:
             record["oracle"] = qualify(result, reference["reference"])
         results.append(record)
@@ -202,6 +223,9 @@ def main() -> None:
         "replay_seconds": [result["endpoint_seconds"] for result in results[1:]],
         "median_replay_seconds": statistics.median(
             result["endpoint_seconds"] for result in results[1:]
+        ),
+        **vram_summary_fields(
+            summarize_vram_records(sample["vram"] for sample in results)
         ),
         "samples": results,
         "work_journal": work,
