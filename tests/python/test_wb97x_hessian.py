@@ -374,7 +374,8 @@ def test_wb97x_public_capability_admission() -> None:
     )
     assert {"hvp", "hessian"} <= calc_cpu_df.capabilities.supported_second_order
 
-    # CUDA Direct RKS/UKS and spherical RKS DF are admitted when linked AOT Hessian is present.
+    # CUDA Direct RKS/UKS and spherical RKS DF are admitted when linked AOT Hessian is present;
+    # CPU-only builds must fail closed with an empty second-order set.
     for method in ("wb97x-rks", "wb97x-uks"):
         calc_cuda = Calculator(
             method=method,
@@ -382,7 +383,10 @@ def test_wb97x_public_capability_admission() -> None:
             device="cuda",
             ks_options=KsOptions(grid=GridSpec.treutler(2)),
         )
-        assert {"hvp", "hessian"} <= calc_cuda.capabilities.supported_second_order
+        if calc_cuda._cuda_hessian_package_error is None:
+            assert {"hvp", "hessian"} <= calc_cuda.capabilities.supported_second_order
+        else:
+            assert not calc_cuda.capabilities.supported_second_order
 
     calc_cuda_df = Calculator(
         method="wb97x-rks",
@@ -393,7 +397,10 @@ def test_wb97x_public_capability_admission() -> None:
         device="cuda",
         ks_options=KsOptions(grid=GridSpec.treutler(2)),
     )
-    assert {"hvp", "hessian"} <= calc_cuda_df.capabilities.supported_second_order
+    if calc_cuda_df._cuda_hessian_package_error is None:
+        assert {"hvp", "hessian"} <= calc_cuda_df.capabilities.supported_second_order
+    else:
+        assert not calc_cuda_df.capabilities.supported_second_order
 
     # Non-Becke-3 partition order is refused for CUDA WB97X Hessian.
     calc_non_becke3 = Calculator(

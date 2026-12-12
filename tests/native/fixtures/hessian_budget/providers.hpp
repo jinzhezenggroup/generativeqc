@@ -130,6 +130,7 @@ struct FockPlanStub {
     }
   }
   const core::System& system() const { return data; }
+  const core::System* auxiliary_system() const { return stub::df ? &data : nullptr; }
   struct Strategy {
     scf::FockBuildSpec spec;
   };
