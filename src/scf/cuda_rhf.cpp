@@ -488,19 +488,85 @@ eigen_provider::EigenWorkspaceResult prepare_hf_eigen_workspace(
       matrix, eigenvalues, prepared);
 }
 
-std::vector<RhfBucketItem> execute_hf_cuda_bucket(
-    CudaRhfBucketPlan& plan, const HostBatch& host, const std::vector<core::System>& systems,
-    const ScfOptions& options, int device_id, bool unrestricted, bool shell_class_profiling,
-    bool inactive_eigensolver_profiling, const runtime::CudaTargetInfo& direct_target,
-    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics,
-    DirectHfArenaQuote* arena_quote) {
+/** Validated tensor element counts and pair extents for one CUDA HF bucket. */
+struct HfBucketExtents {
+  std::size_t spin_batch_size{0};
+  std::size_t matrix_size{0};
+  std::size_t eri_size{0};
+  std::size_t matrix_elements{0};
+  std::size_t spin_matrix_elements{0};
+  std::size_t eri_elements{0};
+  std::size_t pair_count{0};
+  std::size_t pair_elements{0};
+  std::size_t direct_matrix_size{0};
+  std::size_t direct_matrix_elements{0};
+  std::size_t direct_spin_matrix_elements{0};
+  std::size_t direct_pair_count{0};
+  std::size_t direct_pair_elements{0};
+  std::size_t public_ao_elements{0};
+  std::size_t rectangular_matrix_elements{0};
+  std::size_t spin_rectangular_matrix_elements{0};
+};
+
+/** Compute checked matrix/pair/ERI extents and enforce CUDA launch index bounds. */
+bool compute_hf_bucket_extents(std::size_t batch_size, std::size_t nbf, std::size_t direct_nbf,
+                               std::size_t spin_count, HfBucketExtents& out) {
+  std::size_t nbf_plus_one = 0;
+  std::size_t pair_product = 0;
+  std::size_t direct_nbf_plus_one = 0;
+  std::size_t direct_pair_product = 0;
+  if (!generativeqc::runtime::checked_multiply(nbf, nbf, out.matrix_size) ||
+      !generativeqc::runtime::checked_multiply(out.matrix_size, out.matrix_size, out.eri_size) ||
+      !generativeqc::runtime::checked_multiply(batch_size, out.matrix_size, out.matrix_elements) ||
+      !generativeqc::runtime::checked_multiply(batch_size, spin_count, out.spin_batch_size) ||
+      !generativeqc::runtime::checked_multiply(out.matrix_elements, spin_count,
+                                               out.spin_matrix_elements) ||
+      !generativeqc::runtime::checked_multiply(batch_size, out.eri_size, out.eri_elements) ||
+      !generativeqc::runtime::checked_add(nbf, 1, nbf_plus_one) ||
+      !generativeqc::runtime::checked_multiply(nbf, nbf_plus_one, pair_product) ||
+      !generativeqc::runtime::checked_multiply(direct_nbf, direct_nbf, out.direct_matrix_size) ||
+      !generativeqc::runtime::checked_multiply(batch_size, out.direct_matrix_size,
+                                               out.direct_matrix_elements) ||
+      !generativeqc::runtime::checked_multiply(out.direct_matrix_elements, spin_count,
+                                               out.direct_spin_matrix_elements) ||
+      !generativeqc::runtime::checked_add(direct_nbf, 1, direct_nbf_plus_one) ||
+      !generativeqc::runtime::checked_multiply(direct_nbf, direct_nbf_plus_one,
+                                               direct_pair_product) ||
+      !generativeqc::runtime::checked_multiply(batch_size, nbf, out.public_ao_elements) ||
+      !generativeqc::runtime::checked_multiply(out.public_ao_elements, direct_nbf,
+                                               out.rectangular_matrix_elements) ||
+      !generativeqc::runtime::checked_multiply(out.rectangular_matrix_elements, spin_count,
+                                               out.spin_rectangular_matrix_elements)) {
+    return false;
+  }
+  out.pair_count = pair_product / 2;
+  out.direct_pair_count = direct_pair_product / 2;
+  if (!generativeqc::runtime::checked_multiply(batch_size, out.pair_count, out.pair_elements) ||
+      !generativeqc::runtime::checked_multiply(batch_size, out.direct_pair_count,
+                                               out.direct_pair_elements)) {
+    return false;
+  }
+  return out.matrix_elements <= std::numeric_limits<unsigned>::max() &&
+         out.spin_matrix_elements <= std::numeric_limits<unsigned>::max() &&
+         out.direct_matrix_elements <= std::numeric_limits<unsigned>::max() &&
+         out.direct_spin_matrix_elements <= std::numeric_limits<unsigned>::max() &&
+         out.rectangular_matrix_elements <= std::numeric_limits<unsigned>::max() &&
+         out.spin_rectangular_matrix_elements <= std::numeric_limits<unsigned>::max() &&
+         out.direct_pair_elements <= std::numeric_limits<unsigned>::max() &&
+         out.spin_batch_size <= static_cast<std::size_t>(std::numeric_limits<int>::max());
+}
+
+/** Validate pending reference provider owner preconditions before entering SCF execution. */
+ReferenceResidentValuesSelection validate_pending_reference_owner(const ScfOptions& options,
+                                                                  bool unrestricted,
+                                                                  std::size_t system_count) {
   const auto pending_resident_selection =
       options.reference_provider_initialization_owner
           ? reference_resident_values_selection(std::getenv("GENERATIVEQC_RHF_RESIDENT_VALUES"))
           : ReferenceResidentValuesSelection::disabled;
   if (options.reference_provider_initialization_owner) {
     options.reference_provider_initialization_owner->require_current();
-    if (!options.export_physical_reference || unrestricted || systems.size() != 1 ||
+    if (!options.export_physical_reference || unrestricted || system_count != 1 ||
         !options.reference_provider_initialization_intent ||
         options.reference_provider_initialization)
       throw std::invalid_argument(
@@ -511,6 +577,17 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
     if (pending_resident_selection == ReferenceResidentValuesSelection::invalid)
       throw std::invalid_argument("invalid reference resident-values selection");
   }
+  return pending_resident_selection;
+}
+
+std::vector<RhfBucketItem> execute_hf_cuda_bucket(
+    CudaRhfBucketPlan& plan, const HostBatch& host, const std::vector<core::System>& systems,
+    const ScfOptions& options, int device_id, bool unrestricted, bool shell_class_profiling,
+    bool inactive_eigensolver_profiling, const runtime::CudaTargetInfo& direct_target,
+    std::vector<initial_guess::PreliminaryDiagnostic>* seed_diagnostics,
+    DirectHfArenaQuote* arena_quote) {
+  const auto pending_resident_selection =
+      validate_pending_reference_owner(options, unrestricted, systems.size());
   const runtime::ResidencyExecution residency_execution(runtime::ResidencyOwner::hf_bucket);
   using SourceRole = runtime::ResidencyRole;
   using SourceSite = runtime::ResidencySite;
@@ -565,67 +642,20 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
   const std::size_t nbf = host.nbf;
   const std::size_t direct_nbf = host.direct_nbf;
   const std::size_t spin_count = host.spin_count;
-  std::size_t spin_batch_size = 0;
-  std::size_t matrix_size = 0;
-  std::size_t eri_size = 0;
-  std::size_t matrix_elements = 0;
-  std::size_t spin_matrix_elements = 0;
-  std::size_t eri_elements = 0;
-  std::size_t nbf_plus_one = 0;
-  std::size_t pair_product = 0;
-  std::size_t direct_matrix_size = 0;
-  std::size_t direct_matrix_elements = 0;
-  std::size_t direct_spin_matrix_elements = 0;
-  std::size_t direct_nbf_plus_one = 0;
-  std::size_t direct_pair_product = 0;
-  std::size_t public_ao_elements = 0;
-  std::size_t rectangular_matrix_elements = 0;
-  std::size_t spin_rectangular_matrix_elements = 0;
-  if (!generativeqc::runtime::checked_multiply(nbf, nbf, matrix_size) ||
-      !generativeqc::runtime::checked_multiply(matrix_size, matrix_size, eri_size) ||
-      !generativeqc::runtime::checked_multiply(batch_size, matrix_size, matrix_elements) ||
-      !generativeqc::runtime::checked_multiply(batch_size, spin_count, spin_batch_size) ||
-      !generativeqc::runtime::checked_multiply(matrix_elements, spin_count, spin_matrix_elements) ||
-      !generativeqc::runtime::checked_multiply(batch_size, eri_size, eri_elements) ||
-      !generativeqc::runtime::checked_add(nbf, 1, nbf_plus_one) ||
-      !generativeqc::runtime::checked_multiply(nbf, nbf_plus_one, pair_product) ||
-      !generativeqc::runtime::checked_multiply(direct_nbf, direct_nbf, direct_matrix_size) ||
-      !generativeqc::runtime::checked_multiply(batch_size, direct_matrix_size,
-                                               direct_matrix_elements) ||
-      !generativeqc::runtime::checked_multiply(direct_matrix_elements, spin_count,
-                                               direct_spin_matrix_elements) ||
-      !generativeqc::runtime::checked_add(direct_nbf, 1, direct_nbf_plus_one) ||
-      !generativeqc::runtime::checked_multiply(direct_nbf, direct_nbf_plus_one,
-                                               direct_pair_product) ||
-      !generativeqc::runtime::checked_multiply(batch_size, nbf, public_ao_elements) ||
-      !generativeqc::runtime::checked_multiply(public_ao_elements, direct_nbf,
-                                               rectangular_matrix_elements) ||
-      !generativeqc::runtime::checked_multiply(rectangular_matrix_elements, spin_count,
-                                               spin_rectangular_matrix_elements)) {
+  HfBucketExtents extents{};
+  if (!compute_hf_bucket_extents(batch_size, nbf, direct_nbf, spin_count, extents)) {
     fill_global_failure(outputs, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
     return outputs;
   }
-  const std::size_t pair_count = pair_product / 2;
-  const std::size_t direct_pair_count = direct_pair_product / 2;
-  std::size_t pair_elements = 0;
-  std::size_t direct_pair_elements = 0;
-  if (!generativeqc::runtime::checked_multiply(batch_size, pair_count, pair_elements) ||
-      !generativeqc::runtime::checked_multiply(batch_size, direct_pair_count,
-                                               direct_pair_elements)) {
-    fill_global_failure(outputs, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
-    return outputs;
-  }
-  if (matrix_elements > std::numeric_limits<unsigned>::max() ||
-      spin_matrix_elements > std::numeric_limits<unsigned>::max() ||
-      direct_matrix_elements > std::numeric_limits<unsigned>::max() ||
-      direct_spin_matrix_elements > std::numeric_limits<unsigned>::max() ||
-      rectangular_matrix_elements > std::numeric_limits<unsigned>::max() ||
-      spin_rectangular_matrix_elements > std::numeric_limits<unsigned>::max() ||
-      direct_pair_elements > std::numeric_limits<unsigned>::max() ||
-      spin_batch_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-    fill_global_failure(outputs, GENERATIVEQC_STATUS_INVALID_ARGUMENT);
-    return outputs;
-  }
+  const std::size_t spin_batch_size = extents.spin_batch_size;
+  const std::size_t matrix_size = extents.matrix_size;
+  const std::size_t matrix_elements = extents.matrix_elements;
+  const std::size_t spin_matrix_elements = extents.spin_matrix_elements;
+  const std::size_t eri_elements = extents.eri_elements;
+  const std::size_t pair_count = extents.pair_count;
+  const std::size_t direct_spin_matrix_elements = extents.direct_spin_matrix_elements;
+  const std::size_t direct_pair_count = extents.direct_pair_count;
+  const std::size_t direct_pair_elements = extents.direct_pair_elements;
   const auto matrix_admission = host.matrix_admission.available_if(plan.matrix_context_enabled);
   const std::size_t total_atoms = host.atomic_numbers.size();
   const std::size_t total_shells = host.shell_atoms.size();
