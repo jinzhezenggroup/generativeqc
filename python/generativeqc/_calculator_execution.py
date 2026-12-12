@@ -573,10 +573,7 @@ class _CalculatorExecutionMixin:
             self._cuda_wb97x_stationary = (
                 self._dispersion_method_ir is None
                 and not basis_has_ecp
-                and (
-                    density_fitting_mode == _native.DENSITY_FITTING_NONE
-                    or wb97x_df
-                )
+                and (density_fitting_mode == _native.DENSITY_FITTING_NONE or wb97x_df)
                 and wb97x_stationary_second_order_eligible(electronic)
             )
             self._cuda_direct_hybrid_energy_plan = (

@@ -35,9 +35,7 @@ bool is_wb97mv(std::string_view method) {
   return method == "wb97m-v" || method == "wb97m-v-rks" || method == "wb97m-v-uks";
 }
 
-bool is_wb97x(std::string_view method) {
-  return method == "wb97x-rks" || method == "wb97x-uks";
-}
+bool is_wb97x(std::string_view method) { return method == "wb97x-rks" || method == "wb97x-uks"; }
 
 bool is_split_hybrid(std::string_view method) {
   return method == "m06-2x-rks" || method == "m06-2x-uks" || method == "mn15-rks" ||

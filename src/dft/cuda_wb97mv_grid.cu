@@ -949,8 +949,7 @@ void launch_stationary_points(const double* fields, const double* direction, con
 
 bool uses_stationary_point(std::uint32_t code) noexcept {
   return code == semilocal_family_code(SemilocalFamily::R2scan) ||
-         code == generated::kWb97xFunctionalCode ||
-         cuda_split_hybrid_variational_domain(code) != 0;
+         code == generated::kWb97xFunctionalCode || cuda_split_hybrid_variational_domain(code) != 0;
 }
 
 /** Cache only regular rows. The original directional evaluator still owns

@@ -220,9 +220,7 @@ def build_wb97x_stationary_graph() -> tuple[Graph, tuple[Expr, ...], str]:
     return graph, roots, identity
 
 
-def emit_wb97x_stationary_point(
-    *, with_action: bool, qualifier: str = "inline"
-) -> str:
+def emit_wb97x_stationary_point(*, with_action: bool, qualifier: str = "inline") -> str:
     """Emit FP64 WB97X energy/potential and optional directional f_xc action.
 
     Uses the 10-element physical feature layout shared with r2SCAN and

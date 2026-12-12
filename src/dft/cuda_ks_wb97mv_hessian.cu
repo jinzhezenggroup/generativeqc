@@ -1733,8 +1733,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         const auto& orb_system = provider.system();
         const auto* aux_system = provider.auxiliary_system();
         const bool cartesian_sp =
-            !range && aux_system &&
-            orb_system.basis_representation == core::kCartesianBasis &&
+            !range && aux_system && orb_system.basis_representation == core::kCartesianBasis &&
             aux_system->basis_representation == core::kCartesianBasis &&
             std::all_of(orb_system.shells.begin(), orb_system.shells.end(),
                         [](const auto& shell) { return shell.angular_momentum <= 1; }) &&

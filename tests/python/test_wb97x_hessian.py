@@ -207,8 +207,12 @@ def test_wb97x_xc_point_fxc_matches_fd_and_libxc() -> None:
     graph, roots, identity = build_wb97x_stationary_graph()
     assert len(roots) == 17 and len(identity) == 64
 
-    val_src = emit_wb97x_stationary_point(with_action=False, qualifier="__device__ inline")
-    act_src = emit_wb97x_stationary_point(with_action=True, qualifier="__device__ inline")
+    val_src = emit_wb97x_stationary_point(
+        with_action=False, qualifier="__device__ inline"
+    )
+    act_src = emit_wb97x_stationary_point(
+        with_action=True, qualifier="__device__ inline"
+    )
     assert "wb97x_stationary_value" in val_src
     assert "wb97x_stationary_action" in act_src
 
@@ -252,8 +256,14 @@ def test_wb97x_xc_point_fxc_matches_fd_and_libxc() -> None:
 
     for idx in (0, 1, 2):
         h = 1e-6
-        env_p = {f"host_{n}": np.array([pts[idx, i] + h * dirs[idx, i]]) for i, n in enumerate(names)}
-        env_m = {f"host_{n}": np.array([pts[idx, i] - h * dirs[idx, i]]) for i, n in enumerate(names)}
+        env_p = {
+            f"host_{n}": np.array([pts[idx, i] + h * dirs[idx, i]])
+            for i, n in enumerate(names)
+        }
+        env_m = {
+            f"host_{n}": np.array([pts[idx, i] - h * dirs[idx, i]])
+            for i, n in enumerate(names)
+        }
         vp = np.array([v[0] for v in evaluate_array_graph(graph, roots[1:9], env_p)])
         vm = np.array([v[0] for v in evaluate_array_graph(graph, roots[1:9], env_m)])
         fd = (vp - vm) / (2.0 * h)
@@ -269,7 +279,11 @@ def test_wb97x_xc_point_fxc_matches_fd_and_libxc() -> None:
         vrho, vsigma = vxc[0][0], vxc[1][0]
         ga, gb = pts[idx, 2:5], pts[idx, 5:8]
         v_ref = np.concatenate(
-            ([vrho[0], vrho[1]], 2 * vsigma[0] * ga + vsigma[1] * gb, 2 * vsigma[2] * gb + vsigma[1] * ga)
+            (
+                [vrho[0], vrho[1]],
+                2 * vsigma[0] * ga + vsigma[1] * gb,
+                2 * vsigma[2] * gb + vsigma[1] * ga,
+            )
         )
         np.testing.assert_allclose(potential[idx], v_ref, atol=1e-14, rtol=1e-14)
         v2rho2, v2rhosigma, v2sigma2 = fxc[0][0], fxc[1][0], fxc[2][0]
@@ -286,13 +300,35 @@ def test_wb97x_xc_point_fxc_matches_fd_and_libxc() -> None:
         dvrho_b = v2rho2[1] * dra + v2rho2[2] * drb + np.dot(v2rhosigma[3:6], ds)
         dvsigma = np.array(
             [
-                v2rhosigma[0] * dra + v2rhosigma[3] * drb + v2sigma2[0] * ds[0] + v2sigma2[1] * ds[1] + v2sigma2[2] * ds[2],
-                v2rhosigma[1] * dra + v2rhosigma[4] * drb + v2sigma2[1] * ds[0] + v2sigma2[3] * ds[1] + v2sigma2[4] * ds[2],
-                v2rhosigma[2] * dra + v2rhosigma[5] * drb + v2sigma2[2] * ds[0] + v2sigma2[4] * ds[1] + v2sigma2[5] * ds[2],
+                v2rhosigma[0] * dra
+                + v2rhosigma[3] * drb
+                + v2sigma2[0] * ds[0]
+                + v2sigma2[1] * ds[1]
+                + v2sigma2[2] * ds[2],
+                v2rhosigma[1] * dra
+                + v2rhosigma[4] * drb
+                + v2sigma2[1] * ds[0]
+                + v2sigma2[3] * ds[1]
+                + v2sigma2[4] * ds[2],
+                v2rhosigma[2] * dra
+                + v2rhosigma[5] * drb
+                + v2sigma2[2] * ds[0]
+                + v2sigma2[4] * ds[1]
+                + v2sigma2[5] * ds[2],
             ]
         )
-        dv_ga = 2 * dvsigma[0] * ga + 2 * vsigma[0] * dga + dvsigma[1] * gb + vsigma[1] * dgb
-        dv_gb = 2 * dvsigma[2] * gb + 2 * vsigma[2] * dgb + dvsigma[1] * ga + vsigma[1] * dga
+        dv_ga = (
+            2 * dvsigma[0] * ga
+            + 2 * vsigma[0] * dga
+            + dvsigma[1] * gb
+            + vsigma[1] * dgb
+        )
+        dv_gb = (
+            2 * dvsigma[2] * gb
+            + 2 * vsigma[2] * dgb
+            + dvsigma[1] * ga
+            + vsigma[1] * dga
+        )
         act_ref = np.concatenate(([dvrho_a, dvrho_b], dv_ga, dv_gb))
         np.testing.assert_allclose(action[idx], act_ref, atol=1e-13, rtol=1e-13)
 
@@ -302,8 +338,12 @@ def test_wb97x_eligibility_predicate() -> None:
     from generativeqc.ks import wb97x_stationary_second_order_eligible
     from generativeqc_compiler.method import resolve_method
 
-    assert wb97x_stationary_second_order_eligible(resolve_method("WB97X", spin="unpolarized"))
-    assert wb97x_stationary_second_order_eligible(resolve_method("WB97X", spin="polarized"))
+    assert wb97x_stationary_second_order_eligible(
+        resolve_method("WB97X", spin="unpolarized")
+    )
+    assert wb97x_stationary_second_order_eligible(
+        resolve_method("WB97X", spin="polarized")
+    )
     for rejected in ("WB97M-V", "WB97X-D3", "WB97X-V", "PBE0", "CAM-B3LYP"):
         assert not wb97x_stationary_second_order_eligible(
             resolve_method(rejected, spin="unpolarized")
@@ -360,7 +400,9 @@ def test_wb97x_public_capability_admission() -> None:
         method="wb97x-rks",
         basis="sto-3g",
         device="cuda",
-        ks_options=KsOptions(grid=replace(GridSpec.treutler(2), partition_iterations=2)),
+        ks_options=KsOptions(
+            grid=replace(GridSpec.treutler(2), partition_iterations=2)
+        ),
     )
     assert "hessian" not in calc_non_becke3.capabilities.supported_second_order
 
@@ -383,7 +425,9 @@ def test_cpu_wb97x_direct_rks_hessian_matches_fd_and_pyscf() -> None:
         max_iterations=200,
     )
     H_lih = np.asarray(
-        calc_lih.hessian(atoms_lih, charge=0, multiplicity=1, grid_budget_bytes=512 << 20).matrix,
+        calc_lih.hessian(
+            atoms_lih, charge=0, multiplicity=1, grid_budget_bytes=512 << 20
+        ).matrix,
         dtype=np.float64,
     )
     assert H_lih.shape == (6, 6)
@@ -414,7 +458,9 @@ def test_cpu_wb97x_direct_rks_hessian_matches_fd_and_pyscf() -> None:
         max_iterations=200,
     )
     H_svp = np.asarray(
-        calc_svp.hessian(atoms_h2, charge=0, multiplicity=1, grid_budget_bytes=512 << 20).matrix,
+        calc_svp.hessian(
+            atoms_h2, charge=0, multiplicity=1, grid_budget_bytes=512 << 20
+        ).matrix,
         dtype=np.float64,
     )
     assert float(np.max(np.abs(H_svp - H_svp.T))) < 1e-10
@@ -443,7 +489,9 @@ def test_cpu_wb97x_direct_uks_hessian_matches_fd_and_pyscf() -> None:
         max_iterations=200,
     )
     H = np.asarray(
-        calc.hessian(atoms, charge=1, multiplicity=2, grid_budget_bytes=512 << 20).matrix,
+        calc.hessian(
+            atoms, charge=1, multiplicity=2, grid_budget_bytes=512 << 20
+        ).matrix,
         dtype=np.float64,
     )
     assert float(np.max(np.abs(H - H.T))) < 1e-10
@@ -473,7 +521,9 @@ def test_cpu_wb97x_df_rks_hessian_matches_fd_energies() -> None:
         max_iterations=200,
     )
     H = np.asarray(
-        calc.hessian(atoms, charge=0, multiplicity=1, grid_budget_bytes=512 << 20).matrix,
+        calc.hessian(
+            atoms, charge=0, multiplicity=1, grid_budget_bytes=512 << 20
+        ).matrix,
         dtype=np.float64,
     )
     assert H.shape == (6, 6)
@@ -498,7 +548,9 @@ def test_cpu_wb97x_df_rks_hessian_matches_fd_energies() -> None:
 
     def energy_at(dz0: float, dz1: float) -> float:
         displaced = (("Li", (0.0, 0.0, dz0)), ("H", (0.0, 0.0, 3.05 + dz1)))
-        res = calc.singlepoint(displaced, charge=0, multiplicity=1, properties=("energy",))
+        res = calc.singlepoint(
+            displaced, charge=0, multiplicity=1, properties=("energy",)
+        )
         assert res.converged
         return float(res.energy)
 
@@ -617,7 +669,9 @@ def test_cuda_wb97x_uks_direct_hessian_matches_fd() -> None:
         ("H", (0.03, -1.42, 1.15)),
     )
     # 1) 6-31G (s/p): full parity against CUDA UKS analytic-force FD (<1e-6).
-    orbital_sp = _pyscf_basis(pyscf, ((1, "H"), (8, "O")), "6-31G", "6-31g", "spherical")
+    orbital_sp = _pyscf_basis(
+        pyscf, ((1, "H"), (8, "O")), "6-31G", "6-31g", "spherical"
+    )
     calc_sp = Calculator(
         method="wb97x-uks",
         basis=orbital_sp,
@@ -640,11 +694,15 @@ def test_cuda_wb97x_uks_direct_hessian_matches_fd() -> None:
         dtype=np.float64,
     )
     assert float(np.max(np.abs(H_sp - H_sp.T))) < 1e-7
-    H_sp_fd = _central_fd_from_forces(calc_sp, atoms, charge=1, multiplicity=2, step=1e-4)
+    H_sp_fd = _central_fd_from_forces(
+        calc_sp, atoms, charge=1, multiplicity=2, step=1e-4
+    )
     np.testing.assert_allclose(H_sp, H_sp_fd, atol=1e-6, rtol=0.0)
 
     # 2) 6-31G(d) (d-shell): verify CUDA UKS Direct Hessian against PySCF UKS gradient FD.
-    orbital_d = _pyscf_basis(pyscf, ((1, "H"), (8, "O")), "6-31G(d)", "6-31g*", "spherical")
+    orbital_d = _pyscf_basis(
+        pyscf, ((1, "H"), (8, "O")), "6-31G(d)", "6-31g*", "spherical"
+    )
     calc_d = Calculator(
         method="wb97x-uks",
         basis=orbital_d,
@@ -741,7 +799,9 @@ def test_cuda_wb97x_wide_grid_hessian() -> None:
             (s, (xyz[0] + (sign * step if i == 0 else 0.0), xyz[1], xyz[2]))
             for i, (s, xyz) in enumerate(atoms)
         )
-        res = calc.singlepoint(displaced, charge=0, multiplicity=1, properties=("energy", "forces"))
+        res = calc.singlepoint(
+            displaced, charge=0, multiplicity=1, properties=("energy", "forces")
+        )
         assert res.converged and res.forces is not None
         grads.append(-np.asarray(res.forces, dtype=np.float64).reshape(-1))
     fd_col0 = (grads[1] - grads[0]) / (2.0 * step)
@@ -759,9 +819,7 @@ def test_cuda_wb97x_cli_and_python_parity(tmp_path: Path) -> None:
     xyz = tmp_path / "lih.xyz"
     xyz.write_text(
         "2\nLiH Bohr\n"
-        + "\n".join(
-            f"{s} {x:.15f} {y:.15f} {z:.15f}" for s, (x, y, z) in atoms
-        )
+        + "\n".join(f"{s} {x:.15f} {y:.15f} {z:.15f}" for s, (x, y, z) in atoms)
         + "\n"
     )
     proc = subprocess.run(
