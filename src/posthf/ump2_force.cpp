@@ -194,7 +194,7 @@ void subtract_fock(Weights& w, unsigned spin, std::size_t n, std::size_t p, std:
 // the existing spin-labelled TensorIR and the common generated native VJP.
 Weights initial_weights(const hf::UnrestrictedPhysicalReference& ref,
                         const posthf::NativeBlockProvider& provider, double threshold, bool cuda,
-                        int device) {
+                        int device, std::size_t frozen_core) {
   runtime::df_progress::Scope trace("ump2_force_initial_weights", cuda ? "cuda" : "host");
   const auto n = ref.nbf, n2 = mul(n, n);
   Weights w;
@@ -212,12 +212,12 @@ Weights initial_weights(const hf::UnrestrictedPhysicalReference& ref,
     const auto nl = ref.nocc[left], nr = ref.nocc[right], vl = n - nl, vr = n - nr;
     w.correlation[channel].resize(mul(mul(nl, nr), mul(vl, vr)));
     const auto program = generated::ump2_adjoint_cpu_plan(channel);
-    if (!nl || !nr || !vl || !vr) continue;
+    if (nl <= frozen_core || nr <= frozen_core || !vl || !vr) continue;
     std::vector<std::size_t> left_virtual(vl), right_virtual(vr);
     std::iota(left_virtual.begin(), left_virtual.end(), nl);
     std::iota(right_virtual.begin(), right_virtual.end(), nr);
-    for (std::size_t i = 0; i < nl; ++i)
-      for (std::size_t j = 0; j < nr; ++j) {
+    for (std::size_t i = frozen_core; i < nl; ++i)
+      for (std::size_t j = frozen_core; j < nr; ++j) {
         // Transform each occupied pair once for all virtuals. Same-spin
         // exchange is a permutation of this very block, not another AO scan.
         const auto integrals =
@@ -422,13 +422,13 @@ ConventionalForceResult unrestricted_force_cpu(
     const integrals::ElectronInteractionSource& source, std::size_t budget, double threshold,
     bool cuda, int device, const posthf::DensityFittedInteractionSource* fitted,
     const integrals::ElectronInteractionSource* independent_reference,
-    const integrals::CorrelationIntegralBackend& backend) {
+    const integrals::CorrelationIntegralBackend& backend, std::size_t frozen_core) {
   const auto n = ref.nbf, n2 = mul(n, n);
   if (!n || source.nbf() != n || !ref.source_identity ||
       !ref.source_identity->matches(source.orbital()) || !std::isfinite(threshold) ||
       threshold <= 0 || !budget)
     throw std::invalid_argument("invalid UMP2 force owner/request");
-  (void)validate_unrestricted_energy_input(ref, source, threshold);
+  (void)validate_unrestricted_energy_input(ref, source, threshold, frozen_core);
   // The coordinate workspace below bounds the generated s/p/d/f consumer,
   // not the atom-sized Jet recurrence fallback used for higher shells.
   if (std::any_of(source.orbital().shells.begin(), source.orbital().shells.end(),
@@ -515,10 +515,37 @@ ConventionalForceResult unrestricted_force_cpu(
       // Optional resident storage never removes the admitted slice fallback.
     }
   }
-  auto w = initial_weights(ref, provider, threshold, cuda, device);
+  auto w = initial_weights(ref, provider, threshold, cuda, device, frozen_core);
   complete_same_space_weights(ref, w);
   auto gradient = rotation_gradient(ref, provider, w, cuda, device, resident_rotation,
                                     reference_provider ? &*reference_provider : nullptr, fitted);
+  if (frozen_core > 0) {
+    // Solve frozen-active occupied-occupied canonical orbital multipliers
+    // before CPHF so their induced Fock terms enter the vo CPHF RHS.
+    bool updated_frozen_active = false;
+    for (unsigned spin = 0; spin < 2; ++spin) {
+      const auto no = ref.nocc[spin];
+      for (std::size_t p = 0; p < frozen_core; ++p)
+        for (std::size_t q = frozen_core; q < no; ++q) {
+          const auto gap = ref.orbital_energies[spin][p] - ref.orbital_energies[spin][q];
+          const auto asym = gradient[spin][p * n + q] - gradient[spin][q * n + p];
+          if (std::abs(gap) <= 1e-9) {
+            if (std::abs(asym) > 1e-9)
+              throw std::runtime_error("nonstationary degenerate frozen-active UMP2 subspace");
+            continue;
+          }
+          const auto z = 0.5 * (asym / gap);
+          for (auto* matrix : {&w.one[spin], &w.fock[spin]}) {
+            (*matrix)[p * n + q] -= z;
+            (*matrix)[q * n + p] -= z;
+          }
+          updated_frozen_active = true;
+        }
+    }
+    if (updated_frozen_active)
+      gradient = rotation_gradient(ref, provider, w, cuda, device, resident_rotation,
+                                   reference_provider ? &*reference_provider : nullptr, fitted);
+  }
   // Retain the strict degenerate-subspace compatibility gate independently of
   // the later full relaxed residual. A small gap never discards finite density.
   for (unsigned spin = 0; spin < 2; ++spin) {
