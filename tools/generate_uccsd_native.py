@@ -9,6 +9,9 @@ build time, not from the public method execution owner.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import multiprocessing
+import os
 import sys
 from pathlib import Path
 
@@ -244,6 +247,81 @@ def response_programs() -> dict[str, Program]:
     return programs
 
 
+def _resolve_worker_count(task_count: int) -> int:
+    """Resolve deterministic worker parallelism from GENERATIVEQC_CODEGEN_JOBS."""
+    if task_count <= 1:
+        return 1
+    raw = os.environ.get("GENERATIVEQC_CODEGEN_JOBS", "").strip()
+    if raw:
+        try:
+            requested = int(raw)
+        except ValueError:
+            requested = 0
+    else:
+        requested = 0
+    if requested <= 0:
+        requested = min(os.cpu_count() or 1, 8)
+    return max(1, min(requested, task_count))
+
+
+def _emit_response_program_entry(
+    name: str,
+    program: Program,
+    dimensions: tuple[str, ...],
+    parameters: str,
+) -> tuple[str, tuple[str, ...], list[str]]:
+    """Prepare one unrestricted response program and emit its C++ definitions."""
+    prepared = _prepared(program)
+    outputs = tuple(prepared.outputs)
+    inputs = {
+        node.attrs["name"]: node.spec
+        for node in prepared.live_nodes
+        if node.op == "input"
+    }
+    block = [
+        f"struct ResponseOutputs_{name}{{",
+        *(f"const double* {output};" for output in outputs),
+        "};",
+        _required_function(
+            prepared, f"response_required_{name}", dimension_names=dimensions
+        ),
+        _work(prepared, f"response_work_{name}", dimensions=dimensions),
+        _cpu_only(
+            _cpu_function(
+                prepared,
+                f"response_evaluate_{name}",
+                f"ResponseOutputs_{name}",
+                signature="const ResponseFeeds& inputs",
+                output_fields=outputs,
+                dimension_names=dimensions,
+                input_overrides={key: f'inputs.at("{key}").data()' for key in inputs},
+            )
+        ),
+    ]
+    for kind, specs in (
+        ("inputs", inputs),
+        ("outputs", {key: node.spec for key, node in prepared.outputs.items()}),
+    ):
+        entries = ",".join(f'{{"{key}",{_size(spec)}}}' for key, spec in specs.items())
+        block.append(
+            f"inline ResponseSizes response_{kind}_{name}({parameters}){{return {{{entries}}};}}"
+        )
+    return name, outputs, block
+
+
+def _emit_response_bucket_worker(
+    bucket_names: tuple[str, ...],
+) -> list[tuple[str, tuple[str, ...], list[str]]]:
+    """Worker entrypoint that builds and renders a deterministic slice of response programs."""
+    dimensions = (*DIMENSIONS, "na", "nb", "tile_extent")
+    parameters = ",".join(f"std::size_t {name}" for name in dimensions)
+    all_programs = response_programs()
+    return [
+        _emit_response_program_entry(name, all_programs[name], dimensions, parameters)
+        for name in bucket_names
+    ]
+
+
 def response_header() -> str:
     """Emit bounded runtime-shape programs without a Python execution owner."""
     dimensions = (*DIMENSIONS, "na", "nb", "tile_extent")
@@ -261,53 +339,76 @@ def response_header() -> str:
         "using ResponseViews=std::map<std::string,const double*>;",
         "using ResponseSizes=std::map<std::string,std::size_t>;",
     ]
-    programs = {name: _prepared(value) for name, value in response_programs().items()}
-    for name, program in programs.items():
-        outputs = tuple(program.outputs)
-        inputs = {
-            node.attrs["name"]: node.spec
-            for node in program.live_nodes
-            if node.op == "input"
-        }
-        lines += [
-            f"struct ResponseOutputs_{name}{{",
-            *(f"const double* {output};" for output in outputs),
-            "};",
-            _required_function(
-                program, f"response_required_{name}", dimension_names=dimensions
-            ),
-            _work(program, f"response_work_{name}", dimensions=dimensions),
-            _cpu_only(
-                _cpu_function(
-                    program,
-                    f"response_evaluate_{name}",
-                    f"ResponseOutputs_{name}",
-                    signature="const ResponseFeeds& inputs",
-                    output_fields=outputs,
-                    dimension_names=dimensions,
-                    input_overrides={
-                        key: f'inputs.at("{key}").data()' for key in inputs
-                    },
-                )
-            ),
+    raw_programs = response_programs()
+    ordered_names = tuple(raw_programs)
+    workers = _resolve_worker_count(len(ordered_names))
+    if workers <= 1:
+        rendered_entries = [
+            _emit_response_program_entry(
+                name, raw_programs[name], dimensions, parameters
+            )
+            for name in ordered_names
         ]
-        for kind, specs in (
-            ("inputs", inputs),
-            ("outputs", {key: node.spec for key, node in program.outputs.items()}),
-        ):
-            entries = ",".join(
-                f'{{"{key}",{_size(spec)}}}' for key, spec in specs.items()
+    else:
+        # Round-robin bucket assignment balances heavy CC/Hamiltonian programs with
+        # lighter triples-moment programs while preserving exact output order.
+        buckets: list[tuple[str, ...]] = [
+            ordered_names[i::workers]
+            for i in range(workers)
+            if ordered_names[i::workers]
+        ]
+        # Render bucket 0 in-process so tools/run_codegen.py records all transitive imports.
+        rendered_by_name: dict[str, tuple[tuple[str, ...], list[str]]] = {}
+        for name, outputs, block in [
+            _emit_response_program_entry(
+                name, raw_programs[name], dimensions, parameters
             )
-            lines.append(
-                f"inline ResponseSizes response_{kind}_{name}({parameters}){{return {{{entries}}};}}"
+            for name in buckets[0]
+        ]:
+            rendered_by_name[name] = (outputs, block)
+        if len(buckets) > 1:
+            from tools.generate_uccsd_native import (
+                _emit_response_bucket_worker as worker,
             )
+
+            prior_pythonpath = os.environ.get("PYTHONPATH")
+            required_paths = [str(ROOT / "python"), str(ROOT)]
+            existing_paths = (
+                prior_pythonpath.split(os.pathsep) if prior_pythonpath else []
+            )
+            os.environ["PYTHONPATH"] = os.pathsep.join(
+                [
+                    *required_paths,
+                    *[p for p in existing_paths if p and p not in required_paths],
+                ]
+            )
+            try:
+                methods = multiprocessing.get_all_start_methods()
+                start_method = "forkserver" if "forkserver" in methods else "spawn"
+                mp_context = multiprocessing.get_context(start_method)
+                with concurrent.futures.ProcessPoolExecutor(
+                    max_workers=len(buckets) - 1,
+                    mp_context=mp_context,
+                ) as executor:
+                    for bucket_result in executor.map(worker, buckets[1:]):
+                        for name, outputs, block in bucket_result:
+                            rendered_by_name[name] = (outputs, block)
+            finally:
+                if prior_pythonpath is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = prior_pythonpath
+        rendered_entries = [(name, *rendered_by_name[name]) for name in ordered_names]
+
+    for _, _, block in rendered_entries:
+        lines += block
     for kind in ("required", "work", "inputs", "outputs"):
         result = "std::size_t" if kind in ("required", "work") else "ResponseSizes"
         lines += [
             f"inline {result} response_{kind}(const std::string& program,{parameters}){{",
             *(
                 f'if(program=="{name}")return response_{kind}_{name}({arguments});'
-                for name in programs
+                for name in ordered_names
             ),
             'throw std::invalid_argument("unknown unrestricted response program");}',
         ]
@@ -316,8 +417,8 @@ def response_header() -> str:
         f"inline ResponseViews response_evaluate(const std::string& program,{parameters},"
         "const ResponseFeeds& inputs,double* arena,std::size_t capacity){"
     )
-    for name, program in programs.items():
-        entries = ",".join(f'{{"{key}",out.{key}}}' for key in program.outputs)
+    for name, outputs, _ in rendered_entries:
+        entries = ",".join(f'{{"{key}",out.{key}}}' for key in outputs)
         lines.append(
             f'if(program=="{name}"){{auto out=response_evaluate_{name}({arguments},inputs,arena,capacity);return {{{entries}}};}}'
         )

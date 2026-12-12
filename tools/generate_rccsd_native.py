@@ -8,6 +8,9 @@ the shared dynamic-shape TensorIR backend in ``generativeqc_compiler.tensor``.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import multiprocessing
+import os
 import sys
 from pathlib import Path
 
@@ -49,6 +52,7 @@ from generativeqc_compiler.tensor.native_dynamic import (
     add_cross_size_arena_argument,
     arena_plan,
     cross_size_arena_candidate,
+    cross_size_arena_selected,
     emit_cpu_function,
     emit_cuda_program,
     emit_independent_admission,
@@ -65,133 +69,499 @@ from generativeqc_compiler.tensor.native_dynamic import (
 from generativeqc_compiler.tensor.program import Program
 from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 
+_RESPONSE_SEED_SIGNATURE = (
+    "const Inputs& inputs,const double* bar_correlation_energy,"
+    "const double* bar_singles_residual,const double* bar_doubles_residual"
+)
+_RESPONSE_SEED_OVERRIDES = {
+    "bar_correlation_energy": "bar_correlation_energy",
+    "bar_singles_residual": "bar_singles_residual",
+    "bar_doubles_residual": "bar_doubles_residual",
+}
+
+
+def _resolve_worker_count(task_count: int) -> int:
+    """Resolve deterministic worker parallelism from GENERATIVEQC_CODEGEN_JOBS."""
+    if task_count <= 1:
+        return 1
+    raw = os.environ.get("GENERATIVEQC_CODEGEN_JOBS", "").strip()
+    if raw:
+        try:
+            requested = int(raw)
+        except ValueError:
+            requested = 0
+    else:
+        requested = 0
+    if requested <= 0:
+        requested = min(os.cpu_count() or 1, 8)
+    return max(1, min(requested, task_count))
+
+
+def _emit_cpu_section(group: str) -> dict[str, object]:
+    """Build, prepare, and render one independent RCCSD CPU header section."""
+    if group == "iteration":
+        iteration = prepare_production(iteration_program(*REPRESENTATIVE), "cpu")
+        iteration_reuse = iteration_reuse_plan(iteration)
+        iteration_cuda = prepare_production(iteration_program(*REPRESENTATIVE), "cuda")
+        cuda_reuse = iteration_reuse_plan(iteration_cuda)
+        if iteration_reuse.identity != cuda_reuse.identity or arena_plan(
+            iteration, retained_nodes=iteration_reuse.invariant_nodes
+        ) != arena_plan(iteration_cuda, retained_nodes=cuda_reuse.invariant_nodes):
+            raise ValueError("iteration CPU/CUDA reuse proof or pinned arena diverged")
+        iteration_bindings = [
+            recipe
+            for node in iteration_cuda.live_nodes
+            if (
+                recipe := (packed_matrix_gemm(node) or packed_batched_matrix_gemm(node))
+            )
+            is not None
+        ]
+        iteration_dimensions = sorted(
+            {dimension for recipe in iteration_bindings for dimension in recipe[2:]}
+        )
+        return {
+            "equation_hash": iteration.provenance["physical_equation"],
+            "prepared_contractions": len(iteration_bindings),
+            "dimensions": iteration_dimensions,
+            "program_hash": iteration.logical_hash,
+            "reuse_plan_hash": iteration_reuse.identity,
+            "invariant_op_count": len(iteration_reuse.invariant_nodes),
+            "dynamic_op_count": len(iteration_reuse.dynamic_nodes),
+            "required": [
+                emit_required_function(iteration, "iteration_arena_elements"),
+                emit_required_function(
+                    iteration,
+                    "iteration_reuse_arena_elements",
+                    retained_nodes=iteration_reuse.invariant_nodes,
+                ),
+            ],
+            "cpu": [
+                emit_cpu_function(iteration, "run_iteration_cpu", "IterationOutputs"),
+                emit_cpu_function(
+                    iteration,
+                    "run_iteration_reuse_prepare_cpu",
+                    "void",
+                    reuse_plan=iteration_reuse,
+                    reuse_phase="prepare",
+                ),
+                emit_cpu_function(
+                    iteration,
+                    "run_iteration_reused_cpu",
+                    "IterationOutputs",
+                    reuse_plan=iteration_reuse,
+                    reuse_phase="dynamic",
+                ),
+            ],
+        }
+    if group == "replay":
+        expanded = build_ccsd_program(
+            *REPRESENTATIVE, form="expanded", diagnostics=False
+        )
+        replay = prepare_production(expanded, "cpu", preserve_reduction_order=True)
+        replay_fast = reassociated_independent(expanded, "cpu")
+        return {
+            "hash": replay.logical_hash,
+            "required": [emit_independent_admission(replay, replay_fast, "replay")],
+            "cpu": [
+                emit_independent_cpu(replay, replay_fast, "replay", "ReplayOutputs")
+            ],
+        }
+    if group == "lambda_shared":
+        lambda_programs = build_lambda_programs(*REPRESENTATIVE, form="shared")
+        lambda_rhs = prepare_production(lambda_programs.energy_vjp.program, "cpu")
+        lambda_transpose = prepare_production(
+            lambda_programs.residual_vjp.program, "cpu"
+        )
+        return {
+            "rhs_hash": lambda_rhs.logical_hash,
+            "transpose_hash": lambda_transpose.logical_hash,
+            "required": [
+                emit_required_function(lambda_rhs, "lambda_rhs_arena_elements"),
+                emit_required_function(
+                    lambda_transpose, "lambda_transpose_arena_elements"
+                ),
+            ],
+            "cpu": [
+                emit_cpu_function(
+                    lambda_rhs,
+                    "run_lambda_rhs_cpu",
+                    "LambdaOutputs",
+                    signature="const Inputs& inputs,const double* bar_correlation_energy",
+                    input_overrides={
+                        "bar_correlation_energy": "bar_correlation_energy"
+                    },
+                ),
+                emit_cpu_function(
+                    lambda_transpose,
+                    "run_lambda_transpose_cpu",
+                    "LambdaOutputs",
+                    signature=(
+                        "const Inputs& inputs,const double* bar_singles_residual,"
+                        "const double* bar_doubles_residual"
+                    ),
+                    input_overrides={
+                        "bar_singles_residual": "bar_singles_residual",
+                        "bar_doubles_residual": "bar_doubles_residual",
+                    },
+                ),
+            ],
+        }
+    if group == "lambda_expanded":
+        lambda_independent = build_lambda_programs(*REPRESENTATIVE, form="expanded")
+        independent_rhs = prepare_production(
+            lambda_independent.energy_vjp.program,
+            "cpu",
+            preserve_reduction_order=True,
+        )
+        independent_transpose = prepare_production(
+            lambda_independent.residual_vjp.program,
+            "cpu",
+            preserve_reduction_order=True,
+        )
+        independent_rhs_fast = reassociated_independent(
+            lambda_independent.energy_vjp.program, "cpu"
+        )
+        independent_transpose_fast = reassociated_independent(
+            lambda_independent.residual_vjp.program, "cpu"
+        )
+        return {
+            "rhs_hash": independent_rhs.logical_hash,
+            "transpose_hash": independent_transpose.logical_hash,
+            "required": [
+                emit_independent_admission(
+                    independent_rhs, independent_rhs_fast, "lambda_independent_rhs"
+                ),
+                emit_independent_admission(
+                    independent_transpose,
+                    independent_transpose_fast,
+                    "lambda_independent_transpose",
+                ),
+            ],
+            "cpu": [
+                emit_independent_cpu(
+                    independent_rhs,
+                    independent_rhs_fast,
+                    "lambda_independent_rhs",
+                    "LambdaOutputs",
+                    seeds=("bar_correlation_energy",),
+                ),
+                emit_independent_cpu(
+                    independent_transpose,
+                    independent_transpose_fast,
+                    "lambda_independent_transpose",
+                    "LambdaOutputs",
+                    seeds=("bar_singles_residual", "bar_doubles_residual"),
+                ),
+            ],
+        }
+    if group in ("parameter_vjps_0", "parameter_vjps_1"):
+        mid = len(PARAMETERS) // 2
+        selected = PARAMETERS[:mid] if group == "parameter_vjps_0" else PARAMETERS[mid:]
+        lambda_programs = build_lambda_programs(*REPRESENTATIVE, form="shared")
+        hashes: list[str] = []
+        required: list[str] = []
+        cpu: list[str] = []
+        for parameter in selected:
+            program = prepare_production(
+                build_parameter_vjp(lambda_programs.primal, parameter).program,
+                "cpu",
+            )
+            hashes.append(
+                f'inline constexpr const char* parameter_{parameter}_program_hash="{program.logical_hash}";'
+            )
+            required.append(
+                emit_required_function(program, f"parameter_{parameter}_arena_elements")
+            )
+            cpu.append(
+                emit_cpu_function(
+                    program,
+                    f"run_parameter_{parameter}_cpu",
+                    "ParameterOutput",
+                    signature=_RESPONSE_SEED_SIGNATURE,
+                    input_overrides=_RESPONSE_SEED_OVERRIDES,
+                )
+            )
+        return {"hashes": hashes, "required": required, "cpu": cpu}
+    if group == "hamiltonian_core":
+        hamiltonian = build_hamiltonian_programs(
+            *REPRESENTATIVE, explicit_density_input=True
+        )
+        hamiltonian_control = prepare_production(
+            Program(
+                {
+                    name: hamiltonian.weights.outputs[name]
+                    for name in ("stationarity", "orbital_rhs")
+                },
+                provenance={
+                    "parent": hamiltonian.weights.logical_hash,
+                    "scope": "orbital-control response without retained ERI cotangent",
+                },
+            ),
+            "cpu",
+        )
+        hamiltonian_weights = prepare_production(hamiltonian.weights, "cpu")
+        orbital_jvp = prepare_production(hamiltonian.orbital_jvp.program, "cpu")
+        hamiltonian_input_names = tuple(
+            sorted(
+                n.attrs["name"]
+                for n in hamiltonian_weights.live_nodes
+                if n.op == "input"
+            )
+        )
+        hamiltonian_control_input_names = tuple(
+            sorted(
+                n.attrs["name"]
+                for n in hamiltonian_control.live_nodes
+                if n.op == "input"
+            )
+        )
+        orbital_jvp_input_names = tuple(
+            sorted(n.attrs["name"] for n in orbital_jvp.live_nodes if n.op == "input")
+        )
+        return {
+            "hamiltonian_input_names": hamiltonian_input_names,
+            "orbital_jvp_input_names": orbital_jvp_input_names,
+            "weights_hash": hamiltonian_weights.logical_hash,
+            "control_hash": hamiltonian_control.logical_hash,
+            "orbital_jvp_hash": orbital_jvp.logical_hash,
+            "weights_required": emit_required_function(
+                hamiltonian_weights, "hamiltonian_weights_arena_elements"
+            ),
+            "control_required": emit_required_function(
+                hamiltonian_control, "hamiltonian_control_arena_elements"
+            ),
+            "orbital_jvp_required": emit_required_function(
+                orbital_jvp, "orbital_jvp_arena_elements"
+            ),
+            "weights_cpu": emit_cpu_function(
+                hamiltonian_weights,
+                "run_hamiltonian_weights_cpu",
+                "HamiltonianOutputs",
+                signature="const HamiltonianWeightInputs& inputs",
+                input_overrides={
+                    name: f"inputs.{name}" for name in hamiltonian_input_names
+                },
+            ),
+            "control_cpu": emit_cpu_function(
+                hamiltonian_control,
+                "run_hamiltonian_control_cpu",
+                "HamiltonianControlOutputs",
+                signature="const HamiltonianWeightInputs& inputs",
+                input_overrides={
+                    name: f"inputs.{name}" for name in hamiltonian_control_input_names
+                },
+            ),
+            "orbital_jvp_cpu": emit_cpu_function(
+                orbital_jvp,
+                "run_orbital_jvp_cpu",
+                "OrbitalJvpOutput",
+                signature="const OrbitalJvpInputs& inputs",
+                input_overrides={
+                    name: f"inputs.{name}" for name in orbital_jvp_input_names
+                },
+            ),
+        }
+    if group == "hamiltonian_aux":
+        hamiltonian_small_weights = prepare_production(
+            build_hamiltonian_small_weight_program(
+                *REPRESENTATIVE, explicit_density_input=True
+            ),
+            "cpu",
+        )
+        hamiltonian_eri_weights = prepare_production(
+            build_hamiltonian_eri_weight_program(
+                *REPRESENTATIVE, explicit_density_input=True
+            ),
+            "cpu",
+        )
+        small_inputs = tuple(
+            sorted(
+                n.attrs["name"]
+                for n in hamiltonian_small_weights.live_nodes
+                if n.op == "input"
+            )
+        )
+        eri_inputs = tuple(
+            sorted(
+                n.attrs["name"]
+                for n in hamiltonian_eri_weights.live_nodes
+                if n.op == "input"
+            )
+        )
+        return {
+            "small_hash": hamiltonian_small_weights.logical_hash,
+            "eri_hash": hamiltonian_eri_weights.logical_hash,
+            "small_required": emit_required_function(
+                hamiltonian_small_weights, "hamiltonian_small_weights_arena_elements"
+            ),
+            "eri_required": emit_required_function(
+                hamiltonian_eri_weights, "hamiltonian_eri_weights_arena_elements"
+            ),
+            "small_cpu": emit_cpu_function(
+                hamiltonian_small_weights,
+                "run_hamiltonian_small_weights_cpu",
+                "HamiltonianSmallOutputs",
+                signature="const HamiltonianWeightInputs& inputs",
+                input_overrides={name: f"inputs.{name}" for name in small_inputs},
+            ),
+            "eri_cpu": emit_cpu_function(
+                hamiltonian_eri_weights,
+                "run_hamiltonian_eri_weights_cpu",
+                "EriWeightOutput",
+                signature="const HamiltonianWeightInputs& inputs",
+                input_overrides={name: f"inputs.{name}" for name in eri_inputs},
+            ),
+        }
+    if group == "fock_weights":
+        fock_weights = prepare_production(
+            build_fock_weight_program(*REPRESENTATIVE, explicit_density_input=True),
+            "cpu",
+        )
+        fock_small_weights = prepare_production(
+            build_fock_small_weight_program(
+                *REPRESENTATIVE, explicit_density_input=True
+            ),
+            "cpu",
+        )
+        fock_weight_input_names = tuple(
+            sorted(n.attrs["name"] for n in fock_weights.live_nodes if n.op == "input")
+        )
+        return {
+            "fock_weight_input_names": fock_weight_input_names,
+            "fock_hash": fock_weights.logical_hash,
+            "fock_small_hash": fock_small_weights.logical_hash,
+            "fock_required": emit_required_function(
+                fock_weights, "fock_weights_arena_elements"
+            ),
+            "fock_small_required": emit_required_function(
+                fock_small_weights, "fock_small_weights_arena_elements"
+            ),
+            "fock_cpu": emit_cpu_function(
+                fock_weights,
+                "run_fock_weights_cpu",
+                "HamiltonianOutputs",
+                signature="const FockWeightInputs& inputs",
+                input_overrides={
+                    name: f"inputs.{name}" for name in fock_weight_input_names
+                },
+            ),
+            "fock_small_cpu": emit_cpu_function(
+                fock_small_weights,
+                "run_fock_small_weights_cpu",
+                "HamiltonianSmallOutputs",
+                signature="const FockWeightInputs& inputs",
+                input_overrides={
+                    name: f"inputs.{name}" for name in fock_weight_input_names
+                },
+            ),
+        }
+    if group == "triples":
+        triples_primal = build_runtime_tile_triples_program(*REPRESENTATIVE, capacity=6)
+        triples_response = prepare_production(
+            transpose_program(
+                triples_primal,
+                ("triples_energy",),
+                inputs=TRIPLES_RESPONSE_INPUTS,
+                max_elements=100_000_000,
+            ).program,
+            "cpu",
+        )
+        triples_input_nodes = {
+            n.attrs["name"]: n for n in triples_response.live_nodes if n.op == "input"
+        }
+        triples_input_names = tuple(sorted(triples_input_nodes))
+        return {
+            "input_decls": [
+                f"  const {'std::int64_t' if triples_input_nodes[name].spec.dtype == 'int64' else 'double'}* {name}{{}};"
+                for name in triples_input_names
+            ],
+            "hash": triples_response.logical_hash,
+            "required": emit_required_function(
+                triples_response, "triples_response_arena_elements", batch_dim=True
+            ),
+            "cpu": emit_cpu_function(
+                triples_response,
+                "run_triples_response_cpu",
+                "TriplesResponseOutputs",
+                signature="const TriplesResponseInputs& inputs",
+                input_overrides={
+                    name: f"inputs.{name}" for name in triples_input_names
+                },
+                batch_dim=True,
+            ),
+        }
+    raise ValueError(f"unknown RCCSD CPU codegen group: {group}")
+
+
+def _cpu_section_worker(task: tuple[str, bool]) -> tuple[str, dict[str, object]]:
+    """Worker entrypoint executing one RCCSD CPU section under active arena policy."""
+    group, cross_size_arena = task
+    with cross_size_arena_candidate(cross_size_arena):
+        return group, _emit_cpu_section(group)
+
 
 def cpu_header() -> str:
     """Share admission metadata with CUDA, but keep host evaluators CPU-only."""
-    iteration = prepare_production(iteration_program(*REPRESENTATIVE), "cpu")
-    iteration_reuse = iteration_reuse_plan(iteration)
-    iteration_cuda = prepare_production(iteration_program(*REPRESENTATIVE), "cuda")
-    cuda_reuse = iteration_reuse_plan(iteration_cuda)
-    if iteration_reuse.identity != cuda_reuse.identity or arena_plan(
-        iteration, retained_nodes=iteration_reuse.invariant_nodes
-    ) != arena_plan(iteration_cuda, retained_nodes=cuda_reuse.invariant_nodes):
-        raise ValueError("iteration CPU/CUDA reuse proof or pinned arena diverged")
-    iteration_bindings = [
-        recipe
-        for node in iteration_cuda.live_nodes
-        if (recipe := (packed_matrix_gemm(node) or packed_batched_matrix_gemm(node)))
-        is not None
-    ]
-    iteration_dimensions = sorted(
-        {dimension for recipe in iteration_bindings for dimension in recipe[2:]}
+    groups = (
+        "iteration",
+        "replay",
+        "lambda_shared",
+        "lambda_expanded",
+        "parameter_vjps_0",
+        "parameter_vjps_1",
+        "hamiltonian_core",
+        "hamiltonian_aux",
+        "fock_weights",
+        "triples",
     )
-    expanded = build_ccsd_program(*REPRESENTATIVE, form="expanded", diagnostics=False)
-    replay = prepare_production(expanded, "cpu", preserve_reduction_order=True)
-    replay_fast = reassociated_independent(expanded, "cpu")
-    lambda_programs = build_lambda_programs(*REPRESENTATIVE, form="shared")
-    lambda_independent = build_lambda_programs(*REPRESENTATIVE, form="expanded")
-    lambda_rhs = prepare_production(lambda_programs.energy_vjp.program, "cpu")
-    lambda_transpose = prepare_production(lambda_programs.residual_vjp.program, "cpu")
-    independent_rhs = prepare_production(
-        lambda_independent.energy_vjp.program,
-        "cpu",
-        preserve_reduction_order=True,
-    )
-    independent_transpose = prepare_production(
-        lambda_independent.residual_vjp.program,
-        "cpu",
-        preserve_reduction_order=True,
-    )
-    independent_rhs_fast = reassociated_independent(
-        lambda_independent.energy_vjp.program, "cpu"
-    )
-    independent_transpose_fast = reassociated_independent(
-        lambda_independent.residual_vjp.program, "cpu"
-    )
-    parameter_vjps = {
-        parameter: prepare_production(
-            build_parameter_vjp(lambda_programs.primal, parameter).program,
-            "cpu",
+    workers = _resolve_worker_count(len(groups))
+    sections: dict[str, dict[str, object]] = {}
+    if workers <= 1:
+        for group in groups:
+            sections[group] = _emit_cpu_section(group)
+    else:
+        # Run the first group in-process so tools/run_codegen.py records transitive
+        # compiler imports in its Ninja depfile before fanning out remaining groups.
+        sections[groups[0]] = _emit_cpu_section(groups[0])
+        cross_size_arena = cross_size_arena_selected()
+        remaining = [(group, cross_size_arena) for group in groups[1:]]
+        from tools.generate_rccsd_native import _cpu_section_worker as worker
+
+        prior_pythonpath = os.environ.get("PYTHONPATH")
+        required_paths = [str(ROOT / "python"), str(ROOT)]
+        existing_paths = prior_pythonpath.split(os.pathsep) if prior_pythonpath else []
+        os.environ["PYTHONPATH"] = os.pathsep.join(
+            [
+                *required_paths,
+                *[p for p in existing_paths if p and p not in required_paths],
+            ]
         )
-        for parameter in PARAMETERS
-    }
-    hamiltonian = build_hamiltonian_programs(
-        *REPRESENTATIVE, explicit_density_input=True
-    )
-    hamiltonian_control = prepare_production(
-        Program(
-            {
-                name: hamiltonian.weights.outputs[name]
-                for name in ("stationarity", "orbital_rhs")
-            },
-            provenance={
-                "parent": hamiltonian.weights.logical_hash,
-                "scope": "orbital-control response without retained ERI cotangent",
-            },
-        ),
-        "cpu",
-    )
-    hamiltonian_weights = prepare_production(hamiltonian.weights, "cpu")
-    hamiltonian_small_weights = prepare_production(
-        build_hamiltonian_small_weight_program(
-            *REPRESENTATIVE, explicit_density_input=True
-        ),
-        "cpu",
-    )
-    hamiltonian_eri_weights = prepare_production(
-        build_hamiltonian_eri_weight_program(
-            *REPRESENTATIVE, explicit_density_input=True
-        ),
-        "cpu",
-    )
-    orbital_jvp = prepare_production(hamiltonian.orbital_jvp.program, "cpu")
-    fock_weights = prepare_production(
-        build_fock_weight_program(*REPRESENTATIVE, explicit_density_input=True),
-        "cpu",
-    )
-    fock_small_weights = prepare_production(
-        build_fock_small_weight_program(*REPRESENTATIVE, explicit_density_input=True),
-        "cpu",
-    )
-    hamiltonian_input_names = tuple(
-        sorted(
-            n.attrs["name"] for n in hamiltonian_weights.live_nodes if n.op == "input"
-        )
-    )
-    hamiltonian_control_input_names = tuple(
-        sorted(
-            n.attrs["name"] for n in hamiltonian_control.live_nodes if n.op == "input"
-        )
-    )
-    orbital_jvp_input_names = tuple(
-        sorted(n.attrs["name"] for n in orbital_jvp.live_nodes if n.op == "input")
-    )
-    fock_weight_input_names = tuple(
-        sorted(n.attrs["name"] for n in fock_weights.live_nodes if n.op == "input")
-    )
-    triples_primal = build_runtime_tile_triples_program(*REPRESENTATIVE, capacity=6)
-    triples_response = prepare_production(
-        transpose_program(
-            triples_primal,
-            ("triples_energy",),
-            inputs=TRIPLES_RESPONSE_INPUTS,
-            max_elements=100_000_000,
-        ).program,
-        "cpu",
-    )
-    triples_input_nodes = {
-        n.attrs["name"]: n for n in triples_response.live_nodes if n.op == "input"
-    }
-    triples_input_names = tuple(sorted(triples_input_nodes))
-    response_seed_signature = (
-        "const Inputs& inputs,const double* bar_correlation_energy,"
-        "const double* bar_singles_residual,const double* bar_doubles_residual"
-    )
-    response_seed_overrides = {
-        "bar_correlation_energy": "bar_correlation_energy",
-        "bar_singles_residual": "bar_singles_residual",
-        "bar_doubles_residual": "bar_doubles_residual",
-    }
+        try:
+            methods = multiprocessing.get_all_start_methods()
+            start_method = "forkserver" if "forkserver" in methods else "spawn"
+            mp_context = multiprocessing.get_context(start_method)
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=min(workers, len(remaining)),
+                mp_context=mp_context,
+            ) as executor:
+                for group, payload in executor.map(worker, remaining):
+                    sections[group] = payload
+        finally:
+            if prior_pythonpath is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = prior_pythonpath
+
+    it = sections["iteration"]
+    rp = sections["replay"]
+    ls = sections["lambda_shared"]
+    le = sections["lambda_expanded"]
+    pv0 = sections["parameter_vjps_0"]
+    pv1 = sections["parameter_vjps_1"]
+    hc = sections["hamiltonian_core"]
+    ha = sections["hamiltonian_aux"]
+    fw = sections["fock_weights"]
+    tr = sections["triples"]
     return "\n".join(
         [
             "// Generated by tools/generate_rccsd_native.py from #148 TensorIR.",
@@ -218,19 +588,25 @@ def cpu_header() -> str:
             "struct LambdaOutputs { const double* t1{}; const double* t2{}; };",
             "struct ParameterOutput { const double* values{}; };",
             "struct HamiltonianWeightInputs {",
-            *[f"  const double* {name}{{}};" for name in hamiltonian_input_names],
+            *[
+                f"  const double* {name}{{}};"
+                for name in hc["hamiltonian_input_names"]  # type: ignore[union-attr]
+            ],
             "};",
             "struct OrbitalJvpInputs {",
-            *[f"  const double* {name}{{}};" for name in orbital_jvp_input_names],
+            *[
+                f"  const double* {name}{{}};"
+                for name in hc["orbital_jvp_input_names"]  # type: ignore[union-attr]
+            ],
             "};",
             "struct FockWeightInputs {",
-            *[f"  const double* {name}{{}};" for name in fock_weight_input_names],
+            *[
+                f"  const double* {name}{{}};"
+                for name in fw["fock_weight_input_names"]  # type: ignore[union-attr]
+            ],
             "};",
             "struct TriplesResponseInputs {",
-            *[
-                f"  const {'std::int64_t' if triples_input_nodes[name].spec.dtype == 'int64' else 'double'}* {name}{{}};"
-                for name in triples_input_names
-            ],
+            *tr["input_decls"],  # type: ignore[misc]
             "};",
             "struct HamiltonianOutputs { const double* hcore{}; const double* eri{}; const double* overlap{}; const double* rotation_gradient{}; const double* stationarity{}; const double* orbital_rhs{}; };",
             "struct HamiltonianControlOutputs { const double* stationarity{}; const double* orbital_rhs{}; };",
@@ -240,213 +616,66 @@ def cpu_header() -> str:
             "struct TriplesResponseOutputs {",
             *[f"  const double* {name}{{}};" for name in TRIPLES_RESPONSE_INPUTS],
             "};",
-            f'inline constexpr const char* iteration_equation_hash="{iteration.provenance["physical_equation"]}";',
-            f"inline constexpr std::size_t iteration_prepared_contractions={len(iteration_bindings)};",
+            f'inline constexpr const char* iteration_equation_hash="{it["equation_hash"]}";',
+            f"inline constexpr std::size_t iteration_prepared_contractions={it['prepared_contractions']};",
             (
                 "inline bool iteration_prepared_dimensions_fit(std::size_t o,std::size_t v){"
                 "[[maybe_unused]] const auto n=checked_add(o,v);try{return "
                 "iteration_prepared_contractions!=0 && "
                 + " && ".join(
-                    f"{dimension}<=2147483647ULL" for dimension in iteration_dimensions
+                    f"{dimension}<=2147483647ULL"
+                    for dimension in it["dimensions"]  # type: ignore[union-attr]
                 )
                 + ";}catch(const std::length_error&){return false;}}"
             ),
-            f'inline constexpr const char* iteration_program_hash="{iteration.logical_hash}";',
-            f'inline constexpr const char* iteration_reuse_plan_hash="{iteration_reuse.identity}";',
-            f"inline constexpr std::size_t iteration_invariant_operation_count={len(iteration_reuse.invariant_nodes)};",
-            f"inline constexpr std::size_t iteration_dynamic_operation_count={len(iteration_reuse.dynamic_nodes)};",
-            f'inline constexpr const char* replay_equation_hash="{replay.logical_hash}";',
-            f'inline constexpr const char* lambda_rhs_program_hash="{lambda_rhs.logical_hash}";',
-            f'inline constexpr const char* lambda_transpose_program_hash="{lambda_transpose.logical_hash}";',
-            f'inline constexpr const char* lambda_independent_rhs_program_hash="{independent_rhs.logical_hash}";',
-            f'inline constexpr const char* lambda_independent_transpose_program_hash="{independent_transpose.logical_hash}";',
-            *[
-                f'inline constexpr const char* parameter_{parameter}_program_hash="{program.logical_hash}";'
-                for parameter, program in parameter_vjps.items()
-            ],
-            f'inline constexpr const char* hamiltonian_weights_program_hash="{hamiltonian_weights.logical_hash}";',
-            f'inline constexpr const char* hamiltonian_control_program_hash="{hamiltonian_control.logical_hash}";',
-            f'inline constexpr const char* hamiltonian_small_weights_program_hash="{hamiltonian_small_weights.logical_hash}";',
-            f'inline constexpr const char* hamiltonian_eri_weights_program_hash="{hamiltonian_eri_weights.logical_hash}";',
-            f'inline constexpr const char* orbital_jvp_program_hash="{orbital_jvp.logical_hash}";',
-            f'inline constexpr const char* fock_weights_program_hash="{fock_weights.logical_hash}";',
-            f'inline constexpr const char* fock_small_weights_program_hash="{fock_small_weights.logical_hash}";',
-            f'inline constexpr const char* triples_response_program_hash="{triples_response.logical_hash}";',
-            emit_required_function(iteration, "iteration_arena_elements"),
-            emit_required_function(
-                iteration,
-                "iteration_reuse_arena_elements",
-                retained_nodes=iteration_reuse.invariant_nodes,
-            ),
-            emit_independent_admission(replay, replay_fast, "replay"),
-            emit_required_function(lambda_rhs, "lambda_rhs_arena_elements"),
-            emit_required_function(lambda_transpose, "lambda_transpose_arena_elements"),
-            emit_independent_admission(
-                independent_rhs, independent_rhs_fast, "lambda_independent_rhs"
-            ),
-            emit_independent_admission(
-                independent_transpose,
-                independent_transpose_fast,
-                "lambda_independent_transpose",
-            ),
-            *[
-                emit_required_function(program, f"parameter_{parameter}_arena_elements")
-                for parameter, program in parameter_vjps.items()
-            ],
-            emit_required_function(
-                hamiltonian_weights, "hamiltonian_weights_arena_elements"
-            ),
-            emit_required_function(
-                hamiltonian_control, "hamiltonian_control_arena_elements"
-            ),
-            emit_required_function(
-                hamiltonian_small_weights, "hamiltonian_small_weights_arena_elements"
-            ),
-            emit_required_function(
-                hamiltonian_eri_weights, "hamiltonian_eri_weights_arena_elements"
-            ),
-            emit_required_function(orbital_jvp, "orbital_jvp_arena_elements"),
-            emit_required_function(fock_weights, "fock_weights_arena_elements"),
-            emit_required_function(
-                fock_small_weights, "fock_small_weights_arena_elements"
-            ),
-            emit_required_function(
-                triples_response, "triples_response_arena_elements", batch_dim=True
-            ),
+            f'inline constexpr const char* iteration_program_hash="{it["program_hash"]}";',
+            f'inline constexpr const char* iteration_reuse_plan_hash="{it["reuse_plan_hash"]}";',
+            f"inline constexpr std::size_t iteration_invariant_operation_count={it['invariant_op_count']};",
+            f"inline constexpr std::size_t iteration_dynamic_operation_count={it['dynamic_op_count']};",
+            f'inline constexpr const char* replay_equation_hash="{rp["hash"]}";',
+            f'inline constexpr const char* lambda_rhs_program_hash="{ls["rhs_hash"]}";',
+            f'inline constexpr const char* lambda_transpose_program_hash="{ls["transpose_hash"]}";',
+            f'inline constexpr const char* lambda_independent_rhs_program_hash="{le["rhs_hash"]}";',
+            f'inline constexpr const char* lambda_independent_transpose_program_hash="{le["transpose_hash"]}";',
+            *pv0["hashes"],  # type: ignore[misc]
+            *pv1["hashes"],  # type: ignore[misc]
+            f'inline constexpr const char* hamiltonian_weights_program_hash="{hc["weights_hash"]}";',
+            f'inline constexpr const char* hamiltonian_control_program_hash="{hc["control_hash"]}";',
+            f'inline constexpr const char* hamiltonian_small_weights_program_hash="{ha["small_hash"]}";',
+            f'inline constexpr const char* hamiltonian_eri_weights_program_hash="{ha["eri_hash"]}";',
+            f'inline constexpr const char* orbital_jvp_program_hash="{hc["orbital_jvp_hash"]}";',
+            f'inline constexpr const char* fock_weights_program_hash="{fw["fock_hash"]}";',
+            f'inline constexpr const char* fock_small_weights_program_hash="{fw["fock_small_hash"]}";',
+            f'inline constexpr const char* triples_response_program_hash="{tr["hash"]}";',
+            *it["required"],  # type: ignore[misc]
+            *rp["required"],  # type: ignore[misc]
+            *ls["required"],  # type: ignore[misc]
+            *le["required"],  # type: ignore[misc]
+            *pv0["required"],  # type: ignore[misc]
+            *pv1["required"],  # type: ignore[misc]
+            hc["weights_required"],  # type: ignore[list-item]
+            hc["control_required"],  # type: ignore[list-item]
+            ha["small_required"],  # type: ignore[list-item]
+            ha["eri_required"],  # type: ignore[list-item]
+            hc["orbital_jvp_required"],  # type: ignore[list-item]
+            fw["fock_required"],  # type: ignore[list-item]
+            fw["fock_small_required"],  # type: ignore[list-item]
+            tr["required"],  # type: ignore[list-item]
             "#ifndef __CUDACC__",
-            emit_cpu_function(iteration, "run_iteration_cpu", "IterationOutputs"),
-            emit_cpu_function(
-                iteration,
-                "run_iteration_reuse_prepare_cpu",
-                "void",
-                reuse_plan=iteration_reuse,
-                reuse_phase="prepare",
-            ),
-            emit_cpu_function(
-                iteration,
-                "run_iteration_reused_cpu",
-                "IterationOutputs",
-                reuse_plan=iteration_reuse,
-                reuse_phase="dynamic",
-            ),
-            emit_independent_cpu(replay, replay_fast, "replay", "ReplayOutputs"),
-            emit_cpu_function(
-                lambda_rhs,
-                "run_lambda_rhs_cpu",
-                "LambdaOutputs",
-                signature="const Inputs& inputs,const double* bar_correlation_energy",
-                input_overrides={"bar_correlation_energy": "bar_correlation_energy"},
-            ),
-            emit_cpu_function(
-                lambda_transpose,
-                "run_lambda_transpose_cpu",
-                "LambdaOutputs",
-                signature=(
-                    "const Inputs& inputs,const double* bar_singles_residual,"
-                    "const double* bar_doubles_residual"
-                ),
-                input_overrides={
-                    "bar_singles_residual": "bar_singles_residual",
-                    "bar_doubles_residual": "bar_doubles_residual",
-                },
-            ),
-            emit_independent_cpu(
-                independent_rhs,
-                independent_rhs_fast,
-                "lambda_independent_rhs",
-                "LambdaOutputs",
-                seeds=("bar_correlation_energy",),
-            ),
-            emit_independent_cpu(
-                independent_transpose,
-                independent_transpose_fast,
-                "lambda_independent_transpose",
-                "LambdaOutputs",
-                seeds=("bar_singles_residual", "bar_doubles_residual"),
-            ),
-            *[
-                emit_cpu_function(
-                    program,
-                    f"run_parameter_{parameter}_cpu",
-                    "ParameterOutput",
-                    signature=response_seed_signature,
-                    input_overrides=response_seed_overrides,
-                )
-                for parameter, program in parameter_vjps.items()
-            ],
-            emit_cpu_function(
-                hamiltonian_weights,
-                "run_hamiltonian_weights_cpu",
-                "HamiltonianOutputs",
-                signature="const HamiltonianWeightInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in hamiltonian_input_names
-                },
-            ),
-            emit_cpu_function(
-                hamiltonian_control,
-                "run_hamiltonian_control_cpu",
-                "HamiltonianControlOutputs",
-                signature="const HamiltonianWeightInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in hamiltonian_control_input_names
-                },
-            ),
-            emit_cpu_function(
-                hamiltonian_small_weights,
-                "run_hamiltonian_small_weights_cpu",
-                "HamiltonianSmallOutputs",
-                signature="const HamiltonianWeightInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in hamiltonian_input_names
-                },
-            ),
-            emit_cpu_function(
-                hamiltonian_eri_weights,
-                "run_hamiltonian_eri_weights_cpu",
-                "EriWeightOutput",
-                signature="const HamiltonianWeightInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in hamiltonian_input_names
-                },
-            ),
-            emit_cpu_function(
-                orbital_jvp,
-                "run_orbital_jvp_cpu",
-                "OrbitalJvpOutput",
-                signature="const OrbitalJvpInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in orbital_jvp_input_names
-                },
-            ),
-            emit_cpu_function(
-                fock_weights,
-                "run_fock_weights_cpu",
-                "HamiltonianOutputs",
-                signature="const FockWeightInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in fock_weight_input_names
-                },
-            ),
-            emit_cpu_function(
-                fock_small_weights,
-                "run_fock_small_weights_cpu",
-                "HamiltonianSmallOutputs",
-                signature="const FockWeightInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in fock_weight_input_names
-                },
-            ),
-            emit_cpu_function(
-                triples_response,
-                "run_triples_response_cpu",
-                "TriplesResponseOutputs",
-                signature="const TriplesResponseInputs& inputs",
-                input_overrides={
-                    name: f"inputs.{name}" for name in triples_input_names
-                },
-                batch_dim=True,
-            ),
+            *it["cpu"],  # type: ignore[misc]
+            *rp["cpu"],  # type: ignore[misc]
+            *ls["cpu"],  # type: ignore[misc]
+            *le["cpu"],  # type: ignore[misc]
+            *pv0["cpu"],  # type: ignore[misc]
+            *pv1["cpu"],  # type: ignore[misc]
+            hc["weights_cpu"],  # type: ignore[list-item]
+            hc["control_cpu"],  # type: ignore[list-item]
+            ha["small_cpu"],  # type: ignore[list-item]
+            ha["eri_cpu"],  # type: ignore[list-item]
+            hc["orbital_jvp_cpu"],  # type: ignore[list-item]
+            fw["fock_cpu"],  # type: ignore[list-item]
+            fw["fock_small_cpu"],  # type: ignore[list-item]
+            tr["cpu"],  # type: ignore[list-item]
             "#endif",
             "}",
             "",
