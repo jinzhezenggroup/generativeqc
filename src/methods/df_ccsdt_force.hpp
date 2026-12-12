@@ -120,6 +120,13 @@ struct DFCorrelationDemand {
  * ccsd_mixed_precision defaults to the qualified native DF auto policy. Explicit
  * true/false override shape selection but never physical convergence gates.
  */
+/** Cold normalized geometry -> selected native CUDA RHF -> DF source -> CCSD(T)
+ * -> complete nuclear forces. When correlation_auxiliary is non-null (dual-aux
+ * full-DF), auxiliary supplies the JKFIT basis for RI-JK SCF, orbital CPHF/Z
+ * response, and reference JK nuclear derivatives, while correlation_auxiliary
+ * supplies the RIFIT/MP2FIT basis for DF-MP2 / DF-CCSD(T) amplitudes, Lambda,
+ * (T), and correlation three-center/metric nuclear derivatives. Null reuses
+ * auxiliary for both phases. */
 DFCCSDTResult run_df_ccsdt_native(
     runtime::ExecutionContext&, const core::System& orbital, const core::System& auxiliary,
     const generativeqc_method_descriptor&, bool forces = true, bool with_triples = true,
@@ -135,18 +142,22 @@ DFCCSDTResult run_df_ccsdt_native(
     std::optional<bool> ccsd_mixed_precision = std::nullopt, bool lambda_mixed_precision = false,
     bool lambda_resident_krylov = false,
     double ccsd_mixed_switch_residual = cc::SolverOptions{}.df_mixed_precision_switch_residual,
-    DFCorrelationDemand demand = {}, core::CorrelationConvergence convergence = {});
+    DFCorrelationDemand demand = {}, core::CorrelationConvergence convergence = {},
+    const core::System* correlation_auxiliary = nullptr);
 
 /** Native DF-MP2 or DF-CCSD(T) group with the explicitly selected HF reference.
  * The CC parent inherits the complete owner's guarded fusion/scratch defaults;
  * the MP2 demand omits both triples and Lambda regardless of those policies.
  * Preconvergence is an execution choice, independent of final stopping limits;
- * Legacy preserves the previous relaxed-only warmup selection. */
+ * Legacy preserves the previous relaxed-only warmup selection.
+ * Optional correlation_auxiliary decouples correlation fitting (RIFIT) from
+ * RI-JK reference fitting (JKFIT) when demand.df_reference is true. */
 DFCCSDTResult run_df_correlation_group_native(
     runtime::ExecutionContext&, const core::System&, const core::System&,
     const generativeqc_method_descriptor&, bool forces, DFCorrelationDemand,
     core::CorrelationConvergence convergence = {},
-    core::DfPreconvergence preconvergence = core::DfPreconvergence::Legacy);
+    core::DfPreconvergence preconvergence = core::DfPreconvergence::Legacy,
+    const core::System* correlation_auxiliary = nullptr);
 
 /** Ordered existing host boundaries for diagnostic bit-pattern comparisons.
  * Empty payloads remain distinguishable through their explicit element counts.

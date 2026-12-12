@@ -36,7 +36,8 @@ generativeqc_status generativeqc_calculation_prepare_with_provider_initializatio
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   if ((method->method != GENERATIVEQC_METHOD_MP2 && method->method != GENERATIVEQC_METHOD_RCCSD) ||
       method->density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE ||
-      method->density_fitting_auxiliary_basis || method->ks_options)
+      method->density_fitting_auxiliary_basis || method->correlation_auxiliary_basis ||
+      method->ks_options)
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   try {
     const generativeqc::scf::ProviderInitializationIntent pending(snapshot.allowance_bytes);

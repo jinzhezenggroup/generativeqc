@@ -114,7 +114,8 @@ generativeqc_status prepare_candidate(
               : nullptr,
           named_inputs ? named_inputs->selection.dispersion_maximum_bytes : 0,
           named_inputs ? named_inputs->selection.cpu_packed_eri_maximum_bytes : 0,
-          named_inputs ? named_inputs->selection.cpu_shell_eri_cache_maximum_bytes : 0);
+          named_inputs ? named_inputs->selection.cpu_shell_eri_cache_maximum_bytes : 0,
+          generativeqc::api::native_correlation_auxiliary_basis(*descriptor));
     }
     if (admitted_properties &&
         (candidate->plan->supported_properties() & admitted_properties) != admitted_properties)

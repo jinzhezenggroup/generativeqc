@@ -30,4 +30,12 @@ static_assert(core::kSphericalBasis == GENERATIVEQC_BASIS_SPHERICAL);
              : nullptr;
 }
 
+// Borrowed only for the synchronous prepare call. Optional separate correlation
+// auxiliary basis (RIFIT/MP2FIT); NULL means reuse the primary auxiliary basis.
+[[nodiscard]] inline const core::System* native_correlation_auxiliary_basis(
+    const generativeqc_method_descriptor& descriptor) noexcept {
+  return descriptor.correlation_auxiliary_basis ? &descriptor.correlation_auxiliary_basis->data
+                                                : nullptr;
+}
+
 }  // namespace generativeqc::api

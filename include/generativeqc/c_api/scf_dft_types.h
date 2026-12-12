@@ -536,6 +536,11 @@ typedef struct generativeqc_method_descriptor {
   /** Optional execution-only cold-start policy. Pointee is copied at preparation.
    * Existing explicit/imported/retained density always takes precedence. */
   const generativeqc_initial_guess_options* initial_guess;
+  /** Optional prepared system carrying a separate correlation auxiliary basis
+   * (e.g., RIFIT/MP2FIT) for dual-auxiliary full-DF MP2 and DF-RCCSD(T).
+   * NULL reuses \p density_fitting_auxiliary_basis (JKFIT). When non-NULL,
+   * requires a density-fitted HF reference and matching nuclear geometry. */
+  const generativeqc_system* correlation_auxiliary_basis;
 } generativeqc_method_descriptor;
 
 /**

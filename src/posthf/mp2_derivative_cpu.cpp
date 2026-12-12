@@ -67,4 +67,17 @@ std::vector<double> density_fitted_derivative_cpu(const core::System& orbital,
   return gradient;
 }
 
+std::vector<double> density_fitted_two_electron_derivative_cpu(
+    const core::System& orbital, const core::System& auxiliary,
+    const DensityFittedLagrangianWeights& weights, std::size_t stage_budget) {
+  if (!stage_budget) throw std::invalid_argument("RI-MP2 derivative requires a memory budget");
+  auto density_fitting = integrals::contract_weighted_density_fitting_derivative(
+      orbital, auxiliary, weights.three_center, weights.metric, stage_budget);
+  if (!std::all_of(density_fitting.begin(), density_fitting.end(),
+                   [](double value) { return std::isfinite(value); }))
+    throw std::runtime_error(
+        "RI-MP2 two-electron derivative contraction produced nonfinite values");
+  return density_fitting;
+}
+
 }  // namespace generativeqc::mp2

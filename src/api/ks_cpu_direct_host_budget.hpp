@@ -61,7 +61,7 @@ class CpuKsDirectHostAdmission {
         (program->dispersion.kind && !native_d4_ && !native_d3_ && !r2scan3c_) ||
         program->nonlocal.variant || named.selection.cpu_df_host_maximum_bytes ||
         named.selection.cpu_df_host_properties || named.selection.host_resources ||
-        method.density_fitting_auxiliary_basis)
+        method.density_fitting_auxiliary_basis || method.correlation_auxiliary_basis)
       throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                  "shared host lease requires qualified named Direct CPU KS");
     if (packed_cap_ && (r2scan3c_ || matches_hybrid_d4(*program)))

@@ -44,6 +44,7 @@ class CpuHfHostAdmission {
         (df_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
          df_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE) ||
         precision != GENERATIVEQC_PRECISION_FP64 || method.ks_options ||
+        method.correlation_auxiliary_basis ||
         (df_mode == GENERATIVEQC_DENSITY_FITTING_NONE && method.density_fitting_auxiliary_basis))
       throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                  "host lease requires Direct or CPU-fitted FP64 CPU RHF or UHF");

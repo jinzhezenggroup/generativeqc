@@ -32,6 +32,15 @@ std::vector<double> density_fitted_derivative_cpu(const core::System& orbital,
                                                   const DensityFittedLagrangianWeights& weights,
                                                   std::size_t stage_budget);
 
+/** Contract ONLY the two-electron (3-center and metric) RI Lagrangian weights
+ * without adding one-electron or nuclear-repulsion terms. Used in dual-aux
+ * RI-MP2 to add the RIFIT correlated nuclear derivative alongside the JKFIT
+ * reference + one-electron + nuclear-repulsion derivative.
+ */
+std::vector<double> density_fitted_two_electron_derivative_cpu(
+    const core::System& orbital, const core::System& auxiliary,
+    const DensityFittedLagrangianWeights& weights, std::size_t stage_budget);
+
 std::vector<double> conventional_derivative_cuda(const core::System& system,
                                                  const hf::PhysicalReference& reference,
                                                  const LagrangianWeights& weights, int device_id,

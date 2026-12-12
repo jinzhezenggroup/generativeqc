@@ -13,7 +13,9 @@ HANDLE_INCLUDE = re.compile(r'^\s*#\s*include\s*["<]api/handles\.hpp[">]', re.MU
 PUBLIC_INCLUDE = re.compile(
     r'^\s*#\s*include\s*["<]generativeqc/generativeqc\.h[">]', re.MULTILINE
 )
-HANDLE_DEREFERENCE = re.compile(r"\bdensity_fitting_auxiliary_basis\s*->\s*data\b")
+HANDLE_DEREFERENCE = re.compile(
+    r"\b(?:density_fitting_auxiliary_basis|correlation_auxiliary_basis)\s*->\s*data\b"
+)
 
 
 def audit_native_api_boundaries(root: Path = ROOT) -> list[str]:

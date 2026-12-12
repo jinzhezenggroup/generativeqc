@@ -144,11 +144,11 @@ OrbitalRhs canonical_orbital_rhs_with_budget(std::span<const double> hcore_mo,
                                              std::span<const double> eri_mo,
                                              const EnergyAdjoint& adjoint,
                                              double same_space_threshold, std::size_t budget_bytes);
-OrbitalRhs canonical_orbital_rhs_streamed(const hf::PhysicalReference& reference,
-                                          std::span<const double> hcore_mo,
-                                          const posthf::MOBlockProvider& provider,
-                                          const EnergyAdjoint& adjoint, double same_space_threshold,
-                                          bool cuda = false, int device_id = 0);
+OrbitalRhs canonical_orbital_rhs_streamed(
+    const hf::PhysicalReference& reference, std::span<const double> hcore_mo,
+    const posthf::MOBlockProvider& provider, const EnergyAdjoint& adjoint,
+    double same_space_threshold, bool cuda = false, int device_id = 0,
+    const posthf::MOBlockProvider* correlation_provider = nullptr);
 LagrangianWeights canonical_lagrangian_weights(std::span<const double> hcore_mo,
                                                std::span<const double> eri_mo,
                                                const EnergyAdjoint& adjoint,
@@ -159,13 +159,11 @@ LagrangianWeights canonical_lagrangian_weights(std::span<const double> hcore_mo,
 LagrangianWeights canonical_lagrangian_weights_with_budget(
     std::span<const double> hcore_mo, std::span<const double> eri_mo, const EnergyAdjoint& adjoint,
     std::span<const double> response, double same_space_threshold, std::size_t budget_bytes);
-LagrangianWeights canonical_lagrangian_weights_streamed(const hf::PhysicalReference& reference,
-                                                        std::span<const double> hcore_mo,
-                                                        const posthf::MOBlockProvider& provider,
-                                                        EnergyAdjoint adjoint, OrbitalRhs orbital,
-                                                        std::span<const double> response,
-                                                        double same_space_threshold,
-                                                        bool cuda = false, int device_id = 0);
+LagrangianWeights canonical_lagrangian_weights_streamed(
+    const hf::PhysicalReference& reference, std::span<const double> hcore_mo,
+    const posthf::MOBlockProvider& provider, EnergyAdjoint adjoint, OrbitalRhs orbital,
+    std::span<const double> response, double same_space_threshold, bool cuda = false,
+    int device_id = 0, const posthf::MOBlockProvider* correlation_provider = nullptr);
 
 bool valid_factorized_two_electron_weights(const FactorizedTwoElectronWeights& weights);
 double factorized_two_electron_weight(const FactorizedTwoElectronWeights& weights, std::size_t p,

@@ -71,12 +71,14 @@ class DfRccsdtPrepared final : public PreparedCalculation {
  public:
   DfRccsdtPrepared(Capabilities capabilities, runtime::ExecutionContext execution,
                    core::System system, core::System auxiliary,
+                   std::optional<core::System> correlation_auxiliary,
                    const generativeqc_method_descriptor& descriptor)
       : PreparedCalculation(execution.backend(), execution.device_id()),
         capabilities_(capabilities),
         execution_(std::move(execution)),
         system_(std::move(system)),
         auxiliary_(std::move(auxiliary)),
+        correlation_auxiliary_(std::move(correlation_auxiliary)),
         descriptor_(descriptor) {
     convergence_ = correlation_convergence(descriptor);
     preconvergence_ = correlation_preconvergence(descriptor);
@@ -86,6 +88,7 @@ class DfRccsdtPrepared final : public PreparedCalculation {
     // demand carries the RI-JK model through reference, companions and response.
     descriptor_.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
     descriptor_.density_fitting_auxiliary_basis = nullptr;
+    descriptor_.correlation_auxiliary_basis = nullptr;
     descriptor_.density_fitting_memory_budget_bytes = 0;
     descriptor_.ks_options = nullptr;
     descriptor_.initial_guess = nullptr;
@@ -129,11 +132,13 @@ class DfRccsdtPrepared final : public PreparedCalculation {
 #if GENERATIVEQC_HAS_CUDA
     auto native =
         companions || descriptor_.method == GENERATIVEQC_METHOD_MP2 || full_df_reference_ ||
-                convergence_.relaxed() || preconvergence_ != core::DfPreconvergence::Legacy
+                correlation_auxiliary_.has_value() || convergence_.relaxed() ||
+                preconvergence_ != core::DfPreconvergence::Legacy
             ? run_df_correlation_group_native(
                   execution_, system_, auxiliary_, descriptor_, compute_forces,
                   {descriptor_.method == GENERATIVEQC_METHOD_MP2, companions, full_df_reference_},
-                  convergence_, preconvergence_)
+                  convergence_, preconvergence_,
+                  correlation_auxiliary_ ? &*correlation_auxiliary_ : nullptr)
             : run_df_ccsdt_native(execution_, system_, auxiliary_, descriptor_, compute_forces);
     native.primal.triples_seconds = native.triples_seconds;
     // Publish detached response work only after the entire endpoint succeeds.
@@ -172,6 +177,7 @@ class DfRccsdtPrepared final : public PreparedCalculation {
   runtime::ExecutionContext execution_;
   core::System system_;
   core::System auxiliary_;
+  std::optional<core::System> correlation_auxiliary_;
   bool full_df_reference_{};
   generativeqc_method_descriptor descriptor_{};
   core::CorrelationConvergence convergence_;
@@ -188,23 +194,40 @@ generativeqc_status validate_df_rccsdt_system(generativeqc_method method,
   return validate_rccsd_system(method, system, detail);
 }
 
-std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation(
+std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation_with_correlation_auxiliary(
     const Capabilities& capabilities, core::ContextState& context, const core::System& system,
-    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis) {
+    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis,
+    const core::System* correlation_auxiliary_basis) {
   runtime::ExecutionContext execution(context);
   validate_descriptor(descriptor, execution);
   if (auxiliary_basis == nullptr)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "auxiliary basis must be resolved at the API boundary");
-  core::System auxiliary = *auxiliary_basis;
-  if (auxiliary.atoms.size() != system.atoms.size())
-    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
-                      "DF-RCCSD(T) auxiliary geometry differs from the orbital system");
-  for (std::size_t atom = 0; atom < system.atoms.size(); ++atom)
-    if (auxiliary.atoms[atom].atomic_number != system.atoms[atom].atomic_number ||
-        auxiliary.atoms[atom].position != system.atoms[atom].position)
+  const auto validate_auxiliary_geometry = [&](const core::System& candidate, const char* label) {
+    if (candidate.atoms.size() != system.atoms.size())
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
-                        "DF-RCCSD(T) auxiliary geometry differs from the orbital system");
+                        std::string("DF-RCCSD(T) ") + label +
+                            " auxiliary geometry differs from the orbital system");
+    for (std::size_t atom = 0; atom < system.atoms.size(); ++atom)
+      if (candidate.atoms[atom].atomic_number != system.atoms[atom].atomic_number ||
+          candidate.atoms[atom].position != system.atoms[atom].position)
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          std::string("DF-RCCSD(T) ") + label +
+                              " auxiliary geometry differs from the orbital system");
+  };
+  core::System auxiliary = *auxiliary_basis;
+  validate_auxiliary_geometry(auxiliary, "primary");
+  std::optional<core::System> correlation_auxiliary;
+  if (correlation_auxiliary_basis != nullptr) {
+    if (descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_FULL_CUDA)
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "separate correlation auxiliary basis requires full_cuda density fitting");
+    if (!execution.cuda_requested())
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "dual-auxiliary DF correlation requires CUDA");
+    correlation_auxiliary = *correlation_auxiliary_basis;
+    validate_auxiliary_geometry(*correlation_auxiliary, "correlation");
+  }
   if (!execution.cuda_requested()) {
     if (correlation_convergence(descriptor).relaxed())
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -212,7 +235,15 @@ std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation(
     return prepare_uccsd_calculation(capabilities, context, system, descriptor, &auxiliary);
   }
   return std::make_unique<DfRccsdtPrepared>(capabilities, std::move(execution), system,
-                                            std::move(auxiliary), descriptor);
+                                            std::move(auxiliary), std::move(correlation_auxiliary),
+                                            descriptor);
+}
+
+std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation(
+    const Capabilities& capabilities, core::ContextState& context, const core::System& system,
+    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis) {
+  return prepare_df_rccsdt_calculation_with_correlation_auxiliary(
+      capabilities, context, system, descriptor, auxiliary_basis, nullptr);
 }
 
 }  // namespace generativeqc::methods::detail

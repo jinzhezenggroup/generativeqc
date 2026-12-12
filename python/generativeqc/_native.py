@@ -501,6 +501,7 @@ class MethodDescriptor(ctypes.Structure):
         ("ccsd_level_shift", ctypes.c_double),
         ("ccsd_frozen_core", ctypes.c_uint32),
         ("initial_guess", ctypes.POINTER(InitialGuessOptionsDescriptor)),
+        ("correlation_auxiliary_basis", ctypes.c_void_p),
     ]
 
 
