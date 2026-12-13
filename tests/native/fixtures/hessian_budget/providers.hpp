@@ -196,6 +196,13 @@ cudaError_t cuda_wb97mv_grid_workspace(const CudaWb97mvGridShape&, const CudaWb9
     bytes += stub::moving_jacobian_bytes;
   return cudaSuccess;
 }
+bool CudaWb97mvGridOptions::supports_wide_cartesian_grid() const noexcept {
+  return !includes_nonlocal() &&
+         (functional_code == semilocal_family_code(SemilocalFamily::Lda) ||
+          functional_code == semilocal_family_code(SemilocalFamily::Pbe) ||
+          functional_code == semilocal_family_code(SemilocalFamily::R2scan) ||
+          functional_code == semilocal_family_code(SemilocalFamily::B3lyp));
+}
 CudaWb97mvGridResponse::CudaWb97mvGridResponse() = default;
 CudaWb97mvGridResponse::~CudaWb97mvGridResponse() = default;
 std::size_t CudaWb97mvGridResponse::wide_grid_provider_allowance() noexcept { return 0; }
