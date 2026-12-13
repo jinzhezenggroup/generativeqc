@@ -1546,7 +1546,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     // needed a retry with factored adjoints.
     wide_factored_exact =
         (wide_factored_exact || wide_dense_grid_domain || wide_action_grid_domain) &&
-        !owner->has_df && !owner->fock.correction;
+        !owner->has_df;
     if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
       owner->options.geometry.max_partition_pairs =
           std::max<std::uint64_t>(owner->options.geometry.max_partition_pairs, 1ULL << 29);
@@ -1693,8 +1693,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.max_device_bytes =
           std::max<std::size_t>(induced_options.max_device_bytes, 4ULL << 30);
     }
-    if (owner->options.grid.wide_cartesian_grid && owner->has_df && !owner->fock.correction &&
-        shape.spins == 1) {
+    if (owner->options.grid.wide_cartesian_grid && owner->has_df && shape.spins == 1) {
       induced_options.max_affine_term_visits = 1ULL << 29;
       induced_options.max_matrix_terms = 1ULL << 34;
     }

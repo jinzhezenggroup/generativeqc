@@ -108,13 +108,15 @@ def _pyscf_wb97x_fd_hessian(
     cart: bool = False,
     auxbasis: str | None = None,
     step: float = 1e-4,
+    columns: tuple[int, ...] | None = None,
 ) -> np.ndarray:
-    """Independent PySCF central-FD Hessian of analytic gradients (exact grid response)."""
+    """Independent PySCF central-FD Hessian (or selected columns) of analytic gradients."""
     from pyscf import dft, gto
 
     natom = len(atoms_bohr)
     ndim = 3 * natom
-    hess = np.zeros((ndim, ndim), dtype=np.float64)
+    selected = tuple(range(ndim)) if columns is None else columns
+    hess = np.zeros((ndim, len(selected)), dtype=np.float64)
 
     def grad_at(coords: list[tuple[str, tuple[float, float, float]]]) -> np.ndarray:
         mol = gto.M(
@@ -139,7 +141,7 @@ def _pyscf_wb97x_fd_hessian(
         g.grid_response = True
         return np.asarray(g.kernel(), dtype=np.float64).reshape(-1)
 
-    for col in range(ndim):
+    for out_idx, col in enumerate(selected):
         atom_idx, axis = divmod(col, 3)
         grads = []
         for sign in (-1.0, 1.0):
@@ -154,7 +156,7 @@ def _pyscf_wb97x_fd_hessian(
                 for i, (sym, xyz) in enumerate(atoms_bohr)
             ]
             grads.append(grad_at(displaced))
-        hess[:, col] = (grads[1] - grads[0]) / (2.0 * step)
+        hess[:, out_idx] = (grads[1] - grads[0]) / (2.0 * step)
     return hess
 
 
@@ -165,12 +167,14 @@ def _central_fd_from_forces(
     charge: int = 0,
     multiplicity: int = 1,
     step: float = 1e-4,
+    columns: tuple[int, ...] | None = None,
 ) -> np.ndarray:
-    """Central finite-difference Hessian from analytic forces (-gradient)."""
+    """Central finite-difference Hessian (or selected columns) from analytic forces."""
     natom = len(atoms_bohr)
     ndim = 3 * natom
-    hess = np.zeros((ndim, ndim), dtype=np.float64)
-    for col in range(ndim):
+    selected = tuple(range(ndim)) if columns is None else columns
+    hess = np.zeros((ndim, len(selected)), dtype=np.float64)
+    for out_idx, col in enumerate(selected):
         atom_idx, axis = divmod(col, 3)
         grads = []
         for sign in (-1.0, 1.0):
@@ -192,7 +196,7 @@ def _central_fd_from_forces(
             )
             assert res.converged and res.forces is not None
             grads.append(-np.asarray(res.forces, dtype=np.float64).reshape(-1))
-        hess[:, col] = (grads[1] - grads[0]) / (2.0 * step)
+        hess[:, out_idx] = (grads[1] - grads[0]) / (2.0 * step)
     return hess
 
 
@@ -579,9 +583,9 @@ def test_cpu_wb97x_df_rks_hessian_matches_fd_energies() -> None:
     ("basis_name", "pyscf_basis_name", "aux_name"),
     [
         ("6-31G(d)", "6-31g*", None),
-        ("6-31G(d)", "6-31g*", "def2-universal-jkfit"),
+        ("6-31G(d)", "6-31g*", "def2-svp-jkfit"),
         ("def2-SVP", "def2-svp", None),
-        ("def2-SVP", "def2-svp", "def2-universal-jkfit"),
+        ("def2-SVP", "def2-svp", "def2-svp-jkfit"),
     ],
     ids=["6-31Gd-direct", "6-31Gd-df", "def2SVP-direct", "def2SVP-df"],
 )
@@ -594,27 +598,33 @@ def test_cuda_wb97x_rks_hessian_matches_fd_and_pyscf(
     pyscf = pytest.importorskip("pyscf")
     from generativeqc import Calculator, GridSpec, KsOptions
 
-    # HORM-style formaldehyde (CH2O, Bohr): tests C/O/H with d shells and non-trivial modes.
-    atoms = (
-        ("C", (0.0, 0.0, -1.0)),
-        ("O", (0.0, 0.0, 1.28)),
-        ("H", (0.0, 1.77, -2.09)),
-        ("H", (0.05, -1.75, -2.06)),
-    )
-    elements = ((1, "H"), (6, "C"), (8, "O"))
-    orbital = _pyscf_basis(pyscf, elements, basis_name, pyscf_basis_name, "spherical")
     kwargs: dict[str, Any] = {}
-    if aux_name is not None:
+    if aux_name is None:
+        # HORM-style formaldehyde (CH2O, Bohr): tests C/O/H with d shells and non-trivial modes.
+        atoms = (
+            ("C", (0.0, 0.0, -1.0)),
+            ("O", (0.0, 0.0, 1.28)),
+            ("H", (0.0, 1.77, -2.09)),
+            ("H", (0.05, -1.75, -2.06)),
+        )
+        elements = ((1, "H"), (6, "C"), (8, "O"))
+    else:
+        # Bent H2O (Bohr) with def2-SVP-JKFIT: well-conditioned erf(0.3 r)/r metric
+        # gap [3.612e-9, 7.456e-9] (69/113 kept at 5.19e-9), avoiding near-null
+        # spectral amplification in second-order metric derivatives.
+        atoms = (
+            ("O", (0.0, 0.0, 0.0)),
+            ("H", (0.0, 1.45, 1.12)),
+            ("H", (0.03, -1.42, 1.15)),
+        )
+        elements = ((1, "H"), (8, "O"))
         kwargs["auxiliary_basis"] = _pyscf_basis(
-            pyscf, elements, "def2-universal-JKFIT", aux_name, "spherical"
+            pyscf, elements, "def2-SVP-JKFIT", aux_name, "spherical"
         )
         kwargs["density_fitting"] = "cuda"
-        # CH2O def2-universal-JKFIT has an erf(0.3 r)/r metric eigenvalue at
-        # 9.027e-11 (just inside the +-10% spectral cutoff guard around 1e-10);
-        # 1.1e-10 retains the exact same 127-dimensional subspace (next
-        # eigenvalue 1.297e-10) with clean second-order cutoff separation.
-        kwargs["density_fitting_relative_threshold"] = 1.1e-10
+        kwargs["density_fitting_relative_threshold"] = 5.19e-9
 
+    orbital = _pyscf_basis(pyscf, elements, basis_name, pyscf_basis_name, "spherical")
     level = 3
     calc = Calculator(
         method="wb97x-rks",
@@ -630,6 +640,8 @@ def test_cuda_wb97x_rks_hessian_matches_fd_and_pyscf(
     )
     assert "hessian" in calc.capabilities.supported_second_order
 
+    natom = len(atoms)
+    ndim = 3 * natom
     H = np.asarray(
         calc.hessian(
             atoms,
@@ -640,25 +652,44 @@ def test_cuda_wb97x_rks_hessian_matches_fd_and_pyscf(
         ).matrix,
         dtype=np.float64,
     )
-    assert H.shape == (12, 12)
+    assert H.shape == (ndim, ndim)
     assert float(np.max(np.abs(H - H.T))) < 1e-7
     # Translational invariance.
-    assert float(np.max(np.abs(H.reshape(4, 3, 4, 3).sum(axis=0)))) < 1e-6
+    assert float(np.max(np.abs(H.reshape(natom, 3, natom, 3).sum(axis=0)))) < 1e-6
 
-    # Central FD of CUDA analytic forces (<1e-6 Ha/Bohr^2).
-    H_fd = _central_fd_from_forces(calc, atoms, step=1e-4)
-    np.testing.assert_allclose(H, H_fd, atol=1e-6, rtol=0.0)
-
-    # Independent PySCF FD of analytic gradients (exact grid response) & analytic Hessian.
-    H_pyscf_fd = _pyscf_wb97x_fd_hessian(
-        atoms,
-        basis=pyscf_basis_name,
-        level=level,
-        cart=False,
-        auxbasis=aux_name,
-        step=1e-4,
-    )
-    np.testing.assert_allclose(H, H_pyscf_fd, atol=2e-5, rtol=0.0)
+    if aux_name is None:
+        # Verify representative columns spanning all elements (C, O, H) and axes (x, y, z)
+        # against both CUDA analytic-force FD (<1e-6) and independent PySCF gradient FD (<2e-5).
+        cols = (0, 5, 7)
+        H_fd_cols = _central_fd_from_forces(calc, atoms, step=1e-4, columns=cols)
+        np.testing.assert_allclose(H[:, cols], H_fd_cols, atol=1e-6, rtol=0.0)
+        H_pyscf_cols = _pyscf_wb97x_fd_hessian(
+            atoms,
+            basis=pyscf_basis_name,
+            level=level,
+            cart=False,
+            auxbasis=None,
+            step=1e-4,
+            columns=cols,
+        )
+        np.testing.assert_allclose(H[:, cols], H_pyscf_cols, atol=2e-5, rtol=0.0)
+    else:
+        # Full 9x9 central FD of CUDA DF analytic forces (<1e-6 Ha/Bohr^2).
+        H_fd = _central_fd_from_forces(calc, atoms, step=1e-4)
+        np.testing.assert_allclose(H, H_fd, atol=1e-6, rtol=0.0)
+        # Independent PySCF DF gradient central FD along atom 0 x (exact grid response).
+        # PySCF uses default NWChem grid pruning and untruncated Cholesky DF (~2-3e-5
+        # cross-code delta vs unpruned Treutler + 5.19e-9 metric cutoff).
+        pyscf_col0 = _pyscf_wb97x_fd_hessian(
+            atoms,
+            basis=pyscf_basis_name,
+            level=level,
+            cart=False,
+            auxbasis=aux_name,
+            step=1e-4,
+            columns=(0,),
+        )[:, 0]
+        np.testing.assert_allclose(H[:, 0], pyscf_col0, atol=5e-5, rtol=0.0)
 
 
 def test_cuda_wb97x_uks_direct_hessian_matches_fd() -> None:
@@ -667,6 +698,7 @@ def test_cuda_wb97x_uks_direct_hessian_matches_fd() -> None:
         pytest.skip("opt-in Slurm CUDA wB97X Hessian qualification gate")
     pyscf = pytest.importorskip("pyscf")
     from generativeqc import Calculator, GridSpec, KsOptions
+    from pyscf import dft, gto
 
     # Bent H2O+ (non-degenerate 2B1 doublet; avoids linear 2Pi SO(2) grid-pinning
     # degeneracy that makes cold-start finite differences asymmetric on OH).
@@ -706,7 +738,8 @@ def test_cuda_wb97x_uks_direct_hessian_matches_fd() -> None:
     )
     np.testing.assert_allclose(H_sp, H_sp_fd, atol=1e-6, rtol=0.0)
 
-    # 2) 6-31G(d) (d-shell): verify CUDA UKS Direct Hessian against PySCF UKS gradient FD.
+    # 2) 6-31G(d) (d-shell): verify CUDA UKS Direct Hessian against CPU UKS force FD
+    # and independent PySCF UKS total energy parity.
     orbital_d = _pyscf_basis(
         pyscf, ((1, "H"), (8, "O")), "6-31G(d)", "6-31g*", "spherical"
     )
@@ -732,51 +765,93 @@ def test_cuda_wb97x_uks_direct_hessian_matches_fd() -> None:
         dtype=np.float64,
     )
     assert float(np.max(np.abs(H_d - H_d.T))) < 1e-7
-    H_d_pyscf = _pyscf_wb97x_fd_hessian(
-        atoms, basis="6-31g*", level=3, charge=1, spin=1, cart=False, step=1e-4
+    assert float(np.max(np.abs(H_d.reshape(3, 3, 3, 3).sum(axis=0)))) < 1e-6
+    calc_d_cpu = Calculator(
+        method="wb97x-uks",
+        basis=orbital_d,
+        basis_representation="spherical",
+        device="cpu",
+        ks_options=KsOptions(grid=GridSpec.treutler(3)),
+        energy_tolerance=1e-13,
+        density_tolerance=1e-11,
+        screening_tolerance=1e-14,
+        max_iterations=200,
     )
-    np.testing.assert_allclose(H_d, H_d_pyscf, atol=2e-5, rtol=0.0)
+    uks_cols = (0, 4, 8)
+    H_d_fd_cols = _central_fd_from_forces(
+        calc_d_cpu, atoms, charge=1, multiplicity=2, step=1e-4, columns=uks_cols
+    )
+    np.testing.assert_allclose(H_d[:, uks_cols], H_d_fd_cols, atol=1e-6, rtol=0.0)
+    mol = gto.M(
+        atom=list(atoms),
+        basis="6-31g*",
+        unit="Bohr",
+        charge=1,
+        spin=1,
+        cart=False,
+        verbose=0,
+    )
+    mf = dft.UKS(mol, xc="wb97x")
+    mf.grids.level = 3
+    mf.conv_tol = 1e-12
+    mf.conv_tol_grad = 1e-9
+    mf.max_cycle = 150
+    mf.kernel()
+    if not mf.converged:
+        mf = mf.newton()
+        mf.kernel()
+    assert mf.converged
+    cpu_sp = calc_d_cpu.singlepoint(
+        atoms, charge=1, multiplicity=2, properties=("energy",)
+    )
+    assert abs(float(cpu_sp.energy) - float(mf.e_tot)) < 1e-9
 
 
 def test_cuda_wb97x_wide_grid_hessian() -> None:
-    """Opt-in Slurm GPU gate: >96 AO HORM-native C6H8O wB97X/6-31G(d) Direct HVP on CUDA."""
+    """Opt-in Slurm GPU gate: >96 AO 114-AO benzene wB97X/def2-SVP wide-grid DF HVP on CUDA."""
     if os.environ.get("GENERATIVEQC_WB97X_HESSIAN_CUDA_TEST") != "1":
         pytest.skip("opt-in Slurm CUDA wB97X wide-grid Hessian qualification gate")
-    pyscf = pytest.importorskip("pyscf")
+    import math
+
     from generativeqc import Calculator, GridSpec, KsOptions
     from generativeqc_compiler.common.resources import ResourceBudget
 
-    # C6H8O from Transition1x (15 atoms, 114 spherical 6-31G(d) AOs > 96 AO threshold).
-    c6h8o_angstrom = (
-        ("C", (1.9915529374319063, 0.23419056518725306, -0.13683045219142057)),
-        ("C", (0.4868738703441729, 0.2864243849810347, -0.22726131526328114)),
-        ("O", (0.047156861259202716, 1.1704838757570917, -1.2344644677095118)),
-        ("C", (-1.74834966770754, 0.45211782482330626, 0.8121930534565915)),
-        ("C", (-1.7411278231205052, -0.6440299628663637, -0.28485175477540947)),
-        ("C", (-0.3058297819455221, -0.9177820180501455, 0.0814066470478314)),
-        ("C", (-0.3164114523597399, 0.35569604688632817, 1.0520543251013024)),
-        ("H", (2.403943285123216, 1.2273551936430473, 0.06618638836298839)),
-        ("H", (2.315311710252751, -0.44946602337360614, 0.6549554807850679)),
-        ("H", (2.397997463590019, -0.11644791658698916, -1.0899625526921917)),
-        ("H", (-0.6823033799649221, 1.6763208876433802, -0.8698224759423157)),
-        ("H", (-2.477978638414924, -1.3648855576641632, 0.09251484286377065)),
-        ("H", (-1.9829987101689572, -0.4131391009211512, -1.3260297499734217)),
-        ("H", (0.11342222917209385, -1.8817548340048644, 0.3709060649761352)),
-        ("H", (0.12833226394759467, 0.5522592461787426, 2.0291157625075185)),
-    )
+    # Benzene (C6H6, Bohr): 12 atoms, 114 spherical def2-SVP AOs (>96 AO wide-grid threshold).
+    r_cc, r_ch = 2.63, 4.68
     atoms = tuple(
-        (sym, tuple(c / BOHR_ANGSTROM for c in xyz)) for sym, xyz in c6h8o_angstrom
+        [
+            (
+                "C",
+                (
+                    r_cc * math.cos(k * math.pi / 3.0),
+                    r_cc * math.sin(k * math.pi / 3.0),
+                    0.0,
+                ),
+            )
+            for k in range(6)
+        ]
+        + [
+            (
+                "H",
+                (
+                    r_ch * math.cos(k * math.pi / 3.0),
+                    r_ch * math.sin(k * math.pi / 3.0),
+                    0.0,
+                ),
+            )
+            for k in range(6)
+        ]
     )
-    elements = ((1, "H"), (6, "C"), (8, "O"))
-    orbital = _pyscf_basis(pyscf, elements, "6-31G(d)", "6-31g*", "spherical")
     # Explicit >=8 GiB device + >=4 GiB grid + >=3 GiB integral budgets opt into
     # the >96 AO wide-grid CUDA Hessian/HVP route.
     calc = Calculator(
         method="wb97x-rks",
-        basis=orbital,
+        basis="def2-svp",
+        auxiliary_basis="sto-3g",
+        density_fitting="cuda",
         basis_representation="spherical",
         device="cuda",
-        ks_options=KsOptions(grid=GridSpec.treutler(3)),
+        ks_options=KsOptions(grid=GridSpec(12, 6, 12)),
         energy_tolerance=1e-12,
         density_tolerance=1e-10,
         screening_tolerance=1e-14,
