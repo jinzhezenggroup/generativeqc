@@ -6,6 +6,7 @@
 #include "dft/ao_grid.hpp"
 #include "dft/cosx_fock_provider.hpp"
 #include "dft/semilocal_family.hpp"
+#include "dft/xc.hpp"
 #include "scf/types.hpp"
 
 namespace generativeqc::dft {
@@ -33,6 +34,18 @@ ScfResult run_global_hybrid_cosx_uks(dft::PreparedCosxFockPlan& plan, const dft:
                                      const dft::MolecularGrid& grid, const ScfOptions& options,
                                      dft::SemilocalFamily family,
                                      const std::vector<double>* initial_density = nullptr);
+
+/** Host-controlled RKS pairing any global-hybrid SemilocalPointProgram with COSX-v1. */
+ScfResult run_program_cosx_rks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
+                               const dft::MolecularGrid& grid, const ScfOptions& options,
+                               std::uint32_t functional, const dft::SemilocalPointProgram& program,
+                               const std::vector<double>* initial_density = nullptr);
+
+/** Spin-polarized counterpart of run_program_cosx_rks. */
+ScfResult run_program_cosx_uks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
+                               const dft::MolecularGrid& grid, const ScfOptions& options,
+                               std::uint32_t functional, const dft::SemilocalPointProgram& program,
+                               const std::vector<double>* initial_density = nullptr);
 
 }  // namespace generativeqc::scf
 

@@ -177,7 +177,7 @@ const dft::generated::HostRangePoint* admit_host_range(const generativeqc_ks_opt
 }
 
 SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
-                                   generativeqc_backend backend) {
+                                   generativeqc_backend backend, bool cosx_v1 = false) {
   if (!input.semilocal_components || !input.semilocal_component_count)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "KS execution plan requires semilocal components");
@@ -190,7 +190,7 @@ SemilocalAdmission admit_semilocal(const generativeqc_ks_options& input,
 
   if (auto curated = admit_curated_semilocal(input)) return *curated;
 
-  if (backend == GENERATIVEQC_BACKEND_CPU_REFERENCE)
+  if (backend == GENERATIVEQC_BACKEND_CPU_REFERENCE || cosx_v1)
     if (const auto split = admit_host_split_hybrid(input)) return *split;
 
   if (input.semilocal_component_count == 1 && input.semilocal_range_omega == 0.0 &&
@@ -536,7 +536,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
       semilocal.functional = dft::user_expression::kFunctionalCode;
       semilocal.automatic_program = user_point.get();
     } else {
-      semilocal = admit_semilocal(*ks_input, backend);
+      semilocal = admit_semilocal(*ks_input, backend, cosx_v1);
     }
     execution_plan = {ks_input->spin_channels, semilocal.family, true,
                       descriptor.method == GENERATIVEQC_METHOD_PBE_D4_RKS};
@@ -553,7 +553,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
             "automatic Libxc KS requires CPU/CUDA semilocal or global-hybrid execution");
 #if GENERATIVEQC_HAS_CUDA
-      if (backend == GENERATIVEQC_BACKEND_CUDA) {
+      if (backend == GENERATIVEQC_BACKEND_CUDA && !cosx_v1) {
         const auto* program = dft::generated::automatic_cuda_point_entry(execution_plan.functional);
         if (!program)
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -780,18 +780,20 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     if (options.preliminary_guess)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "COSX-v1 supports only the native Hcore cold guess");
+    const bool host_xc_available =
+        dft::cosx_ks_family_admitted(execution_plan.semilocal_family) ||
+        (execution_plan.automatic_program != nullptr && !execution_plan.user_point);
     if (backend != GENERATIVEQC_BACKEND_CUDA || precision_mode != GENERATIVEQC_PRECISION_FP64 ||
         mode != GENERATIVEQC_DENSITY_FITTING_CUDA || !descriptor.density_fitting_auxiliary_basis ||
-        !dft::cosx_ks_family_admitted(execution_plan.semilocal_family) ||
-        execution_plan.automatic_program || execution_plan.generated_split_hybrid ||
+        !host_xc_available || execution_plan.generated_split_hybrid ||
         execution_plan.range_exchange || execution_plan.nonlocal_correlation ||
         execution_plan.d4_correction || !cuda_matched_global_hybrid ||
-        options.screening_tolerance != 1e-12 ||
+        !dft::cosx_ks_functional_admitted(functional) || options.screening_tolerance != 1e-12 ||
         options.density_fitting_relative_threshold != 1e-10 ||
         options.application_precision_budget != std::array<double, 3>{})
       throw MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "COSX-v1 requires a qualified full-range hybrid (PBE0 or B3LYP), "
+          "COSX-v1 requires a qualified full-range global hybrid with host XC, "
           "FP64 CUDA, explicit CUDA RI-J and default screening and metric thresholds");
     // Reserve first derivatives with the value owner; energy and force replay
     // must never select separate exchange grids or fitted Coulomb models.

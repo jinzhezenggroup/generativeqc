@@ -35,9 +35,12 @@ bool finite(const auto& values) {
 bool valid_model(const KsFinalStateIdentity& identity) {
   const auto& model = identity.model;
   const auto& fock = identity.determinant.model;
+  const bool cosx_exchange =
+      fock.backend == scf::FockBackend::Cuda &&
+      fock.spec.exchange.approximation == scf::FockApproximation::SeminumericalCosx;
   const auto host_split_fraction = [&] {
     using namespace generated;
-    if (fock.backend != scf::FockBackend::Cpu) return 0.0;
+    if (fock.backend != scf::FockBackend::Cpu && !cosx_exchange) return 0.0;
     if (model.functional == m06_2x_stationary_code &&
         model.scf_domain_version == m06_2x_stationary_program.domain_version)
       return m06_2x_stationary_exchange;
@@ -116,9 +119,9 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       std::any_of(identity.determinant.occupied.begin(), identity.determinant.occupied.end(),
                   [](auto occupied) { return occupied == 0; }))
     return false;
-  bool automatic_backend_valid = fock.backend == scf::FockBackend::Cpu;
+  bool automatic_backend_valid = fock.backend == scf::FockBackend::Cpu || cosx_exchange;
 #if GENERATIVEQC_HAS_CUDA
-  if (automatic_libxc && fock.backend == scf::FockBackend::Cuda) {
+  if (automatic_libxc && fock.backend == scf::FockBackend::Cuda && !cosx_exchange) {
     const auto* program = generated::automatic_cuda_point_entry(model.functional);
     const auto& cpu = *automatic_entry.program;
     const auto* restricted = generated::automatic_restricted_libxc_program(cpu.identifier);
@@ -165,8 +168,8 @@ bool valid_model(const KsFinalStateIdentity& identity) {
                                   model.semilocal_correlation_scale);
   const bool cuda_scaled_global_hybrid = scalable_semilocal && cuda_matched_global_hybrid;
   const bool cuda_global_hybrid_cosx =
-      family_metadata && !model.range_correction && !model.nonlocal_correlation &&
-      cosx_ks_fock_matches(fock, family, model.spins, model.semilocal_exchange_scale,
+      !model.range_correction && !model.nonlocal_correlation &&
+      cosx_ks_fock_matches(fock, model.functional, model.spins, model.semilocal_exchange_scale,
                            model.semilocal_correlation_scale) &&
       fock.spec.derivative_order == 1 &&
       fock.spec.coulomb.approximation == scf::FockApproximation::DensityFitted &&
