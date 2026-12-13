@@ -1300,7 +1300,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--with-fd", action="store_true")
     parser.add_argument("--fd-step", type=float, default=1e-4)
     parser.add_argument("--with-pyscf", action="store_true")
-    parser.add_argument("--output", type=raw_output_path, default=None)
+    parser.add_argument("--output", type=raw_output_path)
     return parser
 
 
