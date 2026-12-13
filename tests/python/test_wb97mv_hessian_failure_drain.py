@@ -512,8 +512,19 @@ def test_transition_projection_rejects_unsupported_selectors(
 #include <cassert>
 #include "dft/semilocal_family.hpp"
 using namespace generativeqc::dft;
+constexpr auto kTestM062X = std::uint32_t{0x201c2};
+constexpr auto kTestMN15 = std::uint32_t{0x2010c};
+constexpr std::uint32_t cuda_split_hybrid_variational_domain(std::uint32_t code) noexcept {
+  if (code == kTestM062X) return 1U;
+  if (code == kTestMN15) return 2U;
+  return 0U;
+}
 struct CudaWb97mvGridResponse {
-  struct { std::uint32_t functional_code; } options_;
+  struct {
+    std::uint32_t functional_code;
+    bool nonlocal{};
+    bool includes_nonlocal() const noexcept { return nonlocal; }
+  } options_;
   unsigned fixed_point_axes_;
   unsigned transition_axes() const noexcept;
 };
@@ -521,12 +532,15 @@ struct CudaWb97mvGridResponse {
         + source[start:end]
         + r"""
 int main() {
-  const auto axes = [](std::uint32_t code, unsigned count) {
-    return CudaWb97mvGridResponse{{code}, count}.transition_axes();
+  const auto axes = [](std::uint32_t code, unsigned count, bool nonlocal = false) {
+    return CudaWb97mvGridResponse{{code, nonlocal}, count}.transition_axes();
   };
-  // M06-2X uses a generated selector, not an entry in SemilocalFamily.
-  constexpr auto m06_2x = std::uint32_t{0x201c2};
-  assert(axes(m06_2x, 0) == 0 && axes(m06_2x, 5) == 0);
+  // Enabled variational split-hybrid selectors use the 5-axis stationary transition path.
+  assert(axes(kTestM062X, 0) == 0 && axes(kTestM062X, 4) == 0 && axes(kTestM062X, 5) == 5);
+  assert(axes(kTestMN15, 0) == 0 && axes(kTestMN15, 4) == 0 && axes(kTestMN15, 5) == 5);
+  // Unknown generated selectors remain rejected.
+  constexpr auto unknown_selector = std::uint32_t{0x2ffff};
+  assert(axes(unknown_selector, 4) == 0 && axes(unknown_selector, 5) == 0);
   assert(axes(semilocal_family_code(SemilocalFamily::Lda), 4) == 4);
   assert(axes(semilocal_family_code(SemilocalFamily::Lda), 5) == 0);
   assert(axes(semilocal_family_code(SemilocalFamily::Wb97mv), 4) == 0);
@@ -534,6 +548,8 @@ int main() {
   assert(axes(semilocal_family_code(SemilocalFamily::B3lyp), 4) == 4);
   assert(axes(semilocal_family_code(SemilocalFamily::R2scan), 4) == 0);
   assert(axes(semilocal_family_code(SemilocalFamily::R2scan), 5) == 5);
+  // Nonlocal r2SCAN+rVV10 stays outside the wide-grid transition path.
+  assert(axes(semilocal_family_code(SemilocalFamily::R2scan), 5, true) == 0);
 }
 """
     )

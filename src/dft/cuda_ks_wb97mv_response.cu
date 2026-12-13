@@ -1469,8 +1469,11 @@ bool CudaKsWb97mvResponse::can_seed_fitted_operator(
   const auto points = impl_->reference.shape().points;
   // Estimate eligibility before fixed points are retained. The builder later
   // validates the actual cached axes and can refuse without publishing a seed.
-  const auto axes =
-      impl_->options.grid.functional_code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
+  const auto code = impl_->options.grid.functional_code;
+  const auto axes = (code == semilocal_family_code(SemilocalFamily::R2scan) ||
+                     cuda_split_hybrid_variational_domain(code) != 0)
+                        ? 5
+                        : 4;
   return projection_capacity::fitted_grid(shape.nao, shape.occupied[0], points, axes,
                                           complete_fitted_product_limit) &&
          projection_capacity::fitted_coulomb(shape.nao, shape.occupied[0], impl_->fitted.naux,
@@ -1489,16 +1492,15 @@ bool CudaKsWb97mvResponse::can_seed_direct_operator(
   const auto order = impl_->direct_projection_order();
   if (!order) return false;
   const auto code = impl_->options.grid.functional_code;
-  if (code != semilocal_family_code(SemilocalFamily::Lda) &&
-      code != semilocal_family_code(SemilocalFamily::Pbe) &&
-      code != semilocal_family_code(SemilocalFamily::B3lyp) &&
-      code != semilocal_family_code(SemilocalFamily::R2scan))
-    return false;
+  if (!impl_->options.grid.supports_wide_cartesian_grid()) return false;
   const auto occupied = shape.occupied[0], rotations = occupied * (shape.nao - occupied);
   const auto pairs = order * (order + 1) / 2;
   const auto tiles = 1 + (occupied - 1) / direct_occupied_tile;
   const auto points = impl_->reference.shape().points;
-  const auto axes = code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
+  const auto axes = (code == semilocal_family_code(SemilocalFamily::R2scan) ||
+                     cuda_split_hybrid_variational_domain(code) != 0)
+                        ? 5
+                        : 4;
   // The two AO-to-OV contractions run once per pair and once per OV rotation.
   // Occupied tiles repeat the packed-input gather, not the GEMM terms.
   const auto within = [](std::size_t limit, std::initializer_list<std::size_t> factors) {
