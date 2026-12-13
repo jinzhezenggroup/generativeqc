@@ -47,8 +47,9 @@ this binds the density to the occupied columns even when `F` is degenerate.
 The endpoint is explicit native CPU, all-electron FP64, direct exact J/K. Native
 SCF candidates use a screening tolerance no larger than 1e-12; certification
 rebuilds unscreened J/K and the complete nonlinear SCF-domain XC potential.
-Polarized LDA/PBE point-response models are admitted with their native grid,
-tail and functional identity. Unsupported XC response domains, fitting, ECPs,
+Polarized LDA/PBE and global-hybrid (`pbe0-uks`, `b3lyp-uks`) point-response
+models are admitted with their native grid, tail and functional identity.
+Unsupported XC response domains, fitting, ECPs,
 CUDA, composite dispersion and application precision budgets fail closed.
 SciPy supplies CPU eigensolves and finite rotations; native SCF/J/K/XC and the
 shared spin response own the scientific model. No PySCF or developer-tool oracle
