@@ -26,6 +26,19 @@ enum class Gfn2RuntimeStatus : std::uint8_t {
   kInternalError,
 };
 
+enum class Gfn2SccStartMode : std::uint8_t { kFresh = 1, kWarm = 2 };
+
+enum class Gfn2SccStateDisposition : std::uint32_t {
+  kFreshRequested = 0u,
+  kWarmStateReused = 1u,
+  kWarmFallbackToFresh = 2u,
+  kFreshNoPriorState = 3u,
+  kFreshCleared = 4u,
+  kFreshPriorSolveFailed = 5u,
+  kFreshTopologyOrPolicyChanged = 6u,
+  kFreshInvalidatedState = 7u,
+};
+
 struct Gfn2RuntimeOrbitals {
   core::System source_system;
   double electron_count = 0.0;
@@ -46,6 +59,9 @@ struct Gfn2RuntimeRequest {
   bool compute_forces = false;
   bool compute_atomic_charges = false;
   bool compute_orbitals = false;
+  Gfn2SccStartMode scc_start_mode = Gfn2SccStartMode::kFresh;
+  bool update_warm_state = true;
+  bool allow_warm_fallback = true;
   std::int32_t maximum_iterations = 0;
   std::int32_t mixer_history = 0;
   double energy_tolerance = 0.0;
@@ -61,6 +77,51 @@ struct Gfn2RuntimeResult {
   std::optional<Gfn2RuntimeOrbitals> orbitals;
   unsigned iterations = 0u;
   bool converged = false;
+  bool workspace_reused = false;
+  bool warm_scc_state_used = false;
+  bool warm_scc_fallback = false;
+  Gfn2SccStateDisposition scc_state_disposition = Gfn2SccStateDisposition::kFreshRequested;
+};
+
+struct Gfn2RuntimeBatchItemRequest {
+  std::span<const std::int32_t> atomic_numbers;
+  std::span<const double> positions;
+  int charge = 0;
+  unsigned multiplicity = 1u;
+  bool active = true;
+  bool warm_start = false;
+  bool update_warm_state = true;
+};
+
+struct Gfn2RuntimeBatchRequest {
+  std::span<const Gfn2RuntimeBatchItemRequest> items;
+  bool compute_forces = false;
+  bool compute_atomic_charges = false;
+  bool allow_warm_fallback = true;
+  std::int32_t maximum_iterations = 0;
+  std::int32_t mixer_history = 0;
+  double energy_tolerance = 0.0;
+  double charge_tolerance = 0.0;
+};
+
+struct Gfn2RuntimeBatchItemResult {
+  Gfn2RuntimeStatus status = Gfn2RuntimeStatus::kInternalError;
+  std::string detail;
+  double energy = 0.0;
+  std::vector<double> forces;
+  std::vector<double> atomic_charges;
+  unsigned iterations = 0u;
+  bool converged = false;
+  bool workspace_reused = false;
+  bool warm_scc_state_used = false;
+  bool warm_scc_fallback = false;
+  Gfn2SccStateDisposition scc_state_disposition = Gfn2SccStateDisposition::kFreshRequested;
+};
+
+struct Gfn2RuntimeBatchResult {
+  Gfn2RuntimeStatus status = Gfn2RuntimeStatus::kInternalError;
+  std::string detail;
+  std::vector<Gfn2RuntimeBatchItemResult> items;
 };
 
 class Gfn2RuntimeBridge : public core::ContextWorkspace {
@@ -74,6 +135,8 @@ class Gfn2RuntimeBridge : public core::ContextWorkspace {
   Gfn2RuntimeBridge& operator=(Gfn2RuntimeBridge&&) noexcept;
 
   [[nodiscard]] Gfn2RuntimeResult execute(const Gfn2RuntimeRequest& request);
+  [[nodiscard]] Gfn2RuntimeBatchResult execute_batch(const Gfn2RuntimeBatchRequest& request);
+  void clear_warm_states() noexcept;
 
  private:
   struct Impl;
@@ -81,6 +144,8 @@ class Gfn2RuntimeBridge : public core::ContextWorkspace {
 };
 
 [[nodiscard]] const char* gfn2_runtime_status_name(Gfn2RuntimeStatus status) noexcept;
+[[nodiscard]] const char* gfn2_scc_state_disposition_name(
+    Gfn2SccStateDisposition disposition) noexcept;
 
 }  // namespace generativeqc::methods::detail
 

@@ -170,7 +170,7 @@
         "energy",
         "forces"
       ],
-      "supports_batch": false,
+      "supports_batch": true,
       "aliases": [
         "gfn2"
       ]

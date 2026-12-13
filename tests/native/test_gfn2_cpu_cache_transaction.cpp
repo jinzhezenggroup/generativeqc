@@ -70,6 +70,7 @@ struct Cache {
   int mulliken_kernels = 0;
   std::vector<SystemKey> keys;
   std::vector<std::unique_ptr<SystemExecution>> systems;
+  std::vector<std::uint8_t> workspace_reused;
 #include "gfn2_cpu_cache_ensure.inc"
 };
 
@@ -101,6 +102,7 @@ int main(int argc, char** argv) {
   const std::vector<SystemKey> a{make_key({8, 1, 1})};
   const std::vector<SystemKey> b{make_key({6, 1, 1, 1, 1})};
   std::string error;
+  bool had_prior = false;
   {
     Cache cache;
     if (scenario == "first-key-allocation") {
@@ -108,7 +110,7 @@ int main(int argc, char** argv) {
       injection::armed = true;
       bool failed = false;
       try {
-        (void)cache.ensure_systems(a, error);
+        (void)cache.ensure_systems(a, had_prior, error);
       } catch (const std::bad_alloc&) {
         failed = true;
       }
@@ -118,7 +120,7 @@ int main(int argc, char** argv) {
               "failed first preparation published a partial cache");
     }
 
-    require(cache.ensure_systems(a, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
+    require(cache.ensure_systems(a, had_prior, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
             "initial A preparation failed");
     require_identity(cache, a);
     const auto* original = cache.systems[0].get();
@@ -131,7 +133,7 @@ int main(int argc, char** argv) {
       injection::armed = true;
       bool failed = false;
       try {
-        (void)cache.ensure_systems(b, error);
+        (void)cache.ensure_systems(b, had_prior, error);
       } catch (const std::bad_alloc&) {
         failed = true;
       }
@@ -140,7 +142,7 @@ int main(int argc, char** argv) {
       const bool retained = cache.keys == a && cache.systems.size() == 1 &&
                             cache.systems[0].get() == original && cache.systems[0]->key == a[0];
       const auto builds_after_failure = SystemExecution::builds;
-      require(cache.ensure_systems(a, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
+      require(cache.ensure_systems(a, had_prior, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
               "A recovery after B allocation failure failed");
       require_identity(cache, a);
       require(retained && cache.systems[0].get() == original && SystemExecution::live == 1 &&
@@ -152,7 +154,7 @@ int main(int argc, char** argv) {
       generativeqc_xtb_status_t status = GENERATIVEQC_XTB_STATUS_SUCCESS;
       bool threw = false;
       try {
-        status = cache.ensure_systems(b, error);
+        status = cache.ensure_systems(b, had_prior, error);
       } catch (const std::bad_alloc&) {
         threw = true;
       }
@@ -168,7 +170,7 @@ int main(int argc, char** argv) {
     } else if (scenario == "reuse") {
       injection::target_bytes = 0;
       injection::armed = true;
-      require(cache.ensure_systems(a, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
+      require(cache.ensure_systems(a, had_prior, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
               "unchanged A preparation failed");
       injection::armed = false;
       require(injection::failures == 0 && SystemExecution::builds == builds &&
@@ -178,9 +180,10 @@ int main(int argc, char** argv) {
       require(scenario == "first-key-allocation", "unknown scenario");
     }
 
-    require(cache.ensure_systems(b, error) == GENERATIVEQC_XTB_STATUS_SUCCESS, "B retry failed");
+    require(cache.ensure_systems(b, had_prior, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
+            "B retry failed");
     require_identity(cache, b);
-    require(cache.ensure_systems(a, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
+    require(cache.ensure_systems(a, had_prior, error) == GENERATIVEQC_XTB_STATUS_SUCCESS,
             "normal B to A transition failed");
     require_identity(cache, a);
     require(SystemExecution::live == 1, "replaced plans were not released");
