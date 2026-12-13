@@ -1865,12 +1865,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
          options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64) !=
              GENERATIVEQC_PRECISION_FP64 ||
          options.semilocal_exchange_scale != 1.0 || options.semilocal_correlation_scale != 1.0 ||
-         !provider.system().ecp_terms.empty() ||
-         std::any_of(provider.system().atoms.begin(), provider.system().atoms.end(),
-                     [](const auto& atom) { return atom.ecp_core != 0; })))
+         (range_point &&
+          (!provider.system().ecp_terms.empty() ||
+           std::any_of(provider.system().atoms.begin(), provider.system().atoms.end(),
+                       [](const auto& atom) { return atom.ecp_core != 0; })))))
       throw std::invalid_argument(
-          "automatic CUDA KS requires strict-FP64 device-fused all-electron "
-          "execution with a matching electronic recipe");
+          "automatic CUDA KS requires strict-FP64 device-fused execution with a matching "
+          "electronic recipe");
     if (has_range_correction) {
       scf::validate_resolved_fock_build(*range_correction);
       range_exchange_coefficient = range_correction->spec.exchange.coefficient;

@@ -307,8 +307,11 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
         np.testing.assert_allclose(result.forces, -expected_gradient, atol=1e-7, rtol=0)
 
 
-@pytest.mark.parametrize("method", ["pbe0-rks", "r2scan-rks"])
-def test_cpu_ecp_density_fitting_auto_rejects_other_profiles(method: str) -> None:
+@pytest.mark.parametrize("method", ["pbe0-rks", "b3lyp-rks", "r2scan-rks"])
+def test_cpu_ecp_density_fitting_auto_admits_other_profiles_with_ecp_free_aux(
+    method: str,
+) -> None:
+    """Orthogonal CPU DF-ECP admits full-range functionals when given an ECP-free auxiliary."""
     atoms, orbital, _ = fixture(representation="spherical")
     _, auxiliary = ecp_auxiliary_basis("spherical")
     calculator = Calculator(
@@ -319,10 +322,26 @@ def test_cpu_ecp_density_fitting_auto_rejects_other_profiles(method: str) -> Non
         density_fitting="auto",
         ks_options=KsOptions(grid=GRID),
     )
+    with calculator.prepare_batch([atoms]) as prepared:
+        assert prepared._native_dft_force_eligible(0)
+        result = prepared.execute(strict=True, properties=("energy", "forces")).items[0]
+        assert result.converged
+        assert result.forces is not None
+        assert np.all(np.isfinite(result.forces))
+
+    # An ECP-bearing or missing auxiliary basis must remain fail-closed.
+    ecp_aux_calculator = Calculator(
+        basis=orbital,
+        auxiliary_basis=orbital,
+        method=method,
+        device="cpu",
+        density_fitting="auto",
+        ks_options=KsOptions(grid=GRID),
+    )
     with pytest.raises(
         NotImplementedError, match="ECP density-fitting execution is not yet validated"
     ):
-        calculator.prepare_batch([atoms])
+        ecp_aux_calculator.prepare_batch([atoms])
 
 
 @pytest.mark.parametrize("method,spin", [("lda-rks", 0), ("pbe-uks", 1)])

@@ -171,48 +171,39 @@ class _CalculatorNativeMixin:
 
     def _supports_fitted_ecp_basis(self) -> bool:
         """Allow creating an ECP system for a native fitted KS admission check."""
-        # A CPU ECP system describes only the orbital Hamiltonian. Let the
-        # prepared owner authenticate the actual method, auxiliary and bounds.
-        # Composite methods and user-composed hybrids can share a semilocal
-        # native carrier, so authenticate canonical LDA/PBE identity rather
-        # than relying on carrier or method spelling.
-        cpu_auto_semilocal_ecp = False
-        if (
-            self._device_name == "cpu"
-            and self._capabilities.family == "density_functional"
-            and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
-            and self._precision_mode == _native.PRECISION_FP64
-            and self._auxiliary_basis is not None
-            and self._dispersion_method_ir is None
-            and self._ks_options is not None
-            and self._method
-            in (
-                _native.METHOD_LDA_RKS,
-                _native.METHOD_LDA_UKS,
-                _native.METHOD_PBE_RKS,
-                _native.METHOD_PBE_UKS,
-            )
-        ):
-            from .ks import resolve_ks_method
-
-            semilocal_identities = frozenset(
-                resolve_ks_method(selector)[0].identity
-                for selector in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
-            )
-            cpu_auto_semilocal_ecp = (
-                self._ks_options.method_ir.identity in semilocal_identities
-            )
+        # An ECP system describes only the orbital Hamiltonian. Delegate actual
+        # fitted-ECP method, auxiliary-basis, and angular admission to the
+        # single native source of truth in dft_method.cpp for strict-FP64 KS
+        # calculations with an explicit ECP-free auxiliary basis.
+        auxiliary_basis = getattr(self, "_auxiliary_basis", None)
+        auxiliary_has_ecp = isinstance(auxiliary_basis, BasisSet) and any(
+            element.ecp_core_electrons for element in auxiliary_basis.elements
+        )
+        explicit_ecp_free_aux = auxiliary_basis is not None and not auxiliary_has_ecp
+        capabilities = getattr(self, "_capabilities", None)
+        is_dft = (
+            capabilities is not None and capabilities.family == "density_functional"
+        )
+        strict_ks_df_ecp = (
+            is_dft
+            and getattr(self, "_precision_mode", None) == _native.PRECISION_FP64
+            and getattr(self, "_compiled_user_xc", None) is None
+            and getattr(self, "_ks_options", None) is not None
+            and explicit_ecp_free_aux
+            and getattr(self, "_device_name", None) in ("cpu", "cuda")
+        )
         return (
             (
-                self._device_name == "cpu"
-                and self._capabilities.family == "density_functional"
-                and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+                getattr(self, "_device_name", None) == "cpu"
+                and is_dft
+                and getattr(self, "_density_fitting_mode", None)
+                == _native.DENSITY_FITTING_CPU_REFERENCE
             )
-            or cpu_auto_semilocal_ecp
-            or self._composite_rks_second_order
+            or strict_ks_df_ecp
+            or bool(getattr(self, "_composite_rks_second_order", False))
             or (
-                self._cuda_rks_second_order
-                and self._precision_mode == _native.PRECISION_FP64
+                bool(getattr(self, "_cuda_rks_second_order", False))
+                and getattr(self, "_precision_mode", None) == _native.PRECISION_FP64
             )
         )
 

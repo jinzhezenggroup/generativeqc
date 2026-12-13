@@ -188,12 +188,26 @@ class _CalculatorExecutionMixin:
 
         cpu_composed_all_electron_force = (
             self._device_name == "cpu"
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._precision_mode == _native.PRECISION_FP64
+                    and self._dispersion_method_ir is None
+                    and qualified_basis(self._basis)
+                    and self._ks_options is not None
+                    and self._ks_options.execution_plan.nonlocal_correlation is None
+                    and all(
+                        term.operator == "full-range"
+                        for term in self._ks_options.execution_plan.exchange
+                    )
+                )
+            )
             and self._automatic_libxc_name is None
             and self._ks_options is not None
             and cpu_stationary_all_electron_force_eligible(
                 self._ks_options.method_ir,
                 dispersion_method_ir=self._dispersion_method_ir,
+                basis_has_ecp=basis_has_ecp,
             )
         )
         if (
@@ -225,6 +239,11 @@ class _CalculatorExecutionMixin:
             and self._representation_name == "spherical"
             and self._dispersion_method_ir is None
         )
+        auxiliary_basis = getattr(self, "_auxiliary_basis", None)
+        auxiliary_ecp_free = auxiliary_basis is not None and not (
+            isinstance(auxiliary_basis, BasisSet)
+            and any(element.ecp_core_electrons for element in auxiliary_basis.elements)
+        )
         automatic_cuda_df = (
             self._automatic_libxc_name is not None
             and self._device_name == "cuda"
@@ -242,7 +261,18 @@ class _CalculatorExecutionMixin:
                 or automatic_cuda_df
             )
             and self._ks_options.xc_schedule == "device_fused"
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._automatic_libxc_name is not None
+                    and not self._cuda_libxc_recipe
+                    and qualified_basis(self._basis)
+                    and (
+                        density_fitting_mode == _native.DENSITY_FITTING_NONE
+                        or auxiliary_ecp_free
+                    )
+                )
+            )
         ):
             from .resources_ks import native_cuda_stationary_model_available
 
@@ -267,7 +297,6 @@ class _CalculatorExecutionMixin:
             and self._device_name == "cpu"
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
             and self._precision_mode == _native.PRECISION_FP64
-            and not basis_has_ecp
             and self._dispersion_method_ir is None
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is None
@@ -275,14 +304,21 @@ class _CalculatorExecutionMixin:
                 term.operator == "full-range"
                 for term in self._ks_options.execution_plan.exchange
             )
-            and qualified_all_electron_basis(self._basis)
+            and (
+                (not basis_has_ecp and qualified_all_electron_basis(self._basis))
+                or (basis_has_ecp and qualified_basis(self._basis))
+            )
         )
         automatic_cpu_df_force = (
             self._automatic_libxc_name is not None
             and self._device_name == "cpu"
-            and density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+            and density_fitting_mode
+            in (_native.DENSITY_FITTING_CPU_REFERENCE, _native.DENSITY_FITTING_AUTO)
             and self._precision_mode == _native.PRECISION_FP64
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (auxiliary_ecp_free and qualified_basis(self._basis))
+            )
             and self._dispersion_method_ir is None
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is None
@@ -323,7 +359,13 @@ class _CalculatorExecutionMixin:
         )
         cuda_hybrid_force = (
             self._device_name == "cuda"
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._precision_mode == _native.PRECISION_FP64
+                    and qualified_basis(self._basis)
+                )
+            )
             and self._ks_options is not None
             and self._ks_options.xc_schedule == "device_fused"
             and cuda_global_hybrid_force_eligible(self._ks_options.method_ir)
@@ -388,7 +430,21 @@ class _CalculatorExecutionMixin:
             self._compiled_user_xc is None
             and density_fitting_mode != _native.DENSITY_FITTING_NONE
             and (self._precision_mode == _native.PRECISION_FP64 or fitted_budget)
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._precision_mode == _native.PRECISION_FP64
+                    and qualified_basis(self._basis)
+                    and getattr(self, "_auxiliary_basis", None) is not None
+                    and not (
+                        isinstance(self._auxiliary_basis, BasisSet)
+                        and any(
+                            element.ecp_core_electrons
+                            for element in self._auxiliary_basis.elements
+                        )
+                    )
+                )
+            )
             and self._automatic_libxc_name is None
             and self._density_fitted_composite_force_eligible()
             and self._ks_options is not None
