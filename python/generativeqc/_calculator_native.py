@@ -298,7 +298,7 @@ class _CalculatorNativeMixin:
             descriptor.ccsd_denominator_threshold = self._ccsd_denominator_threshold
             descriptor.ccsd_damping = self._ccsd_damping
             descriptor.ccsd_level_shift = self._ccsd_level_shift
-        if self._method in _RESTRICTED_CORRELATED_METHODS:
+        if self._method in _CORRELATED_METHODS:
             descriptor.ccsd_frozen_core = self._resolve_frozen_core(systems)
         from .initial_guess import (
             _uses_native_automatic_cpu,

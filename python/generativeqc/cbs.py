@@ -35,7 +35,7 @@ from ._result_translation import (
     correlation_result_from_diagnostic,
 )
 from .basis import BasisSet
-from .calculator import Calculator
+from .calculator import Calculator, _validate_frozen_core
 from .ecp import resolve_ecp
 from .elements import checked_integer, electron_state
 from .initial_guess import decode_initial_guess_diagnostic
@@ -340,10 +340,6 @@ def _execute_native_cbs(
     unrestricted = multiplicity != 1
     frozen_count = getattr(workflow, "_frozen_core_count", 0)
     frozen_auto = getattr(workflow, "_frozen_core_auto", False)
-    if (frozen_auto or frozen_count > 0) and unrestricted:
-        raise NotImplementedError(
-            "frozen_core is not implemented for unrestricted open-shell CBS workflows"
-        )
     resolved_frozen_core = (
         noble_gas_frozen_core_orbitals(geometry, basis_slots[0])
         if frozen_auto
@@ -368,11 +364,15 @@ def _execute_native_cbs(
             }
             if resolved_frozen_core > 0 and primary in (
                 "mp2",
+                "ump2",
                 "rccsd",
                 "rccsd(t)",
                 "ccsd(t)",
                 "df-rccsd(t)",
                 "df-ccsd(t)",
+                "uccsd",
+                "uccsd(t)",
+                "df-uccsd(t)",
             ):
                 group_options["frozen_core"] = resolved_frozen_core
             auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
@@ -860,6 +860,7 @@ class CCSDTCBSCalculator:
             "ccsd_denominator_threshold",
             "ccsd_damping",
             "ccsd_level_shift",
+            "ccsd_frozen_core",
             "max_iterations",
             "energy_tolerance",
             "density_tolerance",
@@ -878,6 +879,7 @@ class CCSDTCBSCalculator:
                 "CBS native execution does not accept an external ResourceBudget; "
                 "use correlation_memory_budget_bytes for per-group correlation storage"
             )
+        ccsd_frozen_core = _validate_frozen_core(options.pop("ccsd_frozen_core", 0))
         self.device = device
         self.device_id = device_id
         self.correlation_exponent = float(correlation_exponent)
@@ -886,8 +888,10 @@ class CCSDTCBSCalculator:
         from ._calculator_native import normalize_frozen_core_option
 
         self._frozen_core_count, self._frozen_core_auto = normalize_frozen_core_option(
-            frozen_core, 0
+            None if frozen_core == 0 and ccsd_frozen_core != 0 else frozen_core,
+            ccsd_frozen_core,
         )
+        self._frozen_core = self._frozen_core_count
         self._options = options
         self._lock = threading.Lock()
         policy_library = _native.load_library(device="cpu", device_id=0)

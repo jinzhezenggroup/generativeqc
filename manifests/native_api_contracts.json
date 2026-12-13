@@ -3936,6 +3936,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_orbital_stability_davidson_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/response.h",
+      "signature_sha256": "a815c69a15d6b2d58b228d532b3ba330f3030901a606bfa1de96298f3ca45d87",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_response_block_solve_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/response.h",

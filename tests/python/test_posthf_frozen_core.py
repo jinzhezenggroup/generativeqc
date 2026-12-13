@@ -515,11 +515,8 @@ def test_frozen_core_invalid_option_combinations() -> None:
         Calculator(method="mp2", frozen_core=-1)
     with pytest.raises(ValueError, match="frozen_core"):
         Calculator(method="mp2", frozen_core="invalid")
-    with pytest.raises(ValueError, match="restricted correlated"):
+    with pytest.raises(ValueError, match="correlated"):
         Calculator(method="rhf", frozen_core=1)
-    for unrestricted_method in ("ump2", "uccsd", "uccsd(t)"):
-        with pytest.raises(NotImplementedError, match="frozen-core"):
-            Calculator(method=unrestricted_method, frozen_core=1)
 
 
 def test_cbs_frozen_core_energy_and_forces_cpu() -> None:
