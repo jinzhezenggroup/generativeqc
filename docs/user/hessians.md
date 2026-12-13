@@ -194,8 +194,8 @@ the positive fractions and `omega` use the canonical rational strings from
 `to_payload()` with numerator and denominator at most `2**53`. The ordinary
 CLI `--method pbe-rks` and `--method pbe-uks` selectors remain pure PBE.
 
-**CUDA PBE/PBE0 with named D3.** PBE-D3(BJ), PBE-D3(BJ)-ATM, PBE-D3(0),
-PBE0-D3(BJ) and PBE0-D3(0) add their analytic geometry-only curvature on
+**CUDA PBE/PBE0/B3LYP with named D3.** PBE-D3(BJ), PBE-D3(BJ)-ATM, PBE-D3(0),
+PBE0-D3(BJ), PBE0-D3(0), and B3LYP-D3(BJ) add their analytic geometry-only curvature on
 device to the qualified electronic model. Use the catalog MethodIR in Python
 or the corresponding named `-rks` / `-uks` selector in the CLI, for example
 `--method 'pbe0-d3(bj)-uks'`. Direct and CUDA DF use the same
@@ -263,8 +263,9 @@ to the linked inventory and work budgets.
 Both a shared grid and `KsOptions(nonlocal_grid=...)` are supported; both
 grids require three Becke iterations. The rVV10 term is not a post-SCF
 correction. `ResourceBudget` covers the ECP core setup and response alongside
-the nonlocal owner. This composition does not expose a standalone native force
-endpoint.
+the nonlocal owner. Standalone native CUDA analytic forces (`properties=("energy", "forces")`)
+are supported through the same linked variational r²SCAN+rVV10 stationary owner
+for Direct and CUDA DF (RKS and UKS, shared or independent nonlocal grid).
 
 **Canonical WB97M-V RKS/UKS.** Both spins, Cartesian or spherical
 representation, CPU or CUDA, with density fitting and scalar semilocal
