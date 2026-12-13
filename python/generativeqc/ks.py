@@ -810,12 +810,7 @@ def cpu_stationary_all_electron_force_eligible(
     has_dispersion = len(corrections) == 1 and isinstance(
         corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     )
-    has_d4 = any(
-        isinstance(primitive.specification, D4Spec) for primitive in corrections
-    )
     if dispersion_method_ir is not None and not has_dispersion:
-        return False
-    if basis_has_ecp and has_d4:
         return False
     try:
         record = _native_semilocal_record(method_ir)
@@ -851,7 +846,13 @@ def cpu_stationary_all_electron_force_eligible(
         )
     )
     if basis_has_ecp:
-        return native_profile
+        return native_profile or (
+            bool(record["stationary_ecp_gradient"])
+            and (
+                has_dispersion
+                or (full_range and record["coefficient_policy"] == "native-scales")
+            )
+        )
     return native_profile or (
         bool(record["stationary_ecp_gradient"])
         and (has_dispersion or full_range or nonlocal_range)

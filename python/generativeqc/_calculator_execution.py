@@ -163,11 +163,7 @@ class _CalculatorExecutionMixin:
         density_fitting_mode: int,
     ) -> tuple[bool, bool]:
         """Promote public DFT force capabilities for qualified native/stationary routes."""
-        from generativeqc_compiler.method import (
-            D4Spec,
-            DispersionCorrectionPrimitive,
-            resolve_method,
-        )
+        from generativeqc_compiler.method import resolve_method
 
         from ._cpu_force_resources import (
             qualified_all_electron_basis,
@@ -192,7 +188,6 @@ class _CalculatorExecutionMixin:
                 not basis_has_ecp
                 or (
                     self._precision_mode == _native.PRECISION_FP64
-                    and self._dispersion_method_ir is None
                     and qualified_basis(self._basis)
                     and self._ks_options is not None
                     and self._ks_options.execution_plan.nonlocal_correlation is None
@@ -338,16 +333,6 @@ class _CalculatorExecutionMixin:
             and not (
                 self._device_name == "cuda"
                 and self._ks_options.execution_plan.nonlocal_correlation is not None
-            )
-            and not (
-                basis_has_ecp
-                and any(
-                    isinstance(primitive, DispersionCorrectionPrimitive)
-                    and isinstance(primitive.specification, D4Spec)
-                    for primitive in (
-                        self._dispersion_method_ir or self._ks_options.method_ir
-                    ).primitives
-                )
             )
             and (
                 self._device_name == "cuda"

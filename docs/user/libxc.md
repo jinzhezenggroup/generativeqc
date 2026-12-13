@@ -115,8 +115,7 @@ CUDA automatic forces currently require strict FP64, device-fused XC,
 and three partition iterations. Automatic Libxc semilocal and full-range
 global-hybrid programs reuse the shared stationary geometry, scalar ECP
 one-electron, and Direct/DF integral owners: Direct forces admit Cartesian and
-spherical orbital shells through d (all-electron or scalar ECP) plus
-all-electron spherical f shells (Cartesian f Direct forces fail closed), and
+spherical orbital shells through f (all-electron) or through d (scalar ECP), and
 explicit `density_fitting="cuda"` forces admit Cartesian and spherical orbital
 shells through f (auxiliary through g, with an explicit ECP-free auxiliary when
 the orbital basis contains ECPs) when the prepared DF metric passes

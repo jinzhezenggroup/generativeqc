@@ -846,7 +846,7 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
     const bool through_f = std::any_of(host.shell_angular.begin(), host.shell_angular.end(),
                                        [](auto angular) { return angular == 3; });
     const bool protect_through_f_derivative = !resident_source_only && through_f &&
-                                              derivative_order && host.nbf != host.direct_nbf &&
+                                              derivative_order &&
                                               runtime::active_device_resource_ledger;
     const auto through_f_derivative_headroom = [&] {
       if (!protect_through_f_derivative) return std::size_t{0};

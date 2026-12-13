@@ -367,23 +367,23 @@ def test_automatic_libxc_cuda_high_angular_and_df_forces_match_cpu_and_fd(
     reason="requires an explicitly allocated Slurm CUDA device and CUDA AOT build",
 )
 def test_automatic_libxc_cuda_negative_boundaries_fail_closed() -> None:
-    """Cartesian f Direct and threshold-boundary DF metrics fail closed."""
+    """g-shell Direct (l=4) and threshold-boundary DF metrics remain rejected."""
     from math import erf, pi, sqrt
 
     coordinates, _, atoms = _molecule_geometry(1)
-    cartesian_f = _inline_hydrogen_basis(
-        "libxc-cuda-cart-spdf",
-        ("1.3", "0.8", "0.55", "0.4"),
-        representation="cartesian",
+    g_shell_basis = _inline_hydrogen_basis(
+        "libxc-cuda-sph-spdfg",
+        ("1.3", "0.8", "0.55", "0.4", "0.3"),
+        representation="spherical",
     )
-    direct_cart_f = Calculator(
+    direct_g = Calculator(
         method="libxc:GGA_X_APBE",
-        basis=cartesian_f,
-        basis_representation="cartesian",
+        basis=g_shell_basis,
+        basis_representation="spherical",
         device="cuda",
     )
     with (
-        direct_cart_f.prepare_batch([atoms]) as batch,
+        direct_g.prepare_batch([atoms]) as batch,
         pytest.raises(NotImplementedError, match="automatic CUDA forces"),
     ):
         batch.execute(properties=("energy", "forces"), strict=True)

@@ -102,6 +102,9 @@ def _central_difference_directional_force(
         ("b3lyp-rks", 0),
         ("b3lyp-uks", 1),
         ("pbe0-rks", 0),
+        ("pbe-d4-rks", 0),
+        ("m06-2x-rks", 0),
+        ("mn15-rks", 0),
         ("libxc-rks:GGA_X_APBE", 0),
         ("libxc-rks:R2SCAN0", 0),
     ),
@@ -130,7 +133,8 @@ def test_unified_cpu_ecp_direct_and_df_forces_match_finite_difference(
         density_tolerance=1e-9,
         max_iterations=240,
     )
-    assert "forces" in calculator.capabilities.supported_properties
+    if not (method == "pbe-d4-rks" and density_fitting != "none"):
+        assert "forces" in calculator.capabilities.supported_properties
     with calculator.prepare_batch(
         [atoms], charges=[spin], multiplicities=[spin + 1], warm_start=False
     ) as batch:
@@ -207,25 +211,55 @@ def test_unified_cuda_direct_spherical_f_forces_match_finite_difference(
     or not os.environ.get("SLURM_JOB_ID"),
     reason="requires a finite Slurm GPU allocation",
 )
-def test_cuda_direct_cartesian_f_forces_remain_fail_closed() -> None:
-    """Cartesian f-shell Direct forces remain rejected across functionals."""
+@pytest.mark.parametrize(
+    ("method", "charge", "multiplicity"),
+    (
+        ("lda-rks", 0, 1),
+        ("pbe-rks", 0, 1),
+        ("pbe0-rks", 0, 1),
+        ("b3lyp-rks", 0, 1),
+        ("m06-2x-rks", 0, 1),
+        ("mn15-rks", 0, 1),
+        ("libxc-rks:GGA_X_APBE", 0, 1),
+    ),
+)
+def test_unified_cuda_direct_cartesian_f_forces_match_finite_difference(
+    method: str, charge: int, multiplicity: int
+) -> None:
+    """Every linked CUDA Direct functional also supports Cartesian f-shell analytic forces."""
     basis = _inline_hydrogen_basis(
         "unified-direct-cart-spdf",
         ("1.3", "0.8", "0.55", "0.4"),
         representation="cartesian",
     )
-    _, _, atoms = _h_geometry(1)
-    for method in ("lda-rks", "pbe0-rks", "b3lyp-rks", "m06-2x-rks"):
-        calculator = Calculator(
-            method=method,
-            basis=basis,
-            basis_representation="cartesian",
-            device="cuda",
-            density_fitting="none",
-            ks_options=KsOptions(grid=GRID),
-        )
-        with calculator.prepare_batch([atoms], warm_start=False) as batch:
-            assert not batch._native_dft_force_eligible(0)
+    coordinates, direction, atoms = _h_geometry(multiplicity)
+    calculator = Calculator(
+        method=method,
+        basis=basis,
+        basis_representation="cartesian",
+        device="cuda",
+        density_fitting="none",
+        precision="fp64",
+        ks_options=KsOptions(grid=GRID),
+        energy_tolerance=1e-12,
+        density_tolerance=1e-9,
+        max_iterations=240,
+    )
+    assert "forces" in calculator.capabilities.supported_properties
+    with calculator.prepare_batch(
+        [atoms],
+        charges=[charge],
+        multiplicities=[multiplicity],
+        warm_start=False,
+    ) as batch:
+        assert batch._native_dft_force_eligible(0)
+        result = batch.execute(properties=("energy", "forces"), strict=True).items[0]
+        assert result.converged
+        assert result.executed_backend == "cuda"
+        assert result.forces is not None
+        analytic = float(np.sum(result.forces * direction))
+        numeric = _central_difference_directional_force(batch, coordinates, direction)
+        assert analytic == pytest.approx(numeric, abs=3e-6, rel=1e-5)
 
 
 @pytest.mark.skipif(
@@ -240,6 +274,7 @@ def test_cuda_direct_cartesian_f_forces_remain_fail_closed() -> None:
         ("r2scan-uks", 1),
         ("pbe0-rks", 0),
         ("b3lyp-rks", 0),
+        ("pbe-d4-rks", 0),
         ("m06-2x-rks", 0),
         ("mn15-rks", 0),
         ("libxc-rks:GGA_X_APBE", 0),
@@ -270,7 +305,8 @@ def test_unified_cuda_ecp_direct_and_df_forces_match_finite_difference(
         density_tolerance=1e-9,
         max_iterations=240,
     )
-    assert "forces" in calculator.capabilities.supported_properties
+    if not (method == "pbe-d4-rks" and density_fitting != "none"):
+        assert "forces" in calculator.capabilities.supported_properties
     with calculator.prepare_batch(
         [atoms], charges=[spin], multiplicities=[spin + 1], warm_start=False
     ) as batch:

@@ -75,11 +75,15 @@ verified runtime contract rather than by functional name:
 
 ## Invariants
 
-- Fail-closed negative boundaries remain enforced: Cartesian f-shell Direct
-  forces remain rejected; ECP density fitting requires an explicit ECP-free
-  auxiliary basis; nonlocal VV10/rVV10 models remain excluded from the
-  non-nonlocal wide-grid layout; non-FP64 split-hybrid CPU requests remain
-  rejected.
+- Explicitly enforced invariants remain: ECP density fitting requires an
+  explicit ECP-free auxiliary basis; nonlocal VV10/rVV10 models remain excluded
+  from the non-nonlocal >96 AO wide-grid layout; non-FP64 CPU requests remain
+  rejected (`precision="auto"` is CUDA-only); and unimplemented higher-l Direct
+  shells (`l >= 4`) remain rejected.
+- Cartesian f-shell CUDA Direct forces, scalar-ECP + D4 dispersion forces, and
+  arbitrary scaled full-range PBE hybrids on CPU ECP were subsequently unified
+  so all-electron Direct forces cover both Cartesian and spherical shells
+  through f across all linked functionals.
 - Scientific identity remains bound to exact resolved MethodIR and point-domain
   versions, never to user-facing display names.
 

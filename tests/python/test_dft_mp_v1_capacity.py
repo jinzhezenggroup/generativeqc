@@ -501,7 +501,7 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
             (ROOT / "manifests/public_methods.json").read_bytes()
         ),
         "semilocal_force_predicate_sha256": (
-            "137b709c1235cca287f1d6210afebc698ce4fabbee21b6e1e7c3f5d992330d51"
+            "da438057e4a92ceea607fbba9479baf737fa575de19cd8f902ad52e69a14e45f"
         ),
         "global_hybrid_force_predicate_sha256": current_python_owner_identity(
             "python/generativeqc/calculator.py",
@@ -2641,9 +2641,6 @@ def test_spherical_ao_count_fails_closed_when_shared_shell_owner_is_missing(
         ('self._device_name == "cuda"', 0),
         ('self._device_name == "cuda"', 1),
         ("self._ks_options.execution_plan.nonlocal_correlation is not None", 0),
-        ("basis_has_ecp", 0),
-        ("isinstance(primitive, DispersionCorrectionPrimitive)", 0),
-        ("isinstance(primitive.specification, D4Spec)", 0),
         ('self._device_name == "cpu"', 0),
         ("qualified_basis(self._basis) or cpu_direct_semilocal_force", 0),
     ],
