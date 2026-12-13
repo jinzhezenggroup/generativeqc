@@ -206,6 +206,7 @@ class _CalculatorExecutionMixin:
             and cpu_stationary_all_electron_force_eligible(
                 self._ks_options.method_ir,
                 dispersion_method_ir=self._dispersion_method_ir,
+                basis_has_ecp=basis_has_ecp,
             )
         )
         if (

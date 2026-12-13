@@ -444,7 +444,9 @@ def test_variational_split_hybrid_public_admission(
         assert calculator.second_order_capabilities == {"hvp", "hessian"}
     else:
         assert not calculator.second_order_capabilities
-    if case.startswith("ecp"):
+    if case == "ecp":
+        assert "forces" in calculator.capabilities.supported_properties
+    elif case.startswith("ecp"):
         assert "forces" not in calculator.capabilities.supported_properties
     if angular is not None:
         atoms = (Atom(1, (0, 0, 0)), Atom(1, (0, 0, 1.4)))

@@ -776,7 +776,10 @@ def cuda_global_hybrid_force_eligible(method_ir: MethodIR) -> bool:
 
 
 def cpu_stationary_all_electron_force_eligible(
-    method_ir: MethodIR, *, dispersion_method_ir: MethodIR | None = None
+    method_ir: MethodIR,
+    *,
+    dispersion_method_ir: MethodIR | None = None,
+    basis_has_ecp: bool = False,
 ) -> bool:
     """Admit compiled CPU stationary force sources from graph capabilities.
 
@@ -785,7 +788,7 @@ def cpu_stationary_all_electron_force_eligible(
     dispersion corrections reuse that owner without a method-name whitelist.
     """
     if user_xc(method_ir):
-        return dispersion_method_ir is None
+        return dispersion_method_ir is None and not basis_has_ecp
     correction_graph = dispersion_method_ir or method_ir
     corrections = tuple(
         primitive
@@ -795,7 +798,12 @@ def cpu_stationary_all_electron_force_eligible(
     has_dispersion = len(corrections) == 1 and isinstance(
         corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     )
+    has_d4 = any(
+        isinstance(primitive.specification, D4Spec) for primitive in corrections
+    )
     if dispersion_method_ir is not None and not has_dispersion:
+        return False
+    if basis_has_ecp and has_d4:
         return False
     try:
         record = _native_semilocal_record(method_ir)
@@ -813,13 +821,16 @@ def cpu_stationary_all_electron_force_eligible(
     } == {"short-range", "long-range"}
     # This is a candidate capability only. The native prepared owner still
     # authenticates the actual basis, integral work bound and final-state token.
-    exchange, correlation, exact = ks_coefficients(electronic_method_ir(method_ir))
+    exchange, correlation, _ = ks_coefficients(electronic_method_ir(method_ir))
+    exact_exchange = (
+        float(plan.exchange[0].coefficient) if len(plan.exchange) == 1 else 0.0
+    )
     native_profile = (
         not plan.nonlocal_correlation
         and not any(term.operator != "full-range" for term in plan.exchange)
         and any(
             (2 if method_ir.spin == "polarized" else 1) in spins
-            and float(Fraction(exact_profile)) == exact
+            and float(Fraction(exact_profile)) == exact_exchange
             and float(Fraction(exchange_profile)) == exchange
             and float(Fraction(correlation_profile)) == correlation
             for spins, exact_profile, exchange_profile, correlation_profile in record[
@@ -827,6 +838,8 @@ def cpu_stationary_all_electron_force_eligible(
             ]
         )
     )
+    if basis_has_ecp:
+        return native_profile
     return native_profile or (
         bool(record["stationary_ecp_gradient"])
         and (has_dispersion or full_range or nonlocal_range)

@@ -497,7 +497,11 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   if (revised_nonlocal && !r2scan_variational) return {};
   if (r2scan_variational) work_domain = dft::kCudaR2scanVariationalDomain;
 #if GENERATIVEQC_HAS_CUDA
-  if (!composite && options.resolved_fock_build &&
+  const bool split_ecp_angular_ok =
+      all_electron ||
+      (representation && *representation == core::kSphericalBasis ? maximum_angular <= 3U
+                                                                  : maximum_angular <= 1U);
+  if (!composite && options.resolved_fock_build && split_ecp_angular_ok &&
       dft::use_cuda_split_hybrid_variational(functional, options, *options.resolved_fock_build,
                                              execution_plan.spin_channels, grid, maximum_angular))
     work_domain = dft::cuda_split_hybrid_variational_domain(functional);
