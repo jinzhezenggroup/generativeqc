@@ -54,14 +54,22 @@ inline constexpr bool skip_nonlocal_cold_seed_stage(bool nonlocal_model,
 }
 
 /** Select progress of a provisional operator, never target stationarity.
- * Qualified Standard full-Direct VV10 owners use their spin RMS to avoid
- * oversolving temporary seed/frozen problems for isolated AO outliers. Strict
- * and unqualified owners retain their original AO-element maximum; both
+ * Qualified Standard full-Direct VV10 owners use their spin RMS during the
+ * provisional semilocal seed stage (when explicitly enabled) so temporary
+ * non-VV10 initializers are not oversolved for isolated AO outliers. Frozen
+ * VV10 inner loops feed directly into the full-target AO-maximum exit gate, so
+ * they evaluate AO maximum consistently to avoid premature 1-step target
+ * refreshes that clear DIIS history and repeat full VV10 pair sweeps. Both
  * policies still require fresh physical energy/MO and canonical E/F proofs.
  */
 inline double nonlocal_proposal_residual(bool normalized, double residual,
                                          double maximum_residual) noexcept {
   return normalized ? residual : maximum_residual;
+}
+
+inline double nonlocal_stage_proposal_residual(bool rms_handoff, bool seed_stage, double residual,
+                                               double maximum_residual) noexcept {
+  return nonlocal_proposal_residual(rms_handoff && seed_stage, residual, maximum_residual);
 }
 
 /** Bound one initializer, one mixed target, and one frozen-potential proposal.

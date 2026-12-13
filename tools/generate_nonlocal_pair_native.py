@@ -228,6 +228,33 @@ def native_header() -> str:
             output_dependency_order=True,
         ).replace("inline bool ", "GENERATIVEQC_NONLOCAL_PAIR_HD inline bool ", 1)
     )
+    force_pair = build_nonlocal_pair_program(
+        "vv10",
+        geometry=True,
+        rational_derivatives=True,
+        reciprocal_energy=True,
+        partner_features=True,
+        shared_reciprocal_derivatives=True,
+    )
+    bodies.append(
+        f"// TensorIR logical hash: {force_pair.logical_hash}\n"
+        + emit_scalar_cpp(
+            force_pair,
+            function_name="pair_vv10_bilateral_force",
+            input_order=PAIR_INPUT_ORDER[:5],
+            output_order=(
+                "phi",
+                "dphi_domega",
+                "dphi_dkappa",
+                "dphi_domega_j",
+                "dphi_dkappa_j",
+                "dphi_dr2",
+            ),
+            caller_owned_checks=True,
+            ordered_native_sums=True,
+            output_dependency_order=True,
+        ).replace("inline bool ", "GENERATIVEQC_NONLOCAL_PAIR_HD inline bool ", 1)
+    )
     row = build_nonlocal_row_feature_program()
     row_body = emit_scalar_cpp(
         row,
@@ -379,12 +406,22 @@ GENERATIVEQC_NONLOCAL_PAIR_HD inline BilateralPairValues pair_values_vv10_bilate
 }
 
 /** Strict SCF-only closure on the existing admitted positive denominator domain.
- * Geometry and mixed arithmetic keep their independently qualified roots. */
+ * Mixed arithmetic keeps its independently qualified root. */
 GENERATIVEQC_NONLOCAL_PAIR_HD inline BilateralPairValues pair_values_vv10_bilateral_scf(
     double r2, double wi, double wj, double ki, double kj) noexcept {
   BilateralPairValues result{};
   pair_vv10_bilateral_scf(r2, wi, wj, ki, kj, result.phi, result.dphi_domega,
       result.dphi_dkappa, result.dphi_domega_j, result.dphi_dkappa_j);
+  return result;
+}
+
+/** Strict stationary-force closure on the existing admitted positive denominator domain.
+ * Shares the same TensorIR shared-reciprocal derivative root as SCF while adding dphi_dr2. */
+GENERATIVEQC_NONLOCAL_PAIR_HD inline BilateralPairValues pair_values_vv10_bilateral_force(
+    double r2, double wi, double wj, double ki, double kj) noexcept {
+  BilateralPairValues result{};
+  pair_vv10_bilateral_force(r2, wi, wj, ki, kj, result.phi, result.dphi_domega,
+      result.dphi_dkappa, result.dphi_domega_j, result.dphi_dkappa_j, result.dphi_dr2);
   return result;
 }
 
