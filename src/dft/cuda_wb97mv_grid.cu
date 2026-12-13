@@ -439,7 +439,7 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
     elements = retained_elements;
   if (options.nuclear_response && plan.adjoint_bytes && shape.spins == 1 && !nonlocal &&
       shape.atoms > cuda_grid_cartesian_atoms && cartesian_tiles &&
-      code == semilocal_family_code(SemilocalFamily::R2scan)) {
+      (code == semilocal_family_code(SemilocalFamily::R2scan) || split_hybrid)) {
     // Keep the lightweight geometry mask ahead of the optional XC Jacobian.
     const auto before = elements;
     if (!reserve(shape.points, plan.becke_activity) ||
@@ -450,12 +450,9 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
   }
   if (options.max_point_linearization_bytes && shape.spins == 1 && shape.points >= 4096 &&
       !nonlocal && options.component == CudaWb97mvGridComponent::combined &&
-      (code == semilocal_family_code(SemilocalFamily::Lda) ||
-       code == semilocal_family_code(SemilocalFamily::Pbe) ||
-       code == semilocal_family_code(SemilocalFamily::B3lyp) ||
-       code == semilocal_family_code(SemilocalFamily::R2scan) ||
-       code == generated::kWb97xFunctionalCode)) {
-    const unsigned axes = code == semilocal_family_code(SemilocalFamily::R2scan) ? 5 : 4;
+      options.supports_wide_cartesian_grid()) {
+    const unsigned axes =
+        (code == semilocal_family_code(SemilocalFamily::R2scan) || split_hybrid) ? 5 : 4;
     const auto before = elements;
     std::size_t coefficients{};
     if (product(axes + 1, plan.fields, coefficients) &&
@@ -1113,6 +1110,58 @@ __global__ void count_transition_corrections(std::size_t points, const double* c
   for (auto point = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; point < points;
        point += std::size_t(gridDim.x) * blockDim.x)
     if (weights[point] != 0 && !isfinite(coefficients[point])) atomicAdd(count, 1);
+}
+
+/** Replay uncached, nonzero-weight points for any 5-axis stationary mGGA point
+ * domain (r2SCAN, M06-2X, MN15) with the same compiled action contract. */
+template <std::uint32_t domain>
+__global__ void correct_stationary_transition_tile(std::size_t points, unsigned axes,
+                                                   std::size_t rotations, std::size_t begin,
+                                                   std::size_t count, const double* base,
+                                                   const double* coefficients,
+                                                   const double* weights, const double* fields,
+                                                   double* tangents, int* refused) {
+  for (auto index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < count * rotations;
+       index += std::size_t(gridDim.x) * blockDim.x) {
+    const auto point = begin + index % count;
+    const auto weight = weights[point];
+    if (weight == 0 || isfinite(coefficients[point])) continue;
+    double action[5]{};
+    bool valid = isfinite(weight);
+    constexpr unsigned alpha[]{0, 2, 3, 4, 8}, beta[]{1, 5, 6, 7, 9};
+    double input[10], direction[10];
+    for (unsigned field = 0; field < 5; ++field) {
+      const auto half = 0.5 * base[field * points + point];
+      input[alpha[field]] = input[beta[field]] = half;
+      direction[alpha[field]] = direction[beta[field]] = 2 * fields[index * axes + field];
+      valid = valid && isfinite(half) && ((field != 0 && field != 4) || half >= 0);
+    }
+    if (valid) {
+      const auto value = [&] {
+#if GENERATIVEQC_ENABLE_M062X_STATIONARY_POINT
+        if constexpr (domain == kCudaM062XVariationalDomain)
+          return generated::m06_2x_stationary_action(input, direction);
+        else
+#endif
+#if GENERATIVEQC_ENABLE_MN15_STATIONARY_POINT
+            if constexpr (domain == kCudaMN15VariationalDomain)
+          return generated::mn15_stationary_action(input, direction);
+        else
+#endif
+          return generated::r2scan_stationary_action(input, direction);
+      }();
+      for (unsigned field = 0; field < 5; ++field) {
+        action[field] = 0.5 * (value.action[alpha[field]] + value.action[beta[field]]);
+        valid = valid && isfinite(value.potential[alpha[field]] + value.potential[beta[field]]);
+      }
+    }
+    for (unsigned field = 0; field < axes; ++field) {
+      const auto result = weight * action[field];
+      valid = valid && isfinite(result);
+      tangents[index * axes + field] = valid ? 0.25 * result : 0;
+    }
+    if (!valid) atomicExch(refused, 1);
+  }
 }
 
 /** Replay only uncached, nonzero-weight points with the original directional
@@ -2304,16 +2353,27 @@ cudaError_t CudaWb97mvGridResponse::retain_fixed_point_linearization(
   return cudaSuccess;
 }
 
+bool CudaWb97mvGridOptions::supports_wide_cartesian_grid() const noexcept {
+  return !includes_nonlocal() &&
+         (functional_code == semilocal_family_code(SemilocalFamily::Lda) ||
+          functional_code == semilocal_family_code(SemilocalFamily::Pbe) ||
+          functional_code == semilocal_family_code(SemilocalFamily::R2scan) ||
+          functional_code == semilocal_family_code(SemilocalFamily::B3lyp) ||
+          functional_code == generated::kWb97xFunctionalCode ||
+          cuda_split_hybrid_variational_domain(functional_code) != 0);
+}
+
 unsigned CudaWb97mvGridResponse::transition_axes() const noexcept {
+  if (options_.includes_nonlocal()) return 0;
   const auto code = options_.functional_code;
-  if (code == semilocal_family_code(SemilocalFamily::R2scan)) return fixed_point_axes_ == 5 ? 5 : 0;
-  // Split hybrids can arrive here with a generated selector that is not a
-  // semilocal-family code. Only these explicit selectors have tiled kernels.
-  return fixed_point_axes_ == 4 && (code == semilocal_family_code(SemilocalFamily::Lda) ||
-                                    code == semilocal_family_code(SemilocalFamily::Pbe) ||
-                                    code == semilocal_family_code(SemilocalFamily::B3lyp))
-             ? 4
-             : 0;
+  if (code == semilocal_family_code(SemilocalFamily::R2scan) ||
+      cuda_split_hybrid_variational_domain(code) != 0)
+    return fixed_point_axes_ == 5 ? 5 : 0;
+  if (code == semilocal_family_code(SemilocalFamily::Lda) ||
+      code == semilocal_family_code(SemilocalFamily::Pbe) ||
+      code == semilocal_family_code(SemilocalFamily::B3lyp))
+    return fixed_point_axes_ == 4 ? 4 : 0;
+  return 0;
 }
 
 namespace {
@@ -2405,6 +2465,27 @@ cudaError_t CudaWb97mvGridResponse::enqueue_transition_tile(
                                                    reference_.weights, fields, tangents, refused);
   error = cudaGetLastError();
   if (error != cudaSuccess || !correct) return error;
+  if (uses_stationary_point(options_.functional_code)) {
+    const auto launch_stationary = [&]<std::uint32_t domain>() {
+      correct_stationary_transition_tile<domain><<<blocks, 128, 0, stream>>>(
+          shape_.points, fixed_point_axes_, rotations, begin, count, arena + plan.base,
+          coefficients, reference_.weights, fields, tangents, refused);
+    };
+#if GENERATIVEQC_ENABLE_M062X_STATIONARY_POINT
+    if (options_.functional_code == generated::kM062XFunctionalCode) {
+      launch_stationary.template operator()<kCudaM062XVariationalDomain>();
+      return cudaGetLastError();
+    }
+#endif
+#if GENERATIVEQC_ENABLE_MN15_STATIONARY_POINT
+    if (options_.functional_code == generated::kMN15FunctionalCode) {
+      launch_stationary.template operator()<kCudaMN15VariationalDomain>();
+      return cudaGetLastError();
+    }
+#endif
+    launch_stationary.template operator()<kCudaR2scanVariationalDomain>();
+    return cudaGetLastError();
+  }
   const auto launch = [&]<SemilocalFamily family>() {
     correct_transition_tile<family><<<blocks, 128, 0, stream>>>(
         shape_.points, fixed_point_axes_, rotations, begin, count, arena + plan.base, coefficients,
@@ -2420,9 +2501,6 @@ cudaError_t CudaWb97mvGridResponse::enqueue_transition_tile(
       break;
     case SemilocalFamily::B3lyp:
       launch.template operator()<SemilocalFamily::B3lyp>();
-      break;
-    case SemilocalFamily::R2scan:
-      launch.template operator()<SemilocalFamily::R2scan>();
       break;
     default:
       return cudaErrorNotSupported;

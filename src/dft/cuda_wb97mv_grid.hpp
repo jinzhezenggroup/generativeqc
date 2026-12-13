@@ -66,16 +66,11 @@ struct CudaWb97mvGridOptions {
   std::optional<nlc::Vv10Parameters> revised_nonlocal{};
 
   /** Point families independently admitted to the wide FP64 product layout.
-   * Covers canonical RKS semilocal, global-hybrid, and range-separated hybrid
-   * models (LDA, PBE/PBE0, r2SCAN, B3LYP, wB97X); nonlocal VV10 (wB97M-V)
-   * remains excluded by layout_impl. */
-  [[nodiscard]] bool supports_wide_cartesian_grid() const noexcept {
-    return functional_code == semilocal_family_code(SemilocalFamily::Lda) ||
-           functional_code == semilocal_family_code(SemilocalFamily::Pbe) ||
-           functional_code == semilocal_family_code(SemilocalFamily::R2scan) ||
-           functional_code == semilocal_family_code(SemilocalFamily::B3lyp) ||
-           functional_code == generated::kWb97xFunctionalCode;
-  }
+   * Covers every non-VV10 RKS semilocal, global-hybrid, range-separated
+   * hybrid, and enabled variational split-hybrid point model (LDA, PBE/PBE0,
+   * r2SCAN, B3LYP, wB97X, M06-2X, MN15); nonlocal VV10/rVV10 remains excluded
+   * by layout_impl. */
+  [[nodiscard]] bool supports_wide_cartesian_grid() const noexcept;
 
   [[nodiscard]] bool includes_nonlocal() const noexcept {
     return (functional_code == semilocal_family_code(SemilocalFamily::Wb97mv) ||
