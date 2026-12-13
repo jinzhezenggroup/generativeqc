@@ -23,6 +23,7 @@ EXPECTED_ABI_IDS = {
     "r2scan-rks": 10,
     "r2scan-uks": 11,
     "rccsd": 12,
+    "gfn1-xtb": 23,
     "gfn2-xtb": 15,
     "pbe-d4-rks": 18,
     "df-rccsd(t)": 19,
@@ -53,6 +54,7 @@ def test_native_provider_ids_are_explicit() -> None:
     assert dict(_generated_methods.METHOD_NAME_TO_ID) == {
         **EXPECTED_ABI_IDS,
         "ccsd(t)": 4,
+        "gfn1": 23,
         "gfn2": 15,
         "df-ccsd(t)": 19,
     }

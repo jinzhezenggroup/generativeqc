@@ -24,7 +24,7 @@ struct ConvergenceControls {
 };
 
 inline constexpr ConvergenceControls for_method(generativeqc_method method) noexcept {
-  return method == GENERATIVEQC_METHOD_GFN2_XTB
+  return (method == GENERATIVEQC_METHOD_GFN1_XTB || method == GENERATIVEQC_METHOD_GFN2_XTB)
              ? ConvergenceControls{1e-10, 1e-8}
              : ConvergenceControls{energy_tolerance, density_tolerance};
 }
