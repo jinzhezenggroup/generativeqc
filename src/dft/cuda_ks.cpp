@@ -5033,8 +5033,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
             : nonlocal_proposal_iteration_limit;
     const bool enter_nonlocal_target =
         (pending_nonlocal_seed || pending_nonlocal_frozen) &&
-        (nonlocal_proposal_residual(nonlocal_rms_handoff, physical.residual,
-                                    physical.maximum_residual) < nonlocal_stage_tolerance ||
+        (nonlocal_stage_proposal_residual(nonlocal_rms_handoff, pending_nonlocal_seed,
+                                          physical.residual,
+                                          physical.maximum_residual) < nonlocal_stage_tolerance ||
          mixed_warmup.target_refresh_due(mixed_stage, output.iterations, options.max_iterations) ||
          (pending_nonlocal_seed ? nonlocal_seed_iterations : nonlocal_inner_iterations) >=
              nonlocal_stage_limit ||

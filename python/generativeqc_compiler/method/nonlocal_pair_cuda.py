@@ -4,7 +4,7 @@ Native owners admit the numerical domain, exclusive output leases and stream.
 The CUDA templates only schedule/reduce those already generated pair outputs.
 """
 
-VV10_PARALLEL_PAIR_SCHEDULE_VERSION = "vv10-parallel-bilateral-warp-packet-scf-v6"
+VV10_PARALLEL_PAIR_SCHEDULE_VERSION = "vv10-parallel-bilateral-warp-packet-strict-v7"
 
 
 def native_parallel_pair_cuda() -> str:
@@ -179,9 +179,9 @@ __global__ void parallel_pair_kernel(ParallelPairInputs input, ParallelPairOutpu
 // with register exchange. All lanes, including padded partners, must rotate;
 // only scientific pair evaluation and publication may be predicated.
 template <bool Geometry, bool RetainScaleProofs = false,
-          bool StrictFeatures = false, bool ArithmeticCensus = true>
+          bool StrictPair = false, bool ArithmeticCensus = true>
 __global__ void parallel_pair_packet_kernel(ParallelPairInputs input, ParallelPairOutputs output) {
-  static_assert(!StrictFeatures || (!Geometry && !RetainScaleProofs));
+  static_assert(!StrictPair || !RetainScaleProofs);
   if (*input.rejected != 0) return;
   constexpr unsigned rows_per_lane = 4, tile = 32 * rows_per_lane;
   constexpr unsigned fields = Geometry ? 6 : 3;
@@ -245,9 +245,13 @@ __global__ void parallel_pair_packet_kernel(ParallelPairInputs input, ParallelPa
             BilateralPairValues pair{};
             // Scale proofs travel with their own rows; only distance varies.
             bool mixed_pair = false;
-            if constexpr (StrictFeatures) {
-              pair = pair_values_vv10_bilateral_scf(
-                  r2, row_omega[row], omega, row_kappa[row], kappa);
+            if constexpr (StrictPair) {
+              if constexpr (Geometry)
+                pair = pair_values_vv10_bilateral_force(
+                    r2, row_omega[row], omega, row_kappa[row], kappa);
+              else
+                pair = pair_values_vv10_bilateral_scf(
+                    r2, row_omega[row], omega, row_kappa[row], kappa);
             } else if constexpr (RetainScaleProofs) {
               mixed_pair = ((live & row_state[row]) & 2) && fp32_pair_radius_domain(r2);
               if (mixed_pair)
@@ -257,7 +261,7 @@ __global__ void parallel_pair_packet_kernel(ParallelPairInputs input, ParallelPa
               mixed_pair = input.mixed_pair_arithmetic && try_pair_values_vv10_bilateral_fp32<Geometry>(
                   r2, row_omega[row], omega, row_kappa[row], kappa, pair);
             }
-            if constexpr (!StrictFeatures) {
+            if constexpr (!StrictPair) {
               if (!mixed_pair)
                 pair = pair_values_vv10_bilateral<Geometry>(
                     r2, row_omega[row], omega, row_kappa[row], kappa);
@@ -275,13 +279,17 @@ __global__ void parallel_pair_packet_kernel(ParallelPairInputs input, ParallelPa
               partner[2] += row_factor[row] * pair.dphi_dkappa_j;
             }
             if constexpr (Geometry) {
-              sum[row][3] += -2.0 * factor * pair.dphi_dr2 * dx;
-              sum[row][4] += -2.0 * factor * pair.dphi_dr2 * dy;
-              sum[row][5] += -2.0 * factor * pair.dphi_dr2 * dz;
+              // Exact power-of-2 factor +/-2.0 is applied once at tile publication
+              // below, avoiding redundant FP64 multiplies per pair without changing rounding.
+              const double radial_row = factor * pair.dphi_dr2;
+              sum[row][3] += radial_row * dx;
+              sum[row][4] += radial_row * dy;
+              sum[row][5] += radial_row * dz;
               if (outer != inner) {
-                partner[3] += 2.0 * row_factor[row] * pair.dphi_dr2 * dx;
-                partner[4] += 2.0 * row_factor[row] * pair.dphi_dr2 * dy;
-                partner[5] += 2.0 * row_factor[row] * pair.dphi_dr2 * dz;
+                const double radial_partner = row_factor[row] * pair.dphi_dr2;
+                partner[3] += radial_partner * dx;
+                partner[4] += radial_partner * dy;
+                partner[5] += radial_partner * dz;
               }
             }
           }
@@ -302,8 +310,10 @@ __global__ void parallel_pair_packet_kernel(ParallelPairInputs input, ParallelPa
       const bool partner_live = RetainScaleProofs ? (live & 1) != 0 : live != 0;
       if (outer != inner && partner_live) {
 #pragma unroll
-        for (unsigned field = 0; field < fields; ++field)
-          atomicAdd(parallel_pair_partial(output, index, field), partner[field]);
+        for (unsigned field = 0; field < fields; ++field) {
+          const double value = (Geometry && field >= 3) ? 2.0 * partner[field] : partner[field];
+          atomicAdd(parallel_pair_partial(output, index, field), value);
+        }
       }
     }
 #pragma unroll
@@ -311,8 +321,11 @@ __global__ void parallel_pair_packet_kernel(ParallelPairInputs input, ParallelPa
       if (row_live[row]) {
         const size_t index = input.indices[tile * outer + 32 * row + lane];
 #pragma unroll
-        for (unsigned field = 0; field < fields; ++field)
-          atomicAdd(parallel_pair_partial(output, index, field), sum[row][field]);
+        for (unsigned field = 0; field < fields; ++field) {
+          const double value =
+              (Geometry && field >= 3) ? -2.0 * sum[row][field] : sum[row][field];
+          atomicAdd(parallel_pair_partial(output, index, field), value);
+        }
       }
     }
   }

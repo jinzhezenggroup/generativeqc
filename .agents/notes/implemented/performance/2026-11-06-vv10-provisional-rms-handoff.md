@@ -1,6 +1,6 @@
 # Decision: stop oversolving temporary VV10 operators, not the physical target
 
-Status: implemented; clean paired default qualification passed
+Status: implemented; clean paired default qualification passed (superseded in part for frozen-VV10 inner stages by [2026-12-13-wb97mv-direct-frozen-handoff-and-force-pair.md](2026-12-13-wb97mv-direct-frozen-handoff-and-force-pair.md))
 Date: 2026-11-06
 
 ## Problem
