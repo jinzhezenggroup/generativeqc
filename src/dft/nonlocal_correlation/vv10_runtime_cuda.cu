@@ -469,21 +469,22 @@ void launch_pair_rows_impl(const Vv10CudaDeviceLayout& layout, cudaStream_t stre
           if (!selector || !*selector || std::string_view(selector) == "parallel-packet" ||
               std::string_view(selector) == "parallel-packet-reciprocal") {
             // Keep the qualified strict schedule independent of FP32 admission
-            // state. Mixed packets carry each point's immutable scale proof
-            // through the existing rotation instead of retesting every pair.
-            if (!Geometry && !mixed_pair_arithmetic &&
+            // state for both SCF features and stationary geometry forces. Mixed
+            // packets carry each point's immutable scale proof through the
+            // existing rotation instead of retesting every pair.
+            if (!mixed_pair_arithmetic &&
                 (!selector || !*selector || std::string_view(selector) != "parallel-packet")) {
               // Host-known strict arithmetic removes mixed admission and unused
               // per-pair census from the hot loop. A requested census still
               // counts every evaluated physical pair, including diagonal legs.
               if (arithmetic_work) {
                 const auto kernel =
-                    generated::parallel_pair_packet_kernel<false, false, true, true>;
+                    generated::parallel_pair_packet_kernel<Geometry, false, true, true>;
                 kernel<<<resident_pair_blocks(kernel, threads), threads, 0, stream>>>(input,
                                                                                       output);
               } else {
                 const auto kernel =
-                    generated::parallel_pair_packet_kernel<false, false, true, false>;
+                    generated::parallel_pair_packet_kernel<Geometry, false, true, false>;
                 kernel<<<resident_pair_blocks(kernel, threads), threads, 0, stream>>>(input,
                                                                                       output);
               }

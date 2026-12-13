@@ -37,6 +37,9 @@ extern "C" void pair(const double* x, double* out) {
   const auto shared=pair_values_vv10_bilateral_scf(x[0],x[1],x[2],x[3],x[4]);
   out[11]=shared.phi; out[12]=shared.dphi_domega; out[13]=shared.dphi_dkappa;
   out[14]=shared.dphi_domega_j; out[15]=shared.dphi_dkappa_j;
+  const auto shared_force=pair_values_vv10_bilateral_force(x[0],x[1],x[2],x[3],x[4]);
+  out[16]=shared_force.phi; out[17]=shared_force.dphi_domega; out[18]=shared_force.dphi_dkappa;
+  out[19]=shared_force.dphi_domega_j; out[20]=shared_force.dphi_dkappa_j; out[21]=shared_force.dphi_dr2;
 }
 """
     )
@@ -75,7 +78,8 @@ def test_both_feature_legs_match_independent_decimal(
         expected = [phi, r2 * di, di, r2 * dj, dj, wi * di + wj * dj]
         expected += expected[:5]
         expected += expected[:5]
-    actual = (ct.c_double * 16)()
+        expected += expected[:6]
+    actual = (ct.c_double * 22)()
     bilateral_pair((ct.c_double * 5)(*values), actual)
     assert list(actual) == pytest.approx(list(map(float, expected)), rel=3e-14, abs=0)
 

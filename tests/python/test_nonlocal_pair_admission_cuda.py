@@ -103,15 +103,15 @@ void launch(size_t n, const double* x, const uint64_t* indices,
     if constexpr(use_parallel) {
       const generated::ParallelPairInputs input{
         n,x,x+3*n,x+4*n,x+5*n,x+6*n,x+7*n,x+8*n,x+9*n,indices,count,0.7,0.03125,rejected,mixed,
-        strict_features && !Geometry && !mixed && !incumbent && !feature_census ? nullptr : work};
+        strict_features && !mixed && !incumbent && !feature_census ? nullptr : work};
       const generated::ParallelPairOutputs output{out,out+n,out+2*n,out+3*n,out+6*n,error};
       generated::parallel_pair_initialize<Geometry><<<(n+127)/128,128>>>(input,output);
       if constexpr(use_packet) {
-        if constexpr (strict_features && !Geometry) {
+        if constexpr (strict_features) {
           if (!mixed && !incumbent)
-            generated::parallel_pair_packet_kernel<false,false,true,feature_census><<<8,128>>>(input,output);
+            generated::parallel_pair_packet_kernel<Geometry,false,true,feature_census><<<8,128>>>(input,output);
           else
-            generated::parallel_pair_packet_kernel<false><<<8,128>>>(input,output);
+            generated::parallel_pair_packet_kernel<Geometry><<<8,128>>>(input,output);
         } else {
           generated::parallel_pair_packet_kernel<Geometry, retain_scale_proofs><<<8,128>>>(input,output);
         }
