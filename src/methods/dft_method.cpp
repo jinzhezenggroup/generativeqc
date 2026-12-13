@@ -1183,8 +1183,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const bool automatic_cpu_df_j_ecp =
         ordinary_df_j && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
+    const bool host_split_fp64 = !composite && ks_is_host_split_hybrid(execution_plan_) &&
+                                 options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
     const bool ordinary_uncorrected_auto_fit =
-        ordinary_fp64 && strategy.precision == scf::FockPrecision::Float64 &&
+        (ordinary_fp64 || host_split_fp64) && strategy.precision == scf::FockPrecision::Float64 &&
         !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
     // The bound 3c program uses the same stationary DF-J and geometry-only
     // correction owners whether the caller selected CPU fitting or resolved it.

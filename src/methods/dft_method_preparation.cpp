@@ -406,6 +406,11 @@ bool ks_is_wb97x_rks(const NativeKsExecutionPlan& plan) noexcept {
          !plan.d4_correction && !plan.dispersion.kind && !plan.dispersion.composite_profile;
 }
 
+bool ks_is_host_split_hybrid(const NativeKsExecutionPlan& plan) noexcept {
+  return plan.automatic_program == &dft::generated::m06_2x_stationary_program ||
+         plan.automatic_program == &dft::generated::mn15_stationary_program;
+}
+
 KsRangeExchangePolicy ks_range_exchange_policy(bool fitted_primary,
                                                KsRangeExchangePolicy default_policy) {
   const char* value = std::getenv("GENERATIVEQC_DF_RANGE_EXCHANGE");

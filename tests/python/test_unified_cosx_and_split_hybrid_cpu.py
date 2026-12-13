@@ -65,16 +65,16 @@ def _central_difference_directional_force(
         ("mn15-uks", 2),
     ),
 )
-@pytest.mark.parametrize("density_fitting", ("none", "cpu"))
+@pytest.mark.parametrize("density_fitting", ("none", "cpu", "auto"))
 def test_split_hybrid_cpu_direct_and_df_forces_match_finite_difference(
     method: str, multiplicity: int, density_fitting: str
 ) -> None:
-    """Split global hybrids (M06-2X, MN15) run strict-FP64 CPU Direct and DF energy/forces."""
+    """Split global hybrids (M06-2X, MN15) run strict-FP64 CPU Direct, DF, and AUTO energy/forces."""
     coordinates, direction, atoms = _geometry(multiplicity)
     calculator = Calculator(
         method=method,
         basis="sto-3g",
-        auxiliary_basis="sto-3g" if density_fitting == "cpu" else None,
+        auxiliary_basis="sto-3g" if density_fitting != "none" else None,
         device="cpu",
         precision="fp64",
         density_fitting=density_fitting,
