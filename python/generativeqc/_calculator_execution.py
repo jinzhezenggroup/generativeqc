@@ -181,6 +181,7 @@ class _CalculatorExecutionMixin:
             cuda_nonlocal_force_basis_eligible,
             cuda_range_only_force_basis_eligible,
             find_host_range_point,
+            is_canonical_r2scan_rvv10,
             mixed_density_fitted_force_eligible,
             split_hybrid_df_force_admitted,
         )
@@ -327,13 +328,38 @@ class _CalculatorExecutionMixin:
             and self._ks_options.xc_schedule == "device_fused"
             and cuda_global_hybrid_force_eligible(self._ks_options.method_ir)
         )
+        from ._native_hessian import has_cuda_r2scan_stationary_domain
+
+        cuda_r2scan_rvv10_force = (
+            self._device_name == "cuda"
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._ks_options is not None
+            and self._ks_options.xc_schedule == "device_fused"
+            and self._application_precision_budget is None
+            and self._dispersion_method_ir is None
+            and is_canonical_r2scan_rvv10(self._ks_options.method_ir)
+            and (
+                self._ks_options.grid is None
+                or self._ks_options.grid.partition_iterations == 3
+            )
+            and (
+                self._ks_options.nonlocal_grid is None
+                or self._ks_options.nonlocal_grid.partition_iterations == 3
+            )
+            and has_cuda_r2scan_stationary_domain(self._library)
+        )
         cuda_nonlocal_force = (
             self._device_name == "cuda"
             and not self._cuda_libxc_recipe
-            and not basis_has_ecp
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is not None
-            and self._ks_options.has_range_exchange
+            and (
+                (not basis_has_ecp and self._ks_options.has_range_exchange)
+                or (
+                    cuda_r2scan_rvv10_force
+                    and (not basis_has_ecp or qualified_basis(self._basis))
+                )
+            )
             and cuda_nonlocal_force_basis_eligible(self._basis)
         )
         from ._df_precision import fitted_scf_budget_admitted
@@ -565,7 +591,11 @@ class _CalculatorExecutionMixin:
             split_domain = canonical_cuda_split_hybrid_domain(self._library, graph)
             if (
                 split_domain is not None
-                and self._dispersion_method_ir is None
+                and (
+                    self._dispersion_method_ir is None
+                    or select_named_program(self._library, graph, _native.BACKEND_CUDA)
+                    is not None
+                )
                 and (
                     density_fitting_mode == _native.DENSITY_FITTING_NONE
                     or (
@@ -586,6 +616,7 @@ class _CalculatorExecutionMixin:
             if self._dispersion_method_ir is not None and (
                 canonical_r2scan
                 or cuda_semilocal_stationary_second_order_eligible(electronic)
+                or split_domain is not None
             ):
                 # The linked endpoint cannot see standalone Python correction
                 # owners. Admit only an exact catalog-backed full graph.
