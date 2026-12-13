@@ -455,6 +455,7 @@ void provider_probe(int failure, bool resident, bool fitted) {
   expected_fitted_reference = fitted_reference.get();
   const std::size_t fitted_bytes = fitted ? 7 : 0;
   const bool cuda = true, retain_df_response = true, df_mp2_mode = false;
+  const std::size_t frozen_core = 0;
   const core::System* correlation_auxiliary = nullptr;
   const scf::cuda_execution::CudaDfSourcePolicy* correlation_policy = nullptr;
   ProbeExecution execution;
@@ -701,7 +702,7 @@ cc::Problem build_problem(const core::System&, const integrals::ElectronInteract
     const hf::PhysicalReference&, const cc::SolverOptions& options, bool, int,
     posthf::ProviderWork& work, generativeqc_tensor::Metrics& metrics, const core::System*,
     cc::DFSourceResult* retained, const scf::cuda_execution::CudaDfSourcePolicy*,
-    bool df_mp2_mode, std::shared_ptr<FittedReference> shared_reference) {
+    bool df_mp2_mode, std::shared_ptr<FittedReference> shared_reference, std::size_t = 0) {
   assert(shared_reference.get() == expected_fitted_reference);
   PhaseOwner partial_problem;
   assert(!df_mp2_mode);
@@ -752,6 +753,7 @@ void probe(int failure, bool fail_replay) {
   std::shared_ptr<const integrals::ElectronInteractionSource> reference_source;
   core::System system_;
   std::optional<core::System> auxiliary_;
+  std::optional<core::System> correlation_auxiliary_;
   const bool density_fitted_ = false;
   const std::size_t phase_budget = 100, component_capacity = 7;
   struct {
@@ -904,6 +906,7 @@ void mp2_probe(int failure, std::size_t warm_capacity) {
   auto* reference_plan = cuda_reference_plan_.slot();
   const std::size_t phase_budget = 100, reference_capacity = 80;
   const bool density_fitted_ = false, fitted_cuda_ = false, cuda = true;
+  const std::size_t frozen_core_ = 0;
   const bool reference_plan_reused = true;
   const double threshold_ = 1e-12;
   const core::CorrelationConvergence convergence_{};
@@ -914,6 +917,7 @@ void mp2_probe(int failure, std::size_t warm_capacity) {
   struct { int device_id = 0; } context_;
   core::System system_;
   std::optional<core::System> auxiliary_;
+  std::optional<core::System> correlation_auxiliary_;
   std::unique_ptr<scf::PreparedFockPlan> cpu_exact_plan_;
   scf::PreparedFockPlan* prepared_exact = nullptr;
   std::shared_ptr<const integrals::ElectronInteractionSource> reference_source;
@@ -1158,13 +1162,18 @@ template<class... Args> ProbeEnergy conventional_energy(const Args&... args) {
 template<class... Args> ProbeEnergy density_fitted_energy(const Args&...) {
   throw std::logic_error("conventional callback dispatched fitted energy");
 }
-template<class... Args> ConventionalForceResult conventional_force_cuda(const Args&... args) {
+template<class Ref, class Src, class Opts>
+ConventionalForceResult conventional_force_cuda(
+    const Ref&, const Src&, std::size_t budget, double, double, const Opts& options, int,
+    const std::vector<double>& = {}, const std::vector<int>& = {}, std::size_t = 0) {
   PhaseOwner partial_force;
-  const auto values = std::tie(args...);
-  admit_force(std::get<2>(values), std::get<5>(values).max_workspace_bytes);
+  admit_force(budget, options.max_workspace_bytes);
   return {};
 }
-template<class... Args> ConventionalForceResult conventional_force_cpu(const Args&...) {
+template<class Ref, class Src, class Opts>
+ConventionalForceResult conventional_force_cpu(
+    const Ref&, const Src&, std::size_t, double, double, const Opts&,
+    const std::vector<double>& = {}, const std::vector<int>& = {}, std::size_t = 0) {
   throw std::logic_error("CUDA callback dispatched CPU MP2 force");
 }
 template<class... Args> ConventionalForceResult density_fitted_force_cpu(const Args&...) {
@@ -1201,10 +1210,12 @@ void probe(int stage, int failure, std::size_t budget = 1000, bool readable = tr
   expected_budget = budget;
   Source source{readable};
   Source* raw_source = &source;
+  std::unique_ptr<Source> corr_raw_source;
   const Source* conventional_source = &source;
   std::optional<int> prepared_source;
   Reference ref{2,1};
   const bool cuda = true, density_fitted_ = false, compute_forces = true;
+  const std::size_t frozen_core_ = 0;
   const double threshold_ = 1e-10;
   struct { int device_id = 0; } context_;
   struct { double density_fitting_relative_threshold = 1e-10; } options_;
@@ -1299,6 +1310,7 @@ MP2_CACHE_STANDINS = r"""
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <new>
 #include <numeric>
 #include <optional>
@@ -1442,7 +1454,8 @@ ConventionalForceResult conventional_force_cuda(
     const Reference&, const Source&, std::size_t budget, double, double,
     const response::GmresOptions& options, int,
     std::span<const double> ovov = {},
-    std::span<const posthf::BorrowedMOBlock> blocks = {}) {
+    std::span<const posthf::BorrowedMOBlock> blocks = {},
+    std::size_t = 0) {
   ForceCall owner;
   assert(options.max_workspace_bytes == budget);
   if (blocks.empty()) {
@@ -1465,7 +1478,12 @@ ConventionalForceResult conventional_force_cuda(
   }
   return {};
 }
-template<class... Args> ConventionalForceResult conventional_force_cpu(const Args&...) {
+ConventionalForceResult conventional_force_cpu(
+    const Reference&, const Source&, std::size_t, double, double,
+    const response::GmresOptions&,
+    std::span<const double> = {},
+    std::span<const posthf::BorrowedMOBlock> = {},
+    std::size_t = 0) {
   throw std::logic_error("unexpected CPU force");
 }
 template<class... Args> ConventionalForceResult density_fitted_force_cpu(const Args&...) {
@@ -1490,11 +1508,11 @@ def test_optional_mp2_energy_cache_controls_and_retry(tmp_path: Path) -> None:
 int energy_calls = 0, energy_failure = 0;
 namespace mp2 {
 struct Energy { std::size_t numeric_capacity_bytes = 40; };
-Energy density_fitted_energy(const Reference&, const Source&, std::size_t, double, double, int, bool, int) {
+Energy density_fitted_energy(const Reference&, const Source&, std::size_t, double, double, int, bool, int, std::size_t = 0) {
   throw std::logic_error("unexpected DF energy");
 }
 Energy conventional_energy(const Reference&, const Source&, std::size_t budget, double, int, bool, int,
-                           std::span<const double> borrowed) {
+                           std::span<const double> borrowed, std::size_t = 0) {
   ++energy_calls;
   if (!borrowed.empty()) {
     assert(live_blocks() > 0 && budget < expected_budget);
@@ -1517,9 +1535,10 @@ void probe(bool compute_forces, std::size_t budget, bool energy_enabled, bool ti
   energy_calls = producer_calls = 0; energy_failure = failure;
   fail_stage = fail_kind = 0; pending_cuda_error = cudaSuccess;
   expected_budget = budget;
-  Source source{true}; const Source* conventional_source = &source; Source* raw_source = &source;
+  Source source{true}; const Source* conventional_source = &source; Source* raw_source = &source; Source* corr_raw_source = nullptr;
   Reference ref{2,1};
   const bool cuda = true, density_fitted_ = false, fitted_cuda_ = false;
+  const std::size_t frozen_core_ = 0;
   const double threshold_ = 1e-10;
   struct { int device_id = 0; } context_;
   struct { double density_fitting_relative_threshold = 1e-10; } options_;

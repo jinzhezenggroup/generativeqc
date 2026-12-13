@@ -330,8 +330,12 @@ def test_public_ump2_unsupported_requests_fail_closed() -> None:
     atoms = [("Li", (0.0, 0.0, 0.0))]
     with pytest.raises(ValueError, match="fp64"):
         Calculator(method="ump2", precision="auto")
-    with pytest.raises(NotImplementedError, match="UMP2 frozen-core"):
-        Calculator(method="ump2", ccsd_frozen_core=1)
+    with pytest.raises(ValueError, match="ccsd_frozen_core"):
+        Calculator(method="ump2", ccsd_frozen_core=-1)
+    with pytest.raises(Exception, match="frozen-core"):
+        Calculator(method="ump2", ccsd_frozen_core=2, initial_guess=None).singlepoint(
+            atoms, multiplicity=2
+        )
     with pytest.raises(Exception, match="auxiliary basis"):
         Calculator(
             method="ump2", density_fitting="cpu", initial_guess=None

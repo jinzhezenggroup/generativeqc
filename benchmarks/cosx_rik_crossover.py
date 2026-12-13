@@ -1492,7 +1492,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         type=raw_output_path,
-        default=None,
         help="Raw JSON output path (must be outside benchmarks/results/).",
     )
 

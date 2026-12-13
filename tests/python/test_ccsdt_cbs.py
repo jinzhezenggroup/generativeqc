@@ -620,7 +620,6 @@ def test_failure_releases_owner_and_next_geometry_can_complete(
     "options",
     (
         {"density_fitting": "ri"},
-        {"ccsd_frozen_core": 1},
         {"precision": "fp32"},
         {"method": "rhf"},
         {"unknown": True},
@@ -632,6 +631,19 @@ def test_inconsistent_hamiltonian_or_unknown_options_reject_before_native(
     with pytest.raises(ValueError, match="unsupported CBS calculator options"):
         CCSDTCBSCalculator(bases, calculator_options=options)
     assert not fake_native
+
+
+def test_cbs_frozen_core_option_validation_and_forwarding(
+    bases: tuple[CBSBasis, CBSBasis], fake_native: list[dict]
+) -> None:
+    with pytest.raises(ValueError, match="ccsd_frozen_core"):
+        CCSDTCBSCalculator(bases, calculator_options={"ccsd_frozen_core": -1})
+    with pytest.raises(ValueError, match="ccsd_frozen_core"):
+        CCSDTCBSCalculator(bases, calculator_options={"ccsd_frozen_core": True})
+    wf = CCSDTCBSCalculator(bases, calculator_options={"ccsd_frozen_core": 1})
+    result = wf.singlepoint(ATOMS, charge=0, multiplicity=1)
+    assert result.basis_metadata["frozen_core"] == 1
+    assert fake_native
 
 
 @pytest.mark.parametrize(

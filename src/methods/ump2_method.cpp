@@ -31,7 +31,7 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
  public:
   Ump2Prepared(Capabilities caps, core::System system, scf::ScfOptions options, std::size_t budget,
                std::size_t reference_capacity, double threshold, bool cuda, int device,
-               UnrestrictedFitting fitting)
+               UnrestrictedFitting fitting, std::size_t frozen_core)
       : PreparedCalculation(cuda ? GENERATIVEQC_BACKEND_CUDA : GENERATIVEQC_BACKEND_CPU_REFERENCE,
                             device),
         caps_(caps),
@@ -42,7 +42,8 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
         threshold_(threshold),
         cuda_(cuda),
         device_(device),
-        fitting_(std::move(fitting)) {}
+        fitting_(std::move(fitting)),
+        frozen_core_(frozen_core) {}
 
   std::size_t atom_count() const noexcept override { return system_.atoms.size(); }
   const Capabilities& capabilities() const noexcept override { return caps_; }
@@ -146,8 +147,8 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
                  : reference_source;
       const auto* independent_reference =
           fitted && !fitting_.full_reference ? &reference_source : nullptr;
-      const auto corr = mp2::conventional_unrestricted_energy(reference, source, correlation_budget,
-                                                              threshold_, cuda_, device_);
+      const auto corr = mp2::conventional_unrestricted_energy(
+          reference, source, correlation_budget, threshold_, cuda_, device_, frozen_core_);
       Result result;
       result.energy = reference.energy + corr.channels[0] + corr.channels[1] + corr.channels[2];
       if (!std::isfinite(result.energy)) throw std::runtime_error("nonfinite UMP2 total energy");
@@ -161,7 +162,7 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
         force = mp2::unrestricted_force_cpu(
             reference, response_problem ? &*response_problem : nullptr, source, correlation_budget,
             threshold_, cuda_, device_, fitted ? &*fitted : nullptr, independent_reference,
-            unrestricted_integral_backend());
+            unrestricted_integral_backend(), frozen_core_);
         result.forces = std::move(force->forces);
       }
       result.convergence = {hf.iterations, hf.energy_change, hf.density_rms, hf.converged};
@@ -231,6 +232,7 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
   bool cuda_{};
   int device_{};
   UnrestrictedFitting fitting_;
+  std::size_t frozen_core_{};
   mutable std::mutex mutex_;
   std::optional<generativeqc_correlation_diagnostic> last_;
 };
@@ -282,8 +284,13 @@ std::unique_ptr<PreparedCalculation> prepare_ump2_calculation(
   if (descriptor.ks_options || descriptor.initial_guess)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "UMP2 KS/preliminary initial-guess controls are unavailable");
-  if (descriptor.ccsd_frozen_core)
-    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "UMP2 frozen core is unavailable");
+  const auto alpha = static_cast<std::size_t>(
+      (static_cast<std::uint64_t>(system.electron_count) + system.multiplicity - 1) / 2);
+  const auto beta = static_cast<std::size_t>(system.electron_count) - alpha;
+  const std::size_t frozen_core = descriptor.ccsd_frozen_core;
+  if (frozen_core > alpha || frozen_core > beta)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "UMP2 frozen-core count exceeds occupied spin orbitals");
   if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "UMP2 requires real FP64");
   if (descriptor.screening_tolerance != 0)
@@ -334,7 +341,7 @@ std::unique_ptr<PreparedCalculation> prepare_ump2_calculation(
   return std::make_unique<Ump2Prepared>(caps, system, options, budget, reference_capacity,
                                         threshold,
                                         context.requested_backend == GENERATIVEQC_BACKEND_CUDA,
-                                        context.device_id, std::move(fitting));
+                                        context.device_id, std::move(fitting), frozen_core);
 }
 
 std::unique_ptr<PreparedBatch> prepare_ump2_batch(const Capabilities& capabilities,

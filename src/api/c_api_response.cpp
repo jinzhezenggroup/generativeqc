@@ -1,6 +1,9 @@
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 #include "api/error.hpp"
 #include "api/response_recycle_internal.hpp"
@@ -9,6 +12,7 @@
 #include "response/native_gmres.hpp"
 #include "response/recycled_sequence.hpp"
 #include "response/sequence.hpp"
+#include "solver/orbital_stability.hpp"
 
 struct generativeqc_response_result {
   std::size_t dimension;
@@ -537,6 +541,114 @@ generativeqc_status generativeqc_response_block_solve_v1(
                summary.operator_actions,
                summary.rhs_rank,
                summary.peak_workspace_bytes};
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (const CallbackFailure& failure) {
+    return failure.status;
+  } catch (const std::overflow_error&) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  } catch (...) {
+    return generativeqc::api::map_exception();
+  }
+}
+
+generativeqc_status generativeqc_orbital_stability_davidson_v1(
+    uint64_t dimension, const double* diagonal, generativeqc_response_action_v1 action,
+    void* user_data, const generativeqc_orbital_stability_options_v1* options,
+    generativeqc_orbital_stability_result_v1* output, double* lowest_eigenvector) {
+  if (!output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (output->struct_size < sizeof(*output) || output->abi_version != GENERATIVEQC_ABI_VERSION)
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if (options) {
+    if (options->struct_size < sizeof(*options) || options->abi_version != GENERATIVEQC_ABI_VERSION)
+      return GENERATIVEQC_STATUS_ABI_MISMATCH;
+    if (options->flags & ~GENERATIVEQC_ORBITAL_STABILITY_EXPLICIT_ZERO_COUNTS)
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  try {
+    const std::size_t n = native_count(dimension);
+    if (n > 0 && (!diagonal || !action)) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (!std::isfinite(diagonal[i])) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+
+    generativeqc::scf::UhfStabilityOptions cpp_options{};
+    if (options) {
+      const bool explicit_zero =
+          (options->flags & GENERATIVEQC_ORBITAL_STABILITY_EXPLICIT_ZERO_COUNTS) != 0;
+      if (options->max_subspace_directions > 0)
+        cpp_options.max_subspace_directions = native_count(options->max_subspace_directions);
+      if (explicit_zero || options->complete_space_limit > 0)
+        cpp_options.complete_space_limit = native_count(options->complete_space_limit);
+      if (options->unit_seed_count > 0)
+        cpp_options.unit_seed_count = native_count(options->unit_seed_count);
+      if (explicit_zero || options->dense_seed_count > 0)
+        cpp_options.dense_seed_count = native_count(options->dense_seed_count);
+      if (explicit_zero || options->complement_probe_iterations > 0)
+        cpp_options.complement_probe_iterations =
+            native_count(options->complement_probe_iterations);
+      if (options->tracked_roots > 0)
+        cpp_options.tracked_roots = native_count(options->tracked_roots);
+      if (explicit_zero || options->max_davidson_iterations > 0)
+        cpp_options.max_davidson_iterations = native_count(options->max_davidson_iterations);
+      if (!std::isfinite(options->instability_threshold) || options->instability_threshold < 0.0)
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      if (options->instability_threshold > 0.0)
+        cpp_options.instability_threshold = options->instability_threshold;
+      if (!std::isfinite(options->davidson_residual_tolerance) ||
+          options->davidson_residual_tolerance < 0.0)
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      if (options->davidson_residual_tolerance > 0.0)
+        cpp_options.davidson_residual_tolerance = options->davidson_residual_tolerance;
+    }
+
+    const std::span<const double> diag_span(diagonal, n);
+    const generativeqc::scf::StabilityMatrixAction cpp_action =
+        [action, user_data, n](std::span<const double> input) -> std::vector<double> {
+      std::vector<double> result_vec(n, 0.0);
+      if (n == 0) return result_vec;
+      const auto status = action(user_data, input.data(), result_vec.data(), n);
+      if (status != GENERATIVEQC_STATUS_SUCCESS) throw CallbackFailure{status};
+      for (double v : result_vec) {
+        if (!std::isfinite(v))
+          throw std::runtime_error("orbital stability Hessian action returned nonfinite value");
+      }
+      return result_vec;
+    };
+
+    const auto solved =
+        generativeqc::scf::check_internal_stability_operator(diag_span, cpp_action, cpp_options);
+
+    int32_t c_status = GENERATIVEQC_ORBITAL_STABILITY_INCONCLUSIVE_SUBSPACE_LIMIT;
+    switch (solved.status) {
+      case generativeqc::scf::OrbitalStabilityStatus::CertifiedStable:
+        c_status = GENERATIVEQC_ORBITAL_STABILITY_CERTIFIED_STABLE;
+        break;
+      case generativeqc::scf::OrbitalStabilityStatus::Unstable:
+        c_status = GENERATIVEQC_ORBITAL_STABILITY_UNSTABLE;
+        break;
+      case generativeqc::scf::OrbitalStabilityStatus::InconclusiveSubspaceLimit:
+        c_status = GENERATIVEQC_ORBITAL_STABILITY_INCONCLUSIVE_SUBSPACE_LIMIT;
+        break;
+    }
+
+    if (lowest_eigenvector && n > 0) {
+      if (solved.lowest_eigenvector.size() == n) {
+        std::copy(solved.lowest_eigenvector.begin(), solved.lowest_eigenvector.end(),
+                  lowest_eigenvector);
+      } else {
+        std::fill_n(lowest_eigenvector, n, 0.0);
+      }
+    }
+
+    *output = {sizeof(*output),
+               GENERATIVEQC_ABI_VERSION,
+               c_status,
+               solved.full_space_certified ? 1 : 0,
+               solved.lowest_eigenvalue,
+               solved.residual_norm,
+               static_cast<uint64_t>(solved.total_rotation_dim),
+               static_cast<uint64_t>(solved.searched_subspace_dim),
+               static_cast<uint64_t>(solved.hessian_actions)};
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (const CallbackFailure& failure) {
     return failure.status;
