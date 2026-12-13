@@ -73,6 +73,7 @@ def test_physical_fock_drains_failed_borrowed_work(
         "dft/cuda_ks_final_state.hpp",
         "dft/cuda_wb97mv_grid.hpp",
         "dft/cuda_xc_transition_integer.cuh",
+        "dft/host_range_program.hpp",
         "dft/r2scan_rvv10_model.hpp",
         "dft/semilocal_family.hpp",
         "dft/split_hybrid_cuda_selection.hpp",

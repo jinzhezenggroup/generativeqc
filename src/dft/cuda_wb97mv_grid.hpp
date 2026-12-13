@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include "dft/host_range_program.hpp"
 #include "dft/nonlocal_correlation/vv10_parameters.hpp"
 #include "dft/semilocal_family.hpp"
 
@@ -65,9 +66,10 @@ struct CudaWb97mvGridOptions {
   std::optional<nlc::Vv10Parameters> revised_nonlocal{};
 
   /** Point families independently admitted to the wide FP64 product layout.
-   * Covers every non-VV10 RKS semilocal, global-hybrid, and enabled
-   * variational split-hybrid point model (LDA, PBE/PBE0, r2SCAN, B3LYP,
-   * M06-2X, MN15); nonlocal VV10/rVV10 remains excluded by layout_impl. */
+   * Covers every non-VV10 RKS semilocal, global-hybrid, range-separated
+   * hybrid, and enabled variational split-hybrid point model (LDA, PBE/PBE0,
+   * r2SCAN, B3LYP, wB97X, M06-2X, MN15); nonlocal VV10/rVV10 remains excluded
+   * by layout_impl. */
   [[nodiscard]] bool supports_wide_cartesian_grid() const noexcept;
 
   [[nodiscard]] bool includes_nonlocal() const noexcept {
