@@ -398,6 +398,7 @@ def test_auto_force_admission_uses_resolved_domain_under_renaming(
     (
         "cpu",
         "ecp",
+        "unqualified-ecp",
         "missing-options",
         "reference-xc",
         "wrong-family",
@@ -407,7 +408,8 @@ def test_auto_force_admission_uses_resolved_domain_under_renaming(
 def test_auto_force_route_preserves_nonprecision_boundaries(
     precision: int, method: str, blocked: str
 ) -> None:
-    assert not _promoted(precision=precision, method=method, blocked=blocked)
+    expected = blocked == "ecp" and precision == _native.PRECISION_FP64
+    assert _promoted(precision=precision, method=method, blocked=blocked) is expected
 
 
 @pytest.mark.parametrize("precision", (_native.PRECISION_FP64, _native.PRECISION_AUTO))

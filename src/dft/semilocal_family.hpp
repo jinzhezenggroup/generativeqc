@@ -112,7 +112,7 @@ inline constexpr std::array<SemilocalFamilyMetadata, 5> kSemilocalFamilyMetadata
      true,
      true,
      true,
-     false,
+     true,
      -1.0,
      false,
      false,

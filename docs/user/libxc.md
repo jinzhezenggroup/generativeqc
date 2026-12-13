@@ -112,15 +112,17 @@ result = calculator.singlepoint(atoms, properties=("energy", "forces"))
 ```
 
 CUDA automatic forces currently require strict FP64, device-fused XC,
-all-electron bases, and three partition iterations. Automatic Libxc
-semilocal and full-range global-hybrid programs reuse the shared stationary
-Direct and DF integral owners: Direct forces admit Cartesian and spherical
-orbital shells through d plus spherical f shells (Cartesian f Direct forces
-fail closed), and explicit `density_fitting="cuda"` forces admit Cartesian
-and spherical orbital shells through f (auxiliary through g) when the
-prepared DF metric passes fixed-cutoff response validation. Automatic CPU
-forces similarly support strict-FP64 all-electron Direct and explicit
-`density_fitting="cpu"` orbital shells through f. Range/VV10 catalog
+and three partition iterations. Automatic Libxc semilocal and full-range
+global-hybrid programs reuse the shared stationary geometry, scalar ECP
+one-electron, and Direct/DF integral owners: Direct forces admit Cartesian and
+spherical orbital shells through d (all-electron or scalar ECP) plus
+all-electron spherical f shells (Cartesian f Direct forces fail closed), and
+explicit `density_fitting="cuda"` forces admit Cartesian and spherical orbital
+shells through f (auxiliary through g, with an explicit ECP-free auxiliary when
+the orbital basis contains ECPs) when the prepared DF metric passes
+fixed-cutoff response validation. Automatic CPU forces similarly support
+strict-FP64 Direct and explicit/auto CPU DF orbital shells through f
+(all-electron or scalar ECP with an ECP-free auxiliary). Range/VV10 catalog
 recipes keep their own basis contract (the canonical WB97X RKS recipe
 supports spherical orbital shells through d, including spherical 6-31G(d),
 with Direct or [complete RI-J/K](dft_density_fitting.md#cuda-wb97x-rks)).
@@ -130,9 +132,9 @@ raises an error.
 
 Backend-neutral `method_capabilities()` remains conservatively energy-only.
 `Calculator.capabilities` and the installed native preparation boundary describe
-the selected context. Automatic ECP forces, Fast/mixed force arithmetic,
-and automatic response/Hessian/HVP coverage are not implied by semilocal energy
-or first-force success. In particular, the physical empty-spin particle-birth
+the selected context. Fast/mixed force arithmetic, and automatic
+response/Hessian/HVP coverage are not implied by semilocal energy or
+first-force success. In particular, the physical empty-spin particle-birth
 guard remains active; pointwise boundary agreement does not qualify a
 particle-changing molecular continuation.
 

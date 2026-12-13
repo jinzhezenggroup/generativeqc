@@ -426,10 +426,13 @@ def test_automatic_force_context_rejects_wrong_point_or_provider(
     assert not qualified_direct_semilocal_context(calculator)
 
 
-def test_automatic_ecp_context_remains_energy_only(fake_native: typing.Any) -> None:
+def test_automatic_ecp_context_admits_qualified_forces(
+    fake_native: typing.Any,
+) -> None:
+    """Automatic Libxc CPU forces reuse the orthogonal s/p/d ECP one-electron owner."""
     calculator = Calculator(method="libxc:GGA_X_APBE", basis=_synthetic_ecp_basis())
     assert not qualified_direct_semilocal_context(calculator)
-    assert calculator.capabilities.supported_properties == ENERGY
+    assert calculator.capabilities.supported_properties == FORCES
 
 
 @pytest.mark.parametrize("declined", [0, 1])

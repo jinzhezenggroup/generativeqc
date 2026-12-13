@@ -1345,13 +1345,14 @@ def _native_cuda_stationary_inventory(
     Missing/unsupported bindings retain the incumbent fleet route. An invalid
     descriptor or capacity is not a fallback: surface the native failure.
     """
-    from . import _generated_methods, _native
+    from . import _native
 
     orbital = item["orbital"]
-    # Layout-specific admissions require the representation-aware ABI.
+    # Layout-specific admissions require the representation-aware ABI for every
+    # Direct l=3 functional so spherical f-shell forces and Cartesian f refusals
+    # follow the same orthogonal native rule.
     layout_bound = require_representation or (
         orbital["maximum_angular"] == 3
-        and descriptor.method == _generated_methods.METHOD_NAME_TO_ID["pbe-rks"]
         and descriptor.density_fitting_mode == _native.DENSITY_FITTING_NONE
     )
     layout_query = (

@@ -129,7 +129,7 @@ SEMILOCAL_FAMILIES: tuple[_SemilocalFamilyRecord, ...] = (
         "requires_gradient": True,
         "requires_tau": True,
         "stationary_kernel": "r2scan",
-        "stationary_ecp_gradient": False,
+        "stationary_ecp_gradient": True,
         "cuda_global_hybrid_exact_exchange": None,
         "native_range_exchange": False,
         "native_nonlocal_correlation": False,
