@@ -456,7 +456,14 @@ def test_cuda_compact_uks_and_metagga_tile_selection_and_promises() -> None:
         ).singlepoint(water4, properties=("energy", "forces"))
         assert auto_res.converged and ref_res.converged
         sel = auto_res.ks_diagnostic.to_payload()["execution_selection"]
-        assert sel["scf_tile_points"] in (1024, 16384)
+        # Meta-GGA skips the regressing 2048..8192 compact-batch valley (16384 or 1024 only);
+        # UKS GGA/hybrid may validly step down through 8192/4096/2048 under tight free VRAM.
+        allowed_scf_tiles = (
+            (1024, 16384)
+            if method.startswith("r2scan")
+            else (1024, 2048, 4096, 8192, 16384)
+        )
+        assert sel["scf_tile_points"] in allowed_scf_tiles
         assert sel["force_tile_points"] == 1024
         assert abs(auto_res.energy - ref_res.energy) < 1e-8
         np.testing.assert_allclose(auto_res.forces, ref_res.forces, atol=1e-7, rtol=0)

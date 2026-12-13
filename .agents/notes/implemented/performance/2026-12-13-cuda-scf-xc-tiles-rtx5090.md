@@ -74,21 +74,28 @@ beyond compact gradient DF-RKS (`!requires_tau`, `spin_channels == 1`) across:
 Measured on NVIDIA GeForce RTX 5090 (`sm_120`, `32607 MiB`, CUDA `12.9.86`,
 `RelWithDebInfo`, `GENERATIVEQC_CUDA_FAST_COMPILE=OFF`, Slurm jobs `26807` and
 `26808` on `node1`), 3 alternating ABBA cold-process repeats per pair, force tile
-held fixed at `1024` for all E+F workloads (`benchmarks/ks_xc_tile_qualification.py`):
+held fixed at `1024` for all E+F workloads (`benchmarks/ks_xc_tile_qualification.py`).
+Acquisition build identity: source commit `e42ae68dc1`, native `libgenerativeqc.so`
+SHA256 `e77aa602677a2498953613611dd318230da0374fc5dd943f8af5dab492688d4b`; post-patch
+live policy verification build SHA256
+`4cb24f16393d2914c48955dcf7909b04656c98ffdf713ed3f09940db97a19476`. Per-repeat raw
+JSON records are archived alongside the Slurm jobs (`tile_curves_rtx5090.json` and
+`tile_curves_compact_and_w27_rtx5090.json`) and reproducible via
+`python3 benchmarks/ks_xc_tile_qualification.py --repeats 3 --output <path>`.
 
 ### Compact domain (`water4-def2svp`, 96 AO, 196,608 grid points) — `1024` vs `16384`
 
-| Workload | Mode | Base 1024 (s) | Cand 16384 (s) | Median Speedup [min, max] | `|dE|` (Ha) | Max `|dF|` (Ha/Bohr) |
-| :--- | :--- | ---: | ---: | :--- | ---: | ---: |
-| `r2scan-rks` DF | E+F | 1.827 | 1.715 | **1.059x** [1.053, 1.067] | 2.84e-13 | 5.15e-14 |
-| `r2scan-rks` DF | E | 1.149 | 1.050 | **1.115x** [1.040, 1.130] | 1.71e-13 | n/a |
-| `r2scan-rks` Direct | E+F | 2.321 | 2.095 | **1.085x** [1.030, 1.108] | 1.14e-13 | 7.48e-14 |
-| `r2scan-uks` DF | E+F | 2.363 | 2.061 | **1.145x** [1.130, 1.156] | 5.68e-14 | 6.86e-12 |
-| `r2scan-uks` DF | E | 1.640 | 1.428 | **1.149x** [1.148, 1.179] | 1.71e-13 | n/a |
-| `pbe-uks` DF | E+F | 1.875 | 1.767 | **1.061x** [1.031, 1.063] | 1.14e-13 | 3.21e-12 |
-| `pbe-uks` DF | E | 1.127 | 1.048 | **1.061x** [1.061, 1.076] | 0.00e+00 | n/a |
-| `pbe-uks` Direct | E+F | 2.184 | 2.048 | **1.067x** [1.056, 1.068] | 1.14e-13 | 9.64e-13 |
-| `pbe0-uks` DF | E+F | 1.895 | 1.813 | **1.044x** [1.036, 1.045] | 1.14e-13 | 1.07e-12 |
+| Workload | Mode | Base 1024 (s) | Cand 16384 (s) | Median Speedup [min, max] | SCF Iters (Base/Cand) | Fock Builds (Base/Cand) | `|dE|` (Ha) | Max `|dF|` (Ha/Bohr) |
+| :--- | :--- | ---: | ---: | :--- | :---: | :---: | ---: | ---: |
+| `r2scan-rks` DF | E+F | 1.827 | 1.715 | **1.059x** [1.053, 1.067] | 11 / 11 | 11 / 11 | 2.84e-13 | 5.15e-14 |
+| `r2scan-rks` DF | E | 1.149 | 1.050 | **1.115x** [1.040, 1.130] | 11 / 11 | 11 / 11 | 1.71e-13 | n/a |
+| `r2scan-rks` Direct | E+F | 2.321 | 2.095 | **1.085x** [1.030, 1.108] | 11 / 11 | 11 / 11 | 1.14e-13 | 7.48e-14 |
+| `r2scan-uks` DF | E+F | 2.363 | 2.061 | **1.145x** [1.130, 1.156] | 15 / 15 | 15 / 15 | 5.68e-14 | 6.86e-12 |
+| `r2scan-uks` DF | E | 1.640 | 1.428 | **1.149x** [1.148, 1.179] | 15 / 15 | 15 / 15 | 1.71e-13 | n/a |
+| `pbe-uks` DF | E+F | 1.875 | 1.767 | **1.061x** [1.031, 1.063] | 15 / 15 | 15 / 15 | 1.14e-13 | 3.21e-12 |
+| `pbe-uks` DF | E | 1.127 | 1.048 | **1.061x** [1.061, 1.076] | 15 / 15 | 15 / 15 | 0.00e+00 | n/a |
+| `pbe-uks` Direct | E+F | 2.184 | 2.048 | **1.067x** [1.056, 1.068] | 13 / 13 | 13 / 13 | 1.14e-13 | 9.64e-13 |
+| `pbe0-uks` DF | E+F | 1.895 | 1.813 | **1.044x** [1.036, 1.045] | 14 / 14 | 14 / 14 | 1.14e-13 | 1.07e-12 |
 
 ### Retained negative evidence (`nao >= 192` and intermediate meta-GGA tiles)
 

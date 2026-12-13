@@ -273,7 +273,7 @@ def default_workloads() -> dict[str, TileWorkload]:
 
 def _run_worker(args: argparse.Namespace) -> int:
     """Execute one cold-process CUDA endpoint sample and emit structured JSON."""
-    from generativeqc import Calculator, GridSpec, KsOptions
+    from generativeqc import Calculator, GridSpec, KsOptions, ResourceBudget
 
     workloads = default_workloads()
     workload = workloads[args.worker_workload]
@@ -309,7 +309,9 @@ def _run_worker(args: argparse.Namespace) -> int:
     if workload.density_fitting != "none":
         calc_kwargs["auxiliary_basis"] = _resolve_auxiliary_basis(case.auxiliary_basis)
     if args.worker_memory_budget_bytes is not None:
-        calc_kwargs["memory_budget_bytes"] = int(args.worker_memory_budget_bytes)
+        calc_kwargs["resource_budget"] = ResourceBudget(
+            device_bytes=int(args.worker_memory_budget_bytes)
+        )
 
     cudart = _load_cudart()
     record: dict[str, Any] = {
@@ -330,10 +332,11 @@ def _run_worker(args: argparse.Namespace) -> int:
     }
 
     try:
-        calc = Calculator(workload.method, **calc_kwargs)
         _cuda_device_sync(cudart)
         mem_before = _cuda_mem_info(cudart)
-        t0 = perf_counter()
+        t_complete0 = perf_counter()
+        calc = Calculator(workload.method, **calc_kwargs)
+        t_sp0 = perf_counter()
         result = calc.singlepoint(
             case.atoms,
             charge=case.charge,
@@ -341,7 +344,9 @@ def _run_worker(args: argparse.Namespace) -> int:
             properties=workload.properties,
         )
         _cuda_device_sync(cudart)
-        elapsed = perf_counter() - t0
+        t_end = perf_counter()
+        elapsed = t_end - t_complete0
+        singlepoint_elapsed = t_end - t_sp0
         mem_after = _cuda_mem_info(cudart)
         ks_diag = (
             result.ks_diagnostic.to_payload()
@@ -354,6 +359,7 @@ def _run_worker(args: argparse.Namespace) -> int:
                 "status": "measured" if result.converged else "not_converged",
                 "converged": bool(result.converged),
                 "complete_seconds": float(elapsed),
+                "singlepoint_seconds": float(singlepoint_elapsed),
                 "energy_hartree": float(result.energy),
                 "forces": (
                     np.asarray(result.forces, dtype=float).tolist()
@@ -414,19 +420,47 @@ def _invoke_worker(
         cmd.extend(["--worker-force-tile", str(force_tile)])
     if memory_budget_bytes is not None:
         cmd.extend(["--worker-memory-budget-bytes", str(memory_budget_bytes)])
-    completed = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-        check=False,
-    )
+    # Remove any prior-run output so a current crash or timeout can never
+    # masquerade as a fresh measurement when --output is reused.
+    worker_output.unlink(missing_ok=True)
+    try:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stderr_text = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, bytes)
+            else (exc.stderr or "")
+        )
+        stdout_text = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, bytes)
+            else (exc.stdout or "")
+        )
+        return {
+            "schema": WORKER_SCHEMA_VERSION,
+            "workload": workload_name,
+            "requested_scf_tile": scf_tile,
+            "requested_force_tile": force_tile,
+            "memory_budget_bytes": memory_budget_bytes,
+            "status": "timed_out",
+            "timeout_seconds": timeout_seconds,
+            "stdout_tail": stdout_text[-1000:],
+            "stderr_tail": stderr_text[-1000:],
+        }
     if worker_output.exists():
         return json.loads(worker_output.read_text())
     return {
         "schema": WORKER_SCHEMA_VERSION,
         "workload": workload_name,
         "requested_scf_tile": scf_tile,
+        "requested_force_tile": force_tile,
+        "memory_budget_bytes": memory_budget_bytes,
         "status": "crashed",
         "returncode": completed.returncode,
         "stderr_tail": completed.stderr[-1000:],
