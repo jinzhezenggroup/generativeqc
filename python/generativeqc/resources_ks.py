@@ -3380,6 +3380,22 @@ def ks_resource_request(
             ctrl_ctx.exclusions,
             unsupported_reason=ctrl_ctx.force_policy_error,
         )
+    if policy.model.exchange_provider == "cosx-v1":
+        # COSX-v1 owns a separate host-controlled SCF plus CUDA RI-J/COSX-K
+        # staging plan bounded by density_fitting_memory_budget_bytes rather
+        # than the cuda-ks-resident RI-K inventory. Fail closed instead of
+        # returning fabricated RI-K byte estimates under a shared resource plan.
+        return ResourceRequest(
+            name,
+            ctrl_ctx.identity,
+            (),
+            ctrl_ctx.exclusions,
+            unsupported_reason=(
+                "KS resource planning does not support explicit COSX-v1 "
+                "exchange; configure density_fitting_memory_budget_bytes "
+                "instead of a shared resource budget"
+            ),
+        )
     if item_ctx.incremental_requested:
         # Inventory v1 has no incremental-mode input. Its ordinary device
         # layout and strict host-history bound omit the anchor/delta buffers
