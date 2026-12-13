@@ -197,10 +197,14 @@ RiMp2CudaBlockPlan plan_ri_mp2_cuda_blocks(std::size_t fixed, std::size_t budget
 
 RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
                                            const posthf::RawSource& source, std::size_t budget,
-                                           double metric_relative_threshold, int device) {
+                                           double metric_relative_threshold, int device,
+                                           std::size_t frozen_core) {
   const std::size_t n = ref.nbf;
-  const std::size_t no = ref.nocc;
-  const std::size_t nv = n - no;
+  const std::size_t no_full = ref.nocc;
+  if (frozen_core >= no_full)
+    throw std::invalid_argument("CUDA RI-MP2 frozen_core must be less than nocc");
+  const std::size_t no = no_full - frozen_core;
+  const std::size_t nv = n - no_full;
   const std::size_t na = source.naux();
   if (device < 0 || !n || !no || !nv || !na)
     throw std::invalid_argument("invalid CUDA RI-MP2 dimensions");
@@ -297,14 +301,18 @@ RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
 
   std::vector<double> cocc(elements2(n, no));
   std::vector<double> cvir(elements2(n, nv));
+  std::vector<double> active_eps(no + nv);
   for (std::size_t mu = 0; mu < n; ++mu) {
-    for (std::size_t i = 0; i < no; ++i) cocc[mu + n * i] = ref.coefficients[mu * n + i];
-    for (std::size_t a = 0; a < nv; ++a) cvir[mu + n * a] = ref.coefficients[mu * n + no + a];
+    for (std::size_t i = 0; i < no; ++i)
+      cocc[mu + n * i] = ref.coefficients[mu * n + frozen_core + i];
+    for (std::size_t a = 0; a < nv; ++a) cvir[mu + n * a] = ref.coefficients[mu * n + no_full + a];
   }
+  for (std::size_t i = 0; i < no; ++i) active_eps[i] = ref.orbital_energies[frozen_core + i];
+  for (std::size_t a = 0; a < nv; ++a) active_eps[no + a] = ref.orbital_energies[no_full + a];
 
   runtime::OwnedCudaBuffer<double> cocc_device(device, cocc.size(), stream);
   runtime::OwnedCudaBuffer<double> cvir_device(device, cvir.size(), stream);
-  runtime::OwnedCudaBuffer<double> eps_device(device, ref.orbital_energies.size(), stream);
+  runtime::OwnedCudaBuffer<double> eps_device(device, active_eps.size(), stream);
   runtime::OwnedCudaBuffer<double> row_device(device, elements2(n, na), stream);
   runtime::OwnedCudaBuffer<double> tmp_device(device, elements3(n, na, virtual_block), stream);
   runtime::OwnedCudaBuffer<double> first_b(device, elements3(na, no, virtual_block), stream);
@@ -327,8 +335,8 @@ RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
   result.metrics.provider_retained_bytes =
       bytes(elements3(na, no, full_resident ? nv : posthf::checked_mul(2, virtual_block)));
 
-  const std::size_t coefficient_bytes = bytes(posthf::checked_add(
-      posthf::checked_add(cocc.size(), cvir.size()), ref.orbital_energies.size()));
+  const std::size_t coefficient_bytes =
+      bytes(posthf::checked_add(posthf::checked_add(cocc.size(), cvir.size()), active_eps.size()));
   result.metrics.input_ms += timer.measure(stream, [&] {
     cuda_check(cudaMemcpyAsync(cocc_device.get(), cocc.data(), bytes(cocc.size()),
                                cudaMemcpyHostToDevice, stream),
@@ -336,8 +344,8 @@ RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
     cuda_check(cudaMemcpyAsync(cvir_device.get(), cvir.data(), bytes(cvir.size()),
                                cudaMemcpyHostToDevice, stream),
                "upload RI-MP2 virtual coefficients");
-    cuda_check(cudaMemcpyAsync(eps_device.get(), ref.orbital_energies.data(),
-                               bytes(ref.orbital_energies.size()), cudaMemcpyHostToDevice, stream),
+    cuda_check(cudaMemcpyAsync(eps_device.get(), active_eps.data(), bytes(active_eps.size()),
+                               cudaMemcpyHostToDevice, stream),
                "upload RI-MP2 orbital energies");
     cuda_check(cudaMemsetAsync(pair_device.get(), 0, bytes(pair_device.size()), stream),
                "clear RI-MP2 pair sums");

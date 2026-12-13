@@ -633,7 +633,7 @@ def test_inconsistent_hamiltonian_or_unknown_options_reject_before_native(
     assert not fake_native
 
 
-def test_cbs_frozen_core_option_validation_and_closed_shell_rejection(
+def test_cbs_frozen_core_option_validation_and_forwarding(
     bases: tuple[CBSBasis, CBSBasis], fake_native: list[dict]
 ) -> None:
     with pytest.raises(ValueError, match="ccsd_frozen_core"):
@@ -641,9 +641,9 @@ def test_cbs_frozen_core_option_validation_and_closed_shell_rejection(
     with pytest.raises(ValueError, match="ccsd_frozen_core"):
         CCSDTCBSCalculator(bases, calculator_options={"ccsd_frozen_core": True})
     wf = CCSDTCBSCalculator(bases, calculator_options={"ccsd_frozen_core": 1})
-    with pytest.raises(NotImplementedError, match="closed-shell CBS frozen-core"):
-        wf.singlepoint(ATOMS, charge=0, multiplicity=1)
-    assert not fake_native
+    result = wf.singlepoint(ATOMS, charge=0, multiplicity=1)
+    assert result.basis_metadata["frozen_core"] == 1
+    assert fake_native
 
 
 @pytest.mark.parametrize(

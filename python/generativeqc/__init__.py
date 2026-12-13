@@ -123,6 +123,9 @@ from .precision_policy import (
 )
 from .progressive import ProgressiveResult, projected_singlepoint
 from .progressive_controller import (
+    AdaptiveHFPlan,
+    AdaptiveHFPolicy,
+    AdaptiveProgressiveHFResult,
     ArithmeticPolicy,
     DeterministicHFPlan,
     FinalVerification,
@@ -136,7 +139,9 @@ from .progressive_controller import (
     TargetProblem,
     TransferOperation,
     finalize_hf_verification,
+    make_adaptive_hf_plan,
     make_deterministic_hf_plan,
+    run_adaptive_progressive_hf,
     run_progressive_hf,
 )
 from .projection import (
@@ -164,8 +169,11 @@ del _install_native_loader
 
 __all__ = [
     "AccuracyAssessment",
+    "AdaptiveHFPlan",
+    "AdaptiveHFPolicy",
     "AdaptiveNumericsPolicy",
     "AdaptiveNumericsState",
+    "AdaptiveProgressiveHFResult",
     "ArithmeticPolicy",
     "Atom",
     "BasisProvenance",
@@ -302,12 +310,14 @@ __all__ = [
     "import_bse",
     "load_basis",
     "load_r2scan3c_basis",
+    "make_adaptive_hf_plan",
     "make_deterministic_hf_plan",
     "method_capabilities",
     "plan_resources",
     "project_density",
     "project_occupied",
     "projected_singlepoint",
+    "run_adaptive_progressive_hf",
     "run_progressive_hf",
 ]
 __version__ = "0.1.0"

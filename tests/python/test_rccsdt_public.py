@@ -319,8 +319,9 @@ def test_public_native_rccsdt_force_matches_three_step_energy_finite_difference(
 def test_public_native_rccsdt_rejects_df_and_frozen_core() -> None:
     with pytest.raises(NotImplementedError, match=r"density fitting"):
         _calculator(density_fitting="cpu")
-    with pytest.raises(NotImplementedError, match=r"frozen-core"):
-        _calculator(ccsd_frozen_core=1)
+    with pytest.raises(ValueError, match=r"ccsd_frozen_core"):
+        _calculator(ccsd_frozen_core=-1)
+    assert _calculator(ccsd_frozen_core=1)._ccsd_frozen_core == 1
 
 
 def test_public_native_rccsdt_nonconvergence_never_publishes_triples(

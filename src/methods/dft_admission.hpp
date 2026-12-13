@@ -48,22 +48,34 @@ inline generativeqc_status validate_split_hybrid_descriptor(
   if (input->spin_channels != 1 && input->spin_channels != 2)
     return reject(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid KS spin channel count");
   // XC point evaluation is independent of the full-range J/K approximation.
-  // Only a manifest-qualified complete fitted J/K and force consumer may be
-  // substituted for Direct; other registered hybrids remain Direct-only.
+  // CPU uses the generated host stationary point program in strict FP64 with
+  // Direct or CPU DF J/K; CUDA uses the split-hybrid device registry with
+  // qualified Direct, DF, or COSX-v1 J/K.
+  const bool cpu_backend = backend == GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  const bool cuda_backend = backend == GENERATIVEQC_BACKEND_CUDA;
   const bool direct_jk = descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE;
-  const bool fitted_jk = (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA ||
-                          descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
-                         dft::cuda_global_hybrid_df_admitted(code);
-  // Direct arithmetic belongs to the shared Fock modules, independently of XC.
-  // Fitted consumers retain their separate strict-precision contract.
+  const bool cpu_fitted_jk =
+      cpu_backend &&
+      (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+       descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO);
+  const bool cuda_fitted_jk =
+      cuda_backend &&
+      (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA ||
+       descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
+      dft::cuda_global_hybrid_df_admitted(code);
+  const bool fitted_jk = cpu_fitted_jk || cuda_fitted_jk;
+  // Direct CUDA arithmetic belongs to the shared Fock modules, independently of XC.
+  // CPU and fitted consumers retain their separate strict-precision contract.
   const bool precision_admitted =
       descriptor.precision_mode == GENERATIVEQC_PRECISION_FP64 ||
-      (direct_jk && descriptor.precision_mode == GENERATIVEQC_PRECISION_AUTO);
-  if (backend != GENERATIVEQC_BACKEND_CUDA || !precision_admitted || (!direct_jk && !fitted_jk) ||
-      input->xc_execution_schedule != GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED)
+      (cuda_backend && direct_jk && descriptor.precision_mode == GENERATIVEQC_PRECISION_AUTO);
+  const bool schedule_admitted =
+      cpu_backend || input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED;
+  if ((!cpu_backend && !cuda_backend) || !precision_admitted || (!direct_jk && !fitted_jk) ||
+      !schedule_admitted)
     return reject(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                  "split-global-hybrid KS requires CUDA, qualified Direct/DF J/K, "
-                  "device-fused XC and supported provider precision");
+                  "split-global-hybrid KS requires CPU FP64 or CUDA with qualified "
+                  "Direct/DF J/K, device-fused CUDA XC and supported provider precision");
   if (first.coefficient != 1.0 || second.coefficient != 1.0 ||
       input->semilocal_range_omega != 0.0 || input->has_nonlocal_correlation != 0 ||
       descriptor.method == GENERATIVEQC_METHOD_PBE_D4_RKS)

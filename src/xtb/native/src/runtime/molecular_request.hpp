@@ -7,17 +7,20 @@
 
 namespace generativeqc::xtb::detail {
 
-// The native adapter serves GenerativeQC's molecular energy/force endpoint. The
-// imported periodic/solvation/interaction APIs were never exposed by that
-// endpoint. Reject their descriptors before staging, so retiring an owner
-// cannot silently drop an interaction from the Hamiltonian or energy.
-inline generativeqc_xtb_status_t validate_molecular_request(const generativeqc_xtb_batch_t& batch,
-                                                      const generativeqc_xtb_compute_options_t& options,
-                                                      std::string& error) {
+// The native adapter serves GenerativeQC's molecular energy/force/charge
+// endpoints (single-system and ragged batches, fresh or warm SCC). The
+// imported periodic/solvation/interaction APIs are not exposed here; reject
+// their descriptors before staging so retiring an owner cannot silently drop
+// an interaction from the Hamiltonian or energy.
+inline generativeqc_xtb_status_t validate_molecular_request(
+    const generativeqc_xtb_batch_t& batch, const generativeqc_xtb_compute_options_t& options,
+    std::string& error) {
   constexpr auto supported = GENERATIVEQC_XTB_COMPUTE_ENERGY | GENERATIVEQC_XTB_COMPUTE_FORCES |
                              GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES;
-  if (batch.batch_size != 1 || options.model != GENERATIVEQC_XTB_MODEL_GFN2_XTB ||
-      options.scc_start_mode != GENERATIVEQC_XTB_SCC_START_FRESH || (options.flags & ~supported) != 0u ||
+  const bool supported_start_mode = options.scc_start_mode == GENERATIVEQC_XTB_SCC_START_FRESH ||
+                                    options.scc_start_mode == GENERATIVEQC_XTB_SCC_START_WARM;
+  if (batch.batch_size < 1 || options.model != GENERATIVEQC_XTB_MODEL_GFN2_XTB ||
+      !supported_start_mode || (options.flags & ~supported) != 0u ||
       batch.total_point_charges != 0 || batch.total_charge_response_elements != 0 ||
       batch.total_interactions != 0 || batch.point_charge_offsets.data != nullptr ||
       batch.point_charge_offsets.size_bytes != 0u || batch.point_charge_positions.data != nullptr ||
@@ -33,7 +36,7 @@ inline generativeqc_xtb_status_t validate_molecular_request(const generativeqc_x
       batch.interaction_descriptors.data != nullptr ||
       batch.interaction_descriptors.size_bytes != 0u || batch.interaction_payload.data != nullptr ||
       batch.interaction_payload.size_bytes != 0u) {
-    error = "native GFN2 supports a single molecular energy/force request with fresh SCC";
+    error = "native GFN2 supports molecular energy/force/charge batches with fresh or warm SCC";
     return GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED;
   }
   return GENERATIVEQC_XTB_STATUS_SUCCESS;

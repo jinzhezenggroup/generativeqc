@@ -166,6 +166,14 @@ struct KsTransportDiagnostic {
   std::uint64_t occupation_stabilized_proposals{};
 };
 
+/** Narrow GFN2 SCC state-reuse vs workspace-reuse provenance per batch item. */
+struct Gfn2SccStateDiagnostic {
+  bool workspace_reused{};
+  bool warm_scc_state_used{};
+  bool warm_scc_fallback{};
+  std::uint32_t disposition{};
+};
+
 struct BatchItemResult {
   generativeqc_status status{GENERATIVEQC_STATUS_INTERNAL_ERROR};
   Result calculation;
@@ -175,6 +183,8 @@ struct BatchItemResult {
   /** Present only for an owner that inventories all physical target attempts.
    * An unavailable total must not fall back to the returned attempt's count. */
   std::optional<scf::TargetFockWork> target_fock_work;
+  /** Narrow GFN2 provenance distinguishing SCC state reuse from workspace reuse. */
+  std::optional<Gfn2SccStateDiagnostic> gfn2_scc_state;
   /** Execution-local failure evidence; never a replacement for the typed status. */
   std::string detail;
 };

@@ -335,9 +335,16 @@ def _execute_native_cbs(
     started: float,
 ) -> CBSResult:
     """Run one admitted native transaction using the requested backend."""
+    from ._calculator_native import noble_gas_frozen_core_orbitals
+
     unrestricted = multiplicity != 1
-    if workflow._frozen_core and not unrestricted:
-        raise NotImplementedError("closed-shell CBS frozen-core is not implemented")
+    frozen_count = getattr(workflow, "_frozen_core_count", 0)
+    frozen_auto = getattr(workflow, "_frozen_core_auto", False)
+    resolved_frozen_core = (
+        noble_gas_frozen_core_orbitals(geometry, basis_slots[0])
+        if frozen_auto
+        else int(frozen_count)
+    )
     calculators: list[Calculator] = []
     fitted_correction = None
     library: typing.Any = None
@@ -355,6 +362,19 @@ def _execute_native_cbs(
                 **options,
                 **_cbs_preconvergence_options(workflow, primary),
             }
+            if resolved_frozen_core > 0 and primary in (
+                "mp2",
+                "ump2",
+                "rccsd",
+                "rccsd(t)",
+                "ccsd(t)",
+                "df-rccsd(t)",
+                "df-ccsd(t)",
+                "uccsd",
+                "uccsd(t)",
+                "df-uccsd(t)",
+            ):
+                group_options["frozen_core"] = resolved_frozen_core
             auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
             if auxiliary_basis is not None:
                 group_options["density_fitting"] = group.density_fitting
@@ -638,7 +658,7 @@ def _execute_native_cbs(
             "hf_extrapolation": workflow.hf_extrapolation,
             "hf_exponent": workflow.hf_exponent,
             "correlation_exponent": workflow.correlation_exponent,
-            "frozen_core": workflow._frozen_core,
+            "frozen_core": resolved_frozen_core,
             "ecp_core_electrons": tuple(
                 workflow.mp2_bases[0]
                 .basis.by_element[atom.atomic_number]
@@ -732,6 +752,7 @@ class CCSDTCBSCalculator:
         calculator_options: Mapping[str, typing.Any] | None = None,
         policy: PrecisionPolicy | str = "standard",
         preconvergence: str = "auto",
+        frozen_core: int | bool | str = 0,
     ) -> None:
         """Bind basis/cardinal snapshots and the shared correlation Hamiltonian.
 
@@ -858,12 +879,19 @@ class CCSDTCBSCalculator:
                 "CBS native execution does not accept an external ResourceBudget; "
                 "use correlation_memory_budget_bytes for per-group correlation storage"
             )
-        self._frozen_core = _validate_frozen_core(options.get("ccsd_frozen_core", 0))
+        ccsd_frozen_core = _validate_frozen_core(options.pop("ccsd_frozen_core", 0))
         self.device = device
         self.device_id = device_id
         self.correlation_exponent = float(correlation_exponent)
         self.hf_extrapolation = hf_extrapolation
         self.hf_exponent = float(hf_exponent)
+        from ._calculator_native import normalize_frozen_core_option
+
+        self._frozen_core_count, self._frozen_core_auto = normalize_frozen_core_option(
+            None if frozen_core == 0 and ccsd_frozen_core != 0 else frozen_core,
+            ccsd_frozen_core,
+        )
+        self._frozen_core = self._frozen_core_count
         self._options = options
         self._lock = threading.Lock()
         policy_library = _native.load_library(device="cpu", device_id=0)

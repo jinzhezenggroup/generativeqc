@@ -18,6 +18,9 @@ struct PhysicalReference;
 namespace generativeqc::integrals {
 class ElectronInteractionSource;
 }
+namespace generativeqc::posthf {
+class DensityFittedInteractionSource;
+}
 
 namespace generativeqc::cc {
 
@@ -119,12 +122,12 @@ RccsdtForceResult rccsd_force_cpu(const core::System& system,
                                   const SolverResult& cc_result, std::span<const double> eps_o,
                                   std::span<const double> eps_v, std::size_t max_bytes);
 
-RccsdtForceResult rccsdt_force_cpu(const core::System& system,
-                                   const integrals::ElectronInteractionSource& source,
-                                   const hf::PhysicalReference& reference, const Problem& problem,
-                                   const SolverResult& cc_result, std::span<const double> eps_o,
-                                   std::span<const double> eps_v, std::size_t max_bytes,
-                                   double denominator_threshold = 1e-10);
+RccsdtForceResult rccsdt_force_cpu(
+    const core::System& system, const integrals::ElectronInteractionSource& source,
+    const hf::PhysicalReference& reference, const Problem& problem, const SolverResult& cc_result,
+    std::span<const double> eps_o, std::span<const double> eps_v, std::size_t max_bytes,
+    double denominator_threshold = 1e-10,
+    const posthf::DensityFittedInteractionSource* fitted_correlation_source = nullptr);
 
 RccsdtForceResult rccsdt_force_cpu(const core::System& system,
                                    const hf::PhysicalReference& reference, const Problem& problem,

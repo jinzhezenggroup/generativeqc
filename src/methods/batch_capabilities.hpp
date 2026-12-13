@@ -117,16 +117,22 @@ struct InactiveEigensolverProfileEntry {
   bool provider_invoked{};
 };
 
-/** Methods without an SCF seed need not implement checkpointing. */
-class BatchWarmStarts {
+/** Method-neutral warm-start lifecycle controls (reset and update freeze). */
+class BatchWarmStartControls {
  public:
-  virtual ~BatchWarmStarts() = default;
+  virtual ~BatchWarmStartControls() = default;
   virtual void clear_warm_starts() = 0;
+  virtual void set_warm_start_updates(bool enabled) = 0;
+};
+
+/** Methods without an SCF AO-density seed need not implement checkpointing. */
+class BatchWarmStarts : public BatchWarmStartControls {
+ public:
+  ~BatchWarmStarts() override = default;
   [[nodiscard]] virtual std::size_t warm_density_size(std::size_t index) const = 0;
   [[nodiscard]] virtual const std::optional<scf::HfWarmState>& warm_state(
       std::size_t index) const = 0;
   virtual void restore_warm_states(std::vector<std::optional<scf::HfWarmState>> states) = 0;
-  virtual void set_warm_start_updates(bool enabled) = 0;
 };
 
 /** Optional native HF transfer facet. The adapter borrows both prepared owners
