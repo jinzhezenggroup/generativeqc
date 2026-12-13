@@ -219,21 +219,42 @@ def test_native_uks_nonconvergence_grants_no_force_or_final_state(
 
 @pytest.mark.parametrize("fitting", ["none", "cpu"])
 def test_native_uks_scaled_composition_is_not_canonical_pbe0(fitting: str) -> None:
-    """A family label and two spin blocks do not authenticate a scaled hybrid."""
-    graph = resolve_method(
+    """Arbitrary non-negative full-range PBE hybrids are force-eligible; range-separated PBE is not."""
+    scaled = resolve_method(
         MethodSpec(
-            "PBE37-UKS-negative-control",
+            "PBE37-UKS-scaled-hybrid",
             (("GGA_X_PBE", Fraction(63, 100)), ("GGA_C_PBE", Fraction(1))),
             exact_exchange=Fraction(37, 100),
         ),
         spin="polarized",
     )
-    calc = calculator(
+    calc_scaled = calculator(
         "pbe-uks",
         density_fitting=fitting,
-        ks_options=KsOptions(grid=GRID, composition=graph),
+        ks_options=KsOptions(grid=GRID, composition=scaled),
     )
-    with calc.prepare_batch([H2], charges=[1], multiplicities=[2]) as batch:
+    with calc_scaled.prepare_batch([H2], charges=[1], multiplicities=[2]) as batch:
+        assert batch._native_dft_force_eligible()
+        result = batch.execute(properties=("energy", "forces"), strict=True).items[0]
+        assert result.converged
+        assert result.forces is not None
+        assert np.all(np.isfinite(result.forces))
+
+    range_separated = resolve_method(
+        MethodSpec(
+            "PBE-RSH-UKS-negative-control",
+            (("GGA_X_PBE", Fraction(63, 100)), ("GGA_C_PBE", Fraction(1))),
+            short_range_exchange=(Fraction(1, 10), Fraction(4, 10)),
+            long_range_exchange=(Fraction(37, 100), Fraction(4, 10)),
+        ),
+        spin="polarized",
+    )
+    calc_rsh = calculator(
+        "pbe-uks",
+        density_fitting=fitting,
+        ks_options=KsOptions(grid=GRID, composition=range_separated),
+    )
+    with calc_rsh.prepare_batch([H2], charges=[1], multiplicities=[2]) as batch:
         assert not batch._native_dft_force_eligible()
 
 

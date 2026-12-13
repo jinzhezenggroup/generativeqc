@@ -1083,16 +1083,15 @@ class _CalculatorExecutionMixin:
     def _density_fitted_composite_force_eligible(self) -> bool:
         """Keep DF correction admission separate from fitted electronic forces.
 
-        Only the canonical r2SCAN-3c graph has a qualified, additive D4+gCP
-        gradient owner. The constructor already binds its defining basis;
-        compare the full canonical manifest as well as its public name.
+        Canonical r2SCAN-3c (bound D4+gCP) and intrinsic PBE-D4 (additive D4
+        dispersion) both own qualified native gradients on fitted FP64 routes.
         Other corrected DF methods remain energy-only until qualified.
         """
-        # The legacy PBE-D4 selector owns dispersion even though it has no
-        # separate MethodIR correction. Do not send that full graph through
-        # the electronic-only split-hybrid force predicate.
         if self._method == _native.METHOD_PBE_D4_RKS:
-            return False
+            return (
+                self._dispersion_method_ir is None
+                and self._precision_mode == _native.PRECISION_FP64
+            )
         graph = self._dispersion_method_ir
         if graph is None:
             return True

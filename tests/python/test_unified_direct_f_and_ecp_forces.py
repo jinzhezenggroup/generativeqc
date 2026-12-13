@@ -133,8 +133,7 @@ def test_unified_cpu_ecp_direct_and_df_forces_match_finite_difference(
         density_tolerance=1e-9,
         max_iterations=240,
     )
-    if not (method == "pbe-d4-rks" and density_fitting != "none"):
-        assert "forces" in calculator.capabilities.supported_properties
+    assert "forces" in calculator.capabilities.supported_properties
     with calculator.prepare_batch(
         [atoms], charges=[spin], multiplicities=[spin + 1], warm_start=False
     ) as batch:
@@ -305,8 +304,7 @@ def test_unified_cuda_ecp_direct_and_df_forces_match_finite_difference(
         density_tolerance=1e-9,
         max_iterations=240,
     )
-    if not (method == "pbe-d4-rks" and density_fitting != "none"):
-        assert "forces" in calculator.capabilities.supported_properties
+    assert "forces" in calculator.capabilities.supported_properties
     with calculator.prepare_batch(
         [atoms], charges=[spin], multiplicities=[spin + 1], warm_start=False
     ) as batch:
