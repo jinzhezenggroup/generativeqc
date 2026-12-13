@@ -181,18 +181,33 @@ class _CalculatorExecutionMixin:
             cuda_nonlocal_force_basis_eligible,
             cuda_range_only_force_basis_eligible,
             find_host_range_point,
+            is_canonical_r2scan_rvv10,
             mixed_density_fitted_force_eligible,
             split_hybrid_df_force_admitted,
         )
 
         cpu_composed_all_electron_force = (
             self._device_name == "cpu"
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._precision_mode == _native.PRECISION_FP64
+                    and self._dispersion_method_ir is None
+                    and qualified_basis(self._basis)
+                    and self._ks_options is not None
+                    and self._ks_options.execution_plan.nonlocal_correlation is None
+                    and all(
+                        term.operator == "full-range"
+                        for term in self._ks_options.execution_plan.exchange
+                    )
+                )
+            )
             and self._automatic_libxc_name is None
             and self._ks_options is not None
             and cpu_stationary_all_electron_force_eligible(
                 self._ks_options.method_ir,
                 dispersion_method_ir=self._dispersion_method_ir,
+                basis_has_ecp=basis_has_ecp,
             )
         )
         if (
@@ -224,6 +239,11 @@ class _CalculatorExecutionMixin:
             and self._representation_name == "spherical"
             and self._dispersion_method_ir is None
         )
+        auxiliary_basis = getattr(self, "_auxiliary_basis", None)
+        auxiliary_ecp_free = auxiliary_basis is not None and not (
+            isinstance(auxiliary_basis, BasisSet)
+            and any(element.ecp_core_electrons for element in auxiliary_basis.elements)
+        )
         automatic_cuda_df = (
             self._automatic_libxc_name is not None
             and self._device_name == "cuda"
@@ -241,7 +261,18 @@ class _CalculatorExecutionMixin:
                 or automatic_cuda_df
             )
             and self._ks_options.xc_schedule == "device_fused"
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._automatic_libxc_name is not None
+                    and not self._cuda_libxc_recipe
+                    and qualified_basis(self._basis)
+                    and (
+                        density_fitting_mode == _native.DENSITY_FITTING_NONE
+                        or auxiliary_ecp_free
+                    )
+                )
+            )
         ):
             from .resources_ks import native_cuda_stationary_model_available
 
@@ -266,7 +297,6 @@ class _CalculatorExecutionMixin:
             and self._device_name == "cpu"
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
             and self._precision_mode == _native.PRECISION_FP64
-            and not basis_has_ecp
             and self._dispersion_method_ir is None
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is None
@@ -274,14 +304,21 @@ class _CalculatorExecutionMixin:
                 term.operator == "full-range"
                 for term in self._ks_options.execution_plan.exchange
             )
-            and qualified_all_electron_basis(self._basis)
+            and (
+                (not basis_has_ecp and qualified_all_electron_basis(self._basis))
+                or (basis_has_ecp and qualified_basis(self._basis))
+            )
         )
         automatic_cpu_df_force = (
             self._automatic_libxc_name is not None
             and self._device_name == "cpu"
-            and density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+            and density_fitting_mode
+            in (_native.DENSITY_FITTING_CPU_REFERENCE, _native.DENSITY_FITTING_AUTO)
             and self._precision_mode == _native.PRECISION_FP64
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (auxiliary_ecp_free and qualified_basis(self._basis))
+            )
             and self._dispersion_method_ir is None
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is None
@@ -322,18 +359,49 @@ class _CalculatorExecutionMixin:
         )
         cuda_hybrid_force = (
             self._device_name == "cuda"
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._precision_mode == _native.PRECISION_FP64
+                    and qualified_basis(self._basis)
+                )
+            )
             and self._ks_options is not None
             and self._ks_options.xc_schedule == "device_fused"
             and cuda_global_hybrid_force_eligible(self._ks_options.method_ir)
         )
+        from ._native_hessian import has_cuda_r2scan_stationary_domain
+
+        cuda_r2scan_rvv10_force = (
+            self._device_name == "cuda"
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._ks_options is not None
+            and self._ks_options.xc_schedule == "device_fused"
+            and self._application_precision_budget is None
+            and self._dispersion_method_ir is None
+            and is_canonical_r2scan_rvv10(self._ks_options.method_ir)
+            and (
+                self._ks_options.grid is None
+                or self._ks_options.grid.partition_iterations == 3
+            )
+            and (
+                self._ks_options.nonlocal_grid is None
+                or self._ks_options.nonlocal_grid.partition_iterations == 3
+            )
+            and has_cuda_r2scan_stationary_domain(self._library)
+        )
         cuda_nonlocal_force = (
             self._device_name == "cuda"
             and not self._cuda_libxc_recipe
-            and not basis_has_ecp
             and self._ks_options is not None
             and self._ks_options.execution_plan.nonlocal_correlation is not None
-            and self._ks_options.has_range_exchange
+            and (
+                (not basis_has_ecp and self._ks_options.has_range_exchange)
+                or (
+                    cuda_r2scan_rvv10_force
+                    and (not basis_has_ecp or qualified_basis(self._basis))
+                )
+            )
             and cuda_nonlocal_force_basis_eligible(self._basis)
         )
         from ._df_precision import fitted_scf_budget_admitted
@@ -362,7 +430,21 @@ class _CalculatorExecutionMixin:
             self._compiled_user_xc is None
             and density_fitting_mode != _native.DENSITY_FITTING_NONE
             and (self._precision_mode == _native.PRECISION_FP64 or fitted_budget)
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    self._precision_mode == _native.PRECISION_FP64
+                    and qualified_basis(self._basis)
+                    and getattr(self, "_auxiliary_basis", None) is not None
+                    and not (
+                        isinstance(self._auxiliary_basis, BasisSet)
+                        and any(
+                            element.ecp_core_electrons
+                            for element in self._auxiliary_basis.elements
+                        )
+                    )
+                )
+            )
             and self._automatic_libxc_name is None
             and self._density_fitted_composite_force_eligible()
             and self._ks_options is not None
@@ -585,7 +667,11 @@ class _CalculatorExecutionMixin:
             split_domain = canonical_cuda_split_hybrid_domain(self._library, graph)
             if (
                 split_domain is not None
-                and self._dispersion_method_ir is None
+                and (
+                    self._dispersion_method_ir is None
+                    or select_named_program(self._library, graph, _native.BACKEND_CUDA)
+                    is not None
+                )
                 and (
                     density_fitting_mode == _native.DENSITY_FITTING_NONE
                     or (
@@ -606,6 +692,7 @@ class _CalculatorExecutionMixin:
             if self._dispersion_method_ir is not None and (
                 canonical_r2scan
                 or cuda_semilocal_stationary_second_order_eligible(electronic)
+                or split_domain is not None
             ):
                 # The linked endpoint cannot see standalone Python correction
                 # owners. Admit only an exact catalog-backed full graph.
@@ -1322,6 +1409,7 @@ class _CalculatorExecutionMixin:
         properties: Iterable[str] | None = None,
         component_methods: tuple[str, ...] = (),
         component_outputs: dict[str, Result] | None = None,
+        stability_check: typing.Any = None,
     ) -> Result:
         """Execute under the retained context's transaction lock, when present."""
         intent = getattr(self, "_provider_initialization_intent", None)
@@ -1414,8 +1502,10 @@ class _CalculatorExecutionMixin:
                 multiplicities=[multiplicity],
                 properties=requested_properties,
             ).require_feasible()
-        if self._dispersion_method_ir is not None or (
-            self._capabilities.family == "density_functional"
+        if (
+            self._dispersion_method_ir is not None
+            or self._capabilities.family == "density_functional"
+            or stability_check is not None
         ):
             # For ordinary CPU KS and CPU force requests, the owner plans the
             # electronic and any correction work together for the requested outputs.
@@ -1424,16 +1514,25 @@ class _CalculatorExecutionMixin:
             # scientific implementation in the single-system path. Energy-only
             # uses the same SCF owner and physical convergence gates. An explicit
             # energy-only request does not promise a canonical derivative export.
+            # Optional Davidson SCF stability checks also reuse this live batch
+            # owner so the converged density/KS snapshot is inspected with zero
+            # duplicate SCF solves.
+            is_ks_family = self._capabilities.family == "density_functional"
+            need_hf_density_export = stability_check is not None and not is_ks_family
             with self.prepare_batch(
                 [native_atoms],
                 charges=[charge],
                 multiplicities=[multiplicity],
-                warm_start=False,
-                ks_export=not (
-                    not default_properties
-                    and requested_properties == {"energy"}
-                    and self._device_name == "cpu"
-                    and self._capabilities.family == "density_functional"
+                warm_start=need_hf_density_export,
+                ks_export=(
+                    True
+                    if stability_check is not None and is_ks_family
+                    else not (
+                        not default_properties
+                        and requested_properties == {"energy"}
+                        and self._device_name == "cpu"
+                        and is_ks_family
+                    )
                 ),
                 resource_plan=resource_plan,
                 _resource_properties=requested_properties
@@ -1441,10 +1540,7 @@ class _CalculatorExecutionMixin:
                 else None,
             ) as batch:
                 execution_properties = requested_properties - PROPERTY_NAMES
-                if (
-                    default_properties
-                    and self._capabilities.family == "density_functional"
-                ):
+                if default_properties and is_ks_family:
                     execution_properties = self._default_properties(
                         native_forces=batch._native_dft_force_eligible()
                     )
@@ -1456,6 +1552,18 @@ class _CalculatorExecutionMixin:
                     if density_capture is not None
                     else {}
                 )
+                stability_report = None
+                if stability_check is not None:
+                    from .orbital_stability import evaluate_batch_orbital_stability
+
+                    stability_report = evaluate_batch_orbital_stability(
+                        self,
+                        batch,
+                        native_atoms,
+                        charge=charge,
+                        multiplicity=multiplicity,
+                        options=stability_check,
+                    )
                 return Result(
                     energy=item.energy,
                     forces=item.forces,
@@ -1480,6 +1588,7 @@ class _CalculatorExecutionMixin:
                     initial_guess=item.initial_guess,
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
+                    stability=stability_report,
                     **electronic_outputs,
                 )
         effective_ks_options = self._effective_ks_options(
@@ -1511,6 +1620,7 @@ class _CalculatorExecutionMixin:
             )
         system = ctypes.c_void_p()
         auxiliary_system = ctypes.c_void_p()
+        correlation_auxiliary_system = ctypes.c_void_p()
         calculation = ctypes.c_void_p()
         ledger = None
         resource_prepare = None
@@ -1549,8 +1659,21 @@ class _CalculatorExecutionMixin:
                 )
                 if provider_transaction is not None:
                     provider_transaction.auxiliary_system = auxiliary_system
+            if getattr(self, "_correlation_auxiliary_basis", None) is not None:
+                correlation_auxiliary_system = self._create_native_system(
+                    context,
+                    native_atoms,
+                    charge,
+                    multiplicity,
+                    self._correlation_auxiliary_basis,
+                )
             method_descriptor = self._method_descriptor(
                 auxiliary_system if auxiliary_system.value else None,
+                correlation_auxiliary_basis=(
+                    correlation_auxiliary_system
+                    if correlation_auxiliary_system.value
+                    else None
+                ),
                 resource_plan=resource_plan,
                 ks_options=effective_ks_options,
                 systems=(native_atoms,),
@@ -1815,6 +1938,10 @@ class _CalculatorExecutionMixin:
                     self._library.generativeqc_calculation_destroy(calculation)
                 if system.value:
                     self._library.generativeqc_system_destroy(system)
+                if correlation_auxiliary_system.value:
+                    self._library.generativeqc_system_destroy(
+                        correlation_auxiliary_system
+                    )
                 if auxiliary_system.value:
                     self._library.generativeqc_system_destroy(auxiliary_system)
                 if self._singlepoint_context is None:

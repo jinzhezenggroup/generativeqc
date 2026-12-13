@@ -138,7 +138,8 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     std::optional<bool> ccsd_mixed_precision = std::nullopt, bool lambda_mixed_precision = false,
     bool lambda_resident_krylov = false,
     double ccsd_mixed_switch_residual = cc::SolverOptions{}.df_mixed_precision_switch_residual,
-    DFCorrelationDemand demand = {}, core::CorrelationConvergence convergence = {}) {
+    DFCorrelationDemand demand = {}, core::CorrelationConvergence convergence = {},
+    const core::System* correlation_auxiliary = nullptr) {
   const auto started = Clock::now();
   cc::phase_observation::Scope observed_endpoint(cc::phase_observation::Site::endpoint_inclusive);
   if (!lambda_true_residual_interval)
@@ -148,13 +149,22 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
   if (trace.enabled())
     Trace::label("phase", replay_state ? "same_primal_response" : "cold_rhf_df_ccsd");
   if (!execution.cuda_requested()) throw std::invalid_argument("DF force endpoint requires CUDA");
-  // Both sources are normalized views of the same immutable nuclear geometry.
-  if (system.atoms.size() != auxiliary.atoms.size())
-    throw std::invalid_argument("DF force auxiliary geometry differs from orbital system");
-  for (std::size_t a = 0; a < system.atoms.size(); ++a)
-    if (system.atoms[a].position != auxiliary.atoms[a].position ||
-        system.atoms[a].atomic_number != auxiliary.atoms[a].atomic_number)
+  const core::System& corr_auxiliary = correlation_auxiliary ? *correlation_auxiliary : auxiliary;
+  const bool dual_auxiliary =
+      correlation_auxiliary != nullptr && correlation_auxiliary != &auxiliary;
+  if (dual_auxiliary && !demand.df_reference && !replay_state)
+    throw std::invalid_argument("DF force dual auxiliary basis requires full-DF reference");
+  // All sources are normalized views of the same immutable nuclear geometry.
+  const auto check_geometry = [&](const core::System& candidate) {
+    if (system.atoms.size() != candidate.atoms.size())
       throw std::invalid_argument("DF force auxiliary geometry differs from orbital system");
+    for (std::size_t a = 0; a < system.atoms.size(); ++a)
+      if (system.atoms[a].position != candidate.atoms[a].position ||
+          system.atoms[a].atomic_number != candidate.atoms[a].atomic_number)
+        throw std::invalid_argument("DF force auxiliary geometry differs from orbital system");
+  };
+  check_geometry(auxiliary);
+  if (dual_auxiliary) check_geometry(corr_auxiliary);
   const auto recycle_bytes = frame_options.recycling ? frame_options.recycling->storage_bytes() : 0;
   const auto* reference_seed =
       reference_experiment ? reference_experiment->initial_density : nullptr;
@@ -162,6 +172,9 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
       reference_seed ? checked_mul(reference_seed->capacity(), sizeof(double)) : 0;
   // A caller-owned recycled subspace is live during RHF/CC as well. Reserve it
   // in every phase, then let the response owner rebind/release it explicitly.
+  // In dual-aux full-DF mode, auxiliary (JKFIT) feeds RI-JK SCF and orbital
+  // response, while corr_auxiliary (RIFIT) feeds the correlated source and its
+  // three-center/metric nuclear pullback.
   auto state = replay_state
                    ? std::move(*replay_state)
                    : run_rccsd_native_state(
@@ -170,9 +183,10 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
                          df_retry::attempt_reservation(
                              seed_bytes, recycle_bytes,
                              physical_replay ? physical_replay->output_bytes : 0, checked_add),
-                         &auxiliary, forces, qualification, nullptr, ccsd_batch_limit,
+                         &corr_auxiliary, forces, qualification, nullptr, ccsd_batch_limit,
                          derived_denominators, packed_diis, ccsd_mixed_precision,
-                         ccsd_mixed_switch_residual, demand.mp2, demand.df_reference, convergence);
+                         ccsd_mixed_switch_residual, demand.mp2, demand.df_reference, convergence,
+                         demand.df_reference ? &auxiliary : nullptr);
   if (retained_host_bytes >= state.budget)
     throw std::length_error("DF correlation retained caller state exhausts complete budget");
   if (demand.mp2 && !state.df_mp2_mode) {
@@ -223,7 +237,10 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
   const auto budget = state.budget - retained_host_bytes;
   const auto device = execution.device_id();
   auto& p = state.problem;
-  const auto o = p.nocc, v = p.nvir, n = o + v, q = p.naux, nn = checked_mul(n, n);
+  const auto o = p.nocc, v = p.nvir, q = p.naux;
+  const auto o_full = state.reference->nocc, n_full = state.reference->nbf;
+  const auto n_frz = o_full - o;
+  const auto n = n_full, nn = checked_mul(n_full, n_full);
   const auto coords = checked_mul(system.atoms.size(), 3);
   auto base = checked_add(
       p.reference_retained_bytes,
@@ -332,10 +349,11 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     bar_c.resize(nn);
     for (std::size_t occupied = 0; occupied < o; ++occupied)
       for (std::size_t partner = 0; partner < o; ++partner)
-        bar_f[occupied * n + partner] = state.df_mp2.foo[occupied * o + partner];
+        bar_f[(n_frz + occupied) * n + (n_frz + partner)] =
+            state.df_mp2.foo[occupied * o + partner];
     for (std::size_t virtual_orbital = 0; virtual_orbital < v; ++virtual_orbital)
       for (std::size_t partner = 0; partner < v; ++partner)
-        bar_f[(o + virtual_orbital) * n + o + partner] =
+        bar_f[(o_full + virtual_orbital) * n + o_full + partner] =
             state.df_mp2.fvv[virtual_orbital * v + partner];
     factors = std::move(state.df_mp2.factors);
     std::vector<double>().swap(state.df_mp2.eps_o);
@@ -412,11 +430,14 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     bar_f.assign(nn, 0.0);
     bar_c.resize(nn);
     for (std::size_t i = 0; i < o; ++i) {
-      for (std::size_t j = 0; j < o; ++j) bar_f[i * n + j] = parameters.foo[i * o + j];
-      for (std::size_t a = 0; a < v; ++a) bar_f[i * n + o + a] = parameters.fov[i * v + a];
+      for (std::size_t j = 0; j < o; ++j)
+        bar_f[(n_frz + i) * n + (n_frz + j)] = parameters.foo[i * o + j];
+      for (std::size_t a = 0; a < v; ++a)
+        bar_f[(n_frz + i) * n + o_full + a] = parameters.fov[i * v + a];
     }
     for (std::size_t a = 0; a < v; ++a)
-      for (std::size_t b = 0; b < v; ++b) bar_f[(o + a) * n + o + b] = parameters.fvv[a * v + b];
+      for (std::size_t b = 0; b < v; ++b)
+        bar_f[(o_full + a) * n + o_full + b] = parameters.fvv[a * v + b];
     auto live = checked_add(base, checked_add(parameter_bytes, capacity({&bar_f, &bar_c})));
     const cc::DFFactorResponseView view{p.df_boo,
                                         p.df_bov,
@@ -469,7 +490,8 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     if (outer >= budget)
       throw std::length_error("DF physical response diagnostic exceeds complete numeric budget");
     std::vector<double> weight_buffer(weight_buffer_values);
-    scf::CudaDfNuclearSink sink(device, system, auxiliary, difference(budget, outer));
+    // Contract correlated 3-center and metric cotangents against corr_auxiliary (RIFIT).
+    scf::CudaDfNuclearSink sink(device, system, corr_auxiliary, difference(budget, outer));
     const auto caller = checked_add(
         difference(base, state.df_source.retained_source_bytes),
         checked_add(
@@ -541,7 +563,7 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
     orbital_options.gmres.absolute_tolerance = state.convergence.response_solve();
   orbital_options.df_reference = state.df_reference;
   hf::RHFFrameDFPreconditionerPreparation preconditioner;
-  if (orbital_options.df_preconditioning) {
+  if (orbital_options.df_preconditioning && n_frz == 0) {
     // Preparation precedes source release so it consumes the very same frame
     // and factors, without rebuilding either source. Charge all surviving CC
     // payloads while the generated map, copies and identity snapshot coexist.
@@ -572,7 +594,8 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
         packed_diis, parallel_gap_reduction, false, &state,
         checked_add(retained_host_bytes, parent_bytes), 0, nullptr, nullptr, false, {},
         lambda_true_residual_interval, lambda_core_reuse, nullptr, lambda_serial_scratch_reuse,
-        false, false, false, ccsd_mixed_switch_residual, {true, 0});
+        false, false, false, ccsd_mixed_switch_residual, {true, 0, demand.df_reference},
+        convergence, correlation_auxiliary);
     state.reference = reference;
     state.budget = original_budget;
     Result::Companion component;
@@ -596,12 +619,16 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
   const auto exact_source_bytes = state.reference_interaction_source
                                       ? state.reference_interaction_source->retained_numeric_bytes()
                                       : 0;
+  const auto live_auxiliary_bytes =
+      dual_auxiliary
+          ? checked_add(posthf::source_capacity(auxiliary), posthf::source_capacity(corr_auxiliary))
+          : posthf::source_capacity(auxiliary);
   orbital_options.caller_bytes = checked_add(
       difference(external_bytes, recycle_bytes),
       checked_add(
           retained_df_source_bytes,
           checked_add(exact_source_bytes,
-                      checked_add(posthf::source_capacity(auxiliary),
+                      checked_add(live_auxiliary_bytes,
                                   checked_add(capacity({&correlation_gradient}), bytes(coords))))));
   if (result.method_result.mp2_component)
     orbital_options.caller_bytes = checked_add(
@@ -861,7 +888,7 @@ DFCCSDTResult run_df_ccsdt_native(
     DFCCSDTReferenceExperiment* reference_experiment, bool lambda_serial_scratch_reuse,
     std::optional<bool> ccsd_mixed_precision, bool lambda_mixed_precision,
     bool lambda_resident_krylov, double ccsd_mixed_switch_residual, DFCorrelationDemand demand,
-    core::CorrelationConvergence convergence) {
+    core::CorrelationConvergence convergence, const core::System* correlation_auxiliary) {
   if (demand.mp2 && with_triples) throw std::invalid_argument("DF-MP2 cannot request CC triples");
   if (reference_experiment && reference_experiment->reference)
     throw std::invalid_argument("clear the previous experiment reference before reuse");
@@ -897,7 +924,7 @@ DFCCSDTResult run_df_ccsdt_native(
         nullptr, fused_triples_scalar_response, admitted_triples_w, lambda_true_residual_interval,
         lambda_core_reuse, diagnostic, lambda_serial_scratch_reuse, ccsd_mixed_precision,
         lambda_mixed_precision, lambda_resident_krylov, ccsd_mixed_switch_residual, demand,
-        convergence);
+        convergence, correlation_auxiliary);
   };
   return df_retry::retry_retained_cache_once<MethodError>(
       recycling, had_retained_cache, GENERATIVEQC_STATUS_OUT_OF_MEMORY, attempt, finish);
@@ -905,7 +932,8 @@ DFCCSDTResult run_df_ccsdt_native(
 DFCCSDTResult run_df_correlation_group_native(
     runtime::ExecutionContext& execution, const core::System& system, const core::System& auxiliary,
     const generativeqc_method_descriptor& descriptor, bool forces, DFCorrelationDemand demand,
-    core::CorrelationConvergence convergence, core::DfPreconvergence preconvergence) {
+    core::CorrelationConvergence convergence, core::DfPreconvergence preconvergence,
+    const core::System* correlation_auxiliary) {
   // The execution request does not alter any CC/Lambda/response stopping gate.
   // Legacy callers retain their relaxed-only bounded FP32 auxiliary warmup.
   // Switch well before the selected physical residual threshold; only the
@@ -913,9 +941,11 @@ DFCCSDTResult run_df_correlation_group_native(
   // Strict mixed warmup costs a fresh FP64 iteration/history. Lambda's shared
   // transpose contractions amortize that work earlier than energy-only CCSD.
   // Small strict endpoints retain FP64; explicit Mixed remains an ablation.
+  const int active_electrons =
+      system.electron_count - 2 * static_cast<int>(descriptor.ccsd_frozen_core);
   const auto selection = df_retry::select_group_schedule(
-      forces, demand.mp2, molecule::ao_count(system), system.electron_count, preconvergence,
-      convergence, cc::SolverOptions{}.df_mixed_precision_switch_residual,
+      forces, demand.mp2, molecule::ao_count(system), active_electrons, preconvergence, convergence,
+      cc::SolverOptions{}.df_mixed_precision_switch_residual,
       [](std::size_t occupied, std::size_t virtuals) {
         return cc::default_df_ccsd_mixed_precision(occupied, virtuals);
       });
@@ -925,6 +955,6 @@ DFCCSDTResult run_df_correlation_group_native(
                              {}, selection.lambda_batch_limit, 0, {}, true, false, true, false,
                              true, {}, 30, true, nullptr, true, selection.mixed_ccsd,
                              selection.mixed_lambda, false, selection.mixed_switch_residual, demand,
-                             convergence);
+                             convergence, correlation_auxiliary);
 }
 }  // namespace generativeqc::methods::detail

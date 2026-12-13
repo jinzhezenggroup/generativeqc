@@ -216,9 +216,12 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
       if (!input.system || !input.method || group.basis_slot != slot || group.component_count < 2 ||
           group.component_count > 3)
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-      if (!api::valid_descriptor(input.method)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+      if (!api::valid_descriptor(input.method) ||
+          !methods::detail::valid_method_descriptor_layout(*input.method))
+        return GENERATIVEQC_STATUS_ABI_MISMATCH;
       if (input.method->method != group.components[0].method ||
           input.method->density_fitting_mode != group.density_fitting ||
+          input.method->ccsd_frozen_core != descriptor->groups[0].method->ccsd_frozen_core ||
           (descriptor->schedule->fitted && !input.method->density_fitting_auxiliary_basis) ||
           !api::valid_system_roles(*input.system, *input.method, context->state.executed_backend) ||
           !same_hamiltonian(reference, input.system->data))

@@ -35,7 +35,7 @@ from ._result_translation import (
     correlation_result_from_diagnostic,
 )
 from .basis import BasisSet
-from .calculator import Calculator
+from .calculator import Calculator, _validate_frozen_core
 from .ecp import resolve_ecp
 from .elements import checked_integer, electron_state
 from .initial_guess import decode_initial_guess_diagnostic
@@ -335,7 +335,16 @@ def _execute_native_cbs(
     started: float,
 ) -> CBSResult:
     """Run one admitted native transaction using the requested backend."""
+    from ._calculator_native import noble_gas_frozen_core_orbitals
+
     unrestricted = multiplicity != 1
+    frozen_count = getattr(workflow, "_frozen_core_count", 0)
+    frozen_auto = getattr(workflow, "_frozen_core_auto", False)
+    resolved_frozen_core = (
+        noble_gas_frozen_core_orbitals(geometry, basis_slots[0])
+        if frozen_auto
+        else int(frozen_count)
+    )
     calculators: list[Calculator] = []
     fitted_correction = None
     library: typing.Any = None
@@ -353,10 +362,30 @@ def _execute_native_cbs(
                 **options,
                 **_cbs_preconvergence_options(workflow, primary),
             }
+            if resolved_frozen_core > 0 and primary in (
+                "mp2",
+                "ump2",
+                "rccsd",
+                "rccsd(t)",
+                "ccsd(t)",
+                "df-rccsd(t)",
+                "df-ccsd(t)",
+                "uccsd",
+                "uccsd(t)",
+                "df-uccsd(t)",
+            ):
+                group_options["frozen_core"] = resolved_frozen_core
             auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
             if auxiliary_basis is not None:
                 group_options["density_fitting"] = group.density_fitting
                 group_options["auxiliary_basis"] = auxiliary_basis
+            correlation_auxiliary_basis = workflow._correlation_auxiliary_bases.get(
+                basis.identity
+            )
+            if correlation_auxiliary_basis is not None:
+                group_options["correlation_auxiliary_basis"] = (
+                    correlation_auxiliary_basis
+                )
             calculator = Calculator(
                 method=primary,
                 basis=basis,
@@ -398,7 +427,21 @@ def _execute_native_cbs(
                     calculator._auxiliary_basis,
                 )
                 auxiliaries.append(auxiliary)
-            method = calculator._method_descriptor(auxiliary, systems=(geometry,))
+            correlation_auxiliary = None
+            corr_aux_basis = getattr(calculator, "_correlation_auxiliary_basis", None)
+            if corr_aux_basis is not None:
+                correlation_auxiliary = calculator._create_native_system(
+                    context,
+                    geometry,
+                    charge,
+                    multiplicity,
+                    corr_aux_basis,
+                )
+                auxiliaries.append(correlation_auxiliary)
+            method_kwargs: dict[str, typing.Any] = {"systems": (geometry,)}
+            if correlation_auxiliary is not None:
+                method_kwargs["correlation_auxiliary_basis"] = correlation_auxiliary
+            method = calculator._method_descriptor(auxiliary, **method_kwargs)
             group_inputs.append((system, method))
         basis_identities = tuple(basis.identity for basis in basis_slots)
         native_result = native_cbs_execute(
@@ -615,7 +658,7 @@ def _execute_native_cbs(
             "hf_extrapolation": workflow.hf_extrapolation,
             "hf_exponent": workflow.hf_exponent,
             "correlation_exponent": workflow.correlation_exponent,
-            "frozen_core": 0,
+            "frozen_core": resolved_frozen_core,
             "ecp_core_electrons": tuple(
                 workflow.mp2_bases[0]
                 .basis.by_element[atom.atomic_number]
@@ -631,6 +674,16 @@ def _execute_native_cbs(
                 identity: basis.identity
                 for identity, basis in workflow._auxiliary_bases.items()
             },
+            **(
+                {
+                    "correlation_auxiliary_basis_identities": {
+                        identity: basis.identity
+                        for identity, basis in workflow._correlation_auxiliary_bases.items()
+                    }
+                }
+                if workflow._correlation_auxiliary_bases
+                else {}
+            ),
         },
         time.perf_counter() - started,
         tuple(execution_groups),
@@ -688,6 +741,8 @@ class CCSDTCBSCalculator:
         correction_basis: BasisSet | str | Path | None = None,
         auxiliary_bases: Sequence[BasisSet | str | Path] | None = None,
         correction_auxiliary_basis: BasisSet | str | Path | None = None,
+        correlation_auxiliary_bases: Sequence[BasisSet | str | Path] | None = None,
+        correction_correlation_auxiliary_basis: BasisSet | str | Path | None = None,
         hf_reference: str = "exact",
         device: str = "cpu",
         device_id: int = 0,
@@ -697,6 +752,7 @@ class CCSDTCBSCalculator:
         calculator_options: Mapping[str, typing.Any] | None = None,
         policy: PrecisionPolicy | str = "standard",
         preconvergence: str = "auto",
+        frozen_core: int | bool | str = 0,
     ) -> None:
         """Bind basis/cardinal snapshots and the shared correlation Hamiltonian.
 
@@ -745,6 +801,34 @@ class CCSDTCBSCalculator:
             raise ValueError("DF-CBS requires two explicit auxiliary bases")
         if correction_auxiliary_basis is not None and auxiliary_inputs is None:
             raise ValueError("correction_auxiliary_basis requires auxiliary_bases")
+        correlation_auxiliary_inputs = (
+            None
+            if correlation_auxiliary_bases is None
+            else tuple(correlation_auxiliary_bases)
+        )
+        if (
+            correlation_auxiliary_inputs is not None
+            and len(correlation_auxiliary_inputs) != 2
+        ):
+            raise ValueError(
+                "dual-aux DF-CBS requires two explicit correlation_auxiliary_bases"
+            )
+        if (
+            correction_correlation_auxiliary_basis is not None
+            and correlation_auxiliary_inputs is None
+        ):
+            raise ValueError(
+                "correction_correlation_auxiliary_basis requires correlation_auxiliary_bases"
+            )
+        if correlation_auxiliary_inputs is not None:
+            if auxiliary_inputs is None:
+                raise ValueError(
+                    "correlation_auxiliary_bases requires auxiliary_bases (JKFIT)"
+                )
+            if hf_reference != "df":
+                raise ValueError(
+                    "correlation_auxiliary_bases requires hf_reference='df'"
+                )
         if preconvergence == "mixed" and (not auxiliary_inputs or device != "cuda"):
             raise NotImplementedError("mixed CBS preconvergence requires CUDA DF bases")
         if hf_reference not in ("exact", "df"):
@@ -776,6 +860,7 @@ class CCSDTCBSCalculator:
             "ccsd_denominator_threshold",
             "ccsd_damping",
             "ccsd_level_shift",
+            "ccsd_frozen_core",
             "max_iterations",
             "energy_tolerance",
             "density_tolerance",
@@ -794,11 +879,19 @@ class CCSDTCBSCalculator:
                 "CBS native execution does not accept an external ResourceBudget; "
                 "use correlation_memory_budget_bytes for per-group correlation storage"
             )
+        ccsd_frozen_core = _validate_frozen_core(options.pop("ccsd_frozen_core", 0))
         self.device = device
         self.device_id = device_id
         self.correlation_exponent = float(correlation_exponent)
         self.hf_extrapolation = hf_extrapolation
         self.hf_exponent = float(hf_exponent)
+        from ._calculator_native import normalize_frozen_core_option
+
+        self._frozen_core_count, self._frozen_core_auto = normalize_frozen_core_option(
+            None if frozen_core == 0 and ccsd_frozen_core != 0 else frozen_core,
+            ccsd_frozen_core,
+        )
+        self._frozen_core = self._frozen_core_count
         self._options = options
         self._lock = threading.Lock()
         policy_library = _native.load_library(device="cpu", device_id=0)
@@ -849,6 +942,33 @@ class CCSDTCBSCalculator:
                 raise ValueError(
                     "a distinct DF correction basis requires correction_auxiliary_basis"
                 )
+        correlation_auxiliaries = {}
+        if correlation_auxiliary_inputs is not None:
+            fitted_corr = tuple(
+                _basis_snapshot(basis, library=policy_library)
+                for basis in correlation_auxiliary_inputs
+            )
+            correlation_auxiliaries = {
+                low.basis.identity: fitted_corr[0],
+                high.basis.identity: fitted_corr[1],
+            }
+            if correction_correlation_auxiliary_basis is not None:
+                corr_small_aux = _basis_snapshot(
+                    correction_correlation_auxiliary_basis, library=policy_library
+                )
+                if (
+                    small.identity in correlation_auxiliaries
+                    and correlation_auxiliaries[small.identity].identity
+                    != corr_small_aux.identity
+                ):
+                    raise ValueError(
+                        "equal CBS orbital bases must share their correlation auxiliary basis"
+                    )
+                correlation_auxiliaries[small.identity] = corr_small_aux
+            if small.identity not in correlation_auxiliaries:
+                raise ValueError(
+                    "a distinct dual-aux DF correction basis requires correction_correlation_auxiliary_basis"
+                )
         if preconvergence == "mixed" and (not auxiliaries or device != "cuda"):
             raise NotImplementedError("mixed CBS preconvergence requires CUDA DF bases")
         if hf_reference == "df" and not auxiliaries:
@@ -856,6 +976,7 @@ class CCSDTCBSCalculator:
         self.mp2_bases = bases
         self.correction_basis = small
         self._auxiliary_bases = MappingProxyType(auxiliaries)
+        self._correlation_auxiliary_bases = MappingProxyType(correlation_auxiliaries)
         self._plan = native_cbs_plan(
             policy_library,
             low.cardinal,

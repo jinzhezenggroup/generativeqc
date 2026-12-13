@@ -206,3 +206,82 @@ Final disposition distinguishes:
 target is certified. A small SCF residual cannot stand in for observable error
 evidence. See the [architecture decision](../../.agents/notes/implemented/architecture/2026-09-22-progressive-hf-target-boundary.md)
 for the rationale and adapter boundary.
+
+## Bounded adaptive stage/source selection
+
+For workflows that evaluate an ordered candidate source schedule (zero to four
+coarse-to-fine HF bases) before the exact target, GenerativeQC exposes
+`AdaptiveHFPolicy`, `AdaptiveHFPlan`, `make_adaptive_hf_plan`, and
+`run_adaptive_progressive_hf`, backed by the single-call native transaction
+`generativeqc_progressive_hf_execute_adaptive_v1`:
+
+```python
+from generativeqc import (
+    AdaptiveHFPolicy,
+    Calculator,
+    ObservableTarget,
+    ProgressiveBudget,
+    TargetAccuracy,
+    TargetProblem,
+    make_adaptive_hf_plan,
+    run_adaptive_progressive_hf,
+)
+
+atoms = (("O", (0.0, 0.0, 0.0)), ("H", (0.0, 1.43, 1.11)), ("H", (0.0, -1.43, 1.11)))
+accuracy = TargetAccuracy(
+    (ObservableTarget("energy", "absolute", "Eh", absolute=1e-8),)
+)
+coarse = Calculator(basis="sto-3g", density_fitting="cpu", max_iterations=25, energy_tolerance=1e-7, density_tolerance=1e-6)
+medium = Calculator(basis="def2-svp", density_fitting="cpu", max_iterations=30, energy_tolerance=1e-8, density_tolerance=1e-7)
+target = Calculator(
+    basis="def2-tzvp",
+    density_fitting="cpu",
+    max_iterations=100,
+    energy_tolerance=1e-12,
+    density_tolerance=1e-10,
+    target_accuracy=accuracy,
+)
+
+problem = TargetProblem.from_calculator(target, atoms, physical_residual_tolerance=1e-8)
+plan = make_adaptive_hf_plan(
+    problem,
+    [coarse, medium],
+    target,
+    atoms,
+    budget=ProgressiveBudget(maximum_stages=5, maximum_verification_host_bytes=4 << 30),
+    policy=AdaptiveHFPolicy(),
+)
+run = run_adaptive_progressive_hf(plan, [coarse, medium], target, atoms)
+print(run.decision, run.reason, run.selected_source_index, run.verification.target_established)
+```
+
+Before running any source SCF, the native controller evaluates:
+
+- **Tiny-target and cost-ratio admission:** skips staging cleanly
+  (`decision="target_only"`) when the target AO count is below
+  `minimum_target_ao` or no candidate source meets
+  `maximum_source_cost_fraction` (using explicit `estimated_cost_units` when
+  provided or operator-scaling proxies $N_{\mathrm{ao}}^2 N_{\mathrm{aux}}$ for
+  DF and $N_{\mathrm{ao}}^4$ for Direct HF).
+- **Measured overlap and estimator conditioning:** computes the AO overlap
+  metric condition number $\kappa(S) = \lambda_{\max}/\lambda_{\min}$ on CPU
+  under the projection host budget and validates any non-observed
+  `ErrorEvidence.condition_estimate` against `maximum_condition_estimate`. Poor
+  conditioning fails closed to strict cold target execution
+  (`decision="fallback_target_only"`).
+- **Budget headroom:** preserves `reserved_target_iterations` (plus audit Fock
+  build when enabled) against `maximum_total_iterations`,
+  `maximum_total_fock_builds`, and `maximum_estimated_cost_units`.
+- **Hysteretic stop vs. promote:** across multi-stage candidate lists, an
+  inactive controller promotes from stage $k$ to $k+1$ only when the normalized
+  error or measured target-projection residual ratio exceeds `enter_ratio`
+  ($> 1$), and an active promotion continues until the ratio drops to or below
+  `release_ratio` ($< 1$).
+
+At most two prepared HF fleets are live simultaneously, every prepared owner is
+destroyed before the independent fixed-density physical residual audit runs, and
+all executed source work (including failed or rejected stages) remains recorded
+in `executions`, `diagnostics["sources"]`, and `verification.total_fock_builds`.
+Staging never relaxes final target convergence or verification. See the
+[adaptive progressive HF architecture note](../../.agents/notes/implemented/architecture/2026-12-12-adaptive-progressive-hf-controller.md)
+for design rationale and held-out CPU endpoint evidence.

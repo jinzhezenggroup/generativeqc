@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "generativeqc/generativeqc.hpp"
+#include "scf/progressive_adaptive.hpp"
 #include "scf/progressive_hf.hpp"
 
 extern "C" generativeqc_status generativeqc_progressive_hf_run_v1(
@@ -481,6 +482,364 @@ void test_execute_v1_end_to_end_and_transactional_guards() {
             "exhausted audit modified overlap buffer");
   }
 }
+
+void test_adaptive_helpers_unit() {
+  namespace adaptive = generativeqc::scf::adaptive;
+  adaptive::Controls ctrl{};
+  require(adaptive::valid_controls(ctrl), "default adaptive controls were rejected");
+
+  {
+    auto bad = ctrl;
+    bad.enter_ratio = 1.0;
+    require(!adaptive::valid_controls(bad), "enter_ratio == 1.0 was accepted");
+    bad = ctrl;
+    bad.release_ratio = 1.0;
+    require(!adaptive::valid_controls(bad), "release_ratio == 1.0 was accepted");
+    bad = ctrl;
+    bad.maximum_overlap_condition = 1.0;
+    require(!adaptive::valid_controls(bad), "maximum_overlap_condition == 1.0 was accepted");
+    bad = ctrl;
+    bad.reserved_target_iterations = bad.maximum_total_iterations + 1u;
+    require(!adaptive::valid_controls(bad), "reserved > total iterations was accepted");
+  }
+
+  // Hysteresis enter/release semantics matching RefinementGuard.
+  const auto inactive_below = adaptive::evaluate_hysteresis(1.1, false, ctrl);
+  require(!inactive_below.promote && !inactive_below.next_active,
+          "inactive hysteresis promoted below enter_ratio");
+  const auto inactive_above = adaptive::evaluate_hysteresis(1.3, false, ctrl);
+  require(inactive_above.promote && inactive_above.next_active,
+          "inactive hysteresis did not promote above enter_ratio");
+  const auto active_band = adaptive::evaluate_hysteresis(0.95, true, ctrl);
+  require(active_band.promote && active_band.next_active,
+          "active hysteresis released inside hysteresis band");
+  const auto active_below = adaptive::evaluate_hysteresis(0.8, true, ctrl);
+  require(!active_below.promote && !active_below.next_active,
+          "active hysteresis did not release at release_ratio");
+
+  // Estimator conditioning check.
+  adaptive::SourceEvidence ev{};
+  ev.error_present = true;
+  ev.evidence_observed = false;
+  ev.condition_present = false;
+  require(!adaptive::check_estimator_conditioning(ev, ctrl).usable,
+          "estimated evidence without condition was accepted");
+  ev.condition_present = true;
+  ev.estimator_condition = 10.1;
+  require(!adaptive::check_estimator_conditioning(ev, ctrl).usable,
+          "over-limit estimator condition was accepted");
+  ev.estimator_condition = 10.0;
+  require(adaptive::check_estimator_conditioning(ev, ctrl).usable,
+          "within-limit estimator condition was rejected");
+  ev.evidence_observed = true;
+  ev.condition_present = false;
+  require(adaptive::check_estimator_conditioning(ev, ctrl).usable,
+          "observed evidence unnecessarily required condition estimate");
+
+  // Budget check with reserved target headroom and cost budget.
+  adaptive::BudgetUsage usage{};
+  usage.iterations = 15;
+  usage.fock_builds = 17;
+  ctrl.maximum_total_iterations = 40;
+  ctrl.reserved_target_iterations = 10;
+  require(adaptive::check_source_budget(usage, 15, ev, ctrl, true).admitted,
+          "exact iteration budget boundary was rejected");
+  require(!adaptive::check_source_budget(usage, 16, ev, ctrl, true).admitted,
+          "over-budget iteration request was accepted");
+  ctrl.fock_budget_present = true;
+  ctrl.maximum_total_fock_builds = 28;
+  require(!adaptive::check_source_budget(usage, 10, ev, ctrl, true).admitted,
+          "over-budget Fock request was accepted");
+  ctrl.maximum_total_fock_builds = 29;
+  require(adaptive::check_source_budget(usage, 10, ev, ctrl, true).admitted,
+          "within-budget Fock request was rejected");
+}
+
+void test_execute_adaptive_v1_end_to_end() {
+  generativeqc_context_descriptor ctx_desc{};
+  ctx_desc.struct_size = sizeof(ctx_desc);
+  ctx_desc.abi_version = GENERATIVEQC_ABI_VERSION;
+  ctx_desc.backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  generativeqc::Context meta_context(ctx_desc);
+
+  const std::array<generativeqc_atom, 2> h2_atoms{{{1, 0.0, 0.0, -0.7}, {1, 0.1, 0.0, 0.7}}};
+  const std::array<double, 6> h2_coords{0.0, 0.0, -0.7, 0.1, 0.0, 0.7};
+  const std::array<generativeqc_atom, 3> h2o_atoms{
+      {{8, 0.0, 0.0, 0.0}, {1, 0.0, 1.43, 1.11}, {1, 0.0, -1.43, 1.11}}};
+  const std::array<double, 9> h2o_coords{0.0, 0.0, 0.0, 0.0, 1.43, 1.11, 0.0, -1.43, 1.11};
+
+  auto make_system = [&](const generativeqc_atom* atoms, std::size_t count, const char* basis,
+                         int charge, int mult) {
+    generativeqc_system_descriptor desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = GENERATIVEQC_ABI_VERSION;
+    desc.atoms = atoms;
+    desc.atom_count = static_cast<std::uint32_t>(count);
+    desc.charge = charge;
+    desc.multiplicity = mult;
+    desc.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
+    generativeqc_system* raw = nullptr;
+    require(generativeqc_system_create_bundled(meta_context.get(), &desc, basis, nullptr, &raw) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "bundled system creation failed");
+    return std::unique_ptr<generativeqc_system, decltype(&generativeqc_system_destroy)>(
+        raw, generativeqc_system_destroy);
+  };
+
+  auto make_method = [](generativeqc_method method, bool fitted, int max_iter, double etol,
+                        double dtol) {
+    generativeqc_method_descriptor desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = GENERATIVEQC_ABI_VERSION;
+    desc.method = method;
+    desc.max_iterations = max_iter;
+    desc.energy_tolerance = etol;
+    desc.density_tolerance = dtol;
+    desc.diis_history = 8;
+    desc.screening_tolerance = 1e-14;
+    desc.density_fitting_mode =
+        fitted ? GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE : GENERATIVEQC_DENSITY_FITTING_NONE;
+    desc.density_fitting_relative_threshold = 1e-10;
+    desc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+    return desc;
+  };
+
+  auto default_controls = []() {
+    generativeqc_progressive_hf_adaptive_controls_v1 c{};
+    c.struct_size = sizeof(c);
+    c.abi_version = GENERATIVEQC_ABI_VERSION;
+    c.minimum_target_ao = 16u;
+    c.maximum_total_iterations = 200u;
+    c.reserved_target_iterations = 10u;
+    c.maximum_source_cost_fraction = 0.35;
+    c.maximum_overlap_condition = 1.0e6;
+    c.maximum_condition_estimate = 10.0;
+    c.enter_ratio = 1.2;
+    c.release_ratio = 0.8;
+    c.promotion_residual_target = 0.08;
+    return c;
+  };
+
+  // 1. Transactional validation: invalid args & ABI mismatch must not modify output.
+  {
+    generativeqc_progressive_hf_adaptive_result_v1 out{};
+    out.struct_size = sizeof(out);
+    out.abi_version = GENERATIVEQC_ABI_VERSION;
+    out.decision = 99u;
+    std::array<unsigned char, sizeof(out)> before{};
+    std::memcpy(before.data(), &out, sizeof(out));
+    require(generativeqc_progressive_hf_execute_adaptive_v1(nullptr, &out) ==
+                GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "null adaptive request was accepted");
+    require(std::memcmp(before.data(), &out, sizeof(out)) == 0,
+            "null adaptive request mutated output");
+
+    generativeqc_progressive_hf_adaptive_request_v1 bad_count{};
+    bad_count.struct_size = sizeof(bad_count);
+    bad_count.abi_version = GENERATIVEQC_ABI_VERSION;
+    bad_count.source_count = GENERATIVEQC_PROGRESSIVE_ADAPTIVE_MAX_SOURCES + 1u;
+    require(generativeqc_progressive_hf_execute_adaptive_v1(&bad_count, &out) ==
+                GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "excessive adaptive source_count was accepted");
+    require(std::memcmp(before.data(), &out, sizeof(out)) == 0,
+            "excessive source_count mutated output");
+  }
+
+  // 2. Tiny target skip (H2 def2-svp nao=10 < 16) vs single-source staging (minimum_target_ao=0).
+  {
+    auto src_sys = make_system(h2_atoms.data(), h2_atoms.size(), "sto-3g", 0, 1);
+    auto tgt_sys = make_system(h2_atoms.data(), h2_atoms.size(), "def2-svp", 0, 1);
+    auto src_method = make_method(GENERATIVEQC_METHOD_RHF, false, 20, 1e-7, 1e-6);
+    auto tgt_method = make_method(GENERATIVEQC_METHOD_RHF, false, 100, 1e-12, 1e-10);
+    generativeqc_hf_fleet_projection_controls_v1 proj_ctrl{
+        sizeof(proj_ctrl), GENERATIVEQC_ABI_VERSION, 0u, 0u, 1024u, 256u << 20, 1e-10, 1e-8, 1.0};
+    generativeqc_hf_physical_audit_controls_v1 audit_ctrl{
+        sizeof(audit_ctrl), GENERATIVEQC_ABI_VERSION, 0u, 0u, 8u, 0u, 256u << 20, 1e-14, 1e-10};
+
+    generativeqc_progressive_hf_source_spec_v1 src_spec{};
+    src_spec.struct_size = sizeof(src_spec);
+    src_spec.abi_version = GENERATIVEQC_ABI_VERSION;
+    src_spec.context = &ctx_desc;
+    src_spec.system = src_sys.get();
+    src_spec.method = &src_method;
+
+    auto ctrl = default_controls();
+    std::vector<double> forces(6, 0.0), density(100, 0.0), overlap(100, 0.0);
+    generativeqc_progressive_hf_adaptive_request_v1 req{};
+    req.struct_size = sizeof(req);
+    req.abi_version = GENERATIVEQC_ABI_VERSION;
+    req.flags = GENERATIVEQC_PROGRESSIVE_HF_COMPUTE_TARGET_FORCES |
+                GENERATIVEQC_PROGRESSIVE_HF_RUN_PHYSICAL_AUDIT;
+    req.source_count = 1u;
+    req.sources = &src_spec;
+    req.adaptive_controls = &ctrl;
+    req.target_context = &ctx_desc;
+    req.target_system = tgt_sys.get();
+    req.target_method = &tgt_method;
+    req.target_coordinates = h2_coords.data();
+    req.target_coordinate_count = h2_coords.size();
+    req.projection_controls = &proj_ctrl;
+    req.audit_controls = &audit_ctrl;
+    req.target_forces = forces.data();
+    req.target_force_capacity = forces.size();
+    req.target_density = density.data();
+    req.target_density_capacity = density.size();
+    req.audit_overlap = overlap.data();
+    req.audit_overlap_capacity = overlap.size();
+
+    generativeqc_progressive_hf_adaptive_result_v1 res_tiny{};
+    res_tiny.struct_size = sizeof(res_tiny);
+    res_tiny.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_progressive_hf_execute_adaptive_v1(&req, &res_tiny) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "tiny-target adaptive run failed");
+    require(res_tiny.decision == GENERATIVEQC_PROGRESSIVE_ADAPTIVE_TARGET_ONLY &&
+                res_tiny.reason_code == GENERATIVEQC_PROGRESSIVE_REASON_TINY_TARGET &&
+                res_tiny.executed_source_count == 0u && res_tiny.selected_source_index == -1 &&
+                res_tiny.target.warm_start_used == 0u &&
+                res_tiny.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_SUCCEEDED &&
+                res_tiny.audit_maximum_commutator < 1e-10,
+            "tiny-target adaptive run did not skip cleanly to verified target-only");
+
+    // Disable tiny-target skip -> single source runs and matches cold energy to <1e-10 Ha.
+    ctrl.minimum_target_ao = 0u;
+    generativeqc_progressive_hf_adaptive_result_v1 res_single{};
+    res_single.struct_size = sizeof(res_single);
+    res_single.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_progressive_hf_execute_adaptive_v1(&req, &res_single) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "single-source adaptive run failed");
+    require(res_single.decision == GENERATIVEQC_PROGRESSIVE_ADAPTIVE_SINGLE_SOURCE &&
+                res_single.executed_source_count == 1u && res_single.selected_source_index == 0 &&
+                res_single.target.warm_start_used == 1u &&
+                res_single.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_SUCCEEDED &&
+                std::abs(res_single.target.energy - res_tiny.target.energy) < 1e-10 &&
+                res_single.total_fock_builds ==
+                    res_single.sources[0].stage.fock_builds + res_single.target.fock_builds + 1u,
+            "single-source adaptive run did not match verified cold target");
+
+    // Conditioning refusal -> strict cold fallback.
+    ctrl.maximum_overlap_condition = 10.0;
+    generativeqc_progressive_hf_adaptive_result_v1 res_cond{};
+    res_cond.struct_size = sizeof(res_cond);
+    res_cond.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_progressive_hf_execute_adaptive_v1(&req, &res_cond) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "conditioning-refusal adaptive run failed");
+    require(res_cond.decision == GENERATIVEQC_PROGRESSIVE_ADAPTIVE_FALLBACK_TARGET_ONLY &&
+                res_cond.reason_code == GENERATIVEQC_PROGRESSIVE_REASON_OVERLAP_CONDITIONING &&
+                res_cond.executed_source_count == 0u && res_cond.selected_source_index == -1 &&
+                res_cond.target_overlap_condition_number > 10.0 &&
+                res_cond.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_SUCCEEDED &&
+                std::abs(res_cond.target.energy - res_tiny.target.energy) < 1e-10,
+            "overlap conditioning refusal did not fall back to verified target-only");
+
+    // Runtime projection rejection (impossible maximum_residual) -> strict cold fallback.
+    ctrl.maximum_overlap_condition = 1.0e6;
+    proj_ctrl.maximum_residual = 1.0e-6;
+    generativeqc_progressive_hf_adaptive_result_v1 res_rej{};
+    res_rej.struct_size = sizeof(res_rej);
+    res_rej.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_progressive_hf_execute_adaptive_v1(&req, &res_rej) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "projection-rejection adaptive run failed");
+    require(res_rej.decision == GENERATIVEQC_PROGRESSIVE_ADAPTIVE_FALLBACK_TARGET_ONLY &&
+                res_rej.reason_code == GENERATIVEQC_PROGRESSIVE_REASON_PROJECTION_REJECTED &&
+                res_rej.executed_source_count == 1u && res_rej.selected_source_index == -1 &&
+                res_rej.target.warm_start_used == 0u &&
+                res_rej.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_SUCCEEDED &&
+                std::abs(res_rej.target.energy - res_tiny.target.energy) < 1e-10,
+            "projection rejection did not fall back cleanly to cold target");
+  }
+
+  // 3. Multi-source hysteresis stop vs promote on H2O DF-RHF.
+  {
+    auto s0_sys = make_system(h2o_atoms.data(), h2o_atoms.size(), "sto-3g", 0, 1);
+    auto s1_sys = make_system(h2o_atoms.data(), h2o_atoms.size(), "6-31g", 0, 1);
+    auto tgt_sys = make_system(h2o_atoms.data(), h2o_atoms.size(), "def2-svp", 0, 1);
+    auto s0_method = make_method(GENERATIVEQC_METHOD_RHF, true, 25, 1e-7, 1e-6);
+    auto s1_method = make_method(GENERATIVEQC_METHOD_RHF, true, 30, 1e-8, 1e-7);
+    auto tgt_method = make_method(GENERATIVEQC_METHOD_RHF, true, 100, 1e-12, 1e-10);
+    generativeqc_hf_fleet_projection_controls_v1 proj_ctrl{
+        sizeof(proj_ctrl), GENERATIVEQC_ABI_VERSION, 0u, 0u, 1024u, 256u << 20, 1e-10, 1e-8, 1.0};
+    generativeqc_hf_physical_audit_controls_v1 audit_ctrl{
+        sizeof(audit_ctrl), GENERATIVEQC_ABI_VERSION, 0u, 1u, 8u, 0u, 256u << 20, 1e-14, 1e-10};
+
+    std::array<generativeqc_progressive_hf_source_spec_v1, 2> specs{};
+    for (auto& spec : specs) {
+      spec.struct_size = sizeof(spec);
+      spec.abi_version = GENERATIVEQC_ABI_VERSION;
+      spec.context = &ctx_desc;
+    }
+    specs[0].system = s0_sys.get();
+    specs[0].method = &s0_method;
+    specs[1].system = s1_sys.get();
+    specs[1].method = &s1_method;
+
+    // Put explicit error evidence inside the hysteresis band (ratio = 1.0 in (0.8, 1.2]):
+    // start_active=false must STOP at source 0; start_active=true must PROMOTE to source 1!
+    specs[0].flags = GENERATIVEQC_PROGRESSIVE_SOURCE_ERROR_PRESENT |
+                     GENERATIVEQC_PROGRESSIVE_SOURCE_EVIDENCE_OBSERVED;
+    specs[0].error_estimate = 1.0e-5;
+    specs[0].error_allowance = 1.0e-5;
+
+    auto ctrl = default_controls();
+    ctrl.maximum_source_cost_fraction = 0.5;
+    const std::size_t nao = 25u;
+    std::vector<double> density(nao * nao, 0.0), overlap(nao * nao, 0.0);
+
+    generativeqc_progressive_hf_adaptive_request_v1 req{};
+    req.struct_size = sizeof(req);
+    req.abi_version = GENERATIVEQC_ABI_VERSION;
+    req.flags = GENERATIVEQC_PROGRESSIVE_HF_RUN_PHYSICAL_AUDIT;
+    req.source_count = 2u;
+    req.sources = specs.data();
+    req.adaptive_controls = &ctrl;
+    req.target_context = &ctx_desc;
+    req.target_system = tgt_sys.get();
+    req.target_method = &tgt_method;
+    req.target_coordinates = h2o_coords.data();
+    req.target_coordinate_count = h2o_coords.size();
+    req.projection_controls = &proj_ctrl;
+    req.audit_controls = &audit_ctrl;
+    req.target_density = density.data();
+    req.target_density_capacity = density.size();
+    req.audit_overlap = overlap.data();
+    req.audit_overlap_capacity = overlap.size();
+
+    generativeqc_progressive_hf_adaptive_result_v1 res_stop{};
+    res_stop.struct_size = sizeof(res_stop);
+    res_stop.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_progressive_hf_execute_adaptive_v1(&req, &res_stop) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "hysteresis-stop adaptive run failed");
+    require(res_stop.decision == GENERATIVEQC_PROGRESSIVE_ADAPTIVE_SINGLE_SOURCE &&
+                res_stop.reason_code == GENERATIVEQC_PROGRESSIVE_REASON_STOPPED_WITHIN_HYSTERESIS &&
+                res_stop.executed_source_count == 1u && res_stop.selected_source_index == 0 &&
+                res_stop.sources[1].disposition ==
+                    GENERATIVEQC_PROGRESSIVE_SOURCE_SKIPPED_STOPPED_EARLIER &&
+                res_stop.hysteresis_active_final == 0u &&
+                res_stop.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_SUCCEEDED,
+            "inactive hysteresis band did not stop at source 0");
+
+    ctrl.flags = GENERATIVEQC_PROGRESSIVE_ADAPTIVE_START_ACTIVE;
+    generativeqc_progressive_hf_adaptive_result_v1 res_promote{};
+    res_promote.struct_size = sizeof(res_promote);
+    res_promote.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_progressive_hf_execute_adaptive_v1(&req, &res_promote) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "hysteresis-promote adaptive run failed");
+    require(res_promote.decision == GENERATIVEQC_PROGRESSIVE_ADAPTIVE_PROMOTED_SOURCE &&
+                res_promote.executed_source_count == 2u && res_promote.selected_source_index == 1 &&
+                res_promote.sources[0].disposition ==
+                    GENERATIVEQC_PROGRESSIVE_SOURCE_EXECUTED_PROMOTED &&
+                res_promote.sources[1].disposition ==
+                    GENERATIVEQC_PROGRESSIVE_SOURCE_EXECUTED_SEEDED_TARGET &&
+                res_promote.audit_status == GENERATIVEQC_PROGRESSIVE_AUDIT_SUCCEEDED &&
+                std::abs(res_promote.target.energy - res_stop.target.energy) < 1e-10,
+            "active hysteresis band did not promote through source 1 to matching target");
+  }
+}
 }  // namespace
 
 int main() {
@@ -494,6 +853,8 @@ int main() {
     test_failed_execution_rolls_back_each_adopted_handle_once();
     test_shared_context_is_destroyed_once_after_both_batches();
     test_execute_v1_end_to_end_and_transactional_guards();
+    test_adaptive_helpers_unit();
+    test_execute_adaptive_v1_end_to_end();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

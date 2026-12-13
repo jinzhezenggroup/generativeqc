@@ -885,8 +885,9 @@ endpoint, change the target model, or expand its execution support.
 (python-progressive-values)=
 ## Progressive HF execution
 
-`make_deterministic_hf_plan` binds source/target model, convergence, arithmetic,
-resource budget and transfer policy. `run_progressive_hf` and
+`make_deterministic_hf_plan` and `make_adaptive_hf_plan` bind source/target
+model, convergence, arithmetic, resource budget, adaptive thresholds and
+transfer policy. `run_progressive_hf`, `run_adaptive_progressive_hf` and
 `projected_singlepoint` use the ordinary Bohr-coordinate atom/charge/multiplicity
 contract and finish with the target calculator. Returned energies/forces use
 Hartree and Hartree/Bohr. Stage/transfer diagnostics include complete setup,
@@ -904,7 +905,11 @@ a successful coarse source for the requested final target model/arithmetic.
 `projected_singlepoint` executes the target with `strict=True`: a failed target
 item raises rather than returning a result. `run_progressive_hf` executes the
 target with `strict=False`: an item-level failure is returned in `target`, with
-unsuccessful final verification and `target_density=None`. Its verification
+unsuccessful final verification and `target_density=None`.
+`run_adaptive_progressive_hf` uses the same non-strict item-result contract
+while adaptively skipping, stopping early, or falling back to strict cold target
+execution when conditioning, budget, source convergence, or projection admission
+fails. Its verification
 status can be `unmet` or `budget_exhausted` as indicated by the recorded reasons.
 Whole-call preparation,
 allocation or execution exceptions still propagate in both APIs; a returned
@@ -934,7 +939,12 @@ projection policy and without external `ResourceBudget` leases, both
 `run_progressive_hf` and `projected_singlepoint` execute end-to-end inside a
 single synchronous native transaction (`generativeqc_progressive_hf_execute_v1`),
 reporting `diagnostics["execution_owner"]` as `native-v3-cpu` or
-`native-v3-cuda` with zero Python stage callbacks. Source and target contexts
+`native-v3-cuda` with zero Python stage callbacks. `run_adaptive_progressive_hf`
+executes exclusively inside the native bounded adaptive transaction
+(`generativeqc_progressive_hf_execute_adaptive_v1`), reporting
+`diagnostics["execution_owner"]` as `native-adaptive-v1-cpu` or
+`native-adaptive-v1-cuda` with zero Python stage callbacks and at most two
+prepared HF owners live simultaneously. Source and target contexts
 and prepared batches are owned by C++ RAII guards and destroyed in reverse
 order (target batch/context, then source batch/context) strictly before the
 independent fixed-density physical residual audit executes. Custom/duck-typed

@@ -625,6 +625,69 @@ GENERATIVEQC_API generativeqc_status
 generativeqc_response_block_solve_v1(const generativeqc_response_block_descriptor_v1* descriptor,
                                      generativeqc_response_block_summary_v1* summary);
 
+/* Seeger-Pople / Davidson orbital-Hessian stability analysis over a real symmetric operator. */
+
+#define GENERATIVEQC_ORBITAL_STABILITY_CERTIFIED_STABLE 1
+#define GENERATIVEQC_ORBITAL_STABILITY_UNSTABLE 2
+#define GENERATIVEQC_ORBITAL_STABILITY_INCONCLUSIVE_SUBSPACE_LIMIT 3
+
+#define GENERATIVEQC_ORBITAL_STABILITY_EXPLICIT_ZERO_COUNTS 1u
+
+/** Controls for native Davidson orbital-Hessian stability analysis.
+ * Initialize struct_size and abi_version. Zero count fields select the native
+ * defaults unless GENERATIVEQC_ORBITAL_STABILITY_EXPLICIT_ZERO_COUNTS is set
+ * (in which case complete_space_limit, dense_seed_count,
+ * complement_probe_iterations, and max_davidson_iterations are honored verbatim).
+ */
+typedef struct generativeqc_orbital_stability_options_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t flags;
+  uint32_t reserved;
+  uint64_t max_subspace_directions;
+  uint64_t complete_space_limit;
+  uint64_t unit_seed_count;
+  uint64_t dense_seed_count;
+  uint64_t complement_probe_iterations;
+  uint64_t tracked_roots;
+  uint64_t max_davidson_iterations;
+  double instability_threshold;
+  double davidson_residual_tolerance;
+} generativeqc_orbital_stability_options_v1;
+
+/** Caller-owned output record for native Davidson orbital-Hessian stability analysis. */
+typedef struct generativeqc_orbital_stability_result_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t status;
+  int32_t full_space_certified;
+  double lowest_eigenvalue;
+  double residual_norm;
+  uint64_t total_rotation_dim;
+  uint64_t searched_subspace_dim;
+  uint64_t hessian_actions;
+} generativeqc_orbital_stability_result_v1;
+
+/** @native-contract generativeqc_orbital_stability_davidson_v1
+ * @behavior Run the native Seeger-Pople / preconditioned block-Davidson orbital
+ * stability solver (with exact full-space diagonalization up to complete_space_limit
+ * and orthogonal-complement confirmation probing) over a caller-supplied real symmetric
+ * orbital Hessian matrix-vector product.
+ * @inputs dimension, finite FP64 diagonal[dimension], callback action (when dimension > 0),
+ * optional current-ABI options (NULL uses native defaults), initialized current-ABI result,
+ * and optional lowest_eigenvector[dimension] buffer.
+ * @outputs Writes result (and lowest_eigenvector if non-NULL and available) on SUCCESS only.
+ * @errors ABI_MISMATCH for bad headers; INVALID_ARGUMENT for invalid pointers/options/nonfinite
+ * diagonal; callback statuses propagate; allocation failures return OUT_OF_MEMORY.
+ * @lifetime Borrows diagonal, options, callback, and eigenvector buffers synchronously.
+ * @execution Synchronous CPU eigensolver; caller owns physical operator and state leases.
+ * @units Eigenvalues, diagonal, and tolerances share the caller's orbital-Hessian units (Hartree).
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_orbital_stability_davidson_v1(
+    uint64_t dimension, const double* diagonal, generativeqc_response_action_v1 action,
+    void* user_data, const generativeqc_orbital_stability_options_v1* options,
+    generativeqc_orbital_stability_result_v1* result, double* lowest_eigenvector);
+
 /** Query whether a method is currently executable. */
 /** @native-contract generativeqc_method_available
  * @behavior Query the method registry availability bit, without preparing a calculation.

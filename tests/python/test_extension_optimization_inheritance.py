@@ -356,11 +356,19 @@ def test_changed_hybrid_recipe_takes_distinct_qualified_route_not_pbe0_alias() -
     assert stationary_aot_profile_for_plan(1, "unpolarized", pbe0_plan) is not None
     assert stationary_aot_profile_for_plan(1, "unpolarized", pbe50_plan) is None
 
-    # Custom-composed PBE0 must not be misclassified as semilocal PBE for CPU Auto ECP.
+    # Orthogonal strict-FP64 CPU Auto DF-ECP admits custom-composed full-range
+    # PBE0 with an explicit ECP-free auxiliary basis, while omitted auxiliary
+    # remains fail-closed.
     custom_pbe0_auto = Calculator(
         method=_compose_pbe0("unpolarized"),
         basis="sto-3g",
         auxiliary_basis="def2-svp",
+        density_fitting="auto",
+        device="cpu",
+    )
+    custom_pbe0_auto_no_aux = Calculator(
+        method=_compose_pbe0("unpolarized"),
+        basis="sto-3g",
         density_fitting="auto",
         device="cpu",
     )
@@ -371,7 +379,8 @@ def test_changed_hybrid_recipe_takes_distinct_qualified_route_not_pbe0_alias() -
         density_fitting="auto",
         device="cpu",
     )
-    assert custom_pbe0_auto._supports_fitted_ecp_basis() is False
+    assert custom_pbe0_auto._supports_fitted_ecp_basis() is True
+    assert custom_pbe0_auto_no_aux._supports_fitted_ecp_basis() is False
     assert custom_pbe_auto._supports_fitted_ecp_basis() is True
 
     # Real SCF executes PBE50 via the shared native hybrid engine with distinct physics.

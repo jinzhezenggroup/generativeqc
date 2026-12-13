@@ -50,7 +50,7 @@ def test_native_semilocal_execution_traits_are_manifest_owned() -> None:
     assert by_name["LDA"]["requires_gradient"] is False
     assert by_name["PBE"]["stationary_kernel"] == "pbe"
     assert by_name["R2SCAN"]["requires_tau"] is True
-    assert by_name["R2SCAN"]["stationary_ecp_gradient"] is False
+    assert by_name["R2SCAN"]["stationary_ecp_gradient"] is True
     assert by_name["B3LYP"]["stationary_kernel"] == "composed"
     assert by_name["WB97M-V"]["stationary_kernel"] == "wb97mv"
     assert {

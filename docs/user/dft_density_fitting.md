@@ -392,7 +392,11 @@ records radial ownership, response consistency and numerical qualification condi
 ## Explicit COSX exchange for global hybrids
 
 `KsOptions(exchange_provider="cosx-v1")` selects RI-J plus seminumerical
-full-range K for `pbe0-rks`, `pbe0-uks`, `b3lyp-rks` or `b3lyp-uks`. This choice changes the exchange approximation while keeping the functional's
+full-range K for any qualified full-range global hybrid with host XC (curated
+`pbe0-rks`/`pbe0-uks`/`b3lyp-rks`/`b3lyp-uks`, split hybrids
+`m06-2x-rks`/`m06-2x-uks`/`mn15-rks`/`mn15-uks`, and automatic Libxc global
+hybrids such as `libxc-rks:R2SCAN0`, `libxc-uks:R2SCAN0`, and
+`libxc-rks:B3PW91`). This choice changes the exchange approximation while keeping the functional's
 coefficients and MethodIR identity. COSX requires explicit selection; the
 ordinary provider remains the default.
 

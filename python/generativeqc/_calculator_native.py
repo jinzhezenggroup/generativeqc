@@ -52,6 +52,112 @@ _CORRELATED_METHODS = frozenset(
 )
 
 
+_RESTRICTED_CORRELATED_METHODS = frozenset(
+    (
+        _native.METHOD_MP2,
+        _native.METHOD_RCCSD,
+        _native.METHOD_RCCSD_T,
+        _native.METHOD_DF_RCCSD_T,
+    )
+)
+
+
+def _atom_atomic_number(atom: typing.Any) -> int:
+    if hasattr(atom, "atomic_number"):
+        return int(atom.atomic_number)
+    if isinstance(atom, tuple | list) and len(atom) >= 1:
+        from .elements import atomic_number
+
+        return int(atomic_number(atom[0]))
+    raise TypeError(f"unsupported atom entry for frozen_core resolution: {atom!r}")
+
+
+def _noble_gas_core_orbitals_for_atom(
+    atomic_number: int, ecp_core_electrons: int = 0
+) -> int:
+    """Return standard noble-gas frozen-core spatial orbital count for one atom.
+
+    Follows the periodic noble-gas shells:
+      H-He (1-2): 0; Li-Ne (3-10): 1 (1s); Na-Ar (11-18): 5 (1s2s2p);
+      K-Kr (19-36): 9 (Ar); Rb-Xe (37-54): 18 (Kr); Cs-Rn (55-86): 27 (Xe);
+      Fr-Og (87-118): 43 (Rn).
+    Any electrons already replaced by a scalar ECP are subtracted in pairs.
+    """
+    if atomic_number <= 2:
+        total = 0
+    elif atomic_number <= 10:
+        total = 1
+    elif atomic_number <= 18:
+        total = 5
+    elif atomic_number <= 36:
+        total = 9
+    elif atomic_number <= 54:
+        total = 18
+    elif atomic_number <= 86:
+        total = 27
+    elif atomic_number <= 118:
+        total = 43
+    else:
+        raise ValueError(
+            f"unsupported atomic number for automatic frozen_core: {atomic_number}"
+        )
+    ecp_pairs = max(0, int(ecp_core_electrons) // 2)
+    return max(0, total - ecp_pairs)
+
+
+def noble_gas_frozen_core_orbitals(
+    atoms: typing.Sequence[typing.Any], basis: typing.Any = None
+) -> int:
+    """Compute the automatic noble-gas frozen-core spatial orbital count for a molecule."""
+    by_element = getattr(basis, "by_element", None)
+    total = 0
+    for atom in atoms:
+        z = _atom_atomic_number(atom)
+        ecp_core = 0
+        if by_element is not None and z in by_element:
+            ecp_core = int(getattr(by_element[z], "ecp_core_electrons", 0))
+        total += _noble_gas_core_orbitals_for_atom(z, ecp_core)
+    return total
+
+
+def normalize_frozen_core_option(
+    frozen_core: int | bool | str | None, ccsd_frozen_core: int
+) -> tuple[int, bool]:
+    """Validate and normalize ``frozen_core`` / ``ccsd_frozen_core`` options.
+
+    Returns ``(explicit_count, auto_noble_gas)``.
+    """
+    if (
+        type(ccsd_frozen_core) is not int
+        or ccsd_frozen_core < 0
+        or ccsd_frozen_core >= 2**32
+    ):
+        raise ValueError("ccsd_frozen_core must be a non-negative uint32 integer")
+    if frozen_core is not None and ccsd_frozen_core != 0:
+        raise ValueError("specify either frozen_core or ccsd_frozen_core, not both")
+    raw: typing.Any = ccsd_frozen_core if frozen_core is None else frozen_core
+    if raw is False or (raw == 0 and type(raw) is int):
+        return 0, False
+    if raw is True:
+        return 0, True
+    if isinstance(raw, str):
+        key = raw.strip().lower()
+        if key in ("none", "all", "0"):
+            return 0, False
+        if key in ("auto", "noble_gas", "noble-gas", "valence"):
+            return 0, True
+        raise ValueError(
+            "frozen_core string must be one of 'auto', 'noble_gas', 'valence', or 'none'"
+        )
+    if type(raw) is int:
+        if raw < 0 or raw >= 2**32:
+            raise ValueError("frozen_core must be a non-negative uint32 integer")
+        return raw, False
+    raise ValueError(
+        "frozen_core must be a non-negative integer, bool, or 'auto'/'noble_gas'/'valence'/'none'"
+    )
+
+
 class _CalculatorNativeMixin:
     """Native descriptor, system construction, basis, and diagnostic helpers."""
 
@@ -65,48 +171,39 @@ class _CalculatorNativeMixin:
 
     def _supports_fitted_ecp_basis(self) -> bool:
         """Allow creating an ECP system for a native fitted KS admission check."""
-        # A CPU ECP system describes only the orbital Hamiltonian. Let the
-        # prepared owner authenticate the actual method, auxiliary and bounds.
-        # Composite methods and user-composed hybrids can share a semilocal
-        # native carrier, so authenticate canonical LDA/PBE identity rather
-        # than relying on carrier or method spelling.
-        cpu_auto_semilocal_ecp = False
-        if (
-            self._device_name == "cpu"
-            and self._capabilities.family == "density_functional"
-            and self._density_fitting_mode == _native.DENSITY_FITTING_AUTO
-            and self._precision_mode == _native.PRECISION_FP64
-            and self._auxiliary_basis is not None
-            and self._dispersion_method_ir is None
-            and self._ks_options is not None
-            and self._method
-            in (
-                _native.METHOD_LDA_RKS,
-                _native.METHOD_LDA_UKS,
-                _native.METHOD_PBE_RKS,
-                _native.METHOD_PBE_UKS,
-            )
-        ):
-            from .ks import resolve_ks_method
-
-            semilocal_identities = frozenset(
-                resolve_ks_method(selector)[0].identity
-                for selector in ("lda-rks", "lda-uks", "pbe-rks", "pbe-uks")
-            )
-            cpu_auto_semilocal_ecp = (
-                self._ks_options.method_ir.identity in semilocal_identities
-            )
+        # An ECP system describes only the orbital Hamiltonian. Delegate actual
+        # fitted-ECP method, auxiliary-basis, and angular admission to the
+        # single native source of truth in dft_method.cpp for strict-FP64 KS
+        # calculations with an explicit ECP-free auxiliary basis.
+        auxiliary_basis = getattr(self, "_auxiliary_basis", None)
+        auxiliary_has_ecp = isinstance(auxiliary_basis, BasisSet) and any(
+            element.ecp_core_electrons for element in auxiliary_basis.elements
+        )
+        explicit_ecp_free_aux = auxiliary_basis is not None and not auxiliary_has_ecp
+        capabilities = getattr(self, "_capabilities", None)
+        is_dft = (
+            capabilities is not None and capabilities.family == "density_functional"
+        )
+        strict_ks_df_ecp = (
+            is_dft
+            and getattr(self, "_precision_mode", None) == _native.PRECISION_FP64
+            and getattr(self, "_compiled_user_xc", None) is None
+            and getattr(self, "_ks_options", None) is not None
+            and explicit_ecp_free_aux
+            and getattr(self, "_device_name", None) in ("cpu", "cuda")
+        )
         return (
             (
-                self._device_name == "cpu"
-                and self._capabilities.family == "density_functional"
-                and self._density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+                getattr(self, "_device_name", None) == "cpu"
+                and is_dft
+                and getattr(self, "_density_fitting_mode", None)
+                == _native.DENSITY_FITTING_CPU_REFERENCE
             )
-            or cpu_auto_semilocal_ecp
-            or self._composite_rks_second_order
+            or strict_ks_df_ecp
+            or bool(getattr(self, "_composite_rks_second_order", False))
             or (
-                self._cuda_rks_second_order
-                and self._precision_mode == _native.PRECISION_FP64
+                bool(getattr(self, "_cuda_rks_second_order", False))
+                and getattr(self, "_precision_mode", None) == _native.PRECISION_FP64
             )
         )
 
@@ -114,6 +211,7 @@ class _CalculatorNativeMixin:
         self,
         auxiliary_basis: ctypes.c_void_p | None = None,
         *,
+        correlation_auxiliary_basis: ctypes.c_void_p | None = None,
         resource_plan: typing.Any = None,
         ks_options: typing.Any = None,
         systems: typing.Any = None,
@@ -133,7 +231,9 @@ class _CalculatorNativeMixin:
             budget = getattr(self, "_correlation_convergence_budget", None)
         preconvergence = getattr(self, "_correlation_preconvergence", None)
         descriptor_type = (
-            _native.CorrelationExecutionMethodDescriptor
+            _native.CorrelationAuxiliaryMethodDescriptor
+            if correlation_auxiliary_basis is not None
+            else _native.CorrelationExecutionMethodDescriptor
             if preconvergence is not None
             else _native.ApplicationPrecisionMethodDescriptor
             if budget is not None
@@ -189,7 +289,8 @@ class _CalculatorNativeMixin:
             descriptor.ccsd_denominator_threshold = self._ccsd_denominator_threshold
             descriptor.ccsd_damping = self._ccsd_damping
             descriptor.ccsd_level_shift = self._ccsd_level_shift
-            descriptor.ccsd_frozen_core = self._ccsd_frozen_core
+        if self._method in _CORRELATED_METHODS:
+            descriptor.ccsd_frozen_core = self._resolve_frozen_core(systems)
         from .initial_guess import (
             _uses_native_automatic_cpu,
             initial_guess_for_systems,
@@ -200,6 +301,8 @@ class _CalculatorNativeMixin:
             descriptor.initial_guess = ctypes.pointer(
                 policy.native(automatic_cpu=_uses_native_automatic_cpu(self))
             )
+        if correlation_auxiliary_basis is not None:
+            descriptor.correlation_auxiliary_basis = correlation_auxiliary_basis
         if budget is not None:
             descriptor.application_energy_budget = budget.energy_abs
             descriptor.application_max_force_budget = budget.force_max_abs
@@ -208,11 +311,30 @@ class _CalculatorNativeMixin:
             descriptor.df_preconvergence = {"fp64": 1, "mixed": 2, "auto": 3}[
                 preconvergence
             ]
-        if budget is not None or preconvergence is not None:
+        if (
+            budget is not None
+            or preconvergence is not None
+            or correlation_auxiliary_basis is not None
+        ):
             prefix = _native.MethodDescriptor.from_buffer(descriptor)
             prefix._extension_owner = descriptor
             return prefix
         return descriptor
+
+    def _resolve_frozen_core(self, systems: typing.Any = None) -> int:
+        if not getattr(self, "_frozen_core_auto", False):
+            return int(getattr(self, "_ccsd_frozen_core", 0))
+        if not systems:
+            return 0
+        counts = {
+            noble_gas_frozen_core_orbitals(geom, getattr(self, "_basis", None))
+            for geom in systems
+        }
+        if len(counts) > 1:
+            raise ValueError(
+                "automatic frozen_core requires all batch geometries to share one core orbital count"
+            )
+        return next(iter(counts))
 
     def _precision_provenance(
         self, calculation: ctypes.c_void_p, index: int | None = None
@@ -566,6 +688,15 @@ class _CalculatorNativeMixin:
             {
                 "orbital": identity(self._basis),
                 "auxiliary": identity(self._auxiliary_basis),
+                **(
+                    {
+                        "correlation_auxiliary": identity(
+                            self._correlation_auxiliary_basis
+                        )
+                    }
+                    if getattr(self, "_correlation_auxiliary_basis", None) is not None
+                    else {}
+                ),
                 "representation": self._basis_representation,
                 "method": self._method,
                 **(
@@ -593,6 +724,11 @@ class _CalculatorNativeMixin:
                     {
                         "correlation_memory_budget_bytes": self._correlation_memory_budget_bytes,
                         "mp2_denominator_threshold": self._mp2_denominator_threshold,
+                        "frozen_core": (
+                            "auto"
+                            if getattr(self, "_frozen_core_auto", False)
+                            else self._ccsd_frozen_core
+                        ),
                     }
                     if self._method in {_native.METHOD_MP2, _native.METHOD_UMP2}
                     else {}
@@ -607,7 +743,11 @@ class _CalculatorNativeMixin:
                         "ccsd_denominator_threshold": self._ccsd_denominator_threshold,
                         "ccsd_damping": self._ccsd_damping,
                         "ccsd_level_shift": self._ccsd_level_shift,
-                        "ccsd_frozen_core": self._ccsd_frozen_core,
+                        "ccsd_frozen_core": (
+                            "auto"
+                            if getattr(self, "_frozen_core_auto", False)
+                            else self._ccsd_frozen_core
+                        ),
                     }
                     if self._method in _COUPLED_CLUSTER_METHODS
                     else {}
@@ -691,10 +831,15 @@ class _CalculatorNativeMixin:
                 ),
             }
         result = {}
-        for role, basis in (
+        basis_roles: list[tuple[str, typing.Any]] = [
             ("orbital", self._basis),
             ("auxiliary", self._auxiliary_basis),
-        ):
+        ]
+        if getattr(self, "_correlation_auxiliary_basis", None) is not None:
+            basis_roles.append(
+                ("correlation_auxiliary", self._correlation_auxiliary_basis)
+            )
+        for role, basis in basis_roles:
             if basis is None:
                 continue
             shells = self._shells_for_atoms(atoms, None if role == "orbital" else basis)
@@ -710,7 +855,7 @@ class _CalculatorNativeMixin:
                 representation=mode,
                 charge=charge,
                 multiplicity=multiplicity,
-                role=role,
+                role="auxiliary" if role == "correlation_auxiliary" else role,
             )
         result["model_identity"] = canonical_hash(
             {

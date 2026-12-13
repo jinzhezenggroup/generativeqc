@@ -86,8 +86,21 @@ int main() {
       std::swap(components[0], components[1]);
       if (!check(GENERATIVEQC_STATUS_SUCCESS, "reordered components")) return 1;
       std::swap(components[0], components[1]);
-      if (!check(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CPU", GENERATIVEQC_BACKEND_CPU_REFERENCE))
+      if (!check(GENERATIVEQC_STATUS_SUCCESS, "CPU FP64 Direct",
+                 GENERATIVEQC_BACKEND_CPU_REFERENCE))
         return 1;
+      descriptor.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+      if (!check(GENERATIVEQC_STATUS_SUCCESS, "CPU FP64 DF", GENERATIVEQC_BACKEND_CPU_REFERENCE))
+        return 1;
+      descriptor.precision_mode = GENERATIVEQC_PRECISION_AUTO;
+      if (!check(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CPU AUTO DF",
+                 GENERATIVEQC_BACKEND_CPU_REFERENCE))
+        return 1;
+      descriptor.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+      if (!check(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CPU AUTO Direct",
+                 GENERATIVEQC_BACKEND_CPU_REFERENCE))
+        return 1;
+      descriptor.precision_mode = GENERATIVEQC_PRECISION_FP64;
       options.exchange_terms = nullptr;
       options.exchange_term_count = 0;
       if (!check(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "missing K")) return 1;

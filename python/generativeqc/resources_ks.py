@@ -1345,13 +1345,14 @@ def _native_cuda_stationary_inventory(
     Missing/unsupported bindings retain the incumbent fleet route. An invalid
     descriptor or capacity is not a fallback: surface the native failure.
     """
-    from . import _generated_methods, _native
+    from . import _native
 
     orbital = item["orbital"]
-    # Layout-specific admissions require the representation-aware ABI.
+    # Layout-specific admissions require the representation-aware ABI for every
+    # Direct l=3 functional so spherical f-shell forces and Cartesian f refusals
+    # follow the same orthogonal native rule.
     layout_bound = require_representation or (
         orbital["maximum_angular"] == 3
-        and descriptor.method == _generated_methods.METHOD_NAME_TO_ID["pbe-rks"]
         and descriptor.density_fitting_mode == _native.DENSITY_FITTING_NONE
     )
     layout_query = (
@@ -3379,6 +3380,22 @@ def ks_resource_request(
             (),
             ctrl_ctx.exclusions,
             unsupported_reason=ctrl_ctx.force_policy_error,
+        )
+    if policy.model.exchange_provider == "cosx-v1":
+        # COSX-v1 owns a separate host-controlled SCF plus CUDA RI-J/COSX-K
+        # staging plan bounded by density_fitting_memory_budget_bytes rather
+        # than the cuda-ks-resident RI-K inventory. Fail closed instead of
+        # returning fabricated RI-K byte estimates under a shared resource plan.
+        return ResourceRequest(
+            name,
+            ctrl_ctx.identity,
+            (),
+            ctrl_ctx.exclusions,
+            unsupported_reason=(
+                "KS resource planning does not support explicit COSX-v1 "
+                "exchange; configure density_fitting_memory_budget_bytes "
+                "instead of a shared resource budget"
+            ),
         )
     if item_ctx.incremental_requested:
         # Inventory v1 has no incremental-mode input. Its ordinary device
