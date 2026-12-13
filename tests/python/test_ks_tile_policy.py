@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
@@ -339,9 +343,11 @@ def test_compact_gradient_scf_uses_measured_headroom(
     unit.write_text(
         r"""
 #include "dft/ks_tile_policy.hpp"
+using generativeqc::dft::compact_gradient_scf_retry_tile;
 using generativeqc::dft::compact_gradient_scf_tile;
 constexpr std::size_t reserve = 1ULL << 30;
 constexpr std::size_t bytes_per_point = 2 * 4 * 8 * 128;
+constexpr std::size_t uks_bytes_per_point = 3 * 4 * 8 * 128;
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point, 9, 2) == 4096);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * bytes_per_point - 1, 9, 2) == 2048);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * bytes_per_point - 1, 9, 2) == 1024);
@@ -349,8 +355,10 @@ static_assert(compact_gradient_scf_tile(129, 65536, false, reserve * 2, 9, 2) ==
 static_assert(compact_gradient_scf_tile(128, 65535, false, reserve * 2, 9, 2) == 1024);
 static_assert(compact_gradient_scf_tile(128, 1048577, false, reserve * 2, 9, 2) == 1024);
 static_assert(compact_gradient_scf_tile(128, 65536, true, reserve * 2, 9, 2) == 1024);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve * 2, 9, 2, false, 2) == 1024);
 // Low-FP64 high-SM devices (compute_major >= 8, fp32_fp64_ratio > 2) step down
-// from 16384 through 1024 within the same 1 GiB headroom reserve up to 256 AOs.
+// from 16384 through 1024 within the same 1 GiB headroom reserve up to 256 AOs
+// for GGA/hybrid RKS, and up to 128 AOs for UKS (accounting for both spin channels).
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * bytes_per_point, 12, 64) == 16384);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * bytes_per_point - 1, 12, 64) == 8192);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 8192 * bytes_per_point - 1, 12, 64) == 4096);
@@ -365,7 +373,29 @@ static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * byte
 static_assert(compact_gradient_scf_tile(130, 65536, false, reserve * 2, 12, 64) == 16384);
 static_assert(compact_gradient_scf_tile(257, 65536, false, reserve * 2, 12, 64) == 1024);
 static_assert(compact_gradient_scf_tile(128, 65536, false, reserve * 2, 7, 64) == 1024);
-static_assert(compact_gradient_scf_tile(128, 65536, true, reserve * 2, 12, 64) == 1024);
+// Compact UKS GGA/hybrid (nao <= 128) steps down using 3 * 4 * 8 * nao bytes/point.
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * uks_bytes_per_point, 12, 64, false, 2) == 16384);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 16384 * uks_bytes_per_point - 1, 12, 64, false, 2) == 8192);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 8192 * uks_bytes_per_point - 1, 12, 64, false, 2) == 4096);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 4096 * uks_bytes_per_point - 1, 12, 64, false, 2) == 2048);
+static_assert(compact_gradient_scf_tile(128, 65536, false, reserve + 2048 * uks_bytes_per_point - 1, 12, 64, false, 2) == 1024);
+static_assert(compact_gradient_scf_tile(129, 65536, false, reserve * 2, 12, 64, false, 2) == 1024);
+// Compact meta-GGA (requires_tau=true, nao <= 128) selects 16384 when it fits
+// and retreats directly to 1024 (skipping the slower 2048..8192 point-batch valley).
+static_assert(compact_gradient_scf_tile(128, 65536, true, reserve + 16384 * bytes_per_point, 12, 64, false, 1) == 16384);
+static_assert(compact_gradient_scf_tile(128, 65536, true, reserve + 16384 * bytes_per_point - 1, 12, 64, false, 1) == 1024);
+static_assert(compact_gradient_scf_tile(129, 65536, true, reserve * 2, 12, 64, false, 1) == 1024);
+static_assert(compact_gradient_scf_tile(128, 65536, true, reserve + 16384 * uks_bytes_per_point, 12, 64, false, 2) == 16384);
+static_assert(compact_gradient_scf_tile(128, 65536, true, reserve + 16384 * uks_bytes_per_point - 1, 12, 64, false, 2) == 1024);
+static_assert(compact_gradient_scf_tile(129, 65536, true, reserve * 2, 12, 64, false, 2) == 1024);
+static_assert(compact_gradient_scf_tile(128, 65536, true, reserve * 2, 7, 64, false, 1) == 1024);
+// Bounded allocation-failure retries match the same descent semantics.
+static_assert(compact_gradient_scf_retry_tile(16384, true, false) == 8192);
+static_assert(compact_gradient_scf_retry_tile(2048, true, false) == 1024);
+static_assert(compact_gradient_scf_retry_tile(1024, true, false) == 256);
+static_assert(compact_gradient_scf_retry_tile(16384, true, true) == 1024);
+static_assert(compact_gradient_scf_retry_tile(1024, true, true) == 256);
+static_assert(compact_gradient_scf_retry_tile(1024, false, false) == 256);
 int main() {}
 """
     )
@@ -377,3 +407,113 @@ int main() {}
             "-I" + str(Path(__file__).resolve().parents[2] / "src"),
         ),
     )
+
+
+@pytest.mark.skipif(
+    os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1"
+    or not os.environ.get("SLURM_JOB_ID"),
+    reason="requires an explicitly Slurm-allocated GPU",
+)
+def test_cuda_compact_uks_and_metagga_tile_selection_and_promises() -> None:
+    """Verify live automatic SCF/force tiles, parity, AO cap, and resource promises (#3521)."""
+    from generativeqc import Calculator, GridSpec, KsOptions
+    from generativeqc_compiler.common.resources import ResourceBudget
+
+    from benchmarks._cases import benchmark_cases
+    from benchmarks.cosx_rik_crossover import _resolve_auxiliary_basis
+
+    shared = benchmark_cases()
+    water4 = shared["water-tetramer-def2-svp-spherical"].atoms
+    water8 = shared["water-octamer-s4-def2-svp-spherical"].atoms
+    aux = _resolve_auxiliary_basis("cc-pvdz-jkfit-hco")
+    grid = GridSpec(radial_points=32, angular_polar=16, angular_azimuth=32)
+
+    # 1. Compact nao=96 (<=128): automatic UKS and meta-GGA select 16384 on low-FP64
+    #    devices while keeping force_tile_points independently at 1024 and matching
+    #    explicit tile_points=1024 energies and forces.
+    for method in ("r2scan-rks", "r2scan-uks", "pbe-uks"):
+        auto_res = Calculator(
+            method,
+            basis="def2-svp",
+            auxiliary_basis=aux,
+            basis_representation="spherical",
+            device="cuda",
+            density_fitting="cuda",
+            ks_options=KsOptions(grid=grid),
+            energy_tolerance=1e-11,
+            density_tolerance=1e-9,
+        ).singlepoint(water4, properties=("energy", "forces"))
+        ref_res = Calculator(
+            method,
+            basis="def2-svp",
+            auxiliary_basis=aux,
+            basis_representation="spherical",
+            device="cuda",
+            density_fitting="cuda",
+            ks_options=KsOptions(grid=grid, tile_points=1024, force_tile_points=1024),
+            energy_tolerance=1e-11,
+            density_tolerance=1e-9,
+        ).singlepoint(water4, properties=("energy", "forces"))
+        assert auto_res.converged and ref_res.converged
+        sel = auto_res.ks_diagnostic.to_payload()["execution_selection"]
+        # Meta-GGA skips the regressing 2048..8192 compact-batch valley (16384 or 1024 only);
+        # UKS GGA/hybrid may validly step down through 8192/4096/2048 under tight free VRAM.
+        allowed_scf_tiles = (
+            (1024, 16384)
+            if method.startswith("r2scan")
+            else (1024, 2048, 4096, 8192, 16384)
+        )
+        assert sel["scf_tile_points"] in allowed_scf_tiles
+        assert sel["force_tile_points"] == 1024
+        assert abs(auto_res.energy - ref_res.energy) < 1e-8
+        np.testing.assert_allclose(auto_res.forces, ref_res.forces, atol=1e-7, rtol=0)
+
+    # 2. Explicit ResourceBudget promise retains conservative 256-point SCF tile.
+    promised = Calculator(
+        "r2scan-uks",
+        basis="def2-svp",
+        auxiliary_basis=aux,
+        basis_representation="spherical",
+        device="cuda",
+        density_fitting="cuda",
+        ks_options=KsOptions(grid=grid),
+        resource_budget=ResourceBudget(),
+        energy_tolerance=1e-11,
+        density_tolerance=1e-9,
+    ).singlepoint(water4, properties=("energy",))
+    assert promised.converged
+    assert promised.ks_diagnostic.tile_points == 256
+
+    # 3. Explicit force_tile_points override remains independent of SCF tile.
+    override = Calculator(
+        "pbe-uks",
+        basis="def2-svp",
+        auxiliary_basis=aux,
+        basis_representation="spherical",
+        device="cuda",
+        density_fitting="cuda",
+        ks_options=KsOptions(grid=grid, force_tile_points=512),
+        energy_tolerance=1e-11,
+        density_tolerance=1e-9,
+    ).singlepoint(water4, properties=("energy", "forces"))
+    assert override.converged
+    assert (
+        override.ks_diagnostic.to_payload()["execution_selection"]["force_tile_points"]
+        == 512
+    )
+
+    # 4. Wider AO domain (nao=192 > 128) retains incumbent 1024 for meta-GGA and UKS.
+    for method in ("r2scan-rks", "pbe-uks"):
+        wide = Calculator(
+            method,
+            basis="def2-svp",
+            auxiliary_basis=aux,
+            basis_representation="spherical",
+            device="cuda",
+            density_fitting="cuda",
+            ks_options=KsOptions(grid=grid),
+            energy_tolerance=1e-11,
+            density_tolerance=1e-9,
+        ).singlepoint(water8, properties=("energy",))
+        assert wide.converged
+        assert wide.ks_diagnostic.tile_points == 1024

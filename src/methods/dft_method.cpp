@@ -926,17 +926,20 @@ class KsPreparedState final : public KsSingleOwnerPort {
                               : dft::nlc::Vv10DensityDomain::StrictPositive;
       bool enlarged_compact_scf = false;
       bool compact_fitted_range_xc = false;
+      bool match_low_fp64_rks_gga_force = false;
       if (options_.automatic_xc_tile_points) {
         // Resolve the two consumers independently. Explicit SCF tiles retain
         // force inheritance; an explicit force tile always wins over this policy.
         const bool automatic_force = !options_.xc_force_tile_points;
         if (automatic_force) options_.xc_force_tile_points = 256;
-        const bool fused_rks_fp64 =
-            execution_plan_.spin_channels == 1 && metadata.requires_gradient &&
-            options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+        const bool fused_fp64 =
+            (execution_plan_.spin_channels == 1 || execution_plan_.spin_channels == 2) &&
+            metadata.requires_gradient && options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
             options_.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-        const bool fitted_rks_fp64 =
-            fused_rks_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
+        const bool fused_rks_fp64 = fused_fp64 && execution_plan_.spin_channels == 1;
+        const bool fitted_fp64 =
+            fused_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
+        const bool fitted_rks_fp64 = fitted_fp64 && execution_plan_.spin_channels == 1;
         // Public numeric promises quote the conservative 256-point owner.
         // Do not change its work/storage shape after admission. Reserve ample
         // observed headroom for ordinary unpromised preparation as well.
@@ -955,20 +958,25 @@ class KsPreparedState final : public KsSingleOwnerPort {
             fitted_rks_fp64 && !metadata.requires_tau && !execution_plan_.nonlocal_correlation &&
             !execution_plan_.range_exchange && execution_plan_.full_range_exchange == 0.0 &&
             dft::compact_gga_grid(basis_.nao, grid_.point_count());
-        const bool compact_fitted = fitted_rks_fp64 && !execution_plan_.nonlocal_correlation &&
-                                    (dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
-                                                                    metadata.requires_tau) ||
-                                     dft::compact_gradient_scf_low_fp64_grid(
-                                         basis_.nao, grid_.point_count(), metadata.requires_tau));
+        const bool compact_fitted =
+            fitted_fp64 && !execution_plan_.nonlocal_correlation &&
+            ((execution_plan_.spin_channels == 1 &&
+              dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
+                                             metadata.requires_tau)) ||
+             dft::compact_gradient_scf_low_fp64_grid(basis_.nao, grid_.point_count(),
+                                                     metadata.requires_tau,
+                                                     execution_plan_.spin_channels));
         // The public AO width bounds even the largest active-AO union.
         // Select exact Direct by workload independently of XC identity.
         const bool compact_direct =
-            fused_rks_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
+            fused_fp64 && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
             !execution_plan_.nonlocal_correlation && !execution_plan_.cosx_v1 &&
-            (dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
-                                            metadata.requires_tau) ||
+            ((execution_plan_.spin_channels == 1 &&
+              dft::compact_gradient_scf_grid(basis_.nao, grid_.point_count(),
+                                             metadata.requires_tau)) ||
              dft::compact_gradient_scf_low_fp64_grid(basis_.nao, grid_.point_count(),
-                                                     metadata.requires_tau)) &&
+                                                     metadata.requires_tau,
+                                                     execution_plan_.spin_channels)) &&
             system_.basis_representation == GENERATIVEQC_BASIS_SPHERICAL &&
             system_.ecp_terms.empty() &&
             std::none_of(system_.atoms.begin(), system_.atoms.end(),
@@ -1000,7 +1008,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
             const bool headroom = available >= (1ULL << 30);
             if (compact_fitted || compact_direct) {
               compact_fitted_range_xc = dft::compact_range_df_xc_automatic(
-                  compact_range_df_ && compact_fitted,
+                  compact_range_df_ && compact_fitted && fitted_rks_fp64 && !metadata.requires_tau,
                   execution_plan_.density_fitted_range_exchange && range_correction_ &&
                       fock_.density_fitting_response_valid() &&
                       range_correction_->density_fitting_response_valid(),
@@ -1008,12 +1016,15 @@ class KsPreparedState final : public KsSingleOwnerPort {
                   target.compute_capability_major, target.fp32_fp64_ratio);
               options_.xc_tile_points = dft::compact_gradient_scf_tile(
                   basis_.nao, grid_.point_count(), metadata.requires_tau, available,
-                  target.compute_capability_major, target.fp32_fp64_ratio, compact_fitted_range_xc);
+                  target.compute_capability_major, target.fp32_fp64_ratio, compact_fitted_range_xc,
+                  execution_plan_.spin_channels);
               enlarged_compact_scf = options_.xc_tile_points > 1024;
-              if (automatic_force && enlarged_compact_scf && target.fp32_fp64_ratio > 2) {
-                options_.xc_force_tile_points = options_.xc_tile_points;
-                automatic_force_tile_enlarged_ = true;
-              }
+              // Keep force tile independently selected (1024) for newly admitted
+              // UKS and meta-GGA domains; retain RKS GGA force matching only
+              // after prepare_cuda() confirms the surviving SCF tile.
+              match_low_fp64_rks_gga_force = automatic_force && enlarged_compact_scf &&
+                                             target.fp32_fp64_ratio > 2 && fused_rks_fp64 &&
+                                             !metadata.requires_tau;
             } else if (headroom || large_nonlocal) {
               options_.xc_tile_points = dft::automatic_ks_scf_tile(
                   0, fused_rks_fp64, headroom, basis_.nao, grid_.point_count(),
@@ -1057,11 +1068,13 @@ class KsPreparedState final : public KsSingleOwnerPort {
           const auto pending = cudaGetLastError();
           if (pending != cudaSuccess && pending != cudaErrorMemoryAllocation)
             throw MethodError(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(pending));
-          if (enlarged_compact_scf && options_.xc_tile_points > 1024)
-            options_.xc_tile_points /= 2;
-          else
-            options_.xc_tile_points = 256;
+          options_.xc_tile_points = dft::compact_gradient_scf_retry_tile(
+              options_.xc_tile_points, enlarged_compact_scf, metadata.requires_tau);
         }
+      }
+      if (match_low_fp64_rks_gga_force && options_.xc_tile_points > 1024) {
+        options_.xc_force_tile_points = options_.xc_tile_points;
+        automatic_force_tile_enlarged_ = true;
       }
       if (compact_fitted_range_xc && options_.xc_tile_points > options_.xc_force_tile_points &&
           admitted_cuda_stationary_binding()) {
