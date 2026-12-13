@@ -212,6 +212,10 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase4_focal_tests
                        tests/native/test_smooth_dlpno_phase4_focal.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_phase4_focal_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_dlpno_ccsd_t_tests
+                       tests/native/test_dlpno_ccsd_t.cpp
+                       LIBRARIES CUDA::cudart CUDA::cublas)
+    set_tests_properties(generativeqc_dlpno_ccsd_t_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_tests
                        tests/native/test_smooth_dlpno_sparse.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
@@ -233,6 +237,13 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_3621_m1b_tests
                        tests/native/test_smooth_dlpno_3621_m1b.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_3621_m1b_tests PROPERTIES TIMEOUT 900)
+    add_executable(generativeqc_dlpno_ccsdt_crossover_benchmark EXCLUDE_FROM_ALL
+                   benchmarks/dlpno_ccsdt_crossover.cpp)
+    target_link_libraries(generativeqc_dlpno_ccsdt_crossover_benchmark PRIVATE
+                          generativeqc CUDA::cudart CUDA::cublas)
+    target_include_directories(generativeqc_dlpno_ccsdt_crossover_benchmark PRIVATE
+                               "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                               "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_executable(generativeqc_smooth_dlpno_scaling_benchmark EXCLUDE_FROM_ALL
                    benchmarks/smooth_dlpno_scaling.cpp)
     target_link_libraries(generativeqc_smooth_dlpno_scaling_benchmark PRIVATE
@@ -335,6 +346,9 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase4_focal_tests
                        tests/native/test_smooth_dlpno_phase4_focal.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_phase4_focal_tests PROPERTIES TIMEOUT 900)
+    generativeqc_native_test(generativeqc_dlpno_ccsd_t_tests
+                       tests/native/test_dlpno_ccsd_t.cpp)
+    set_tests_properties(generativeqc_dlpno_ccsd_t_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_tests
                        tests/native/test_smooth_dlpno_sparse.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
@@ -353,6 +367,12 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_smooth_dlpno_3621_m1b_tests
                        tests/native/test_smooth_dlpno_3621_m1b.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_3621_m1b_tests PROPERTIES TIMEOUT 900)
+    add_executable(generativeqc_dlpno_ccsdt_crossover_benchmark EXCLUDE_FROM_ALL
+                   benchmarks/dlpno_ccsdt_crossover.cpp)
+    target_link_libraries(generativeqc_dlpno_ccsdt_crossover_benchmark PRIVATE generativeqc)
+    target_include_directories(generativeqc_dlpno_ccsdt_crossover_benchmark PRIVATE
+                               "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                               "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_executable(generativeqc_smooth_dlpno_scaling_benchmark EXCLUDE_FROM_ALL
                    benchmarks/smooth_dlpno_scaling.cpp)
     target_link_libraries(generativeqc_smooth_dlpno_scaling_benchmark PRIVATE generativeqc)
