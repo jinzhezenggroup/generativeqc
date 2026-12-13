@@ -190,6 +190,7 @@ class ModelResolutionInput:
     density_fitting: bool
     density_fitting_relative_threshold: float | None
     full_df_reference: bool = False
+    frozen_core: int = 0
 
 
 def resolve_model_identity(request: ModelResolutionInput) -> typing.Any:
@@ -248,6 +249,7 @@ def resolve_model_identity(request: ModelResolutionInput) -> typing.Any:
         )
         if fitted and resolved_method in ("ump2", "uccsd", "uccsd(t)")
         else None,
+        frozen_core=request.frozen_core,
     )
 
 
