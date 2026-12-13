@@ -154,6 +154,7 @@ function(generativeqc_add_posthf_cc_sources target)
     src/posthf/smooth_dlpno_local_f12_uhf_ops.cpp
     src/posthf/smooth_dlpno_local_f12_uhf_pair_aot.cpp
     src/posthf/smooth_dlpno_focal.cpp
+    src/posthf/smooth_dlpno_adaptive.cpp
     src/posthf/smooth_dlpno_sparse.cpp
     src/posthf/smooth_dlpno_sparse_cc_local.cpp
     src/posthf/smooth_dlpno_sparse_forces.cpp
