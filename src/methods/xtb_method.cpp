@@ -509,6 +509,19 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         dst.warm_start_used = false;
         dst.warm_start_fallback = false;
         continue;
+      } catch (const std::bad_alloc&) {
+        dst.status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+        dst.detail = "GFN1-xTB batch item coordinate allocation failed";
+        dst.warm_start_used = false;
+        dst.warm_start_fallback = false;
+        dst.calculation.executed_backend = backend_;
+        dst.calculation.convergence.iterations = 0u;
+        dst.calculation.convergence.energy_change = std::numeric_limits<double>::quiet_NaN();
+        dst.calculation.convergence.residual_rms = std::numeric_limits<double>::quiet_NaN();
+        dst.calculation.convergence.converged = false;
+        dst.calculation.energy = std::numeric_limits<double>::quiet_NaN();
+        dst.calculation.forces.clear();
+        continue;
       }
 
       generativeqc::xtb::detail::gfn1::Gfn1CpuRequest request;
@@ -525,7 +538,24 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
       request.update_warm_state = warm_enabled_ && warm_updates_;
       request.allow_warm_fallback = true;
 
-      auto src = caches_[i].execute(request);
+      generativeqc::xtb::detail::gfn1::Gfn1CpuResult src;
+      try {
+        src = caches_[i].execute(request);
+      } catch (const std::bad_alloc&) {
+        dst.bucket_id = bucket_ids_[i];
+        dst.status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+        dst.detail = "failed to allocate CPU GFN1-xTB workspaces";
+        dst.warm_start_used = false;
+        dst.warm_start_fallback = false;
+        dst.calculation.executed_backend = backend_;
+        dst.calculation.convergence.iterations = 0u;
+        dst.calculation.convergence.energy_change = std::numeric_limits<double>::quiet_NaN();
+        dst.calculation.convergence.residual_rms = std::numeric_limits<double>::quiet_NaN();
+        dst.calculation.convergence.converged = false;
+        dst.calculation.energy = std::numeric_limits<double>::quiet_NaN();
+        dst.calculation.forces.clear();
+        continue;
+      }
       dst.bucket_id = bucket_ids_[i];
       dst.warm_start_used = src.warm_start_used;
       dst.warm_start_fallback = src.warm_start_fallback;
@@ -588,9 +618,26 @@ generativeqc_status validate_xtb_system(generativeqc_method method, const core::
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
   }
-  const int spin_excess = static_cast<int>(system.multiplicity) - 1;
-  if (spin_excess < 0 || spin_excess > system.electron_count ||
-      ((system.electron_count + spin_excess) & 1) != 0) {
+  const std::int64_t spin_excess = static_cast<std::int64_t>(system.multiplicity) - 1;
+  std::int64_t electron_count = static_cast<std::int64_t>(system.electron_count);
+  if (method == GENERATIVEQC_METHOD_GFN1_XTB) {
+    // GFN1-xTB counts valence/reference electrons from its intrinsic element
+    // shell occupations (e.g. Ce has 3 reference electrons rather than 58
+    // all-electron Z). Validate spin parity against that exact model count so
+    // preparation and wavefunction layout admission agree for all Z=1..86.
+    std::vector<std::int32_t> numbers;
+    numbers.reserve(system.atoms.size());
+    for (const core::Atom& atom : system.atoms) {
+      numbers.push_back(atom.atomic_number);
+    }
+    if (!generativeqc::xtb::detail::gfn1::gfn1_model_electron_count(numbers, system.charge,
+                                                                    electron_count)) {
+      detail = "GFN1-xTB could not determine model electron count";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+  }
+  if (spin_excess < 0 || electron_count < 0 || spin_excess > electron_count ||
+      ((electron_count + spin_excess) & 1) != 0) {
     detail =
         std::string(label) + " charge and multiplicity do not define integral spin occupations";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;

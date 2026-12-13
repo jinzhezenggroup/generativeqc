@@ -26,7 +26,11 @@ _MB01_ATOMS = (
     Atom(7, (-2.00438948664892, -2.29235136977220, 2.19782807357059)),
     Atom(13, (1.12226554109716, -1.36942007032045, 0.48455055461782)),
 )
-_MB01_TBLITE_GFN1_ENERGY = -33.040345103604
+_MB01_TBLITE_GFN1_ENERGY = -33.040345115781506
+_BR2_OCH2_TBLITE_GFN1_ENERGY = -15.606233901837934
+_H3O_PLUS_TBLITE_GFN1_ENERGY = -5.7454489902548
+_OH_DOUBLET_TBLITE_GFN1_ENERGY = -5.068652161562067
+_CE_DOUBLET_TBLITE_GFN1_ENERGY = -0.6485304191793623
 
 _BR2_OCH2_ATOMS = (
     Atom(35, (-1.785333747, -3.126082999, 0.0)),
@@ -83,8 +87,14 @@ def test_gfn1_halogen_and_open_shell_forces_match_central_fd() -> None:
         density_tolerance=1e-9,
     )
     cases = (
-        ("Br2-OCH2", _BR2_OCH2_ATOMS, 0, 1),
-        ("OH-doublet", (Atom(8, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 1.84))), 0, 2),
+        ("Br2-OCH2", _BR2_OCH2_ATOMS, 0, 1, _BR2_OCH2_TBLITE_GFN1_ENERGY),
+        (
+            "OH-doublet",
+            (Atom(8, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 1.84))),
+            0,
+            2,
+            _OH_DOUBLET_TBLITE_GFN1_ENERGY,
+        ),
         (
             "H3O+",
             (
@@ -95,16 +105,18 @@ def test_gfn1_halogen_and_open_shell_forces_match_central_fd() -> None:
             ),
             1,
             1,
+            _H3O_PLUS_TBLITE_GFN1_ENERGY,
         ),
     )
     step = 1e-5
-    for name, atoms, charge, multiplicity in cases:
+    for name, atoms, charge, multiplicity, ref_energy in cases:
         base = calc.singlepoint(
             atoms,
             charge=charge,
             multiplicity=multiplicity,
             properties=("energy", "forces"),
         )
+        assert abs(base.energy - ref_energy) < 1e-8, f"{name} tblite oracle mismatch"
         analytic = np.asarray(base.forces, dtype=np.float64)
         coords = np.asarray([a.position for a in atoms], dtype=np.float64)
         fd = np.zeros_like(coords)

@@ -10,6 +10,10 @@
 
 namespace {
 
+struct SkipTest : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 void require(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
@@ -157,11 +161,16 @@ EvalResult evaluate_gfn1(generativeqc_context* ctx, const Molecule& mol, bool wi
     res.force_count = static_cast<uint32_t>(out.forces.size());
   }
   const generativeqc_status exec_status = generativeqc_calculation_execute(calc, &res);
+  const std::string err_msg = exec_status == GENERATIVEQC_STATUS_SUCCESS
+                                  ? std::string{}
+                                  : std::string(generativeqc_context_last_error(ctx));
   generativeqc_calculation_destroy(calc);
   generativeqc_system_destroy(sys);
+  if (exec_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED) {
+    throw SkipTest(err_msg.empty() ? "GFN1-xTB CPU linear algebra backend unavailable" : err_msg);
+  }
   if (exec_status != GENERATIVEQC_STATUS_SUCCESS) {
-    throw std::runtime_error(std::string("execute failed: ") +
-                             generativeqc_context_last_error(ctx));
+    throw std::runtime_error(std::string("execute failed: ") + err_msg);
   }
   require(res.converged != 0, "GFN1-xTB did not report converged");
   out.energy = res.energy;
@@ -194,12 +203,37 @@ void verify_central_fd_forces(generativeqc_context* ctx, const Molecule& mol, co
 void test_mb01_independent_tblite_oracle(generativeqc_context* ctx) {
   const Molecule mb01 = mindless01();
   const EvalResult res = evaluate_gfn1(ctx, mb01, true);
-  // Independent pinned tblite/xtb GFN1-xTB molecular energy golden (test_gfn1_xtb.f90:test_e_mb01).
-  constexpr double kTbliteMb01Energy = -33.040345103604;
+  // Independent pinned tblite 0.8.0 GFN1-xTB energy and complete force vector
+  // oracle for MB16-43/01 (accuracy=0.01; also agrees with test_gfn1_xtb.f90:test_e_mb01
+  // -33.040345103604 Eh within ~1.2e-8 Eh).
+  const std::vector<double> kTbliteMb01Forces = {
+      0.00035802395704914285, -0.0005009579122218586,  0.009256670823141478,
+      -0.0012289446877361352, -0.00032291578622447735, -0.0023279473846612676,
+      0.00033638327543396534, -0.02341342253358493,    0.003234037835472201,
+      -0.0042574297148381705, 0.0037125563229931584,   -0.00011263305736249509,
+      -0.0013494863587363952, -0.0015917158653892672,  0.0014445755886650495,
+      -0.001902093162407873,  0.010806278476731882,    0.002612899015979767,
+      0.0006943376913137489,  0.003558125020933398,    -0.00256652069365872,
+      0.0038193018410723994,  0.0005293098478134913,   -0.004041951747971219,
+      0.00017093895620457416, -0.009573627254536886,   -0.008463741058263353,
+      -0.004036577426691113,  -0.0030250437875870857,  0.004557961866182258,
+      -0.004790376648866283,  0.006895072588063532,    -0.006111994126855064,
+      0.0015271687983060334,  0.00526916535540821,     0.00834051147480023,
+      0.00544099408554108,    -0.0031026738359862097,  -0.0008178825424350676,
+      0.003996676474427239,   0.02183958693655701,     -0.010361724125910108,
+      0.0032198979497549732,  -0.017669612254847707,   0.011084540925951193,
+      -0.001998815029827158,  0.006589874681877755,    -0.005726802793074928};
+  constexpr double kTbliteMb01Energy = -33.040345115781506;
   const double err = std::abs(res.energy - kTbliteMb01Energy);
+  double max_force_err = 0.0;
+  for (std::size_t i = 0; i < kTbliteMb01Forces.size(); ++i) {
+    max_force_err = std::max(max_force_err, std::abs(res.forces[i] - kTbliteMb01Forces[i]));
+  }
   std::cout << "[GFN1 MB16-43/01] E=" << std::setprecision(12) << res.energy
-            << " ref=" << kTbliteMb01Energy << " |dE|=" << std::scientific << err << " Eh\n";
-  require(err < 1.0e-7, "MB16-43/01 GFN1 energy deviates from pinned tblite golden");
+            << " ref=" << kTbliteMb01Energy << " |dE|=" << std::scientific << err
+            << " max|dF|=" << max_force_err << "\n";
+  require(err < 1.0e-8, "MB16-43/01 GFN1 energy deviates from pinned tblite 0.8.0 oracle");
+  require(max_force_err < 1.0e-7, "MB16-43/01 GFN1 forces deviate from pinned tblite 0.8.0 oracle");
 
   // Net force conservation (translational invariance).
   double sum[3] = {0.0, 0.0, 0.0};
@@ -247,7 +281,65 @@ void test_atomic_tblite_goldens(generativeqc_context* ctx) {
           "He atom GFN1 energy deviates from analytical closed-shell value");
 }
 
+void verify_independent_tblite_oracle(generativeqc_context* ctx, const Molecule& mol,
+                                      const char* label, double ref_energy,
+                                      const std::vector<double>& ref_forces, double energy_tol,
+                                      double force_tol) {
+  const EvalResult res = evaluate_gfn1(ctx, mol, true);
+  const double energy_err = std::abs(res.energy - ref_energy);
+  double max_force_err = 0.0;
+  require(res.forces.size() == ref_forces.size(),
+          std::string(label) + " force vector length mismatch");
+  for (std::size_t i = 0; i < ref_forces.size(); ++i) {
+    max_force_err = std::max(max_force_err, std::abs(res.forces[i] - ref_forces[i]));
+  }
+  std::cout << "[GFN1 tblite " << label << "] E=" << std::setprecision(12) << res.energy
+            << " |dE|=" << std::scientific << energy_err << " max|dF|=" << max_force_err << "\n";
+  require(energy_err <= energy_tol,
+          std::string(label) + " GFN1 energy deviates from independent tblite 0.8.0 oracle: " +
+              std::to_string(energy_err));
+  require(max_force_err <= force_tol,
+          std::string(label) + " GFN1 forces deviate from independent tblite 0.8.0 oracle: " +
+              std::to_string(max_force_err));
+}
+
 void test_forces_and_invariance(generativeqc_context* ctx) {
+  // Independent pinned tblite 0.8.0 (GFN1-xTB, accuracy=0.01) molecular energy
+  // and complete analytic force vector gates covering neutral singlet,
+  // halogen-bonded complex, charged cation, open-shell doublet, open-shell
+  // triplet, and f-block lanthanide parity (Ce doublet).
+  verify_independent_tblite_oracle(
+      ctx, water(), "H2O", -5.768638435445696,
+      {4.663186144173182e-17, -1.3875077302383243e-16, 0.0024826781028996466,
+       -5.063284771084587e-17, 0.0036472006343848326, -0.0012413390514498129, 4.000986269114047e-18,
+       -0.0036472006343847103, -0.0012413390514498615},
+      1.0e-8, 1.0e-7);
+  verify_independent_tblite_oracle(
+      ctx, br2_och2(), "Br2-OCH2 (halogen)", -15.606233901837934,
+      {-0.003289769874502525, -0.006341299352450772, -1.1232596344281266e-16, 0.0029226833562392474,
+       0.004929458203395351, 7.875529380197031e-17, 0.010390023525704572, -0.00022679550242169869,
+       1.1830545030416218e-16, -0.017228179365517265, 0.0024827015585586086,
+       -2.5793800708090684e-17, 0.003900004497013234, 0.0016170045238363933, -1.967652632195374e-17,
+       0.003305237861062719, -0.00246106943091786, -3.92644536332754e-17},
+      1.0e-8, 1.0e-7);
+  verify_independent_tblite_oracle(
+      ctx, hydronium(), "H3O+ (charged)", -5.7454489902548,
+      {0.00022194746385966905, 4.163675155523239e-17, 0.10085545713079443, 0.11382580254034916,
+       -5.919659158476129e-17, -0.0335612089453978, -0.057023875002104485, 0.09877706213761697,
+       -0.03364712409269837, -0.057023875002104256, -0.09877706213761696, -0.033647124092698294},
+      1.0e-8, 1.0e-7);
+  verify_independent_tblite_oracle(ctx, hydroxyl_radical(), "OH (doublet)", -5.068652161562067,
+                                   {-2.4631175967874545e-18, 0.0, 0.0027625071163505607,
+                                    2.4631175967874545e-18, 0.0, -0.0027625071163505607},
+                                   1.0e-8, 1.0e-7);
+  verify_independent_tblite_oracle(
+      ctx, dioxygen_triplet(), "O2 (triplet)", -9.117715599711236,
+      {6.766277652353263e-17, -8.273197747644516e-17, -0.0012781619444356498,
+       -6.766277652353263e-17, 8.273197747644516e-17, 0.0012781619444356498},
+      1.0e-8, 1.0e-7);
+  verify_independent_tblite_oracle(ctx, {{58}, {0.0, 0.0, 0.0}, 0, 2u}, "Ce (lanthanide doublet)",
+                                   -0.6485304191793623, {0.0, 0.0, 0.0}, 1.0e-8, 1.0e-7);
+
   verify_central_fd_forces(ctx, water(), "H2O", 1.0e-5, 1.0e-6);
   verify_central_fd_forces(ctx, br2_och2(), "Br2-OCH2 (halogen)", 1.0e-5, 1.0e-6);
   verify_central_fd_forces(ctx, hydronium(), "H3O+ (charged)", 1.0e-5, 1.0e-6);
@@ -399,6 +491,40 @@ void test_failure_and_boundary_contracts(generativeqc_context* cpu_ctx) {
             "Z=87 must fail with NOT_IMPLEMENTED");
     generativeqc_system_destroy(sys);
   }
+
+  // 6. Lanthanide spin parity must follow GFN1 model reference occupations:
+  // neutral Ce has 3 GFN1 reference electrons, so singlet must fail closed.
+  {
+    Molecule ce_singlet = {{58}, {0.0, 0.0, 0.0}, 0, 1u};
+    generativeqc_system* sys = create_system(cpu_ctx, ce_singlet);
+    auto desc = default_gfn1_descriptor();
+    generativeqc_calculation* calc = nullptr;
+    const auto st = generativeqc_calculation_prepare(cpu_ctx, sys, &desc, &calc);
+    require(st == GENERATIVEQC_STATUS_INVALID_ARGUMENT && calc == nullptr,
+            "neutral Ce singlet must fail with INVALID_ARGUMENT under GFN1 reference parity");
+    generativeqc_system_destroy(sys);
+  }
+
+  // 7. Extreme positive finite density_tolerance (1e308) must saturate the
+  // derived Broyden maximum tolerance rather than overflowing to infinity.
+  {
+    generativeqc_system* sys = create_system(cpu_ctx, water());
+    auto desc = default_gfn1_descriptor();
+    desc.density_tolerance = 1.0e308;
+    generativeqc_calculation* calc = nullptr;
+    require(generativeqc_calculation_prepare(cpu_ctx, sys, &desc, &calc) ==
+                    GENERATIVEQC_STATUS_SUCCESS &&
+                calc != nullptr,
+            "extreme finite density_tolerance should prepare cleanly");
+    generativeqc_result_descriptor result{};
+    result.struct_size = sizeof(result);
+    result.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_calculation_execute(calc, &result) == GENERATIVEQC_STATUS_SUCCESS &&
+                std::isfinite(result.energy),
+            "extreme finite density_tolerance must not overflow Broyden max tolerance");
+    generativeqc_calculation_destroy(calc);
+    generativeqc_system_destroy(sys);
+  }
 }
 
 }  // namespace
@@ -410,6 +536,10 @@ int main() {
     test_mb01_independent_tblite_oracle(ctx);
     test_forces_and_invariance(ctx);
     test_failure_and_boundary_contracts(ctx);
+  } catch (const SkipTest& skip) {
+    generativeqc_context_destroy(ctx);
+    std::cout << "SKIP: " << skip.what() << "\n";
+    return 77;
   } catch (...) {
     generativeqc_context_destroy(ctx);
     throw;

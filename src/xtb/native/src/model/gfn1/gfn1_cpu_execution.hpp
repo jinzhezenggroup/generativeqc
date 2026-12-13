@@ -12,6 +12,16 @@
 namespace generativeqc::xtb::detail::gfn1 {
 
 /**
+ * Compute the integer GFN1-xTB model electron count from the pinned GFN1 shell
+ * reference occupations minus the net molecular charge.
+ *
+ * Returns false if any atomic number is outside the GFN1 element table (1..86)
+ * or if the summed occupations cannot be represented cleanly.
+ */
+[[nodiscard]] bool gfn1_model_electron_count(std::span<const std::int32_t> atomic_numbers,
+                                             int charge, std::int64_t& electron_count) noexcept;
+
+/**
  * Request for one single-molecule GFN1-xTB CPU evaluation.
  *
  * Positions are atom-major Cartesian coordinates in bohr. Following the

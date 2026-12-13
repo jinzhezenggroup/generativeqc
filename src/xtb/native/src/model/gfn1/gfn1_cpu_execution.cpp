@@ -242,7 +242,8 @@ generativeqc_xtb_status_t make_gfn1_basis_plan(std::span<const std::int32_t> ato
       double* alpha = created.primitive_exponents.data() + cur_pr;
       double* coeff = created.primitive_coefficients.data() + cur_pr;
       if (!common::expand_sto_shell(sh.principal_quantum_number, sh.angular_momentum,
-                                    sh.gaussian_count, sh.slater, alpha, coeff)) {
+                                    sh.gaussian_count, sh.slater, alpha, coeff,
+                                    common::StoExpansion::kGfn1)) {
         error = "GFN1-xTB STO shell expansion failed";
         return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
       }
@@ -492,9 +493,13 @@ generativeqc_xtb_status_t build_prepared_state(const TopologyKey& key, PreparedG
                               state.wfn_layout.qsh.element_count,
                               state.wfn_layout.qsh.system_offsets.data(),
                               state.wfn_layout.qsh.system_offsets.size()};
+  const double scaled_max_tolerance =
+      key.charge_tolerance <= std::numeric_limits<double>::max() / 10.0
+          ? key.charge_tolerance * 10.0
+          : std::numeric_limits<double>::max();
   const generativeqc::solver::BroydenPolicy policy{static_cast<std::int64_t>(key.mixer_history),
                                                    kDefaultMixerDamping, key.charge_tolerance,
-                                                   std::max(key.charge_tolerance * 10.0, 1.0e-7)};
+                                                   std::max(scaled_max_tolerance, 1.0e-7)};
   const generativeqc::solver::BroydenStatusEncoding status_encoding{0, 1, 2};
   if (broyden::make_broyden_plan(broyden_layout, policy, status_encoding, state.broyden_plan,
                                  error) != generativeqc::solver::BroydenResult::success) {
@@ -960,8 +965,7 @@ struct Gfn1CpuExecutionCache::Impl {
   std::mutex mutex;
   bool has_backend = false;
   gfn2::CpuLinearAlgebraBackend backend;
-  bool has_state = false;
-  PreparedGfn1State state;
+  std::unique_ptr<PreparedGfn1State> state;
 
   generativeqc_xtb_status_t ensure_backend(std::string& error) {
     if (has_backend) return GENERATIVEQC_XTB_STATUS_SUCCESS;
@@ -975,25 +979,26 @@ struct Gfn1CpuExecutionCache::Impl {
   generativeqc_xtb_status_t run_scc_loop(const Gfn1CpuRequest& request, bool start_warm,
                                          double& elec_energy, std::uint32_t& out_iterations,
                                          std::string& error) {
-    const std::int32_t nspin = state.key.spin_channels;
-    const auto nsh = static_cast<std::size_t>(state.basis.total_shells);
+    auto& st = *state;
+    const std::int32_t nspin = st.key.spin_channels;
+    const auto nsh = static_cast<std::size_t>(st.basis.total_shells);
     const std::size_t qsh_len = static_cast<std::size_t>(nspin) * nsh;
 
     generativeqc_xtb_status_t status =
-        gfn2::initialize_sad_multipole_state(state.wfn_layout, state.wfn_view, error);
+        gfn2::initialize_sad_multipole_state(st.wfn_layout, st.wfn_view, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
-    if (start_warm && state.has_warm_qsh && state.warm_qsh.size() == qsh_len) {
-      std::copy_n(state.warm_qsh.data(), qsh_len, state.wfn_view.qsh);
+    if (start_warm && st.has_warm_qsh && st.warm_qsh.size() == qsh_len) {
+      std::copy_n(st.warm_qsh.data(), qsh_len, st.wfn_view.qsh);
     }
 
     broyden::BroydenVectorView mix_vec{};
-    mix_vec.workspace_base = state.wfn_view.workspace_base;
-    mix_vec.workspace_size_bytes = state.wfn_view.workspace_size_bytes;
+    mix_vec.workspace_base = st.wfn_view.workspace_base;
+    mix_vec.workspace_size_bytes = st.wfn_view.workspace_size_bytes;
     mix_vec.field_count = 1u;
-    mix_vec.fields[0] = state.wfn_view.qsh;
-    if (broyden::initialize_broyden_state(state.broyden_plan, mix_vec, state.broyden_state,
-                                          error) != generativeqc::solver::BroydenResult::success) {
+    mix_vec.fields[0] = st.wfn_view.qsh;
+    if (broyden::initialize_broyden_state(st.broyden_plan, mix_vec, st.broyden_state, error) !=
+        generativeqc::solver::BroydenResult::success) {
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
     }
 
@@ -1012,44 +1017,43 @@ struct Gfn1CpuExecutionCache::Impl {
     for (std::int32_t iter = 1; iter <= request.maximum_iterations; ++iter) {
       out_iterations = static_cast<std::uint32_t>(iter);
 
-      compute_atomic_charges_from_shells(state.basis, state.wfn_view.qsh, state.qat_mixed.data());
-      status = evaluate_potentials(state, nspin, state.wfn_view.qsh, state.qat_mixed.data(), error);
+      compute_atomic_charges_from_shells(st.basis, st.wfn_view.qsh, st.qat_mixed.data());
+      status = evaluate_potentials(st, nspin, st.wfn_view.qsh, st.qat_mixed.data(), error);
       if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
-      status = assemble_hamiltonian(state, nspin, error);
+      status = assemble_hamiltonian(st, nspin, error);
       if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
-      status = gfn2::solve_eigensystem_cpu(state.eigen_plan, 0, state.overlap_cache,
-                                           state.geometry_generation, state.hamiltonian.data(),
-                                           request.electronic_temperature, backend,
-                                           state.eigen_work, state.wfn_view, thermo, error);
+      status = gfn2::solve_eigensystem_cpu(
+          st.eigen_plan, 0, st.overlap_cache, st.geometry_generation, st.hamiltonian.data(),
+          request.electronic_temperature, backend, st.eigen_work, st.wfn_view, thermo, error);
       if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
       if (sys_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
         error = "GFN1-xTB generalized eigensolver failed";
         return sys_status;
       }
 
-      compute_mulliken_charges(state, nspin, state.wfn_view.density, state.qsh_raw, state.qat_raw);
+      compute_mulliken_charges(st, nspin, st.wfn_view.density, st.qsh_raw, st.qat_raw);
 
       double cur_free_energy = 0.0;
-      status = evaluate_electronic_free_energy(state, nspin, request.electronic_temperature,
-                                               entropy, cur_free_energy, error);
+      status = evaluate_electronic_free_energy(st, nspin, request.electronic_temperature, entropy,
+                                               cur_free_energy, error);
       if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
       const double energy_change = std::abs(cur_free_energy - prev_free_energy);
       prev_free_energy = cur_free_energy;
 
       // Copy newly solved raw qsh into the wavefunction buffer for Broyden mixing.
-      std::copy_n(state.qsh_raw.data(), qsh_len, state.wfn_view.qsh);
-      const auto mix_res = broyden::mix_broyden_system(
-          state.broyden_plan, 0, mix_vec, state.broyden_state, state.broyden_work, error);
+      std::copy_n(st.qsh_raw.data(), qsh_len, st.wfn_view.qsh);
+      const auto mix_res = broyden::mix_broyden_system(st.broyden_plan, 0, mix_vec,
+                                                       st.broyden_state, st.broyden_work, error);
       if (mix_res != generativeqc::solver::BroydenResult::success ||
-          state.broyden_state.system_statuses[0] != 0) {
+          st.broyden_state.system_statuses[0] != 0) {
         error = "GFN1-xTB Broyden charge mixing encountered a numerical failure";
         return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
       }
 
-      const double q_rms = state.broyden_state.residual_rms[0];
+      const double q_rms = st.broyden_state.residual_rms[0];
       if (energy_change <= request.energy_tolerance && q_rms <= request.charge_tolerance) {
         elec_energy = cur_free_energy;
         converged = true;
@@ -1065,6 +1069,24 @@ struct Gfn1CpuExecutionCache::Impl {
   }
 };
 
+bool gfn1_model_electron_count(std::span<const std::int32_t> atomic_numbers, int charge,
+                               std::int64_t& electron_count) noexcept {
+  double total_ref = 0.0;
+  for (std::int32_t z : atomic_numbers) {
+    if (z <= 0) return false;
+    const auto* element = params::find_element(static_cast<std::uint32_t>(z));
+    if (element == nullptr || element->atomic_number != z) return false;
+    const auto* shells = params::kShells.data() + element->shell_offset;
+    for (std::size_t ls = 0; ls < element->shell_count; ++ls) {
+      total_ref += shells[ls].reference_occupation;
+    }
+  }
+  const double net = total_ref - static_cast<double>(charge);
+  if (!std::isfinite(net) || net < -1.0e15 || net > 1.0e15) return false;
+  electron_count = static_cast<std::int64_t>(std::llround(net));
+  return true;
+}
+
 Gfn1CpuExecutionCache::Gfn1CpuExecutionCache() : impl_(std::make_unique<Impl>()) {}
 Gfn1CpuExecutionCache::~Gfn1CpuExecutionCache() = default;
 Gfn1CpuExecutionCache::Gfn1CpuExecutionCache(Gfn1CpuExecutionCache&&) noexcept = default;
@@ -1073,8 +1095,10 @@ Gfn1CpuExecutionCache& Gfn1CpuExecutionCache::operator=(Gfn1CpuExecutionCache&&)
 void Gfn1CpuExecutionCache::clear_warm_checkpoints() noexcept {
   if (!impl_) return;
   std::lock_guard<std::mutex> lock(impl_->mutex);
-  impl_->state.has_warm_qsh = false;
-  impl_->state.warm_qsh.clear();
+  if (impl_->state) {
+    impl_->state->has_warm_qsh = false;
+    impl_->state->warm_qsh.clear();
+  }
 }
 
 Gfn1CpuResult Gfn1CpuExecutionCache::execute(const Gfn1CpuRequest& request) {
@@ -1120,20 +1144,24 @@ Gfn1CpuResult Gfn1CpuExecutionCache::execute(const Gfn1CpuRequest& request) {
   key.mixer_history = request.mixer_history;
   key.charge_tolerance = request.charge_tolerance;
 
-  const bool reused = impl_->has_state && impl_->state.key == key;
+  const bool reused = impl_->state != nullptr && impl_->state->key == key;
   if (!reused) {
-    impl_->has_state = false;
-    status = build_prepared_state(key, impl_->state, error);
+    // Release any prior mismatched state before allocating the replacement,
+    // and build into a temporary owner so any allocation failure or exception
+    // immediately frees partially allocated workspaces.
+    impl_->state.reset();
+    auto candidate = std::make_unique<PreparedGfn1State>();
+    status = build_prepared_state(key, *candidate, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
       out.status = status;
       out.detail = error;
       return out;
     }
-    impl_->has_state = true;
+    impl_->state = std::move(candidate);
   }
   out.workspace_reused = reused;
 
-  auto& st = impl_->state;
+  auto& st = *impl_->state;
   st.geometry_generation += 1u;
   const std::size_t nat = request.atomic_numbers.size();
   const auto nsh = static_cast<std::size_t>(st.basis.total_shells);
@@ -1252,11 +1280,6 @@ Gfn1CpuResult Gfn1CpuExecutionCache::execute(const Gfn1CpuRequest& request) {
     out.status = status;
     out.detail = error;
     return out;
-  }
-
-  if (request.update_warm_state) {
-    st.warm_qsh.assign(st.qsh_raw.begin(), st.qsh_raw.end());
-    st.has_warm_qsh = true;
   }
 
   out.electronic_energy = elec_energy;
@@ -1390,6 +1413,13 @@ Gfn1CpuResult Gfn1CpuExecutionCache::execute(const Gfn1CpuRequest& request) {
       }
       out.forces[i] = -st.grad_total[i];
     }
+  }
+
+  // Publish the warm seed only after both SCC and optional force assembly succeed
+  // so failed executions never overwrite a previously retained seed.
+  if (request.update_warm_state) {
+    st.warm_qsh.assign(st.qsh_raw.begin(), st.qsh_raw.end());
+    st.has_warm_qsh = true;
   }
 
   out.status = GENERATIVEQC_XTB_STATUS_SUCCESS;
