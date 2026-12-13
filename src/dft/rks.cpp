@@ -1160,6 +1160,18 @@ ScfResult run_global_hybrid_cosx_rks(dft::PreparedCosxFockPlan& plan, const dft:
   }
 }
 
+ScfResult run_program_cosx_rks(dft::PreparedCosxFockPlan& plan, const dft::AoBasis& basis,
+                               const dft::MolecularGrid& grid, const ScfOptions& options,
+                               std::uint32_t functional, const dft::SemilocalPointProgram& program,
+                               const std::vector<double>* initial_density) {
+  if (!dft::cosx_ks_fock_matches(plan.strategy(), functional, 1, options.semilocal_exchange_scale,
+                                 options.semilocal_correlation_scale))
+    throw std::invalid_argument("COSX RKS Fock strategy does not match the XC composition");
+  dft::validate_semilocal_point_program(program);
+  return run_rks(plan, nullptr, basis, grid, options, initial_density, RksXcEvaluator(program),
+                 program.identifier, nullptr);
+}
+
 #endif
 
 ScfResult run_pbe_rks_nonlocal(const PreparedFockPlan& plan, const dft::AoBasis& basis,

@@ -121,7 +121,7 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_with_correlation_au
 }
 int main() {
  using namespace generativeqc;
- for(bool batch:{false,true}) for(int scenario:{0,1,2,3,4}) {
+ for(bool batch:{false,true}) for(int scenario:{0,1,2,3,4,5}) {
   core::ContextState context;context.requested_backend=GENERATIVEQC_BACKEND_CUDA;
   core::System system;
   generativeqc_ks_semilocal_component components[]={{"HYB_MGGA_X_M06_2X",1.},{"MGGA_C_M06_2X",1.}};
@@ -133,10 +133,11 @@ int main() {
   descriptor.abi_version=GENERATIVEQC_ABI_VERSION;descriptor.method=GENERATIVEQC_METHOD_PBE_RKS;
   descriptor.precision_mode=GENERATIVEQC_PRECISION_FP64;descriptor.ks_options=&ks;
   generativeqc_status expected=GENERATIVEQC_STATUS_SUCCESS;
-  if(scenario==1) {context.requested_backend=GENERATIVEQC_BACKEND_CPU_REFERENCE;expected=GENERATIVEQC_STATUS_NOT_IMPLEMENTED;}
+  if(scenario==1) {context.requested_backend=GENERATIVEQC_BACKEND_CPU_REFERENCE;expected=GENERATIVEQC_STATUS_SUCCESS;}
   if(scenario==2) {exchange.coefficient=exchange.fock_coefficient=0.;expected=GENERATIVEQC_STATUS_NOT_IMPLEMENTED;}
   if(scenario==3) {ks.struct_size=0;expected=GENERATIVEQC_STATUS_ABI_MISMATCH;}
   if(scenario==4) {ks.exchange_terms=nullptr;expected=GENERATIVEQC_STATUS_INVALID_ARGUMENT;}
+  if(scenario==5) {context.requested_backend=GENERATIVEQC_BACKEND_CPU_REFERENCE;descriptor.precision_mode=GENERATIVEQC_PRECISION_AUTO;expected=GENERATIVEQC_STATUS_NOT_IMPLEMENTED;}
   methods::provider_entered=false;generativeqc_status actual=GENERATIVEQC_STATUS_SUCCESS;
   try {
    if(batch) (void)methods::prepare_batch(context,{system},descriptor,0,nullptr);
