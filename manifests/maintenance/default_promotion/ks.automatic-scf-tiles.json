@@ -7,7 +7,8 @@
   ],
   "owner_issues": [
     2929,
-    3004
+    3004,
+    3521
   ],
   "sources": [
     "python/generativeqc/ks.py",
@@ -29,6 +30,7 @@
     ".agents/notes/implemented/performance/2026-11-03-default-cuda-xc-1024.md",
     ".agents/notes/implemented/performance/2026-11-04-portable-direct-ks-tiles.md",
     "benchmarks/results/h100-cold-force-fixed30-20261105/README.md",
-    ".agents/notes/implemented/performance/2026-11-05-h100-nonlocal-force-batching.md"
+    ".agents/notes/implemented/performance/2026-11-05-h100-nonlocal-force-batching.md",
+    ".agents/notes/implemented/performance/2026-12-13-cuda-scf-xc-tiles-rtx5090.md"
   ]
 }
