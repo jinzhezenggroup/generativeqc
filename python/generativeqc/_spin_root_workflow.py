@@ -81,13 +81,12 @@ def _preflight(
             )
         spec = calculator.ks_options.functional
         if (
-            spec.exact_exchange
-            or spec.range_omega
+            spec.range_omega
             or spec.long_range_exchange
             or spec.ingredients not in (("rho",), ("rho", "sigma"))
         ):
             raise SpinRootUnqualified(
-                "UKS root point response is qualified for semilocal LDA/GGA only"
+                "UKS root point response is qualified for semilocal and global-hybrid LDA/GGA only"
             )
     metadata = calculator.basis_metadata(
         atoms, charge=charge, multiplicity=multiplicity
