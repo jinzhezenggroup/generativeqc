@@ -212,6 +212,36 @@ void contract() {
     require(!unsupported_wide.supports_wide_cartesian_grid(),
             "nonlocal wB97M-V must not be admitted to wide semilocal grid");
     reject(wide_shape, unsupported_wide);
+    auto rvv10_wide = options;
+    rvv10_wide.functional_code = response::semilocal_family_code(response::SemilocalFamily::R2scan);
+    rvv10_wide.revised_nonlocal =
+        response::nlc::Vv10Parameters{response::nlc::Vv10Variant::rvv10, 15.7, 0.0093, 1.0};
+    rvv10_wide.wide_cartesian_grid = true;
+    require(!rvv10_wide.supports_wide_cartesian_grid(),
+            "nonlocal r2SCAN+rVV10 must not be admitted to wide semilocal grid");
+    reject(wide_shape, rvv10_wide);
+    if constexpr (response::kCudaM062XVariational) {
+      auto m062x_wide = options;
+      m062x_wide.functional_code = response::generated::kM062XFunctionalCode;
+      m062x_wide.wide_cartesian_grid = true;
+      require(m062x_wide.supports_wide_cartesian_grid(),
+              "enabled variational M06-2X must be admitted to wide semilocal grid");
+      m062x_wide.nuclear_response = true;
+      m062x_wide.max_nuclear_adjoint_bytes = 128ULL << 20;
+      std::size_t needed{};
+      check(response::cuda_wb97mv_grid_workspace(wide_shape, m062x_wide, needed));
+    }
+    if constexpr (response::kCudaMN15Variational) {
+      auto mn15_wide = options;
+      mn15_wide.functional_code = response::generated::kMN15FunctionalCode;
+      mn15_wide.wide_cartesian_grid = true;
+      require(mn15_wide.supports_wide_cartesian_grid(),
+              "enabled variational MN15 must be admitted to wide semilocal grid");
+      mn15_wide.nuclear_response = true;
+      mn15_wide.max_nuclear_adjoint_bytes = 128ULL << 20;
+      std::size_t needed{};
+      check(response::cuda_wb97mv_grid_workspace(wide_shape, mn15_wide, needed));
+    }
     auto scaled_b3lyp = options;
     scaled_b3lyp.functional_code =
         response::semilocal_family_code(response::SemilocalFamily::B3lyp);
