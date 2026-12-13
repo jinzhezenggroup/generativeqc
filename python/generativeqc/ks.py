@@ -659,6 +659,8 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
 
     if backend not in ("cpu", "cuda"):
         return False
+    if backend == "cuda" and is_canonical_r2scan_rvv10(method_ir):
+        return True
     try:
         record = _native_semilocal_record(method_ir)
         execution = compile_ks_execution_plan(method_ir)

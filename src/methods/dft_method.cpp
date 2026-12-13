@@ -482,7 +482,7 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const auto functional = ks_xc_functional_code(execution_plan);
   auto work_domain = ks_scf_domain_version(execution_plan);
   const bool revised_nonlocal =
-      all_electron && execution_plan.nonlocal_correlation && !execution_plan.range_exchange &&
+      execution_plan.nonlocal_correlation && !execution_plan.range_exchange &&
       dft::r2scan_rvv10_model_matches(
           execution_plan.semilocal_family, execution_plan.nonlocal_parameters,
           options.semilocal_exchange_scale, options.semilocal_correlation_scale,
