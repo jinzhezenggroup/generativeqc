@@ -36,6 +36,8 @@ inline bool is_wb97x_point(const HostRangePoint* point) noexcept {
 }
 
 inline constexpr char kHostRangeDomain[] = "libxc-7.0/range-host-variational-v1";
+inline constexpr std::uint32_t kHostRangeDomainVersion = 0x49545901U;
+inline constexpr std::uint32_t kWb97xFunctionalCode = 0x4000aU;
 
 /** Match the SR/LR energy weights after lowering SR*K + (LR-SR)*K_erf. */
 inline bool range_point_fock_matches(const HostRangePoint& point, const scf::FockBuildSpec& fock,

@@ -66,7 +66,10 @@ from .df_hessian import DFSecondOrder
 from .ecp_hessian import ECPSecondOrder, _gaussian_source_supported
 from .fock import FockBuildSpec, FockPlan, FockTerm
 from .hessian_basis import HessianBasis
-from .ks import composite_stationary_second_order_eligible
+from .ks import (
+    composite_stationary_second_order_eligible,
+    wb97x_stationary_second_order_eligible,
+)
 from .profiles import canonical_hash
 from .response_operator import CPKSResponseOperator
 from .response_solver import DiagonalPreconditioner, GMRESOptions, solve
@@ -845,10 +848,16 @@ class CompositeRKSResponse(CPKSResponseOperator):
             )
             if not (
                 composite_stationary_second_order_eligible(method)
+                or (
+                    state._source.backend == "cpu"
+                    and state._source.hamiltonian == "all-electron"
+                    and wb97x_stationary_second_order_eligible(method)
+                )
                 or full_range_candidate
             ):
                 raise NotImplementedError(
-                    "composite molecular Hessian requires canonical WB97M-V or "
+                    "composite molecular Hessian requires canonical WB97M-V, "
+                    "CPU all-electron WB97X, or "
                     "a CPU direct full-range all-electron RKS/UKS, scalar-ECP RKS "
                     "or analytic scalar-ECP UKS qualification candidate"
                 )

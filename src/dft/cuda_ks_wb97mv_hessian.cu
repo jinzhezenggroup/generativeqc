@@ -1546,7 +1546,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     // needed a retry with factored adjoints.
     wide_factored_exact =
         (wide_factored_exact || wide_dense_grid_domain || wide_action_grid_domain) &&
-        !owner->has_df && !owner->fock.correction;
+        !owner->has_df;
     if (wide_action && owner->options.grid.max_nuclear_adjoint_bytes) {
       owner->options.geometry.max_partition_pairs =
           std::max<std::uint64_t>(owner->options.geometry.max_partition_pairs, 1ULL << 29);
@@ -1693,17 +1693,20 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.max_device_bytes =
           std::max<std::size_t>(induced_options.max_device_bytes, 4ULL << 30);
     }
-    if (owner->options.grid.wide_cartesian_grid && owner->has_df && !owner->fock.correction &&
-        shape.spins == 1) {
+    if (owner->options.grid.wide_cartesian_grid && owner->has_df && shape.spins == 1) {
       induced_options.max_affine_term_visits = 1ULL << 29;
       induced_options.max_matrix_terms = 1ULL << 34;
     }
     if ((owner->options.grid.wide_cartesian_grid || (wide_action && wide_factored_exact)) &&
-        !owner->has_df && !owner->fock.correction) {
+        owner->has_exact) {
       // The response owner admits against the unscreened Cartesian quartic
       // or, for deferred pure Coulomb, against the resident pair products.
+      // Wide-grid range-separated exact providers (e.g. >96 AO Direct WB97X)
+      // share this direct ERI work bound without altering the pure-Coulomb
+      // resident-table specialization below.
       induced_options.max_direct_eri_evaluations = 1ULL << 32;
-      if (mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
+      if (!owner->has_df && !owner->fock.correction &&
+          mode == CudaKsWb97mvHessianMode::dense_only && shape.spins == 1 &&
           !owner->fock.primary->strategy().spec.exchange.present &&
           induced_options.max_resident_integral_bytes) {
         // Budget the contiguous pair rows and their producer's temporary
@@ -1730,14 +1733,21 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       const bool range = source == &owner->range_df;
       auto fitted_options = options.fitted;
       fitted_options.coulomb = !range;
-      if (owner->options.grid.wide_cartesian_grid && !range && shape.spins == 1) {
-        // Wide fitted maps (both pure Coulomb and hybrid exchange) stream a
-        // fixed number of AO/aux panels. Keep the generated term census and
-        // independent arena/matrix limits; split Coulomb remains pure-J only.
-        fitted_options.max_affine_term_visits = 1ULL << 29;
-        fitted_options.max_matrix_terms = 1ULL << 34;
-        fitted_options.split_coulomb_action =
-            dense && !owner->fock.primary->strategy().spec.exchange.present;
+      if (owner->options.grid.wide_cartesian_grid && shape.spins == 1) {
+        if (!range && !owner->fock.primary->strategy().spec.exchange.present) {
+          // J-only maps stream a fixed number of cubic AO/aux panels. Keep the
+          // generated term census and the independent arena/matrix limits;
+          // split Coulomb remains pure-J only.
+          fitted_options.max_affine_term_visits = 1ULL << 29;
+          fitted_options.max_matrix_terms = 1ULL << 34;
+          fitted_options.split_coulomb_action = dense;
+        } else {
+          // Wide DF hybrids (B3LYP, PBE0, wB97X, including range-separated LR DF)
+          // need elevated affine/matrix term bounds while remaining strictly
+          // governed by workspace caps.
+          fitted_options.max_affine_term_visits = 1ULL << 30;
+          fitted_options.max_matrix_terms = 1ULL << 34;
+        }
       }
       fitted_options.max_workspace_bytes =
           std::min(fitted_options.max_workspace_bytes, owner->remaining);
@@ -1756,15 +1766,16 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       auto raw_options = options.raw_df;
       raw_options.range_omega = range ? owner->fock.correction->spec.exchange.omega : 0;
       raw_options.retain_directional_source = false;
-      if (owner->options.grid.wide_cartesian_grid && !range) {
-        const auto& orbital = owner->fock.primary->system();
-        const auto* auxiliary = owner->fock.primary->auxiliary_system();
+      if (owner->options.grid.wide_cartesian_grid) {
+        const auto& provider = range ? *owner->fock.fitted_range : *owner->fock.primary;
+        const auto& orbital = provider.system();
+        const auto* auxiliary = provider.auxiliary_system();
         const auto is_cartesian_sp = [](const core::System& system) {
           return system.basis_representation == core::kCartesianBasis &&
                  std::all_of(system.shells.begin(), system.shells.end(),
                              [](const auto& shell) { return shell.angular_momentum <= 1; });
         };
-        if (auxiliary && is_cartesian_sp(orbital) && is_cartesian_sp(*auxiliary)) {
+        if (!range && auxiliary && is_cartesian_sp(orbital) && is_cartesian_sp(*auxiliary)) {
           // Subordinate to the measured arena and the complete s/p AOT closure.
           // Do not admit millions of groups via the ordered host launch loop.
           raw_options.batch_cartesian_sp = true;
@@ -1796,11 +1807,14 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     // Reserve every mandatory consumer before optional integral residency.
     auto exact_options = options.exact;
     exact_options.replay_unscreened_sources = mode == CudaKsWb97mvHessianMode::action_only;
-    if (owner->options.grid.wide_cartesian_grid && !owner->has_df && !owner->fock.correction) {
+    if (owner->options.grid.wide_cartesian_grid && owner->has_exact) {
       // Bound both the envelope census and the retained canonical windows.
-      // This admits the wider topology without relaxing the omission ledger.
+      // This admits the wider topology (including >96 AO Direct/exact-LR
+      // range-separated hybrids) without relaxing the omission ledger.
       exact_options.max_frozen_replay_candidates = 1ULL << 26;
       exact_options.max_primitive_component_evaluations = 1ULL << 34;
+      exact_options.max_projection_terms =
+          std::max<std::uint64_t>(exact_options.max_projection_terms, 1ULL << 34);
       exact_options.max_reduction_terms = 1ULL << 35;
       exact_options.frozen_atom_block_size = 16;
       exact_options.source_tile = 4096;

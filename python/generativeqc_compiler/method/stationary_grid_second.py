@@ -40,6 +40,7 @@ from generativeqc_compiler.tensor import (
     rewrite,
 )
 from generativeqc_compiler.xc.coefficients import coefficient_program
+from generativeqc_compiler.xc.host_range_point import build_wb97x_stationary_graph
 from generativeqc_compiler.xc.program import XCProgram, build_program, output_set
 from generativeqc_compiler.xc.semilocal_codegen import build_roots
 from generativeqc_compiler.xc.wb97mv_maple import (
@@ -381,14 +382,16 @@ class StationaryGridSecondOrder:
         self.field_count = self.feature_count + 4
         components = {name for name, value in functional.components if value}
         self.libxc_work = components == set(WB97MV_COMPONENTS)
+        self.wb97x_host_range = components == {"HYB_GGA_XC_WB97X"}
         production_family = {"LDA_X", "GGA_X_B88", "LDA_C_VWN_RPA", "GGA_C_LYP"}
         if (
             point_provider is None
             and not self.libxc_work
+            and not self.wb97x_host_range
             and not components <= production_family
         ):
             raise NotImplementedError(
-                "stationary grid work policy requires WB97M-V or the native "
+                "stationary grid work policy requires WB97M-V, WB97X, or the native "
                 "full-range B88/VWN-RPA/LYP family"
             )
         if type(budget_bytes) is not int or budget_bytes < 1:
@@ -400,6 +403,7 @@ class StationaryGridSecondOrder:
         self.budget_bytes = budget_bytes
         self.max_pair_evaluations = max_pair_evaluations
         self.point_provider = point_provider
+        self.wb97x_graph: tuple[typing.Any, tuple[typing.Any, ...], str] | None = None
         if point_provider is not None:
             if (
                 point_provider.functional_identity != functional.identity
@@ -421,6 +425,13 @@ class StationaryGridSecondOrder:
                     "native point provider has no nonlocal qualification"
                 )
             self.program = None
+        elif self.wb97x_host_range:
+            if nonlocal_primitive is not None:
+                raise NotImplementedError(
+                    "WB97X stationary grid point has no nonlocal correlation"
+                )
+            self.wb97x_graph = build_wb97x_stationary_graph()
+            self.program = None
         elif self.libxc_work:
             self.program = build_program(functional, order=2)
         else:
@@ -429,7 +440,9 @@ class StationaryGridSecondOrder:
             self.program = XCProgram(
                 functional, graph, roots, outputs, "after", identity
             )
-        if point_provider is None:
+        if self.wb97x_graph is not None:
+            point_identity = self.wb97x_graph[2]
+        elif point_provider is None:
             assert self.program is not None
             point_identity = self.program.expression_hash
         else:
@@ -479,6 +492,8 @@ class StationaryGridSecondOrder:
         """Return exact fixed-branch energy partials and their AD JVP."""
         if self.point_provider is not None:
             return self._provider_partials(fields, direction)
+        if self.wb97x_graph is not None:
+            return self._wb97x_partials(fields, direction)
         assert self.program is not None
         if self.spins == 2:
             return self._polarized_partials(fields, direction)
@@ -628,6 +643,144 @@ class StationaryGridSecondOrder:
             or not np.isfinite(delta).all()
         ):
             raise FloatingPointError("nonfinite weighted native grid partials")
+        absent = np.zeros_like(fields), np.zeros_like(fields)
+        return GridPartials(
+            energy, base, delta, self.identity, 0, (base, delta), absent
+        )
+
+    def _wb97x_partials(
+        self, fields: np.ndarray, direction: np.ndarray
+    ) -> GridPartials:
+        """Evaluate the shared host-range WB97X energy, potential and f_xc action."""
+        assert self.wb97x_graph is not None
+        graph, roots, _ = self.wb97x_graph
+        if (
+            fields.ndim != 2
+            or fields.shape != direction.shape
+            or fields.shape[0] != self.field_count
+        ):
+            raise ValueError("WB97X grid fields/directions have an invalid layout")
+        if not np.isfinite(fields).all() or not np.isfinite(direction).all():
+            raise ValueError("grid fields/directions must be finite")
+        nonnegative = [
+            5 * spin + offset for spin in range(self.spins) for offset in (0, 4)
+        ]
+        if np.any(fields[nonnegative] < 0):
+            raise ValueError("grid rho/tau must be nonnegative")
+        retained_bytes = fields.nbytes * GRID_FIELD_WORKSPACE_PANELS
+        remaining = self.budget_bytes - retained_bytes
+        if remaining < 1:
+            raise MemoryError("retained grid partials exceed grid_budget_bytes")
+        total_density = fields[0] if self.spins == 1 else fields[0] + fields[5]
+        active_indices = np.flatnonzero(total_density > 1.0e-18)
+        node_count = len(graph.topological_order(roots))
+        tile = min(256, remaining // (32 * node_count))
+        if len(active_indices) and tile < 1:
+            raise MemoryError("WB97X AD point tile exceeds grid_budget_bytes")
+        base, delta = np.zeros_like(fields), np.zeros_like(fields)
+        energy = 0.0
+        for begin in range(0, len(active_indices), max(1, tile)):
+            active = active_indices[begin : begin + tile]
+            values, moving = fields[:, active], direction[:, active]
+            if self.spins == 1:
+                ra = rb = 0.5 * values[0]
+                ax, ay, az = 0.5 * values[1], 0.5 * values[2], 0.5 * values[3]
+                bx, by, bz = ax, ay, az
+                dra = drb = 0.5 * moving[0]
+                dax, day, daz = 0.5 * moving[1], 0.5 * moving[2], 0.5 * moving[3]
+                dbx, dby, dbz = dax, day, daz
+            else:
+                ra, ax, ay, az = values[0], values[1], values[2], values[3]
+                rb, bx, by, bz = values[5], values[6], values[7], values[8]
+                dra, dax, day, daz = moving[0], moving[1], moving[2], moving[3]
+                drb, dbx, dby, dbz = moving[5], moving[6], moving[7], moving[8]
+            env = {
+                "host_ra": ra,
+                "host_rb": rb,
+                "host_ax": ax,
+                "host_ay": ay,
+                "host_az": az,
+                "host_bx": bx,
+                "host_by": by,
+                "host_bz": bz,
+                "dir_ra": dra,
+                "dir_rb": drb,
+                "dir_ax": dax,
+                "dir_ay": day,
+                "dir_az": daz,
+                "dir_bx": dbx,
+                "dir_by": dby,
+                "dir_bz": dbz,
+            }
+            outputs = evaluate_array_graph(graph, roots, env)
+            energy_density = np.asarray(outputs[0], dtype=np.float64)
+            pot = [np.asarray(outputs[1 + i], dtype=np.float64) for i in range(8)]
+            act = [np.asarray(outputs[9 + i], dtype=np.float64) for i in range(8)]
+            zeros = np.zeros_like(energy_density)
+            if self.spins == 1:
+                cartesian = np.vstack(
+                    (
+                        0.5 * (pot[0] + pot[1]),
+                        0.5 * (pot[2] + pot[5]),
+                        0.5 * (pot[3] + pot[6]),
+                        0.5 * (pot[4] + pot[7]),
+                        zeros,
+                    )
+                )
+                dcartesian = np.vstack(
+                    (
+                        0.5 * (act[0] + act[1]),
+                        0.5 * (act[2] + act[5]),
+                        0.5 * (act[3] + act[6]),
+                        0.5 * (act[4] + act[7]),
+                        zeros,
+                    )
+                )
+            else:
+                cartesian = np.vstack(
+                    (
+                        pot[0],
+                        pot[2],
+                        pot[3],
+                        pot[4],
+                        zeros,
+                        pot[1],
+                        pot[5],
+                        pot[6],
+                        pot[7],
+                        zeros,
+                    )
+                )
+                dcartesian = np.vstack(
+                    (
+                        act[0],
+                        act[2],
+                        act[3],
+                        act[4],
+                        zeros,
+                        act[1],
+                        act[5],
+                        act[6],
+                        act[7],
+                        zeros,
+                    )
+                )
+            weight, dweight = values[self.feature_count], moving[self.feature_count]
+            base[: self.feature_count, active] = cartesian * weight
+            delta[: self.feature_count, active] = (
+                dcartesian * weight + cartesian * dweight
+            )
+            base[self.feature_count, active] = energy_density
+            delta[self.feature_count, active] = np.sum(
+                cartesian * moving[: self.feature_count], axis=0
+            )
+            energy += float(np.dot(weight, energy_density))
+        if (
+            not np.isfinite(energy)
+            or not np.isfinite(base).all()
+            or not np.isfinite(delta).all()
+        ):
+            raise FloatingPointError("nonfinite compiler-AD WB97X grid partials")
         absent = np.zeros_like(fields), np.zeros_like(fields)
         return GridPartials(
             energy, base, delta, self.identity, 0, (base, delta), absent

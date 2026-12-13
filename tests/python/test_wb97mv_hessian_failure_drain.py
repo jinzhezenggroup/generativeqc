@@ -491,7 +491,13 @@ def test_stationary_failure_paths_drain_borrows(
     executable = native_cxx.build_executable(
         [fixture],
         tmp_path / "stationary_lifetime",
-        compile_args=("-std=c++20", "-O0", f"-I{tmp_path}", f"-I{_ROOT / 'src'}"),
+        compile_args=(
+            "-std=c++20",
+            "-O0",
+            f"-I{tmp_path}",
+            f"-I{_ROOT / 'src'}",
+            f"-I{_ROOT / 'include'}",
+        ),
     )
     result = subprocess.run(
         [str(executable)], capture_output=True, text=True, check=False, timeout=30

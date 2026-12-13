@@ -201,7 +201,8 @@ bool CudaWb97mvGridOptions::supports_wide_cartesian_grid() const noexcept {
          (functional_code == semilocal_family_code(SemilocalFamily::Lda) ||
           functional_code == semilocal_family_code(SemilocalFamily::Pbe) ||
           functional_code == semilocal_family_code(SemilocalFamily::R2scan) ||
-          functional_code == semilocal_family_code(SemilocalFamily::B3lyp));
+          functional_code == semilocal_family_code(SemilocalFamily::B3lyp) ||
+          functional_code == generated::kWb97xFunctionalCode);
 }
 CudaWb97mvGridResponse::CudaWb97mvGridResponse() = default;
 CudaWb97mvGridResponse::~CudaWb97mvGridResponse() = default;
