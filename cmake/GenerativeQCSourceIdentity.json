@@ -98,6 +98,7 @@
     "tools/generate_scf_array_native.py",
     "tools/generate_nonlocal_pair_native.py",
     "tools/generate_cosx_derivative_native.py",
+    "tools/generate_gfn1_native.py",
     "tools/generate_gfn2_pair_native.py",
     "tools/generate_gfn2_es2_native.py",
     "tools/generate_gfn2_es3_native.py",

@@ -11,8 +11,8 @@
 
 #include "methods/batch_capabilities.hpp"
 #include "methods/geometry.hpp"
+#include "methods/gfn1_runtime_bridge.hpp"
 #include "methods/gfn2_runtime_bridge.hpp"
-#include "model/gfn1/gfn1_cpu_execution.hpp"
 
 namespace generativeqc::methods::detail {
 namespace {
@@ -342,22 +342,22 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
   std::unique_ptr<Gfn2RuntimeBridge> runtime_;
 };
 
-generativeqc_status map_xtb_status(generativeqc_xtb_status_t status) noexcept {
+generativeqc_status map_gfn1_runtime_status(Gfn1RuntimeStatus status) noexcept {
   switch (status) {
-    case GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT:
+    case Gfn1RuntimeStatus::kInvalidArgument:
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    case GENERATIVEQC_XTB_STATUS_BACKEND_UNAVAILABLE:
-    case GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED:
-    case GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED:
+    case Gfn1RuntimeStatus::kBackendUnavailable:
+    case Gfn1RuntimeStatus::kNotSupported:
+    case Gfn1RuntimeStatus::kNotImplemented:
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
-    case GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED:
+    case Gfn1RuntimeStatus::kAllocationFailed:
       return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
-    case GENERATIVEQC_XTB_STATUS_SCC_NOT_CONVERGED:
+    case Gfn1RuntimeStatus::kNotConverged:
       return GENERATIVEQC_STATUS_NOT_CONVERGED;
-    case GENERATIVEQC_XTB_STATUS_EIGENSOLVER_FAILED:
+    case Gfn1RuntimeStatus::kEigensolverFailed:
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
-    case GENERATIVEQC_XTB_STATUS_SUCCESS:
-    case GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR:
+    case Gfn1RuntimeStatus::kSuccess:
+    case Gfn1RuntimeStatus::kInternalError:
     default:
       return GENERATIVEQC_STATUS_INTERNAL_ERROR;
   }
@@ -365,7 +365,7 @@ generativeqc_status map_xtb_status(generativeqc_xtb_status_t status) noexcept {
 
 class Gfn1WorkspaceOwner final : public core::ContextWorkspace {
  public:
-  generativeqc::xtb::detail::gfn1::Gfn1CpuExecutionCache cache;
+  Gfn1RuntimeBridge bridge;
 };
 
 class Gfn1PreparedCalculation final : public PreparedCalculation {
@@ -401,7 +401,7 @@ class Gfn1PreparedCalculation final : public PreparedCalculation {
     }
     const auto positions = geometry::coordinates(atoms_);
 
-    generativeqc::xtb::detail::gfn1::Gfn1CpuRequest request;
+    Gfn1RuntimeRequest request;
     request.atomic_numbers = atomic_numbers;
     request.positions = positions;
     request.charge = charge_;
@@ -412,10 +412,13 @@ class Gfn1PreparedCalculation final : public PreparedCalculation {
     request.energy_tolerance = energy_tolerance_;
     request.charge_tolerance = charge_tolerance_;
 
-    const auto runtime_result = workspace_->cache.execute(request);
-    if (runtime_result.status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
-      throw MethodError(map_xtb_status(runtime_result.status),
-                        std::string("GFN1-xTB execution failed: ") + runtime_result.detail);
+    auto runtime_result = workspace_->bridge.execute(request);
+    if (runtime_result.status != Gfn1RuntimeStatus::kSuccess) {
+      throw MethodError(
+          map_gfn1_runtime_status(runtime_result.status),
+          std::string("GFN1-xTB execution failed: ") +
+              (runtime_result.detail.empty() ? gfn1_runtime_status_name(runtime_result.status)
+                                             : runtime_result.detail));
     }
 
     Result result;
@@ -457,7 +460,7 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         mixer_history_(descriptor.diis_history),
         energy_tolerance_(descriptor.energy_tolerance),
         charge_tolerance_(descriptor.density_tolerance),
-        caches_(systems_.size()) {
+        bridges_(systems_.size()) {
     const std::size_t count = systems_.size();
     atomic_numbers_.resize(count);
     bucket_ids_.resize(count);
@@ -482,7 +485,7 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
   }
 
   void clear_warm_starts() override {
-    for (auto& cache : caches_) cache.clear_warm_checkpoints();
+    for (auto& bridge : bridges_) bridge.clear_warm_states();
   }
 
   void set_warm_start_updates(bool enabled) override { warm_updates_ = enabled; }
@@ -524,7 +527,7 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         continue;
       }
 
-      generativeqc::xtb::detail::gfn1::Gfn1CpuRequest request;
+      Gfn1RuntimeRequest request;
       request.atomic_numbers = atomic_numbers_[i];
       request.positions = positions;
       request.charge = systems_[i].charge;
@@ -538,9 +541,9 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
       request.update_warm_state = warm_enabled_ && warm_updates_;
       request.allow_warm_fallback = true;
 
-      generativeqc::xtb::detail::gfn1::Gfn1CpuResult src;
+      Gfn1RuntimeResult src;
       try {
-        src = caches_[i].execute(request);
+        src = bridges_[i].execute(request);
       } catch (const std::bad_alloc&) {
         dst.bucket_id = bucket_ids_[i];
         dst.status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
@@ -565,13 +568,14 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
       dst.calculation.convergence.residual_rms = std::numeric_limits<double>::quiet_NaN();
       dst.calculation.convergence.converged = src.converged;
 
-      if (src.status == GENERATIVEQC_XTB_STATUS_SUCCESS && src.converged) {
+      if (src.status == Gfn1RuntimeStatus::kSuccess && src.converged) {
         dst.status = GENERATIVEQC_STATUS_SUCCESS;
         dst.calculation.energy = src.energy;
         dst.calculation.forces = std::move(src.forces);
       } else {
-        dst.status = map_xtb_status(src.status);
-        dst.detail = std::move(src.detail);
+        dst.status = map_gfn1_runtime_status(src.status);
+        dst.detail =
+            src.detail.empty() ? gfn1_runtime_status_name(src.status) : std::move(src.detail);
         dst.calculation.energy = std::numeric_limits<double>::quiet_NaN();
         dst.calculation.forces.clear();
       }
@@ -591,7 +595,7 @@ class Gfn1PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
   unsigned mixer_history_{};
   double energy_tolerance_{};
   double charge_tolerance_{};
-  std::vector<generativeqc::xtb::detail::gfn1::Gfn1CpuExecutionCache> caches_;
+  std::vector<Gfn1RuntimeBridge> bridges_;
 };
 
 }  // namespace
@@ -630,8 +634,7 @@ generativeqc_status validate_xtb_system(generativeqc_method method, const core::
     for (const core::Atom& atom : system.atoms) {
       numbers.push_back(atom.atomic_number);
     }
-    if (!generativeqc::xtb::detail::gfn1::gfn1_model_electron_count(numbers, system.charge,
-                                                                    electron_count)) {
+    if (!gfn1_runtime_model_electron_count(numbers, system.charge, electron_count)) {
       detail = "GFN1-xTB could not determine model electron count";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
