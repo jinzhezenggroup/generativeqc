@@ -386,6 +386,7 @@ macro(generativeqc_add_native_tests)
       "generativeqc_smooth_dlpno_sparse_tests:490"
       "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:365"
       "generativeqc_smooth_dlpno_phase4_uhf_tests:225"
+      "generativeqc_dlpno_ccsd_t_tests:225"
       "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:215"
       "generativeqc_f12_3203_3204_tests:160"
       "generativeqc_smooth_dlpno_phase1_tests:155"
@@ -397,6 +398,8 @@ macro(generativeqc_add_native_tests)
       "generativeqc_smooth_dlpno_audit_crossings_tests:47"
       "generativeqc_smooth_dlpno_phase4_focal_tests:42"
       "generativeqc_f12_3588_part6_sec43_forces_tests:40"
+      "generativeqc_f12_3530_tests:39"
+      "generativeqc_smooth_dlpno_local_f12_tests:38"
       "generativeqc_smooth_dlpno_3621_m1b_tests:36"
       "generativeqc_smooth_dlpno_phase2_tests:35")
     string(REPLACE ":" ";" _cost_pair "${_cost_entry}")
