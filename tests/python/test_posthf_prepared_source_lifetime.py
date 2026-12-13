@@ -103,7 +103,8 @@ Problem build_problem(int system, const integrals::ElectronInteractionSource* so
                       int,SolverOptions options,bool,int,int& work,int& metrics,const int* correlation_auxiliary,
                       int* retained_df_response,
                       const scf::cuda_execution::CudaDfSourcePolicy* correlation_policy,
-                      bool df_mp2_mode, std::shared_ptr<FittedReference> shared_reference) {
+                      bool df_mp2_mode, std::shared_ptr<FittedReference> shared_reference,
+                      std::size_t = 0) {
   if (bool(shared_reference) != bool(fitted_live))
     throw std::logic_error("fitted owner missing from provider handoff");
   observed_df_mp2_mode=df_mp2_mode;
@@ -178,6 +179,7 @@ int mp2_case(bool prepared,bool compute_forces,bool share_reference_source=false
   std::shared_ptr<const integrals::ElectronInteractionSource> reference_source;
   int system_=0;
   std::optional<int> auxiliary_;
+  std::optional<int> correlation_auxiliary_;
   std::unique_ptr<posthf::RawSource> raw_source;
 """
         + mp2_setup
@@ -219,6 +221,7 @@ int cc_case(bool prepared,bool optional_cuda=false,int failure=0,bool borrowed=f
   const auto* reference=&reference_value;
   const int* correlation_auxiliary=df ? &system : nullptr;
   const bool retain_df_response=false;
+  const std::size_t frozen_core=0;
   if (fitted && !df) throw std::logic_error("fitted fixture needs an auxiliary");
   auto fitted_reference=fitted ? std::make_shared<FittedReference>() : nullptr;
   const auto fitted_bytes=fitted ? 32u : 0u;

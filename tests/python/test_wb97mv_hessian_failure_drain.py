@@ -527,7 +527,8 @@ int main() {
   // M06-2X uses a generated selector, not an entry in SemilocalFamily.
   constexpr auto m06_2x = std::uint32_t{0x201c2};
   assert(axes(m06_2x, 0) == 0 && axes(m06_2x, 5) == 0);
-  assert(axes(semilocal_family_code(SemilocalFamily::Lda), 4) == 0);
+  assert(axes(semilocal_family_code(SemilocalFamily::Lda), 4) == 4);
+  assert(axes(semilocal_family_code(SemilocalFamily::Lda), 5) == 0);
   assert(axes(semilocal_family_code(SemilocalFamily::Wb97mv), 4) == 0);
   assert(axes(semilocal_family_code(SemilocalFamily::Pbe), 4) == 4);
   assert(axes(semilocal_family_code(SemilocalFamily::B3lyp), 4) == 4);

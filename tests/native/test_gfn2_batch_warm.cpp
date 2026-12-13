@@ -23,6 +23,10 @@ using generativeqc::methods::detail::Gfn2RuntimeStatus;
 using generativeqc::methods::detail::Gfn2SccStartMode;
 using generativeqc::methods::detail::Gfn2SccStateDisposition;
 
+struct SkipTest : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 void require(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
@@ -116,7 +120,14 @@ void test_bridge_ragged_and_warm_invalidation() {
     req.energy_tolerance = 1.0e-12;
     req.charge_tolerance = 1.0e-10;
     auto res = single_bridge.execute(req);
-    require(res.status == Gfn2RuntimeStatus::kSuccess && res.converged, "single reference failed");
+    if (res.status == Gfn2RuntimeStatus::kBackendUnavailable) {
+      // Standalone CPU CTest environments without a local-thread LP64 BLAS
+      // runtime provider cannot execute GFN2 CPU SCC; Python wheel CI covers
+      // full execution with the bundled OpenBLAS provider.
+      throw SkipTest("CPU GFN2 LP64 runtime backend unavailable: " + res.detail);
+    }
+    require(res.status == Gfn2RuntimeStatus::kSuccess && res.converged,
+            "single reference failed: " + res.detail);
     require(!res.warm_scc_state_used, "single fresh must not report warm SCC reuse");
     ref_energies[i] = res.energy;
     ref_forces[i] = std::move(res.forces);
@@ -396,6 +407,9 @@ int main() {
     test_c_api_batch_lifecycle_and_isolation();
     std::cout << "GFN2 ragged batch and warm SCC native tests passed.\n";
     return 0;
+  } catch (const SkipTest& skip) {
+    std::cout << "SKIP: " << skip.what() << '\n';
+    return 77;
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
     return 1;

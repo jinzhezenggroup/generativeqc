@@ -5,13 +5,16 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <vector>
 
+#include "api/device_resources.hpp"
 #include "api/error.hpp"
 #include "api/handles.hpp"
 #include "generativeqc/cbs_execution.h"
 #include "runtime/bounded_workspace.hpp"
+#include "runtime/resource_ledger.hpp"
 
 extern "C" generativeqc_status generativeqc_calculation_get_cc_precision_v1(
     const generativeqc_calculation*, std::uint64_t*, std::uint32_t);
@@ -213,9 +216,12 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
       if (!input.system || !input.method || group.basis_slot != slot || group.component_count < 2 ||
           group.component_count > 3)
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-      if (!api::valid_descriptor(input.method)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+      if (!api::valid_descriptor(input.method) ||
+          !methods::detail::valid_method_descriptor_layout(*input.method))
+        return GENERATIVEQC_STATUS_ABI_MISMATCH;
       if (input.method->method != group.components[0].method ||
           input.method->density_fitting_mode != group.density_fitting ||
+          input.method->ccsd_frozen_core != descriptor->groups[0].method->ccsd_frozen_core ||
           (descriptor->schedule->fitted && !input.method->density_fitting_auxiliary_basis) ||
           !api::valid_system_roles(*input.system, *input.method, context->state.executed_backend) ||
           !same_hamiltonian(reference, input.system->data))
@@ -255,6 +261,28 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
       return forces ? staged_forces.data() + (kCompositeBlocks + role) * coordinates : nullptr;
     };
     std::uint32_t covered_roles = 0;
+
+    // Bind a shared CUDA device-resource ledger across all sequential basis
+    // groups so nested per-group prepare/execute scopes preserve the true
+    // transaction-wide peak and allocation counters while each group still
+    // releases its live device bytes to zero before the next group prepares.
+    std::optional<runtime::DeviceResourceScope> resource_scope;
+    if (descriptor->device_resources) {
+      const auto& resource_owner = api::device_resource_owner(descriptor->device_resources);
+      if (!resource_owner) {
+        context->last_detail = "CBS device-resource ledger has no live owner";
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      if (context->state.executed_backend != core::kCudaBackend) {
+        context->last_detail = "CBS device-resource ledger requires CUDA backend";
+        return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+      }
+      if (context->state.device_id != resource_owner->device) {
+        context->last_detail = "CBS device-resource ledger device does not match execution context";
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      resource_scope.emplace(resource_owner);
+    }
 
     for (std::uint32_t slot = 0; slot < schedule.group_count; ++slot) {
       const auto started = std::chrono::steady_clock::now();
@@ -306,13 +334,28 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
       status = generativeqc_calculation_execute_components_v1(owner.get(), &results[0], hf, mp2);
       if (status != GENERATIVEQC_STATUS_SUCCESS) {
         copy_context_detail(context, group_context);
+        if (status == GENERATIVEQC_STATUS_NOT_CONVERGED && context->last_detail.empty()) {
+          context->last_detail =
+              std::string("CBS component ") +
+              (is_hf(group.components[0].method)                       ? "SCF"
+               : group.components[0].method == GENERATIVEQC_METHOD_MP2 ? "MP2"
+                                                                       : "CCSD(T)") +
+              " did not converge";
+        }
         return status;
       }
 
       for (std::uint32_t index = 0; index < group.component_count; ++index) {
         const auto& result = results[index];
         const auto& component = group.components[index];
-        if (!result.converged) return GENERATIVEQC_STATUS_NOT_CONVERGED;
+        if (!result.converged) {
+          context->last_detail = std::string("CBS component ") +
+                                 (is_hf(component.method)                       ? "SCF"
+                                  : component.method == GENERATIVEQC_METHOD_MP2 ? "MP2"
+                                                                                : "CCSD(T)") +
+                                 " did not converge";
+          return GENERATIVEQC_STATUS_NOT_CONVERGED;
+        }
         if (result.executed_backend != context->state.executed_backend)
           return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
         for (std::size_t role = 0; role < kRoleBlocks; ++role) {

@@ -47,7 +47,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from .host_resources import HostResources
+    from .orbital_stability import StabilityCheckOptions, StabilityReport
     from .spin_roots import SpinRootPolicy, SpinRootResult
+
+_UNSET: typing.Any = object()
 
 
 def _scf_grid_fingerprint(grid: typing.Any) -> str:
@@ -190,6 +193,18 @@ def method_capabilities(method: str) -> MethodCapabilities:
     return _native_method_capabilities(library, canonical, method_id)
 
 
+_MAX_FROZEN_CORE = 0xFFFFFFFF  # Matches native c_uint32 descriptor field.
+
+
+def _validate_frozen_core(value: object) -> int:
+    """Validate that ccsd_frozen_core fits the native uint32 descriptor field."""
+    if type(value) is not int or value < 0 or value > _MAX_FROZEN_CORE:
+        raise ValueError(
+            f"ccsd_frozen_core must be an integer in [0, {_MAX_FROZEN_CORE}]"
+        )
+    return value
+
+
 class Calculator(
     _CalculatorExecutionMixin,
     _CalculatorNativeMixin,
@@ -223,6 +238,11 @@ class Calculator(
         *,
         density_fitting: str | bool = "none",
         auxiliary_basis: str | Path | BasisSet | Sequence[Shell] | None = None,
+        correlation_auxiliary_basis: str
+        | Path
+        | BasisSet
+        | Sequence[Shell]
+        | None = None,
         density_fitting_relative_threshold: float = 1.0e-10,
         density_fitting_memory_budget_bytes: int = 0,
         correlation_memory_budget_bytes: int = 0,
@@ -235,6 +255,7 @@ class Calculator(
         ccsd_damping: float = 0.0,
         ccsd_level_shift: float = 0.0,
         ccsd_frozen_core: int = 0,
+        frozen_core: int | bool | str | None = None,
         max_iterations: int = 100,
         energy_tolerance: float | None = None,
         density_tolerance: float | None = None,
@@ -246,6 +267,7 @@ class Calculator(
         provider_initialization: typing.Any = None,
         ks_options: typing.Any = None,
         initial_guess: InitialGuessSpec | typing.Literal["auto"] | None = "auto",
+        stability_check: bool | str | StabilityCheckOptions | None = None,
         dispersion_memory_budget_bytes: int = 256 * 1024 * 1024,
         cpu_packed_eri_maximum_bytes: int = 0,
         _application_precision_budget: typing.Any = None,
@@ -314,11 +336,13 @@ class Calculator(
             device=device,
             density_fitting=density_fitting,
             auxiliary_basis=auxiliary_basis,
+            correlation_auxiliary_basis=correlation_auxiliary_basis,
             ks_options=ks_options,
             target_accuracy=target_accuracy,
             resource_budget=resource_budget,
             provider_initialization=provider_initialization,
             initial_guess=initial_guess,
+            stability_check=stability_check,
             dispersion_memory_budget_bytes=dispersion_memory_budget_bytes,
             cpu_packed_eri_maximum_bytes=cpu_packed_eri_maximum_bytes,
         )
@@ -353,6 +377,7 @@ class Calculator(
             basis=basis,
             basis_representation=basis_representation,
             auxiliary_basis=auxiliary_basis,
+            correlation_auxiliary_basis=correlation_auxiliary_basis,
             density_fitting=density_fitting,
             density_fitting_relative_threshold=density_fitting_relative_threshold,
             density_fitting_memory_budget_bytes=density_fitting_memory_budget_bytes,
@@ -363,11 +388,15 @@ class Calculator(
         )
         basis = basis_ctx["basis"]
         auxiliary_basis = basis_ctx["auxiliary_basis"]
+        correlation_auxiliary_basis = basis_ctx["correlation_auxiliary_basis"]
         basis_representation = basis_ctx["basis_representation"]
         representations = basis_ctx["representations"]
         fixed_method_basis = basis_ctx["fixed_method_basis"]
         resolve_orbital_name = basis_ctx["resolve_orbital_name"]
         resolve_auxiliary_name = basis_ctx["resolve_auxiliary_name"]
+        resolve_correlation_auxiliary_name = basis_ctx[
+            "resolve_correlation_auxiliary_name"
+        ]
         selected_library = basis_ctx["selected_library"]
         density_fitting_mode = basis_ctx["density_fitting_mode"]
         intrinsic_df_rccsdt = basis_ctx["intrinsic_df_rccsdt"]
@@ -442,15 +471,18 @@ class Calculator(
             ccsd_damping=ccsd_damping,
             ccsd_level_shift=ccsd_level_shift,
             ccsd_frozen_core=ccsd_frozen_core,
+            frozen_core=frozen_core,
         )
         basis, auxiliary_basis = self._bind_library_and_transport(
             selected_library=selected_library,
             device=device,
             basis=basis,
             auxiliary_basis=auxiliary_basis,
+            correlation_auxiliary_basis=correlation_auxiliary_basis,
             basis_representation=basis_representation,
             resolve_orbital_name=resolve_orbital_name,
             resolve_auxiliary_name=resolve_auxiliary_name,
+            resolve_correlation_auxiliary_name=resolve_correlation_auxiliary_name,
             ccsd_energy_tolerance=ccsd_energy_tolerance,
             ccsd_residual_tolerance=ccsd_residual_tolerance,
             _correlation_convergence_budget=_correlation_convergence_budget,
@@ -477,11 +509,13 @@ class Calculator(
         device: str,
         density_fitting: str | bool,
         auxiliary_basis: typing.Any,
+        correlation_auxiliary_basis: typing.Any = None,
         ks_options: typing.Any,
         target_accuracy: TargetAccuracy | None,
         resource_budget: typing.Any,
         provider_initialization: typing.Any,
         initial_guess: InitialGuessSpec | typing.Literal["auto"] | None,
+        stability_check: bool | str | StabilityCheckOptions | None = None,
         dispersion_memory_budget_bytes: int,
         cpu_packed_eri_maximum_bytes: int,
     ) -> None:
@@ -512,6 +546,7 @@ class Calculator(
                 or str(device).lower() != "cuda"
                 or not conventional
                 or auxiliary_basis is not None
+                or correlation_auxiliary_basis is not None
                 or ks_options is not None
                 or resource_budget is not None
             ):
@@ -532,6 +567,9 @@ class Calculator(
         ):
             raise TypeError("initial_guess must be 'auto', an InitialGuessSpec or None")
         self._initial_guess = None if self._automatic_initial_guess else initial_guess
+        from .orbital_stability import normalize_stability_check
+
+        self._stability_check = normalize_stability_check(stability_check)
         if (
             type(dispersion_memory_budget_bytes) is not int
             or not 0 < dispersion_memory_budget_bytes < 2**64
@@ -937,6 +975,7 @@ class Calculator(
         basis: typing.Any,
         basis_representation: str | None,
         auxiliary_basis: typing.Any,
+        correlation_auxiliary_basis: typing.Any = None,
         density_fitting: str | bool,
         density_fitting_relative_threshold: float,
         density_fitting_memory_budget_bytes: int,
@@ -953,7 +992,9 @@ class Calculator(
             "spherical": _native.BASIS_SPHERICAL,
         }
         intrinsic_xtb_basis = method_id == _native.METHOD_GFN2_XTB
-        resolve_orbital_name = resolve_auxiliary_name = False
+        resolve_orbital_name = resolve_auxiliary_name = (
+            resolve_correlation_auxiliary_name
+        ) = False
         fixed_method_basis = False
         if intrinsic_xtb_basis:
             if basis is not None:
@@ -964,7 +1005,7 @@ class Calculator(
                 raise ValueError(
                     "GFN2-xTB does not accept a Gaussian basis representation"
                 )
-            if auxiliary_basis is not None:
+            if auxiliary_basis is not None or correlation_auxiliary_basis is not None:
                 raise ValueError("GFN2-xTB does not accept an auxiliary Gaussian basis")
             basis_representation = "cartesian"
         else:
@@ -1017,6 +1058,23 @@ class Calculator(
                     or (
                         isinstance(auxiliary_basis, str)
                         and auxiliary_basis.endswith(".json")
+                    )
+                    else basis_representation,
+                )
+            resolve_correlation_auxiliary_name = isinstance(
+                correlation_auxiliary_basis, str
+            ) and not correlation_auxiliary_basis.endswith(".json")
+            if (
+                correlation_auxiliary_basis is not None
+                and not resolve_correlation_auxiliary_name
+            ):
+                correlation_auxiliary_basis = _snapshot_basis(
+                    correlation_auxiliary_basis,
+                    None
+                    if isinstance(correlation_auxiliary_basis, (BasisSet, os.PathLike))
+                    or (
+                        isinstance(correlation_auxiliary_basis, str)
+                        and correlation_auxiliary_basis.endswith(".json")
                     )
                     else basis_representation,
                 )
@@ -1093,6 +1151,33 @@ class Calculator(
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
         ):
             raise ValueError("auxiliary_basis requires density_fitting to be enabled")
+        if correlation_auxiliary_basis is not None:
+            if density_fitting_mode == _native.DENSITY_FITTING_NONE:
+                raise ValueError(
+                    "correlation_auxiliary_basis requires density_fitting to be enabled"
+                )
+            if auxiliary_basis is None:
+                raise ValueError(
+                    "correlation_auxiliary_basis requires an explicit auxiliary_basis (JKFIT)"
+                )
+            if unrestricted_correlated:
+                raise NotImplementedError(
+                    "separate correlation_auxiliary_basis is not yet implemented for unrestricted methods"
+                )
+            if method_id == _native.METHOD_DF_RCCSD_T:
+                if density_fitting_mode != _native.DENSITY_FITTING_FULL_CUDA:
+                    raise ValueError(
+                        "separate correlation_auxiliary_basis for df-ccsd(t) requires density_fitting='full_cuda'"
+                    )
+            elif method_id == _native.METHOD_MP2:
+                if density_fitting_mode == _native.DENSITY_FITTING_CORRELATION_CUDA:
+                    raise ValueError(
+                        "separate correlation_auxiliary_basis requires a density-fitted HF reference"
+                    )
+            else:
+                raise ValueError(
+                    "correlation_auxiliary_basis requires a density-fitted correlated method (mp2 or df-ccsd(t))"
+                )
         if not (0.0 < float(density_fitting_relative_threshold) < 1.0):
             raise ValueError(
                 "density_fitting_relative_threshold must lie between zero and one"
@@ -1102,11 +1187,13 @@ class Calculator(
         return {
             "basis": basis,
             "auxiliary_basis": auxiliary_basis,
+            "correlation_auxiliary_basis": correlation_auxiliary_basis,
             "basis_representation": basis_representation,
             "representations": representations,
             "fixed_method_basis": fixed_method_basis,
             "resolve_orbital_name": resolve_orbital_name,
             "resolve_auxiliary_name": resolve_auxiliary_name,
+            "resolve_correlation_auxiliary_name": resolve_correlation_auxiliary_name,
             "selected_library": selected_library,
             "density_fitting_mode": density_fitting_mode,
             "intrinsic_df_rccsdt": intrinsic_df_rccsdt,
@@ -1393,6 +1480,7 @@ class Calculator(
         ccsd_damping: float,
         ccsd_level_shift: float,
         ccsd_frozen_core: int,
+        frozen_core: int | bool | str | None = None,
     ) -> None:
         """Validate method-specific iteration, tolerance, and correlation controls and bind instance fields."""
         if self._method == _native.METHOD_GFN2_XTB:
@@ -1472,19 +1560,17 @@ class Calculator(
                 raise ValueError("ccsd_damping must be finite and in [0, 1)")
             if not np.isfinite(ccsd_level_shift) or ccsd_level_shift < 0.0:
                 raise ValueError("ccsd_level_shift must be finite and non-negative")
-            if type(ccsd_frozen_core) is not int or ccsd_frozen_core < 0:
-                raise ValueError("ccsd_frozen_core must be a non-negative integer")
-            if ccsd_frozen_core:
-                raise NotImplementedError(
-                    "native coupled-cluster frozen-core references are not implemented"
-                )
-        if self._method == _native.METHOD_UMP2:
-            if type(ccsd_frozen_core) is not int or ccsd_frozen_core < 0:
-                raise ValueError("ccsd_frozen_core must be a non-negative integer")
-            if ccsd_frozen_core:
-                raise NotImplementedError(
-                    "UMP2 frozen-core references are not implemented"
-                )
+        from ._calculator_native import normalize_frozen_core_option
+
+        frozen_count, frozen_auto = normalize_frozen_core_option(
+            frozen_core, ccsd_frozen_core
+        )
+        frozen_requested = frozen_auto or frozen_count > 0
+        if frozen_requested and self._method not in _CORRELATED_METHODS:
+            raise ValueError(
+                "frozen_core is only supported for correlated post-HF methods "
+                "(mp2, ump2, rccsd, rccsd(t), df-rccsd(t), uccsd, uccsd(t))"
+            )
         self._correlation_memory_budget_bytes = correlation_memory_budget_bytes
         self._mp2_denominator_threshold = float(mp2_denominator_threshold)
         self._ccsd_max_iterations = int(ccsd_max_iterations)
@@ -1494,7 +1580,8 @@ class Calculator(
         self._ccsd_denominator_threshold = float(ccsd_denominator_threshold)
         self._ccsd_damping = float(ccsd_damping)
         self._ccsd_level_shift = float(ccsd_level_shift)
-        self._ccsd_frozen_core = int(ccsd_frozen_core)
+        self._ccsd_frozen_core = int(frozen_count)
+        self._frozen_core_auto = bool(frozen_auto)
         self._density_fitting_mode = density_fitting_mode
         if cpu_packed_eri_maximum_bytes and (
             device != "cpu"
@@ -1551,9 +1638,11 @@ class Calculator(
         device: str,
         basis: typing.Any,
         auxiliary_basis: typing.Any,
+        correlation_auxiliary_basis: typing.Any = None,
         basis_representation: str,
         resolve_orbital_name: bool,
         resolve_auxiliary_name: bool,
+        resolve_correlation_auxiliary_name: bool = False,
         ccsd_energy_tolerance: float,
         ccsd_residual_tolerance: float,
         _correlation_convergence_budget: typing.Any,
@@ -1565,7 +1654,11 @@ class Calculator(
             if selected_library is not None
             else _native.load_library(device=device, device_id=self._device_id)
         )
-        if resolve_orbital_name or resolve_auxiliary_name:
+        if (
+            resolve_orbital_name
+            or resolve_auxiliary_name
+            or resolve_correlation_auxiliary_name
+        ):
             from ._basis_builtin import resolve_record
 
             if resolve_orbital_name:
@@ -1574,8 +1667,13 @@ class Calculator(
                 auxiliary_basis = resolve_record(
                     self._library, auxiliary_basis, basis_representation
                 )
+            if resolve_correlation_auxiliary_name:
+                correlation_auxiliary_basis = resolve_record(
+                    self._library, correlation_auxiliary_basis, basis_representation
+                )
         self._basis = basis
         self._auxiliary_basis = auxiliary_basis
+        self._correlation_auxiliary_basis = correlation_auxiliary_basis
         if self._method in _COUPLED_CLUSTER_METHODS:
             from ._correlation_convergence import convergence_limits
 
@@ -1847,6 +1945,7 @@ class Calculator(
                 ),
                 full_df_reference=self._density_fitting_mode
                 == _native.DENSITY_FITTING_FULL_CUDA,
+                frozen_core=self._resolve_frozen_core((atoms,)),
             )
         )
 
@@ -1898,6 +1997,11 @@ class Calculator(
                 tuple(orbital_operators),
             ),
             ("auxiliary", self._auxiliary_basis, ("df_metric", "df_three_center")),
+            (
+                "auxiliary",
+                getattr(self, "_correlation_auxiliary_basis", None),
+                ("df_metric", "df_three_center"),
+            ),
         ):
             if basis is None:
                 continue
@@ -2584,6 +2688,50 @@ class Calculator(
                 previous=previous,
             )
 
+    def check_stability(
+        self,
+        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        *,
+        charge: int = 0,
+        multiplicity: int = 1,
+        internal: bool = True,
+        external: bool = False,
+        options: StabilityCheckOptions | None = None,
+    ) -> StabilityReport:
+        """Run an optional full Davidson orbital-Hessian stability check on a converged SCF state.
+
+        Alongside the default lightweight closed-shell HOMO->LUMO frontier probe,
+        this opt-in workflow calls the native C++ preconditioned block-Davidson
+        stability solver (``src/solver/orbital_stability.cpp``) to test:
+
+        - ``internal=True``: real internal stability (``RKS->RKS``, ``RHF->RHF``,
+          ``UKS->UKS``, ``UHF->UHF``);
+        - ``external=True``: closed-shell real external spin-symmetry-breaking
+          stability (``RKS->UKS``, ``RHF->UHF``), useful for bond breaking,
+          diradicals, and transition states.
+
+        When ``options`` is provided, it supersedes the ``internal`` / ``external``
+        shorthand booleans.
+        """
+        from .orbital_stability import StabilityCheckOptions
+
+        resolved = (
+            StabilityCheckOptions(internal=internal, external=external)
+            if options is None
+            else options
+        )
+        if not isinstance(resolved, StabilityCheckOptions):
+            raise TypeError("options must be a StabilityCheckOptions instance or None")
+        result = self.singlepoint(
+            atoms,
+            charge=charge,
+            multiplicity=multiplicity,
+            properties=("energy",),
+            stability_check=resolved,
+        )
+        assert result.stability is not None
+        return result.stability
+
     def singlepoint(
         self,
         atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
@@ -2591,6 +2739,7 @@ class Calculator(
         charge: int = 0,
         multiplicity: int = 1,
         properties: Iterable[str] | None = None,
+        stability_check: bool | str | StabilityCheckOptions | None = _UNSET,
     ) -> Result:
         """Compute energy, optional analytic forces and mean-field electronic properties.
 
@@ -2621,10 +2770,21 @@ class Calculator(
         Result. Resource-aware failures can carry allocation diagnostics.
         Returned force storage outlives the synchronous call.
         See :ref:`python-calculation-errors` and :ref:`python-calculation-ownership`."""
+        from .orbital_stability import normalize_stability_check
+
+        resolved_stability = (
+            getattr(self, "_stability_check", None)
+            if stability_check is _UNSET
+            else normalize_stability_check(stability_check)
+        )
         owner = self._singlepoint_context
         with owner.lock if owner is not None else nullcontext():
             return self._singlepoint(
-                atoms, charge=charge, multiplicity=multiplicity, properties=properties
+                atoms,
+                charge=charge,
+                multiplicity=multiplicity,
+                properties=properties,
+                stability_check=resolved_stability,
             )
 
     def singlepoint_components(

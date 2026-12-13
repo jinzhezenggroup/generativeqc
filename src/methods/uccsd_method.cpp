@@ -67,7 +67,7 @@ class UccsdPrepared final : public PreparedCalculation {
  public:
   UccsdPrepared(Capabilities capabilities, core::System system, scf::ScfOptions reference_options,
                 cc::SolverOptions options, std::size_t reference_capacity, double mp2_threshold,
-                bool cuda, int device, UnrestrictedFitting fitting)
+                bool cuda, int device, UnrestrictedFitting fitting, std::size_t frozen_core)
       : PreparedCalculation(cuda ? GENERATIVEQC_BACKEND_CUDA : GENERATIVEQC_BACKEND_CPU_REFERENCE,
                             device),
         capabilities_(capabilities),
@@ -78,7 +78,8 @@ class UccsdPrepared final : public PreparedCalculation {
         mp2_threshold_(mp2_threshold),
         cuda_(cuda),
         device_(device),
-        fitting_(std::move(fitting)) {}
+        fitting_(std::move(fitting)),
+        frozen_core_(frozen_core) {}
 
   std::size_t atom_count() const noexcept override { return system_.atoms.size(); }
   const Capabilities& capabilities() const noexcept override { return capabilities_; }
@@ -124,8 +125,9 @@ class UccsdPrepared final : public PreparedCalculation {
             static_cast<std::size_t>((system_.electron_count + system_.multiplicity - 1) / 2);
         const auto beta = static_cast<std::size_t>(system_.electron_count) - alpha;
         if (fitting_.auxiliary) {
-          estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting_.auxiliary), alpha, beta, 0,
-                                     options_, triples, true, cuda_, reference_capacity);
+          estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting_.auxiliary), alpha, beta,
+                                     frozen_core_, options_, triples, true, cuda_,
+                                     reference_capacity);
         } else {
           cc::unrestricted_force_capacity(nbf, alpha, beta, options_, triples, reference_capacity,
                                           false, derivative_capacity);
@@ -220,8 +222,8 @@ class UccsdPrepared final : public PreparedCalculation {
         const auto phase_budget = options_.max_bytes - mp2_reference_capacity;
         // Finish the bounded MP2 phase before CC allocates its solver workspace.
         // Both phases use this exact physical UHF frame and interaction owner.
-        const auto corr = mp2::conventional_unrestricted_energy(reference, source, phase_budget,
-                                                                mp2_threshold_, cuda_, device_);
+        const auto corr = mp2::conventional_unrestricted_energy(
+            reference, source, phase_budget, mp2_threshold_, cuda_, device_, frozen_core_);
         result.mp2_component.emplace();
         auto& companion = *result.mp2_component;
         companion.energy =
@@ -231,7 +233,7 @@ class UccsdPrepared final : public PreparedCalculation {
           companion_force = mp2::unrestricted_force_cpu(
               reference, orbital_problem ? &*orbital_problem : nullptr, source, phase_budget,
               mp2_threshold_, cuda_, device_, fitted ? &*fitted : nullptr, independent_reference,
-              unrestricted_integral_backend());
+              unrestricted_integral_backend(), frozen_core_);
           companion.forces = std::move(companion_force->forces);
         }
         if (!std::isfinite(companion.energy))
@@ -275,8 +277,8 @@ class UccsdPrepared final : public PreparedCalculation {
       if (fitted) {
         auto df_res = run_df_uccsd(DfUccsdRequest{
             reference, *fitted, reference_plan, orbital_problem ? &*orbital_problem : nullptr,
-            options_, unrestricted_integral_backend(), 0U, triples, compute_forces, cuda_, device_,
-            charged_reference_capacity});
+            options_, unrestricted_integral_backend(), frozen_core_, triples, compute_forces, cuda_,
+            device_, charged_reference_capacity});
         if (!df_res.converged)
           throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED,
                             "DF-UCCSD physical residual convergence gates did not pass");
@@ -454,6 +456,7 @@ class UccsdPrepared final : public PreparedCalculation {
   bool cuda_{};
   int device_{};
   UnrestrictedFitting fitting_;
+  std::size_t frozen_core_{};
   mutable std::mutex mutex_;
   std::optional<generativeqc_correlation_diagnostic> last_;
   std::optional<CcPerformanceDiagnostic> performance_;
@@ -484,12 +487,15 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
       context.requested_backend != GENERATIVEQC_BACKEND_CUDA)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "native unrestricted CC requires an explicit CPU/CUDA backend; no fallback");
-  if (descriptor.ks_options || descriptor.initial_guess || descriptor.ccsd_frozen_core ||
+  if (descriptor.ks_options || descriptor.initial_guess ||
       descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
       descriptor.screening_tolerance != 0)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "native unrestricted CC requires unscreened real FP64 without "
-                      "KS, initial-guess or frozen-core controls");
+                      "KS or initial-guess controls");
+  if (capabilities.method == GENERATIVEQC_METHOD_DF_RCCSD_T && descriptor.ccsd_frozen_core)
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "DF-RCCSD(T) frozen-core references are not implemented");
   if (descriptor.correlation_memory_budget_bytes > static_cast<std::uint64_t>(INT64_MAX))
     throw std::invalid_argument("unrestricted CC memory budget exceeds signed-64-bit capacity");
   cc::SolverOptions options;
@@ -525,6 +531,9 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   reference_options.export_physical_reference = true;
   reference_options.reference_memory_budget_bytes = options.max_bytes;
   auto fitting = unrestricted_fitting(descriptor, auxiliary, options.max_bytes);
+  if (!fitting.auxiliary && descriptor.ccsd_frozen_core)
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "non-DF unrestricted CC frozen-core references are not implemented");
   if (!fitting.auxiliary &&
       std::any_of(system.shells.begin(), system.shells.end(),
                   [](const auto& shell) { return shell.angular_momentum > 2; }))
@@ -539,10 +548,14 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   const auto alpha =
       static_cast<std::size_t>((system.electron_count + system.multiplicity - 1) / 2);
   const auto beta = static_cast<std::size_t>(system.electron_count) - alpha;
+  const std::size_t frozen_core = descriptor.ccsd_frozen_core;
+  if (frozen_core > alpha || frozen_core > beta)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "unrestricted CC frozen-core count exceeds occupied spin orbitals");
   try {
     if (fitting.auxiliary) {
-      estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting.auxiliary), alpha, beta, 0,
-                                 options, triples, false, cuda, reference_capacity);
+      estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting.auxiliary), alpha, beta,
+                                 frozen_core, options, triples, false, cuda, reference_capacity);
     } else {
       cc::unrestricted_capacity(nbf, alpha, beta, options, triples, reference_capacity);
     }
@@ -551,7 +564,7 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   }
   return std::make_unique<UccsdPrepared>(capabilities, system, reference_options, options,
                                          reference_capacity, mp2_threshold, cuda, context.device_id,
-                                         std::move(fitting));
+                                         std::move(fitting), frozen_core);
 }
 
 }  // namespace generativeqc::methods::detail

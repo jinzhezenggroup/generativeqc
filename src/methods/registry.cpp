@@ -248,6 +248,35 @@ void validate_option_family(const MethodDefinition& definition,
                         : minao   ? "MINAO requires FP64 exact restricted CPU HF/KS or CUDA KS"
                                   : "preliminary SCF requires CPU FP64 exact restricted HF/KS");
   }
+  if (detail::correlation_auxiliary_handle(descriptor)) {
+    if (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE)
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "correlation_auxiliary_basis requires density fitting");
+    if (descriptor.method == GENERATIVEQC_METHOD_DF_RCCSD_T) {
+      if (descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_FULL_CUDA)
+        throw MethodError(
+            GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "separate correlation_auxiliary_basis requires a density-fitted HF reference "
+            "(full_cuda)");
+      if (backend != GENERATIVEQC_BACKEND_CUDA)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "dual-auxiliary DF-RCCSD(T) requires CUDA");
+    } else if (descriptor.method == GENERATIVEQC_METHOD_MP2) {
+      if (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA)
+        throw MethodError(
+            GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "separate correlation_auxiliary_basis requires a density-fitted HF reference");
+    } else if (descriptor.method == GENERATIVEQC_METHOD_UMP2 ||
+               descriptor.method == GENERATIVEQC_METHOD_UCCSD ||
+               descriptor.method == GENERATIVEQC_METHOD_UCCSD_T) {
+      throw MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "separate correlation_auxiliary_basis is not yet implemented for unrestricted methods");
+    } else {
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "correlation_auxiliary_basis requires a density-fitted correlated method");
+    }
+  }
   if (descriptor.ks_options &&
       definition.provider.domain.family != GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
@@ -270,9 +299,14 @@ std::unique_ptr<PreparedCalculation> prepare_calculation(
     core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t dispersion_bytes,
-    std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes) {
+    std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes,
+    const core::System* correlation_auxiliary_basis) {
   const MethodDefinition& definition = require_available(descriptor.method);
   validate_option_family(definition, descriptor, context.requested_backend);
+  if (detail::correlation_auxiliary_handle(descriptor) != nullptr &&
+      correlation_auxiliary_basis == nullptr)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "correlation auxiliary basis must be resolved at the API boundary");
   validate_system(definition, system);
   validate_preliminary_system(descriptor, system);
   if (dispersion || cpu_packed_eri_bytes || cpu_shell_eri_cache_bytes) {
@@ -283,6 +317,14 @@ std::unique_ptr<PreparedCalculation> prepare_calculation(
         definition.provider.domain, context, system, descriptor, auxiliary_basis, dispersion,
         dispersion_bytes, cpu_packed_eri_bytes, cpu_shell_eri_cache_bytes);
   }
+  if (descriptor.method == GENERATIVEQC_METHOD_DF_RCCSD_T)
+    return detail::prepare_df_rccsdt_calculation_with_correlation_auxiliary(
+        definition.provider.domain, context, system, descriptor, auxiliary_basis,
+        correlation_auxiliary_basis);
+  if (descriptor.method == GENERATIVEQC_METHOD_MP2)
+    return detail::prepare_mp2_calculation_with_correlation_auxiliary(
+        definition.provider.domain, context, system, descriptor, auxiliary_basis,
+        correlation_auxiliary_basis);
   return definition.prepare_calculation(definition.provider.domain, context, system, descriptor,
                                         auxiliary_basis);
 }
@@ -316,6 +358,9 @@ std::unique_ptr<PreparedBatch> prepare_batch(
     std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
   const MethodDefinition& definition = require_available(descriptor.method);
   validate_option_family(definition, descriptor, context.requested_backend);
+  if (detail::correlation_auxiliary_handle(descriptor) != nullptr)
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "prepared batches do not support separate correlation auxiliary bases");
   if (!definition.provider.domain.supports_batch || definition.prepare_batch == nullptr) {
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "requested method does not support prepared batches");

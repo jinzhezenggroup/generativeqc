@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/types.hpp"
+#include "methods/application_precision.hpp"
 #include "methods/method.hpp"
 #include "scf/types.hpp"
 
@@ -53,13 +54,33 @@ inline bool valid_system_roles(const generativeqc_system& orbital,
       orbital.f12_auxiliary)
     return false;
   const auto* auxiliary = descriptor.density_fitting_auxiliary_basis;
+  const auto* corr_aux = methods::detail::correlation_auxiliary_handle(descriptor);
   if (auxiliary && auxiliary->f12_auxiliary) return false;
+  // Validate the optional separate correlation auxiliary basis (RIFIT/MP2FIT)
+  // before inspecting the primary JKFIT handle.
+  if (corr_aux) {
+    if (corr_aux->f12_auxiliary || corr_aux->ks_auxiliary || corr_aux->scf_auxiliary) return false;
+    if (corr_aux->correlation_auxiliary) {
+      const bool full_df_cuda =
+          backend == core::kCudaBackend &&
+          descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_FULL_CUDA &&
+          (descriptor.method == GENERATIVEQC_METHOD_DF_RCCSD_T ||
+           descriptor.method == GENERATIVEQC_METHOD_MP2);
+      if (!full_df_cuda) return false;
+    }
+  }
   // AUTO follows the prepared context, including typed CUDA-only auxiliary
   // owners. Do not let an AUTO request reuse those owners on the CPU backend.
   const bool cuda_df = backend == core::kCudaBackend &&
                        (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA ||
                         descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO);
+  const bool full_df_cuda =
+      backend == core::kCudaBackend &&
+      descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_FULL_CUDA &&
+      (descriptor.method == GENERATIVEQC_METHOD_DF_RCCSD_T ||
+       descriptor.method == GENERATIVEQC_METHOD_MP2);
   if (auxiliary && auxiliary->scf_auxiliary) {
+    if (full_df_cuda) return true;
     const auto* capabilities = methods::find_capabilities(descriptor.method);
     return capabilities &&
            (capabilities->family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
