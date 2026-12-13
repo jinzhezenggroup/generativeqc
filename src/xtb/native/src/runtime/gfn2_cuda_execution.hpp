@@ -9,6 +9,7 @@
 
 #include "backends/cuda/gfn2_scc_mixer.cuh"
 #include "backends/cuda/gfn2_density.cuh"
+#include "runtime/gfn2_warm_control.hpp"
 #include "runtime/types.hpp"
 
 namespace generativeqc::xtb::detail {
@@ -63,12 +64,15 @@ class Gfn2CudaExecutionCache {
   [[nodiscard]] bool read_density_diagnostics(Gfn2CudaDensityDiagnosticSnapshot& snapshot,
                                               std::string& error) const;
 
+  // Clear all retained device warm SCC checkpoints while preserving the
+  // compiled CUDA topology, arenas, solver handles, and SCC graph.
+  void clear_warm_checkpoints() noexcept;
+
  private:
-  friend generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(Gfn2CudaExecutionCache&,
-                                                               const generativeqc_xtb_batch_t&,
-                                                               const generativeqc_xtb_compute_options_t&,
-                                                               generativeqc_xtb_batch_result_t&,
-                                                               std::string&);
+  friend generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(
+      Gfn2CudaExecutionCache&, const generativeqc_xtb_batch_t&,
+      const generativeqc_xtb_compute_options_t&, const Gfn2BatchExecutionControl*,
+      generativeqc_xtb_batch_result_t&, Gfn2BatchExecutionTelemetry*, std::string&);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
@@ -78,6 +82,12 @@ class Gfn2CudaExecutionCache {
 [[nodiscard]] generativeqc_xtb_status_t execute_restricted_gfn2_cuda(
     Gfn2CudaExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
     const generativeqc_xtb_compute_options_t& options, generativeqc_xtb_batch_result_t& result,
+    std::string& error);
+
+[[nodiscard]] generativeqc_xtb_status_t execute_restricted_gfn2_cuda(
+    Gfn2CudaExecutionCache& cache, const generativeqc_xtb_batch_t& batch,
+    const generativeqc_xtb_compute_options_t& options, const Gfn2BatchExecutionControl* control,
+    generativeqc_xtb_batch_result_t& result, Gfn2BatchExecutionTelemetry* telemetry,
     std::string& error);
 
 }  // namespace generativeqc::xtb::detail

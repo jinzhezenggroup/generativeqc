@@ -34,7 +34,8 @@ constexpr int GENERATIVEQC_XTB_STATUS_SUCCESS=0,GENERATIVEQC_XTB_STATUS_EIGENSOL
 constexpr int GENERATIVEQC_XTB_API_VERSION=1,GENERATIVEQC_XTB_MEMORY_HOST=0,
  GENERATIVEQC_XTB_MODEL_GFN2_XTB=2,GENERATIVEQC_XTB_COMPUTE_ENERGY=1,
  GENERATIVEQC_XTB_COMPUTE_FORCES=2,GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES=4,
- GENERATIVEQC_XTB_SCC_START_FRESH=1,GENERATIVEQC_XTB_SCC_MIXER_MODIFIED_BROYDEN=1;
+ GENERATIVEQC_XTB_SCC_START_FRESH=1,GENERATIVEQC_XTB_SCC_START_WARM=2,
+ GENERATIVEQC_XTB_SCC_MIXER_MODIFIED_BROYDEN=1;
 constexpr double GENERATIVEQC_XTB_DEFAULT_ELECTRONIC_TEMPERATURE=300;
 struct generativeqc_xtb_const_buffer_t {const void* data;std::size_t bytes;int location;unsigned reserved;};
 struct generativeqc_xtb_buffer_t {void* data;std::size_t bytes;int location;unsigned reserved;};
@@ -59,15 +60,21 @@ struct generativeqc_xtb_batch_result_t {
 };
 enum class Gfn2RuntimeBackend : std::uint8_t {kCpu=1,kCuda=2};
 enum class Gfn2RuntimeStatus : std::uint8_t {kSuccess=0,kInvalidArgument,kBackendUnavailable,kNotSupported,kNotImplemented,kAllocationFailed,kNotConverged,kEigensolverFailed,kInternalError};
+enum class Gfn2SccStartMode : std::uint8_t {kFresh=1,kWarm=2};
+enum class Gfn2SccStateDisposition : std::uint32_t {kFreshRequested=0};
 struct Gfn2RuntimeRequest {
  std::span<const std::int32_t> atomic_numbers; std::span<const double> positions;
  int charge=0;unsigned multiplicity=1;bool compute_forces=false,compute_atomic_charges=false,compute_orbitals=false;
+ Gfn2SccStartMode scc_start_mode=Gfn2SccStartMode::kFresh;
+ bool update_warm_state=true,allow_warm_fallback=true;
  std::int32_t maximum_iterations=0,mixer_history=0;double energy_tolerance=0,charge_tolerance=0;
 };
 struct Gfn2RuntimeOrbitals {int marker=0;};
 struct Gfn2RuntimeResult {
  Gfn2RuntimeStatus status=Gfn2RuntimeStatus::kInternalError;std::string detail;double energy=0;
  std::vector<double> forces,atomic_charges;std::optional<Gfn2RuntimeOrbitals> orbitals;unsigned iterations=0;bool converged=false;
+ bool workspace_reused=false,warm_scc_state_used=false,warm_scc_fallback=false;
+ Gfn2SccStateDisposition scc_state_disposition=Gfn2SccStateDisposition::kFreshRequested;
 };
 Gfn2RuntimeStatus map_status(int s) {return s==3?Gfn2RuntimeStatus::kNotImplemented:Gfn2RuntimeStatus::kInternalError;}
 struct Gate {
@@ -75,10 +82,17 @@ struct Gate {
  bool race=false,first=false,second=false,overlap=false;
 } gate;
 namespace generativeqc::xtb::detail {
+enum class Gfn2SccDisposition : std::uint32_t {kFreshRequested=0};
+struct Gfn2BatchExecutionControl {bool update_warm_checkpoints=true,allow_warm_fallback=true;};
+struct Gfn2BatchExecutionTelemetry {
+ std::vector<std::uint8_t> workspace_reused,warm_scc_state_used,warm_scc_fallback;
+ std::vector<Gfn2SccDisposition> scc_disposition;
+};
 struct Gfn2CpuExecutionCache {std::mutex mutex; int marker=0;};
 struct Gfn2CpuOrbitalSnapshot {int marker=0;};
 int execute_restricted_gfn2_cpu(Gfn2CpuExecutionCache& cache,const generativeqc_xtb_batch_t& b,
- const generativeqc_xtb_compute_options_t&,generativeqc_xtb_batch_result_t& out,std::string&) {
+ const generativeqc_xtb_compute_options_t&,const Gfn2BatchExecutionControl*,
+ generativeqc_xtb_batch_result_t& out,Gfn2BatchExecutionTelemetry*,std::string&) {
  const int marker=int(*static_cast<const double*>(b.molecular_charges.data));
  {
   std::lock_guard<std::mutex> lock(cache.mutex);
@@ -106,6 +120,9 @@ int copy_restricted_gfn2_orbital_snapshot_cpu(Gfn2CpuExecutionCache& cache,
  if(cache.marker==6)throw std::runtime_error("snapshot allocation injection");
  return cache.marker==3 ? GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED : GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
+}
+Gfn2SccStateDisposition map_disposition(generativeqc::xtb::detail::Gfn2SccDisposition d) noexcept {
+ return static_cast<Gfn2SccStateDisposition>(static_cast<std::uint32_t>(d));
 }
 bool convert_cpu_orbitals(const Gfn2RuntimeRequest&,
  const generativeqc::xtb::detail::Gfn2CpuOrbitalSnapshot& snapshot,Gfn2RuntimeOrbitals& out,std::string&) {
@@ -170,7 +187,7 @@ def snapshot_transaction(tmp_path_factory: pytest.TempPathFactory) -> Path:
         pytest.skip("requires a host C++ compiler")
     source = (ROOT / "src/methods/gfn2_runtime_bridge.cpp").read_text()
     begin = source.index("struct Gfn2RuntimeBridge::Impl {")
-    end = source.index("const char* gfn2_runtime_status_name", begin)
+    end = source.index("Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch", begin)
     directory = tmp_path_factory.mktemp("gfn2-snapshot-transaction")
     unit, executable = directory / "probe.cpp", directory / "probe"
     unit.write_text(_PREFIX + source[begin:end] + _DRIVER)

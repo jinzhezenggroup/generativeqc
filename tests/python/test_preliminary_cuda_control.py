@@ -363,10 +363,14 @@ struct Plan {
     return std::vector<double>{2};
   }
 };
-class BatchWarmStarts {
+class BatchWarmStartControls {
  public:
-  virtual ~BatchWarmStarts() = default;
+  virtual ~BatchWarmStartControls() = default;
   virtual void clear_warm_starts() = 0;
+};
+class BatchWarmStarts : public BatchWarmStartControls {
+ public:
+  ~BatchWarmStarts() override = default;
 };
 // PREPARED_BATCH_INTERFACE
 // PREPARED_BATCH_LIFECYCLE

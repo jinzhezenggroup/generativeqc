@@ -124,7 +124,7 @@ void PreparedBatch::reset_execution() {
   if (lifecycle_.running() || lifecycle_.closed())
     throw std::logic_error("cannot reset a running or closed prepared batch");
   invalidate_result();
-  if (auto* seeds = dynamic_cast<BatchWarmStarts*>(this)) seeds->clear_warm_starts();
+  if (auto* seeds = dynamic_cast<BatchWarmStartControls*>(this)) seeds->clear_warm_starts();
   if (lifecycle_.failed())
     lifecycle_.recover();
   else {

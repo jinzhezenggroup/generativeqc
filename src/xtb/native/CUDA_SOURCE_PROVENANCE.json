@@ -618,12 +618,12 @@
     "src/runtime/gfn2_cuda_execution.cu": {
       "adapted": true,
       "upstream_sha256": "593eb50ce83db6f066748a29f41f09438c3cc142b5fc45408fefccf4fed317af",
-      "vendored_sha256": "9d80266559f3b5551ddd8c8758d97fb484d52c819767beb871c173896c97ee4c"
+      "vendored_sha256": "eef9e9834ecb01f675684825ba011899ed833714ac7490aae53b0f2639036336"
     },
     "src/runtime/gfn2_cuda_execution.hpp": {
       "adapted": true,
       "upstream_sha256": "6c2a16e4fcaf87b1731d101976360cce27dc15bdef01e8165cacc136d9cbf974",
-      "vendored_sha256": "3fd5dcb748c7217f8a3c4a50154a1ff00dabbbdf5e8ea57d84f35f1b20d673e8"
+      "vendored_sha256": "4f4faafcab44b6def1aa3a384b962ccbe8621d19778b219810315a6fcceb2ed5"
     },
     "src/runtime/gfn2_cuda_topology_staging.cu": {
       "adapted": true,
