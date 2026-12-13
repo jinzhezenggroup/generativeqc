@@ -98,6 +98,8 @@ bool cuda_ks_r2scan_rvv10_model_matches(const NativeKsExecutionPlan& plan,
 bool ks_is_range_pbe(const NativeKsExecutionPlan& plan, const scf::ScfOptions& options) noexcept;
 /** Matched electronic recipe, independent of the selected radial providers. */
 bool ks_is_wb97x_rks(const NativeKsExecutionPlan& plan) noexcept;
+/** True when the execution plan binds a compiler-generated host split-hybrid program. */
+bool ks_is_host_split_hybrid(const NativeKsExecutionPlan& plan) noexcept;
 
 /** A response refusal can change the radial operator only at initial preparation. */
 enum class Wb97xLrResponseAction { KeepFitted, PrepareExact, RequireFreshPreparation };

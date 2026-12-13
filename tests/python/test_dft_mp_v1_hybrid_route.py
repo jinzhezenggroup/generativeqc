@@ -450,10 +450,7 @@ def test_density_fitted_force_uses_own_strict_precision_admission(
         density_fitting=True,
         include_semilocal=True,
         device=device,
-    ) is (
-        precision == _native.PRECISION_FP64
-        and (method not in {"M06-2X", "MN15"} or device == "cuda")
-    )
+    ) is (precision == _native.PRECISION_FP64)
 
 
 @pytest.mark.parametrize("spin", ("unpolarized", "polarized"))
@@ -560,7 +557,7 @@ def test_split_hybrid_df_source_qualifies_exact_graph_not_method_name(
     assert split_hybrid_df_force_admitted(
         renamed, backend="cuda", xc_schedule="device_fused"
     )
-    assert not split_hybrid_df_force_admitted(
+    assert split_hybrid_df_force_admitted(
         renamed, backend="cpu", xc_schedule="device_fused"
     )
     assert not split_hybrid_df_force_admitted(

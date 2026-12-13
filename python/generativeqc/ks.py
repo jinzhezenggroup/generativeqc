@@ -628,6 +628,8 @@ def split_hybrid_df_force_admitted(
             name: Fraction(coefficient) for name, coefficient in record["components"]
         }
         if components == expected:
+            if backend == "cpu":
+                return _split_hybrid_record(method_ir) is record
             return (
                 record["cuda_df_energy_force"]
                 and backend == "cuda"
@@ -788,6 +790,14 @@ def cpu_stationary_all_electron_force_eligible(
     """
     if user_xc(method_ir):
         return dispersion_method_ir is None
+    if dispersion_method_ir is None:
+        # Probe canonical split hybrids without aborting on post-SCF graphs
+        # (such as intrinsic PBE-D4) whose electronic projection is handled below.
+        try:
+            if _split_hybrid_record(method_ir) is not None:
+                return True
+        except (TypeError, ValueError, NotImplementedError):
+            pass
     correction_graph = dispersion_method_ir or method_ir
     corrections = tuple(
         primitive
