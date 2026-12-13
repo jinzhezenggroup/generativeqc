@@ -5073,8 +5073,12 @@ def test_hybrid_predicate_reordering_changes_only_report_provenance(
     original = ast.get_source_segment(source, predicate)
     assert original is not None
     reordered = original.replace(
-        'self._device_name == "cuda"\n            and not basis_has_ecp',
-        'not basis_has_ecp\n            and self._device_name == "cuda"',
+        'self._device_name == "cuda"\n            and (',
+        'self._ks_options is not None\n            and self._device_name == "cuda"\n            and (',
+        1,
+    ).replace(
+        "\n            and self._ks_options is not None",
+        "",
         1,
     )
     assert reordered != original
@@ -5089,9 +5093,19 @@ def test_hybrid_predicate_reordering_changes_only_report_provenance(
     for precision in (route._native.PRECISION_FP64, route._native.PRECISION_AUTO):
         for method in ("PBE0", "B3LYP", "M06-2X", "MN15"):
             assert route._promoted(precision=precision, method=method)
-            for blocked in ("cpu", "ecp", "missing-options", "reference-xc"):
-                assert not route._promoted(
-                    precision=precision, method=method, blocked=blocked
+            for blocked in (
+                "cpu",
+                "ecp",
+                "unqualified-ecp",
+                "missing-options",
+                "reference-xc",
+            ):
+                expected = (
+                    blocked == "ecp" and precision == route._native.PRECISION_FP64
+                )
+                assert (
+                    route._promoted(precision=precision, method=method, blocked=blocked)
+                    is expected
                 )
         for method in ("PBE", "CAM-B3LYP", "WB97M-V"):
             assert not route._promoted(precision=precision, method=method)

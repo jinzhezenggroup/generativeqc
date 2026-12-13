@@ -269,21 +269,25 @@ int main() {
     if (native_cuda_stationary_binding(plan, options, grid, true, 2, 768, 96) != expected) return 14;
     if (native_cuda_stationary_binding(plan, options, grid, true, 2, 384, 48) != expected) return 15;
     if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12)) return 26;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kSphericalBasis) != expected) return 28;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kCartesianBasis)) return 29;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CUDA;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::DensityFitted;
     if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12) != expected) return 27;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::Exact;
-    // Automatic Libxc programs share the qualified all-electron Direct (l<=2,
-    // plus spherical l=3) and explicit CUDA DF (l<=3) owners while rejecting ECP
-    // and non-spherical l=3 Direct.
+    // Automatic Libxc programs share the qualified Direct (all-electron l<=2
+    // plus spherical l=3; scalar ECP l<=2) and explicit CUDA DF (l<=3) owners
+    // while rejecting non-spherical l=3 Direct and l>3 bases.
     plan.automatic_program = true;
     options.xc_execution_schedule = scf::ScfOptions::XcExecutionSchedule::DeviceFused;
     if (select() != expected) return 30;
-    if (native_cuda_stationary_binding(plan, options, grid, false, 1, 96, 12)) return 31;
+    if (native_cuda_stationary_binding(plan, options, grid, false, 1, 96, 12) != expected) return 31;
+    if (native_cuda_stationary_binding(plan, options, grid, false, 3, 96, 12, false, core::kSphericalBasis)) return 39;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CUDA;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::DensityFitted;
     if (select() != expected) return 32;
+    if (native_cuda_stationary_binding(plan, options, grid, false, 3, 96, 12) != expected) return 52;
     if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12) != expected) return 35;
     if (native_cuda_stationary_binding(plan, options, grid, true, 4, 96, 12)) return 36;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
@@ -359,6 +363,8 @@ int main() {
   if (select(24, 3, 2) != expected || select(96, 12, 2) != expected) return 18;
   if (select(23, 3, 1) != expected || select(97, 12, 1) != expected || select(24, 1, 1) != expected ||
       select(96, 33, 1) != expected || select(96, 12, 3)) return 19;
+  if (native_cuda_stationary_binding(split, options, grid, true, 3, 96, 12, false, core::kSphericalBasis) != expected) return 53;
+  if (native_cuda_stationary_binding(split, options, grid, false, 2, 96, 12) != expected) return 54;
   split.spin_channels = 2;
   provider.spec.spin = scf::FockSpin::Unrestricted;
   provider.spec.exchange.coefficient = -0.54;
@@ -428,7 +434,7 @@ int main() {
     different_model.range_omega = 0.31;
     if (choose(different_model, strict_fp64)) return 34;
     different_model = wb97mv;
-    different_model.d4_correction = true;
+    different_model.density_fitted_range_exchange = true;
     if (choose(different_model, strict_fp64)) return 35;
   }
 

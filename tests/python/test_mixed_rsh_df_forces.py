@@ -145,7 +145,8 @@ def _assert_public_mixed_df_gate(
     method: Any, override: dict[str, Any], expected: bool
 ) -> None:
     """Execute the actual public predicate without loading a CUDA library."""
-    from generativeqc import _native
+    from generativeqc import BasisSet, _native
+    from generativeqc._cpu_force_resources import qualified_basis
     from generativeqc._df_precision import fitted_scf_budget_admitted
     from generativeqc.ks import cuda_nonlocal_force_basis_eligible
 
@@ -189,7 +190,9 @@ def _assert_public_mixed_df_gate(
     )
     namespace = {
         "self": owner,
+        "BasisSet": BasisSet,
         "_native": _native,
+        "qualified_basis": qualified_basis,
         # This range-separated route requests no application budget. Use the
         # admission helper to preserve the strict precision fallback boundary.
         "fitted_budget": fitted_scf_budget_admitted(owner, None),

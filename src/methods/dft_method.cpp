@@ -429,22 +429,23 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
     const dft::GridSpec& grid, bool all_electron, std::size_t maximum_angular, std::size_t aos,
     std::size_t atoms, bool qualify_through_d = false,
     std::optional<core::BasisRepresentation> representation = std::nullopt) noexcept {
-  // ECP uses the same variational SCF point for second order, but this binding
-  // serves standalone forces; never borrow the old or the new point for them.
-  if (execution_plan.generated_split_hybrid && !all_electron) return {};
   const auto* catalog_recipe = dft::generated::host_range_point(execution_plan.functional);
   // Automatic Libxc semilocal/global-hybrid and custom user point programs
   // supply feature derivatives only. They share the qualified stationary
-  // geometry and Direct/DF integral owners: Cartesian and spherical through d
-  // plus spherical f for Direct, and Cartesian or spherical through f for
-  // explicit CUDA DF (keeping range/VV10 catalog recipes on their own contract).
+  // geometry, ECP one-electron, and Direct/DF integral owners: Direct forces
+  // admit Cartesian and spherical orbital shells through d (all-electron or
+  // scalar ECP) plus all-electron spherical f shells, and explicit CUDA DF
+  // admits Cartesian or spherical through f (all-electron or scalar ECP with
+  // an ECP-free auxiliary). User expressions and range/VV10 catalog recipes
+  // keep their all-electron / recipe-specific contracts.
   const bool automatic_point =
       static_cast<bool>(execution_plan.automatic_program) && !catalog_recipe;
   const bool automatic_fitted =
       automatic_point && options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
   const bool automatic_spherical_f_direct =
-      automatic_point && options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-      representation && *representation == core::kSphericalBasis;
+      all_electron && automatic_point &&
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE && representation &&
+      *representation == core::kSphericalBasis;
   const auto point_angular_limit = (automatic_fitted || automatic_spherical_f_direct) ? 3U : 2U;
   // WB97X RKS shares the spherical d-shell geometry across radial providers.
   const bool wb97x_rks = ks_is_wb97x_rks(execution_plan);
@@ -452,8 +453,9 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const bool fitted_wb97x_rks = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
                                 (spherical_wb97x_rks || (wb97x_rks && !atoms && !aos));
   const auto catalog_angular_limit = spherical_wb97x_rks ? 2U : 1U;
+  const bool requires_all_electron = catalog_recipe != nullptr || execution_plan.user_point;
   if ((execution_plan.automatic_program || catalog_recipe) &&
-      (!all_electron ||
+      ((requires_all_electron && !all_electron) ||
        (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_wb97x_rks &&
         !automatic_fitted) ||
        maximum_angular > (catalog_recipe ? catalog_angular_limit : point_angular_limit) ||
@@ -495,7 +497,11 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   if (revised_nonlocal && !r2scan_variational) return {};
   if (r2scan_variational) work_domain = dft::kCudaR2scanVariationalDomain;
 #if GENERATIVEQC_HAS_CUDA
-  if (!composite && options.resolved_fock_build &&
+  const bool split_ecp_angular_ok =
+      all_electron ||
+      (representation && *representation == core::kSphericalBasis ? maximum_angular <= 3U
+                                                                  : maximum_angular <= 1U);
+  if (!composite && options.resolved_fock_build && split_ecp_angular_ok &&
       dft::use_cuda_split_hybrid_variational(functional, options, *options.resolved_fock_build,
                                              execution_plan.spin_channels, grid, maximum_angular))
     work_domain = dft::cuda_split_hybrid_variational_domain(functional);
@@ -504,51 +510,25 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   // linked profile and both spins. Size-dependent optimized schedules remain
   // provider choices; checked capacities, rather than oracle fixture sizes,
   // determine whether the complete owner fits. Exact Direct remains through-d
-  // generally. Only the qualified strict spherical PBE RKS and WB97M-V
-  // profiles may reuse the linked through-f Direct shell derivative source.
+  // for Cartesian or ECP bases; every all-electron, device-fused, strict-FP64
+  // (or strict-closing AUTO on non-automatic models) spherical f-shell Direct
+  // model shares the linked through-f Direct shell derivative source,
+  // independently of functional family, spin, hybrid fraction, or geometry-only
+  // dispersion. Catalog range/VV10 recipes keep their own envelope above.
   // Ordinary AUTO without an application precision budget always closes with a
   // strict FP64 physical Fock; native_cuda_stationary_gradient_once verifies
   // expected.strict_physical_fock before borrowing device state.
   const bool auto_strict = options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
                            options.application_precision_budget[0] <= 0.0;
-  const bool exact_spherical_pbe_rks_f =
-      exact && all_electron && maximum_angular == 3 &&
-      execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
-      ks_xc_functional_code(execution_plan) ==
-          dft::semilocal_family_code(dft::SemilocalFamily::Pbe) &&
-      execution_plan.spin_channels == 1 && execution_plan.full_range_exchange == 0.0 &&
-      !execution_plan.range_exchange && !execution_plan.nonlocal_correlation &&
-      !execution_plan.automatic_program && !execution_plan.generated_split_hybrid &&
-      !execution_plan.density_fitted_range_exchange && !execution_plan.d4_correction &&
-      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile &&
-      representation && *representation == core::kSphericalBasis &&
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-      (options.precision_mode == GENERATIVEQC_PRECISION_FP64 || auto_strict) &&
-      options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const bool exact_spherical_wb97mv_f =
-      exact && all_electron && maximum_angular == 3 &&
-      execution_plan.semilocal_family == dft::SemilocalFamily::Wb97mv &&
-      functional == dft::semilocal_family_code(dft::SemilocalFamily::Wb97mv) &&
-      execution_plan.range_exchange && execution_plan.nonlocal_correlation &&
-      !execution_plan.automatic_program && !execution_plan.generated_split_hybrid &&
-      !execution_plan.density_fitted_range_exchange && !execution_plan.d4_correction &&
-      !execution_plan.dispersion.kind && !execution_plan.dispersion.composite_profile &&
-      execution_plan.full_range_exchange == 0.0 && representation &&
+  const bool exact_spherical_f =
+      exact && all_electron && maximum_angular == 3 && !catalog_recipe &&
+      !execution_plan.density_fitted_range_exchange && representation &&
       *representation == core::kSphericalBasis &&
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-      (options.precision_mode == GENERATIVEQC_PRECISION_FP64 || auto_strict) &&
+      (options.precision_mode == GENERATIVEQC_PRECISION_FP64 ||
+       (auto_strict && !automatic_point)) &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const bool exact_spherical_automatic_f =
-      exact && all_electron && maximum_angular == 3 && automatic_point && representation &&
-      *representation == core::kSphericalBasis &&
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-      options.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
-      options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
-  const auto maximum_direct_angular = exact && !exact_spherical_pbe_rks_f &&
-                                              !exact_spherical_wb97mv_f &&
-                                              !exact_spherical_automatic_f
-                                          ? 2U
-                                          : 3U;
+  const auto maximum_direct_angular = exact && !exact_spherical_f ? 2U : 3U;
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict && !application &&
@@ -1180,14 +1160,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const bool system_has_ecp = !system_.ecp_terms.empty() ||
                                 std::any_of(system_.atoms.begin(), system_.atoms.end(),
                                             [](const auto& atom) { return atom.ecp_core != 0; });
-    const bool automatic_cpu_df_j_ecp =
-        ordinary_df_j && options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
-        strategy.backend == scf::FockBackend::Cpu && system_has_ecp;
-    const bool host_split_fp64 = !composite && ks_is_host_split_hybrid(execution_plan_) &&
-                                 options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
+    const bool automatic_cpu_df_ecp =
+        !composite && !execution_plan_.user_point && !execution_plan_.dispersion.kind &&
+        !execution_plan_.d4_correction && options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+        strategy.backend == scf::FockBackend::Cpu &&
+        strategy.precision == scf::FockPrecision::Float64 && system_has_ecp;
     const bool ordinary_uncorrected_auto_fit =
-        (ordinary_fp64 || host_split_fp64) && strategy.precision == scf::FockPrecision::Float64 &&
-        !execution_plan_.dispersion.kind && !execution_plan_.d4_correction;
+        !composite && !execution_plan_.user_point &&
+        options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+        strategy.precision == scf::FockPrecision::Float64 && !execution_plan_.dispersion.kind &&
+        !execution_plan_.d4_correction;
     // The bound 3c program uses the same stationary DF-J and geometry-only
     // correction owners whether the caller selected CPU fitting or resolved it.
     const bool fitted_r2scan3c = ordinary_fp64 &&
@@ -1200,7 +1183,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
         (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit ||
          fitted_r2scan3c) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
-        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_df_j_ecp);
+        strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_df_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
         (options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
          options_.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
@@ -5508,14 +5491,22 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (!execution_plan.dispersion_maximum_bytes)
       throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY, "dispersion fleet exceeds its budget");
   }
+  // Scalar semilocal ECP lives exclusively in the one-electron Hamiltonian
+  // (H and H'), independently of the semilocal XC point evaluator. Any
+  // strict-FP64 full-range CUDA DF functional (curated, split-hybrid, or
+  // automatic Libxc, excluding user expressions and range/VV10 catalog recipes)
+  // shares the same fitted J/K and ECP one-electron owners when supplied with
+  // an ECP-free auxiliary basis.
   const bool cuda_canonical_df_ecp =
       context.requested_backend == GENERATIVEQC_BACKEND_CUDA &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 && !execution_plan.range_exchange &&
-      !execution_plan.nonlocal_correlation && !execution_plan.automatic_program &&
-      !execution_plan.generated_split_hybrid &&
-      dft::cuda_hessian_canonical_semilocal(
-          execution_plan.semilocal_family, execution_plan.full_range_exchange,
-          options.semilocal_exchange_scale, options.semilocal_correlation_scale);
+      !execution_plan.nonlocal_correlation && !execution_plan.user_point &&
+      !dft::generated::host_range_point(execution_plan.functional) &&
+      (dft::cuda_hessian_canonical_semilocal(
+           execution_plan.semilocal_family, execution_plan.full_range_exchange,
+           options.semilocal_exchange_scale, options.semilocal_correlation_scale) ||
+       execution_plan.semilocal_family == dft::SemilocalFamily::R2scan ||
+       execution_plan.generated_split_hybrid || execution_plan.automatic_program);
   const auto grid = ks_grid_options(descriptor, options, execution_plan);
   const auto auxiliary = ks_auxiliary_template(descriptor, auxiliary_basis);
   if (!systems.empty()) validate_ks_auxiliary_geometry(systems.front(), auxiliary);
@@ -5583,16 +5574,6 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     return std::ranges::all_of(system.shells,
                                [](const auto& shell) { return shell.angular_momentum <= 3; });
   };
-  const bool cpu_ecp_df_j_profile =
-      (execution_plan.semilocal_family == dft::SemilocalFamily::Lda ||
-       execution_plan.semilocal_family == dft::SemilocalFamily::Pbe) &&
-      execution_plan.full_range_exchange == 0 && options.semilocal_exchange_scale == 1 &&
-      options.semilocal_correlation_scale == 1;
-  const bool cpu_ecp_df_jk_profile =
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
-      execution_plan.semilocal_family == dft::SemilocalFamily::Pbe &&
-      execution_plan.full_range_exchange == 0.25 && options.semilocal_exchange_scale == 0.75 &&
-      options.semilocal_correlation_scale == 1;
   const bool cpu_qualified_df_ecp =
       context.requested_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
       (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
@@ -5606,14 +5587,19 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
             scf::FockApproximation::DensityFitted &&
         options.resolved_fock_build->spec.coulomb.op == scf::FockOperator::FullRange &&
         options.resolved_fock_build->spec.coulomb.omega == 0.0 &&
-        !options.resolved_fock_build->spec.exchange.present)) &&
+        (!options.resolved_fock_build->spec.exchange.present ||
+         (options.resolved_fock_build->spec.exchange.approximation ==
+              scf::FockApproximation::DensityFitted &&
+          options.resolved_fock_build->spec.exchange.op == scf::FockOperator::FullRange &&
+          options.resolved_fock_build->spec.exchange.omega == 0.0)))) &&
       options.precision_mode == GENERATIVEQC_PRECISION_FP64 && auxiliary && !has_ecp(*auxiliary) &&
       supports_fitted_angular(*auxiliary) &&
       (!options.preliminary_guess || options.preliminary_guess->automatic_cpu) &&
       !cpu_packed_eri_bytes && !scf::cpu_materialized_df_derivatives_requested() &&
       !execution_plan.range_exchange && !execution_plan.nonlocal_correlation && !dispersion &&
-      !execution_plan.d4_correction && !execution_plan.automatic_program &&
-      !execution_plan.generated_split_hybrid && (cpu_ecp_df_j_profile || cpu_ecp_df_jk_profile);
+      !execution_plan.d4_correction && !execution_plan.user_point &&
+      !dft::generated::host_range_point(execution_plan.functional) &&
+      !execution_plan.generated_split_hybrid;
   bool require_streamed_cpu_df = false;
   for (const auto& system : systems) {
     validate_ks_spin_state(execution_plan, system, context.requested_backend);
@@ -5657,9 +5643,16 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                           "r2SCAN+rVV10 ECP requires the linked CUDA variational domain");
     }
+    // Require an explicit ECP-free auxiliary for non-canonical CUDA DF ECP
+    // models (automatic Libxc, incumbent split hybrids, incumbent r2SCAN).
+    const bool cuda_df_ecp_aux_ok =
+        !execution_plan.automatic_program && !execution_plan.generated_split_hybrid
+            ? true
+            : (auxiliary && !has_ecp(*auxiliary));
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
-        execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv && !cuda_canonical_df_ecp &&
-        !cuda_range_pbe_df_ecp && !revised_nonlocal && !split_hybrid_df_ecp &&
+        execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv &&
+        !(cuda_canonical_df_ecp && cuda_df_ecp_aux_ok) && !cuda_range_pbe_df_ecp &&
+        !revised_nonlocal && !split_hybrid_df_ecp &&
         !(cpu_qualified_df_ecp && supports_fitted_angular(system)))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT ECP density fitting is not qualified");
