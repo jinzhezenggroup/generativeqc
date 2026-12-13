@@ -572,7 +572,7 @@ def main() -> int:
     parser.add_argument("--worker-scf-tile")
     parser.add_argument("--worker-force-tile")
     parser.add_argument("--worker-memory-budget-bytes", type=int)
-    parser.add_argument("--worker-output")
+    parser.add_argument("--worker-output", type=raw_output_path)
     args = parser.parse_args()
 
     if args.worker_workload is not None:
