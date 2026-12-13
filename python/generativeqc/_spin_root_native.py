@@ -19,6 +19,7 @@ from ._api_types import Result
 from ._dft_gradient import StationaryDerivativeContract, StationaryKsState
 from .checkpoint import _controls, _descriptor, _pointer
 from .fock import FockBuildSpec, FockPlan, FockTerm
+from .orbital_stability import _extract_ks_stability_terms, _StabilityXCKernel
 from .overlap import cross_overlap
 from .profiles import canonical_hash
 from .rks_response import _NativeRKSXCKernel
@@ -176,20 +177,36 @@ class _NativeSpinModel:
                 _install_seed(self.batch, basis, seed, seed_energy)
             self.item = self.batch.execute(strict=True, properties=properties).items[0]
             if not self.item.succeeded or not self.item.converged:
+                if seed is not None:
+                    raise RuntimeError("seeded native spin-root SCF did not converge")
                 raise SpinRootUnqualified("native root SCF did not converge")
-            if seed is not None and (
-                not self.item.warm_start_used or self.item.warm_start_fallback
-            ):
+            if seed is not None and not self.item.warm_start_used:
                 raise SpinRootUnqualified(
                     "native SCF did not consume the requested spin seed"
                 )
+            if seed is not None and self.item.warm_start_fallback:
+                raise RuntimeError(
+                    "seeded native spin-root SCF fell back to cold start"
+                )
             hf = _has_uhf_reference(calculator._method)
+            ks_polarized_spec: typing.Any = None
+            ks_exact_exchange = 0.0
+            if not hf:
+                try:
+                    ks_polarized_spec, ks_exact_exchange = _extract_ks_stability_terms(
+                        calculator
+                    )
+                except NotImplementedError as error:
+                    raise SpinRootUnqualified(str(error)) from error
             spec = (
                 FockBuildSpec.hf("unrestricted", derivative_order=0)
                 if hf
                 else FockBuildSpec(
                     spin="unrestricted",
-                    exchange=FockTerm(present=False, coefficient=0.0),
+                    exchange=FockTerm(
+                        present=ks_exact_exchange > 0.0,
+                        coefficient=-ks_exact_exchange,
+                    ),
                 )
             )
             self.plan = FockPlan(basis, spec, device="cpu", screening_tolerance=0.0)
@@ -261,19 +278,30 @@ class _NativeSpinModel:
                 if (
                     self.state.identity.spin != "polarized"
                     or self._snapshot.backend != "cpu"
-                    or self._snapshot.coefficients != (1.0, 1.0, 0.0)
                     or self.state.identity.ingredients
                     not in (("rho",), ("rho", "sigma"))
                 ):
                     raise SpinRootUnqualified(
-                        "native UKS stability requires qualified unscaled CPU LDA/GGA point response"
+                        "native UKS stability requires qualified CPU LDA/GGA or global-hybrid point response"
                     )
                 self.contract = StationaryDerivativeContract(self.state.identity)
-                self.kernel = _SpinKernel(
-                    _NativeRKSXCKernel(
+                if ks_exact_exchange == 0.0 and self._snapshot.coefficients == (
+                    1.0,
+                    1.0,
+                    0.0,
+                ):
+                    xc_kernel: typing.Any = _NativeRKSXCKernel(
                         self.state, self._snapshot.functional, basis, tile_points=128
                     )
-                )
+                else:
+                    xc_kernel = _StabilityXCKernel(
+                        ks_polarized_spec,
+                        basis,
+                        self.state.grid,
+                        self.state.density,
+                        tile_points=128,
+                    )
+                self.kernel = _SpinKernel(xc_kernel)
                 source_identity = canonical_hash(
                     {
                         "snapshot": self.state.identity.to_payload(),
