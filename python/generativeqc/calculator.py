@@ -255,6 +255,7 @@ class Calculator(
         ccsd_damping: float = 0.0,
         ccsd_level_shift: float = 0.0,
         ccsd_frozen_core: int = 0,
+        frozen_core: int | bool | str | None = None,
         max_iterations: int = 100,
         energy_tolerance: float | None = None,
         density_tolerance: float | None = None,
@@ -470,6 +471,7 @@ class Calculator(
             ccsd_damping=ccsd_damping,
             ccsd_level_shift=ccsd_level_shift,
             ccsd_frozen_core=ccsd_frozen_core,
+            frozen_core=frozen_core,
         )
         basis, auxiliary_basis = self._bind_library_and_transport(
             selected_library=selected_library,
@@ -1478,6 +1480,7 @@ class Calculator(
         ccsd_damping: float,
         ccsd_level_shift: float,
         ccsd_frozen_core: int,
+        frozen_core: int | bool | str | None = None,
     ) -> None:
         """Validate method-specific iteration, tolerance, and correlation controls and bind instance fields."""
         if self._method == _native.METHOD_GFN2_XTB:
@@ -1557,16 +1560,17 @@ class Calculator(
                 raise ValueError("ccsd_damping must be finite and in [0, 1)")
             if not np.isfinite(ccsd_level_shift) or ccsd_level_shift < 0.0:
                 raise ValueError("ccsd_level_shift must be finite and non-negative")
-            _validate_frozen_core(ccsd_frozen_core)
-            if ccsd_frozen_core and self._method not in {
-                _native.METHOD_UCCSD,
-                _native.METHOD_UCCSD_T,
-            }:
-                raise NotImplementedError(
-                    "native coupled-cluster frozen-core references are not implemented"
-                )
-        if self._method == _native.METHOD_UMP2:
-            _validate_frozen_core(ccsd_frozen_core)
+        from ._calculator_native import normalize_frozen_core_option
+
+        frozen_count, frozen_auto = normalize_frozen_core_option(
+            frozen_core, ccsd_frozen_core
+        )
+        frozen_requested = frozen_auto or frozen_count > 0
+        if frozen_requested and self._method not in _CORRELATED_METHODS:
+            raise ValueError(
+                "frozen_core is only supported for correlated post-HF methods "
+                "(mp2, ump2, rccsd, rccsd(t), df-rccsd(t), uccsd, uccsd(t))"
+            )
         self._correlation_memory_budget_bytes = correlation_memory_budget_bytes
         self._mp2_denominator_threshold = float(mp2_denominator_threshold)
         self._ccsd_max_iterations = int(ccsd_max_iterations)
@@ -1576,7 +1580,8 @@ class Calculator(
         self._ccsd_denominator_threshold = float(ccsd_denominator_threshold)
         self._ccsd_damping = float(ccsd_damping)
         self._ccsd_level_shift = float(ccsd_level_shift)
-        self._ccsd_frozen_core = int(ccsd_frozen_core)
+        self._ccsd_frozen_core = int(frozen_count)
+        self._frozen_core_auto = bool(frozen_auto)
         self._density_fitting_mode = density_fitting_mode
         if cpu_packed_eri_maximum_bytes and (
             device != "cpu"
@@ -1940,7 +1945,7 @@ class Calculator(
                 ),
                 full_df_reference=self._density_fitting_mode
                 == _native.DENSITY_FITTING_FULL_CUDA,
-                frozen_core=self._ccsd_frozen_core,
+                frozen_core=self._resolve_frozen_core((atoms,)),
             )
         )
 
