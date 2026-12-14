@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from generativeqc_compiler.common.cuda_cost_model import static_cuda_cost
+from generativeqc_compiler.common.gpu_profitability import GpuProfitability
+
 if TYPE_CHECKING:
     from generativeqc_compiler.common.cuda_target import (
         CudaTargetInfo,
@@ -51,32 +54,39 @@ def estimate_kernel_occupancy(
     kernels = []
     occupancies = []
     for resource in resources:
+        cost = static_cuda_cost(
+            GpuProfitability(
+                compiled_registers_per_thread=resource.registers,
+                spill_store_bytes=resource.spill_store_bytes,
+                spill_load_bytes=resource.spill_load_bytes,
+                local_bytes=resource.local_bytes,
+                shared_bytes=resource.shared_bytes,
+            ),
+            target,
+            block_threads,
+        )
         thread_limit = target.maximum_threads_per_sm // block_threads
         register_limit = (
-            target.registers_per_sm // (resource.registers * block_threads)
-            if resource.registers > 0
-            else target.maximum_blocks_per_sm
+            0
+            if resource.registers > target.maximum_registers_per_thread
+            else (
+                target.registers_per_sm // (resource.registers * block_threads)
+                if resource.registers > 0
+                else target.maximum_blocks_per_sm
+            )
         )
         shared_limit = (
-            target.shared_memory_per_sm // resource.shared_bytes
-            if resource.shared_bytes > 0
-            else target.maximum_blocks_per_sm
+            0
+            if resource.shared_bytes > target.shared_memory_per_block_optin
+            else (
+                target.shared_memory_per_sm // resource.shared_bytes
+                if resource.shared_bytes > 0
+                else target.maximum_blocks_per_sm
+            )
         )
-        resident_blocks = max(
-            0,
-            min(
-                target.maximum_blocks_per_sm,
-                thread_limit,
-                register_limit,
-                shared_limit,
-            ),
-        )
+        resident_blocks = cost.resident_blocks_per_sm_upper_bound
         active_threads = resident_blocks * block_threads
-        occupancy = (
-            active_threads / target.maximum_threads_per_sm
-            if target.maximum_threads_per_sm > 0
-            else 0.0
-        )
+        occupancy = cost.occupancy_upper_bound
         occupancies.append(occupancy)
         kernels.append(
             {
@@ -84,9 +94,11 @@ def estimate_kernel_occupancy(
                 "registers_per_thread": resource.registers,
                 "stack_bytes": resource.stack_bytes,
                 "shared_bytes": resource.shared_bytes,
+                "spill_bytes": cost.spill_bytes,
                 "resident_blocks_per_sm": resident_blocks,
                 "active_threads_per_sm": active_threads,
                 "estimated_occupancy": occupancy,
+                "limiting_resources": list(cost.limiting_resources),
                 "limits": {
                     "threads": thread_limit,
                     "registers": register_limit,

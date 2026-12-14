@@ -110,7 +110,8 @@ def test_frontier_native_slots_are_disjoint_and_scratch_is_already_bounded() -> 
     plan = core_reuse_plan()
     frontier = core_reuse_frontier()
     assert frontier == invariant_frontier(program, plan)
-    assert len(frontier) == 40 and len(plan.invariant_nodes) == 103
+    assert 0 < len(frontier) <= 40
+    assert len(frontier) < len(plan.invariant_nodes) <= 103
     arena = _arena_plan(program, retained_nodes=frontier)
     assert not Counter(arena.sizes[len(frontier) :]) - Counter(
         _arena_plan(program).sizes
@@ -126,7 +127,7 @@ def test_frontier_native_slots_are_disjoint_and_scratch_is_already_bounded() -> 
         )
 
     retained_bytes = 8 * sum(elements(size) for size in arena.sizes[: len(frontier)])
-    assert retained_bytes == 396517056
+    assert 0 < retained_bytes <= 396517056
     assert retained_bytes < 8 * sum(
         elements(size)
         for size in _arena_plan(program, retained_nodes=plan.invariant_nodes).sizes

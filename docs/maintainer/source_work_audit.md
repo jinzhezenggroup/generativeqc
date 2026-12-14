@@ -117,3 +117,25 @@ Runtime-counter, prepared-replay assertions and broader automatic materializatio
 policy selection remain separate work. In particular, visibility of the MP2
 source roles does not prove aggregate write support, consumer ABI compatibility,
 selected runtime routing, or a performance gain.
+
+## Static-analysis scope boundary (IR-first policy)
+
+Lexical C++ source scanners (`audit_native_work.py`, `audit_native_complexity.py`,
+`audit_structured_materialization.py`) retain their two blocking CI regressions
+(rank-2 matrix-chain scalar loops and DF producer-work ratchets), while avoiding
+new fragile C++ regex heuristics. New algebraic, storage, and GPU resource
+diagnostics belong directly on compiler IRs and compiled PTXAS/runtime counters:
+
+- **TensorIR exact algebraic & complexity metrics:** run
+  `python3 tools/audit_native_complexity.py --include-tensor-ir --format json`
+  for compiler-verified per-program contraction counts,
+  `contraction_canonicalization` reductions, and symbolic work/storage degrees.
+  For the compact text-mode totals (native summary plus aggregate TensorIR
+  elimination count), run
+  `python3 tools/audit_native_complexity.py --include-tensor-ir --summary-only`.
+- **ProgramIR effect-aware cleanup:** `cleanup_program_ir` (GVN + DCE) runs
+  explicitly on declared provider effect maps (`FIXED_DENSITY_XC_EFFECTS`,
+  `NATIVE_KS_XC_EFFECTS`).
+- **CUDA resource & spill screening:** `static_cuda_cost` (PTXAS registers,
+  spills, shared memory, SM occupancy) is wired directly into `tensor.cuda_tune`,
+  `tensor.affine_passes`, `integral.tuning`, and `integral.df_tuning`.

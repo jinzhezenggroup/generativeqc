@@ -352,20 +352,36 @@ or imply native/GPU factorization or a complete molecular force capability.
 ## Rewrites and serialization
 
 `rewrite(program, pass_name)` exposes `dead_nodes`, `identity_transposes`,
-`exact_cse`, and `scalar_constants` separately. `optimize` applies those passes
-and a final duplicate/dead cleanup, returning a new program with source-hash
-provenance. It never overwrites the original DAG. CSE includes spaces, ranges,
-spins, dtype, symmetry, representation, input identity/role, and differentiability.
-Default optimization still performs no floating-point reassociation or implied
-symmetry rewrite.  Symbolic complexity analysis is available through
-`analyze_complexity(program)`, which reports shape-derived storage/work orders
-such as `O(N^4)` without assuming sparsity, density fitting, or low rank.
-`reassociate_einsums(program)` and
-`optimize(..., reassociate_contractions=True)` are explicit opt-ins: bounded
-n-ary einsums are searched for a binary tree with a strictly lower symbolic
-degree, then existing GEMM recognition can lower eligible binary contractions.
-The opt-in is required because an equivalent contraction tree changes
-floating-point reduction order. Programs carrying an explicit
+`view_canonicalization`, `algebraic_canonicalization`,
+`contraction_canonicalization`, `exact_cse`, and `scalar_constants` separately.
+`optimize` applies those passes and a final duplicate/dead cleanup, returning a
+new program with source-hash provenance. It never overwrites the original DAG.
+CSE includes spaces, ranges, spins, dtype, symmetry, representation, input
+identity/role, and differentiability. Default optimization performs no
+floating-point reassociation, coefficient scale lifting, or tolerance-checked
+symmetry substitution: in the default exact pipeline,
+`contraction_canonicalization` only folds layout-safe multi-use pure transposes
+and shares exact-coefficient binary-commutative contractions. Symbolic
+complexity analysis is available through `analyze_complexity(program)`, which
+reports shape-derived storage/work orders such as `O(N^4)` without assuming
+sparsity, density fitting, or low rank. `reassociate_einsums(program)` searches bounded n-ary einsums for a binary
+contraction tree with a strictly lower symbolic degree; it does not run
+declared-symmetry canonicalization or rational scale lifting. Conversely,
+`optimize(..., allow_algebraic_contraction_rewrites=True)` enables
+declared-symmetry canonicalization (including eliminating declared
+symmetry-identity transposes even when the program has no contractions) and
+representability-checked `add`-consumer rational scale lifting for shared
+multi-member contraction classes without starting a contraction-tree search
+(useful when callers already ran `reassociate_einsums` with a custom
+intermediate-axis limit). The multi-member sharing restriction applies to
+contraction canonicalization and scale lifting, not to symmetry-identity
+transpose elimination.
+`optimize(..., reassociate_contractions=True)` enables both contraction-tree
+reassociation and algebraic contraction canonicalization by default, after
+which existing GEMM recognition can lower eligible binary contractions. The
+explicit opt-in is required because an equivalent contraction tree, lifted
+rational scale, or declared symmetry orientation can change floating-point
+rounding order. Programs carrying an explicit
 `precision_execution` contract currently fail closed under reassociation until
 intermediate-node precision propagation is defined.
 

@@ -16,6 +16,11 @@ from pathlib import Path
 
 import numpy as np
 
+from generativeqc_compiler.common.cuda_cost_model import (
+    StaticCudaCost,
+    static_cuda_cost,
+)
+from generativeqc_compiler.common.cuda_target import CudaTargetInfo
 from generativeqc_compiler.common.gpu_profitability import GpuProfitability
 from generativeqc_compiler.common.performance import (
     assess_comparison,
@@ -90,12 +95,17 @@ def candidate_schedules(
 
 
 def _static_compile_shortlist(
-    search: typing.Any, maximum: int
+    search: typing.Any,
+    maximum: int,
+    *,
+    target: CudaTargetInfo | None = None,
 ) -> tuple[tuple[int, object], ...]:
     """Rank ready plans before expensive compilation using static audit facts.
 
-    The score only allocates the finite compilation budget. It never promotes a
-    candidate and deliberately avoids a learned/opaque cost model.
+    When ``target`` is supplied, target-aware :func:`static_cuda_cost` screens
+    out zero-residency candidates and prioritizes SM occupancy + semantic
+    traffic before compilation. The score only allocates the finite compilation
+    budget; it never promotes a candidate without real-device qualification.
     """
     ready = []
     for index, proposal in enumerate(search):
@@ -103,13 +113,17 @@ def _static_compile_shortlist(
             continue
         estimate = proposal.estimates
         profitability = GpuProfitability(**estimate["profitability"]["static"])
-        ready.append(
-            (
-                profitability.static_compile_priority(index),
-                index,
-                proposal,
+        if target is not None and proposal.plan is not None:
+            cost = static_cuda_cost(
+                profitability, target, proposal.plan.schedule.threads
             )
-        )
+            priority: tuple[object, ...] = (
+                cost.resident_blocks_per_sm_upper_bound == 0,
+                cost.screening_priority(index),
+            )
+        else:
+            priority = profitability.static_compile_priority(index)
+        ready.append((priority, index, proposal))
     ready.sort(key=lambda item: item[0])
     return tuple((index, proposal) for _, index, proposal in ready[:maximum])
 
@@ -157,6 +171,22 @@ def _compiled_profitability(
         object_bytes=metadata.get("binary_bytes"),
         compile_seconds=compilation["compiler_seconds"],
     ).to_payload()
+
+
+def _compiled_cuda_cost(
+    compiled_profitability: dict[str, object],
+    target: CudaTargetInfo | None,
+    block_threads: int,
+) -> StaticCudaCost | None:
+    """Build PTXAS-backed StaticCudaCost for post-compile screening/evidence."""
+    if not isinstance(target, CudaTargetInfo):
+        return None
+    static = typing.cast("dict[str, object]", compiled_profitability["static"])
+    compiled = typing.cast("dict[str, object]", compiled_profitability["compiled"])
+    combined = GpuProfitability(
+        **typing.cast("dict[str, typing.Any]", {**static, **compiled})
+    )
+    return static_cuda_cost(combined, target, block_threads)
 
 
 def _endpoint_profitability(
@@ -297,8 +327,10 @@ def tune_cuda(
         precision_programs=precision_programs,
         prepare_lowering=prepare_lowering,
     )
+    raw_target = getattr(compiler, "target", None)
+    cuda_target = raw_target if isinstance(raw_target, CudaTargetInfo) else None
     compile_shortlist = _static_compile_shortlist(
-        search, search_limits.maximum_compilations
+        search, search_limits.maximum_compilations, target=cuda_target
     )
     compile_indices = {index for index, _ in compile_shortlist}
     compile_ranks = {
@@ -499,6 +531,19 @@ def tune_cuda(
                     row["compile_calibration"],
                     compiled.metadata,
                 )
+                compiled_cost = _compiled_cuda_cost(
+                    row["profitability"], cuda_target, plan.schedule.threads
+                )
+                if compiled_cost is not None:
+                    row["compiled_cuda_cost"] = compiled_cost.to_payload()
+                    if compiled_cost.resident_blocks_per_sm_upper_bound == 0:
+                        raise ValueError(
+                            "compiled PTXAS resources admit zero resident blocks per SM"
+                        )
+                    if compiled_cost.spill_bytes:
+                        raise ValueError(
+                            f"compiled PTXAS reported {compiled_cost.spill_bytes} spill bytes"
+                        )
                 check_deadline()
                 if not screening_active:
                     qualify(plan, compiled, row)

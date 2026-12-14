@@ -19,6 +19,7 @@ from generativeqc_compiler.common.cuda_adapter import (
     CudaBenchmarkExecutor,
     CudaCompilerAdapter,
 )
+from generativeqc_compiler.common.cuda_cost_model import static_cuda_cost
 from generativeqc_compiler.common.cuda_resources import KernelResources
 from generativeqc_compiler.common.cuda_target import (
     CudaTargetInfo,
@@ -650,6 +651,9 @@ def _run_autotune(
             profitability = _candidate_profitability(
                 trial, compile_row, resources, occupancy, runtime
             )
+            cost = static_cuda_cost(profitability, target, trial.schedule.block_threads)
+            if resources and cost.resident_blocks_per_sm_upper_bound == 0:
+                reasons.append("ptxas resources admit zero resident blocks per SM")
             profitability_by_key[trial.key] = profitability
 
             resource_baseline_key = _algebra_resource_baseline_key(trial)
@@ -705,6 +709,7 @@ def _run_autotune(
                 "object_bytes": compile_row.get("object_bytes"),
                 "resources": [asdict(item) for item in resources],
                 "occupancy": occupancy,
+                "static_cost": cost.to_payload(),
                 "profitability": profitability.to_payload(),
                 "resource_baseline_trial_key": resource_baseline_key,
                 "endpoint_regression_reasons": endpoint_regression_reasons,

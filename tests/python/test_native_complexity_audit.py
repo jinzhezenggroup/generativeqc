@@ -224,3 +224,14 @@ def test_conditional_or_coupled_domain_is_not_ci_blocking(
         + "}}"
     )
     assert audit_text(source)[0].classification != "matrix-chain-candidate"
+
+
+def test_tensor_ir_contraction_audit_reports_canonical_reductions() -> None:
+    from tools.audit_native_complexity import audit_tensor_ir_contractions
+
+    rows = audit_tensor_ir_contractions()
+    by_name = {row["program"]: row for row in rows}
+    assert {"rccsd", "lambda_primal", "df_lambda_transpose", "uccsd"} <= set(by_name)
+    for row in rows:
+        assert int(row["einsums_eliminated"]) >= 2
+        assert int(row["max_work_degree"]) >= 4

@@ -297,7 +297,7 @@ def test_each_rewrite_has_an_effect_without_erasing_original_equation() -> None:
     left, right = case.program.outputs["value"].inputs
     first, duplicate = (
         einsum("pP,Pq->pq", left, right),
-        einsum("ik,kj->ij", left, right),
+        einsum("kp,kj->pj", transpose(left, (1, 0)), right),
     )
     identity = transpose(first, (0, 1))
     restored = transpose(transpose(identity, (1, 0)), (1, 0))
