@@ -97,7 +97,7 @@ def _run_codegen(
     for target in targets:
         cmd.extend(["--target", str(target)])
     if cache_dir is not None:
-        cmd.extend(["--source-cache", str(cache_dir)])
+        cmd.extend(["--cache-dir", str(cache_dir)])
     cmd.append(str(generator))
     cmd.extend(extra_args)
     env = {k: v for k, v in os.environ.items() if k != "GENERATIVEQC_AOT_SOURCE_CACHE"}
@@ -266,3 +266,33 @@ def test_run_codegen_cache_recovers_from_corrupted_blob(tmp_path: Path) -> None:
         repo, gen, out2.with_suffix(".hpp.d"), [out2], [str(out2)], cache_dir=cache_dir
     )
     assert out2.read_text(encoding="utf-8") == "good-payload\n"
+
+
+def test_run_codegen_forwards_child_source_option_without_abbrev_conflict(
+    tmp_path: Path,
+) -> None:
+    """Child generators passing `--source` must not collide with `--source-root`."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    gen = repo / "gen_src_flag.py"
+    gen.write_text(
+        "import argparse\n"
+        "from pathlib import Path\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--source', required=True)\n"
+        "p.add_argument('--output', type=Path, required=True)\n"
+        "a = p.parse_args()\n"
+        "a.output.parent.mkdir(parents=True, exist_ok=True)\n"
+        "a.output.write_text(a.source + '\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "b" / "out.hpp"
+    _run_codegen(
+        repo,
+        gen,
+        out.with_suffix(".hpp.d"),
+        [out],
+        ["--source", "method_parameters.json", "--output", str(out)],
+        cache_dir=tmp_path / "cache",
+    )
+    assert out.read_text(encoding="utf-8") == "method_parameters.json\n"

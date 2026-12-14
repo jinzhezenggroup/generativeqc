@@ -496,18 +496,18 @@ def _resolve_cache_root(cli_value: Path | None) -> Path | None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--depfile", type=Path, required=True)
     parser.add_argument("--target", action="append", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, required=True)
-    parser.add_argument("--source-cache", type=Path, default=None)
+    parser.add_argument("--cache-dir", type=Path, default=None)
     parser.add_argument("generator", type=Path)
     parser.add_argument("generator_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
     source_root = args.source_root.resolve()
     generator = args.generator.resolve()
-    cache_root = _resolve_cache_root(args.source_cache)
+    cache_root = _resolve_cache_root(args.cache_dir)
     slot_info = (
         _compute_slot_key(generator, args.generator_args, args.target, source_root)
         if cache_root is not None
