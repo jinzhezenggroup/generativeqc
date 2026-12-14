@@ -206,6 +206,14 @@ class CudaContractionContext {
 };
 
 template <class T>
+struct CudaContractionDeviceOnlyTag;
+
+#if defined(__CUDACC__)
+// Device-only kernels and launch helpers follow; host-only C++ callers above
+// remain usable without nvcc, and test slices ending at `template <class T>`
+// stop cleanly right after `CudaContractionContext` with no unmatched `#if`.
+
+template <class T>
 static __global__ void audit_contraction(const T* values, std::size_t count, int* error,
                                          std::size_t columns = 0,
                                          std::size_t leading_dimension = 0) {
@@ -1231,5 +1239,7 @@ class PreparedContractions {
   bool retained_cache_quarantined_{};
   std::size_t *calls_{}, *summands_{};
 };
+
+#endif  // defined(__CUDACC__)
 
 }  // namespace generativeqc::tensor

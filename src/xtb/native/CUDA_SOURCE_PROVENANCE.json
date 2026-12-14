@@ -22,7 +22,7 @@
     "src/backends/cuda/gfn2_repulsion.cuh": "Add explicit generated-pair nonfinite arithmetic status.",
     "src/backends/cuda/gfn2_scc_iteration.cu": "Extract the 3 small device kernels into gfn2_scc_iteration_kernels.cu so the ~3,930-LOC host validation and orchestration layer compiles with the host CXX compiler.",
     "src/backends/cuda/gfn2_scc_iteration.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
-    "src/backends/cuda/gfn2_scc_iteration_kernels.cu": "Device-only kernel translation unit split from gfn2_scc_iteration.cu, gfn2_scc_iteration_initialize.cu, and gfn2_scc_setup_eigensolver.cu without changing kernel semantics, launch geometry, or public ABI.",
+    "src/backends/cuda/gfn2_scc_iteration_kernels.cu": "Device-only kernel translation unit split from gfn2_scc_iteration.cu, gfn2_scc_iteration_initialize.cu, gfn2_scc_setup_eigensolver.cu, gfn2_post_scc_potential.cu, and gfn2_cuda_topology_staging.cu without changing kernel semantics, launch geometry, or diagnostics.",
     "src/backends/cuda/gfn2_scc_mixer.cu": "Consume candidate-selected shared ordered-history TensorIR scalar algebra and chronological-overlay, full Gram/RHS, strided Cholesky and seeded-correction schedules. Retain native packing, norms, weight/convergence policy, activity guards, launch/barrier order, error wrappers, scratch and persistent publication, and existing compiler FMA policy. Add default-off CTA stage-cycle and actual history-visit receipts without changing the ordered arithmetic.",
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp and extract the 1 small activity-snapshot kernel into gfn2_scc_iteration_kernels.cu so the ~1,330-LOC host orchestration layer compiles with the host CXX compiler; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace checks.",
     "src/backends/cuda/gfn2_scc_setup_eigensolver.cuh": "Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
@@ -33,8 +33,9 @@
     "src/runtime/cuda_descriptor_validation.cu": "Delegate temporary device selection and restoration to the shared runtime CUDA device-scope owner; preserve xTB status/diagnostic translation, same-device admission, cleanup-error consumption and failed-restoration retries. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
     "src/runtime/cuda_descriptor_validation.hpp": "Replace the private device-state lease with the shared runtime CUDA device scope, retaining the xTB status-returning adapter and borrowed descriptor contracts.",
     "src/runtime/gfn2_cuda_execution.cu": "Reuse GenerativeQC canonical packed D4 tables and expand the C6 matrix once in host setup; no duplicate generated D4 table is vendored. Retire standalone asynchronous request/plan APIs, their request graph and cell staging; preserve synchronous molecular SCC graph and bounded fallback. Build topology storage with neutral numerical images and identity overlap; remove artificial-geometry CPU evaluators and synthetic energy/force smoke. Retain provider factorization checks, invalidate placeholder factor provenance, and require real CUDA epoch-one refresh before SCC/publication. Transfer solver/Params/Jacobi handle lifetime to the shared prepared symmetric-eigen owner; retain context device restoration, staged provider/BLAS call order, epsilon Jacobi settings, numeric arenas and graph/SCC paths. Add separate default-off, bounded call-owned mixer and density receipts with graph execution-mode and synchronous endpoint evidence. Retain bounded host receipts from settled rejected topology candidates without retaining their device arenas; report actual submitted graph count on bounded fallback. The density diagnostic has a distinct opt-in compiled artifact and an internal before-preparation enable gate. Consume the shared runtime NVIDIA host ABI instead of the retired method-local declaration header; preserve provider checks, statuses and scientific behavior.",
-    "src/runtime/gfn2_cuda_topology_staging.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp; preserve kernel bodies, host execution order, signed descriptor validation and exact-capacity workspace policy.",
-    "src/backends/cuda/gfn2_scc_iteration_initialize.cu": "Extract the 1 small device copy kernel into gfn2_scc_iteration_kernels.cu so the ~1,420-LOC host initialization and validation layer compiles with the host CXX compiler."
+    "src/runtime/gfn2_cuda_topology_staging.cu": "Retire duplicate size arithmetic in favor of GenerativeQC runtime/bounded_workspace.hpp and extract the single topology validation/comparison device kernel into gfn2_scc_iteration_kernels.cu so the host staging and validation layer compiles with the host CXX compiler.",
+    "src/backends/cuda/gfn2_scc_iteration_initialize.cu": "Extract the 1 small device copy kernel into gfn2_scc_iteration_kernels.cu so the ~1,420-LOC host initialization and validation layer compiles with the host CXX compiler.",
+    "src/backends/cuda/gfn2_post_scc_potential.cu": "Extract the 3 small activity/stage-merge/publish device kernels into gfn2_scc_iteration_kernels.cu so the host validation and orchestration layer compiles with the host CXX compiler."
   },
   "backports": {
     "9881f3ef1c63364cecfc3c1226101b96fc38fd96": "fix(cuda): pass kernel descriptors by value (#487)"
@@ -353,7 +354,7 @@
     "src/backends/cuda/gfn2_post_scc_potential.cu": {
       "adapted": true,
       "upstream_sha256": "6b6650b56d4dd879f2b48a7185217ff57bad82b96f34e581846a3f4f2edff02d",
-      "vendored_sha256": "8c8019e35b3e80c24fb65c22ce657dd85a513d6a24751b13100bdd7bd9fddbff"
+      "vendored_sha256": "813bd2219b50de114cc898133845680ca710e0cea1aaf937fa47809c1f733f00"
     },
     "src/backends/cuda/gfn2_post_scc_potential.cuh": {
       "adapted": true,
@@ -483,7 +484,7 @@
     "src/backends/cuda/gfn2_scc_iteration_kernels.cu": {
       "adapted": true,
       "upstream_sha256": "e7eff14cec8cd351edaf52bbf37072bf1f5f1cf981ccaaf38debea5f633e4b2b",
-      "vendored_sha256": "47fa78f4bbb591914de70363a160c14ccaa93f4481a9d5260b47bcfb5031913a"
+      "vendored_sha256": "b9bf6b6489663f3a854c35f8c5bd80f19eeca9823e739063508c91dc44ae5e8c"
     },
     "src/backends/cuda/gfn2_scc_iteration_reports.cu": {
       "adapted": true,
@@ -628,7 +629,7 @@
     "src/runtime/gfn2_cuda_topology_staging.cu": {
       "adapted": true,
       "upstream_sha256": "78e6b96e8d3a0a67c73c1ab6871810bf9e020a053e82d036a92161de4ddc5e4a",
-      "vendored_sha256": "f5984375035a83bc43ebcb7c3fbdcad93d1b33f423f60d953f03630f4e634d67"
+      "vendored_sha256": "1740ae98a1f7bcb09aa1e5ea6b266bceacca17255bb6d9e16cb81cd1555c783b"
     },
     "src/runtime/gfn2_cuda_topology_staging.hpp": {
       "adapted": true,

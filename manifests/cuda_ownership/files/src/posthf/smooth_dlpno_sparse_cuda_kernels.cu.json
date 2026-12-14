@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_sparse_cuda_kernels.cu",
+  "reason": "Stream-ordered [B,m,r,r]<->[B,r,m,r] layout transpose kernels and thin launcher adapters for compiler-generated Smooth DLPNO sparse CC and local triples CUDA AOT kernels, split from smooth_dlpno_sparse_cuda.cu so host orchestration compiles with the host C++ compiler.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
