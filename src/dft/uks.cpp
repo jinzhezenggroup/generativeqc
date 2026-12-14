@@ -752,6 +752,16 @@ ScfResult run_r2scan_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis
                       SpinXcEvaluator(evaluate_r2scan_xc_uks, dft::SemilocalFamily::R2scan),
                       "R2SCAN", initial_density, nullptr);
 }
+
+ScfResult run_r2scan_uks_nonlocal(const PreparedFockPlan& plan, const dft::AoBasis& basis,
+                                  const dft::MolecularGrid& grid, const ScfOptions& options,
+                                  const std::vector<double>* initial_density,
+                                  dft::nlc::Vv10Plan& nonlocal_correlation) {
+  return run_uks_impl(plan, nullptr, basis, grid, options,
+                      SpinXcEvaluator(evaluate_r2scan_xc_uks, dft::SemilocalFamily::R2scan),
+                      "R2SCAN", initial_density, &nonlocal_correlation,
+                      dft::nlc::Vv10DensityDomain::MolecularV1);
+}
 ScfResult run_b3lyp_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                         const dft::MolecularGrid& grid, const ScfOptions& options,
                         double exact_exchange, const std::vector<double>* initial_density) {
