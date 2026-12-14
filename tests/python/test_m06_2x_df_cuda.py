@@ -27,10 +27,8 @@ pytestmark = pytest.mark.skipif(
     reason="requires a native CUDA build, GPU4PySCF and an allocated GPU",
 )
 ROOT = Path(__file__).resolve().parents[2]
-ORBITAL = ROOT / "benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json"
-AUXILIARY = (
-    ROOT / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
-)
+ORBITAL = ROOT / "tests/reference_data/df_basis_fixtures/def2-svp-ho.json"
+AUXILIARY = ROOT / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json"
 
 
 def _oracle(atoms: tuple, basis: dict, auxiliary: dict, grid: GridSpec) -> Any:

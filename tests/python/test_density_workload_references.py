@@ -23,7 +23,7 @@ from tools.density_workload_matrix import (
 )
 
 DIRECTORY = (
-    Path(__file__).resolve().parents[2] / "benchmarks/results/density-candidates/inputs"
+    Path(__file__).resolve().parents[2] / "tests/reference_data/density_candidates"
 )
 NAMES = (
     "water_svp",

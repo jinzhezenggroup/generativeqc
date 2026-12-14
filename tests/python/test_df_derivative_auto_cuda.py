@@ -51,7 +51,7 @@ def test_automatic_derivative_route_cold_warm_and_moved(
     if practical:
         identity = (
             Path(__file__).resolve().parents[2]
-            / "benchmarks/results/issue206-practical-auxiliary/identity"
+            / "tests/reference_data/df_basis_fixtures"
         )
         orbital, cpu_orbital = load_retained_comparison_basis(
             identity / "cc-pvdz.json", case, role="orbital", compute_forces=True

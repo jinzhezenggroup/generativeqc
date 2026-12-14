@@ -31,7 +31,7 @@ def physical_case(name: str) -> tuple[dict, dict]:
     if name == "h2-ccpvdz":
         basis = load_retained_basis(
             Path(__file__).resolve().parents[1]
-            / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz.json"
+            / "tests/reference_data/df_basis_fixtures/cc-pvdz.json"
         )
         arguments["basis"] = basis.shells_for(arguments["atoms"])
         arguments["representation"] = "spherical"

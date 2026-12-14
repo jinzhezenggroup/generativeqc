@@ -139,22 +139,19 @@ def test_public_native_force_map_adoption(
                 multiplicity=62,
             )
     basis, reference_basis = load_comparison_basis(
-        ROOT / "benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/def2-svp-ho.json",
         case,
         role="orbital",
         compute_forces=True,
     )
     auxiliary, reference_auxiliary = load_retained_comparison_basis(
-        ROOT
-        / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json",
         case,
         role="auxiliary",
         compute_forces=True,
     )
-    basis_path = "benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json"
-    auxiliary_path = (
-        "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
-    )
+    basis_path = "tests/reference_data/df_basis_fixtures/def2-svp-ho.json"
+    auxiliary_path = "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json"
     auxiliary_retained = True
     if method == "wb97m-v" and fitted:
         # A large JKFIT LR metric is rank truncated under the native relative

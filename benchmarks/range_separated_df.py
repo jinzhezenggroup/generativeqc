@@ -128,9 +128,7 @@ def _measure(arguments: argparse.Namespace, payload: dict, save: typing.Any) -> 
     auxiliary = arguments.auxiliary
     if auxiliary == "cc-pvdz-jkfit":
         auxiliary = load_retained_basis(
-            Path(
-                "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
-            )
+            Path("tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json")
         )
     properties = ("energy", "forces") if arguments.endpoint == "forces" else ("energy",)
 

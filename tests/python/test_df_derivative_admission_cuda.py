@@ -111,7 +111,7 @@ def test_qualified_lowering_without_ao_shape_admission(
     if model == "practical96":
         identity = (
             Path(__file__).resolve().parents[2]
-            / "benchmarks/results/issue206-practical-auxiliary/identity"
+            / "tests/reference_data/df_basis_fixtures"
         )
         orbital, cpu_orbital = load_retained_comparison_basis(
             identity / "cc-pvdz.json", case, role="orbital", compute_forces=True

@@ -236,9 +236,7 @@ def _stationary_energy_and_forces(
 
 def _diffuse_oh_basis() -> tuple[Shell, ...]:
     payload = json.loads(
-        (
-            ROOT / "benchmarks/results/density-candidates/inputs/oh_diffuse.json"
-        ).read_text()
+        (ROOT / "tests/reference_data/density_candidates/oh_diffuse.json").read_text()
     )
     return tuple(
         Shell(
