@@ -167,8 +167,11 @@ def _build_axis_hermite_conv_local(max_angular: int) -> RecurrenceFunc:
     k = IdxVar("k")
 
     body: tuple[RecurrenceStmt, ...] = (
-        LocalArray("e_ab", (t_dim,)),
-        LocalArray("e_cd", (t_dim,)),
+        # Zero-init tiny 1D Hermite rows (<= 2*L+1 doubles) so GCC never sees
+        # an uninitialized fallback path from switch-dispatched fill_hermite_1d_closed,
+        # without forcing zero-initialization on hot 3D recurrence scratch like r0[9][9][9].
+        LocalArray("e_ab", (t_dim,), zero_init=True),
+        LocalArray("e_cd", (t_dim,), zero_init=True),
         CallStmt(
             "fill_hermite_1d_closed",
             (
