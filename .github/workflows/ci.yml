@@ -207,11 +207,11 @@ jobs:
       actions: read
     needs: merge_queue_liveness
     if: needs.merge_queue_liveness.outputs.active != 'false' && github.event_name != 'push'
-    # Run 43751061186 exhausted GCC's 25-minute job after a 22-minute cold
-    # build and full CTest execution, skipping the ownership receipt. Give
-    # both compilers finite headroom for complete build/test/receipt work;
-    # cache availability must not determine whether qualification can finish.
-    timeout-minutes: ${{ matrix.compiler == 'clang' && 45 || 40 }}
+    # Run 49184025608 measured Clang cold-miss build+CTest at 35m22s (22m13s
+    # CTest) while GCC-compiled smooth-DLPNO binaries ran ~37% slower (~30m30s
+    # CTest + 12m30s build = ~43m), exhausting a 40-minute budget. Give GCC 50m
+    # and Clang 45m finite headroom so cache misses never truncate full CTest.
+    timeout-minutes: ${{ matrix.compiler == 'gcc' && 50 || 45 }}
     strategy:
       fail-fast: false
       matrix:
