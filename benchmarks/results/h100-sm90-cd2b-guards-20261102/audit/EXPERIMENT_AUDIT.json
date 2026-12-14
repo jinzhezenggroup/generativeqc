@@ -1,7 +1,0 @@
-{
-  "schema": "generativeqc.compressed-manifest.v1",
-  "payload": "EXPERIMENT_AUDIT.json.xz",
-  "payload_sha256": "1430aefea58231de99fdb0a3c2ab3931245707cd62bf08be2aa60cf8968b9211",
-  "decoded_bytes": 115632,
-  "decoded_sha256": "12af37b4dc29f38a64558a32e81f8d1fbb613ed872a88278c79fe036df54b4fb"
-}

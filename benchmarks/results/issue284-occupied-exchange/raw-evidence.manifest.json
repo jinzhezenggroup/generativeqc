@@ -1,7 +1,0 @@
-{
-  "schema": "generativeqc.compressed-manifest.v1",
-  "payload": "raw-evidence.manifest.json.xz",
-  "payload_sha256": "c4540804b32e1b9f51819e4445eb2da383773bc0e5b5fe4f19e950db61060056",
-  "decoded_bytes": 65552,
-  "decoded_sha256": "c6358d60929c156e93c2d7fb8dc6438e3cc2be0d61d3754e60cbf387c5a8be04"
-}

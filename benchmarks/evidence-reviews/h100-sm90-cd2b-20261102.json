@@ -1,9 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "h100-sm90-cd2b-20261102",
-  "owner": "H100 current-source build and DF/screening stage",
-  "reason": "Exact terminal build metadata,DF44 and66 single-process screening originals with full public EF,comparison operands,traces and source/producer/platform bindings. Retain original scope WARN and all controls. No final three-pair or broad production acceptance. Private binary libraries remain hash-bound remote. CPU replay and corruption controls validate this packet. Four large original members now use exact offline recovery from already merged Git5efc730f4; the original raw inventory, scientific scopes and CPU proof bytes remain unchanged.",
-  "review_document": "benchmarks/results/h100-sm90-cd2b-20261102/README.md",
-  "files": [],
-  "historical_snapshot": "benchmarks/results/h100-sm90-cd2b-20261102/historical-snapshot.json"
-}
