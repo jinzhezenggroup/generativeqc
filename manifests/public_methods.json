@@ -161,6 +161,21 @@
       "supports_batch": true
     },
     {
+      "name": "gfn1-xtb",
+      "symbol": "GFN1_XTB",
+      "abi_id": 23,
+      "family": "semiempirical",
+      "provider": "xtb",
+      "properties": [
+        "energy",
+        "forces"
+      ],
+      "supports_batch": true,
+      "aliases": [
+        "gfn1"
+      ]
+    },
+    {
       "name": "gfn2-xtb",
       "symbol": "GFN2_XTB",
       "abi_id": 15,

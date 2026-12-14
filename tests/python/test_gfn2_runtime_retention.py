@@ -260,11 +260,23 @@ def test_context_workspace_lifetime_without_runtime_oracle(
     source = tmp_path / "lifetime.cpp"
     source.write_text(r"""
 #include "methods/xtb_method.hpp"
+#include "methods/gfn1_runtime_bridge.hpp"
 #include "methods/gfn2_runtime_bridge.hpp"
 using namespace generativeqc;
 namespace generativeqc::methods::detail {
 static int live=0, created=0;
 static std::vector<double> requests;
+struct Gfn1RuntimeBridge::Impl {};
+Gfn1RuntimeBridge::Gfn1RuntimeBridge():impl_(std::make_unique<Impl>()){}
+Gfn1RuntimeBridge::~Gfn1RuntimeBridge()=default;
+Gfn1RuntimeBridge::Gfn1RuntimeBridge(Gfn1RuntimeBridge&&) noexcept=default;
+Gfn1RuntimeBridge& Gfn1RuntimeBridge::operator=(Gfn1RuntimeBridge&&) noexcept=default;
+Gfn1RuntimeResult Gfn1RuntimeBridge::execute(const Gfn1RuntimeRequest&){
+  Gfn1RuntimeResult result;result.status=Gfn1RuntimeStatus::kSuccess;result.converged=true;return result;
+}
+void Gfn1RuntimeBridge::clear_warm_states() noexcept {}
+bool gfn1_runtime_model_electron_count(std::span<const std::int32_t>, int, std::int64_t& out) noexcept { out=1; return true; }
+const char* gfn1_runtime_status_name(Gfn1RuntimeStatus) noexcept {return "stub";}
 struct Gfn2RuntimeBridge::Impl {};
 Gfn2RuntimeBridge::Gfn2RuntimeBridge(Gfn2RuntimeBackend,int):impl_(std::make_unique<Impl>()){++live;++created;}
 Gfn2RuntimeBridge::~Gfn2RuntimeBridge(){--live;}

@@ -67,6 +67,7 @@ struct WavefunctionWarmStartIdentity {
  * in one aligned caller workspace described by the field layouts below.
  */
 struct WavefunctionLayout {
+  generativeqc_xtb_model_t model = GENERATIVEQC_XTB_MODEL_GFN2_XTB;
   std::int64_t batch_size = 0;
   std::int64_t total_atoms = 0;
   std::int64_t total_shells = 0;
@@ -185,19 +186,27 @@ struct ConstWavefunctionSystemView {
  * while two channels use separate alpha and beta orbitals.
  */
 generativeqc_xtb_status_t make_wavefunction_layout(const BasisPlan& basis,
-                                          const std::int32_t* atomic_numbers,
-                                          const double* molecular_charges,
-                                          const std::int32_t* unpaired_electrons,
-                                          const std::int32_t* spin_channels,
-                                          WavefunctionLayout& layout, std::string& error);
+                                                   const std::int32_t* atomic_numbers,
+                                                   const double* molecular_charges,
+                                                   const std::int32_t* unpaired_electrons,
+                                                   const std::int32_t* spin_channels,
+                                                   WavefunctionLayout& layout, std::string& error);
+
+/* Model-neutral builder taking validated per-shell reference occupations. */
+generativeqc_xtb_status_t make_wavefunction_layout_from_reference_occupations(
+    const BasisPlan& basis, const std::int32_t* atomic_numbers,
+    const double* reference_shell_occupations, std::int64_t reference_shell_count,
+    const double* molecular_charges, const std::int32_t* unpaired_electrons,
+    const std::int32_t* spin_channels, WavefunctionLayout& layout, std::string& error,
+    generativeqc_xtb_model_t model = GENERATIVEQC_XTB_MODEL_GFN2_XTB);
 
 /* Bind an aligned caller allocation without allocating or initializing it. */
 generativeqc_xtb_status_t bind_wavefunction_view(const WavefunctionLayout& layout, void* workspace,
-                                        std::size_t workspace_size, WavefunctionView& view,
-                                        std::string& error);
-generativeqc_xtb_status_t bind_wavefunction_view(const WavefunctionLayout& layout, const void* workspace,
-                                        std::size_t workspace_size, ConstWavefunctionView& view,
-                                        std::string& error);
+                                                 std::size_t workspace_size, WavefunctionView& view,
+                                                 std::string& error);
+generativeqc_xtb_status_t bind_wavefunction_view(const WavefunctionLayout& layout,
+                                                 const void* workspace, std::size_t workspace_size,
+                                                 ConstWavefunctionView& view, std::string& error);
 
 /*
  * Produce one system slice without allocating. batch_view must be an
@@ -205,15 +214,15 @@ generativeqc_xtb_status_t bind_wavefunction_view(const WavefunctionLayout& layou
  * This provenance is validated before any pointer arithmetic.
  */
 generativeqc_xtb_status_t make_wavefunction_system_view(const WavefunctionLayout& layout,
-                                               const WavefunctionView& batch_view,
-                                               std::int64_t system,
-                                               WavefunctionSystemView& system_view,
-                                               std::string& error);
+                                                        const WavefunctionView& batch_view,
+                                                        std::int64_t system,
+                                                        WavefunctionSystemView& system_view,
+                                                        std::string& error);
 generativeqc_xtb_status_t make_wavefunction_system_view(const WavefunctionLayout& layout,
-                                               const ConstWavefunctionView& batch_view,
-                                               std::int64_t system,
-                                               ConstWavefunctionSystemView& system_view,
-                                               std::string& error);
+                                                        const ConstWavefunctionView& batch_view,
+                                                        std::int64_t system,
+                                                        ConstWavefunctionSystemView& system_view,
+                                                        std::string& error);
 
 /*
  * Initialize tblite-compatible superposition-of-atomic-densities multipole
@@ -224,18 +233,18 @@ generativeqc_xtb_status_t make_wavefunction_system_view(const WavefunctionLayout
  * binding is validated before any caller-owned numerical storage is modified.
  */
 generativeqc_xtb_status_t initialize_sad_multipole_state(const WavefunctionLayout& layout,
-                                                const WavefunctionView& view, std::string& error);
+                                                         const WavefunctionView& view,
+                                                         std::string& error);
 
 /* Create and compare exact warm-start compatibility metadata. */
-generativeqc_xtb_status_t make_wavefunction_warm_start_identity(const WavefunctionLayout& layout,
-                                                       std::uint64_t geometry_cache_generation,
-                                                       WavefunctionWarmStartIdentity& identity,
-                                                       std::string& error);
+generativeqc_xtb_status_t make_wavefunction_warm_start_identity(
+    const WavefunctionLayout& layout, std::uint64_t geometry_cache_generation,
+    WavefunctionWarmStartIdentity& identity, std::string& error);
 bool wavefunction_warm_start_matches(const WavefunctionWarmStartIdentity& expected,
                                      const WavefunctionWarmStartIdentity& candidate) noexcept;
-generativeqc_xtb_status_t validate_wavefunction_warm_start(const WavefunctionWarmStartIdentity& expected,
-                                                  const WavefunctionWarmStartIdentity& candidate,
-                                                  std::string& error);
+generativeqc_xtb_status_t validate_wavefunction_warm_start(
+    const WavefunctionWarmStartIdentity& expected, const WavefunctionWarmStartIdentity& candidate,
+    std::string& error);
 
 }  // namespace generativeqc::xtb::detail::gfn2
 

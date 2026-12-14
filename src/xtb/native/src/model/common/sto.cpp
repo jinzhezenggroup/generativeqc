@@ -18,7 +18,7 @@ constexpr std::array<double, 5> kDoubleFactorial{1.0, 1.0, 3.0, 15.0, 105.0};
 }  // namespace
 
 bool sto_table(std::uint8_t n, std::uint8_t l, std::uint8_t ng, const double*& alpha,
-               const double*& coefficients) noexcept {
+               const double*& coefficients, StoExpansion expansion) noexcept {
   if (n == 6u && ng == 6u) {
     if (l == 0u) {
       alpha = parameters::tblite::kAlpha6s.data();
@@ -34,6 +34,13 @@ bool sto_table(std::uint8_t n, std::uint8_t l, std::uint8_t ng, const double*& a
   }
   if (n == 0u || n > 5u || l >= n || l > 4u) {
     return false;
+  }
+  if (ng == 6u && expansion == StoExpansion::kGfn1 && (n == 4u || n == 5u) && l <= 1u) {
+    const std::size_t row = static_cast<std::size_t>(n - 4u);
+    alpha = parameters::tblite::kAlpha6sp[row].data();
+    coefficients = (l == 0u) ? parameters::tblite::kCoeff6spS[row].data()
+                             : parameters::tblite::kCoeff6spP[row].data();
+    return true;
   }
 
   std::size_t type = 0;
@@ -70,10 +77,10 @@ bool sto_table(std::uint8_t n, std::uint8_t l, std::uint8_t ng, const double*& a
 }
 
 bool expand_sto_shell(std::uint8_t n, std::uint8_t l, std::uint8_t ng, double slater, double* alpha,
-                      double* coefficients) noexcept {
+                      double* coefficients, StoExpansion expansion) noexcept {
   const double* base_alpha = nullptr;
   const double* base_coefficients = nullptr;
-  if (!sto_table(n, l, ng, base_alpha, base_coefficients)) {
+  if (!sto_table(n, l, ng, base_alpha, base_coefficients, expansion)) {
     return false;
   }
 
