@@ -12,7 +12,7 @@ namespace generativeqc::dft {
 /** The native CPU stationary integral consumer's declared source/weight capacity.
  * Provider recurrence temporaries and allocator overhead are not part of this cap.
  */
-inline constexpr std::size_t cpu_stationary_force_source_bytes = 256u << 20;
+inline constexpr std::size_t cpu_stationary_force_source_bytes = 64u << 20;
 
 /** Value, Cartesian gradient, and Cartesian Hessian AO tiles for host XC.
  * A semilocal meta-GGA uses the first-order tile during SCF and the

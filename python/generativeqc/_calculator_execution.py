@@ -1562,11 +1562,11 @@ class _CalculatorExecutionMixin:
                     physical_residual_rms=item.physical_residual_rms,
                     ks_diagnostic=item.ks_diagnostic,
                     fock_builds=(
-                        item.fock_builds
-                        if item.fock_builds is not None
+                        getattr(item, "fock_builds", None)
+                        if getattr(item, "fock_builds", None) is not None
                         else (
                             item.ks_diagnostic.fock_builds
-                            if item.ks_diagnostic is not None
+                            if getattr(item, "ks_diagnostic", None) is not None
                             else None
                         )
                     ),

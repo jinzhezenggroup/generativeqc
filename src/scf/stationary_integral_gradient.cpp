@@ -125,7 +125,24 @@ std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&
       size_add(size_add(size_mul(matrix, unrestricted ? 7 : 3), size_mul(coordinates, 6)),
                size_mul(size_add(largest_quartet, 12), hybrid ? 2 : 1));
   const auto offsets = size_mul(size_add(system.shells.size(), 1), sizeof(std::size_t));
-  return size_add(size_add(size_mul(elements, sizeof(double)), offsets),
+  auto base = size_add(size_mul(elements, sizeof(double)), offsets);
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+  const std::size_t nshells = system.shells.size();
+  const std::size_t pair_count = (nshells % 2 == 0) ? size_mul(nshells / 2, size_add(nshells, 1))
+                                                    : size_mul(nshells, (nshells + 1) / 2);
+  const unsigned web_nthreads = runtime::web_threads::worker_count(pair_count);
+  if (web_nthreads > 1U) {
+    const std::size_t pair_table_bytes = size_mul(pair_count, sizeof(std::array<std::size_t, 2>));
+    const std::size_t source_bytes = size_mul(size_mul(4, coordinates), sizeof(double));
+    const std::size_t worker_quartet_bytes =
+        size_mul(size_add(largest_quartet, 12), size_mul(hybrid ? 2 : 1, sizeof(double)));
+    const std::size_t per_worker_bytes = size_add(source_bytes, worker_quartet_bytes);
+    const std::size_t threaded_extra = size_add(
+        pair_table_bytes, size_mul(static_cast<std::size_t>(web_nthreads), per_worker_bytes));
+    base = size_add(base, threaded_extra);
+  }
+#endif
+  return size_add(base,
                   include_ecp_residual ? integrals::ecp_gradient_workspace_capacity(system) : 0);
 }
 
@@ -260,27 +277,27 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
   const std::size_t pair_count = (nshells % 2 == 0)
                                      ? runtime::size_mul(nshells / 2, runtime::size_add(nshells, 1))
                                      : runtime::size_mul(nshells, (nshells + 1) / 2);
-  unsigned web_nthreads = runtime::web_threads::worker_count(pair_count);
-  // Admit the shell-pair table, worker source accumulators, and per-worker
-  // quartet weight/output buffers before allocating any threaded workspace.
-  std::size_t pair_table_bytes = 0;
-  std::size_t per_worker_bytes = 0;
-  const std::size_t source_bytes = runtime::size_mul(result.sources.size(), sizeof(double));
-  const std::size_t worker_quartet_bytes =
-      runtime::size_add(quartet_weight_bytes, quartet_output_bytes);
-  const bool threaded_sizes_fit =
-      runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>), pair_table_bytes) &&
-      runtime::checked_add(source_bytes, worker_quartet_bytes, per_worker_bytes) &&
-      shared_retained <= maximum_numeric_bytes &&
-      pair_table_bytes <= maximum_numeric_bytes - shared_retained;
-  if (!threaded_sizes_fit) {
-    web_nthreads = 1U;
-  } else if (per_worker_bytes > 0) {
-    const std::size_t worker_budget = maximum_numeric_bytes - shared_retained - pair_table_bytes;
-    const std::size_t max_workers = worker_budget / per_worker_bytes;
-    if (max_workers < web_nthreads) web_nthreads = static_cast<unsigned>(max_workers);
-  }
+  const unsigned web_nthreads = runtime::web_threads::worker_count(pair_count);
+  // Keep worker count determined purely by problem shape (never clamped down by
+  // maximum_numeric_bytes) so floating-point accumulation order is identical
+  // across callers and tight workspace boundaries reject deterministically.
   if (web_nthreads > 1U) {
+    const std::size_t source_bytes = runtime::size_mul(result.sources.size(), sizeof(double));
+    const std::size_t worker_quartet_bytes =
+        runtime::size_add(quartet_weight_bytes, quartet_output_bytes);
+    std::size_t pair_table_bytes = 0;
+    std::size_t per_worker_bytes = 0;
+    std::size_t worker_total_bytes = 0;
+    std::size_t threaded_needed = 0;
+    if (!runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>),
+                                   pair_table_bytes) ||
+        !runtime::checked_add(source_bytes, worker_quartet_bytes, per_worker_bytes) ||
+        !runtime::checked_multiply(static_cast<std::size_t>(web_nthreads), per_worker_bytes,
+                                   worker_total_bytes) ||
+        !runtime::checked_add(shared_retained, pair_table_bytes, threaded_needed) ||
+        !runtime::checked_add(threaded_needed, worker_total_bytes, threaded_needed) ||
+        threaded_needed > maximum_numeric_bytes)
+      throw std::bad_alloc();
     run_serial = false;
     std::vector<std::array<std::size_t, 2>> shell_pairs;
     shell_pairs.reserve(pair_count);
