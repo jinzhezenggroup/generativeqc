@@ -127,10 +127,16 @@ def _copy_runtime_tree(
 def _archive_tree(source: Path, destination: Path, epoch: int) -> None:
     # Fixed metadata and gzip headers make identical installation trees
     # reproducible across workflow attempts (without copying archive-sized RAM).
+    # Use compresslevel=1 to avoid spending ~2 minutes in single-threaded level-9
+    # zlib compression on already-dense CUDA fatbins while staying deterministic.
     with (
         destination.open("wb") as output,
         gzip.GzipFile(
-            fileobj=output, mode="wb", filename="", mtime=epoch
+            fileobj=output,
+            mode="wb",
+            compresslevel=1,
+            filename="",
+            mtime=epoch,
         ) as compressed,
         tarfile.open(
             fileobj=compressed, mode="w|", format=tarfile.PAX_FORMAT

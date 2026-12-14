@@ -482,6 +482,25 @@ def test_encoded_producer_cap_does_not_modify_source(
     assert not outputs(environment)
 
 
+def test_cpu_snapshot_selects_recent_entries_within_encoded_cap(
+    environment: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = Path(environment["HOME"]) / ".cache/ccache"
+    older = cache / DATA_NAME
+    older.parent.mkdir(parents=True)
+    older.write_bytes(b"valid old cpu cache record")
+    newer = cache / "a" / "b" / ("f" * 32 + "R")
+    newer.write_bytes(os.urandom(300 * 1024))
+    os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(newer, ns=(2_000_000_000, 2_000_000_000))
+    monkeypatch.setattr(snapshot, "MAX_ARCHIVE", 128 * 1024)
+    snapshot.package()
+    packaged = Path(outputs(environment)["path"])
+    with tarfile.open(packaged / "cache.tar.gz") as archive:
+        assert archive.getnames() == [DATA_NAME]
+    assert newer.stat().st_size == 300 * 1024
+
+
 @pytest.mark.parametrize("boundary", ["download", "verify", "verified", "activated"])
 def test_interruption_cleanup_never_exposes_partial_or_removes_primary(
     environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, boundary: str
