@@ -528,12 +528,80 @@ def audit_tree(
     return scanned, tuple(findings)
 
 
+def audit_tensor_ir_contractions() -> list[dict[str, object]]:
+    """Collect exact algebraic work & canonicalization metrics from canonical TensorIRs.
+
+    Unlike lexical C++ loop scanning, these counts come directly from the
+    compiler's exact TensorIR graphs and complexity analyzer.
+    """
+    python_dir = str(Path(__file__).resolve().parents[1] / "python")
+    if python_dir not in sys.path:
+        sys.path.insert(0, python_dir)
+
+    from generativeqc_compiler.cc import (
+        df_lambda,
+        lambda_equations,
+        uccsd_equations,
+    )
+    from generativeqc_compiler.cc import equations as rccsd_equations
+    from generativeqc_compiler.tensor.complexity import analyze_complexity
+    from generativeqc_compiler.tensor.optimize import optimize, rewrite
+
+    lams = lambda_equations.build_lambda_programs(2, 3)
+    dfl_transpose = df_lambda.retained_response_programs(2, 3)["transpose"]
+    programs = (
+        ("rccsd", rccsd_equations.build_program(2, 3)),
+        ("lambda_primal", lams.primal),
+        ("lambda_residual_vjp", lams.residual_vjp.program),
+        ("lambda_residual_jvp", lams.residual_jvp.program),
+        (
+            "df_lambda_transpose",
+            dfl_transpose.program
+            if hasattr(dfl_transpose, "program")
+            else dfl_transpose,
+        ),
+        ("uccsd", uccsd_equations.build_program(2, 1, 3, 4)),
+    )
+    rows: list[dict[str, object]] = []
+    for name, program in programs:
+        without_canon = rewrite(
+            optimize(
+                program,
+                reassociate_contractions=True,
+                disabled_passes=("contraction_canonicalization",),
+            ),
+            "exact_cse",
+        )
+        optimized = optimize(program, reassociate_contractions=True)
+        before_einsums = sum(1 for n in without_canon.live_nodes if n.op == "einsum")
+        after_einsums = sum(1 for n in optimized.live_nodes if n.op == "einsum")
+        before_transposes = sum(
+            1 for n in without_canon.live_nodes if n.op == "transpose"
+        )
+        after_transposes = sum(1 for n in optimized.live_nodes if n.op == "transpose")
+        complexity = analyze_complexity(optimized).summary_payload()
+        rows.append(
+            {
+                "program": name,
+                "einsums_before": before_einsums,
+                "einsums_after": after_einsums,
+                "einsums_eliminated": before_einsums - after_einsums,
+                "transposes_before": before_transposes,
+                "transposes_after": after_transposes,
+                "max_work_degree": complexity["max_work_degree"],
+                "max_storage_degree": complexity["max_storage_degree"],
+            }
+        )
+    return rows
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, default=Path("src"))
     parser.add_argument("--minimum-depth", type=int, default=4)
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--include-vendored", action="store_true")
+    parser.add_argument("--include-tensor-ir", action="store_true")
     parser.add_argument("--fail-on-matrix-chain", action="store_true")
     parser.add_argument("--summary-only", action="store_true")
     return parser
@@ -553,13 +621,16 @@ def main(argv: list[str] | None = None) -> int:
     classification_counts = dict(
         sorted(Counter(item.classification for item in findings).items())
     )
-    payload = {
+    tensor_ir_rows = audit_tensor_ir_contractions() if args.include_tensor_ir else None
+    payload: dict[str, object] = {
         "schema": "generativeqc.native-complexity-audit.v2",
         "scanned_files": scanned,
         "classification_counts": classification_counts,
         "high_order_loops": [asdict(item) for item in findings],
         "matrix_chain_candidates": [asdict(item) for item in candidates],
     }
+    if tensor_ir_rows is not None:
+        payload["tensor_ir_contractions"] = tensor_ir_rows
     if args.format == "json":
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -570,6 +641,12 @@ def main(argv: list[str] | None = None) -> int:
             f"native complexity audit: {scanned} files, "
             f"{len(findings)} high-order loop nests" + (f"; {counts}" if counts else "")
         )
+        if tensor_ir_rows is not None:
+            saved = sum(int(row["einsums_eliminated"]) for row in tensor_ir_rows)
+            print(
+                f"tensor IR contraction audit: {len(tensor_ir_rows)} canonical programs, "
+                f"{saved} duplicate contractions eliminated by contraction_canonicalization"
+            )
         if not args.summary_only:
             for item in findings:
                 suffix = f" -> {item.lhs}" if item.lhs is not None else ""

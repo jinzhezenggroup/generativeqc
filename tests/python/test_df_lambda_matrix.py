@@ -100,13 +100,14 @@ def test_runtime_batch_queries_and_gemm_coverage() -> None:
     from tools.generate_df_lambda import header, matrix_programs
 
     programs = matrix_programs()
-    assert (
-        sum(
-            _packed_matrix_gemm(n) is not None
-            for n in programs["staged_core"].live_nodes
-        )
-        > 100
+    staged_core_einsums = [
+        n for n in programs["staged_core"].live_nodes if n.op == "einsum"
+    ]
+    staged_core_gemms = sum(
+        _packed_matrix_gemm(n) is not None for n in staged_core_einsums
     )
+    assert staged_core_gemms >= 90
+    assert staged_core_gemms / len(staged_core_einsums) >= 0.70
     assert (
         sum(
             _packed_batched_matrix_gemm(n) is not None

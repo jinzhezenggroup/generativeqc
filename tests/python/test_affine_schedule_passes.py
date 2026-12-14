@@ -501,3 +501,46 @@ def test_compiled_host_cuda_shim_parity_for_fused_cross_size_and_multi_rhs(
     assert opt_single < base_bytes
     assert opt_batch < 3 * base_bytes
     assert host_bytes < base_bytes
+
+
+def test_affine_register_split_uses_static_cuda_cost_and_target_factory() -> None:
+    """AffineTargetConfig.for_cuda_target and StaticCudaCost clamp infeasible register pressure."""
+    program, extents = _make_rich_program()
+    sm120_target = AffineTargetConfig.for_cuda_target("sm_120")
+    assert sm120_target.cuda_arch == "sm_120"
+    assert sm120_target.to_payload()["cuda_arch"] == "sm_120"
+
+    plan = plan_affine_schedule(
+        program,
+        name="rich_sm120",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=sm120_target),
+        right_inputs=("r",),
+    )
+    split = plan.epilogue_splits[plan.program.outputs["varying_panel"]]
+    assert split.occupancy_upper_bound is not None
+    assert 0.0 < split.occupancy_upper_bound <= 1.0
+    assert split.limiting_resources
+
+    # An overly generous synthetic register budget (> 255 regs/thread) is
+    # automatically clamped by StaticCudaCost so resident blocks stay >= 1.
+    extreme_target = AffineTargetConfig.for_cuda_target(
+        "sm_120",
+        max_registers_per_thread=400,
+        max_accumulators_per_loop=16,
+        registers_per_accumulator=24,
+        base_registers_per_thread=64,
+    )
+    clamped = plan_affine_schedule(
+        program,
+        name="rich_clamped",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=extreme_target),
+        right_inputs=("r",),
+    )
+    clamped_split = clamped.epilogue_splits[clamped.program.outputs["varying_panel"]]
+    assert clamped_split.estimated_peak_registers <= 255
+    assert clamped_split.occupancy_upper_bound is not None
+    assert clamped_split.occupancy_upper_bound > 0.0

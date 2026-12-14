@@ -554,3 +554,75 @@ def test_value_profile_rejects_noninteger_lane_counts(
     path.write_text(json.dumps(payload))
     with pytest.raises(ValueError, match="schedule"):
         load_value_manifest(path)
+
+
+def test_df_compile_batch_attaches_static_cost_and_rejects_zero_residency(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import dataclass
+
+    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generativeqc_compiler.integral.df_tuning.batch import compile_batch
+    from generativeqc_compiler.integral.ir import KernelConsumer
+
+    @dataclass(frozen=True)
+    class FakeResult:
+        returncode: int
+        timed_out: bool
+        stdout: str
+        stderr: str
+        duration_seconds: float
+
+    class FakeCompiler:
+        target = cuda_target_info("sm_120")
+
+        def compile(self, source: Path, obj: Path, **_kwargs: object) -> FakeResult:
+            obj.write_bytes(b"obj")
+            if "overreg" in source.name:
+                ptx = (
+                    "ptxas info    : Function properties for _Zdf_kernel\n"
+                    "    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\n"
+                    "ptxas info    : Used 260 registers, used 0 barriers, 0 bytes smem\n"
+                )
+            else:
+                ptx = (
+                    "ptxas info    : Function properties for _Zdf_kernel\n"
+                    "    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\n"
+                    "ptxas info    : Used 48 registers, used 0 barriers, 1024 bytes smem\n"
+                )
+            return FakeResult(0, False, "", ptx, 0.25)
+
+    @dataclass(frozen=True)
+    class FakeTrial:
+        key: str
+        symbol: str
+        block_threads: int = 128
+
+        def artifact_key(self, **_kwargs: object) -> str:
+            return f"art:{self.key}"
+
+    rows = compile_batch(
+        (FakeTrial("ok", "ok_kernel"), FakeTrial("bad", "overreg_kernel")),
+        lambda trial: f"// {trial.symbol}\n",
+        directory=tmp_path,
+        compiler=FakeCompiler(),
+        includes=(),
+        generator_sha256="0" * 64,
+        toolchain="fake-nvcc",
+        consumer=KernelConsumer.FOCK,
+        kernel_name="_Zdf_kernel",
+        jobs=1,
+    )
+    by_key = {row["key"]: row for row in rows}
+    assert by_key["ok"]["eligible"] is True
+    assert (
+        by_key["ok"]["static_cost"]["schema"]
+        == "generativeqc.compiler.cuda-static-cost.v1"
+    )
+    assert by_key["ok"]["static_cost"]["resident_blocks_per_sm_upper_bound"] > 0
+    assert by_key["bad"]["eligible"] is False
+    assert by_key["bad"]["static_cost"]["resident_blocks_per_sm_upper_bound"] == 0
+    assert (
+        "ptxas resources admit zero resident blocks per SM"
+        in by_key["bad"]["rejections"]
+    )

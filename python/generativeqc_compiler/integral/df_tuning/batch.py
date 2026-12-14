@@ -2,9 +2,10 @@
 
 import typing
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
-from ...common.cuda_resources import parse_resources
+from ...common.cuda_cost_model import static_cuda_cost
+from ...common.cuda_resources import compiled_gpu_profitability, parse_resources
 from ..tuning.resources import _resource_rejections, estimate_kernel_occupancy
 
 
@@ -48,6 +49,24 @@ def compile_batch(
             maximum_stack_bytes=maximum_stack_bytes,
             maximum_shared_bytes=48 * 1024,
         )
+        source_bytes = source.stat().st_size
+        object_bytes = obj.stat().st_size if obj.exists() else None
+        static_cost = None
+        if resources:
+            profitability = replace(
+                compiled_gpu_profitability(
+                    resources,
+                    compiler.target,
+                    trial.block_threads,
+                    object_bytes=object_bytes,
+                    compile_seconds=compiled.duration_seconds,
+                ),
+                source_bytes=source_bytes,
+            )
+            cost = static_cuda_cost(profitability, compiler.target, trial.block_threads)
+            static_cost = cost.to_payload()
+            if cost.resident_blocks_per_sm_upper_bound == 0:
+                reasons.append("ptxas resources admit zero resident blocks per SM")
         if compiled.returncode:
             reasons.append(
                 "compiler timeout" if compiled.timed_out else "compilation failed"
@@ -64,8 +83,9 @@ def compile_batch(
             "occupancy": estimate_kernel_occupancy(
                 resources, trial.block_threads, compiler.target
             ),
-            "source_bytes": source.stat().st_size,
-            "object_bytes": obj.stat().st_size if obj.exists() else None,
+            "static_cost": static_cost,
+            "source_bytes": source_bytes,
+            "object_bytes": object_bytes,
             "rejections": reasons,
             "eligible": not reasons,
         }

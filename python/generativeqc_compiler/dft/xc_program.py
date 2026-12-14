@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 
 from generativeqc_compiler.common.liveness import EffectKind
 from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generativeqc_compiler.common.program_optimize import cleanup_program_ir
 from generativeqc_compiler.common.program_region import (
     ProgramRegion,
     ProgramRegionCandidate,
@@ -49,6 +50,11 @@ _HOST_REGION_EFFECTS = {
     "dft.CudaKsPlan.split_host_spin_density": EffectKind.PURE,
     "dft.CudaKsPlan.host_unfused_xc": EffectKind.PURE,
     "runtime.cuda.ks_xc_result_h2d": EffectKind.PURE,
+}
+
+NATIVE_KS_XC_EFFECTS = {
+    **_HOST_REGION_EFFECTS,
+    "dft.CudaXcPlan.device_fused": EffectKind.PURE,
 }
 
 _TOTAL_BYTES = 3 * 8
@@ -481,7 +487,6 @@ def select_native_ks_xc_region_program(
         minimum_speedup=minimum_speedup,
         endpoint_noise_fraction=endpoint_noise_fraction,
     )
-    return GridXcRegionSelection(
-        selected,
-        apply_program_region_candidate(program, selected),
-    )
+    replaced = apply_program_region_candidate(program, selected)
+    cleaned = cleanup_program_ir(replaced, effects=NATIVE_KS_XC_EFFECTS).program
+    return GridXcRegionSelection(selected, cleaned)
