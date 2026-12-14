@@ -16,6 +16,7 @@
 
 #include "runtime/cuda_descriptor_validation.hpp"
 #include "runtime/gfn2_cuda_topology_staging.hpp"
+#include "runtime/gfn2_cuda_topology_staging_kernels.hpp"
 
 namespace generativeqc::xtb::detail {
 namespace {
@@ -145,15 +146,9 @@ const T* packed_pointer(const void* base, std::size_t offset) noexcept {
   return reinterpret_cast<const T*>(static_cast<const unsigned char*>(base) + offset);
 }
 
-struct DeviceKeyView {
-  std::int64_t* atom_offsets = nullptr;
-  std::int32_t* atomic_numbers = nullptr;
-  double* molecular_charges = nullptr;
-  std::int32_t* unpaired_electrons = nullptr;
-  std::int32_t* spin_channels = nullptr;
-  std::int64_t* point_offsets = nullptr;
-  std::int64_t* response_offsets = nullptr;
-};
+using topology_staging_kernels::DeviceError;
+using topology_staging_kernels::DeviceKeyView;
+using topology_staging_kernels::DeviceReport;
 
 DeviceKeyView device_view(void* base, const PackedLayout& layout) noexcept {
   return {packed_pointer<std::int64_t>(base, layout.atom_offsets),
@@ -177,176 +172,6 @@ Gfn2CudaTopologyDeviceKeyIdentity key_identity(void* base, const PackedLayout& l
           reinterpret_cast<std::uintptr_t>(view.spin_channels),
           reinterpret_cast<std::uintptr_t>(view.point_offsets),
           reinterpret_cast<std::uintptr_t>(view.response_offsets)};
-}
-
-/* The device writes exactly this small record for the ordinary fixed-topology path. */
-struct DeviceReport {
-  std::uint32_t error = 0u;
-  std::uint32_t field = 0u;
-  std::int64_t index = -1;
-  std::uint8_t matches_committed = 0u;
-  std::uint8_t reserved[7]{};
-  std::int64_t normalized_response_elements = 0;
-};
-
-enum class DeviceError : std::uint32_t {
-  kSuccess = 0u,
-  kInvalidMetadata = 1u,
-  kCountOverflow = 2u,
-};
-
-__device__ void set_device_failure(DeviceReport* report, DeviceError error, Field field,
-                                   std::int64_t index) {
-  report->error = static_cast<std::uint32_t>(error);
-  report->field = static_cast<std::uint32_t>(field);
-  report->index = index;
-  report->matches_committed = 0u;
-}
-
-template <typename T>
-__device__ bool bitwise_equal(const T* first, const T* second, std::int64_t count) {
-  for (std::int64_t index = 0; index < count; ++index) {
-    if (first[index] != second[index]) return false;
-  }
-  return true;
-}
-
-template <>
-__device__ bool bitwise_equal<double>(const double* first, const double* second,
-                                      std::int64_t count) {
-  for (std::int64_t index = 0; index < count; ++index) {
-    if (__double_as_longlong(first[index]) != __double_as_longlong(second[index])) return false;
-  }
-  return true;
-}
-
-__global__ void validate_and_compare_topology_kernel(
-    DeviceKeyView candidate, DeviceKeyView committed, std::int64_t batch_size,
-    std::int64_t total_atoms, std::int64_t total_point_charges,
-    std::int64_t declared_response_elements, bool point_offsets_supplied,
-    bool response_offsets_supplied, bool spin_channels_supplied, bool compare_committed,
-    DeviceReport* report) {
-  if (blockIdx.x != 0 || threadIdx.x != 0) return;
-  *report = {};
-  report->index = -1;
-
-  if (candidate.atom_offsets[0] != 0) {
-    set_device_failure(report, DeviceError::kInvalidMetadata, Field::kAtomOffsets, 0);
-    return;
-  }
-  if (candidate.atom_offsets[batch_size] != total_atoms) {
-    set_device_failure(report, DeviceError::kInvalidMetadata, Field::kAtomOffsets, batch_size);
-    return;
-  }
-
-  std::int64_t response_prefix = 0;
-  if (!response_offsets_supplied) candidate.response_offsets[0] = 0;
-  if (response_offsets_supplied && candidate.response_offsets[0] != 0) {
-    set_device_failure(report, DeviceError::kInvalidMetadata, Field::kChargeResponseOffsets, 0);
-    return;
-  }
-  for (std::int64_t system = 0; system < batch_size; ++system) {
-    const std::int64_t begin = candidate.atom_offsets[system];
-    const std::int64_t end = candidate.atom_offsets[system + 1];
-    if (begin < 0 || end <= begin || end > total_atoms) {
-      set_device_failure(report, DeviceError::kInvalidMetadata, Field::kAtomOffsets, system);
-      return;
-    }
-    const std::int64_t atoms = end - begin;
-    if (atoms > INT64_MAX / atoms) {
-      set_device_failure(report, DeviceError::kCountOverflow, Field::kChargeResponseOffsets,
-                         system);
-      return;
-    }
-    const std::int64_t square = atoms * atoms;
-    if (square > INT64_MAX - response_prefix) {
-      set_device_failure(report, DeviceError::kCountOverflow, Field::kChargeResponseOffsets,
-                         system);
-      return;
-    }
-    const std::int64_t next = response_prefix + square;
-    if (response_offsets_supplied && (candidate.response_offsets[system] != response_prefix ||
-                                      candidate.response_offsets[system + 1] != next)) {
-      set_device_failure(report, DeviceError::kInvalidMetadata, Field::kChargeResponseOffsets,
-                         system);
-      return;
-    }
-    if (!response_offsets_supplied) candidate.response_offsets[system + 1] = next;
-    response_prefix = next;
-  }
-  if (response_offsets_supplied && declared_response_elements != response_prefix) {
-    set_device_failure(report, DeviceError::kInvalidMetadata, Field::kChargeResponseOffsets,
-                       batch_size);
-    return;
-  }
-  if (!response_offsets_supplied && declared_response_elements != 0) {
-    set_device_failure(report, DeviceError::kInvalidMetadata, Field::kChargeResponseOffsets,
-                       batch_size);
-    return;
-  }
-  report->normalized_response_elements = response_prefix;
-
-  for (std::int64_t atom = 0; atom < total_atoms; ++atom) {
-    const std::int32_t atomic_number = candidate.atomic_numbers[atom];
-    if (atomic_number < 1 || atomic_number > 118) {
-      set_device_failure(report, DeviceError::kInvalidMetadata, Field::kAtomicNumbers, atom);
-      return;
-    }
-  }
-  for (std::int64_t system = 0; system < batch_size; ++system) {
-    if (!isfinite(candidate.molecular_charges[system])) {
-      set_device_failure(report, DeviceError::kInvalidMetadata, Field::kMolecularCharges, system);
-      return;
-    }
-    /* +0.0 and -0.0 are the same molecular charge in the public contract.
-     * Canonicalize before the bitwise device-key comparison so alternating
-     * signed-zero inputs cannot manufacture spurious topology candidates. */
-    if (candidate.molecular_charges[system] == 0.0) {
-      candidate.molecular_charges[system] = 0.0;
-    }
-    if (!spin_channels_supplied) candidate.spin_channels[system] = 1;
-    if (candidate.spin_channels[system] != 1 && candidate.spin_channels[system] != 2) {
-      set_device_failure(report, DeviceError::kInvalidMetadata, Field::kSpinChannels, system);
-      return;
-    }
-  }
-
-  if (!point_offsets_supplied) {
-    for (std::int64_t index = 0; index <= batch_size; ++index) {
-      candidate.point_offsets[index] = 0;
-    }
-  } else {
-    if (candidate.point_offsets[0] != 0) {
-      set_device_failure(report, DeviceError::kInvalidMetadata, Field::kPointChargeOffsets, 0);
-      return;
-    }
-    for (std::int64_t system = 0; system < batch_size; ++system) {
-      const std::int64_t begin = candidate.point_offsets[system];
-      const std::int64_t end = candidate.point_offsets[system + 1];
-      if (begin < 0 || end < begin || end > total_point_charges) {
-        set_device_failure(report, DeviceError::kInvalidMetadata, Field::kPointChargeOffsets,
-                           system);
-        return;
-      }
-    }
-    if (candidate.point_offsets[batch_size] != total_point_charges) {
-      set_device_failure(report, DeviceError::kInvalidMetadata, Field::kPointChargeOffsets,
-                         batch_size);
-      return;
-    }
-  }
-
-  bool equal = compare_committed;
-  if (equal) {
-    equal = bitwise_equal(candidate.atom_offsets, committed.atom_offsets, batch_size + 1) &&
-            bitwise_equal(candidate.atomic_numbers, committed.atomic_numbers, total_atoms) &&
-            bitwise_equal(candidate.molecular_charges, committed.molecular_charges, batch_size) &&
-            bitwise_equal(candidate.unpaired_electrons, committed.unpaired_electrons, batch_size) &&
-            bitwise_equal(candidate.spin_channels, committed.spin_channels, batch_size) &&
-            bitwise_equal(candidate.point_offsets, committed.point_offsets, batch_size + 1) &&
-            bitwise_equal(candidate.response_offsets, committed.response_offsets, batch_size + 1);
-  }
-  report->matches_committed = equal ? 1u : 0u;
 }
 
 struct Backing {
@@ -760,11 +585,10 @@ Gfn2CudaTopologyStagingDiagnostic Gfn2CudaTopologyStaging::stage_and_validate(
   const DeviceKeyView candidate = device_view(workspace->staging, layout);
   const DeviceKeyView committed =
       same_layout ? device_view(impl_->active->canonical, layout) : DeviceKeyView{};
-  validate_and_compare_topology_kernel<<<1, 1, 0, impl_->stream>>>(
+  cuda_status = topology_staging_kernels::launch_validate_and_compare_topology(
       candidate, committed, layout.batch_size, layout.total_atoms, layout.total_point_charges,
       batch.total_charge_response_elements, point_supplied, response_supplied,
-      spin_channels_supplied, same_layout, impl_->device_report);
-  cuda_status = cudaGetLastError();
+      spin_channels_supplied, same_layout, impl_->device_report, impl_->stream);
   if (cuda_status == cudaSuccess) {
     cuda_status = cudaMemcpyAsync(impl_->pinned_report, impl_->device_report, sizeof(DeviceReport),
                                   cudaMemcpyDeviceToHost, impl_->stream);

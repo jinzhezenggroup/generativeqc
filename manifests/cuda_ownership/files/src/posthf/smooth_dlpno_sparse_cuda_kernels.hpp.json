@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/smooth_dlpno_sparse_cuda_kernels.hpp",
+  "reason": "Host-callable header declaring the layout transpose launchers and thin AOT kernel adapters split from smooth_dlpno_sparse_cuda.cu so host orchestration compiles with the host C++ compiler.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

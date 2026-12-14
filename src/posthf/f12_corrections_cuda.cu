@@ -11,13 +11,12 @@
 #include <utility>
 #include <vector>
 
-#include "f12/generated_f12_df_ump2_opp_cuda.cuh"
-#include "f12/generated_f12_df_ump2_same_cuda.cuh"
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_corrections.hpp"
+#include "posthf/f12_corrections_cuda_kernels.hpp"
 #include "posthf/f12_linear_solver_utils.hpp"
 #include "response/resident_krylov.hpp"
 #include "response/resident_minres.hpp"
@@ -1834,9 +1833,6 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
   // Execute build-time compiler-emitted DF-UMP2 same-spin (aa/bb) and opposite-spin (ab)
   // CUDA AOT kernels to obtain exact spin-block energies, unrelaxed densities P2_{oo,vv},
   // and 3-index amplitude densities Gamma_{Qia} directly from compiler AD!
-  namespace same_aot = generativeqc::mp2::df_ump2_same_cuda_aot;
-  namespace opp_aot = generativeqc::mp2::df_ump2_opp_cuda_aot;
-
   const auto d_ba_ov = upload_host_vec(ba_ov, stream);
   const auto d_bb_ov = upload_host_vec(bb_ov, stream);
   const auto d_eo_a = upload_host_vec(eo_a, stream);
@@ -1862,25 +1858,20 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
           std::vector<double>& p2_s, std::vector<double>& gamma_s) {
         if (act_s < 2 || v_s < 2) return;
         const std::size_t arena_sz =
-            same_aot::df_ump2_same_spin_weights_arena_elements(naux_corr, act_s, v_s);
+            detail::df_ump2_same_spin_weights_cuda_arena_elements(naux_corr, act_s, v_s);
         CorrDeviceBuffer<double> d_arena(arena_sz);
-        same_aot::df_ump2_same_spin_weights_Inputs in{};
-        in.B_alpha = d_b_s.data();
-        in.bar_force = d_bar_force.data();
-        in.eo_alpha = d_eo_s.data();
-        in.ev_alpha = d_ev_s.data();
-        const auto out = same_aot::run_df_ump2_same_spin_weights_cuda(
-            naux_corr, act_s, v_s, in, d_arena.data(), d_arena.size(), cublas_handle, stream,
-            d_nonfinite.data());
+        const auto out = detail::run_df_ump2_same_spin_weights_cuda_aot(
+            naux_corr, act_s, v_s, d_b_s.data(), d_bar_force.data(), d_eo_s.data(), d_ev_s.data(),
+            d_arena.data(), d_arena.size(), cublas_handle, stream, d_nonfinite.data());
         std::vector<double> e_host(1, 0.0);
         copy_d2h_sync(e_host, out.energy, stream);
         e_mp2 += e_host[0];
         if (compute_forces) {
           std::vector<double> fo(act_s * act_s, 0.0), fv(v_s * v_s, 0.0);
           std::vector<double> bb(naux_corr * act_s * v_s, 0.0);
-          copy_d2h_sync(fo, out.bar_Fo_alpha, stream);
-          copy_d2h_sync(fv, out.bar_Fv_alpha, stream);
-          copy_d2h_sync(bb, out.bar_B_alpha, stream);
+          copy_d2h_sync(fo, out.bar_fo_alpha, stream);
+          copy_d2h_sync(fv, out.bar_fv_alpha, stream);
+          copy_d2h_sync(bb, out.bar_b_alpha, stream);
           for (std::size_t i = 0; i < act_s; ++i)
             for (std::size_t j = 0; j < act_s; ++j)
               p2_s[act_idx[i] * n_mo + act_idx[j]] += fo[i * act_s + j];
@@ -1895,19 +1886,12 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
 
   if (act_a > 0 && va > 0 && act_b > 0 && vb > 0) {
     const std::size_t arena_sz =
-        opp_aot::df_ump2_opp_spin_weights_arena_elements(naux_corr, act_a, va, act_b, vb);
+        detail::df_ump2_opp_spin_weights_cuda_arena_elements(naux_corr, act_a, va, act_b, vb);
     CorrDeviceBuffer<double> d_arena(arena_sz);
-    opp_aot::df_ump2_opp_spin_weights_Inputs in{};
-    in.B_alpha = d_ba_ov.data();
-    in.B_beta = d_bb_ov.data();
-    in.bar_force = d_bar_force.data();
-    in.eo_alpha = d_eo_a.data();
-    in.eo_beta = d_eo_b.data();
-    in.ev_alpha = d_ev_a.data();
-    in.ev_beta = d_ev_b.data();
-    const auto out = opp_aot::run_df_ump2_opp_spin_weights_cuda(
-        naux_corr, act_a, va, act_b, vb, in, d_arena.data(), d_arena.size(), cublas_handle, stream,
-        d_nonfinite.data());
+    const auto out = detail::run_df_ump2_opp_spin_weights_cuda_aot(
+        naux_corr, act_a, va, act_b, vb, d_ba_ov.data(), d_bb_ov.data(), d_bar_force.data(),
+        d_eo_a.data(), d_eo_b.data(), d_ev_a.data(), d_ev_b.data(), d_arena.data(), d_arena.size(),
+        cublas_handle, stream, d_nonfinite.data());
     std::vector<double> e_host(1, 0.0);
     copy_d2h_sync(e_host, out.energy, stream);
     e_mp2 += e_host[0];
@@ -1915,12 +1899,12 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
       std::vector<double> fo_a(act_a * act_a, 0.0), fo_b(act_b * act_b, 0.0);
       std::vector<double> fv_a(va * va, 0.0), fv_b(vb * vb, 0.0);
       std::vector<double> bba(naux_corr * av_a, 0.0), bbb(naux_corr * av_b, 0.0);
-      copy_d2h_sync(fo_a, out.bar_Fo_alpha, stream);
-      copy_d2h_sync(fo_b, out.bar_Fo_beta, stream);
-      copy_d2h_sync(fv_a, out.bar_Fv_alpha, stream);
-      copy_d2h_sync(fv_b, out.bar_Fv_beta, stream);
-      copy_d2h_sync(bba, out.bar_B_alpha, stream);
-      copy_d2h_sync(bbb, out.bar_B_beta, stream);
+      copy_d2h_sync(fo_a, out.bar_fo_alpha, stream);
+      copy_d2h_sync(fo_b, out.bar_fo_beta, stream);
+      copy_d2h_sync(fv_a, out.bar_fv_alpha, stream);
+      copy_d2h_sync(fv_b, out.bar_fv_beta, stream);
+      copy_d2h_sync(bba, out.bar_b_alpha, stream);
+      copy_d2h_sync(bbb, out.bar_b_beta, stream);
       for (std::size_t i = 0; i < act_a; ++i)
         for (std::size_t j = 0; j < act_a; ++j)
           p2_a[active_a[i] * n_mo + active_a[j]] += fo_a[i * act_a + j];
