@@ -22,7 +22,9 @@ if __package__ in (None, ""):
 
 from generativeqc_compiler.cc.df_lambda import (
     emit_df_rccsd_core_aot_cpu,
+    emit_df_rccsd_core_aot_cpu_split,
     emit_df_rccsd_core_aot_cuda,
+    emit_df_rccsd_core_aot_cuda_split,
 )
 from generativeqc_compiler.cc.f12_residual import (
     emit_ccsd_f12_pair_aot_cpu,
@@ -73,7 +75,9 @@ from generativeqc_compiler.cc.tf12_kohn import (
 from generativeqc_compiler.cc.tplus import emit_tplus_aot_cpu, emit_tplus_aot_cuda
 from generativeqc_compiler.cc.uccsd_df_core import (
     emit_df_uccsd_core_aot_cpu,
+    emit_df_uccsd_core_aot_cpu_split,
     emit_df_uccsd_core_aot_cuda,
+    emit_df_uccsd_core_aot_cuda_split,
 )
 from generativeqc_compiler.cc.uccsd_df_virtual_ladder import (
     emit_uccsd_df_virtual_ladder_aot_cpu,
@@ -99,15 +103,21 @@ from generativeqc_compiler.mp2.f12_density_fitting import (
 )
 from generativeqc_compiler.mp2.f12_molecular_pair import (
     emit_molecular_pair_aot_cpu,
+    emit_molecular_pair_aot_cpu_split,
     emit_molecular_pair_aot_cuda,
+    emit_molecular_pair_aot_cuda_split,
 )
 from generativeqc_compiler.mp2.f12_opposite_spin import (
     emit_opposite_spin_pair_aot_cpu,
+    emit_opposite_spin_pair_aot_cpu_split,
     emit_opposite_spin_pair_aot_cuda,
+    emit_opposite_spin_pair_aot_cuda_split,
 )
 from generativeqc_compiler.mp2.f12_unrestricted import (
     emit_same_spin_pair_aot_cpu,
+    emit_same_spin_pair_aot_cpu_split,
     emit_same_spin_pair_aot_cuda,
+    emit_same_spin_pair_aot_cuda_split,
 )
 from generativeqc_compiler.mp2.ordinary_df_factors import (
     emit_ordinary_df_factors_aot_cpu,
@@ -125,6 +135,7 @@ from generativeqc_compiler.tensor.robust_density_fit import (
 )
 
 HeaderSpec = tuple[str, Callable[[], str]]
+SplitSpec = tuple[str, str, int, Callable[[], tuple[str, tuple[str, ...]]]]
 
 
 def _emit_same_spin_pair_cpu() -> str:
@@ -141,6 +152,74 @@ def _emit_same_spin_pair_cuda() -> str:
 
 def _emit_opposite_spin_pair_cuda() -> str:
     return emit_opposite_spin_pair_aot_cuda(with_df=True)
+
+
+def _emit_df_uccsd_core_cpu_split() -> tuple[str, tuple[str, ...]]:
+    return emit_df_uccsd_core_aot_cpu_split(
+        header_include="f12/generated_f12_df_uccsd_core_cpu.hpp", shard_count=4
+    )
+
+
+def _emit_df_uccsd_core_cuda_split() -> tuple[str, tuple[str, ...]]:
+    return emit_df_uccsd_core_aot_cuda_split(
+        header_include="f12/generated_f12_df_uccsd_core_cuda.cuh", shard_count=5
+    )
+
+
+def _emit_df_rccsd_core_cpu_split() -> tuple[str, tuple[str, ...]]:
+    return emit_df_rccsd_core_aot_cpu_split(
+        header_include="f12/generated_f12_df_rccsd_core_cpu.hpp", shard_count=3
+    )
+
+
+def _emit_df_rccsd_core_cuda_split() -> tuple[str, tuple[str, ...]]:
+    return emit_df_rccsd_core_aot_cuda_split(
+        header_include="f12/generated_f12_df_rccsd_core_cuda.cuh", shard_count=3
+    )
+
+
+def _emit_mp2_molecular_pair_cpu_split() -> tuple[str, tuple[str, ...]]:
+    return emit_molecular_pair_aot_cpu_split(
+        header_include="f12/generated_f12_mp2_molecular_pair_cpu.hpp", shard_count=2
+    )
+
+
+def _emit_mp2_molecular_pair_cuda_split() -> tuple[str, tuple[str, ...]]:
+    return emit_molecular_pair_aot_cuda_split(
+        header_include="f12/generated_f12_mp2_molecular_pair_cuda.cuh", shard_count=2
+    )
+
+
+def _emit_mp2_same_spin_cpu_split() -> tuple[str, tuple[str, ...]]:
+    return emit_same_spin_pair_aot_cpu_split(
+        header_include="f12/generated_f12_mp2_same_spin_cpu.hpp",
+        shard_count=2,
+        with_df=True,
+    )
+
+
+def _emit_mp2_same_spin_cuda_split() -> tuple[str, tuple[str, ...]]:
+    return emit_same_spin_pair_aot_cuda_split(
+        header_include="f12/generated_f12_mp2_same_spin_cuda.cuh",
+        shard_count=2,
+        with_df=True,
+    )
+
+
+def _emit_mp2_opp_spin_cpu_split() -> tuple[str, tuple[str, ...]]:
+    return emit_opposite_spin_pair_aot_cpu_split(
+        header_include="f12/generated_f12_mp2_opp_spin_cpu.hpp",
+        shard_count=1,
+        with_df=True,
+    )
+
+
+def _emit_mp2_opp_spin_cuda_split() -> tuple[str, tuple[str, ...]]:
+    return emit_opposite_spin_pair_aot_cuda_split(
+        header_include="f12/generated_f12_mp2_opp_spin_cuda.cuh",
+        shard_count=1,
+        with_df=True,
+    )
 
 
 def _emit_tplus_cuda() -> str:
@@ -212,14 +291,100 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
 )
 
 
+# Largest F12 AOT families (~70% of total emitted lines): emit compact
+# declaration headers plus parallel compiled `.cpp`/`.cu` shards in `--sharded`
+# mode to break single-TU compile bottlenecks and eliminate redundant inline
+# compilation across multiple callers.
+SHARDED_CPU_SPECS: dict[str, SplitSpec] = {
+    "generated_f12_df_uccsd_core_cpu.hpp": (
+        "generated_f12_df_uccsd_core_cpu",
+        ".cpp",
+        4,
+        _emit_df_uccsd_core_cpu_split,
+    ),
+    "generated_f12_df_rccsd_core_cpu.hpp": (
+        "generated_f12_df_rccsd_core_cpu",
+        ".cpp",
+        3,
+        _emit_df_rccsd_core_cpu_split,
+    ),
+    "generated_f12_mp2_molecular_pair_cpu.hpp": (
+        "generated_f12_mp2_molecular_pair_cpu",
+        ".cpp",
+        2,
+        _emit_mp2_molecular_pair_cpu_split,
+    ),
+    "generated_f12_mp2_same_spin_cpu.hpp": (
+        "generated_f12_mp2_same_spin_cpu",
+        ".cpp",
+        2,
+        _emit_mp2_same_spin_cpu_split,
+    ),
+    "generated_f12_mp2_opp_spin_cpu.hpp": (
+        "generated_f12_mp2_opp_spin_cpu",
+        ".cpp",
+        1,
+        _emit_mp2_opp_spin_cpu_split,
+    ),
+}
+
+SHARDED_CUDA_SPECS: dict[str, SplitSpec] = {
+    "generated_f12_df_uccsd_core_cuda.cuh": (
+        "generated_f12_df_uccsd_core_cuda",
+        ".cu",
+        5,
+        _emit_df_uccsd_core_cuda_split,
+    ),
+    "generated_f12_df_rccsd_core_cuda.cuh": (
+        "generated_f12_df_rccsd_core_cuda",
+        ".cu",
+        3,
+        _emit_df_rccsd_core_cuda_split,
+    ),
+    "generated_f12_mp2_molecular_pair_cuda.cuh": (
+        "generated_f12_mp2_molecular_pair_cuda",
+        ".cu",
+        2,
+        _emit_mp2_molecular_pair_cuda_split,
+    ),
+    "generated_f12_mp2_same_spin_cuda.cuh": (
+        "generated_f12_mp2_same_spin_cuda",
+        ".cu",
+        2,
+        _emit_mp2_same_spin_cuda_split,
+    ),
+    "generated_f12_mp2_opp_spin_cuda.cuh": (
+        "generated_f12_mp2_opp_spin_cuda",
+        ".cu",
+        1,
+        _emit_mp2_opp_spin_cuda_split,
+    ),
+}
+
 _ALL_SPECS_BY_NAME: dict[str, Callable[[], str]] = {
     name: emitter for name, emitter in (*CPU_HEADERS, *CUDA_HEADERS)
 }
+_ALL_SPLIT_SPECS_BY_NAME: dict[str, SplitSpec] = {
+    **SHARDED_CPU_SPECS,
+    **SHARDED_CUDA_SPECS,
+}
 
 
-def _emit_f12_header_worker(filename: str) -> str:
-    """Top-level picklable worker for parallel F12 AOT header emission."""
-    return _ALL_SPECS_BY_NAME[filename]()
+def _emit_f12_item_worker(task: tuple[str, bool]) -> tuple[tuple[str, str], ...]:
+    """Top-level picklable worker for parallel F12 AOT header/shard emission."""
+    filename, sharded = task
+    if sharded and filename in _ALL_SPLIT_SPECS_BY_NAME:
+        stem, ext, shard_count, split_emitter = _ALL_SPLIT_SPECS_BY_NAME[filename]
+        header_text, shard_texts = split_emitter()
+        if len(shard_texts) != shard_count:
+            raise ValueError(
+                f"{filename}: expected {shard_count} shards, got {len(shard_texts)}"
+            )
+        outputs: list[tuple[str, str]] = [(filename, header_text)]
+        for idx, shard_text in enumerate(shard_texts):
+            outputs.append((f"{stem}_part{idx}{ext}", shard_text))
+        return tuple(outputs)
+    return ((filename, _ALL_SPECS_BY_NAME[filename]()),)
 
 
 def _f12_worker_count(task_count: int) -> int:
@@ -247,8 +412,10 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
-def generate_f12_headers(output_dir: Path, backend: str) -> list[Path]:
-    """Emit all build-time F12 AOT headers for ``cpu``, ``cuda``, or ``all``."""
+def generate_f12_headers(
+    output_dir: Path, backend: str, *, sharded: bool = False
+) -> list[Path]:
+    """Emit all build-time F12 AOT headers (and optional compiled shards) for ``cpu``, ``cuda``, or ``all``."""
 
     specs: list[HeaderSpec] = []
     if backend in ("cpu", "all"):
@@ -260,13 +427,11 @@ def generate_f12_headers(output_dir: Path, backend: str) -> list[Path]:
 
     # Emit the first spec in-process so parent sys.modules captures any
     # transitive imports before spawning workers for the remaining headers.
-    _first_name, first_emitter = specs[0]
-    first_text = first_emitter()
-    rest_specs = specs[1:]
-    workers = _f12_worker_count(len(rest_specs))
-    if workers > 1 and all(
-        _ALL_SPECS_BY_NAME.get(name) is emitter for name, emitter in rest_specs
-    ):
+    first_name, _ = specs[0]
+    first_outputs = _emit_f12_item_worker((first_name, sharded))
+    rest_tasks = [(name, sharded) for name, _ in specs[1:]]
+    workers = _f12_worker_count(len(rest_tasks))
+    if workers > 1 and all(name in _ALL_SPECS_BY_NAME for name, _ in rest_tasks):
         try:
             start_method = (
                 "forkserver"
@@ -275,19 +440,18 @@ def generate_f12_headers(output_dir: Path, backend: str) -> list[Path]:
             )
             mp_ctx = multiprocessing.get_context(start_method)
             with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as pool:
-                rest_texts = list(
-                    pool.map(_emit_f12_header_worker, [name for name, _ in rest_specs])
-                )
+                rest_outputs = list(pool.map(_emit_f12_item_worker, rest_tasks))
         except (OSError, PermissionError):
-            rest_texts = [emitter() for _, emitter in rest_specs]
+            rest_outputs = [_emit_f12_item_worker(task) for task in rest_tasks]
     else:
-        rest_texts = [emitter() for _, emitter in rest_specs]
+        rest_outputs = [_emit_f12_item_worker(task) for task in rest_tasks]
 
     written: list[Path] = []
-    for (filename, _), text in zip(specs, [first_text, *rest_texts], strict=True):
-        destination = output_dir / filename
-        _write_if_changed(destination, text)
-        written.append(destination)
+    for bundle in (first_outputs, *rest_outputs):
+        for filename, text in bundle:
+            destination = output_dir / filename
+            _write_if_changed(destination, text)
+            written.append(destination)
     return written
 
 
@@ -305,8 +469,13 @@ def main() -> None:
         required=True,
         help="Backend header family to generate.",
     )
+    parser.add_argument(
+        "--sharded",
+        action="store_true",
+        help="Emit compact declaration headers plus parallel compiled .cpp/.cu shards for the largest F12 AOT families.",
+    )
     args = parser.parse_args()
-    generate_f12_headers(args.output_dir, args.backend)
+    generate_f12_headers(args.output_dir, args.backend, sharded=args.sharded)
 
 
 if __name__ == "__main__":
