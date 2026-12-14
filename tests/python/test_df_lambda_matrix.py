@@ -173,7 +173,7 @@ def test_df_lambda_cuda_source_shards_cover_all_entry_points() -> None:
     for shard in shards:
         assert '#include "generated_df_lambda_cuda.cuh"' in shard
         assert "namespace generativeqc::cc::generated::dflambda" in shard
-        for name in set(entry_pattern.findall(shard)):
+        for name in entry_pattern.findall(shard):
             assert name in seen, f"unexpected CUDA entry point {name} in shard"
             seen[name] += 1
 

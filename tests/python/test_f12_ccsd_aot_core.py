@@ -522,7 +522,7 @@ def test_sharded_runtime_aot_cpu_and_cuda_emitters(tmp_path: Path) -> None:
             sym = f"{fn}_{suffix}("
             assert sym in hdr
             def_pat = re.compile(rf"^[A-Za-z0-9_]+\s+{re.escape(sym)}", re.MULTILINE)
-            def_hits = sum(bool(def_pat.search(shard)) for shard in shards)
+            def_hits = sum(len(def_pat.findall(shard)) for shard in shards)
             assert def_hits == 1, f"{sym} defined {def_hits} times across shards"
 
     ucc_expected = [
@@ -556,7 +556,7 @@ def test_sharded_runtime_aot_cpu_and_cuda_emitters(tmp_path: Path) -> None:
             sym = f"{fn}_{suffix}("
             assert sym in hdr
             def_pat = re.compile(rf"^[A-Za-z0-9_]+\s+{re.escape(sym)}", re.MULTILINE)
-            def_hits = sum(bool(def_pat.search(shard)) for shard in shards)
+            def_hits = sum(len(def_pat.findall(shard)) for shard in shards)
             assert def_hits == 1, f"{sym} defined {def_hits} times across shards"
         if suffix == "cuda":
             # Dominant df_uccsd_core_amp_vjp function splits across 2 stage TUs
