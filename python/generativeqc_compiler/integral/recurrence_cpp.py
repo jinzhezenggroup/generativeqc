@@ -242,7 +242,8 @@ def _emit_stmt(
         ]
     if isinstance(stmt, LocalArray):
         dims = "".join(f"[{d}]" for d in stmt.shape)
-        return [f"{pad}double {stmt.name}{dims};"]
+        init = "{}" if stmt.zero_init else ""
+        return [f"{pad}double {stmt.name}{dims}{init};"]
     if isinstance(stmt, LocalStruct):
         return [f"{pad}{stmt.type_name} {stmt.name}{{}};"]
     if isinstance(stmt, AssignScalar):

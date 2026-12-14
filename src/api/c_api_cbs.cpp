@@ -362,7 +362,7 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
           if (!(component.role_mask & (1U << role))) continue;
           observables.energy[role] = result.energy;
           observables.forces[role] = role_pointer(role);
-          if (forces && role != std::countr_zero(component.role_mask))
+          if (forces && role != static_cast<std::size_t>(std::countr_zero(component.role_mask)))
             std::copy_n(result.forces, coordinates, role_pointer(role));
           completed.components[role] = {component.method,  slot,
                                         result.iterations, result.executed_backend,

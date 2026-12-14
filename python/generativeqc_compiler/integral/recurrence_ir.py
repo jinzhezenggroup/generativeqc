@@ -375,6 +375,7 @@ class LocalArray(RecurrenceStmt):
 
     name: str
     shape: tuple[int, ...]
+    zero_init: bool = False
 
 
 @dataclass(frozen=True)

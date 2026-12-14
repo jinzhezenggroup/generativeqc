@@ -367,11 +367,14 @@ def emit_cuda_kernel(
         source = node.inputs[0]
         axes = tuple(node.attrs["axes"])
         coords = [f"c{axis}" for axis in range(len(node.spec.indices))]
+        used_coords = set(axes) if node.op == "broadcast" else set(range(len(coords)))
         if coords:
             lines.append("    std::size_t rem=flat;")
         for axis in reversed(range(len(coords))):
             dim = dim_expr(node.spec.indices[axis])
-            lines += [f"    const std::size_t c{axis}=rem%{dim};", f"    rem/={dim};"]
+            if axis in used_coords:
+                lines.append(f"    const std::size_t c{axis}=rem%{dim};")
+            lines.append(f"    rem/={dim};")
         if node.op == "broadcast":
             index = flat_coords([coords[axis] for axis in axes], source.spec)
             lines.append(

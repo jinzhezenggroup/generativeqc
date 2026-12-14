@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <type_traits>
 
 #include "api/error.hpp"
 #include "dft/application_precision.hpp"
@@ -73,7 +74,15 @@ struct NamedKsInputs {
     if (input.struct_size != sizeof(input) && input.struct_size != sizeof(method))
       throw methods::MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH,
                                  "unknown named method controls ABI");
-    std::memcpy(&method, &input, input.struct_size);
+    // ApplicationPrecisionMethodOptions is trivially copyable (checked below),
+    // but has default member initializers so raw memcpy onto a typed pointer
+    // triggers GCC -Wclass-memaccess. Copy the base directly or via void*.
+    static_assert(std::is_trivially_copyable_v<methods::detail::ApplicationPrecisionMethodOptions>);
+    if (input.struct_size == sizeof(input)) {
+      method.base = input;
+    } else {
+      std::memcpy(static_cast<void*>(&method), &input, sizeof(method));
+    }
     program = &named_ks_program(selection, backend);
     if (method.base.method != program->carrier)
       throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
