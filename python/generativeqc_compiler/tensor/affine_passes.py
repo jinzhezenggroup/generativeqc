@@ -154,10 +154,12 @@ class AffineTargetConfig:
         cls, target: str | CudaTargetInfo, **overrides: Any
     ) -> AffineTargetConfig:
         """Build a target-calibrated affine config from shared CudaTargetInfo limits."""
-        explicit_target = target if isinstance(target, CudaTargetInfo) else None
-        info = (
-            explicit_target if explicit_target is not None else cuda_target_info(target)
-        )
+        if isinstance(target, CudaTargetInfo):
+            explicit_target: CudaTargetInfo | None = target
+            info = target
+        else:
+            explicit_target = None
+            info = cuda_target_info(target)
         defaults: dict[str, Any] = {
             "max_shared_bytes": min(48 * 1024, info.shared_memory_per_block_optin),
             "max_registers_per_thread": min(64, info.maximum_registers_per_thread),
