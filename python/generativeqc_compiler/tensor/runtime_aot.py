@@ -1179,6 +1179,263 @@ def _validate_aot_bundle(
                     )
 
 
+def _partition_functions(
+    fn_list: tuple[RuntimeAotFunction, ...], shard_count: int
+) -> tuple[tuple[RuntimeAotFunction, ...], ...]:
+    """Deterministically bin-pack AOT functions into ``shard_count`` balanced shards.
+
+    Assigns heaviest functions (by total live TensorIR nodes across primary and
+    specialized programs) to the least-loaded shard first, then restores
+    declaration order within each shard.
+    """
+    if shard_count < 1:
+        raise ValueError(f"shard_count must be >= 1, got {shard_count}")
+    if shard_count > len(fn_list):
+        raise ValueError(
+            f"shard_count ({shard_count}) exceeds function count ({len(fn_list)})"
+        )
+    weights = [
+        sum(len(prog.live_nodes) for prog in fn.all_programs()) for fn in fn_list
+    ]
+    order = sorted(range(len(fn_list)), key=lambda idx: (-weights[idx], idx))
+    loads = [0] * shard_count
+    buckets: list[list[int]] = [[] for _ in range(shard_count)]
+    for idx in order:
+        target = min(range(shard_count), key=lambda s: (loads[s], s))
+        buckets[target].append(idx)
+        loads[target] += weights[idx]
+    return tuple(tuple(fn_list[i] for i in sorted(bucket)) for bucket in buckets)
+
+
+def _emit_cpu_bundle_declarations(
+    fn_list: tuple[RuntimeAotFunction, ...],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    namespace: str,
+    banner: str,
+    inline_bodies: bool,
+) -> tuple[
+    list[str],
+    list[
+        tuple[
+            RuntimeAotFunction,
+            str,
+            str,
+            tuple[str, ...],
+            tuple[Node, ...],
+            SymbolicArenaPlan,
+            dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+        ]
+    ],
+]:
+    """Emit shared CPU AOT header declarations and precompute per-function arena plans."""
+    header_lines = [
+        f"// {banner}",
+        "#pragma once",
+    ]
+    if inline_bodies:
+        header_lines += ["#include <algorithm>", "#include <cmath>"]
+    header_lines += [
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "#include <initializer_list>",
+        "#include <limits>",
+        "#include <stdexcept>",
+        *_common_preamble(
+            namespace,
+            include_scaled_bilinear=inline_bodies
+            and any(
+                node.op == "scaled_bilinear"
+                for fn in fn_list
+                for prog in fn.all_programs()
+                for node in _execution_nodes(prog)
+            ),
+        ),
+    ]
+    if inline_bodies:
+        header_lines += _emit_cpu_gemm_helper()
+    else:
+        header_lines += _emit_cpu_gemm_helper()[:4]
+
+    emitted_structs: set[str] = set()
+    prepared: list[
+        tuple[
+            RuntimeAotFunction,
+            str,
+            str,
+            tuple[str, ...],
+            tuple[Node, ...],
+            SymbolicArenaPlan,
+            dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+        ]
+    ] = []
+    for fn in fn_list:
+        in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
+        out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
+        inputs = _ordered_inputs(fn.program)
+        outputs = tuple(fn.program.outputs)
+        if in_struct not in emitted_structs:
+            emitted_structs.add(in_struct)
+            header_lines += [
+                f"struct {in_struct} {{",
+                *(f"  const double* {name}{{}};" for name in inputs),
+                "};",
+            ]
+        if out_struct not in emitted_structs:
+            emitted_structs.add(out_struct)
+            header_lines += [
+                f"struct {out_struct} {{",
+                *(f"  const double* {name}{{}};" for name in outputs),
+                "};",
+            ]
+        nodes = _execution_nodes(fn.program)
+        arena = plan_symbolic_arena(
+            fn.program,
+            dimension_symbol=shape_spec.dimension_for_index,
+            execution_nodes=nodes,
+        )
+        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        spec_arenas: dict[str, SymbolicArenaPlan] = {}
+        for spec in fn.specializations:
+            s_nodes = _execution_nodes(spec.program)
+            s_arena = plan_symbolic_arena(
+                spec.program,
+                dimension_symbol=shape_spec.dimension_for_index,
+                execution_nodes=s_nodes,
+            )
+            spec_plans[spec.suffix] = (s_nodes, s_arena)
+            spec_arenas[spec.suffix] = s_arena
+        header_lines.append(
+            f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
+        )
+        header_lines.append(
+            f'inline constexpr char k_{fn.name}_arena_identity[] = "{arena.identity}";'
+        )
+        for spec in fn.specializations:
+            s_arena = spec_arenas[spec.suffix]
+            header_lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_equation_hash[] = "{spec.program.logical_hash}";'
+            )
+            header_lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_arena_identity[] = "{s_arena.identity}";'
+            )
+        header_lines += _emit_work_query(fn, shape_spec)
+        header_lines += _emit_arena_query(fn, arena, spec_arenas, shape_spec)
+        if not inline_bodies:
+            header_lines += [
+                f"{out_struct} run_{fn.name}_cpu({shape_spec.dim_params()},",
+                f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
+                "    HostGemmFn gemm = nullptr);",
+            ]
+        prepared.append((fn, in_struct, out_struct, outputs, nodes, arena, spec_plans))
+    return header_lines, prepared
+
+
+def _emit_cpu_function_definition(
+    fn: RuntimeAotFunction,
+    in_struct: str,
+    out_struct: str,
+    outputs: tuple[str, ...],
+    nodes: tuple[Node, ...],
+    arena: SymbolicArenaPlan,
+    spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    inline_qual: bool,
+) -> list[str]:
+    prefix = "inline " if inline_qual else ""
+    default_gemm = " = nullptr" if inline_qual else ""
+    lines = [
+        f"{prefix}{out_struct} run_{fn.name}_cpu({shape_spec.dim_params()},",
+        f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
+        f"    HostGemmFn gemm{default_gemm}) {{",
+        "  (void)gemm;",
+        *shape_spec.runtime_check_stmts(),
+        *fn.runtime_check_stmts(),
+        *shape_spec.derived_decls(),
+        f"  const std::size_t required = {fn.name}_arena_elements({', '.join(shape_spec.dimensions)});",
+        '  if (required && !arena) throw std::invalid_argument("null AOT arena");',
+        '  if (arena_elements < required) throw std::length_error("AOT arena too small");',
+    ]
+    for spec in fn.specializations:
+        s_nodes, s_arena = spec_plans[spec.suffix]
+        lines.append(f"  if ({spec.condition}) {{")
+        lines += _emit_cpu_program_body(
+            spec.program,
+            s_nodes,
+            s_arena,
+            out_struct,
+            outputs,
+            shape_spec,
+            indent="  ",
+        )
+        lines.append("  }")
+    lines += _emit_cpu_program_body(
+        fn.program, nodes, arena, out_struct, outputs, shape_spec
+    )
+    lines.append("}")
+    return lines
+
+
+def emit_runtime_aot_cpu_split(
+    functions: Iterable[RuntimeAotFunction],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    namespace: str,
+    header_include: str,
+    shard_count: int,
+    banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+) -> tuple[str, tuple[str, ...]]:
+    """Emit a compact declaration header plus ``shard_count`` parallel CPU ``.cpp`` TUs."""
+    fn_list = tuple(functions)
+    if not fn_list:
+        raise ValueError("at least one RuntimeAotFunction is required")
+    _validate_aot_bundle(fn_list, shape_spec)
+    header_lines, prepared = _emit_cpu_bundle_declarations(
+        fn_list, shape_spec, namespace=namespace, banner=banner, inline_bodies=False
+    )
+    header_lines.append(f"}}  // namespace {namespace}")
+    prepared_by_name = {entry[0].name: entry for entry in prepared}
+    shards: list[str] = []
+    for shard_idx, shard_fns in enumerate(_partition_functions(fn_list, shard_count)):
+        shard_has_scaled = any(
+            node.op == "scaled_bilinear"
+            for fn in shard_fns
+            for prog in fn.all_programs()
+            for node in _execution_nodes(prog)
+        )
+        src_lines = [
+            f"// {banner} (CPU shard {shard_idx + 1}/{shard_count})",
+            "#include <algorithm>",
+            "#include <cmath>",
+            f'#include "{header_include}"',
+            f"namespace {namespace} {{",
+            "namespace {",
+        ]
+        if shard_has_scaled:
+            src_lines.append(_scaled_bilinear_cpu_helper())
+        src_lines += _emit_cpu_gemm_helper()[4:]
+        src_lines.append("}  // namespace")
+        for fn in shard_fns:
+            _, in_struct, out_struct, outputs, nodes, arena, spec_plans = (
+                prepared_by_name[fn.name]
+            )
+            src_lines += _emit_cpu_function_definition(
+                fn,
+                in_struct,
+                out_struct,
+                outputs,
+                nodes,
+                arena,
+                spec_plans,
+                shape_spec,
+                inline_qual=False,
+            )
+        src_lines.append(f"}}  // namespace {namespace}")
+        shards.append("\n".join(src_lines) + "\n")
+    return "\n".join(header_lines) + "\n", tuple(shards)
+
+
 def emit_runtime_aot_cpu(
     functions: Iterable[RuntimeAotFunction],
     shape_spec: RuntimeShapeSpec,
@@ -2127,3 +2384,347 @@ def emit_runtime_aot_cuda(
         f"}}  // namespace {namespace}",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _emit_cuda_stage_slice(
+    nodes: tuple[Node, ...],
+    arena: SymbolicArenaPlan,
+    kernel_prefix: str,
+    shape_spec: RuntimeShapeSpec,
+    kernels: list[str],
+    start_idx: int,
+    stop_idx: int,
+    *,
+    indent: str = "",
+) -> tuple[list[str], dict[Node, str]]:
+    """Emit arena slot pointers and CUDA node execution for ``nodes[start_idx:stop_idx]``."""
+    body_lines: list[str] = []
+    if arena.slots:
+        body_lines.append(f"{indent}  std::size_t arena_cursor = 0;")
+    for slot, size_expr in enumerate(arena.sizes):
+        body_lines += [
+            f"{indent}  double* const s{slot} = arena + arena_cursor;",
+            f"{indent}  (void)s{slot};",
+            f"{indent}  arena_cursor = checked_add(arena_cursor, {size_expr});",
+        ]
+    names: dict[Node, str] = {}
+    for idx, node in enumerate(nodes):
+        if node.op == "input":
+            names[node] = f"inputs.{node.attrs['name']}"
+        else:
+            names[node] = f"s{arena.node_slots[idx]}"
+    for idx in range(start_idx, stop_idx):
+        node = nodes[idx]
+        if node.op == "input":
+            continue
+        for stmt in _emit_cuda_node(
+            node, idx, kernel_prefix, names[node], names, shape_spec, kernels
+        ):
+            body_lines.append(indent + stmt)
+    return body_lines, names
+
+
+def emit_runtime_aot_cuda_split(
+    functions: Iterable[RuntimeAotFunction],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    namespace: str,
+    header_include: str,
+    shard_count: int,
+    banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+) -> tuple[str, tuple[str, ...]]:
+    """Emit a compact declaration header plus ``shard_count`` parallel CUDA ``.cu`` TUs.
+
+    When a single specialization-free function dominates a shard (exceeding both
+    600 compute nodes and 1.35x the mean per-shard node budget), its sequential
+    arena-backed kernel sequence is split into two balanced stages across
+    separate ``.cu`` TUs to avoid quadratic ``cicc``/``ptxas`` compile blowup
+    while preserving the exact public signature, arena layout, and execution order.
+    """
+    fn_list = tuple(functions)
+    if not fn_list:
+        raise ValueError("at least one RuntimeAotFunction is required")
+    if shard_count < 1:
+        raise ValueError(f"shard_count must be >= 1, got {shard_count}")
+    _validate_aot_bundle(fn_list, shape_spec)
+
+    header_lines = [
+        f"// {banner}",
+        "#pragma once",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "#include <cublas_v2.h>",
+        "#include <cuda_runtime.h>",
+        "#include <initializer_list>",
+        "#include <limits>",
+        "#include <stdexcept>",
+        *_common_preamble(namespace, include_scaled_bilinear=False),
+    ]
+    emitted_structs: set[str] = set()
+    prepared_by_name: dict[
+        str,
+        tuple[
+            RuntimeAotFunction,
+            str,
+            str,
+            tuple[str, ...],
+            tuple[Node, ...],
+            SymbolicArenaPlan,
+            dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+        ],
+    ] = {}
+    for fn in fn_list:
+        in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
+        out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
+        inputs = _ordered_inputs(fn.program)
+        outputs = tuple(fn.program.outputs)
+        if in_struct not in emitted_structs:
+            emitted_structs.add(in_struct)
+            header_lines += [
+                f"struct {in_struct} {{",
+                *(f"  const double* {name}{{}};" for name in inputs),
+                "};",
+            ]
+        if out_struct not in emitted_structs:
+            emitted_structs.add(out_struct)
+            header_lines += [
+                f"struct {out_struct} {{",
+                *(f"  const double* {name}{{}};" for name in outputs),
+                "};",
+            ]
+        nodes = _execution_nodes(fn.program)
+        arena = plan_symbolic_arena(
+            fn.program,
+            dimension_symbol=shape_spec.dimension_for_index,
+            execution_nodes=nodes,
+        )
+        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        spec_arenas: dict[str, SymbolicArenaPlan] = {}
+        for spec in fn.specializations:
+            s_nodes = _execution_nodes(spec.program)
+            s_arena = plan_symbolic_arena(
+                spec.program,
+                dimension_symbol=shape_spec.dimension_for_index,
+                execution_nodes=s_nodes,
+            )
+            spec_plans[spec.suffix] = (s_nodes, s_arena)
+            spec_arenas[spec.suffix] = s_arena
+        header_lines.append(
+            f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
+        )
+        header_lines.append(
+            f'inline constexpr char k_{fn.name}_arena_identity[] = "{arena.identity}";'
+        )
+        for spec in fn.specializations:
+            s_arena = spec_arenas[spec.suffix]
+            header_lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_equation_hash[] = "{spec.program.logical_hash}";'
+            )
+            header_lines.append(
+                f'inline constexpr char k_{fn.name}_{spec.suffix}_arena_identity[] = "{s_arena.identity}";'
+            )
+        header_lines += _emit_work_query(fn, shape_spec)
+        header_lines += _emit_arena_query(fn, arena, spec_arenas, shape_spec)
+        header_lines += [
+            f"{out_struct} run_{fn.name}_cuda({shape_spec.dim_params()},",
+            f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
+            "    cublasHandle_t handle, cudaStream_t stream = nullptr, int* device_nonfinite_flag = nullptr);",
+        ]
+        prepared_by_name[fn.name] = (
+            fn,
+            in_struct,
+            out_struct,
+            outputs,
+            nodes,
+            arena,
+            spec_plans,
+        )
+    header_lines.append(f"}}  // namespace {namespace}")
+
+    # Build shardable work units, splitting any dominant specialization-free
+    # function across two sequential arena-backed stages when shard_count >= 2.
+    total_nodes = sum(
+        sum(len(prog.live_nodes) for prog in fn.all_programs()) for fn in fn_list
+    )
+    split_threshold = max(600, int(1.35 * total_nodes / shard_count))
+    # Each unit is (order_key, weight, kind, fn_name, mid_idx) where kind is
+    # "whole", "stage0", or "stage1".
+    units: list[tuple[int, int, str, str, int]] = []
+    order_seq = 0
+    for fn in fn_list:
+        _, _, _, _, nodes, _, _ = prepared_by_name[fn.name]
+        compute_indices = [i for i, n in enumerate(nodes) if n.op != "input"]
+        if (
+            shard_count >= 2
+            and not fn.specializations
+            and len(compute_indices) > split_threshold
+        ):
+            mid = compute_indices[len(compute_indices) // 2]
+            w0 = len(compute_indices) // 2
+            w1 = len(compute_indices) - w0
+            units.append((order_seq, w0, "stage0", fn.name, mid))
+            order_seq += 1
+            units.append((order_seq, w1, "stage1", fn.name, mid))
+            order_seq += 1
+        else:
+            weight = sum(len(prog.live_nodes) for prog in fn.all_programs())
+            units.append((order_seq, weight, "whole", fn.name, 0))
+            order_seq += 1
+
+    if shard_count > len(units):
+        raise ValueError(
+            f"shard_count ({shard_count}) exceeds work unit count ({len(units)})"
+        )
+    unit_order = sorted(range(len(units)), key=lambda i: (-units[i][1], units[i][0]))
+    loads = [0] * shard_count
+    buckets: list[list[int]] = [[] for _ in range(shard_count)]
+    for idx in unit_order:
+        target = min(range(shard_count), key=lambda s: (loads[s], s))
+        buckets[target].append(idx)
+        loads[target] += units[idx][1]
+
+    dim_args = ", ".join(shape_spec.dimensions)
+    shards: list[str] = []
+    for shard_idx, bucket in enumerate(buckets):
+        shard_units = [units[i] for i in sorted(bucket)]
+        shard_has_scaled = False
+        kernels: list[str] = []
+        body_lines: list[str] = []
+        for _, _, kind, fn_name, mid in shard_units:
+            fn, in_struct, out_struct, outputs, nodes, arena, spec_plans = (
+                prepared_by_name[fn_name]
+            )
+            if kind == "stage0":
+                if any(n.op == "scaled_bilinear" for n in nodes[:mid]):
+                    shard_has_scaled = True
+                slice_lines, _ = _emit_cuda_stage_slice(
+                    nodes, arena, fn.name, shape_spec, kernels, 0, mid
+                )
+                body_lines += [
+                    f"void _run_{fn.name}_stage0_cuda({shape_spec.dim_params()},",
+                    f"    const {in_struct}& inputs, double* arena,",
+                    "    cublasHandle_t handle, cudaStream_t stream) {",
+                    "  (void)handle;",
+                    "  (void)stream;",
+                    *shape_spec.derived_decls(),
+                    *slice_lines,
+                    "}",
+                ]
+                continue
+            if kind == "stage1":
+                if any(n.op == "scaled_bilinear" for n in nodes[mid:]):
+                    shard_has_scaled = True
+                inputs = _ordered_inputs(fn.program)
+                input_nodes = {
+                    n.attrs["name"]: n for n in fn.program.live_nodes if n.op == "input"
+                }
+                input_checks = [
+                    f'  if ({_spec_size(input_nodes[name].spec, shape_spec, checked=True)} && !inputs.{name}) throw std::invalid_argument("null AOT CUDA input {name}");'
+                    for name in inputs
+                ]
+                slice_lines, names = _emit_cuda_stage_slice(
+                    nodes, arena, fn.name, shape_spec, kernels, mid, len(nodes)
+                )
+                body_lines += [
+                    f"void _run_{fn.name}_stage0_cuda({shape_spec.dim_params()},",
+                    f"    const {in_struct}& inputs, double* arena,",
+                    "    cublasHandle_t handle, cudaStream_t stream);",
+                    f"{out_struct} run_{fn.name}_cuda({shape_spec.dim_params()},",
+                    f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
+                    "    cublasHandle_t handle, cudaStream_t stream, int* device_nonfinite_flag) {",
+                    *shape_spec.runtime_check_stmts(),
+                    *fn.runtime_check_stmts(),
+                    *shape_spec.derived_decls(),
+                    f"  const std::size_t required = {fn.name}_arena_elements({dim_args});",
+                    '  if (required && !arena) throw std::invalid_argument("null AOT CUDA arena");',
+                    '  if (arena_elements < required) throw std::length_error("AOT CUDA arena too small");',
+                    '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
+                    *input_checks,
+                    f"  _run_{fn.name}_stage0_cuda({dim_args}, inputs, arena, handle, stream);",
+                    *slice_lines,
+                    "  if (device_nonfinite_flag) {",
+                ]
+                for out_node in fn.program.outputs.values():
+                    out_sz = _spec_size(out_node.spec, shape_spec, checked=True)
+                    body_lines.append(
+                        f'    if ({out_sz}) {{ audit_finite_kernel<<<cuda_grid({out_sz}), 256, 0, stream>>>({names[out_node]}, {out_sz}, device_nonfinite_flag); check_cuda_call(cudaGetLastError(), "AOT CUDA audit"); }}'
+                    )
+                ret_fields = ", ".join(
+                    names[fn.program.outputs[name]]
+                    if name in fn.program.outputs
+                    else "nullptr"
+                    for name in outputs
+                )
+                body_lines += [
+                    "  }",
+                    f"  return {out_struct}{{{ret_fields}}};",
+                    "}",
+                ]
+                continue
+
+            if any(
+                node.op == "scaled_bilinear"
+                for prog in fn.all_programs()
+                for node in _execution_nodes(prog)
+            ):
+                shard_has_scaled = True
+            body_lines += [
+                f"{out_struct} run_{fn.name}_cuda({shape_spec.dim_params()},",
+                f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
+                "    cublasHandle_t handle, cudaStream_t stream, int* device_nonfinite_flag) {",
+                *shape_spec.runtime_check_stmts(),
+                *fn.runtime_check_stmts(),
+                *shape_spec.derived_decls(),
+                f"  const std::size_t required = {fn.name}_arena_elements({dim_args});",
+                '  if (required && !arena) throw std::invalid_argument("null AOT CUDA arena");',
+                '  if (arena_elements < required) throw std::length_error("AOT CUDA arena too small");',
+                '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
+            ]
+            for spec in fn.specializations:
+                s_nodes, s_arena = spec_plans[spec.suffix]
+                body_lines.append(f"  if ({spec.condition}) {{")
+                body_lines += _emit_cuda_program_body(
+                    spec.program,
+                    s_nodes,
+                    s_arena,
+                    f"{fn.name}_{spec.suffix}",
+                    out_struct,
+                    outputs,
+                    shape_spec,
+                    kernels,
+                    indent="  ",
+                )
+                body_lines.append("  }")
+            body_lines += _emit_cuda_program_body(
+                fn.program,
+                nodes,
+                arena,
+                fn.name,
+                out_struct,
+                outputs,
+                shape_spec,
+                kernels,
+            )
+            body_lines.append("}")
+        src_lines = [
+            f"// {banner} (CUDA shard {shard_idx + 1}/{shard_count})",
+            "#include <cmath>",
+            "#include <mutex>",
+            f'#include "{header_include}"',
+            "#ifndef GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
+            "#define GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
+            "namespace generativeqc::tensor::detail {",
+            "inline std::mutex& cublas_handle_mutex() {",
+            "  static std::mutex mutex;",
+            "  return mutex;",
+            "}",
+            "}  // namespace generativeqc::tensor::detail",
+            "#endif",
+            f"namespace {namespace} {{",
+            *_emit_cuda_helpers(include_scaled_bilinear=shard_has_scaled),
+            *kernels,
+            *body_lines,
+            f"}}  // namespace {namespace}",
+        ]
+        shards.append("\n".join(src_lines) + "\n")
+    return "\n".join(header_lines) + "\n", tuple(shards)
