@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -66,32 +67,64 @@ def test_wheel_container_reserves_host_memory_without_disabling_cache_mount() ->
 def test_wheel_environment_bounds_actual_cmake_build_parallelism(
     tmp_path: Path,
 ) -> None:
-    """Observe overlapping build tasks without compiling or requiring a GPU."""
+    """Verify deterministic wheel build dir and depth-1 native compile/link pool."""
     environment = parse_environment(
         _build_environment()["CIBW_ENVIRONMENT"]
     ).as_dictionary(prev_environment=os.environ)
     limit = int(environment["CMAKE_BUILD_PARALLEL_LEVEL"])
-    assert limit == 1
+    assert 1 <= limit <= 4
+    build_dir = environment["SKBUILD_BUILD_DIR"]
+    assert build_dir.startswith(environment["CCACHE_BASEDIR"].rstrip("/") + "/")
+    cmake_args = shlex.split(environment["CMAKE_ARGS"])
+    assert "-DCMAKE_JOB_POOLS=wheel_native=1" in cmake_args
+    assert "-DCMAKE_JOB_POOL_COMPILE=wheel_native" in cmake_args
+    assert "-DCMAKE_JOB_POOL_LINK=wheel_native" in cmake_args
+
+    # Exercise the actual CMake JOB_POOL_COMPILE/JOB_POOL_LINK settings with Ninja
+    # to confirm native compile/link tasks remain strictly serialized (<= 1)
+    # while overall custom-command parallelism obeys CMAKE_BUILD_PARALLEL_LEVEL.
     probe = tmp_path / "probe.py"
     probe.write_text(
         "import json, pathlib, sys, time\n"
         "start = time.monotonic()\n"
-        "time.sleep(0.2)\n"
+        "time.sleep(0.15)\n"
         "pathlib.Path(sys.argv[1]).write_text(json.dumps([start, time.monotonic()]))\n"
     )
-    project = ["cmake_minimum_required(VERSION 3.24)", "project(WheelBudget NONE)"]
+    (tmp_path / "a.cpp").write_text("int fn_a() { return 1; }\n", encoding="utf-8")
+    (tmp_path / "b.cpp").write_text("int fn_b() { return 2; }\n", encoding="utf-8")
+    project = [
+        "cmake_minimum_required(VERSION 3.24)",
+        "project(WheelBudget LANGUAGES CXX)",
+        "add_library(native_probe STATIC a.cpp b.cpp)",
+    ]
     for index in range(6):
         project.append(
             f'add_custom_target(probe_{index} ALL COMMAND "{sys.executable}" '
             f'"{probe}" "{tmp_path / f"timing-{index}.json"}" VERBATIM)'
         )
     (tmp_path / "CMakeLists.txt").write_text("\n".join(project) + "\n")
+    pool_args = [arg for arg in cmake_args if "JOB_POOL" in arg]
     subprocess.run(
-        ["cmake", "-S", str(tmp_path), "-B", str(tmp_path / "build"), "-G", "Ninja"],
+        [
+            "cmake",
+            "-S",
+            str(tmp_path),
+            "-B",
+            str(tmp_path / "build"),
+            "-G",
+            "Ninja",
+            *pool_args,
+        ],
         check=True,
         capture_output=True,
         timeout=30,
     )
+    rules_text = (tmp_path / "build" / "CMakeFiles" / "rules.ninja").read_text(
+        encoding="utf-8"
+    )
+    ninja_text = (tmp_path / "build" / "build.ninja").read_text(encoding="utf-8")
+    assert "pool wheel_native\n  depth = 1\n" in rules_text
+    assert ninja_text.count("pool = wheel_native") >= 3
     subprocess.run(
         ["cmake", "--build", str(tmp_path / "build")],
         env=environment,

@@ -84,6 +84,7 @@ jobs:
     env:
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESSIONLEVEL: "6"
+      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +126,15 @@ jobs:
       - name: Prepare native CPU seed codegen
         # CMake imports NumPy when enumerating host Hessian sources, before any build.
         run: uv pip install --python .venv/bin/python numpy
+      - name: Restore general AOT source cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/aot-source-cache
+          key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
+          restore-keys: |
+            aot-source-cache-v1-
       - name: Compile GCC, instrumented GCC, and Clang
         id: cpu_seed
         run: |
@@ -399,6 +409,7 @@ jobs:
       # CLI objects so neither mode evicts the other under GitHub's 10 GiB cap.
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESSIONLEVEL: "6"
+      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -693,6 +704,16 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         uses: ./.github/actions/cache-stationary-sources
+      - name: Restore general AOT source cache
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/aot-source-cache
+          key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
+          restore-keys: |
+            aot-source-cache-v1-
       - name: Configure production CUDA compile check
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: >-
@@ -2116,6 +2137,7 @@ jobs:
       LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESSIONLEVEL: "6"
+      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
     steps: &native_cli_package_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2273,6 +2295,16 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         uses: ./.github/actions/cache-stationary-sources
+      - name: Restore general AOT source cache
+        if: steps.cli_scope.outputs.tier != 'skip'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/aot-source-cache
+          key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
+          restore-keys: |
+            aot-source-cache-v1-
       - name: Record fresh CLI Ninja timing boundary
         id: cli_ninja_boundary
         if: steps.cli_scope.outputs.tier != 'skip'
@@ -2561,6 +2593,7 @@ jobs:
       LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESSIONLEVEL: "6"
+      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
     steps: *native_cli_package_steps
 
   native-cli-release:

@@ -650,7 +650,7 @@ def test_wheel_selection_is_deterministic_for_equal_recency(
         os.utime(path, ns=(1000000000, 1000000000))
         files.append((path, name))
     monkeypatch.setattr(wheel, "MAX_ARCHIVE", 256 * 1024)
-    assert [name for _, name in wheel.bounded_wheel_files(files)] == ["a", "b"]
-    assert wheel.bounded_wheel_files(files) == wheel.bounded_wheel_files(
+    assert [name for _, name in wheel.bounded_snapshot_files(files)] == ["a", "b"]
+    assert wheel.bounded_snapshot_files(files) == wheel.bounded_snapshot_files(
         list(reversed(files))
     )
