@@ -7,7 +7,7 @@ import pytest
 from test_ci_pr_cli_ccache import expression
 from test_ci_prose_workflow import assert_full_coverage_step
 
-CPU_BUDGET_MINUTES = {"gcc": 30, "clang": 35}
+CPU_BUDGET_MINUTES = {"gcc": 40, "clang": 45}
 
 
 def _assert_cpu_budget(workflow: str) -> None:
@@ -160,37 +160,37 @@ def test_cpu_budget_preserves_required_work_and_independent_master_cache_save() 
 @pytest.mark.parametrize(
     ("budget", "valid"),
     [
-        ("30", False),
-        ("35", False),
-        ("${{ matrix.compiler == 'clang' && 35 || 30 }}", True),
-        ("${{ matrix.compiler == 'gcc' && 30 || 35 }}", True),
+        ("40", False),
+        ("45", False),
+        ("${{ matrix.compiler == 'clang' && 45 || 40 }}", True),
+        ("${{ matrix.compiler == 'gcc' && 40 || 45 }}", True),
         (
             (
                 "${{ matrix.compiler == 'gcc' && "
                 "(github.event_name == 'schedule' || "
-                "github.event_name == 'workflow_dispatch') && 30 || "
-                "matrix.compiler == 'clang' && 35 || 30 }}"
+                "github.event_name == 'workflow_dispatch') && 40 || "
+                "matrix.compiler == 'clang' && 45 || 40 }}"
             ),
             True,
         ),
-        ("${{ matrix.compiler == 'clang' && 35 || 25 }}", False),
-        ("${{ matrix.compiler == 'clang' && 35 || 15 }}", False),
-        ("${{ matrix.compiler == 'clang' && 20 || 30 }}", False),
-        ("${{ matrix.compiler == 'clang' && 25 || 30 }}", False),
-        ("${{ matrix.compiler == 'clang' && 40 || 30 }}", False),
+        ("${{ matrix.compiler == 'clang' && 45 || 30 }}", False),
+        ("${{ matrix.compiler == 'clang' && 45 || 15 }}", False),
+        ("${{ matrix.compiler == 'clang' && 20 || 40 }}", False),
+        ("${{ matrix.compiler == 'clang' && 35 || 40 }}", False),
+        ("${{ matrix.compiler == 'clang' && 50 || 40 }}", False),
         (
             (
                 "${{ matrix.compiler == 'gcc' && "
                 "(github.event_name == 'schedule' || "
                 "github.event_name == 'workflow_dispatch') && 20 || "
-                "matrix.compiler == 'clang' && 35 || 30 }}"
+                "matrix.compiler == 'clang' && 45 || 40 }}"
             ),
             False,
         ),
         (
             (
                 "${{ github.event_name == 'merge_group' && 15 || "
-                "matrix.compiler == 'clang' && 35 || 30 }}"
+                "matrix.compiler == 'clang' && 45 || 40 }}"
             ),
             False,
         ),
