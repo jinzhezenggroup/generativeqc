@@ -376,3 +376,109 @@ def test_multi_use_transpose_folding_preserves_direct_swap_gemm_layout() -> None
     opt = optimize(prog)
     assert _count_op(opt, "transpose") == 1
     assert all(_is_direct(n) for n in opt.live_nodes if n.op == "einsum")
+
+
+def test_scale_lifting_screens_underflow_fp32_and_exponential_rational_growth() -> None:
+    """Scale lifting rejects underflow-to-zero, FP32 overflow, and bit-budget blowup."""
+    s = IndexSpace("s", "occupied", 1)
+    i = Index("i", s)
+    a64 = input_tensor("a64", TensorSpec((i,), dtype="float64", role="input"))
+    b64 = input_tensor("b64", TensorSpec((i,), dtype="float64", role="input"))
+
+    # Underflow-to-zero in FP64: 1e-200 * 1e-200 = 1e-400 -> 0.0.
+    u1 = einsum("i,i->i", a64, b64, coefficient=Fraction(1, 10**200))
+    u2 = einsum("i,i->i", a64, b64, coefficient=Fraction(1, 1))
+    underflow_prog = Program(
+        {"out": add(u1, u2, coefficients=(Fraction(1, 10**200), Fraction(0, 1)))}
+    )
+    opt_underflow = optimize(underflow_prog, reassociate_contractions=True)
+    assert _count_op(opt_underflow, "einsum") == 2
+    feeds64 = {"a64": np.array([1e150]), "b64": np.array([1e150])}
+    np.testing.assert_allclose(
+        execute(opt_underflow, feeds64).outputs["out"],
+        execute(underflow_prog, feeds64).outputs["out"],
+        rtol=1e-12,
+        atol=0.0,
+    )
+
+    # Overflow in FP32: 1e20 * 1e20 = 1e40 > FLT_MAX (fits FP64, overflows FP32).
+    a32 = input_tensor("a32", TensorSpec((i,), dtype="float32", role="input"))
+    b32 = input_tensor("b32", TensorSpec((i,), dtype="float32", role="input"))
+    f1 = einsum("i,i->i", a32, b32, coefficient=Fraction(10**20, 1))
+    f2 = einsum("i,i->i", a32, b32, coefficient=Fraction(1, 1))
+    fp32_prog = Program(
+        {"out": add(f1, f2, coefficients=(Fraction(10**20, 1), Fraction(1, 1)))}
+    )
+    opt_fp32 = optimize(fp32_prog, reassociate_contractions=True)
+    assert _count_op(opt_fp32, "einsum") == 2
+    feeds32 = {
+        "a32": np.array([1e-15], dtype=np.float32),
+        "b32": np.array([1e-15], dtype=np.float32),
+    }
+    got32 = execute(opt_fp32, feeds32).outputs["out"]
+    assert np.isfinite(got32).all()
+
+    # Exponential rational-squaring DAG stays fast and bounded.
+    cur = a64
+    terms = []
+    for _ in range(18):
+        left = einsum("i,i->i", cur, cur, coefficient=Fraction(3, 2))
+        right = einsum("i,i->i", cur, cur, coefficient=Fraction(2, 1))
+        terms.append(right)
+        cur = left
+    terms.append(cur)
+    exp_prog = Program({"out": add(*terms, coefficients=tuple(1 for _ in terms))})
+    opt_exp = optimize(exp_prog, reassociate_contractions=True)
+    assert opt_exp is not None
+
+
+def test_exact_mode_preserves_multi_axis_reduction_order_and_singleton_direct_gemm() -> (
+    None
+):
+    """Exact mode must not reorder multi-axis reductions or break singleton direct-swap GEMM."""
+    o = IndexSpace("o", "occupied", 2)
+    i, j = Index("i", o), Index("j", o)
+    a = input_tensor("a", TensorSpec((i, j), role="input"))
+    b = input_tensor("b", TensorSpec((i, j), role="input"))
+    c = input_tensor("c", TensorSpec((i, j), role="input"))
+
+    # Multi-axis transpose folding changes reduction order on A=[[1e16,-1e16],[1,0]].
+    at = transpose(a, (1, 0))
+    t_prog = Program({"r1": einsum("ij,ij->", at, b), "r2": einsum("ij,ij->", at, c)})
+    opt_t = optimize(t_prog)
+    assert _count_op(opt_t, "transpose") == 1
+    feeds_t = {
+        "a": np.array([[1e16, -1e16], [1.0, 0.0]]),
+        "b": np.ones((2, 2)),
+        "c": np.ones((2, 2)),
+    }
+    np.testing.assert_array_equal(
+        execute(opt_t, feeds_t).outputs["r1"], execute(t_prog, feeds_t).outputs["r1"]
+    )
+
+    # Operand swap on ij,ji-> vs ji,ij-> also changes reduction traversal order.
+    s_prog = Program({"r1": einsum("ij,ji->", a, b), "r2": einsum("ji,ij->", b, a)})
+    opt_s = optimize(s_prog)
+    assert _count_op(opt_s, "einsum") == 2
+
+    # Singleton axis i (extent 1) in abki,kj->jabi still qualifies for direct-swap GEMM.
+    one = IndexSpace("one", "occupied", 1)
+    v = IndexSpace("v", "virtual", 3)
+    s1 = Index("s1", one)
+    a_idx, b_idx, k_idx, j_idx = (
+        Index("a", v),
+        Index("b", v),
+        Index("k", v),
+        Index("j", o),
+    )
+    src = input_tensor("src", TensorSpec((a_idx, k_idx, b_idx, s1), role="input"))
+    x1 = input_tensor("x1", TensorSpec((k_idx, j_idx), role="input"))
+    x2 = input_tensor("x2", TensorSpec((k_idx, j_idx), role="input"))
+    packed = transpose(src, (0, 2, 1, 3))  # (a, b, k, s1)
+    sg_prog = Program(
+        {
+            "g1": einsum("abki,kj->jabi", packed, x1),
+            "g2": einsum("abki,kj->jabi", packed, x2),
+        }
+    )
+    assert _count_op(optimize(sg_prog), "transpose") == 1

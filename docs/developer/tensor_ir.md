@@ -364,17 +364,20 @@ symmetry substitution: in the default exact pipeline,
 and shares exact-coefficient binary-commutative contractions. Symbolic
 complexity analysis is available through `analyze_complexity(program)`, which
 reports shape-derived storage/work orders such as `O(N^4)` without assuming
-sparsity, density fitting, or low rank. `reassociate_einsums(program)` and
-`optimize(..., reassociate_contractions=True)` (or
-`allow_algebraic_contraction_rewrites=True` when contraction-tree reassociation
-was already applied under a custom axis limit) are explicit opt-ins: bounded
-n-ary einsums are searched for a binary tree with a strictly lower symbolic
-degree, declared `TensorSpec.symmetries` canonicalization and
-overflow-checked rational coefficient lifting are enabled for shared
-multi-member contraction classes, and existing GEMM recognition can lower
-eligible binary contractions. The opt-in is required because an equivalent
-contraction tree, lifted rational scale, or declared symmetry orientation can
-change floating-point rounding order. Programs carrying an explicit
+sparsity, density fitting, or low rank. `reassociate_einsums(program)` searches bounded n-ary einsums for a binary
+contraction tree with a strictly lower symbolic degree; it does not run
+declared-symmetry canonicalization or rational scale lifting. Conversely,
+`optimize(..., allow_algebraic_contraction_rewrites=True)` enables
+declared-symmetry canonicalization and representability-checked rational scale
+lifting for shared multi-member contraction classes without starting a
+contraction-tree search (useful when callers already ran
+`reassociate_einsums` with a custom intermediate-axis limit).
+`optimize(..., reassociate_contractions=True)` enables both contraction-tree
+reassociation and algebraic contraction canonicalization by default, after
+which existing GEMM recognition can lower eligible binary contractions. The
+explicit opt-in is required because an equivalent contraction tree, lifted
+rational scale, or declared symmetry orientation can change floating-point
+rounding order. Programs carrying an explicit
 `precision_execution` contract currently fail closed under reassociation until
 intermediate-node precision propagation is defined.
 

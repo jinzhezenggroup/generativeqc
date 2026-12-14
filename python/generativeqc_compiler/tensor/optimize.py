@@ -270,12 +270,72 @@ def _unwrap_transpose_operand(
     return cur, cur_lbl, folded
 
 
-def _is_finite_float_fraction(value: Fraction) -> bool:
-    """Return whether an exact rational converts to a finite IEEE float64."""
+_MAX_LIFTED_RATIONAL_BITS = 4096
+
+
+def _is_representable_fraction(value: Fraction, dtype: str) -> bool:
+    """Return whether an exact rational converts cleanly at ``dtype`` without overflow/underflow."""
+    if (
+        value.numerator.bit_length() > _MAX_LIFTED_RATIONAL_BITS
+        or value.denominator.bit_length() > _MAX_LIFTED_RATIONAL_BITS
+    ):
+        return False
     try:
-        return math.isfinite(float(value))
+        as_float = float(value)
     except OverflowError:
         return False
+    if not math.isfinite(as_float):
+        return False
+    if dtype == "float32":
+        try:
+            packed = struct.pack("!f", as_float)
+        except OverflowError:
+            return False
+        converted = struct.unpack("!f", packed)[0]
+        if not math.isfinite(converted):
+            return False
+        return value == 0 or converted != 0.0
+    return value == 0 or as_float != 0.0
+
+
+def _safe_multiply_fraction(lhs: Fraction, rhs: Fraction) -> Fraction | None:
+    """Multiply two exact rationals within the bounded bit-length budget."""
+    if (
+        lhs.numerator.bit_length() + rhs.numerator.bit_length()
+        > _MAX_LIFTED_RATIONAL_BITS
+        or lhs.denominator.bit_length() + rhs.denominator.bit_length()
+        > _MAX_LIFTED_RATIONAL_BITS
+    ):
+        return None
+    return lhs * rhs
+
+
+def _reduction_order(
+    labels: tuple[tuple[int, ...], ...],
+    output: tuple[int, ...],
+) -> tuple[int, ...]:
+    """Return contracted (non-output) labels in order of first occurrence."""
+    out_set = set(output)
+    seen: set[int] = set()
+    order: list[int] = []
+    for word in labels:
+        for label in word:
+            if label not in out_set and label not in seen:
+                seen.add(label)
+                order.append(label)
+    return tuple(order)
+
+
+def _einsum_label_extents(
+    inputs: tuple[Node, ...],
+    labels: tuple[tuple[int, ...], ...],
+) -> dict[int, int]:
+    """Map each einsum integer label to its concrete axis extent."""
+    extents: dict[int, int] = {}
+    for inp, lbl in zip(inputs, labels, strict=True):
+        for label, dim in zip(lbl, inp.spec.shape, strict=True):
+            extents[label] = dim
+    return extents
 
 
 def _gemm_label_groups(
@@ -341,12 +401,36 @@ def _is_packed_gemm_labels(
 def _is_direct_gemm_layout_labels(
     labels: tuple[tuple[int, ...], ...],
     output: tuple[int, ...],
+    *,
+    extents: typing.Mapping[int, int] | None = None,
 ) -> bool:
-    """Return whether binary einsum labels qualify for direct or direct-swap GEMM."""
+    """Return whether binary einsum labels qualify for direct or direct-swap GEMM.
+
+    When ``extents`` is supplied, singleton axes (extent 1) are ignored when
+    checking physical contiguity, matching ``cuda_gemm.direct_gemm_kind``.
+    """
     groups = _gemm_label_groups(labels, output)
     if groups is None:
         return False
     a, b, batch, m, n, k = groups
+    if extents is not None:
+        ext = extents
+
+        def _norm(seq: tuple[int, ...]) -> tuple[int, ...]:
+            return tuple(x for x in seq if ext.get(x, 2) != 1)
+
+        a_n = _norm(a)
+        b_n = _norm(b)
+        out_n = _norm(output)
+        batch_n = _norm(batch)
+        m_n = _norm(m)
+        n_n = _norm(n)
+        k_n = _norm(k)
+        return (
+            out_n in (batch_n + m_n + n_n, batch_n + n_n + m_n)
+            and a_n in (batch_n + m_n + k_n, batch_n + k_n + m_n)
+            and b_n in (batch_n + k_n + n_n, batch_n + n_n + k_n)
+        )
     return (
         output in (batch + m + n, batch + n + m)
         and a in (batch + m + k, batch + k + m)
@@ -365,7 +449,10 @@ def _is_direct_gemm_layout(node: Node) -> bool:
     """Return whether a binary einsum qualifies for direct or direct-swap CUDA GEMM."""
     if node.op != "einsum" or len(node.inputs) != 2:
         return False
-    return _is_direct_gemm_layout_labels(node.attrs["labels"], node.attrs["output"])
+    extents = _einsum_label_extents(node.inputs, node.attrs["labels"])
+    return _is_direct_gemm_layout_labels(
+        node.attrs["labels"], node.attrs["output"], extents=extents
+    )
 
 
 def _eliminate_sym_transposes(
@@ -381,11 +468,9 @@ def _eliminate_sym_transposes(
         for child in node.inputs:
             consumers[child].append(node)
 
-    def _folding_preserves_gemm(transpose_node: Node, consumer: Node) -> bool:
+    def _folding_preserves_gemm_and_order(transpose_node: Node, consumer: Node) -> bool:
         was_packed = _is_packed_gemm(consumer)
         was_direct = _is_direct_gemm_layout(consumer)
-        if not was_packed and not was_direct:
-            return True
         new_inputs = list(consumer.inputs)
         new_labels = list(consumer.attrs["labels"])
         for idx, (inp, lbl) in enumerate(zip(new_inputs, new_labels, strict=True)):
@@ -394,13 +479,25 @@ def _eliminate_sym_transposes(
                 if did_fold:
                     new_inputs[idx] = src
                     new_labels[idx] = remapped
+        # In exact mode, never fold a transpose that changes multi-axis
+        # contraction traversal order.
+        if not allow_symmetry_rewrites and _reduction_order(
+            tuple(new_labels), consumer.attrs["output"]
+        ) != _reduction_order(consumer.attrs["labels"], consumer.attrs["output"]):
+            return False
+        if not was_packed and not was_direct:
+            return True
         norm_labels, norm_output = _alpha_normalize_einsum(
             tuple(new_labels), consumer.attrs["output"]
         )
         if was_packed and not _is_packed_gemm_labels(norm_labels, norm_output):
             return False
+        new_extents = _einsum_label_extents(tuple(new_inputs), norm_labels)
         return not (
-            was_direct and not _is_direct_gemm_layout_labels(norm_labels, norm_output)
+            was_direct
+            and not _is_direct_gemm_layout_labels(
+                norm_labels, norm_output, extents=new_extents
+            )
         )
 
     def should_fold_multi_use_transpose(node: Node) -> bool:
@@ -412,9 +509,9 @@ def _eliminate_sym_transposes(
             and all(
                 c.op == "einsum" and contracts.get(c) is None for c in node_consumers
             )
-            # Never unfold an intentional packed or direct-swap GEMM-packing
-            # transpose into a non-direct contraction layout.
-            and all(_folding_preserves_gemm(node, c) for c in node_consumers)
+            # Never unfold an intentional packed/direct-swap GEMM-packing
+            # transpose or reorder multi-axis reduction traversal in exact mode.
+            and all(_folding_preserves_gemm_and_order(node, c) for c in node_consumers)
         )
 
     replacements: dict[Node, Node] = {}
@@ -512,6 +609,16 @@ def _canonical_einsum_signature(
     labels = tuple(unwrapped_labels)
     output: tuple[int, ...] = node.attrs["output"]
 
+    orig_reduction = _reduction_order(node.attrs["labels"], output)
+    if (
+        not allow_symmetry_rewrites
+        and _reduction_order(labels, output) != orig_reduction
+    ):
+        # Unwrapping a transpose operand would alter multi-axis reduction
+        # traversal order; keep the original operands in exact mode.
+        inputs = node.inputs
+        labels = node.attrs["labels"]
+
     operand_options: list[list[tuple[tuple[int, ...], int]]] = []
     total_combinations = 1
     for inp, lbl in zip(inputs, labels, strict=True):
@@ -554,6 +661,13 @@ def _canonical_einsum_signature(
         ordered_opts = [operand_options[i] for i in order]
         for combo in itertools.product(*ordered_opts):
             raw_labels = tuple(item[0] for item in combo)
+            if (
+                not allow_symmetry_rewrites
+                and _reduction_order(raw_labels, output) != orig_reduction
+            ):
+                # In exact mode, skip operand swaps that reorder multi-axis
+                # scalar reduction loops.
+                continue
             sign = 1
             for item in combo:
                 sign *= item[1]
@@ -570,11 +684,16 @@ def _canonical_einsum_signature(
             # Prefer a directly GEMM-packable (then direct-swap) representative
             # when available so merging equivalent contractions never degrades
             # a BLAS GEMM into a scalar loop due to hash sort order.
+            cand_extents = _einsum_label_extents(ordered_inputs, norm_labels)
             gemm_tier = (
                 0
                 if _is_packed_gemm_labels(norm_labels, norm_output)
                 else (
-                    1 if _is_direct_gemm_layout_labels(norm_labels, norm_output) else 2
+                    1
+                    if _is_direct_gemm_layout_labels(
+                        norm_labels, norm_output, extents=cand_extents
+                    )
+                    else 2
                 )
             )
             choice_rank = (gemm_tier, key)
@@ -679,13 +798,14 @@ def _canonicalize_contractions(
 
     def _group_preserves_direct_gemm(group: list[Node]) -> bool:
         for member in group:
-            _, _, new_labels, new_output, _ = node_signature[member]
+            _, new_inputs, new_labels, new_output, _ = node_signature[member]
             if _is_packed_gemm(member) and not _is_packed_gemm_labels(
                 new_labels, new_output
             ):
                 return False
+            new_extents = _einsum_label_extents(new_inputs, new_labels)
             if _is_direct_gemm_layout(member) and not _is_direct_gemm_layout_labels(
-                new_labels, new_output
+                new_labels, new_output, extents=new_extents
             ):
                 return False
         return True
@@ -693,7 +813,7 @@ def _canonicalize_contractions(
     def _validate_lifted_coefficients(
         candidate_lift_nodes: set[Node],
     ) -> set[Node]:
-        """Prune any scale lift whose consumer effective coefficient overflows float64."""
+        """Prune any scale lift that exceeds rational bit budget or overflows/underflows consumer dtype."""
         if not candidate_lift_nodes:
             return set()
         active = set(candidate_lift_nodes)
@@ -703,13 +823,20 @@ def _canonicalize_contractions(
             for node in program.nodes:
                 if node in active:
                     _, _, _, _, total_sign = node_signature[node]
-                    factor = Fraction(*node.attrs["coefficient"]) * total_sign
+                    factor: Fraction | None = (
+                        Fraction(*node.attrs["coefficient"]) * total_sign
+                    )
+                    sources: set[Node] = {node}
                     for orig_child in node.inputs:
                         child_info = propagated.get(orig_child)
                         if child_info is not None:
-                            factor *= child_info[0]
-                    if factor != 1 and factor != 0:
-                        propagated[node] = (factor, {node})
+                            sources.update(child_info[1])
+                            if factor is not None:
+                                factor = _safe_multiply_fraction(factor, child_info[0])
+                    if factor is None:
+                        bad_sources.update(sources)
+                    elif factor != 1 and factor != 0:
+                        propagated[node] = (factor, sources)
                     continue
                 if (
                     node.op in _LINEAR_VIEWS
@@ -719,23 +846,35 @@ def _canonicalize_contractions(
                 ):
                     propagated[node] = propagated[node.inputs[0]]
                 elif node.op == "add" and contracts.get(node) is None:
+                    consumer_dtype = node.spec.dtype
                     for orig_child, pair in zip(
                         node.inputs, node.attrs["coefficients"], strict=True
                     ):
                         child_info = propagated.get(orig_child)
                         if child_info is not None:
-                            combined = Fraction(*pair) * child_info[0]
-                            if not _is_finite_float_fraction(combined):
+                            combined = _safe_multiply_fraction(
+                                Fraction(*pair), child_info[0]
+                            )
+                            if combined is None or not _is_representable_fraction(
+                                combined, consumer_dtype
+                            ):
                                 bad_sources.update(child_info[1])
                 elif node.op == "einsum" and contracts.get(node) is None:
-                    combined = Fraction(*node.attrs["coefficient"])
+                    consumer_dtype = node.spec.dtype
+                    combined_e: Fraction | None = Fraction(*node.attrs["coefficient"])
                     contributing: set[Node] = set()
                     for orig_child in node.inputs:
                         child_info = propagated.get(orig_child)
                         if child_info is not None:
-                            combined *= child_info[0]
                             contributing.update(child_info[1])
-                    if contributing and not _is_finite_float_fraction(combined):
+                            if combined_e is not None:
+                                combined_e = _safe_multiply_fraction(
+                                    combined_e, child_info[0]
+                                )
+                    if contributing and (
+                        combined_e is None
+                        or not _is_representable_fraction(combined_e, consumer_dtype)
+                    ):
                         bad_sources.update(contributing)
             if not bad_sources:
                 return active
@@ -746,10 +885,16 @@ def _canonicalize_contractions(
     # Two members can share directly if they have the same canonical signed
     # coefficient, OR (under explicit algebraic opt-in) if they can safely lift
     # their nonzero rational coefficients into add/einsum/linear-view consumers.
+    def _has_distinct_members(group: list[Node]) -> bool:
+        # Only rewrite when at least two syntactically distinct contractions
+        # will be merged; already-identical nodes are merged by exact_cse
+        # without perturbing operand order.
+        return len({scan_hashes[member] for member in group}) >= 2
+
     candidate_lift_groups: list[tuple[list[Node], list[Node]]] = []
     canonicalize_nodes: set[Node] = set()
     for members in form_members.values():
-        if len(members) < 2:
+        if not _has_distinct_members(members):
             continue
         by_signed_coeff: dict[Fraction, list[Node]] = defaultdict(list)
         liftable_members: list[Node] = []
@@ -760,11 +905,11 @@ def _canonicalize_contractions(
             if allow_algebraic_rewrites and signed_coeff != 0 and liftable.get(member):
                 liftable_members.append(member)
         for group in by_signed_coeff.values():
-            if len(group) >= 2 and _group_preserves_direct_gemm(group):
+            if _has_distinct_members(group) and _group_preserves_direct_gemm(group):
                 canonicalize_nodes.update(group)
         if not allow_algebraic_rewrites:
             continue
-        if len(liftable_members) >= 2 and _group_preserves_direct_gemm(
+        if _has_distinct_members(liftable_members) and _group_preserves_direct_gemm(
             liftable_members
         ):
             candidate_lift_groups.append((liftable_members, liftable_members))
@@ -776,7 +921,11 @@ def _canonicalize_contractions(
                 and Fraction(*m.attrs["coefficient"]) * node_signature[m][4] == 1
             ]
             combined = [*unit_peers, liftable_members[0]]
-            if unit_peers and _group_preserves_direct_gemm(combined):
+            if (
+                unit_peers
+                and _has_distinct_members(combined)
+                and _group_preserves_direct_gemm(combined)
+            ):
                 candidate_lift_groups.append((combined, [liftable_members[0]]))
 
     proposed_lifts: set[Node] = set()

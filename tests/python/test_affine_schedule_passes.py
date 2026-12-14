@@ -601,3 +601,20 @@ def test_affine_for_cuda_target_preserves_custom_limits_and_epilogue_threads() -
         plan_coop256.program.outputs["varying_panel"]
     ].occupancy_upper_bound
     assert occ_coop256 == pytest.approx(0.75)
+
+    # Custom target limits too small to fit even one resident epilogue block
+    # must fail closed instead of emitting an occupancy=0.0 split.
+    infeasible_target = AffineTargetConfig.for_cuda_target(
+        replace(cuda_target_info("sm_120"), registers_per_sm=2048)
+    )
+    with pytest.raises(
+        ValueError, match="cannot admit even one resident epilogue block"
+    ):
+        plan_affine_schedule(
+            program,
+            name="rich_infeasible",
+            extents=extents,
+            backend="cuda",
+            policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=infeasible_target),
+            right_inputs=("r",),
+        )

@@ -1068,6 +1068,20 @@ def _pass_register_and_tile_split_plan(
         if cost.resident_blocks_per_sm_upper_bound > 0:
             break
         acc_limit -= 1
+    final_regs = (
+        target.base_registers_per_thread + acc_limit * target.registers_per_accumulator
+    )
+    final_cost = static_cuda_cost(
+        GpuProfitability(estimated_registers_per_thread=final_regs),
+        cuda_info,
+        epilogue_block_threads,
+    )
+    if final_cost.resident_blocks_per_sm_upper_bound == 0:
+        raise ValueError(
+            "CUDA target resource limits cannot admit even one resident "
+            f"epilogue block ({epilogue_block_threads} threads, "
+            f"{final_regs} registers/thread on {cuda_info.architecture})"
+        )
     interleave_enabled = policy.interleave_epilogue_reductions or state.batched
 
     epilogue_splits: dict[Node, EpilogueSplitSpec] = {}
