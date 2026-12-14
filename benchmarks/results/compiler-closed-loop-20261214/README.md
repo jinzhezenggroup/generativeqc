@@ -14,7 +14,12 @@ and `tune_cuda` PTXAS outputs are retained in `evidence.json.xz`.
 
 ## Semantic Work Counts & Compiled Codegen Deltas
 
-| Canonical TensorIR Program | Einsums (Base -> Cand) | Delta | Max Work Degree |
+Per-program TensorIR counts are a candidate pass ablation
+(`python3 tools/audit_native_complexity.py --include-tensor-ir --format json`,
+comparing candidate graphs with `contraction_canonicalization` disabled vs
+enabled, not against `8ef145b367`):
+
+| Canonical TensorIR Program | Without -> With canonicalization | Delta | Max Work Degree |
 | :--- | ---: | ---: | ---: |
 | `rccsd` | `50 -> 48` | `-2` | 5 |
 | `lambda_primal` | `120 -> 108` | `-12` | 6 |
@@ -24,8 +29,9 @@ and `tune_cuda` PTXAS outputs are retained in `evidence.json.xz`.
 | `uccsd` | `250 -> 243` | `-7` | 6 |
 | **Total** | **`995 -> 936`** | **`-59`** | — |
 
-Compiled AOT CUDA `<<<` kernel launches: `generated_rccsd_cuda.cu` `3120 -> 3040`
-(`-80`), `generated_df_lambda_cuda.cu` `3916 -> 3815` (`-101`),
+Compiled AOT CUDA `<<<` kernel launches (`8ef145b367` -> candidate):
+`generated_rccsd_cuda.cu` `3120 -> 3040` (`-80`),
+`generated_df_lambda_cuda.cu` `3916 -> 3815` (`-101`),
 `generated_uccsd_cuda.cu` `4700 -> 4676` (`-24`), totaling **`-205`** launches.
 
 ## Matched Complete Endpoints (Regression Budget: `5.0%`)

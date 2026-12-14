@@ -220,7 +220,10 @@ def _eliminate_dead_calls(
         else:
             dead_calls.append(call.name)
 
-    if not dead_calls:
+    if not dead_calls or not live_calls:
+        # ProgramIR currently requires at least one call; if every call is dead
+        # (for example, a program that exports only its input), keep the
+        # original schedule fail-closed with empty elimination evidence.
         return program, (), ()
 
     retained_calls = tuple(reversed(live_calls))

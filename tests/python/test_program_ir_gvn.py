@@ -192,3 +192,17 @@ def test_cleanup_fixed_density_tile_program_uses_xc_effect_map() -> None:
     assert cleaned.program == baseline
     assert cleaned.eliminated_calls == ("collocation_dup", "collocation_unused")
     assert cleaned.eliminated_buffers == ("jets_dup", "jets_unused")
+
+
+def test_program_dce_keeps_schedule_when_every_call_is_dead() -> None:
+    """Exporting only an input must not raise when DCE would remove every call."""
+    buffers = (
+        ProgramBuffer("x", 8),
+        ProgramBuffer("unused", 8),
+    )
+    calls = (PlanCall("dead_only", "provider.pure", "p1", ("x",), ("unused",)),)
+    program = ProgramIR("export-input-only", buffers, ("x",), calls, ("x",))
+    result = cleanup_program_ir(program, effects={"provider.pure": EffectKind.PURE})
+    assert result.program == program
+    assert result.eliminated_calls == ()
+    assert result.eliminated_buffers == ()

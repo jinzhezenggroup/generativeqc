@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import math
 import struct
 import typing
 from collections import defaultdict
@@ -269,25 +270,43 @@ def _unwrap_transpose_operand(
     return cur, cur_lbl, folded
 
 
-def _is_packed_gemm_labels(
+def _is_finite_float_fraction(value: Fraction) -> bool:
+    """Return whether an exact rational converts to a finite IEEE float64."""
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _gemm_label_groups(
     labels: tuple[tuple[int, ...], ...],
     output: tuple[int, ...],
-) -> bool:
-    """Return whether binary einsum labels are directly lowerable to packed/batched GEMM."""
+) -> (
+    tuple[
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+    ]
+    | None
+):
+    """Extract (a, b, batch, m, n, k) for a binary GEMM-shaped einsum, or None."""
     if len(labels) != 2:
-        return False
+        return None
     a, b = labels
     if (
         len(set(a)) != len(a)
         or len(set(b)) != len(b)
         or len(set(output)) != len(output)
     ):
-        return False
+        return None
     set_a = set(a)
     set_b = set(b)
     set_out = set(output)
     if not set_out.issubset(set_a | set_b):
-        return False
+        return None
     batch = tuple(x for x in a if x in set_b and x in set_out)
     k = tuple(x for x in a if x in set_b and x not in set_out)
     m = tuple(x for x in a if x not in set_b and x in set_out)
@@ -298,10 +317,41 @@ def _is_packed_gemm_labels(
         or not k
         or len(a) != len(batch) + len(m) + len(k)
         or len(b) != len(batch) + len(n) + len(k)
-        or output != batch + m + n
     ):
+        return None
+    return a, b, batch, m, n, k
+
+
+def _is_packed_gemm_labels(
+    labels: tuple[tuple[int, ...], ...],
+    output: tuple[int, ...],
+) -> bool:
+    """Return whether binary einsum labels are directly lowerable to packed/batched GEMM."""
+    groups = _gemm_label_groups(labels, output)
+    if groups is None:
         return False
-    return a in (batch + m + k, batch + k + m) and b in (batch + k + n, batch + n + k)
+    a, b, batch, m, n, k = groups
+    return (
+        output == batch + m + n
+        and a in (batch + m + k, batch + k + m)
+        and b in (batch + k + n, batch + n + k)
+    )
+
+
+def _is_direct_gemm_layout_labels(
+    labels: tuple[tuple[int, ...], ...],
+    output: tuple[int, ...],
+) -> bool:
+    """Return whether binary einsum labels qualify for direct or direct-swap GEMM."""
+    groups = _gemm_label_groups(labels, output)
+    if groups is None:
+        return False
+    a, b, batch, m, n, k = groups
+    return (
+        output in (batch + m + n, batch + n + m)
+        and a in (batch + m + k, batch + k + m)
+        and b in (batch + k + n, batch + n + k)
+    )
 
 
 def _is_packed_gemm(node: Node) -> bool:
@@ -311,11 +361,20 @@ def _is_packed_gemm(node: Node) -> bool:
     return _is_packed_gemm_labels(node.attrs["labels"], node.attrs["output"])
 
 
+def _is_direct_gemm_layout(node: Node) -> bool:
+    """Return whether a binary einsum qualifies for direct or direct-swap CUDA GEMM."""
+    if node.op != "einsum" or len(node.inputs) != 2:
+        return False
+    return _is_direct_gemm_layout_labels(node.attrs["labels"], node.attrs["output"])
+
+
 def _eliminate_sym_transposes(
     program: Program,
     contracts: typing.Mapping[Node, typing.Any],
+    *,
+    allow_symmetry_rewrites: bool = False,
 ) -> Program:
-    """Drop symmetry-identity transposes and fold multi-einsum-consumer transposes."""
+    """Fold layout-safe multi-use transposes and (if opted in) symmetry-identity transposes."""
     pinned: set[Node] = set(program.outputs.values()) | set(program.definitions)
     consumers: dict[Node, list[Node]] = defaultdict(list)
     for node in program.nodes:
@@ -323,7 +382,9 @@ def _eliminate_sym_transposes(
             consumers[child].append(node)
 
     def _folding_preserves_gemm(transpose_node: Node, consumer: Node) -> bool:
-        if not _is_packed_gemm(consumer):
+        was_packed = _is_packed_gemm(consumer)
+        was_direct = _is_direct_gemm_layout(consumer)
+        if not was_packed and not was_direct:
             return True
         new_inputs = list(consumer.inputs)
         new_labels = list(consumer.attrs["labels"])
@@ -336,13 +397,11 @@ def _eliminate_sym_transposes(
         norm_labels, norm_output = _alpha_normalize_einsum(
             tuple(new_labels), consumer.attrs["output"]
         )
-        attrs = (
-            ("coefficient", consumer.attrs["coefficient"]),
-            ("labels", norm_labels),
-            ("output", norm_output),
+        if was_packed and not _is_packed_gemm_labels(norm_labels, norm_output):
+            return False
+        return not (
+            was_direct and not _is_direct_gemm_layout_labels(norm_labels, norm_output)
         )
-        spec = _infer("einsum", tuple(new_inputs), dict(attrs), consumer.spec)
-        return _is_packed_gemm(Node("einsum", tuple(new_inputs), spec, attrs))
 
     def should_fold_multi_use_transpose(node: Node) -> bool:
         if node.op != "transpose" or node in pinned or contracts.get(node) is not None:
@@ -353,8 +412,8 @@ def _eliminate_sym_transposes(
             and all(
                 c.op == "einsum" and contracts.get(c) is None for c in node_consumers
             )
-            # Never unfold an intentional GEMM-packing transpose into a
-            # non-GEMM scalar contraction loop.
+            # Never unfold an intentional packed or direct-swap GEMM-packing
+            # transpose into a non-direct contraction layout.
             and all(_folding_preserves_gemm(node, c) for c in node_consumers)
         )
 
@@ -368,7 +427,8 @@ def _eliminate_sym_transposes(
             updated = Node(node.op, inputs, spec, node.attributes)
 
         if (
-            updated.op == "transpose"
+            allow_symmetry_rewrites
+            and updated.op == "transpose"
             and contracts.get(node) is None
             and contracts.get(updated.inputs[0]) is None
         ):
@@ -424,6 +484,8 @@ def _canonical_einsum_signature(
     node: Node,
     hashes: typing.Mapping[Node, str],
     contracts: typing.Mapping[Node, typing.Any],
+    *,
+    allow_symmetry_rewrites: bool = False,
 ) -> tuple[
     tuple[typing.Any, ...],
     tuple[Node, ...],
@@ -433,9 +495,11 @@ def _canonical_einsum_signature(
 ]:
     """Compute the canonical equivalence key and form for one einsum.
 
-    Unwraps pure transpose operands, consults declared ``TensorSpec.symmetries``
-    (never inferred from shape), applies exact real binary commutativity, and
-    returns ``(key, ordered_inputs, norm_labels, norm_output, total_sign)``.
+    Unwraps pure transpose operands, optionally consults declared
+    ``TensorSpec.symmetries`` (never inferred from shape; gated behind explicit
+    algebraic opt-in because interpreter symmetry validation is tolerance-based),
+    applies exact real binary commutativity, and returns
+    ``(key, ordered_inputs, norm_labels, norm_output, total_sign)``.
     """
     unwrapped_inputs: list[Node] = []
     unwrapped_labels: list[tuple[int, ...]] = []
@@ -451,7 +515,11 @@ def _canonical_einsum_signature(
     operand_options: list[list[tuple[tuple[int, ...], int]]] = []
     total_combinations = 1
     for inp, lbl in zip(inputs, labels, strict=True):
-        if inp.spec.symmetries and len(lbl) <= _MAX_SYMMETRY_RANK:
+        if (
+            allow_symmetry_rewrites
+            and inp.spec.symmetries
+            and len(lbl) <= _MAX_SYMMETRY_RANK
+        ):
             group = _symmetry_group(inp.spec.symmetries, len(lbl))
             by_label: dict[tuple[int, ...], int] = {}
             consistent = True
@@ -499,13 +567,17 @@ def _canonical_einsum_signature(
             )
             if best_key is None or key < best_key:
                 best_key = key
-            # Prefer a directly GEMM-packable representative when available so
-            # merging equivalent contractions never degrades a BLAS GEMM into a
-            # scalar loop merely because operand hashes sorted in N,M order.
-            choice_rank = (
-                0 if _is_packed_gemm_labels(norm_labels, norm_output) else 1,
-                key,
+            # Prefer a directly GEMM-packable (then direct-swap) representative
+            # when available so merging equivalent contractions never degrades
+            # a BLAS GEMM into a scalar loop due to hash sort order.
+            gemm_tier = (
+                0
+                if _is_packed_gemm_labels(norm_labels, norm_output)
+                else (
+                    1 if _is_direct_gemm_layout_labels(norm_labels, norm_output) else 2
+                )
             )
+            choice_rank = (gemm_tier, key)
             if best_choice_rank is None or choice_rank < best_choice_rank:
                 best_choice_rank = choice_rank
                 best_choice = (ordered_inputs, norm_labels, norm_output, sign)
@@ -514,21 +586,30 @@ def _canonical_einsum_signature(
     return best_key, *best_choice
 
 
-def _canonicalize_contractions(program: Program) -> Program:
-    """Demand-driven symmetry/commutativity/transpose/scale contraction sharing.
+def _canonicalize_contractions(
+    program: Program,
+    *,
+    allow_algebraic_rewrites: bool = False,
+) -> Program:
+    """Demand-driven contraction canonicalization for multi-member sharing.
 
-    - Symmetry-identity transposes and multi-einsum-consumer transposes are
-      eliminated unconditionally.
-    - Unique (singleton) einsums keep their exact operand order, symmetry
-      orientation, and rational coefficient so downstream GEMM layout and
-      materialization schedules see zero gratuitous churn.
-    - Only when two or more einsums share the same canonical core contraction
-      (modulo transpose operands, declared operand symmetries, binary
-      commutativity, and liftable rational scale) are they canonicalized to a
-      single shared contraction for ``exact_cse``.
+    - Default exact mode (``allow_algebraic_rewrites=False``) performs only
+      bit-exact rewrites: layout-safe multi-use pure transpose folding and
+      exact-coefficient sharing modulo pure transpose views and binary
+      commutativity.
+    - Explicit algebraic mode (``allow_algebraic_rewrites=True``, enabled by
+      ``reassociate_contractions=True`` or ``allow_algebraic_contraction_rewrites=True``)
+      additionally enables declared ``TensorSpec.symmetries`` canonicalization
+      and overflow-checked rational scalar-coefficient lifting.
+    - Unique (singleton) einsums are never mutated, and packed/direct-swap GEMM
+      layouts are preserved per member.
     """
     contracts = precision_execution_contracts(program)
-    program = _eliminate_sym_transposes(program, contracts)
+    program = _eliminate_sym_transposes(
+        program,
+        contracts,
+        allow_symmetry_rewrites=allow_algebraic_rewrites,
+    )
     contracts = precision_execution_contracts(program)
 
     pinned: set[Node] = set(program.outputs.values()) | set(program.definitions)
@@ -538,35 +619,34 @@ def _canonicalize_contractions(program: Program) -> Program:
             consumers[child].append(node)
 
     _LINEAR_VIEWS = frozenset(("transpose", "reshape", "slice", "broadcast", "gather"))
-    liftable_cache: dict[Node, bool] = {}
-
-    def can_lift_coefficient(node: Node) -> bool:
-        cached = liftable_cache.get(node)
-        if cached is not None:
-            return cached
-        if node in pinned or contracts.get(node) is not None:
-            liftable_cache[node] = False
-            return False
-        node_consumers = consumers.get(node)
-        if not node_consumers:
-            liftable_cache[node] = False
-            return False
-        liftable_cache[node] = False
-        ok = all(
-            contracts.get(consumer) is None
-            and (
-                consumer.op in ("add", "einsum")
-                or (consumer.op in _LINEAR_VIEWS and can_lift_coefficient(consumer))
+    # Evaluate scale-liftability iteratively in reverse topological order so
+    # deep view chains never recurse on the Python call stack.
+    liftable: dict[Node, bool] = {}
+    if allow_algebraic_rewrites:
+        for node in reversed(program.nodes):
+            if node in pinned or contracts.get(node) is not None:
+                liftable[node] = False
+                continue
+            node_consumers = consumers.get(node)
+            if not node_consumers:
+                liftable[node] = False
+                continue
+            liftable[node] = all(
+                contracts.get(consumer) is None
+                and (
+                    consumer.op in ("add", "einsum")
+                    or (consumer.op in _LINEAR_VIEWS and liftable.get(consumer, False))
+                )
+                for consumer in node_consumers
             )
-            for consumer in node_consumers
-        )
-        liftable_cache[node] = ok
-        return ok
 
     # Pre-scan equivalence classes across the DAG using content-addressed hashes
     # so singleton contractions stay untouched.
     scan_hashes: dict[Node, str] = {}
-    key_members: dict[tuple[typing.Any, ...], list[Node]] = defaultdict(list)
+    # Group by emitted canonical core form (dtype, repr, inputs, labels, output)
+    # so capped symmetry searches can never approve a group whose members would
+    # emit divergent representatives.
+    form_members: dict[tuple[typing.Any, ...], list[Node]] = defaultdict(list)
     node_signature: dict[
         Node,
         tuple[
@@ -580,31 +660,95 @@ def _canonicalize_contractions(program: Program) -> Program:
     for node in program.nodes:
         scan_hashes[node] = hash_node(node, scan_hashes)
         if node.op == "einsum" and contracts.get(node) is None:
-            sig = _canonical_einsum_signature(node, scan_hashes, contracts)
+            sig = _canonical_einsum_signature(
+                node,
+                scan_hashes,
+                contracts,
+                allow_symmetry_rewrites=allow_algebraic_rewrites,
+            )
             node_signature[node] = sig
-            key_members[sig[0]].append(node)
+            _, new_inputs, new_labels, new_output, _ = sig
+            emitted_form_key = (
+                sig[0][0],
+                sig[0][1],
+                tuple(scan_hashes[inp] for inp in new_inputs),
+                new_labels,
+                new_output,
+            )
+            form_members[emitted_form_key].append(node)
+
+    def _group_preserves_direct_gemm(group: list[Node]) -> bool:
+        for member in group:
+            _, _, new_labels, new_output, _ = node_signature[member]
+            if _is_packed_gemm(member) and not _is_packed_gemm_labels(
+                new_labels, new_output
+            ):
+                return False
+            if _is_direct_gemm_layout(member) and not _is_direct_gemm_layout_labels(
+                new_labels, new_output
+            ):
+                return False
+        return True
+
+    def _validate_lifted_coefficients(
+        candidate_lift_nodes: set[Node],
+    ) -> set[Node]:
+        """Prune any scale lift whose consumer effective coefficient overflows float64."""
+        if not candidate_lift_nodes:
+            return set()
+        active = set(candidate_lift_nodes)
+        while active:
+            propagated: dict[Node, tuple[Fraction, set[Node]]] = {}
+            bad_sources: set[Node] = set()
+            for node in program.nodes:
+                if node in active:
+                    _, _, _, _, total_sign = node_signature[node]
+                    factor = Fraction(*node.attrs["coefficient"]) * total_sign
+                    for orig_child in node.inputs:
+                        child_info = propagated.get(orig_child)
+                        if child_info is not None:
+                            factor *= child_info[0]
+                    if factor != 1 and factor != 0:
+                        propagated[node] = (factor, {node})
+                    continue
+                if (
+                    node.op in _LINEAR_VIEWS
+                    and contracts.get(node) is None
+                    and len(node.inputs) == 1
+                    and node.inputs[0] in propagated
+                ):
+                    propagated[node] = propagated[node.inputs[0]]
+                elif node.op == "add" and contracts.get(node) is None:
+                    for orig_child, pair in zip(
+                        node.inputs, node.attrs["coefficients"], strict=True
+                    ):
+                        child_info = propagated.get(orig_child)
+                        if child_info is not None:
+                            combined = Fraction(*pair) * child_info[0]
+                            if not _is_finite_float_fraction(combined):
+                                bad_sources.update(child_info[1])
+                elif node.op == "einsum" and contracts.get(node) is None:
+                    combined = Fraction(*node.attrs["coefficient"])
+                    contributing: set[Node] = set()
+                    for orig_child in node.inputs:
+                        child_info = propagated.get(orig_child)
+                        if child_info is not None:
+                            combined *= child_info[0]
+                            contributing.update(child_info[1])
+                    if contributing and not _is_finite_float_fraction(combined):
+                        bad_sources.update(contributing)
+            if not bad_sources:
+                return active
+            active -= bad_sources
+        return set()
 
     # Decide which nodes belong to a shareable multi-member equivalence class.
     # Two members can share directly if they have the same canonical signed
-    # coefficient, OR if both can lift their nonzero rational coefficients into
-    # add/einsum/linear-view consumers (normalizing the shared core to (1, 1)).
-    # Never degrade a GEMM-packed einsum into a non-packed scalar contraction.
-    def _group_preserves_packed_gemm(group: list[Node]) -> bool:
-        if not any(_is_packed_gemm(member) for member in group):
-            return True
-        sample = group[0]
-        _, new_inputs, new_labels, new_output, _ = node_signature[sample]
-        attrs = (
-            ("coefficient", sample.attrs["coefficient"]),
-            ("labels", new_labels),
-            ("output", new_output),
-        )
-        spec = _infer("einsum", new_inputs, dict(attrs), sample.spec)
-        return _is_packed_gemm(Node("einsum", new_inputs, spec, attrs))
-
-    lift_unit_nodes: set[Node] = set()
+    # coefficient, OR (under explicit algebraic opt-in) if they can safely lift
+    # their nonzero rational coefficients into add/einsum/linear-view consumers.
+    candidate_lift_groups: list[tuple[list[Node], list[Node]]] = []
     canonicalize_nodes: set[Node] = set()
-    for members in key_members.values():
+    for members in form_members.values():
         if len(members) < 2:
             continue
         by_signed_coeff: dict[Fraction, list[Node]] = defaultdict(list)
@@ -613,19 +757,18 @@ def _canonicalize_contractions(program: Program) -> Program:
             _, _, _, _, total_sign = node_signature[member]
             signed_coeff = Fraction(*member.attrs["coefficient"]) * total_sign
             by_signed_coeff[signed_coeff].append(member)
-            if signed_coeff != 0 and can_lift_coefficient(member):
+            if allow_algebraic_rewrites and signed_coeff != 0 and liftable.get(member):
                 liftable_members.append(member)
         for group in by_signed_coeff.values():
-            if len(group) >= 2 and _group_preserves_packed_gemm(group):
+            if len(group) >= 2 and _group_preserves_direct_gemm(group):
                 canonicalize_nodes.update(group)
-        if len(liftable_members) >= 2 and _group_preserves_packed_gemm(
+        if not allow_algebraic_rewrites:
+            continue
+        if len(liftable_members) >= 2 and _group_preserves_direct_gemm(
             liftable_members
         ):
-            canonicalize_nodes.update(liftable_members)
-            lift_unit_nodes.update(liftable_members)
+            candidate_lift_groups.append((liftable_members, liftable_members))
         elif len(liftable_members) == 1:
-            # If one liftable member matches a pinned unit-coefficient peer
-            # (with signed_coeff == 1), lifting lets it reuse that peer!
             unit_peers = [
                 m
                 for m in members
@@ -633,9 +776,18 @@ def _canonicalize_contractions(program: Program) -> Program:
                 and Fraction(*m.attrs["coefficient"]) * node_signature[m][4] == 1
             ]
             combined = [*unit_peers, liftable_members[0]]
-            if unit_peers and _group_preserves_packed_gemm(combined):
-                canonicalize_nodes.update(combined)
-                lift_unit_nodes.add(liftable_members[0])
+            if unit_peers and _group_preserves_direct_gemm(combined):
+                candidate_lift_groups.append((combined, [liftable_members[0]]))
+
+    proposed_lifts: set[Node] = set()
+    for _, lifted in candidate_lift_groups:
+        proposed_lifts.update(lifted)
+    safe_lifts = _validate_lifted_coefficients(proposed_lifts)
+    lift_unit_nodes: set[Node] = set()
+    for group, lifted in candidate_lift_groups:
+        if all(node in safe_lifts for node in lifted):
+            canonicalize_nodes.update(group)
+            lift_unit_nodes.update(lifted)
 
     if not canonicalize_nodes:
         return program
@@ -684,7 +836,12 @@ def _canonicalize_contractions(program: Program) -> Program:
                     effective_coeff *= factor
             if node in canonicalize_nodes:
                 _, new_inputs, new_labels, new_output, total_sign = (
-                    _canonical_einsum_signature(updated, hashes, contracts)
+                    _canonical_einsum_signature(
+                        updated,
+                        hashes,
+                        contracts,
+                        allow_symmetry_rewrites=allow_algebraic_rewrites,
+                    )
                 )
                 signed_coeff = effective_coeff * total_sign
                 if node in lift_unit_nodes and signed_coeff != 1 and signed_coeff != 0:
@@ -1045,6 +1202,8 @@ def _pruning_diagnostics(
 
 def _optimizer(
     diagnostics: list[ValueNumberingDiagnostics] | None = None,
+    *,
+    allow_algebraic_contraction_rewrites: bool = False,
 ) -> PassManager[Program]:
     return PassManager(
         name="tensor.optimize",
@@ -1066,8 +1225,11 @@ def _optimizer(
             ),
             PassStage(
                 "contraction_canonicalization",
-                1,
-                _pass("contraction_canonicalization"),
+                2 if allow_algebraic_contraction_rewrites else 1,
+                lambda program: _canonicalize_contractions(
+                    program,
+                    allow_algebraic_rewrites=allow_algebraic_contraction_rewrites,
+                ),
                 invalidates=("liveness",),
             ),
             PassStage(
@@ -1105,6 +1267,7 @@ def optimize(
     *,
     requested_outputs: typing.Any = None,
     reassociate_contractions: bool = False,
+    allow_algebraic_contraction_rewrites: bool | None = None,
     disabled_passes: typing.Any = (),
     stop_after: str | None = None,
 ) -> Program:
@@ -1117,9 +1280,24 @@ def optimize(
     """
     if type(reassociate_contractions) is not bool:
         raise TypeError("reassociate_contractions must be a Boolean")
+    if (
+        allow_algebraic_contraction_rewrites is not None
+        and type(allow_algebraic_contraction_rewrites) is not bool
+    ):
+        raise TypeError(
+            "allow_algebraic_contraction_rewrites must be a Boolean or None"
+        )
+    allow_algebraic = (
+        reassociate_contractions
+        if allow_algebraic_contraction_rewrites is None
+        else allow_algebraic_contraction_rewrites
+    )
     requested = _project_requested_outputs(program, requested_outputs)
     value_numbering_diagnostics: list[ValueNumberingDiagnostics] = []
-    run = _optimizer(value_numbering_diagnostics).run(
+    run = _optimizer(
+        value_numbering_diagnostics,
+        allow_algebraic_contraction_rewrites=allow_algebraic,
+    ).run(
         requested,
         disabled=disabled_passes,
         stop_after=stop_after,
@@ -1138,14 +1316,17 @@ def optimize(
     result = reassociated
     # Contraction reassociation creates binary sub-contractions that frequently
     # recur across multi-root graphs (e.g., CC residuals and Lambda VJPs). Run
-    # exact value numbering + dead-node pruning on the reassociated graph so
-    # duplicate binary intermediates are shared without altering reduction order.
+    # algebraic contraction canonicalization + exact value numbering + dead-node
+    # pruning on the reassociated graph so duplicate binary intermediates share.
     if (
         reassociate_contractions
         and not diagnostic_bisection
         and reassociated.logical_hash != baseline.logical_hash
     ):
-        result = _canonicalize_contractions(reassociated)
+        if "contraction_canonicalization" not in run.disabled:
+            result = _canonicalize_contractions(
+                reassociated, allow_algebraic_rewrites=allow_algebraic
+            )
         result, post_reassociation_stats = _value_number(result)
         value_numbering_diagnostics.append(post_reassociation_stats)
         result = rewrite(result, "dead_nodes")

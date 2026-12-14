@@ -76,7 +76,14 @@ def test_symmetry_identity_transpose_eliminated_and_antisymmetric_preserved() ->
             "anti_t": transpose(anti_mat, (1, 0)),
         }
     )
-    rewritten = rewrite(prog, "contraction_canonicalization")
+    # Default exact pipeline must NOT rewrite based on tolerance-checked symmetry.
+    exact_default = optimize(prog)
+    assert exact_default.outputs["sym_t"].op == "transpose"
+    assert exact_default.outputs["anti_t"].op == "transpose"
+
+    # Explicit algebraic opt-in eliminates symmetry-identity transposes while
+    # preserving antisymmetric transposes.
+    rewritten = optimize(prog, allow_algebraic_contraction_rewrites=True)
     assert rewritten.outputs["sym_t"] is sym_mat
     assert rewritten.outputs["anti_t"].op == "transpose"
 
@@ -85,6 +92,15 @@ def test_symmetry_identity_transpose_eliminated_and_antisymmetric_preserved() ->
     got = execute(rewritten, feeds).outputs
     np.testing.assert_allclose(got["sym_t"], ref["sym_t"], atol=1e-14, rtol=0.0)
     np.testing.assert_allclose(got["anti_t"], ref["anti_t"], atol=1e-14, rtol=0.0)
+
+    # Tolerance-checked asymmetric input (within interpreter 1e-11 gate) remains
+    # bit-exact under the default exact pipeline.
+    slightly_asym = np.zeros((3, 3), dtype=np.float64)
+    slightly_asym[0, 1] = 5e-12
+    asym_feeds = {"s": slightly_asym, "a": np.zeros((3, 3), dtype=np.float64)}
+    ref_asym = execute(prog, asym_feeds).outputs
+    got_exact = execute(exact_default, asym_feeds).outputs
+    np.testing.assert_array_equal(got_exact["sym_t"], ref_asym["sym_t"])
 
 
 def test_symmetry_commutativity_and_scale_lifting_merge_duplicate_contractions() -> (
@@ -110,7 +126,10 @@ def test_symmetry_commutativity_and_scale_lifting_merge_duplicate_contractions()
     out_anti = add(e3, e4, coefficients=(1, 1))
     prog = Program({"sym": out_sym, "anti": out_anti})
 
-    optimized = optimize(prog)
+    # Default exact pipeline keeps symmetry/scale-lifted contractions distinct.
+    assert _count_op(optimize(prog), "einsum") == 4
+
+    optimized = optimize(prog, reassociate_contractions=True)
     assert _count_op(prog, "einsum") == 4
     assert _count_op(optimized, "einsum") == 2
 
@@ -262,3 +281,98 @@ def test_contraction_canonicalization_preserves_packed_gemm_layout() -> None:
     got = execute(optimized, feeds).outputs
     for key in ref:
         np.testing.assert_allclose(got[key], ref[key], atol=1e-12, rtol=1e-11)
+
+
+def test_default_pipeline_does_not_reassociate_rational_coefficients() -> None:
+    """Scale lifting is gated behind reassociation opt-in so default optimize stays bit-exact."""
+    s = IndexSpace("s", "occupied", 1)
+    i = Index("i", s)
+    a = input_tensor("a", TensorSpec((i,), role="input"))
+    b = input_tensor("b", TensorSpec((i,), role="input"))
+    e1 = einsum("i,i->i", a, b, coefficient=Fraction(1, 10))
+    e2 = einsum("i,i->i", a, b, coefficient=Fraction(3, 10))
+    diff = add(e1, e2, coefficients=(Fraction(3, 1), Fraction(-1, 1)))
+    scaled = add(diff, coefficients=(Fraction(1 << 54, 1),))
+    prog = Program({"out": scaled})
+
+    feeds = {"a": np.array([1.0]), "b": np.array([1.0])}
+    ref = execute(prog, feeds).outputs["out"]
+    opt_exact = optimize(prog)
+    assert _count_op(opt_exact, "einsum") == 2
+    np.testing.assert_array_equal(execute(opt_exact, feeds).outputs["out"], ref)
+
+    opt_reassoc = optimize(prog, reassociate_contractions=True)
+    assert _count_op(opt_reassoc, "einsum") == 1
+
+
+def test_scale_lifting_skips_overflowing_consumer_coefficients() -> None:
+    """Keep separate producer scales when combined consumer coefficient overflows float64."""
+    s = IndexSpace("s", "occupied", 1)
+    i = Index("i", s)
+    a = input_tensor("a", TensorSpec((i,), role="input"))
+    b = input_tensor("b", TensorSpec((i,), role="input"))
+    e1 = einsum("i,i->i", a, b, coefficient=Fraction(10**200, 1))
+    e2 = einsum("i,i->i", a, b, coefficient=Fraction(1, 1))
+    out = add(e1, e2, coefficients=(Fraction(10**200, 1), Fraction(1, 1)))
+    prog = Program({"out": out})
+
+    opt = optimize(prog, reassociate_contractions=True)
+    assert _count_op(opt, "einsum") == 2
+    feeds = {"a": np.array([1e-100]), "b": np.array([1e-100])}
+    ref = execute(prog, feeds).outputs["out"]
+    got = execute(opt, feeds).outputs["out"]
+    assert np.isfinite(got).all()
+    np.testing.assert_allclose(got, ref, rtol=1e-12, atol=0.0)
+
+
+def test_deep_view_chain_liftability_does_not_hit_recursion_limit() -> None:
+    """Iterative liftability handles >1000 alternating view nodes without RecursionError."""
+    from generativeqc_compiler.tensor.ir import gather
+
+    o = IndexSpace("o", "occupied", 2)
+    i, j = Index("i", o), Index("j", o)
+    a = input_tensor("a", TensorSpec((i, j), role="input"))
+    b = input_tensor("b", TensorSpec((i, j), role="input"))
+    e1 = einsum("ij,jk->ik", a, b, coefficient=Fraction(2, 1))
+    e2 = einsum("ij,jk->ik", a, b, coefficient=Fraction(3, 1))
+    cur = e1
+    for _ in range(550):
+        cur = transpose(cur, (1, 0))
+        cur = gather(cur, 0, (1, 0))
+    # Outer-product contraction avoids domain conflicts with gather selections while
+    # still exercising the 1,100-deep view chain above e1.
+    prog = Program({"out": einsum("ij,kl->ijkl", cur, e2)})
+    opt = optimize(prog, reassociate_contractions=True)
+    assert _count_op(opt, "einsum") == 2
+
+
+def test_multi_use_transpose_folding_preserves_direct_swap_gemm_layout() -> None:
+    """Do not fold a packing transpose that enables direct-swap CUDA GEMM."""
+    from types import SimpleNamespace
+
+    from generativeqc_compiler.tensor.cuda_gemm import direct_gemm_kind, gemm_contract
+
+    o = IndexSpace("o", "occupied", 2)
+    v = IndexSpace("v", "virtual", 3)
+    i, j, k, m = Index("i", o), Index("j", o), Index("k", v), Index("m", v)
+    src = input_tensor("src", TensorSpec((i, k, m), role="input"))
+    b1 = input_tensor("b1", TensorSpec((k, j), role="input"))
+    b2 = input_tensor("b2", TensorSpec((k, j), role="input"))
+    packed = transpose(src, (0, 2, 1))  # (i, m, k)
+    g1 = einsum("imk,kj->jim", packed, b1)
+    g2 = einsum("imk,kj->jim", packed, b2)
+    prog = Program({"g1": g1, "g2": g2})
+
+    def _is_direct(node: object) -> bool:
+        g = gemm_contract(node)
+        assert g is not None
+        layouts = tuple(
+            SimpleNamespace(order=tuple(range(len(lbl))))
+            for lbl in (g.a_labels, g.b_labels, g.output_labels)
+        )
+        return direct_gemm_kind(g, layouts) is not None
+
+    assert all(_is_direct(n) for n in prog.live_nodes if n.op == "einsum")
+    opt = optimize(prog)
+    assert _count_op(opt, "transpose") == 1
+    assert all(_is_direct(n) for n in opt.live_nodes if n.op == "einsum")

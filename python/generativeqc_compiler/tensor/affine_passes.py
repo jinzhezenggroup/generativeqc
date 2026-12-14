@@ -117,6 +117,7 @@ class AffineTargetConfig:
     max_registers_per_thread: int = 64
     cooperative_threads: int = 128
     cuda_arch: str | None = None
+    cuda_target: CudaTargetInfo | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -140,6 +141,10 @@ class AffineTargetConfig:
             raise ValueError(
                 "max_registers_per_thread must exceed base_registers_per_thread"
             )
+        if self.cuda_target is not None and not isinstance(
+            self.cuda_target, CudaTargetInfo
+        ):
+            raise TypeError("cuda_target must be a CudaTargetInfo instance or None")
         if self.cuda_arch is not None:
             # Validate target architecture eagerly through the shared table.
             cuda_target_info(self.cuda_arch)
@@ -149,16 +154,25 @@ class AffineTargetConfig:
         cls, target: str | CudaTargetInfo, **overrides: Any
     ) -> AffineTargetConfig:
         """Build a target-calibrated affine config from shared CudaTargetInfo limits."""
+        explicit_target = target if isinstance(target, CudaTargetInfo) else None
         info = (
-            target if isinstance(target, CudaTargetInfo) else cuda_target_info(target)
+            explicit_target if explicit_target is not None else cuda_target_info(target)
         )
         defaults: dict[str, Any] = {
             "max_shared_bytes": min(48 * 1024, info.shared_memory_per_block_optin),
             "max_registers_per_thread": min(64, info.maximum_registers_per_thread),
             "cuda_arch": info.architecture,
+            # Retain caller-supplied CudaTargetInfo limits rather than resetting
+            # custom register/SMEM bounds to catalog defaults.
+            "cuda_target": explicit_target,
         }
         defaults.update(overrides)
         return cls(**defaults)
+
+    @property
+    def epilogue_threads(self) -> int:
+        """Actual launch block size for non-cooperative add-root epilogue kernels."""
+        return 128
 
     @property
     def matrix_tile_shared_bytes(self) -> int:
@@ -220,6 +234,8 @@ class AffineTargetConfig:
         }
         if self.cuda_arch is not None:
             payload["cuda_arch"] = self.cuda_arch
+        if self.cuda_target is not None:
+            payload["cuda_target_limits"] = self.cuda_target.to_payload()
         return payload
 
 
@@ -1025,11 +1041,18 @@ def _pass_register_and_tile_split_plan(
         return state
     policy = state.policy
     target = policy.target
-    cuda_info = cuda_target_info(target.cuda_arch or "sm_80")
+    cuda_info = (
+        target.cuda_target
+        if target.cuda_target is not None
+        else cuda_target_info(target.cuda_arch or "sm_80")
+    )
+    epilogue_block_threads = target.epilogue_threads
     acc_limit = target.effective_accumulator_limit
     # Clamp accumulator limit against target SM register residency via the
-    # shared StaticCudaCost model so large custom register budgets never admit
-    # a zero-residency launch shape.
+    # shared StaticCudaCost model using the actual add-root epilogue block
+    # size (128 threads; cooperative_threads applies only to cooperative
+    # reduction kernels) so large custom register budgets never admit a
+    # zero-residency launch shape.
     while acc_limit > 1:
         est_regs = (
             target.base_registers_per_thread
@@ -1038,7 +1061,7 @@ def _pass_register_and_tile_split_plan(
         cost = static_cuda_cost(
             GpuProfitability(estimated_registers_per_thread=est_regs),
             cuda_info,
-            target.cooperative_threads,
+            epilogue_block_threads,
         )
         if cost.resident_blocks_per_sm_upper_bound > 0:
             break
@@ -1075,7 +1098,7 @@ def _pass_register_and_tile_split_plan(
             split_cost = static_cuda_cost(
                 GpuProfitability(estimated_registers_per_thread=estimated_regs),
                 cuda_info,
-                target.cooperative_threads,
+                epilogue_block_threads,
             )
             epilogue_splits[node] = EpilogueSplitSpec(
                 accumulator_limit=acc_limit,

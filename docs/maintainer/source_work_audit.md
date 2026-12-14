@@ -127,9 +127,10 @@ new fragile C++ regex heuristics. New algebraic, storage, and GPU resource
 diagnostics belong directly on compiler IRs and compiled PTXAS/runtime counters:
 
 - **TensorIR exact algebraic & complexity metrics:** run
-  `python3 tools/audit_native_complexity.py --include-tensor-ir --summary-only`
-  for compiler-verified contraction counts, `contraction_canonicalization`
-  reductions, and symbolic work/storage degrees.
+  `python3 tools/audit_native_complexity.py --include-tensor-ir --format json`
+  for compiler-verified per-program contraction counts,
+  `contraction_canonicalization` reductions, and symbolic work/storage degrees
+  (or pass `--summary-only` for the one-line aggregate totals).
 - **ProgramIR effect-aware cleanup:** `cleanup_program_ir` (GVN + DCE) runs
   explicitly on declared provider effect maps (`FIXED_DENSITY_XC_EFFECTS`,
   `NATIVE_KS_XC_EFFECTS`).
