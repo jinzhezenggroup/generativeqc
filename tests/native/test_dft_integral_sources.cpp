@@ -424,15 +424,20 @@ void test_prepared_cpu_pbe_batch_forces(generativeqc_density_fitting_mode fittin
   generativeqc_batch_destroy(batch);
 
   // The CPU batch returns per-item refusals, even when no force slot qualifies.
+  // Arbitrary full-range scaled PBE hybrids are now force-eligible on CPU; use
+  // an unqualified long-range hybrid (omega > 0) as the energy-only negative control.
   method.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
   method.method = unrestricted ? GENERATIVEQC_METHOD_PBE_UKS : GENERATIVEQC_METHOD_PBE_RKS;
   auto unqualified = *Environment::pbe0_options(unrestricted);
   const std::array<generativeqc_ks_semilocal_component, 2> components{
       {{"GGA_C_PBE", 1.0}, {"GGA_X_PBE", 0.63}}};
-  const generativeqc_ks_exchange_term exchange{GENERATIVEQC_KS_EXCHANGE_FULL_RANGE, 0.37, 0.0,
-                                               unrestricted ? -0.37 : -0.185};
+  const std::array<generativeqc_ks_exchange_term, 2> exchange{{
+      {GENERATIVEQC_KS_EXCHANGE_SHORT_RANGE, 0.10, 0.4, unrestricted ? -0.10 : -0.05},
+      {GENERATIVEQC_KS_EXCHANGE_LONG_RANGE, 0.37, 0.4, unrestricted ? -0.37 : -0.185},
+  }};
   unqualified.semilocal_components = components.data();
-  unqualified.exchange_terms = &exchange;
+  unqualified.exchange_terms = exchange.data();
+  unqualified.exchange_term_count = exchange.size();
   method.ks_options = &unqualified;
   batch = nullptr;
   require(generativeqc_batch_prepare(baseline.context, systems, 2, &method, 0, &batch) ==
@@ -445,7 +450,7 @@ void test_prepared_cpu_pbe_batch_forces(generativeqc_density_fitting_mode fittin
                     GENERATIVEQC_STATUS_SUCCESS &&
                 (prepared_properties & GENERATIVEQC_PROPERTY_ENERGY) &&
                 !(prepared_properties & GENERATIVEQC_PROPERTY_FORCES),
-            "unqualified scaled PBE graph did not report energy-only capability");
+            "unqualified range-separated PBE graph did not report energy-only capability");
   }
   first.fill(1111.);
   second.fill(2222.);

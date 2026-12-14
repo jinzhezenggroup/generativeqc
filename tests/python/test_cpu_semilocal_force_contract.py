@@ -960,7 +960,7 @@ def test_d3_composition_reuses_electronic_force_and_adds_gradient_once(
 
 
 @pytest.mark.parametrize("spin", ["unpolarized", "polarized"])
-def test_ecp_dispersion_force_gate_preserves_d3_and_rejects_d4(
+def test_ecp_dispersion_force_gate_admits_both_d3_and_d4(
     fake_native: typing.Any, spin: str
 ) -> None:
     basis = _synthetic_ecp_basis()
@@ -975,12 +975,12 @@ def test_ecp_dispersion_force_gate_preserves_d3_and_rejects_d4(
         basis=basis,
         ks_options=KsOptions(grid=GridSpec()),
     )
-    assert d4.capabilities.supported_properties == ENERGY
+    assert d4.capabilities.supported_properties == FORCES
     if spin == "unpolarized":
         intrinsic = Calculator(
             method="pbe-d4-rks", basis=basis, ks_options=KsOptions(grid=GridSpec())
         )
-        assert intrinsic.capabilities.supported_properties == ENERGY
+        assert intrinsic.capabilities.supported_properties == FORCES
 
 
 @pytest.mark.parametrize("mode", ["named", "explicit", "resolved"])

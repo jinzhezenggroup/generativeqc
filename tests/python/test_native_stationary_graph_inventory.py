@@ -268,17 +268,19 @@ int main() {
         native_cuda_stationary_binding(plan, options, grid, true, 2, 96, 12) != expected) return 3;
     if (native_cuda_stationary_binding(plan, options, grid, true, 2, 768, 96) != expected) return 14;
     if (native_cuda_stationary_binding(plan, options, grid, true, 2, 384, 48) != expected) return 15;
-    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12)) return 26;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12) != expected) return 26;
     if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kSphericalBasis) != expected) return 28;
-    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kCartesianBasis)) return 29;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kCartesianBasis) != expected) return 29;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 4, 96, 12, false, core::kSphericalBasis)) return 40;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 4, 96, 12, false, core::kCartesianBasis)) return 41;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CUDA;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::DensityFitted;
     if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12) != expected) return 27;
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::Exact;
-    // Automatic Libxc programs share the qualified Direct (all-electron l<=2
-    // plus spherical l=3; scalar ECP l<=2) and explicit CUDA DF (l<=3) owners
-    // while rejecting non-spherical l=3 Direct and l>3 bases.
+    // Automatic Libxc programs share the qualified Direct (all-electron l<=3
+    // Cartesian or spherical; scalar ECP l<=2) and explicit CUDA DF (l<=3)
+    // owners while rejecting scalar-ECP l=3 Direct and l>3 bases.
     plan.automatic_program = true;
     options.xc_execution_schedule = scf::ScfOptions::XcExecutionSchedule::DeviceFused;
     if (select() != expected) return 30;
@@ -293,8 +295,10 @@ int main() {
     options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
     provider.spec.coulomb.approximation = provider.spec.exchange.approximation = scf::FockApproximation::Exact;
     if (native_cuda_stationary_binding(plan, options, grid, true, 2, 96, 12) != expected) return 33;
-    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12)) return 37;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12) != expected) return 37;
     if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kSphericalBasis) != expected) return 38;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 3, 96, 12, false, core::kCartesianBasis) != expected) return 42;
+    if (native_cuda_stationary_binding(plan, options, grid, true, 4, 96, 12, false, core::kSphericalBasis)) return 43;
     if (select() != expected) return 34;
     plan.automatic_program = false;
     const auto mixed = dft::cuda_stationary_capacity(*selected, 2, 2, 2, 4, 2, true);
@@ -362,8 +366,9 @@ int main() {
   const auto* expected = &dft::native_stationary_profile_m06_2x_rks();
   if (select(24, 3, 2) != expected || select(96, 12, 2) != expected) return 18;
   if (select(23, 3, 1) != expected || select(97, 12, 1) != expected || select(24, 1, 1) != expected ||
-      select(96, 33, 1) != expected || select(96, 12, 3)) return 19;
+      select(96, 33, 1) != expected || select(96, 12, 3) != expected || select(96, 12, 4)) return 19;
   if (native_cuda_stationary_binding(split, options, grid, true, 3, 96, 12, false, core::kSphericalBasis) != expected) return 53;
+  if (native_cuda_stationary_binding(split, options, grid, true, 3, 96, 12, false, core::kCartesianBasis) != expected) return 55;
   if (native_cuda_stationary_binding(split, options, grid, false, 2, 96, 12) != expected) return 54;
   split.spin_channels = 2;
   provider.spec.spin = scf::FockSpin::Unrestricted;
@@ -419,11 +424,11 @@ int main() {
     };
     const auto* exact = spin == 1 ? &dft::native_stationary_profile_wb97mv_rks()
                                   : &dft::native_stationary_profile_wb97mv_uks();
-    if (choose(wb97mv, strict_fp64) != exact || choose(wb97mv, strict_fp64, true, 2) != exact)
+    if (choose(wb97mv, strict_fp64) != exact || choose(wb97mv, strict_fp64, true, 2) != exact ||
+        choose(wb97mv, strict_fp64, true, 3, core::kCartesianBasis) != exact ||
+        choose(wb97mv, strict_fp64, true, 3, std::nullopt) != exact)
       return 30;
-    if (choose(wb97mv, strict_fp64, true, 4) || choose(wb97mv, strict_fp64, false) ||
-        choose(wb97mv, strict_fp64, true, 3, core::kCartesianBasis) ||
-        choose(wb97mv, strict_fp64, true, 3, std::nullopt)) return 31;
+    if (choose(wb97mv, strict_fp64, true, 4) || choose(wb97mv, strict_fp64, false)) return 31;
     auto auto_fp64 = strict_fp64;
     auto_fp64.precision_mode = GENERATIVEQC_PRECISION_AUTO;
     if (choose(wb97mv, auto_fp64) != exact) return 32;
@@ -438,10 +443,9 @@ int main() {
     if (choose(different_model, strict_fp64)) return 35;
   }
 
-  // Compiled user expressions admit Direct Cartesian through d, Direct
-  // spherical through f, and CUDA DF-J Cartesian/spherical through f for both
-  // spins, while keeping ECP, non-FP64, Cartesian Direct f, and named
-  // automatic programs fail-closed.
+  // Compiled user expressions admit Direct and CUDA DF-J Cartesian/spherical
+  // through f for both spins, while keeping ECP, non-FP64, l>3, and named
+  // automatic programs excluded.
   for (const unsigned spin : {1U, 2U}) {
     NativeKsExecutionPlan user_plan;
     user_plan.spin_channels = spin;
@@ -476,7 +480,7 @@ int main() {
                                             angular, 24, 2, false, rep);
     };
     if (select_user(true, 2, core::kCartesianBasis) != user_binding.get()) return 40;
-    if (select_user(true, 3, core::kCartesianBasis)) return 41;
+    if (select_user(true, 3, core::kCartesianBasis) != user_binding.get()) return 41;
     if (select_user(true, 2, core::kSphericalBasis) != user_binding.get()) return 42;
     if (select_user(true, 3, core::kSphericalBasis) != user_binding.get()) return 43;
     if (select_user(true, 4, core::kSphericalBasis)) return 44;
