@@ -407,7 +407,7 @@ class LimitedWriter:
         self.handle.flush()
 
 
-def bounded_wheel_files(
+def bounded_snapshot_files(
     files: list[tuple[Path, str]],
 ) -> list[tuple[Path, str]]:
     """Choose a recent optional subset, without modifying the primary cache.
@@ -429,7 +429,7 @@ def bounded_wheel_files(
             selected.append((path, relative))
             payload_bytes = proposed
     if not selected:
-        raise ValueError("no wheel compiler data fits encoded snapshot budget")
+        raise ValueError(f"no {LABEL} compiler data fits encoded snapshot budget")
     return selected
 
 
@@ -483,12 +483,12 @@ def package() -> None:
                 raise ValueError(f"{LABEL} snapshot exceeds decoded size/file cap")
     if not files:
         raise ValueError(f"no {LABEL} compiler data to publish")
-    if PROFILE == "wheel":
+    if PROFILE in {"cpu", "wheel"}:
         original_count, original_bytes = len(files), decoded
-        files = bounded_wheel_files(files)
+        files = bounded_snapshot_files(files)
         decoded = sum(path.stat().st_size for path, _ in files)
         print(
-            f"wheel snapshot selection: {len(files)}/{original_count} files, "
+            f"{PROFILE} snapshot selection: {len(files)}/{original_count} files, "
             f"{decoded}/{original_bytes} cache bytes; primary cache unchanged"
         )
     stage = Path(

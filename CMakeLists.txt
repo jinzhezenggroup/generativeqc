@@ -305,7 +305,7 @@ if(GENERATIVEQC_ENABLE_CUDA)
       set(_generativeqc_aot_compile_pool generativeqc_aot_compile)
     endif()
     if(_generativeqc_cuda_job_pools)
-      set_property(GLOBAL PROPERTY JOB_POOLS ${_generativeqc_cuda_job_pools})
+      set_property(GLOBAL APPEND PROPERTY JOB_POOLS ${_generativeqc_cuda_job_pools})
     endif()
     # XsyevBatched is the capture-safe production eigensolver for realistic
     # AO buckets and is available in the supported CUDA 12.9 toolkit. Native
