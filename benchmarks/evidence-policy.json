@@ -1,5 +1,5 @@
 {
-  "benchmark_results_max_bytes": 31167881,
+  "benchmark_results_max_bytes": 30171353,
   "change_review_max_bytes": 2097152,
   "exceptions": {
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-cbs-smoke.log.gz": {

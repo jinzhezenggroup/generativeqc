@@ -1,0 +1,7 @@
+{
+  "decoded_bytes": 29184,
+  "decoded_sha256": "3a05a90b9efa9108b356dcbc6e7b192696f0403a60d8ccea8f834e80ae6945d4",
+  "payload": "snapshot.manifest.json.xz",
+  "payload_sha256": "9809fce71468b9a73d13b38f9706e49f35596b1866f5e3325efbaba46da1a010",
+  "schema": "generativeqc.compressed-manifest.v1"
+}
