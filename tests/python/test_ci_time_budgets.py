@@ -441,7 +441,7 @@ def test_python_ci_shards_the_known_long_tail_without_invalidating_ccache() -> N
     assert 'GENERATIVEQC_ENABLE_CUDA: "OFF"' in producer
     assert 'cache-suffix: "python-cpu-v1"' in section
     assert "prune-cache: true" in section
-    assert 'if not item.lstrip().startswith("nvidia-")' in section
+    assert 'resolve_wheel_metadata(cuda=False)["dependencies"]' in section
     assert ".venv-gfn2-build" not in section
     for path_name in (
         "test_cc_complete_gradient.py",
