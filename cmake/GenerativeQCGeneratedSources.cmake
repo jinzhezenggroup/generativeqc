@@ -1109,14 +1109,28 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/uccsd_f12_residual.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/uccsd_layout.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/f12_focal_extrapolation.py")
+  set(GENERATIVEQC_F12_CPU_AOT_SHARDS
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cpu_part0.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cpu_part1.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cpu_part2.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cpu_part3.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_rccsd_core_cpu_part0.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_rccsd_core_cpu_part1.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_rccsd_core_cpu_part2.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cpu_part0.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cpu_part1.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_same_spin_cpu_part0.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_same_spin_cpu_part1.cpp"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_opp_spin_cpu_part0.cpp")
   generativeqc_register_generated_sources(
     NAME generativeqc_f12_cpu_aot_codegen
     TARGET ${target}
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_f12_aot.py"
-    OUTPUTS ${GENERATIVEQC_F12_CPU_AOT_HEADERS}
+    OUTPUTS ${GENERATIVEQC_F12_CPU_AOT_HEADERS} ${GENERATIVEQC_F12_CPU_AOT_SHARDS}
     DEPENDS ${GENERATIVEQC_F12_AOT_GENERATOR_INPUTS}
-    ARGS --output-dir "${GENERATIVEQC_F12_GENERATED_DIRECTORY}" --backend cpu
-    COMMENT "Generating dynamic-shape F12 CPU/BLAS AOT headers")
+    ARGS --output-dir "${GENERATIVEQC_F12_GENERATED_DIRECTORY}" --backend cpu --sharded
+    COMMENT "Generating dynamic-shape F12 CPU/BLAS AOT headers and shards")
+  target_sources(${target} PRIVATE ${GENERATIVEQC_F12_CPU_AOT_SHARDS})
 endmacro()
 
 macro(generativeqc_register_cuda_generated_sources target)
@@ -1941,9 +1955,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     OUTPUTS
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda.hpp"
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda.cuh"
-      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda.cu"
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda_part0.cu"
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda_part1.cu"
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda_part2.cu"
     DEPENDS ${GENERATIVEQC_RCCSD_GENERATOR_INPUTS}
-    ARGS ${_generativeqc_native_arena_args} --output-dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    ARGS ${_generativeqc_native_arena_args} --cuda-shards --output-dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
   set(GENERATIVEQC_MP2_GENERATED_DIRECTORY
       "${CMAKE_CURRENT_BINARY_DIR}/generated/mp2")
@@ -2011,14 +2027,29 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_spatial_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_local_triples_cuda.cuh"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_uhf_pno_cuda.cuh")
+  set(GENERATIVEQC_F12_CUDA_AOT_SHARDS
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cuda_part0.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cuda_part1.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cuda_part2.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cuda_part3.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cuda_part4.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_rccsd_core_cuda_part0.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_rccsd_core_cuda_part1.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_rccsd_core_cuda_part2.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cuda_part0.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_molecular_pair_cuda_part1.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_same_spin_cuda_part0.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_same_spin_cuda_part1.cu"
+      "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_mp2_opp_spin_cuda_part0.cu")
   generativeqc_register_generated_sources(
     NAME generativeqc_f12_cuda_aot_codegen
     TARGET ${target}
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_f12_aot.py"
-    OUTPUTS ${GENERATIVEQC_F12_CUDA_AOT_HEADERS}
+    OUTPUTS ${GENERATIVEQC_F12_CUDA_AOT_HEADERS} ${GENERATIVEQC_F12_CUDA_AOT_SHARDS}
     DEPENDS ${GENERATIVEQC_F12_AOT_GENERATOR_INPUTS}
-    ARGS --output-dir "${GENERATIVEQC_F12_GENERATED_DIRECTORY}" --backend cuda
-    COMMENT "Generating dynamic-shape F12 CUDA/cuBLAS AOT headers")
+    ARGS --output-dir "${GENERATIVEQC_F12_GENERATED_DIRECTORY}" --backend cuda --sharded
+    COMMENT "Generating dynamic-shape F12 CUDA/cuBLAS AOT headers and shards")
+  target_sources(${target} PRIVATE ${GENERATIVEQC_F12_CUDA_AOT_SHARDS})
 endmacro()
 
 macro(generativeqc_add_codegen_pilot)

@@ -641,19 +641,240 @@ def cuda_source() -> str:
     return "\n".join([*lines, "}", ""])
 
 
+def cuda_source_shards() -> tuple[str, str, str]:
+    """Emit DF Lambda CUDA kernels partitioned into 3 disjoint parallel TUs.
+
+    - Part 0: retained response programs (`CudaState&`)
+    - Part 1: staged primal/adjoint programs, core reuse phases, and staged
+      accumulations (`StagedCudaState&`)
+    - Part 2: audit programs, mixed-precision auxiliary warmup, and audit/primal
+      accumulations
+    """
+    preamble = [
+        "#include <algorithm>",
+        '#include "generated_df_lambda_cuda.cuh"',
+        "namespace generativeqc::cc::generated::dflambda {",
+    ]
+
+    # Shard 0: retained response programs.
+    pool0 = CudaKernelPool("df_lambda_p0")
+    lines0 = list(preamble)
+    for name, program in retained_response_programs(*REPRESENTATIVE).items():
+        inputs = {
+            n.attrs["name"]: "s." + n.attrs["name"]
+            for n in program.live_nodes
+            if n.op == "input"
+        }
+        lines0 += [
+            _cuda_program(
+                program,
+                name,
+                output_type(name),
+                input_overrides=inputs,
+                reset_error=False,
+                kernel_pool=pool0,
+            ),
+            f"{output_type(name)} run_{name}_cuda(CudaState& state) {{ return run_{name}(state); }}",
+        ]
+    shard0 = "\n".join([*lines0, "}", ""])
+
+    # Shard 1: staged programs + core reuse + staged contractions & accumulations.
+    pool1 = CudaKernelPool("df_lambda_p1")
+    lines1 = list(preamble)
+    for name, program in staged_programs().items():
+        inputs = {
+            n.attrs["name"]: "s."
+            + {
+                "bar_df_virtual_singles": "bar_singles_residual",
+                "bar_df_virtual_doubles": "bar_doubles_residual",
+            }.get(n.attrs["name"], n.attrs["name"])
+            for n in program.live_nodes
+            if n.op == "input"
+        }
+        kind = staged_type(name)
+        lines1.append(
+            _cuda_program(
+                program,
+                name + "_scalar",
+                kind,
+                input_overrides=inputs,
+                state_type="StagedCudaState",
+                output_fields=tuple(program.outputs),
+                reset_error=False,
+                kernel_pool=pool1,
+            )
+        )
+        lines1 += [
+            _cuda_program(
+                matrix_programs()[name],
+                name + "_matrix",
+                kind,
+                input_overrides=inputs,
+                state_type="StagedCudaState",
+                output_fields=tuple(program.outputs),
+                reset_error=False,
+                prepared_contractions=f"s.{name}_contractions",
+                batch_dim=True,
+                arena_field=None,
+                kernel_pool=pool1 if name != "staged_core" else None,
+            ),
+            (
+                f"{kind} run_{name}_cuda(StagedCudaState& state) {{ return "
+                f"state.{name}_contractions ? run_{name}_matrix(state) : run_{name}_scalar(state); }}"
+            ),
+        ]
+    program = matrix_programs()["staged_core"]
+    for phase in ("prepare", "dynamic"):
+        kind = "void" if phase == "prepare" else staged_type("staged_core")
+        prefix = "staged_core_reuse_" + phase
+        lines1 += [
+            _cuda_program(
+                program,
+                prefix,
+                kind,
+                input_overrides={
+                    node.attrs["name"]: "s." + node.attrs["name"]
+                    for node in program.live_nodes
+                    if node.op == "input"
+                },
+                state_type="StagedCudaState",
+                output_fields=tuple(program.outputs),
+                reset_error=False,
+                prepared_contractions=f"s.core_reuse_{phase}_contractions",
+                arena_field="response_arena",
+                batch_dim=True,
+                kernel_prefix="staged_core_matrix",
+                emit_kernels=False,
+                reuse_plan=core_reuse_plan(),
+                reuse_phase=phase,
+                reuse_storage_nodes=core_reuse_frontier(),
+                retained_arena_field="core_reuse_arena",
+            ),
+            f"{kind} run_{prefix}_cuda(StagedCudaState& state) {{ "
+            + ("" if phase == "prepare" else "return ")
+            + f"run_{prefix}(state); }}",
+        ]
+    lines1 += [
+        "void prepare_core_reuse_contractions(StagedCudaState& s,generativeqc::tensor::CudaContractionContext& context,std::size_t& calls,std::size_t& summands){",
+        "  bind_staged_core_reuse_prepare(s,context,1,calls,summands);",
+        "  bind_staged_core_reuse_dynamic(s,context,1,calls,summands);",
+        "}",
+        "void prepare_contractions(StagedCudaState& s,generativeqc::tensor::CudaContractionContext& context,std::size_t batch,std::size_t tail,bool parameters,std::size_t& calls,std::size_t& summands){",
+    ]
+    for name in staged_programs():
+        optional = name == "staged_factors" or "parameter_" in name
+        if optional:
+            lines1.append("  if(parameters){")
+        extent = "batch" if name in BATCHED_STAGES else "1"
+        lines1.append(f"  bind_{name}_matrix(s,context,{extent},calls,summands);")
+        if name in BATCHED_STAGES:
+            lines1.append(
+                f"  if(tail && tail != batch) bind_{name}_matrix(s,context,tail,calls,summands);"
+            )
+        if optional:
+            lines1.append("  }")
+    lines1.append("}")
+    lines1.extend(
+        accumulation_source(name)
+        for name in ACCUMULATED_STAGES
+        if name not in audit_programs()
+    )
+    shard1 = "\n".join([*lines1, "}", ""])
+
+    # Shard 2: audit programs + mixed-precision auxiliary warmup + accumulations.
+    pool2 = CudaKernelPool("df_lambda_p2")
+    lines2 = list(preamble)
+    for name, program in audit_programs().items():
+        inputs = {
+            n.attrs["name"]: "s."
+            + {
+                "bar_df_virtual_singles": "bar_singles_residual",
+                "bar_df_virtual_doubles": "bar_doubles_residual",
+            }.get(n.attrs["name"], n.attrs["name"])
+            for n in program.live_nodes
+            if n.op == "input"
+        }
+        kind = staged_type(name)
+        lines2 += [
+            _cuda_program(
+                matrix_programs()[name],
+                name + "_matrix",
+                kind,
+                input_overrides=inputs,
+                state_type="StagedCudaState",
+                output_fields=tuple(program.outputs),
+                reset_error=False,
+                prepared_contractions=f"s.{name}_contractions",
+                batch_dim=True,
+                arena_field="audit_arena",
+                kernel_pool=pool2,
+            ),
+            f"{kind} run_{name}_cuda(StagedCudaState& state) {{ return run_{name}_matrix(state); }}",
+        ]
+    lines2 += [
+        _cuda_program(
+            mixed_auxiliary_program(),
+            "mixed_auxiliary",
+            "MixedAuxiliaryOutputs",
+            input_overrides={
+                node.attrs["name"]: "s." + node.attrs["name"]
+                for node in mixed_auxiliary_program().live_nodes
+                if node.op == "input"
+            },
+            state_type="MixedAuxiliaryCudaState",
+            arena_field="response_arena",
+            output_fields=tuple(mixed_auxiliary_program().outputs),
+            reset_error=False,
+            prepared_contractions="s.contractions",
+            batch_dim=True,
+            kernel_pool=pool2,
+        ),
+        "MixedAuxiliaryOutputs run_mixed_auxiliary_cuda(MixedAuxiliaryCudaState& state){ return run_mixed_auxiliary(state); }",
+        "void prepare_mixed_contractions(MixedAuxiliaryCudaState& s,generativeqc::tensor::CudaContractionContext& context,std::size_t batch,std::size_t tail,std::size_t& calls,std::size_t& summands){",
+        "  bind_mixed_auxiliary(s,context,batch,calls,summands);",
+        "  if(tail && tail!=batch) bind_mixed_auxiliary(s,context,tail,calls,summands);",
+        "}",
+        mixed_auxiliary_accumulation()[1],
+        "void prepare_audit_contractions(StagedCudaState& s,generativeqc::tensor::CudaContractionContext& context,std::size_t batch,std::size_t tail,std::size_t primal_batch,std::size_t primal_tail,std::size_t& calls,std::size_t& summands){",
+        "  bind_audit_core_matrix(s,context,1,calls,summands);",
+        "  bind_audit_auxiliary_matrix(s,context,batch,calls,summands);",
+        "  if(tail && tail!=batch) bind_audit_auxiliary_matrix(s,context,tail,calls,summands);",
+        "  if(primal_batch){",
+        "    bind_primal_virtual_matrix(s,context,primal_batch,calls,summands);",
+        "    if(primal_tail && primal_tail!=primal_batch) bind_primal_virtual_matrix(s,context,primal_tail,calls,summands);",
+        "  }",
+        "}",
+    ]
+    lines2.extend(
+        accumulation_source(name)
+        for name in ACCUMULATED_STAGES
+        if name in audit_programs()
+    )
+    shard2 = "\n".join([*lines2, "}", ""])
+    return shard0, shard1, shard2
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--cuda-shards",
+        action="store_true",
+        help="Emit generated_df_lambda_cuda_part{0,1,2}.cu instead of one monolithic .cu file.",
+    )
     add_cross_size_arena_argument(parser)
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with cross_size_arena_candidate(args.cross_size_arena):
-        for suffix, emit in (
-            (".hpp", header),
-            ("_cuda.cuh", cuda_header),
-            ("_cuda.cu", cuda_source),
-        ):
-            (args.output_dir / ("generated_df_lambda" + suffix)).write_text(emit())
+        (args.output_dir / "generated_df_lambda.hpp").write_text(header())
+        (args.output_dir / "generated_df_lambda_cuda.cuh").write_text(cuda_header())
+        if args.cuda_shards:
+            for idx, text in enumerate(cuda_source_shards()):
+                (args.output_dir / f"generated_df_lambda_cuda_part{idx}.cu").write_text(
+                    text
+                )
+        else:
+            (args.output_dir / "generated_df_lambda_cuda.cu").write_text(cuda_source())
 
 
 if __name__ == "__main__":

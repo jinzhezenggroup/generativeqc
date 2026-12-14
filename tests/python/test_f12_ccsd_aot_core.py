@@ -475,3 +475,122 @@ def test_aot_emitters_and_standalone_compiler_import() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_sharded_runtime_aot_cpu_and_cuda_emitters(tmp_path: Path) -> None:
+    """Verify sharded AOT headers and implementation TUs partition every entry point cleanly."""
+    import re
+
+    from generativeqc_compiler.cc.df_lambda import (
+        emit_df_rccsd_core_aot_cpu_split,
+        emit_df_rccsd_core_aot_cuda_split,
+    )
+    from generativeqc_compiler.cc.uccsd_df_core import (
+        emit_df_uccsd_core_aot_cpu_split,
+        emit_df_uccsd_core_aot_cuda_split,
+    )
+
+    rcc_expected = [
+        "run_df_rccsd_core_primal",
+        "run_df_rccsd_core_transpose",
+        "run_df_rccsd_virtual_primal",
+        "run_df_rccsd_virtual_amplitude_vjp",
+        "run_df_rccsd_virtual_factor_vjp",
+        *(f"run_df_rccsd_core_parameter_{name}" for name in RETAINED_PARAMETERS),
+    ]
+    for suffix, emitter, header_name in (
+        ("cpu", emit_df_rccsd_core_aot_cpu_split, "generated_df_rccsd_core_aot.hpp"),
+        (
+            "cuda",
+            emit_df_rccsd_core_aot_cuda_split,
+            "generated_df_rccsd_core_aot_cuda.cuh",
+        ),
+    ):
+        hdr, shards = emitter(header_include=header_name, shard_count=3)
+        assert len(shards) == 3
+        assert "inline " not in "\n".join(
+            line
+            for line in hdr.splitlines()
+            if f"run_df_rccsd_core_primal_{suffix}(" in line
+        )
+        assert "df_rccsd_core_primal_arena_elements(" in hdr
+        assert "k_df_rccsd_core_primal_equation_hash" in hdr
+        for shard in shards:
+            assert f'#include "{header_name}"' in shard
+            assert "flat %" not in shard
+        for fn in rcc_expected:
+            sym = f"{fn}_{suffix}("
+            assert sym in hdr
+            def_pat = re.compile(rf"^[A-Za-z0-9_]+\s+{re.escape(sym)}", re.MULTILINE)
+            def_hits = sum(len(def_pat.findall(shard)) for shard in shards)
+            assert def_hits == 1, f"{sym} defined {def_hits} times across shards"
+
+    ucc_expected = [
+        "run_df_uccsd_core_primal",
+        "run_df_uccsd_core_amp_vjp",
+        "run_df_uccsd_core_param_vjp",
+        "run_df_uccsd_ovvv_tile_primal",
+        "run_df_uccsd_ovvv_tile_amp_vjp",
+        "run_df_uccsd_ovvv_tile_factor_vjp",
+    ]
+    for suffix, emitter, header_name, n_shards in (
+        ("cpu", emit_df_uccsd_core_aot_cpu_split, "generated_df_uccsd_core_aot.hpp", 4),
+        (
+            "cuda",
+            emit_df_uccsd_core_aot_cuda_split,
+            "generated_df_uccsd_core_aot_cuda.cuh",
+            5,
+        ),
+    ):
+        hdr, shards = emitter(header_include=header_name, shard_count=n_shards)
+        assert len(shards) == n_shards
+        assert "inline " not in "\n".join(
+            line
+            for line in hdr.splitlines()
+            if f"run_df_uccsd_core_primal_{suffix}(" in line
+        )
+        for shard in shards:
+            assert f'#include "{header_name}"' in shard
+            assert "flat %" not in shard
+        for fn in ucc_expected:
+            sym = f"{fn}_{suffix}("
+            assert sym in hdr
+            def_pat = re.compile(rf"^[A-Za-z0-9_]+\s+{re.escape(sym)}", re.MULTILINE)
+            def_hits = sum(len(def_pat.findall(shard)) for shard in shards)
+            assert def_hits == 1, f"{sym} defined {def_hits} times across shards"
+        if suffix == "cuda":
+            # Dominant df_uccsd_core_amp_vjp function splits across 2 stage TUs
+            # so no single shard carries >600 __global__ kernels.
+            stage0_defs = sum(
+                "void _run_df_uccsd_core_amp_vjp_stage0_cuda(" in s
+                and "{"
+                in s.split("void _run_df_uccsd_core_amp_vjp_stage0_cuda(")[
+                    1
+                ].splitlines()[2]
+                for s in shards
+            )
+            assert stage0_defs == 1
+            assert max(s.count("__global__ void") for s in shards) <= 600
+
+    # End-to-end CLI smoke check for sharded F12 AOT generation.
+    repo_root = Path(__file__).resolve().parents[2]
+    out_dir = tmp_path / "f12_sharded"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "tools/generate_f12_aot.py",
+            "--output-dir",
+            str(out_dir),
+            "--backend",
+            "all",
+            "--sharded",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert len(list(out_dir.glob("*_part*.cpp"))) == 12
+    assert len(list(out_dir.glob("*_part*.cu"))) == 13
+    assert (out_dir / "generated_f12_df_uccsd_core_cuda.cuh").is_file()

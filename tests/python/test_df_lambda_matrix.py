@@ -148,3 +148,34 @@ def test_lambda_matrix_actions_avoid_redundant_operand_transposes() -> None:
             for node in program.live_nodes
         ]
         assert any(recipe is not None and "T" in recipe[:2] for recipe in recipes)
+
+
+def test_df_lambda_cuda_source_shards_cover_all_entry_points() -> None:
+    """Verify sharded DF-Lambda CUDA TUs partition every public entry point exactly once."""
+    import re
+
+    from tools.generate_df_lambda import cuda_source, cuda_source_shards
+
+    monolithic = cuda_source()
+    shards = cuda_source_shards()
+    assert len(shards) == 3
+
+    entry_pattern = re.compile(
+        r"^[A-Za-z0-9_:<>,\s]+?\b(run_[A-Za-z0-9_]+_cuda)\s*\(",
+        re.MULTILINE,
+    )
+    monolithic_entries = set(entry_pattern.findall(monolithic))
+    assert "run_independent_rhs_cuda" in monolithic_entries
+    assert "run_parameter_foo_cuda" in monolithic_entries
+    assert "run_staged_core_cuda" in monolithic_entries
+    assert "run_audit_auxiliary_cuda" in monolithic_entries
+
+    seen: dict[str, int] = {name: 0 for name in monolithic_entries}
+    for shard in shards:
+        assert '#include "generated_df_lambda_cuda.cuh"' in shard
+        assert "namespace generativeqc::cc::generated::dflambda" in shard
+        for name in entry_pattern.findall(shard):
+            assert name in seen, f"unexpected CUDA entry point {name} in shard"
+            seen[name] += 1
+
+    assert all(count == 1 for count in seen.values()), seen
