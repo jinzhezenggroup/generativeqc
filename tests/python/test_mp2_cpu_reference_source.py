@@ -38,7 +38,7 @@ def _assert_observables(
     result: BatchItemResult, record: dict[str, Any], budget: int
 ) -> None:
     expected = record["reference"]["components"]["mp2_low"]
-    assert result.converged and result.executed_backend == "cpu_reference"
+    assert result.converged and result.executed_backend == "cpu"
     assert abs(result.energy - expected["energy"]) <= 1e-9
     np.testing.assert_allclose(result.forces, expected["forces"], atol=2e-6, rtol=0)
     np.testing.assert_allclose(result.forces.sum(axis=0), 0.0, atol=2e-8, rtol=0)

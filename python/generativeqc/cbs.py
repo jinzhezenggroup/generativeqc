@@ -466,7 +466,7 @@ def _execute_native_cbs(
         for calculator in reversed(calculators):
             calculator.clear_cache()
 
-    expected_backend = "cuda" if workflow.device == "cuda" else "cpu_reference"
+    expected_backend = "cuda" if workflow.device == "cuda" else "cpu"
     if len(native_result.groups) != len(schedule) or len(native_result.components) != 6:
         raise RuntimeError("native CBS transaction returned an incomplete schedule")
     if not all(math.isfinite(value) for value in native_result.energies):

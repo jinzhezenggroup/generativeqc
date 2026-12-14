@@ -163,7 +163,7 @@ atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
 options = KsOptions(grid=GridPolicy(pruning={legacy_pruning!r}).resolve("pbe-rks")) if {legacy_pruning!r} is not None else None
 result = Calculator(method={method!r}, basis="sto-3g", device="cpu", ks_options=options).singlepoint(atoms, properties={properties!r})
 assert result.converged
-assert result.executed_backend == "cpu_reference"
+assert result.executed_backend == "cpu"
 assert abs(result.energy - ({expected_energy!r})) < 2.0e-9
 if "forces" in {properties!r}:
     assert result.forces is not None
@@ -199,7 +199,7 @@ for method in ("rhf", "pbe-rks", "pbe0-rks", "r2scan-rks"):
         atoms, properties=("energy", "forces")
     )
     assert res.converged, method
-    assert res.executed_backend == "cpu_reference", method
+    assert res.executed_backend == "cpu", method
     assert res.forces is not None and res.forces.shape == (2, 3), method
     assert np.all(np.isfinite(res.forces)), method
 
@@ -523,7 +523,7 @@ for method in ("rhf", "pbe-rks", "pbe0-rks", "r2scan-rks"):
     res = Calculator(method=method, basis="sto-3g", device="cpu").singlepoint(
         atoms, properties=("energy", "forces")
     )
-    assert res.converged and res.executed_backend == "cpu_reference", method
+    assert res.converged and res.executed_backend == "cpu", method
     assert res.forces is not None and np.all(np.isfinite(res.forces)), method
 
 if {expect_cuda!r}:

@@ -19,7 +19,7 @@ def test_h2_energy_and_force_invariance() -> None:
     result = calculator.singlepoint([("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))])
     assert abs(result.energy - (-1.11671432506255)) < 2.0e-9
     assert np.max(np.abs(result.forces.sum(axis=0))) < 2.0e-10
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
     assert result.physical_residual_rms is None
 
 
@@ -230,7 +230,7 @@ def test_semilocal_rks_public_contract_exposes_cpu_forces(method: str) -> None:
     energy_only = calculator.singlepoint(atoms, properties=("energy",))
     assert energy_only.converged
     assert energy_only.forces is None
-    assert energy_only.executed_backend == "cpu_reference"
+    assert energy_only.executed_backend == "cpu"
     with calculator.prepare_batch([atoms]) as batch:
         item = batch.execute(strict=True, properties=("energy",)).items[0]
         assert item.forces is None
@@ -259,7 +259,7 @@ def test_semilocal_uks_public_contract_exposes_cpu_forces(method: str) -> None:
     )
     assert result.converged
     assert result.forces is None
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
     assert np.isfinite(result.density_rms)
     assert np.isfinite(result.physical_residual_rms)
     assert result.density_rms != result.physical_residual_rms

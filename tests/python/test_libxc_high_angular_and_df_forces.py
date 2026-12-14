@@ -157,7 +157,7 @@ def test_automatic_libxc_cpu_high_angular_and_df_forces_match_finite_difference(
         assert batch._native_dft_force_eligible(0)
         result = batch.execute(properties=("energy", "forces"), strict=True).items[0]
         assert result.converged
-        assert result.executed_backend == "cpu_reference"
+        assert result.executed_backend == "cpu"
         assert result.forces is not None
         assert np.all(np.isfinite(result.forces))
         expected_projection = _central_difference_directional_force(
@@ -355,7 +355,7 @@ def test_automatic_libxc_cuda_high_angular_and_df_forces_match_cpu_and_fd(
                 cpu_res = cpu_batch.execute(
                     properties=("energy", "forces"), strict=True
                 ).items[0]
-                assert cpu_res.converged and cpu_res.executed_backend == "cpu_reference"
+                assert cpu_res.converged and cpu_res.executed_backend == "cpu"
                 assert gpu_res.energy == pytest.approx(cpu_res.energy, abs=5e-9)
                 np.testing.assert_allclose(
                     gpu_res.forces, cpu_res.forces, atol=2e-7, rtol=0

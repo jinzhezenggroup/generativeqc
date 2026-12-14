@@ -142,7 +142,7 @@ def test_lane1_ragged_batch_matches_singlepoint_and_finite_differences(
     )
     assert result.succeeded
     assert len(result.items) == len(systems)
-    expected_backend = "cuda" if device == "cuda" else "cpu_reference"
+    expected_backend = "cuda" if device == "cuda" else "cpu"
 
     for idx, (item, ref) in enumerate(zip(result.items, independent, strict=True)):
         assert item.succeeded and item.converged

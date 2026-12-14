@@ -102,7 +102,7 @@ def test_physical_components_and_history_match_independent_state(
     )
     diagnostic = native.ks_diagnostic
     assert native.converged and isinstance(diagnostic, KsDiagnostic)
-    assert native.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert native.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert diagnostic.occupations == ((2, 1) if unrestricted else (1, 1))
     assert diagnostic.electrons == pytest.approx(diagnostic.occupations, abs=1e-10)
     assert diagnostic.grid_points == len(grid.weights)

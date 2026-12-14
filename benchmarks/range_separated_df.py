@@ -257,7 +257,7 @@ def _measure(arguments: argparse.Namespace, payload: dict, save: typing.Any) -> 
             seconds = time.perf_counter() - started
             if not result.converged or not np.isfinite(result.energy):
                 raise RuntimeError("benchmark endpoint did not converge")
-            expected = "cuda" if arguments.device == "cuda" else "cpu_reference"
+            expected = "cuda" if arguments.device == "cuda" else "cpu"
             if result.executed_backend != expected:
                 raise RuntimeError(f"unexpected backend: {result.executed_backend}")
             with closing(NativeKsSnapshot(batch, 0)) as snapshot:

@@ -209,7 +209,7 @@ def validate() -> dict:
             passed = (
                 native["converged"]
                 and independent["converged"]
-                and native["executed_backend"] == "cpu_reference"
+                and native["executed_backend"] == "cpu"
                 and difference <= energy_gate
                 and native["physical_residual_rms"] <= residual_gate
                 and independent["physical_residual_rms"] <= residual_gate

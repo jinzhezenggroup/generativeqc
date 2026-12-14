@@ -193,7 +193,7 @@ def test_native_cpu_ecp_pbe0_fitted_jk(
         finally:
             state._source.close()
         for result in results:
-            assert result.executed_backend == "cpu_reference"
+            assert result.executed_backend == "cpu"
             np.testing.assert_allclose(result.energy, energy, atol=2e-8, rtol=0)
             np.testing.assert_allclose(result.forces, -gradient, atol=1e-7, rtol=0)
 
@@ -302,7 +302,7 @@ def test_native_cpu_df_j_preserves_the_ecp_hamiltonian(
                 resumed.forces, expected.forces, atol=2e-9, rtol=0
             )
     for result in (cold, warm):
-        assert result.executed_backend == "cpu_reference"
+        assert result.executed_backend == "cpu"
         assert abs(result.energy - expected_energy) < 2e-8
         np.testing.assert_allclose(result.forces, -expected_gradient, atol=1e-7, rtol=0)
 

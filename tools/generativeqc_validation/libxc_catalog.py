@@ -116,8 +116,7 @@ def _close(actual: Any, expected: Any, tolerance: float, label: str) -> None:
 def _work(row: Mapping[str, Any], *, backend: str) -> None:
     require(row.get("converged") is True, "unconverged native endpoint")
     require(
-        row.get("executed_backend")
-        == ("cuda" if backend == "cuda" else "cpu_reference"),
+        row.get("executed_backend") == ("cuda" if backend == "cuda" else "cpu"),
         "native backend mismatch",
     )
     diagnostic = row["scf"]

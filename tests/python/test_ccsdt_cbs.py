@@ -405,9 +405,7 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 iterations=2,
                 energy_change=1e-14,
                 density_rms=1e-12,
-                executed_backend="cuda"
-                if self.options["device"] == "cuda"
-                else "cpu_reference",
+                executed_backend="cuda" if self.options["device"] == "cuda" else "cpu",
                 cc_performance=performance,
             )
 
@@ -457,9 +455,7 @@ def fake_native(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 charge=charge,
                 multiplicity=multiplicity,
             )
-            expected = (
-                "cuda" if calculator.options["device"] == "cuda" else "cpu_reference"
-            )
+            expected = "cuda" if calculator.options["device"] == "cuda" else "cpu"
             for component in group.components:
                 result = results[component.method]
                 if not result.converged or result.executed_backend != expected:
@@ -1170,7 +1166,7 @@ def test_configuration_snapshots_caller_options(
         {"forces": np.zeros((1, 3))},
         {"forces": np.full((2, 3), float("inf"))},
         {"converged": False},
-        {"executed_backend": "cpu_reference"},
+        {"executed_backend": "cpu"},
     ),
 )
 def test_invalid_completed_component_never_publishes_and_closes_owner(

@@ -153,7 +153,7 @@ class ReplayCase(unittest.TestCase):
                     initial_guess=None,
                     incremental_direct_jk={"requested": False, "active": False},
                     forces=None,
-                    executed_backend="cpu_reference",
+                    executed_backend="cpu",
                 )
                 d.update(owner.item_mutation)
                 return types.SimpleNamespace(items=[types.SimpleNamespace(**d)])

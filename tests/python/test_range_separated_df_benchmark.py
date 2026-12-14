@@ -161,7 +161,7 @@ def install_endpoint(
                     SimpleNamespace(
                         converged=True,
                         energy=-1.0,
-                        executed_backend="cpu_reference",
+                        executed_backend="cpu",
                         iterations=2,
                         density_rms=0.0,
                         energy_change=0.0,

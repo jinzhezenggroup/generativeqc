@@ -122,7 +122,7 @@ def test_small_molecular_cpu_endpoints_against_pinned_pyscf(
         charge=inputs["charge"],
         multiplicity=inputs["multiplicity"],
     )
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
     assert block_error(result.energy, reference["data"]["energy"], atol=1e-10, rtol=0)[
         "passed"
     ]
@@ -353,7 +353,7 @@ def test_missing_gpu_status_and_backend_fallback_cannot_promote() -> None:
         if corrupt == "hardware":
             record["hardware"] = outcome("not-run", "GPU unavailable")
         else:
-            record["backend_selected"] = "cpu_reference"
+            record["backend_selected"] = "cpu"
         with pytest.raises(ValueError, match="GPU"):
             validate_evidence(record)
     with pytest.raises(ValueError, match="reason"):

@@ -72,7 +72,7 @@ def qualified_component(
     """Gate native E, force, and spin individually on the intended branch."""
     if (
         not result.converged
-        or result.executed_backend != "cpu_reference"
+        or result.executed_backend != "cpu"
         or result.forces is None
         or result.forces.shape != (2, 3)
     ):

@@ -514,7 +514,7 @@ def test_custom_native_grid_matches_independent_scf_and_budget(
     )
     assert native.converged and native.physical_residual_rms < 1e-9
     assert native.forces is None
-    assert native.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert native.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert native.ks_diagnostic.grid_points == len(grid.weights)
     assert native.ks_diagnostic.tile_points == options.tile_points
     assert native.ks_diagnostic.ao_order == calculator.ks_options.ao_order

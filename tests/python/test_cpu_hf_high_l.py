@@ -81,7 +81,7 @@ def _assert_results_match_reference(
     """Keep the original endpoint gates shared with explicit negative controls."""
     assert energy.converged and complete.converged
     assert energy.executed_backend == complete.executed_backend
-    assert complete.executed_backend in ("cpu", "cpu_reference")
+    assert complete.executed_backend in ("cpu",)
     assert energy.energy == pytest.approx(reference_energy, abs=1e-9)
     assert complete.energy == pytest.approx(reference_energy, abs=1e-9)
     np.testing.assert_allclose(complete.forces, forces, atol=1e-8, rtol=0)

@@ -204,7 +204,7 @@ def test_public_b3lyp_ecp_matches_state_force_and_reconverged_energy(
         atoms, charge=charge, multiplicity=multiplicity, properties=("energy", "forces")
     )
     record_property("whole_public_endpoint_seconds", perf_counter() - started)
-    assert native.converged and native.executed_backend == "cpu_reference"
+    assert native.converged and native.executed_backend == "cpu"
     diagnostic = native.ks_diagnostic
     assert diagnostic is not None
     assert len(diagnostic.history) == native.iterations <= 240

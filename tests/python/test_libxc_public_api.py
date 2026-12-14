@@ -34,7 +34,7 @@ def test_public_libxc_selector_executes_automatic_cpu_scf() -> None:
     assert result.converged
     assert np.isfinite(result.energy)
     assert result.forces is None
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
 
     pbe = Calculator(
         method="pbe-rks",

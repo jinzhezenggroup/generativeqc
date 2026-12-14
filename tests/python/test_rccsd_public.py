@@ -72,7 +72,7 @@ def test_public_native_rccsd_matches_pinned_pyscf_endpoint(
     result = _calculator(device).singlepoint(atoms, properties=("energy",))
     diag = result.correlation
     assert result.converged and result.forces is None
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert abs(result.energy - reference["total_energy"]) <= 2e-9
     assert abs(diag.ccsd_correlation_energy - reference["correlation_energy"]) <= 2e-9
     assert diag.ccsd_iterations <= 150

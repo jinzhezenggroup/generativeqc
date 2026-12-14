@@ -357,7 +357,7 @@ def test_real_spherical_batch_reuses_fixed_topology_plan() -> None:
         [result.energy for result in independent],
         atol=3.0e-12,
     )
-    assert all(item.executed_backend == "cpu_reference" for item in cold.items)
+    assert all(item.executed_backend == "cpu" for item in cold.items)
     assert all(item.warm_start_used for item in warm.items)
     assert all(
         warm.items[index].iterations <= cold.items[index].iterations

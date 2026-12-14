@@ -105,7 +105,7 @@ def _endpoint(
     item = batch.execute(
         strict=True, properties=properties, coordinates=coordinates
     ).items[0]
-    if not item.converged or item.executed_backend != "cpu_reference":
+    if not item.converged or item.executed_backend != "cpu":
         raise RuntimeError(
             "force qualification requires a converged native CPU endpoint"
         )

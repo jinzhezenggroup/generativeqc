@@ -212,7 +212,7 @@ def test_recorded_molecular_cpu_states() -> None:
     for row in evidence["rows"]:
         assert row["converged"] and row["oracle_converged"]
         # Public name of the native C++ CPU HF backend enum (not a PySCF solve).
-        assert row["executed_backend"] == "cpu_reference"
+        assert row["executed_backend"] == "cpu"
         assert row["force_error"] <= row["force_gate"] == 1e-7
         f = copy.deepcopy(row["certificate_inputs"])
         assert f["coordinates"][1][2] == (

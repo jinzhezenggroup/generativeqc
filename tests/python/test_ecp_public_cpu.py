@@ -84,7 +84,7 @@ def test_public_ecp_force_analytic_and_reconverged_fd(
     started = perf_counter()
     result = calc.singlepoint(atoms, charge=charge, multiplicity=multiplicity)
     record_property("complete_endpoint_seconds", perf_counter() - started)
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
     assert result.converged and np.isfinite(result.forces).all()
     with (
         calc.prepare_batch(

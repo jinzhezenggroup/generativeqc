@@ -132,7 +132,7 @@ def endpoint(inputs: dict[str, typing.Any]) -> dict[str, typing.Any]:
     for name in ("source", "target"):
         if not publication[name]["converged"]:
             raise RuntimeError(f"{inputs['name']}: {name} did not converge")
-        if publication[name]["backend"] != "cpu_reference":
+        if publication[name]["backend"] != "cpu":
             raise RuntimeError(f"{inputs['name']}: unexpected backend")
     if publication["target"]["restart_origin"] != "basis_projection":
         raise RuntimeError(f"{inputs['name']}: projection was not admitted")

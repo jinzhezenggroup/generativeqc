@@ -568,7 +568,7 @@ def test_three_basis_cpu_full_cartesian_finite_differences(
 
     result = workflow.singlepoint(H2O_BOHR, properties=("energy", "forces"))
     assert result.converged
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
     assert len(result.execution_groups) == 3
     assert len(result.components) == 6
     assert result.forces is not None

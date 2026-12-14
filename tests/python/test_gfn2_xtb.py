@@ -57,7 +57,7 @@ def test_gfn2_h3_plus_matches_independent_tblite_golden() -> None:
     assert result.energy == pytest.approx(H3_PLUS_ENERGY, abs=5.0e-7)
     assert np.allclose(result.forces, H3_PLUS_FORCES, atol=5.0e-7, rtol=0.0)
     assert np.max(np.abs(result.forces.sum(axis=0))) < 1.0e-12
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
 
 
 def test_gfn2_oh_radical_matches_independent_xtb_golden() -> None:

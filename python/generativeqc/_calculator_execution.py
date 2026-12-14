@@ -1823,7 +1823,7 @@ class _CalculatorExecutionMixin:
             backend = (
                 "cuda"
                 if result_descriptor.executed_backend == _native.BACKEND_CUDA
-                else "cpu_reference"
+                else "cpu"
             )
             ks_diagnostic = None
             ks_transport_diagnostic = None
@@ -1899,7 +1899,7 @@ class _CalculatorExecutionMixin:
                         density_rms=descriptor.density_rms,
                         executed_backend="cuda"
                         if descriptor.executed_backend == _native.BACKEND_CUDA
-                        else "cpu_reference",
+                        else "cpu",
                         correlation=_read_correlation_result(
                             self._library,
                             calculation,

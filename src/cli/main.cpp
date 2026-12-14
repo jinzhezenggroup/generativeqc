@@ -203,7 +203,7 @@ std::string properties(generativeqc_property_flags flags) {
 std::string_view backend_name(generativeqc_backend backend) {
   switch (backend) {
     case GENERATIVEQC_BACKEND_CPU_REFERENCE:
-      return "cpu_reference";
+      return "cpu";
     case GENERATIVEQC_BACKEND_CUDA:
       return "cuda";
     case GENERATIVEQC_BACKEND_HYBRID_CUDA:
