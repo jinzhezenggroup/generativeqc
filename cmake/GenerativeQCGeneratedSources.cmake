@@ -699,6 +699,23 @@ macro(generativeqc_register_host_generated_sources target)
     ARGS --output "${GENERATIVEQC_GFN2_PAIR_CPU_HEADER}"
     COMMENT "Generating compiler-owned GFN2 CPU pair kernels")
 
+  set(GENERATIVEQC_GFN1_NATIVE_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gfn1_native.hpp")
+  generativeqc_register_generated_sources(
+    NAME generativeqc_gfn1_native_codegen
+    TARGET ${target}
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_gfn1_native.py"
+    OUTPUTS "${GENERATIVEQC_GFN1_NATIVE_HEADER}"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/geometry/_gfn1_data.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/geometry/gfn1_runtime.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn1_es3.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/onsite_third_order.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+    ARGS --output "${GENERATIVEQC_GFN1_NATIVE_HEADER}"
+    COMMENT "Generating compiler-owned GFN1 native pair, halogen, and ES3 kernels")
+
   set(GENERATIVEQC_GFN2_AES2_CPU_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gfn2_aes2_native.hpp")
   generativeqc_register_generated_sources(

@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "data/parameters/gfn1.hpp"
 #include "data/parameters/gfn2.hpp"
 
 namespace generativeqc::xtb::detail::gfn2 {
@@ -71,6 +72,45 @@ const parameters::gfn2::ShellParameters* element_shells(
     return nullptr;
   }
   return parameters::gfn2::kShells.data() + begin;
+}
+
+struct ModelShellDescriptor {
+  std::uint8_t angular_momentum = 0u;
+  double reference_occupation = 0.0;
+};
+
+bool lookup_model_element_shells(generativeqc_xtb_model_t model, std::int32_t atomic_number,
+                                 std::size_t& shell_count,
+                                 std::array<ModelShellDescriptor, 4>& shells) {
+  if (model == GENERATIVEQC_XTB_MODEL_GFN1_XTB) {
+    const auto* element = parameters::gfn1::find_element(static_cast<std::uint32_t>(atomic_number));
+    if (element == nullptr || element->atomic_number != atomic_number ||
+        element->shell_count == 0u || element->shell_count > shells.size() ||
+        element->shell_offset > parameters::gfn1::kShells.size() ||
+        element->shell_count > parameters::gfn1::kShells.size() - element->shell_offset) {
+      return false;
+    }
+    shell_count = element->shell_count;
+    for (std::size_t i = 0; i < shell_count; ++i) {
+      const auto& sh = parameters::gfn1::kShells[element->shell_offset + i];
+      shells[i] = {sh.angular_momentum, sh.reference_occupation};
+    }
+    return true;
+  }
+  if (model == GENERATIVEQC_XTB_MODEL_GFN2_XTB) {
+    const auto* element = parameters::gfn2::find_element(static_cast<std::uint32_t>(atomic_number));
+    const auto* gfn2_shells = element == nullptr ? nullptr : element_shells(*element);
+    if (element == nullptr || element->atomic_number != atomic_number || gfn2_shells == nullptr ||
+        element->shell_count == 0u || element->shell_count > shells.size()) {
+      return false;
+    }
+    shell_count = element->shell_count;
+    for (std::size_t i = 0; i < shell_count; ++i) {
+      shells[i] = {gfn2_shells[i].angular_momentum, gfn2_shells[i].reference_occupation};
+    }
+    return true;
+  }
+  return false;
 }
 
 generativeqc_xtb_status_t validate_basis_shape(const BasisPlan& basis, std::string& error) {
@@ -187,7 +227,8 @@ bool valid_nonempty_partition(const std::vector<std::int64_t>& offsets, std::siz
   return true;
 }
 
-generativeqc_xtb_status_t validate_layout_metadata(const WavefunctionLayout& layout, std::string& error) {
+generativeqc_xtb_status_t validate_layout_metadata(const WavefunctionLayout& layout,
+                                                   std::string& error) {
   if (layout.batch_size <= 0 || layout.total_atoms <= 0 || layout.total_shells <= 0 ||
       layout.total_orbitals <= 0 ||
       !count_fits_vector(layout.batch_size, sizeof(std::int64_t), true) ||
@@ -285,28 +326,27 @@ generativeqc_xtb_status_t validate_layout_metadata(const WavefunctionLayout& lay
     for (std::int64_t atom = atom_begin; atom < atom_end; ++atom) {
       const std::size_t atom_index = static_cast<std::size_t>(atom);
       const std::int32_t atomic_number = layout.atomic_numbers[atom_index];
-      const auto* element =
-          parameters::gfn2::find_element(static_cast<std::uint32_t>(atomic_number));
-      if (element == nullptr || element->atomic_number != atomic_number) {
+      std::size_t model_shell_count = 0u;
+      std::array<ModelShellDescriptor, 4> model_shells{};
+      if (!lookup_model_element_shells(layout.model, atomic_number, model_shell_count,
+                                       model_shells)) {
         error = "wavefunction layout contains an unsupported atomic number";
         return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
       }
-      const auto* element_shell_data = element_shells(*element);
-      if (element_shell_data == nullptr || element->shell_count == 0u ||
-          static_cast<std::int64_t>(element->shell_count) > shell_end - expected_shell) {
+      if (static_cast<std::int64_t>(model_shell_count) > shell_end - expected_shell) {
         error = "wavefunction shell partition does not match its element list";
         return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
       }
 
       double atom_reference = 0.0;
-      for (std::size_t local_shell = 0; local_shell < element->shell_count; ++local_shell) {
-        const auto& shell_parameters = element_shell_data[local_shell];
+      for (std::size_t local_shell = 0; local_shell < model_shell_count; ++local_shell) {
+        const auto& shell_parameters = model_shells[local_shell];
         const std::size_t shell_index = static_cast<std::size_t>(expected_shell);
         if (!(shell_parameters.reference_occupation >= 0.0) ||
             !std::isfinite(shell_parameters.reference_occupation) ||
             layout.reference_shell_occupations[shell_index] !=
                 shell_parameters.reference_occupation) {
-          error = "wavefunction reference shell occupations do not match GFN2 parameters";
+          error = "wavefunction reference shell occupations do not match model parameters";
           return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
         }
         atom_reference += shell_parameters.reference_occupation;
@@ -320,7 +360,7 @@ generativeqc_xtb_status_t validate_layout_metadata(const WavefunctionLayout& lay
       }
       if (!(atom_reference > 0.0) || !std::isfinite(atom_reference) ||
           layout.reference_atom_occupations[atom_index] != atom_reference) {
-        error = "wavefunction reference atom occupations do not match GFN2 parameters";
+        error = "wavefunction reference atom occupations do not match model parameters";
         return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
       }
       reference_electrons += atom_reference;
@@ -386,7 +426,7 @@ generativeqc_xtb_status_t validate_layout_metadata(const WavefunctionLayout& lay
 
 template <typename View>
 generativeqc_xtb_status_t validate_bound_view(const WavefunctionLayout& layout, const View& view,
-                                     std::string& error) {
+                                              std::string& error) {
   if (view.workspace_base == nullptr ||
       reinterpret_cast<std::uintptr_t>(view.workspace_base) % kWavefunctionWorkspaceAlignment !=
           0u ||
@@ -411,7 +451,8 @@ generativeqc_xtb_status_t validate_bound_view(const WavefunctionLayout& layout, 
 
 template <typename Byte, typename View>
 generativeqc_xtb_status_t bind_view_impl(const WavefunctionLayout& layout, Byte* workspace,
-                                std::size_t workspace_size, View& view, std::string& error) {
+                                         std::size_t workspace_size, View& view,
+                                         std::string& error) {
   generativeqc_xtb_status_t status = validate_layout_metadata(layout, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     return status;
@@ -448,8 +489,8 @@ generativeqc_xtb_status_t bind_view_impl(const WavefunctionLayout& layout, Byte*
 
 template <typename BatchView, typename SystemView>
 generativeqc_xtb_status_t make_system_view_impl(const WavefunctionLayout& layout,
-                                       const BatchView& batch_view, std::int64_t system,
-                                       SystemView& system_view, std::string& error) {
+                                                const BatchView& batch_view, std::int64_t system,
+                                                SystemView& system_view, std::string& error) {
   const generativeqc_xtb_status_t layout_status = validate_layout_metadata(layout, error);
   if (layout_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     return layout_status;
@@ -489,18 +530,19 @@ generativeqc_xtb_status_t make_system_view_impl(const WavefunctionLayout& layout
 
 }  // namespace
 
-generativeqc_xtb_status_t make_wavefunction_layout(const BasisPlan& basis,
-                                          const std::int32_t* atomic_numbers,
-                                          const double* molecular_charges,
-                                          const std::int32_t* unpaired_electrons,
-                                          const std::int32_t* spin_channels,
-                                          WavefunctionLayout& layout, std::string& error) {
+generativeqc_xtb_status_t make_wavefunction_layout_from_reference_occupations(
+    const BasisPlan& basis, const std::int32_t* atomic_numbers,
+    const double* reference_shell_occupations, std::int64_t reference_shell_count,
+    const double* molecular_charges, const std::int32_t* unpaired_electrons,
+    const std::int32_t* spin_channels, WavefunctionLayout& layout, std::string& error,
+    generativeqc_xtb_model_t model) {
   generativeqc_xtb_status_t status = validate_basis_shape(basis, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     return status;
   }
-  if (atomic_numbers == nullptr || molecular_charges == nullptr || unpaired_electrons == nullptr ||
-      spin_channels == nullptr) {
+  if (atomic_numbers == nullptr || reference_shell_occupations == nullptr ||
+      reference_shell_count != basis.total_shells || molecular_charges == nullptr ||
+      unpaired_electrons == nullptr || spin_channels == nullptr) {
     error = "wavefunction layout electronic inputs must not be NULL";
     return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
   }
@@ -510,6 +552,7 @@ generativeqc_xtb_status_t make_wavefunction_layout(const BasisPlan& basis,
   const std::size_t shell_count = static_cast<std::size_t>(basis.total_shells);
   try {
     WavefunctionLayout created;
+    created.model = model;
     created.batch_size = basis.batch_size;
     created.total_atoms = basis.total_atoms;
     created.total_shells = basis.total_shells;
@@ -537,23 +580,16 @@ generativeqc_xtb_status_t make_wavefunction_layout(const BasisPlan& basis,
     for (std::int64_t atom = 0; atom < basis.total_atoms; ++atom) {
       const std::size_t atom_index = static_cast<std::size_t>(atom);
       const std::int32_t atomic_number = atomic_numbers[atom_index];
-      const auto* element =
-          parameters::gfn2::find_element(static_cast<std::uint32_t>(atomic_number));
-      if (element == nullptr || element->atomic_number != atomic_number) {
+      if (atomic_number <= 0) {
         error = "wavefunction layout contains an unsupported atomic number";
         return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
       }
-      const auto* shells = element_shells(*element);
       const std::int64_t shell_begin = basis.atom_shell_offsets[atom_index];
       const std::int64_t shell_end = basis.atom_shell_offsets[atom_index + 1u];
-      if (shells == nullptr || shell_begin < 0 || shell_begin > shell_end ||
-          shell_end > basis.total_shells || shell_end - shell_begin != element->shell_count) {
-        error = "wavefunction basis shell layout does not match the element list";
-        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-      }
       const std::int64_t atom_orbital_begin = basis.atom_orbital_offsets[atom_index];
       const std::int64_t atom_orbital_end = basis.atom_orbital_offsets[atom_index + 1u];
-      if (atom_orbital_begin < 0 || atom_orbital_begin > atom_orbital_end ||
+      if (shell_begin < 0 || shell_begin >= shell_end || shell_end > basis.total_shells ||
+          atom_orbital_begin < 0 || atom_orbital_begin > atom_orbital_end ||
           atom_orbital_end > basis.total_orbitals ||
           atom_orbital_begin !=
               basis.shell_orbital_offsets[static_cast<std::size_t>(shell_begin)] ||
@@ -565,24 +601,18 @@ generativeqc_xtb_status_t make_wavefunction_layout(const BasisPlan& basis,
       double atom_reference = 0.0;
       for (std::int64_t shell = shell_begin; shell < shell_end; ++shell) {
         const std::size_t shell_index = static_cast<std::size_t>(shell);
-        const std::size_t local_shell = static_cast<std::size_t>(shell - shell_begin);
-        const auto& shell_parameters = shells[local_shell];
         const std::int64_t orbital_count = basis.shell_orbital_offsets[shell_index + 1u] -
                                            basis.shell_orbital_offsets[shell_index];
         const std::int64_t expected_orbitals =
-            2 * static_cast<std::int64_t>(shell_parameters.angular_momentum) + 1;
-        if (basis.shell_to_atom[shell_index] != atom ||
-            basis.principal_quantum_numbers[shell_index] !=
-                shell_parameters.principal_quantum_number ||
-            basis.angular_momenta[shell_index] != shell_parameters.angular_momentum ||
-            basis.slater_exponents[shell_index] != shell_parameters.slater ||
-            orbital_count != expected_orbitals || !(shell_parameters.reference_occupation >= 0.0) ||
-            !std::isfinite(shell_parameters.reference_occupation)) {
-          error = "wavefunction basis shell metadata does not match GFN2 parameters";
+            2 * static_cast<std::int64_t>(basis.angular_momenta[shell_index]) + 1;
+        const double ref_occ = reference_shell_occupations[shell_index];
+        if (basis.shell_to_atom[shell_index] != atom || orbital_count != expected_orbitals ||
+            !(ref_occ >= 0.0) || !std::isfinite(ref_occ)) {
+          error = "wavefunction basis shell metadata or reference occupation is invalid";
           return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
         }
-        created.reference_shell_occupations[shell_index] = shell_parameters.reference_occupation;
-        atom_reference += shell_parameters.reference_occupation;
+        created.reference_shell_occupations[shell_index] = ref_occ;
+        atom_reference += ref_occ;
       }
       if (!std::isfinite(atom_reference)) {
         error = "wavefunction reference atom occupation is not finite";
@@ -696,42 +726,109 @@ generativeqc_xtb_status_t make_wavefunction_layout(const BasisPlan& basis,
     error.clear();
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
   } catch (const std::bad_alloc&) {
+    error = "failed to allocate wavefunction layout metadata";
+    return GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED;
+  }
+}
+
+generativeqc_xtb_status_t make_wavefunction_layout(const BasisPlan& basis,
+                                                   const std::int32_t* atomic_numbers,
+                                                   const double* molecular_charges,
+                                                   const std::int32_t* unpaired_electrons,
+                                                   const std::int32_t* spin_channels,
+                                                   WavefunctionLayout& layout, std::string& error) {
+  generativeqc_xtb_status_t status = validate_basis_shape(basis, error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+    return status;
+  }
+  if (atomic_numbers == nullptr || molecular_charges == nullptr || unpaired_electrons == nullptr ||
+      spin_channels == nullptr) {
+    error = "wavefunction layout electronic inputs must not be NULL";
+    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+  }
+
+  try {
+    std::vector<double> reference_shell_occupations(static_cast<std::size_t>(basis.total_shells),
+                                                    0.0);
+    for (std::int64_t atom = 0; atom < basis.total_atoms; ++atom) {
+      const std::size_t atom_index = static_cast<std::size_t>(atom);
+      const std::int32_t atomic_number = atomic_numbers[atom_index];
+      const auto* element =
+          parameters::gfn2::find_element(static_cast<std::uint32_t>(atomic_number));
+      if (element == nullptr || element->atomic_number != atomic_number) {
+        error = "wavefunction layout contains an unsupported atomic number";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      const auto* shells = element_shells(*element);
+      const std::int64_t shell_begin = basis.atom_shell_offsets[atom_index];
+      const std::int64_t shell_end = basis.atom_shell_offsets[atom_index + 1u];
+      if (shells == nullptr || shell_begin < 0 || shell_begin > shell_end ||
+          shell_end > basis.total_shells || shell_end - shell_begin != element->shell_count) {
+        error = "wavefunction basis shell layout does not match the element list";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      for (std::int64_t shell = shell_begin; shell < shell_end; ++shell) {
+        const std::size_t shell_index = static_cast<std::size_t>(shell);
+        const std::size_t local_shell = static_cast<std::size_t>(shell - shell_begin);
+        const auto& shell_parameters = shells[local_shell];
+        const std::int64_t orbital_count = basis.shell_orbital_offsets[shell_index + 1u] -
+                                           basis.shell_orbital_offsets[shell_index];
+        const std::int64_t expected_orbitals =
+            2 * static_cast<std::int64_t>(shell_parameters.angular_momentum) + 1;
+        if (basis.shell_to_atom[shell_index] != atom ||
+            basis.principal_quantum_numbers[shell_index] !=
+                shell_parameters.principal_quantum_number ||
+            basis.angular_momenta[shell_index] != shell_parameters.angular_momentum ||
+            basis.slater_exponents[shell_index] != shell_parameters.slater ||
+            orbital_count != expected_orbitals || !(shell_parameters.reference_occupation >= 0.0) ||
+            !std::isfinite(shell_parameters.reference_occupation)) {
+          error = "wavefunction basis shell metadata does not match GFN2 parameters";
+          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+        }
+        reference_shell_occupations[shell_index] = shell_parameters.reference_occupation;
+      }
+    }
+    return make_wavefunction_layout_from_reference_occupations(
+        basis, atomic_numbers, reference_shell_occupations.data(), basis.total_shells,
+        molecular_charges, unpaired_electrons, spin_channels, layout, error);
+  } catch (const std::bad_alloc&) {
     error = "failed to allocate GFN2 wavefunction layout metadata";
     return GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED;
   }
 }
 
 generativeqc_xtb_status_t bind_wavefunction_view(const WavefunctionLayout& layout, void* workspace,
-                                        std::size_t workspace_size, WavefunctionView& view,
-                                        std::string& error) {
+                                                 std::size_t workspace_size, WavefunctionView& view,
+                                                 std::string& error) {
   return bind_view_impl(layout, static_cast<std::byte*>(workspace), workspace_size, view, error);
 }
 
-generativeqc_xtb_status_t bind_wavefunction_view(const WavefunctionLayout& layout, const void* workspace,
-                                        std::size_t workspace_size, ConstWavefunctionView& view,
-                                        std::string& error) {
+generativeqc_xtb_status_t bind_wavefunction_view(const WavefunctionLayout& layout,
+                                                 const void* workspace, std::size_t workspace_size,
+                                                 ConstWavefunctionView& view, std::string& error) {
   return bind_view_impl(layout, static_cast<const std::byte*>(workspace), workspace_size, view,
                         error);
 }
 
 generativeqc_xtb_status_t make_wavefunction_system_view(const WavefunctionLayout& layout,
-                                               const WavefunctionView& batch_view,
-                                               std::int64_t system,
-                                               WavefunctionSystemView& system_view,
-                                               std::string& error) {
+                                                        const WavefunctionView& batch_view,
+                                                        std::int64_t system,
+                                                        WavefunctionSystemView& system_view,
+                                                        std::string& error) {
   return make_system_view_impl(layout, batch_view, system, system_view, error);
 }
 
 generativeqc_xtb_status_t make_wavefunction_system_view(const WavefunctionLayout& layout,
-                                               const ConstWavefunctionView& batch_view,
-                                               std::int64_t system,
-                                               ConstWavefunctionSystemView& system_view,
-                                               std::string& error) {
+                                                        const ConstWavefunctionView& batch_view,
+                                                        std::int64_t system,
+                                                        ConstWavefunctionSystemView& system_view,
+                                                        std::string& error) {
   return make_system_view_impl(layout, batch_view, system, system_view, error);
 }
 
 generativeqc_xtb_status_t initialize_sad_multipole_state(const WavefunctionLayout& layout,
-                                                const WavefunctionView& view, std::string& error) {
+                                                         const WavefunctionView& view,
+                                                         std::string& error) {
   const generativeqc_xtb_status_t status = validate_layout_metadata(layout, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     return status;
@@ -761,11 +858,12 @@ generativeqc_xtb_status_t initialize_sad_multipole_state(const WavefunctionLayou
       const std::int64_t local_atom = atom - atom_begin;
       view.qat[qat_base + local_atom] = atom_charge;
 
-      const auto* element = parameters::gfn2::find_element(
-          static_cast<std::uint32_t>(layout.atomic_numbers[atom_index]));
+      std::size_t model_shell_count = 0u;
+      std::array<ModelShellDescriptor, 4> model_shells{};
+      lookup_model_element_shells(layout.model, layout.atomic_numbers[atom_index],
+                                  model_shell_count, model_shells);
       const double atom_reference = layout.reference_atom_occupations[atom_index];
-      for (std::size_t local_shell = 0; local_shell < element->shell_count;
-           ++local_shell, ++shell) {
+      for (std::size_t local_shell = 0; local_shell < model_shell_count; ++local_shell, ++shell) {
         view.qsh[qsh_base + shell - shell_begin] =
             (layout.reference_shell_occupations[static_cast<std::size_t>(shell)] / atom_reference) *
             atom_charge;
@@ -776,17 +874,16 @@ generativeqc_xtb_status_t initialize_sad_multipole_state(const WavefunctionLayou
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
-generativeqc_xtb_status_t make_wavefunction_warm_start_identity(const WavefunctionLayout& layout,
-                                                       std::uint64_t geometry_cache_generation,
-                                                       WavefunctionWarmStartIdentity& identity,
-                                                       std::string& error) {
+generativeqc_xtb_status_t make_wavefunction_warm_start_identity(
+    const WavefunctionLayout& layout, std::uint64_t geometry_cache_generation,
+    WavefunctionWarmStartIdentity& identity, std::string& error) {
   generativeqc_xtb_status_t status = validate_layout_metadata(layout, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
     return status;
   }
   try {
     WavefunctionWarmStartIdentity created;
-    created.model = GENERATIVEQC_XTB_MODEL_GFN2_XTB;
+    created.model = layout.model;
     created.geometry_cache_generation = geometry_cache_generation;
     created.batch_size = layout.batch_size;
     created.total_atoms = layout.total_atoms;
@@ -825,9 +922,9 @@ bool wavefunction_warm_start_matches(const WavefunctionWarmStartIdentity& expect
          expected.spin_channels == candidate.spin_channels;
 }
 
-generativeqc_xtb_status_t validate_wavefunction_warm_start(const WavefunctionWarmStartIdentity& expected,
-                                                  const WavefunctionWarmStartIdentity& candidate,
-                                                  std::string& error) {
+generativeqc_xtb_status_t validate_wavefunction_warm_start(
+    const WavefunctionWarmStartIdentity& expected, const WavefunctionWarmStartIdentity& candidate,
+    std::string& error) {
   if (!wavefunction_warm_start_matches(expected, candidate)) {
     error =
         "wavefunction warm start does not match model, topology, charge, spin, or geometry "

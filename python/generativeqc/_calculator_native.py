@@ -812,17 +812,26 @@ class _CalculatorNativeMixin:
         atoms = tuple(Atom.from_value(a) for a in atoms)
         checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
         checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
-        if self._method == _native.METHOD_GFN2_XTB:
-            intrinsic = {
-                "name": "GFN2-xTB intrinsic minimal basis",
-                "parameter_source": "xtbloom@5a67cc59ace94c8296e873503b2ae1298e7c2861",
-                "element_domain": [1, 86],
-            }
+        if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
+            is_gfn1 = self._method == _native.METHOD_GFN1_XTB
+            intrinsic = (
+                {
+                    "name": "GFN1-xTB intrinsic minimal basis",
+                    "parameter_source": "tblite@fa8a4416e8fe093d0075bc10ac875494c2a449a9",
+                    "element_domain": [1, 86],
+                }
+                if is_gfn1
+                else {
+                    "name": "GFN2-xTB intrinsic minimal basis",
+                    "parameter_source": "xtbloom@5a67cc59ace94c8296e873503b2ae1298e7c2861",
+                    "element_domain": [1, 86],
+                }
+            )
             return {
                 "intrinsic_basis": intrinsic,
                 "model_identity": canonical_hash(
                     {
-                        "method": "gfn2-xtb",
+                        "method": "gfn1-xtb" if is_gfn1 else "gfn2-xtb",
                         "intrinsic_basis": intrinsic,
                         "atoms": [a.atomic_number for a in atoms],
                         "charge": int(charge),
@@ -893,7 +902,7 @@ class _CalculatorNativeMixin:
         Keep dispersion admission independent of the Gaussian operator report.
         Runtime shape/resource and occupation checks remain native.
         """
-        if self._method == _native.METHOD_GFN2_XTB:
+        if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
             return
         if self._dispersion_method_ir is not None:
             self._dispersion_method_ir.preflight_atomic_numbers(
@@ -915,9 +924,14 @@ class _CalculatorNativeMixin:
         derivative_order: int = 0,
         consumer: str | None = None,
     ) -> ctypes.c_void_p:
-        if self._method == _native.METHOD_GFN2_XTB:
+        if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
             if basis is not None:
-                raise ValueError("GFN2-xTB does not accept a Gaussian basis")
+                label = (
+                    "GFN1-xTB"
+                    if self._method == _native.METHOD_GFN1_XTB
+                    else "GFN2-xTB"
+                )
+                raise ValueError(f"{label} does not accept a Gaussian basis")
             checked_integer(charge, "ionic charge", low=-(2**31), high=2**31 - 1)
             checked_integer(multiplicity, "multiplicity", low=1, high=2**31 - 1)
             checked_integer(len(atoms), "atom count", low=1, high=2**32 - 1)

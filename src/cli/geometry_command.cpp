@@ -62,7 +62,9 @@ std::string_view backend_name(generativeqc_backend backend) {
   return backend == GENERATIVEQC_BACKEND_CUDA ? "cuda" : "cpu";
 }
 
-bool is_xtb(const RunOptions& o) { return o.method == GENERATIVEQC_METHOD_GFN2_XTB; }
+bool is_xtb(const RunOptions& o) {
+  return o.method == GENERATIVEQC_METHOD_GFN1_XTB || o.method == GENERATIVEQC_METHOD_GFN2_XTB;
+}
 
 bool is_correlated(const RunOptions& o) {
   const auto* entry = methods::generated::find_method(o.method);
@@ -76,7 +78,10 @@ void select_stage_method(RunOptions& input, std::string name) {
   if (name == "ccsd(t)") name = "rccsd(t)";
   if (name == "df-ccsd(t)") name = "df-rccsd(t)";
   input.composition = nullptr;
-  if (name == "gfn2-xtb" || name == "gfn2") {
+  if (name == "gfn1-xtb" || name == "gfn1") {
+    input.method_name = "gfn1-xtb";
+    input.method = GENERATIVEQC_METHOD_GFN1_XTB;
+  } else if (name == "gfn2-xtb" || name == "gfn2") {
     input.method_name = "gfn2-xtb";
     input.method = GENERATIVEQC_METHOD_GFN2_XTB;
   } else if (name == "rhf") {

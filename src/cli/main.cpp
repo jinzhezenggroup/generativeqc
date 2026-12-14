@@ -431,7 +431,10 @@ void print_compositions(bool json) {
   if (json) std::cout << "\n]\n";
 }
 
-bool is_gfn2(const RunOptions& options) { return options.method == GENERATIVEQC_METHOD_GFN2_XTB; }
+bool is_gfn2(const RunOptions& options) {
+  return options.method == GENERATIVEQC_METHOD_GFN1_XTB ||
+         options.method == GENERATIVEQC_METHOD_GFN2_XTB;
+}
 
 bool is_dft(const RunOptions& options) {
   const auto* entry = generativeqc::methods::generated::find_method(options.method);
@@ -565,7 +568,10 @@ RunOptions parse_run(int argc, char** argv,
       if (selected == "ccsd(t)") selected = "rccsd(t)";
       if (selected == "df-ccsd(t)") selected = "df-rccsd(t)";
       options.composition = nullptr;
-      if (selected == "gfn2-xtb" || selected == "gfn2") {
+      if (selected == "gfn1-xtb" || selected == "gfn1") {
+        options.method_name = "gfn1-xtb";
+        options.method = GENERATIVEQC_METHOD_GFN1_XTB;
+      } else if (selected == "gfn2-xtb" || selected == "gfn2") {
         options.method_name = "gfn2-xtb";
         options.method = GENERATIVEQC_METHOD_GFN2_XTB;
       } else if (selected == "rhf") {

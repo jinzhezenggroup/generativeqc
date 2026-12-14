@@ -991,22 +991,30 @@ class Calculator(
             "cartesian": _native.BASIS_CARTESIAN,
             "spherical": _native.BASIS_SPHERICAL,
         }
-        intrinsic_xtb_basis = method_id == _native.METHOD_GFN2_XTB
+        intrinsic_xtb_basis = method_id in (
+            _native.METHOD_GFN1_XTB,
+            _native.METHOD_GFN2_XTB,
+        )
         resolve_orbital_name = resolve_auxiliary_name = (
             resolve_correlation_auxiliary_name
         ) = False
         fixed_method_basis = False
         if intrinsic_xtb_basis:
+            xtb_label = (
+                "GFN1-xTB" if method_id == _native.METHOD_GFN1_XTB else "GFN2-xTB"
+            )
             if basis is not None:
                 raise ValueError(
-                    "GFN2-xTB uses its intrinsic minimal basis; omit the basis argument"
+                    f"{xtb_label} uses its intrinsic minimal basis; omit the basis argument"
                 )
             if basis_representation not in (None, "cartesian"):
                 raise ValueError(
-                    "GFN2-xTB does not accept a Gaussian basis representation"
+                    f"{xtb_label} does not accept a Gaussian basis representation"
                 )
             if auxiliary_basis is not None or correlation_auxiliary_basis is not None:
-                raise ValueError("GFN2-xTB does not accept an auxiliary Gaussian basis")
+                raise ValueError(
+                    f"{xtb_label} does not accept an auxiliary Gaussian basis"
+                )
             basis_representation = "cartesian"
         else:
             if basis is None:
@@ -1483,27 +1491,30 @@ class Calculator(
         frozen_core: int | bool | str | None = None,
     ) -> None:
         """Validate method-specific iteration, tolerance, and correlation controls and bind instance fields."""
-        if self._method == _native.METHOD_GFN2_XTB:
+        if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
+            xtb_label = (
+                "GFN1-xTB" if self._method == _native.METHOD_GFN1_XTB else "GFN2-xTB"
+            )
             # Backend-specific admission is owned by native calculation preparation.
             # Native SDK builds may include GFN2 CUDA while CUDA wheels currently do not.
             if density_fitting_mode != _native.DENSITY_FITTING_NONE:
-                raise ValueError("GFN2-xTB does not use Gaussian density fitting")
+                raise ValueError(f"{xtb_label} does not use Gaussian density fitting")
             if target_accuracy is not None:
                 raise NotImplementedError(
-                    "target_accuracy is not implemented for GFN2-xTB yet"
+                    f"target_accuracy is not implemented for {xtb_label} yet"
                 )
             if resource_budget is not None:
                 raise NotImplementedError(
-                    "resource_budget planning is not implemented for GFN2-xTB yet"
+                    f"resource_budget planning is not implemented for {xtb_label} yet"
                 )
             for name, value in (
                 ("max_iterations", max_iterations),
                 ("diis_history", diis_history),
             ):
                 if type(value) is not int or not 1 <= value <= 2**31 - 1:
-                    raise ValueError(f"{name} must be a positive int32 for GFN2-xTB")
+                    raise ValueError(f"{name} must be a positive int32 for {xtb_label}")
             if diis_history > 64:
-                raise ValueError("GFN2-xTB mixer history must not exceed 64")
+                raise ValueError(f"{xtb_label} mixer history must not exceed 64")
         if self._method in _CORRELATED_METHODS:
             if target_accuracy is not None:
                 raise NotImplementedError(
@@ -1714,7 +1725,7 @@ class Calculator(
 
         self._singlepoint_context = (
             ContextOwner(self._library)
-            if self._method == _native.METHOD_GFN2_XTB
+            if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB)
             else None
         )
         if self._correlation_convergence_budget is not None:
@@ -1973,7 +1984,7 @@ class Calculator(
         atoms = tuple(Atom.from_value(atom) for atom in atoms)
         if not atoms:
             raise ValueError("at least one atom is required")
-        if self._method == _native.METHOD_GFN2_XTB:
+        if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
             return {
                 "applicable": False,
                 "eligible": True,
