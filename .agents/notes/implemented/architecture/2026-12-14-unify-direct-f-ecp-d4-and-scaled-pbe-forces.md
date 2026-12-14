@@ -68,10 +68,12 @@ native kernels already supported the full physical domain:
 ## Evidence
 
 - Central finite-difference verification across Cartesian/spherical f-shell CUDA
-  Direct forces, CPU/CUDA ECP+D4 Direct & DF forces (with unconditional
-  `Calculator.capabilities` discovery), and CPU scaled PBE37 Direct/DF/ECP
-  forces (`tests/python/test_unified_direct_f_and_ecp_forces.py`,
-  `tests/python/test_native_uks_forces.py`).
+  Direct forces and CPU/CUDA ECP+D4 Direct & DF forces (with unconditional
+  `Calculator.capabilities` discovery) in
+  `tests/python/test_unified_direct_f_and_ecp_forces.py`.
+- Native force admission, convergence, and finite-force execution coverage for
+  scaled full-range PBE37 hybrids across Direct/DF UKS and scalar-ECP CPU routes
+  (`tests/python/test_native_uks_forces.py`, `tests/python/test_ecp_public_cpu.py`).
 - Native CPU batch negative-control verification for energy-only range-separated
   PBE graphs (`tests/native/test_dft_integral_sources.cpp`).
 
