@@ -219,7 +219,7 @@ def test_native_uks_nonconvergence_grants_no_force_or_final_state(
 
 @pytest.mark.parametrize("fitting", ["none", "cpu"])
 def test_native_uks_scaled_composition_is_not_canonical_pbe0(fitting: str) -> None:
-    """Arbitrary non-negative full-range PBE hybrids are force-eligible; range-separated PBE is not."""
+    """Arbitrary non-negative full-range PBE hybrids are force-eligible; modified B3LYP is not."""
     scaled = resolve_method(
         MethodSpec(
             "PBE37-UKS-scaled-hybrid",
@@ -240,21 +240,27 @@ def test_native_uks_scaled_composition_is_not_canonical_pbe0(fitting: str) -> No
         assert result.forces is not None
         assert np.all(np.isfinite(result.forces))
 
-    range_separated = resolve_method(
+    # Exact-coefficient families (e.g. B3LYP) still reject modified hybrid
+    # fractions for CPU forces even though arbitrary full-range PBE scales pass.
+    modified_b3lyp = resolve_method(
         MethodSpec(
-            "PBE-RSH-UKS-negative-control",
-            (("GGA_X_PBE", Fraction(63, 100)), ("GGA_C_PBE", Fraction(1))),
-            short_range_exchange=(Fraction(1, 10), Fraction(4, 10)),
-            long_range_exchange=(Fraction(37, 100), Fraction(4, 10)),
+            "B3LYP37-UKS-negative-control",
+            (
+                ("LDA_X", Fraction(8, 100)),
+                ("GGA_X_B88", Fraction(72, 100)),
+                ("LDA_C_VWN_RPA", Fraction(19, 100)),
+                ("GGA_C_LYP", Fraction(81, 100)),
+            ),
+            exact_exchange=Fraction(37, 100),
         ),
         spin="polarized",
     )
-    calc_rsh = calculator(
+    calc_b3lyp37 = calculator(
         "pbe-uks",
         density_fitting=fitting,
-        ks_options=KsOptions(grid=GRID, composition=range_separated),
+        ks_options=KsOptions(grid=GRID, composition=modified_b3lyp),
     )
-    with calc_rsh.prepare_batch([H2], charges=[1], multiplicities=[2]) as batch:
+    with calc_b3lyp37.prepare_batch([H2], charges=[1], multiplicities=[2]) as batch:
         assert not batch._native_dft_force_eligible()
 
 
