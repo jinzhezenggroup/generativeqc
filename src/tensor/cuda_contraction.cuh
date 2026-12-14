@@ -205,6 +205,8 @@ class CudaContractionContext {
   bool prepared_{};
 };
 
+#if defined(__CUDACC__)
+
 template <class T>
 static __global__ void audit_contraction(const T* values, std::size_t count, int* error,
                                          std::size_t columns = 0,
@@ -1231,5 +1233,7 @@ class PreparedContractions {
   bool retained_cache_quarantined_{};
   std::size_t *calls_{}, *summands_{};
 };
+
+#endif  // defined(__CUDACC__)
 
 }  // namespace generativeqc::tensor

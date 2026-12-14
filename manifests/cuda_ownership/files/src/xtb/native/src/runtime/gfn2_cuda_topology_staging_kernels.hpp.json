@@ -1,0 +1,7 @@
+{
+  "path": "src/xtb/native/src/runtime/gfn2_cuda_topology_staging_kernels.hpp",
+  "reason": "Internal host-callable launcher header for the topology validation/comparison kernel extracted from gfn2_cuda_topology_staging.cu into gfn2_scc_iteration_kernels.cu so host staging compiles with the host CXX compiler.",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "gfn2"
+}

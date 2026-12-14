@@ -173,6 +173,7 @@ function(generativeqc_add_posthf_cc_sources target)
       src/posthf/f12_ccsd_rhf_cuda.cu
       src/posthf/f12_ccsd_uhf_cuda.cu
       src/posthf/f12_corrections_cuda.cu
+      src/posthf/f12_corrections_cuda_kernels.cu
       src/posthf/f12_molecular_cuda.cu
       src/posthf/f12_runtime_cuda.cu
       src/posthf/smooth_dlpno_cuda.cu
@@ -181,6 +182,7 @@ function(generativeqc_add_posthf_cc_sources target)
       src/posthf/smooth_dlpno_uhf_cuda.cu
       src/posthf/smooth_dlpno_local_f12_cuda.cu
       src/posthf/smooth_dlpno_sparse_cuda.cu
+      src/posthf/smooth_dlpno_sparse_cuda_kernels.cu
       src/cc/df_triples_cuda.cu
       src/cc/df_lambda_cuda.cu
       src/cc/cuda_solver.cu
@@ -319,8 +321,11 @@ function(generativeqc_add_integrals_scf_sources target)
         src/runtime/cuda_runtime.cu
         src/methods/df_ccsdt_force.cu
         src/posthf/df_bridge.cu
+        src/posthf/f12_corrections_cuda.cu
+        src/posthf/smooth_dlpno_sparse_cuda.cu
         src/scf/cuda/df_gradient_bridge.cu
         src/scf/cuda/one_electron_gradient_bridge.cu
+        src/tensor/cuda_dense_operations.cu
         PROPERTIES LANGUAGE CXX)
     endif()
     if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE AND NOT CMAKE_SCRIPT_MODE_FILE)

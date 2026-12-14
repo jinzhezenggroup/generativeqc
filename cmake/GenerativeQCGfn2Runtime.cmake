@@ -96,6 +96,8 @@ function(generativeqc_add_gfn2_runtime target)
       # without altering file paths, ABI, or provenance records.
       set_source_files_properties(
         ${_gfn2_root}/src/runtime/cuda_descriptor_validation.cu
+        ${_gfn2_root}/src/runtime/gfn2_cuda_topology_staging.cu
+        ${_gfn2_root}/src/backends/cuda/gfn2_post_scc_potential.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_iteration_initialize.cu
         ${_gfn2_root}/src/backends/cuda/gfn2_scc_setup_eigensolver.cu

@@ -9,6 +9,26 @@
 #include "backends/cuda/gfn2_post_scc_potential.cuh"
 
 namespace generativeqc::xtb::detail::cuda {
+namespace scc_iteration_kernels {
+cudaError_t launch_post_scc_initialize_activity(Gfn2ForceDeviceActivity source,
+                                                Gfn2GeometryEpochConsumerDevice geometry,
+                                                int dynamic_epoch, std::uint8_t* active_mask,
+                                                std::uint32_t* sequence_active,
+                                                std::uint32_t* system_errors,
+                                                std::uint32_t* device_error, int threads_per_block,
+                                                cudaStream_t stream) noexcept;
+cudaError_t launch_post_scc_merge_stage(
+    unsigned int blocks, int threads_per_block, std::int64_t batch_size,
+    Gfn2PostSccPotentialStage stage, const std::uint32_t* stage_system_errors,
+    const std::uint32_t* stage_device_error, const std::uint32_t* stage_sequence_active,
+    int plan_only_code, std::uint8_t* active_mask, std::uint32_t* sequence_active,
+    std::uint32_t* system_errors, std::uint32_t* device_error, cudaStream_t stream) noexcept;
+cudaError_t launch_post_scc_publish_results(
+    unsigned int blocks, int threads_per_block, Gfn2SccPotentialDeviceBatch batch,
+    const std::uint8_t* active_mask, const std::uint32_t* sequence_active,
+    Gfn2SccPotentialDeviceResults staged, const double* staged_shell_scalar,
+    Gfn2SccPotentialDeviceResults results, double* shell_scalar, cudaStream_t stream) noexcept;
+}  // namespace scc_iteration_kernels
 namespace {
 
 constexpr int kThreadsPerBlock = 128;
@@ -16,12 +36,6 @@ constexpr std::uint32_t kMandatoryComponents =
     static_cast<std::uint32_t>(Gfn2SccPotentialComponent::kES2) |
     static_cast<std::uint32_t>(Gfn2SccPotentialComponent::kES3) |
     static_cast<std::uint32_t>(Gfn2SccPotentialComponent::kAES2);
-constexpr std::uint32_t kInvalidRequestedMask = 1u;
-constexpr std::uint32_t kIneligibleGeometry = 2u;
-constexpr std::uint32_t kStaleGeometry = 3u;
-constexpr std::uint32_t kInvalidGeometryEpoch = 4u;
-constexpr std::uint32_t kInvalidEligibilityMask = 5u;
-constexpr std::uint32_t kClosedStageWithoutCode = 0x00fffffeu;
 
 template <typename T>
 bool aligned_pointer(const T* pointer) noexcept {
@@ -498,140 +512,6 @@ bool validate_common(const Gfn2PostSccPotentialDevicePlan& plan,
                                      geometry, batch.batch_size);
 }
 
-__global__ void initialize_activity_kernel(Gfn2ForceDeviceActivity source,
-                                           Gfn2GeometryEpochConsumerDevice geometry,
-                                           int dynamic_epoch, std::uint8_t* active_mask,
-                                           std::uint32_t* sequence_active,
-                                           std::uint32_t* system_errors,
-                                           std::uint32_t* device_error) {
-  __shared__ std::uint64_t epoch;
-  __shared__ int invalid_geometry;
-  if (threadIdx.x == 0) {
-    *sequence_active = 1u;
-    epoch = dynamic_epoch != 0 ? *geometry.epoch.value : 0u;
-    invalid_geometry = dynamic_epoch != 0 && epoch == 0u ? 1 : 0;
-  }
-  __syncthreads();
-  for (std::int64_t system = threadIdx.x; system < source.batch_elements; system += blockDim.x) {
-    active_mask[system] = 0u;
-    const std::uint8_t requested = source.requested_mask[system];
-    if (requested > 1u) {
-      system_errors[system] = gfn2_post_scc_potential_error(Gfn2PostSccPotentialStage::kActivity,
-                                                            kInvalidRequestedMask);
-    } else if (requested == 1u && source.system_statuses[system] == GENERATIVEQC_XTB_STATUS_SUCCESS) {
-      if (dynamic_epoch == 0) {
-        active_mask[system] = 1u;
-        continue;
-      }
-      const std::uint8_t eligible = geometry.eligible_mask[system];
-      if (eligible > 1u) {
-        atomicExch(&invalid_geometry, 1);
-      } else if (eligible == 0u) {
-        system_errors[system] = gfn2_post_scc_potential_error(Gfn2PostSccPotentialStage::kActivity,
-                                                              kIneligibleGeometry);
-      } else if (geometry.committed_generations[system] != epoch) {
-        system_errors[system] =
-            gfn2_post_scc_potential_error(Gfn2PostSccPotentialStage::kActivity, kStaleGeometry);
-      } else {
-        active_mask[system] = 1u;
-      }
-    }
-  }
-  __syncthreads();
-  if (threadIdx.x == 0 && invalid_geometry != 0) {
-    const std::uint32_t raw = epoch == 0u ? kInvalidGeometryEpoch : kInvalidEligibilityMask;
-    atomicCAS(device_error, 0u,
-              gfn2_post_scc_potential_error(Gfn2PostSccPotentialStage::kActivity, raw));
-    atomicExch(sequence_active, 0u);
-  }
-}
-
-/*
- * Fold one primitive's diagnostics into the post-SCC ledger. plan_only_code
- * is true for split SCC APIs whose device scalar is explicitly plan-only.
- * Mixed primitives classify a device code as peer-local when the same code is
- * present in at least one stage_system_errors entry.
- */
-__global__ void merge_stage_kernel(std::int64_t batch_size, Gfn2PostSccPotentialStage stage,
-                                   const std::uint32_t* stage_system_errors,
-                                   const std::uint32_t* stage_device_error,
-                                   const std::uint32_t* stage_sequence_active, int plan_only_code,
-                                   std::uint8_t* active_mask, std::uint32_t* sequence_active,
-                                   std::uint32_t* system_errors, std::uint32_t* device_error) {
-  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (system < batch_size) {
-    const std::uint32_t raw = stage_system_errors[system];
-    if (raw != 0u && active_mask[system] == 1u) {
-      atomicCAS(system_errors + system, 0u, gfn2_post_scc_potential_error(stage, raw));
-      active_mask[system] = 0u;
-    }
-  }
-  if (system != 0) {
-    return;
-  }
-
-  const std::uint32_t raw_device = atomicAdd(const_cast<std::uint32_t*>(stage_device_error), 0u);
-  bool peer_summary = false;
-  if (raw_device != 0u && plan_only_code == 0) {
-    for (std::int64_t peer = 0; peer < batch_size; ++peer) {
-      if (stage_system_errors[peer] == raw_device) {
-        peer_summary = true;
-        break;
-      }
-    }
-  }
-  const bool stage_closed = stage_sequence_active != nullptr &&
-                            atomicAdd(const_cast<std::uint32_t*>(stage_sequence_active), 0u) != 1u;
-  if ((raw_device != 0u && !peer_summary) || stage_closed) {
-    const std::uint32_t raw = raw_device == 0u ? kClosedStageWithoutCode : raw_device;
-    atomicCAS(device_error, 0u, gfn2_post_scc_potential_error(stage, raw));
-    atomicExch(sequence_active, 0u);
-  }
-}
-
-__global__ void publish_results_kernel(Gfn2SccPotentialDeviceBatch batch,
-                                       const std::uint8_t* active_mask,
-                                       const std::uint32_t* sequence_active,
-                                       Gfn2SccPotentialDeviceResults staged,
-                                       const double* staged_shell_scalar,
-                                       Gfn2SccPotentialDeviceResults results,
-                                       double* shell_scalar) {
-  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
-  if (atomicAdd(const_cast<std::uint32_t*>(sequence_active), 0u) != 1u ||
-      active_mask[system] != 1u) {
-    return;
-  }
-  const std::int64_t shell_begin = batch.qsh_offsets[system];
-  const std::int64_t shell_end = batch.qsh_offsets[system + 1];
-  const std::int64_t atom_begin = batch.qat_offsets[system];
-  const std::int64_t atom_end = batch.qat_offsets[system + 1];
-  const std::int64_t dipole_begin = batch.dipole_offsets[system];
-  const std::int64_t dipole_end = batch.dipole_offsets[system + 1];
-  const std::int64_t quadrupole_begin = batch.quadrupole_offsets[system];
-  const std::int64_t quadrupole_end = batch.quadrupole_offsets[system + 1];
-  const std::int64_t topology_shell_begin = batch.batch_shell_offsets[system];
-  const std::int64_t topology_shell_end = batch.batch_shell_offsets[system + 1];
-  for (std::int64_t index = shell_begin + threadIdx.x; index < shell_end; index += blockDim.x) {
-    results.shell[index] = staged.shell[index];
-  }
-  for (std::int64_t index = atom_begin + threadIdx.x; index < atom_end; index += blockDim.x) {
-    results.atomic[index] = staged.atomic[index];
-  }
-  for (std::int64_t index = dipole_begin + threadIdx.x; index < dipole_end; index += blockDim.x) {
-    results.dipole[index] = staged.dipole[index];
-  }
-  for (std::int64_t index = quadrupole_begin + threadIdx.x; index < quadrupole_end;
-       index += blockDim.x) {
-    results.quadrupole[index] = staged.quadrupole[index];
-  }
-  for (std::int64_t index = topology_shell_begin + threadIdx.x; index < topology_shell_end;
-       index += blockDim.x) {
-    shell_scalar[index] = staged_shell_scalar[index];
-  }
-}
-
-cudaError_t check_launch() noexcept { return cudaGetLastError(); }
-
 }  // namespace
 
 static cudaError_t refresh_post_scc_potentials_impl(
@@ -660,10 +540,10 @@ static cudaError_t refresh_post_scc_potentials_impl(
       static_cast<unsigned int>((batch_size + kThreadsPerBlock - 1) / kThreadsPerBlock);
   const Gfn2GeometryEpochConsumerDevice consumer =
       geometry == nullptr ? Gfn2GeometryEpochConsumerDevice{} : *geometry;
-  initialize_activity_kernel<<<1, kThreadsPerBlock, 0, stream>>>(
+  status = scc_iteration_kernels::launch_post_scc_initialize_activity(
       input.activity, consumer, geometry == nullptr ? 0 : 1, workspace.active_mask,
-      workspace.sequence_active, diagnostics.system_errors, diagnostics.device_error);
-  status = check_launch();
+      workspace.sequence_active, diagnostics.system_errors, diagnostics.device_error,
+      kThreadsPerBlock, stream);
   if (status != cudaSuccess) {
     return status;
   }
@@ -672,11 +552,10 @@ static cudaError_t refresh_post_scc_potentials_impl(
                                                 batch_size, 1, plan.plan_token};
   const auto merge_stage = [&](Gfn2PostSccPotentialStage stage, bool plan_only,
                                const std::uint32_t* stage_sequence) {
-    merge_stage_kernel<<<gate_blocks, kThreadsPerBlock, 0, stream>>>(
-        batch_size, stage, workspace.stage_system_errors, workspace.stage_device_error,
-        stage_sequence, plan_only ? 1 : 0, workspace.active_mask, workspace.sequence_active,
-        diagnostics.system_errors, diagnostics.device_error);
-    return check_launch();
+    return scc_iteration_kernels::launch_post_scc_merge_stage(
+        gate_blocks, kThreadsPerBlock, batch_size, stage, workspace.stage_system_errors,
+        workspace.stage_device_error, stage_sequence, plan_only ? 1 : 0, workspace.active_mask,
+        workspace.sequence_active, diagnostics.system_errors, diagnostics.device_error, stream);
   };
 
   status = reset_gfn2_es2_scc_errors_cuda(batch_size, workspace.stage_system_errors,
@@ -829,10 +708,10 @@ static cudaError_t refresh_post_scc_potentials_impl(
     return status;
   }
 
-  publish_results_kernel<<<static_cast<unsigned int>(batch_size), kThreadsPerBlock, 0, stream>>>(
-      plan.potential_batch, workspace.active_mask, workspace.sequence_active,
-      intermediates.complete, intermediates.shell_scalar, results.complete, results.shell_scalar);
-  return check_launch();
+  return scc_iteration_kernels::launch_post_scc_publish_results(
+      static_cast<unsigned int>(batch_size), kThreadsPerBlock, plan.potential_batch,
+      workspace.active_mask, workspace.sequence_active, intermediates.complete,
+      intermediates.shell_scalar, results.complete, results.shell_scalar, stream);
 }
 
 cudaError_t refresh_gfn2_post_scc_potentials_cuda(

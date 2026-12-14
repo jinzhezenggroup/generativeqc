@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_corrections_cuda_kernels.cu",
+  "reason": "Thin CUDA launcher adapter for build-time compiler-generated DF-UMP2 same-spin and opposite-spin AOT kernels, split from f12_corrections_cuda.cu so the ~2,950-LOC host orchestration TU compiles with the host C++ compiler.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
