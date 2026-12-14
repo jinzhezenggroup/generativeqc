@@ -13,7 +13,7 @@ import pytest
 from tools.density_workload_matrix import load_workloads
 
 DIRECTORY = (
-    Path(__file__).resolve().parents[2] / "benchmarks/results/density-candidates/inputs"
+    Path(__file__).resolve().parents[2] / "tests/reference_data/density_candidates"
 )
 
 

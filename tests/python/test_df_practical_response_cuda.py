@@ -23,8 +23,7 @@ def _practical_model(case_name: typing.Any) -> typing.Any:
     """Load the retained explicit bases; historical names supply geometry only."""
     case = benchmark_cases()[case_name]
     identity = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/issue206-practical-auxiliary/identity"
+        Path(__file__).resolve().parents[2] / "tests/reference_data/df_basis_fixtures"
     )
     orbital, cpu_orbital = load_retained_comparison_basis(
         identity / "cc-pvdz.json", case, role="orbital", compute_forces=True

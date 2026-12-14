@@ -602,7 +602,7 @@ def main() -> None:
     parser.add_argument(
         "--basis-file",
         type=Path,
-        default=Path("benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json"),
+        default=Path("tests/reference_data/df_basis_fixtures/def2-svp-ho.json"),
     )
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--directory", type=Path)

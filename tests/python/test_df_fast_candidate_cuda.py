@@ -27,8 +27,7 @@ GRID = GridSpec(24, 8, 16)
 def auxiliary_bases(case: Any) -> tuple[Any, Any]:
     """Use identical pinned inputs, not either engine's default auxiliary basis."""
     return load_retained_comparison_basis(
-        ROOT
-        / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json",
         case,
         role="auxiliary",
         compute_forces=True,
