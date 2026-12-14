@@ -84,7 +84,7 @@ jobs:
     env:
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESSIONLEVEL: "6"
-      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
+      GENERATIVEQC_AOT_SOURCE_CACHE: /tmp/generativeqc-aot-source-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,7 +131,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/aot-source-cache
+          path: /tmp/generativeqc-aot-source-cache
           key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
           restore-keys: |
             aot-source-cache-v1-
@@ -409,7 +409,7 @@ jobs:
       # CLI objects so neither mode evicts the other under GitHub's 10 GiB cap.
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESSIONLEVEL: "6"
-      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
+      GENERATIVEQC_AOT_SOURCE_CACHE: /tmp/generativeqc-aot-source-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -710,7 +710,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/aot-source-cache
+          path: /tmp/generativeqc-aot-source-cache
           key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
           restore-keys: |
             aot-source-cache-v1-
@@ -2137,7 +2137,7 @@ jobs:
       LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESSIONLEVEL: "6"
-      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
+      GENERATIVEQC_AOT_SOURCE_CACHE: /tmp/generativeqc-aot-source-cache
     steps: &native_cli_package_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2301,7 +2301,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/aot-source-cache
+          path: /tmp/generativeqc-aot-source-cache
           key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
           restore-keys: |
             aot-source-cache-v1-
@@ -2593,7 +2593,7 @@ jobs:
       LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESSIONLEVEL: "6"
-      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
+      GENERATIVEQC_AOT_SOURCE_CACHE: /tmp/generativeqc-aot-source-cache
     steps: *native_cli_package_steps
 
   native-cli-release:
