@@ -1,9 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "h100-sm90-cd2b-guards-20261102",
-  "owner": "H100 cd2b supporting qualification delivery",
-  "reason": "CPU-only replay of native4/unfilteredMC,12intrusiveEF/3actualSQLite,originalStandard84 failure+independentCPU12attribution+explicitrefined9,andfreshknownsource6/12. Exact compressed originals retained. Parts reconstruct unchangedNsightarchive; no storage-limit waiver or final-vote/later-source transfer. Exact original Nsight archive parts are now recovered through the explicit local-Git snapshot; all existing CPU SQLite proofs remain byte-identical. Exact owned original guard packets are now recovered from already merged Git; old proof bytes and negative results remain unchanged.",
-  "review_document": "benchmarks/results/h100-sm90-cd2b-guards-20261102/README.md",
-  "files": [],
-  "historical_snapshot": "benchmarks/results/h100-sm90-cd2b-guards-20261102/retained-guards-v2.json"
-}

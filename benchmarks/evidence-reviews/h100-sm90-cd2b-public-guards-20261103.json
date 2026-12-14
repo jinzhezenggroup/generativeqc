@@ -1,9 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "h100-sm90-cd2b-public-guards-20261103",
-  "owner": "H100 frozen cd2b public guard delivery",
-  "reason": "Retain exact full vectors/failures, separate original native-only guard failure from actual public API/singleton fallback qualification; no quota waiver or benchmark denominator change. Exact owned original guard packets are now recovered from already merged Git; old proof bytes and negative results remain unchanged.",
-  "review_document": "benchmarks/results/h100-sm90-cd2b-public-guards-20261103/README.md",
-  "files": [],
-  "historical_snapshot": "benchmarks/results/h100-sm90-cd2b-public-guards-20261103/historical-snapshot.json"
-}

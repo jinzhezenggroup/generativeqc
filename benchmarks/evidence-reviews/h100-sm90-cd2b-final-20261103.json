@@ -1,9 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "h100-sm90-cd2b-final-20261103",
-  "owner": "H100 frozen CD2B final delivery",
-  "reason": "Retain the exact final archive in sub1MiB parts; reserve space by offline recovery of existing Nsight archive parts. Full original denominator and gates retained. All large original final members now use exact offline recovery from already merged5efc730f4; every720 fullEF, all10 nonwins, both zero-EF startup failures and original20win proof remain unchanged.",
-  "review_document": "benchmarks/results/h100-sm90-cd2b-final-20261103/README.md",
-  "files": [],
-  "historical_snapshot": "benchmarks/results/h100-sm90-cd2b-final-20261103/historical-snapshot.json"
-}
