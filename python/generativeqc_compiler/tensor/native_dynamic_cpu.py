@@ -140,6 +140,7 @@ def emit_cpu_node(
     elif node.op == "broadcast":
         source = node.inputs[0]
         axes = tuple(node.attrs["axes"])
+        used_axes = set(axes)
         lines += [
             f"  for(std::size_t flat=0;flat<{size};++flat){{",
             "    std::size_t rem=flat;",
@@ -147,8 +148,10 @@ def emit_cpu_node(
         coords = [""] * len(node.spec.indices)
         for axis in reversed(range(len(node.spec.indices))):
             dim = dim_expr(node.spec.indices[axis])
-            lines += [f"    const std::size_t c{axis}=rem%{dim};", f"    rem/={dim};"]
-            coords[axis] = f"c{axis}"
+            if axis in used_axes:
+                lines.append(f"    const std::size_t c{axis}=rem%{dim};")
+                coords[axis] = f"c{axis}"
+            lines.append(f"    rem/={dim};")
         source_index = flat_coords([coords[axis] for axis in axes], source.spec)
         lines += [
             f"    const double value={names[source._emit_index]}[{source_index}];",
@@ -167,8 +170,10 @@ def emit_cpu_node(
         source_coords = [""] * len(source.spec.indices)
         for axis in reversed(range(len(source.spec.indices))):
             dim = dim_expr(source.spec.indices[axis])
-            lines += [f"    const std::size_t c{axis}=rem%{dim};", f"    rem/={dim};"]
-            source_coords[axis] = f"c{axis}"
+            if axis not in reduced:
+                lines.append(f"    const std::size_t c{axis}=rem%{dim};")
+                source_coords[axis] = f"c{axis}"
+            lines.append(f"    rem/={dim};")
         kept = [
             coord for axis, coord in enumerate(source_coords) if axis not in reduced
         ]
@@ -359,10 +364,18 @@ def emit_cpu_function(
     dimensions = ",".join(f"std::size_t {name}" for name in dimension_names)
     if batch_dim:
         dimensions += ",std::size_t q"
+    signature_names = [
+        part.strip().split()[-1].lstrip("*&")
+        for part in signature.split(",")
+        if part.strip()
+    ]
     lines = [
         f"inline {output_type} {function_name}({dimensions},{signature},double* arena,std::size_t arena_elements){{",
+        *(f"  (void){name};" for name in dimension_names),
+        *(["  (void)q;"] if batch_dim else []),
+        *(f"  (void){name};" for name in signature_names),
         *(
-            ["  const std::size_t n=checked_add(o,v);"]
+            ["  [[maybe_unused]] const std::size_t n=checked_add(o,v);"]
             if dimension_names == ("o", "v")
             else []
         ),

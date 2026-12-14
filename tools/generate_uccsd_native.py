@@ -298,13 +298,14 @@ def _emit_response_program_entry(
             )
         ),
     ]
+    unused_dims = "".join(f"(void){dimension};" for dimension in dimensions)
     for kind, specs in (
         ("inputs", inputs),
         ("outputs", {key: node.spec for key, node in prepared.outputs.items()}),
     ):
         entries = ",".join(f'{{"{key}",{_size(spec)}}}' for key, spec in specs.items())
         block.append(
-            f"inline ResponseSizes response_{kind}_{name}({parameters}){{return {{{entries}}};}}"
+            f"inline ResponseSizes response_{kind}_{name}({parameters}){{{unused_dims}return {{{entries}}};}}"
         )
     return name, outputs, block
 

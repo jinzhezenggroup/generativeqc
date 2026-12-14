@@ -252,6 +252,7 @@ __device__ __forceinline__ void contract_two_electron_force_quartet_subtile_rang
     range = PackagedRange;
     omega = static_cast<double>(PackagedOmegaMilli) / 1000.0;
   }
+  (void)omega;
   constexpr std::size_t subtiles_per_tile = detail::direct_quartet_subtiles_per_tile(AngularOrder);
   const std::size_t active_tile = active_subtile / subtiles_per_tile;
   if (active_tile >= static_cast<std::size_t>(*active_shell_quartet_tile_count)) return;
