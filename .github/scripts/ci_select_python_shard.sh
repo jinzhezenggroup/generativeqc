@@ -280,6 +280,12 @@ rebalance_paths=(
   # module used 269-351 s per worker while uccsd-forces finished in 559 s.
   # Preserve its ordinary core slot and all cases on existing worksteal workers.
   tests/python/test_uccsd_t_lambda.py
+  # Runs 49187196707 / 49189662175 / 49222957582 exhausted the 35-minute core
+  # cap whenever core-b or core-c inherited test_wb97x_hessian.py (604s + 184s
+  # + 43s = 831s + ~330 cold JIT links). Preserve its ordinary core modulo slot
+  # and move this intact function-scoped wB97X Hessian suite to the existing
+  # uccsd-forces worksteal lane alongside test_wb97mv_hessian.py.
+  tests/python/test_wb97x_hessian.py
   "${measured_core_runtime_paths[@]}"
   # Run 41174408456 completed runtime-heavy's assertions in 1810 s, just
   # beyond its unchanged 1800 s ceiling. Keep the ECP Hessian core slot
@@ -566,12 +572,6 @@ case "${GENERATIVEQC_CI_SHARD}" in
       # and seed cases early across the same four worksteal workers.
       tests/python/test_global_hybrid_public_hessian.py
       tests/python/test_global_hybrid_uks_hessian.py
-      # Runs 49187196707 / 49189662175 reached 99% and hit the 35-minute cap
-      # when test_wb97x_hessian.py (604s + 184s + 43s = 831s) started late
-      # lexically near the end of core-b. Seed this multi-minute core-b
-      # Hessian suite onto the initial worksteal frontier without altering
-      # shard ownership or test selection.
-      tests/python/test_wb97x_hessian.py
     )
     case "${GENERATIVEQC_CI_SHARD}" in
       core-a) target_bucket=0 ;;
@@ -647,6 +647,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
     test_targets=()
     force_priorities=()
     for path in \
+      tests/python/test_wb97x_hessian.py \
       tests/python/test_wb97mv_hessian.py \
       tests/python/test_global_hybrid_molecular_hessian.py \
       tests/python/test_global_hybrid_uks_hessian.py \

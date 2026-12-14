@@ -523,6 +523,7 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
             "test_native_stationary_graph_inventory.py",
         ),
         "uccsd-forces": (
+            "test_wb97x_hessian.py",
             "test_wb97mv_hessian.py",
             "test_global_hybrid_molecular_hessian.py",
             "test_global_hybrid_uks_hessian.py",
@@ -733,6 +734,7 @@ def test_complete_forces_and_rks_hessian_share_prioritized_worksteal_owner(
 ) -> None:
     distribution, targets, arguments = _selection(event, "uccsd-forces")
     expected = [
+        "tests/python/test_wb97x_hessian.py",
         "tests/python/test_wb97mv_hessian.py",
         "tests/python/test_global_hybrid_molecular_hessian.py",
         "tests/python/test_global_hybrid_uks_hessian.py",
