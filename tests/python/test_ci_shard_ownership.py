@@ -1617,7 +1617,12 @@ def test_measured_file_priority_only_changes_routine_file_scheduling(
     event: str, shard: str
 ) -> None:
     distribution, selected, extra = _selection(event, shard)
-    prioritized = shard in {"posthf", "runtime-heavy", "ecp-forces"} and event in {
+    prioritized = shard in {
+        "posthf",
+        "runtime-heavy",
+        "ecp-forces",
+        "compiler-heavy",
+    } and event in {
         "pull_request",
         "push",
         "merge_group",
@@ -1636,12 +1641,21 @@ def test_measured_file_priority_only_changes_routine_file_scheduling(
             ]
         elif shard == "runtime-heavy":
             assert selected[:6] == [
+                "tests/python/test_second_component_schedule.py",
                 "tests/python/test_host_ks_nuclear_response.py",
-                "tests/python/test_d3_public_second_order.py",
-                "tests/python/test_uccsd_triples_response.py",
-                "tests/python/test_native_stationary_phased_budget.py",
-                "tests/python/test_correlation_convergence.py",
+                "tests/python/test_hessian_rks_directional.py",
+                "tests/python/test_df_cc_mixed_precision.py",
+                "tests/python/test_df_cc_native_solver.py",
                 "tests/python/test_bulk_aot_clangxx_closure.py",
+            ]
+        elif shard == "compiler-heavy":
+            assert selected[:6] == [
+                "tests/python/test_host_hessian_aot_cmake.py",
+                "tests/python/test_native_stationary_graph_inventory.py",
+                "tests/python/test_direct_lr_weighted_host.py",
+                "tests/python/test_direct_scalar_separable_host.py",
+                "tests/python/test_factorized_second.py",
+                "tests/python/test_host_xc_column.py",
             ]
         else:
             assert selected[:6] == [
@@ -1693,7 +1707,7 @@ def test_posthf_order_preserves_unknown_missing_and_duplicate_targets(
         assert actual[:2] == ["tests/python/test_uccsd_lambda.py"] * 2
 
 
-@pytest.mark.parametrize("lane", ("posthf", "runtime", "ecp"))
+@pytest.mark.parametrize("lane", ("posthf", "runtime", "ecp", "compiler"))
 @pytest.mark.parametrize("parent_worker", (None, "gw0"))
 def test_real_loadfile_prioritizes_whole_files_without_changing_nodes_or_fixtures(
     tmp_path: Path,
@@ -1740,11 +1754,18 @@ def test_real_loadfile_prioritizes_whole_files_without_changing_nodes_or_fixture
                 "test_uccsd_physical_response.py",
             ],
             "runtime": [
-                "test_d3_public_second_order.py",
-                "test_uccsd_triples_response.py",
-                "test_native_stationary_phased_budget.py",
-                "test_correlation_convergence.py",
+                "test_second_component_schedule.py",
+                "test_host_ks_nuclear_response.py",
+                "test_hessian_rks_directional.py",
+                "test_df_cc_mixed_precision.py",
                 "test_bulk_aot_clangxx_closure.py",
+            ],
+            "compiler": [
+                "test_host_hessian_aot_cmake.py",
+                "test_native_stationary_graph_inventory.py",
+                "test_direct_lr_weighted_host.py",
+                "test_direct_scalar_separable_host.py",
+                "test_factorized_second.py",
             ],
         }[lane]
         ordinary = [f"test_future_{index}.py" for index in range(4)]
@@ -1770,7 +1791,12 @@ def test_real_loadfile_prioritizes_whole_files_without_changing_nodes_or_fixture
         ordered = _prioritized_posthf_targets(selected, tmp_path, lane=lane)
     adapted, collection_args = _split_collection(
         _collection_arguments(
-            {"posthf": "posthf", "runtime": "runtime-heavy", "ecp": "ecp-forces"}[lane],
+            {
+                "posthf": "posthf",
+                "runtime": "runtime-heavy",
+                "ecp": "ecp-forces",
+                "compiler": "compiler-heavy",
+            }[lane],
             ordered,
             tmp_path,
         )

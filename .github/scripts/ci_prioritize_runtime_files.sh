@@ -5,29 +5,31 @@ ci_prioritize_runtime_files() {
   # module moved to ecp-forces. Keep shared fixtures local and avoid a late
   # numerical tail from xdist's default ordering by descending test count.
   local -a priority=(
+    # Run 49185499534 measured 664.9s in test_second_component_schedule.py
+    # (11+ minutes on one loadfile worker) and 310.8s in
+    # test_host_ks_nuclear_response.py. Start the longest files first so all
+    # four loadfile workers begin their heavy fixtures at t=0.
+    tests/python/test_second_component_schedule.py
     tests/python/test_host_ks_nuclear_response.py
+    tests/python/test_hessian_rks_directional.py
+    tests/python/test_df_cc_mixed_precision.py
+    tests/python/test_df_cc_native_solver.py
+    tests/python/test_bulk_aot_clangxx_closure.py
     # Start the whole cold D3 curvature fixture before the ordinary queue;
     # loadfile shares its detached Hessian results without sharing live owners.
     tests/python/test_d3_public_second_order.py
     tests/python/test_uccsd_triples_response.py
     tests/python/test_native_stationary_phased_budget.py
     tests/python/test_correlation_convergence.py
-    tests/python/test_bulk_aot_clangxx_closure.py
-    # PR #3543 run 47309496043 measured 326.7s and 298.8s in these two
-    # unranked files, leaving a ~5m late tail on one loadfile worker.
-    tests/python/test_second_component_schedule.py
-    tests/python/test_hessian_rks_directional.py
     tests/python/test_ccsd_t_orbital_response.py
     tests/python/test_cc_lambda_response.py
     tests/python/test_cc_lambda_solver.py
     tests/python/test_codegen_schedules.py
     tests/python/test_df_lambda_matrix.py
     tests/python/test_cc_solver.py
-    tests/python/test_df_cc_native_solver.py
     tests/python/test_uccsd_solver.py
     tests/python/test_cc_triples_response_cuda.py
     tests/python/test_cpu_hf_high_l.py
-    tests/python/test_df_cc_mixed_precision.py
     tests/python/test_ecp_multicenter.py
     tests/python/test_cc_triples_lambda_response.py
     tests/python/test_df_rys.py

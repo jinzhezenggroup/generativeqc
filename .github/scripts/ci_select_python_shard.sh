@@ -566,6 +566,12 @@ case "${GENERATIVEQC_CI_SHARD}" in
       # and seed cases early across the same four worksteal workers.
       tests/python/test_global_hybrid_public_hessian.py
       tests/python/test_global_hybrid_uks_hessian.py
+      # Runs 49187196707 / 49189662175 reached 99% and hit the 35-minute cap
+      # when test_wb97x_hessian.py (604s + 184s + 43s = 831s) started late
+      # lexically near the end of core-b. Seed this multi-minute core-b
+      # Hessian suite onto the initial worksteal frontier without altering
+      # shard ownership or test selection.
+      tests/python/test_wb97x_hessian.py
     )
     case "${GENERATIVEQC_CI_SHARD}" in
       core-a) target_bucket=0 ;;
@@ -902,5 +908,13 @@ if [[ "${GENERATIVEQC_CI_SHARD}" == "ecp-forces" && "${GITHUB_EVENT_NAME}" != "s
   # Start the measured f-force representation owners immediately instead of
   # ranking cheap, high-count files first. Preserve each complete wrapper
   # file and all cases; no fixtures or scientific gates are split.
+  extra_args+=(--no-loadscope-reorder)
+fi
+
+if [[ "${GENERATIVEQC_CI_SHARD}" == "compiler-heavy" && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+  # Keep whole-file module fixtures local under loadfile, while launching the
+  # measured 2-6 minute codegen/host-Hessian owners immediately rather than
+  # letting xdist rank cheap high-count files ahead of them.
+  source "${BASH_SOURCE[0]%/*}/ci_prioritize_compiler_files.sh"
   extra_args+=(--no-loadscope-reorder)
 fi

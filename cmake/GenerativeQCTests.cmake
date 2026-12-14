@@ -1146,4 +1146,35 @@ macro(generativeqc_add_native_tests)
     endif()
   endif()
   generativeqc_add_ordered_gram_host_admission_test()
+
+  # Seed CTest COST hints from measured hosted CPU durations so longest-running
+  # native suites start first under `ctest --parallel` instead of stranding a
+  # 5-minute suite at the end of the queue (e.g. generativeqc_dlpno_ccsd_t_tests).
+  set(_generativeqc_ctest_costs
+    "generativeqc_smooth_dlpno_sparse_tests:411"
+    "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:351"
+    "generativeqc_dlpno_ccsd_t_tests:299"
+    "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:247"
+    "generativeqc_smooth_dlpno_phase4_uhf_tests:195"
+    "generativeqc_smooth_dlpno_phase1_tests:189"
+    "generativeqc_f12_3203_3204_tests:136"
+    "generativeqc_smooth_dlpno_local_f12_uhf_tests:103"
+    "generativeqc_smooth_dlpno_audit_calibration_tests:103"
+    "generativeqc_smooth_dlpno_phase3_tests:85"
+    "generativeqc_f12_3588_part3_track_d_tests:54"
+    "generativeqc_smooth_dlpno_audit_crossings_tests:51"
+    "generativeqc_smooth_dlpno_phase2_tests:41"
+    "generativeqc_smooth_dlpno_phase4_focal_tests:33"
+    "generativeqc_f12_3529_tests:33"
+    "generativeqc_smooth_dlpno_3621_m1b_tests:32"
+    "generativeqc_smooth_dlpno_local_f12_tests:25"
+    "generativeqc_f12_3530_tests:20")
+  foreach(_cost_entry IN LISTS _generativeqc_ctest_costs)
+    string(REPLACE ":" ";" _cost_pair "${_cost_entry}")
+    list(GET _cost_pair 0 _cost_name)
+    list(GET _cost_pair 1 _cost_value)
+    if(TEST ${_cost_name})
+      set_tests_properties(${_cost_name} PROPERTIES COST ${_cost_value})
+    endif()
+  endforeach()
 endmacro()
