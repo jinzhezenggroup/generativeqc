@@ -232,19 +232,22 @@ Values tile_inputs(const Bindings& bindings, const std::array<std::size_t, 6>& s
                    const std::array<unsigned, 3>& spins, const Runtime& runtime,
                    const hf::UnrestrictedPhysicalReference& reference, const Values& feeds,
                    Consume consume) {
+  constexpr std::string_view kExternalLabels = "ijkabc";
   Values result;
   for (const auto& binding : bindings) {
     auto& buffer = result[binding.name];
-    if (std::string(binding.source).starts_with("eps_")) {
-      const auto position = std::string("ijkabc").find(binding.labels[0]);
+    if (std::string_view(binding.source).starts_with("eps_")) {
+      const auto position = kExternalLabels.find(binding.labels[0]);
+      if (position >= selected.size())
+        throw std::invalid_argument("unknown unrestricted triples orbital label");
       const auto spin = spins[position % 3];
       buffer = {reference.orbital_energies[spin][selected[position] +
                                                  (position < 3 ? 0 : reference.nocc[spin])]};
       continue;
     }
-    const auto spec =
-        std::find_if(graph::kFeeds.begin(), graph::kFeeds.end(),
-                     [&](const auto& item) { return std::string(item.name) == binding.source; });
+    const auto spec = std::find_if(
+        graph::kFeeds.begin(), graph::kFeeds.end(),
+        [&](const auto& item) { return std::string_view(item.name) == binding.source; });
     if (spec == graph::kFeeds.end())
       throw std::invalid_argument("unknown unrestricted triples source");
     const auto dimensions = shape(*spec, runtime.sizes);
@@ -258,9 +261,9 @@ Values tile_inputs(const Bindings& bindings, const std::array<std::size_t, 6>& s
       const auto indices = coordinates(flat, tile_shape, binding.rank);
       Shape source_indices{};
       for (unsigned axis = 0; axis < binding.rank; ++axis) {
-        const auto external = std::string("ijkabc").find(binding.labels[axis]);
+        const auto external = kExternalLabels.find(binding.labels[axis]);
         source_indices[binding.axes[axis]] =
-            external == std::string::npos ? indices[axis] : selected[external];
+            external < selected.size() ? selected[external] : indices[axis];
       }
       const auto source_offset = offset(source_indices, dimensions, binding.rank);
       buffer[flat] = feeds.at(binding.source)[source_offset];

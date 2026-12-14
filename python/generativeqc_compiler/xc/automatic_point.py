@@ -302,13 +302,21 @@ def emit_automatic_point(
 
     lines.extend(work_lines)
     lines.extend(kinetic_lines)
-
-    lines.extend(emitter.lines)
     energy = (
         refs[0]
         if density_only
         else f"{refs[0]} * total_density / (work_rho_a + work_rho_b)"
     )
+    body_text = "\n".join((*kinetic_lines, *emitter.lines, energy))
+    work_text = "\n".join(work_lines)
+    for arg in work_arguments:
+        if (
+            re.search(rf"\b{re.escape(arg)}\s*=", work_text)
+            and re.search(rf"\b{re.escape(arg)}\b", body_text) is None
+        ):
+            lines.append(f"  (void){arg};")
+
+    lines.extend(emitter.lines)
     lines.extend(
         [
             f"  {value_type} out{{}};",

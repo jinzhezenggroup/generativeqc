@@ -10,7 +10,8 @@ extern "C" generativeqc_status generativeqc_hf_verify_final_v1(
       output->struct_size < sizeof(*output) || output->abi_version != GENERATIVEQC_ABI_VERSION)
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   using namespace generativeqc::scf::progressive;
-  static_assert(fock_count_present == GENERATIVEQC_HF_VERIFY_FOCK_COUNT_PRESENT);
+  static_assert(static_cast<std::uint32_t>(fock_count_present) ==
+                static_cast<std::uint32_t>(GENERATIVEQC_HF_VERIFY_FOCK_COUNT_PRESENT));
   const VerificationInput input{descriptor->flags,
                                 descriptor->accuracy,
                                 descriptor->iterations,

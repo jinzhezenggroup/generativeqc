@@ -215,8 +215,13 @@ int native_consume_integrals(void* pointer, const generativeqc::scf::CudaDerivat
         throw std::invalid_argument("profile has no exchange source");
     } else if (view->kind == CudaDerivativeSourceKind::RangeCorrection) {
       if constexpr (native_short_exchange_slot >= 0 && native_long_exchange_slot >= 0) {
-        const auto short_mask = uint64_t{1} << native_short_exchange_slot;
-        const auto long_mask = uint64_t{1} << native_long_exchange_slot;
+        constexpr unsigned short_shift = native_short_exchange_slot >= 0
+                                             ? static_cast<unsigned>(native_short_exchange_slot)
+                                             : 0U;
+        constexpr unsigned long_shift =
+            native_long_exchange_slot >= 0 ? static_cast<unsigned>(native_long_exchange_slot) : 0U;
+        const auto short_mask = uint64_t{1} << short_shift;
+        const auto long_mask = uint64_t{1} << long_shift;
         if (view->channels != 1 || !(owner->integral_mask & short_mask) ||
             (owner->integral_mask & long_mask))
           throw std::invalid_argument("mixed range source is incomplete or duplicated");
@@ -276,8 +281,11 @@ int native_consume_integrals(void* pointer, const generativeqc::scf::CudaDerivat
         // Direct RSH can retain the specialized full-range J/K source just as
         // the fitted owner does. The following RangeCorrection replaces this
         // provisional full K with the method's separate SR/LR contributions.
-        mask |= uint64_t{1} << native_short_exchange_slot;
-        second = scientific.sources + size_t(native_short_exchange_slot) * view->coordinates;
+        constexpr unsigned short_shift = native_short_exchange_slot >= 0
+                                             ? static_cast<unsigned>(native_short_exchange_slot)
+                                             : 0U;
+        mask |= uint64_t{1} << short_shift;
+        second = scientific.sources + size_t(short_shift) * view->coordinates;
       }
     } else if (view->kind == CudaDerivativeSourceKind::RangeSeparatedJk) {
       if constexpr (native_long_exchange_slot >= 0) {

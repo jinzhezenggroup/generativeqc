@@ -506,7 +506,11 @@ def emit_work_query(
 ) -> str:
     """Publish checked scalar summands for arbitrary named runtime dimensions."""
     parameters = ",".join(f"std::size_t {dimension}" for dimension in dimensions)
-    lines = [f"inline std::size_t {name}({parameters}){{", "std::size_t work=0;"]
+    unused_dims = "".join(f"(void){dimension};" for dimension in dimensions)
+    lines = [
+        f"inline std::size_t {name}({parameters}){{{unused_dims}",
+        "std::size_t work=0;",
+    ]
     for node in execution_nodes(program):
         if node.op == "einsum":
             extents = ",".join(label_dims(node).values()) or "1"
@@ -538,8 +542,12 @@ def emit_required_function(
     pair_extent = (
         occupied_pair_declaration(checked=True) if uses_occupied_pairs(program) else ""
     )
+    unused_dims = "".join(f"(void){dim};" for dim in dimension_names) + (
+        "(void)q;" if batch_dim else ""
+    )
     return (
         f"inline std::size_t {name}({dimensions}){{"
+        + unused_dims
         + (
             "[[maybe_unused]] const std::size_t n=checked_add(o,v);"
             if dimension_names == ("o", "v")

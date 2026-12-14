@@ -2801,17 +2801,17 @@ void RawSource::read(Operator op, const std::array<std::size_t, 4>& begin,
   }
   if (size != elements || (size && !out)) throw std::invalid_argument("raw output size mismatch");
   std::size_t cursor = 0;
-  std::array<std::size_t, 4> indices{};
-  auto traverse = [&](auto&& self, unsigned slot) -> void {
-    if (slot == 4) {
-      out[cursor++] = impl_->value(op, indices);
-      return;
+  // Explicit 4-slot loops avoid GCC -Warray-bounds false positives from
+  // recursive-lambda unrolling past slot == 4 while preserving traversal order.
+  for (std::size_t i0 = 0; i0 < count[0]; ++i0) {
+    for (std::size_t i1 = 0; i1 < count[1]; ++i1) {
+      for (std::size_t i2 = 0; i2 < count[2]; ++i2) {
+        for (std::size_t i3 = 0; i3 < count[3]; ++i3) {
+          out[cursor++] =
+              impl_->value(op, {begin[0] + i0, begin[1] + i1, begin[2] + i2, begin[3] + i3});
+        }
+      }
     }
-    for (std::size_t i = 0; i < count[slot]; ++i) {
-      indices[slot] = begin[slot] + i;
-      self(self, slot + 1);
-    }
-  };
-  traverse(traverse, 0);
+  }
 }
 }  // namespace generativeqc::posthf

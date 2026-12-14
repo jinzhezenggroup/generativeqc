@@ -58,7 +58,7 @@ GENERATIVEQC_GCP_HD inline bool overlap(double r, int shell_a, int shell_b, doub
     za = zb;
     zb = old;
   }
-  double output[2];
+  double output[2]{};
   const bool valid =
       ds ? ::generativeqc::generated::dispersion::gcp_overlap<true>(key, same, r, za, zb, output)
          : ::generativeqc::generated::dispersion::gcp_overlap<false>(key, same, r, za, zb, output);
@@ -81,7 +81,7 @@ GENERATIVEQC_GCP_HD inline GCPStatus pair(const gcp_data::Element& ei, const gcp
   const double xi = ei.xv >= 0.5 ? 1.0 / std::sqrt(ei.xv) : 0.0;
   const double xj = ej.xv >= 0.5 ? 1.0 / std::sqrt(ej.xv) : 0.0;
   const double pref = p.sigma * (ei.emiss * xj + ej.emiss * xi);
-  double output[2];
+  double output[2]{};
   if (derivative) {
     ::generativeqc::generated::dispersion::gcp_pair<true>(r, r0, p.alpha, p.beta, p.damping_scale,
                                                           p.damping_exponent, pref, s, ds, output);
