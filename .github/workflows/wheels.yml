@@ -13,8 +13,12 @@ on:
     - cron: "17 4 * * 1"
   push:
     branches: [master]
+    # Version tags build full multi-arch CUDA + CPU wheels and attach them to
+    # the Draft GitHub Release (plus PyPI Trusted Publishing for the CPU wheel).
+    tags: ['v[0-9]*']
     # Avoid launching 4.5-hour multi-architecture wheel builds on docs, notes,
     # or Python-test-only merges that cannot alter packaged wheel bytes.
+    # GitHub ignores paths-ignore on tag pushes.
     paths-ignore:
       - "docs/**"
       - "**.md"
@@ -36,6 +40,9 @@ on:
       - ".github/actions/restore-wheel-ccache/**"
       - "tools/ci_cpu_ccache_snapshot.py"
       - "tools/ci_select_wheel_matrix.py"
+      - "tools/publish_github_release.py"
+      - "tools/verify_wheel_payload.py"
+      - "tools/wheel_metadata.py"
       - "python/ci/repair-wheel.sh"
       - "src/runtime/nvidia_host_api/**"
       - "tools/generate_cuda_implib.py"
@@ -163,6 +170,7 @@ jobs:
           CIBW_ENVIRONMENT: >-
             CMAKE_BUILD_PARALLEL_LEVEL=3
             GENERATIVEQC_ENABLE_CUDA=ON
+            GENERATIVEQC_WHEEL_LOCAL_VERSION=cu129
             GENERATIVEQC_ENABLE_AOT_SHELLS=ON
             SKBUILD_BUILD_DIR=/tmp/gqc-wheel-build
             SKBUILD_CMAKE_DEFINE="GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT=ON"
@@ -221,124 +229,20 @@ jobs:
         id: wheel_payload
         shell: bash
         run: |
-          python - <<'PY'
-          import glob
-          import hashlib
-          import json
-          import pathlib
-          import shutil
-          import subprocess
-          import tempfile
-          import zipfile
-
-          wheels = glob.glob("wheelhouse/*.whl")
-          assert len(wheels) == 1, wheels
-          with zipfile.ZipFile(wheels[0]) as archive:
-              names = set(archive.namelist())
-              # Check the repaired artifact: vendored trampoline notices must
-              # reach users together with the native code generated from them.
-              metadata_dirs = {
-                  name.split("/", 1)[0]
-                  for name in names
-                  if name.endswith(".dist-info/METADATA")
-              }
-              assert len(metadata_dirs) == 1, metadata_dirs
-              metadata_dir = metadata_dirs.pop()
-              for license_file in ("LICENSE", "LICENSES/implib-MIT.txt", "THIRD_PARTY_NOTICES.md"):
-                  installed_notice = f"{metadata_dir}/licenses/{license_file}"
-                  assert installed_notice in names, installed_notice
-                  assert archive.read(installed_notice) == pathlib.Path(license_file).read_bytes()
-              assert "generativeqc/lib/libgenerativeqc.so" in names, sorted(
-                  name
-                  for name in names
-                  if "generativeqc" in name and name.endswith((".so", ".dll", ".dylib"))
-              )
-              # The wheel installs a native PATH command, not a Python
-              # console-script shim; the full executable stays by the DSO.
-              scripts = sorted(
-                  name for name in names
-                  if name.endswith(".data/scripts/generativeqc")
-              )
-              assert len(scripts) == 1, scripts
-              assert archive.read(scripts[0]).startswith(b"\x7fELF"), scripts
-              assert archive.read("generativeqc/bin/generativeqc").startswith(b"\x7fELF")
-              for header in ("generativeqc.h", "generated_method_ids.h"):
-                  source = pathlib.Path("include/generativeqc") / header
-                  installed = f"generativeqc_compiler/assets/include/generativeqc/{header}"
-                  assert installed in names, installed
-                  assert archive.read(installed) == source.read_bytes()
-              for header in ("generativeqc.h", "generativeqc.hpp", "generated_method_ids.h", "ks_hessian.h"):
-                  source = pathlib.Path("include/generativeqc") / header
-                  installed = f"generativeqc/include/generativeqc/{header}"
-                  assert installed in names, installed
-                  assert archive.read(installed) == source.read_bytes()
-              cuda_provider_names = (
-                  "libcudart.so",
-                  "libcublas.so",
-                  "libcublasLt.so",
-                  "libcusolver.so",
-                  "libcusparse.so",
-                  "libnvJitLink.so",
-                  "libcuda.so",
-              )
-              bundled_cuda = [
-                  name
-                  for name in names
-                  if pathlib.PurePosixPath(name).name.startswith(cuda_provider_names)
-              ]
-              assert not bundled_cuda, bundled_cuda
-              with tempfile.TemporaryDirectory() as directory:
-                  native = pathlib.Path(directory) / "libgenerativeqc.so"
-                  with archive.open("generativeqc/lib/libgenerativeqc.so") as payload, native.open("wb") as output:
-                      shutil.copyfileobj(payload, output)
-                  force = native.with_name("libgenerativeqc_stationary_force.so")
-                  force_member = f"generativeqc/lib/{force.name}"
-                  force_libraries = {
-                      name for name in names
-                      if name.startswith("generativeqc/lib/libgenerativeqc_stationary_")
-                      and name.endswith(".so")
-                  }
-                  assert force_libraries == {force_member}, force_libraries
-                  with archive.open(force_member) as payload, force.open("wb") as output:
-                      shutil.copyfileobj(payload, output)
-                  with force.open("rb") as payload:
-                      force_digest = hashlib.file_digest(payload, "sha256").hexdigest()
-                  exports = {
-                      line.split()[0]
-                      for line in subprocess.check_output(
-                          ["nm", "-D", "--defined-only", "--format=posix", str(force)], text=True
-                      ).splitlines()
-                  }
-                  force_manifest_stem = "generativeqc/lib/generativeqc_stationary_"
-                  records = {
-                      name.removeprefix(force_manifest_stem).removesuffix(".json"): json.loads(archive.read(name))
-                      for name in names if name.startswith(force_manifest_stem) and name.endswith(".json")
-                  }
-                  assert {"pbe_rks", "pbe_rks_spd"} <= records.keys(), records.keys()
-                  assert {name.removesuffix("_spd") for name in records if name.endswith("_spd")} == {
-                      name for name in records if not name.endswith("_spd")
-                  }
-                  for name, manifest in records.items():
-                      prefix = f"generativeqc_aot_{name}_"
-                      assert manifest["symbol_prefix"] == prefix, name
-                      assert manifest["binary_sha256"] == force_digest, name
-                      assert manifest["binary_bytes"] == force.stat().st_size, name
-                      assert {prefix + entry for entry in ("stationary_create", "stationary_destroy")} <= exports, name
-                  dynamic = "\n".join(
-                      subprocess.check_output(["readelf", "-d", str(library)], text=True)
-                      for library in (native, force)
-                  )
-
-          for soname in ("libcudart.so.12", "libcublas.so.12", "libcusolver.so.11"):
-              assert f"Shared library: [{soname}]" not in dynamic, dynamic
-          assert "Shared library: [libcuda.so.1]" not in dynamic, dynamic
-          PY
+          args=(--wheel-dir wheelhouse --variant cuda --write-sha256)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--expected-tag "$GITHUB_REF_NAME")
+          fi
+          python3 tools/verify_wheel_payload.py "${args[@]}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: generativeqc-wheel-manylinux_x86_64
-          path: wheelhouse/*.whl
+          path: |
+            wheelhouse/*.whl
+            wheelhouse/*.whl.sha256
           if-no-files-found: error
+          compression-level: 0
 
       - name: Decide whether the wheel snapshot needs refresh
         id: wheel_snapshot_refresh
@@ -366,10 +270,247 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  build_cpu_wheel:
+    permissions:
+      contents: read
+      actions: read
+    name: Build CPU manylinux wheel (PyPI)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESSIONLEVEL: "6"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Restore CPU wheel ccache
+        id: cpu_wheel_ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache-cpu
+          key: ccache-cpu-wheel-v1-manylinux_x86_64-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-cpu-wheel-v1-manylinux_x86_64-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'pyproject.toml', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
+            ccache-cpu-wheel-v1-manylinux_x86_64-
+
+      - name: Restore general AOT source cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/aot-source-cache
+          key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
+          restore-keys: |
+            aot-source-cache-v1-
+
+      - name: Restore cibuildwheel tool cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cibw-cache-cpu
+          key: cibw-cpu-${{ runner.os }}-manylinux_x86_64-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            cibw-cpu-${{ runner.os }}-manylinux_x86_64-
+
+      - name: Build and test CPU wheel
+        id: cpu_wheel_build
+        timeout-minutes: 75
+        uses: pypa/cibuildwheel@1828c10ab37f080699c7b81cea34097c684a7074 # v4.2
+        env:
+          CIBW_CACHE_PATH: ${{ runner.temp }}/cibw-cache-cpu
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_TEST_COMMAND: >-
+            python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend=='cpu' and res.energy < -1.1, (res.executed_backend, res.energy)" && generativeqc --version && generativeqc methods --json >/dev/null && generativeqc-tune --help
+          CIBW_ENVIRONMENT: >-
+            CMAKE_BUILD_PARALLEL_LEVEL=3
+            GENERATIVEQC_ENABLE_CUDA=OFF
+            GENERATIVEQC_ENABLE_AOT_SHELLS=ON
+            GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=OFF
+            SKBUILD_BUILD_DIR=/tmp/gqc-cpu-wheel-build
+            GENERATIVEQC_AOT_SOURCE_CACHE=/host${{ runner.temp }}/aot-source-cache
+            CCACHE_DIR=/host${{ runner.temp }}/ccache-cpu
+            CCACHE_MAXSIZE=2G
+            CCACHE_COMPRESSIONLEVEL=6
+            CCACHE_BASEDIR=/tmp
+            CCACHE_COMPILERCHECK=content
+        with:
+          package-dir: .
+          output-dir: wheelhouse-cpu
+          extras: "uv"
+
+      - name: Save CPU wheel compiler cache entries
+        if: ${{ always() && steps.cpu_wheel_ccache.outputs.cache-primary-key != '' }}
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache-cpu
+          key: ${{ steps.cpu_wheel_ccache.outputs.cache-primary-key }}
+
+      - name: Verify CPU wheel payload and PyPI budget
+        id: cpu_wheel_payload
+        shell: bash
+        run: |
+          args=(
+            --wheel-dir wheelhouse-cpu
+            --variant cpu
+            --max-bytes 104857600
+            --write-sha256
+          )
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--expected-tag "$GITHUB_REF_NAME")
+          fi
+          python3 tools/verify_wheel_payload.py "${args[@]}"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: generativeqc-cpu-wheel-manylinux_x86_64
+          path: |
+            wheelhouse-cpu/*.whl
+            wheelhouse-cpu/*.whl.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  release_cpu_wheel:
+    name: Attach CPU wheel to Draft GitHub Release
+    needs: [build_cpu_wheel]
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build_cpu_wheel.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download verified CPU wheel artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: generativeqc-cpu-wheel-manylinux_x86_64
+          path: dist-cpu
+      - name: Re-verify CPU wheel and attach to Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist-cpu/*.whl)
+          checksums=(dist-cpu/*.whl.sha256)
+          [[ "${#wheels[@]}" -eq 1 && "${#checksums[@]}" -eq 1 ]]
+          python3 tools/verify_wheel_payload.py \
+            --wheel-dir dist-cpu \
+            --variant cpu \
+            --expected-tag "$GITHUB_REF_NAME" \
+            --max-bytes 104857600
+          python3 tools/publish_github_release.py \
+            --mode draft-release \
+            --checksum-file "${checksums[0]}" \
+            --asset "${wheels[0]}" \
+            --asset "${checksums[0]}"
+
+  release_cuda_wheel:
+    name: Attach CUDA wheel to Draft GitHub Release
+    needs: [build_wheels]
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build_wheels.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download verified CUDA wheel artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: generativeqc-wheel-manylinux_x86_64
+          path: dist-cuda
+      - name: Re-verify CUDA wheel and attach to Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist-cuda/*.whl)
+          checksums=(dist-cuda/*.whl.sha256)
+          [[ "${#wheels[@]}" -eq 1 && "${#checksums[@]}" -eq 1 ]]
+          python3 tools/verify_wheel_payload.py \
+            --wheel-dir dist-cuda \
+            --variant cuda \
+            --expected-tag "$GITHUB_REF_NAME"
+          python3 tools/publish_github_release.py \
+            --mode draft-release \
+            --checksum-file "${checksums[0]}" \
+            --asset "${wheels[0]}" \
+            --asset "${checksums[0]}"
+
+  publish_pypi:
+    name: Publish CPU wheel to PyPI (Trusted Publishing)
+    needs: [build_cpu_wheel]
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build_cpu_wheel.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/generativeqc
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download verified CPU wheel artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: generativeqc-cpu-wheel-manylinux_x86_64
+          path: dist-cpu
+      - name: Verify release tag and stage PyPI wheel-only payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist-cpu/*.whl)
+          checksums=(dist-cpu/*.whl.sha256)
+          [[ "${#wheels[@]}" -eq 1 && "${#checksums[@]}" -eq 1 ]]
+          python3 tools/publish_github_release.py \
+            --mode verify-tag-only \
+            --checksum-file "${checksums[0]}"
+          python3 tools/verify_wheel_payload.py \
+            --wheel-dir dist-cpu \
+            --variant cpu \
+            --expected-tag "$GITHUB_REF_NAME" \
+            --max-bytes 104857600
+          mkdir -p dist-pypi
+          cp "${wheels[0]}" dist-pypi/
+      - name: Publish CPU wheel to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist-pypi
+          skip-existing: true
+
   pass:
     name: Pass building wheels
     timeout-minutes: 5
-    needs: [build_wheels]
+    needs: [build_wheels, build_cpu_wheel, release_cpu_wheel, release_cuda_wheel, publish_pypi]
     runs-on: ubuntu-slim
     if: always()
     steps:
@@ -377,3 +518,4 @@ jobs:
         uses: re-actors/alls-green@05ac9388f0aebcb5727afa17fcccfecd6f8ec5fe # v1.2.2
         with:
           jobs: ${{ toJSON(needs) }}
+          allowed-skips: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && '' || 'release_cpu_wheel,release_cuda_wheel,publish_pypi' }}

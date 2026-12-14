@@ -384,12 +384,27 @@ def test_wheel_grid_compiler_links_without_checkout_or_device(
     assert artifact.library.is_file() and artifact.library.stat().st_size > 0
 
 
-def test_project_metadata_declares_cuda_runtime_providers() -> None:
+def test_project_metadata_declares_cpu_and_cuda_wheel_variants() -> None:
+    import os
+    import tempfile
+
     import tomllib
+    from scikit_build_core.build import prepare_metadata_for_build_wheel
+
+    from tools.wheel_metadata import resolve_wheel_metadata
 
     root = Path(__file__).resolve().parents[2]
     project = tomllib.loads((root / "pyproject.toml").read_text())
-    dependencies = project["project"]["dependencies"]
+    assert set(project["project"]["dynamic"]) == {"version", "dependencies"}
+    assert "cuda12" not in project["project"]["optional-dependencies"]
+
+    cpu_meta = resolve_wheel_metadata(root, cuda=False)
+    cuda_meta = resolve_wheel_metadata(root, cuda=True)
+    assert "+" not in cpu_meta["version"]
+    assert cuda_meta["version"] == f"{cpu_meta['version']}+cu129"
+    assert not any(
+        dep.lstrip().startswith("nvidia-") for dep in cpu_meta["dependencies"]
+    )
     required = {
         "nvidia-cublas-cu12",
         "nvidia-cusolver-cu12",
@@ -397,8 +412,37 @@ def test_project_metadata_declares_cuda_runtime_providers() -> None:
         "nvidia-cuda-runtime-cu12",
         "nvidia-nvjitlink-cu12",
     }
-    assert required <= {dependency.split(">=", 1)[0] for dependency in dependencies}
-    assert "cuda12" not in project["project"]["optional-dependencies"]
+    assert required <= {
+        dependency.split(">=", 1)[0] for dependency in cuda_meta["dependencies"]
+    }
+
+    previous_cuda = os.environ.get("GENERATIVEQC_ENABLE_CUDA")
+    previous_local = os.environ.get("GENERATIVEQC_WHEEL_LOCAL_VERSION")
+    previous_cwd = Path.cwd()
+    try:
+        os.chdir(root)
+        os.environ.pop("GENERATIVEQC_WHEEL_LOCAL_VERSION", None)
+        for cuda_flag, expected_version, expect_nvidia in (
+            ("OFF", cpu_meta["version"], False),
+            ("ON", cuda_meta["version"], True),
+        ):
+            os.environ["GENERATIVEQC_ENABLE_CUDA"] = cuda_flag
+            with tempfile.TemporaryDirectory() as directory:
+                dist_info = prepare_metadata_for_build_wheel(directory)
+                metadata_text = (Path(directory) / dist_info / "METADATA").read_text()
+            assert f"Version: {expected_version}\n" in metadata_text
+            has_nvidia = "Requires-Dist: nvidia-cublas-cu12" in metadata_text
+            assert has_nvidia is expect_nvidia
+    finally:
+        os.chdir(previous_cwd)
+        if previous_cuda is None:
+            os.environ.pop("GENERATIVEQC_ENABLE_CUDA", None)
+        else:
+            os.environ["GENERATIVEQC_ENABLE_CUDA"] = previous_cuda
+        if previous_local is None:
+            os.environ.pop("GENERATIVEQC_WHEEL_LOCAL_VERSION", None)
+        else:
+            os.environ["GENERATIVEQC_WHEEL_LOCAL_VERSION"] = previous_local
 
 
 def test_cibuildwheel_uses_base_dependencies_for_provider_smoke() -> None:

@@ -517,7 +517,9 @@ def test_refresh_age_and_wheel_input_diff(
 
 def test_wheel_workflow_preserves_optional_budgets_and_required_gates() -> None:
     text = (ROOT / ".github/workflows/wheels.yml").read_text()
-    build_text = text.split("  build_wheels:\n", 1)[1].split("\n  pass:\n", 1)[0]
+    build_text = text.split("  build_wheels:\n", 1)[1].split(
+        "\n  build_cpu_wheel:\n", 1
+    )[0]
     job = fields(build_text, 4)
     entries = steps(build_text, 6)
     named = {entry.get("name"): entry for entry in entries}
