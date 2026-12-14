@@ -296,3 +296,151 @@ def test_run_codegen_forwards_child_source_option_without_abbrev_conflict(
         cache_dir=tmp_path / "cache",
     )
     assert out.read_text(encoding="utf-8") == "method_parameters.json\n"
+
+
+def test_run_codegen_cache_skips_build_tree_inputs_and_uncached_generators(
+    tmp_path: Path,
+) -> None:
+    """Build-tree inputs under /tmp, --no-cache, reference/manifest tools, and child --source-cache must not poison cache."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+
+    # 1. Generator reading a pre-existing build-tree file under target_root (in /tmp)
+    #    must never replay stale output when that build-tree file changes.
+    gen_sym = repo / "gen_implib.py"
+    gen_sym.write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "syms = Path(sys.argv[1]).read_text(encoding='utf-8').strip()\n"
+        "out = Path(sys.argv[2])\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "out.write_text(f'SYMBOLS={syms}\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    build_dir = tmp_path / "wheel_build"
+    build_dir.mkdir()
+    sym_file = build_dir / "cuda.symbols"
+    out_file = build_dir / "trampoline.c"
+    sym_file.write_text("cuInit\n", encoding="utf-8")
+    _run_codegen(
+        repo,
+        gen_sym,
+        build_dir / "trampoline.c.d",
+        [out_file],
+        [str(sym_file), str(out_file)],
+        cache_dir=cache_dir,
+    )
+    assert out_file.read_text(encoding="utf-8") == "SYMBOLS=cuInit\n"
+    sym_file.write_text("cuInit,cuLaunchKernel\n", encoding="utf-8")
+    _run_codegen(
+        repo,
+        gen_sym,
+        build_dir / "trampoline.c.d",
+        [out_file],
+        [str(sym_file), str(out_file)],
+        cache_dir=cache_dir,
+    )
+    assert out_file.read_text(encoding="utf-8") == "SYMBOLS=cuInit,cuLaunchKernel\n"
+    assert not list((cache_dir / "run_codegen_v1" / "slots").glob("*/*.json"))
+
+    # 2. Generator reading a sibling build artifact outside target_root (under /tmp)
+    #    must hash it as an external dependency and invalidate on modification.
+    gen_ext = repo / "gen_ext.py"
+    gen_ext.write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "data = Path(sys.argv[1]).read_text(encoding='utf-8').strip()\n"
+        "out = Path(sys.argv[2])\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "out.write_text(f'EXT={data}\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    ext_lib = tmp_path / "sibling_lib.so"
+    ext_out = build_dir / "sub" / "meta.json"
+    ext_lib.write_text("rev1", encoding="utf-8")
+    _run_codegen(
+        repo,
+        gen_ext,
+        ext_out.with_suffix(".json.d"),
+        [ext_out],
+        [str(ext_lib), str(ext_out)],
+        cache_dir=cache_dir,
+    )
+    assert ext_out.read_text(encoding="utf-8") == "EXT=rev1\n"
+    ext_lib.write_text("rev2", encoding="utf-8")
+    _run_codegen(
+        repo,
+        gen_ext,
+        ext_out.with_suffix(".json.d"),
+        [ext_out],
+        [str(ext_lib), str(ext_out)],
+        cache_dir=cache_dir,
+    )
+    assert ext_out.read_text(encoding="utf-8") == "EXT=rev2\n"
+
+    # 3. Independent verification generator (write_stationary_aot_reference.py) and
+    #    child generators with their own --source-cache must bypass run_codegen cache.
+    cache_dir_2 = tmp_path / "cache2"
+    ref_gen = repo / "write_stationary_aot_reference.py"
+    ref_gen.write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "print('REF_LIVE')\n"
+        "out = Path(sys.argv[1])\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "out.write_text('ref\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    ref_out = tmp_path / "ref_build" / "expected_primitives.json"
+    first_ref = _run_codegen(
+        repo,
+        ref_gen,
+        ref_out.with_suffix(".json.d"),
+        [ref_out],
+        [str(ref_out)],
+        cache_dir=cache_dir_2,
+    )
+    second_ref = _run_codegen(
+        repo,
+        ref_gen,
+        ref_out.with_suffix(".json.d"),
+        [ref_out],
+        [str(ref_out)],
+        cache_dir=cache_dir_2,
+    )
+    assert "REF_LIVE" in first_ref.stdout and "REF_LIVE" in second_ref.stdout
+    assert not list((cache_dir_2 / "run_codegen_v1" / "slots").glob("*/*.json"))
+
+    child_cached = repo / "gen_child_cached.py"
+    child_cached.write_text(
+        "import argparse\n"
+        "from pathlib import Path\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--source-cache', type=Path)\n"
+        "p.add_argument('--output', type=Path, required=True)\n"
+        "a = p.parse_args()\n"
+        "print('CHILD_LIVE')\n"
+        "a.output.parent.mkdir(parents=True, exist_ok=True)\n"
+        "a.output.write_text('ok\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    c_out = tmp_path / "c_build" / "out.hpp"
+    c1 = _run_codegen(
+        repo,
+        child_cached,
+        c_out.with_suffix(".hpp.d"),
+        [c_out],
+        ["--source-cache", str(tmp_path / "sem_cache"), "--output", str(c_out)],
+        cache_dir=cache_dir_2,
+    )
+    c2 = _run_codegen(
+        repo,
+        child_cached,
+        c_out.with_suffix(".hpp.d"),
+        [c_out],
+        ["--source-cache", str(tmp_path / "sem_cache"), "--output", str(c_out)],
+        cache_dir=cache_dir_2,
+    )
+    assert "CHILD_LIVE" in c1.stdout and "CHILD_LIVE" in c2.stdout
+    assert not list((cache_dir_2 / "run_codegen_v1" / "slots").glob("*/*.json"))

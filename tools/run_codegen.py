@@ -1,9 +1,10 @@
 """Run a source generator and emit its repository-local Python dependencies.
 
-When ``--source-cache`` or ``GENERATIVEQC_AOT_SOURCE_CACHE`` is provided,
-generators whose inputs and outputs are fully observed and build-path
-independent are replayed from a strict content-addressed cache: every recorded
-dependency file and every cached output blob is SHA-256 verified before reuse.
+When ``--cache-dir`` or ``GENERATIVEQC_AOT_SOURCE_CACHE`` is provided (and
+``--no-cache`` is not set), generators whose inputs and outputs are fully
+observed and build-path independent are replayed from a strict content-addressed
+cache: every recorded dependency file and every cached output blob is SHA-256
+verified before reuse.
 """
 
 from __future__ import annotations
@@ -20,7 +21,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
+# Independent verification/manifest generators must always execute live rather
+# than replaying from the generic run_codegen cache.
+_UNCACHED_GENERATOR_NAMES = frozenset(
+    {
+        "write_stationary_aot_reference.py",
+        "write_stationary_aot_manifest.py",
+    }
+)
 _SYSTEM_READ_PREFIXES = (
     "/usr/lib",
     "/usr/lib64",
@@ -31,7 +40,6 @@ _SYSTEM_READ_PREFIXES = (
     "/proc",
     "/dev",
     "/sys",
-    "/tmp",
 )
 
 
@@ -395,11 +403,17 @@ def _save_to_cache(
         if _is_bytecode_path(path) or path in target_set:
             continue
         if any(_is_under(path, root) for root in ignored_write_roots):
-            continue
+            # Refuse to double-cache a generator that read from an external
+            # semantic cache (which may skip opening full repository inputs).
+            return
         if not path.is_file():
             continue
         if _is_under(path, source_root):
             repo_dep_paths.add(path)
+        elif target_root != source_root and _is_under(path, target_root):
+            # Refuse to cache generators consuming pre-existing build-tree
+            # artifacts (e.g., compiled libraries or CMake-generated lists).
+            return
         elif not _is_system_or_runtime_path(path):
             ext_dep_paths.add(path)
 
@@ -495,19 +509,32 @@ def _resolve_cache_root(cli_value: Path | None) -> Path | None:
     return Path(env_value).resolve()
 
 
+def _has_child_source_cache_arg(generator_args: list[str]) -> bool:
+    return any(
+        arg == "--source-cache" or arg.startswith("--source-cache=")
+        for arg in generator_args
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--depfile", type=Path, required=True)
     parser.add_argument("--target", action="append", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--cache-dir", type=Path, default=None)
+    parser.add_argument("--no-cache", action="store_true", default=False)
     parser.add_argument("generator", type=Path)
     parser.add_argument("generator_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
     source_root = args.source_root.resolve()
     generator = args.generator.resolve()
-    cache_root = _resolve_cache_root(args.cache_dir)
+    cache_disabled = (
+        args.no_cache
+        or generator.name in _UNCACHED_GENERATOR_NAMES
+        or _has_child_source_cache_arg(args.generator_args)
+    )
+    cache_root = None if cache_disabled else _resolve_cache_root(args.cache_dir)
     slot_info = (
         _compute_slot_key(generator, args.generator_args, args.target, source_root)
         if cache_root is not None
@@ -546,7 +573,7 @@ def main() -> None:
             if isinstance(raw_path, int) or raw_path is None:
                 return
             try:
-                resolved = Path(os.fspath(raw_path)).resolve()
+                resolved = Path(os.fsdecode(raw_path)).resolve()
             except (TypeError, OSError):
                 return
             is_write = (isinstance(mode, str) and any(ch in mode for ch in "wax+")) or (
