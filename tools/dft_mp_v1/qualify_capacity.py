@@ -266,10 +266,10 @@ NATIVE_SPHERICAL_AO_COUNT_CONTRACT_SHA256 = (
 # The complete predicate also admits exact automatic Libxc components through
 # the bounded all-electron CPU owner. Its shared context rejects CUDA. CUDA
 # coefficients, automatic-Libxc/nonlocal exclusions and runtime ownership retain
-# their contracts; structural D4/ECP rejection preserves the admitted D3 owner.
+# their contracts; additive D3 and D4 dispersion share the same ECP force gate.
 # Keep hashing the full predicate so future guard drift fails closed.
 PUBLIC_SEMILOCAL_FORCE_CONTRACT_SHA256 = (
-    "137b709c1235cca287f1d6210afebc698ce4fabbee21b6e1e7c3f5d992330d51"
+    "da438057e4a92ceea607fbba9479baf737fa575de19cd8f902ad52e69a14e45f"
 )
 # Public force owner bytes are reported as provenance, not an acceptance pin.
 # Executable public-route controls cover model eligibility, AOT selection,

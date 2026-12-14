@@ -5305,11 +5305,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       // The Direct AOT Hessian covers spherical f, independent of the
       // smaller force inventory. Keep the existing Cartesian SCF policy.
       const bool angular_domain =
-          all_electron
-              ? (maximum_angular <= 2 || system.basis_representation == core::kSphericalBasis ||
-                 provider.strategy().spec.coulomb.approximation ==
-                     scf::FockApproximation::DensityFitted)
-              : cuda_split_hybrid_ecp_angular_domain(system, 3);
+          all_electron ? maximum_angular <= 3 : cuda_split_hybrid_ecp_angular_domain(system, 3);
       if (angular_domain &&
           use_cuda_split_hybrid_variational(functional, options, provider.strategy(), spins,
                                             grid_spec, maximum_angular))

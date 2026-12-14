@@ -1,6 +1,6 @@
 # Decision: Orthogonalize DFT functional capability admission across execution tiers
 
-Status: implemented
+Status: implemented (superseded in part by [2026-12-14-unify-direct-f-ecp-d4-and-scaled-pbe-forces.md](2026-12-14-unify-direct-f-ecp-d4-and-scaled-pbe-forces.md))
 Date: 2026-12-13
 
 ## Problem

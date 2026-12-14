@@ -624,8 +624,8 @@ def test_ecp_force_admission_uses_prepared_hybrid_program(
             ]
             assert result.succeeded and np.isfinite(result.forces).all()
 
-    # PBE37 still has no qualified derivative program. It cannot inherit the
-    # force capability of the named PBE calculator carrying its composition.
+    # Arbitrary scaled full-range PBE hybrids (e.g. PBE37) share the native
+    # scaled PBE stationary gradient owner on scalar ECP as well as all-electron.
     graph = resolve_method(
         MethodSpec(
             "PBE37-ecp-force-boundary",
@@ -646,9 +646,11 @@ def test_ecp_force_admission_uses_prepared_hybrid_program(
     with custom.prepare_batch(
         [atoms], charges=[spin], multiplicities=[spin + 1]
     ) as batch:
-        assert not batch._native_dft_force_eligible()
-        with pytest.raises(ValueError, match="does not support properties: forces"):
-            batch.execute(properties=("energy", "forces"))
+        assert batch._native_dft_force_eligible()
+        custom_result = batch.execute(
+            strict=True, properties=("energy", "forces")
+        ).items[0]
+        assert custom_result.succeeded and np.isfinite(custom_result.forces).all()
 
 
 def check_cpu_f_ecp_forces_owned_by_prepared_provider(

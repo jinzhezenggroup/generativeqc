@@ -279,12 +279,12 @@ def test_public_direct_pbe_rks_spherical_f_force_matches_independent_pyscf(
         ("lda-rks", "spherical", 1),
     ),
 )
-def test_direct_f_shell_native_force_admission_stays_narrow(
+def test_direct_f_shell_native_force_admission_is_orthogonal(
     method: str, representation: str, multiplicity: int
 ) -> None:
-    """Cartesian, unrestricted and non-PBE f-shell contexts keep compatibility."""
+    """Cartesian/spherical, restricted/unrestricted, and non-PBE f-shell Direct models share native forces."""
     calc = calculator(method, representation)
     with calc.prepare_batch(
         [ATOMS], charges=[CHARGE], multiplicities=[multiplicity]
     ) as batch:
-        assert not batch._native_dft_force_eligible()
+        assert batch._native_dft_force_eligible()

@@ -622,19 +622,24 @@ def split_hybrid_df_force_admitted(
     # Identify the split semilocal point program even if a caller modifies K.
     # A malformed exact-exchange fraction must not be misclassified as an
     # ordinary non-split hybrid and accidentally receive force capability.
-    components = dict(_native_execution_plan(method_ir).semilocal.functional.components)
+    # Project off a single dispersion correction (e.g. intrinsic PBE-D4) since
+    # composite force admission is checked separately by the caller.
+    electronic = electronic_method_ir(method_ir)
+    components = dict(
+        _native_execution_plan(electronic).semilocal.functional.components
+    )
     for record in SPLIT_HYBRIDS.values():
         expected = {
             name: Fraction(coefficient) for name, coefficient in record["components"]
         }
         if components == expected:
             if backend == "cpu":
-                return _split_hybrid_record(method_ir) is record
+                return _split_hybrid_record(electronic) is record
             return (
                 record["cuda_df_energy_force"]
                 and backend == "cuda"
                 and xc_schedule == "device_fused"
-                and _split_hybrid_record(method_ir) is record
+                and _split_hybrid_record(electronic) is record
             )
     return True
 
@@ -810,12 +815,7 @@ def cpu_stationary_all_electron_force_eligible(
     has_dispersion = len(corrections) == 1 and isinstance(
         corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     )
-    has_d4 = any(
-        isinstance(primitive.specification, D4Spec) for primitive in corrections
-    )
     if dispersion_method_ir is not None and not has_dispersion:
-        return False
-    if basis_has_ecp and has_d4:
         return False
     try:
         record = _native_semilocal_record(method_ir)
@@ -851,7 +851,13 @@ def cpu_stationary_all_electron_force_eligible(
         )
     )
     if basis_has_ecp:
-        return native_profile
+        return native_profile or (
+            bool(record["stationary_ecp_gradient"])
+            and (
+                has_dispersion
+                or (full_range and record["coefficient_policy"] == "native-scales")
+            )
+        )
     return native_profile or (
         bool(record["stationary_ecp_gradient"])
         and (has_dispersion or full_range or nonlocal_range)
