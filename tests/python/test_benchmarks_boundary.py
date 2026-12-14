@@ -2,9 +2,28 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
+
+# Match direct paths (with or without a trailing slash) as well as component-
+# joined paths such as `ROOT / "benchmarks" / "results"` or
+# `Path("benchmarks", "results")`.
+_BENCHMARKS_RESULTS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"benchmarks/results(?:/|[\"'\\,\s]|$)"),
+    re.compile(r"""["']benchmarks["']\s*(?:/|,)\s*["']results["']"""),
+)
+
+
+def _references_benchmarks_results(text: str) -> bool:
+    """Return whether source text references the benchmarks/results directory."""
+    return any(
+        pattern.search(text) is not None for pattern in _BENCHMARKS_RESULTS_PATTERNS
+    )
+
 
 # Runtime/CUDA/DF/density test suites that have been decoupled from
 # benchmarks/results/ onto permanent fixtures under tests/reference_data/.
@@ -167,7 +186,7 @@ def test_src_never_references_benchmarks_results() -> None:
     for path in sorted((ROOT / "src").rglob("*")):
         if not path.is_file():
             continue
-        if "benchmarks/results/" in path.read_text(errors="ignore"):
+        if _references_benchmarks_results(path.read_text(errors="ignore")):
             offenders.append(path.relative_to(ROOT).as_posix())
     assert not offenders, (
         f"src/ files must not reference benchmarks/results/: {offenders}"
@@ -179,12 +198,31 @@ def test_decoupled_runtime_tests_do_not_reference_benchmarks_results() -> None:
     offenders: list[str] = []
     for rel in DECOUPLED_TESTS:
         path = ROOT / rel
-        if path.is_file() and "benchmarks/results/" in path.read_text(errors="ignore"):
+        if path.is_file() and _references_benchmarks_results(
+            path.read_text(errors="ignore")
+        ):
             offenders.append(rel)
     assert not offenders, (
         "Decoupled tests must use tests/reference_data/, not benchmarks/results/: "
         f"{offenders}"
     )
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected"),
+    [
+        ('ROOT / "benchmarks/results/foo.json"', True),
+        ('ROOT / "benchmarks/results" / "foo.json"', True),
+        ('ROOT / "benchmarks" / "results" / "foo.json"', True),
+        ('Path("benchmarks", "results", "foo.json")', True),
+        ('ROOT / "tests/reference_data/df_basis_fixtures/cc-pvdz.json"', False),
+    ],
+)
+def test_benchmarks_results_detector_handles_split_and_unslashed_paths(
+    snippet: str, expected: bool
+) -> None:
+    """Verify the boundary detector catches slashless and component-joined paths."""
+    assert _references_benchmarks_results(snippet) is expected
 
 
 def test_no_new_issue_specific_benchmark_drivers() -> None:
