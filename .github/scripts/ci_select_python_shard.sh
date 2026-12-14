@@ -280,6 +280,12 @@ rebalance_paths=(
   # module used 269-351 s per worker while uccsd-forces finished in 559 s.
   # Preserve its ordinary core slot and all cases on existing worksteal workers.
   tests/python/test_uccsd_t_lambda.py
+  # Runs 49187196707 / 49189662175 / 49222957582 exhausted the 35-minute core
+  # cap whenever core-b or core-c inherited test_wb97x_hessian.py (604s + 184s
+  # + 43s = 831s + ~330 cold JIT links). Preserve its ordinary core modulo slot
+  # and move this intact function-scoped wB97X Hessian suite to the existing
+  # uccsd-forces worksteal lane alongside test_wb97mv_hessian.py.
+  tests/python/test_wb97x_hessian.py
   "${measured_core_runtime_paths[@]}"
   # Run 41174408456 completed runtime-heavy's assertions in 1810 s, just
   # beyond its unchanged 1800 s ceiling. Keep the ECP Hessian core slot
@@ -641,6 +647,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
     test_targets=()
     force_priorities=()
     for path in \
+      tests/python/test_wb97x_hessian.py \
       tests/python/test_wb97mv_hessian.py \
       tests/python/test_global_hybrid_molecular_hessian.py \
       tests/python/test_global_hybrid_uks_hessian.py \
@@ -902,5 +909,13 @@ if [[ "${GENERATIVEQC_CI_SHARD}" == "ecp-forces" && "${GITHUB_EVENT_NAME}" != "s
   # Start the measured f-force representation owners immediately instead of
   # ranking cheap, high-count files first. Preserve each complete wrapper
   # file and all cases; no fixtures or scientific gates are split.
+  extra_args+=(--no-loadscope-reorder)
+fi
+
+if [[ "${GENERATIVEQC_CI_SHARD}" == "compiler-heavy" && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+  # Keep whole-file module fixtures local under loadfile, while launching the
+  # measured 2-6 minute codegen/host-Hessian owners immediately rather than
+  # letting xdist rank cheap high-count files ahead of them.
+  source "${BASH_SOURCE[0]%/*}/ci_prioritize_compiler_files.sh"
   extra_args+=(--no-loadscope-reorder)
 fi

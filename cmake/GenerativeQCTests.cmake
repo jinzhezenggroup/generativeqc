@@ -407,28 +407,29 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_audit_calibration.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_audit_calibration_tests PROPERTIES TIMEOUT 900)
   endif()
-  # Schedule the longest native CTest binaries first so parallel CI runners
-  # avoid straggler tails without altering any test coverage or assertions.
+  # Schedule the longest native CTest binaries first from measured hosted CPU
+  # durations so parallel CI runners avoid straggler tails (e.g., stranding
+  # generativeqc_dlpno_ccsd_t_tests at the end) without altering any coverage.
   foreach(_cost_entry IN ITEMS
-      "generativeqc_smooth_dlpno_sparse_tests:490"
-      "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:365"
-      "generativeqc_smooth_dlpno_phase4_uhf_tests:225"
-      "generativeqc_dlpno_ccsd_t_tests:225"
-      "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:215"
-      "generativeqc_f12_3203_3204_tests:160"
-      "generativeqc_smooth_dlpno_phase1_tests:155"
-      "generativeqc_smooth_dlpno_local_f12_uhf_tests:125"
-      "generativeqc_smooth_dlpno_phase3_tests:95"
-      "generativeqc_smooth_dlpno_audit_calibration_tests:85"
-      "generativeqc_f12_3588_part3_track_d_tests:70"
-      "generativeqc_f12_3529_tests:63"
-      "generativeqc_smooth_dlpno_audit_crossings_tests:47"
-      "generativeqc_smooth_dlpno_phase4_focal_tests:42"
+      "generativeqc_smooth_dlpno_sparse_tests:411"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:351"
+      "generativeqc_dlpno_ccsd_t_tests:299"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:247"
+      "generativeqc_smooth_dlpno_phase4_uhf_tests:195"
+      "generativeqc_smooth_dlpno_phase1_tests:189"
+      "generativeqc_f12_3203_3204_tests:136"
+      "generativeqc_smooth_dlpno_local_f12_uhf_tests:103"
+      "generativeqc_smooth_dlpno_audit_calibration_tests:103"
+      "generativeqc_smooth_dlpno_phase3_tests:85"
+      "generativeqc_f12_3588_part3_track_d_tests:54"
+      "generativeqc_smooth_dlpno_audit_crossings_tests:51"
+      "generativeqc_smooth_dlpno_phase2_tests:41"
       "generativeqc_f12_3588_part6_sec43_forces_tests:40"
-      "generativeqc_f12_3530_tests:39"
-      "generativeqc_smooth_dlpno_local_f12_tests:38"
-      "generativeqc_smooth_dlpno_3621_m1b_tests:36"
-      "generativeqc_smooth_dlpno_phase2_tests:35")
+      "generativeqc_smooth_dlpno_phase4_focal_tests:33"
+      "generativeqc_f12_3529_tests:33"
+      "generativeqc_smooth_dlpno_3621_m1b_tests:32"
+      "generativeqc_smooth_dlpno_local_f12_tests:25"
+      "generativeqc_f12_3530_tests:20")
     string(REPLACE ":" ";" _cost_pair "${_cost_entry}")
     list(GET _cost_pair 0 _cost_test)
     list(GET _cost_pair 1 _cost_value)
