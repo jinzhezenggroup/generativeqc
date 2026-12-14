@@ -205,7 +205,13 @@ class CudaContractionContext {
   bool prepared_{};
 };
 
+template <class T>
+struct CudaContractionDeviceOnlyTag;
+
 #if defined(__CUDACC__)
+// Device-only kernels and launch helpers follow; host-only C++ callers above
+// remain usable without nvcc, and test slices ending at `template <class T>`
+// stop cleanly right after `CudaContractionContext` with no unmatched `#if`.
 
 template <class T>
 static __global__ void audit_contraction(const T* values, std::size_t count, int* error,
