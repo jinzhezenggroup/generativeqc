@@ -199,37 +199,96 @@ def _value_number_program(
     )
 
 
+def _eliminate_dead_calls(
+    program: ProgramIR,
+    effects: Mapping[str, EffectKind],
+) -> tuple[ProgramIR, tuple[str, ...], tuple[str, ...]]:
+    """Eliminate proven-pure calls whose outputs never reach an export or opaque barrier."""
+    live_buffers: set[str] = set(program.outputs)
+    live_calls: list[PlanCall] = []
+    dead_calls: list[str] = []
+
+    for call in reversed(program.calls):
+        effect = effects.get(call.provider, EffectKind.OPAQUE)
+        is_live = effect != EffectKind.PURE or bool(
+            live_buffers.intersection(call.writes)
+        )
+        if is_live:
+            live_calls.append(call)
+            live_buffers.update(call.reads)
+            live_buffers.update(call.writes)
+        else:
+            dead_calls.append(call.name)
+
+    if not dead_calls or not live_calls:
+        # ProgramIR currently requires at least one call; if every call is dead
+        # (for example, a program that exports only its input), keep the
+        # original schedule fail-closed with empty elimination evidence.
+        return program, (), ()
+
+    retained_calls = tuple(reversed(live_calls))
+    dead_calls.reverse()
+    referenced: set[str] = set(program.inputs) | set(program.outputs)
+    for call in retained_calls:
+        referenced.update(call.reads)
+        referenced.update(call.writes)
+
+    retained_buffers = tuple(
+        buffer for buffer in program.buffers if buffer.name in referenced
+    )
+    dead_buffers = tuple(
+        buffer.name for buffer in program.buffers if buffer.name not in referenced
+    )
+    return (
+        ProgramIR(
+            program.name,
+            retained_buffers,
+            program.inputs,
+            retained_calls,
+            program.outputs,
+            schema_version=program.schema_version,
+        ),
+        tuple(dead_calls),
+        dead_buffers,
+    )
+
+
 def cleanup_program_ir(
     program: ProgramIR,
     *,
     effects: Mapping[str, EffectKind],
 ) -> ProgramCleanupResult:
-    """Run the lightweight post-transform ProgramIR redundancy cleanup.
+    """Run effect-aware GVN and dead-call/dead-buffer cleanup on a ProgramIR.
 
-    The pass is intentionally opt-in at the provider-effect boundary. It is
-    suitable after scheduling/composition stages that may clone pure calls, and
-    it does not perform DCE, reordering, alias inference, or buffer allocation.
+    The pass is opt-in at the provider-effect boundary. Providers absent from
+    ``effects`` default to ``OPAQUE`` and are never deduplicated or removed.
     """
 
     if not isinstance(program, ProgramIR):
         raise TypeError("ProgramIR cleanup requires ProgramIR")
     normalized = _normalize_effects(effects)
-    evidence: list[
+    gvn_evidence: list[
         tuple[
             ValueNumberingDiagnostics,
             tuple[str, ...],
             tuple[str, ...],
         ]
     ] = []
+    dce_evidence: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
 
     def gvn(value: ProgramIR) -> ProgramIR:
         result, diagnostics, calls, buffers = _value_number_program(value, normalized)
-        evidence.append((diagnostics, calls, buffers))
+        gvn_evidence.append((diagnostics, calls, buffers))
+        return result
+
+    def dce(value: ProgramIR) -> ProgramIR:
+        result, calls, buffers = _eliminate_dead_calls(value, normalized)
+        dce_evidence.append((calls, buffers))
         return result
 
     run = PassManager(
         name="program.cleanup",
-        version=1,
+        version=2,
         stages=(
             PassStage(
                 "effect_aware_gvn",
@@ -237,17 +296,25 @@ def cleanup_program_ir(
                 gvn,
                 invalidates=("liveness", "storage"),
             ),
+            PassStage(
+                "effect_aware_dce",
+                1,
+                dce,
+                requires=("effect_aware_gvn",),
+                invalidates=("liveness", "storage"),
+            ),
         ),
         fingerprint=lambda value: value.identity,
     ).run(program)
-    diagnostics, eliminated_calls, eliminated_buffers = evidence[0]
+    diagnostics, gvn_calls, gvn_buffers = gvn_evidence[0]
+    dce_calls, dce_buffers = dce_evidence[0]
     return ProgramCleanupResult(
         run.value,
         run.pipeline_identity,
         run.records,
         diagnostics,
-        eliminated_calls,
-        eliminated_buffers,
+        (*gvn_calls, *dce_calls),
+        (*gvn_buffers, *dce_buffers),
         len(program.calls),
         len(program.buffers),
         program.identity,

@@ -501,3 +501,129 @@ def test_compiled_host_cuda_shim_parity_for_fused_cross_size_and_multi_rhs(
     assert opt_single < base_bytes
     assert opt_batch < 3 * base_bytes
     assert host_bytes < base_bytes
+
+
+def test_affine_register_split_uses_static_cuda_cost_and_target_factory() -> None:
+    """AffineTargetConfig.for_cuda_target and StaticCudaCost clamp infeasible register pressure."""
+    program, extents = _make_rich_program()
+    sm120_target = AffineTargetConfig.for_cuda_target("sm_120")
+    assert sm120_target.cuda_arch == "sm_120"
+    assert sm120_target.to_payload()["cuda_arch"] == "sm_120"
+
+    plan = plan_affine_schedule(
+        program,
+        name="rich_sm120",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=sm120_target),
+        right_inputs=("r",),
+    )
+    split = plan.epilogue_splits[plan.program.outputs["varying_panel"]]
+    assert split.occupancy_upper_bound is not None
+    assert 0.0 < split.occupancy_upper_bound <= 1.0
+    assert split.limiting_resources
+
+    # An overly generous synthetic register budget (> 255 regs/thread) is
+    # automatically clamped by StaticCudaCost so resident blocks stay >= 1.
+    extreme_target = AffineTargetConfig.for_cuda_target(
+        "sm_120",
+        max_registers_per_thread=400,
+        max_accumulators_per_loop=16,
+        registers_per_accumulator=24,
+        base_registers_per_thread=64,
+    )
+    clamped = plan_affine_schedule(
+        program,
+        name="rich_clamped",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=extreme_target),
+        right_inputs=("r",),
+    )
+    clamped_split = clamped.epilogue_splits[clamped.program.outputs["varying_panel"]]
+    assert clamped_split.estimated_peak_registers <= 255
+    assert clamped_split.occupancy_upper_bound is not None
+    assert clamped_split.occupancy_upper_bound > 0.0
+
+
+def test_affine_for_cuda_target_preserves_custom_limits_and_epilogue_threads() -> None:
+    """Custom CudaTargetInfo limits survive in cost/payload and epilogues use 128 threads."""
+    from generativeqc_compiler.common.cuda_target import cuda_target_info
+
+    program, extents = _make_rich_program()
+    catalog_target = AffineTargetConfig.for_cuda_target("sm_120")
+    custom_info = replace(cuda_target_info("sm_120"), registers_per_sm=32768)
+    custom_target = AffineTargetConfig.for_cuda_target(custom_info)
+
+    assert "cuda_target_limits" not in catalog_target.to_payload()
+    assert custom_target.to_payload()["cuda_target_limits"]["registers_per_sm"] == 32768
+    assert catalog_target.to_payload() != custom_target.to_payload()
+
+    plan_catalog = plan_affine_schedule(
+        program,
+        name="rich_catalog",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=catalog_target),
+        right_inputs=("r",),
+    )
+    plan_custom = plan_affine_schedule(
+        program,
+        name="rich_custom",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=custom_target),
+        right_inputs=("r",),
+    )
+    occ_catalog = plan_catalog.epilogue_splits[
+        plan_catalog.program.outputs["varying_panel"]
+    ].occupancy_upper_bound
+    occ_custom = plan_custom.epilogue_splits[
+        plan_custom.program.outputs["varying_panel"]
+    ].occupancy_upper_bound
+    assert occ_catalog == pytest.approx(0.75)
+    assert occ_custom == pytest.approx(1.0 / 3.0)
+
+    # Raising cooperative_threads to 256 must not alter add-root epilogue occupancy,
+    # because add-root epilogues still launch with 128 threads.
+    coop256_target = AffineTargetConfig.for_cuda_target(
+        "sm_120", cooperative_threads=256
+    )
+    plan_coop256 = plan_affine_schedule(
+        program,
+        name="rich_coop256",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=coop256_target),
+        right_inputs=("r",),
+    )
+    occ_coop256 = plan_coop256.epilogue_splits[
+        plan_coop256.program.outputs["varying_panel"]
+    ].occupancy_upper_bound
+    assert occ_coop256 == pytest.approx(0.75)
+
+    # Custom target limits too small to fit even one resident epilogue block
+    # must fail closed when an epilogue split is selected, while baseline
+    # policies with epilogue fusion disabled still produce a schedule.
+    infeasible_target = AffineTargetConfig.for_cuda_target(
+        replace(cuda_target_info("sm_120"), registers_per_sm=2048)
+    )
+    baseline_plan = plan_affine_schedule(
+        program,
+        name="rich_infeasible_baseline",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_BASELINE_POLICY, target=infeasible_target),
+    )
+    assert baseline_plan.epilogue_splits == {}
+    with pytest.raises(
+        ValueError, match="cannot admit even one resident epilogue block"
+    ):
+        plan_affine_schedule(
+            program,
+            name="rich_infeasible",
+            extents=extents,
+            backend="cuda",
+            policy=replace(AFFINE_STANDARD_CUDA_POLICY, target=infeasible_target),
+            right_inputs=("r",),
+        )

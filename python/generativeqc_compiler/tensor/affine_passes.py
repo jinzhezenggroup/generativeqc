@@ -37,6 +37,9 @@ from fractions import Fraction
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from generativeqc_compiler.common.cuda_cost_model import static_cuda_cost
+from generativeqc_compiler.common.cuda_target import CudaTargetInfo, cuda_target_info
+from generativeqc_compiler.common.gpu_profitability import GpuProfitability
 from generativeqc_compiler.common.pass_manager import PassManager, PassRecord, PassStage
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.common.storage import (
@@ -113,6 +116,8 @@ class AffineTargetConfig:
     base_registers_per_thread: int = 24
     max_registers_per_thread: int = 64
     cooperative_threads: int = 128
+    cuda_arch: str | None = None
+    cuda_target: CudaTargetInfo | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -136,6 +141,40 @@ class AffineTargetConfig:
             raise ValueError(
                 "max_registers_per_thread must exceed base_registers_per_thread"
             )
+        if self.cuda_target is not None and not isinstance(
+            self.cuda_target, CudaTargetInfo
+        ):
+            raise TypeError("cuda_target must be a CudaTargetInfo instance or None")
+        if self.cuda_arch is not None:
+            # Validate target architecture eagerly through the shared table.
+            cuda_target_info(self.cuda_arch)
+
+    @classmethod
+    def for_cuda_target(
+        cls, target: str | CudaTargetInfo, **overrides: Any
+    ) -> AffineTargetConfig:
+        """Build a target-calibrated affine config from shared CudaTargetInfo limits."""
+        if isinstance(target, CudaTargetInfo):
+            explicit_target: CudaTargetInfo | None = target
+            info = target
+        else:
+            explicit_target = None
+            info = cuda_target_info(target)
+        defaults: dict[str, Any] = {
+            "max_shared_bytes": min(48 * 1024, info.shared_memory_per_block_optin),
+            "max_registers_per_thread": min(64, info.maximum_registers_per_thread),
+            "cuda_arch": info.architecture,
+            # Retain caller-supplied CudaTargetInfo limits rather than resetting
+            # custom register/SMEM bounds to catalog defaults.
+            "cuda_target": explicit_target,
+        }
+        defaults.update(overrides)
+        return cls(**defaults)
+
+    @property
+    def epilogue_threads(self) -> int:
+        """Actual launch block size for non-cooperative add-root epilogue kernels."""
+        return 128
 
     @property
     def matrix_tile_shared_bytes(self) -> int:
@@ -179,9 +218,9 @@ class AffineTargetConfig:
             self.max_accumulators_per_tile_group, self.effective_accumulator_limit
         )
 
-    def to_payload(self) -> dict[str, int]:
+    def to_payload(self) -> dict[str, Any]:
         """Serialize target configuration for deterministic provenance hashing."""
-        return {
+        payload: dict[str, Any] = {
             "matrix_tile": self.matrix_tile,
             "ao_tile_rows": self.ao_tile_rows,
             "ao_tile_inner": self.ao_tile_inner,
@@ -195,6 +234,11 @@ class AffineTargetConfig:
             "max_registers_per_thread": self.max_registers_per_thread,
             "cooperative_threads": self.cooperative_threads,
         }
+        if self.cuda_arch is not None:
+            payload["cuda_arch"] = self.cuda_arch
+        if self.cuda_target is not None:
+            payload["cuda_target_limits"] = self.cuda_target.to_payload()
+        return payload
 
 
 @dataclass(frozen=True)
@@ -376,6 +420,8 @@ class EpilogueSplitSpec:
     total_interleaved_sums: int
     chunk_counts_by_extent: Mapping[str, tuple[int, ...]]
     estimated_peak_registers: int
+    occupancy_upper_bound: float | None = None
+    limiting_resources: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -400,6 +446,8 @@ class AoAdjointTileGroup:
     members: tuple[Node, ...]
     max_shared_words: int
     max_shared_bytes: int
+    occupancy_upper_bound: float | None = None
+    limiting_resources: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -995,7 +1043,31 @@ def _pass_register_and_tile_split_plan(
         return state
     policy = state.policy
     target = policy.target
+    cuda_info = (
+        target.cuda_target
+        if target.cuda_target is not None
+        else cuda_target_info(target.cuda_arch or "sm_80")
+    )
+    epilogue_block_threads = target.epilogue_threads
     acc_limit = target.effective_accumulator_limit
+    # Clamp accumulator limit against target SM register residency via the
+    # shared StaticCudaCost model using the actual add-root epilogue block
+    # size (128 threads; cooperative_threads applies only to cooperative
+    # reduction kernels) so large custom register budgets never admit a
+    # zero-residency launch shape.
+    while acc_limit > 1:
+        est_regs = (
+            target.base_registers_per_thread
+            + acc_limit * target.registers_per_accumulator
+        )
+        cost = static_cuda_cost(
+            GpuProfitability(estimated_registers_per_thread=est_regs),
+            cuda_info,
+            epilogue_block_threads,
+        )
+        if cost.resident_blocks_per_sm_upper_bound > 0:
+            break
+        acc_limit -= 1
     interleave_enabled = policy.interleave_epilogue_reductions or state.batched
 
     epilogue_splits: dict[Node, EpilogueSplitSpec] = {}
@@ -1025,11 +1097,24 @@ def _pass_register_and_tile_split_plan(
                 target.base_registers_per_thread
                 + max_chunk * target.registers_per_accumulator
             )
+            split_cost = static_cuda_cost(
+                GpuProfitability(estimated_registers_per_thread=estimated_regs),
+                cuda_info,
+                epilogue_block_threads,
+            )
+            if split_cost.resident_blocks_per_sm_upper_bound == 0:
+                raise ValueError(
+                    "CUDA target resource limits cannot admit even one resident "
+                    f"epilogue block ({epilogue_block_threads} threads, "
+                    f"{estimated_regs} registers/thread on {cuda_info.architecture})"
+                )
             epilogue_splits[node] = EpilogueSplitSpec(
                 accumulator_limit=acc_limit,
                 total_interleaved_sums=total,
                 chunk_counts_by_extent=MappingProxyType(chunks),
                 estimated_peak_registers=estimated_regs,
+                occupancy_upper_bound=split_cost.occupancy_upper_bound,
+                limiting_resources=split_cost.limiting_resources,
             )
 
     ao_tiles: dict[Node, AoAdjointTileSpec] = {}
@@ -1068,13 +1153,32 @@ def _pass_register_and_tile_split_plan(
                     buckets[ao_tiles[node].register_bucket].append(node)
             for group_id, (bucket, members) in enumerate(sorted(buckets.items())):
                 max_words = max(ao_tiles[m].shared_words for m in members)
+                max_shared = max_words * 8
+                est_tile_regs = (
+                    target.base_registers_per_thread
+                    + (bucket + 1)
+                    * target.effective_tile_group_accumulator_limit
+                    * target.registers_per_accumulator
+                )
+                tile_cost = static_cuda_cost(
+                    GpuProfitability(
+                        compiled_registers_per_thread=min(
+                            est_tile_regs, cuda_info.maximum_registers_per_thread
+                        ),
+                        shared_bytes=max_shared,
+                    ),
+                    cuda_info,
+                    target.ao_tile_threads,
+                )
                 ao_tile_groups.append(
                     AoAdjointTileGroup(
                         group_id=group_id,
                         register_bucket=bucket,
                         members=tuple(members),
                         max_shared_words=max_words,
-                        max_shared_bytes=max_words * 8,
+                        max_shared_bytes=max_shared,
+                        occupancy_upper_bound=tile_cost.occupancy_upper_bound,
+                        limiting_resources=tile_cost.limiting_resources,
                     )
                 )
 

@@ -62,7 +62,8 @@ def retained_response_programs(occupied: int, virtuals: int) -> dict[str, Progra
             )
         for name, program in actions.items():
             prepared = optimize(
-                reassociate_einsums(program, max_intermediate_axes={"virtual": 2})
+                reassociate_einsums(program, max_intermediate_axes={"virtual": 2}),
+                allow_algebraic_contraction_rewrites=True,
             )
             if any(
                 sum(i.space.kind == "virtual" for i in n.spec.indices) > 2

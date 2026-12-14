@@ -3,7 +3,12 @@
 import typing
 
 from generativeqc_compiler.common.layout import DenseLayout
+from generativeqc_compiler.common.liveness import EffectKind
 from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generativeqc_compiler.common.program_optimize import (
+    ProgramCleanupResult,
+    cleanup_program_ir,
+)
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.common.resources import byte_product, checked_bytes
 from generativeqc_compiler.dft.ao import jet_indices
@@ -11,6 +16,19 @@ from generativeqc_compiler.dft.features import DENSITY_FEATURE_SCALAR_ROWS
 
 from .coefficients import coefficient_program
 from .contracts import DiscreteEnergyContract
+
+FIXED_DENSITY_XC_EFFECTS: dict[str, EffectKind] = {
+    "dft.NativeAO.evaluate": EffectKind.PURE,
+    "dft.density_feature_block": EffectKind.PURE,
+    "xc.NativeContractionProgram.scalar_values_packed": EffectKind.PURE,
+    "xc.NativeContractionProgram.potential_from_rows": EffectKind.PURE,
+    "xc.NativeContractionProgram.evaluate": EffectKind.PURE,
+}
+
+
+def cleanup_fixed_density_tile_program(program: ProgramIR) -> ProgramCleanupResult:
+    """Run effect-aware GVN/DCE using the explicit CPU XC provider effect contract."""
+    return cleanup_program_ir(program, effects=FIXED_DENSITY_XC_EFFECTS)
 
 
 def _dense(name: typing.Any, shape: typing.Any) -> typing.Any:
