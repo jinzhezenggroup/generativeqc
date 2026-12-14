@@ -62,9 +62,14 @@ stability, a QZ* qualification, or a performance benchmark.
 ## Historical experiments
 
 Closed experiment drivers, copies of measured scripts, source patches and raw
-diagnostics have a different lifetime from maintained runners. The
-[granularity migration](results/retention-granularity-20261024/README.md) records
-retired paths with a published master commit, original byte lengths and SHA-256.
+diagnostics have a different lifetime from maintained runners. Permanent
+test-consumed numerical inputs belong under `tests/reference_data/`, never under
+`benchmarks/results/`. Retired unreferenced campaign summaries are indexed in
+[`history/INDEX.md`](history/INDEX.md) with offline Git-history recovery commands.
+The [granularity migration](results/retention-granularity-20261024/README.md)
+and the [2026-12-14 checkout slimming snapshots](results/retention-checkout-20261214/README.md)
+record retired paths with a published master commit, original byte lengths and
+SHA-256.
 It also lists the retired issue-specific entry points; restore their source-era
 snapshot to use them. There is no implicit Git fetch or external artifact service.
 
