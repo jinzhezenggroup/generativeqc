@@ -1,7 +1,0 @@
-{
-  "schema": "generativeqc.compressed-manifest.v1",
-  "payload": "df-molecular-v1-download-manifest.json.xz",
-  "payload_sha256": "4a6167ee9a33df05a30dbe2e38bdeb4dd7d74c4effc7f65eb8348c69708903b3",
-  "decoded_bytes": 66852,
-  "decoded_sha256": "e7dd2525e82bc484c0ca69056e3553be70f66811620091f224abb99d70169844"
-}

@@ -1,8 +1,0 @@
-{
-  "schema": "generativeqc.legacy-large-evidence-family.v1",
-  "family": "xc-spatial-bisection-20261023",
-  "owner": "Explicit spatial bisection complete energy and force endpoints",
-  "reason": "Lossless all-repeat numerical vectors, paired and moved endpoints, authenticated source delta and compiler/cache/device validation. Historical endpoint receipts compact losslessly; caps unchanged. Exact large capsules now use authenticated local Git snapshot recovery through the default CPU reader; historical bytes, all failures and numeric outputs are preserved. No network, external publication or limit increase.",
-  "review_document": "benchmarks/results/xc-spatial-bisection-20261023/README.md",
-  "files": []
-}

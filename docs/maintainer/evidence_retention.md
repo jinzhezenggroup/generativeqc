@@ -280,8 +280,9 @@ files, preserving the original array bytes and numeric identity checks.
 The same retention checker also enforces the optional
 `benchmark_results_max_bytes` policy field across **all** indexed files under
 `benchmarks/results/`, including manifests and summaries. The authoritative
-ceiling lives in `benchmarks/evidence-policy.json` (currently 108,840,966 bytes),
-sized to the indexed evidence total with no unallocated headroom; the history of
+ceiling lives in `benchmarks/evidence-policy.json` (currently 31,167,881 bytes),
+sized tightly to the indexed evidence total (512 KiB headroom) after the
+2026-12-14 checkout slimming; the history of
 approved budget adjustments is preserved in Git history alongside that policy
 file. Many individually sub-limit files cannot
 bypass this aggregate guard;
@@ -432,7 +433,8 @@ is not a new scientific qualification.
 ## Historical report snapshots
 
 The [checkout snapshot](../../benchmarks/results/retention-checkout/README.md)
-uses **existing ancestor Git objects**, not a Release or external archive.
+and the [2026-12-14 checkout slimming snapshot](../../benchmarks/results/retention-checkout-20261214/README.md)
+use **existing ancestor Git objects**, not a Release or external archive.
 Its `generativeqc.git-snapshot.v1` manifest pins the original full commit SHA and
 inventories every original path, size and SHA-256, plus total files and bytes.
 Concise summaries and test/production consumers remain in the current tree.

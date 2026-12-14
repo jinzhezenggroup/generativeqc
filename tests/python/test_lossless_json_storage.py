@@ -11,18 +11,38 @@ import pytest
 
 from benchmarks._native_dft_force_evidence import load
 from tools.generativeqc_validation.record import load_json
-from tools.restore_retained_evidence import read_stored_json_bytes
+from tools.restore_retained_evidence import _records, read_stored_json_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_every_original_byte_remains_available_offline() -> None:
-    """Transport compaction preserves observations, failures and input hashes."""
+    """Transport compaction preserves observations, failures and input hashes.
+
+    Payloads still present in the working tree are verified byte-for-byte on
+    disk; historical payloads moved to Git history by retention-checkout-20261214
+    must be hash-bound in its snapshot manifest with the exact payload SHA-256.
+    """
     index = json.loads(
         (ROOT / "benchmarks/results/evidence-storage-20261115/index.json").read_text()
     )
+    snapshot_records = {
+        rec["path"]: rec
+        for rec in _records(
+            ROOT
+            / "benchmarks/results/retention-checkout-20261214/snapshot.manifest.json"
+        )
+    }
     for row in index["files"]:
-        payload = (ROOT / row["payload"]).read_bytes()
+        payload_path = ROOT / row["payload"]
+        if not payload_path.is_file():
+            archived = snapshot_records.get(row["payload"])
+            assert archived is not None, (
+                f"Missing payload not bound in snapshot: {row['payload']}"
+            )
+            assert archived["sha256"] == row["payload_sha256"]
+            continue
+        payload = payload_path.read_bytes()
         assert hashlib.sha256(payload).hexdigest() == row["payload_sha256"]
         if row["storage"] == "gzip":
             raw = gzip.decompress(payload)

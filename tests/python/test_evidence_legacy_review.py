@@ -179,6 +179,26 @@ def test_retention_488_snapshot_binds_removed_checkout_bytes() -> None:
     assert all(not (REPOSITORY_ROOT / record["path"]).exists() for record in records)
 
 
+def test_retention_checkout_20261214_snapshot_binds_removed_checkout_bytes() -> None:
+    manifest = (
+        REPOSITORY_ROOT
+        / "benchmarks/results/retention-checkout-20261214/snapshot.manifest.json"
+    )
+    audit = _manifest(manifest)
+    records = _records(manifest)
+    assert audit["schema"] == "generativeqc.git-snapshot.v1"
+    assert audit["history_rewritten"] is False
+    assert len(records) == audit["file_count"] == audit["moved_files"] == 3_411
+    assert (
+        sum(record["bytes"] for record in records)
+        == audit["total_bytes"]
+        == audit["moved_bytes"]
+        == 78_573_402
+    )
+    assert all(record["checkout"] == "git-history" for record in records)
+    assert all(not (REPOSITORY_ROOT / record["path"]).exists() for record in records)
+
+
 @pytest.mark.parametrize(
     "path",
     [

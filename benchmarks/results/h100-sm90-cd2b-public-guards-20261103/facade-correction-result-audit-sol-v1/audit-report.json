@@ -1,7 +1,0 @@
-{
-  "schema": "generativeqc.compressed-manifest.v1",
-  "payload": "audit-report.json.xz",
-  "payload_sha256": "3792a2e207fe1a86171606a9ece528e463027b3fd62f7dfd7852eb848c99fdaf",
-  "decoded_bytes": 105375,
-  "decoded_sha256": "051a370c0ece1ab8b1ebc743adbfa7ab6a77276cb43e0c3164f2688315908798"
-}

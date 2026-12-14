@@ -1,7 +1,0 @@
-{
-  "schema": "generativeqc.compressed-manifest.v1",
-  "payload": "storage-recovery.json.xz",
-  "payload_sha256": "6166d2fbdee3ee59c4282f7a2cc223d7ace028e2142fc7ffd6c2ca7dd00a524f",
-  "decoded_bytes": 65494,
-  "decoded_sha256": "1ff21ea20a60c3b1668cc5bc6b4e2aceb3777b9c53b6b26bdb1ee082fdd794b7"
-}
