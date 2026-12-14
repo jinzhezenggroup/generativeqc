@@ -779,7 +779,7 @@ def test_cuda_r2scan3c_df_spherical_total_force_matches_independent_reference() 
     # checked adapter preserves those tables and the strict public loader.
     auxiliary = load_retained_basis(
         Path(__file__).resolve().parents[2]
-        / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
+        / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json"
     )
     basis_spec = load_r2scan3c_basis()
     calc = Calculator(

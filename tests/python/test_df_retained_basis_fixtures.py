@@ -13,8 +13,7 @@ from benchmarks._cases import benchmark_cases
 from benchmarks._retained_basis import load_retained_basis, retained_basis_record
 
 IDENTITY = (
-    Path(__file__).resolve().parents[2]
-    / "benchmarks/results/issue206-practical-auxiliary/identity"
+    Path(__file__).resolve().parents[2] / "tests/reference_data/df_basis_fixtures"
 )
 
 

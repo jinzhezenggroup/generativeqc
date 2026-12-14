@@ -313,7 +313,7 @@ def _practical_auxiliary() -> Any:
     """Reuse checksum-verified primitive tables without a network basis lookup."""
     return load_retained_basis(
         Path(__file__).resolve().parents[2]
-        / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
+        / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json"
     )
 
 

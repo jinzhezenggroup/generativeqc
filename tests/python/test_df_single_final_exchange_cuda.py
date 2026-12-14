@@ -82,7 +82,7 @@ def test_single_final_k_and_response_replay(
         if auxiliary == "def2-svp"
         else load_retained_basis(
             Path(__file__).resolve().parents[2]
-            / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
+            / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json"
         )
     )
     calc = Calculator(

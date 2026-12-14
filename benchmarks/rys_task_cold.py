@@ -149,7 +149,7 @@ def worker(args: argparse.Namespace) -> None:
     from benchmarks.readme_pbe0 import PBE0
 
     case = scaling_cases()[f"water-{args.atoms}"]
-    basis_path = Path("benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json")
+    basis_path = Path("tests/reference_data/df_basis_fixtures/def2-svp-ho.json")
     basis, _ = load_comparison_basis(
         basis_path, case, role="orbital", compute_forces=True
     )

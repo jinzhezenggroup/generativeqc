@@ -85,7 +85,7 @@ def test_cross_functional_force_maps(
     if spin == "uks":
         case = replace(case, atoms=case.atoms[:3])
     basis, reference_basis = load_comparison_basis(
-        ROOT / "benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/def2-svp-ho.json",
         case,
         role="orbital",
         compute_forces=True,

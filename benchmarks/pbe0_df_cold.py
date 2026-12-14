@@ -51,10 +51,8 @@ def main() -> None:
     from benchmarks.readme_wb97mv import reference_engine
 
     case = scaling_cases()["water-96"]
-    basis_path = Path("benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json")
-    auxiliary_path = Path(
-        "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
-    )
+    basis_path = Path("tests/reference_data/df_basis_fixtures/def2-svp-ho.json")
+    auxiliary_path = Path("tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json")
     include_forces = args.properties == "forces"
     basis, reference_basis = load_comparison_basis(
         basis_path, case, role="orbital", compute_forces=include_forces

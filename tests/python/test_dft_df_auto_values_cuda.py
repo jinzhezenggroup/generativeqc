@@ -32,14 +32,13 @@ def test_restricted_df_auto_retains_values_and_preserves_force_oracle(
     pytest.importorskip("gpu4pyscf")
     case = benchmark_cases()["water-tetramer-def2-svp-spherical"]
     basis, reference_basis = load_comparison_basis(
-        ROOT / "benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/def2-svp-ho.json",
         case,
         role="orbital",
         compute_forces=True,
     )
     auxiliary, reference_auxiliary = load_retained_comparison_basis(
-        ROOT
-        / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json",
         case,
         role="auxiliary",
         compute_forces=True,
