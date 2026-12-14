@@ -2333,6 +2333,50 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.c_uint32,
         ]
         gcp_evaluate.restype = ctypes.c_int
+    gcp_hvp = getattr(library, "generativeqc_r2scan3c_gcp_hvp_v1", None)
+    if gcp_hvp is not None:
+        gcp_hvp.argtypes = [
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+        ]
+        gcp_hvp.restype = ctypes.c_int
+    d4_hvp = getattr(library, "generativeqc_d4_bj_eeq_hvp_v1", None)
+    if d4_hvp is not None:
+        library.generativeqc_d4_bj_eeq_hvp_workspace_bytes_v1.argtypes = [
+            ctypes.c_uint32
+        ]
+        library.generativeqc_d4_bj_eeq_hvp_workspace_bytes_v1.restype = ctypes.c_uint64
+        d4_hvp.argtypes = [
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.c_double,
+            ctypes.c_int,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        d4_hvp.restype = ctypes.c_int
     d4_prepare = getattr(library, "generativeqc_d4_batch_prepare", None)
     if d4_prepare is not None:
         library.generativeqc_d4_table_sha256.argtypes = []

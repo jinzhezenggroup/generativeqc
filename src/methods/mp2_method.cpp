@@ -19,6 +19,7 @@
 #include "methods/df_rccsdt_method.hpp"
 #include "methods/provider_initialization_intent.hpp"
 #include "methods/provider_initialization_lifetime.hpp"
+#include "methods/ump2_method.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/mp2_energy.hpp"
 #include "posthf/mp2_force.hpp"
@@ -95,9 +96,9 @@ class Mp2Prepared final : public PreparedCalculation,
     return execute_with_reference_seed(compute_forces, nullptr, nullptr, nullptr);
   }
   Result execute_components_impl(bool compute_forces, unsigned components) override {
-    if ((components && density_fitted_) || (components & ~kHfComponent))
+    if ((components && density_fitted_ && fitted_cuda_) || (components & ~kHfComponent))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "MP2 companions require conventional RHF-MP2");
+                        "MP2 companions require conventional or CPU DF RHF-MP2");
     return execute_with_reference_seed(compute_forces, nullptr, nullptr, nullptr, components);
   }
 
@@ -132,6 +133,8 @@ class Mp2Prepared final : public PreparedCalculation,
       auto reference_capacity = posthf::checked_add(reference_capacity_, warm_capacity);
       auto reference_options = options_;
       reference_options.reference_memory_budget_bytes = phase_budget;
+      reference_options.compute_forces =
+          density_fitted_ && !fitted_cuda_ && compute_forces && (components & kHfComponent);
       const auto* initial_density = initial_state ? &initial_state->density : nullptr;
       const bool cuda = context_.requested_backend == GENERATIVEQC_BACKEND_CUDA;
       const bool execution_cuda = density_fitted_ ? fitted_cuda_ : cuda;
@@ -299,17 +302,23 @@ class Mp2Prepared final : public PreparedCalculation,
         result.hf_component.emplace();
         result.hf_component->energy = ref.energy;
         if (compute_forces) {
-          auto force = run_phase([&](std::size_t correlation_budget) {
-            prepare_source();
-            return mp2::reference_force(ref, *conventional_source, correlation_budget, cuda,
-                                        context_.device_id);
-          });
-          component_peak = posthf::checked_add(
-              force.planned_endpoint_peak_bytes,
-              posthf::checked_add(warm_capacity, cuda_reference_plan_.retained_numeric_bytes()));
-          result.hf_component->forces = std::move(force.forces);
-          component_capacity =
-              posthf::checked_mul(result.hf_component->forces.capacity(), sizeof(double));
+          if (density_fitted_) {
+            result.hf_component->forces = std::move(hf.forces);
+            component_capacity =
+                posthf::checked_mul(result.hf_component->forces.capacity(), sizeof(double));
+          } else {
+            auto force = run_phase([&](std::size_t correlation_budget) {
+              prepare_source();
+              return mp2::reference_force(ref, *conventional_source, correlation_budget, cuda,
+                                          context_.device_id);
+            });
+            component_peak = posthf::checked_add(
+                force.planned_endpoint_peak_bytes,
+                posthf::checked_add(warm_capacity, cuda_reference_plan_.retained_numeric_bytes()));
+            result.hf_component->forces = std::move(force.forces);
+            component_capacity =
+                posthf::checked_mul(result.hf_component->forces.capacity(), sizeof(double));
+          }
         }
       }
       // Build optional primal blocks before energy, not after it: a small
@@ -687,8 +696,13 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
     std::optional<scf::ProviderInitializationIntent> pending) {
   if (pending) require_provider_initialization_intent_scope(context, system, d);
   const auto density_fitting_mode = d.density_fitting_mode;
-  if (density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA ||
-      density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_FULL_CUDA)
+  const bool context_cuda = context.requested_backend == GENERATIVEQC_BACKEND_CUDA;
+  if (density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA) {
+    if (!context_cuda) return prepare_ump2_calculation(caps, context, system, d, auxiliary_basis);
+    return prepare_df_rccsdt_calculation_with_correlation_auxiliary(
+        caps, context, system, d, auxiliary_basis, correlation_auxiliary_basis);
+  }
+  if (density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_FULL_CUDA && context_cuda)
     return prepare_df_rccsdt_calculation_with_correlation_auxiliary(
         caps, context, system, d, auxiliary_basis, correlation_auxiliary_basis);
   if (std::any_of(system.shells.begin(), system.shells.end(),
@@ -698,10 +712,10 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
   if (density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
       density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
       density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA &&
+      density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_FULL_CUDA &&
       density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_AUTO)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "unknown RI-MP2 execution mode");
   const bool density_fitted = density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE;
-  const bool context_cuda = context.requested_backend == GENERATIVEQC_BACKEND_CUDA;
   if (density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA && !context_cuda)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "CUDA RI-MP2 requires a CUDA execution context");

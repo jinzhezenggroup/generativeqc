@@ -1123,8 +1123,6 @@ class Calculator(
                 and not unrestricted_correlated
             ):
                 raise ValueError("full_cuda requires a qualified correlated method")
-            if device != "cuda" and not unrestricted_correlated:
-                raise NotImplementedError("full DF correlated methods require CUDA")
             if auxiliary_basis is None:
                 raise ValueError(
                     "full DF requires an explicit shared JK/correlation auxiliary basis"
@@ -1134,8 +1132,6 @@ class Calculator(
                 raise ValueError(
                     "correlation_cuda density fitting is an MP2 reference contract"
                 )
-            if device != "cuda" and not unrestricted_correlated:
-                raise NotImplementedError("correlation-only DF-MP2 requires CUDA")
             if auxiliary_basis is None:
                 raise ValueError(
                     "correlation-only DF-MP2 requires an explicit auxiliary basis"
@@ -1144,7 +1140,10 @@ class Calculator(
             required_modes = (
                 (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_FULL_CUDA)
                 if device == "cuda"
-                else (_native.DENSITY_FITTING_CPU_REFERENCE,)
+                else (
+                    _native.DENSITY_FITTING_CPU_REFERENCE,
+                    _native.DENSITY_FITTING_FULL_CUDA,
+                )
             )
             if density_fitting_mode not in (
                 *required_modes,

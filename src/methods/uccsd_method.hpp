@@ -16,4 +16,9 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
     const generativeqc_method_descriptor& descriptor,
     const core::System* auxiliary_basis = nullptr);
 
+std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation_with_correlation_auxiliary(
+    const Capabilities& capabilities, core::ContextState& context, const core::System& system,
+    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis,
+    const core::System* correlation_auxiliary_basis);
+
 }  // namespace generativeqc::methods::detail

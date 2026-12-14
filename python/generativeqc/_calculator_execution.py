@@ -526,6 +526,7 @@ class _CalculatorExecutionMixin:
 
         from ._named_ks import matches_catalog_method
         from .ks import (
+            cpu_semilocal_composite_second_order_eligible,
             cuda_pbe_range_stationary_second_order_eligible,
             cuda_semilocal_stationary_second_order_eligible,
             full_range_stationary_second_order_eligible,
@@ -566,6 +567,11 @@ class _CalculatorExecutionMixin:
                 )
             )
         )
+        cpu_df_admitted = density_fitting_mode in (
+            _native.DENSITY_FITTING_NONE,
+            _native.DENSITY_FITTING_CPU_REFERENCE,
+            _native.DENSITY_FITTING_AUTO,
+        )
         self._composite_rks_second_order = graph is not None and (
             (
                 self._ks_options.has_nonlocal_correlation
@@ -581,21 +587,20 @@ class _CalculatorExecutionMixin:
             )
             or (
                 self._device_name == "cpu"
-                and not basis_has_ecp
-                and self._dispersion_method_ir is None
-                and density_fitting_mode
-                in (
-                    _native.DENSITY_FITTING_NONE,
-                    _native.DENSITY_FITTING_CPU_REFERENCE,
-                )
+                and cpu_df_admitted
                 and wb97x_stationary_second_order_eligible(self._ks_options.method_ir)
             )
             or (
                 self._device_name == "cpu"
-                and (not basis_has_ecp or native_cpu_b3lyp)
-                and density_fitting_mode == _native.DENSITY_FITTING_NONE
-                and full_range_stationary_second_order_eligible(
-                    self._ks_options.method_ir
+                and cpu_df_admitted
+                and (
+                    full_range_stationary_second_order_eligible(
+                        self._ks_options.method_ir
+                    )
+                    or cpu_semilocal_composite_second_order_eligible(
+                        self._ks_options.method_ir
+                    )
+                    or self._method == _native.METHOD_PBE_D4_RKS
                 )
             )
         )
@@ -757,7 +762,6 @@ class _CalculatorExecutionMixin:
         # native library's exact total-method binding, not a Python name list.
         native_cpu_exact_uks = (
             self._device_name == "cpu"
-            and not basis_has_ecp
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
             and self._ks_options is not None
             and self._ks_options.method_ir.spin == "polarized"
@@ -772,6 +776,7 @@ class _CalculatorExecutionMixin:
             )
             and (
                 not basis_has_ecp
+                or self._device_name == "cpu"
                 or self._composite_rks_second_order
                 or self._cuda_rks_second_order
             )
@@ -796,23 +801,32 @@ class _CalculatorExecutionMixin:
         # Canonical B3LYP uses the exact linked CPU closure, never a silent JIT
         # substitute when the installed native package omits that closure.
         self._native_cpu_second_order = (
-            self._composite_rks_second_order and native_cpu_b3lyp
+            self._composite_rks_second_order
+            and native_cpu_b3lyp
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and self._dispersion_method_ir is None
         )
         if (
             second_order_context
             and self._device_name == "cpu"
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
             and (
                 stationary_semilocal
                 or native_cpu_exact_uks
                 or (
                     self._composite_rks_second_order
-                    and graph.spin == "unpolarized"
-                    and matches_catalog_method(
-                        self._library,
-                        graph,
-                        "pbe0-rks",
-                        _native.BACKEND_CPU_REFERENCE,
-                        legacy_identifier="PBE0",
+                    and (
+                        native_cpu_b3lyp
+                        or (
+                            graph.spin == "unpolarized"
+                            and matches_catalog_method(
+                                self._library,
+                                graph,
+                                "pbe0-rks",
+                                _native.BACKEND_CPU_REFERENCE,
+                                legacy_identifier="PBE0",
+                            )
+                        )
                     )
                 )
             )
@@ -842,18 +856,33 @@ class _CalculatorExecutionMixin:
             or self._compiled_user_xc is not None
         )
         self._d3_second_order_spec = None
+        self._additive_second_order_specs = None
+        additive_method_ir = (
+            self._dispersion_method_ir
+            if self._dispersion_method_ir is not None
+            else (self.method_ir if self._method == _native.METHOD_PBE_D4_RKS else None)
+        )
+        self._additive_second_order_method_ir = additive_method_ir
         if (
-            self._dispersion_method_ir is not None
+            additive_method_ir is not None
             and self._device_name == "cpu"
             and self._ks_options is not None
             and (
                 full_range_stationary_second_order_eligible(self._ks_options.method_ir)
+                or cpu_semilocal_composite_second_order_eligible(
+                    self._ks_options.method_ir
+                )
+                or wb97x_stationary_second_order_eligible(self._ks_options.method_ir)
+                or self._method == _native.METHOD_PBE_D4_RKS
                 or self._native_cpu_second_order
             )
         ):
-            from .d3_hessian import second_order_spec
+            from .d3_hessian import additive_second_order_specs, second_order_spec
 
-            self._d3_second_order_spec = second_order_spec(self._dispersion_method_ir)
+            self._d3_second_order_spec = second_order_spec(additive_method_ir)
+            self._additive_second_order_specs = additive_second_order_specs(
+                additive_method_ir
+            )
         # Public second-order endpoints require an admitted native or explicit
         # composite owner; never fall back to the legacy Cartesian Python RKS
         # Hessian controller when the linked native owner is absent.
@@ -865,6 +894,7 @@ class _CalculatorExecutionMixin:
             and (
                 self._dispersion_method_ir is None
                 or self._d3_second_order_spec is not None
+                or self._additive_second_order_specs is not None
                 or self._cuda_r2scan_stationary
                 or cuda_named_correction
             )
@@ -1359,16 +1389,20 @@ class _CalculatorExecutionMixin:
             "scf_executed_backend": primal.executed_backend,
         }
         del primal
-        if self._d3_second_order_spec is not None:
+        if (
+            self._d3_second_order_spec is not None
+            or self._additive_second_order_specs is not None
+        ):
             from .d3_hessian import compose_second_order
 
             result = compose_second_order(
                 result,
-                self._dispersion_method_ir,
+                self._additive_second_order_method_ir,
                 atoms,
                 cache=cache,
                 max_workspace_bytes=self._dispersion_memory_budget_bytes,
                 output_budget_bytes=output_budget_bytes,
+                charge=charge,
             )
         if self._composite_rks_second_order:
             result = replace(

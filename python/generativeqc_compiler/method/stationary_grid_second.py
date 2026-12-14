@@ -383,7 +383,14 @@ class StationaryGridSecondOrder:
         components = {name for name, value in functional.components if value}
         self.libxc_work = components == set(WB97MV_COMPONENTS)
         self.wb97x_host_range = components == {"HYB_GGA_XC_WB97X"}
-        production_family = {"LDA_X", "GGA_X_B88", "LDA_C_VWN_RPA", "GGA_C_LYP"}
+        production_family = {
+            "LDA_X",
+            "GGA_X_B88",
+            "LDA_C_VWN_RPA",
+            "GGA_C_LYP",
+            "MGGA_X_R2SCAN",
+            "MGGA_C_R2SCAN",
+        }
         if (
             point_provider is None
             and not self.libxc_work
@@ -391,8 +398,8 @@ class StationaryGridSecondOrder:
             and not components <= production_family
         ):
             raise NotImplementedError(
-                "stationary grid work policy requires WB97M-V, WB97X, or the native "
-                "full-range B88/VWN-RPA/LYP family"
+                "stationary grid work policy requires WB97M-V, WB97X, r2SCAN, or "
+                "the native full-range B88/VWN-RPA/LYP family"
             )
         if type(budget_bytes) is not int or budget_bytes < 1:
             raise ValueError("grid_budget_bytes must be a positive integer")
