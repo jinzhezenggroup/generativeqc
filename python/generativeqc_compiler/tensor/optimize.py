@@ -341,6 +341,8 @@ def _einsum_label_extents(
 def _gemm_label_groups(
     labels: tuple[tuple[int, ...], ...],
     output: tuple[int, ...],
+    *,
+    require_nonempty_mnk: bool = True,
 ) -> (
     tuple[
         tuple[int, ...],
@@ -371,13 +373,9 @@ def _gemm_label_groups(
     k = tuple(x for x in a if x in set_b and x not in set_out)
     m = tuple(x for x in a if x not in set_b and x in set_out)
     n = tuple(x for x in b if x not in set_a and x in set_out)
-    if (
-        not m
-        or not n
-        or not k
-        or len(a) != len(batch) + len(m) + len(k)
-        or len(b) != len(batch) + len(n) + len(k)
-    ):
+    if len(a) != len(batch) + len(m) + len(k) or len(b) != len(batch) + len(n) + len(k):
+        return None
+    if require_nonempty_mnk and (not m or not n or not k):
         return None
     return a, b, batch, m, n, k
 
@@ -387,7 +385,7 @@ def _is_packed_gemm_labels(
     output: tuple[int, ...],
 ) -> bool:
     """Return whether binary einsum labels are directly lowerable to packed/batched GEMM."""
-    groups = _gemm_label_groups(labels, output)
+    groups = _gemm_label_groups(labels, output, require_nonempty_mnk=True)
     if groups is None:
         return False
     a, b, batch, m, n, k = groups
@@ -406,10 +404,11 @@ def _is_direct_gemm_layout_labels(
 ) -> bool:
     """Return whether binary einsum labels qualify for direct or direct-swap GEMM.
 
-    When ``extents`` is supplied, singleton axes (extent 1) are ignored when
-    checking physical contiguity, matching ``cuda_gemm.direct_gemm_kind``.
+    Allows empty m/n/k groups (extent-1 matrix dimensions) and ignores extent-1
+    singleton axes when ``extents`` is supplied, matching
+    ``cuda_gemm.direct_gemm_kind``.
     """
-    groups = _gemm_label_groups(labels, output)
+    groups = _gemm_label_groups(labels, output, require_nonempty_mnk=False)
     if groups is None:
         return False
     a, b, batch, m, n, k = groups
@@ -753,7 +752,11 @@ def _canonicalize_contractions(
             liftable[node] = all(
                 contracts.get(consumer) is None
                 and (
-                    consumer.op in ("add", "einsum")
+                    # Lift producer scales only into add consumers (directly or
+                    # through linear views), never across downstream einsum
+                    # products where delaying scaling could overflow
+                    # intermediate products or chain rational ancestry.
+                    consumer.op == "add"
                     or (consumer.op in _LINEAR_VIEWS and liftable.get(consumer, False))
                 )
                 for consumer in node_consumers
@@ -813,73 +816,45 @@ def _canonicalize_contractions(
     def _validate_lifted_coefficients(
         candidate_lift_nodes: set[Node],
     ) -> set[Node]:
-        """Prune any scale lift that exceeds rational bit budget or overflows/underflows consumer dtype."""
+        """Prune any scale lift that exceeds rational bit budget or overflows/underflows consumer dtype.
+
+        Because lifts only target ``add`` consumers (via linear views), every
+        propagated scale has a single source node and validates in one linear
+        O(N) pass with O(1) per-node state.
+        """
         if not candidate_lift_nodes:
             return set()
-        active = set(candidate_lift_nodes)
-        while active:
-            propagated: dict[Node, tuple[Fraction, set[Node]]] = {}
-            bad_sources: set[Node] = set()
-            for node in program.nodes:
-                if node in active:
-                    _, _, _, _, total_sign = node_signature[node]
-                    factor: Fraction | None = (
-                        Fraction(*node.attrs["coefficient"]) * total_sign
-                    )
-                    sources: set[Node] = {node}
-                    for orig_child in node.inputs:
-                        child_info = propagated.get(orig_child)
-                        if child_info is not None:
-                            sources.update(child_info[1])
-                            if factor is not None:
-                                factor = _safe_multiply_fraction(factor, child_info[0])
-                    if factor is None:
-                        bad_sources.update(sources)
-                    elif factor != 1 and factor != 0:
-                        propagated[node] = (factor, sources)
-                    continue
-                if (
-                    node.op in _LINEAR_VIEWS
-                    and contracts.get(node) is None
-                    and len(node.inputs) == 1
-                    and node.inputs[0] in propagated
+        propagated: dict[Node, tuple[Fraction, Node]] = {}
+        bad_sources: set[Node] = set()
+        for node in program.nodes:
+            if node in candidate_lift_nodes:
+                _, _, _, _, total_sign = node_signature[node]
+                factor = Fraction(*node.attrs["coefficient"]) * total_sign
+                if factor != 1 and factor != 0:
+                    propagated[node] = (factor, node)
+                continue
+            if (
+                node.op in _LINEAR_VIEWS
+                and contracts.get(node) is None
+                and len(node.inputs) == 1
+                and node.inputs[0] in propagated
+            ):
+                propagated[node] = propagated[node.inputs[0]]
+            elif node.op == "add" and contracts.get(node) is None:
+                consumer_dtype = node.spec.dtype
+                for orig_child, pair in zip(
+                    node.inputs, node.attrs["coefficients"], strict=True
                 ):
-                    propagated[node] = propagated[node.inputs[0]]
-                elif node.op == "add" and contracts.get(node) is None:
-                    consumer_dtype = node.spec.dtype
-                    for orig_child, pair in zip(
-                        node.inputs, node.attrs["coefficients"], strict=True
-                    ):
-                        child_info = propagated.get(orig_child)
-                        if child_info is not None:
-                            combined = _safe_multiply_fraction(
-                                Fraction(*pair), child_info[0]
-                            )
-                            if combined is None or not _is_representable_fraction(
-                                combined, consumer_dtype
-                            ):
-                                bad_sources.update(child_info[1])
-                elif node.op == "einsum" and contracts.get(node) is None:
-                    consumer_dtype = node.spec.dtype
-                    combined_e: Fraction | None = Fraction(*node.attrs["coefficient"])
-                    contributing: set[Node] = set()
-                    for orig_child in node.inputs:
-                        child_info = propagated.get(orig_child)
-                        if child_info is not None:
-                            contributing.update(child_info[1])
-                            if combined_e is not None:
-                                combined_e = _safe_multiply_fraction(
-                                    combined_e, child_info[0]
-                                )
-                    if contributing and (
-                        combined_e is None
-                        or not _is_representable_fraction(combined_e, consumer_dtype)
-                    ):
-                        bad_sources.update(contributing)
-            if not bad_sources:
-                return active
-            active -= bad_sources
-        return set()
+                    child_info = propagated.get(orig_child)
+                    if child_info is not None:
+                        combined = _safe_multiply_fraction(
+                            Fraction(*pair), child_info[0]
+                        )
+                        if combined is None or not _is_representable_fraction(
+                            combined, consumer_dtype
+                        ):
+                            bad_sources.add(child_info[1])
+        return candidate_lift_nodes - bad_sources
 
     # Decide which nodes belong to a shareable multi-member equivalence class.
     # Two members can share directly if they have the same canonical signed
@@ -1560,11 +1535,14 @@ def prepare_for_backend(
     already diagnostic input, so subsequent lowering does not erase the selection.
     Explicit non-default controls replace that selection; optimize(program)
     without controls resets it to the canonical pipeline.
-    CPU/CUDA/portable lowering additionally applies
-    only compiler-proven strict symbolic-degree contraction reassociation unless
-    the caller explicitly preserves the source reduction tree. Explicit
-    precision-execution programs keep their original tree until precision for
-    compiler-created intermediates is defined.
+    CPU/CUDA/portable lowering additionally applies compiler-proven strict
+    symbolic-degree contraction reassociation and algebraic contraction
+    canonicalization (declared ``TensorSpec.symmetries`` canonicalization and
+    representability-checked ``add``-consumer rational scale lifting, which
+    assume declared input symmetries hold for caller inputs) unless the caller
+    passes ``preserve_reduction_order=True`` to retain the strictly bit-exact
+    pipeline. Explicit precision-execution programs keep their original tree
+    until precision for compiler-created intermediates is defined.
     Boolean admission is opt-in for the materializing CPU owner. Shared CPU
     preparation and other emitters retain their fail-closed default.
     Forward where admission is a separate opt-in requiring that Boolean owner;

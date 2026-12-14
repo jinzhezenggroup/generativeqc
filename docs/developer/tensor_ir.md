@@ -368,10 +368,14 @@ sparsity, density fitting, or low rank. `reassociate_einsums(program)` searches 
 contraction tree with a strictly lower symbolic degree; it does not run
 declared-symmetry canonicalization or rational scale lifting. Conversely,
 `optimize(..., allow_algebraic_contraction_rewrites=True)` enables
-declared-symmetry canonicalization and representability-checked rational scale
-lifting for shared multi-member contraction classes without starting a
-contraction-tree search (useful when callers already ran
-`reassociate_einsums` with a custom intermediate-axis limit).
+declared-symmetry canonicalization (including eliminating declared
+symmetry-identity transposes even when the program has no contractions) and
+representability-checked `add`-consumer rational scale lifting for shared
+multi-member contraction classes without starting a contraction-tree search
+(useful when callers already ran `reassociate_einsums` with a custom
+intermediate-axis limit). The multi-member sharing restriction applies to
+contraction canonicalization and scale lifting, not to symmetry-identity
+transpose elimination.
 `optimize(..., reassociate_contractions=True)` enables both contraction-tree
 reassociation and algebraic contraction canonicalization by default, after
 which existing GEMM recognition can lower eligible binary contractions. The

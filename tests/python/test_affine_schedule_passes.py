@@ -603,10 +603,19 @@ def test_affine_for_cuda_target_preserves_custom_limits_and_epilogue_threads() -
     assert occ_coop256 == pytest.approx(0.75)
 
     # Custom target limits too small to fit even one resident epilogue block
-    # must fail closed instead of emitting an occupancy=0.0 split.
+    # must fail closed when an epilogue split is selected, while baseline
+    # policies with epilogue fusion disabled still produce a schedule.
     infeasible_target = AffineTargetConfig.for_cuda_target(
         replace(cuda_target_info("sm_120"), registers_per_sm=2048)
     )
+    baseline_plan = plan_affine_schedule(
+        program,
+        name="rich_infeasible_baseline",
+        extents=extents,
+        backend="cuda",
+        policy=replace(AFFINE_BASELINE_POLICY, target=infeasible_target),
+    )
+    assert baseline_plan.epilogue_splits == {}
     with pytest.raises(
         ValueError, match="cannot admit even one resident epilogue block"
     ):

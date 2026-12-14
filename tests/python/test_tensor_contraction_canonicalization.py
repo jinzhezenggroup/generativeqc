@@ -335,15 +335,16 @@ def test_deep_view_chain_liftability_does_not_hit_recursion_limit() -> None:
     b = input_tensor("b", TensorSpec((i, j), role="input"))
     e1 = einsum("ij,jk->ik", a, b, coefficient=Fraction(2, 1))
     e2 = einsum("ij,jk->ik", a, b, coefficient=Fraction(3, 1))
-    cur = e1
+    cur1 = e1
+    cur2 = e2
     for _ in range(550):
-        cur = transpose(cur, (1, 0))
-        cur = gather(cur, 0, (1, 0))
-    # Outer-product contraction avoids domain conflicts with gather selections while
-    # still exercising the 1,100-deep view chain above e1.
-    prog = Program({"out": einsum("ij,kl->ijkl", cur, e2)})
+        cur1 = transpose(cur1, (1, 0))
+        cur1 = gather(cur1, 0, (1, 0))
+        cur2 = transpose(cur2, (1, 0))
+        cur2 = gather(cur2, 0, (1, 0))
+    prog = Program({"out": add(cur1, cur2, coefficients=(1, 1))})
     opt = optimize(prog, reassociate_contractions=True)
-    assert _count_op(opt, "einsum") == 2
+    assert _count_op(opt, "einsum") == 1
 
 
 def test_multi_use_transpose_folding_preserves_direct_swap_gemm_layout() -> None:
@@ -418,18 +419,38 @@ def test_scale_lifting_screens_underflow_fp32_and_exponential_rational_growth() 
     got32 = execute(opt_fp32, feeds32).outputs["out"]
     assert np.isfinite(got32).all()
 
-    # Exponential rational-squaring DAG stays fast and bounded.
-    cur = a64
-    terms = []
-    for _ in range(18):
-        left = einsum("i,i->i", cur, cur, coefficient=Fraction(3, 2))
-        right = einsum("i,i->i", cur, cur, coefficient=Fraction(2, 1))
-        terms.append(right)
-        cur = left
-    terms.append(cur)
-    exp_prog = Program({"out": add(*terms, coefficients=tuple(1 for _ in terms))})
-    opt_exp = optimize(exp_prog, reassociate_contractions=True)
-    assert opt_exp is not None
+    # Downstream einsum consumer must NOT absorb producer scale past a product.
+    c64 = input_tensor("c64", TensorSpec((i,), dtype="float64", role="input"))
+    p_scaled = einsum("i,i->i", a64, b64, coefficient=Fraction(1, 10**200))
+    p_unit = einsum("i,i->i", a64, b64, coefficient=Fraction(1, 1))
+    downstream = einsum("i,i->i", p_scaled, c64)
+    prod_prog = Program({"u": p_unit, "d": downstream})
+    opt_prod = optimize(prod_prog, reassociate_contractions=True)
+    assert _count_op(opt_prod, "einsum") == 3
+    prod_feeds = {
+        "a64": np.array([1e100]),
+        "b64": np.array([1e100]),
+        "c64": np.array([1e200]),
+    }
+    got_d = execute(opt_prod, prod_feeds).outputs["d"]
+    assert np.isfinite(got_d).all()
+    np.testing.assert_allclose(got_d, np.array([1e200]), rtol=1e-12, atol=0.0)
+
+    # Empty-n direct-NN GEMM (mij,ij->m) must keep its packing transpose.
+    o_mv = IndexSpace("o", "occupied", 2)
+    v_mv = IndexSpace("v", "virtual", 3)
+    i_mv, j_mv, m_mv = Index("im", o_mv), Index("jm", o_mv), Index("m", v_mv)
+    mv_src = input_tensor("mv_src", TensorSpec((i_mv, m_mv, j_mv), role="input"))
+    mv_b1 = input_tensor("mv_b1", TensorSpec((i_mv, j_mv), role="input"))
+    mv_b2 = input_tensor("mv_b2", TensorSpec((i_mv, j_mv), role="input"))
+    mv_packed = transpose(mv_src, (1, 0, 2))  # (m, i, j)
+    mv_prog = Program(
+        {
+            "m1": einsum("mij,ij->m", mv_packed, mv_b1),
+            "m2": einsum("mij,ij->m", mv_packed, mv_b2),
+        }
+    )
+    assert _count_op(optimize(mv_prog), "transpose") == 1
 
 
 def test_exact_mode_preserves_multi_axis_reduction_order_and_singleton_direct_gemm() -> (
