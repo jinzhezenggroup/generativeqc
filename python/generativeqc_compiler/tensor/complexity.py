@@ -163,9 +163,29 @@ def node_complexity(node: Node) -> NodeComplexity:
     if node.op == "einsum":
         work, concrete = _einsum_work(node)
         return NodeComplexity(storage, work, concrete)
-    if node.op in ("reduce", "runtime_cartesian_scatter_add"):
+    if node.op in (
+        "reduce",
+        "runtime_cartesian_scatter_add",
+        "runtime_segment_sum",
+    ):
         source = node.inputs[0]
         return NodeComplexity(storage, _monomial(source.spec.indices), source.spec.size)
+    if node.op == "runtime_segment_broadcast":
+        return NodeComplexity(storage, storage, node.spec.size)
+    if node.op == "grouped_einsum":
+        lhs, rhs, _offsets = node.inputs
+        labels = node.attrs["labels"]
+        domains: dict[int, Index] = {}
+        for operand, op_labels in ((lhs, labels[0]), (rhs, labels[1])):
+            for label, idx in zip(op_labels, operand.spec.indices[1:], strict=True):
+                domains.setdefault(label, idx)
+        all_indices = (
+            lhs.spec.indices[0],
+            *(domains[lbl] for lbl in sorted(domains)),
+        )
+        monomial = _monomial(all_indices)
+        concrete = 2 * prod(idx.extent for idx in all_indices)
+        return NodeComplexity(storage, monomial, concrete)
     return NodeComplexity(storage, storage, node.spec.size)
 
 

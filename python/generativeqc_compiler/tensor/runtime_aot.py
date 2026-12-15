@@ -499,6 +499,38 @@ def _ordered_inputs(program: Program) -> tuple[str, ...]:
     )
 
 
+def _input_field_decls(program: Program) -> tuple[str, ...]:
+    """Emit typed C++ input struct pointer fields (float64 or int64 controls)."""
+    input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
+    decls: list[str] = []
+    for name in _ordered_inputs(program):
+        ctype = (
+            "const std::int64_t*"
+            if input_nodes[name].spec.dtype == "int64"
+            else "const double*"
+        )
+        decls.append(f"  {ctype} {name}{{}};")
+    return tuple(decls)
+
+
+def _product_expr(dims: list[str]) -> str:
+    if not dims:
+        return "std::size_t{1}"
+    if len(dims) == 1:
+        return f"({dims[0]})"
+    return "checked_product({" + ", ".join(dims) + "})"
+
+
+def _grouped_label_dims(node: Node, shape_spec: RuntimeShapeSpec) -> dict[int, str]:
+    lhs, rhs, _ = node.inputs
+    labels = node.attrs["labels"]
+    dims: dict[int, str] = {}
+    for operand, op_labels in ((lhs, labels[0]), (rhs, labels[1])):
+        for lbl, idx in zip(op_labels, operand.spec.indices[1:], strict=True):
+            dims.setdefault(lbl, shape_spec.dimension_for_index(idx))
+    return dims
+
+
 @dataclass(frozen=True)
 class _PreparedProgramPlan:
     """Ordered execution nodes, elementwise fusion plan, and symbolic arena."""
@@ -1364,6 +1396,131 @@ def _emit_cpu_node(
                 f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT einsum");',
                 "  }",
             ]
+    elif op == "runtime_segment_sum":
+        src, off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        outer_expr = _product_expr(src_dims[:axis])
+        inner_expr = _product_expr(src_dims[axis + 1 :])
+        src_axis_dim = src_dims[axis]
+        num_seg = dst_dims[axis]
+        lines += [
+            "  {",
+            f"    const std::size_t outer = {outer_expr};",
+            f"    const std::size_t inner = {inner_expr};",
+            f"    const std::size_t src_dim = {src_axis_dim};",
+            f"    const std::size_t num_seg = {num_seg};",
+            "    for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"      const std::int64_t seg_start = {names[off]}[g];",
+            f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+            '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > src_dim) throw std::invalid_argument("invalid AOT runtime_segment_sum offsets");',
+            "    }",
+            "    for (std::size_t o = 0; o < outer; ++o) {",
+            "      for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"        const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+            f"        const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+            "        double* dst_row = " + out_ptr + " + (o * num_seg + g) * inner;",
+            "        std::fill_n(dst_row, inner, 0.0);",
+            "        for (std::size_t e = seg_start; e < seg_stop; ++e) {",
+            f"          const double* src_row = {names[src]} + (o * src_dim + e) * inner;",
+            "          for (std::size_t j = 0; j < inner; ++j) dst_row[j] += src_row[j];",
+            "        }",
+            "      }",
+            "    }",
+            "  }",
+        ]
+    elif op == "runtime_segment_broadcast":
+        src, off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        outer_expr = _product_expr(dst_dims[:axis])
+        inner_expr = _product_expr(dst_dims[axis + 1 :])
+        dst_axis_dim = dst_dims[axis]
+        num_seg = src_dims[axis]
+        lines += [
+            "  {",
+            f"    const std::size_t outer = {outer_expr};",
+            f"    const std::size_t inner = {inner_expr};",
+            f"    const std::size_t dst_dim = {dst_axis_dim};",
+            f"    const std::size_t num_seg = {num_seg};",
+            "    for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"      const std::int64_t seg_start = {names[off]}[g];",
+            f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+            '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > dst_dim) throw std::invalid_argument("invalid AOT runtime_segment_broadcast offsets");',
+            "    }",
+            f"    std::fill_n({out_ptr}, {size}, 0.0);",
+            "    for (std::size_t o = 0; o < outer; ++o) {",
+            "      for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"        const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+            f"        const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+            f"        const double* src_row = {names[src]} + (o * num_seg + g) * inner;",
+            "        for (std::size_t e = seg_start; e < seg_stop; ++e) {",
+            "          double* dst_row = " + out_ptr + " + (o * dst_dim + e) * inner;",
+            "          std::copy_n(src_row, inner, dst_row);",
+            "        }",
+            "      }",
+            "    }",
+            "  }",
+        ]
+    elif op == "grouped_einsum":
+        lhs, rhs, off = node.inputs
+        labels = node.attrs["labels"]
+        output = tuple(node.attrs["output"])
+        dims = _grouped_label_dims(node, shape_spec)
+        reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+        num_groups = shape_spec.dimension_for_index(node.spec.indices[0])
+        elem_dim = shape_spec.dimension_for_index(lhs.spec.indices[0])
+        lhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[0])], lhs.spec, shape_spec
+        )
+        rhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[1])], rhs.spec, shape_spec
+        )
+        lines += [
+            "  {",
+            f"    const std::size_t num_groups = {num_groups};",
+            f"    const std::size_t elem_dim = {elem_dim};",
+            "    for (std::size_t g = 0; g < num_groups; ++g) {",
+            f"      const std::int64_t seg_start = {names[off]}[g];",
+            f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+            '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > elem_dim) throw std::invalid_argument("invalid AOT grouped_einsum offsets");',
+            "    }",
+            "    std::size_t flat = 0;",
+            "    for (std::size_t g = 0; g < num_groups; ++g) {",
+            f"      const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+            f"      const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+        ]
+        indent = "      "
+        for lbl in output:
+            lines.append(
+                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+            )
+            indent += "  "
+        lines.append(f"{indent}double sum = 0.0;")
+        lines.append(f"{indent}for (std::size_t e = seg_start; e < seg_stop; ++e) {{")
+        indent += "  "
+        for lbl in reduced:
+            lines.append(
+                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+            )
+            indent += "  "
+        lines.append(
+            f"{indent}sum += {names[lhs]}[{lhs_idx}] * {names[rhs]}[{rhs_idx}];"
+        )
+        for _ in reduced:
+            indent = indent[:-2]
+            lines.append(f"{indent}}}")
+        indent = indent[:-2]
+        lines.append(f"{indent}}}")
+        lines.append(
+            f"{indent}{out_ptr}[flat++] = {_fraction_hex(node.attrs['coefficient'])} * sum;"
+        )
+        for _ in output:
+            indent = indent[:-2]
+            lines.append(f"{indent}}}")
+        lines += ["    }", "  }"]
     else:
         raise ValueError(f"unsupported TensorIR op for runtime-shape AOT CPU: {op!r}")
     return lines
@@ -1563,13 +1720,12 @@ def _emit_cpu_bundle_declarations(
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             header_lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:
@@ -1761,13 +1917,12 @@ def emit_runtime_aot_cpu(
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:
@@ -1958,7 +2113,10 @@ def _emit_cuda_node(
             ]
 
     # General CUDA kernel emission for elementwise / structural / non-GEMM ops.
-    in_params = ", ".join(f"const double* a{i}" for i in range(len(node.inputs)))
+    in_params = ", ".join(
+        f"{'const std::int64_t*' if src.spec.dtype == 'int64' else 'const double*'} a{i}"
+        for i, src in enumerate(node.inputs)
+    )
     in_args = ", ".join(names[src] for src in node.inputs)
     sig_inputs = (in_params + ", ") if in_params else ""
     call_inputs = (in_args + ", ") if in_args else ""
@@ -2457,6 +2615,120 @@ def _emit_cuda_node(
         return [
             f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA einsum"); }}'
         ]
+    if op == "runtime_segment_sum":
+        src, _off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        inner_expr = _product_expr(src_dims[axis + 1 :])
+        src_axis_dim = src_dims[axis]
+        num_seg = dst_dims[axis]
+        body = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, std::size_t inner, std::size_t src_dim, std::size_t num_seg) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  const std::size_t j = flat % inner;",
+            "  const std::size_t og = flat / inner;",
+            "  const std::size_t g = og % num_seg;",
+            "  const std::size_t o = og / num_seg;",
+            "  const std::int64_t s0 = a1[g];",
+            "  const std::int64_t s1 = a1[g + 1];",
+            "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > src_dim) { out[flat] = NAN; return; }",
+            "  double sum = 0.0;",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+            "    sum += a0[(o * src_dim + e) * inner + j];",
+            "  }",
+            "  out[flat] = sum;",
+            "}",
+        ]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {inner_expr}, {src_axis_dim}, {num_seg}); check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_sum"); }}'
+        ]
+    if op == "runtime_segment_broadcast":
+        src, _off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
+        inner_expr = _product_expr(dst_dims[axis + 1 :])
+        dst_axis_dim = dst_dims[axis]
+        num_seg = src_dims[axis]
+        body = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t src_n, std::size_t out_n, std::size_t inner, std::size_t dst_dim, std::size_t num_seg) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= src_n) return;",
+            "  const std::size_t j = flat % inner;",
+            "  const std::size_t og = flat / inner;",
+            "  const std::size_t g = og % num_seg;",
+            "  const std::size_t o = og / num_seg;",
+            "  const std::int64_t s0 = a1[g];",
+            "  const std::int64_t s1 = a1[g + 1];",
+            "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > dst_dim) { if (out_n > 0) out[0] = NAN; return; }",
+            "  const double val = a0[flat];",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+            "    out[(o * dst_dim + e) * inner + j] = val;",
+            "  }",
+            "}",
+        ]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ check_cuda_call(cudaMemsetAsync({out_ptr}, 0, ({size}) * sizeof(double), stream), "AOT CUDA runtime_segment_broadcast zero"); }}',
+            f'  if ({src_size}) {{ {kname}<<<cuda_grid({src_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {src_size}, {size}, {inner_expr}, {dst_axis_dim}, {num_seg}); check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_broadcast"); }}',
+        ]
+    if op == "grouped_einsum":
+        lhs, rhs, _off = node.inputs
+        labels = node.attrs["labels"]
+        output = tuple(node.attrs["output"])
+        dims = _grouped_label_dims(node, shape_spec)
+        reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+        elem_dim = shape_spec.dimension_for_index(lhs.spec.indices[0])
+        body = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        for lbl in reversed(output):
+            dim = dims[lbl]
+            body += [
+                f"  const std::size_t l{lbl} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+        body += [
+            "  const std::size_t g = rem;",
+            "  const std::int64_t s0 = a2[g];",
+            "  const std::int64_t s1 = a2[g + 1];",
+            f"  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > ({elem_dim})) {{ out[flat] = NAN; return; }}",
+            "  double sum = 0.0;",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+        ]
+        indent = "    "
+        for lbl in reduced:
+            dim = dims[lbl]
+            body.append(
+                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dim}); ++l{lbl}) {{"
+            )
+            indent += "  "
+        lhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[0])], lhs.spec, shape_spec
+        )
+        rhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[1])], rhs.spec, shape_spec
+        )
+        body.append(f"{indent}sum += a0[{lhs_idx}] * a1[{rhs_idx}];")
+        for _ in reduced:
+            indent = indent[:-2]
+            body.append(f"{indent}}}")
+        body += [
+            "  }",
+            f"  out[flat] = {_fraction_hex(node.attrs['coefficient'])} * sum;",
+            "}",
+        ]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA grouped_einsum"); }}'
+        ]
     raise ValueError(f"unsupported TensorIR op for runtime-shape AOT CUDA: {op!r}")
 
 
@@ -2557,13 +2829,12 @@ def emit_runtime_aot_cuda(
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             body_lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:
@@ -2772,13 +3043,12 @@ def emit_runtime_aot_cuda_split(
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             header_lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:

@@ -278,6 +278,74 @@ def _evaluate(
         ):
             target[segment] = np.sum(source[start:stop], axis=0, dtype=node.spec.dtype)
         return result
+    if op == "runtime_segment_sum":
+        value, offsets = operands
+        axis = a["axis"]
+        result = np.zeros(node.spec.shape, dtype=node.spec.dtype)
+        source = np.moveaxis(value, axis, 0)
+        target = np.moveaxis(result, axis, 0)
+        src_len = source.shape[0]
+        num_segments = target.shape[0]
+        for segment in range(num_segments):
+            start = int(offsets[segment])
+            stop = int(offsets[segment + 1])
+            if start < 0 or stop < start or stop > src_len:
+                raise ValueError(
+                    f"runtime_segment_sum invalid offset interval [{start}, {stop}) for extent {src_len}"
+                )
+            if stop > start:
+                target[segment] = np.sum(
+                    source[start:stop], axis=0, dtype=node.spec.dtype
+                )
+        return result
+    if op == "runtime_segment_broadcast":
+        value, offsets = operands
+        axis = a["axis"]
+        result = np.zeros(node.spec.shape, dtype=node.spec.dtype)
+        source = np.moveaxis(value, axis, 0)
+        target = np.moveaxis(result, axis, 0)
+        dst_len = target.shape[0]
+        num_segments = source.shape[0]
+        for segment in range(num_segments):
+            start = int(offsets[segment])
+            stop = int(offsets[segment + 1])
+            if start < 0 or stop < start or stop > dst_len:
+                raise ValueError(
+                    f"runtime_segment_broadcast invalid offset interval [{start}, {stop}) for extent {dst_len}"
+                )
+            if stop > start:
+                target[start:stop] = source[segment]
+        return result
+    if op == "grouped_einsum":
+        lhs, rhs, offsets = operands
+        labels = a["labels"]
+        out_labels = list(a["output"])
+        coeff = _coefficient(a["coefficient"], node.spec.dtype)
+        num_groups = node.spec.shape[0]
+        src_len = lhs.shape[0]
+        result = np.zeros(node.spec.shape, dtype=node.spec.dtype)
+        # Leading group-element axis is shared and summed across each segment.
+        elem_label = max((lbl for row in labels for lbl in row), default=-1) + 1
+        lhs_idx = [elem_label, *labels[0]]
+        rhs_idx = [elem_label, *labels[1]]
+        for group in range(num_groups):
+            start = int(offsets[group])
+            stop = int(offsets[group + 1])
+            if start < 0 or stop < start or stop > src_len:
+                raise ValueError(
+                    f"grouped_einsum invalid offset interval [{start}, {stop}) for extent {src_len}"
+                )
+            if stop > start and lhs.size > 0 and rhs.size > 0:
+                seg_val = np.einsum(
+                    lhs[start:stop],
+                    lhs_idx,
+                    rhs[start:stop],
+                    rhs_idx,
+                    out_labels,
+                    optimize=False,
+                )
+                result[group] = seg_val * coeff
+        return result
     if op == "reduce":
         if accumulation_dtype == node.spec.dtype:
             return np.sum(value, axis=a["axes"], dtype=node.spec.dtype)
