@@ -15,6 +15,7 @@
 #include "scf/gradient/hf_gradient.hpp"
 #include "scf/initial_guess/density.hpp"
 #include "scf/reference/mean_field.hpp"
+#include "scf/solver/cpu_target_eigen.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/final_state.hpp"
 #include "scf/solver/orbital_preview.hpp"
@@ -339,12 +340,16 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
   if (occupied > n) {
     throw std::runtime_error("basis has fewer orbitals than occupied electron pairs");
   }
-  const Matrix orthogonalizer = plan.overlap_orthogonalizer(overlap_cache);
+  const bool fast_cpu_setup =
+      plan.strategy().backend == FockBackend::Cpu && static_cast<bool>(target_eigen) && n >= 16;
+  const Matrix orthogonalizer = fast_cpu_setup ? cpu_symmetric_orthogonalizer(ints.overlap, n)
+                                               : plan.overlap_orthogonalizer(overlap_cache);
+  const auto setup_eigen =
+      fast_cpu_setup ? target_eigen : plan.eigen_operation(PreparedFockPlan::EigenUse::Setup);
   std::optional<EigenResult> initial_orbitals;
-  Matrix density = prepare_initial_density(system, ints, orthogonalizer, occupied, initial_density,
-                                           initial_orbitals,
-                                           initial_guess::InitialOrbitalRequest::ColdDensityOnly,
-                                           plan.eigen_operation(PreparedFockPlan::EigenUse::Setup));
+  Matrix density = prepare_initial_density(
+      system, ints, orthogonalizer, occupied, initial_density, initial_orbitals,
+      initial_guess::InitialOrbitalRequest::ColdDensityOnly, setup_eigen);
   // Only a cold seed carries a core frame. Warm consumers solve their first
   // target Fock before reading orbitals; RKS packs its initial factor cold-only.
   EigenResult orbitals = std::move(initial_orbitals).value_or(EigenResult{});
@@ -388,7 +393,8 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
         const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
         const double energy =
             electronic_energy(current_density, ints.hcore, fock) + ints.nuclear_repulsion;
-        Matrix residual = commutator_residual(fock, current_density, ints.overlap, n);
+        Matrix residual = n >= 16 ? cpu_commutator_residual(fock, current_density, ints.overlap, n)
+                                  : commutator_residual(fock, current_density, ints.overlap, n);
         const Matrix effective_fock = diis.update(fock, residual);
         orbitals = diagonalize(plan, effective_fock, ints, orthogonalizer,
                                PreparedFockPlan::EigenUse::Iteration, target_eigen);
@@ -459,12 +465,16 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
   if (alpha_occupied > n || beta_occupied > n) {
     throw std::runtime_error("basis has fewer orbitals than required UHF spin occupations");
   }
-  const Matrix orthogonalizer = plan.overlap_orthogonalizer(overlap_cache);
+  const bool fast_cpu_setup =
+      plan.strategy().backend == FockBackend::Cpu && static_cast<bool>(target_eigen) && n >= 16;
+  const Matrix orthogonalizer = fast_cpu_setup ? cpu_symmetric_orthogonalizer(ints.overlap, n)
+                                               : plan.overlap_orthogonalizer(overlap_cache);
+  const auto setup_eigen =
+      fast_cpu_setup ? target_eigen : plan.eigen_operation(PreparedFockPlan::EigenUse::Setup);
   std::optional<EigenResult> initial_alpha, initial_beta;
   auto [alpha_density, beta_density] = prepare_initial_uhf_density(
       ints, orthogonalizer, alpha_occupied, beta_occupied, initial_density, initial_alpha,
-      initial_beta, initial_guess::InitialOrbitalRequest::ColdDensityOnly,
-      plan.eigen_operation(PreparedFockPlan::EigenUse::Setup));
+      initial_beta, initial_guess::InitialOrbitalRequest::ColdDensityOnly, setup_eigen);
   EigenResult alpha_orbitals = std::move(initial_alpha).value_or(EigenResult{});
   EigenResult beta_orbitals = std::move(initial_beta).value_or(EigenResult{});
   if (options.strict_initial_density && initial_density) {
@@ -519,8 +529,12 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
         const double energy =
             uhf_electronic_energy(state.alpha, state.beta, ints.hcore, alpha_fock, beta_fock) +
             ints.nuclear_repulsion;
-        const Matrix alpha_residual = commutator_residual(alpha_fock, state.alpha, ints.overlap, n);
-        const Matrix beta_residual = commutator_residual(beta_fock, state.beta, ints.overlap, n);
+        const Matrix alpha_residual =
+            n >= 16 ? cpu_commutator_residual(alpha_fock, state.alpha, ints.overlap, n)
+                    : commutator_residual(alpha_fock, state.alpha, ints.overlap, n);
+        const Matrix beta_residual =
+            n >= 16 ? cpu_commutator_residual(beta_fock, state.beta, ints.overlap, n)
+                    : commutator_residual(beta_fock, state.beta, ints.overlap, n);
         Matrix physical_fock = concatenate(alpha_fock, beta_fock);
         Matrix physical_residual = concatenate(alpha_residual, beta_residual);
         const Matrix effective_joined = diis.update(physical_fock, physical_residual);

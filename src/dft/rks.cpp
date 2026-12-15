@@ -33,6 +33,7 @@
 #include "scf/preliminary_guess.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/rks_cold_fock.hpp"
+#include "scf/solver/cpu_target_eigen.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
@@ -115,16 +116,16 @@ void require_wb97mv_composition(const ResolvedFockBuild& primary,
 namespace {
 
 using initial_guess::prepare_initial_density;
-using reference::commutator_residual;
 using reference::density_from_orbitals;
 using reference::density_rms;
 using reference::dot;
 using reference::EigenResult;
-using reference::generalized_eigen;
 using reference::Matrix;
 using reference::residual_max_abs;
 using reference::residual_rms;
-using reference::symmetric_orthogonalizer;
+using solver::cpu_commutator_residual;
+using solver::cpu_preliminary_eigen;
+using solver::cpu_symmetric_orthogonalizer;
 using solver::Diis;
 using solver::validate_seed;
 
@@ -691,10 +692,14 @@ ScfResult run_rks(
   runtime::df_progress::Scope trace("rks_scf");
   runtime::df_progress::number("basis_dimension", basis.nao);
   runtime::df_progress::number("grid_points", grid.point_count());
-  const Matrix orthogonalizer = symmetric_orthogonalizer(ints.overlap, n);
+  const Matrix orthogonalizer = n >= 16 ? cpu_symmetric_orthogonalizer(ints.overlap, n)
+                                        : reference::symmetric_orthogonalizer(ints.overlap, n);
   std::optional<EigenResult> initial_orbitals;
-  Matrix density = prepare_initial_density(system, ints, orthogonalizer, occupied, initial_density,
-                                           initial_orbitals);
+  Matrix density = prepare_initial_density(
+      system, ints, orthogonalizer, occupied, initial_density, initial_orbitals,
+      initial_guess::InitialOrbitalRequest::ColdDensityOnly,
+      n >= 16 ? initial_guess::EigenOperation(cpu_preliminary_eigen)
+              : initial_guess::EigenOperation{});
   // Only a cold seed carries a core frame. Warm consumers solve their first
   // target Fock before reading orbitals; RKS packs its initial factor cold-only.
   EigenResult orbitals = std::move(initial_orbitals).value_or(EigenResult{});
@@ -852,6 +857,19 @@ ScfResult run_rks(
   const auto retain_factor = [&] {
     result.xc_density_factor = factor;
     diagnostic.final_identity = identity;
+  };
+  // Keep unqualified commutator_residual / generalized_eigen names inside
+  // RksLoopEvaluation below so the standalone closure probe compiles unchanged
+  // while production RKS routes n >= 16 through the dense/block-preserving CPU
+  // helpers and keeps small systems (n < 16) bit-identical to the reference path.
+  const auto commutator_residual = [&](const Matrix& fock, const Matrix& current,
+                                       const Matrix& overlap, std::size_t order) {
+    return order >= 16 ? cpu_commutator_residual(fock, current, overlap, order)
+                       : reference::commutator_residual(fock, current, overlap, order);
+  };
+  const auto generalized_eigen = [&](const Matrix& fock, const Matrix& x, std::size_t order) {
+    return order >= 16 ? cpu_preliminary_eigen(fock, &ints.overlap, &x, order)
+                       : reference::generalized_eigen(fock, x, order);
   };
   struct RksLoopEvaluation {
     std::shared_ptr<const OccupiedDensityFactor> current_factor;
@@ -1089,6 +1107,35 @@ ScfResult run_rks(
         double maximum_change = 0.0;
         for (std::size_t index = 0; index < density.size(); ++index)
           maximum_change = std::max(maximum_change, std::abs(projected[index] - density[index]));
+        if (ints.overlap.size() == n * n && orthogonalizer.size() == n * n) {
+          // Final-state export enforces canonical density error in the
+          // S^{1/2}-orthonormal metric (S^{1/2} = S * X). Certify that exact
+          // metric here so an overlap with lambda_max > 1 cannot pass AO max-abs
+          // yet fail downstream stationary export.
+          Matrix root(n * n, 0.0), delta(n * n, 0.0), tmp(n * n, 0.0);
+          for (std::size_t index = 0; index < density.size(); ++index)
+            delta[index] = projected[index] - density[index];
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t k = 0; k < n; ++k) {
+              const double sik = ints.overlap[i * n + k];
+              if (sik == 0.0) continue;
+              for (std::size_t j = 0; j < n; ++j)
+                root[i * n + j] += sik * orthogonalizer[k * n + j];
+            }
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t k = 0; k < n; ++k) {
+              const double rik = root[i * n + k];
+              if (rik == 0.0) continue;
+              for (std::size_t j = 0; j < n; ++j) tmp[i * n + j] += rik * delta[k * n + j];
+            }
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+              double sum = 0.0;
+              for (std::size_t k = 0; k < n; ++k) sum += tmp[i * n + k] * root[j * n + k];
+              maximum_change = std::isfinite(sum) ? std::max(maximum_change, std::abs(sum))
+                                                  : std::numeric_limits<double>::infinity();
+            }
+        }
         result.density_rms = std::max(result.density_rms, canonical_change);
         ks.density_change = result.density_rms;
         result.converged =

@@ -2618,6 +2618,110 @@ int main() {
     }
     require(rejected_pair_overflow, "DF planner accepted an overflowing AO-pair count");
 
+    // Verify occupied-orbital factorized DF-K and automatic low-rank PSD DF-K
+    // against the independent four-center RI oracle across small and dense
+    // dimensions, including nonsymmetric B, UHF spin densities, zero-rank,
+    // mismatched-factor fallback, and indefinite/delta-density fallback.
+    {
+      using namespace generativeqc::scf;
+      for (const bool symmetric_b : {true, false}) {
+        for (const std::size_t nbf : {7U, 24U}) {
+          const std::size_t naux = 12;
+          const std::size_t nocc_a = 5;
+          const std::size_t nocc_b = 3;
+          DensityFittingThreeCenter source{nbf, naux, naux, std::vector<double>(nbf * nbf * naux)};
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+              const std::size_t r = symmetric_b ? std::min(mu, nu) : mu;
+              const std::size_t c = symmetric_b ? std::max(mu, nu) : nu;
+              for (std::size_t q = 0; q < naux; ++q) {
+                source.values[three_center_index(mu, nu, q, nbf, naux)] =
+                    0.02 *
+                    std::sin(0.31 * static_cast<double>(r + 1) + 0.17 * static_cast<double>(c + 1) +
+                             0.53 * static_cast<double>(q + 1));
+              }
+            }
+          }
+          // Build exact C_occ factors and matching RHF/UHF AO densities.
+          std::vector<double> c_a(nbf * nocc_a, 0.0);
+          std::vector<double> c_b(nbf * nocc_b, 0.0);
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t i = 0; i < nocc_a; ++i)
+              c_a[mu * nocc_a + i] =
+                  0.15 * std::cos(0.41 * static_cast<double>(mu + 1) * static_cast<double>(i + 1));
+            for (std::size_t i = 0; i < nocc_b; ++i)
+              c_b[mu * nocc_b + i] =
+                  0.13 * std::sin(0.29 * static_cast<double>(mu + 1) * static_cast<double>(i + 1));
+          }
+          std::vector<double> d_rhf(nbf * nbf, 0.0);
+          std::vector<double> d_alpha(nbf * nbf, 0.0);
+          std::vector<double> d_beta(nbf * nbf, 0.0);
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+              double sa = 0.0, sb = 0.0;
+              for (std::size_t i = 0; i < nocc_a; ++i)
+                sa += c_a[mu * nocc_a + i] * c_a[nu * nocc_a + i];
+              for (std::size_t i = 0; i < nocc_b; ++i)
+                sb += c_b[mu * nocc_b + i] * c_b[nu * nocc_b + i];
+              d_alpha[mu * nbf + nu] = sa;
+              d_beta[mu * nbf + nu] = sb;
+              d_rhf[mu * nbf + nu] = 2.0 * sa;
+            }
+          }
+          const auto ref_rhf = reference_jk(source, d_rhf);
+          const auto ref_a = reference_jk(source, d_alpha);
+          const auto ref_b = reference_jk(source, d_beta);
+
+          const DensityFittingOccupiedFactor fac_rhf{nbf, nocc_a, c_a.data(), 2.0};
+          const DensityFittingOccupiedFactor fac_a{nbf, nocc_a, c_a.data(), 1.0};
+          const DensityFittingOccupiedFactor fac_b{nbf, nocc_b, c_b.data(), 1.0};
+
+          for (const bool with_aux_cache : {false, true}) {
+            if (with_aux_cache) {
+              source.auxiliary_major_values.resize(source.values.size());
+              for (std::size_t p = 0; p < nbf * nbf; ++p)
+                for (std::size_t q = 0; q < naux; ++q)
+                  source.auxiliary_major_values[q * nbf * nbf + p] = source.values[p * naux + q];
+            } else {
+              source.auxiliary_major_values.clear();
+            }
+            // Path 1: automatic pivoted-Cholesky low-rank DF-K (no explicit factor).
+            const auto auto_rhf = build_density_fitting_rhf_jk(source, d_rhf);
+            require_matrix_close(auto_rhf.coulomb, ref_rhf.first, 1e-12,
+                                 "parallel DF-J differs from four-center oracle");
+            require_matrix_close(auto_rhf.exchange, ref_rhf.second, 1e-12,
+                                 "automatic low-rank DF-K differs from four-center oracle");
+            // Path 2: explicit occupied-MO factorized DF-K (RHF and UHF).
+            const auto occ_rhf =
+                build_density_fitting_rhf_jk(source, d_rhf, {true, true}, &fac_rhf);
+            require_matrix_close(occ_rhf.exchange, ref_rhf.second, 1e-12,
+                                 "explicit occupied-MO RHF DF-K differs from oracle");
+            const auto occ_uhf =
+                build_density_fitting_uhf_jk(source, d_alpha, d_beta, {true, true}, &fac_a, &fac_b);
+            require_matrix_close(occ_uhf.alpha_exchange, ref_a.second, 1e-12,
+                                 "explicit occupied-MO UHF alpha DF-K differs from oracle");
+            require_matrix_close(occ_uhf.beta_exchange, ref_b.second, 1e-12,
+                                 "explicit occupied-MO UHF beta DF-K differs from oracle");
+            // Path 3: stale/mismatched explicit factor must silently fall back to exact AO DF-K.
+            std::vector<double> d_indef(nbf * nbf, 0.0);
+            for (std::size_t idx = 0; idx < d_indef.size(); ++idx)
+              d_indef[idx] = d_alpha[idx] - d_beta[idx];
+            const auto ref_indef = reference_jk(source, d_indef);
+            const auto fallback_indef =
+                build_density_fitting_rhf_jk(source, d_indef, {false, true}, &fac_rhf);
+            require_matrix_close(fallback_indef.exchange, ref_indef.second, 1e-12,
+                                 "indefinite/mismatched-factor DF-K fallback differs from oracle");
+            // Path 4: zero density / zero occupied orbitals.
+            const std::vector<double> d_zero(nbf * nbf, 0.0);
+            const DensityFittingOccupiedFactor fac_zero{nbf, 0, nullptr, 2.0};
+            const auto zero_jk =
+                build_density_fitting_rhf_jk(source, d_zero, {true, true}, &fac_zero);
+            require_matrix_close(zero_jk.exchange, d_zero, 0.0, "zero-density DF-K is nonzero");
+          }
+        }
+      }
+    }
+
     std::cout << "validated density-fitting integrals, RI-J/K, and planning\n";
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {
