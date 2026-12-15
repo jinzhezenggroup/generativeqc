@@ -111,9 +111,6 @@ class CudaTargetInfo:
     tuning_maximum_stack_bytes: int = 128
     tuning_maximum_shared_bytes: int = 49152
     packed_register_caps: tuple[int, ...] = (192, 208)
-    fp64_tensor_cores: bool = False
-    interconnect: str = "pcie"
-    memory_bandwidth_gb_s: float | None = None
 
     def __post_init__(self) -> None:
         canonical = normalize_cuda_architecture(self.architecture)
@@ -165,6 +162,12 @@ class CudaTargetInfo:
 
         return self.compute_capability_major, self.compute_capability_minor
 
+    @property
+    def hardware_profile(self) -> CudaHardwareProfile:
+        """Return extended architecture hardware metadata without altering the pinned policy schema."""
+
+        return cuda_hardware_profile(self)
+
     def with_runtime_probe(self, **values: object) -> CudaTargetInfo:
         """Return a catalog target enriched with measured device/tool data."""
 
@@ -187,6 +190,62 @@ class CudaTargetInfo:
             f"{self.compute_capability_major}.{self.compute_capability_minor}"
         )
         return payload
+
+
+@dataclass(frozen=True, slots=True)
+class CudaHardwareProfile:
+    """Extended CUDA hardware metadata (FP64 tensor cores, interconnect, bandwidth).
+
+    Kept distinct from :class:`CudaTargetInfo`'s serialized fields so pinned
+    CUDA AOT default-decision baselines remain unchanged.
+    """
+
+    architecture: str
+    fp64_tensor_cores: bool = False
+    interconnect: str = "pcie"
+    memory_bandwidth_gb_s: float | None = None
+
+
+_CUDA_HARDWARE_PROFILES: dict[str, CudaHardwareProfile] = {
+    "sm_80": CudaHardwareProfile(
+        "sm_80",
+        fp64_tensor_cores=True,
+        interconnect="nvlink",
+        memory_bandwidth_gb_s=1555.0,
+    ),
+    "sm_86": CudaHardwareProfile("sm_86", fp64_tensor_cores=False, interconnect="pcie"),
+    "sm_89": CudaHardwareProfile(
+        "sm_89",
+        fp64_tensor_cores=False,
+        interconnect="pcie",
+        memory_bandwidth_gb_s=1008.0,
+    ),
+    "sm_90": CudaHardwareProfile(
+        "sm_90",
+        fp64_tensor_cores=True,
+        interconnect="nvlink",
+        memory_bandwidth_gb_s=3350.0,
+    ),
+    "sm_100": CudaHardwareProfile(
+        "sm_100", fp64_tensor_cores=True, interconnect="nvlink"
+    ),
+    "sm_120": CudaHardwareProfile(
+        "sm_120",
+        fp64_tensor_cores=False,
+        interconnect="pcie",
+        memory_bandwidth_gb_s=1792.0,
+    ),
+}
+
+
+def cuda_hardware_profile(target: str | CudaTargetInfo) -> CudaHardwareProfile:
+    """Look up extended CUDA hardware metadata for a canonical ``sm_XX`` target."""
+    arch = (
+        target.architecture
+        if isinstance(target, CudaTargetInfo)
+        else normalize_cuda_architecture(target)
+    )
+    return _CUDA_HARDWARE_PROFILES.get(arch, CudaHardwareProfile(arch))
 
 
 def _target(

@@ -65,9 +65,6 @@ def _sample_cuda_target() -> CudaTargetInfo:
         shared_memory_per_block=49152,
         shared_memory_per_block_optin=101376,
         shared_memory_per_sm=102400,
-        fp64_tensor_cores=False,
-        interconnect="pcie",
-        memory_bandwidth_gb_s=1008.0,
     )
 
 

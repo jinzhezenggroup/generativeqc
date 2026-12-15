@@ -93,7 +93,7 @@ def _resolve_target(
             target.target_info,
             (
                 ("cuda-arch", target.architecture),
-                ("fp64-tensor-cores", target.fp64_tensor_cores),
+                ("fp64-tensor-cores", target.hardware_profile.fp64_tensor_cores),
                 ("fp64", True),
             ),
             True,
