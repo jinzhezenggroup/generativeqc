@@ -1,0 +1,358 @@
+/**
+ * WebGPU device discovery, capability probing, and fail-closed fallback helpers.
+ *
+ * Every entrypoint in this module fails closed (returning null or {available: false})
+ * when WebGPU is absent, blocked by browser policy, below compute limits, or loses
+ * its GPUDevice. Callers always keep the WASM FP64 CPU path as the guaranteed fallback.
+ */
+
+export const WEBGPU_MIN_LIMITS = Object.freeze({
+  maxStorageBufferBindingSize: 16 * 1024 * 1024, // 16 MiB
+  maxBufferSize: 16 * 1024 * 1024,
+  maxComputeWorkgroupsPerDimension: 256,
+  maxComputeInvocationsPerWorkgroup: 64,
+  maxComputeWorkgroupSizeX: 64,
+  maxComputeWorkgroupStorageSize: 4096, // 4 KiB covers 16x16 Dekker vec2<f32> GEMM tiles
+});
+
+const TRACKED_LIMIT_KEYS = Object.freeze([
+  "maxStorageBufferBindingSize",
+  "maxBufferSize",
+  "maxComputeWorkgroupsPerDimension",
+  "maxComputeInvocationsPerWorkgroup",
+  "maxComputeWorkgroupSizeX",
+  "maxComputeWorkgroupSizeY",
+  "maxComputeWorkgroupSizeZ",
+  "maxComputeWorkgroupStorageSize",
+  "maxStorageBuffersPerShaderStage",
+]);
+
+function snapshotLimits(rawLimits) {
+  const limits = {};
+  for (const key of TRACKED_LIMIT_KEYS) {
+    const value = rawLimits?.[key];
+    limits[key] = typeof value === "number" && Number.isFinite(value) ? value : 0;
+  }
+  return Object.freeze(limits);
+}
+
+function checkMinimumLimits(limits, minLimits) {
+  const unmet = [];
+  for (const [key, minimum] of Object.entries(minLimits)) {
+    const actual = limits[key] ?? 0;
+    if (actual < minimum) {
+      unmet.push({key, actual, minimum});
+    }
+  }
+  return unmet;
+}
+
+async function readAdapterInfo(adapter) {
+  try {
+    if (adapter?.info && typeof adapter.info === "object") {
+      return Object.freeze({
+        vendor: String(adapter.info.vendor ?? ""),
+        architecture: String(adapter.info.architecture ?? ""),
+        device: String(adapter.info.device ?? ""),
+        description: String(adapter.info.description ?? ""),
+      });
+    }
+    if (typeof adapter?.requestAdapterInfo === "function") {
+      const info = await adapter.requestAdapterInfo();
+      return Object.freeze({
+        vendor: String(info?.vendor ?? ""),
+        architecture: String(info?.architecture ?? ""),
+        device: String(info?.device ?? ""),
+        description: String(info?.description ?? ""),
+      });
+    }
+  } catch {
+    // Adapter info is purely diagnostic; never block compute probing on it.
+  }
+  return null;
+}
+
+/**
+ * Probe WebGPU availability and compute limits without throwing.
+ * Safe in browsers, Dedicated Workers, and Node.js.
+ */
+export async function probeWebGpu({
+  gpu = globalThis.navigator?.gpu,
+  powerPreference = "high-performance",
+  minLimits = WEBGPU_MIN_LIMITS,
+} = {}) {
+  if (!gpu || typeof gpu.requestAdapter !== "function") {
+    return {
+      available: false,
+      reason: "no-webgpu",
+      adapter: null,
+      limits: null,
+      features: [],
+      hasShaderF16: false,
+      hasTimestampQuery: false,
+      info: null,
+    };
+  }
+
+  let adapter = null;
+  try {
+    adapter = await gpu.requestAdapter({powerPreference});
+  } catch (error) {
+    return {
+      available: false,
+      reason: "adapter-error",
+      error: error?.message ?? String(error),
+      adapter: null,
+      limits: null,
+      features: [],
+      hasShaderF16: false,
+      hasTimestampQuery: false,
+      info: null,
+    };
+  }
+
+  if (!adapter) {
+    return {
+      available: false,
+      reason: "no-adapter",
+      adapter: null,
+      limits: null,
+      features: [],
+      hasShaderF16: false,
+      hasTimestampQuery: false,
+      info: null,
+    };
+  }
+
+  const limits = snapshotLimits(adapter.limits);
+  const features = adapter.features ? Array.from(adapter.features) : [];
+  const info = await readAdapterInfo(adapter);
+  const unmetLimits = checkMinimumLimits(limits, minLimits);
+  if (unmetLimits.length > 0) {
+    return {
+      available: false,
+      reason: "insufficient-limits",
+      unmetLimits,
+      adapter,
+      limits,
+      features,
+      hasShaderF16: features.includes("shader-f16"),
+      hasTimestampQuery: features.includes("timestamp-query"),
+      info,
+    };
+  }
+
+  return {
+    available: true,
+    reason: "ok",
+    adapter,
+    limits,
+    features,
+    hasShaderF16: features.includes("shader-f16"),
+    hasTimestampQuery: features.includes("timestamp-query"),
+    info,
+  };
+}
+
+/**
+ * Acquire a WebGPU device handle with device.lost tracking and safe limit checks.
+ * Returns null cleanly whenever WebGPU is unavailable or device creation fails.
+ */
+export async function acquireWebGpuDevice({
+  gpu = globalThis.navigator?.gpu,
+  powerPreference = "high-performance",
+  minLimits = WEBGPU_MIN_LIMITS,
+  optionalFeatures = [],
+  requiredLimits = {},
+  label = "generativeqc-webgpu",
+  onLost,
+} = {}) {
+  const probe = await probeWebGpu({gpu, powerPreference, minLimits});
+  if (!probe.available || !probe.adapter || typeof probe.adapter.requestDevice !== "function") {
+    return null;
+  }
+
+  const grantedFeatures = optionalFeatures.filter(feature => probe.features.includes(feature));
+  const clampedLimits = {};
+  for (const [key, requested] of Object.entries(requiredLimits)) {
+    const adapterMax = probe.limits[key];
+    if (typeof requested === "number" && Number.isFinite(requested) && adapterMax > 0) {
+      clampedLimits[key] = Math.min(requested, adapterMax);
+    }
+  }
+
+  let device;
+  try {
+    const descriptor = {label};
+    if (grantedFeatures.length > 0) descriptor.requiredFeatures = grantedFeatures;
+    if (Object.keys(clampedLimits).length > 0) descriptor.requiredLimits = clampedLimits;
+    device = await probe.adapter.requestDevice(descriptor);
+  } catch {
+    return null;
+  }
+
+  if (!device) return null;
+
+  const deviceLimits = snapshotLimits(device.limits ?? probe.limits);
+  const unmet = checkMinimumLimits(deviceLimits, minLimits);
+  if (unmet.length > 0) {
+    try {
+      device.destroy?.();
+    } catch {
+      // Ignore cleanup errors on rejected device.
+    }
+    return null;
+  }
+
+  let isLost = false;
+  let lostInfo = null;
+  let destroyed = false;
+  const lostListeners = new Set();
+  if (typeof onLost === "function") lostListeners.add(onLost);
+
+  const notifyLost = info => {
+    if (isLost) return;
+    isLost = true;
+    lostInfo = info ?? {reason: "unknown", message: "WebGPU device lost"};
+    for (const listener of lostListeners) {
+      try {
+        listener(lostInfo);
+      } catch {
+        // Never allow a user callback to create an unhandled rejection.
+      }
+    }
+  };
+
+  if (device.lost && typeof device.lost.then === "function") {
+    device.lost.then(notifyLost, error => {
+      notifyLost({reason: "unknown", message: error?.message ?? String(error)});
+    });
+  }
+
+  return {
+    device,
+    adapter: probe.adapter,
+    limits: deviceLimits,
+    features: device.features ? Array.from(device.features) : grantedFeatures,
+    info: probe.info,
+    get lost() {
+      return isLost || destroyed;
+    },
+    get destroyed() {
+      return destroyed;
+    },
+    get lostInfo() {
+      return lostInfo;
+    },
+    onLost(listener) {
+      if (typeof listener !== "function") return () => {};
+      if (isLost) {
+        try {
+          listener(lostInfo);
+        } catch {
+          // Ignore callback error.
+        }
+        return () => {};
+      }
+      lostListeners.add(listener);
+      return () => lostListeners.delete(listener);
+    },
+    fitsStorageBuffer(byteLength) {
+      return (
+        !isLost &&
+        !destroyed &&
+        Number.isFinite(byteLength) &&
+        byteLength >= 0 &&
+        byteLength <= deviceLimits.maxStorageBufferBindingSize &&
+        byteLength <= deviceLimits.maxBufferSize
+      );
+    },
+    fitsWorkgroups(x, y = 1, z = 1) {
+      const cap = deviceLimits.maxComputeWorkgroupsPerDimension;
+      return (
+        !isLost &&
+        !destroyed &&
+        x >= 1 &&
+        y >= 1 &&
+        z >= 1 &&
+        x <= cap &&
+        y <= cap &&
+        z <= cap
+      );
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      isLost = true;
+      lostInfo ??= {reason: "destroyed", message: "Device destroyed by caller"};
+      try {
+        device.destroy?.();
+      } catch {
+        // Ignore teardown failures.
+      }
+    },
+  };
+}
+
+let sharedHandle = null;
+let sharedPending = null;
+
+/**
+ * Obtain a process/worker-shared WebGPU device handle. If the cached device was
+ * lost unexpectedly, transparently attempts re-acquisition once on the next call.
+ */
+export async function getSharedWebGpuDevice(options = {}) {
+  if (sharedHandle && !sharedHandle.lost) return sharedHandle;
+  if (sharedHandle && sharedHandle.lost) sharedHandle = null;
+  if (sharedPending) return sharedPending;
+
+  sharedPending = acquireWebGpuDevice({
+    ...options,
+    onLost(info) {
+      if (sharedHandle?.lostInfo === info || sharedHandle?.lost) {
+        sharedHandle = null;
+      }
+      options.onLost?.(info);
+    },
+  }).then(
+    handle => {
+      sharedPending = null;
+      if (handle && !handle.lost) sharedHandle = handle;
+      return handle;
+    },
+    () => {
+      sharedPending = null;
+      return null;
+    },
+  );
+  return sharedPending;
+}
+
+/** Destroy and forget the shared WebGPU device handle (useful for cleanup/tests). */
+export function resetSharedWebGpuDevice() {
+  if (sharedHandle) {
+    sharedHandle.destroy();
+    sharedHandle = null;
+  }
+  sharedPending = null;
+}
+
+/**
+ * Run a WebGPU compute operation with guaranteed fail-closed fallback to a CPU/WASM path.
+ */
+export async function withWebGpuFallback(gpuFn, fallbackFn, {deviceHandle, onFallback} = {}) {
+  if (!deviceHandle || deviceHandle.lost) {
+    onFallback?.({reason: "webgpu-unavailable"});
+    return fallbackFn("webgpu-unavailable");
+  }
+  try {
+    const result = await gpuFn(deviceHandle);
+    if (deviceHandle.lost) {
+      throw new Error("WebGPU device was lost during compute execution.");
+    }
+    return result;
+  } catch (error) {
+    onFallback?.({reason: "webgpu-error", error});
+    return fallbackFn(error);
+  }
+}

@@ -1,0 +1,960 @@
+/**
+ * Unit, WGSL static validation, numerical parity, mock-WebGPU driver, and live
+ * WASM orbital parity test suite for GenerativeQC WebGPU compute modules.
+ *
+ * Usage:
+ *   node examples/web/webgpu-unit-test.mjs [site-dir]
+ */
+
+import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
+import {readFile} from "node:fs/promises";
+import {resolve} from "node:path";
+import {pathToFileURL} from "node:url";
+
+import {execute, orbitalGrid, sampleOrbital} from "./engine.mjs";
+import {parseXYZ} from "./molecule.mjs";
+import {packBasis, parseBasis} from "./basis.mjs";
+import {
+  acquireWebGpuDevice,
+  getSharedWebGpuDevice,
+  probeWebGpu,
+  resetSharedWebGpuDevice,
+  WEBGPU_MIN_LIMITS,
+  withWebGpuFallback,
+} from "./webgpu.mjs";
+import {
+  ANGSTROM_PER_BOHR,
+  cartesianComponentIndex,
+  cartesianCount,
+  contractMoShellCoefficients,
+  evaluateOrbitalGridFp32Reference,
+  evaluateOrbitalGridFp64Reference,
+  ORBITAL_SAMPLE_WGSL,
+  packBasisGeometryForGpu,
+  readOrbitalBasis,
+  WebGpuOrbitalSampler,
+} from "./webgpu-orbitals.mjs";
+import {
+  AO_GRID_ROW_DOT_DS_WGSL,
+  AO_GRID_ROW_DOT_F32_WGSL,
+  AO_GRID_WEIGHT_ROWS_DS_WGSL,
+  AO_GRID_WEIGHT_ROWS_F32_WGSL,
+  combineDsToFloat64,
+  contractGridDensityDsReference,
+  contractXcPotentialDsReference,
+  dsAdd,
+  dsMul,
+  GEMM_DS_WGSL,
+  GEMM_F32_WGSL,
+  gemmDsReference,
+  gemmF32Reference,
+  quickTwoSumF32,
+  splitFloat64ToDs,
+  twoProdF32,
+  twoSumF32,
+  veltkampSplitF32,
+  WebGpuCapacityError,
+  WebGpuComputeEngine,
+} from "./webgpu-compute.mjs";
+import {createOrbitalSampler} from "./orbital-sampler.mjs";
+
+// ---------------------------------------------------------------------------
+// 1. WGSL Structural & Syntax Validation
+// ---------------------------------------------------------------------------
+
+function validateWgslShader(name, code, {entryPoint, expectedBindings, expectBarrier = false}) {
+  // Check balanced delimiters (outside line comments).
+  const stripped = code.replace(/\/\/[^\n]*/g, "");
+  let curly = 0, paren = 0, square = 0;
+  for (const ch of stripped) {
+    if (ch === "{") curly++;
+    else if (ch === "}") curly--;
+    else if (ch === "(") paren++;
+    else if (ch === ")") paren--;
+    else if (ch === "[") square++;
+    else if (ch === "]") square--;
+    assert.ok(curly >= 0 && paren >= 0 && square >= 0, `${name}: unbalanced closing delimiter`);
+  }
+  assert.equal(curly, 0, `${name}: unbalanced {}`);
+  assert.equal(paren, 0, `${name}: unbalanced ()`);
+  assert.equal(square, 0, `${name}: unbalanced []`);
+
+  // Check @compute @workgroup_size(...) and entry point signature.
+  const wgMatch = stripped.match(/@compute\s+@workgroup_size\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/);
+  assert.ok(wgMatch, `${name}: missing @compute @workgroup_size(x, y, z)`);
+  const invocations = Number(wgMatch[1]) * Number(wgMatch[2]) * Number(wgMatch[3]);
+  assert.ok(invocations >= 1 && invocations <= 256, `${name}: workgroup invocations ${invocations} out of guaranteed range`);
+  assert.match(stripped, new RegExp(`fn\\s+${entryPoint}\\s*\\(`), `${name}: missing entry point ${entryPoint}`);
+
+  // Check contiguous unique @group(0) @binding(i) bindings.
+  const bindings = [...stripped.matchAll(/@group\(0\)\s+@binding\((\d+)\)/g)].map(m => Number(m[1]));
+  assert.equal(bindings.length, expectedBindings, `${name}: expected ${expectedBindings} bindings, got ${bindings.length}`);
+  const sorted = [...bindings].sort((a, b) => a - b);
+  for (let i = 0; i < expectedBindings; i++) {
+    assert.equal(sorted[i], i, `${name}: non-contiguous binding index at ${i}`);
+  }
+
+  // Reject non-WGSL constructs (GLSL/CUDA/f64).
+  assert.doesNotMatch(stripped, /\b(double|f64|__shared__|__global__|float|vec2f)\b/, `${name}: invalid non-WGSL type token`);
+
+  if (expectBarrier) {
+    const barrierMatches = stripped.match(/workgroupBarrier\s*\(\s*\)/g) ?? [];
+    assert.ok(barrierMatches.length >= 2, `${name}: tiled shared-memory GEMM must pair load/compute workgroupBarrier()`);
+  }
+}
+
+console.log("[1/6] Validating WGSL compute shaders...");
+validateWgslShader("ORBITAL_SAMPLE_WGSL", ORBITAL_SAMPLE_WGSL, {entryPoint: "sample_orbital", expectedBindings: 6});
+validateWgslShader("GEMM_F32_WGSL", GEMM_F32_WGSL, {entryPoint: "gemm_f32", expectedBindings: 4, expectBarrier: true});
+validateWgslShader("GEMM_DS_WGSL", GEMM_DS_WGSL, {entryPoint: "gemm_ds", expectedBindings: 4, expectBarrier: true});
+validateWgslShader("AO_GRID_ROW_DOT_F32_WGSL", AO_GRID_ROW_DOT_F32_WGSL, {entryPoint: "ao_grid_row_dot_f32", expectedBindings: 4});
+validateWgslShader("AO_GRID_ROW_DOT_DS_WGSL", AO_GRID_ROW_DOT_DS_WGSL, {entryPoint: "ao_grid_row_dot_ds", expectedBindings: 4});
+validateWgslShader("AO_GRID_WEIGHT_ROWS_F32_WGSL", AO_GRID_WEIGHT_ROWS_F32_WGSL, {entryPoint: "ao_grid_weight_rows_f32", expectedBindings: 4});
+validateWgslShader("AO_GRID_WEIGHT_ROWS_DS_WGSL", AO_GRID_WEIGHT_ROWS_DS_WGSL, {entryPoint: "ao_grid_weight_rows_ds", expectedBindings: 4});
+
+// Verify CCA Cartesian index bijection for l <= 3.
+for (let l = 0; l <= 3; l++) {
+  const seen = new Set();
+  for (let lx = l; lx >= 0; lx--) {
+    for (let lz = 0; lz <= l - lx; lz++) {
+      const ly = l - lx - lz;
+      seen.add(cartesianComponentIndex(lx, ly, lz));
+    }
+  }
+  assert.equal(seen.size, cartesianCount(l), `Cartesian index bijection failed for l=${l}`);
+}
+console.log("  OK: 7 WGSL kernels and l<=3 CCA index tables validated.");
+
+// ---------------------------------------------------------------------------
+// 2. WebGPU Capability Probing, Device Acquisition & Graceful Fallback Tests
+// ---------------------------------------------------------------------------
+
+console.log("[2/6] Testing WebGPU probing, device.lost recovery, and fallback...");
+
+// 2a. Missing navigator.gpu (default Node environment).
+{
+  const probe = await probeWebGpu({gpu: undefined});
+  assert.equal(probe.available, false);
+  assert.equal(probe.reason, "no-webgpu");
+  assert.equal(await acquireWebGpuDevice({gpu: undefined}), null);
+}
+
+// 2b. requestAdapter returns null.
+{
+  const gpu = {async requestAdapter() { return null; }};
+  const probe = await probeWebGpu({gpu});
+  assert.equal(probe.available, false);
+  assert.equal(probe.reason, "no-adapter");
+  assert.equal(await acquireWebGpuDevice({gpu}), null);
+}
+
+// 2c. requestAdapter throws.
+{
+  const gpu = {async requestAdapter() { throw new Error("blocklisted GPU"); }};
+  const probe = await probeWebGpu({gpu});
+  assert.equal(probe.available, false);
+  assert.equal(probe.reason, "adapter-error");
+  assert.equal(await acquireWebGpuDevice({gpu}), null);
+}
+
+// 2d. Insufficient compute limits.
+{
+  const gpu = {
+    async requestAdapter() {
+      return {
+        limits: {...WEBGPU_MIN_LIMITS, maxStorageBufferBindingSize: 1024},
+        features: new Set(),
+      };
+    },
+  };
+  const probe = await probeWebGpu({gpu});
+  assert.equal(probe.available, false);
+  assert.equal(probe.reason, "insufficient-limits");
+  assert.equal(await acquireWebGpuDevice({gpu}), null);
+}
+
+// 2e. requestDevice throws -> clean null.
+{
+  const gpu = {
+    async requestAdapter() {
+      return {
+        limits: {...WEBGPU_MIN_LIMITS, maxBufferSize: 128 * 1024 * 1024, maxStorageBufferBindingSize: 128 * 1024 * 1024},
+        features: new Set(),
+        async requestDevice() { throw new Error("OOM"); },
+      };
+    },
+  };
+  assert.equal(await acquireWebGpuDevice({gpu}), null);
+}
+
+// 2f. Active device -> device.lost fires -> fallback + recovery.
+{
+  let deviceCounter = 0;
+  let triggerLost;
+  const mockGpu = {
+    async requestAdapter() {
+      return {
+        limits: {
+          maxStorageBufferBindingSize: 128 * 1024 * 1024,
+          maxBufferSize: 128 * 1024 * 1024,
+          maxComputeWorkgroupsPerDimension: 65535,
+          maxComputeInvocationsPerWorkgroup: 256,
+          maxComputeWorkgroupSizeX: 256,
+          maxComputeWorkgroupSizeY: 256,
+          maxComputeWorkgroupSizeZ: 64,
+          maxComputeWorkgroupStorageSize: 16384,
+          maxStorageBuffersPerShaderStage: 8,
+        },
+        features: new Set(["shader-f16"]),
+        info: {vendor: "mock", architecture: "test", device: "mock-gpu", description: "Unit Test GPU"},
+        async requestDevice() {
+          const id = ++deviceCounter;
+          const lost = new Promise(resolve => {
+            triggerLost = resolve;
+          });
+          return {
+            id,
+            limits: this.limits,
+            features: new Set(["shader-f16"]),
+            lost,
+            destroy() {},
+          };
+        },
+      };
+    },
+  };
+
+  resetSharedWebGpuDevice();
+  const handle1 = await getSharedWebGpuDevice({gpu: mockGpu});
+  assert.ok(handle1 && !handle1.lost);
+  assert.equal(handle1.device.id, 1);
+  assert.equal(await getSharedWebGpuDevice({gpu: mockGpu}), handle1, "shared handle should be cached");
+
+  let lostEvent = null;
+  handle1.onLost(info => { lostEvent = info; });
+  triggerLost({reason: "unknown", message: "GPU reset"});
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.equal(handle1.lost, true);
+  assert.equal(lostEvent?.message, "GPU reset");
+
+  // withWebGpuFallback must route a lost device to fallback without calling gpuFn.
+  let gpuCalled = false;
+  const fallbackVal = await withWebGpuFallback(
+    () => { gpuCalled = true; return "gpu"; },
+    reason => `fallback:${reason}`,
+    {deviceHandle: handle1},
+  );
+  assert.equal(gpuCalled, false);
+  assert.equal(fallbackVal, "fallback:webgpu-unavailable");
+
+  // Shared device getter should transparently recover a fresh device on next call.
+  const handle2 = await getSharedWebGpuDevice({gpu: mockGpu});
+  assert.ok(handle2 && !handle2.lost && handle2.device.id === 2);
+  resetSharedWebGpuDevice();
+}
+console.log("  OK: All WebGPU probe/fallback/recovery branches verified.");
+
+// ---------------------------------------------------------------------------
+// 3. Dekker Double-Single Mathematical Parity vs FP64
+// ---------------------------------------------------------------------------
+
+console.log("[3/6] Verifying Dekker double-single arithmetic & GEMM/DFT parity vs FP64...");
+
+// Deterministic LCG PRNG for reproducible tests.
+function makeRng(seed = 20261215) {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    return (state / 0x100000000) * 2 - 1;
+  };
+}
+
+const rng = makeRng(42);
+
+// 3a. Exact error-free transformation tests for twoSum and twoProd.
+for (let i = 0; i < 1000; i++) {
+  const a = Math.fround(rng() * Math.pow(2, Math.floor(rng() * 20)));
+  const b = Math.fround(rng() * Math.pow(2, Math.floor(rng() * 20)));
+  const [s, se] = twoSumF32(a, b);
+  assert.equal(s + se, a + b, `twoSumF32 must be exact in FP64 for (${a}, ${b})`);
+  const [p, pe] = twoProdF32(a, b);
+  assert.equal(p + pe, a * b, `twoProdF32 (Veltkamp-Dekker) must be exact in FP64 for (${a}, ${b})`);
+  const [ahi, alo] = veltkampSplitF32(a);
+  assert.equal(ahi + alo, a, `veltkampSplitF32 must preserve sum exactly for ${a}`);
+  const big = Math.abs(a) >= Math.abs(b) ? a : b;
+  const small = Math.abs(a) >= Math.abs(b) ? b : a;
+  const [qs, qse] = quickTwoSumF32(big, small);
+  assert.equal(qs + qse, big + small, `quickTwoSumF32 must be exact for |a|>=|b|`);
+}
+
+// 3b. Cancellation dot products: moderate (cond ~ 2e2 -> DS < 1e-12) and extreme (cond ~ 3e7 -> FP32 fails 100%, DS ~ cond * 2^-48).
+{
+  const xMod = new Float64Array([100.0, 1.234567890123, -100.0, 2.34567890123e-3, 50.0, -50.0, -0.234567890123]);
+  const yMod = new Float64Array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+  const exact = 1.00234567890123;
+  const f32Mod = gemmF32Reference(xMod, yMod, 1, 1, xMod.length)[0];
+  const dsMod = gemmDsReference(xMod, yMod, 1, 1, xMod.length)[0];
+  const f32ModRel = Math.abs(f32Mod - exact) / exact;
+  const dsModRel = Math.abs(dsMod - exact) / exact;
+  assert.ok(f32ModRel > 1e-6, `Expected FP32 to lose precision on moderate cancellation, got ${f32ModRel}`);
+  assert.ok(dsModRel < 1e-12, `Expected Dekker DS relErr < 1e-12 on moderate cancellation dot, got ${dsModRel}`);
+
+  const xExt = new Float64Array([1e7, 1.234567890123, -1e7, 2.34567890123e-3, 5e6, -5e6, -0.234567890123]);
+  const f32Ext = gemmF32Reference(xExt, yMod, 1, 1, xExt.length)[0];
+  const dsExt = gemmDsReference(xExt, yMod, 1, 1, xExt.length)[0];
+  const f32ExtRel = Math.abs(f32Ext - exact) / exact;
+  const dsExtRel = Math.abs(dsExt - exact) / exact;
+  assert.ok(f32ExtRel > 0.1, `Expected FP32 to fail catastrophically on cond=3e7 dot, got ${f32ExtRel}`);
+  assert.ok(dsExtRel < 1e-7, `Expected Dekker DS within theoretical cond*2^-48 (<1e-7), got ${dsExtRel}`);
+  console.log(`  Cancellation dots: cond=3e2 FP32=${f32ModRel.toExponential(2)} vs DS=${dsModRel.toExponential(2)}; cond=3e7 FP32=${f32ExtRel.toExponential(2)} vs DS=${dsExtRel.toExponential(2)}`);
+}
+
+// 3c. Non-multiple-of-16 dense GEMMs (plain, transA, transB, alpha/beta).
+function gemmFp64Oracle(a, b, m, n, k, {alpha = 1, beta = 0, c = null, transA = false, transB = false} = {}) {
+  const out = new Float64Array(m * n);
+  for (let row = 0; row < m; row++) {
+    for (let col = 0; col < n; col++) {
+      let acc = 0;
+      for (let i = 0; i < k; i++) {
+        const av = a[transA ? i * m + row : row * k + i];
+        const bv = b[transB ? col * k + i : i * n + col];
+        acc += av * bv;
+      }
+      out[row * n + col] = alpha * acc + (beta !== 0 && c ? beta * c[row * n + col] : 0);
+    }
+  }
+  return out;
+}
+
+{
+  const m = 23, n = 19, k = 37;
+  const a = Float64Array.from({length: m * k}, () => rng());
+  const b = Float64Array.from({length: k * n}, () => rng());
+  const c0 = Float64Array.from({length: m * n}, () => rng());
+
+  for (const opts of [
+    {alpha: 1, beta: 0, transA: false, transB: false},
+    {alpha: 0.75, beta: -0.25, c: c0, transA: false, transB: false},
+    {alpha: 1, beta: 0, transA: true, transB: false},
+    {alpha: 1, beta: 0, transA: false, transB: true},
+  ]) {
+    const aMat = opts.transA ? Float64Array.from({length: k * m}, () => rng()) : a;
+    const bMat = opts.transB ? Float64Array.from({length: n * k}, () => rng()) : b;
+    const ref = gemmFp64Oracle(aMat, bMat, m, n, k, opts);
+    const ds = gemmDsReference(aMat, bMat, m, n, k, opts);
+    const f32 = gemmF32Reference(aMat, bMat, m, n, k, opts);
+    let maxDsErr = 0, maxF32Err = 0, normRef = 0;
+    for (let i = 0; i < ref.length; i++) {
+      maxDsErr = Math.max(maxDsErr, Math.abs(ds[i] - ref[i]));
+      maxF32Err = Math.max(maxF32Err, Math.abs(f32[i] - ref[i]));
+      normRef = Math.max(normRef, Math.abs(ref[i]));
+    }
+    assert.ok(maxDsErr / normRef < 1e-13, `GEMM DS relErr=${maxDsErr / normRef} exceeded 1e-13`);
+    assert.ok(maxF32Err / normRef < 1e-5, `GEMM F32 relErr=${maxF32Err / normRef} exceeded 1e-5`);
+  }
+}
+
+// 3d. Ill-conditioned near-singular matrix product (mimicking diffuse overlap cond ~ 1e6).
+{
+  const n = 20;
+  // Build A = U * diag(1, 1e-6) * U^T, B = U * diag(1, 1e6) * U^T => A * B = I.
+  // Use Householder orthogonal matrix U = I - 2 v v^T / ||v||^2.
+  const v = Float64Array.from({length: n}, () => rng());
+  let v2 = 0;
+  for (const x of v) v2 += x * x;
+  const u = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      u[i * n + j] = (i === j ? 1 : 0) - (2 * v[i] * v[j]) / v2;
+    }
+  }
+  const a = new Float64Array(n * n);
+  const b = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      let sa = 0, sb = 0;
+      for (let k = 0; k < n; k++) {
+        const s = Math.pow(10, -6 * k / (n - 1));
+        sa += u[i * n + k] * s * u[j * n + k];
+        sb += u[i * n + k] * (1 / s) * u[j * n + k];
+      }
+      a[i * n + j] = sa;
+      b[i * n + j] = sb;
+    }
+  }
+  const dsProd = gemmDsReference(a, b, n, n, n);
+  const f32Prod = gemmF32Reference(a, b, n, n, n);
+  let maxDsIdErr = 0, maxF32IdErr = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const target = i === j ? 1 : 0;
+      maxDsIdErr = Math.max(maxDsIdErr, Math.abs(dsProd[i * n + j] - target));
+      maxF32IdErr = Math.max(maxF32IdErr, Math.abs(f32Prod[i * n + j] - target));
+    }
+  }
+  assert.ok(maxF32IdErr > 1e-4, `Expected FP32 error > 1e-4 on cond=1e6 product, got ${maxF32IdErr}`);
+  assert.ok(maxDsIdErr < 1e-10, `Expected Dekker DS error < 1e-10 on cond=1e6 product, got ${maxDsIdErr}`);
+  console.log(`  Ill-conditioned (cond=1e6) A*A^-1: FP32 maxErr=${maxF32IdErr.toExponential(2)}, Dekker DS maxErr=${maxDsIdErr.toExponential(2)}`);
+}
+
+// 3e. DFT grid density & XC potential matrix contractions in Dekker DS vs FP64.
+{
+  const npoint = 96, nao = 29;
+  const phi = Float64Array.from({length: npoint * nao}, () => rng());
+  // Symmetric PSD density matrix D = C * C^T.
+  const nocc = 7;
+  const cOcc = Float64Array.from({length: nao * nocc}, () => rng() * 0.5);
+  const dMat = gemmFp64Oracle(cOcc, cOcc, nao, nao, nocc, {transB: true});
+  const weights = Float64Array.from({length: npoint}, () => 0.1 + Math.abs(rng()));
+
+  // FP64 oracle for rho[g] and V_xc.
+  const xRef = gemmFp64Oracle(phi, dMat, npoint, nao, nao);
+  const rhoRef = new Float64Array(npoint);
+  for (let g = 0; g < npoint; g++) {
+    let s = 0;
+    for (let mu = 0; mu < nao; mu++) s += xRef[g * nao + mu] * phi[g * nao + mu];
+    rhoRef[g] = s;
+  }
+  const wPhiRef = new Float64Array(npoint * nao);
+  for (let g = 0; g < npoint; g++) {
+    for (let mu = 0; mu < nao; mu++) wPhiRef[g * nao + mu] = weights[g] * phi[g * nao + mu];
+  }
+  const vxcRef = gemmFp64Oracle(phi, wPhiRef, nao, nao, npoint, {transA: true});
+
+  const rhoDs = contractGridDensityDsReference(phi, dMat, npoint, nao);
+  const vxcDs = contractXcPotentialDsReference(phi, weights, npoint, nao);
+
+  let maxRhoErr = 0, maxRhoVal = 0;
+  for (let g = 0; g < npoint; g++) {
+    maxRhoErr = Math.max(maxRhoErr, Math.abs(rhoDs[g] - rhoRef[g]));
+    maxRhoVal = Math.max(maxRhoVal, Math.abs(rhoRef[g]));
+    assert.ok(rhoDs[g] >= -1e-12, "Density from PSD D must stay nonnegative");
+  }
+  let maxVxcErr = 0, maxVxcVal = 0, maxSymErr = 0;
+  for (let i = 0; i < nao; i++) {
+    for (let j = 0; j < nao; j++) {
+      const val = vxcDs[i * nao + j];
+      maxVxcErr = Math.max(maxVxcErr, Math.abs(val - vxcRef[i * nao + j]));
+      maxVxcVal = Math.max(maxVxcVal, Math.abs(vxcRef[i * nao + j]));
+      maxSymErr = Math.max(maxSymErr, Math.abs(val - vxcDs[j * nao + i]));
+    }
+  }
+  assert.ok(maxRhoErr / maxRhoVal < 1e-13, `DFT rho DS relErr=${maxRhoErr / maxRhoVal}`);
+  assert.ok(maxVxcErr / maxVxcVal < 1e-13, `DFT V_xc DS relErr=${maxVxcErr / maxVxcVal}`);
+  assert.ok(maxSymErr < 1e-12, `DFT V_xc symmetry error=${maxSymErr}`);
+  console.log(`  DFT grid contractions (96x29): rho relErr=${(maxRhoErr / maxRhoVal).toExponential(2)}, V_xc relErr=${(maxVxcErr / maxVxcVal).toExponential(2)}, symErr=${maxSymErr.toExponential(2)}`);
+}
+
+// ---------------------------------------------------------------------------
+// 4. In-Memory Mock WebGPU Device Executing Kernels Through Real Drivers
+// ---------------------------------------------------------------------------
+
+console.log("[4/6] Testing WebGpuComputeEngine & WebGpuOrbitalSampler through mock WebGPU device...");
+
+function createMockWebGpuDeviceHandle({maxStorageBufferBindingSize = 16 * 1024 * 1024, maxWorkgroups = 65535} = {}) {
+  let lost = false;
+  let lostInfo = null;
+  const listeners = new Set();
+
+  function makeBuffer({size, usage, label}) {
+    const data = new ArrayBuffer(size);
+    return {
+      label,
+      size,
+      usage,
+      _data: data,
+      destroyed: false,
+      async mapAsync() {
+        if (lost) throw new Error("Device lost");
+      },
+      getMappedRange(offset = 0, length = size - offset) {
+        return data.slice(offset, offset + length);
+      },
+      unmap() {},
+      destroy() {
+        this.destroyed = true;
+      },
+    };
+  }
+
+  function executeMockDispatch(entryPoint, entries) {
+    const byBinding = new Map(entries.map(e => [e.binding, e.resource.buffer._data]));
+    if (entryPoint === "gemm_f32") {
+      const pU32 = new Uint32Array(byBinding.get(0), 0, 4);
+      const pF32 = new Float32Array(byBinding.get(0), 16, 4);
+      const [m, n, k, flags] = pU32;
+      const a = new Float32Array(byBinding.get(1));
+      const b = new Float32Array(byBinding.get(2));
+      const cBuf = new Float32Array(byBinding.get(3));
+      const res = gemmF32Reference(a, b, m, n, k, {
+        alpha: pF32[0], beta: pF32[1], c: cBuf, transA: Boolean(flags & 1), transB: Boolean(flags & 2),
+      });
+      cBuf.set(res);
+    } else if (entryPoint === "gemm_ds") {
+      const pU32 = new Uint32Array(byBinding.get(0), 0, 4);
+      const pF32 = new Float32Array(byBinding.get(0), 16, 4);
+      const [m, n, k, flags] = pU32;
+      const a = new Float32Array(byBinding.get(1), 0, 2 * m * k);
+      const b = new Float32Array(byBinding.get(2), 0, 2 * k * n);
+      const cBuf = new Float32Array(byBinding.get(3), 0, 2 * m * n);
+      const resF64 = gemmDsReference(a, b, m, n, k, {
+        alpha: pF32[0] + pF32[1],
+        beta: pF32[2] + pF32[3],
+        c: cBuf,
+        transA: Boolean(flags & 1),
+        transB: Boolean(flags & 2),
+      });
+      cBuf.set(splitFloat64ToDs(resF64));
+    } else if (entryPoint === "ao_grid_row_dot_ds") {
+      const [npoint, nao] = new Uint32Array(byBinding.get(0), 0, 2);
+      const phi = new Float32Array(byBinding.get(1), 0, 2 * npoint * nao);
+      const x = new Float32Array(byBinding.get(2), 0, 2 * npoint * nao);
+      const rho = new Float32Array(byBinding.get(3), 0, 2 * npoint);
+      for (let g = 0; g < npoint; g++) {
+        let acc = [0, 0];
+        const base = 2 * g * nao;
+        for (let mu = 0; mu < nao; mu++) {
+          const i = base + 2 * mu;
+          acc = dsAdd(acc, dsMul([x[i], x[i + 1]], [phi[i], phi[i + 1]]));
+        }
+        rho[2 * g] = acc[0];
+        rho[2 * g + 1] = acc[1];
+      }
+    } else if (entryPoint === "ao_grid_weight_rows_ds") {
+      const [npoint, nao] = new Uint32Array(byBinding.get(0), 0, 2);
+      const phi = new Float32Array(byBinding.get(1), 0, 2 * npoint * nao);
+      const w = new Float32Array(byBinding.get(2), 0, 2 * npoint);
+      const out = new Float32Array(byBinding.get(3), 0, 2 * npoint * nao);
+      for (let g = 0; g < npoint; g++) {
+        const wg = [w[2 * g], w[2 * g + 1]];
+        const base = 2 * g * nao;
+        for (let mu = 0; mu < nao; mu++) {
+          const i = base + 2 * mu;
+          const p = dsMul(wg, [phi[i], phi[i + 1]]);
+          out[i] = p[0];
+          out[i + 1] = p[1];
+        }
+      }
+    } else if (entryPoint === "sample_orbital") {
+      const f = Math.fround;
+      const pF32 = new Float32Array(byBinding.get(0), 0, 4);
+      const pU32 = new Uint32Array(byBinding.get(0), 16, 4);
+      const [ox, oy, oz, step] = pF32;
+      const [nx, ny, nz, nshell] = pU32;
+      const centers = new Float32Array(byBinding.get(1));
+      const primitives = new Float32Array(byBinding.get(2));
+      const shells = new Uint32Array(byBinding.get(3));
+      const coeffs = new Float32Array(byBinding.get(4));
+      const output = new Float32Array(byBinding.get(5));
+      const total = nx * ny * nz;
+      const nyNz = ny * nz;
+      for (let idx = 0; idx < total; idx++) {
+        const ix = Math.floor(idx / nyNz);
+        const iy = Math.floor(idx / nz) % ny;
+        const iz = idx % nz;
+        const px = f(ox + f(f(ix) * step));
+        const py = f(oy + f(f(iy) * step));
+        const pz = f(oz + f(f(iz) * step));
+        let psi = f(0);
+        for (let s = 0; s < nshell; s++) {
+          const atom = shells[8 * s], l = shells[8 * s + 1];
+          const pBeg = shells[8 * s + 2], pCnt = shells[8 * s + 3], c0 = shells[8 * s + 4];
+          const dx = f(px - centers[4 * atom]);
+          const dy = f(py - centers[4 * atom + 1]);
+          const dz = f(pz - centers[4 * atom + 2]);
+          const r2 = f(f(f(dx * dx) + f(dy * dy)) + f(dz * dz));
+          let radial = f(0);
+          for (let p = pBeg; p < pBeg + pCnt; p++) {
+            const arg = f(-primitives[2 * p] * r2);
+            if (arg > -87.0) radial = f(radial + f(primitives[2 * p + 1] * f(Math.exp(arg))));
+          }
+          if (radial === 0) continue;
+          let ang = f(0);
+          if (l === 0) ang = coeffs[c0];
+          else if (l === 1) ang = f(f(f(coeffs[c0] * dx) + f(coeffs[c0 + 1] * dy)) + f(coeffs[c0 + 2] * dz));
+          else if (l === 2) {
+            const dx2 = f(dx * dx), dy2 = f(dy * dy), dz2 = f(dz * dz);
+            ang = f(f(f(f(f(f(coeffs[c0] * dx2) + f(coeffs[c0 + 1] * f(dx * dy))) +
+              f(coeffs[c0 + 2] * f(dx * dz))) + f(coeffs[c0 + 3] * dy2)) +
+              f(coeffs[c0 + 4] * f(dy * dz))) + f(coeffs[c0 + 5] * dz2));
+          } else {
+            const dx2 = f(dx * dx), dy2 = f(dy * dy), dz2 = f(dz * dz);
+            ang = f(f(f(f(f(f(f(f(f(f(coeffs[c0] * f(dx2 * dx)) + f(coeffs[c0 + 1] * f(dx2 * dy))) +
+              f(coeffs[c0 + 2] * f(dx2 * dz))) + f(coeffs[c0 + 3] * f(dx * dy2))) +
+              f(coeffs[c0 + 4] * f(f(dx * dy) * dz))) + f(coeffs[c0 + 5] * f(dx * dz2))) +
+              f(coeffs[c0 + 6] * f(dy2 * dy))) + f(coeffs[c0 + 7] * f(dy2 * dz))) +
+              f(coeffs[c0 + 8] * f(dy * dz2))) + f(coeffs[c0 + 9] * f(dz2 * dz)));
+          }
+          psi = f(psi + f(radial * ang));
+        }
+        output[idx] = psi;
+      }
+    } else {
+      throw new Error(`Mock GPU does not implement entryPoint=${entryPoint}`);
+    }
+  }
+
+  const device = {
+    createShaderModule({code, label}) {
+      return {code, label};
+    },
+    createComputePipeline({compute, label}) {
+      return {
+        label,
+        entryPoint: compute.entryPoint,
+        getBindGroupLayout() { return {label}; },
+      };
+    },
+    createBuffer: makeBuffer,
+    createBindGroup({entries}) {
+      return {entries};
+    },
+    createCommandEncoder() {
+      const ops = [];
+      return {
+        beginComputePass() {
+          let pipe, bg;
+          return {
+            setPipeline(p) { pipe = p; },
+            setBindGroup(_idx, g) { bg = g; },
+            dispatchWorkgroups(wx, wy = 1, wz = 1) {
+              ops.push({type: "dispatch", entryPoint: pipe.entryPoint, entries: bg.entries, wx, wy, wz});
+            },
+            end() {},
+          };
+        },
+        copyBufferToBuffer(src, srcOff, dst, dstOff, bytes) {
+          ops.push({type: "copy", src, srcOff, dst, dstOff, bytes});
+        },
+        finish() { return {ops}; },
+      };
+    },
+    queue: {
+      writeBuffer(buffer, offset, data) {
+        const src = ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data);
+        new Uint8Array(buffer._data, offset, src.byteLength).set(src);
+      },
+      submit(commandBuffers) {
+        if (lost) throw new Error("Device lost");
+        for (const cb of commandBuffers) {
+          for (const op of cb.ops) {
+            if (op.type === "dispatch") executeMockDispatch(op.entryPoint, op.entries);
+            else if (op.type === "copy") {
+              new Uint8Array(op.dst._data, op.dstOff, op.bytes).set(
+                new Uint8Array(op.src._data, op.srcOff, op.bytes),
+              );
+            }
+          }
+        }
+      },
+    },
+    destroy() { lost = true; },
+  };
+
+  return {
+    device,
+    limits: {
+      maxStorageBufferBindingSize,
+      maxBufferSize: maxStorageBufferBindingSize,
+      maxComputeWorkgroupsPerDimension: maxWorkgroups,
+      maxComputeInvocationsPerWorkgroup: 256,
+      maxComputeWorkgroupStorageSize: 16384,
+    },
+    get lost() { return lost; },
+    get lostInfo() { return lostInfo; },
+    triggerLost(reason = "unknown") {
+      lost = true;
+      lostInfo = {reason, message: "mock device lost"};
+      for (const fn of listeners) fn(lostInfo);
+    },
+    onLost(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    fitsStorageBuffer(bytes) { return !lost && bytes >= 0 && bytes <= maxStorageBufferBindingSize; },
+    fitsWorkgroups(x, y = 1, z = 1) { return !lost && x >= 1 && y >= 1 && z >= 1 && x <= maxWorkgroups && y <= maxWorkgroups && z <= maxWorkgroups; },
+    destroy() { lost = true; },
+  };
+}
+
+{
+  const mockHandle = createMockWebGpuDeviceHandle({maxStorageBufferBindingSize: 2 * 1024 * 1024});
+  const engine = new WebGpuComputeEngine(mockHandle, {maxMemoryBytes: 1024 * 1024});
+
+  const a = Float64Array.from({length: 12 * 18}, () => rng());
+  const b = Float64Array.from({length: 18 * 10}, () => rng());
+  const ref = gemmFp64Oracle(a, b, 12, 10, 18);
+
+  const out1 = await engine.gemmDs(a, b, 12, 10, 18);
+  const out2 = await engine.gemmDs(a, b, 12, 10, 18);
+  for (let i = 0; i < ref.length; i++) {
+    assert.ok(Math.abs(out1[i] - ref[i]) < 1e-13);
+    assert.equal(out1[i], out2[i]);
+  }
+  const s = engine.stats();
+  assert.equal(s.pipelineCount, 1, "gemm_ds pipeline must be cached across dispatches");
+  assert.ok(s.poolHits >= 4, `Second gemmDs call must reuse pooled buffers, got poolHits=${s.poolHits}`);
+
+  // Test DFT grid contractions through WebGpuComputeEngine.
+  const npoint = 32, nao = 14;
+  const phi = Float64Array.from({length: npoint * nao}, () => rng());
+  const d = Float64Array.from({length: nao * nao}, () => rng() * 0.1);
+  const w = Float64Array.from({length: npoint}, () => 0.25 + Math.abs(rng()));
+  const rhoGpu = await engine.contractGridDensity(phi, d, npoint, nao, {precision: "ds"});
+  const rhoRef = contractGridDensityDsReference(phi, d, npoint, nao);
+  for (let g = 0; g < npoint; g++) {
+    assert.ok(Math.abs(rhoGpu[g] - rhoRef[g]) < 1e-13);
+  }
+  const vxcGpu = await engine.contractXcPotential(phi, w, npoint, nao, {precision: "ds"});
+  const vxcRef = contractXcPotentialDsReference(phi, w, npoint, nao);
+  for (let i = 0; i < vxcRef.length; i++) {
+    assert.ok(Math.abs(vxcGpu[i] - vxcRef[i]) < 1e-13);
+  }
+
+  // Test explicit memory ceiling check raises WebGpuCapacityError.
+  await assert.rejects(
+    () => engine.gemmDs(new Float64Array(400 * 400), new Float64Array(400 * 400), 400, 400, 400),
+    err => err instanceof WebGpuCapacityError,
+  );
+  engine.destroy();
+}
+console.log("  OK: WebGpuComputeEngine pipeline cache, buffer pool, DFT kernels, and capacity gates verified.");
+
+// ---------------------------------------------------------------------------
+// 5. Live WASM Parity Across s, p, d (spherical & Cartesian), f Shells & UHF
+// ---------------------------------------------------------------------------
+
+const siteArg = process.argv[2] ?? "build-web/examples/web/site";
+const site = resolve(siteArg);
+const glueName = existsSync(resolve(site, "generativeqc_web.mjs"))
+  ? "generativeqc_web.mjs"
+  : existsSync(resolve(site, "generativeqc_web_mt.mjs"))
+    ? "generativeqc_web_mt.mjs"
+    : null;
+
+if (!glueName) {
+  console.log(`[5/6] Skipping live WASM orbital parity (no built WASM site at ${site}).`);
+  process.exit(0);
+}
+
+console.log(`[5/6] Running live WASM orbital parity against ${glueName} (s, p, d-sph, d-cart, f-sph, UHF)...`);
+const {default: loadWasm} = await import(pathToFileURL(resolve(site, glueName)));
+const wasm = await loadWasm();
+
+assert.equal(typeof wasm._gqc_web_orbital_basis_json, "function", "_gqc_web_orbital_basis_json must be exported");
+assert.equal(readOrbitalBasis(wasm), null, "Basis export must return null before any SCF run");
+
+const water = parseXYZ("3\nWater\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0");
+const ohRadical = parseXYZ("2\nOH\nO 0 0 0\nH 0.97 0 0");
+
+const basisCcpvdz = parseBasis(await readFile(resolve(site, "basis-data/cc-pvdz.json"), "utf8"));
+const basis631gdp = parseBasis(await readFile(resolve(site, "basis-data/6-31g-dp.json"), "utf8"));
+const basisCcPvtz = parseBasis(await readFile(resolve(site, "basis-data/cc-pvtz.json"), "utf8"));
+
+const parityCases = [
+  {
+    label: "H2O / STO-3G (RHF, s+p)",
+    job: {...water, method: "rhf", basis: "sto-3g", charge: 0, multiplicity: 1, withForces: false, optimize: false},
+    mos: [[0, 4], [0, 5]], // HOMO & LUMO
+    expectCartesian: true,
+    expectMaxL: 1,
+    grid: {origin: [-1.2, -1.3, -1.1], step: 0.35, sizes: [9, 9, 9]},
+  },
+  {
+    label: "H2O / def2-SVP (PBE-RKS, built-in s+p+d)",
+    job: {...water, method: "pbe-rks", basis: "def2-svp", charge: 0, multiplicity: 1, grid: 2, withForces: false, optimize: false},
+    mos: [[0, 4], [0, 5], [0, 8]], // HOMO, LUMO, virtual with strong d character
+    expectCartesian: true,
+    expectMaxL: 2,
+    grid: {origin: [-1.2, -1.3, -1.1], step: 0.35, sizes: [9, 9, 9]},
+  },
+  {
+    label: "H2O / cc-pVDZ (RHF, s+p+spherical d)",
+    job: {
+      ...water,
+      method: "rhf",
+      basis: "cc-pVDZ",
+      basisData: packBasis(basisCcpvdz, water.numbers).data,
+      charge: 0,
+      multiplicity: 1,
+      withForces: false,
+      optimize: false,
+    },
+    mos: [[0, 4], [0, 5], [0, 10]],
+    expectCartesian: false,
+    expectMaxL: 2,
+    grid: {origin: [-1.2, -1.3, -1.1], step: 0.35, sizes: [9, 9, 9]},
+  },
+  {
+    label: "H2O / 6-31G(d,p) (RHF, s+p+Cartesian d)",
+    job: {
+      ...water,
+      method: "rhf",
+      basis: "6-31G(d,p)",
+      basisData: packBasis(basis631gdp, water.numbers).data,
+      charge: 0,
+      multiplicity: 1,
+      withForces: false,
+      optimize: false,
+    },
+    mos: [[0, 4], [0, 5], [0, 10]],
+    expectCartesian: true,
+    expectMaxL: 2,
+    grid: {origin: [-1.2, -1.3, -1.1], step: 0.35, sizes: [9, 9, 9]},
+  },
+  {
+    label: "H2O / cc-pVTZ (RHF, s+p+d+spherical f)",
+    job: {
+      ...water,
+      method: "rhf",
+      basis: "cc-pVTZ",
+      basisData: packBasis(basisCcPvtz, water.numbers).data,
+      charge: 0,
+      multiplicity: 1,
+      withForces: false,
+      optimize: false,
+    },
+    mos: [[0, 4], [0, 5], [0, 18]], // HOMO, LUMO, high virtual mixing f-shell
+    expectCartesian: false,
+    expectMaxL: 3,
+    grid: {origin: [-1.1, -1.2, -1.0], step: 0.38, sizes: [8, 8, 8]},
+  },
+  {
+    label: "OH radical / cc-pVDZ (UHF, spherical alpha+beta)",
+    job: {
+      ...ohRadical,
+      method: "uhf",
+      basis: "cc-pVDZ",
+      basisData: packBasis(basisCcpvdz, ohRadical.numbers).data,
+      charge: 0,
+      multiplicity: 2,
+      withForces: false,
+      optimize: false,
+    },
+    mos: [[0, 4], [1, 3], [1, 4]], // alpha SOMO, beta HOMO, beta LUMO
+    expectCartesian: false,
+    expectMaxL: 2,
+    grid: {origin: [-1.0, -1.0, -1.0], step: 0.35, sizes: [8, 8, 8]},
+  },
+];
+
+for (const tc of parityCases) {
+  const result = execute(wasm, tc.job);
+  assert.ok(result.orbitals?.canSample, `${tc.label}: calculation must produce sampleable orbitals`);
+  const basisJson = readOrbitalBasis(wasm);
+  assert.ok(basisJson, `${tc.label}: readOrbitalBasis returned null`);
+  assert.equal(basisJson.cartesian, tc.expectCartesian, `${tc.label}: cartesian flag mismatch`);
+  const maxL = Math.max(...basisJson.shells.map(s => s.angularMomentum));
+  assert.equal(maxL, tc.expectMaxL, `${tc.label}: expected max angular momentum l=${tc.expectMaxL}, got ${maxL}`);
+
+  const gridBohr = {
+    originBohr: tc.grid.origin.map(v => v / ANGSTROM_PER_BOHR),
+    stepBohr: tc.grid.step / ANGSTROM_PER_BOHR,
+    sizes: tc.grid.sizes,
+  };
+
+  let worstF64 = 0;
+  let worstF32 = 0;
+  for (const [spin, mo] of tc.mos) {
+    const wasmVol = sampleOrbital(wasm, tc.job, spin, mo, tc.grid);
+    const jsF64 = evaluateOrbitalGridFp64Reference(basisJson, spin, mo, gridBohr);
+    const jsF32 = evaluateOrbitalGridFp32Reference(basisJson, spin, mo, gridBohr);
+    assert.equal(jsF64.length, wasmVol.values.length);
+    assert.equal(jsF32.length, wasmVol.values.length);
+
+    let maxErrF64 = 0;
+    let maxErrF32 = 0;
+    for (let i = 0; i < wasmVol.values.length; i++) {
+      maxErrF64 = Math.max(maxErrF64, Math.abs(jsF64[i] - wasmVol.values[i]));
+      maxErrF32 = Math.max(maxErrF32, Math.abs(jsF32[i] - wasmVol.values[i]));
+    }
+    worstF64 = Math.max(worstF64, maxErrF64);
+    worstF32 = Math.max(worstF32, maxErrF32);
+    assert.ok(maxErrF64 < 1e-12, `${tc.label} spin=${spin} mo=${mo}: FP64 parity error ${maxErrF64} >= 1e-12`);
+    assert.ok(maxErrF32 < 1e-5, `${tc.label} spin=${spin} mo=${mo}: FP32 WGSL mirror parity error ${maxErrF32} >= 1e-5`);
+  }
+  console.log(`  OK ${tc.label}: nao=${basisJson.nao}, shells=${basisJson.shells.length}, maxL=${maxL}, maxAbsErr(F64)=${worstF64.toExponential(2)}, maxAbsErr(F32)=${worstF32.toExponential(2)}`);
+}
+
+// Verify hybrid orbital-sampler.mjs: GPU caching across MO clicks + seamless fallback on device.lost + exactFp64 override.
+console.log("[6/6] Testing hybrid orbital-sampler.mjs (mock GPU cache reuse + device.lost fallback + WASM CPU timing)...");
+{
+  const job = {...water, method: "rhf", basis: "def2-svp", charge: 0, multiplicity: 1, withForces: false, optimize: false};
+  execute(wasm, job);
+
+  const mockHandle = createMockWebGpuDeviceHandle();
+  const fallbackEvents = [];
+  const sampler = createOrbitalSampler(wasm, {
+    deviceHandle: mockHandle,
+    onFallback: ev => fallbackEvents.push(ev),
+  });
+  const smallGrid = {origin: [-1.0, -1.0, -1.0], step: 0.4, sizes: [6, 6, 6]};
+
+  const vol0 = await sampler.sample(job, 0, 3, smallGrid, {jobId: "job-1"});
+  const vol1 = await sampler.sample(job, 0, 4, smallGrid, {jobId: "job-1"});
+  const vol2 = await sampler.sample(job, 0, 5, smallGrid, {jobId: "job-1"});
+  assert.equal(vol0.backend, "webgpu");
+  assert.equal(vol1.backend, "webgpu");
+  assert.equal(vol2.backend, "webgpu");
+  assert.equal(sampler.status().uploadCount, 1, "Static basis buffers must be uploaded once across MO clicks");
+  assert.equal(sampler.status().dispatchCount, 3);
+
+  // Verify mock WebGPU sampler output matches WASM FP64 reference < 1e-5.
+  const wasmRef = sampleOrbital(wasm, job, 0, 4, smallGrid);
+  let maxErr = 0;
+  for (let i = 0; i < wasmRef.values.length; i++) {
+    maxErr = Math.max(maxErr, Math.abs(vol1.values[i] - wasmRef.values[i]));
+  }
+  assert.ok(maxErr < 1e-5, `Mock WebGPU orbital sampler error ${maxErr} >= 1e-5`);
+
+  // Explicit exactFp64 override must route directly to WASM FP64 without error fallback.
+  const volExact = await sampler.sample(job, 0, 4, smallGrid, {jobId: "job-1", exactFp64: true});
+  assert.equal(volExact.backend, "wasm-fp64");
+  assert.ok(volExact.values instanceof Float64Array);
+
+  // Simulate device.lost mid-session -> must seamlessly fall back to WASM FP64!
+  mockHandle.triggerLost("destroyed");
+  const volFallback = await sampler.sample(job, 0, 5, smallGrid, {jobId: "job-1"});
+  assert.equal(volFallback.backend, "wasm-fp64");
+  assert.ok(fallbackEvents.length >= 1);
+  sampler.destroy();
+
+  // Also test real environment (no WebGPU in Node) -> clean WASM FP64 fallback.
+  const realSampler = createOrbitalSampler(wasm);
+  const volReal = await realSampler.sample(job, 0, 4, smallGrid, {jobId: "job-real"});
+  assert.equal(volReal.backend, "wasm-fp64");
+  realSampler.destroy();
+
+  // Verify MP2 clears orbital basis export cleanly.
+  execute(wasm, {...water, method: "mp2", basis: "sto-3g", charge: 0, multiplicity: 1, withForces: false, optimize: false});
+  assert.equal(readOrbitalBasis(wasm), null, "MP2 calculation must clear orbital basis export");
+
+  // Benchmark baseline WASM CPU orbital sampling on full interactive preview grid (up to 64^3).
+  console.log("  Baseline WASM CPU orbital preview sampling timings (interactive orbitalGrid):");
+  for (const [label, bJob] of [
+    ["H2O/STO-3G", {...water, method: "rhf", basis: "sto-3g", charge: 0, multiplicity: 1, withForces: false, optimize: false}],
+    ["H2O/def2-SVP", {...water, method: "rhf", basis: "def2-svp", charge: 0, multiplicity: 1, withForces: false, optimize: false}],
+    ["H2O/cc-pVTZ", {...water, method: "rhf", basis: "cc-pVTZ", basisData: packBasis(basisCcPvtz, water.numbers).data, charge: 0, multiplicity: 1, withForces: false, optimize: false}],
+  ]) {
+    execute(wasm, bJob);
+    const tExport0 = performance.now();
+    const bJson = readOrbitalBasis(wasm);
+    const exportMs = performance.now() - tExport0;
+    const packed = packBasisGeometryForGpu(bJson);
+    const grid = orbitalGrid(bJob.coordinates);
+    const npts = grid.sizes[0] * grid.sizes[1] * grid.sizes[2];
+    const t0 = performance.now();
+    sampleOrbital(wasm, bJob, 0, 4, grid);
+    const wasmMs = performance.now() - t0;
+    const tContract0 = performance.now();
+    const {coeffsF32} = contractMoShellCoefficients(bJson, 0, 4, packed);
+    const contractMs = performance.now() - tContract0;
+    console.log(
+      `    ${label}: grid=${grid.sizes.join("x")} (${npts} pts), nao=${bJson.nao}, shells=${bJson.shells.length}, prims=${bJson.nprimitive}, ` +
+      `WASM CPU sample=${wasmMs.toFixed(1)} ms, basisExport=${exportMs.toFixed(2)} ms, MO upload=${coeffsF32.byteLength} B (${contractMs.toFixed(2)} ms)`,
+    );
+  }
+}
+
+console.log("ALL WEBGPU UNIT, WGSL, DEKKER-DS, AND LIVE WASM ORBITAL PARITY TESTS PASSED.");
