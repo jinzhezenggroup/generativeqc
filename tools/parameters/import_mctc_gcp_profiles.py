@@ -353,6 +353,25 @@ PROFILE_SPECS: tuple[dict[str, Any], ...] = (
 )
 
 
+def _resolve_source(source_dir: Path, rel_path: str) -> Path:
+    nested = source_dir / rel_path
+    if nested.is_file():
+        return nested
+    flat = source_dir / rel_path.replace("/", "_")
+    if flat.is_file():
+        return flat
+    raise FileNotFoundError(
+        f"missing pinned upstream file {rel_path!r} under {source_dir}"
+    )
+
+
+def _display_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dir", type=Path, required=True)
@@ -363,9 +382,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    param_path = args.source_dir / "src_dftd3_gcp_param.f90"
-    gcp_path = args.source_dir / "src_dftd3_gcp.f90"
-    vdw_path = args.source_dir / "src_dftd3_data_vdwrad.f90"
+    param_path = _resolve_source(args.source_dir, "src/dftd3/gcp/param.f90")
+    gcp_path = _resolve_source(args.source_dir, "src/dftd3/gcp.f90")
+    vdw_path = _resolve_source(args.source_dir, "src/dftd3/data/vdwrad.f90")
     for path, key in (
         (param_path, "src/dftd3/gcp/param.f90"),
         (gcp_path, "src/dftd3/gcp.f90"),
@@ -476,7 +495,7 @@ def main() -> None:
     )
     data_sha = hashlib.sha256(args.output.read_bytes()).hexdigest()
     print(
-        f"Wrote {args.output.relative_to(ROOT)} ({len(profiles_out)} profiles, sha256={data_sha})"
+        f"Wrote {_display_path(args.output)} ({len(profiles_out)} profiles, sha256={data_sha})"
     )
 
 

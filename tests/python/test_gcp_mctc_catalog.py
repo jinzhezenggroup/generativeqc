@@ -111,3 +111,16 @@ def test_gcp_profile_analytic_gradient_matches_central_finite_difference(
             e_minus = evaluate_gcp_profile(profile_name, METHANOL_Z, minus).energy
             fd[atom, axis] = (e_plus - e_minus) / (2.0 * step)
     np.testing.assert_allclose(grad, fd, atol=1e-9, rtol=1e-7)
+
+
+def test_gcp_profile_input_validation_and_long_distance_underflow() -> None:
+    with pytest.raises(TypeError, match="integers"):
+        evaluate_gcp_profile("HF-3c", (6.9,), ((0.0, 0.0, 0.0),))
+    with pytest.raises(TypeError, match="integers"):
+        evaluate_gcp_profile("HF-3c", (True,), ((0.0, 0.0, 0.0),))
+
+    # Distant H2 pair (1000 bohr) must evaluate cleanly to 0 energy and 0 gradient
+    # rather than failing when Slater overlap underflows below FP64.
+    far = evaluate_gcp_profile("HF-3c", (1, 1), ((0.0, 0.0, 0.0), (0.0, 0.0, 1000.0)))
+    assert far.energy == 0.0
+    assert far.gradient == ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))

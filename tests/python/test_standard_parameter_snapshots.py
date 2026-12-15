@@ -123,11 +123,13 @@ int main() {
 
 
 def test_atomic_weights_and_isotopes_cover_all_118_elements_and_match_pyscf() -> None:
+    no_std_z = {43, 61, 84, 85, 86, 87, 88, 89, *range(93, 119)}
     for z in range(1, 119):
-        w = standard_atomic_weight(z)
         m = most_abundant_isotope_mass(z)
-        assert math.isfinite(w) and w > 0.0
         assert math.isfinite(m) and m > 0.0
+        if z not in no_std_z:
+            w = standard_atomic_weight(z)
+            assert math.isfinite(w) and w > 0.0
 
     # Key nuclide checks including D, T, 12C exact, 13C, 18O, 35Cl/37Cl
     assert isotope_mass("C", 12) == 12.0
@@ -160,12 +162,29 @@ def test_atomic_weights_and_isotopes_cover_all_118_elements_and_match_pyscf() ->
     with pytest.raises(ValueError, match="integer"):
         isotope_mass("D", 2.0)  # type: ignore[arg-type]
 
-    # Cross-check against PySCF's element table when available
+    # Elements without an IUPAC CIAAW standard atomic weight (e.g. Tc) must not
+    # be reported as standard weights, while isotope-mass lookups remain valid.
+    for elem in ("Tc", "Pm", "Po", "Np"):
+        with pytest.raises(ValueError, match="no IUPAC CIAAW standard atomic weight"):
+            standard_atomic_weight(elem)
+        with pytest.raises(ValueError, match="no IUPAC CIAAW standard atomic weight"):
+            default_atomic_masses([elem], mode="standard")
+        assert most_abundant_isotope_mass(elem) > 0.0
+    assert abs(standard_atomic_weight("Mo") - 95.95) < 1e-6
+
+    # Cross-check CIAAW standard weights against PySCF's element table when available
     pyscf_elements = pytest.importorskip("pyscf.data.elements")
+    no_std_z = {43, 61, 84, 85, 86, 87, 88, 89, *range(93, 119)}
     for z in range(1, 119):
-        assert standard_atomic_weight(z) == pytest.approx(
-            pyscf_elements.MASSES[z], rel=1e-12
-        )
+        if z in no_std_z:
+            with pytest.raises(
+                ValueError, match="no IUPAC CIAAW standard atomic weight"
+            ):
+                standard_atomic_weight(z)
+        else:
+            assert standard_atomic_weight(z) == pytest.approx(
+                pyscf_elements.MASSES[z], rel=1e-12
+            )
 
     with pytest.raises(ValueError, match="unknown isotope"):
         isotope_mass("C", 99)

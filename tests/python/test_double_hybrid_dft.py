@@ -305,3 +305,18 @@ def test_double_hybrid_dispersion_composites_add_exact_native_d3_and_d4() -> Non
         evaluate_double_hybrid(H2O_BOHR, fc_spec, basis="sto-3g", frozen_core=True)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="ks_options must be KsOptions"):
         evaluate_double_hybrid(H2O_BOHR, "PBE0-DH", basis="sto-3g", ks_options="bad")  # type: ignore[arg-type]
+
+    # Empty active excitation spaces (e.g. He/STO-3G with 0 virtuals, or all occupied frozen)
+    # return zero PT2 spin energies cleanly on the restricted branch, while frozen_core > nocc fails.
+    he_res = evaluate_double_hybrid(
+        [("He", (0.0, 0.0, 0.0))], "PBE0-DH", basis="sto-3g"
+    )
+    assert he_res.pt2_opposite_spin_energy == 0.0
+    assert he_res.pt2_same_spin_energy == 0.0
+    all_frozen = evaluate_double_hybrid(
+        H2O_BOHR, fc_spec, basis="sto-3g", frozen_core=5
+    )
+    assert all_frozen.pt2_opposite_spin_energy == 0.0
+    assert all_frozen.pt2_same_spin_energy == 0.0
+    with pytest.raises(RuntimeError, match="frozen_core|occupied|invalid"):
+        evaluate_double_hybrid(H2O_BOHR, fc_spec, basis="sto-3g", frozen_core=6)

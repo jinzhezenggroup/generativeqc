@@ -1468,7 +1468,7 @@
     {
       "atomic_number": 43,
       "symbol": "Tc",
-      "standard_atomic_weight": 97.90721,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 98,
       "most_abundant_isotope_mass": 97.9072124,
       "isotopes": {
@@ -2328,7 +2328,7 @@
     {
       "atomic_number": 61,
       "symbol": "Pm",
-      "standard_atomic_weight": 144.91276,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 145,
       "most_abundant_isotope_mass": 144.9127559,
       "isotopes": {
@@ -3429,7 +3429,7 @@
     {
       "atomic_number": 84,
       "symbol": "Po",
-      "standard_atomic_weight": 208.98243,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 209,
       "most_abundant_isotope_mass": 208.9824308,
       "isotopes": {
@@ -3480,7 +3480,7 @@
     {
       "atomic_number": 85,
       "symbol": "At",
-      "standard_atomic_weight": 209.98715,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 210,
       "most_abundant_isotope_mass": 209.9871479,
       "isotopes": {
@@ -3528,7 +3528,7 @@
     {
       "atomic_number": 86,
       "symbol": "Rn",
-      "standard_atomic_weight": 222.01758,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 222,
       "most_abundant_isotope_mass": 222.0175782,
       "isotopes": {
@@ -3576,7 +3576,7 @@
     {
       "atomic_number": 87,
       "symbol": "Fr",
-      "standard_atomic_weight": 223.01974,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 223,
       "most_abundant_isotope_mass": 223.019736,
       "isotopes": {
@@ -3620,7 +3620,7 @@
     {
       "atomic_number": 88,
       "symbol": "Ra",
-      "standard_atomic_weight": 226.02541,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 226,
       "most_abundant_isotope_mass": 226.0254103,
       "isotopes": {
@@ -3664,7 +3664,7 @@
     {
       "atomic_number": 89,
       "symbol": "Ac",
-      "standard_atomic_weight": 227.02775,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 227,
       "most_abundant_isotope_mass": 227.0277523,
       "isotopes": {
@@ -3821,7 +3821,7 @@
     {
       "atomic_number": 93,
       "symbol": "Np",
-      "standard_atomic_weight": 237.04817,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 237,
       "most_abundant_isotope_mass": 237.0481736,
       "isotopes": {
@@ -3857,7 +3857,7 @@
     {
       "atomic_number": 94,
       "symbol": "Pu",
-      "standard_atomic_weight": 244.06421,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 244,
       "most_abundant_isotope_mass": 244.0642053,
       "isotopes": {
@@ -3886,7 +3886,7 @@
     {
       "atomic_number": 95,
       "symbol": "Am",
-      "standard_atomic_weight": 243.06138,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 243,
       "most_abundant_isotope_mass": 243.0613813,
       "isotopes": {
@@ -3915,7 +3915,7 @@
     {
       "atomic_number": 96,
       "symbol": "Cm",
-      "standard_atomic_weight": 247.07035,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 247,
       "most_abundant_isotope_mass": 247.0703541,
       "isotopes": {
@@ -3945,7 +3945,7 @@
     {
       "atomic_number": 97,
       "symbol": "Bk",
-      "standard_atomic_weight": 247.07031,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 247,
       "most_abundant_isotope_mass": 247.0703073,
       "isotopes": {
@@ -3975,7 +3975,7 @@
     {
       "atomic_number": 98,
       "symbol": "Cf",
-      "standard_atomic_weight": 251.07959,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 251,
       "most_abundant_isotope_mass": 251.0795886,
       "isotopes": {
@@ -4004,7 +4004,7 @@
     {
       "atomic_number": 99,
       "symbol": "Es",
-      "standard_atomic_weight": 252.083,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 252,
       "most_abundant_isotope_mass": 252.08298,
       "isotopes": {
@@ -4033,7 +4033,7 @@
     {
       "atomic_number": 100,
       "symbol": "Fm",
-      "standard_atomic_weight": 257.09511,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 257,
       "most_abundant_isotope_mass": 257.0951061,
       "isotopes": {
@@ -4062,7 +4062,7 @@
     {
       "atomic_number": 101,
       "symbol": "Md",
-      "standard_atomic_weight": 258.09843,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 258,
       "most_abundant_isotope_mass": 258.0984315,
       "isotopes": {
@@ -4089,7 +4089,7 @@
     {
       "atomic_number": 102,
       "symbol": "No",
-      "standard_atomic_weight": 259.101,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 259,
       "most_abundant_isotope_mass": 259.10103,
       "isotopes": {
@@ -4115,7 +4115,7 @@
     {
       "atomic_number": 103,
       "symbol": "Lr",
-      "standard_atomic_weight": 262.11,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 266,
       "most_abundant_isotope_mass": 266.11983,
       "isotopes": {
@@ -4140,7 +4140,7 @@
     {
       "atomic_number": 104,
       "symbol": "Rf",
-      "standard_atomic_weight": 267.122,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 267,
       "most_abundant_isotope_mass": 267.12179,
       "isotopes": {
@@ -4165,7 +4165,7 @@
     {
       "atomic_number": 105,
       "symbol": "Db",
-      "standard_atomic_weight": 268.126,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 268,
       "most_abundant_isotope_mass": 268.12567,
       "isotopes": {
@@ -4190,7 +4190,7 @@
     {
       "atomic_number": 106,
       "symbol": "Sg",
-      "standard_atomic_weight": 271.134,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 271,
       "most_abundant_isotope_mass": 271.13393,
       "isotopes": {
@@ -4215,7 +4215,7 @@
     {
       "atomic_number": 107,
       "symbol": "Bh",
-      "standard_atomic_weight": 270.133,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 270,
       "most_abundant_isotope_mass": 270.13336,
       "isotopes": {
@@ -4240,7 +4240,7 @@
     {
       "atomic_number": 108,
       "symbol": "Hs",
-      "standard_atomic_weight": 269.1338,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 269,
       "most_abundant_isotope_mass": 269.13375,
       "isotopes": {
@@ -4264,7 +4264,7 @@
     {
       "atomic_number": 109,
       "symbol": "Mt",
-      "standard_atomic_weight": 278.156,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 278,
       "most_abundant_isotope_mass": 278.15631,
       "isotopes": {
@@ -4288,7 +4288,7 @@
     {
       "atomic_number": 110,
       "symbol": "Ds",
-      "standard_atomic_weight": 281.165,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 281,
       "most_abundant_isotope_mass": 281.16451,
       "isotopes": {
@@ -4312,7 +4312,7 @@
     {
       "atomic_number": 111,
       "symbol": "Rg",
-      "standard_atomic_weight": 281.166,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 282,
       "most_abundant_isotope_mass": 282.16912,
       "isotopes": {
@@ -4333,7 +4333,7 @@
     {
       "atomic_number": 112,
       "symbol": "Cn",
-      "standard_atomic_weight": 285.177,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 285,
       "most_abundant_isotope_mass": 285.17712,
       "isotopes": {
@@ -4352,7 +4352,7 @@
     {
       "atomic_number": 113,
       "symbol": "Nh",
-      "standard_atomic_weight": 286.182,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 286,
       "most_abundant_isotope_mass": 286.18221,
       "isotopes": {
@@ -4371,7 +4371,7 @@
     {
       "atomic_number": 114,
       "symbol": "Fl",
-      "standard_atomic_weight": 289.19,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 289,
       "most_abundant_isotope_mass": 289.19042,
       "isotopes": {
@@ -4385,7 +4385,7 @@
     {
       "atomic_number": 115,
       "symbol": "Mc",
-      "standard_atomic_weight": 289.194,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 289,
       "most_abundant_isotope_mass": 289.19363,
       "isotopes": {
@@ -4399,7 +4399,7 @@
     {
       "atomic_number": 116,
       "symbol": "Lv",
-      "standard_atomic_weight": 293.204,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 293,
       "most_abundant_isotope_mass": 293.20449,
       "isotopes": {
@@ -4413,7 +4413,7 @@
     {
       "atomic_number": 117,
       "symbol": "Ts",
-      "standard_atomic_weight": 293.208,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 294,
       "most_abundant_isotope_mass": 294.21046,
       "isotopes": {
@@ -4426,7 +4426,7 @@
     {
       "atomic_number": 118,
       "symbol": "Og",
-      "standard_atomic_weight": 294.214,
+      "standard_atomic_weight": null,
       "most_abundant_mass_number": 294,
       "most_abundant_isotope_mass": 294.214,
       "isotopes": {

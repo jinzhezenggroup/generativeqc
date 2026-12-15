@@ -118,6 +118,19 @@ def _pack_from_bse_record(
     return {"elements": packed_elements}
 
 
+def _filter_preserved_basis(
+    record: dict[str, Any], maximum_element: int
+) -> dict[str, Any]:
+    """Filter a preserved basis record's elements to ``1..maximum_element``."""
+    filtered = dict(record)
+    filtered["elements"] = {
+        key: value
+        for key, value in record.get("elements", {}).items()
+        if 1 <= int(key) <= maximum_element
+    }
+    return filtered
+
+
 def make_pack(
     names: list[str],
     maximum_element: int,
@@ -145,13 +158,17 @@ def make_pack(
                 )
                 continue
             if canonical_name in preserved:
-                packed_bases[canonical_name] = preserved[canonical_name]
+                packed_bases[canonical_name] = _filter_preserved_basis(
+                    preserved[canonical_name], maximum_element
+                )
                 continue
             raise FileNotFoundError(
                 f"missing BSE JSON {candidate} and no preserved entry for {canonical_name}"
             )
         if canonical_name in preserved:
-            packed_bases[canonical_name] = preserved[canonical_name]
+            packed_bases[canonical_name] = _filter_preserved_basis(
+                preserved[canonical_name], maximum_element
+            )
             continue
         import basis_set_exchange as bse
 

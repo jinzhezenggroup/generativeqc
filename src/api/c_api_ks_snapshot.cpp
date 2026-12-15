@@ -2353,10 +2353,17 @@ generativeqc_status generativeqc_ks_snapshot_pt2_spin_energies_v1(
       ref.coefficients = state.orbitals.at(0).vectors;
       ref.orbital_energies = state.orbitals.at(0).values;
       ref.energy = state.components.total();
-      const auto corr = generativeqc::mp2::conventional_energy(
-          ref, raw_source, budget_bytes, denominator_threshold, 8, false, 0, {}, frozen_core);
-      os_energy = corr.opposite_spin;
-      ss_energy = corr.same_spin;
+      if (frozen_core > ref.nocc) {
+        generativeqc::api::set_detail_nothrow(&batch->context->last_detail,
+                                              "frozen_core exceeds occupied orbital count");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      if (frozen_core < ref.nocc && ref.nocc < nbf) {
+        const auto corr = generativeqc::mp2::conventional_energy(
+            ref, raw_source, budget_bytes, denominator_threshold, 8, false, 0, {}, frozen_core);
+        os_energy = corr.opposite_spin;
+        ss_energy = corr.same_spin;
+      }
     } else {
       generativeqc::hf::UnrestrictedPhysicalReference ref;
       ref.nbf = nbf;
@@ -2386,19 +2393,27 @@ generativeqc_status generativeqc_ks_snapshot_pt2_spin_energies_v1(
         const auto nv_l = nbf - ref.nocc[left];
         const auto nv_r = nbf - ref.nocc[right];
         if (!no_l || !no_r || !nv_l || !nv_r) continue;
-        // Tile over occupied pairs so the MO block stays bounded within budget_bytes
-        // while small molecules still complete in a single AO-to-MO pass.
-        const std::size_t pair_bytes =
-            (nv_l <= std::numeric_limits<std::size_t>::max() / nv_r &&
-             nv_l * nv_r <= std::numeric_limits<std::size_t>::max() / sizeof(double))
-                ? nv_l * nv_r * sizeof(double)
-                : std::numeric_limits<std::size_t>::max();
-        const std::size_t max_pairs =
-            pair_bytes ? std::max<std::size_t>(1, (budget_bytes / 4) / pair_bytes) : 1;
-        const std::size_t tile_o = std::max<std::size_t>(
-            1, static_cast<std::size_t>(std::sqrt(static_cast<double>(max_pairs))));
-        const std::size_t tile_l = std::min(no_l, tile_o);
-        const std::size_t tile_r = std::min(no_r, tile_o);
+        // Shrink occupied tiles using the provider's complete host-memory plan so
+        // every admitted block fits within budget_bytes without false OOMs.
+        const auto plan_fits = [&](std::size_t tl, std::size_t tr) -> bool {
+          try {
+            return provider.plan({tl, nv_l, tr, nv_r}).host_bytes <= budget_bytes;
+          } catch (const std::length_error&) {
+            return false;
+          }
+        };
+        std::size_t tile_l = no_l;
+        std::size_t tile_r = no_r;
+        while (!plan_fits(tile_l, tile_r) && (tile_l > 1 || tile_r > 1)) {
+          if (tile_l >= tile_r && tile_l > 1) {
+            tile_l = std::max<std::size_t>(1, tile_l / 2);
+          } else {
+            tile_r = std::max<std::size_t>(1, tile_r / 2);
+          }
+        }
+        if (!plan_fits(tile_l, tile_r)) {
+          throw std::length_error("UKS PT2 single occupied-pair tile exceeds memory budget");
+        }
 
         const auto& eps_l = ref.orbital_energies[left];
         const auto& eps_r = ref.orbital_energies[right];

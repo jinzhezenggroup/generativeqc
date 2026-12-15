@@ -272,9 +272,22 @@ def _resolve_element_and_isotope(
 
 
 def standard_atomic_weight(element: typing.Any) -> float:
-    """Return the IUPAC standard atomic weight in Daltons for element Z or symbol."""
+    """Return the IUPAC CIAAW standard atomic weight in Daltons for element Z or symbol.
+
+    Raises ``ValueError`` for elements without an IUPAC CIAAW standard atomic
+    weight (such as Tc, Pm, Po..Ac, and Np..Og); callers needing a mass for
+    radioactive elements should use :func:`most_abundant_isotope_mass` or
+    :func:`isotope_mass` explicitly.
+    """
     z = atomic_number(element)
-    return float(_isotope_table()[z - 1]["standard_atomic_weight"])
+    record = _isotope_table()[z - 1]
+    weight = record["standard_atomic_weight"]
+    if weight is None:
+        raise ValueError(
+            f"element {record['symbol']!r} (Z={z}) has no IUPAC CIAAW standard atomic "
+            "weight; use most_abundant_isotope_mass() or isotope_mass() instead"
+        )
+    return float(weight)
 
 
 def most_abundant_isotope_mass(element: typing.Any) -> float:

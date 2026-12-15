@@ -83,7 +83,19 @@ def _parse_radii_array(
     return out
 
 
+EXPECTED_SOLVATION_SHA256 = (
+    "ac6c1f800d6a6842d9e984cdebb654ae0100b82c9ebaed0cbee9a90060e897a1"
+)
+
+
 def parse_solvation_data(f90_path: Path) -> dict[str, Any]:
+    """Parse tblite solvation/data.f90 after verifying its pinned SHA-256 digest."""
+    digest = _sha256(f90_path)
+    if digest != EXPECTED_SOLVATION_SHA256:
+        raise ValueError(
+            f"SHA-256 mismatch for pinned {TBLITE_REV} src/tblite/solvation/data.f90: "
+            f"expected {EXPECTED_SOLVATION_SHA256}, got {digest}"
+        )
     text = f90_path.read_text(encoding="utf-8")
     joined = _join_fortran(text)
 
@@ -152,7 +164,7 @@ def parse_solvation_data(f90_path: Path) -> dict[str, Any]:
             "revision": TBLITE_REV,
             "path": "src/tblite/solvation/data.f90",
             "license": TBLITE_LICENSE,
-            "sha256": _sha256(f90_path),
+            "sha256": digest,
         },
         "cavity_radii_angstrom": {
             "bondi": radii_bondi,

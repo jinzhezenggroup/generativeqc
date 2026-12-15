@@ -25,6 +25,13 @@ DEFAULT_ECP_SPECS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+def _display_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -77,7 +84,7 @@ def main() -> None:
         }
         print(
             f"Imported {canonical_name}: {len(basis.elements)} elements "
-            f"({len(ecp_elements)} with ECP) -> {out_path.relative_to(ROOT)}"
+            f"({len(ecp_elements)} with ECP) -> {_display_path(out_path)}"
         )
 
     manifest = {
@@ -90,7 +97,7 @@ def main() -> None:
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(f"Wrote {manifest_path.relative_to(ROOT)}")
+    print(f"Wrote {_display_path(manifest_path)}")
 
 
 if __name__ == "__main__":

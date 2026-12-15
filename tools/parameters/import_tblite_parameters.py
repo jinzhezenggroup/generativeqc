@@ -215,6 +215,27 @@ def verify_against_native_headers(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+EXPECTED_TBLITE_SHA256: dict[str, str] = {
+    "src/tblite/xtb/gfn1.f90": "dad7fb96fbcd43cdddd3817c14f4082af6efa22968c2066097afff2433337d32",
+    "src/tblite/xtb/gfn2.f90": "cfe0d99d744be38f8e25a3271734ac16ae06156999b6182059b63782e8e6b432",
+    "src/tblite/xtb/ipea1.f90": "2990bcbaf1b9cc84c24c076ecb95c12080b3c601d9fee96996ce1fe069f7f382",
+    "src/tblite/data/spin.f90": "2833e0636ae0148d6ffde82b39b7bdf83f7f8034ff08b26b6e90ffd27466e34e",
+    "src/tblite/basis/slater.f90": "4f672e46f37537c5e93dbd35bd2847a40d99914ca0f6b89cad70275d9600f684",
+}
+
+
+def _resolve_tblite_source(tblite_dir: Path, rel_path: str) -> Path:
+    nested = tblite_dir / rel_path
+    if nested.is_file():
+        return nested
+    flat = tblite_dir / rel_path.replace("/", "_")
+    if flat.is_file():
+        return flat
+    raise FileNotFoundError(
+        f"missing pinned tblite file {rel_path!r} under {tblite_dir}"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tblite-dir", type=Path, required=True)
@@ -222,11 +243,24 @@ def main() -> None:
     parser.add_argument("--verify-native", action="store_true")
     args = parser.parse_args()
 
-    gfn1_f90 = args.tblite_dir / "src_tblite_xtb_gfn1.f90"
-    gfn2_f90 = args.tblite_dir / "src_tblite_xtb_gfn2.f90"
-    ipea1_f90 = args.tblite_dir / "src_tblite_xtb_ipea1.f90"
-    spin_f90 = args.tblite_dir / "src_tblite_data_spin.f90"
-    slater_f90 = args.tblite_dir / "src_tblite_basis_slater.f90"
+    resolved = {
+        rel: _resolve_tblite_source(args.tblite_dir, rel)
+        for rel in EXPECTED_TBLITE_SHA256
+    }
+    verified_hashes: dict[str, str] = {}
+    for rel, path in resolved.items():
+        digest = _sha256(path)
+        if digest != EXPECTED_TBLITE_SHA256[rel]:
+            raise ValueError(
+                f"SHA-256 mismatch for pinned {TBLITE_REV} {rel}: "
+                f"expected {EXPECTED_TBLITE_SHA256[rel]}, got {digest}"
+            )
+        verified_hashes[rel] = digest
+
+    gfn1_f90 = resolved["src/tblite/xtb/gfn1.f90"]
+    gfn2_f90 = resolved["src/tblite/xtb/gfn2.f90"]
+    ipea1_f90 = resolved["src/tblite/xtb/ipea1.f90"]
+    spin_f90 = resolved["src/tblite/data/spin.f90"]
 
     snapshot = {
         "schema": "generativeqc.tblite-parameters",
@@ -235,13 +269,7 @@ def main() -> None:
             "repository": TBLITE_REPO,
             "revision": TBLITE_REV,
             "license": TBLITE_LICENSE,
-            "files": {
-                "src/tblite/xtb/gfn1.f90": _sha256(gfn1_f90),
-                "src/tblite/xtb/gfn2.f90": _sha256(gfn2_f90),
-                "src/tblite/xtb/ipea1.f90": _sha256(ipea1_f90),
-                "src/tblite/data/spin.f90": _sha256(spin_f90),
-                "src/tblite/basis/slater.f90": _sha256(slater_f90),
-            },
+            "files": verified_hashes,
         },
         "methods": {
             "GFN1-xTB": _parse_xtb_method(gfn1_f90, "GFN1-xTB"),

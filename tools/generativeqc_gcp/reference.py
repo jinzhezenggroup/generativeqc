@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import numbers
 import typing
 from pathlib import Path
 
@@ -210,7 +211,12 @@ def evaluate_gcp_profile(
         raise KeyError(f"unknown gCP profile {profile_name!r}; available: {supported}")
     entry = catalog["profiles"][profile_name]
     domain = set(entry["supported_atomic_numbers"])
-    zs = tuple(int(z) for z in atomic_numbers)
+    zs_list: list[int] = []
+    for raw_z in atomic_numbers:
+        if isinstance(raw_z, bool) or not isinstance(raw_z, numbers.Integral):
+            raise TypeError(f"gCP atomic numbers must be integers, got {raw_z!r}")
+        zs_list.append(int(raw_z))
+    zs = tuple(zs_list)
     xyz = tuple(tuple(float(v) for v in row) for row in coordinates_bohr)
     if len(zs) != len(xyz) or any(len(row) != 3 for row in xyz):
         raise ValueError("gCP geometry requires one xyz triplet per atom")
@@ -236,32 +242,47 @@ def evaluate_gcp_profile(
                 raise ValueError("coincident atoms are invalid for gCP")
             m, n = max(zs[i], zs[j]), min(zs[i], zs[j])
             r0_bohr = radii[m * (m - 1) // 2 + n - 1] * ANGSTROM_TO_BOHR
-            s, ds = _overlap(r, pi["shell"], pj["shell"], pi["slater"], pj["slater"])
-            if s <= 0.0 or not math.isfinite(s):
-                raise ValueError("invalid Slater overlap in gCP")
-            bsse = math.exp(-p["alpha"] * r ** p["beta"]) / math.sqrt(s)
-            dbsse = bsse * (
-                -p["alpha"] * p["beta"] * r ** (p["beta"] - 1) - 0.5 * ds / s
-            )
-            if p["damping"]:
-                x = r / r0_bohr
-                t = p["damping_scale"] * x ** p["damping_exponent"]
-                damp = 1.0 - 1.0 / (1.0 + t)
-                ddamp = (
-                    p["damping_scale"]
-                    * p["damping_exponent"]
-                    * x ** (p["damping_exponent"] - 1)
-                    / r0_bohr
-                    / (1.0 + t) ** 2
-                )
+            # At extreme separations where both the Slater overlap and the BSSE
+            # ratio exp(-alpha * r^beta) / sqrt(s) underflow below IEEE-754 FP64,
+            # the pair contribution vanishes without triggering a 0/0 overlap check.
+            half_z_sum = 0.5 * (pi["slater"] + pj["slater"])
+            if (
+                half_z_sum * r > 700.0
+                and p["alpha"] * r ** p["beta"]
+                - 0.5 * max(pi["slater"], pj["slater"]) * r
+                > 700.0
+            ):
+                pair = 0.0
+                dedr = 0.0
             else:
-                damp = 1.0
-                ddamp = 0.0
-            xi = 1.0 / math.sqrt(pi["xv"]) if pi["xv"] >= 0.5 else 0.0
-            xj = 1.0 / math.sqrt(pj["xv"]) if pj["xv"] >= 0.5 else 0.0
-            pref = p["sigma"] * (pi["emiss"] * xj + pj["emiss"] * xi)
-            pair = pref * bsse * damp
-            dedr = pref * (dbsse * damp + bsse * ddamp)
+                s, ds = _overlap(
+                    r, pi["shell"], pj["shell"], pi["slater"], pj["slater"]
+                )
+                if s <= 0.0 or not math.isfinite(s):
+                    raise ValueError("invalid Slater overlap in gCP")
+                bsse = math.exp(-p["alpha"] * r ** p["beta"]) / math.sqrt(s)
+                dbsse = bsse * (
+                    -p["alpha"] * p["beta"] * r ** (p["beta"] - 1) - 0.5 * ds / s
+                )
+                if p["damping"]:
+                    x = r / r0_bohr
+                    t = p["damping_scale"] * x ** p["damping_exponent"]
+                    damp = 1.0 - 1.0 / (1.0 + t)
+                    ddamp = (
+                        p["damping_scale"]
+                        * p["damping_exponent"]
+                        * x ** (p["damping_exponent"] - 1)
+                        / r0_bohr
+                        / (1.0 + t) ** 2
+                    )
+                else:
+                    damp = 1.0
+                    ddamp = 0.0
+                xi = 1.0 / math.sqrt(pi["xv"]) if pi["xv"] >= 0.5 else 0.0
+                xj = 1.0 / math.sqrt(pj["xv"]) if pj["xv"] >= 0.5 else 0.0
+                pref = p["sigma"] * (pi["emiss"] * xj + pj["emiss"] * xi)
+                pair = pref * bsse * damp
+                dedr = pref * (dbsse * damp + bsse * ddamp)
 
             if srb is not None:
                 r0_srb = srb["rscal"] * (r0_bohr**_HF3C_SRB_REXP)
