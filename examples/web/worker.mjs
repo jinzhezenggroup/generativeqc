@@ -1,8 +1,9 @@
-import {execute, readCatalog, sampleOrbital} from "./engine.mjs";
+import {execute, readCatalog} from "./engine.mjs";
 import {packBasis, parseBasis} from "./basis.mjs";
 import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
 import {loadWasmPackage} from "./wasm-package.mjs";
+import {createOrbitalSampler} from "./orbital-sampler.mjs";
 
 const fittingBases = new Set(["def2-svp-rifit", "def2-tzvp-rifit", "cc-pvdz-rifit"]);
 const fittingData = new Map();
@@ -248,6 +249,18 @@ if (!waitForInit) {
 
 // A single Worker serializes jobs; cancellation terminates its native instance.
 let orbitalSource;
+let orbitalSampler;
+let orbitalSamplerModule;
+
+function getOrbitalSampler() {
+  if (!orbitalSampler || orbitalSamplerModule !== module) {
+    orbitalSampler?.destroy();
+    orbitalSampler = createOrbitalSampler(module);
+    orbitalSamplerModule = module;
+  }
+  return orbitalSampler;
+}
+
 self.onmessage = async ({data}) => {
   if (data.type === "init") {
     if (typeof WebAssembly !== "undefined" && data.compiledModule instanceof WebAssembly.Module &&
@@ -274,14 +287,26 @@ self.onmessage = async ({data}) => {
   if (data.type === "orbital") {
     try {
       if (orbitalSource?.id !== data.jobId) throw new Error("该计算的轨道已失效，请重新运行。");
-      const volume = sampleOrbital(module, orbitalSource, data.spin, data.index);
-      self.postMessage({type: "orbital", id: data.id, volume}, [volume.values.buffer]);
+      const exactFp64 = Boolean(data.exactFp64);
+      const volume = await getOrbitalSampler().sample(orbitalSource, data.spin, data.index, undefined, {
+        jobId: data.jobId,
+        exactFp64,
+      });
+      self.postMessage({
+        type: "orbital",
+        id: data.id,
+        volume,
+        exactFp64,
+        backend: volume.backend,
+        elapsedMs: volume.elapsedMs,
+      }, [volume.values.buffer]);
     } catch (error) {
       self.postMessage({type: "orbital-error", id: data.id, message: error.message});
     }
     return;
   }
   orbitalSource = undefined;
+  orbitalSampler?.invalidate();
   const publish = (phase, count = 0) => self.postMessage({type: "job-progress", id: data.id, phase, count});
   let scratch;
   try {

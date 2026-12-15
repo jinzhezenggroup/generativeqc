@@ -196,6 +196,8 @@ function setOrbitalStatus(spec) {
   orbitalStatusSpec = spec;
   const hint = byId("orbital-status");
   hint.dataset.error = Boolean(spec?.error);
+  if (spec?.backend) hint.dataset.backend = spec.backend;
+  else delete hint.dataset.backend;
   hint.textContent = !spec ? "" : spec.key ? tr(spec.key, spec.vars) : spec.raw;
 }
 
@@ -1206,16 +1208,31 @@ function initialize(reuseCompiled = false) {
     }
     if (data.type === "orbital" || data.type === "orbital-error") {
       if (data.id !== pendingOrbital?.id) return;
-      const {button, label, spin, index} = pendingOrbital;
+      const {button, label, spin, index, downloadCube} = pendingOrbital;
       pendingOrbital = undefined;
       byId("orbital-tables").removeAttribute("aria-busy");
       if (data.type === "orbital-error") {
         setOrbitalStatus({raw: data.message, error: true}); return;
       }
+      if (downloadCube && result) {
+        const suffix = result.orbitals.channels.length === 1 ? "" : ["-alpha", "-beta"][spin];
+        download(writeOrbitalCube(data.volume, `${result.method.toUpperCase()} ${result.basis} ${label}`),
+          `generativeqc-mo-${index + 1}${suffix}.cube`, "text/plain");
+        return;
+      }
       byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
       button.setAttribute("aria-pressed", "true");
-      setOrbitalStatus({key: "orbitalShowing", vars: {label, grid: data.volume.sizes.join(" × ")}});
-      selectCube({...data.volume, orbital: {label, spin, index}});
+      const backend = data.backend ?? data.volume?.backend ?? "wasm-fp64";
+      const elapsedMs = data.elapsedMs ?? data.volume?.elapsedMs;
+      const backendLabel = backend === "webgpu" ? "WebGPU" : "WASM FP64";
+      setOrbitalStatus(Number.isFinite(elapsedMs)
+        ? {
+          key: "orbitalShowingBackend",
+          backend,
+          vars: {label, grid: data.volume.sizes.join(" × "), backend: backendLabel, ms: elapsedMs.toFixed(1)},
+        }
+        : {key: "orbitalShowing", backend, vars: {label, grid: data.volume.sizes.join(" × ")}});
+      selectCube({...data.volume, backend, orbital: {label, spin, index}});
       return;
     }
     if (!active || data.id !== active.id) return;
@@ -1792,6 +1809,13 @@ byId("clear-cube").addEventListener("click", () => selectCube(null));
 byId("download-cube").addEventListener("click", () => {
   if (!cube?.orbital || !result) return;
   const {label, spin, index} = cube.orbital;
+  // Interactive previews may use WebGPU FP32; request exact WASM FP64 when exporting .cube.
+  if (cube.backend === "webgpu" && ready && !active && !pendingOrbital && resultJobId !== undefined) {
+    pendingOrbital = {id: ++nextId, label, spin, index, downloadCube: true};
+    byId("orbital-tables").setAttribute("aria-busy", "true");
+    worker.postMessage({type: "orbital", id: pendingOrbital.id, jobId: resultJobId, spin, index, exactFp64: true});
+    return;
+  }
   const suffix = result.orbitals.channels.length === 1 ? "" : ["-alpha", "-beta"][spin];
   download(writeOrbitalCube(cube, `${result.method.toUpperCase()} ${result.basis} ${label}`),
     `generativeqc-mo-${index + 1}${suffix}.cube`, "text/plain");
