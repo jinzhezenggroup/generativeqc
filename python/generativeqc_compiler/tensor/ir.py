@@ -167,15 +167,15 @@ PRIMITIVES["stop_gradient"] = PrimitiveContract(
 PRIMITIVES["runtime_cartesian_select"] = PRIMITIVES["runtime_indexed_select"]
 PRIMITIVES["runtime_cartesian_scatter_add"] = PRIMITIVES["runtime_indexed_scatter_add"]
 PRIMITIVES["runtime_segment_sum"] = PrimitiveContract(
-    "floating value with rank-one int64 runtime CSR offsets (length G+1); offsets are non-differentiable",
+    "all real operands (value only); int64 runtime CSR offsets (length G+1) are non-differentiable",
     "linear segment reduction; exact VJP is runtime_segment_broadcast",
 )
 PRIMITIVES["runtime_segment_broadcast"] = PrimitiveContract(
-    "floating segment values with rank-one int64 runtime CSR offsets (length G+1); offsets are non-differentiable",
+    "all real operands (value only); int64 runtime CSR offsets (length G+1) are non-differentiable",
     "linear segment broadcast; exact VJP is runtime_segment_sum",
 )
 PRIMITIVES["grouped_einsum"] = PrimitiveContract(
-    "two floating tensors sharing a leading ragged axis plus rank-one int64 CSR offsets; offsets are non-differentiable",
+    "all real operands (lhs and rhs only); int64 runtime CSR offsets are non-differentiable",
     "bilinear per-group contraction over variable-size ragged segments; VJP broadcasts cotangent then contracts",
 )
 for op in COMPARISONS:
