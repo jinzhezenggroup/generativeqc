@@ -17,17 +17,18 @@
       <div><p class="eyebrow">ON-DEVICE MOLECULAR WORKBENCH</p><h1 data-i18n="title">浏览器量化工作台</h1><p class="subtitle" data-i18n="subtitle">编辑分子、计算能量和优化结构。计算在你的设备上完成，分子不上传。</p></div>
       <span class="tag" id="engine-tag">CPU / WASM32 SIMD / FP64</span>
     </div>
-    <div class="workspace">
+    <div class="workspace" id="workspace">
       <section class="panel setup" aria-labelledby="setup-title">
         <div class="section"><span>01</span><h2 id="setup-title" data-i18n="setupTitle">分子和方法</h2></div>
         <div class="presets" aria-label="分子预设" data-i18n-aria="presetsAria">
           <button type="button" data-preset="water" data-i18n="presetWater">水 H₂O</button><button type="button" data-preset="methane" data-i18n="presetMethane">甲烷 CH₄</button><button type="button" data-preset="ammonia" data-i18n="presetAmmonia">氨 NH₃</button><button type="button" data-preset="oh" data-i18n="presetOh">羟基 OH·</button><button type="button" data-preset="ethanol" data-i18n="presetEthanol">乙醇 C₂H₅OH</button><button type="button" data-preset="benzene" data-i18n="presetBenzene">苯 C₆H₆</button>
         </div>
         <form id="smiles-form" class="smiles-form">
-          <label for="smiles">SMILES</label><input id="smiles" type="text" spellcheck="false" placeholder="例如 CCO 或 c1ccccc1" data-i18n-placeholder="smilesPlaceholder" required>
+          <div class="label-row smiles-header"><label for="smiles">SMILES</label><button type="button" id="open-sketcher" class="quiet" data-i18n="openSketcher">2D 画分子 ↗</button></div>
+          <input id="smiles" type="text" spellcheck="false" placeholder="例如 CCO 或 c1ccccc1" data-i18n-placeholder="smilesPlaceholder" required>
           <button type="submit" id="import-smiles" data-i18n="importSmiles">生成 3D</button><button type="button" id="stop-smiles" data-i18n="stop" hidden>停止</button>
         </form>
-        <div class="label-row"><label for="xyz" data-i18n="xyzLabel">结构 · XYZ (Å)</label><label for="file" class="file-link" data-i18n="openFile">打开文件 ↗</label><input id="file" type="file" accept=".xyz,.cube,.cub,.smi,.smiles" hidden></div>
+        <div class="label-row"><label for="xyz" data-i18n="xyzLabel">结构 · XYZ (Å)</label><label for="file" class="file-link" data-i18n="openFile">打开文件 ↗</label><input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles" hidden></div>
         <textarea id="xyz" rows="7" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标" data-i18n-placeholder="xyzPlaceholder"></textarea>
         <p class="input-detail" id="input-detail" aria-live="polite"></p>
         <div class="method-picker">
@@ -86,17 +87,36 @@
         </div>
       </section>
       <section class="panel inspection" aria-labelledby="view-title">
-        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="toggle-labels" type="button" class="quiet" aria-pressed="false" title="显示或隐藏原子序号标签" data-i18n="toggleLabels" data-i18n-title="toggleLabelsTitle">原子编号</button><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle">WebGL2</button><button id="save-png" type="button" class="quiet" data-i18n="savePng">截图 PNG</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
+        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="open-sketcher-view" type="button" class="quiet" data-i18n="openSketcherShort">2D 绘图</button><button id="expand-view" type="button" class="quiet" aria-pressed="false" data-i18n="expandView">放大画布</button><button id="toggle-labels" type="button" class="quiet" aria-pressed="false" title="显示或隐藏原子序号标签" data-i18n="toggleLabels" data-i18n-title="toggleLabelsTitle">原子编号</button><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle">WebGL2</button><button id="save-png" type="button" class="quiet" data-i18n="savePng">截图 PNG</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
         <div class="editor-bar" aria-label="分子编辑器" data-i18n-aria="editorBarAria">
-          <label><span data-i18n="toolLabel">工具</span> <select id="edit-mode"><option value="move" data-i18n="toolMove">移动原子</option><option value="rotate" data-i18n="toolRotate">仅旋转</option><option value="add" data-i18n="toolAdd">加原子</option><option value="replace" data-i18n="toolReplace">换元素</option><option value="delete" data-i18n="toolDelete">删原子</option><option value="measure" data-i18n="toolMeasure">测几何（距/角/二面角）</option></select></label>
-          <label><span data-i18n="elementLabel">元素</span> <select id="element" aria-label="编辑元素" data-i18n-aria="elementAria"></select></label>
+          <label><span data-i18n="toolLabel">工具</span> <select id="edit-mode"><option value="move" data-i18n="toolMove">移动原子</option><option value="rotate" data-i18n="toolRotate">仅旋转</option><option value="add" data-i18n="toolAdd">加原子</option><option value="fragment" data-i18n="toolFragment">接片段</option><option value="replace" data-i18n="toolReplace">换元素</option><option value="delete" data-i18n="toolDelete">删原子</option><option value="measure" data-i18n="toolMeasure">测/调几何（距/角/二面角）</option></select></label>
+          <label id="element-control"><span data-i18n="elementLabel">元素</span> <select id="element" aria-label="编辑元素" data-i18n-aria="elementAria"></select></label>
+          <label id="fragment-control" hidden><span data-i18n="fragmentLabel">片段</span> <select id="fragment" aria-label="分子片段" data-i18n-aria="fragmentAria">
+            <option value="methyl" data-i18n="fragMethyl">甲基 -CH₃</option>
+            <option value="hydroxyl" data-i18n="fragHydroxyl">羟基 -OH</option>
+            <option value="amino" data-i18n="fragAmino">氨基 -NH₂</option>
+            <option value="carboxyl" data-i18n="fragCarboxyl">羧基 -COOH</option>
+            <option value="formyl" data-i18n="fragFormyl">醛基 -CHO</option>
+            <option value="nitro" data-i18n="fragNitro">硝基 -NO₂</option>
+            <option value="phenyl" data-i18n="fragPhenyl">苯基 -Ph</option>
+            <option value="cyclohexyl" data-i18n="fragCyclohexyl">环己基 -Cy</option>
+          </select></label>
+          <button type="button" id="clean-geometry" class="quiet" title="使用 MMFF94 力场一键规整当前 3D 构型" data-i18n="cleanGeometry" data-i18n-title="cleanGeometryTitle">规整构型</button>
           <button type="button" id="undo" class="quiet" data-i18n="undo" disabled>撤销</button><button type="button" id="redo" class="quiet" data-i18n="redo" disabled>重做</button><button type="button" id="copy-xyz" class="quiet" data-i18n="copyXyz">复制 XYZ</button><button type="button" id="save-xyz" class="quiet" data-i18n="saveXyz">导出 XYZ</button><button type="button" id="share-link" class="quiet" data-i18n="shareLink">分享链接</button>
           <span class="axis-buttons"><button type="button" class="quiet" data-view-axis="xy">XY</button><button type="button" class="quiet" data-view-axis="xz">XZ</button><button type="button" class="quiet" data-view-axis="yz">YZ</button></span>
         </div>
         <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器" data-i18n-aria="viewportAria">
           <canvas id="molecule"></canvas><span class="view-tag" id="view-tag">BALL &amp; STICK</span><span class="view-help" id="view-help"></span>
         </div>
-        <output id="measurement" class="input-detail" aria-live="polite"></output>
+        <div class="measure-row">
+          <output id="measurement" class="input-detail" aria-live="polite"></output>
+          <form id="geom-editor" class="geom-editor" hidden>
+            <label for="geom-value" id="geom-label" data-i18n="geomTargetLabel">目标值</label>
+            <input id="geom-value" type="number" step="0.01" required>
+            <span id="geom-unit" class="geom-unit">Å</span>
+            <button type="submit" id="geom-apply" class="quiet" data-i18n="geomApply">应用</button>
+          </form>
+        </div>
         <div id="surface-controls" class="surface-controls" hidden>
           <label><span data-i18n="isovalueLabel">等值</span> <input id="isovalue" type="range" min="1" max="100" value="16"></label><output id="iso-label"></output><span id="orbital-phase" data-i18n="orbitalPhase" hidden>蓝：正相位 · 红：负相位</span><button type="button" id="download-cube" class="quiet" data-i18n="downloadCube" hidden>下载轨道 Cube ⤓</button><button type="button" id="clear-cube" class="quiet" data-i18n="clearCube">移除 Cube</button>
         </div>
@@ -128,6 +148,30 @@
       </section>
     </div>
   </main>
+  <dialog id="sketcher-dialog" class="sketcher-dialog" aria-labelledby="sketcher-title">
+    <div class="sketcher-head">
+      <div><h2 id="sketcher-title" data-i18n="sketcherTitle">2D 化学结构编辑器</h2><p class="input-detail" id="sketcher-subtitle" data-i18n="sketcherSubtitle">像 ChemDraw 一样绘制平面分子，点击“生成 3D”自动加氢并做 MMFF94 构象优化。</p></div>
+      <button type="button" id="sketcher-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div class="sketcher-templates" aria-label="常用 2D 模板" data-i18n-aria="sketcherTemplatesAria">
+      <button type="button" class="quiet" data-sketch-smiles="c1ccccc1" data-i18n="tplBenzene">苯</button>
+      <button type="button" class="quiet" data-sketch-smiles="C1CCCCC1" data-i18n="tplCyclohexane">环己烷</button>
+      <button type="button" class="quiet" data-sketch-smiles="CC(=O)O" data-i18n="tplAcetic">乙酸</button>
+      <button type="button" class="quiet" data-sketch-smiles="c1ccncc1" data-i18n="tplPyridine">吡啶</button>
+      <button type="button" class="quiet" data-sketch-smiles="CC(=O)Oc1ccccc1C(=O)O" data-i18n="tplAspirin">阿司匹林</button>
+      <button type="button" class="quiet" data-sketch-smiles="Cn1cnc2c1c(=O)n(C)c(=O)n2C" data-i18n="tplCaffeine">咖啡因</button>
+      <button type="button" id="sketcher-load-current" class="quiet" data-i18n="sketcherLoadCurrent">载入当前 3D</button>
+      <button type="button" id="sketcher-clear" class="quiet" data-i18n="sketcherClear">清空</button>
+    </div>
+    <div id="sketcher-host" class="sketcher-host"></div>
+    <div class="sketcher-foot">
+      <code id="sketcher-smiles" class="sketcher-smiles" aria-live="polite"></code>
+      <div class="sketcher-actions">
+        <button type="button" id="sketcher-cancel" data-i18n="cancel">取消</button>
+        <button type="button" id="sketcher-apply" class="primary" data-i18n="sketcherApply">生成 3D 并应用 ↗</button>
+      </div>
+    </div>
+  </dialog>
   <script>
     {
       const engine = document.getElementById("engine");
