@@ -258,9 +258,6 @@ void validate_option_family(const MethodDefinition& definition,
             GENERATIVEQC_STATUS_INVALID_ARGUMENT,
             "separate correlation_auxiliary_basis requires a density-fitted HF reference "
             "(full_cuda)");
-      if (backend != GENERATIVEQC_BACKEND_CUDA)
-        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                          "dual-auxiliary DF-RCCSD(T) requires CUDA");
     } else if (descriptor.method == GENERATIVEQC_METHOD_MP2) {
       if (descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA)
         throw MethodError(

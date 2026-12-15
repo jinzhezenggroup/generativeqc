@@ -74,4 +74,27 @@ generativeqc_status generativeqc_r2scan3c_gcp_evaluate(const int32_t* atomic_num
   }
 }
 
+/** Private linked AOT CPU r2SCAN-3c gCP Hessian-vector product.
+ * Transactional: output is left untouched on any error. */
+GENERATIVEQC_API generativeqc_status generativeqc_r2scan3c_gcp_hvp_v1(
+    const int32_t* atomic_numbers, uint32_t atom_count, const double* coordinates,
+    uint32_t coordinate_count, const double* direction, uint32_t direction_count, double* output,
+    uint32_t output_count) {
+  if (!atomic_numbers || !coordinates || !direction || !output || atom_count == 0 ||
+      atom_count > static_cast<uint32_t>(INT_MAX / 3)) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  const std::uint32_t expected = 3u * atom_count;
+  if (coordinate_count != expected || direction_count != expected || output_count != expected) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  try {
+    return public_status(generativeqc::dft::dispersion::evaluate_r2scan3c_gcp_hvp(
+        static_cast<int>(atom_count), atomic_numbers, coordinates, direction,
+        generativeqc::dft::dispersion::r2scan3c_gcp_parameters(), output));
+  } catch (...) {
+    return generativeqc::api::map_exception();
+  }
+}
+
 }  // extern "C"

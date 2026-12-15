@@ -249,7 +249,11 @@ def _cbs_preconvergence_options(
     workflow: CCSDTCBSCalculator, method: str
 ) -> dict[str, str]:
     """Send restricted fitted CC warmup controls to the same prepared owner."""
-    if method == "df-ccsd(t)" and workflow.policy.profile != "fp64":
+    if (
+        method == "df-ccsd(t)"
+        and workflow.device == "cuda"
+        and workflow.policy.profile != "fp64"
+    ):
         return {"_correlation_preconvergence": workflow.preconvergence}
     return {}
 
@@ -377,7 +381,11 @@ def _execute_native_cbs(
                 group_options["frozen_core"] = resolved_frozen_core
             auxiliary_basis = workflow._auxiliary_bases.get(basis.identity)
             if auxiliary_basis is not None:
-                group_options["density_fitting"] = group.density_fitting
+                group_options["density_fitting"] = (
+                    "cpu"
+                    if workflow.device == "cpu" and group.density_fitting == "cuda"
+                    else group.density_fitting
+                )
                 group_options["auxiliary_basis"] = auxiliary_basis
             correlation_auxiliary_basis = workflow._correlation_auxiliary_bases.get(
                 basis.identity
@@ -835,10 +843,6 @@ class CCSDTCBSCalculator:
             raise ValueError("hf_reference must be 'exact' or 'df'")
         if hf_reference == "df" and not auxiliary_inputs:
             raise ValueError("DF-HF CBS requires explicit auxiliary_bases")
-        if device == "cpu" and hf_reference == "df":
-            raise NotImplementedError(
-                "CPU fitted CBS currently requires hf_reference='exact'"
-            )
         self.hf_reference = hf_reference
         checked_integer(device_id, "CBS device ID", high=2**31 - 1)
         if hf_extrapolation not in ("exponential", "highest"):
@@ -1029,29 +1033,39 @@ class CCSDTCBSCalculator:
         scale = convergence.scale
         options.setdefault("max_iterations", solver.max_iterations)
         options.setdefault("ccsd_max_iterations", solver.ccsd_max_iterations)
-        options.update(solver.restricted)
-        if scale:
+        cpu_fitted_strict = device == "cpu" and bool(self._auxiliary_bases)
+        effective_relaxed = bool(scale and not cpu_fitted_strict)
+        options.update(solver.unrestricted if cpu_fitted_strict else solver.restricted)
+        if effective_relaxed:
             options["_correlation_convergence_budget"] = component_budget
         # Publish configured limits, not an invented observable error estimate.
         self._convergence = {
             "requested_policy": policy.profile,
             "preconvergence": preconvergence,
-            "selected": "relaxed" if scale else "strict_fp64",
+            "selected": "relaxed" if effective_relaxed else "strict_fp64",
             "arithmetic_request": "df_ccsd_fp32_preconvergence"
-            if scale and self._auxiliary_bases
+            if effective_relaxed and self._auxiliary_bases
             else "fp64",
             "reason": "budget_scaled_convergence"
-            if scale
+            if effective_relaxed
             else (
-                "component_budget_requires_strict" if budget else "tight_convergence"
+                "cpu_fitted_strict_convergence"
+                if cpu_fitted_strict
+                else (
+                    "component_budget_requires_strict"
+                    if budget
+                    else "tight_convergence"
+                )
             ),
             "budget": asdict(budget) if budget is not None else None,
             "component_budget": asdict(component_budget)
             if component_budget is not None
             else None,
             "coefficient_l1": convergence.coefficient_l1,
-            "scale": scale,
-            "limits": dict(convergence.limits),
+            "scale": scale if effective_relaxed else 0.0,
+            "limits": dict(
+                solver.unrestricted_limits if cpu_fitted_strict else convergence.limits
+            ),
         }
         self._unrestricted_options = {**options, **solver.unrestricted}
         self._unrestricted_options.pop("_correlation_convergence_budget", None)
@@ -1129,10 +1143,6 @@ class CCSDTCBSCalculator:
 
             basis_slots = (low.basis, high.basis, self.correction_basis)
             schedule = self._schedules[int(unrestricted)]
-            if self.device == "cpu" and self._auxiliary_bases and not unrestricted:
-                raise NotImplementedError(
-                    "CPU fitted CBS currently supports only unrestricted UHF/UMP2/UCCSD(T)"
-                )
             return _execute_native_cbs(
                 self,
                 geometry,

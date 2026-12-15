@@ -697,6 +697,9 @@ def test_unlinked_semilocal_correction_does_not_publish_electronic_hessian(
     spin: str,
 ) -> None:
     calculator = Calculator(method=f"pbe-{correction}-{spin}", device="cpu")
+    if correction == "d4(bj-eeq-atm)" and spin == "rks":
+        assert calculator.capabilities.supported_second_order == {"hessian", "hvp"}
+        return
     assert not calculator.capabilities.supported_second_order
     with pytest.raises(NotImplementedError, match="does not expose public hessian"):
         open_shell = spin == "uks"
