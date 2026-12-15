@@ -296,6 +296,155 @@ void tiled_b3lyp_potential() {
             "tiled UKS potential is not the discrete spin-density derivative");
   }
 }
+
+/** Verify GEMM-panel vs scalar parity for mGGA (r2SCAN, wB97M-V), LDA, PBE
+ * RKS/UKS potentials and stationary nuclear XC gradients on nao >= 32. */
+void tiled_mgga_and_stationary_panels() {
+  auto system = h2();
+  for (unsigned center = 0; center < system.atoms.size(); ++center)
+    for (unsigned angular : {0u, 1u, 2u})
+      for (double exponent : {0.43, 1.1})
+        system.shells.push_back({center, angular, {{exponent, 1.0}}});
+  std::string detail;
+  if (generativeqc::molecule::validate_and_normalize(system, detail) != GENERATIVEQC_STATUS_SUCCESS)
+    throw std::runtime_error(detail);
+  const generativeqc::dft::AoBasis basis(system);
+  const generativeqc::dft::MolecularGrid grid(system, {1, 8, 4, 8, 3, 1e-12});
+  const auto nao = basis.nao;
+  require(nao >= 32, "panel parity fixture requires nao >= 32");
+  std::vector<double> alpha(nao * nao), beta(nao * nao);
+  for (std::size_t mu = 0; mu < nao; ++mu) {
+    alpha[mu * nao + mu] = 0.19 + 0.003 * mu;
+    beta[mu * nao + mu] = 0.07 + 0.001 * mu;
+    if (mu > 0) {
+      alpha[mu * nao + mu - 1] = alpha[(mu - 1) * nao + mu] = 0.014;
+      beta[mu * nao + mu - 1] = beta[(mu - 1) * nao + mu] = -0.006;
+    }
+  }
+  const auto check_rks_parity = [&](const char* label, const auto& fn) {
+    const auto scalar = fn(basis, grid, alpha, 11);
+    const auto tiled = fn(basis, grid, alpha, 63);
+    require(std::abs(tiled.energy - scalar.energy) < 5e-12 &&
+                std::abs(tiled.electrons - scalar.electrons) < 5e-12,
+            label);
+    for (std::size_t mu = 0; mu < nao; ++mu)
+      for (std::size_t nu = 0; nu < nao; ++nu) {
+        const auto idx = mu * nao + nu;
+        require(std::abs(tiled.potential[idx] - scalar.potential[idx]) < 5e-12 &&
+                    std::abs(tiled.potential[idx] - tiled.potential[nu * nao + mu]) < 5e-12,
+                label);
+      }
+  };
+  check_rks_parity("tiled LDA RKS panel parity failed",
+                   [](const auto& b, const auto& g, const auto& d, std::size_t t) {
+                     return generativeqc::dft::integrate_lda_xc_pw_rks(b, g, d, t);
+                   });
+  check_rks_parity("tiled PBE RKS panel parity failed",
+                   [](const auto& b, const auto& g, const auto& d, std::size_t t) {
+                     return generativeqc::dft::integrate_pbe_rks_with_tail(b, g, d, t);
+                   });
+  check_rks_parity("tiled r2SCAN RKS panel parity failed",
+                   [](const auto& b, const auto& g, const auto& d, std::size_t t) {
+                     return generativeqc::dft::integrate_r2scan_rks(b, g, d, t);
+                   });
+  check_rks_parity("tiled wB97M-V RKS panel parity failed",
+                   [](const auto& b, const auto& g, const auto& d, std::size_t t) {
+                     return generativeqc::dft::integrate_wb97mv_rks(b, g, d, t);
+                   });
+
+  // Discrete density derivative check on tiled r2SCAN RKS (exercises tau GEMM panel).
+  {
+    const auto tiled = generativeqc::dft::integrate_r2scan_rks(basis, grid, alpha, 63);
+    constexpr double step = 1e-5;
+    auto plus = alpha, minus = alpha;
+    plus[1] += step;
+    plus[nao] += step;
+    minus[1] -= step;
+    minus[nao] -= step;
+    const double fd = (generativeqc::dft::integrate_r2scan_rks(basis, grid, plus, 63).energy -
+                       generativeqc::dft::integrate_r2scan_rks(basis, grid, minus, 63).energy) /
+                      (2.0 * step);
+    require(std::abs(fd - 2.0 * tiled.potential[1]) < 5e-8,
+            "tiled r2SCAN RKS potential violates discrete density derivative");
+  }
+
+  // Test both exact-symmetric UKS and mixed exact/near-symmetric fallback UKS.
+  std::vector<double> near_beta = beta;
+  near_beta[1] += 3e-13;
+  const auto check_uks_parity = [&](const char* label, const auto& fn,
+                                    const std::vector<double>& b_density) {
+    const auto scalar = fn(basis, grid, alpha, b_density, 11);
+    const auto tiled = fn(basis, grid, alpha, b_density, 63);
+    require(std::abs(tiled.energy - scalar.energy) < 5e-12, label);
+    for (unsigned spin = 0; spin < 2; ++spin) {
+      require(std::abs(tiled.electrons[spin] - scalar.electrons[spin]) < 5e-12, label);
+      for (std::size_t mu = 0; mu < nao; ++mu)
+        for (std::size_t nu = 0; nu < nao; ++nu) {
+          const auto idx = mu * nao + nu;
+          require(std::abs(tiled.potential[spin][idx] - scalar.potential[spin][idx]) < 5e-12 &&
+                      std::abs(tiled.potential[spin][idx] - tiled.potential[spin][nu * nao + mu]) <
+                          5e-12,
+                  label);
+        }
+    }
+  };
+  for (const auto* b_ptr : {&beta, &near_beta}) {
+    check_uks_parity("tiled LDA UKS panel parity failed",
+                     generativeqc::dft::integrate_lda_xc_pw_uks, *b_ptr);
+    check_uks_parity("tiled PBE UKS panel parity failed",
+                     generativeqc::dft::integrate_pbe_uks_with_tail, *b_ptr);
+    check_uks_parity("tiled r2SCAN UKS panel parity failed",
+                     generativeqc::dft::integrate_r2scan_uks, *b_ptr);
+    check_uks_parity("tiled wB97M-V UKS panel parity failed",
+                     generativeqc::dft::integrate_wb97mv_uks, *b_ptr);
+  }
+
+  // Discrete spin-density derivative check on tiled r2SCAN UKS.
+  {
+    const auto tiled = generativeqc::dft::integrate_r2scan_uks(basis, grid, alpha, beta, 63);
+    constexpr double step = 1e-5;
+    for (unsigned spin = 0; spin < 2; ++spin) {
+      auto ap = alpha, am = alpha, bp = beta, bm = beta;
+      auto& p = spin == 0 ? ap : bp;
+      auto& m = spin == 0 ? am : bm;
+      p[1] += step;
+      p[nao] += step;
+      m[1] -= step;
+      m[nao] -= step;
+      const double fd = (generativeqc::dft::integrate_r2scan_uks(basis, grid, ap, bp, 63).energy -
+                         generativeqc::dft::integrate_r2scan_uks(basis, grid, am, bm, 63).energy) /
+                        (2.0 * step);
+      require(std::abs(fd - 2.0 * tiled.potential[spin][1]) < 5e-8,
+              "tiled r2SCAN UKS potential violates discrete spin-density derivative");
+    }
+  }
+
+  // Stationary nuclear XC gradient panel-vs-scalar parity (RKS & UKS, split & unsplit).
+  for (const auto family :
+       {generativeqc::dft::SemilocalFamily::Pbe, generativeqc::dft::SemilocalFamily::B3lyp,
+        generativeqc::dft::SemilocalFamily::R2scan}) {
+    for (const auto& blocks :
+         {std::vector<std::vector<double>>{alpha}, std::vector<std::vector<double>>{alpha, beta},
+          std::vector<std::vector<double>>{alpha, near_beta}}) {
+      for (bool split : {false, true}) {
+        const auto scalar = generativeqc::dft::stationary_curated_xc_derivative(
+            basis, grid, blocks, 11, family, 1.0, 1.0, split);
+        const auto tiled = generativeqc::dft::stationary_curated_xc_derivative(
+            basis, grid, blocks, 63, family, 1.0, 1.0, split);
+        require(std::abs(tiled.energy - scalar.energy) < 5e-12 &&
+                    tiled.gradient.size() == scalar.gradient.size() &&
+                    tiled.components.size() == scalar.components.size(),
+                "tiled stationary XC gradient energy/shape parity failed");
+        for (std::size_t i = 0; i < scalar.gradient.size(); ++i)
+          require(std::abs(tiled.gradient[i] - scalar.gradient[i]) < 5e-12,
+                  "tiled stationary XC gradient value parity failed");
+        for (std::size_t i = 0; i < scalar.components.size(); ++i)
+          require(std::abs(tiled.components[i] - scalar.components[i]) < 5e-12,
+                  "tiled stationary XC gradient split component parity failed");
+      }
+    }
+  }
+}
 /** B3LYP reuses the exact GGA geometry pullback with its generated
  * B88/LYP point derivatives, never the PBE XC scientific expression. */
 void stationary_b3lyp_xc_nuclear_finite_difference() {
@@ -1082,6 +1231,7 @@ int main() {
     stationary_pbe_xc_nuclear_finite_difference();
     stationary_b3lyp_xc_nuclear_finite_difference();
     tiled_b3lyp_potential();
+    tiled_mgga_and_stationary_panels();
     host_vv10_tau_transition();
     std::cout << "DFT GridSpec v1 and generated LDA fixed-density gates passed\n";
     return EXIT_SUCCESS;
