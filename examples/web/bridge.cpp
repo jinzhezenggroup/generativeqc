@@ -30,6 +30,7 @@ using generativeqc::CalculationResult;
 constexpr double bohr_per_angstrom = 1.8897261259077822;
 std::string last_error;
 std::string last_diagnostics;
+std::string last_orbital_basis;
 
 struct SolverOverrides {
   unsigned max_scf_iterations = 0;
@@ -97,6 +98,7 @@ const named_ks::Method* web_ks_method(std::string_view name) noexcept {
 
 struct OrbitalSnapshot {
   std::optional<generativeqc::dft::AoBasis> basis;
+  bool cartesian = false;
   std::vector<std::size_t> occupied;
   std::vector<generativeqc::scf::reference::EigenResult> channels;
 };
@@ -119,6 +121,7 @@ void save_orbitals(const generativeqc::core::System& system, std::span<const std
   if (std::ranges::all_of(system.shells,
                           [](const auto& shell) { return shell.angular_momentum <= 3; }))
     snapshot.basis.emplace(system);
+  snapshot.cartesian = system.basis_representation == GENERATIVEQC_BASIS_CARTESIAN;
   snapshot.occupied.assign(occupied.begin(), occupied.end());
   snapshot.channels.assign(std::make_move_iterator(channels.begin()),
                            std::make_move_iterator(channels.end()));
@@ -961,6 +964,112 @@ extern "C" int gqc_web_sample_orbital(unsigned spin, unsigned orbital, unsigned 
         });
       },
       false);
+}
+
+/** Export the normalized through-f AO basis and canonical MO coefficients from the
+ * last successful calculation as JSON for optional WebGPU orbital grid evaluation.
+ * Returns "null" when no orbital snapshot is available. */
+extern "C" const char* gqc_web_orbital_basis_json() {
+  try {
+    if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty()) {
+      last_orbital_basis = "null";
+      return last_orbital_basis.c_str();
+    }
+    const auto& basis = *last_orbitals->basis;
+    const std::size_t nao = basis.nao;
+    const std::size_t expected_packed = 3 * basis.natom + 2 * basis.nprimitive + 16 * nao;
+    if (!nao || basis.packed.size() != expected_packed) {
+      last_orbital_basis = "null";
+      return last_orbital_basis.c_str();
+    }
+    for (const auto& channel : last_orbitals->channels) {
+      if (channel.values.size() != nao || channel.vectors.size() != nao * nao) {
+        last_orbital_basis = "null";
+        return last_orbital_basis.c_str();
+      }
+    }
+
+    const double* centers = basis.packed.data();
+    const double* primitives = centers + 3 * basis.natom;
+    const double* aos = primitives + 2 * basis.nprimitive;
+
+    std::ostringstream out;
+    out << std::setprecision(17);
+    out << "{\"natom\":" << basis.natom << ",\"nprimitive\":" << basis.nprimitive
+        << ",\"nao\":" << nao << ",\"cartesian\":" << (last_orbitals->cartesian ? "true" : "false")
+        << ",\"centers\":[";
+    for (std::size_t i = 0; i < 3 * basis.natom; ++i) {
+      if (i) out << ',';
+      number(out, centers[i]);
+    }
+    out << "],\"primitives\":[";
+    for (std::size_t i = 0; i < 2 * basis.nprimitive; ++i) {
+      if (i) out << ',';
+      number(out, primitives[i]);
+    }
+    out << "],\"shells\":[";
+    bool first_shell = true;
+    for (std::size_t ao = 0; ao < nao;) {
+      const double* first = aos + 16 * ao;
+      const auto atom = static_cast<std::size_t>(first[0]);
+      const auto prim_begin = static_cast<std::size_t>(first[1]);
+      const auto prim_count = static_cast<std::size_t>(first[2]);
+      const auto angular = static_cast<unsigned>(first[4] + first[5] + first[6]);
+      std::size_t count = 1;
+      while (ao + count < nao) {
+        const double* rec = aos + 16 * (ao + count);
+        if (rec[0] != first[0] || rec[1] != first[1] || rec[2] != first[2]) break;
+        ++count;
+      }
+      if (!first_shell) out << ',';
+      first_shell = false;
+      out << "{\"atom\":" << atom << ",\"angularMomentum\":" << angular
+          << ",\"primitiveBegin\":" << prim_begin << ",\"primitiveCount\":" << prim_count
+          << ",\"aoBegin\":" << ao << ",\"aoCount\":" << count << '}';
+      ao += count;
+    }
+    out << "],\"aos\":[";
+    for (std::size_t ao = 0; ao < nao; ++ao) {
+      if (ao) out << ',';
+      const double* rec = aos + 16 * ao;
+      const auto term_count = static_cast<unsigned>(rec[3]);
+      out << "{\"atom\":" << static_cast<std::size_t>(rec[0])
+          << ",\"primitiveBegin\":" << static_cast<std::size_t>(rec[1])
+          << ",\"primitiveCount\":" << static_cast<std::size_t>(rec[2]) << ",\"terms\":[";
+      for (unsigned t = 0; t < term_count && t < 3; ++t) {
+        if (t) out << ',';
+        out << '[' << static_cast<unsigned>(rec[4 + 4 * t]) << ','
+            << static_cast<unsigned>(rec[5 + 4 * t]) << ',' << static_cast<unsigned>(rec[6 + 4 * t])
+            << ',';
+        number(out, rec[7 + 4 * t]);
+        out << ']';
+      }
+      out << "]}";
+    }
+    out << "],\"channels\":[";
+    for (std::size_t spin = 0; spin < last_orbitals->channels.size(); ++spin) {
+      if (spin) out << ',';
+      const auto& channel = last_orbitals->channels[spin];
+      out << "{\"occupied\":" << last_orbitals->occupied[spin] << ",\"energies\":[";
+      for (std::size_t mo = 0; mo < nao; ++mo) {
+        if (mo) out << ',';
+        number(out, channel.values[mo]);
+      }
+      out << "],\"moVectors\":[";
+      for (std::size_t mo = 0; mo < nao; ++mo) {
+        for (std::size_t ao = 0; ao < nao; ++ao) {
+          if (mo || ao) out << ',';
+          number(out, channel.vectors[ao * nao + mo]);
+        }
+      }
+      out << "]}";
+    }
+    out << "]}";
+    last_orbital_basis = out.str();
+  } catch (...) {
+    last_orbital_basis = "null";
+  }
+  return last_orbital_basis.c_str();
 }
 
 /** The returned pointer stays valid until the next call into this Worker instance. */
