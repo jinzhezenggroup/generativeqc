@@ -1,0 +1,2489 @@
+{
+  "profiles": {
+    "DFT/6-31G*": {
+      "basis": "6-31G*",
+      "cpp_symbol": "kDft631gdGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.010083,
+          "shell": 1,
+          "slater": 1.9352399999999998,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.008147,
+          "shell": 1,
+          "slater": 2.6559556300000002,
+          "xv": 4.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.06926,
+          "shell": 2,
+          "slater": 0.954637765,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.03054,
+          "shell": 2,
+          "slater": 1.561012965,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.032736,
+          "shell": 2,
+          "slater": 2.150938625,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.021407,
+          "shell": 2,
+          "slater": 2.686355025,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.024248,
+          "shell": 2,
+          "slater": 3.2049187100000003,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.036746,
+          "shell": 2,
+          "slater": 3.4573062599999997,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.052733,
+          "shell": 2,
+          "slater": 4.00481791,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.07512,
+          "shell": 2,
+          "slater": 4.534347955,
+          "xv": 9.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.104255,
+          "shell": 3,
+          "slater": 1.195252605,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.070691,
+          "shell": 3,
+          "slater": 1.6726924399999998,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.10026,
+          "shell": 3,
+          "slater": 2.161259905,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.072534,
+          "shell": 3,
+          "slater": 2.573627295,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.054099,
+          "shell": 3,
+          "slater": 2.952450525,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.056408,
+          "shell": 3,
+          "slater": 3.1514577050000003,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.056025,
+          "shell": 3,
+          "slater": 3.531248555,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.057578,
+          "shell": 3,
+          "slater": 3.894428595000001,
+          "xv": 9.0
+        }
+      ],
+      "name": "DFT/6-31G*",
+      "parameters": {
+        "alpha": 0.8589,
+        "beta": 1.283,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.6127,
+        "eta_spec": 1.0,
+        "sigma": 0.3405
+      },
+      "profile": "dft/631gd",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "DFT/aug-cc-pVDZ": {
+      "basis": "aug-cc-pVDZ",
+      "cpp_symbol": "kDftAugCcPvdzGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.001183,
+          "shell": 1,
+          "slater": 0.06,
+          "xv": 8.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.005948,
+          "shell": 1,
+          "slater": 0.082345,
+          "xv": 8.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.0,
+          "shell": 2,
+          "slater": 0.0295975,
+          "xv": 21.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.0,
+          "shell": 2,
+          "slater": 0.0483975,
+          "xv": 21.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.005269,
+          "shell": 2,
+          "slater": 0.0666875,
+          "xv": 20.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.00638,
+          "shell": 2,
+          "slater": 0.08328750000000001,
+          "xv": 20.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.0117,
+          "shell": 2,
+          "slater": 0.09936500000000001,
+          "xv": 19.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.021199,
+          "shell": 2,
+          "slater": 0.10719,
+          "xv": 19.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.03416,
+          "shell": 2,
+          "slater": 0.124165,
+          "xv": 18.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.051481,
+          "shell": 2,
+          "slater": 0.14058250000000003,
+          "xv": 18.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.0,
+          "shell": 3,
+          "slater": 0.0370575,
+          "xv": 21.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.0,
+          "shell": 3,
+          "slater": 0.051859999999999996,
+          "xv": 21.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.016018,
+          "shell": 3,
+          "slater": 0.0670075,
+          "xv": 20.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.009268,
+          "shell": 3,
+          "slater": 0.0797925,
+          "xv": 20.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.010076,
+          "shell": 3,
+          "slater": 0.09153750000000001,
+          "xv": 19.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.015153,
+          "shell": 3,
+          "slater": 0.0977075,
+          "xv": 19.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.016889,
+          "shell": 3,
+          "slater": 0.1094825,
+          "xv": 18.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.018563,
+          "shell": 3,
+          "slater": 0.12074250000000003,
+          "xv": 18.0
+        }
+      ],
+      "name": "DFT/aug-cc-pVDZ",
+      "parameters": {
+        "alpha": 0.6003,
+        "beta": 0.8761,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 0.05,
+        "eta_spec": 1.0,
+        "sigma": 0.1465
+      },
+      "profile": "dft/accdz",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "DFT/cc-pVDZ": {
+      "basis": "cc-pVDZ",
+      "cpp_symbol": "kDftCcPvdzGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.007907,
+          "shell": 1,
+          "slater": 1.97784,
+          "xv": 4.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.008287,
+          "shell": 1,
+          "slater": 2.71442058,
+          "xv": 4.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.04738,
+          "shell": 2,
+          "slater": 0.97565199,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.01424,
+          "shell": 2,
+          "slater": 1.5953751900000002,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.022133,
+          "shell": 2,
+          "slater": 2.1982867500000003,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.014999,
+          "shell": 2,
+          "slater": 2.7454891500000005,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.018148,
+          "shell": 2,
+          "slater": 3.2754678600000005,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.02824,
+          "shell": 2,
+          "slater": 3.5334111599999996,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.042261,
+          "shell": 2,
+          "slater": 4.09297506,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.061485,
+          "shell": 2,
+          "slater": 4.634161530000001,
+          "xv": 9.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.073185,
+          "shell": 3,
+          "slater": 1.22156343,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.056218,
+          "shell": 3,
+          "slater": 1.70951304,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.08266,
+          "shell": 3,
+          "slater": 2.20883523,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.052975,
+          "shell": 3,
+          "slater": 2.63027997,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.033874,
+          "shell": 3,
+          "slater": 3.0174421500000004,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.034056,
+          "shell": 3,
+          "slater": 3.22083003,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.031433,
+          "shell": 3,
+          "slater": 3.60898113,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.030034,
+          "shell": 3,
+          "slater": 3.980155770000001,
+          "xv": 9.0
+        }
+      ],
+      "name": "DFT/cc-pVDZ",
+      "parameters": {
+        "alpha": 0.623,
+        "beta": 1.4523,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.6482,
+        "eta_spec": 1.0,
+        "sigma": 0.5383
+      },
+      "profile": "dft/ccdz",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "DFT/def2-SV(P)": {
+      "basis": "def2-SV(P)",
+      "cpp_symbol": "kDftDef2SvpMinusGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.009037,
+          "shell": 1,
+          "slater": 1.48452,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.008045,
+          "shell": 1,
+          "slater": 2.0373799900000003,
+          "xv": 4.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.113583,
+          "shell": 2,
+          "slater": 0.732301345,
+          "xv": 7.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.028371,
+          "shell": 2,
+          "slater": 1.1974509450000002,
+          "xv": 7.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.049369,
+          "shell": 2,
+          "slater": 1.6499821250000002,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.055376,
+          "shell": 2,
+          "slater": 2.0606993250000003,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.072785,
+          "shell": 2,
+          "slater": 2.4584888300000003,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.10031,
+          "shell": 2,
+          "slater": 2.6520949799999998,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.133273,
+          "shell": 2,
+          "slater": 3.07209043,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.1736,
+          "shell": 2,
+          "slater": 3.4782922150000006,
+          "xv": 9.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.18114,
+          "shell": 3,
+          "slater": 0.9168766650000001,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.125558,
+          "shell": 3,
+          "slater": 1.28312012,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.167188,
+          "shell": 3,
+          "slater": 1.6578995650000001,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.149843,
+          "shell": 3,
+          "slater": 1.974226035,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.145396,
+          "shell": 3,
+          "slater": 2.264820825,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.164308,
+          "shell": 3,
+          "slater": 2.4174789650000004,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.18299,
+          "shell": 3,
+          "slater": 2.708816015,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.205668,
+          "shell": 3,
+          "slater": 2.9874109350000007,
+          "xv": 9.0
+        }
+      ],
+      "name": "DFT/def2-SV(P)",
+      "parameters": {
+        "alpha": 0.6076,
+        "beta": 1.4078,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.2371,
+        "eta_spec": 1.0,
+        "sigma": 0.2424
+      },
+      "profile": "dft/sv(p)",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "DFT/def2-SVP": {
+      "basis": "def2-SVP",
+      "cpp_symbol": "kDftDef2SvpGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.008107,
+          "shell": 1,
+          "slater": 1.5126,
+          "xv": 4.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.008045,
+          "shell": 1,
+          "slater": 2.07591745,
+          "xv": 4.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.113583,
+          "shell": 2,
+          "slater": 0.746152975,
+          "xv": 7.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.028371,
+          "shell": 2,
+          "slater": 1.220100975,
+          "xv": 7.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.049369,
+          "shell": 2,
+          "slater": 1.681191875,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.055376,
+          "shell": 2,
+          "slater": 2.099677875,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.072785,
+          "shell": 2,
+          "slater": 2.50499165,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.10031,
+          "shell": 2,
+          "slater": 2.7022598999999996,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.133273,
+          "shell": 2,
+          "slater": 3.13019965,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.1736,
+          "shell": 2,
+          "slater": 3.544084825,
+          "xv": 9.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.18114,
+          "shell": 3,
+          "slater": 0.934219575,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.125558,
+          "shell": 3,
+          "slater": 1.3073905999999997,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.167188,
+          "shell": 3,
+          "slater": 1.6892590749999998,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.149843,
+          "shell": 3,
+          "slater": 2.0115689249999997,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.145396,
+          "shell": 3,
+          "slater": 2.307660375,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.164308,
+          "shell": 3,
+          "slater": 2.463206075,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.18299,
+          "shell": 3,
+          "slater": 2.760053825,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.205668,
+          "shell": 3,
+          "slater": 3.043918425,
+          "xv": 9.0
+        }
+      ],
+      "name": "DFT/def2-SVP",
+      "parameters": {
+        "alpha": 0.6438,
+        "beta": 1.3694,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.2605,
+        "eta_spec": 1.0,
+        "sigma": 0.299
+      },
+      "profile": "dft/svp",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "DFT/def2-TZVP": {
+      "basis": "def2-TZVP",
+      "cpp_symbol": "kDftDef2TzvpGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.007577,
+          "shell": 1,
+          "slater": 2.6994,
+          "xv": 5.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.003312,
+          "shell": 1,
+          "slater": 3.70470155,
+          "xv": 5.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.086763,
+          "shell": 2,
+          "slater": 1.3315915249999999,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.009962,
+          "shell": 2,
+          "slater": 2.177403525,
+          "xv": 17.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.013964,
+          "shell": 2,
+          "slater": 3.0002706249999997,
+          "xv": 28.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.005997,
+          "shell": 2,
+          "slater": 3.747104625,
+          "xv": 28.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.004731,
+          "shell": 2,
+          "slater": 4.47043135,
+          "xv": 27.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.005687,
+          "shell": 2,
+          "slater": 4.822478099999999,
+          "xv": 27.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.006367,
+          "shell": 2,
+          "slater": 5.586183349999999,
+          "xv": 26.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.007511,
+          "shell": 2,
+          "slater": 6.324806675,
+          "xv": 26.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.077721,
+          "shell": 3,
+          "slater": 1.6672169249999997,
+          "xv": 26.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.050003,
+          "shell": 3,
+          "slater": 2.3331813999999995,
+          "xv": 26.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.068317,
+          "shell": 3,
+          "slater": 3.014667425,
+          "xv": 30.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.04183,
+          "shell": 3,
+          "slater": 3.5898645749999996,
+          "xv": 30.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.025796,
+          "shell": 3,
+          "slater": 4.118272125,
+          "xv": 29.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.025512,
+          "shell": 3,
+          "slater": 4.3958604249999995,
+          "xv": 29.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.023345,
+          "shell": 3,
+          "slater": 4.925617674999999,
+          "xv": 28.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.022734,
+          "shell": 3,
+          "slater": 5.432205075000001,
+          "xv": 28.0
+        }
+      ],
+      "name": "DFT/def2-TZVP",
+      "parameters": {
+        "alpha": 0.812,
+        "beta": 1.4412,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 2.2495,
+        "eta_spec": 1.0,
+        "sigma": 0.2905
+      },
+      "profile": "dft/tz",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "HF-3c": {
+      "basis": "MINIX",
+      "cpp_symbol": "kHf3cGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.0424,
+          "shell": 1,
+          "slater": 1.3831200000000001,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.028324,
+          "shell": 1,
+          "slater": 1.8982169400000002,
+          "xv": 0.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.177871,
+          "shell": 2,
+          "slater": 0.68228157,
+          "xv": 3.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.171596,
+          "shell": 2,
+          "slater": 1.11565917,
+          "xv": 3.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.224237,
+          "shell": 2,
+          "slater": 1.53728025,
+          "xv": 2.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.27995,
+          "shell": 2,
+          "slater": 1.91994345,
+          "xv": 2.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.357906,
+          "shell": 2,
+          "slater": 2.29056198,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.479012,
+          "shell": 2,
+          "slater": 2.4709438799999996,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.638518,
+          "shell": 2,
+          "slater": 2.86225158,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.832349,
+          "shell": 2,
+          "slater": 3.2407077900000005,
+          "xv": 0.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 1.11411,
+          "shell": 3,
+          "slater": 0.8542494900000001,
+          "xv": 3.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 1.27115,
+          "shell": 3,
+          "slater": 1.19547672,
+          "xv": 3.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 1.44695,
+          "shell": 3,
+          "slater": 1.54465689,
+          "xv": 7.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 1.61098,
+          "shell": 3,
+          "slater": 1.83937671,
+          "xv": 7.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 1.76661,
+          "shell": 3,
+          "slater": 2.1101224500000004,
+          "xv": 6.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 1.98823,
+          "shell": 3,
+          "slater": 2.2523532900000003,
+          "xv": 6.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 2.22845,
+          "shell": 3,
+          "slater": 2.52379059,
+          "xv": 5.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 2.48796,
+          "shell": 3,
+          "slater": 2.7833561100000006,
+          "xv": 5.0
+        }
+      ],
+      "name": "HF-3c",
+      "parameters": {
+        "alpha": 1.1549,
+        "beta": 1.1763,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.1526,
+        "eta_spec": 1.0,
+        "sigma": 0.129
+      },
+      "profile": "hf3c",
+      "srb": {
+        "qscal": 0.03,
+        "rscal": 0.7
+      },
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "HF/6-31G*": {
+      "basis": "6-31G*",
+      "cpp_symbol": "kHf631gdGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.010083,
+          "shell": 1,
+          "slater": 1.87824,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.008147,
+          "shell": 1,
+          "slater": 2.57772788,
+          "xv": 4.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.06926,
+          "shell": 2,
+          "slater": 0.9265201399999999,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.03054,
+          "shell": 2,
+          "slater": 1.5150353399999998,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.032736,
+          "shell": 2,
+          "slater": 2.0875855,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.021407,
+          "shell": 2,
+          "slater": 2.6072319,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.024248,
+          "shell": 2,
+          "slater": 3.11052196,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.036746,
+          "shell": 2,
+          "slater": 3.3554757599999996,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.052733,
+          "shell": 2,
+          "slater": 3.8868611599999996,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.07512,
+          "shell": 2,
+          "slater": 4.40079458,
+          "xv": 9.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.104255,
+          "shell": 3,
+          "slater": 1.1600479799999999,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.070691,
+          "shell": 3,
+          "slater": 1.6234254399999997,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.10026,
+          "shell": 3,
+          "slater": 2.09760278,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.072534,
+          "shell": 3,
+          "slater": 2.4978244199999997,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.054099,
+          "shell": 3,
+          "slater": 2.8654899,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.056408,
+          "shell": 3,
+          "slater": 3.05863558,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.056025,
+          "shell": 3,
+          "slater": 3.4272401799999996,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.057578,
+          "shell": 3,
+          "slater": 3.7797232200000006,
+          "xv": 9.0
+        }
+      ],
+      "name": "HF/6-31G*",
+      "parameters": {
+        "alpha": 0.9447,
+        "beta": 1.21,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.5652,
+        "eta_spec": 1.0,
+        "sigma": 0.2048
+      },
+      "profile": "hf/631gd",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "HF/MINIS": {
+      "basis": "MINIS",
+      "cpp_symbol": "kHfMinisGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.0424,
+          "shell": 1,
+          "slater": 1.3831200000000001,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.028324,
+          "shell": 1,
+          "slater": 1.8982169400000002,
+          "xv": 0.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.252661,
+          "shell": 2,
+          "slater": 0.68228157,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.197201,
+          "shell": 2,
+          "slater": 1.11565917,
+          "xv": 0.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.224237,
+          "shell": 2,
+          "slater": 1.53728025,
+          "xv": 2.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.27995,
+          "shell": 2,
+          "slater": 1.91994345,
+          "xv": 2.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.357906,
+          "shell": 2,
+          "slater": 2.29056198,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.479012,
+          "shell": 2,
+          "slater": 2.4709438799999996,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.638518,
+          "shell": 2,
+          "slater": 2.86225158,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.832349,
+          "shell": 2,
+          "slater": 3.2407077900000005,
+          "xv": 0.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 1.23292,
+          "shell": 3,
+          "slater": 0.8542494900000001,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 1.34339,
+          "shell": 3,
+          "slater": 1.19547672,
+          "xv": 0.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 1.44828,
+          "shell": 3,
+          "slater": 1.54465689,
+          "xv": 2.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 1.61336,
+          "shell": 3,
+          "slater": 1.83937671,
+          "xv": 2.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 1.76814,
+          "shell": 3,
+          "slater": 2.1101224500000004,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 1.99201,
+          "shell": 3,
+          "slater": 2.2523532900000003,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 2.23311,
+          "shell": 3,
+          "slater": 2.52379059,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 2.49323,
+          "shell": 3,
+          "slater": 2.7833561100000006,
+          "xv": 0.0
+        }
+      ],
+      "name": "HF/MINIS",
+      "parameters": {
+        "alpha": 1.1549,
+        "beta": 1.1763,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.1526,
+        "eta_spec": 1.0,
+        "sigma": 0.129
+      },
+      "profile": "hf/minis",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "HF/def2-SVP": {
+      "basis": "def2-SVP",
+      "cpp_symbol": "kHfDef2SvpGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.008107,
+          "shell": 1,
+          "slater": 1.57884,
+          "xv": 4.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.008045,
+          "shell": 1,
+          "slater": 2.16682633,
+          "xv": 4.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.113583,
+          "shell": 2,
+          "slater": 0.778828615,
+          "xv": 7.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.028371,
+          "shell": 2,
+          "slater": 1.2735318150000001,
+          "xv": 7.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.049369,
+          "shell": 2,
+          "slater": 1.754814875,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.055376,
+          "shell": 2,
+          "slater": 2.191627275,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.072785,
+          "shell": 2,
+          "slater": 2.6146906100000002,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.10031,
+          "shell": 2,
+          "slater": 2.82059766,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.133273,
+          "shell": 2,
+          "slater": 3.26727781,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.1736,
+          "shell": 2,
+          "slater": 3.6992879050000007,
+          "xv": 9.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.18114,
+          "shell": 3,
+          "slater": 0.9751310550000001,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.125558,
+          "shell": 3,
+          "slater": 1.36464404,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.167188,
+          "shell": 3,
+          "slater": 1.7632353550000002,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.149843,
+          "shell": 3,
+          "slater": 2.099659845,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.145396,
+          "shell": 3,
+          "slater": 2.4087177750000004,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.164308,
+          "shell": 3,
+          "slater": 2.5710751550000004,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.18299,
+          "shell": 3,
+          "slater": 2.880922505,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.205668,
+          "shell": 3,
+          "slater": 3.1772181450000008,
+          "xv": 9.0
+        }
+      ],
+      "name": "HF/def2-SVP",
+      "parameters": {
+        "alpha": 0.8136,
+        "beta": 1.2572,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.3157,
+        "eta_spec": 1.0,
+        "sigma": 0.2054
+      },
+      "profile": "hf/svp",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "HF/def2-TZVP": {
+      "basis": "def2-TZVP",
+      "cpp_symbol": "kHfDef2TzvpGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.007577,
+          "shell": 1,
+          "slater": 2.38968,
+          "xv": 5.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.003312,
+          "shell": 1,
+          "slater": 3.27963666,
+          "xv": 5.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.086763,
+          "shell": 2,
+          "slater": 1.17880923,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.009962,
+          "shell": 2,
+          "slater": 1.92757563,
+          "xv": 17.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.013964,
+          "shell": 2,
+          "slater": 2.65602975,
+          "xv": 28.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.005997,
+          "shell": 2,
+          "slater": 3.3171745500000003,
+          "xv": 28.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.004731,
+          "shell": 2,
+          "slater": 3.9575092200000004,
+          "xv": 27.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.005687,
+          "shell": 2,
+          "slater": 4.26916332,
+          "xv": 27.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.006367,
+          "shell": 2,
+          "slater": 4.945243619999999,
+          "xv": 26.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.007511,
+          "shell": 2,
+          "slater": 5.59911981,
+          "xv": 26.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.077721,
+          "shell": 3,
+          "slater": 1.47592611,
+          "xv": 26.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.050003,
+          "shell": 3,
+          "slater": 2.06548008,
+          "xv": 26.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.068317,
+          "shell": 3,
+          "slater": 2.66877471,
+          "xv": 30.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.04183,
+          "shell": 3,
+          "slater": 3.1779756900000002,
+          "xv": 30.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.025796,
+          "shell": 3,
+          "slater": 3.6457555500000005,
+          "xv": 29.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.025512,
+          "shell": 3,
+          "slater": 3.89149431,
+          "xv": 29.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.023345,
+          "shell": 3,
+          "slater": 4.36046901,
+          "xv": 28.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.022734,
+          "shell": 3,
+          "slater": 4.808932290000001,
+          "xv": 28.0
+        }
+      ],
+      "name": "HF/def2-TZVP",
+      "parameters": {
+        "alpha": 1.0216,
+        "beta": 1.2833,
+        "damping": false,
+        "damping_exponent": 0.0,
+        "damping_scale": 0.0,
+        "eta": 1.9914,
+        "eta_spec": 1.0,
+        "sigma": 0.3127
+      },
+      "profile": "hf/tz",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "HSE-3c": {
+      "basis": "def2-mSVP",
+      "cpp_symbol": "kHse3cGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.0,
+          "shell": 1,
+          "slater": 1.588536,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.0,
+          "shell": 1,
+          "slater": 2.180133282,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.10775,
+          "shell": 2,
+          "slater": 0.7836115709999999,
+          "xv": 7.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.02,
+          "shell": 2,
+          "slater": 1.2813528509999998,
+          "xv": 7.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.02685,
+          "shell": 2,
+          "slater": 1.765591575,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.02174,
+          "shell": 2,
+          "slater": 2.205086535,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.02725,
+          "shell": 2,
+          "slater": 2.630747994,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.03993,
+          "shell": 2,
+          "slater": 2.8379195639999995,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.03,
+          "shell": 2,
+          "slater": 3.2873428739999997,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.0,
+          "shell": 2,
+          "slater": 3.7220060370000003,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.15329,
+          "shell": 3,
+          "slater": 0.9811195469999999,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.1623,
+          "shell": 3,
+          "slater": 1.373024616,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.1027,
+          "shell": 3,
+          "slater": 1.774063767,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.07314,
+          "shell": 3,
+          "slater": 2.112554313,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.05622,
+          "shell": 3,
+          "slater": 2.423510235,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.06133,
+          "shell": 3,
+          "slater": 2.586864687,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.06504,
+          "shell": 3,
+          "slater": 2.8986148769999995,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.0,
+          "shell": 3,
+          "slater": 3.1967301330000004,
+          "xv": 9.0
+        }
+      ],
+      "name": "HSE-3c",
+      "parameters": {
+        "alpha": 0.28314,
+        "beta": 1.94527,
+        "damping": true,
+        "damping_exponent": 6.0,
+        "damping_scale": 4.0,
+        "eta": 1.32378,
+        "eta_spec": 1.0,
+        "sigma": 1.0
+      },
+      "profile": "hse3c",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "PBEh-3c": {
+      "basis": "def2-mSVP",
+      "cpp_symbol": "kPbeh3cGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.0,
+          "shell": 1,
+          "slater": 1.589904,
+          "xv": 1.5
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.0,
+          "shell": 1,
+          "slater": 2.182010748,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.10775,
+          "shell": 2,
+          "slater": 0.784286394,
+          "xv": 7.5
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.02,
+          "shell": 2,
+          "slater": 1.282456314,
+          "xv": 7.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.02685,
+          "shell": 2,
+          "slater": 1.7671120500000002,
+          "xv": 12.5
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.02174,
+          "shell": 2,
+          "slater": 2.20698549,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.02725,
+          "shell": 2,
+          "slater": 2.633013516,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.03993,
+          "shell": 2,
+          "slater": 2.8403634959999997,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.03,
+          "shell": 2,
+          "slater": 3.290173836,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.0,
+          "shell": 2,
+          "slater": 3.7252113180000004,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.15329,
+          "shell": 3,
+          "slater": 0.981964458,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.1623,
+          "shell": 3,
+          "slater": 1.374207024,
+          "xv": 12.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.1027,
+          "shell": 3,
+          "slater": 1.775591538,
+          "xv": 11.5
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.07314,
+          "shell": 3,
+          "slater": 2.1143735820000003,
+          "xv": 11.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.05622,
+          "shell": 3,
+          "slater": 2.4255972900000002,
+          "xv": 10.5
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.06133,
+          "shell": 3,
+          "slater": 2.5890924180000003,
+          "xv": 10.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.06504,
+          "shell": 3,
+          "slater": 2.901111078,
+          "xv": 9.5
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.0,
+          "shell": 3,
+          "slater": 3.1994830620000005,
+          "xv": 9.0
+        }
+      ],
+      "name": "PBEh-3c",
+      "parameters": {
+        "alpha": 0.27649,
+        "beta": 1.956,
+        "damping": true,
+        "damping_exponent": 6.0,
+        "damping_scale": 4.0,
+        "eta": 1.32492,
+        "eta_spec": 1.0,
+        "sigma": 1.0
+      },
+      "profile": "pbeh3c",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    },
+    "r2SCAN-3c": {
+      "basis": "def2-mTZVPP",
+      "cpp_symbol": "kR2scan3cGcp",
+      "elements": [
+        {
+          "atomic_number": 1,
+          "emiss": 0.027,
+          "shell": 1,
+          "slater": 1.5779999999999998,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 2,
+          "emiss": 0.0,
+          "shell": 1,
+          "slater": 2.1656735,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 3,
+          "emiss": 0.0,
+          "shell": 2,
+          "slater": 0.77841425,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 4,
+          "emiss": 0.0,
+          "shell": 2,
+          "slater": 1.27285425,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 5,
+          "emiss": 0.2,
+          "shell": 2,
+          "slater": 1.7538812499999998,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 6,
+          "emiss": 0.02,
+          "shell": 2,
+          "slater": 2.19046125,
+          "xv": 3.0
+        },
+        {
+          "atomic_number": 7,
+          "emiss": 0.18,
+          "shell": 2,
+          "slater": 2.6132995,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 8,
+          "emiss": 0.08,
+          "shell": 2,
+          "slater": 2.8190969999999993,
+          "xv": 0.5
+        },
+        {
+          "atomic_number": 9,
+          "emiss": 0.07,
+          "shell": 2,
+          "slater": 3.2655394999999996,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 10,
+          "emiss": 0.065,
+          "shell": 2,
+          "slater": 3.69731975,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 11,
+          "emiss": 0.0,
+          "shell": 3,
+          "slater": 1.1208040874999998,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 12,
+          "emiss": 0.0,
+          "shell": 3,
+          "slater": 1.5685056999999996,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 13,
+          "emiss": 0.0,
+          "shell": 3,
+          "slater": 2.0266418374999997,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 14,
+          "emiss": 0.2,
+          "shell": 3,
+          "slater": 2.4133241625,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 15,
+          "emiss": 0.6,
+          "shell": 3,
+          "slater": 2.7685516874999996,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 16,
+          "emiss": 0.6,
+          "shell": 3,
+          "slater": 2.9551633374999997,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 17,
+          "emiss": 0.6,
+          "shell": 3,
+          "slater": 3.3112982124999992,
+          "xv": 1.0
+        },
+        {
+          "atomic_number": 18,
+          "emiss": 0.3,
+          "shell": 3,
+          "slater": 3.6518569125000004,
+          "xv": 1.0
+        }
+      ],
+      "name": "r2SCAN-3c",
+      "parameters": {
+        "alpha": 0.941,
+        "beta": 1.4636,
+        "damping": true,
+        "damping_exponent": 6.0,
+        "damping_scale": 4.0,
+        "eta": 1.315,
+        "eta_spec": 1.15,
+        "sigma": 1.0
+      },
+      "profile": "r2scan3c",
+      "supported_atomic_numbers": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ]
+    }
+  },
+  "schema": "generativeqc.gcp-profiles",
+  "schema_version": 1,
+  "upstream": {
+    "files": {
+      "src/dftd3/data/vdwrad.f90": "3f08b5755bfd643d6dbb56fd544c117145473a4b27138978a25d0475af985575",
+      "src/dftd3/gcp.f90": "c1d69f640c9a7498618998a97b40a1629554ede31001ceab3060dc2f84c8be1e",
+      "src/dftd3/gcp/param.f90": "3edc7b569cff3cf47dffd06395de02b3d45aabb4d4be368debf87fbafd56fa4e"
+    },
+    "license": "LGPL-3.0-or-later",
+    "revision": "41d5a07b98ce15e97bec7a1815869725f6c7b0c2",
+    "source": "dftd3/simple-dftd3"
+  },
+  "vdw_pair_radii_angstrom": [
+    2.1823,
+    1.8547,
+    1.7347,
+    2.9086,
+    2.5732,
+    3.4956,
+    2.355,
+    2.5095,
+    2.9802,
+    3.0982,
+    2.5141,
+    2.3917,
+    2.9977,
+    2.9484,
+    3.216,
+    2.4492,
+    2.2527,
+    3.1933,
+    3.0214,
+    2.9531,
+    2.9103,
+    2.3667,
+    2.1328,
+    2.8784,
+    2.766,
+    2.7776,
+    2.7063,
+    2.6225,
+    2.1768,
+    2.0625,
+    2.6395,
+    2.6648,
+    2.6482,
+    2.5697,
+    2.4846,
+    2.4817,
+    2.0646,
+    1.9891,
+    2.5086,
+    2.6908,
+    2.6233,
+    2.477,
+    2.3885,
+    2.3511,
+    2.2996,
+    1.9892,
+    1.9251,
+    2.419,
+    2.5473,
+    2.4994,
+    2.4091,
+    2.3176,
+    2.2571,
+    2.1946,
+    2.1374,
+    2.9898,
+    2.6397,
+    3.6031,
+    3.1219,
+    3.762,
+    3.2485,
+    2.9357,
+    2.7093,
+    2.5781,
+    2.4839,
+    3.7082,
+    2.5129,
+    2.7321,
+    3.1052,
+    3.2962,
+    3.1331,
+    3.2,
+    2.9586,
+    3.0822,
+    2.8582,
+    2.712,
+    3.257,
+    3.4839,
+    2.8766,
+    2.7427,
+    3.2776,
+    3.2363,
+    3.5929,
+    3.2826,
+    3.0911,
+    2.9369,
+    2.903,
+    2.7789,
+    3.3921,
+    3.397,
+    4.0106,
+    2.8884,
+    2.6605,
+    3.7513,
+    3.1613,
+    3.3605,
+    3.3325,
+    3.0991,
+    2.9297,
+    2.8674,
+    2.7571,
+    3.8129,
+    3.3266,
+    3.7105,
+    3.7917,
+    2.8304,
+    2.5538,
+    3.3932,
+    3.1193,
+    3.1866,
+    3.1245,
+    3.0465,
+    2.8727,
+    2.7664,
+    2.6926,
+    3.4608,
+    3.2984,
+    3.5142,
+    3.5418,
+    3.5017,
+    2.619,
+    2.4797,
+    3.1331,
+    3.054,
+    3.0651,
+    2.9879,
+    2.9054,
+    2.8805,
+    2.733,
+    2.6331,
+    3.2096,
+    3.5668,
+    3.3684,
+    3.3686,
+    3.318,
+    3.3107,
+    2.4757,
+    2.4019,
+    2.9789,
+    3.1468,
+    2.9768,
+    2.8848,
+    2.7952,
+    2.7457,
+    2.6881,
+    2.5728,
+    3.0574,
+    3.3264,
+    3.3562,
+    3.2529,
+    3.1916,
+    3.1523,
+    3.1046,
+    2.3725,
+    2.3289,
+    2.876,
+    2.9804,
+    2.9093,
+    2.804,
+    2.7071,
+    2.6386,
+    2.572,
+    2.5139,
+    2.9517,
+    3.1606,
+    3.2085,
+    3.1692,
+    3.0982,
+    3.0352,
+    2.973,
+    2.9148
+  ]
+}

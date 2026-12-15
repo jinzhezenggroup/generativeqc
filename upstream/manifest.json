@@ -74,7 +74,7 @@
     },
     "dispersion-method-catalog": {
       "canonical_inputs": {
-        "tools/parameters/method_parameter_overrides.json": "c46f407d8219789e7a1e042f884af4e882c175c3ff691d6c73f5d3a5569e8363"
+        "tools/parameters/method_parameter_overrides.json": "e1ce10884c2f8954d79450be844982fcf8b22fcf5772eef125b06297ea327a79"
       },
       "generator": "tools/sync_dispersion_parameters.py",
       "generator_sha256": "32ef9970e22f64f677394e517eff6cb2d2cb8986112a724bd955d98195904753",
@@ -84,7 +84,7 @@
         "dftd4-parameters"
       ],
       "outputs": {
-        "python/generativeqc_compiler/method/method_parameters.json": "15f5c5a0d7a67845946f452b9e0104b1d60ea537b9bd6ed93a3a91625f93f2f6"
+        "python/generativeqc_compiler/method/method_parameters.json": "945484952f06913da781267629304efe90d410092aed5a188f3514e45814b5aa"
       }
     },
     "gfn1-geometry-python-data": {
@@ -183,16 +183,27 @@
       ],
       "outputs": {}
     },
+    "mctc-gcp-profiles": {
+      "generator": "tools/parameters/import_mctc_gcp_profiles.py",
+      "generator_sha256": "306c52c1a2e2c4e1c595272fc99b94eaa4f09238a9046101a173c466697fe0b5",
+      "input_identity_sha256": "78ae1b369893bf081b986bf4a0187611ec823fd046eb8594c71ba4f14779914c",
+      "inputs": [
+        "simple-dftd3-gcp"
+      ],
+      "outputs": {
+        "tools/parameters/gcp_profiles.json": "6d4c8f50ff1281300b5e862c05a11cf5e13ee28951159dda1187a541192e09a4"
+      }
+    },
     "method-parameter-python": {
       "canonical_inputs": {
-        "python/generativeqc_compiler/method/method_parameters.json": "15f5c5a0d7a67845946f452b9e0104b1d60ea537b9bd6ed93a3a91625f93f2f6"
+        "python/generativeqc_compiler/method/method_parameters.json": "945484952f06913da781267629304efe90d410092aed5a188f3514e45814b5aa"
       },
       "generator": "tools/generate_method_parameters.py",
       "generator_sha256": "892578890a8ddb1693273a363870a21e967eafeecc851cf33da71024ec78e2bd",
       "input_identity_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
       "inputs": [],
       "outputs": {
-        "python/generativeqc_compiler/method/_generated_parameters.py": "108665b9dc8737d9db697cdd958ece521241ac2b4a1fc57ab66af671c1bff85b"
+        "python/generativeqc_compiler/method/_generated_parameters.py": "13cb0a04edbe4abc137e36642b43cd68910f2051b3b034942141e78dcdaa6c18"
       }
     },
     "r2scan3c-gcp": {
@@ -3571,7 +3582,9 @@
     "simple-dftd3-gcp": {
       "consumers": [
         "tools/parameters/r2scan3c_gcp.json",
-        "tools/parameters/generate_gcp_r2scan3c.py"
+        "tools/parameters/generate_gcp_r2scan3c.py",
+        "tools/parameters/gcp_profiles.json",
+        "tools/parameters/import_mctc_gcp_profiles.py"
       ],
       "files": {
         "src/dftd3/data/vdwrad.f90": {

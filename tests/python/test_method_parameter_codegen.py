@@ -56,7 +56,23 @@ def test_generated_python_catalog_has_expected_profiles() -> None:
         "R2SCAN-D4(BJ-EEQ-ATM)",
         "r2SCAN-3c",
     } <= set(D4_PARAMETER_SETS)
-    assert set(GCP_PARAMETER_SETS) == {"r2SCAN-3c"}
+    assert len(GCP_PARAMETER_SETS) == 14
+    assert {
+        "r2SCAN-3c",
+        "PBEh-3c",
+        "HSE-3c",
+        "HF-3c",
+        "DFT/def2-SV(P)",
+        "DFT/def2-SVP",
+        "DFT/def2-TZVP",
+        "DFT/6-31G*",
+        "DFT/cc-pVDZ",
+        "DFT/aug-cc-pVDZ",
+        "HF/def2-SVP",
+        "HF/def2-TZVP",
+        "HF/6-31G*",
+        "HF/MINIS",
+    } == set(GCP_PARAMETER_SETS)
     assert D4_PARAMETER_SETS["r2SCAN-3c"]["charge_cn_cutoff"] == 25.0
     assert GCP_PARAMETER_SETS["r2SCAN-3c"]["supported_atomic_numbers"] == tuple(
         range(1, 19)
