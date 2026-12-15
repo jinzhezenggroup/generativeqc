@@ -23,7 +23,9 @@ from .resources import (
     checked_bytes,
 )
 
-COLLECTIVE_KINDS = frozenset(("all_reduce", "reduce_scatter", "all_gather"))
+COLLECTIVE_KINDS = frozenset(
+    ("all_reduce", "reduce_scatter", "all_gather", "all_to_all", "halo_exchange")
+)
 PLACEMENT_KINDS = frozenset(("replicated", "sharded"))
 _REDUCTION_KINDS = frozenset(("sum",))
 
@@ -129,41 +131,88 @@ class DeviceMesh:
 
 @dataclass(frozen=True)
 class BufferPlacement:
-    """Static local storage placement for one ProgramIR boundary buffer."""
+    """Static local storage placement for one ProgramIR boundary buffer.
+
+    Single-axis sharding uses ``(mesh_axis, tensor_axis)`` with
+    ``extra_shards=()`` for exact schema-v1 payload compatibility.  Multi-axis
+    2D/ND sharding supplies additional ``(mesh_axis, tensor_axis)`` pairs in
+    ``extra_shards`` with distinct mesh and tensor axes.
+    """
 
     buffer: str
     kind: str
     mesh_axis: str | None = None
     tensor_axis: int | None = None
+    extra_shards: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         _text(self.buffer, "placement buffer")
         if self.kind not in PLACEMENT_KINDS:
             raise ValueError("unknown buffer placement kind")
+        extra = tuple(tuple(pair) for pair in self.extra_shards)
         if self.kind == "replicated":
-            if self.mesh_axis is not None or self.tensor_axis is not None:
+            if self.mesh_axis is not None or self.tensor_axis is not None or extra:
                 raise ValueError("replicated placement cannot name shard axes")
+            object.__setattr__(self, "extra_shards", ())
             return
         _text(self.mesh_axis, "placement mesh axis")
         if type(self.tensor_axis) is not int or self.tensor_axis < 0:
             raise ValueError("sharded placement requires a nonnegative tensor axis")
+        seen_mesh = {self.mesh_axis}
+        seen_tensor = {self.tensor_axis}
+        normalized: list[tuple[str, int]] = []
+        for pair in extra:
+            if len(pair) != 2:
+                raise ValueError(
+                    "extra_shards entries must be (mesh_axis, tensor_axis)"
+                )
+            m_axis, t_axis = pair
+            _text(m_axis, "extra placement mesh axis")
+            if type(t_axis) is not int or t_axis < 0:
+                raise ValueError("extra placement tensor axis must be nonnegative int")
+            if m_axis in seen_mesh or t_axis in seen_tensor:
+                raise ValueError("duplicate mesh or tensor axis in multi-axis sharding")
+            seen_mesh.add(m_axis)
+            seen_tensor.add(t_axis)
+            normalized.append((m_axis, t_axis))
+        object.__setattr__(self, "extra_shards", tuple(normalized))
+
+    @property
+    def shard_axes(self) -> tuple[tuple[str, int], ...]:
+        """All ``(mesh_axis, tensor_axis)`` pairs for sharded buffers, or ``()``."""
+        if self.kind != "sharded":
+            return ()
+        assert self.mesh_axis is not None and self.tensor_axis is not None
+        return ((self.mesh_axis, self.tensor_axis), *self.extra_shards)
 
     def to_payload(self) -> dict[str, typing.Any]:
-        return {
+        payload: dict[str, typing.Any] = {
             "buffer": self.buffer,
             "kind": self.kind,
             "mesh_axis": self.mesh_axis,
             "tensor_axis": self.tensor_axis,
         }
+        if self.extra_shards:
+            payload["extra_shards"] = [[m, t] for m, t in self.extra_shards]
+        return payload
 
     @classmethod
     def from_payload(cls, payload: typing.Any) -> BufferPlacement:
-        _strict_keys(
-            payload,
-            ("buffer", "kind", "mesh_axis", "tensor_axis"),
-            "BufferPlacement",
+        base_keys = ("buffer", "kind", "mesh_axis", "tensor_axis")
+        if not isinstance(payload, dict) or not (
+            set(base_keys) <= set(payload) <= set(base_keys) | {"extra_shards"}
+        ):
+            raise ValueError("invalid BufferPlacement fields")
+        extra_raw = payload.get("extra_shards", ())
+        if not isinstance(extra_raw, (list, tuple)):
+            raise TypeError("extra_shards must be a sequence")
+        return cls(
+            buffer=payload["buffer"],
+            kind=payload["kind"],
+            mesh_axis=payload["mesh_axis"],
+            tensor_axis=payload["tensor_axis"],
+            extra_shards=tuple(tuple(row) for row in extra_raw),
         )
-        return cls(**payload)
 
 
 @dataclass(frozen=True)
@@ -269,13 +318,15 @@ class SpmdPlan:
         placement_by_buffer = {item.buffer: item for item in placements}
         for placement in placements:
             if placement.kind == "sharded":
-                self.mesh.axis_size(typing.cast("str", placement.mesh_axis))
                 buffer = declared[placement.buffer]
                 if buffer.layout is None or buffer.itemsize is None:
                     raise ValueError("sharded ProgramIR buffer requires dense layout")
-                axis = typing.cast("int", placement.tensor_axis)
-                if axis >= len(buffer.layout.shape):
-                    raise ValueError("sharded tensor axis is outside the buffer rank")
+                for m_axis, t_axis in placement.shard_axes:
+                    self.mesh.axis_size(m_axis)
+                    if t_axis >= len(buffer.layout.shape):
+                        raise ValueError(
+                            "sharded tensor axis is outside the buffer rank"
+                        )
         call_phase = {
             call.name: phase for phase, call in enumerate(self.program.calls, 1)
         }
@@ -304,11 +355,20 @@ class SpmdPlan:
             elif collective.kind == "reduce_scatter":
                 if (
                     placement.kind != "sharded"
-                    or placement.mesh_axis != collective.mesh_axis
-                    or placement.tensor_axis != collective.tensor_axis
+                    or (collective.mesh_axis, collective.tensor_axis)
+                    not in placement.shard_axes
                 ):
                     raise ValueError(
                         "reduce_scatter result placement must match its shard axes"
+                    )
+            elif collective.kind in ("all_to_all", "halo_exchange"):
+                if (
+                    placement.kind != "sharded"
+                    or (collective.mesh_axis, collective.tensor_axis)
+                    not in placement.shard_axes
+                ):
+                    raise ValueError(
+                        f"{collective.kind} requires sharded buffer placement matching its mesh and tensor axis"
                     )
             else:
                 if placement.kind != "replicated":
@@ -414,15 +474,14 @@ class SpmdPlan:
             return None
         shape = list(owner.layout.shape)
         if placement.kind == "sharded":
-            mesh_axis = typing.cast("str", placement.mesh_axis)
-            tensor_axis = typing.cast("int", placement.tensor_axis)
-            shard = self.mesh.axis_coordinate(rank, mesh_axis)
-            start, stop = partition_bounds(
-                shape[tensor_axis],
-                self.mesh.axis_size(mesh_axis),
-                shard,
-            )
-            shape[tensor_axis] = stop - start
+            for mesh_axis, tensor_axis in placement.shard_axes:
+                shard = self.mesh.axis_coordinate(rank, mesh_axis)
+                start, stop = partition_bounds(
+                    shape[tensor_axis],
+                    self.mesh.axis_size(mesh_axis),
+                    shard,
+                )
+                shape[tensor_axis] = stop - start
         return tuple(shape)
 
     def local_bytes(self, buffer: str, rank: int) -> int:
@@ -448,6 +507,9 @@ class SpmdPlan:
         axis = typing.cast("int", collective.tensor_axis)
         if collective.kind == "reduce_scatter":
             return owner.bytes, self.local_bytes(collective.buffer, rank)
+        if collective.kind in ("all_to_all", "halo_exchange"):
+            local = self.local_bytes(collective.buffer, rank)
+            return local, local
         assert owner.layout is not None and owner.itemsize is not None
         shape = list(owner.layout.shape)
         shard = self.mesh.axis_coordinate(rank, collective.mesh_axis)
