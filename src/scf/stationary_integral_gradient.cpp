@@ -642,23 +642,27 @@ CpuStationaryExactLrGradient cpu_stationary_exact_range_correction(
   const std::size_t pair_count = (basis.nao % 2 == 0)
                                      ? runtime::size_mul(basis.nao / 2, basis.nao + 1)
                                      : runtime::size_mul(basis.nao, (basis.nao + 1) / 2);
-  unsigned nthreads = runtime::web_threads::worker_count(pair_count);
-  const std::size_t per_worker_bytes =
-      runtime::size_add(runtime::size_mul(runtime::size_mul(coordinates, 2), sizeof(double)),
-                        runtime::size_add(runtime::size_mul(4 * quartet_page, sizeof(std::int64_t)),
-                                          runtime::size_mul(quartet_page, sizeof(double))));
-  const std::size_t base_bytes = runtime::size_mul(coordinates, sizeof(double));
-  std::size_t pair_table_bytes = 0;
-  const bool pairs_fit =
-      runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>), pair_table_bytes) &&
-      base_bytes <= maximum_numeric_bytes && pair_table_bytes <= maximum_numeric_bytes - base_bytes;
-  if (!pairs_fit) {
-    nthreads = 1U;
-  } else if (per_worker_bytes > 0) {
-    const std::size_t avail = maximum_numeric_bytes - base_bytes - pair_table_bytes;
-    nthreads = std::min<unsigned>(nthreads, static_cast<unsigned>(avail / per_worker_bytes));
-  }
+  // Keep worker count determined purely by problem shape (never clamped down by
+  // maximum_numeric_bytes) so floating-point accumulation order is identical
+  // across callers and transactional lease boundaries reject deterministically.
+  const unsigned nthreads = runtime::web_threads::worker_count(pair_count);
   if (nthreads > 1U) {
+    const std::size_t per_worker_bytes = runtime::size_add(
+        runtime::size_mul(runtime::size_mul(coordinates, 2), sizeof(double)),
+        runtime::size_add(runtime::size_mul(4 * quartet_page, sizeof(std::int64_t)),
+                          runtime::size_mul(quartet_page, sizeof(double))));
+    const std::size_t base_bytes = runtime::size_mul(coordinates, sizeof(double));
+    std::size_t pair_table_bytes = 0;
+    std::size_t workers_bytes = 0;
+    std::size_t threaded_needed = 0;
+    if (!runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>),
+                                   pair_table_bytes) ||
+        !runtime::checked_multiply(static_cast<std::size_t>(nthreads), per_worker_bytes,
+                                   workers_bytes) ||
+        !runtime::checked_add(base_bytes, pair_table_bytes, threaded_needed) ||
+        !runtime::checked_add(threaded_needed, workers_bytes, threaded_needed) ||
+        threaded_needed > maximum_numeric_bytes)
+      throw std::bad_alloc();
     ran_parallel = true;
     std::vector<std::array<std::size_t, 2>> ao_pairs;
     ao_pairs.reserve(pair_count);
@@ -674,7 +678,7 @@ CpuStationaryExactLrGradient cpu_stationary_exact_range_correction(
     for (auto& acc : accums) acc.sources.assign(coordinates, 0.0);
     const std::size_t threaded_capacity = runtime::size_add(
         runtime::size_add(runtime::vector_bytes(result.sources), runtime::vector_bytes(ao_pairs)),
-        runtime::size_mul(static_cast<std::size_t>(nthreads), per_worker_bytes));
+        workers_bytes);
     if (threaded_capacity > maximum_numeric_bytes) throw std::bad_alloc();
     result.numeric_capacity = threaded_capacity;
     runtime::sample_cpu_capacity(threaded_capacity);
