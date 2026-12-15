@@ -123,3 +123,30 @@ caller's current CUDA device. Continue to run CUDA sampling under a valid GPU
 allocation; detachment does not lease a GPU after the scheduler releases it.
 Result arrays follow the usual
 {ref}`result ownership contract <python-results-ownership>`.
+
+## Wavefunction post-analysis
+
+`generativeqc.wavefunction` (re-exported from `generativeqc`) builds directly on
+a detached `ElectronicDensity` without running a second SCF or depending on
+PySCF:
+
+- **Populations, bond orders and natural orbitals** (`analyze_populations`):
+  Mulliken and Lowdin charges and spin populations, closed-shell and open-shell
+  Mayer and Wiberg (Lowdin) bond-order matrices, Mayer total/bonded/free
+  valences, and overlap-orthonormal natural orbitals.
+- **Analytic real-space fields** (`evaluate_real_space_fields`, `evaluate_esp`,
+  `write_field_cube`): electron density, spin density, density gradient and
+  Laplacian, Hessian eigenvalues, reduced density gradient (RDG) and
+  `sign(lambda_2) * rho` for NCI analysis, kinetic energy density `tau`,
+  Becke–Edgecombe ELF, Schmider–Becke LOL, and exact analytic McMurchie–Davidson
+  molecular electrostatic potential (ESP) for all-electron s/p/d/f shells.
+- **Quantitative molecular ESP surface analysis** (`analyze_esp_surface`):
+  extracts a `rho = 0.001` e/Bohr³ isosurface mesh and evaluates vertex ESP,
+  surface area, extrema, Politzer GIPF variances and balance parameter, and the
+  molecular polarity index (MPI).
+- **Orbital composition, DOS and conceptual DFT** (`compute_dos`,
+  `analyze_fukui`, `evaluate_fukui_fields`): Mulliken/Lowdin/SCPA orbital
+  composition with Gaussian or Lorentzian TDOS/PDOS broadening, plus condensed
+  and real-space Fukui functions (`f+`, `f-`, `f0`, dual descriptor).
+- **Interoperability** (`write_molden`): exports spherical (`[5D]`/`[7F]`) or
+  Cartesian (`[6D]`/`[10F]`) `.molden` files for external visualization tools.
