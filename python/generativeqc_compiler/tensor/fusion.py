@@ -86,6 +86,18 @@ class FusedElementwiseGroup:
         """Number of standalone loops/kernels eliminated by fusing this group."""
         return len(self.absorbed)
 
+    @property
+    def is_full_reduce(self) -> bool:
+        """Return True when this group fuses an elementwise DAG into a scalar reduce."""
+        return self.root.op == "reduce"
+
+    @property
+    def has_nonscalar_broadcast(self) -> bool:
+        """Return True when any absorbed broadcast requires coordinate decoding."""
+        return any(
+            m.op == "broadcast" and bool(m.attrs.get("axes", ())) for m in self.members
+        )
+
 
 @dataclass(frozen=True)
 class ElementwiseFusionPlan:
@@ -144,7 +156,7 @@ def plan_elementwise_fusion(
     execution_nodes: Sequence[Node] | None = None,
     *,
     allowed_ops: Collection[str] = FUSIBLE_ELEMENTWISE_OPS,
-    max_depth: int = 8,
+    max_depth: int = 12,
     max_inputs: int = 12,
     storage_dtype: str = "float64",
 ) -> ElementwiseFusionPlan:
@@ -179,18 +191,74 @@ def plan_elementwise_fusion(
             and not node.spec.symmetries
         )
 
-    def _is_fusible_producer(src: Node, consumer: Node) -> bool:
+    def _is_full_reduce_root(node: Node) -> bool:
+        """Return True when ``node`` reduces all axes of a dense floating tensor to a scalar."""
+        if (
+            node.op != "reduce"
+            or node.spec.dtype != storage_dtype
+            or node.spec.symmetries
+        ):
+            return False
+        if node.spec.indices or len(node.inputs) != 1:
+            return False
+        src = node.inputs[0]
+        if (
+            not src.spec.indices
+            or src.spec.dtype != storage_dtype
+            or src.spec.symmetries
+        ):
+            return False
+        return set(node.attrs["axes"]) == set(range(len(src.spec.indices)))
+
+    def _is_fusible_producer(
+        src: Node, target_indices: tuple[Any, ...], target_dtype: str
+    ) -> bool:
         if src in outputs or src.op == "input" or uses[src] != 1:
             return False
-        if src.spec.dtype != consumer.spec.dtype:
+        if src.spec.dtype != target_dtype:
             return False
         if src.spec.symmetries:
             return False
         if _is_uniform_constant(src):
-            return src.spec.indices == consumer.spec.indices or not src.spec.indices
+            return src.spec.indices == target_indices or not src.spec.indices
+        if src.op == "broadcast":
+            return (
+                src.spec.indices == target_indices
+                and len(src.inputs) == 1
+                and src.inputs[0].spec.dtype == target_dtype
+                and not src.inputs[0].spec.symmetries
+            )
         if src.op not in allowed:
             return False
-        return src.spec.indices == consumer.spec.indices
+        return src.spec.indices == target_indices
+
+    def _producer_subgraph(
+        src: Node,
+    ) -> tuple[tuple[Node, ...], tuple[Node, ...], int, tuple[Node, ...]]:
+        """Return ``(members, external_inputs, depth, directly_absorbed_nodes)``."""
+        if _is_uniform_constant(src):
+            # Immediate literals add zero arithmetic depth or buffer pressure.
+            return ((src,), (), 0, (src,))
+        if src.op == "broadcast":
+            b_src = src.inputs[0]
+            # Absorb a single-consumer uniform constant feeding a broadcast directly
+            # into an immediate literal; keep non-constant inputs external so lower-rank
+            # upstream ops are never redundantly recomputed across broadcast axes.
+            # Broadcasts are pure index views and add zero arithmetic depth.
+            if (
+                b_src not in outputs
+                and uses[b_src] == 1
+                and _is_uniform_constant(b_src)
+                and not b_src.spec.symmetries
+            ):
+                return ((b_src, src), (), 0, (b_src, src))
+            return ((src,), (b_src,), 0, (src,))
+        return (
+            node_members.get(src, (src,)),
+            node_externals.get(src, ()),
+            node_depth.get(src, 1),
+            (src,),
+        )
 
     # Bottom-up (dependency-order) chain construction: track each node's
     # candidate fused members, external inputs, and DAG depth so we respect
@@ -201,55 +269,62 @@ def plan_elementwise_fusion(
     absorbed_by_consumer: dict[Node, set[Node]] = {}
 
     for node in nodes:
-        if not _is_fusible_root(node):
-            continue
-        candidate_absorbed: list[Node] = []
-        candidate_members: list[Node] = []
-        seen_members: set[Node] = set()
-        candidate_externals: list[Node] = []
-        seen_externals: set[Node] = set()
-        depth = 1
+        if _is_fusible_root(node):
+            target_indices = node.spec.indices
+            candidate_absorbed: list[Node] = []
+            candidate_members: list[Node] = []
+            seen_members: set[Node] = set()
+            candidate_externals: list[Node] = []
+            seen_externals: set[Node] = set()
+            depth = 1
 
-        # Evaluate each input in declaration order; absorb greedily while
-        # respecting both max_depth and max_inputs bounds.
-        for src in node.inputs:
-            if _is_fusible_producer(src, node):
-                if _is_uniform_constant(src):
-                    # Uniform constants add zero external buffer pointers.
-                    sub_members = (src,)
-                    sub_externals: tuple[Node, ...] = ()
-                    sub_depth = 1
-                else:
-                    sub_members = node_members.get(src, (src,))
-                    sub_externals = node_externals.get(src, ())
-                    sub_depth = node_depth.get(src, 1)
+            # Evaluate each input in declaration order; absorb greedily while
+            # respecting both max_depth and max_inputs bounds.
+            for src in node.inputs:
+                if _is_fusible_producer(src, target_indices, node.spec.dtype):
+                    sub_members, sub_externals, sub_depth, sub_direct = (
+                        _producer_subgraph(src)
+                    )
+                    merged_depth = max(depth, sub_depth + 1)
+                    new_exts = [e for e in sub_externals if e not in seen_externals]
+                    if (
+                        merged_depth <= max_depth
+                        and len(candidate_externals) + len(new_exts) <= max_inputs
+                    ):
+                        depth = merged_depth
+                        for m in sub_members:
+                            if m not in seen_members:
+                                seen_members.add(m)
+                                candidate_members.append(m)
+                        for e in new_exts:
+                            seen_externals.add(e)
+                            candidate_externals.append(e)
+                        candidate_absorbed.extend(sub_direct)
+                        continue
+                if src not in seen_externals:
+                    seen_externals.add(src)
+                    candidate_externals.append(src)
 
-                merged_depth = max(depth, sub_depth + 1)
-                new_exts = [e for e in sub_externals if e not in seen_externals]
-                if (
-                    merged_depth <= max_depth
-                    and len(candidate_externals) + len(new_exts) <= max_inputs
-                ):
-                    depth = merged_depth
-                    for m in sub_members:
-                        if m not in seen_members:
-                            seen_members.add(m)
-                            candidate_members.append(m)
-                    for e in new_exts:
-                        seen_externals.add(e)
-                        candidate_externals.append(e)
-                    candidate_absorbed.append(src)
-                    continue
-            if src not in seen_externals:
-                seen_externals.add(src)
-                candidate_externals.append(src)
-
-        candidate_members.append(node)
-        node_members[node] = tuple(candidate_members)
-        node_externals[node] = tuple(candidate_externals)
-        node_depth[node] = depth
-        if candidate_absorbed:
-            absorbed_by_consumer[node] = set(candidate_absorbed)
+            candidate_members.append(node)
+            node_members[node] = tuple(candidate_members)
+            node_externals[node] = tuple(candidate_externals)
+            node_depth[node] = depth
+            if candidate_absorbed:
+                absorbed_by_consumer[node] = set(candidate_absorbed)
+        elif _is_full_reduce_root(node):
+            # Fuse a single-consumer elementwise producer chain directly into a
+            # full-tensor scalar reduction to avoid materializing the O(N) tensor.
+            src = node.inputs[0]
+            if _is_fusible_producer(src, src.spec.indices, node.spec.dtype):
+                sub_members, sub_externals, sub_depth, sub_direct = _producer_subgraph(
+                    src
+                )
+                merged_depth = sub_depth + 1
+                if merged_depth <= max_depth and len(sub_externals) <= max_inputs:
+                    node_members[node] = (*sub_members, node)
+                    node_externals[node] = sub_externals
+                    node_depth[node] = merged_depth
+                    absorbed_by_consumer[node] = set(sub_direct)
 
     # Identify all nodes absorbed into their unique consumer.  Only maximal
     # (non-absorbed) consumers with >= 1 absorbed member become FusedElementwiseGroup roots.
