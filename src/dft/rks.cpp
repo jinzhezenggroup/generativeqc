@@ -692,11 +692,14 @@ ScfResult run_rks(
   runtime::df_progress::Scope trace("rks_scf");
   runtime::df_progress::number("basis_dimension", basis.nao);
   runtime::df_progress::number("grid_points", grid.point_count());
-  const Matrix orthogonalizer = cpu_symmetric_orthogonalizer(ints.overlap, n);
+  const Matrix orthogonalizer = n >= 16 ? cpu_symmetric_orthogonalizer(ints.overlap, n)
+                                        : reference::symmetric_orthogonalizer(ints.overlap, n);
   std::optional<EigenResult> initial_orbitals;
   Matrix density = prepare_initial_density(
       system, ints, orthogonalizer, occupied, initial_density, initial_orbitals,
-      initial_guess::InitialOrbitalRequest::ColdDensityOnly, cpu_preliminary_eigen);
+      initial_guess::InitialOrbitalRequest::ColdDensityOnly,
+      n >= 16 ? initial_guess::EigenOperation(cpu_preliminary_eigen)
+              : initial_guess::EigenOperation{});
   // Only a cold seed carries a core frame. Warm consumers solve their first
   // target Fock before reading orbitals; RKS packs its initial factor cold-only.
   EigenResult orbitals = std::move(initial_orbitals).value_or(EigenResult{});
@@ -855,6 +858,19 @@ ScfResult run_rks(
     result.xc_density_factor = factor;
     diagnostic.final_identity = identity;
   };
+  // Keep unqualified commutator_residual / generalized_eigen names inside
+  // RksLoopEvaluation below so the standalone closure probe compiles unchanged
+  // while production RKS routes n >= 16 through the dense/block-preserving CPU
+  // helpers and keeps small systems (n < 16) bit-identical to the reference path.
+  const auto commutator_residual = [&](const Matrix& fock, const Matrix& current,
+                                       const Matrix& overlap, std::size_t order) {
+    return order >= 16 ? cpu_commutator_residual(fock, current, overlap, order)
+                       : reference::commutator_residual(fock, current, overlap, order);
+  };
+  const auto generalized_eigen = [&](const Matrix& fock, const Matrix& x, std::size_t order) {
+    return order >= 16 ? cpu_preliminary_eigen(fock, &ints.overlap, &x, order)
+                       : reference::generalized_eigen(fock, x, order);
+  };
   struct RksLoopEvaluation {
     std::shared_ptr<const OccupiedDensityFactor> current_factor;
     DensityFactorIdentity current_identity{};
@@ -889,7 +905,7 @@ ScfResult run_rks(
           ++result.fock_builds;
           const auto physical = evaluate_current(current_density, proposal_capacity, strict_full);
           const Matrix residual =
-              cpu_commutator_residual(physical.fock, current_density, ints.overlap, n);
+              commutator_residual(physical.fock, current_density, ints.overlap, n);
           Matrix effective_fock;
           if (previous_proposal) {
             // Only diagonalization sees the proposal. Energy and the physical
@@ -903,7 +919,7 @@ ScfResult run_rks(
           } else {
             effective_fock = diis.update(physical.fock, residual);
           }
-          orbitals = cpu_preliminary_eigen(effective_fock, &ints.overlap, &orthogonalizer, n);
+          orbitals = generalized_eigen(effective_fock, orthogonalizer, n);
           const auto iteration_bytes = runtime::add_capacity(
               runtime::vector_capacities(physical.fock, residual, effective_fock),
               proposal_capacity);
@@ -1001,7 +1017,7 @@ ScfResult run_rks(
       ++result.fock_builds;
       ++ks.incremental_xc.final_audits;
       auto audit = evaluate_current(density, 0, true);
-      const auto audit_residual = cpu_commutator_residual(audit.fock, density, ints.overlap, n);
+      const auto audit_residual = commutator_residual(audit.fock, density, ints.overlap, n);
       const double physical_residual = residual_rms(audit_residual);
       const double energy_change = std::abs(audit.energy - result.energy);
       const bool audit_passed =
@@ -1023,7 +1039,7 @@ ScfResult run_rks(
       if (audit_passed) {
         result.converged = true;
         orbital_preview::record(system, {occupied}, [&] {
-          return std::array{cpu_preliminary_eigen(audit.fock, &ints.overlap, &orthogonalizer, n)};
+          return std::array{generalized_eigen(audit.fock, orthogonalizer, n)};
         });
         if (options.retain_ks_state) result.ks_physical_fock = std::move(audit.fock);
         break;
@@ -1058,13 +1074,13 @@ ScfResult run_rks(
     {
       ++result.fock_builds;
       auto final = evaluate_current(density, 0, true);
-      orbitals = cpu_preliminary_eigen(final.fock, &ints.overlap, &orthogonalizer, n);
+      orbitals = generalized_eigen(final.fock, orthogonalizer, n);
       Matrix projected = next_density_from_orbitals(density, runtime::vector_bytes(final.fock));
       result.density_rms = density_rms(projected, density);
       density = std::move(projected);
       ++result.fock_builds;
       final = evaluate_current(density, runtime::vector_bytes(final.fock), true);
-      const auto final_residual = cpu_commutator_residual(final.fock, density, ints.overlap, n);
+      const auto final_residual = commutator_residual(final.fock, density, ints.overlap, n);
       diagnostic.physical_residual = residual_rms(final_residual);
       ks.physical_residual = diagnostic.physical_residual;
       result.physical_residual_rms = ks.physical_residual;
@@ -1082,7 +1098,7 @@ ScfResult run_rks(
         // Export diagonalizes this last F[D], not the pre-rebuild operator.
         // Certify its projector now so a rejected closure can spend the
         // unused SCF budget instead of publishing an unexportable state.
-        orbitals = cpu_preliminary_eigen(final.fock, &ints.overlap, &orthogonalizer, n);
+        orbitals = generalized_eigen(final.fock, orthogonalizer, n);
         projected = density_from_orbitals(orbitals.vectors, n, occupied, 2.0);
         const double canonical_change = density_rms(projected, density);
         const double canonical_tolerance = options.certify_ks_export
@@ -1091,6 +1107,35 @@ ScfResult run_rks(
         double maximum_change = 0.0;
         for (std::size_t index = 0; index < density.size(); ++index)
           maximum_change = std::max(maximum_change, std::abs(projected[index] - density[index]));
+        if (ints.overlap.size() == n * n && orthogonalizer.size() == n * n) {
+          // Final-state export enforces canonical density error in the
+          // S^{1/2}-orthonormal metric (S^{1/2} = S * X). Certify that exact
+          // metric here so an overlap with lambda_max > 1 cannot pass AO max-abs
+          // yet fail downstream stationary export.
+          Matrix root(n * n, 0.0), delta(n * n, 0.0), tmp(n * n, 0.0);
+          for (std::size_t index = 0; index < density.size(); ++index)
+            delta[index] = projected[index] - density[index];
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t k = 0; k < n; ++k) {
+              const double sik = ints.overlap[i * n + k];
+              if (sik == 0.0) continue;
+              for (std::size_t j = 0; j < n; ++j)
+                root[i * n + j] += sik * orthogonalizer[k * n + j];
+            }
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t k = 0; k < n; ++k) {
+              const double rik = root[i * n + k];
+              if (rik == 0.0) continue;
+              for (std::size_t j = 0; j < n; ++j) tmp[i * n + j] += rik * delta[k * n + j];
+            }
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+              double sum = 0.0;
+              for (std::size_t k = 0; k < n; ++k) sum += tmp[i * n + k] * root[j * n + k];
+              maximum_change = std::isfinite(sum) ? std::max(maximum_change, std::abs(sum))
+                                                  : std::numeric_limits<double>::infinity();
+            }
+        }
         result.density_rms = std::max(result.density_rms, canonical_change);
         ks.density_change = result.density_rms;
         result.converged =
@@ -1102,8 +1147,7 @@ ScfResult run_rks(
       result.energy = final.energy;
       if (result.converged) {
         orbital_preview::record(system, {occupied}, [&] {
-          if (!evaluate_xc.program)
-            orbitals = cpu_preliminary_eigen(final.fock, &ints.overlap, &orthogonalizer, n);
+          if (!evaluate_xc.program) orbitals = generalized_eigen(final.fock, orthogonalizer, n);
           return std::array{std::move(orbitals)};
         });
       }

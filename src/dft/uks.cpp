@@ -204,15 +204,21 @@ SpinEvaluation evaluate(PrimaryPlan& plan, const PreparedFockPlan* long_range_co
  * energies and commutators always use the unshifted physical operator. */
 EigenResult stabilized_uks_orbitals(Matrix fock, const Matrix& density, const Matrix& overlap,
                                     const Matrix& orthogonalizer, std::size_t n) {
-  const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
-                                   tensor::CpuLinalgThreadOwnership::task_parallel, 1};
-  Matrix tmp(n * n);
   Matrix occupied(n * n);
-  tensor::cpu_gemm('N', 'N', n, n, n, overlap.data(), density.data(), tmp.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), overlap.data(), occupied.data(), 1.0, 0.0, plan);
+  if (n >= 16) {
+    const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
+                                     tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+    Matrix tmp(n * n);
+    tensor::cpu_gemm('N', 'N', n, n, n, overlap.data(), density.data(), tmp.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), overlap.data(), occupied.data(), 1.0, 0.0,
+                     plan);
+  } else {
+    occupied = multiply(multiply(overlap, density, n), overlap, n);
+  }
   constexpr double shift = 0.1;  // Hartree; numerical occupation stabilization.
   for (std::size_t i = 0; i < fock.size(); ++i) fock[i] += shift * (overlap[i] - occupied[i]);
-  return solver::cpu_preliminary_eigen(fock, &overlap, &orthogonalizer, n);
+  return n >= 16 ? solver::cpu_preliminary_eigen(fock, &overlap, &orthogonalizer, n)
+                 : generalized_eigen(fock, orthogonalizer, n);
 }
 
 }  // namespace
@@ -288,11 +294,22 @@ ScfResult run_uks_impl(
   const auto [na, nb] = initial_guess::spin_occupations(system);
   if (na > n || nb > n || system.electron_count <= 0)
     throw std::invalid_argument("UKS occupations exceed the orbital space");
-  const Matrix x = solver::cpu_symmetric_orthogonalizer(ints.overlap, n);
+  const Matrix x = n >= 16 ? solver::cpu_symmetric_orthogonalizer(ints.overlap, n)
+                           : symmetric_orthogonalizer(ints.overlap, n);
   std::optional<EigenResult> initial_alpha, initial_beta;
   auto [alpha, beta] = initial_guess::prepare_initial_uhf_density(
       ints, x, na, nb, initial_density, initial_alpha, initial_beta,
-      initial_guess::InitialOrbitalRequest::ColdDensityOnly, solver::cpu_preliminary_eigen);
+      initial_guess::InitialOrbitalRequest::ColdDensityOnly,
+      n >= 16 ? initial_guess::EigenOperation(solver::cpu_preliminary_eigen)
+              : initial_guess::EigenOperation{});
+  const auto solve_eigen = [&](const Matrix& fock) {
+    return n >= 16 ? solver::cpu_preliminary_eigen(fock, &ints.overlap, &x, n)
+                   : generalized_eigen(fock, x, n);
+  };
+  const auto compute_residual = [&](const Matrix& fock, const Matrix& density) {
+    return n >= 16 ? solver::cpu_commutator_residual(fock, density, ints.overlap, n)
+                   : commutator_residual(fock, density, ints.overlap, n);
+  };
   // Warm seeds omit the unused core solve; each spin obtains its first frame
   // from the physical target Fock before the proposal consumes its orbitals.
   EigenResult ca = std::move(initial_alpha).value_or(EigenResult{});
@@ -316,7 +333,7 @@ ScfResult run_uks_impl(
   bool stabilize_occupations = false;
   solver::OpenShellRootFollowing root_following;
   const auto root_orbitals = [&](const Matrix& fock, const Matrix& density, std::size_t occupied) {
-    auto frame = solver::cpu_preliminary_eigen(fock, &ints.overlap, &x, n);
+    auto frame = solve_eigen(fock);
     return root_following.active()
                ? solver::follow_occupied_root(std::move(frame), density, ints.overlap, occupied)
                : std::move(frame);
@@ -362,10 +379,8 @@ ScfResult run_uks_impl(
                        evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
           ++result.fock_builds;
           diagnostic.coulomb_exchange_work.add(physical.coulomb_exchange_work);
-          Matrix ra =
-              solver::cpu_commutator_residual(physical.fock.alpha, state.alpha, ints.overlap, n);
-          Matrix rb =
-              solver::cpu_commutator_residual(physical.fock.beta, state.beta, ints.overlap, n);
+          Matrix ra = compute_residual(physical.fock.alpha, state.alpha);
+          Matrix rb = compute_residual(physical.fock.beta, state.beta);
           const double residual_a = residual_rms(ra), residual_b = residual_rms(rb);
           auto effective =
               split_spin_matrices(diis.update(concatenate(physical.fock.alpha, physical.fock.beta),
@@ -563,8 +578,8 @@ ScfResult run_uks_impl(
                            evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
       ++result.fock_builds;
       diagnostic.coulomb_exchange_work.add(next.coulomb_exchange_work);
-      Matrix ra = solver::cpu_commutator_residual(next.fock.alpha, projected_a, ints.overlap, n);
-      Matrix rb = solver::cpu_commutator_residual(next.fock.beta, projected_b, ints.overlap, n);
+      Matrix ra = compute_residual(next.fock.alpha, projected_a);
+      Matrix rb = compute_residual(next.fock.beta, projected_b);
       runtime::sample_cpu_capacity(runtime::add_capacity(
           runtime::add_capacity(
               runtime::add_capacity(
@@ -581,8 +596,8 @@ ScfResult run_uks_impl(
       if (ordinary_primary && (evaluate_xc.program || options.certify_ks_export) &&
           std::max(residual_rms(ra), residual_rms(rb)) > diagnostic.physical_residual) {
         next = std::move(final);
-        ra = solver::cpu_commutator_residual(next.fock.alpha, alpha, ints.overlap, n);
-        rb = solver::cpu_commutator_residual(next.fock.beta, beta, ints.overlap, n);
+        ra = compute_residual(next.fock.alpha, alpha);
+        rb = compute_residual(next.fock.beta, beta);
       } else {
         alpha = std::move(projected_a);
         beta = std::move(projected_b);
@@ -623,6 +638,28 @@ ScfResult run_uks_impl(
             maximum_change = std::max(maximum_change, std::abs(projected_a[index] - alpha[index]));
             maximum_change = std::max(maximum_change, std::abs(projected_b[index] - beta[index]));
           }
+          if (n >= 16) {
+            Matrix root(n * n, 0.0);
+            const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
+                                             tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+            tensor::cpu_gemm('N', 'N', n, n, n, ints.overlap.data(), x.data(), root.data(), 1.0,
+                             0.0, plan);
+            auto orthonormal_max = [&](const Matrix& a, const Matrix& b) {
+              Matrix delta(n * n), tmp(n * n), out(n * n);
+              for (std::size_t i = 0; i < delta.size(); ++i) delta[i] = a[i] - b[i];
+              tensor::cpu_gemm('N', 'N', n, n, n, root.data(), delta.data(), tmp.data(), 1.0, 0.0,
+                               plan);
+              tensor::cpu_gemm('N', 'T', n, n, n, tmp.data(), root.data(), out.data(), 1.0, 0.0,
+                               plan);
+              double worst = 0.0;
+              for (double value : out)
+                worst = std::isfinite(value) ? std::max(worst, std::abs(value))
+                                             : std::numeric_limits<double>::infinity();
+              return worst;
+            };
+            maximum_change = std::max(maximum_change, orthonormal_max(projected_a, alpha));
+            maximum_change = std::max(maximum_change, orthonormal_max(projected_b, beta));
+          }
           diagnostic.density_change = std::max(density_change, std::max(canonical_a, canonical_b));
           result.density_rms =
               std::max(result.density_rms, std::hypot(canonical_a, canonical_b) / std::sqrt(2.0));
@@ -642,8 +679,8 @@ ScfResult run_uks_impl(
     if (result.converged) {
       orbital_preview::record(system, {na, nb}, [&] {
         if (!evaluate_xc.program) {
-          ca = solver::cpu_preliminary_eigen(final.fock.alpha, &ints.overlap, &x, n);
-          cb = solver::cpu_preliminary_eigen(final.fock.beta, &ints.overlap, &x, n);
+          ca = solve_eigen(final.fock.alpha);
+          cb = solve_eigen(final.fock.beta);
         }
         return std::array{std::move(ca), std::move(cb)};
       });

@@ -134,12 +134,66 @@ void dense_scf_helpers() {
     require(std::abs(res[i] - (fps[i] - spf[i])) < 1e-12,
             "cpu_commutator_residual disagrees with oracle");
 }
+void block_diagonal_symmetry_preservation() {
+  // Verify that block-diagonal symmetric matrices of order >= 16 with exact
+  // degenerate sectors (e.g. axial pi_x / pi_y) never mix across zero-coupled
+  // blocks under dense LAPACK/Eigen providers.
+  constexpr std::size_t n = 20;
+  // Blocks: [0..10] (size 11), [11..14] (size 4), [15..18] (size 4), [19] (size 1).
+  // Blocks [11..14] and [15..18] are identical (degenerate pi_x / pi_y pair).
+  Matrix s(n * n, 0.0), f(n * n, 0.0);
+  auto fill_block = [&](std::size_t offset, std::size_t size, double shift) {
+    for (std::size_t i = 0; i < size; ++i) {
+      s[(offset + i) * n + (offset + i)] = 1.0 + 0.04 * static_cast<double>(i);
+      f[(offset + i) * n + (offset + i)] = shift + 0.3 * static_cast<double>(i);
+      for (std::size_t j = i + 1; j < size; ++j) {
+        const double sv = 0.03 / static_cast<double>(1 + (j - i));
+        const double fv = 0.12 * std::cos(0.4 * static_cast<double>(i + j + 1));
+        s[(offset + i) * n + (offset + j)] = s[(offset + j) * n + (offset + i)] = sv;
+        f[(offset + i) * n + (offset + j)] = f[(offset + j) * n + (offset + i)] = fv;
+      }
+    }
+  };
+  fill_block(0, 11, -1.5);
+  fill_block(11, 4, -0.4);
+  fill_block(15, 4, -0.4);
+  fill_block(19, 1, 0.7);
+  auto sector = [](std::size_t idx) -> int {
+    if (idx < 11) return 0;
+    if (idx < 15) return 1;
+    if (idx < 19) return 2;
+    return 3;
+  };
+  const auto x = scf::solver::cpu_symmetric_orthogonalizer(s, n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j)
+      if (sector(i) != sector(j))
+        require(x[i * n + j] == 0.0, "block-diagonal orthogonalizer leaked across sectors");
+
+  for (const auto& frame : {scf::solver::cpu_target_eigen(f, &s, &x, n),
+                            scf::solver::cpu_preliminary_eigen(f, &s, &x, n)}) {
+    for (std::size_t col = 0; col < n; ++col) {
+      int active_sector = -1;
+      for (std::size_t row = 0; row < n; ++row) {
+        if (std::abs(frame.vectors[row * n + col]) > 0.0) {
+          if (active_sector < 0)
+            active_sector = sector(row);
+          else
+            require(active_sector == sector(row),
+                    "degenerate block-diagonal eigenvector mixed across decoupled sectors");
+        }
+      }
+      require(active_sector >= 0, "eigenvector column is identically zero");
+    }
+  }
+}
 }  // namespace
 int main() {
   try {
     analytic_frames();
     strict_scalar_cap();
     dense_scf_helpers();
+    block_diagonal_symmetry_preservation();
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
