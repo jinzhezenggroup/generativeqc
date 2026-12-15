@@ -104,12 +104,65 @@ export function serializeRemoteJob(job) {
   return payload;
 }
 
-/** Execute a single-point, geometry optimization, and optional vibrational analysis
- * on the configured native server, returning the exact worker.mjs result shape. */
+/** Execute a single-point, geometry optimization (with optional two-stage
+ * GFN2-xTB pre-optimization), and optional vibrational analysis on the
+ * configured native server, returning the exact worker.mjs result shape. */
 export async function executeRemoteJob(baseUrl, job, options = {}) {
   const started = performance.now();
-  const payload = serializeRemoteJob(job);
-  const endpoint = job.optimize ? "/optimize" : "/run";
+  const {onProgress} = options;
+  let effectiveJob = job;
+  let xtbPreOptMeta;
+  const methodLower = String(job.method ?? "").toLowerCase();
+  const shouldPreOpt = Boolean(
+    job.optimize &&
+    job.xtbPreOptimize &&
+    methodLower !== "gfn2-xtb" &&
+    methodLower !== "gfn1-xtb",
+  );
+  if (shouldPreOpt) {
+    onProgress?.({phase: "xtb-preopt", count: 0});
+    try {
+      const preOptRes = await requestJson(baseUrl, "/optimize", {
+        ...options,
+        method: "POST",
+        body: {
+          numbers: Array.from(job.numbers ?? []),
+          coordinates: Array.from(job.coordinates ?? []),
+          charge: job.charge,
+          multiplicity: job.multiplicity,
+          method: "gfn2-xtb",
+          basis: "",
+          withForces: false,
+          optimize: true,
+          solverOptions: {maxOptSteps: 30, optForceTolerance: 1e-3},
+        },
+      });
+      if (
+        Array.isArray(preOptRes?.coordinates) &&
+        preOptRes.coordinates.length === (job.coordinates?.length ?? 0) &&
+        preOptRes.coordinates.every(Number.isFinite)
+      ) {
+        effectiveJob = {...job, coordinates: preOptRes.coordinates};
+        xtbPreOptMeta = {
+          status: "completed",
+          steps: preOptRes.iterations ?? 0,
+          energy: preOptRes.energy,
+          maxForce: preOptRes.residual,
+          seconds: preOptRes.backendSeconds ?? preOptRes.wasmSeconds ?? 0,
+        };
+      } else {
+        xtbPreOptMeta = {status: "skipped", reason: "GFN2-xTB returned incomplete coordinates."};
+        onProgress?.({phase: "xtb-preopt-fallback", count: 0, detail: xtbPreOptMeta.reason});
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      xtbPreOptMeta = {status: "skipped", reason: error?.message || String(error)};
+      onProgress?.({phase: "xtb-preopt-fallback", count: 0, detail: xtbPreOptMeta.reason});
+    }
+    onProgress?.({phase: "stage2-opt", count: 0});
+  }
+  const payload = serializeRemoteJob(effectiveJob);
+  const endpoint = effectiveJob.optimize ? "/optimize" : "/run";
   const result = await requestJson(baseUrl, endpoint, {
     ...options,
     method: "POST",
@@ -118,12 +171,12 @@ export async function executeRemoteJob(baseUrl, job, options = {}) {
   if (!result || typeof result.energy !== "number" || !Array.isArray(result.coordinates)) {
     throw new Error("原生服务器返回的计算结果不完整。");
   }
-  if (job.vibrationTemperature !== undefined) {
+  if (effectiveJob.vibrationTemperature !== undefined) {
     try {
       const vibPayload = {
         ...payload,
         coordinates: result.coordinates,
-        temperature: job.vibrationTemperature,
+        temperature: effectiveJob.vibrationTemperature,
       };
       result.vibrations = await requestJson(baseUrl, "/vibrations", {
         ...options,
@@ -136,16 +189,19 @@ export async function executeRemoteJob(baseUrl, job, options = {}) {
     }
   }
   const wallSeconds = (performance.now() - started) / 1000;
-  const serverSeconds = typeof result.backendSeconds === "number"
+  const stage2Seconds = typeof result.backendSeconds === "number"
     ? result.backendSeconds
     : typeof result.wasmSeconds === "number"
       ? result.wasmSeconds
       : wallSeconds;
+  const totalServerSeconds = stage2Seconds + (xtbPreOptMeta?.status === "completed" ? (xtbPreOptMeta.seconds || 0) : 0);
+  const diagnostics = {...(result.diagnostics ?? {electronicIterations: result.iterations ?? 0})};
+  if (xtbPreOptMeta) diagnostics.xtbPreOpt = xtbPreOptMeta;
   return {
     ...result,
-    diagnostics: result.diagnostics ?? {electronicIterations: result.iterations ?? 0},
-    backendSeconds: serverSeconds,
-    wasmSeconds: serverSeconds,
+    diagnostics,
+    backendSeconds: totalServerSeconds,
+    wasmSeconds: totalServerSeconds,
     remoteBackend: true,
   };
 }

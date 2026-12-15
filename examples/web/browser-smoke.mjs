@@ -616,6 +616,22 @@ try {
   await page.locator("#retry-basis").click();
   await page.waitForFunction(() => document.querySelector("#retry-basis").hidden && !document.querySelector("#run").disabled);
   await page.unroute("**/basis-data/6-31g-dp.json");
+  // Transparent accuracy presets update underlying controls and revert to Custom on manual edit.
+  await page.locator('[data-preset="water"]').click();
+  await page.locator('[data-accuracy-preset="low"]').click();
+  assert.equal(await page.locator('[data-accuracy-preset="low"]').getAttribute("aria-checked"), "true");
+  assert.equal(await page.locator("#method").inputValue(), "gfn2-xtb");
+  assert.equal(await page.locator("#use-xtb-preopt").isChecked(), false);
+  await page.locator('[data-accuracy-preset="medium"]').click();
+  assert.equal(await page.locator("#method").inputValue(), "r2scan-3c");
+  assert.equal(await page.locator("#use-xtb-preopt").isChecked(), true);
+  assert.equal(await page.locator("#use-scf-df").isChecked(), true);
+  assert.equal(await page.locator("#accuracy-preset-summary").isVisible(), true);
+  await page.locator("#dft-options summary").click();
+  await page.locator("#grid").fill("4");
+  await page.locator("#grid").dispatchEvent("change");
+  assert.equal(await page.locator('[data-accuracy-preset="custom"]').getAttribute("aria-checked"), "true");
+  await page.locator("#dft-options summary").click();
   await page.setViewportSize({width: 390, height: 844});
   await assertToolbarIconsAndSizes("mobile");
   const mobileLayout = await page.evaluate(() => {
