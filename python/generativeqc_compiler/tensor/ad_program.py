@@ -52,6 +52,7 @@ from .ir import (
     einsum,
     exp,
     gather,
+    grouped_einsum,
     indexed_gather,
     input_tensor,
     log,
@@ -67,6 +68,8 @@ from .ir import (
     runtime_indexed_max,
     runtime_indexed_scatter_add,
     runtime_indexed_select,
+    runtime_segment_broadcast,
+    runtime_segment_sum,
     scaled_bilinear,
     scatter_add,
     segment_sum,
@@ -285,6 +288,21 @@ def _transcendental_partial(node: Node, weight: Node) -> Node:
     return add(guard, partial)
 
 
+def _grouped_einsum_equation(
+    labels: tuple[tuple[int, ...], tuple[int, ...]],
+    output: tuple[int, ...],
+) -> str:
+    """Reconstruct a canonical alphabetic equation string from grouped_einsum attrs."""
+    all_labels = sorted({lbl for row in labels for lbl in row} | set(output))
+    if len(all_labels) > len(ALPHABET):
+        raise ValueError("grouped_einsum exceeds available alphabetic label budget")
+    chars = {lbl: ALPHABET[i] for i, lbl in enumerate(all_labels)}
+    lhs_str = "".join(chars[lbl] for lbl in labels[0])
+    rhs_str = "".join(chars[lbl] for lbl in labels[1])
+    out_str = "".join(chars[lbl] for lbl in output)
+    return f"{lhs_str},{rhs_str}->{out_str}"
+
+
 def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
     """Generate one forward tangent expression, or None for exact zero."""
     if node.op == "add":
@@ -387,6 +405,33 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
             axis,
             node.spec.indices[axis],
         )
+    if node.op == "grouped_einsum":
+        lhs, rhs, offsets = node.inputs
+        eq = _grouped_einsum_equation(node.attrs["labels"], node.attrs["output"])
+        return _combine(
+            [
+                None
+                if operand_tangents[0] is None
+                else grouped_einsum(
+                    eq,
+                    operand_tangents[0],
+                    rhs,
+                    offsets,
+                    node.spec.indices[0],
+                    coefficient=Fraction(*node.attrs["coefficient"]),
+                ),
+                None
+                if operand_tangents[1] is None
+                else grouped_einsum(
+                    eq,
+                    lhs,
+                    operand_tangents[1],
+                    offsets,
+                    node.spec.indices[0],
+                    coefficient=Fraction(*node.attrs["coefficient"]),
+                ),
+            ]
+        )
     tangent = operand_tangents[0]
     if tangent is None:
         return None
@@ -416,6 +461,16 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
         axis = node.attrs["axis"]
         return segment_sum(
             tangent, axis, node.attrs["offsets"], node.spec.indices[axis]
+        )
+    if node.op == "runtime_segment_sum":
+        axis = node.attrs["axis"]
+        return runtime_segment_sum(
+            tangent, node.inputs[1], axis, node.spec.indices[axis]
+        )
+    if node.op == "runtime_segment_broadcast":
+        axis = node.attrs["axis"]
+        return runtime_segment_broadcast(
+            tangent, node.inputs[1], axis, node.spec.indices[axis]
         )
     if node.op == "runtime_indexed_select":
         return runtime_indexed_select(
@@ -684,6 +739,61 @@ def _vjp_graph(
             for _ in range(start, stop)
         )
         return [indexed_gather(bar, axis, positions, node.inputs[0].spec.indices[axis])]
+    if node.op == "runtime_segment_sum":
+        axis = node.attrs["axis"]
+        return [
+            runtime_segment_broadcast(
+                bar, node.inputs[1], axis, node.inputs[0].spec.indices[axis]
+            )
+            if active[0]
+            else None,
+            None,
+        ]
+    if node.op == "runtime_segment_broadcast":
+        axis = node.attrs["axis"]
+        return [
+            runtime_segment_sum(
+                bar, node.inputs[1], axis, node.inputs[0].spec.indices[axis]
+            )
+            if active[0]
+            else None,
+            None,
+        ]
+    if node.op == "grouped_einsum":
+        lhs, rhs, offsets = node.inputs
+        if not (active[0] or active[1]):
+            return [None, None, None]
+        b_out = runtime_segment_broadcast(bar, offsets, 0, lhs.spec.indices[0])
+        labels = node.attrs["labels"]
+        out_labels = node.attrs["output"]
+        synth_spec = TensorSpec(
+            (lhs.spec.indices[0], *node.spec.indices[1:]),
+            dtype=node.spec.dtype,
+            representation=node.spec.representation,
+            role="intermediate",
+            differentiable=node.spec.differentiable,
+        )
+        synth_node = Node(
+            "einsum",
+            (lhs, rhs),
+            synth_spec,
+            tuple(
+                sorted(
+                    {
+                        "labels": (
+                            (0, *(lbl + 1 for lbl in labels[0])),
+                            (0, *(lbl + 1 for lbl in labels[1])),
+                        ),
+                        "output": (0, *(lbl + 1 for lbl in out_labels)),
+                        "coefficient": node.attrs["coefficient"],
+                    }.items()
+                )
+            ),
+        )
+        g_lhs, g_rhs = _vjp_einsum(
+            synth_node, b_out, (active[0], active[1]), max_elements=max_elements
+        )
+        return [g_lhs, g_rhs, None]
     if node.op == "runtime_indexed_select":
         result = (
             runtime_indexed_scatter_add(
@@ -903,6 +1013,24 @@ def _rebuild_node(node: Node, inputs: typing.Any) -> Node:
         axis = node.attrs["axis"]
         return segment_sum(
             inputs[0], axis, node.attrs["offsets"], node.spec.indices[axis]
+        )
+    if node.op == "runtime_segment_sum":
+        axis = node.attrs["axis"]
+        return runtime_segment_sum(inputs[0], inputs[1], axis, node.spec.indices[axis])
+    if node.op == "runtime_segment_broadcast":
+        axis = node.attrs["axis"]
+        return runtime_segment_broadcast(
+            inputs[0], inputs[1], axis, node.spec.indices[axis]
+        )
+    if node.op == "grouped_einsum":
+        eq = _grouped_einsum_equation(node.attrs["labels"], node.attrs["output"])
+        return grouped_einsum(
+            eq,
+            inputs[0],
+            inputs[1],
+            inputs[2],
+            node.spec.indices[0],
+            coefficient=Fraction(*node.attrs["coefficient"]),
         )
     if node.op == "runtime_indexed_select":
         return runtime_indexed_select(

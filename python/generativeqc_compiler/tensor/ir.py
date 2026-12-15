@@ -166,6 +166,18 @@ PRIMITIVES["stop_gradient"] = PrimitiveContract(
 )
 PRIMITIVES["runtime_cartesian_select"] = PRIMITIVES["runtime_indexed_select"]
 PRIMITIVES["runtime_cartesian_scatter_add"] = PRIMITIVES["runtime_indexed_scatter_add"]
+PRIMITIVES["runtime_segment_sum"] = PrimitiveContract(
+    "floating value with rank-one int64 runtime CSR offsets (length G+1); offsets are non-differentiable",
+    "linear segment reduction; exact VJP is runtime_segment_broadcast",
+)
+PRIMITIVES["runtime_segment_broadcast"] = PrimitiveContract(
+    "floating segment values with rank-one int64 runtime CSR offsets (length G+1); offsets are non-differentiable",
+    "linear segment broadcast; exact VJP is runtime_segment_sum",
+)
+PRIMITIVES["grouped_einsum"] = PrimitiveContract(
+    "two floating tensors sharing a leading ragged axis plus rank-one int64 CSR offsets; offsets are non-differentiable",
+    "bilinear per-group contraction over variable-size ragged segments; VJP broadcasts cotangent then contracts",
+)
 for op in COMPARISONS:
     PRIMITIVES[op] = PrimitiveContract(
         "real floating operands only; Boolean result is non-differentiable",
@@ -543,6 +555,120 @@ def _infer(
             role="intermediate",
             differentiable=source.spec.differentiable,
         )
+    if op in ("runtime_segment_sum", "runtime_segment_broadcast"):
+        if len(inputs) != 2:
+            raise ValueError(f"{op} requires (value, offsets)")
+        source, offsets = inputs
+        if source.spec.dtype not in ("float32", "float64"):
+            raise ValueError(f"{op} value must be floating point")
+        if (
+            offsets.spec.dtype != "int64"
+            or len(offsets.spec.indices) != 1
+            or offsets.spec.representation != "general"
+        ):
+            raise ValueError(f"{op} offsets must be a rank-one general int64 tensor")
+        axis = _axes((a["axis"],), len(source.spec.indices))[0]
+        if len(declared.indices) != len(source.spec.indices):
+            raise ValueError(f"{op} preserves tensor rank")
+        for pos, (src_idx, dst_idx) in enumerate(
+            zip(source.spec.indices, declared.indices, strict=True)
+        ):
+            if pos != axis and src_idx.domain != dst_idx.domain:
+                raise ValueError(
+                    f"{op} must preserve all axes outside the segment axis"
+                )
+        seg_extent = (
+            declared.indices[axis].extent
+            if op == "runtime_segment_sum"
+            else source.spec.indices[axis].extent
+        )
+        if offsets.spec.indices[0].extent != seg_extent + 1:
+            raise ValueError(
+                f"{op} offsets length ({offsets.spec.indices[0].extent}) must equal segment_count + 1 ({seg_extent + 1})"
+            )
+        return TensorSpec(
+            declared.indices,
+            dtype=source.spec.dtype,
+            representation=source.spec.representation,
+            role="intermediate",
+            differentiable=source.spec.differentiable,
+        )
+    if op == "grouped_einsum":
+        if len(inputs) != 3:
+            raise ValueError("grouped_einsum requires (lhs, rhs, offsets)")
+        lhs, rhs, offsets = inputs
+        if lhs.spec.dtype not in ("float32", "float64") or (
+            lhs.spec.dtype,
+            lhs.spec.representation,
+        ) != (rhs.spec.dtype, rhs.spec.representation):
+            raise ValueError(
+                "grouped_einsum lhs and rhs must share a real floating dtype and representation"
+            )
+        if (
+            offsets.spec.dtype != "int64"
+            or len(offsets.spec.indices) != 1
+            or offsets.spec.representation != "general"
+        ):
+            raise ValueError(
+                "grouped_einsum offsets must be a rank-one general int64 tensor"
+            )
+        if len(lhs.spec.indices) < 1 or len(rhs.spec.indices) < 1:
+            raise ValueError(
+                "grouped_einsum operands must include a leading ragged axis"
+            )
+        if lhs.spec.indices[0].domain != rhs.spec.indices[0].domain:
+            raise ValueError(
+                "grouped_einsum operands must share the leading ragged axis"
+            )
+        if len(declared.indices) < 1:
+            raise ValueError("grouped_einsum output requires a leading group axis")
+        group_index = declared.indices[0]
+        if offsets.spec.indices[0].extent != group_index.extent + 1:
+            raise ValueError(
+                f"grouped_einsum offsets length ({offsets.spec.indices[0].extent}) must equal group_count + 1 ({group_index.extent + 1})"
+            )
+        labels = tuple(tuple(row) for row in a["labels"])
+        output = tuple(a["output"])
+        if len(labels) != 2:
+            raise ValueError(
+                "grouped_einsum requires exactly two per-element label tuples"
+            )
+        if (
+            len(labels[0]) != len(lhs.spec.indices) - 1
+            or len(labels[1]) != len(rhs.spec.indices) - 1
+        ):
+            raise ValueError(
+                "grouped_einsum label ranks must match trailing operand axes"
+            )
+        domains: dict[int, Index] = {}
+        for operand, op_labels in (
+            (lhs, labels[0]),
+            (rhs, labels[1]),
+        ):
+            for label, index in zip(op_labels, operand.spec.indices[1:], strict=True):
+                prev = domains.get(label)
+                if prev is not None and prev.domain != index.domain:
+                    raise ValueError(
+                        "grouped_einsum shared labels must share identical domains"
+                    )
+                domains[label] = index
+        if len(output) != len(declared.indices) - 1:
+            raise ValueError(
+                "grouped_einsum output labels must match trailing output axes"
+            )
+        for label, index in zip(output, declared.indices[1:], strict=True):
+            if label not in domains or domains[label].domain != index.domain:
+                raise ValueError(
+                    "grouped_einsum output axis does not match input domain"
+                )
+        _fraction(a["coefficient"])
+        return TensorSpec(
+            declared.indices,
+            dtype=lhs.spec.dtype,
+            representation=lhs.spec.representation,
+            role="intermediate",
+            differentiable=lhs.spec.differentiable or rhs.spec.differentiable,
+        )
     base = _common(inputs)
     if op == "concat":
         if len(inputs) > MAX_CONCAT_INPUTS:
@@ -751,6 +877,9 @@ _ATTRS = {
     "indexed_gather": {"axis", "positions"},
     "scatter_add": {"axis", "positions"},
     "segment_sum": {"axis", "offsets"},
+    "runtime_segment_sum": {"axis"},
+    "runtime_segment_broadcast": {"axis"},
+    "grouped_einsum": {"labels", "output", "coefficient"},
     "runtime_indexed_select": {"axes"},
     "runtime_indexed_scatter_add": {"axes"},
     "runtime_indexed_max": {"axes"},
@@ -1114,6 +1243,103 @@ def segment_sum(
         (value,),
         {"axis": axis, "offsets": tuple(offsets)},
         indices=_mapped_axis(value, axis, index),
+    )
+
+
+def runtime_segment_sum(value: Node, offsets: Node, axis: int, index: Index) -> Node:
+    """Reduce contiguous half-open segments specified by a runtime int64 CSR offsets tensor."""
+    indices = _mapped_axis(value, axis, index)
+    declared = value.spec.result(indices=indices, symmetries=())
+    attrs = {"axis": _axes((axis,), len(value.spec.indices))[0]}
+    spec = _infer("runtime_segment_sum", (value, offsets), attrs, declared)
+    return Node(
+        "runtime_segment_sum", (value, offsets), spec, tuple(sorted(attrs.items()))
+    )
+
+
+def runtime_segment_broadcast(
+    value: Node, offsets: Node, axis: int, index: Index
+) -> Node:
+    """Broadcast segment values onto a ragged axis using runtime int64 CSR offsets.
+
+    Exact algebraic transpose (VJP) of :func:`runtime_segment_sum`: elements
+    falling in ``[offsets[g], offsets[g + 1])`` receive ``value[..., g, ...]``
+    and elements outside ``[offsets[0], offsets[G])`` are exact zero.
+    """
+    indices = _mapped_axis(value, axis, index)
+    declared = value.spec.result(indices=indices, symmetries=())
+    attrs = {"axis": _axes((axis,), len(value.spec.indices))[0]}
+    spec = _infer("runtime_segment_broadcast", (value, offsets), attrs, declared)
+    return Node(
+        "runtime_segment_broadcast",
+        (value, offsets),
+        spec,
+        tuple(sorted(attrs.items())),
+    )
+
+
+def grouped_einsum(
+    equation: str,
+    lhs: Node,
+    rhs: Node,
+    offsets: Node,
+    index: Index,
+    *,
+    coefficient: typing.Any = 1,
+) -> Node:
+    """Contract two leading-ragged-axis tensors and reduce over variable-size CSR groups.
+
+    For each group ``g`` in ``0 .. index.extent - 1``:
+    ``out[g, *out_axes] = coefficient * sum_{e = offsets[g]}^{offsets[g+1]-1} einsum(equation, lhs[e], rhs[e])``.
+
+    ``equation`` specifies the per-element binary contraction on the trailing
+    axes (e.g. ``"mk,kn->mn"``, ``"m,n->mn"``, or ``"k,k->"``).
+    """
+    if not isinstance(index, Index):
+        raise TypeError("grouped_einsum requires an explicit group output Index")
+    if not isinstance(equation, str) or equation.count("->") != 1:
+        raise ValueError(
+            "grouped_einsum requires an explicit 'lhs,rhs->output' equation"
+        )
+    lhs_rhs, out_part = equation.replace(" ", "").split("->")
+    terms = lhs_rhs.split(",")
+    if len(terms) != 2:
+        raise ValueError("grouped_einsum requires exactly two per-element operands")
+    if any(
+        not c.isascii() or not c.isalpha() for term in (*terms, out_part) for c in term
+    ):
+        raise ValueError(
+            "grouped_einsum supports alphabetic labels without ellipses or conjugation"
+        )
+    mapping = {c: i for i, c in enumerate(dict.fromkeys("".join(terms)))}
+    if any(c not in mapping for c in out_part):
+        raise ValueError("grouped_einsum output label is absent from the inputs")
+    labels = tuple(tuple(mapping[c] for c in term) for term in terms)
+    output = tuple(mapping[c] for c in out_part)
+    if (
+        len(labels[0]) != len(lhs.spec.indices) - 1
+        or len(labels[1]) != len(rhs.spec.indices) - 1
+    ):
+        raise ValueError("grouped_einsum label ranks must match trailing operand axes")
+    domains: dict[int, Index] = {}
+    for operand, op_labels in ((lhs, labels[0]), (rhs, labels[1])):
+        for label, idx in zip(op_labels, operand.spec.indices[1:], strict=True):
+            prev = domains.get(label)
+            if prev is not None and prev.domain != idx.domain:
+                raise ValueError(
+                    "grouped_einsum shared labels must share identical domains"
+                )
+            domains[label] = idx
+    out_indices = (index, *(replace(domains[mapping[c]], name=c) for c in out_part))
+    attrs = {
+        "labels": labels,
+        "output": output,
+        "coefficient": rational(coefficient),
+    }
+    declared = lhs.spec.result(indices=out_indices, symmetries=())
+    spec = _infer("grouped_einsum", (lhs, rhs, offsets), attrs, declared)
+    return Node(
+        "grouped_einsum", (lhs, rhs, offsets), spec, tuple(sorted(attrs.items()))
     )
 
 
