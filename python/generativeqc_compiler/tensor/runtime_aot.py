@@ -575,42 +575,122 @@ def _power_scalar_expr(var: str, exponent: tuple[int, int], *, cuda: bool) -> st
     return f"{pow_fn}({var}, {exp_hex})"
 
 
+def _broadcast_coord_decode_lines(
+    iter_spec: TensorSpec,
+    needed_axes: set[int],
+    shape_spec: RuntimeShapeSpec,
+    *,
+    flat_var: str,
+    indent: str,
+) -> list[str]:
+    """Emit minimal coordinate decoding for absorbed non-scalar broadcasts."""
+    if not needed_axes:
+        return []
+    rank = len(iter_spec.indices)
+    min_ax = min(needed_axes)
+    lines = [f"{indent}std::size_t aot_rem = {flat_var};"]
+    for axis in range(rank - 1, min_ax - 1, -1):
+        dim = shape_spec.dimension_for_index(iter_spec.indices[axis])
+        if axis in needed_axes:
+            if axis == 0:
+                lines.append(f"{indent}const std::size_t aot_c{axis} = aot_rem;")
+            else:
+                lines.append(
+                    f"{indent}const std::size_t aot_c{axis} = aot_rem % ({dim});"
+                )
+        if axis > min_ax:
+            lines.append(f"{indent}aot_rem /= ({dim});")
+    return lines
+
+
 def _emit_cpu_fused_group(
     group: FusedElementwiseGroup,
     out_ptr: str,
     names: dict[Node, str],
     shape_spec: RuntimeShapeSpec,
 ) -> list[str]:
-    """Emit one fused vectorizable C++ loop with fail-closed domain checks."""
-    size = _spec_size(group.root.spec, shape_spec, checked=True)
+    """Emit one fused vectorizable (and OpenMP-capable) C++ loop with fail-closed checks."""
+    is_reduce = group.is_full_reduce
+    iter_spec = group.root.inputs[0].spec if is_reduce else group.root.spec
+    elem_members = group.members[:-1] if is_reduce else group.members
+    iter_size = _spec_size(iter_spec, shape_spec, checked=True)
+
     local_var: dict[Node, str] = {}
-    ops_present = {m.op for m in group.members}
-    lines: list[str] = ["  {"]
+    ops_present = {m.op for m in elem_members}
+    needed_axes: set[int] = {
+        ax for m in elem_members if m.op == "broadcast" for ax in m.attrs["axes"]
+    }
+
+    err_flags: list[tuple[str, str]] = []
     if "divide" in ops_present:
-        lines.append("    bool err_zero_div = false;")
+        err_flags.append(("aot_err_zero_div", "zero AOT denominator"))
     if "sqrt" in ops_present:
-        lines.append("    bool err_neg_sqrt = false;")
+        err_flags.append(("aot_err_neg_sqrt", "negative AOT sqrt"))
     if "log" in ops_present:
-        lines.append("    bool err_nonpos_log = false;")
+        err_flags.append(("aot_err_nonpos_log", "nonpositive AOT log"))
     if "power" in ops_present:
-        lines.append("    bool err_nonpos_pow = false;")
+        err_flags.append(("aot_err_nonpos_pow", "nonpositive AOT power base"))
     if "scaled_bilinear" in ops_present:
-        lines.append("    bool err_scaled_bilinear = false;")
-    lines.append("    bool err_nonfinite = false;")
-    lines.append(f"    for (std::size_t i = 0; i < {size}; ++i) {{")
+        err_flags.append(("aot_err_scaled_bilinear", "nonfinite AOT scaled_bilinear"))
+    err_flags.append(("aot_err_nonfinite", "nonfinite AOT fused elementwise"))
+
+    lines: list[str] = ["  {", f"    const std::size_t aot_n = {iter_size};"]
+    for flag, _ in err_flags:
+        lines.append(f"    int {flag} = 0;")
+    if is_reduce:
+        lines.append("    double aot_acc = 0.0;")
+
+    # Hoist scalar broadcasts outside the hot loop so GCC/Clang broadcast them
+    # once into vector registers without per-element loads.
+    hoisted_scalar: dict[Node, str] = {}
+    for k, member in enumerate(elem_members):
+        if member.op == "broadcast" and not member.attrs["axes"]:
+            b_src = member.inputs[0]
+            if b_src not in group.absorbed:
+                sname = f"aot_bc{k}"
+                hoisted_scalar[member] = sname
+                lines.append(
+                    f"    const double {sname} = (aot_n > 0) ? {names[b_src]}[0] : 0.0;"
+                )
+
+    omp_clauses: list[str] = []
+    if is_reduce:
+        omp_clauses.append("reduction(+:aot_acc)")
+    omp_clauses.append(f"reduction(|:{', '.join(flag for flag, _ in err_flags)})")
+    lines += [
+        "#ifdef _OPENMP",
+        f"#pragma omp parallel for {' '.join(omp_clauses)} if(aot_n >= 16384)",
+        "#endif",
+        "    for (std::size_t aot_i = 0; aot_i < aot_n; ++aot_i) {",
+    ]
+    lines += _broadcast_coord_decode_lines(
+        iter_spec, needed_axes, shape_spec, flat_var="aot_i", indent="      "
+    )
 
     def _ref(src: Node) -> str:
         if src in local_var:
             return local_var[src]
-        return f"{names[src]}[i]"
+        return f"{names[src]}[aot_i]"
 
-    for k, member in enumerate(group.members):
-        v = f"v{k}"
+    for k, member in enumerate(elem_members):
+        v = f"aot_v{k}"
         local_var[member] = v
         mop = member.op
         if mop == "constant":
             _, val = _classify_constant(member)
             lines.append(f"      const double {v} = {float(val).hex()};")
+        elif mop == "broadcast":
+            b_src = member.inputs[0]
+            axes = tuple(member.attrs["axes"])
+            if b_src in local_var:
+                lines.append(f"      const double {v} = {local_var[b_src]};")
+            elif not axes:
+                lines.append(f"      const double {v} = {hoisted_scalar[member]};")
+            else:
+                src_idx = _flat_coords_expr(
+                    [f"aot_c{a}" for a in axes], b_src.spec, shape_spec
+                )
+                lines.append(f"      const double {v} = {names[b_src]}[{src_idx}];")
         elif mop == "stop_gradient":
             lines.append(f"      const double {v} = {_ref(member.inputs[0])};")
         elif mop == "add":
@@ -627,37 +707,37 @@ def _emit_cpu_fused_group(
             )
         elif mop == "divide":
             a, b = _ref(member.inputs[0]), _ref(member.inputs[1])
-            lines.append(f"      const double d{k} = {b};")
-            lines.append(f"      if (d{k} == 0.0) err_zero_div = true;")
+            lines.append(f"      const double aot_d{k} = {b};")
+            lines.append(f"      if (aot_d{k} == 0.0) aot_err_zero_div = 1;")
             lines.append(
-                f"      const double {v} = (d{k} == 0.0) ? std::numeric_limits<double>::quiet_NaN() : ({a} / d{k});"
+                f"      const double {v} = (aot_d{k} == 0.0) ? std::numeric_limits<double>::quiet_NaN() : ({a} / aot_d{k});"
             )
         elif mop == "power":
             a = _ref(member.inputs[0])
-            expr = _power_scalar_expr(f"b{k}", member.attrs["exponent"], cuda=False)
-            lines.append(f"      const double b{k} = {a};")
+            expr = _power_scalar_expr(f"aot_b{k}", member.attrs["exponent"], cuda=False)
+            lines.append(f"      const double aot_b{k} = {a};")
             lines.append(
-                f"      const bool ok_p{k} = (b{k} > 0.0) && std::isfinite(b{k});"
+                f"      const bool aot_ok_p{k} = (aot_b{k} > 0.0) && std::isfinite(aot_b{k});"
             )
-            lines.append(f"      if (!ok_p{k}) err_nonpos_pow = true;")
+            lines.append(f"      if (!aot_ok_p{k}) aot_err_nonpos_pow = 1;")
             lines.append(
-                f"      const double {v} = ok_p{k} ? {expr} : std::numeric_limits<double>::quiet_NaN();"
+                f"      const double {v} = aot_ok_p{k} ? {expr} : std::numeric_limits<double>::quiet_NaN();"
             )
         elif mop == "sqrt":
             a = _ref(member.inputs[0])
-            lines.append(f"      const double x{k} = {a};")
-            lines.append(f"      const bool ok_s{k} = (x{k} >= 0.0);")
-            lines.append(f"      if (!ok_s{k}) err_neg_sqrt = true;")
+            lines.append(f"      const double aot_x{k} = {a};")
+            lines.append(f"      const bool aot_ok_s{k} = (aot_x{k} >= 0.0);")
+            lines.append(f"      if (!aot_ok_s{k}) aot_err_neg_sqrt = 1;")
             lines.append(
-                f"      const double {v} = ok_s{k} ? std::sqrt(x{k}) : std::numeric_limits<double>::quiet_NaN();"
+                f"      const double {v} = aot_ok_s{k} ? std::sqrt(aot_x{k}) : std::numeric_limits<double>::quiet_NaN();"
             )
         elif mop == "log":
             a = _ref(member.inputs[0])
-            lines.append(f"      const double x{k} = {a};")
-            lines.append(f"      const bool ok_l{k} = (x{k} > 0.0);")
-            lines.append(f"      if (!ok_l{k}) err_nonpos_log = true;")
+            lines.append(f"      const double aot_x{k} = {a};")
+            lines.append(f"      const bool aot_ok_l{k} = (aot_x{k} > 0.0);")
+            lines.append(f"      if (!aot_ok_l{k}) aot_err_nonpos_log = 1;")
             lines.append(
-                f"      const double {v} = ok_l{k} ? std::log(x{k}) : std::numeric_limits<double>::quiet_NaN();"
+                f"      const double {v} = aot_ok_l{k} ? std::log(aot_x{k}) : std::numeric_limits<double>::quiet_NaN();"
             )
         elif mop == "exp":
             lines.append(
@@ -667,39 +747,27 @@ def _emit_cpu_fused_group(
             args = ", ".join(_ref(src) for src in member.inputs)
             lines.append(f"      double {v} = 0.0;")
             lines.append(
-                f"      if (!generated_scaled_bilinear({args}, {v})) {{ err_scaled_bilinear = true; {v} = std::numeric_limits<double>::quiet_NaN(); }}"
+                f"      if (!generated_scaled_bilinear({args}, {v})) {{ aot_err_scaled_bilinear = 1; {v} = std::numeric_limits<double>::quiet_NaN(); }}"
             )
         else:
             raise ValueError(f"unsupported fused CPU elementwise op: {mop!r}")
-        if mop != "constant":
-            lines.append(f"      if (!std::isfinite({v})) err_nonfinite = true;")
+        if mop not in ("constant", "broadcast"):
+            lines.append(f"      if (!std::isfinite({v})) aot_err_nonfinite = 1;")
 
-    root_var = local_var[group.root]
-    lines.append(f"      {out_ptr}[i] = {root_var};")
+    if is_reduce:
+        src_var = local_var[group.root.inputs[0]]
+        lines.append(f"      aot_acc += {src_var};")
+    else:
+        root_var = local_var[group.root]
+        lines.append(f"      {out_ptr}[aot_i] = {root_var};")
     lines.append("    }")
-    if "divide" in ops_present:
+    for flag, msg in err_flags:
+        lines.append(f'    if ({flag}) throw std::runtime_error("{msg}");')
+    if is_reduce:
         lines.append(
-            '    if (err_zero_div) throw std::runtime_error("zero AOT denominator");'
+            '    if (!std::isfinite(aot_acc)) throw std::runtime_error("nonfinite AOT reduce");'
         )
-    if "sqrt" in ops_present:
-        lines.append(
-            '    if (err_neg_sqrt) throw std::runtime_error("negative AOT sqrt");'
-        )
-    if "log" in ops_present:
-        lines.append(
-            '    if (err_nonpos_log) throw std::runtime_error("nonpositive AOT log");'
-        )
-    if "power" in ops_present:
-        lines.append(
-            '    if (err_nonpos_pow) throw std::runtime_error("nonpositive AOT power base");'
-        )
-    if "scaled_bilinear" in ops_present:
-        lines.append(
-            '    if (err_scaled_bilinear) throw std::runtime_error("nonfinite AOT scaled_bilinear");'
-        )
-    lines.append(
-        '    if (err_nonfinite) throw std::runtime_error("nonfinite AOT fused elementwise");'
-    )
+        lines.append(f"    {out_ptr}[0] = aot_acc;")
     lines.append("  }")
     return lines
 
@@ -714,7 +782,15 @@ def _emit_cuda_fused_group(
     kernels: list[str],
 ) -> list[str]:
     """Emit one fused CUDA kernel computing ``group`` in registers."""
-    size = _spec_size(group.root.spec, shape_spec, checked=True)
+    is_reduce = group.is_full_reduce
+    iter_spec = group.root.inputs[0].spec if is_reduce else group.root.spec
+    elem_members = group.members[:-1] if is_reduce else group.members
+    iter_size = _spec_size(iter_spec, shape_spec, checked=True)
+    need_dims = group.has_nonscalar_broadcast
+    needed_axes: set[int] = {
+        ax for m in elem_members if m.op == "broadcast" for ax in m.attrs["axes"]
+    }
+
     kname = f"{fn_name}_kf{node_idx}"
     ext_index = {ext: idx for idx, ext in enumerate(group.external_inputs)}
     in_params = ", ".join(
@@ -723,29 +799,62 @@ def _emit_cuda_fused_group(
     in_args = ", ".join(names[ext] for ext in group.external_inputs)
     sig_inputs = (in_params + ", ") if in_params else ""
     call_inputs = (in_args + ", ") if in_args else ""
+    sig_dims = f", {shape_spec.all_dim_params()}" if need_dims else ""
+    call_dims = f", {shape_spec.all_dim_args()}" if need_dims else ""
 
-    kbody = [
-        f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
-        "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
-        "  if (flat >= n) return;",
-        "  bool valid = true;",
-    ]
+    if is_reduce:
+        kbody = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t aot_n{sig_dims}) {{",
+            "  double aot_sum = 0.0;",
+            "  bool aot_thread_valid = true;",
+            "  const std::size_t aot_tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  const std::size_t aot_stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
+            "  for (std::size_t aot_flat = aot_tid; aot_flat < aot_n; aot_flat += aot_stride) {",
+            "    bool aot_valid = true;",
+        ]
+        indent = "    "
+    else:
+        kbody = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t aot_n{sig_dims}) {{",
+            "  const std::size_t aot_flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (aot_flat >= aot_n) return;",
+            "  bool aot_valid = true;",
+        ]
+        indent = "  "
+
+    kbody += _broadcast_coord_decode_lines(
+        iter_spec, needed_axes, shape_spec, flat_var="aot_flat", indent=indent
+    )
     local_var: dict[Node, str] = {}
 
     def _ref(src: Node) -> str:
         if src in local_var:
             return local_var[src]
-        return f"a{ext_index[src]}[flat]"
+        return f"a{ext_index[src]}[aot_flat]"
 
-    for k, member in enumerate(group.members):
-        v = f"v{k}"
+    for k, member in enumerate(elem_members):
+        v = f"aot_v{k}"
         local_var[member] = v
         mop = member.op
         if mop == "constant":
             _, val = _classify_constant(member)
-            kbody.append(f"  const double {v} = {float(val).hex()};")
+            kbody.append(f"{indent}const double {v} = {float(val).hex()};")
+        elif mop == "broadcast":
+            b_src = member.inputs[0]
+            axes = tuple(member.attrs["axes"])
+            if b_src in local_var:
+                kbody.append(f"{indent}const double {v} = {local_var[b_src]};")
+            elif not axes:
+                kbody.append(f"{indent}const double {v} = a{ext_index[b_src]}[0];")
+            else:
+                src_idx = _flat_coords_expr(
+                    [f"aot_c{a}" for a in axes], b_src.spec, shape_spec
+                )
+                kbody.append(
+                    f"{indent}const double {v} = a{ext_index[b_src]}[{src_idx}];"
+                )
         elif mop == "stop_gradient":
-            kbody.append(f"  const double {v} = {_ref(member.inputs[0])};")
+            kbody.append(f"{indent}const double {v} = {_ref(member.inputs[0])};")
         elif mop == "add":
             terms = [
                 f"{_fraction_hex(coeff)} * {_ref(src)}"
@@ -753,57 +862,84 @@ def _emit_cuda_fused_group(
                     member.inputs, member.attrs["coefficients"], strict=True
                 )
             ]
-            kbody.append(f"  const double {v} = {' + '.join(terms)};")
+            kbody.append(f"{indent}const double {v} = {' + '.join(terms)};")
         elif mop == "multiply":
             kbody.append(
-                f"  const double {v} = {_ref(member.inputs[0])} * {_ref(member.inputs[1])};"
+                f"{indent}const double {v} = {_ref(member.inputs[0])} * {_ref(member.inputs[1])};"
             )
         elif mop == "divide":
             a, b = _ref(member.inputs[0]), _ref(member.inputs[1])
-            kbody.append(f"  const double d{k} = {b};")
-            kbody.append(f"  if (d{k} == 0.0) valid = false;")
-            kbody.append(f"  const double {v} = (d{k} == 0.0) ? NAN : ({a} / d{k});")
+            kbody.append(f"{indent}const double aot_d{k} = {b};")
+            kbody.append(f"{indent}if (aot_d{k} == 0.0) aot_valid = false;")
+            kbody.append(
+                f"{indent}const double {v} = (aot_d{k} == 0.0) ? NAN : ({a} / aot_d{k});"
+            )
         elif mop == "power":
             a = _ref(member.inputs[0])
-            expr = _power_scalar_expr(f"b{k}", member.attrs["exponent"], cuda=True)
-            kbody.append(f"  const double b{k} = {a};")
-            kbody.append(f"  const bool ok_p{k} = (b{k} > 0.0 && isfinite(b{k}));")
-            kbody.append(f"  if (!ok_p{k}) valid = false;")
-            kbody.append(f"  const double {v} = ok_p{k} ? {expr} : NAN;")
+            expr = _power_scalar_expr(f"aot_b{k}", member.attrs["exponent"], cuda=True)
+            kbody.append(f"{indent}const double aot_b{k} = {a};")
+            kbody.append(
+                f"{indent}const bool aot_ok_p{k} = (aot_b{k} > 0.0 && isfinite(aot_b{k}));"
+            )
+            kbody.append(f"{indent}if (!aot_ok_p{k}) aot_valid = false;")
+            kbody.append(f"{indent}const double {v} = aot_ok_p{k} ? {expr} : NAN;")
         elif mop == "sqrt":
             a = _ref(member.inputs[0])
-            kbody.append(f"  const double x{k} = {a};")
-            kbody.append(f"  const bool ok_s{k} = (x{k} >= 0.0);")
-            kbody.append(f"  if (!ok_s{k}) valid = false;")
-            kbody.append(f"  const double {v} = ok_s{k} ? sqrt(x{k}) : NAN;")
+            kbody.append(f"{indent}const double aot_x{k} = {a};")
+            kbody.append(f"{indent}const bool aot_ok_s{k} = (aot_x{k} >= 0.0);")
+            kbody.append(f"{indent}if (!aot_ok_s{k}) aot_valid = false;")
+            kbody.append(
+                f"{indent}const double {v} = aot_ok_s{k} ? sqrt(aot_x{k}) : NAN;"
+            )
         elif mop == "log":
             a = _ref(member.inputs[0])
-            kbody.append(f"  const double x{k} = {a};")
-            kbody.append(f"  const bool ok_l{k} = (x{k} > 0.0);")
-            kbody.append(f"  if (!ok_l{k}) valid = false;")
-            kbody.append(f"  const double {v} = ok_l{k} ? log(x{k}) : NAN;")
+            kbody.append(f"{indent}const double aot_x{k} = {a};")
+            kbody.append(f"{indent}const bool aot_ok_l{k} = (aot_x{k} > 0.0);")
+            kbody.append(f"{indent}if (!aot_ok_l{k}) aot_valid = false;")
+            kbody.append(
+                f"{indent}const double {v} = aot_ok_l{k} ? log(aot_x{k}) : NAN;"
+            )
         elif mop == "exp":
             a = _ref(member.inputs[0])
-            kbody.append(f"  const double x{k} = {a};")
-            kbody.append(f"  const bool ok_e{k} = isfinite(x{k});")
-            kbody.append(f"  if (!ok_e{k}) valid = false;")
-            kbody.append(f"  const double {v} = ok_e{k} ? exp(x{k}) : NAN;")
+            kbody.append(f"{indent}const double aot_x{k} = {a};")
+            kbody.append(f"{indent}const bool aot_ok_e{k} = isfinite(aot_x{k});")
+            kbody.append(f"{indent}if (!aot_ok_e{k}) aot_valid = false;")
+            kbody.append(
+                f"{indent}const double {v} = aot_ok_e{k} ? exp(aot_x{k}) : NAN;"
+            )
         elif mop == "scaled_bilinear":
             args = ", ".join(_ref(src) for src in member.inputs)
-            kbody.append(f"  double {v} = 0.0;")
+            kbody.append(f"{indent}double {v} = 0.0;")
             kbody.append(
-                f"  if (!generated_scaled_bilinear_device({args}, {v})) {{ valid = false; {v} = NAN; }}"
+                f"{indent}if (!generated_scaled_bilinear_device({args}, {v})) {{ aot_valid = false; {v} = NAN; }}"
             )
         else:
             raise ValueError(f"unsupported fused CUDA elementwise op: {mop!r}")
-        if mop != "constant":
-            kbody.append(f"  if (!isfinite({v})) valid = false;")
+        if mop not in ("constant", "broadcast"):
+            kbody.append(f"{indent}if (!isfinite({v})) aot_valid = false;")
 
-    kbody.append(f"  out[flat] = valid ? {local_var[group.root]} : NAN;")
+    if is_reduce:
+        src_var = local_var[group.root.inputs[0]]
+        kbody += [
+            f"{indent}if (!aot_valid) aot_thread_valid = false;",
+            f"{indent}aot_sum += aot_valid ? {src_var} : NAN;",
+            "  }",
+            "  if (!aot_thread_valid) aot_sum = NAN;",
+            "  const double block_sum = block_reduce_sum_256(aot_sum);",
+            "  if (threadIdx.x == 0U) atomicAdd(out, block_sum);",
+            "}",
+        ]
+        kernels.append("\n".join(kbody))
+        return [
+            f'  check_cuda_call(cudaMemsetAsync({out_ptr}, 0, sizeof(double), stream), "AOT CUDA fused reduce zero");',
+            f'  if ({iter_size}) {{ {kname}<<<cuda_reduce_grid({iter_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {iter_size}{call_dims}); check_cuda_call(cudaGetLastError(), "AOT CUDA fused reduce"); }}',
+        ]
+
+    kbody.append(f"  out[aot_flat] = aot_valid ? {local_var[group.root]} : NAN;")
     kbody.append("}")
     kernels.append("\n".join(kbody))
     return [
-        f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA fused"); }}'
+        f'  if ({iter_size}) {{ {kname}<<<cuda_grid({iter_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {iter_size}{call_dims}); check_cuda_call(cudaGetLastError(), "AOT CUDA fused"); }}'
     ]
 
 
@@ -1983,6 +2119,36 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "inline unsigned cuda_grid(std::size_t n) {",
         "  return n ? static_cast<unsigned>((n + 255U) / 256U) : 0U;",
         "}",
+        "inline unsigned cuda_reduce_grid(std::size_t n) {",
+        "  if (!n) return 0U;",
+        "  const std::size_t blocks = (n + 1023U) / 1024U;",
+        "  return static_cast<unsigned>(blocks > 512U ? 512U : blocks);",
+        "}",
+        "__device__ __forceinline__ double block_reduce_sum_256(double val) {",
+        "  for (int offset = 16; offset > 0; offset >>= 1) {",
+        "    val += __shfl_down_sync(0xffffffffU, val, offset);",
+        "  }",
+        "  __shared__ double warp_sums[8];",
+        "  const unsigned lane = threadIdx.x & 31U;",
+        "  const unsigned warp = threadIdx.x >> 5U;",
+        "  if (lane == 0U) warp_sums[warp] = val;",
+        "  __syncthreads();",
+        "  val = (threadIdx.x < 8U) ? warp_sums[lane] : 0.0;",
+        "  if (warp == 0U) {",
+        "    for (int offset = 4; offset > 0; offset >>= 1) {",
+        "      val += __shfl_down_sync(0xffffffffU, val, offset);",
+        "    }",
+        "  }",
+        "  return val;",
+        "}",
+        "static __global__ void reduce_sum_all_kernel(const double* a0, double* out, std::size_t aot_n) {",
+        "  double sum = 0.0;",
+        "  const std::size_t tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
+        "  for (std::size_t i = tid; i < aot_n; i += stride) sum += a0[i];",
+        "  const double block_sum = block_reduce_sum_256(sum);",
+        "  if (threadIdx.x == 0U) atomicAdd(out, block_sum);",
+        "}",
         "static __global__ void fill_value_kernel(double* out, std::size_t n, double val) {",
         "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
         "  if (i < n) out[i] = val;",
@@ -2289,48 +2455,12 @@ def _emit_cuda_node(
         reduced = sorted(node.attrs["axes"])
         kept = [ax for ax in range(len(src.spec.indices)) if ax not in reduced]
         if not kept and reduced:
-            # Parallelize scalar reductions across a 256-thread block on the innermost
-            # reduced axis for coalesced global reads and tree reduction in shared memory.
-            body = [
-                f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
-                "  (void)n;",
-                "  __shared__ double smem[256];",
-                "  double sum = 0.0;",
-            ]
-            src_coords = [""] * len(src.spec.indices)
-            indent = "  "
-            for ax in reduced[:-1]:
-                dim = shape_spec.dimension_for_index(src.spec.indices[ax])
-                body.append(
-                    f"{indent}for (std::size_t c{ax} = 0; c{ax} < ({dim}); ++c{ax}) {{"
-                )
-                src_coords[ax] = f"c{ax}"
-                indent += "  "
-            last_ax = reduced[-1]
-            last_dim = shape_spec.dimension_for_index(src.spec.indices[last_ax])
-            body.append(
-                f"{indent}for (std::size_t c{last_ax} = threadIdx.x; c{last_ax} < ({last_dim}); c{last_ax} += 256U) {{"
-            )
-            src_coords[last_ax] = f"c{last_ax}"
-            indent += "  "
-            src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
-            body.append(f"{indent}sum += a0[{src_idx}];")
-            for _ in reduced:
-                indent = indent[:-2]
-                body.append(f"{indent}}}")
-            body += [
-                "  smem[threadIdx.x] = sum;",
-                "  __syncthreads();",
-                "  for (unsigned stride = 128U; stride > 0U; stride >>= 1U) {",
-                "    if (threadIdx.x < stride) smem[threadIdx.x] += smem[threadIdx.x + stride];",
-                "    __syncthreads();",
-                "  }",
-                "  if (threadIdx.x == 0) out[0] = smem[0];",
-                "}",
-            ]
-            kernels.append("\n".join(body))
+            # Multi-block grid-stride parallel scalar reduction using warp
+            # shuffles and FP64 atomic accumulation across all SMs.
+            src_total = _spec_size(src.spec, shape_spec, checked=True)
             return [
-                f'  if ({size}) {{ {kname}<<<1U, 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA reduce"); }}'
+                f'  check_cuda_call(cudaMemsetAsync({out_ptr}, 0, sizeof(double), stream), "AOT CUDA reduce zero");',
+                f'  if ({src_total}) {{ reduce_sum_all_kernel<<<cuda_reduce_grid({src_total}), 256, 0, stream>>>({names[src]}, {out_ptr}, {src_total}); check_cuda_call(cudaGetLastError(), "AOT CUDA reduce"); }}',
             ]
         body = [
             f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
@@ -2527,27 +2657,59 @@ def _emit_cuda_node(
         dims = _label_dims(node, shape_spec)
         reduced = [lbl for lbl in sorted(dims) if lbl not in output]
         if not output and reduced:
-            # Parallelize scalar einsums across a 256-thread block on the innermost
-            # reduced axis for coalesced reads and shared-memory tree reduction.
-            body = [
-                f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
-                "  (void)n;",
-                "  __shared__ double smem[256];",
-                "  double sum = 0.0;",
-            ]
-            indent = "  "
-            for lbl in reduced[:-1]:
-                dim = dims[lbl]
-                body.append(
-                    f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dim}); ++l{lbl}) {{"
-                )
-                indent += "  "
-            last_lbl = reduced[-1]
-            last_dim = dims[last_lbl]
-            body.append(
-                f"{indent}for (std::size_t l{last_lbl} = threadIdx.x; l{last_lbl} < ({last_dim}); l{last_lbl} += 256U) {{"
+            # Multi-block grid-stride parallel scalar einsum across all SMs
+            # using warp shuffles and FP64 atomic accumulation.
+            red_dims = [dims[lbl] for lbl in reduced]
+            red_total = (
+                red_dims[0]
+                if len(red_dims) == 1
+                else "checked_product({" + ", ".join(red_dims) + "})"
             )
-            indent += "  "
+            alpha_hex = _fraction_hex(node.attrs["coefficient"])
+            all_flat_match = all(
+                tuple(src_labels) == tuple(reduced) for src_labels in labels
+            )
+            if all_flat_match:
+                factors = [f"a{i}[aot_idx]" for i in range(len(node.inputs))]
+                body = [
+                    f"static __global__ void {kname}({sig_inputs}double* out, std::size_t aot_total) {{",
+                    "  double aot_sum = 0.0;",
+                    "  const std::size_t aot_tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    "  const std::size_t aot_stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
+                    "  for (std::size_t aot_idx = aot_tid; aot_idx < aot_total; aot_idx += aot_stride) {",
+                    f"    aot_sum += {' * '.join(factors)};",
+                    "  }",
+                    "  const double block_sum = block_reduce_sum_256(aot_sum);",
+                    f"  if (threadIdx.x == 0U) atomicAdd(out, {alpha_hex} * block_sum);",
+                    "}",
+                ]
+                kernels.append("\n".join(body))
+                return [
+                    f'  check_cuda_call(cudaMemsetAsync({out_ptr}, 0, sizeof(double), stream), "AOT CUDA einsum zero");',
+                    f'  if ({red_total}) {{ {kname}<<<cuda_reduce_grid({red_total}), 256, 0, stream>>>({call_inputs}{out_ptr}, {red_total}); check_cuda_call(cudaGetLastError(), "AOT CUDA einsum"); }}',
+                ]
+
+            body = [
+                f"static __global__ void {kname}({sig_inputs}double* out, std::size_t aot_total, {dim_params}) {{",
+                "  double aot_sum = 0.0;",
+                "  const std::size_t aot_tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                "  const std::size_t aot_stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
+                "  for (std::size_t aot_idx = aot_tid; aot_idx < aot_total; aot_idx += aot_stride) {",
+            ]
+            if len(reduced) == 1:
+                body.append(f"    const std::size_t l{reduced[0]} = aot_idx;")
+            else:
+                body.append("    std::size_t aot_rem = aot_idx;")
+                for pos in range(len(reduced) - 1, -1, -1):
+                    lbl = reduced[pos]
+                    dim = dims[lbl]
+                    if pos == 0:
+                        body.append(f"    const std::size_t l{lbl} = aot_rem;")
+                    else:
+                        body.append(
+                            f"    const std::size_t l{lbl} = aot_rem % ({dim});"
+                        )
+                        body.append(f"    aot_rem /= ({dim});")
             factors = []
             for idx_src, (src, src_labels) in enumerate(
                 zip(node.inputs, labels, strict=True)
@@ -2556,23 +2718,17 @@ def _emit_cuda_node(
                     [f"l{lbl}" for lbl in src_labels], src.spec, shape_spec
                 )
                 factors.append(f"a{idx_src}[{idx}]")
-            body.append(f"{indent}sum += {' * '.join(factors)};")
-            for _ in reduced:
-                indent = indent[:-2]
-                body.append(f"{indent}}}")
             body += [
-                "  smem[threadIdx.x] = sum;",
-                "  __syncthreads();",
-                "  for (unsigned stride = 128U; stride > 0U; stride >>= 1U) {",
-                "    if (threadIdx.x < stride) smem[threadIdx.x] += smem[threadIdx.x + stride];",
-                "    __syncthreads();",
+                f"    aot_sum += {' * '.join(factors)};",
                 "  }",
-                f"  if (threadIdx.x == 0) out[0] = {_fraction_hex(node.attrs['coefficient'])} * smem[0];",
+                "  const double block_sum = block_reduce_sum_256(aot_sum);",
+                f"  if (threadIdx.x == 0U) atomicAdd(out, {alpha_hex} * block_sum);",
                 "}",
             ]
             kernels.append("\n".join(body))
             return [
-                f'  if ({size}) {{ {kname}<<<1U, 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA einsum"); }}'
+                f'  check_cuda_call(cudaMemsetAsync({out_ptr}, 0, sizeof(double), stream), "AOT CUDA einsum zero");',
+                f'  if ({red_total}) {{ {kname}<<<cuda_reduce_grid({red_total}), 256, 0, stream>>>({call_inputs}{out_ptr}, {red_total}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA einsum"); }}',
             ]
         body = [
             f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
