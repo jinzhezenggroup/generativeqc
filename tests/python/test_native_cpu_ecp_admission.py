@@ -145,7 +145,7 @@ def test_canonical_ecp_hvp_shared_host_lease(canonical_records: tuple) -> None:
 
 
 @pytest.mark.parametrize("multiplicity", (1, 2))
-@pytest.mark.parametrize("variant", ("pbe0", "changed-exchange", "df"))
+@pytest.mark.parametrize("variant", ("changed-exchange", "df"))
 def test_other_ecp_compositions_remain_refused_before_scf(
     canonical_records: tuple,
     monkeypatch: pytest.MonkeyPatch,

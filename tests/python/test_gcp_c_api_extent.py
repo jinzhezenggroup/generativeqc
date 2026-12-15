@@ -36,6 +36,11 @@ inline GCPStatus evaluate_r2scan3c_gcp(int, const std::int32_t*, const double*,
   ++calls;
   return GCPStatus::success;
 }
+inline GCPStatus evaluate_r2scan3c_gcp_hvp(int, const std::int32_t*, const double*,
+                                        const double*, int, double*) {
+  ++calls;
+  return GCPStatus::success;
+}
 }
 """,
     }

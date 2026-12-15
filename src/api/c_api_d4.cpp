@@ -11,6 +11,7 @@
 #include "api/handles.hpp"
 #include "api/ks_dispersion.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
+#include "dft/dispersion/d4_second_order.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
 #include "generated_d4_derivative.hpp"
 #include "generativeqc/generativeqc.h"
@@ -496,6 +497,71 @@ generativeqc_status generativeqc_r2scan3c_correction_batch_execute_v1(
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+/** Required host workspace bytes for linked AOT D4(BJ)-EEQ second-order HVP,
+ * accounting for EEQ/D4 response scratch plus transactional gradient/action. */
+GENERATIVEQC_API uint64_t generativeqc_d4_bj_eeq_hvp_workspace_bytes_v1(uint32_t atom_count) {
+  if (!atom_count || atom_count > static_cast<uint32_t>(INT_MAX / 7)) return 0;
+  const auto scratch = generativeqc::dft::dispersion::d4_eeq_direction_workspace_elements(
+      static_cast<int>(atom_count));
+  if (!scratch) return 0;
+  const auto io = 6u * static_cast<std::size_t>(atom_count);
+  constexpr auto kMaxElements = std::numeric_limits<std::uint64_t>::max() / sizeof(double);
+  if (scratch > kMaxElements || io > kMaxElements - scratch) return 0;
+  return (static_cast<std::uint64_t>(scratch) + io) * sizeof(double);
+}
+
+/** Private linked AOT CPU D4(BJ)-EEQ-ATM Hessian-vector product.
+ * Reuses the shared host+device d4_eeq_direction pullback over pinned tables.
+ * Transactional: output is left untouched on any error. */
+GENERATIVEQC_API generativeqc_status generativeqc_d4_bj_eeq_hvp_v1(
+    const int32_t* atomic_numbers, uint32_t atom_count, const double* coordinates,
+    uint32_t coordinate_count, const double* direction, uint32_t direction_count,
+    double total_charge, generativeqc_d4_profile profile_value, double s6, double s8, double s9,
+    double a1, double a2, double ga, double gc, double cn_cutoff, double pair_cutoff,
+    double atm_cutoff, uint64_t max_workspace_bytes, double* output, uint32_t output_count,
+    uint64_t* workspace_bytes_out) {
+  if (!atomic_numbers || !coordinates || !direction || !output || !atom_count ||
+      atom_count > static_cast<uint32_t>(INT_MAX / 7) || !std::isfinite(total_charge))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const std::uint32_t expected = 3u * atom_count;
+  if (coordinate_count != expected || direction_count != expected || output_count != expected)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  generativeqc::dft::dispersion::D4EEQProfile profile{};
+  if (!profile_from_public(profile_value, profile)) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (!std::isfinite(s6) || !std::isfinite(s8) || !std::isfinite(s9) || !std::isfinite(a1) ||
+      !std::isfinite(a2) || !std::isfinite(ga) || !std::isfinite(gc) || !std::isfinite(cn_cutoff) ||
+      !std::isfinite(pair_cutoff) || !std::isfinite(atm_cutoff) || s6 < 0.0 || s9 < 0.0 ||
+      a1 < 0.0 || a2 <= 0.0 || ga <= 0.0 || gc <= 0.0 || cn_cutoff <= 0.0 || pair_cutoff <= 0.0 ||
+      atm_cutoff <= 0.0)
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto required_bytes = generativeqc_d4_bj_eeq_hvp_workspace_bytes_v1(atom_count);
+  if (!required_bytes) return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  if (workspace_bytes_out) *workspace_bytes_out = required_bytes;
+  if (max_workspace_bytes && required_bytes > max_workspace_bytes)
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  try {
+    using namespace generativeqc::dft::dispersion;
+    const auto scratch_count = d4_eeq_direction_workspace_elements(static_cast<int>(atom_count));
+    std::vector<double> scratch(scratch_count, 0.0);
+    std::vector<double> gradient(expected, 0.0);
+    std::vector<double> candidate(expected, 0.0);
+    const D4Parameters params{D4ReferenceModel::eeq, s6,         s8, s9, a1, a2, cn_cutoff,
+                              pair_cutoff,           atm_cutoff, ga, gc};
+    const auto status =
+        d4_eeq_direction(static_cast<int>(atom_count), atomic_numbers, coordinates, direction,
+                         total_charge, params, eeq_d4_host_tables(profile), eeq2019_host_tables(),
+                         scratch.data(), scratch.size(), gradient.data(), candidate.data());
+    if (status != D4Status::success) return public_status(status);
+    if (!std::all_of(candidate.begin(), candidate.end(),
+                     [](double value) { return std::isfinite(value); }))
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    std::copy_n(candidate.data(), expected, output);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception();
   }
 }
 

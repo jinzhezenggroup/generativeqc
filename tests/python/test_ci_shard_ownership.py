@@ -851,6 +851,7 @@ def _assert_timed_diagnostics_contract(source: str) -> None:
                 "posthf",
                 "compiler-heavy",
                 "runtime-heavy",
+                "uccsd-forces",
             }
             extended = extended or (event == "merge_group" and shard == "core-a")
             context = {"matrix.shard": shard, "github.event_name": event}
@@ -937,6 +938,7 @@ def test_timed_diagnostics_contract_accepts_equivalent_timeout_expressions() -> 
     extended = (
         "(matrix.shard == 'runtime-heavy' || "
         "matrix.shard == 'compiler-heavy' || "
+        "matrix.shard == 'uccsd-forces' || "
         "matrix.shard == 'posthf' || matrix.shard == 'core-c')"
     )
     alternatives = {

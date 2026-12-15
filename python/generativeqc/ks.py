@@ -1011,6 +1011,36 @@ def full_range_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
     )
 
 
+def cpu_semilocal_composite_second_order_eligible(
+    method_ir: MethodIR, *, include_lda_pbe: bool = False
+) -> bool:
+    """Recognize canonical CPU semilocal KS graphs (r2SCAN, and LDA/PBE under DF) for composite Hessians."""
+    if not isinstance(method_ir, MethodIR) or method_ir.spin not in (
+        "unpolarized",
+        "polarized",
+    ):
+        return False
+    try:
+        plan = compile_ks_execution_plan(method_ir)
+    except (TypeError, ValueError, NotImplementedError):
+        return False
+    if (
+        len(method_ir.primitives) != 1
+        or plan.exchange
+        or plan.nonlocal_correlation is not None
+        or plan.post_scf
+    ):
+        return False
+    profiles = ("LDA_XC_PW", "PBE", "R2SCAN") if include_lda_pbe else ("R2SCAN",)
+    return any(
+        plan.semilocal.semantic_payload()
+        == compile_ks_execution_plan(
+            resolve_method(profile, spin=method_ir.spin)
+        ).semilocal.semantic_payload()
+        for profile in profiles
+    )
+
+
 def uses_molecular_nonlocal_domain(method_ir: MethodIR) -> bool:
     """Return whether the composed KS graph uses the molecular nonlocal density policy."""
     try:

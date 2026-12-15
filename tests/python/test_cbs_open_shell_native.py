@@ -485,16 +485,18 @@ def test_fitted_open_shell_cpu_cbs_native_transaction_against_pyscf(
     np.testing.assert_allclose(result.forces.sum(axis=0), 0, atol=2e-8, rtol=0)
 
     singlet_h2 = (("H", (0.0, 0.0, 0.0)), ("H", (1.4, 0.0, 0.0)))
-    with pytest.raises(NotImplementedError, match="only unrestricted"):
-        workflow.singlepoint(singlet_h2, multiplicity=1, properties=("energy",))
+    singlet_res = workflow.singlepoint(
+        singlet_h2, multiplicity=1, properties=("energy",)
+    )
+    assert singlet_res.converged and np.isfinite(singlet_res.energy)
 
-    with pytest.raises(NotImplementedError, match="hf_reference='exact'"):
-        CCSDTCBSCalculator(
-            compact_bases,
-            auxiliary_bases=(auxiliary, auxiliary),
-            device="cpu",
-            hf_reference="df",
-        )
+    df_ref_workflow = CCSDTCBSCalculator(
+        compact_bases,
+        auxiliary_bases=(auxiliary, auxiliary),
+        device="cpu",
+        hf_reference="df",
+    )
+    assert df_ref_workflow.hf_reference == "df"
 
     with pytest.raises(NotImplementedError, match="external ResourceBudget"):
         CCSDTCBSCalculator(

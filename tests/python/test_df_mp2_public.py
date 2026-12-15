@@ -57,7 +57,6 @@ def test_explicit_correlation_only_df_mode_preserves_force_and_reference_contrac
 @pytest.mark.parametrize(
     "options,error,match",
     (
-        ({"device": "cpu"}, NotImplementedError, "requires CUDA"),
         ({"auxiliary_basis": None}, ValueError, "explicit auxiliary"),
         ({"method": "rhf"}, ValueError, "MP2 reference contract"),
         ({"precision": "auto"}, ValueError, "fp64"),

@@ -107,6 +107,36 @@ class Ump2Prepared final : public PreparedCalculation, public ReferenceSeededCal
       execution.resolved_fock_build = reference_plan.strategy();
       execution.reference_memory_budget_bytes = phase_budget;
       const auto run_reference = [&](const std::vector<double>* seed) {
+        if (caps_.method == GENERATIVEQC_METHOD_MP2 && !cuda_ && !fitting_.full_reference) {
+          auto rhf_options = execution;
+          rhf_options.resolved_fock_build.reset();
+          auto rhf_res = scf::run_rhf(system_, rhf_options);
+          if (!rhf_res.converged || !rhf_res.reference) return rhf_res;
+          const auto& rhf = *rhf_res.reference;
+          auto spin_ref = std::make_shared<hf::UnrestrictedPhysicalReference>();
+          spin_ref->nbf = rhf.nbf;
+          spin_ref->nocc = {rhf.nocc, rhf.nocc};
+          spin_ref->overlap = rhf.overlap;
+          spin_ref->hcore = rhf.hcore;
+          for (unsigned spin = 0; spin < 2; ++spin) {
+            spin_ref->fock[spin] = rhf.fock;
+            spin_ref->coefficients[spin] = rhf.coefficients;
+            spin_ref->orbital_energies[spin] = rhf.orbital_energies;
+            spin_ref->density[spin] = rhf.density;
+            for (auto& value : spin_ref->density[spin]) value *= 0.5;
+          }
+          spin_ref->energy = rhf.energy;
+          spin_ref->commutator_residual = rhf.commutator_residual;
+          spin_ref->canonical_density_drift = rhf.canonical_density_drift;
+          spin_ref->canonical_error = rhf.eigen_residual;
+          spin_ref->source_identity.emplace(system_);
+          spin_ref->source_charge = system_.charge;
+          spin_ref->source_electrons = system_.electron_count;
+          spin_ref->source_multiplicity = system_.multiplicity;
+          rhf_res.unrestricted_reference = std::move(spin_ref);
+          rhf_res.reference.reset();
+          return rhf_res;
+        }
         return scf::run_prepared_fock_strategy(reference_plan, execution, seed);
       };
       auto hf = warm_reference::solve_reference(

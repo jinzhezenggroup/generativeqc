@@ -126,11 +126,15 @@ class _CompositeJK:
         self.auxiliary = None
         coulomb, exchange, threshold = state._source.fock_provider_proof()
         self.fitted = coulomb == "density-fitted"
-        if self.fitted and exchange != "density-fitted":
+        if self.fitted and exchange not in ("density-fitted", None, "none"):
             raise NotImplementedError(
-                "composite DF Hessian requires fitted full-range J and K"
+                "composite DF Hessian requires fitted full-range J or fitted J/K"
             )
-        if not self.fitted and (coulomb, exchange) != ("exact", "exact"):
+        if not self.fitted and (coulomb, exchange) not in (
+            ("exact", "exact"),
+            ("exact", None),
+            ("exact", "none"),
+        ):
             raise NotImplementedError(
                 "composite Hessian has no response rule for this J/K approximation"
             )
@@ -169,11 +173,22 @@ class _CompositeJK:
                 ),
                 None,
             )
+            full_exchange = next(
+                (
+                    term.coefficient
+                    for term in exchange_terms
+                    if term.operator == "full-range"
+                ),
+                None,
+            )
+            fitted_exchange = (
+                short_exchange if short_exchange is not None else full_exchange
+            )
             if self.fitted:
-                if short_exchange is None:
+                if exchange == "density-fitted" and fitted_exchange is None:
                     raise NotImplementedError(
-                        "composite fitted Hessian currently requires the qualified "
-                        "short-/long-range exchange decomposition"
+                        "composite fitted hybrid Hessian requires a short-range or "
+                        "full-range exchange fraction"
                     )
                 calculator = state._source._batch._calculator
                 auxiliary_spec = calculator._auxiliary_basis
@@ -204,10 +219,10 @@ class _CompositeJK:
                         else FockTerm(),
                         exchange=FockTerm(
                             coefficient=(-1 if self.spins == 2 else -0.5)
-                            * float(short_exchange),
+                            * float(fitted_exchange),
                             approximation="density_fitted",
                         )
-                        if self.fitted
+                        if (self.fitted and fitted_exchange is not None)
                         else absent,
                     ),
                     auxiliary=self.auxiliary,
@@ -240,7 +255,7 @@ class _CompositeJK:
                                 coefficient=(-1 if self.spins == 2 else -0.5)
                                 * float(
                                     term.coefficient - short_exchange
-                                    if self.fitted
+                                    if (self.fitted and short_exchange is not None)
                                     else term.coefficient
                                 ),
                                 operator=term.operator.replace("-", "_"),
@@ -315,6 +330,14 @@ def _ao_coefficients(values: np.ndarray) -> dict:
     }
 
 
+def _same_semilocal_functional(left: typing.Any, right: typing.Any) -> bool:
+    return left.identity == right.identity or (
+        left.spin == right.spin
+        and left.version == right.version
+        and tuple(sorted(left.components)) == tuple(sorted(right.components))
+    )
+
+
 class _NativeSemilocalGridPoints:
     """Reuse the token-bound scaled LDA/PBE SCF and response point workers.
 
@@ -333,12 +356,13 @@ class _NativeSemilocalGridPoints:
             or record is None
             or record["legacy_cpu_point_response_slot"] is None
             or "tau" in functional.ingredients
-            or state._source.functional.identity != functional.identity
+            or not _same_semilocal_functional(state._source.functional, functional)
         ):
             raise NotImplementedError(
                 "native grid points require a matching CPU LDA/PBE state"
             )
         self.state, self.functional = state, functional
+        self.source_functional = state._source.functional
         self.spins = 2 if functional.spin == "polarized" else 1
         self.pbe = bool(record["legacy_cpu_point_response_slot"])
         self.functional_identity = functional.identity
@@ -371,7 +395,7 @@ class _NativeSemilocalGridPoints:
                 self.pbe, rho, gradient, drho, dgradient
             )
         primal = self.state._source.evaluate_xc_points(
-            self.functional, spin_rho, spin_gradient
+            self.source_functional, spin_rho, spin_gradient
         )
         potential = np.zeros_like(values)
         if self.spins == 1:
@@ -830,36 +854,50 @@ class CompositeRKSResponse(CPKSResponseOperator):
                     "composite Hessian requires native CPU/CUDA KS"
                 )
             method = state._source.method_ir
+            hamiltonian_supported = state._source.hamiltonian == "all-electron" or (
+                state._source.hamiltonian == "scalar-semilocal-ecp"
+                and (
+                    state.density.shape[0] == 1
+                    or _gaussian_source_supported(state._source)
+                )
+            )
+            primitive_kinds = {primitive.kind for primitive in method.primitives}
+            fock_pair = state._source.fock_provider_proof()[:2]
             full_range_candidate = (
                 state._source.backend == "cpu"
+                and hamiltonian_supported
                 and (
-                    state._source.hamiltonian == "all-electron"
+                    (
+                        fock_pair
+                        in (("exact", "exact"), ("density-fitted", "density-fitted"))
+                        and primitive_kinds == {"semilocal_xc", "exact_exchange"}
+                    )
                     or (
-                        state._source.hamiltonian == "scalar-semilocal-ecp"
-                        and (
-                            state.density.shape[0] == 1
-                            or _gaussian_source_supported(state._source)
+                        fock_pair
+                        in (
+                            ("exact", "exact"),
+                            ("exact", None),
+                            ("exact", "none"),
+                            ("density-fitted", None),
+                            ("density-fitted", "none"),
                         )
+                        and primitive_kinds == {"semilocal_xc"}
                     )
                 )
-                and state._source.fock_provider_proof()[:2] == ("exact", "exact")
-                and {primitive.kind for primitive in method.primitives}
-                == {"semilocal_xc", "exact_exchange"}
             )
             if not (
                 composite_stationary_second_order_eligible(method)
                 or (
                     state._source.backend == "cpu"
-                    and state._source.hamiltonian == "all-electron"
+                    and hamiltonian_supported
                     and wb97x_stationary_second_order_eligible(method)
                 )
                 or full_range_candidate
             ):
                 raise NotImplementedError(
                     "composite molecular Hessian requires canonical WB97M-V, "
-                    "CPU all-electron WB97X, or "
-                    "a CPU direct full-range all-electron RKS/UKS, scalar-ECP RKS "
-                    "or analytic scalar-ECP UKS qualification candidate"
+                    "CPU WB97X, or a CPU semilocal/full-range hybrid RKS/UKS "
+                    "direct or density-fitted qualification candidate"
                 )
             if state._source.backend == "cuda":
                 from .cuda_composite_hessian import CudaCompositeResponse
@@ -1169,9 +1207,10 @@ def composite_rks_hvp(
                 if fitting.spins == 2
                 else operator.state.density[0]
             )
-            expected = (
-                primary.spec.coulomb.coefficient * value.coulomb
-                + primary.spec.exchange.coefficient * value.exchange
+            expected = primary.spec.coulomb.coefficient * value.coulomb + (
+                primary.spec.exchange.coefficient * value.exchange
+                if primary.spec.exchange.present
+                else 0.0
             )
             if np.max(abs(fitting.fock() - expected)) > 2e-8:
                 raise ValueError("compiler DF/native fitted Fock provenance mismatch")
@@ -1201,18 +1240,26 @@ def composite_rks_hvp(
     }
     if operator.df is not None:
         short_fraction = next(
-            primitive.coefficient
-            for primitive in operator.plan.method.primitives
-            if primitive.kind == "range_separated_exchange"
-            and primitive.operator == "short-range"
+            (
+                primitive.coefficient
+                for primitive in operator.plan.method.primitives
+                if primitive.kind == "range_separated_exchange"
+                and primitive.operator == "short-range"
+            ),
+            None,
         )
-        long_operator = exchange_sources["exchange_long_range"]
-        exchange = tuple(
-            (eri, coefficient - short_fraction)
-            for eri, coefficient in exchange
-            if eri == long_operator
-        )
-        exchange_sources["exchange_short_range"] = long_operator
+        if short_fraction is not None:
+            long_operator = exchange_sources["exchange_long_range"]
+            exchange = tuple(
+                (eri, coefficient - short_fraction)
+                for eri, coefficient in exchange
+                if eri == long_operator
+            )
+            exchange_sources["exchange_short_range"] = long_operator
+        else:
+            # Pure semilocal (J-only) or global hybrid (full-range J+K) DF owns
+            # all Coulomb/exchange derivatives inside operator.df.
+            exchange = ()
 
     first_source_work: dict[str, int] = {}
 
@@ -1274,13 +1321,19 @@ def composite_rks_hvp(
 
     def contribution(context: typing.Any, source: str) -> np.ndarray:
         response = context.response
-        if operator.df is not None and source in ("coulomb", "exchange_short_range"):
+        if operator.df is not None and source in (
+            "coulomb",
+            "exchange_short_range",
+            "exact_exchange",
+        ):
             if not df_components:
                 df_components.update(
                     operator.df.hvp(context.direction, response.density_derivative)
                 )
             if source == "coulomb":
                 return df_components["coulomb"]
+            if source == "exact_exchange":
+                return df_components["exchange"]
         if source.startswith("ecp_"):
             if not ecp_components:
                 moving = response.density_derivative
