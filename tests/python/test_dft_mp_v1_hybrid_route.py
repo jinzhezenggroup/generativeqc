@@ -461,7 +461,9 @@ def test_mixed_df_admission_keeps_unqualified_range_graph_closed(
     spin: str, backend: str
 ) -> None:
     method = resolve_method("CAM-B3LYP", spin=spin)
-    assert not mixed_density_fitted_force_eligible(method, backend=backend)
+    assert mixed_density_fitted_force_eligible(method, backend=backend) is (
+        backend == "cpu"
+    )
 
 
 @pytest.mark.parametrize("precision", (_native.PRECISION_FP64, _native.PRECISION_AUTO))

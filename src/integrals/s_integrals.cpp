@@ -1616,7 +1616,7 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
     if (cartesian.size() != packed.basis())
       throw std::logic_error("packed Coulomb ERI basis count mismatch");
     const auto offsets = cartesian_shell_offsets(system);
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     std::vector<std::array<std::size_t, 4>> quartets;
     for_each_eri_shell_quartet(system, [&](const auto& shells) { quartets.push_back(shells); });
     const unsigned nthreads = runtime::web_threads::worker_count(quartets.size());
@@ -1655,7 +1655,7 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
   const auto spherical = spherical_expansions(system, &public_offsets);
   if (spherical.size() != packed.basis())
     throw std::logic_error("packed Coulomb ERI basis count mismatch");
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   {
     const auto cart_offsets = cartesian_shell_offsets(system);
     std::vector<std::array<std::size_t, 4>> quartets;
@@ -1749,7 +1749,7 @@ struct CoulombShellStream::Impl {
     pair_indices.reserve(pair_count);
     for (std::size_t high = 0; high < shell_count; ++high)
       for (std::size_t low = 0; low <= high; ++low) pair_indices.emplace_back(high, low);
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     const unsigned diag_threads = runtime::web_threads::worker_count(pair_count);
     if (diag_threads > 1U) {
       runtime::web_threads::run_parallel(diag_threads, [&](unsigned tid, unsigned total_workers) {
@@ -1940,7 +1940,7 @@ struct CoulombShellStream::Impl {
     else
       disk.restart_write();
 #endif
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     const unsigned nthreads = runtime::web_threads::worker_count(pairs.size());
     struct PendingQuartet {
       std::size_t row, column, count, rank;
@@ -1973,8 +1973,10 @@ struct CoulombShellStream::Impl {
         const auto& ket = pairs[item.column];
         auto& cursor = cursors[item.rank];
         const bool retained = !cache_ready && cache && item.count <= cache_ends[item.rank] - cursor;
+#ifdef __EMSCRIPTEN__
         std::span<double> spill;
         if (!retained && !cache_ready) spill = disk.append(item.count);
+#endif
         const auto begin = cursor;
         const auto& vals = batch_values[idx];
         std::size_t pos = 0;
@@ -1985,7 +1987,9 @@ struct CoulombShellStream::Impl {
             if (cache[cursor - 1] == sparse_tag)
               throw std::runtime_error("nonfinite shell direct Coulomb integral");
           }
+#ifdef __EMSCRIPTEN__
           if (!spill.empty()) spill[pos] = eri;
+#endif
           sink(ao, eri);
           ++pos;
         });
@@ -2010,7 +2014,7 @@ struct CoulombShellStream::Impl {
         const Quartet shells{bra.high, bra.low, ket.high, ket.low};
         const auto count = quartet_extent(row, column);
         const auto rank = prefix_cache ? 0 : bra.cost_class + ket.cost_class;
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
         if (batch_limit && !cache_ready) {
           pending.push_back({row, column, count, rank, shells});
           if (pending.size() == batch_limit) flush_pending();
@@ -2056,7 +2060,7 @@ struct CoulombShellStream::Impl {
           });
           ++work.cached_quartets;
         } else {
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
           if (batch_limit) {
             pending.push_back({row, column, count, rank, shells});
             if (pending.size() == batch_limit) flush_pending();
@@ -2089,7 +2093,7 @@ struct CoulombShellStream::Impl {
         }
       }
     }
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     flush_pending();
 #endif
 #ifdef __EMSCRIPTEN__
@@ -2269,7 +2273,7 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
       else
         store_eri_symmetry(out.eri, n, {i, j, k, l}, value.value);
     };
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     std::vector<std::array<std::size_t, 2>> ao_pairs;
     ao_pairs.reserve(n * (n + 1) / 2);
     for (std::size_t i = 0; i < n; ++i)

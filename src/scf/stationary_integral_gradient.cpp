@@ -125,7 +125,24 @@ std::size_t cpu_stationary_direct_integral_gradient_capacity(const core::System&
       size_add(size_add(size_mul(matrix, unrestricted ? 7 : 3), size_mul(coordinates, 6)),
                size_mul(size_add(largest_quartet, 12), hybrid ? 2 : 1));
   const auto offsets = size_mul(size_add(system.shells.size(), 1), sizeof(std::size_t));
-  return size_add(size_add(size_mul(elements, sizeof(double)), offsets),
+  auto base = size_add(size_mul(elements, sizeof(double)), offsets);
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+  const std::size_t nshells = system.shells.size();
+  const std::size_t pair_count = (nshells % 2 == 0) ? size_mul(nshells / 2, size_add(nshells, 1))
+                                                    : size_mul(nshells, (nshells + 1) / 2);
+  const unsigned web_nthreads = runtime::web_threads::worker_count(pair_count);
+  if (web_nthreads > 1U) {
+    const std::size_t pair_table_bytes = size_mul(pair_count, sizeof(std::array<std::size_t, 2>));
+    const std::size_t source_bytes = size_mul(size_mul(4, coordinates), sizeof(double));
+    const std::size_t worker_quartet_bytes =
+        size_mul(size_add(largest_quartet, 12), size_mul(hybrid ? 2 : 1, sizeof(double)));
+    const std::size_t per_worker_bytes = size_add(source_bytes, worker_quartet_bytes);
+    const std::size_t threaded_extra = size_add(
+        pair_table_bytes, size_mul(static_cast<std::size_t>(web_nthreads), per_worker_bytes));
+    base = size_add(base, threaded_extra);
+  }
+#endif
+  return size_add(base,
                   include_ecp_residual ? integrals::ecp_gradient_workspace_capacity(system) : 0);
 }
 
@@ -255,32 +272,32 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
   const auto eri_permutations = integrals::eri_permutations({0, 1, 2, 3});
   runtime::host_trace::Region two_electron_phase("cpu_stationary_two_electron", nbf);
   bool run_serial = true;
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const std::size_t nshells = system.shells.size();
   const std::size_t pair_count = (nshells % 2 == 0)
                                      ? runtime::size_mul(nshells / 2, runtime::size_add(nshells, 1))
                                      : runtime::size_mul(nshells, (nshells + 1) / 2);
-  unsigned web_nthreads = runtime::web_threads::worker_count(pair_count);
-  // Admit the shell-pair table, worker source accumulators, and per-worker
-  // quartet weight/output buffers before allocating any threaded workspace.
-  std::size_t pair_table_bytes = 0;
-  std::size_t per_worker_bytes = 0;
-  const std::size_t source_bytes = runtime::size_mul(result.sources.size(), sizeof(double));
-  const std::size_t worker_quartet_bytes =
-      runtime::size_add(quartet_weight_bytes, quartet_output_bytes);
-  const bool threaded_sizes_fit =
-      runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>), pair_table_bytes) &&
-      runtime::checked_add(source_bytes, worker_quartet_bytes, per_worker_bytes) &&
-      shared_retained <= maximum_numeric_bytes &&
-      pair_table_bytes <= maximum_numeric_bytes - shared_retained;
-  if (!threaded_sizes_fit) {
-    web_nthreads = 1U;
-  } else if (per_worker_bytes > 0) {
-    const std::size_t worker_budget = maximum_numeric_bytes - shared_retained - pair_table_bytes;
-    const std::size_t max_workers = worker_budget / per_worker_bytes;
-    if (max_workers < web_nthreads) web_nthreads = static_cast<unsigned>(max_workers);
-  }
+  const unsigned web_nthreads = runtime::web_threads::worker_count(pair_count);
+  // Keep worker count determined purely by problem shape (never clamped down by
+  // maximum_numeric_bytes) so floating-point accumulation order is identical
+  // across callers and tight workspace boundaries reject deterministically.
   if (web_nthreads > 1U) {
+    const std::size_t source_bytes = runtime::size_mul(result.sources.size(), sizeof(double));
+    const std::size_t worker_quartet_bytes =
+        runtime::size_add(quartet_weight_bytes, quartet_output_bytes);
+    std::size_t pair_table_bytes = 0;
+    std::size_t per_worker_bytes = 0;
+    std::size_t worker_total_bytes = 0;
+    std::size_t threaded_needed = 0;
+    if (!runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>),
+                                   pair_table_bytes) ||
+        !runtime::checked_add(source_bytes, worker_quartet_bytes, per_worker_bytes) ||
+        !runtime::checked_multiply(static_cast<std::size_t>(web_nthreads), per_worker_bytes,
+                                   worker_total_bytes) ||
+        !runtime::checked_add(shared_retained, pair_table_bytes, threaded_needed) ||
+        !runtime::checked_add(threaded_needed, worker_total_bytes, threaded_needed) ||
+        threaded_needed > maximum_numeric_bytes)
+      throw std::bad_alloc();
     run_serial = false;
     std::vector<std::array<std::size_t, 2>> shell_pairs;
     shell_pairs.reserve(pair_count);
@@ -593,43 +610,14 @@ CpuStationaryExactLrGradient cpu_stationary_exact_range_correction(
     throw std::bad_alloc();
   CpuStationaryExactLrGradient result;
   result.sources.resize(coordinates);
-  std::vector<double> partial(coordinates);
-  std::vector<std::int64_t> indices;
-  std::vector<double> weights;
-  indices.reserve(4 * quartet_page);
-  weights.reserve(quartet_page);
-  const auto measured_capacity =
-      runtime::size_add(runtime::vector_capacities(result.sources, partial, indices, weights),
-                        runtime::size_mul(coordinates, sizeof(double)));
-  if (measured_capacity > maximum_numeric_bytes) throw std::bad_alloc();
-  result.numeric_capacity = measured_capacity;
-  runtime::sample_cpu_capacity(measured_capacity);
-
   const auto add_work = [](std::uint64_t& total, std::uint64_t amount) {
     if (amount > std::numeric_limits<std::uint64_t>::max() - total)
       throw std::overflow_error("prepared exact LR work count overflow");
     total += amount;
   };
-  const auto submit = [&] {
-    if (weights.empty()) return;
-    std::uint64_t visits[2]{};
-    const auto evaluate = short_range ? generativeqc_native_short_range_force_cpu
-                                      : generativeqc_native_range_force_cpu;
-    const auto status =
-        evaluate(basis.packed.data(), basis.natom, basis.nprimitive, basis.nao, indices.data(),
-                 weights.data(), weights.size(), false, partial.data(), visits, omega);
-    if (status != 0) throw std::runtime_error("prepared exact native LR recurrence failed");
-    add_work(result.primitive_records, visits[0]);
-    add_work(result.recurrence_evaluations, visits[1]);
-    for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
-      result.sources[coordinate] += partial[coordinate];
-      if (!std::isfinite(result.sources[coordinate]))
-        throw std::runtime_error("prepared exact LR gradient is nonfinite");
-    }
-    indices.clear();
-    weights.clear();
-  };
-  integrals::for_each_unique_eri_quartet(basis.nao, [&](const auto& quartet) {
+  const auto evaluate =
+      short_range ? generativeqc_native_short_range_force_cpu : generativeqc_native_range_force_cpu;
+  const auto quartet_weight = [&](const std::array<std::size_t, 4>& quartet) {
     double canonical_weight = 0.0;
     integrals::for_each_eri_permutation(quartet, [&](const auto& ordered) {
       const auto left = ordered[0] * basis.nao + ordered[2];
@@ -643,12 +631,146 @@ CpuStationaryExactLrGradient cpu_stationary_exact_range_correction(
       if (!std::isfinite(canonical_weight))
         throw std::runtime_error("prepared exact LR folded cotangent is nonfinite");
     });
-    for (const auto index : quartet) indices.push_back(static_cast<std::int64_t>(index));
-    weights.push_back(canonical_weight);
-    add_work(result.canonical_ao_quartets, 1);
-    if (weights.size() == quartet_page) submit();
-  });
-  submit();
+    return canonical_weight;
+  };
+  // Exact zero / sub-1e-18 density pairings contribute zero to the nuclear
+  // gradient; skip them without touching the recurrence kernel.
+  constexpr double kZeroWeightTolerance = 1e-18;
+
+  bool ran_parallel = false;
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+  const std::size_t pair_count = (basis.nao % 2 == 0)
+                                     ? runtime::size_mul(basis.nao / 2, basis.nao + 1)
+                                     : runtime::size_mul(basis.nao, (basis.nao + 1) / 2);
+  // Keep worker count determined purely by problem shape (never clamped down by
+  // maximum_numeric_bytes) so floating-point accumulation order is identical
+  // across callers and transactional lease boundaries reject deterministically.
+  const unsigned nthreads = runtime::web_threads::worker_count(pair_count);
+  if (nthreads > 1U) {
+    const std::size_t per_worker_bytes = runtime::size_add(
+        runtime::size_mul(runtime::size_mul(coordinates, 2), sizeof(double)),
+        runtime::size_add(runtime::size_mul(4 * quartet_page, sizeof(std::int64_t)),
+                          runtime::size_mul(quartet_page, sizeof(double))));
+    const std::size_t base_bytes = runtime::size_mul(coordinates, sizeof(double));
+    std::size_t pair_table_bytes = 0;
+    std::size_t workers_bytes = 0;
+    std::size_t threaded_needed = 0;
+    if (!runtime::checked_multiply(pair_count, sizeof(std::array<std::size_t, 2>),
+                                   pair_table_bytes) ||
+        !runtime::checked_multiply(static_cast<std::size_t>(nthreads), per_worker_bytes,
+                                   workers_bytes) ||
+        !runtime::checked_add(base_bytes, pair_table_bytes, threaded_needed) ||
+        !runtime::checked_add(threaded_needed, workers_bytes, threaded_needed) ||
+        threaded_needed > maximum_numeric_bytes)
+      throw std::bad_alloc();
+    ran_parallel = true;
+    std::vector<std::array<std::size_t, 2>> ao_pairs;
+    ao_pairs.reserve(pair_count);
+    for (std::size_t first = 0; first < basis.nao; ++first)
+      for (std::size_t second = 0; second <= first; ++second) ao_pairs.push_back({first, second});
+    struct WorkerRangeAccum {
+      std::vector<double> sources;
+      std::uint64_t canonical_ao_quartets{0};
+      std::uint64_t primitive_records{0};
+      std::uint64_t recurrence_evaluations{0};
+    };
+    std::vector<WorkerRangeAccum> accums(nthreads);
+    for (auto& acc : accums) acc.sources.assign(coordinates, 0.0);
+    const std::size_t threaded_capacity = runtime::size_add(
+        runtime::size_add(runtime::vector_bytes(result.sources), runtime::vector_bytes(ao_pairs)),
+        workers_bytes);
+    if (threaded_capacity > maximum_numeric_bytes) throw std::bad_alloc();
+    result.numeric_capacity = threaded_capacity;
+    runtime::sample_cpu_capacity(threaded_capacity);
+
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      auto& acc = accums[tid];
+      std::vector<double> local_partial(coordinates);
+      std::vector<std::int64_t> local_indices;
+      std::vector<double> local_weights;
+      local_indices.reserve(4 * quartet_page);
+      local_weights.reserve(quartet_page);
+      const auto flush = [&] {
+        if (local_weights.empty()) return;
+        std::uint64_t visits[2]{};
+        const auto status = evaluate(
+            basis.packed.data(), basis.natom, basis.nprimitive, basis.nao, local_indices.data(),
+            local_weights.data(), local_weights.size(), false, local_partial.data(), visits, omega);
+        if (status != 0) throw std::runtime_error("prepared exact native LR recurrence failed");
+        add_work(acc.primitive_records, visits[0]);
+        add_work(acc.recurrence_evaluations, visits[1]);
+        for (std::size_t c = 0; c < coordinates; ++c) {
+          acc.sources[c] += local_partial[c];
+          if (!std::isfinite(acc.sources[c]))
+            throw std::runtime_error("prepared exact LR gradient is nonfinite");
+        }
+        local_indices.clear();
+        local_weights.clear();
+      };
+      for (std::size_t p = tid; p < ao_pairs.size(); p += active) {
+        const auto [first, second] = ao_pairs[p];
+        for (std::size_t q = 0; q <= p; ++q) {
+          const auto [third, fourth] = ao_pairs[q];
+          const std::array<std::size_t, 4> quartet{first, second, third, fourth};
+          const double canonical_weight = quartet_weight(quartet);
+          if (std::abs(canonical_weight) <= kZeroWeightTolerance) continue;
+          for (const auto index : quartet)
+            local_indices.push_back(static_cast<std::int64_t>(index));
+          local_weights.push_back(canonical_weight);
+          add_work(acc.canonical_ao_quartets, 1);
+          if (local_weights.size() == quartet_page) flush();
+        }
+      }
+      flush();
+    });
+    for (const auto& acc : accums) {
+      add_work(result.canonical_ao_quartets, acc.canonical_ao_quartets);
+      add_work(result.primitive_records, acc.primitive_records);
+      add_work(result.recurrence_evaluations, acc.recurrence_evaluations);
+      for (std::size_t c = 0; c < coordinates; ++c) result.sources[c] += acc.sources[c];
+    }
+  }
+#endif
+  if (!ran_parallel) {
+    std::vector<double> partial(coordinates);
+    std::vector<std::int64_t> indices;
+    std::vector<double> weights;
+    indices.reserve(4 * quartet_page);
+    weights.reserve(quartet_page);
+    const auto measured_capacity =
+        runtime::size_add(runtime::vector_capacities(result.sources, partial, indices, weights),
+                          runtime::size_mul(coordinates, sizeof(double)));
+    if (measured_capacity > maximum_numeric_bytes) throw std::bad_alloc();
+    result.numeric_capacity = measured_capacity;
+    runtime::sample_cpu_capacity(measured_capacity);
+
+    const auto submit = [&] {
+      if (weights.empty()) return;
+      std::uint64_t visits[2]{};
+      const auto status =
+          evaluate(basis.packed.data(), basis.natom, basis.nprimitive, basis.nao, indices.data(),
+                   weights.data(), weights.size(), false, partial.data(), visits, omega);
+      if (status != 0) throw std::runtime_error("prepared exact native LR recurrence failed");
+      add_work(result.primitive_records, visits[0]);
+      add_work(result.recurrence_evaluations, visits[1]);
+      for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
+        result.sources[coordinate] += partial[coordinate];
+        if (!std::isfinite(result.sources[coordinate]))
+          throw std::runtime_error("prepared exact LR gradient is nonfinite");
+      }
+      indices.clear();
+      weights.clear();
+    };
+    integrals::for_each_unique_eri_quartet(basis.nao, [&](const auto& quartet) {
+      const double canonical_weight = quartet_weight(quartet);
+      if (std::abs(canonical_weight) <= kZeroWeightTolerance) return;
+      for (const auto index : quartet) indices.push_back(static_cast<std::int64_t>(index));
+      weights.push_back(canonical_weight);
+      add_work(result.canonical_ao_quartets, 1);
+      if (weights.size() == quartet_page) submit();
+    });
+    submit();
+  }
   if (!std::all_of(result.sources.begin(), result.sources.end(),
                    [](double value) { return std::isfinite(value); }))
     throw std::runtime_error("prepared exact LR source is nonfinite");

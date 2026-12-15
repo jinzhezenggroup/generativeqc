@@ -714,7 +714,7 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
     allow_panel = false;
   runtime::df_progress::Scope trace("cpu_rks_semilocal_xc");
   std::size_t field_points = 0;
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const std::size_t tile_count = (result.points + tile_points - 1) / tile_points;
   const std::size_t tile_ao_bytes =
       cache ? 0
@@ -974,7 +974,7 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
   if (!weighted.empty())
     for (unsigned spin = 0; spin < 2; ++spin)
       projection_norm[spin] = gga_projection_norm(*densities[spin], n);
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const std::size_t uks_tile_count = (result.points + tile_points - 1) / tile_points;
   const std::size_t uks_ao_bytes =
       host_xc_ao_tile_elements(n, max_points, need_first ? 1U : 0U) * sizeof(double);
@@ -1550,11 +1550,11 @@ ExactIncrementalXcIntegral integrate_pbe_rks_incremental_exact(
   std::vector<double> ao;
   const auto& points = grid.points();
   const auto& weights = grid.weights();
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || GENERATIVEQC_HAS_HOST_THREAD_POOL
   RksGgaGemm gemm;
   const auto panel_bytes = gga_panel_bytes(n, std::min(tile_points, result.total.points), 1);
   const bool use_panel = panel_bytes && gemm.prepare();
-#if defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const std::size_t tile_count = (result.total.points + tile_points - 1) / tile_points;
   const std::size_t tile_ao_bytes =
       cache ? 0 : 4 * std::min(tile_points, result.total.points) * n * sizeof(double);
@@ -1692,7 +1692,7 @@ ExactIncrementalXcIntegral integrate_pbe_rks_incremental_exact(
         }
       }
     };
-#if defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     if (nthreads > 1U)
       runtime::web_threads::run_parallel(nthreads,
                                          [&](unsigned tid, unsigned w) { run_worker(tid, w); });
@@ -1890,7 +1890,7 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
   const auto& points = grid.points();
   const auto& weights = grid.weights();
   const auto& owners = grid.owners();
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const std::size_t npoints = grid.point_count();
   const std::size_t num_tiles = (npoints + tile_points - 1) / tile_points;
   const unsigned web_nthreads = runtime::web_threads::worker_count(num_tiles);

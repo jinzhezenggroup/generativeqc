@@ -475,7 +475,7 @@ std::vector<double> contract_weighted_range_density_fitting_derivative_impl(
     scatter_into(result, atom, weight, value);
   };
 
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   unsigned web_nthreads =
       runtime::web_threads::worker_count(std::max(cartesian_naux, cartesian_nbf));
   // Bound per-worker partial coordinate buffers to the caller's remaining
