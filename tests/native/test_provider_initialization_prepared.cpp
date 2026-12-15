@@ -73,8 +73,9 @@ namespace generativeqc::methods {
 std::unique_ptr<PreparedCalculation> prepare_calculation(
     core::ContextState&, const core::System&, const generativeqc_method_descriptor&,
     const core::System*, const named_ks::Dispersion* dispersion, std::uint64_t dispersion_bytes,
-    std::uint64_t packed_eri_bytes, std::uint64_t shell_eri_cache_bytes, const core::System*) {
-  require(!dispersion && !dispersion_bytes && !packed_eri_bytes && !shell_eri_cache_bytes,
+    std::uint64_t packed_eri_bytes, std::uint64_t shell_eri_cache_bytes, const core::System*,
+    const named_ks::Pt2Correlation* pt2) {
+  require(!dispersion && !dispersion_bytes && !packed_eri_bytes && !shell_eri_cache_bytes && !pt2,
           "legacy metadata factory received named KS resources");
   return std::make_unique<MetadataPlan>();
 }

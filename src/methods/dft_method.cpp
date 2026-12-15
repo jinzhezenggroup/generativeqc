@@ -1212,7 +1212,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
         execution_plan_.generated_split_hybrid)
       return false;
     if (options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-        !integrals::has_packaged_cpu_eri_shell_derivatives())
+        (!integrals::has_packaged_cpu_eri_shell_derivatives() ||
+         std::any_of(system_.shells.begin(), system_.shells.end(),
+                     [](const auto& shell) { return shell.angular_momentum > 3; })))
       return false;
     if (execution_plan_.spin_channels != (spec.spin == scf::FockSpin::Restricted ? 1u : 2u))
       return false;

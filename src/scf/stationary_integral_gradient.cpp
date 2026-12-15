@@ -78,6 +78,7 @@ bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool 
     if (!tile_points) return false;
     std::size_t primitive_sum = 0;
     for (const auto& shell : system.shells) {
+      if (shell.angular_momentum > 3) return false;
       for (const auto& expansion :
            molecule::ao_expansions(shell.angular_momentum, system.basis_representation))
         primitive_sum = runtime::size_add(
