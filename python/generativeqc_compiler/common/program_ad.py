@@ -104,8 +104,8 @@ def differentiate_program_ir(
     *,
     wrt_inputs: Sequence[str],
     seed_outputs: Sequence[str],
-    call_rules: Mapping[str, CallAdjointRule] = (),  # type: ignore[assignment]
-    solver_regions: Mapping[str, SolverRegionAdjointBinding] = (),  # type: ignore[assignment]
+    call_rules: Mapping[str, CallAdjointRule] | None = None,
+    solver_regions: Mapping[str, SolverRegionAdjointBinding] | None = None,
     name: str | None = None,
 ) -> ProgramAdResult:
     """Differentiate a serial ``ProgramIR`` in reverse mode, preserving SSA invariants.
@@ -117,8 +117,8 @@ def differentiate_program_ir(
     """
     if not isinstance(program, ProgramIR):
         raise TypeError("differentiate_program_ir requires a ProgramIR")
-    rules_map: dict[str, CallAdjointRule] = dict(call_rules)
-    regions_map: dict[str, SolverRegionAdjointBinding] = dict(solver_regions)
+    rules_map: dict[str, CallAdjointRule] = dict(call_rules or {})
+    regions_map: dict[str, SolverRegionAdjointBinding] = dict(solver_regions or {})
 
     overlap = set(rules_map) & set(regions_map)
     if overlap:
