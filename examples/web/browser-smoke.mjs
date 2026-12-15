@@ -608,7 +608,29 @@ try {
   await page.unroute("**/basis-data/6-31g-dp.json");
   await page.setViewportSize({width: 390, height: 844});
   await assertToolbarIconsAndSizes("mobile");
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const mobileLayout = await page.evaluate(() => {
+    const uniqueRows = sel => new Set([...document.querySelectorAll(sel)].map(el => Math.round(el.getBoundingClientRect().y))).size;
+    const viewportRect = document.querySelector("#viewport").getBoundingClientRect();
+    const minInputFont = Math.min(
+      ...[...document.querySelectorAll('input:not([type="checkbox"]):not([type="range"]), select, textarea')]
+        .filter(el => el.getBoundingClientRect().height > 0)
+        .map(el => parseFloat(getComputedStyle(el).fontSize))
+    );
+    return {
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      viewRows: uniqueRows(".view-actions button"),
+      toolRows: uniqueRows(".tool-btn"),
+      editorRows: uniqueRows(".editor-actions button"),
+      viewportTop: viewportRect.top,
+      minInputFont,
+    };
+  });
+  assert.equal(mobileLayout.overflow, false, `mobile overflow: ${JSON.stringify(mobileLayout)}`);
+  assert.equal(mobileLayout.viewRows, 1, `mobile view-actions should stay single-row: ${JSON.stringify(mobileLayout)}`);
+  assert.equal(mobileLayout.toolRows, 1, `mobile tool-group should stay single-row: ${JSON.stringify(mobileLayout)}`);
+  assert.equal(mobileLayout.editorRows, 1, `mobile editor-actions should stay single-row: ${JSON.stringify(mobileLayout)}`);
+  assert.ok(mobileLayout.viewportTop < 460, `mobile 3D viewport should stay above the fold: ${JSON.stringify(mobileLayout)}`);
+  assert.ok(mobileLayout.minInputFont >= 16, `mobile inputs must be >=16px to prevent iOS auto-zoom: ${JSON.stringify(mobileLayout)}`);
   assert.deepEqual(issues, []);
   console.log("Chromium browser test passed (CPU only)");
 } finally {
