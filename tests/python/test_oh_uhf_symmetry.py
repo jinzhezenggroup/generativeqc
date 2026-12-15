@@ -211,8 +211,9 @@ def test_recorded_molecular_cpu_states() -> None:
     assert raw_comparison(other, d, s)["status"] == "FAIL"
     for row in evidence["rows"]:
         assert row["converged"] and row["oracle_converged"]
-        # Public name of the native C++ CPU HF backend enum (not a PySCF solve).
-        assert row["executed_backend"] == "cpu"
+        # Frozen historical evidence records the pre-unification CPU backend label
+        # ("cpu_reference"), whereas live runs report "cpu" (neither is a PySCF solve).
+        assert row["executed_backend"] in ("cpu", "cpu_reference")
         assert row["force_error"] <= row["force_gate"] == 1e-7
         f = copy.deepcopy(row["certificate_inputs"])
         assert f["coordinates"][1][2] == (
