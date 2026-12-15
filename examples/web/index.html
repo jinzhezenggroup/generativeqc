@@ -87,23 +87,74 @@
         </div>
       </section>
       <section class="panel inspection" aria-labelledby="view-title">
-        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="open-sketcher-view" type="button" class="quiet" data-i18n="openSketcherShort">2D 绘图</button><button id="expand-view" type="button" class="quiet" aria-pressed="false" data-i18n="expandView">放大画布</button><button id="toggle-labels" type="button" class="quiet" aria-pressed="false" title="显示或隐藏原子序号标签" data-i18n="toggleLabels" data-i18n-title="toggleLabelsTitle">原子编号</button><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle">WebGL2</button><button id="save-png" type="button" class="quiet" data-i18n="savePng">截图 PNG</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
+        <div class="section view-header">
+          <span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2>
+          <div class="view-actions">
+            <button id="open-sketcher-view" type="button" class="quiet tool-accent" title="打开 2D 化学结构画板" data-i18n-title="openSketcherTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polygon points="8,1.75 13.4,4.85 13.4,11.15 8,14.25 2.6,11.15 2.6,4.85"/><line x1="8" y1="3.9" x2="11.4" y2="5.85"/><line x1="11.4" y1="10.15" x2="8" y2="12.1"/><line x1="4.6" y1="5.85" x2="4.6" y2="10.15"/></svg><span class="btn-label" data-i18n="openSketcherShort">2D 绘图</span></button>
+            <button id="clean-geometry" type="button" class="quiet tool-accent" title="使用 MMFF94 力场一键规整当前 3D 构型" data-i18n-title="cleanGeometryTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/><path d="M2.5 13.5L7.6 8.4"/><path d="M12.2 9.8l.45 1.25 1.25.45-1.25.45-.45 1.25-.45-1.25-1.25-.45 1.25-.45z"/></svg><span class="btn-label" data-i18n="cleanGeometry">一键规整</span></button>
+            <span class="toolbar-sep" aria-hidden="true"></span>
+            <button id="expand-view" type="button" class="quiet" aria-pressed="false" title="放大画布" data-i18n-title="expandView"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polyline points="10,2.5 13.5,2.5 13.5,6"/><polyline points="6,13.5 2.5,13.5 2.5,10"/><line x1="13.5" y1="2.5" x2="9.3" y2="6.7"/><line x1="2.5" y1="13.5" x2="6.7" y2="9.3"/></svg><span class="btn-label" data-i18n="expandView">放大画布</span></button>
+            <button id="toggle-labels" type="button" class="quiet" aria-pressed="false" title="显示或隐藏原子序号标签" data-i18n-title="toggleLabelsTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><line x1="6" y1="2.5" x2="4.5" y2="13.5"/><line x1="11.5" y1="2.5" x2="10" y2="13.5"/><line x1="2.5" y1="6" x2="13.5" y2="6"/><line x1="2.5" y1="10" x2="13.5" y2="10"/></svg><span class="btn-label" data-i18n="toggleLabels">原子编号</span></button>
+            <button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polygon points="8,1.8 13.5,4.9 13.5,11.1 8,14.2 2.5,11.1 2.5,4.9"/><polyline points="2.5,4.9 8,8 13.5,4.9"/><line x1="8" y1="8" x2="8" y2="14.2"/></svg><span class="btn-label">WebGL2</span></button>
+            <button id="sample-cube" type="button" class="quiet" title="加载示例 2p_z 轨道" data-i18n-title="sampleCube"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="1.4"/><ellipse cx="8" cy="8" rx="6.2" ry="2.6" transform="rotate(-35 8 8)"/><ellipse cx="8" cy="8" rx="6.2" ry="2.6" transform="rotate(35 8 8)"/></svg><span class="btn-label" data-i18n="sampleCube">示例轨道</span></button>
+            <button id="save-png" type="button" class="quiet icon-btn" title="截图 PNG" aria-label="截图 PNG" data-i18n-title="savePng" data-i18n-aria="savePng"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 5.2h2.2l1.1-1.7h5l1.1 1.7h2.2v7.6H2.2z"/><circle cx="8" cy="9" r="2.2"/></svg></button>
+            <button id="reset-view" type="button" class="quiet icon-btn" title="重置视角" aria-label="重置视角" data-i18n-title="resetViewTitle" data-i18n-aria="resetViewTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L2.8 6"/><polyline points="2.8,2.8 2.8,6 6,6"/></svg></button>
+          </div>
+        </div>
         <div class="editor-bar" aria-label="分子编辑器" data-i18n-aria="editorBarAria">
-          <label><span data-i18n="toolLabel">工具</span> <select id="edit-mode"><option value="move" data-i18n="toolMove">移动原子</option><option value="rotate" data-i18n="toolRotate">仅旋转</option><option value="add" data-i18n="toolAdd">加原子</option><option value="fragment" data-i18n="toolFragment">接片段</option><option value="replace" data-i18n="toolReplace">换元素</option><option value="delete" data-i18n="toolDelete">删原子</option><option value="measure" data-i18n="toolMeasure">测/调几何（距/角/二面角）</option></select></label>
-          <label id="element-control"><span data-i18n="elementLabel">元素</span> <select id="element" aria-label="编辑元素" data-i18n-aria="elementAria"></select></label>
-          <label id="fragment-control" hidden><span data-i18n="fragmentLabel">片段</span> <select id="fragment" aria-label="分子片段" data-i18n-aria="fragmentAria">
-            <option value="methyl" data-i18n="fragMethyl">甲基 -CH₃</option>
-            <option value="hydroxyl" data-i18n="fragHydroxyl">羟基 -OH</option>
-            <option value="amino" data-i18n="fragAmino">氨基 -NH₂</option>
-            <option value="carboxyl" data-i18n="fragCarboxyl">羧基 -COOH</option>
-            <option value="formyl" data-i18n="fragFormyl">醛基 -CHO</option>
-            <option value="nitro" data-i18n="fragNitro">硝基 -NO₂</option>
-            <option value="phenyl" data-i18n="fragPhenyl">苯基 -Ph</option>
-            <option value="cyclohexyl" data-i18n="fragCyclohexyl">环己基 -Cy</option>
-          </select></label>
-          <button type="button" id="clean-geometry" class="quiet" title="使用 MMFF94 力场一键规整当前 3D 构型" data-i18n="cleanGeometry" data-i18n-title="cleanGeometryTitle">规整构型</button>
-          <button type="button" id="undo" class="quiet" data-i18n="undo" disabled>撤销</button><button type="button" id="redo" class="quiet" data-i18n="redo" disabled>重做</button><button type="button" id="copy-xyz" class="quiet" data-i18n="copyXyz">复制 XYZ</button><button type="button" id="save-xyz" class="quiet" data-i18n="saveXyz">导出 XYZ</button><button type="button" id="share-link" class="quiet" data-i18n="shareLink">分享链接</button>
-          <span class="axis-buttons"><button type="button" class="quiet" data-view-axis="xy">XY</button><button type="button" class="quiet" data-view-axis="xz">XZ</button><button type="button" class="quiet" data-view-axis="yz">YZ</button></span>
+          <div id="edit-mode-bar" class="tool-group" role="radiogroup" aria-label="建模工具" data-i18n-aria="toolLabel">
+            <button type="button" class="tool-btn" role="radio" aria-checked="true" data-edit-mode="move" title="移动原子 (1)" data-i18n-title="toolMoveTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6L2 8l2 2M12 6l2 2-2 2"/></svg><span class="btn-label" data-i18n="toolMoveShort">移动</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="rotate" title="仅旋转视角 (2)" data-i18n-title="toolRotateTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 7.2A5.3 5.3 0 0 0 3.4 4.8"/><polyline points="3.1,2.2 3.4,4.8 6,4.5"/><path d="M2.8 8.8a5.3 5.3 0 0 0 9.8 2.4"/><polyline points="12.9,13.8 12.6,11.2 10,11.5"/></svg><span class="btn-label" data-i18n="toolRotateShort">旋转</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="add" title="加原子或拉键 (3)" data-i18n-title="toolAddTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><line x1="8" y1="5.2" x2="8" y2="10.8"/><line x1="5.2" y1="8" x2="10.8" y2="8"/></svg><span class="btn-label" data-i18n="toolAddShort">加原子</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="fragment" title="接 3D 片段或替换氢 (4)" data-i18n-title="toolFragmentTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polygon points="6.6,2.4 10.6,4.7 10.6,9.3 6.6,11.6 2.6,9.3 2.6,4.7"/><line x1="12.6" y1="9.6" x2="12.6" y2="14"/><line x1="10.4" y1="11.8" x2="14.8" y2="11.8"/></svg><span class="btn-label" data-i18n="toolFragmentShort">接片段</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="replace" title="替换原子元素 (5)" data-i18n-title="toolReplaceTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h9.5M9.8 3l2.7 2.5L9.8 8"/><path d="M13 10.5H3.5M6.2 8l-2.7 2.5L6.2 13"/></svg><span class="btn-label" data-i18n="toolReplaceShort">换元素</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="delete" title="删除原子 (6)" data-i18n-title="toolDeleteTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/><line x1="6.8" y1="7" x2="6.8" y2="10.8"/><line x1="9.2" y1="7" x2="9.2" y2="10.8"/></svg><span class="btn-label" data-i18n="toolDeleteShort">删原子</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="measure" title="测/调键长、键角与二面角 (7)" data-i18n-title="toolMeasureTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 11.4L11.4 2.6l2 2-8.8 8.8z"/><line x1="5.6" y1="8.4" x2="6.8" y2="9.6"/><line x1="8" y1="6" x2="9.2" y2="7.2"/><line x1="10.4" y1="3.6" x2="11.6" y2="4.8"/></svg><span class="btn-label" data-i18n="toolMeasureShort">测/调</span></button>
+          </div>
+          <div class="editor-actions">
+            <span class="action-cluster">
+              <button type="button" id="undo" class="quiet icon-btn" title="撤销" aria-label="撤销" data-i18n-title="undo" data-i18n-aria="undo" disabled><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polyline points="5.5,4 2.5,7 5.5,10"/><path d="M2.5 7h6.8a3.2 3.2 0 1 1 0 6.4H7.5"/></svg></button>
+              <button type="button" id="redo" class="quiet icon-btn" title="重做" aria-label="重做" data-i18n-title="redo" data-i18n-aria="redo" disabled><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polyline points="10.5,4 13.5,7 10.5,10"/><path d="M13.5 7H6.7a3.2 3.2 0 1 0 0 6.4h1.8"/></svg></button>
+            </span>
+            <span class="toolbar-sep" aria-hidden="true"></span>
+            <span class="action-cluster">
+              <button type="button" id="copy-xyz" class="quiet icon-btn" title="复制 XYZ" aria-label="复制 XYZ" data-i18n-title="copyXyz" data-i18n-aria="copyXyz"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5" width="7.8" height="8.5" rx="1.4"/><path d="M10.5 5V3.6A1.1 1.1 0 0 0 9.4 2.5H3.8a1.1 1.1 0 0 0-1.1 1.1v6.2a1.1 1.1 0 0 0 1.1 1.1h1.7"/></svg></button>
+              <button type="button" id="save-xyz" class="quiet icon-btn" title="导出 XYZ" aria-label="导出 XYZ" data-i18n-title="saveXyz" data-i18n-aria="saveXyz"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.4"/><polyline points="5.2,7.2 8,10 10.8,7.2"/><path d="M2.8 11.5v1.6h10.4v-1.6"/></svg></button>
+              <button type="button" id="share-link" class="quiet icon-btn" title="分享链接" aria-label="分享链接" data-i18n-title="shareLink" data-i18n-aria="shareLink"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.7 9.3a3.1 3.1 0 0 0 4.4 0l1.6-1.6a3.1 3.1 0 0 0-4.4-4.4L7.4 4.2"/><path d="M9.3 6.7a3.1 3.1 0 0 0-4.4 0L3.3 8.3a3.1 3.1 0 1 0 4.4 4.4l.9-.9"/></svg></button>
+            </span>
+            <span class="toolbar-sep" aria-hidden="true"></span>
+            <span class="axis-buttons"><button type="button" class="quiet" data-view-axis="xy">XY</button><button type="button" class="quiet" data-view-axis="xz">XZ</button><button type="button" class="quiet" data-view-axis="yz">YZ</button></span>
+          </div>
+        </div>
+        <div id="sub-palette" class="sub-palette" hidden>
+          <div id="element-control" class="palette-row" hidden>
+            <span class="palette-label" data-i18n="elementLabel">元素</span>
+            <div id="element-quick" class="chip-group" role="radiogroup" aria-label="常用元素" data-i18n-aria="elementAria">
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="1"><span class="cpk-dot" style="--cpk:#f3f5f2;--cpk-edge:#99a8a0"></span>H</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="true" data-element="6"><span class="cpk-dot" style="--cpk:#444d4a"></span>C</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="7"><span class="cpk-dot" style="--cpk:#4571d6"></span>N</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="8"><span class="cpk-dot" style="--cpk:#d9483b"></span>O</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="9"><span class="cpk-dot" style="--cpk:#4aa865"></span>F</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="15"><span class="cpk-dot" style="--cpk:#de8726"></span>P</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="16"><span class="cpk-dot" style="--cpk:#d4b330"></span>S</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="17"><span class="cpk-dot" style="--cpk:#35a358"></span>Cl</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="35"><span class="cpk-dot" style="--cpk:#9e4434"></span>Br</button>
+            </div>
+            <select id="element" class="element-more" aria-label="全部元素" data-i18n-aria="elementMoreAria"></select>
+          </div>
+          <div id="fragment-control" class="palette-row" hidden>
+            <span class="palette-label" data-i18n="fragmentLabel">片段</span>
+            <div id="fragment-quick" class="chip-group" role="radiogroup" aria-label="分子片段" data-i18n-aria="fragmentAria">
+              <button type="button" class="chip-btn" role="radio" aria-checked="true" data-fragment="methyl" title="甲基 -CH₃" data-i18n-title="fragMethyl">-CH₃</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="hydroxyl" title="羟基 -OH" data-i18n-title="fragHydroxyl">-OH</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="amino" title="氨基 -NH₂" data-i18n-title="fragAmino">-NH₂</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="carboxyl" title="羧基 -COOH" data-i18n-title="fragCarboxyl">-COOH</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="formyl" title="醛基 -CHO" data-i18n-title="fragFormyl">-CHO</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="nitro" title="硝基 -NO₂" data-i18n-title="fragNitro">-NO₂</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="phenyl" title="苯基 -Ph" data-i18n-title="fragPhenyl">⬡ -Ph</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="cyclohexyl" title="环己基 -Cy" data-i18n-title="fragCyclohexyl">⬡ -Cy</button>
+            </div>
+          </div>
         </div>
         <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器" data-i18n-aria="viewportAria">
           <canvas id="molecule"></canvas><span class="view-tag" id="view-tag">BALL &amp; STICK</span><span class="view-help" id="view-help"></span>

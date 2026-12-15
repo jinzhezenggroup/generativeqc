@@ -428,7 +428,8 @@ try {
   await page.locator("#xyz").fill("2\nH2\nH -1.0 0 0\nH 1.0 0 0\n");
   await page.locator("#reset-view").click();
   await page.locator('[data-view-axis="xy"]').click();
-  await page.locator("#edit-mode").selectOption("measure");
+  assert.equal(await page.locator("#sub-palette").isHidden(), true);
+  await page.locator('[data-edit-mode="measure"]').click();
   const mBox = await page.locator("#molecule").boundingBox();
   const hOffset = Math.min(mBox.width, mBox.height) * 0.2;
   await page.locator("#molecule").click({position: {x: mBox.width / 2 - hOffset, y: mBox.height / 2}});
@@ -441,17 +442,19 @@ try {
   await page.locator("#geom-value").fill("1.23");
   await page.locator("#geom-editor button[type='submit']").click();
   assert.match(await page.locator("#measurement").textContent(), /1\.2300/);
-  // Attach a methyl fragment in empty space via 3D fragment mode.
+  // Attach a methyl fragment in empty space via 3D fragment quick palette.
   await page.locator('[data-preset="water"]').click();
-  await page.locator("#edit-mode").selectOption("fragment");
-  await page.locator("#fragment").selectOption("methyl");
+  await page.locator('[data-edit-mode="fragment"]').click();
+  assert.equal(await page.locator("#fragment-control").isVisible(), true);
+  await page.locator('[data-fragment="methyl"]').click();
   await page.locator("#molecule").click({position: {x: 35, y: 60}});
   assert.match(await page.locator("#xyz").inputValue(), /^8\n/);
   await page.locator("#undo").click();
   assert.match(await page.locator("#xyz").inputValue(), /^3\n/);
   await page.locator('[data-preset="water"]').click();
-  await page.locator("#edit-mode").selectOption("add");
-  await page.locator("#element").selectOption("1");
+  await page.locator('[data-edit-mode="add"]').click();
+  assert.equal(await page.locator("#element-control").isVisible(), true);
+  await page.locator('[data-element="1"]').click();
   await page.locator("#molecule").click({position: {x: 35, y: 60}});
   assert.match(await page.locator("#xyz").inputValue(), /^4\n/);
   assert.equal(await page.locator("#multiplicity").inputValue(), "2");
@@ -467,7 +470,8 @@ try {
   assert.match(atom1, /^O /); assert.match(atom2, /^H /);
   assert.ok(Math.abs(Math.hypot(...atom2.trim().split(/\s+/).slice(1).map(Number)) - .97) < 1e-7);
   await page.locator("#xyz").fill("O 0 0 0");
-  await page.locator("#edit-mode").selectOption("move");
+  await page.locator('[data-edit-mode="move"]').click();
+  assert.equal(await page.locator("#sub-palette").isHidden(), true);
   const frame = await page.locator("#molecule").boundingBox();
   await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
   await page.mouse.down();

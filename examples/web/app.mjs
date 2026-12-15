@@ -35,9 +35,13 @@ const engine = byId("engine"), run = byId("run"), optimize = byId("optimize"), c
 const retryWasm = byId("retry-wasm"), wasmProgress = byId("wasm-progress");
 const activity = byId("calculation-activity"), elapsed = byId("calculation-elapsed");
 const file = byId("file"), viewport = byId("viewport"), slider = byId("isovalue"), grid = byId("grid");
-const smiles = byId("smiles"), element = byId("element"), editMode = byId("edit-mode");
-const fragmentSelect = byId("fragment"), workspace = byId("workspace");
+const smiles = byId("smiles"), element = byId("element"), workspace = byId("workspace");
+const editModeButtons = [...document.querySelectorAll("[data-edit-mode]")];
+const elementQuickButtons = [...document.querySelectorAll("[data-element]")];
+const fragmentQuickButtons = [...document.querySelectorAll("[data-fragment]")];
+const subPalette = byId("sub-palette");
 const expandViewButton = byId("expand-view"), cleanGeometryButton = byId("clean-geometry");
+let activeEditMode = "move", activeFragment = "methyl";
 const geomEditor = byId("geom-editor"), geomLabel = byId("geom-label");
 const geomValue = byId("geom-value"), geomUnit = byId("geom-unit");
 const sketcherDialog = byId("sketcher-dialog"), sketcherHost = byId("sketcher-host");
@@ -255,7 +259,7 @@ function buttons() {
     clearInterval(elapsedTimer); elapsedTimer = undefined;
     elapsed.textContent = "";
   }
-  for (const control of [xyz, charge, multiplicity, file, grid, smiles, editMode,
+  for (const control of [xyz, charge, multiplicity, file, grid, smiles,
     maxScfIter, maxOptSteps, energyTol, densityTol, byId("sample-cube"),
     byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
     ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
@@ -270,14 +274,18 @@ function buttons() {
     const dftLowGrid = group?.dft && Number(grid.value) < 4;
     vibrationCost.textContent = tr(dftLowGrid ? "vibrationCostLowGrid" : "vibrationCost");
   }
-  editMode.disabled = busy || Boolean(vibrationFrame);
+  const editDisabled = busy || Boolean(vibrationFrame);
+  for (const btn of editModeButtons) btn.disabled = editDisabled;
   basis.disabled = busy || !ready || isBuiltinBasisMethod(method.value) || Boolean(selected?.basis);
   basisFile.disabled = basisRepresentation.disabled = basis.disabled;
   const canScfDf = supportsScfDf(group, selected);
   useScfDf.disabled = busy || !ready || !canScfDf;
   auxiliaryBasis.disabled = busy || !ready || !(selected?.auxiliary || (canScfDf && useScfDf.checked));
-  element.disabled = busy || !["add", "replace"].includes(editMode.value);
-  fragmentSelect.disabled = busy || editMode.value !== "fragment";
+  const elementDisabled = editDisabled || !["add", "replace"].includes(activeEditMode);
+  element.disabled = elementDisabled;
+  for (const btn of elementQuickButtons) btn.disabled = elementDisabled;
+  const fragmentDisabled = editDisabled || activeEditMode !== "fragment";
+  for (const btn of fragmentQuickButtons) btn.disabled = fragmentDisabled;
   cleanGeometryButton.disabled = busy || !model || model.numbers.length < 2;
   byId("undo").disabled = busy || !undo.length;
   byId("redo").disabled = busy || !redo.length;
@@ -426,9 +434,15 @@ function loadCatalog(data) {
   syncMethod();
 }
 
+function setButtonLabel(button, text) {
+  const label = button.querySelector(".btn-label");
+  if (label) label.textContent = text;
+  else button.textContent = text;
+}
+
 function syncRenderModeButton() {
   const activeMode = view.renderer();
-  renderModeButton.textContent = activeMode === "webgl2" ? "WebGL2" : "2D";
+  setButtonLabel(renderModeButton, activeMode === "webgl2" ? "WebGL2" : "2D");
   renderModeButton.disabled = !view.hasWebGL();
   renderModeButton.setAttribute("aria-pressed", String(activeMode === "webgl2"));
 }
@@ -805,7 +819,7 @@ function updateGeometry(clearCube = true, nextAtomCharges = null) {
 }
 
 function syncGeomEditor() {
-  if (editMode.value !== "measure" || !model || selection.length < 2) {
+  if (activeEditMode !== "measure" || !model || selection.length < 2) {
     geomEditor.hidden = true;
     return;
   }
@@ -924,7 +938,7 @@ function formatMeasurement(picked) {
 
 function editAt({index, point, target, moved, dragged}) {
   if (active || importing) return;
-  const mode = editMode.value, number = Number(element.value);
+  const mode = activeEditMode, number = Number(element.value);
   if (mode === "move" ? index === undefined || !dragged
     : mode === "add" ? false
       : mode === "fragment" ? dragged
@@ -941,7 +955,7 @@ function editAt({index, point, target, moved, dragged}) {
     numbers.push(number);
     coordinates.push(...(index === undefined ? point : bondPosition(model, index, number, dragged ? target : undefined)));
   } else if (mode === "fragment") {
-    ({numbers, coordinates} = attachFragment(model, fragmentSelect.value, index, point));
+    ({numbers, coordinates} = attachFragment(model, activeFragment, index, point));
   } else if (mode === "move") coordinates.splice(index * 3, 3, ...moved);
   else if (mode === "replace") numbers[index] = number;
   else if (mode === "delete") { numbers.splice(index, 1); coordinates.splice(index * 3, 3); }
@@ -1057,7 +1071,9 @@ async function openSketcher() {
 
 function syncExpandButton() {
   const expanded = workspace.dataset.expanded === "true";
-  expandViewButton.textContent = tr(expanded ? "collapseView" : "expandView");
+  const label = tr(expanded ? "collapseView" : "expandView");
+  setButtonLabel(expandViewButton, label);
+  expandViewButton.title = label;
   expandViewButton.setAttribute("aria-pressed", String(expanded));
 }
 
@@ -1487,18 +1503,67 @@ byId("smiles-form").addEventListener("submit", event => { event.preventDefault()
 byId("stop-smiles").addEventListener("click", () => {
   smilesWorker?.terminate(); smilesWorker = undefined; importing = false; buttons(); messageKey("smilesStopped");
 });
-element.replaceChildren(...elements.slice(1).map((symbol, index) => new Option(symbol, index + 1)));
+element.replaceChildren(...elements.slice(1).map((symbol, index) => new Option(`${index + 1} ${symbol}`, index + 1)));
 element.value = "6";
+function syncElementChips() {
+  for (const btn of elementQuickButtons) {
+    btn.setAttribute("aria-checked", String(btn.dataset.element === element.value));
+  }
+}
+function syncFragmentChips() {
+  for (const btn of fragmentQuickButtons) {
+    btn.setAttribute("aria-checked", String(btn.dataset.fragment === activeFragment));
+  }
+}
 function editorMode() {
   const instructions = {move: tr("helpMove"), rotate: tr("helpRotate"), add: tr("helpAdd"),
     fragment: tr("helpFragment"), replace: tr("helpReplace"), delete: tr("helpDelete"), measure: tr("helpMeasure")};
-  viewport.dataset.mode = editMode.value;
-  byId("view-help").textContent = instructions[editMode.value];
-  byId("element-control").hidden = editMode.value === "fragment";
-  byId("fragment-control").hidden = editMode.value !== "fragment";
-  view.setMode(editMode.value); clearSelection(); draw(); buttons();
+  for (const btn of editModeButtons) {
+    btn.setAttribute("aria-checked", String(btn.dataset.editMode === activeEditMode));
+  }
+  viewport.dataset.mode = activeEditMode;
+  byId("view-help").textContent = instructions[activeEditMode];
+  const showElements = activeEditMode === "add" || activeEditMode === "replace";
+  const showFragments = activeEditMode === "fragment";
+  byId("element-control").hidden = !showElements;
+  byId("fragment-control").hidden = !showFragments;
+  subPalette.hidden = !showElements && !showFragments;
+  syncElementChips();
+  syncFragmentChips();
+  view.setMode(activeEditMode); clearSelection(); draw(); buttons();
 }
-editMode.addEventListener("change", editorMode);
+for (const btn of editModeButtons) {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    activeEditMode = btn.dataset.editMode;
+    editorMode();
+  });
+}
+for (const btn of elementQuickButtons) {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    element.value = btn.dataset.element;
+    syncElementChips();
+  });
+}
+element.addEventListener("change", syncElementChips);
+for (const btn of fragmentQuickButtons) {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    activeFragment = btn.dataset.fragment;
+    syncFragmentChips();
+  });
+}
+const modeShortcuts = ["move", "rotate", "add", "fragment", "replace", "delete", "measure"];
+document.addEventListener("keydown", event => {
+  if (event.ctrlKey || event.metaKey || event.altKey || active || importing || vibrationFrame || sketcherDialog.open) return;
+  if (event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
+  const idx = Number(event.key) - 1;
+  if (Number.isInteger(idx) && idx >= 0 && idx < modeShortcuts.length) {
+    activeEditMode = modeShortcuts[idx];
+    editorMode();
+  }
+});
 cleanGeometryButton.addEventListener("click", cleanGeometry);
 expandViewButton.addEventListener("click", () => {
   workspace.dataset.expanded = workspace.dataset.expanded === "true" ? "false" : "true";
