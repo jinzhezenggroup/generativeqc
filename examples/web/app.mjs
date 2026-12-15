@@ -7,6 +7,15 @@ import {
 import {makeJobLog} from "./job-log.mjs";
 import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
+import {
+  ENERGY_UNITS,
+  decodeShareHash,
+  encodeShareHash,
+  formatEnergy,
+  homoLumoGapEv,
+  renderConvergenceSvg,
+  renderSpectrumSvg,
+} from "./charts.mjs";
 import {translations, t} from "./i18n.mjs";
 
 const byId = id => document.getElementById(id);
@@ -26,6 +35,8 @@ const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
 const energyTol = byId("energy-tol"), densityTol = byId("density-tol");
 const langToggle = byId("lang-toggle");
 const renderModeButton = byId("render-mode");
+const toggleLabelsButton = byId("toggle-labels");
+const energyUnit = byId("energy-unit");
 const engineTag = byId("engine-tag");
 const view = moleculeView(byId("molecule"), editAt, () => Number(element.value));
 const presets = {
@@ -49,7 +60,8 @@ let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered
 let customBasis, basisError, geometryErrorSpec, orbitalStatusSpec;
 const parsedPresets = new Map();
 const loadingPresets = new Set();
-const undo = [], redo = [];
+const undo = [], redo = [], runHistory = [];
+let selectedUnit = "eh";
 let lastCommittedSnapshot, xyzUndoTimer;
 let surfaceTimer;
 let elapsedTimer;
@@ -249,6 +261,9 @@ function buttons() {
   byId("undo").disabled = busy || !undo.length;
   byId("redo").disabled = busy || !redo.length;
   byId("save-xyz").disabled = !model;
+  byId("copy-xyz").disabled = !model;
+  byId("share-link").disabled = !model;
+  byId("save-png").disabled = !model;
   byId("stop-smiles").hidden = !importing;
   byId("import-smiles").hidden = importing;
 }
@@ -488,6 +503,31 @@ function renderVibrationLabels() {
   }
 }
 
+/** Render clickable frequency spectrum stick plot inside vibration panel. */
+function renderVibrationSpectrum() {
+  const container = byId("vibration-spectrum");
+  const modes = result?.vibrations?.modes;
+  if (!modes?.length) {
+    container.hidden = true;
+    container.innerHTML = "";
+    return;
+  }
+  const activeIndex = Number(modePicker.value) || 0;
+  container.innerHTML = renderSpectrumSvg(modes, activeIndex, {spectrumAria: tr("spectrumAria")});
+  container.hidden = false;
+  container.querySelectorAll("[data-mode-index]").forEach(node => {
+    const pick = () => {
+      modePicker.value = node.dataset.modeIndex;
+      renderVibrationSpectrum();
+      if (!vibrationFrame) playVibration();
+    };
+    node.addEventListener("click", pick);
+    node.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); pick(); }
+    });
+  });
+}
+
 /** Keep modes visible when an unstable spectrum precludes thermochemistry. */
 function showVibrations() {
   stopVibration();
@@ -500,6 +540,7 @@ function showVibrations() {
     vibrations.modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
       `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
   }
+  renderVibrationSpectrum();
   renderVibrationLabels();
 }
 
@@ -567,20 +608,93 @@ function previewOrbital(button, spin, index, label) {
   worker.postMessage({type: "orbital", id: pendingOrbital.id, jobId: resultJobId, spin, index});
 }
 
+function renderConvergence() {
+  const box = byId("convergence-chart");
+  if (!result) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const svg = renderConvergenceSvg(result, {
+    energy: tr("chartEnergyLabel"),
+    maxForce: tr("chartMaxForceLabel"),
+    densityRms: tr("chartDensityRmsLabel"),
+    optSteps: tr("chartOptStepsLabel"),
+    scfCycles: tr("chartScfCyclesLabel"),
+  });
+  box.innerHTML = svg;
+  box.hidden = !svg;
+}
+
+function renderHistory() {
+  const panel = byId("history-results");
+  const container = byId("history-table");
+  byId("history-summary").textContent = tr("historySummary", {count: runHistory.length});
+  panel.hidden = !runHistory.length;
+  container.replaceChildren();
+  if (!runHistory.length) return;
+  const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
+  const minEnergy = Math.min(...runHistory.map(row => row.energy));
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const label of [
+    tr("historyColMethod"),
+    tr("historyColSpin"),
+    tr("historyColEnergy", {unit: unitSpec.symbol}),
+    tr("historyColDelta"),
+    tr("historyColGap"),
+    tr("historyColTime"),
+  ]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = label;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const entry of runHistory) {
+    const row = body.insertRow();
+    const deltaKcal = (entry.energy - minEnergy) * ENERGY_UNITS.kcal.factor;
+    const cells = [
+      `${formatReferenceName(entry.method)} / ${entry.basis ?? tr("basisBuiltin")}`,
+      `${entry.charge} / ${entry.multiplicity}`,
+      formatEnergy(entry.energy, selectedUnit),
+      deltaKcal.toFixed(2),
+      entry.gapEv !== null ? entry.gapEv.toFixed(2) : "—",
+      entry.wasmSeconds.toFixed(2),
+    ];
+    for (const text of cells) row.insertCell().textContent = text;
+  }
+  container.append(table);
+}
+
 function renderMetrics() {
   const container = byId("metrics");
+  const meta = byId("result-meta");
   container.replaceChildren();
   if (!result) {
+    meta.hidden = true;
+    meta.textContent = "";
     const hint = document.createElement("p");
     hint.className = "placeholder"; hint.textContent = tr("resultsPlaceholder");
     container.append(hint);
     return;
   }
+  const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
+  meta.textContent = tr("resultMeta", {
+    method: formatReferenceName(result.method),
+    basis: result.basis ?? tr("basisBuiltin"),
+    charge: result.charge,
+    spin: result.multiplicity,
+    wasm: result.wasmSeconds.toFixed(2),
+  });
+  meta.hidden = false;
   const data = [
-    [tr("metricEnergy"), result.energy.toFixed(9)],
+    [tr("metricEnergyUnit", {unit: unitSpec.symbol}), formatEnergy(result.energy, selectedUnit)],
     [tr(result.optimized ? "metricOptSteps" : "metricIterations"), result.iterations],
     [tr(result.optimized ? "metricMaxForce" : "metricResidual"), result.residual.toExponential(2)],
   ];
+  const gap = homoLumoGapEv(result.orbitals);
+  if (gap) data.push([tr("metricGap"), gap.gapEv.toFixed(3)]);
   for (const [label, value] of data) {
     const card = document.createElement("div"), key = document.createElement("small"), number = document.createElement("strong");
     key.textContent = label; number.textContent = value; card.append(key, number); container.append(card);
@@ -590,8 +704,11 @@ function renderMetrics() {
 /** Re-render translated result labels on language change without resetting cube or vibration state. */
 function refreshResultLabels() {
   renderMetrics();
+  renderConvergence();
+  renderVibrationSpectrum();
   renderVibrationLabels();
   refreshOrbitalLabels();
+  renderHistory();
   draw();
 }
 
@@ -602,6 +719,8 @@ function showResult() {
   showVibrations();
   showOrbitals();
   renderMetrics();
+  renderConvergence();
+  renderHistory();
   if (result?.forces) byId("forces").textContent = result.numbers.map((number, index) =>
     `${String(index + 1).padStart(2)} ${elements[number].padEnd(2)}  ${result.forces.slice(3 * index, 3 * index + 3).map(value => value.toExponential(7).padStart(14)).join(" ")}`
   ).join("\n");
@@ -940,6 +1059,17 @@ function initialize(reuseCompiled = false) {
     resultJobId = data.id;
     result = {...data.result, method: job.method, basis: isBuiltinBasisMethod(job.method) ? null : job.basis, grid: job.grid,
       numbers: job.numbers, charge: job.charge, multiplicity: job.multiplicity};
+    const gap = homoLumoGapEv(result.orbitals);
+    runHistory.unshift({
+      method: result.method,
+      basis: result.basis,
+      charge: result.charge,
+      multiplicity: result.multiplicity,
+      energy: result.energy,
+      gapEv: gap ? gap.gapEv : null,
+      wasmSeconds: result.wasmSeconds,
+    });
+    if (runHistory.length > 20) runHistory.pop();
     if (result.optimized) {
       rememberGeometry(); clearSelection();
       xyz.value = formatXYZ(result.numbers, result.coordinates, "Optimized · Å");
@@ -1201,7 +1331,63 @@ function editorMode() {
 }
 editMode.addEventListener("change", editorMode);
 vibrationToggle.addEventListener("change", buttons);
+modePicker.addEventListener("change", renderVibrationSpectrum);
 vibrationPlayer.addEventListener("click", playVibration);
+energyUnit.addEventListener("change", () => {
+  selectedUnit = ENERGY_UNITS[energyUnit.value] ? energyUnit.value : "eh";
+  renderMetrics();
+  renderHistory();
+});
+byId("clear-history").addEventListener("click", () => {
+  runHistory.length = 0;
+  renderHistory();
+});
+toggleLabelsButton.addEventListener("click", () => {
+  const shown = view.setShowLabels(!view.showLabels());
+  toggleLabelsButton.setAttribute("aria-pressed", String(shown));
+});
+byId("save-png").addEventListener("click", () => {
+  if (!model) return;
+  const link = document.createElement("a");
+  link.href = view.toPngDataUrl();
+  link.download = "generativeqc-molecule.png";
+  link.click();
+});
+document.querySelectorAll("[data-view-axis]").forEach(button => button.addEventListener("click", () => {
+  const presetsAxis = {xy: [0, 0], xz: [0, Math.PI / 2 - 0.01], yz: [Math.PI / 2, 0]};
+  const angles = presetsAxis[button.dataset.viewAxis];
+  if (angles) view.setOrientation(...angles);
+}));
+byId("copy-xyz").addEventListener("click", async () => {
+  if (!model) return;
+  try {
+    await navigator.clipboard.writeText(formatXYZ(model.numbers, model.coordinates));
+    messageKey("copiedXyz");
+  } catch {
+    messageKey("copyFailed", undefined, true);
+  }
+});
+byId("share-link").addEventListener("click", async () => {
+  if (!model) return;
+  const hash = encodeShareHash({
+    xyz: formatXYZ(model.numbers, model.coordinates),
+    charge: Number(charge.value),
+    multiplicity: Number(multiplicity.value),
+    method: method.value || preferredMethod,
+    basis: basis.value || defaultBasis || "",
+    grid: Number(grid.value),
+  });
+  if (!hash) { messageKey("shareTooLarge", undefined, true); return; }
+  const shareUrl = `${location.origin}${location.pathname}${location.search}${hash}`;
+  try {
+    history.replaceState(null, "", hash);
+    await navigator.clipboard.writeText(shareUrl);
+    messageKey("sharedLinkCopied");
+  } catch {
+    history.replaceState(null, "", hash);
+    messageKey("copyFailed", undefined, true);
+  }
+});
 byId("undo").addEventListener("click", () => {
   const previous = undo.pop();
   if (!previous) return;
@@ -1288,9 +1474,18 @@ byId("download").addEventListener("click", () => {
 
 const savedLang = readStorage(langKey);
 if (savedLang) applyLanguage(savedLang);
+const sharedState = decodeShareHash(location.hash);
 const savedSession = readStorage(sessionKey);
 let restored = false;
-if (savedSession) {
+if (sharedState) {
+  xyz.value = sharedState.xyz;
+  charge.value = String(sharedState.charge);
+  multiplicity.value = String(sharedState.multiplicity);
+  if (sharedState.method) preferredMethod = sharedState.method;
+  if (sharedState.basis) defaultBasis = sharedState.basis;
+  if (sharedState.grid !== undefined) grid.value = String(sharedState.grid);
+  restored = true;
+} else if (savedSession) {
   try {
     const data = JSON.parse(savedSession);
     if (typeof data?.xyz === "string" && data.xyz.trim()) {
@@ -1308,3 +1503,4 @@ if (!restored) xyz.value = presets.water;
 commitGeometrySnapshot();
 syncRenderModeButton();
 updateGeometry(); editorMode(); initialize();
+if (sharedState) messageKey("restoredSharedLink");

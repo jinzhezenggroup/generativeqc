@@ -23,4 +23,4 @@ main{max-width:1400px;margin:auto;padding:clamp(1rem,4vw,3.4rem) clamp(1rem,5vw,
 .solver-grid{display:grid;grid-template-columns:1fr 1fr;gap:.45rem .6rem;margin-top:.45rem}
 .solver-grid label{display:grid;gap:.2rem;font-size:.75rem;color:var(--muted)}
 .solver-grid input{width:100%;min-width:0;padding:.3rem .42rem;font-size:.76rem}
-.section>.quiet+.quiet{margin-left:.3rem}
+.section>.quiet+.quiet,.section>.unit-select+.quiet{margin-left:.3rem}.section{flex-wrap:wrap}.section>.unit-select{margin-left:auto;padding:.22rem .4rem;font-size:.78rem;color:var(--accent)}.axis-buttons{display:inline-flex;gap:.2rem}.axis-buttons .quiet{padding:.22rem .42rem;font-family:ui-monospace,monospace;font-size:.74rem}#toggle-labels[aria-pressed="true"]{background:#e5eee3;border-color:var(--accent)}.result-meta{margin:-.4rem 0 .6rem;min-height:0}.metrics{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}.chart-box{margin-top:.65rem;background:#f4f7f1;border:1px solid var(--edge);border-radius:10px;padding:.4rem .5rem}.chart-box svg{display:block;width:100%;height:auto}.spec-stick{cursor:pointer}.history-bar{display:flex;justify-content:flex-end;margin:.35rem 0}
