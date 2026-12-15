@@ -31,12 +31,14 @@
     "generativeqc.DensityFittingMetricDiagnostic": "generativeqc/_batch_diagnostics.py:DensityFittingMetricDiagnostic",
     "generativeqc.DeterministicHFPlan": "generativeqc/progressive_controller.py:DeterministicHFPlan",
     "generativeqc.DiscreteTransition": "generativeqc/force_aware_numerics.py:DiscreteTransition",
+    "generativeqc.DosAnalysis": "generativeqc/wavefunction.py:DosAnalysis",
     "generativeqc.DoubleHybridResult": "generativeqc/double_hybrid.py:DoubleHybridResult",
     "generativeqc.EigensolverDiagnostic": "generativeqc/_batch_diagnostics.py:EigensolverDiagnostic",
     "generativeqc.ElectronState": "generativeqc/elements.py:ElectronState",
     "generativeqc.ElectronicDensity": "generativeqc/_electronic_properties.py:ElectronicDensity",
     "generativeqc.ElementBasis": "generativeqc/basis.py:ElementBasis",
     "generativeqc.ErrorEvidence": "generativeqc/accuracy.py:ErrorEvidence",
+    "generativeqc.EspSurfaceAnalysis": "generativeqc/wavefunction.py:EspSurfaceAnalysis",
     "generativeqc.EvidenceKind": "generativeqc/accuracy.py:EvidenceKind",
     "generativeqc.FinalVerification": "generativeqc/progressive_controller.py:FinalVerification",
     "generativeqc.FixedDensityExchangeEvaluation": "generativeqc/mean_field.py:FixedDensityExchangeEvaluation",
@@ -47,11 +49,13 @@
     "generativeqc.FockScfResult": "generativeqc/fock.py:FockScfResult",
     "generativeqc.FockTerm": "generativeqc/fock.py:FockTerm",
     "generativeqc.ForceAwareScfPolicy": "generativeqc/force_aware_scf.py:ForceAwareScfPolicy",
+    "generativeqc.FukuiAnalysis": "generativeqc/wavefunction.py:FukuiAnalysis",
     "generativeqc.FunctionalSpec": "generativeqc_compiler/xc/spec.py:FunctionalSpec",
     "generativeqc.GCPCorrectionResult": "generativeqc/dispersion.py:GCPCorrectionResult",
     "generativeqc.GridPolicy": "generativeqc_compiler/dft/grid.py:GridPolicy",
     "generativeqc.GridProfile": "generativeqc_compiler/dft/grid.py:GridProfile",
     "generativeqc.GridSpec": "generativeqc_compiler/dft/grid.py:GridSpec",
+    "generativeqc.HARTREE_TO_KCAL_MOL": "generativeqc/wavefunction.py:HARTREE_TO_KCAL_MOL",
     "generativeqc.HFConvergence": "generativeqc/progressive_controller.py:HFConvergence",
     "generativeqc.HFPhysicalResidualAudit": "generativeqc/progressive_controller.py:HFPhysicalResidualAudit",
     "generativeqc.HarmonicAnalysis": "generativeqc/vibrations.py:HarmonicAnalysis",
@@ -77,6 +81,7 @@
     "generativeqc.OptimizationFinalVerification": "generativeqc/force_aware_scf.py:OptimizationFinalVerification",
     "generativeqc.PairedCalibrationSample": "generativeqc/force_aware_numerics.py:PairedCalibrationSample",
     "generativeqc.PairedDifferenceEstimator": "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator",
+    "generativeqc.PopulationAnalysis": "generativeqc/wavefunction.py:PopulationAnalysis",
     "generativeqc.PppsQueueProfile": "generativeqc/_batch_diagnostics.py:PppsQueueProfile",
     "generativeqc.PrecisionBudgetError": "generativeqc/precision_policy.py:PrecisionBudgetError",
     "generativeqc.PrecisionCalculator": "generativeqc/precision_policy.py:PrecisionCalculator",
@@ -95,6 +100,8 @@
     "generativeqc.R2SCAN3CCorrectionBatch": "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch",
     "generativeqc.R2SCAN3CCorrectionResult": "generativeqc/dispersion.py:R2SCAN3CCorrectionResult",
     "generativeqc.R2SCAN3CRuntimeDiagnostic": "generativeqc/dispersion.py:R2SCAN3CRuntimeDiagnostic",
+    "generativeqc.REAL_SPACE_FIELDS": "generativeqc/wavefunction.py:REAL_SPACE_FIELDS",
+    "generativeqc.RealSpaceFields": "generativeqc/wavefunction.py:RealSpaceFields",
     "generativeqc.ResolvedModel": "generativeqc/accuracy.py:ResolvedModel",
     "generativeqc.ResourceAllocationError": "generativeqc_compiler/common/resources.py:ResourceAllocationError",
     "generativeqc.ResourceBudget": "generativeqc_compiler/common/resources.py:ResourceBudget",
@@ -129,7 +136,10 @@
     "generativeqc.TargetErrorBudget": "generativeqc/force_aware_numerics.py:TargetErrorBudget",
     "generativeqc.TargetProblem": "generativeqc/progressive_controller.py:TargetProblem",
     "generativeqc.TransferOperation": "generativeqc/progressive_controller.py:TransferOperation",
+    "generativeqc.analyze_esp_surface": "generativeqc/wavefunction.py:analyze_esp_surface",
+    "generativeqc.analyze_fukui": "generativeqc/wavefunction.py:analyze_fukui",
     "generativeqc.analyze_harmonic_modes": "generativeqc/vibrations.py:analyze_harmonic_modes",
+    "generativeqc.analyze_populations": "generativeqc/wavefunction.py:analyze_populations",
     "generativeqc.assemble_fixed_density_exchange": "generativeqc/mean_field.py:assemble_fixed_density_exchange",
     "generativeqc.available_double_hybrids": "generativeqc/double_hybrid.py:available_double_hybrids",
     "generativeqc.available_solvents": "generativeqc/solvation.py:available_solvents",
@@ -142,6 +152,7 @@
     "generativeqc.cbs.CCSDTCBSCalculator": "generativeqc/cbs.py:CCSDTCBSCalculator",
     "generativeqc.codata_2022": "generativeqc/constants.py:codata_2022",
     "generativeqc.compare_observables": "generativeqc/accuracy.py:compare_observables",
+    "generativeqc.compute_dos": "generativeqc/wavefunction.py:compute_dos",
     "generativeqc.constants_provenance": "generativeqc/constants.py:constants_provenance",
     "generativeqc.cross_overlap": "generativeqc/overlap.py:cross_overlap",
     "generativeqc.default_atomic_masses": "generativeqc/elements.py:default_atomic_masses",
@@ -151,8 +162,11 @@
     "generativeqc.evaluate_d3_correction": "generativeqc/dispersion.py:evaluate_d3_correction",
     "generativeqc.evaluate_d4_correction": "generativeqc/dispersion.py:evaluate_d4_correction",
     "generativeqc.evaluate_double_hybrid": "generativeqc/double_hybrid.py:evaluate_double_hybrid",
+    "generativeqc.evaluate_esp": "generativeqc/wavefunction.py:evaluate_esp",
+    "generativeqc.evaluate_fukui_fields": "generativeqc/wavefunction.py:evaluate_fukui_fields",
     "generativeqc.evaluate_r2scan3c_correction": "generativeqc/dispersion.py:evaluate_r2scan3c_correction",
     "generativeqc.evaluate_r2scan3c_gcp": "generativeqc/dispersion.py:evaluate_r2scan3c_gcp",
+    "generativeqc.evaluate_real_space_fields": "generativeqc/wavefunction.py:evaluate_real_space_fields",
     "generativeqc.exchange_operator_key": "generativeqc/mean_field.py:exchange_operator_key",
     "generativeqc.experimental.API_VERSION": "generativeqc/experimental/__init__.py:API_VERSION",
     "generativeqc.experimental.array_api": "generativeqc/experimental/array_api.py:<module>",
@@ -492,7 +506,25 @@
     "generativeqc.torch.energy": "generativeqc/torch.py:energy",
     "generativeqc.torch.integral_energy": "generativeqc/torch.py:integral_energy",
     "generativeqc.vibrations.HarmonicAnalysis": "generativeqc/vibrations.py:HarmonicAnalysis",
-    "generativeqc.vibrations.analyze_harmonic_modes": "generativeqc/vibrations.py:analyze_harmonic_modes"
+    "generativeqc.vibrations.analyze_harmonic_modes": "generativeqc/vibrations.py:analyze_harmonic_modes",
+    "generativeqc.wavefunction.DosAnalysis": "generativeqc/wavefunction.py:DosAnalysis",
+    "generativeqc.wavefunction.EspSurfaceAnalysis": "generativeqc/wavefunction.py:EspSurfaceAnalysis",
+    "generativeqc.wavefunction.FukuiAnalysis": "generativeqc/wavefunction.py:FukuiAnalysis",
+    "generativeqc.wavefunction.HARTREE_TO_KCAL_MOL": "generativeqc/wavefunction.py:HARTREE_TO_KCAL_MOL",
+    "generativeqc.wavefunction.PopulationAnalysis": "generativeqc/wavefunction.py:PopulationAnalysis",
+    "generativeqc.wavefunction.REAL_SPACE_FIELDS": "generativeqc/wavefunction.py:REAL_SPACE_FIELDS",
+    "generativeqc.wavefunction.RealSpaceFields": "generativeqc/wavefunction.py:RealSpaceFields",
+    "generativeqc.wavefunction.analyze_esp_surface": "generativeqc/wavefunction.py:analyze_esp_surface",
+    "generativeqc.wavefunction.analyze_fukui": "generativeqc/wavefunction.py:analyze_fukui",
+    "generativeqc.wavefunction.analyze_populations": "generativeqc/wavefunction.py:analyze_populations",
+    "generativeqc.wavefunction.compute_dos": "generativeqc/wavefunction.py:compute_dos",
+    "generativeqc.wavefunction.evaluate_esp": "generativeqc/wavefunction.py:evaluate_esp",
+    "generativeqc.wavefunction.evaluate_fukui_fields": "generativeqc/wavefunction.py:evaluate_fukui_fields",
+    "generativeqc.wavefunction.evaluate_real_space_fields": "generativeqc/wavefunction.py:evaluate_real_space_fields",
+    "generativeqc.wavefunction.write_field_cube": "generativeqc/wavefunction.py:write_field_cube",
+    "generativeqc.wavefunction.write_molden": "generativeqc/wavefunction.py:write_molden",
+    "generativeqc.write_field_cube": "generativeqc/wavefunction.py:write_field_cube",
+    "generativeqc.write_molden": "generativeqc/wavefunction.py:write_molden"
   },
   "declarations": {
     "generativeqc/_api_types.py:Atom": {
@@ -8389,6 +8421,170 @@
         "errors": "docs/user/vibrations.md#harmonic-analysis-admission",
         "ownership": "docs/user/vibrations.md#harmonic-analysis-modes",
         "backends": "docs/user/vibrations.md#harmonic-analysis-inputs"
+      }
+    },
+    "generativeqc/wavefunction.py:DosAnalysis": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership"
+      }
+    },
+    "generativeqc/wavefunction.py:EspSurfaceAnalysis": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership"
+      }
+    },
+    "generativeqc/wavefunction.py:EspSurfaceAnalysis.molecular_polarity_index_kcal_mol": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/wavefunction.py:FukuiAnalysis": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership"
+      }
+    },
+    "generativeqc/wavefunction.py:HARTREE_TO_KCAL_MOL": {
+      "kind": "constant",
+      "profile": "constant",
+      "facets": {
+        "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
+      }
+    },
+    "generativeqc/wavefunction.py:PopulationAnalysis": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership"
+      }
+    },
+    "generativeqc/wavefunction.py:REAL_SPACE_FIELDS": {
+      "kind": "constant",
+      "profile": "constant",
+      "facets": {
+        "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
+      }
+    },
+    "generativeqc/wavefunction.py:RealSpaceFields": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership"
+      }
+    },
+    "generativeqc/wavefunction.py:analyze_esp_surface": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
+      }
+    },
+    "generativeqc/wavefunction.py:analyze_fukui": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
+      }
+    },
+    "generativeqc/wavefunction.py:analyze_populations": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
+      }
+    },
+    "generativeqc/wavefunction.py:compute_dos": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership"
+      }
+    },
+    "generativeqc/wavefunction.py:evaluate_esp": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
+      }
+    },
+    "generativeqc/wavefunction.py:evaluate_fukui_fields": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
+      }
+    },
+    "generativeqc/wavefunction.py:evaluate_real_space_fields": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
+      }
+    },
+    "generativeqc/wavefunction.py:write_field_cube": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
+      }
+    },
+    "generativeqc/wavefunction.py:write_molden": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "values": "docs/user/electronic_properties.md#python-electronic-values",
+        "errors": "docs/user/electronic_properties.md#python-electronic-errors",
+        "ownership": "docs/user/electronic_properties.md#python-electronic-ownership",
+        "backends": "docs/user/electronic_properties.md#python-electronic-backends"
       }
     },
     "generativeqc_compiler/array_api/array.py:ExactScalar": {
