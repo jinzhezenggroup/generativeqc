@@ -79,6 +79,15 @@ constexpr std::array legacy_ks_names{
     std::pair{"pbe-d4-uks", "pbe-d4(bj-eeq-atm)-uks"},
 };
 
+bool is_xtb_method(std::string_view method) noexcept {
+  return method == "gfn2-xtb" || method == "gfn1-xtb";
+}
+
+bool is_auxiliary_basis(std::string_view name) noexcept {
+  return name.ends_with("-rifit") || name.ends_with("-jkfit") || name.ends_with("-jfit") ||
+         name.ends_with("-optri");
+}
+
 const named_ks::Method* web_ks_method(std::string_view name) noexcept {
   if (const auto* method = named_ks::find_method(name)) return method;
   for (const auto& [alias, canonical] : legacy_ks_names)
@@ -324,7 +333,7 @@ class Model {
       local_atoms[atom].y = xyz[atom * 3 + 1];
       local_atoms[atom].z = xyz[atom * 3 + 2];
     }
-    const bool xtb = method_ == "gfn2-xtb";
+    const bool xtb = is_xtb_method(method_);
     const auto* named = web_ks_method(method_);
     generativeqc::Context local_context({sizeof(generativeqc_context_descriptor),
                                          GENERATIVEQC_ABI_VERSION, 0,
@@ -431,7 +440,7 @@ class Model {
         : context_({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0,
                     GENERATIVEQC_BACKEND_CPU_REFERENCE}),
           atom_count_(model.atoms_.size()) {
-      const bool xtb = model.method_ == "gfn2-xtb";
+      const bool xtb = is_xtb_method(model.method_);
       if (xtb) return;
       const auto* named = web_ks_method(model.method_);
       std::vector<generativeqc_atom> local_atoms = model.atoms_;
@@ -735,9 +744,13 @@ extern "C" const char* gqc_web_catalog() {
              entry.provider == native_methods::PublicProvider::DfRccsdt);
     }
     json += "],\"bases\":[";
+    bool basis_comma = false;
     for (unsigned index = 0; index < generativeqc_builtin_basis_count_v1(); ++index) {
-      if (index) json += ',';
-      append_json_string(json, generativeqc_builtin_basis_name_v1(index));
+      const std::string_view name = generativeqc_builtin_basis_name_v1(index);
+      if (is_auxiliary_basis(name)) continue;
+      if (basis_comma) json += ',';
+      basis_comma = true;
+      append_json_string(json, name);
     }
     return json + "]}";
   }();

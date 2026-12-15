@@ -3,6 +3,37 @@ export const extraBases = new Map([
   ["cc-pvtz", "cc-pVTZ"], ["aug-cc-pvdz", "aug-cc-pVDZ"], ["def2-tzvpp", "def2-TZVPP"],
 ]);
 
+const auxiliaryBasisPattern = /(?:-rifit|-jkfit|-jfit|-optri)$/i;
+
+/** Whether a bundled basis name is an auxiliary fitting set rather than an orbital basis. */
+export function isAuxiliaryBasis(name) {
+  return typeof name === "string" && auxiliaryBasisPattern.test(name.trim());
+}
+
+/** Build deduplicated orbital basis choices, excluding auxiliary fitting sets. */
+export function buildBasisChoices(builtinBases, hasCustomBasis = false) {
+  const seen = new Set();
+  const choices = [];
+  for (const name of builtinBases) {
+    if (!name || isAuxiliaryBasis(name) || seen.has(name)) continue;
+    seen.add(name);
+    choices.push(name);
+  }
+  for (const name of extraBases.keys()) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    choices.push(name);
+  }
+  if (hasCustomBasis) choices.push("local-bse");
+  return choices;
+}
+
+/** Whether a basis choice must be loaded from local BSE JSON rather than native WASM storage. */
+export function isExternalBasisChoice(choice, builtinBases) {
+  if (choice === "local-bse") return true;
+  return extraBases.has(choice) && !builtinBases.includes(choice);
+}
+
 const orbitals = new Set(["gto", "gto_cartesian", "gto_spherical"]);
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?$/;
 const list = (value, what) => {

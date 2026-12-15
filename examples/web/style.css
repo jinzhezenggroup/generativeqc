@@ -18,7 +18,7 @@ main{max-width:1400px;margin:auto;padding:clamp(1rem,4vw,3.4rem) clamp(1rem,5vw,
 .frequency-options{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;font-size:.84rem;margin:.5rem 0}
 .frequency-options input[type=checkbox]{accent-color:var(--accent)}.frequency-options input[type=number]{width:7rem;padding:.25rem .4rem}
 .top-right{display:flex;align-items:center;gap:.5rem}
-.method-filter{width:100%;padding:.42rem .55rem;margin:0 0 .55rem;font-size:.78rem}
+.method-picker{display:grid;gap:.35rem;margin-bottom:.35rem}.method-picker .label-row{font-size:.78rem}.method-picker select{width:100%;min-width:0;padding:.5rem .48rem}.filter-count{font-size:.72rem;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}.method-filter{width:100%;min-width:0;padding:.42rem .55rem;margin:0;font-size:.78rem}.fields .field-basis{grid-column:1/-1}
 .scf-df-option{margin:.45rem 0 .25rem}
 .solver-grid{display:grid;grid-template-columns:1fr 1fr;gap:.45rem .6rem;margin-top:.45rem}
 .solver-grid label{display:grid;gap:.2rem;font-size:.75rem;color:var(--muted)}
