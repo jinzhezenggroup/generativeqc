@@ -707,3 +707,418 @@ int main() {
     )
     assert run_res.returncode == 0, run_res.stderr or run_res.stdout
     assert "max_diff=" in run_res.stdout
+
+
+def _build_broadcast_and_fused_reduce_program(m: int, n: int) -> Program:
+    """Exercise scalar broadcast, 1D->2D row/col broadcast, uniform constant, and fused reduce."""
+    s_m = IndexSpace("rows", "orbital", m)
+    s_n = IndexSpace("cols", "orbital", n)
+    i = Index("i", s_m)
+    j = Index("j", s_n)
+
+    a = input_tensor("a", TensorSpec((i, j), role="input", differentiable=True))
+    row_v = input_tensor("row_v", TensorSpec((i,), role="input", differentiable=True))
+    col_v = input_tensor("col_v", TensorSpec((j,), role="input", differentiable=True))
+    scale = input_tensor("scale", TensorSpec((), role="input", differentiable=True))
+
+    row_b = broadcast(row_v, (i, j), (0,))
+    col_b = broadcast(col_v, (i, j), (1,))
+    scale_b = broadcast(scale, (i, j), ())
+    shift_b = broadcast(constant(2), (i, j), ())
+
+    denom = add(add(power(row_b, 2), power(col_b, 2)), shift_b)
+    ratio = divide(multiply(a, scale_b), denom)
+    energy = reduce_sum(
+        log(add(exp(ratio), broadcast(constant(1), (i, j), ()))), (0, 1)
+    )
+    return Program({"energy": energy})
+
+
+def test_fusion_v2_absorbs_broadcasts_and_fuses_full_reduce_cpu_and_openmp(
+    tmp_path: Path,
+) -> None:
+    """Verify broadcast absorption, fused full-tensor reduce (1-element arena!), and OpenMP parity."""
+    prog = _build_broadcast_and_fused_reduce_program(5, 7)
+    plan = plan_elementwise_fusion(prog)
+
+    assert len(plan.groups) == 1
+    group = next(iter(plan.groups.values()))
+    assert group.is_full_reduce is True
+    assert group.has_nonscalar_broadcast is True
+    # Every intermediate (broadcasts, constants, elementwise ops) is absorbed into the single reduce root!
+    spec = _shape_spec()
+    arena = plan_symbolic_arena(
+        prog, dimension_symbol=spec.dimension_for_index, absorbed_nodes=plan.absorbed
+    )
+    assert len(arena.slots) == 1
+    assert arena.sizes == ("1",)
+
+    prep = prepare_runtime_program(prog, backend="cpu")
+    hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("br_reduce", prep),),
+        spec,
+        namespace="br_cpu",
+        fuse_elementwise=True,
+    )
+    assert "#pragma omp parallel for" in hdr
+    (tmp_path / "br.hpp").write_text(hdr, encoding="utf-8")
+    harness = tmp_path / "br_harness.cpp"
+    harness.write_text(
+        r"""
+#include "br.hpp"
+#include <vector>
+extern "C" int run_br(
+    std::size_t m, std::size_t n,
+    const double* a, const double* row_v, const double* col_v, const double* scale,
+    double* energy_out, std::size_t* arena_out) {
+  try {
+    const std::size_t req = br_cpu::br_reduce_arena_elements(m, n);
+    *arena_out = req;
+    std::vector<double> arena(req);
+    br_cpu::br_reduce_Inputs in{a, col_v, row_v, scale};
+    auto out = br_cpu::run_br_reduce_cpu(m, n, in, arena.data(), arena.size());
+    *energy_out = out.energy[0];
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+""",
+        encoding="utf-8",
+    )
+
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("host C++ compiler unavailable")
+    assert compiler is not None
+    launcher = resolve_compiler_cache()
+
+    # Compile both serial and OpenMP builds (if -fopenmp is supported by host compiler).
+    variants = [("serial", [])]
+    omp_probe = tmp_path / "omp_probe.o"
+    omp_test = run_cached_compiler(
+        [
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-fopenmp",
+            "-fPIC",
+            "-c",
+            str(harness),
+            "-o",
+            str(omp_probe),
+        ],
+        120.0,
+        label="fusion openmp probe",
+        launcher=launcher,
+    )
+    if omp_test.returncode == 0 and not omp_test.timed_out:
+        variants.append(("openmp", ["-fopenmp"]))
+
+    rng = np.random.default_rng(1234)
+    # Test both small shape (5x7) and large shape (256x128 = 32768 >= 16384 OpenMP threshold)
+    # plus empty shape (0x7 -> energy == 0.0).
+    for tag, extra_flags in variants:
+        obj = tmp_path / f"br_{tag}.o"
+        lib_path = tmp_path / f"libbr_{tag}.so"
+        c_res = run_cached_compiler(
+            [
+                compiler,
+                "-std=c++17",
+                "-O2",
+                *extra_flags,
+                "-fPIC",
+                "-c",
+                str(harness),
+                "-o",
+                str(obj),
+            ],
+            300.0,
+            label=f"fusion br {tag} compile",
+            launcher=launcher,
+        )
+        assert c_res.returncode == 0 and not c_res.timed_out, c_res.stderr
+        l_res = run_cached_compiler(
+            [compiler, "-shared", *extra_flags, str(obj), "-o", str(lib_path)],
+            300.0,
+            label=f"fusion br {tag} link",
+            launcher=launcher,
+        )
+        assert l_res.returncode == 0 and not l_res.timed_out, l_res.stderr
+        lib = ctypes.CDLL(str(lib_path))
+        ptr = ctypes.POINTER(ctypes.c_double)
+        lib.run_br.argtypes = [
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ptr,
+            ptr,
+            ptr,
+            ptr,
+            ptr,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        lib.run_br.restype = ctypes.c_int
+
+        for m, n in ((5, 7), (256, 128), (0, 7)):
+            a_arr = np.ascontiguousarray(rng.uniform(-0.3, 0.3, size=(m, n)))
+            row_arr = np.ascontiguousarray(rng.uniform(0.2, 1.2, size=(m,)))
+            col_arr = np.ascontiguousarray(rng.uniform(0.2, 1.2, size=(n,)))
+            scale_arr = np.array([1.25], dtype=np.float64)
+            energy_out = ctypes.c_double(0.0)
+            arena_out = ctypes.c_size_t(0)
+            rc = lib.run_br(
+                m,
+                n,
+                a_arr.ctypes.data_as(ptr),
+                row_arr.ctypes.data_as(ptr),
+                col_arr.ctypes.data_as(ptr),
+                scale_arr.ctypes.data_as(ptr),
+                ctypes.byref(energy_out),
+                ctypes.byref(arena_out),
+            )
+            assert rc == 0
+            assert arena_out.value == 1
+            if m == 0:
+                assert energy_out.value == 0.0
+            else:
+                denom = row_arr[:, None] ** 2 + col_arr[None, :] ** 2 + 2.0
+                expected = float(
+                    np.sum(np.log(np.exp((a_arr * scale_arr[0]) / denom) + 1.0))
+                )
+                np.testing.assert_allclose(
+                    energy_out.value, expected, rtol=1e-12, atol=1e-12
+                )
+                if (m, n) == (5, 7):
+                    interp = execute(
+                        prog,
+                        {
+                            "a": a_arr,
+                            "row_v": row_arr,
+                            "col_v": col_arr,
+                            "scale": scale_arr[0],
+                        },
+                    )
+                    np.testing.assert_allclose(
+                        energy_out.value,
+                        float(interp.outputs["energy"]),
+                        rtol=1e-12,
+                        atol=1e-12,
+                    )
+
+        # Fail-closed domain error inside fused reduce (nonpositive power base in row_v).
+        a_bad = np.ones((256, 128), dtype=np.float64)
+        row_bad = np.ones(256, dtype=np.float64)
+        row_bad[200] = -1.0  # power(row_b, 2) rejects non-positive base fail-closed
+        col_ok = np.ones(128, dtype=np.float64)
+        scale_ok = np.array([1.0], dtype=np.float64)
+        energy_out = ctypes.c_double(0.0)
+        arena_out = ctypes.c_size_t(0)
+        rc_bad = lib.run_br(
+            256,
+            128,
+            a_bad.ctypes.data_as(ptr),
+            row_bad.ctypes.data_as(ptr),
+            col_ok.ctypes.data_as(ptr),
+            scale_ok.ctypes.data_as(ptr),
+            ctypes.byref(energy_out),
+            ctypes.byref(arena_out),
+        )
+        assert rc_bad == 1
+
+
+def test_fusion_v2_and_multiblock_reduce_real_gpu_parity_and_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Verify fused broadcast+reduce, multi-block scalar reduce & einsum, and fail-closed on real GPU."""
+    if not (
+        os.environ.get("GENERATIVEQC_CUDA_TEST") == "1"
+        or os.environ.get("SLURM_JOB_ID")
+    ):
+        pytest.skip("real GPU execution runs under Slurm or GENERATIVEQC_CUDA_TEST=1")
+    nvcc = _find_nvcc()
+    if nvcc is None:
+        pytest.skip("nvcc unavailable")
+    assert nvcc is not None
+
+    from fractions import Fraction
+
+    from generativeqc_compiler.tensor import einsum
+
+    br_prog = _build_broadcast_and_fused_reduce_program(4, 5)
+    # Also test standalone multi-block scalar einsums (flat-matching + transposed) and standalone reduce.
+    s_m = IndexSpace("rows", "orbital", 4)
+    s_n = IndexSpace("cols", "orbital", 5)
+    i = Index("i", s_m)
+    j = Index("j", s_n)
+    x = input_tensor("x", TensorSpec((i, j), role="input"))
+    y = input_tensor("y", TensorSpec((i, j), role="input"))
+    z = input_tensor("z", TensorSpec((j, i), role="input"))
+    scalar_prog = Program(
+        {
+            "sum_x": reduce_sum(x, (0, 1)),
+            "dot_xy": einsum("ij,ij->", x, y, coefficient=Fraction(3, 2)),
+            "tr_xz": einsum("ij,ji->", x, z, coefficient=Fraction(-1, 2)),
+        }
+    )
+    spec = _shape_spec()
+    cu_hdr = emit_runtime_aot_cuda(
+        (
+            RuntimeAotFunction(
+                "br_reduce", prepare_runtime_program(br_prog, backend="cuda")
+            ),
+            RuntimeAotFunction(
+                "scalars", prepare_runtime_program(scalar_prog, backend="cuda")
+            ),
+        ),
+        spec,
+        namespace="v2_gpu",
+        fuse_elementwise=True,
+    )
+    assert "cuda_reduce_grid" in cu_hdr
+    assert "block_reduce_sum_256" in cu_hdr
+    assert "AOT CUDA fused reduce" in cu_hdr
+
+    (tmp_path / "v2_gpu.cuh").write_text(cu_hdr, encoding="utf-8")
+    runner = tmp_path / "v2_runner.cu"
+    runner.write_text(
+        r"""
+#include "v2_gpu.cuh"
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+int main() {
+  const std::size_t m = 512, n = 512;
+  const std::size_t total = m * n;
+  std::vector<double> ha(total), hrow(m), hcol(n), hx(total), hy(total), hz(total);
+  for (std::size_t r = 0; r < m; ++r) hrow[r] = 0.3 + 0.001 * static_cast<double>(r);
+  for (std::size_t c = 0; c < n; ++c) hcol[c] = 0.4 + 0.001 * static_cast<double>(c);
+  for (std::size_t idx = 0; idx < total; ++idx) {
+    ha[idx] = 0.2 * std::sin(static_cast<double>(idx) * 0.013);
+    hx[idx] = 0.5 * std::cos(static_cast<double>(idx) * 0.007);
+    hy[idx] = 0.3 * std::sin(static_cast<double>(idx) * 0.011);
+    hz[idx] = 0.4 * std::cos(static_cast<double>(idx) * 0.019);
+  }
+  double hscale = 1.25;
+  double ref_energy = 0.0, ref_sum = 0.0, ref_dot = 0.0, ref_tr = 0.0;
+  for (std::size_t r = 0; r < m; ++r) {
+    for (std::size_t c = 0; c < n; ++c) {
+      const std::size_t idx = r * n + c;
+      const double denom = hrow[r] * hrow[r] + hcol[c] * hcol[c] + 2.0;
+      ref_energy += std::log(std::exp((ha[idx] * hscale) / denom) + 1.0);
+      ref_sum += hx[idx];
+      ref_dot += 1.5 * hx[idx] * hy[idx];
+      ref_tr += -0.5 * hx[idx] * hz[c * m + r];
+    }
+  }
+
+  double *da = nullptr, *drow = nullptr, *dcol = nullptr, *dscale = nullptr;
+  double *dx = nullptr, *dy = nullptr, *dz = nullptr;
+  cudaMalloc(&da, total * sizeof(double));
+  cudaMalloc(&drow, m * sizeof(double));
+  cudaMalloc(&dcol, n * sizeof(double));
+  cudaMalloc(&dscale, sizeof(double));
+  cudaMalloc(&dx, total * sizeof(double));
+  cudaMalloc(&dy, total * sizeof(double));
+  cudaMalloc(&dz, total * sizeof(double));
+  cudaMemcpy(da, ha.data(), total * sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(drow, hrow.data(), m * sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(dcol, hcol.data(), n * sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(dscale, &hscale, sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(dx, hx.data(), total * sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(dy, hy.data(), total * sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(dz, hz.data(), total * sizeof(double), cudaMemcpyHostToDevice);
+
+  cublasHandle_t handle = nullptr;
+  cublasCreate(&handle);
+
+  const std::size_t br_req = v2_gpu::br_reduce_arena_elements(m, n);
+  const std::size_t sc_req = v2_gpu::scalars_arena_elements(m, n);
+  if (br_req != 1) { std::fprintf(stderr, "Expected br_req==1 got %zu\n", br_req); return 2; }
+  double *dbr_arena = nullptr, *dsc_arena = nullptr;
+  int *dflag = nullptr;
+  cudaMalloc(&dbr_arena, br_req * sizeof(double));
+  cudaMalloc(&dsc_arena, sc_req * sizeof(double));
+  cudaMalloc(&dflag, sizeof(int));
+  cudaMemset(dflag, 0, sizeof(int));
+
+  v2_gpu::br_reduce_Inputs br_in{da, dcol, drow, dscale};
+  auto br_out = v2_gpu::run_br_reduce_cuda(m, n, br_in, dbr_arena, br_req, handle, nullptr, dflag);
+  v2_gpu::scalars_Inputs sc_in{dx, dy, dz};
+  auto sc_out = v2_gpu::run_scalars_cuda(m, n, sc_in, dsc_arena, sc_req, handle, nullptr, dflag);
+  cudaDeviceSynchronize();
+
+  double he = 0.0, hsum = 0.0, hdot = 0.0, htr = 0.0;
+  int hflag = -1;
+  cudaMemcpy(&he, br_out.energy, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&hsum, sc_out.sum_x, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&hdot, sc_out.dot_xy, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&htr, sc_out.tr_xz, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&hflag, dflag, sizeof(int), cudaMemcpyDeviceToHost);
+
+  const double e_err = std::fabs(he - ref_energy) / std::fmax(1.0, std::fabs(ref_energy));
+  const double s_err = std::fabs(hsum - ref_sum) / std::fmax(1.0, std::fabs(ref_sum));
+  const double d_err = std::fabs(hdot - ref_dot) / std::fmax(1.0, std::fabs(ref_dot));
+  const double t_err = std::fabs(htr - ref_tr) / std::fmax(1.0, std::fabs(ref_tr));
+  std::printf("e_err=%.3e s_err=%.3e d_err=%.3e t_err=%.3e flag=%d\n", e_err, s_err, d_err, t_err, hflag);
+  if (hflag != 0 || e_err > 1e-12 || s_err > 1e-12 || d_err > 1e-12 || t_err > 1e-12) return 3;
+
+  // Test empty dimension (0 x n) produces exact 0.0 without fault.
+  auto empty_out = v2_gpu::run_br_reduce_cuda(0, n, br_in, dbr_arena, br_req, handle, nullptr, dflag);
+  auto empty_sc = v2_gpu::run_scalars_cuda(0, n, sc_in, dsc_arena, sc_req, handle, nullptr, dflag);
+  cudaDeviceSynchronize();
+  double he0 = -1.0, hsum0 = -1.0, hdot0 = -1.0, htr0 = -1.0;
+  cudaMemcpy(&he0, empty_out.energy, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&hsum0, empty_sc.sum_x, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&hdot0, empty_sc.dot_xy, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&htr0, empty_sc.tr_xz, sizeof(double), cudaMemcpyDeviceToHost);
+  if (he0 != 0.0 || hsum0 != 0.0 || hdot0 != 0.0 || htr0 != 0.0) return 4;
+
+  // Test fail-closed domain error inside multi-block fused reduce (negative power base).
+  hrow[300] = -1.0;
+  cudaMemcpy(drow, hrow.data(), m * sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemset(dflag, 0, sizeof(int));
+  auto bad_out = v2_gpu::run_br_reduce_cuda(m, n, br_in, dbr_arena, br_req, handle, nullptr, dflag);
+  cudaDeviceSynchronize();
+  double hbad = 0.0;
+  cudaMemcpy(&hbad, bad_out.energy, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&hflag, dflag, sizeof(int), cudaMemcpyDeviceToHost);
+  if (!std::isnan(hbad) || hflag != 1) {
+    std::fprintf(stderr, "Expected NaN and flag=1, got %f flag=%d\n", hbad, hflag);
+    return 5;
+  }
+
+  cublasDestroy(handle);
+  cudaFree(da); cudaFree(drow); cudaFree(dcol); cudaFree(dscale);
+  cudaFree(dx); cudaFree(dy); cudaFree(dz);
+  cudaFree(dbr_arena); cudaFree(dsc_arena); cudaFree(dflag);
+  return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    exe = tmp_path / "v2_runner"
+    launcher = resolve_compiler_cache()
+    compile_res = run_cached_compiler(
+        [
+            nvcc,
+            "-std=c++17",
+            "-O2",
+            "-arch=sm_89",
+            str(runner),
+            "-lcublas",
+            "-o",
+            str(exe),
+        ],
+        300.0,
+        label="fusion v2 gpu runner compile",
+        launcher=launcher,
+    )
+    assert compile_res.returncode == 0 and not compile_res.timed_out, (
+        compile_res.stderr or compile_res.stdout
+    )
+    run_res = subprocess.run(
+        [str(exe)], check=False, capture_output=True, text=True, timeout=60
+    )
+    assert run_res.returncode == 0, run_res.stderr or run_res.stdout
+    assert "flag=0" in run_res.stdout
