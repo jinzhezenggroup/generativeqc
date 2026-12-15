@@ -1106,8 +1106,8 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     evaluations << std::setprecision(17);
     bool comma = false;
     std::size_t evaluation_count = 0;
-    const auto result =
-        generativeqc::geometry::minimize(model.coordinates, options, [&](auto point) {
+    const auto result = generativeqc::geometry::minimize(
+        std::span<const int>{numbers, count}, model.coordinates, options, [&](auto point) {
           job_progress::report(job_progress::Phase::Geometry, ++evaluation_count);
           generativeqc::geometry::EnergyForces step_result;
           if (warm_session.active()) {

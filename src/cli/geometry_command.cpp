@@ -356,9 +356,12 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
     print_plan(stages);
     return 0;
   }
+  std::vector<int> atomic_numbers;
+  atomic_numbers.reserve(atoms.size());
   std::vector<double> coords;
   coords.reserve(3 * atoms.size());
   for (const auto& atom : atoms) {
+    atomic_numbers.push_back(atom.atomic_number);
     coords.push_back(atom.x);
     coords.push_back(atom.y);
     coords.push_back(atom.z);
@@ -385,13 +388,14 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
         continue;
       }
       bool use_first = true;
-      final = geometry::minimize(coords, stage.optimizer, [&](std::span<const double> position) {
-        if (use_first) {
-          use_first = false;
-          return *initial;
-        }
-        return objective(position);
-      });
+      final = geometry::minimize(atomic_numbers, coords, stage.optimizer,
+                                 [&](std::span<const double> position) {
+                                   if (use_first) {
+                                     use_first = false;
+                                     return *initial;
+                                   }
+                                   return objective(position);
+                                 });
       record.backend = objective.executed_backend();
     } catch (const std::exception& error) {
       throw std::runtime_error("optimization stage '" + stage.inputs.method_name +
