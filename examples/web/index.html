@@ -51,6 +51,8 @@
         <label id="scf-df-option" class="force-option scf-df-option" hidden><input id="use-scf-df" type="checkbox"> <span data-i18n="scfDfLabel">启用密度拟合加速 (RI/DF)</span></label>
         <div id="auxiliary-controls" hidden>
           <label class="field-inline"><span id="auxiliary-label" data-i18n="auxLabelCorr">相关拟合辅助基组</span> <select id="auxiliary-basis">
+            <option value="def2-universal-jfit">def2-universal-JFIT (H–Ar)</option>
+            <option value="def2-universal-jkfit">def2-universal-JKFIT (H–Ar)</option>
             <option value="def2-svp-rifit">def2-SVP-RIFIT</option>
             <option value="def2-tzvp-rifit">def2-TZVP-RIFIT</option>
             <option value="cc-pvdz-rifit">cc-pVDZ-RIFIT</option>
@@ -71,6 +73,23 @@
             <label><span data-i18n="maxOptStepsLabel">优化最大步数</span> <input id="max-opt-steps" type="number" min="1" max="500" step="1" placeholder="60"></label>
             <label><span data-i18n="energyTolLabel">能量收敛阈值</span> <input id="energy-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-8)" data-i18n-placeholder="placeholderEnergyTol"></label>
             <label><span data-i18n="densityTolLabel">密度收敛阈值</span> <input id="density-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-6)" data-i18n-placeholder="placeholderDensityTol"></label>
+          </div>
+          <div class="backend-config">
+            <label class="field-inline"><span data-i18n="computeBackendLabel">计算后端</span>
+              <select id="compute-backend">
+                <option value="wasm" data-i18n="backendWasmOption">浏览器 WASM（本地、隐私）</option>
+                <option value="remote" data-i18n="backendRemoteOption">本地 / 远程原生服务器 (HTTP)</option>
+              </select>
+            </label>
+            <div id="remote-server-config" class="remote-config" hidden>
+              <label><span data-i18n="remoteUrlLabel">服务器地址</span> <input id="remote-url" type="url" spellcheck="false" value="http://127.0.0.1:8787" placeholder="http://127.0.0.1:8787"></label>
+              <label><span data-i18n="remoteTokenLabel">Bearer Token（可选）</span> <input id="remote-token" type="password" autocomplete="off" spellcheck="false" placeholder="留空表示无鉴权" data-i18n-placeholder="remoteTokenPlaceholder"></label>
+              <div class="remote-actions">
+                <button type="button" id="remote-connect" class="quiet" data-i18n="remoteConnectButton">连接 / 测试</button>
+                <span id="remote-status" class="input-detail" aria-live="polite"></span>
+              </div>
+              <p class="input-detail" data-i18n="remoteHint">需先在本地或服务器运行 python tools/web_compute_server.py；默认浏览器 WASM 模式零服务器开销且不上传任何分子。</p>
+            </div>
           </div>
         </details>
         <label class="force-option"><input id="with-forces" type="checkbox"> <span data-i18n="withForcesLabel">额外计算解析力（单点）</span></label>

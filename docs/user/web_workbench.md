@@ -22,6 +22,36 @@ no backend server or Python runtime.
   bundled native bases, offline Basis Set Exchange (BSE) presets for H–Ar
   (`6-31G`, `6-31G(d)`, `6-31G(d,p)`, `cc-pVDZ`, `cc-pVTZ`, `aug-cc-pVDZ`,
   `def2-TZVPP`), and custom BSE JSON 0.1 import (including scalar ECPs).
+- **Smart default RI/DF with lightweight auxiliary bases**: for SCF methods
+  (DFT and HF) on non-minimal bases (`def2-SVP`, `def2-TZVP`, `cc-pVDZ`,
+  `6-31G(d)`, etc.), the workbench automatically enables density fitting
+  (RI/DF) and pairs pure semilocal functionals with `def2-universal-JFIT`
+  (~35 KiB, H–Ar) and hybrid DFT/HF with `def2-universal-JKFIT` (~62 KiB,
+  H–Ar), falling back to Z=1–86 `-RIFIT` sets for heavy-atom custom BSE jobs
+  and correlation fitting (`DF-CCSD(T)`). Minimal bases (`STO-3G`, `3-21G`)
+  remain on exact Direct 4-center integrals by default, and any manual toggle
+  of the RI/DF checkbox is respected across subsequent method/basis changes.
+- **Persistent Cache API startup**: packaged sharded WASM deployments verify
+  each gzipped shard by SHA-256 on first visit and persist verified shards in
+  the browser Cache API (`generativeqc-wasm-v1`) keyed by immutable
+  `engine/<version>/part-XX` URLs. Repeat reloads serve shards directly from
+  Cache API, automatically prune superseded versions, and record startup
+  telemetry (`download`, `compile`, `instantiate`, cache hit, threads) in the
+  job log.
+- **Optional local / remote native compute server**: the workbench defaults to
+  100% client-side Browser WASM (zero server cost, zero uploads). For larger
+  molecules or GPU acceleration, open **Solver Options → Compute backend**,
+  switch to **Local / Remote Native Server (HTTP)**, and run the companion
+  server locally:
+
+  ```bash
+  python tools/web_compute_server.py --device auto --port 8787
+  ```
+
+  The server binds to `127.0.0.1` by default, enforces explicit CORS
+  `--allow-origin` and optional `--token` Bearer authentication, bounds request
+  payload size, and serves `/health`, `/catalog`, `/run`, `/optimize`, and
+  `/vibrations` with the same result schema as the WASM Worker.
 - **Properties and visualization**:
   - Single-point energies, optional analytic forces, geometry optimization, and
     opt-in finite-difference harmonic vibrational frequencies / thermochemistry
