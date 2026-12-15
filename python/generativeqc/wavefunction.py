@@ -575,12 +575,12 @@ def _expand_density_to_cartesian(
             )
         center = np.asarray(density._atoms[shell.atom_index].position, dtype=np.float64)
         exps = np.array([prim.exponent for prim in shell.primitives], dtype=np.float64)
-        raw_c = np.array(
-            [prim.coefficient for prim in shell.primitives], dtype=np.float64
-        )
         # Apply libcint/PySCF radial primitive normalization.
         rad_c = np.array(
-            [c * _gto_radial_norm(ang, a) for a, c in zip(exps, raw_c, strict=True)],
+            [
+                prim.coefficient * _gto_radial_norm(ang, prim.exponent)
+                for prim in shell.primitives
+            ],
             dtype=np.float64,
         )
         # Normalize contracted radial function so int_0^inf R(r)^2 r^2 dr = 1.
@@ -608,12 +608,18 @@ def _expand_density_to_cartesian(
             coeff_table = np.empty((ncart, len(exps)), dtype=np.float64)
             for idx, (lx, ly, lz) in enumerate(cart_tuples):
                 ovlp = np.empty((len(exps), len(exps)), dtype=np.float64)
-                for p_i, a in enumerate(exps):
-                    for p_j, b in enumerate(exps):
+                for p_i, prim_a in enumerate(shell.primitives):
+                    for p_j, prim_b in enumerate(shell.primitives):
                         ovlp[p_i, p_j] = (
-                            _cartesian_self_overlap_1d(lx, a, b)
-                            * _cartesian_self_overlap_1d(ly, a, b)
-                            * _cartesian_self_overlap_1d(lz, a, b)
+                            _cartesian_self_overlap_1d(
+                                lx, prim_a.exponent, prim_b.exponent
+                            )
+                            * _cartesian_self_overlap_1d(
+                                ly, prim_a.exponent, prim_b.exponent
+                            )
+                            * _cartesian_self_overlap_1d(
+                                lz, prim_a.exponent, prim_b.exponent
+                            )
                         )
                 comp_norm = math.sqrt(float(rad_c @ ovlp @ rad_c))
                 coeff_table[idx] = rad_c / comp_norm if comp_norm > 0.0 else rad_c
@@ -1142,8 +1148,9 @@ def _marching_tetrahedra(
     c101 = field[1:, :-1, 1:]
     c111 = field[1:, 1:, 1:]
     c011 = field[:-1, 1:, 1:]
-    cmin = np.minimum.reduce([c000, c100, c110, c010, c001, c101, c111, c011])
-    cmax = np.maximum.reduce([c000, c100, c110, c010, c001, c101, c111, c011])
+    cube_corners = np.stack([c000, c100, c110, c010, c001, c101, c111, c011], axis=0)
+    cmin = np.min(cube_corners, axis=0)
+    cmax = np.max(cube_corners, axis=0)
     active_ix, active_iy, active_iz = np.nonzero(
         (cmin <= isovalue) & (cmax >= isovalue)
     )
@@ -1196,7 +1203,7 @@ class EspSurfaceAnalysis:
     """Quantitative molecular ESP surface analysis on a density isosurface.
 
     Implements Politzer's GIPF surface descriptors and the Molecular Polarity
-    Index (MPI = integral |V(r)| dS / A) on the ``rho = isovalue`` surface
+    Index (``MPI = integral |V(r)| dS / A``) on the ``rho = isovalue`` surface
     (default ``0.001`` e/Bohr^3, Bader's van der Waals surface definition).
     Energies are in Hartree/e and coordinates/areas are in Bohr / Bohr^2.
     """
@@ -1729,11 +1736,11 @@ def write_molden(
                 "Molden export supports shells through f (l <= 3)"
             )
         exps = np.array([prim.exponent for prim in shell.primitives], dtype=np.float64)
-        raw_c = np.array(
-            [prim.coefficient for prim in shell.primitives], dtype=np.float64
-        )
         rad_c = np.array(
-            [c * _gto_radial_norm(ang, a) for a, c in zip(exps, raw_c, strict=True)],
+            [
+                prim.coefficient * _gto_radial_norm(ang, prim.exponent)
+                for prim in shell.primitives
+            ],
             dtype=np.float64,
         )
         alpha_sum = exps[:, None] + exps[None, :]
