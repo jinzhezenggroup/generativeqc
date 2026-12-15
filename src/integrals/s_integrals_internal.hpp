@@ -401,7 +401,7 @@ HermiteCoefficients fill_hermite(unsigned maximum_i, unsigned maximum_j, const J
                                  const Jet& center_a, const Jet& center_b, double alpha,
                                  double beta);
 CoulombAuxiliary fill_coulomb(unsigned maximum_angular, double exponent, const Vec3& product,
-                              const Vec3& center);
+                              const Vec3& center, double omega = 0.0);
 CoulombAuxiliary fill_f12_geminal(unsigned maximum_angular, double exponent, const Vec3& product,
                                   const Vec3& center, GeminalProduct op, const FittedSlater& left,
                                   const FittedSlater& right);
@@ -429,7 +429,8 @@ Jet primitive_eri_cartesian(double alpha, const Vec3& a,
                             const Vec3& b, const molecule::CartesianComponent& angular_b,
                             double gamma, const Vec3& c,
                             const molecule::CartesianComponent& angular_c, double delta,
-                            const Vec3& d, const molecule::CartesianComponent& angular_d);
+                            const Vec3& d, const molecule::CartesianComponent& angular_d,
+                            double omega = 0.0);
 void require_matching_density_fitting_geometry(const core::System& orbital_system,
                                                const core::System& auxiliary_system);
 

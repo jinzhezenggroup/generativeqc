@@ -315,6 +315,14 @@ std::vector<double> contract_weighted_range_density_fitting_derivative(
     std::span<const double> metric_weights, std::span<const double> three_center_weights,
     double omega);
 
+/** Contract rank-1 factored three-center weights W(mu,nu,P) = orbital_weights(mu,nu) *
+ * auxiliary_weights(P) directly into nuclear coordinates without materializing the
+ * O(nbf^2 * naux) three-center weight tensor. Used by pure-Coulomb DF forces. */
+std::vector<double> contract_weighted_range_density_fitting_derivative_factored(
+    const core::System& orbital_system, const core::System& auxiliary_system,
+    std::span<const double> metric_weights, std::span<const double> orbital_weights,
+    std::span<const double> auxiliary_weights, double omega = 0.0);
+
 /** Directly contract raw density-fitting A/M weights with nuclear derivatives.
  *
  * The returned vector is the positive energy derivative in atom/xyz order.

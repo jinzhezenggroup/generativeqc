@@ -168,10 +168,27 @@ CoulombAuxiliary fill_coulomb_recurrence(unsigned maximum_angular, double expone
 
 namespace detail {
 CoulombAuxiliary fill_coulomb(unsigned maximum_angular, double exponent, const Vec3& product,
-                              const Vec3& center) {
-  return fill_coulomb_recurrence(
-      maximum_angular, exponent, product, center,
-      boys_values(maximum_angular, exponent * distance_squared(product, center)));
+                              const Vec3& center, double omega) {
+  if (omega == 0.0) {
+    return fill_coulomb_recurrence(
+        maximum_angular, exponent, product, center,
+        boys_values(maximum_angular, exponent * distance_squared(product, center)));
+  }
+  // Long-range erf(omega * r) / r scales the Boys argument by tau = omega^2 / (rho + omega^2)
+  // and multiplies radial order n by tau^(n + 1/2), preserving exact McMurchie-Davidson
+  // recurrences and Jet nuclear derivatives for arbitrary angular momentum.
+  // Compute scale0 = sqrt(tau) via std::hypot so extreme finite omega neither overflows
+  // omega * omega nor underflows prematurely when omega^2 is subnormal.
+  const double scale0 = omega / std::hypot(omega, std::sqrt(exponent));
+  const double tau = scale0 * scale0;
+  std::vector<Jet> radial =
+      boys_values(maximum_angular, (exponent * tau) * distance_squared(product, center));
+  double scale = scale0;
+  for (unsigned n = 0; n <= maximum_angular; ++n) {
+    radial[n] = scale * radial[n];
+    scale *= tau;
+  }
+  return fill_coulomb_recurrence(maximum_angular, exponent, product, center, radial);
 }
 
 CoulombAuxiliary fill_f12_geminal(unsigned maximum_angular, double exponent, const Vec3& product,
@@ -463,7 +480,8 @@ Jet primitive_eri_cartesian(double alpha, const Vec3& a,
                             const Vec3& b, const molecule::CartesianComponent& angular_b,
                             double gamma, const Vec3& c,
                             const molecule::CartesianComponent& angular_c, double delta,
-                            const Vec3& d, const molecule::CartesianComponent& angular_d) {
+                            const Vec3& d, const molecule::CartesianComponent& angular_d,
+                            double omega) {
   const double p = alpha + beta;
   const double q = gamma + delta;
   const double rho = p * q / (p + q);
@@ -480,7 +498,7 @@ Jet primitive_eri_cartesian(double alpha, const Vec3& a,
   const unsigned maximum = angular_a[0] + angular_a[1] + angular_a[2] + angular_b[0] +
                            angular_b[1] + angular_b[2] + angular_c[0] + angular_c[1] +
                            angular_c[2] + angular_d[0] + angular_d[1] + angular_d[2];
-  const CoulombAuxiliary auxiliary = fill_coulomb(maximum, rho, product_p, product_q);
+  const CoulombAuxiliary auxiliary = fill_coulomb(maximum, rho, product_p, product_q, omega);
 
   Jet value(0.0, a[0].derivative.size());
   for (unsigned t = 0; t <= angular_a[0] + angular_b[0]; ++t) {

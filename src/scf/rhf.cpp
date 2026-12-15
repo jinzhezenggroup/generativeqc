@@ -528,12 +528,12 @@ Matrix generated_df_hf_gradient(const DensityFittingScfData& data, CudaDensityFi
     if (beta) {
       return build_density_fitting_uhf_weighted_gradient(
                  *data.df_gradient_orbital, *data.df_gradient_auxiliary, data.raw, density, *beta,
-                 data.metric_relative_threshold)
+                 data.metric_relative_threshold, {1.0, -1.0}, 0.0, &data.three_center)
           .derivative;
     }
-    return build_density_fitting_rhf_weighted_gradient(*data.df_gradient_orbital,
-                                                       *data.df_gradient_auxiliary, data.raw,
-                                                       density, data.metric_relative_threshold)
+    return build_density_fitting_rhf_weighted_gradient(
+               *data.df_gradient_orbital, *data.df_gradient_auxiliary, data.raw, density,
+               data.metric_relative_threshold, {}, 0.0, &data.three_center)
         .derivative;
   }
 #if GENERATIVEQC_HAS_CUDA
