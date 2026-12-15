@@ -55,6 +55,7 @@ async function readAdapterInfo(adapter) {
         architecture: String(adapter.info.architecture ?? ""),
         device: String(adapter.info.device ?? ""),
         description: String(adapter.info.description ?? ""),
+        isFallbackAdapter: Boolean(adapter.info.isFallbackAdapter ?? adapter.isFallbackAdapter),
       });
     }
     if (typeof adapter?.requestAdapterInfo === "function") {
@@ -64,6 +65,7 @@ async function readAdapterInfo(adapter) {
         architecture: String(info?.architecture ?? ""),
         device: String(info?.device ?? ""),
         description: String(info?.description ?? ""),
+        isFallbackAdapter: Boolean(info?.isFallbackAdapter ?? adapter.isFallbackAdapter),
       });
     }
   } catch {
@@ -173,8 +175,15 @@ export async function acquireWebGpuDevice({
   }
 
   const grantedFeatures = optionalFeatures.filter(feature => probe.features.includes(feature));
+  // Request up to 256 MiB storage bindings when the adapter supports it so
+  // larger DFT grid contractions are not capped at the 128 MiB spec default.
+  const defaultLimitTargets = {
+    maxStorageBufferBindingSize: 256 * 1024 * 1024,
+    maxBufferSize: 256 * 1024 * 1024,
+  };
+  const mergedLimits = {...defaultLimitTargets, ...requiredLimits};
   const clampedLimits = {};
-  for (const [key, requested] of Object.entries(requiredLimits)) {
+  for (const [key, requested] of Object.entries(mergedLimits)) {
     const adapterMax = probe.limits[key];
     if (typeof requested === "number" && Number.isFinite(requested) && adapterMax > 0) {
       clampedLimits[key] = Math.min(requested, adapterMax);
