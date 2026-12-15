@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import importlib
 import multiprocessing
 import os
 import sys
@@ -302,8 +303,14 @@ def _emit_all_shards(entries: tuple[RegistryEntry, ...], workers: int) -> list[s
     # compiler import in its Ninja depfile before fanning out remaining shards.
     rendered[0] = emit_shard(0, entries)
     remaining = list(range(1, SHARD_COUNT))
-    # Import worker via its module path so runpy.run_path(__main__) remains picklable.
-    from tools.generate_libxc_semilocal_cpu_registry import _emit_shard_worker as worker
+    # Resolve worker via its module path so runpy.run_path(__main__) remains picklable.
+    worker = (
+        _emit_shard_worker
+        if __name__ == "tools.generate_libxc_semilocal_cpu_registry"
+        else importlib.import_module(
+            "tools.generate_libxc_semilocal_cpu_registry"
+        )._emit_shard_worker
+    )
 
     prior_pythonpath = os.environ.get("PYTHONPATH")
     required_paths = [str(ROOT / "python"), str(ROOT)]
