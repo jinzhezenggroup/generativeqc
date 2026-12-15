@@ -103,13 +103,13 @@
         </div>
         <div class="editor-bar" aria-label="分子编辑器" data-i18n-aria="editorBarAria">
           <div id="edit-mode-bar" class="tool-group" role="radiogroup" aria-label="建模工具" data-i18n-aria="toolLabel">
-            <button type="button" class="tool-btn" role="radio" aria-checked="true" data-edit-mode="move" title="移动原子 (1)" data-i18n-title="toolMoveTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6L2 8l2 2M12 6l2 2-2 2"/></svg><span class="btn-label" data-i18n="toolMoveShort">移动</span></button>
-            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="rotate" title="仅旋转视角 (2)" data-i18n-title="toolRotateTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 7.2A5.3 5.3 0 0 0 3.4 4.8"/><polyline points="3.1,2.2 3.4,4.8 6,4.5"/><path d="M2.8 8.8a5.3 5.3 0 0 0 9.8 2.4"/><polyline points="12.9,13.8 12.6,11.2 10,11.5"/></svg><span class="btn-label" data-i18n="toolRotateShort">旋转</span></button>
-            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="add" title="加原子或拉键 (3)" data-i18n-title="toolAddTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><line x1="8" y1="5.2" x2="8" y2="10.8"/><line x1="5.2" y1="8" x2="10.8" y2="8"/></svg><span class="btn-label" data-i18n="toolAddShort">加原子</span></button>
-            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="fragment" title="接 3D 片段或替换氢 (4)" data-i18n-title="toolFragmentTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polygon points="6.6,2.4 10.6,4.7 10.6,9.3 6.6,11.6 2.6,9.3 2.6,4.7"/><line x1="12.6" y1="9.6" x2="12.6" y2="14"/><line x1="10.4" y1="11.8" x2="14.8" y2="11.8"/></svg><span class="btn-label" data-i18n="toolFragmentShort">接片段</span></button>
-            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="replace" title="替换原子元素 (5)" data-i18n-title="toolReplaceTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h9.5M9.8 3l2.7 2.5L9.8 8"/><path d="M13 10.5H3.5M6.2 8l-2.7 2.5L6.2 13"/></svg><span class="btn-label" data-i18n="toolReplaceShort">换元素</span></button>
-            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="delete" title="删除原子 (6)" data-i18n-title="toolDeleteTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/><line x1="6.8" y1="7" x2="6.8" y2="10.8"/><line x1="9.2" y1="7" x2="9.2" y2="10.8"/></svg><span class="btn-label" data-i18n="toolDeleteShort">删原子</span></button>
-            <button type="button" class="tool-btn" role="radio" aria-checked="false" data-edit-mode="measure" title="测/调键长、键角与二面角 (7)" data-i18n-title="toolMeasureTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 11.4L11.4 2.6l2 2-8.8 8.8z"/><line x1="5.6" y1="8.4" x2="6.8" y2="9.6"/><line x1="8" y1="6" x2="9.2" y2="7.2"/><line x1="10.4" y1="3.6" x2="11.6" y2="4.8"/></svg><span class="btn-label" data-i18n="toolMeasureShort">测/调</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="true" tabindex="0" data-edit-mode="move" title="移动原子 (1)" data-i18n-title="toolMoveTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6L2 8l2 2M12 6l2 2-2 2"/></svg><span class="btn-label" data-i18n="toolMoveShort">移动</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" tabindex="-1" data-edit-mode="rotate" title="仅旋转视角 (2)" data-i18n-title="toolRotateTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 7.2A5.3 5.3 0 0 0 3.4 4.8"/><polyline points="3.1,2.2 3.4,4.8 6,4.5"/><path d="M2.8 8.8a5.3 5.3 0 0 0 9.8 2.4"/><polyline points="12.9,13.8 12.6,11.2 10,11.5"/></svg><span class="btn-label" data-i18n="toolRotateShort">旋转</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" tabindex="-1" data-edit-mode="add" title="加原子或拉键 (3)" data-i18n-title="toolAddTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><line x1="8" y1="5.2" x2="8" y2="10.8"/><line x1="5.2" y1="8" x2="10.8" y2="8"/></svg><span class="btn-label" data-i18n="toolAddShort">加原子</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" tabindex="-1" data-edit-mode="fragment" title="接 3D 片段或替换氢 (4)" data-i18n-title="toolFragmentTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><polygon points="6.6,2.4 10.6,4.7 10.6,9.3 6.6,11.6 2.6,9.3 2.6,4.7"/><line x1="12.6" y1="9.6" x2="12.6" y2="14"/><line x1="10.4" y1="11.8" x2="14.8" y2="11.8"/></svg><span class="btn-label" data-i18n="toolFragmentShort">接片段</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" tabindex="-1" data-edit-mode="replace" title="替换原子元素 (5)" data-i18n-title="toolReplaceTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h9.5M9.8 3l2.7 2.5L9.8 8"/><path d="M13 10.5H3.5M6.2 8l-2.7 2.5L6.2 13"/></svg><span class="btn-label" data-i18n="toolReplaceShort">换元素</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" tabindex="-1" data-edit-mode="delete" title="删除原子 (6)" data-i18n-title="toolDeleteTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/><line x1="6.8" y1="7" x2="6.8" y2="10.8"/><line x1="9.2" y1="7" x2="9.2" y2="10.8"/></svg><span class="btn-label" data-i18n="toolDeleteShort">删原子</span></button>
+            <button type="button" class="tool-btn" role="radio" aria-checked="false" tabindex="-1" data-edit-mode="measure" title="测/调键长、键角与二面角 (7)" data-i18n-title="toolMeasureTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 11.4L11.4 2.6l2 2-8.8 8.8z"/><line x1="5.6" y1="8.4" x2="6.8" y2="9.6"/><line x1="8" y1="6" x2="9.2" y2="7.2"/><line x1="10.4" y1="3.6" x2="11.6" y2="4.8"/></svg><span class="btn-label" data-i18n="toolMeasureShort">测/调</span></button>
           </div>
           <div class="editor-actions">
             <span class="action-cluster">
@@ -130,29 +130,29 @@
           <div id="element-control" class="palette-row" hidden>
             <span class="palette-label" data-i18n="elementLabel">元素</span>
             <div id="element-quick" class="chip-group" role="radiogroup" aria-label="常用元素" data-i18n-aria="elementAria">
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="1"><span class="cpk-dot" style="--cpk:#f3f5f2;--cpk-edge:#99a8a0"></span>H</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="true" data-element="6"><span class="cpk-dot" style="--cpk:#444d4a"></span>C</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="7"><span class="cpk-dot" style="--cpk:#4571d6"></span>N</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="8"><span class="cpk-dot" style="--cpk:#d9483b"></span>O</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="9"><span class="cpk-dot" style="--cpk:#4aa865"></span>F</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="15"><span class="cpk-dot" style="--cpk:#de8726"></span>P</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="16"><span class="cpk-dot" style="--cpk:#d4b330"></span>S</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="17"><span class="cpk-dot" style="--cpk:#35a358"></span>Cl</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-element="35"><span class="cpk-dot" style="--cpk:#9e4434"></span>Br</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="1"><span class="cpk-dot" style="--cpk:#f3f5f2;--cpk-edge:#99a8a0"></span>H</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="true" tabindex="0" data-element="6"><span class="cpk-dot" style="--cpk:#444d4a"></span>C</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="7"><span class="cpk-dot" style="--cpk:#4571d6"></span>N</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="8"><span class="cpk-dot" style="--cpk:#d9483b"></span>O</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="9"><span class="cpk-dot" style="--cpk:#4aa865"></span>F</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="15"><span class="cpk-dot" style="--cpk:#de8726"></span>P</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="16"><span class="cpk-dot" style="--cpk:#d4b330"></span>S</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="17"><span class="cpk-dot" style="--cpk:#35a358"></span>Cl</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-element="35"><span class="cpk-dot" style="--cpk:#9e4434"></span>Br</button>
             </div>
             <select id="element" class="element-more" aria-label="全部元素" data-i18n-aria="elementMoreAria"></select>
           </div>
           <div id="fragment-control" class="palette-row" hidden>
             <span class="palette-label" data-i18n="fragmentLabel">片段</span>
             <div id="fragment-quick" class="chip-group" role="radiogroup" aria-label="分子片段" data-i18n-aria="fragmentAria">
-              <button type="button" class="chip-btn" role="radio" aria-checked="true" data-fragment="methyl" title="甲基 -CH₃" data-i18n-title="fragMethyl">-CH₃</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="hydroxyl" title="羟基 -OH" data-i18n-title="fragHydroxyl">-OH</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="amino" title="氨基 -NH₂" data-i18n-title="fragAmino">-NH₂</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="carboxyl" title="羧基 -COOH" data-i18n-title="fragCarboxyl">-COOH</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="formyl" title="醛基 -CHO" data-i18n-title="fragFormyl">-CHO</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="nitro" title="硝基 -NO₂" data-i18n-title="fragNitro">-NO₂</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="phenyl" title="苯基 -Ph" data-i18n-title="fragPhenyl">⬡ -Ph</button>
-              <button type="button" class="chip-btn" role="radio" aria-checked="false" data-fragment="cyclohexyl" title="环己基 -Cy" data-i18n-title="fragCyclohexyl">⬡ -Cy</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="true" tabindex="0" data-fragment="methyl" title="甲基 -CH₃" data-i18n-title="fragMethyl">-CH₃</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="hydroxyl" title="羟基 -OH" data-i18n-title="fragHydroxyl">-OH</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="amino" title="氨基 -NH₂" data-i18n-title="fragAmino">-NH₂</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="carboxyl" title="羧基 -COOH" data-i18n-title="fragCarboxyl">-COOH</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="formyl" title="醛基 -CHO" data-i18n-title="fragFormyl">-CHO</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="nitro" title="硝基 -NO₂" data-i18n-title="fragNitro">-NO₂</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="phenyl" title="苯基 -Ph" data-i18n-title="fragPhenyl">⬡ -Ph</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="cyclohexyl" title="环己基 -Cy" data-i18n-title="fragCyclohexyl">⬡ -Cy</button>
             </div>
           </div>
         </div>

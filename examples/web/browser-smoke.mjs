@@ -442,6 +442,18 @@ try {
   await page.locator("#geom-value").fill("1.23");
   await page.locator("#geom-editor button[type='submit']").click();
   assert.match(await page.locator("#measurement").textContent(), /1\.2300/);
+  // Re-selecting the active Measure mode (click or shortcut) must preserve measurements.
+  await page.locator('[data-edit-mode="measure"]').click();
+  await page.keyboard.press("7");
+  assert.equal(await page.locator("#geom-editor").isVisible(), true);
+  assert.match(await page.locator("#measurement").textContent(), /1\.2300/);
+  // Verify W3C radio-group ArrowRight navigation and roving tabindex.
+  await page.locator('[data-edit-mode="move"]').click();
+  await page.locator('[data-edit-mode="move"]').focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator('[data-edit-mode="rotate"]').getAttribute("aria-checked"), "true");
+  assert.equal(await page.locator('[data-edit-mode="rotate"]').getAttribute("tabindex"), "0");
+  assert.equal(await page.locator('[data-edit-mode="move"]').getAttribute("tabindex"), "-1");
   // Attach a methyl fragment in empty space via 3D fragment quick palette.
   await page.locator('[data-preset="water"]').click();
   await page.locator('[data-edit-mode="fragment"]').click();

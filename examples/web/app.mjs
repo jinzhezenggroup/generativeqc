@@ -1505,22 +1505,55 @@ byId("stop-smiles").addEventListener("click", () => {
 });
 element.replaceChildren(...elements.slice(1).map((symbol, index) => new Option(`${index + 1} ${symbol}`, index + 1)));
 element.value = "6";
-function syncElementChips() {
-  for (const btn of elementQuickButtons) {
-    btn.setAttribute("aria-checked", String(btn.dataset.element === element.value));
+function syncRadioGroup(groupButtons, isChecked) {
+  let checkedIndex = -1;
+  for (let i = 0; i < groupButtons.length; ++i) {
+    const checked = Boolean(isChecked(groupButtons[i]));
+    groupButtons[i].setAttribute("aria-checked", String(checked));
+    if (checked) checkedIndex = i;
+  }
+  const tabStop = checkedIndex >= 0 ? checkedIndex : 0;
+  for (let i = 0; i < groupButtons.length; ++i) {
+    groupButtons[i].tabIndex = i === tabStop ? 0 : -1;
   }
 }
-function syncFragmentChips() {
-  for (const btn of fragmentQuickButtons) {
-    btn.setAttribute("aria-checked", String(btn.dataset.fragment === activeFragment));
+function wireRadioGroupKeyboard(groupButtons, onSelect) {
+  for (let i = 0; i < groupButtons.length; ++i) {
+    groupButtons[i].addEventListener("keydown", event => {
+      let nextIndex = -1;
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+        nextIndex = (i + 1) % groupButtons.length;
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+        nextIndex = (i - 1 + groupButtons.length) % groupButtons.length;
+      } else if (event.key === "Home") {
+        nextIndex = 0;
+      } else if (event.key === "End") {
+        nextIndex = groupButtons.length - 1;
+      } else if (event.key === " " || event.key === "Enter") {
+        event.preventDefault();
+        if (!groupButtons[i].disabled) onSelect(groupButtons[i]);
+        return;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      const target = groupButtons[nextIndex];
+      if (!target || target.disabled) return;
+      onSelect(target);
+      target.focus();
+    });
   }
+}
+function syncElementChips() {
+  syncRadioGroup(elementQuickButtons, btn => btn.dataset.element === element.value);
+}
+function syncFragmentChips() {
+  syncRadioGroup(fragmentQuickButtons, btn => btn.dataset.fragment === activeFragment);
 }
 function editorMode() {
   const instructions = {move: tr("helpMove"), rotate: tr("helpRotate"), add: tr("helpAdd"),
     fragment: tr("helpFragment"), replace: tr("helpReplace"), delete: tr("helpDelete"), measure: tr("helpMeasure")};
-  for (const btn of editModeButtons) {
-    btn.setAttribute("aria-checked", String(btn.dataset.editMode === activeEditMode));
-  }
+  syncRadioGroup(editModeButtons, btn => btn.dataset.editMode === activeEditMode);
   viewport.dataset.mode = activeEditMode;
   byId("view-help").textContent = instructions[activeEditMode];
   const showElements = activeEditMode === "add" || activeEditMode === "replace";
@@ -1532,36 +1565,48 @@ function editorMode() {
   syncFragmentChips();
   view.setMode(activeEditMode); clearSelection(); draw(); buttons();
 }
+function selectEditMode(nextMode) {
+  if (!nextMode || nextMode === activeEditMode) return;
+  activeEditMode = nextMode;
+  editorMode();
+}
 for (const btn of editModeButtons) {
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
-    activeEditMode = btn.dataset.editMode;
-    editorMode();
+    selectEditMode(btn.dataset.editMode);
   });
+}
+wireRadioGroupKeyboard(editModeButtons, btn => selectEditMode(btn.dataset.editMode));
+function selectElementChip(btn) {
+  element.value = btn.dataset.element;
+  syncElementChips();
 }
 for (const btn of elementQuickButtons) {
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
-    element.value = btn.dataset.element;
-    syncElementChips();
+    selectElementChip(btn);
   });
 }
+wireRadioGroupKeyboard(elementQuickButtons, selectElementChip);
 element.addEventListener("change", syncElementChips);
+function selectFragmentChip(btn) {
+  activeFragment = btn.dataset.fragment;
+  syncFragmentChips();
+}
 for (const btn of fragmentQuickButtons) {
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
-    activeFragment = btn.dataset.fragment;
-    syncFragmentChips();
+    selectFragmentChip(btn);
   });
 }
+wireRadioGroupKeyboard(fragmentQuickButtons, selectFragmentChip);
 const modeShortcuts = ["move", "rotate", "add", "fragment", "replace", "delete", "measure"];
 document.addEventListener("keydown", event => {
   if (event.ctrlKey || event.metaKey || event.altKey || active || importing || vibrationFrame || sketcherDialog.open) return;
   if (event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
   const idx = Number(event.key) - 1;
   if (Number.isInteger(idx) && idx >= 0 && idx < modeShortcuts.length) {
-    activeEditMode = modeShortcuts[idx];
-    editorMode();
+    selectEditMode(modeShortcuts[idx]);
   }
 });
 cleanGeometryButton.addEventListener("click", cleanGeometry);
