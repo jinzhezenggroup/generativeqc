@@ -10,6 +10,7 @@
 #include <mutex>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #if !defined(__EMSCRIPTEN__)
@@ -44,13 +45,13 @@ namespace detail {
  * - Native hosts honor ``GENERATIVEQC_NUM_THREADS`` then ``OMP_NUM_THREADS``
  *   (clamped to [1, 64]), defaulting to ``clamp(hardware_concurrency, 1, 16)``
  *   so per-thread scratch stays bounded on many-core nodes.
- * - Emscripten pthreads builds clamp to [2, 6] to match ``PTHREAD_POOL_SIZE``.
+ * - Emscripten pthreads builds clamp to [2, 12] to match ``PTHREAD_POOL_SIZE``.
  * - Single-threaded Emscripten builds report 1.
  */
 [[nodiscard]] inline unsigned max_web_threads() noexcept {
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
   const unsigned hw = std::thread::hardware_concurrency();
-  return std::clamp<unsigned>(hw > 0U ? hw : 4U, 2U, 6U);
+  return std::clamp<unsigned>(hw > 0U ? hw : 4U, 2U, 12U);
 #elif !defined(__EMSCRIPTEN__)
   if (const unsigned explicit_threads =
           detail::parse_positive_thread_env("GENERATIVEQC_NUM_THREADS"))
@@ -116,7 +117,7 @@ class PersistentPool {
     } busy_guard{busy_};
 
     struct Invocation {
-      Fn* body;
+      std::remove_reference_t<Fn>* body;
       std::mutex exc_mutex;
       std::exception_ptr first_exception;
     };
