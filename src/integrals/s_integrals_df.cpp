@@ -1478,13 +1478,15 @@ std::vector<double> contract_weighted_density_fitting_derivative(
   if (!std::all_of(orbital_system.shells.begin(), orbital_system.shells.end(), supported) ||
       !std::all_of(auxiliary_system.shells.begin(), auxiliary_system.shells.end(), supported))
     throw std::invalid_argument("bounded DF derivative requires generated s/p/d/f coverage");
-  const auto nc = molecule::cartesian_ao_count(orbital_system);
   const auto na = molecule::cartesian_ao_count(auxiliary_system);
-  const auto three = checked_product(checked_product(nc, nc), na);
   const auto metric = checked_product(na, na);
   const auto coordinates = checked_product(orbital_system.atoms.size(), std::size_t{3});
+  // Three-center weights are pulled back per shell triple inside the worker loop
+  // (charged via per_worker_staging below) rather than materialized as an
+  // O(cart_nbf^2 * cart_naux) array, so only the actually allocated metric and
+  // coordinate buffers are deducted here.
   auto remaining = maximum_bytes / sizeof(double);
-  for (const auto elements : {three, metric, coordinates}) {
+  for (const auto elements : {metric, coordinates}) {
     if (elements > remaining)
       throw std::length_error("density-fitting derivative weights exceed memory budget");
     remaining -= elements;
