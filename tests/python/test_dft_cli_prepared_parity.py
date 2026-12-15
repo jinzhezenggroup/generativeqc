@@ -138,7 +138,7 @@ def test_python_cli_energy_force_and_moved_geometry(
             )
             assert run.returncode == 0, run.stderr
             native = json.loads(run.stdout)
-            assert native["backend"] == python.executed_backend == "cpu_reference"
+            assert native["backend"] == python.executed_backend == "cpu"
             assert native["energy_hartree"] == pytest.approx(python.energy, abs=2e-10)
             # Roundoff can change the DIIS stopping iteration of independent
             # solves; both must report actual converged work and the same E/F.

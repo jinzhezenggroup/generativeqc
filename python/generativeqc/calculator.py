@@ -1101,7 +1101,6 @@ class Calculator(
         density_fitting_modes = {
             "none": _native.DENSITY_FITTING_NONE,
             "cpu": _native.DENSITY_FITTING_CPU_REFERENCE,
-            "cpu_reference": _native.DENSITY_FITTING_CPU_REFERENCE,
             "cuda": _native.DENSITY_FITTING_CUDA,
             "auto": _native.DENSITY_FITTING_AUTO,
             "correlation_cuda": _native.DENSITY_FITTING_CORRELATION_CUDA,

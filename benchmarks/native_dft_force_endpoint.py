@@ -28,7 +28,7 @@ def unavailable_python_force(*arguments: object, **keywords: object) -> NoReturn
 
 def summarize(item: BatchItemResult) -> dict[str, object]:
     """Convert complete public results inside the measured endpoint."""
-    expected_backend = "cuda" if arguments.backend == "cuda" else "cpu_reference"
+    expected_backend = "cuda" if arguments.backend == "cuda" else "cpu"
     if (
         not item.succeeded
         or not item.converged

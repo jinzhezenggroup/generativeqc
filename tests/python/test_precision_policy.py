@@ -40,9 +40,7 @@ def result(energy: float = -1.0, force: float = 0.0, **changes: typing.Any) -> R
     """A converged endpoint whose arrays are independent of native ownership."""
     forces = np.zeros((2, 3))
     forces[0, 0] = force
-    return replace(
-        Result(energy, forces, True, 4, 1e-12, 1e-10, "cpu_reference"), **changes
-    )
+    return replace(Result(energy, forces, True, 4, 1e-12, 1e-10, "cpu"), **changes)
 
 
 def policy_metadata(library: typing.Any, **capabilities: typing.Any) -> SimpleNamespace:
@@ -1409,7 +1407,7 @@ def test_invalid_reference_never_passes(
 def test_scf_risk_is_separate_from_gradient_admission(
     backend: SimpleNamespace, profile: str, device: str, mode: str
 ) -> None:
-    backend_name = "cuda" if device == "cuda" else "cpu_reference"
+    backend_name = "cuda" if device == "cuda" else "cpu"
     backend.outputs = [result(executed_backend=backend_name)] * 2
     report = (
         PrecisionCalculator(policy=profile, device=device, device_id=2)

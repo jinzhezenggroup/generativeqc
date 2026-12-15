@@ -91,9 +91,7 @@ def test_lda_uks_integer_root_survives_physical_closure_and_replay(
         for replay in (False, True):
             result = batch.execute(properties=("energy",)).items[0]
             assert result.succeeded and result.converged, result.status_detail
-            assert result.executed_backend == (
-                "cuda" if device == "cuda" else "cpu_reference"
-            )
+            assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
             assert result.warm_start_used == replay and not result.warm_start_fallback
             assert result.energy_change < 1e-12
             assert result.density_rms < 1e-10

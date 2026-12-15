@@ -119,7 +119,7 @@ def test_complete_components_and_composite_against_independent_oracle(
     result = complete_result
     oracle = cbs_case["reference"]
     assert (
-        result.executed_backend == ("cuda" if cbs_device == "cuda" else "cpu_reference")
+        result.executed_backend == ("cuda" if cbs_device == "cuda" else "cpu")
         and result.converged
     )
     assert result.energy == pytest.approx(oracle["energy"], abs=1e-9)

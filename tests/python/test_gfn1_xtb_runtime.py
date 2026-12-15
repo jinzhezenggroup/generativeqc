@@ -76,7 +76,7 @@ def test_gfn1_mb01_matches_independent_tblite_oracle() -> None:
     forces = np.asarray(res.forces, dtype=np.float64)
     assert forces.shape == (16, 3)
     np.testing.assert_allclose(forces.sum(axis=0), 0.0, atol=1e-10)
-    assert res.executed_backend == "cpu_reference"
+    assert res.executed_backend == "cpu"
 
 
 def test_gfn1_halogen_and_open_shell_forces_match_central_fd() -> None:

@@ -52,7 +52,7 @@ def test_source_domain_distinguishes_logical_bounds_from_executed_work(
 @pytest.mark.parametrize(
     "field,value",
     (
-        ("executed_backend", "cpu_reference"),
+        ("executed_backend", "cpu"),
         ("converged", False),
         ("energy_error", 1.01e-8),
         ("energy_error", math.nan),

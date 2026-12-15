@@ -518,7 +518,7 @@ def test_df_semilocal_matches_independent_reference(
     calc = calculator(device, method)
     result = calc.singlepoint(atoms, multiplicity=multiplicity, properties=("energy",))
     assert result.converged and result.forces is None
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert result.physical_residual_rms < 1e-9
     assert result.energy == pytest.approx(
         pyscf_energy(calc, atoms, multiplicity, functional), abs=1e-8
@@ -570,9 +570,7 @@ def test_df_force_matches_independent_response(
                 )
             finally:
                 state._source.close()
-        assert public.executed_backend == (
-            "cuda" if device == "cuda" else "cpu_reference"
-        )
+        assert public.executed_backend == ("cuda" if device == "cuda" else "cpu")
         assert public.converged
         assert public.energy == pytest.approx(reference_energy, abs=1e-8)
         np.testing.assert_allclose(

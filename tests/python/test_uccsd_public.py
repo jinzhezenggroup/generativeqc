@@ -153,7 +153,7 @@ def test_native_unrestricted_endpoint_matches_independent_pyscf(
         guard.setattr(builtins, "__import__", guarded_import)
         result = calculator.singlepoint(atoms, multiplicity=spin + 1)
     assert result.converged and result.forces is None
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
     np.testing.assert_allclose(
         result.energy, reference.e_tot + correlation + triples, atol=3e-9, rtol=0
     )

@@ -387,7 +387,7 @@ def test_changed_hybrid_recipe_takes_distinct_qualified_route_not_pbe0_alias() -
     pbe0_res = pbe0_calc.singlepoint(_WATER, properties=("energy", "forces"))
     pbe50_res = pbe50_calc.singlepoint(_WATER, properties=("energy", "forces"))
     assert pbe50_res.converged
-    assert pbe50_res.executed_backend == "cpu_reference"
+    assert pbe50_res.executed_backend == "cpu"
     assert abs(pbe50_res.energy - pbe0_res.energy) > 1.0e-2
     assert pbe50_res.forces is not None and np.all(np.isfinite(pbe50_res.forces))
 
@@ -516,7 +516,7 @@ def test_compiled_user_xc_inherits_native_surrounding_owners_and_enforces_except
         assert user_batch._native_dft_force_eligible() is True
         ref_cold = ref_batch.execute(properties=("energy", "forces")).items[0]
         cold = user_batch.execute(properties=("energy", "forces")).items[0]
-        assert cold.converged and cold.executed_backend == "cpu_reference"
+        assert cold.converged and cold.executed_backend == "cpu"
         assert cold.forces is not None and np.all(np.isfinite(cold.forces))
         assert cold.ks_diagnostic.scf_domain == "user-expression/physical-semilocal-v1"
         assert cold.ks_diagnostic.grid_points == ref_cold.ks_diagnostic.grid_points

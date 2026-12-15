@@ -677,7 +677,7 @@ def test_complete_ri_jk_vv10_energy_and_force(
     assert (
         cold.executed_backend
         == warm.executed_backend
-        == ("cpu_reference" if device == "cpu" else device)
+        == ("cpu" if device == "cpu" else device)
     )
     assert warm.energy == pytest.approx(cold.energy, abs=2e-10)
     np.testing.assert_allclose(warm.forces, cold.forces, atol=2e-8, rtol=0)

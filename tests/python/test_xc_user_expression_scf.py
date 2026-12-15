@@ -438,7 +438,7 @@ def test_native_user_xc_stationary_molecular_energy_and_forces(
             item = batch.execute(
                 [geometry], properties=("energy", "forces"), strict=True
             ).items[0]
-            assert item.converged and item.executed_backend == "cpu_reference"
+            assert item.converged and item.executed_backend == "cpu"
             assert item.ks_diagnostic.physical_residual_max < 2e-8
             assert (
                 item.ks_diagnostic.scf_domain == "user-expression/physical-semilocal-v1"
@@ -642,7 +642,7 @@ def test_user_xc_cpu_df_spherical_spd_energy_and_forces(
             item = batch.execute(
                 [geometry], properties=("energy", "forces"), strict=True
             ).items[0]
-            assert item.converged and item.executed_backend == "cpu_reference"
+            assert item.converged and item.executed_backend == "cpu"
             assert item.ks_diagnostic.physical_residual_max < 3e-8
             moved_atoms = [("H", position) for position in geometry]
             molecule = pyscf.gto.M(

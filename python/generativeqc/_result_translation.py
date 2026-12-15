@@ -205,7 +205,7 @@ def backend_name(executed_backend: int) -> str:
     """Translate the native backend enum without consulting model metadata."""
 
     return {
-        _native.BACKEND_CPU_REFERENCE: "cpu_reference",
+        _native.BACKEND_CPU_REFERENCE: "cpu",
         _native.BACKEND_CUDA: "cuda",
         _native.BACKEND_HYBRID_CUDA: "hybrid_cuda",
     }.get(executed_backend, "unknown")

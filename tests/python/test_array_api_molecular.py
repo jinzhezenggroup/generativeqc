@@ -59,7 +59,7 @@ def polynomial_source(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
                 energy=float(np.sum(coordinates * coordinates)),
                 forces=-2 * coordinates,
                 converged=True,
-                executed_backend="cpu_reference",
+                executed_backend="cpu",
                 iterations=3,
                 energy_change=0.0,
                 density_rms=0.0,
@@ -567,7 +567,7 @@ def test_molecular_publication_checks_apply_to_eager_and_compiled_calls(
         energy=1.0,
         forces=np.ones((2, 3)),
         converged=True,
-        executed_backend="cpu_reference",
+        executed_backend="cpu",
     )
     for name, value in changes.items():
         setattr(result, name, value)
@@ -613,7 +613,7 @@ def test_method_neutral_source_dispatch_and_analytic_chain_rule(
                 energy=float(np.sum(coordinates**2)),
                 forces=-2 * coordinates,
                 converged=True,
-                executed_backend="cpu_reference",
+                executed_backend="cpu",
                 iterations=2,
                 energy_change=0.0,
                 density_rms=0.0,
@@ -665,7 +665,7 @@ def test_method_neutral_source_fails_closed_on_missing_analytic_force(
                 energy=1.0,
                 forces=None,
                 converged=True,
-                executed_backend="cpu_reference",
+                executed_backend="cpu",
             )
 
         def clear_cache(self) -> None:

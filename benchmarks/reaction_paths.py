@@ -1066,7 +1066,7 @@ def run_qzstar_reaction_path(
 
     effective_df = density_fitting
     if effective_df is None:
-        effective_df = "full_cuda" if device == "cuda" else "cpu_reference"
+        effective_df = "full_cuda" if device == "cuda" else "cpu"
 
     aux_objs: tuple[Any, Any, Any] = (None, None, None)
     aux_provs: tuple[dict[str, Any] | None, ...] = (None, None, None)

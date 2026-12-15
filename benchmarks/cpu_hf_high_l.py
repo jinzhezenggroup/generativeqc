@@ -224,7 +224,7 @@ def main() -> None:
                 float(np.max(np.abs(result.forces - forces))) if args.forces else None
             )
             if (
-                result.executed_backend not in ("cpu", "cpu_reference")
+                result.executed_backend not in ("cpu",)
                 or not result.converged
                 or energy_error > 1e-8
                 or (force_error is not None and force_error > 1e-7)
