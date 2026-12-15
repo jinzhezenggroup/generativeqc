@@ -1408,7 +1408,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                         std::string& detail) const override {
     if (backend_ != GENERATIVEQC_BACKEND_CUDA && !execution_plan_.allow_public_ks_export) {
       token = {};
-      detail = "CPU KS export is disabled for this batch";
+      detail = "CPU KS owner has no exported current final state";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
     return internal_final_state_token(token, detail);
@@ -1470,7 +1470,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                        std::string& detail) override {
     if (backend_ != GENERATIVEQC_BACKEND_CUDA && !execution_plan_.allow_public_ks_export) {
       state = {};
-      detail = "CPU KS export is disabled for this batch";
+      detail = "CPU KS owner has no exported current final state";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
     return read_final_state_internal(expected, compute_weighted_density, state, detail);
