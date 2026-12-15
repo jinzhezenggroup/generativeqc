@@ -18,10 +18,13 @@ def test_gfn2_provider_is_an_isolated_build_input() -> None:
     assert len(provider_pins) == 1
     provider_pin = provider_pins.pop()
     assert provider_pin in config["build-system"]["requires"]
-    assert not any(
-        requirement.startswith("scipy-openblas32")
-        for requirement in config["project"]["dependencies"]
-    )
+    from tools.wheel_metadata import resolve_wheel_metadata
+
+    for cuda in (False, True):
+        assert not any(
+            requirement.startswith("scipy-openblas32")
+            for requirement in resolve_wheel_metadata(ROOT, cuda=cuda)["dependencies"]
+        )
 
 
 def test_gfn2_wheel_repair_has_a_persistent_provider() -> None:

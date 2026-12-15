@@ -320,4 +320,10 @@ __all__ = [
     "run_adaptive_progressive_hf",
     "run_progressive_hf",
 ]
-__version__ = "0.1.0"
+try:
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as _package_version
+
+    __version__ = _package_version("generativeqc")
+except PackageNotFoundError:
+    __version__ = "0.1.0"

@@ -30,6 +30,9 @@ FULL_MATRIX_FILES = frozenset(
         "tools/generate_cuda_implib.py",
         "tools/generate_nvidia_host_api.py",
         "tools/link_cuda_implib.py",
+        "tools/publish_github_release.py",
+        "tools/verify_wheel_payload.py",
+        "tools/wheel_metadata.py",
     }
 )
 FULL_MATRIX_PREFIXES = (
