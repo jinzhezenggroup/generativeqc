@@ -51,6 +51,12 @@ from .complexity import (
     node_complexity,
     reassociate_einsums,
 )
+from .fusion import (
+    FUSIBLE_ELEMENTWISE_OPS,
+    ElementwiseFusionPlan,
+    FusedElementwiseGroup,
+    plan_elementwise_fusion,
+)
 from .indexed_layout import IndexedTensorLayout
 from .ir import (
     PRIMITIVES,
@@ -179,6 +185,7 @@ __all__ = [
     "AFFINE_STANDARD_CUDA_POLICY",
     "AFFINE_STANDARD_HOST_POLICY",
     "BATCH_SCHEDULE_SCHEMA",
+    "FUSIBLE_ELEMENTWISE_OPS",
     "GENERATION_VERSION",
     "PASSES",
     "PRIMITIVES",
@@ -198,8 +205,10 @@ __all__ = [
     "CooperativeReductionSpec",
     "DenseLayout",
     "DotTestResult",
+    "ElementwiseFusionPlan",
     "EpilogueSplitSpec",
     "Execution",
+    "FusedElementwiseGroup",
     "Index",
     "IndexSpace",
     "IndexedTensorLayout",
@@ -261,6 +270,7 @@ __all__ = [
     "node_complexity",
     "optimize",
     "plan_affine_schedule",
+    "plan_elementwise_fusion",
     "plan_materializations",
     "power",
     "prepare_for_backend",
