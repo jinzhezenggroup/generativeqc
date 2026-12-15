@@ -1,5 +1,6 @@
 import {elements} from "./molecule.mjs";
 import {orbitalRows} from "./orbitals.mjs";
+import {buildCitationLogLines} from "./citation.mjs";
 
 const fixed = value => Number.isFinite(value) ? value.toFixed(10) : "—";
 const sci = value => Number.isFinite(value) ? value.toExponential(5) : "—";
@@ -53,7 +54,7 @@ export function makeJobLog(job, {result, duration, state, error}) {
   if (job.basisRepresentation) lines.push(`BSE data version: ${job.basisVersion}   AO representation: ${job.basisRepresentation}`);
   lines.push("", "Input orientation (Å)", ...coordinateLines(job.numbers, job.coordinates));
   if (error) lines.push("", `Diagnostic: ${error}`);
-  if (!result) return lines.join("\n") + "\n";
+  if (!result) return [...lines, ...buildCitationLogLines(job)].join("\n") + "\n";
   lines.push(`${job.remoteBackend ? "Server" : "WASM"} job time (s): ${fixed(result.wasmSeconds)}`);
   if (result.vibrationError) lines.push(`Vibrational analysis failed: ${result.vibrationError}`);
   if (result.vibrations) {
@@ -143,5 +144,5 @@ export function makeJobLog(job, {result, duration, state, error}) {
     lines.push("", "Analytic forces -dE/dR (Eh/Bohr)", `Maximum atom norm: ${sci(maximum)}   Cartesian RMS: ${sci(rms)}`,
       ...coordinateLines(job.numbers, result.forces, sci));
   }
-  return lines.join("\n") + "\n";
+  return [...lines, ...buildCitationLogLines(job)].join("\n") + "\n";
 }
