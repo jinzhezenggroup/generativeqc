@@ -1,9 +1,11 @@
 import {parseXYZ, formatXYZ, elements, moleculeView, bondPosition} from "./molecule.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
 import {extractIsosurface} from "./marching-cubes.mjs";
-import {groupMethods, chooseMethod, unavailableReason, methodCategory, matchesMethodFilter, supportsScfDf} from "./methods.mjs";
+import {
+  groupMethods, chooseMethod, organizeMethods, supportsScfDf, isBuiltinBasisMethod, formatReferenceName,
+} from "./methods.mjs";
 import {makeJobLog} from "./job-log.mjs";
-import {extraBases, packBasis, parseBasis} from "./basis.mjs";
+import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
 import {translations, t} from "./i18n.mjs";
 
@@ -19,7 +21,7 @@ const file = byId("file"), viewport = byId("viewport"), slider = byId("isovalue"
 const smiles = byId("smiles"), element = byId("element"), editMode = byId("edit-mode");
 const basisFile = byId("basis-file"), basisRepresentation = byId("basis-representation");
 const auxiliaryBasis = byId("auxiliary-basis"), useScfDf = byId("use-scf-df");
-const methodFilter = byId("method-filter"), retryBasis = byId("retry-basis");
+const methodFilter = byId("method-filter"), methodFilterCount = byId("method-filter-count"), retryBasis = byId("retry-basis");
 const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
 const energyTol = byId("energy-tol"), densityTol = byId("density-tol");
 const langToggle = byId("lang-toggle");
@@ -43,7 +45,7 @@ const langKey = "gqc.web.lang";
 let worker, ready = false, active, nextId = 0, model, result, previousResult, cube, surface, surfaceMesh;
 let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
-let preferredMethod = "pbe", lastMenuKey, logText;
+let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered = false;
 let customBasis, basisError, geometryErrorSpec, orbitalStatusSpec;
 const parsedPresets = new Map();
 const loadingPresets = new Set();
@@ -223,10 +225,11 @@ function buttons() {
     clearInterval(elapsedTimer); elapsedTimer = undefined;
     elapsed.textContent = "";
   }
-  for (const control of [xyz, charge, multiplicity, file, grid, smiles, editMode, methodFilter,
+  for (const control of [xyz, charge, multiplicity, file, grid, smiles, editMode,
     maxScfIter, maxOptSteps, energyTol, densityTol, byId("sample-cube"),
     byId("import-smiles"), ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
-  method.disabled = busy || !ready;
+  methodFilter.disabled = busy || !ready;
+  method.disabled = busy || !ready || !method.value;
   checkbox.disabled = busy || !selected?.cpu || !selected.forces;
   vibrationToggle.disabled = checkbox.disabled;
   temperature.disabled = vibrationToggle.disabled || !vibrationToggle.checked;
@@ -237,7 +240,7 @@ function buttons() {
     vibrationCost.textContent = tr(dftLowGrid ? "vibrationCostLowGrid" : "vibrationCost");
   }
   editMode.disabled = busy || Boolean(vibrationFrame);
-  basis.disabled = busy || !ready || method.value === "gfn2-xtb" || Boolean(selected?.basis);
+  basis.disabled = busy || !ready || isBuiltinBasisMethod(method.value) || Boolean(selected?.basis);
   basisFile.disabled = basisRepresentation.disabled = basis.disabled;
   const canScfDf = supportsScfDf(group, selected);
   useScfDf.disabled = busy || !ready || !canScfDf;
@@ -262,26 +265,17 @@ function syncMethod() {
       ["wavefunction", tr("catWavefunction")],
       ["dft", tr("catDft")],
       ["libxc", tr("catLibxc")],
+      ["libxcComponent", tr("catLibxcComponent")],
     ];
-    const groups = new Map(categoryOrder.map(([key, label]) => {
+    const {buckets, matchCount, totalRunnable, unavailable} = organizeMethods(catalog, spin, filter, currentLang);
+    const populated = [];
+    for (const [key, label] of categoryOrder) {
+      if (!buckets[key].length) continue;
       const optgroup = document.createElement("optgroup");
       optgroup.label = label;
-      return [key, optgroup];
-    }));
-    const excluded = new Map();
-    for (const group of catalog.values()) {
-      const entry = chooseMethod(group, spin);
-      if (entry?.cpu) {
-        if (matchesMethodFilter(group, entry, filter)) {
-          groups.get(methodCategory(group, entry)).append(new Option(group.label, group.id));
-        }
-      } else {
-        const reason = unavailableReason(entry, currentLang);
-        if (!excluded.has(reason)) excluded.set(reason, []);
-        excluded.get(reason).push(group.label);
-      }
+      for (const {group} of buckets[key]) optgroup.append(new Option(group.label, group.id));
+      populated.push(optgroup);
     }
-    const populated = [...groups.values()].filter(optgroup => optgroup.children.length);
     if (populated.length) {
       method.replaceChildren(...populated);
       if (method.querySelector(`option[value="${CSS.escape(preferredMethod)}"]`)) method.value = preferredMethod;
@@ -289,10 +283,19 @@ function syncMethod() {
     } else {
       method.replaceChildren(new Option(tr("noMatchingMethod"), ""));
     }
-    const unavailableCount = [...excluded.values()].reduce((count, list) => count + list.length, 0);
+    if (filter) {
+      methodFilterCount.hidden = false;
+      methodFilterCount.textContent = tr("methodFilterCount", {match: matchCount, total: totalRunnable});
+      methodFilterCount.dataset.error = String(matchCount === 0);
+    } else {
+      methodFilterCount.hidden = true;
+      methodFilterCount.textContent = "";
+      methodFilterCount.dataset.error = "false";
+    }
+    const unavailableCount = [...unavailable.values()].reduce((count, list) => count + list.length, 0);
     byId("unavailable-methods").hidden = !unavailableCount;
     byId("unavailable-summary").textContent = tr("unavailableSummary", {count: unavailableCount});
-    byId("unavailable-list").textContent = [...excluded].map(([reason, names]) =>
+    byId("unavailable-list").textContent = [...unavailable].map(([reason, names]) =>
       `${reason} (${names.length})\n${names.join(" · ")}`).join("\n\n");
   }
   const group = catalog.get(method.value);
@@ -306,8 +309,8 @@ function syncMethod() {
     byId("auxiliary-label").textContent = tr(selected?.auxiliary ? "auxLabelCorr" : "auxLabelScf");
     byId("auxiliary-detail").textContent = tr(selected?.auxiliary ? "auxDetailCorr" : "auxDetailScf");
   }
-  const basisChoices = !catalog.size ? [] : method.value === "gfn2-xtb" ? [""] : selected?.basis ? [selected.basis] :
-    [...bases, ...extraBases.keys(), ...(customBasis ? ["local-bse"] : [])];
+  const basisChoices = !catalog.size ? [] : isBuiltinBasisMethod(method.value) ? [""] : selected?.basis ? [selected.basis] :
+    buildBasisChoices(bases, Boolean(customBasis));
   const basisLabel = name => name === "local-bse" ? tr("basisLocal", {name: customBasis.name}) :
     extraBases.get(name) ?? (name || tr("basisBuiltin"));
   const desiredBasisKey = basisChoices.map(name => `${name}=${basisLabel(name)}`).join("\0");
@@ -317,20 +320,25 @@ function syncMethod() {
     if (basisChoices.includes(previous)) basis.value = previous;
     else if (basisChoices.includes(defaultBasis)) basis.value = defaultBasis;
   }
-  const reference = selected?.name.toUpperCase().replace("WB97M", "ωB97M");
+  const reference = formatReferenceName(selected?.name);
   const explanation = mode === "invalid" ? tr("spinInvalid")
-    : !selected?.forces ? tr("methodEnergyOnly") : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
-      : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
+    : !group && filter ? tr("methodFilterEmpty")
+      : !selected?.forces ? tr("methodEnergyOnly") : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
+        : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
   const switched = group && mode !== "invalid" && !filter && preferredMethod !== method.value
     ? tr("methodSwitched", {label: group.label}) : "";
-  byId("method-detail").textContent = mode === "invalid" ? explanation
-    : group ? [reference ?? group.label, explanation, switched].filter(Boolean).join(" · ") : "";
-  byId("basis-controls").hidden = Boolean(selected?.basis) || method.value === "gfn2-xtb";
+  const filterHint = group && mode !== "invalid" && filter && preferredMethod !== method.value
+    ? tr("methodFilterHint") : "";
+  const methodDetail = byId("method-detail");
+  methodDetail.dataset.error = String(mode === "invalid" || (!group && Boolean(filter)));
+  methodDetail.textContent = mode === "invalid" || (!group && filter) ? explanation
+    : group ? [reference || group.label, explanation, switched, filterHint].filter(Boolean).join(" · ") : "";
+  byId("basis-controls").hidden = Boolean(selected?.basis) || isBuiltinBasisMethod(method.value);
   showBasisStatus();
   buttons();
 }
 
-function usesExternalBasis() { return extraBases.has(basis.value) || basis.value === "local-bse"; }
+function usesExternalBasis() { return isExternalBasisChoice(basis.value, bases); }
 
 function pickedBasis() { return basis.value === "local-bse" ? customBasis : parsedPresets.get(basis.value); }
 
@@ -375,7 +383,8 @@ async function showBasisStatus() {
 
 /** Source both runnable choices and unavailable reasons from this Worker build. */
 function loadCatalog(data) {
-  catalog = groupMethods(data.methods); bases = data.bases;
+  catalog = groupMethods(data.methods);
+  bases = data.bases.filter(name => !isAuxiliaryBasis(name));
   defaultBasis ??= bases.find(name => name.toLowerCase() === "sto-3g") ?? bases[0];
   lastMenuKey = undefined;
   syncMethod();
@@ -929,7 +938,7 @@ function initialize(reuseCompiled = false) {
       return;
     }
     resultJobId = data.id;
-    result = {...data.result, method: job.method, basis: job.method === "gfn2-xtb" ? null : job.basis, grid: job.grid,
+    result = {...data.result, method: job.method, basis: isBuiltinBasisMethod(job.method) ? null : job.basis, grid: job.grid,
       numbers: job.numbers, charge: job.charge, multiplicity: job.multiplicity};
     if (result.optimized) {
       rememberGeometry(); clearSelection();
@@ -977,6 +986,10 @@ function submit(geometry) {
   const group = catalog.get(method.value);
   const selected = chooseMethod(group, Number(multiplicity.value));
   if (!selected?.cpu || (geometry && !selected.forces)) return;
+  if (method.value && preferredMethod !== method.value) {
+    preferredMethod = method.value;
+    persistSession();
+  }
   if (group.dft && !grid.checkValidity()) { messageKey("errGridLevel", undefined, true); return; }
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
@@ -1087,8 +1100,23 @@ xyz.addEventListener("input", () => {
   }, 800);
   updateGeometry(); repairSpin(); persistSession();
 });
+function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
+  methodInteractedWhileFiltered = false;
+  if (!method.value) return;
+  const changed = preferredMethod !== method.value;
+  preferredMethod = method.value;
+  if (clearFilter) methodFilter.value = "";
+  if (changed) { result = null; showResult(); }
+  syncMethod();
+  persistSession();
+  if (focusSelect) method.focus();
+}
+
 for (const control of [method, basis, basisRepresentation, charge, multiplicity, grid]) control.addEventListener("change", () => {
-  if (control === method && method.value) preferredMethod = method.value;
+  if (control === method && method.value) {
+    preferredMethod = method.value;
+    methodInteractedWhileFiltered = false;
+  }
   if (control === basis) { defaultBasis = basis.value; basisError = undefined; basisRepresentation.value = ""; }
   if (control === charge || control === basis) repairSpin();
   result = null; showResult(); syncMethod(); persistSession();
@@ -1097,7 +1125,39 @@ for (const control of [charge, multiplicity, grid]) control.addEventListener("in
   if (control === charge) repairSpin();
   syncMethod();
 });
-methodFilter.addEventListener("input", syncMethod);
+methodFilter.addEventListener("input", () => {
+  methodInteractedWhileFiltered = false;
+  syncMethod();
+});
+methodFilter.addEventListener("keydown", event => {
+  if (event.key === "Enter" && method.value) {
+    event.preventDefault();
+    commitFilteredMethod({clearFilter: true, focusSelect: true});
+  } else if (event.key === "Escape" && methodFilter.value) {
+    event.preventDefault();
+    methodFilter.value = "";
+    methodInteractedWhileFiltered = false;
+    syncMethod();
+  }
+});
+// Selecting the already-highlighted first filtered option does not fire `change`;
+// track explicit interaction on `#method` so that choice persists after clearing the filter.
+method.addEventListener("pointerdown", () => {
+  if (methodFilter.value.trim() && method.value) methodInteractedWhileFiltered = true;
+});
+method.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    methodInteractedWhileFiltered = false;
+  } else if (event.key === "Enter" && methodFilter.value.trim() && method.value) {
+    commitFilteredMethod();
+  }
+});
+method.addEventListener("blur", () => {
+  if (methodInteractedWhileFiltered && methodFilter.value.trim() && method.value) {
+    commitFilteredMethod();
+  }
+  methodInteractedWhileFiltered = false;
+});
 useScfDf.addEventListener("change", syncMethod);
 retryBasis.addEventListener("click", () => {
   basisError = undefined;
