@@ -63,6 +63,11 @@ from .dispersion import (
     evaluate_r2scan3c_correction,
     evaluate_r2scan3c_gcp,
 )
+from .double_hybrid import (
+    DoubleHybridResult,
+    available_double_hybrids,
+    evaluate_double_hybrid,
+)
 from .elements import ElectronState, electron_state
 from .fock import FockBuildSpec, FockEvaluation, FockPlan, FockScfResult, FockTerm
 from .force_aware_numerics import (
@@ -197,6 +202,7 @@ __all__ = [
     "DensityFittingMetricDiagnostic",
     "DeterministicHFPlan",
     "DiscreteTransition",
+    "DoubleHybridResult",
     "EigensolverDiagnostic",
     "ElectronState",
     "ElectronicDensity",
@@ -295,6 +301,7 @@ __all__ = [
     "TransferOperation",
     "analyze_harmonic_modes",
     "assemble_fixed_density_exchange",
+    "available_double_hybrids",
     "basis_capability",
     "compare_observables",
     "cross_overlap",
@@ -303,6 +310,7 @@ __all__ = [
     "estimate_ks_resources",
     "evaluate_d3_correction",
     "evaluate_d4_correction",
+    "evaluate_double_hybrid",
     "evaluate_r2scan3c_correction",
     "evaluate_r2scan3c_gcp",
     "exchange_operator_key",

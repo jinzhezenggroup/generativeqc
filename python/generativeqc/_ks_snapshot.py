@@ -2135,6 +2135,55 @@ class NativeKsSnapshot:
         self.check_current()
         return value.value
 
+    def pt2_spin_energies(
+        self,
+        *,
+        frozen_core: int = 0,
+        denominator_threshold: float = 1.0e-10,
+        budget_bytes: int = 1024 * 1024 * 1024,
+    ) -> tuple[float, float]:
+        """Evaluate native opposite-spin and same-spin PT2 energies on KS orbitals."""
+        if type(frozen_core) is not int or frozen_core < 0:
+            raise ValueError("frozen_core must be a nonnegative integer")
+        if (
+            isinstance(denominator_threshold, bool)
+            or not isinstance(denominator_threshold, (int, float))
+            or not np.isfinite(denominator_threshold)
+            or denominator_threshold <= 0.0
+        ):
+            raise ValueError("denominator_threshold must be finite and positive")
+        if type(budget_bytes) is not int or budget_bytes <= 0:
+            raise ValueError("budget_bytes must be a positive integer")
+        self.check_current()
+        evaluate = self._library.generativeqc_ks_snapshot_pt2_spin_energies_v1
+        evaluate.argtypes = [
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_uint32,
+            ct.c_double,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.POINTER(ct.c_double),
+        ]
+        evaluate.restype = ct.c_int
+        opposite_spin = ct.c_double()
+        same_spin = ct.c_double()
+        _native.check(
+            self._library,
+            evaluate(
+                self._batch._batch,
+                self._handle,
+                frozen_core,
+                float(denominator_threshold),
+                budget_bytes,
+                ct.byref(opposite_spin),
+                ct.byref(same_spin),
+            ),
+            context=self._batch._context,
+        )
+        self.check_current()
+        return opposite_spin.value, same_spin.value
+
     def evaluate_rks_response_points(
         self,
         pbe: bool,
