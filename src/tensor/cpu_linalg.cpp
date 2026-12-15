@@ -9,7 +9,12 @@
 #include <stdexcept>
 
 #include "tensor/cpu_gemm_compensated.hpp"
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+#include <new>
+#include <string>
+
+#include "tensor/cpu/lp64_provider.hpp"
+#else
 #include <system_error>
 #include <thread>
 #endif
@@ -872,6 +877,166 @@ bool fits_openblas(std::size_t m, std::size_t n, std::size_t k) noexcept {
   return m <= limit && n <= limit && k <= limit;
 }
 
+#ifdef __EMSCRIPTEN__
+// Lazily acquire the statically linked Eigen 5.0.1 SIMD128 LP64 provider
+// registered on lp64_provider.cpp. Returns null when not linked (e.g., standalone
+// tests), preserving a bounded scalar fallback without hard link dependencies.
+const cpu::CpuLinearAlgebraBackend* emscripten_lp64_backend() noexcept {
+  struct RuntimeProvider {
+    cpu::CpuLinearAlgebraBackend backend;
+    bool ready{false};
+  };
+  static const RuntimeProvider runtime = [] {
+    RuntimeProvider state;
+    std::string error;
+    if (cpu::prepare_lp64_runtime_backend(state.backend, error) ==
+            cpu::Lp64BackendStatus::success &&
+        state.backend.ready()) {
+      state.ready = true;
+    }
+    return state;
+  }();
+  return runtime.ready ? &runtime.backend : nullptr;
+}
+
+bool fits_emscripten_lp64(std::size_t m, std::size_t n, std::size_t k) noexcept {
+  const auto limit = static_cast<std::size_t>(std::numeric_limits<cpu::LapackInt>::max());
+  return m <= limit && n <= limit && k <= limit;
+}
+
+constexpr int kEmscriptenRowMajor = 101;
+constexpr int kEmscriptenNoTrans = 111;
+constexpr int kEmscriptenTrans = 112;
+constexpr std::size_t kEmscriptenSmallEigenLimit = 16;
+constexpr std::size_t kEmscriptenSmallBlockLimit = 16;
+
+void emscripten_gemm(const cpu::CpuLinearAlgebraBackend& backend, bool ta, bool tb, std::size_t m,
+                     std::size_t n, std::size_t k, const double* a, const double* b, double* c,
+                     double alpha, double beta) {
+  const auto gemm = cpu::bind_gemm(backend);
+  gemm(kEmscriptenRowMajor, ta ? kEmscriptenTrans : kEmscriptenNoTrans,
+       tb ? kEmscriptenTrans : kEmscriptenNoTrans, static_cast<cpu::LapackInt>(m),
+       static_cast<cpu::LapackInt>(n), static_cast<cpu::LapackInt>(k), alpha, a,
+       static_cast<cpu::LapackInt>(ta ? m : k), b, static_cast<cpu::LapackInt>(tb ? k : n), beta, c,
+       static_cast<cpu::LapackInt>(n));
+}
+
+bool try_emscripten_syrk(const cpu::CpuLinearAlgebraBackend& backend, bool upper, bool transposed,
+                         std::size_t n, std::size_t k, const double* a, double* c, double alpha,
+                         double beta) {
+  if (n < kEmscriptenSmallBlockLimit || !fits_emscripten_lp64(n, n, k)) return false;
+  std::vector<double> full;
+  try {
+    full.resize(n * n);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  emscripten_gemm(backend, transposed, !transposed, n, n, k, a, a, full.data(), alpha, 0.0);
+  // Write only the requested triangle so the one-triangle SYRK contract holds.
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::size_t first = upper ? i : 0;
+    const std::size_t last = upper ? n : i + 1;
+    for (std::size_t j = first; j < last; ++j) {
+      const std::size_t idx = i * n + j;
+      c[idx] = beta == 0.0 ? full[idx] : full[idx] + beta * c[idx];
+    }
+  }
+  return true;
+}
+
+bool try_emscripten_trsm(const cpu::CpuLinearAlgebraBackend& backend, bool left, bool upper,
+                         bool transposed, bool unit_diagonal, std::size_t m, std::size_t n,
+                         const double* a, double* b, double alpha) {
+  // solve_lower_triangular exposes square, non-unit, column-major lower TRSM.
+  if (m != n || unit_diagonal || n < kEmscriptenSmallBlockLimit || !fits_emscripten_lp64(n, n, n))
+    return false;
+  if (upper) {
+    // A row-major upper triangular matrix U in memory IS column-major lower L = U^T,
+    // and row-major B IS column-major B^T. Left/right sides swap under transposition.
+    if (alpha != 1.0)
+      for (std::size_t i = 0; i < n * n; ++i) b[i] *= alpha;
+    cpu::solve_lower_triangular(backend,
+                                left ? cpu::TriangularSide::right : cpu::TriangularSide::left,
+                                transposed ? cpu::Transpose::transpose : cpu::Transpose::none,
+                                static_cast<cpu::LapackInt>(n), a, b);
+    return true;
+  }
+  std::vector<double> l_col;
+  std::vector<double> b_col;
+  try {
+    l_col.assign(n * n, 0.0);
+    b_col.resize(n * n);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j <= i; ++j) l_col[j * n + i] = a[i * n + j];
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) b_col[j * n + i] = alpha * b[i * n + j];
+  cpu::solve_lower_triangular(backend,
+                              left ? cpu::TriangularSide::left : cpu::TriangularSide::right,
+                              transposed ? cpu::Transpose::transpose : cpu::Transpose::none,
+                              static_cast<cpu::LapackInt>(n), l_col.data(), b_col.data());
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) b[i * n + j] = b_col[j * n + i];
+  return true;
+}
+
+bool try_emscripten_cholesky_lower(const cpu::CpuLinearAlgebraBackend& backend, double* matrix,
+                                   std::size_t n, int& info_out) {
+  if (n < kEmscriptenSmallBlockLimit || !fits_emscripten_lp64(n, n, n)) return false;
+  std::vector<double> col;
+  try {
+    col.assign(n * n, 0.0);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  // Copy only the lower triangle into column-major storage so the strict upper
+  // triangle of `matrix` is never read or modified.
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j <= i; ++j) col[j * n + i] = matrix[i * n + j];
+  info_out =
+      static_cast<int>(cpu::cholesky_lower(backend, static_cast<cpu::LapackInt>(n), col.data()));
+  if (info_out == 0) {
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j <= i; ++j) matrix[i * n + j] = col[j * n + i];
+  }
+  return true;
+}
+
+bool try_emscripten_symmetric_eigen(const cpu::CpuLinearAlgebraBackend& backend,
+                                    std::vector<double>& matrix, std::size_t n,
+                                    CpuSymmetricEigenResult& out) {
+  if (n < kEmscriptenSmallEigenLimit) return false;
+  const std::uint64_t dim = n;
+  const std::uint64_t lwork = 1u + 6u * dim + 2u * dim * dim;
+  const std::uint64_t liwork = 3u + 5u * dim;
+  constexpr auto max_int = static_cast<std::uint64_t>(std::numeric_limits<cpu::LapackInt>::max());
+  if (dim > max_int || lwork > max_int || liwork > max_int) return false;
+  const auto syevd = cpu::bind_symmetric_eigen(backend);
+  if (!syevd) return false;
+  std::vector<double> values;
+  std::vector<double> work;
+  std::vector<cpu::LapackInt> iwork;
+  try {
+    values.resize(n);
+    work.resize(static_cast<std::size_t>(lwork));
+    iwork.resize(static_cast<std::size_t>(liwork));
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  const int info = static_cast<int>(
+      syevd(kEmscriptenRowMajor, 'V', 'L', static_cast<cpu::LapackInt>(n), matrix.data(),
+            static_cast<cpu::LapackInt>(n), values.data(), work.data(),
+            static_cast<cpu::LapackInt>(lwork), iwork.data(), static_cast<cpu::LapackInt>(liwork)));
+  if (info < 0)
+    throw std::invalid_argument("WASM Eigen symmetric eigensolver rejected an argument");
+  if (info > 0) throw std::runtime_error("WASM Eigen symmetric eigensolver did not converge");
+  out = {std::move(values), std::move(matrix)};
+  return true;
+}
+#endif
+
 }  // namespace
 
 bool cpu_openblas_built() noexcept { return GENERATIVEQC_HAS_OPENBLAS != 0; }
@@ -883,6 +1048,13 @@ bool cpu_openblas_local_thread_control_built() noexcept {
 }
 bool cpu_openblas_global_thread_control_built() noexcept {
   return GENERATIVEQC_HAS_OPENBLAS != 0 && GENERATIVEQC_OPENBLAS_HAS_GLOBAL_THREADS != 0;
+}
+bool cpu_dense_provider_available() noexcept {
+#ifdef __EMSCRIPTEN__
+  return emscripten_lp64_backend() != nullptr;
+#else
+  return cpu_openblas_built();
+#endif
 }
 
 CpuLinalgProvider resolve_cpu_linalg_provider(const CpuLinalgPlan& plan, bool require_lapack) {
@@ -979,6 +1151,14 @@ void cpu_gemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::siz
     openblas_gemm(ta, tb, m, n, k, a, b, c, alpha, beta, plan);
     return;
   }
+#elif defined(__EMSCRIPTEN__)
+  if (plan.provider != CpuLinalgProvider::scalar && fits_emscripten_lp64(m, n, k) &&
+      static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k) >= 256.0) {
+    if (const auto* backend = emscripten_lp64_backend()) {
+      emscripten_gemm(*backend, ta, tb, m, n, k, a, b, c, alpha, beta);
+      return;
+    }
+  }
 #endif
   scalar_gemm(ta, tb, m, n, k, a, b, c, alpha, beta);
 }
@@ -1039,6 +1219,15 @@ void cpu_gemv(char trans, std::size_t m, std::size_t n, const double* a, const d
   if (provider == CpuLinalgProvider::openblas) {
     openblas_gemv(transposed, m, n, a, x, y, alpha, beta, plan);
     return;
+  }
+#elif defined(__EMSCRIPTEN__)
+  if (plan.provider != CpuLinalgProvider::scalar && fits_emscripten_lp64(m, n, 1) &&
+      static_cast<double>(m) * static_cast<double>(n) >= 256.0) {
+    if (const auto* backend = emscripten_lp64_backend()) {
+      emscripten_gemm(*backend, transposed, false, output_size, 1, input_size, a, x, y, alpha,
+                      beta);
+      return;
+    }
   }
 #endif
   scalar_gemv(transposed, m, n, a, x, y, alpha, beta);
@@ -1190,6 +1379,12 @@ void cpu_syrk(char uplo, char trans, std::size_t n, std::size_t k, const double*
     openblas_syrk(upper, transposed, n, k, a, c, alpha, beta, plan);
     return;
   }
+#elif defined(__EMSCRIPTEN__)
+  if (plan.provider != CpuLinalgProvider::scalar) {
+    if (const auto* backend = emscripten_lp64_backend();
+        backend && try_emscripten_syrk(*backend, upper, transposed, n, k, a, c, alpha, beta))
+      return;
+  }
 #endif
   scalar_syrk(upper, transposed, n, k, a, c, alpha, beta);
 }
@@ -1265,6 +1460,13 @@ void cpu_trsm(char side, char uplo, char trans, char diag, std::size_t m, std::s
     openblas_trsm(left, upper, transposed, unit_diagonal, m, n, a, b, alpha, plan);
     return;
   }
+#elif defined(__EMSCRIPTEN__)
+  if (plan.provider != CpuLinalgProvider::scalar) {
+    if (const auto* backend = emscripten_lp64_backend();
+        backend &&
+        try_emscripten_trsm(*backend, left, upper, transposed, unit_diagonal, m, n, a, b, alpha))
+      return;
+  }
 #endif
   scalar_trsm(left, upper, transposed, unit_diagonal, m, n, a, b, alpha);
 }
@@ -1313,6 +1515,14 @@ int cpu_cholesky_lower(double* matrix, std::size_t n, const CpuLinalgPlan& plan)
     return openblas_cholesky_lower(matrix, n, plan);
 #else
   (void)resolve_cpu_linalg_provider(plan, true);
+#ifdef __EMSCRIPTEN__
+  if (plan.provider != CpuLinalgProvider::scalar) {
+    int info = 0;
+    if (const auto* backend = emscripten_lp64_backend();
+        backend && try_emscripten_cholesky_lower(*backend, matrix, n, info))
+      return info;
+  }
+#endif
 #endif
   return scalar_cholesky_lower(matrix, n);
 }
@@ -1350,6 +1560,18 @@ CpuSymmetricEigenResult cpu_symmetric_eigen(std::vector<double> matrix, std::siz
   }
 #else
   (void)resolve_cpu_linalg_provider(plan, true);
+#ifdef __EMSCRIPTEN__
+  // On Emscripten, GENERATIVEQC_CPU_LINALG_PROVIDER=scalar and OpenBLAS is absent.
+  // Dispatch matrices of order >= 16 without an explicit scalar Jacobi cap to the
+  // linked Eigen 5.0.1 SIMD128 dsyevd provider (this also accelerates DF metric
+  // eigensolves that pass an uncapped scalar plan).
+  if (absolute_off_diagonal_tolerance == 0.0) {
+    if (const auto* backend = emscripten_lp64_backend()) {
+      CpuSymmetricEigenResult eigen_result;
+      if (try_emscripten_symmetric_eigen(*backend, matrix, n, eigen_result)) return eigen_result;
+    }
+  }
+#endif
 #endif
   const auto prepared = solver::cpu::prepare_owned_symmetric_eigen(
       n, solver::cpu::SymmetricEigenFamily::scalar_owned_row_major,

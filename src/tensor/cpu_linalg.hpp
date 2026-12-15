@@ -38,6 +38,11 @@ struct CpuSymmetricEigenResult {
 [[nodiscard]] bool cpu_openblas_lapack_built() noexcept;
 [[nodiscard]] bool cpu_openblas_local_thread_control_built() noexcept;
 [[nodiscard]] bool cpu_openblas_global_thread_control_built() noexcept;
+/** True when an accelerated dense linear-algebra provider is ready at runtime
+ * (OpenBLAS on native CPU, or the statically linked Eigen LP64 SIMD128 provider
+ * on Emscripten). Callers use this to select BLAS/Eigen-oriented data layouts.
+ */
+[[nodiscard]] bool cpu_dense_provider_available() noexcept;
 [[nodiscard]] CpuLinalgProvider resolve_cpu_linalg_provider(const CpuLinalgPlan& plan,
                                                             bool require_lapack = false);
 [[nodiscard]] CpuLinalgDiagnostic cpu_linalg_diagnostic(const CpuLinalgPlan& plan = {});

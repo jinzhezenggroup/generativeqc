@@ -88,6 +88,20 @@ struct DensityFittingScfData {
     const std::vector<double>& three_center, std::size_t nbf,
     const DensityFittingMetricFactor& metric_factor);
 
+/** Optional occupied-orbital factor for O(N_aux * N_occ * N_bf^2) DF-K.
+ *
+ * Represents D = occupation_scale * C_occ * C_occ^T where `coefficients` is
+ * row-major (nbf x nocc). When supplied, DF-K verifies that the factor matches
+ * the supplied AO density before executing the factorized contraction; any
+ * mismatch or rank/memory refusal falls back cleanly to exact AO-density DF-K.
+ */
+struct DensityFittingOccupiedFactor {
+  std::size_t nbf{};
+  std::size_t nocc{};
+  const double* coefficients{};
+  double occupation_scale{2.0};
+};
+
 /** Coulomb and exchange matrices built from one RHF AO density. */
 struct DensityFittingRhfJk {
   std::size_t nbf{};
@@ -106,7 +120,7 @@ struct DensityFittingRhfJk {
  */
 [[nodiscard]] DensityFittingRhfJk build_density_fitting_rhf_jk(
     const DensityFittingThreeCenter& three_center, const std::vector<double>& density,
-    JkTermSelection terms = {});
+    JkTermSelection terms = {}, const DensityFittingOccupiedFactor* occupied = nullptr);
 
 /** Shared Coulomb and matching-spin exchange matrices for UHF. */
 struct DensityFittingUhfJk {
@@ -245,7 +259,9 @@ struct DensityFittingUhfGradient {
  */
 [[nodiscard]] DensityFittingUhfJk build_density_fitting_uhf_jk(
     const DensityFittingThreeCenter& three_center, const std::vector<double>& alpha_density,
-    const std::vector<double>& beta_density, JkTermSelection terms = {});
+    const std::vector<double>& beta_density, JkTermSelection terms = {},
+    const DensityFittingOccupiedFactor* alpha_occupied = nullptr,
+    const DensityFittingOccupiedFactor* beta_occupied = nullptr);
 
 /** Deterministic storage and contraction policy under a DF value allowance. */
 struct DensityFittingTilePlan {

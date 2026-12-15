@@ -32,4 +32,16 @@ reference::EigenResult cpu_preliminary_eigen(const reference::Matrix& matrix,
  * returns both triangles for the caller's independent physical admission. */
 reference::Matrix cpu_preliminary_density(const reference::Matrix& coefficients, std::size_t n,
                                           std::size_t occupied);
+
+/** Build the symmetric Loewdin orthogonalizer X = S^(-1/2) via the admitted
+ * native LAPACK / WASM Eigen provider (with scalar fallback) and physical
+ * eigenframe validation. Throws if any overlap eigenvalue is below 1e-10. */
+reference::Matrix cpu_symmetric_orthogonalizer(const reference::Matrix& overlap, std::size_t n);
+
+/** Evaluate the Pulay commutator residual F D S - S D F via the admitted dense
+ * CPU/WASM GEMM provider (with scalar fallback), preserving exact non-symmetric
+ * matrix product semantics without naive O(N^3) scalar loops. */
+reference::Matrix cpu_commutator_residual(const reference::Matrix& fock,
+                                          const reference::Matrix& density,
+                                          const reference::Matrix& overlap, std::size_t n);
 }  // namespace generativeqc::scf::solver

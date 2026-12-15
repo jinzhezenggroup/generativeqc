@@ -90,11 +90,56 @@ void strict_scalar_cap() {
   rejects(
       [&] { (void)cpu_symmetric_eigen(a, 2, scalar, std::numeric_limits<double>::infinity()); });
 }
+void dense_scf_helpers() {
+  // Verify cpu_target_eigen, cpu_preliminary_eigen, cpu_symmetric_orthogonalizer,
+  // and cpu_commutator_residual above the n=16 dense provider crossover.
+  constexpr std::size_t n = 24;
+  Matrix overlap(n * n, 0.0);
+  Matrix fock(n * n, 0.0);
+  Matrix density(n * n, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    overlap[i * n + i] = 1.0 + 0.05 * static_cast<double>(i);
+    fock[i * n + i] = -2.0 + 0.25 * static_cast<double>(i);
+    density[i * n + i] = 0.5;
+    for (std::size_t j = i + 1; j < n; ++j) {
+      const double off_s = 0.02 / static_cast<double>(1 + (j - i) * (j - i));
+      const double off_f =
+          0.1 * std::sin(0.3 * static_cast<double>(i + 1) + 0.7 * static_cast<double>(j + 1));
+      const double off_d = 0.03 * std::cos(0.5 * static_cast<double>(i + j + 1));
+      overlap[i * n + j] = overlap[j * n + i] = off_s;
+      fock[i * n + j] = fock[j * n + i] = off_f;
+      density[i * n + j] = density[j * n + i] = off_d;
+    }
+  }
+  const auto x = scf::solver::cpu_symmetric_orthogonalizer(overlap, n);
+  const auto x_ref = scf::reference::symmetric_orthogonalizer(overlap, n);
+  for (std::size_t i = 0; i < n * n; ++i)
+    require(std::abs(x[i] - x_ref[i]) < 1e-12,
+            "cpu_symmetric_orthogonalizer disagrees with oracle");
+
+  const auto eig_target = scf::solver::cpu_target_eigen(fock, &overlap, &x, n);
+  const auto eig_prelim = scf::solver::cpu_preliminary_eigen(fock, &overlap, &x, n);
+  const auto eig_ref = scf::reference::generalized_eigen(fock, x_ref, n);
+  for (std::size_t k = 0; k < n; ++k) {
+    require(std::abs(eig_target.values[k] - eig_ref.values[k]) < 1e-12,
+            "cpu_target_eigen dense spectrum disagrees with oracle");
+    require(std::abs(eig_prelim.values[k] - eig_ref.values[k]) < 1e-12,
+            "cpu_preliminary_eigen dense spectrum disagrees with oracle");
+  }
+
+  const auto res = scf::solver::cpu_commutator_residual(fock, density, overlap, n);
+  const auto fps = scf::reference::multiply(scf::reference::multiply(fock, density, n), overlap, n);
+  const auto spf = scf::reference::multiply(scf::reference::multiply(overlap, density, n), fock, n);
+  for (std::size_t i = 0; i < n * n; ++i)
+    require(std::abs(res[i] - (fps[i] - spf[i])) < 1e-12,
+            "cpu_commutator_residual disagrees with oracle");
+}
 }  // namespace
 int main() {
   try {
     analytic_frames();
     strict_scalar_cap();
+    dense_scf_helpers();
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

@@ -23,11 +23,13 @@
 #include "scf/initial_guess/density.hpp"
 #include "scf/mean_field.hpp"
 #include "scf/reference/mean_field.hpp"
+#include "scf/solver/cpu_target_eigen.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "scf/solver/root_following.hpp"
 #include "solver/self_consistent.hpp"
+#include "tensor/cpu_linalg.hpp"
 #include "xc_cpu_generated.hpp"
 
 namespace generativeqc::scf {
@@ -202,10 +204,15 @@ SpinEvaluation evaluate(PrimaryPlan& plan, const PreparedFockPlan* long_range_co
  * energies and commutators always use the unshifted physical operator. */
 EigenResult stabilized_uks_orbitals(Matrix fock, const Matrix& density, const Matrix& overlap,
                                     const Matrix& orthogonalizer, std::size_t n) {
-  const Matrix occupied = reference::multiply(reference::multiply(overlap, density, n), overlap, n);
+  const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
+                                   tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+  Matrix tmp(n * n);
+  Matrix occupied(n * n);
+  tensor::cpu_gemm('N', 'N', n, n, n, overlap.data(), density.data(), tmp.data(), 1.0, 0.0, plan);
+  tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), overlap.data(), occupied.data(), 1.0, 0.0, plan);
   constexpr double shift = 0.1;  // Hartree; numerical occupation stabilization.
   for (std::size_t i = 0; i < fock.size(); ++i) fock[i] += shift * (overlap[i] - occupied[i]);
-  return generalized_eigen(fock, orthogonalizer, n);
+  return solver::cpu_preliminary_eigen(fock, &overlap, &orthogonalizer, n);
 }
 
 }  // namespace
@@ -281,10 +288,11 @@ ScfResult run_uks_impl(
   const auto [na, nb] = initial_guess::spin_occupations(system);
   if (na > n || nb > n || system.electron_count <= 0)
     throw std::invalid_argument("UKS occupations exceed the orbital space");
-  const Matrix x = symmetric_orthogonalizer(ints.overlap, n);
+  const Matrix x = solver::cpu_symmetric_orthogonalizer(ints.overlap, n);
   std::optional<EigenResult> initial_alpha, initial_beta;
-  auto [alpha, beta] = initial_guess::prepare_initial_uhf_density(ints, x, na, nb, initial_density,
-                                                                  initial_alpha, initial_beta);
+  auto [alpha, beta] = initial_guess::prepare_initial_uhf_density(
+      ints, x, na, nb, initial_density, initial_alpha, initial_beta,
+      initial_guess::InitialOrbitalRequest::ColdDensityOnly, solver::cpu_preliminary_eigen);
   // Warm seeds omit the unused core solve; each spin obtains its first frame
   // from the physical target Fock before the proposal consumes its orbitals.
   EigenResult ca = std::move(initial_alpha).value_or(EigenResult{});
@@ -308,7 +316,7 @@ ScfResult run_uks_impl(
   bool stabilize_occupations = false;
   solver::OpenShellRootFollowing root_following;
   const auto root_orbitals = [&](const Matrix& fock, const Matrix& density, std::size_t occupied) {
-    auto frame = generalized_eigen(fock, x, n);
+    auto frame = solver::cpu_preliminary_eigen(fock, &ints.overlap, &x, n);
     return root_following.active()
                ? solver::follow_occupied_root(std::move(frame), density, ints.overlap, occupied)
                : std::move(frame);
@@ -354,8 +362,10 @@ ScfResult run_uks_impl(
                        evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
           ++result.fock_builds;
           diagnostic.coulomb_exchange_work.add(physical.coulomb_exchange_work);
-          Matrix ra = commutator_residual(physical.fock.alpha, state.alpha, ints.overlap, n);
-          Matrix rb = commutator_residual(physical.fock.beta, state.beta, ints.overlap, n);
+          Matrix ra =
+              solver::cpu_commutator_residual(physical.fock.alpha, state.alpha, ints.overlap, n);
+          Matrix rb =
+              solver::cpu_commutator_residual(physical.fock.beta, state.beta, ints.overlap, n);
           const double residual_a = residual_rms(ra), residual_b = residual_rms(rb);
           auto effective =
               split_spin_matrices(diis.update(concatenate(physical.fock.alpha, physical.fock.beta),
@@ -553,8 +563,8 @@ ScfResult run_uks_impl(
                            evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
       ++result.fock_builds;
       diagnostic.coulomb_exchange_work.add(next.coulomb_exchange_work);
-      Matrix ra = commutator_residual(next.fock.alpha, projected_a, ints.overlap, n);
-      Matrix rb = commutator_residual(next.fock.beta, projected_b, ints.overlap, n);
+      Matrix ra = solver::cpu_commutator_residual(next.fock.alpha, projected_a, ints.overlap, n);
+      Matrix rb = solver::cpu_commutator_residual(next.fock.beta, projected_b, ints.overlap, n);
       runtime::sample_cpu_capacity(runtime::add_capacity(
           runtime::add_capacity(
               runtime::add_capacity(
@@ -571,8 +581,8 @@ ScfResult run_uks_impl(
       if (ordinary_primary && (evaluate_xc.program || options.certify_ks_export) &&
           std::max(residual_rms(ra), residual_rms(rb)) > diagnostic.physical_residual) {
         next = std::move(final);
-        ra = commutator_residual(next.fock.alpha, alpha, ints.overlap, n);
-        rb = commutator_residual(next.fock.beta, beta, ints.overlap, n);
+        ra = solver::cpu_commutator_residual(next.fock.alpha, alpha, ints.overlap, n);
+        rb = solver::cpu_commutator_residual(next.fock.beta, beta, ints.overlap, n);
       } else {
         alpha = std::move(projected_a);
         beta = std::move(projected_b);
@@ -632,8 +642,8 @@ ScfResult run_uks_impl(
     if (result.converged) {
       orbital_preview::record(system, {na, nb}, [&] {
         if (!evaluate_xc.program) {
-          ca = generalized_eigen(final.fock.alpha, x, n);
-          cb = generalized_eigen(final.fock.beta, x, n);
+          ca = solver::cpu_preliminary_eigen(final.fock.alpha, &ints.overlap, &x, n);
+          cb = solver::cpu_preliminary_eigen(final.fock.beta, &ints.overlap, &x, n);
         }
         return std::array{std::move(ca), std::move(cb)};
       });
