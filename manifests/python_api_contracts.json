@@ -114,6 +114,7 @@
     "generativeqc.ScfForceErrorEstimator": "generativeqc/force_aware_scf.py:ScfForceErrorEstimator",
     "generativeqc.Shell": "generativeqc/_api_types.py:Shell",
     "generativeqc.ShellClassProfileEntry": "generativeqc/_batch_diagnostics.py:ShellClassProfileEntry",
+    "generativeqc.SolventSpec": "generativeqc/solvation.py:SolventSpec",
     "generativeqc.SpinRootPolicy": "generativeqc/spin_roots.py:SpinRootPolicy",
     "generativeqc.SpinRootReference": "generativeqc/spin_roots.py:SpinRootReference",
     "generativeqc.SpinRootResult": "generativeqc/spin_roots.py:SpinRootResult",
@@ -131,13 +132,19 @@
     "generativeqc.analyze_harmonic_modes": "generativeqc/vibrations.py:analyze_harmonic_modes",
     "generativeqc.assemble_fixed_density_exchange": "generativeqc/mean_field.py:assemble_fixed_density_exchange",
     "generativeqc.available_double_hybrids": "generativeqc/double_hybrid.py:available_double_hybrids",
+    "generativeqc.available_solvents": "generativeqc/solvation.py:available_solvents",
     "generativeqc.basis_capability": "generativeqc/basis_capabilities.py:basis_capability",
+    "generativeqc.cavity_radius_angstrom": "generativeqc/solvation.py:cavity_radius_angstrom",
+    "generativeqc.cavity_radius_bohr": "generativeqc/solvation.py:cavity_radius_bohr",
     "generativeqc.cbs.CBSBasis": "generativeqc/cbs.py:CBSBasis",
     "generativeqc.cbs.CBSComponent": "generativeqc/cbs.py:CBSComponent",
     "generativeqc.cbs.CBSResult": "generativeqc/cbs.py:CBSResult",
     "generativeqc.cbs.CCSDTCBSCalculator": "generativeqc/cbs.py:CCSDTCBSCalculator",
+    "generativeqc.codata_2022": "generativeqc/constants.py:codata_2022",
     "generativeqc.compare_observables": "generativeqc/accuracy.py:compare_observables",
+    "generativeqc.constants_provenance": "generativeqc/constants.py:constants_provenance",
     "generativeqc.cross_overlap": "generativeqc/overlap.py:cross_overlap",
+    "generativeqc.default_atomic_masses": "generativeqc/elements.py:default_atomic_masses",
     "generativeqc.electron_state": "generativeqc/elements.py:electron_state",
     "generativeqc.estimate_hf_resources": "generativeqc/resources_hf.py:estimate_hf_resources",
     "generativeqc.estimate_ks_resources": "generativeqc/resources_ks.py:estimate_ks_resources",
@@ -419,12 +426,15 @@
     "generativeqc.extensions.xc.inspect": "generativeqc/extensions/xc.py:inspect",
     "generativeqc.extensions.xc.named": "generativeqc/extensions/xc.py:named",
     "generativeqc.finalize_hf_verification": "generativeqc/progressive_controller.py:finalize_hf_verification",
+    "generativeqc.get_solvent": "generativeqc/solvation.py:get_solvent",
     "generativeqc.import_bse": "generativeqc/basis_import.py:import_bse",
+    "generativeqc.isotope_mass": "generativeqc/elements.py:isotope_mass",
     "generativeqc.load_basis": "generativeqc/basis.py:load_basis",
     "generativeqc.load_r2scan3c_basis": "generativeqc/r2scan3c.py:load_r2scan3c_basis",
     "generativeqc.make_adaptive_hf_plan": "generativeqc/progressive_controller.py:make_adaptive_hf_plan",
     "generativeqc.make_deterministic_hf_plan": "generativeqc/progressive_controller.py:make_deterministic_hf_plan",
     "generativeqc.method_capabilities": "generativeqc/calculator.py:method_capabilities",
+    "generativeqc.most_abundant_isotope_mass": "generativeqc/elements.py:most_abundant_isotope_mass",
     "generativeqc.orbital_stability.StabilityChannelResult": "generativeqc/orbital_stability.py:StabilityChannelResult",
     "generativeqc.orbital_stability.StabilityCheckOptions": "generativeqc/orbital_stability.py:StabilityCheckOptions",
     "generativeqc.orbital_stability.StabilityReport": "generativeqc/orbital_stability.py:StabilityReport",
@@ -470,6 +480,8 @@
     "generativeqc.saddle.SaddleResult": "generativeqc/saddle.py:SaddleResult",
     "generativeqc.saddle.correct_saddle": "generativeqc/saddle.py:correct_saddle",
     "generativeqc.saddle.optimize_saddle": "generativeqc/saddle.py:optimize_saddle",
+    "generativeqc.solvation_provenance": "generativeqc/solvation.py:solvation_provenance",
+    "generativeqc.standard_atomic_weight": "generativeqc/elements.py:standard_atomic_weight",
     "generativeqc.stationary_nuclear.StationaryNuclearBatchResponse": "generativeqc/stationary_nuclear.py:StationaryNuclearBatchResponse",
     "generativeqc.stationary_nuclear.StationaryNuclearResponse": "generativeqc/stationary_nuclear.py:StationaryNuclearResponse",
     "generativeqc.stationary_nuclear.build_stationary_nuclear_rhs": "generativeqc/stationary_nuclear.py:build_stationary_nuclear_rhs",
@@ -1732,6 +1744,20 @@
         "backends": "docs/user/ccsdt_cbs.md#python-cbs-backends"
       }
     },
+    "generativeqc/constants.py:codata_2022": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/constants.py:constants_provenance": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
     "generativeqc/dispersion.py:D3CorrectionBatch": {
       "kind": "class",
       "profile": "execution",
@@ -2116,6 +2142,13 @@
         "values": "docs/reference/python_contracts.md#python-basis-values"
       }
     },
+    "generativeqc/elements.py:default_atomic_masses": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
     "generativeqc/elements.py:electron_state": {
       "kind": "function",
       "profile": "transformation",
@@ -2124,6 +2157,27 @@
         "errors": "docs/reference/python_contracts.md#python-basis-errors",
         "ownership": "docs/reference/python_contracts.md#python-basis-ownership",
         "values": "docs/reference/python_contracts.md#python-basis-values"
+      }
+    },
+    "generativeqc/elements.py:isotope_mass": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/elements.py:most_abundant_isotope_mass": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/elements.py:standard_atomic_weight": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
       }
     },
     "generativeqc/experimental/__init__.py:API_VERSION": {
@@ -8067,6 +8121,50 @@
         "errors": "docs/user/geometry_optimization.md#python-saddle-errors",
         "ownership": "docs/user/geometry_optimization.md#python-saddle-ownership",
         "backends": "docs/user/geometry_optimization.md#python-saddle-backends"
+      }
+    },
+    "generativeqc/solvation.py:SolventSpec": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
+        "values": "docs/reference/python_contracts.md#python-correction-values"
+      }
+    },
+    "generativeqc/solvation.py:available_solvents": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/solvation.py:cavity_radius_angstrom": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/solvation.py:cavity_radius_bohr": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/solvation.py:get_solvent": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/solvation.py:solvation_provenance": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
       }
     },
     "generativeqc/spin_roots.py:SpinRootPolicy": {

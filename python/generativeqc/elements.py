@@ -1,9 +1,12 @@
 """Element identity and electron bookkeeping, independent of bundled basis data."""
 
+import json
 import math
 import typing
 from dataclasses import dataclass
+from functools import lru_cache
 from numbers import Integral
+from pathlib import Path
 
 # Names identify nuclei only. Their presence does not advertise an executable
 # basis, ECP, relativistic Hamiltonian, or validated transition-metal method.
@@ -226,3 +229,100 @@ def electron_state(
         (count + unpaired) // 2,
         (count - unpaired) // 2,
     )
+
+
+_ISOTOPES_PATH = Path(__file__).resolve().parent / "data/isotopes_nist.json"
+
+
+@lru_cache(maxsize=1)
+def _isotope_table() -> tuple[dict[str, typing.Any], ...]:
+    payload = json.loads(_ISOTOPES_PATH.read_text(encoding="utf-8"))
+    if (
+        payload.get("schema") != "generativeqc.atomic-masses-isotopes"
+        or payload.get("schema_version") != 1
+    ):
+        raise ValueError("unsupported atomic masses/isotopes snapshot schema")
+    elements = payload["elements"]
+    if len(elements) != 118:
+        raise ValueError("isotopes snapshot must contain elements Z=1..118")
+    return tuple(elements)
+
+
+def _resolve_element_and_isotope(
+    element: typing.Any, mass_number: int | None = None
+) -> tuple[int, int | None]:
+    """Resolve an element symbol, Z, or D/T shorthand into (Z, optional A)."""
+    if isinstance(element, str):
+        key = element.strip()
+        if key.upper() == "D":
+            if mass_number is not None and mass_number != 2:
+                raise ValueError("deuterium 'D' conflicts with explicit mass_number")
+            return 1, 2
+        if key.upper() == "T":
+            if mass_number is not None and mass_number != 3:
+                raise ValueError("tritium 'T' conflicts with explicit mass_number")
+            return 1, 3
+    z = atomic_number(element)
+    if mass_number is not None:
+        mass_number = checked_integer(mass_number, "mass_number", low=1, high=400)
+    return z, mass_number
+
+
+def standard_atomic_weight(element: typing.Any) -> float:
+    """Return the IUPAC standard atomic weight in Daltons for element Z or symbol."""
+    z = atomic_number(element)
+    return float(_isotope_table()[z - 1]["standard_atomic_weight"])
+
+
+def most_abundant_isotope_mass(element: typing.Any) -> float:
+    """Return the NIST SRD144 principal-isotope atomic mass in Daltons."""
+    z, explicit_a = _resolve_element_and_isotope(element)
+    if explicit_a is not None:
+        return isotope_mass(z, explicit_a)
+    return float(_isotope_table()[z - 1]["most_abundant_isotope_mass"])
+
+
+def isotope_mass(element: typing.Any, mass_number: int | None = None) -> float:
+    """Return the exact NIST SRD144 nuclide mass in Daltons for (element, A).
+
+    Accepts ``"D"`` and ``"T"`` shorthands for deuterium and tritium. When
+    ``mass_number`` is omitted for an ordinary element, returns the principal
+    (most abundant) isotope mass.
+    """
+    z, resolved_a = _resolve_element_and_isotope(element, mass_number)
+    record = _isotope_table()[z - 1]
+    if resolved_a is None:
+        return float(record["most_abundant_isotope_mass"])
+    isotopes = record["isotopes"]
+    key = str(resolved_a)
+    if key not in isotopes:
+        raise ValueError(
+            f"unknown isotope mass number A={resolved_a} for element {record['symbol']!r} (Z={z})"
+        )
+    return float(isotopes[key])
+
+
+def default_atomic_masses(
+    atoms: typing.Any, *, mode: str = "most_abundant"
+) -> tuple[float, ...]:
+    """Return explicit atomic masses in Daltons for a sequence of atoms or elements.
+
+    ``mode`` selects ``"most_abundant"`` (NIST principal isotope mass, standard
+    for harmonic vibrational frequencies) or ``"standard"`` (IUPAC abundance-
+    weighted standard atomic weight). Callers pass the returned tuple explicitly
+    to consumers such as :func:`generativeqc.analyze_harmonic_modes`.
+    """
+    if mode not in ("most_abundant", "standard"):
+        raise ValueError("mode must be 'most_abundant' or 'standard'")
+    lookup = most_abundant_isotope_mass if mode == "most_abundant" else standard_atomic_weight
+    masses: list[float] = []
+    for item in atoms:
+        if hasattr(item, "atomic_number"):
+            masses.append(lookup(item.atomic_number))
+        elif isinstance(item, (tuple, list)) and item:
+            masses.append(lookup(item[0]))
+        else:
+            masses.append(lookup(item))
+    if not masses:
+        raise ValueError("default_atomic_masses requires at least one atom")
+    return tuple(masses)
