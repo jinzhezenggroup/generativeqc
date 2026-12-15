@@ -513,6 +513,62 @@ def _input_field_decls(program: Program) -> tuple[str, ...]:
     return tuple(decls)
 
 
+@dataclass(frozen=True)
+class _GroupedGemmRecipe:
+    """Matrix-multiply shape recipe for GEMM-shaped ``grouped_einsum`` nodes."""
+
+    a_trans: bool
+    b_trans: bool
+    m_expr: str
+    k_expr: str
+    n_expr: str
+    alpha_hex: str
+
+
+def _grouped_gemm_recipe(
+    node: Node, shape_spec: RuntimeShapeSpec
+) -> _GroupedGemmRecipe | None:
+    """Match 2D matrix-multiply ``grouped_einsum`` patterns across all 4 transposes.
+
+    Recognizes ``mk,kn->mn``, ``mk,nk->mn``, ``km,kn->mn``, and ``km,nk->mn``
+    (with arbitrary label names) so CPU can dispatch to ``HostGemmFn`` / OpenMP
+    and CUDA can launch a bank-conflict-free 16x16 shared-memory tiled kernel.
+    """
+    if node.op != "grouped_einsum" or len(node.inputs) != 3:
+        return None
+    output = tuple(node.attrs["output"])
+    if len(output) != 2 or output[0] == output[1]:
+        return None
+    m_lbl, n_lbl = output
+    dims = _grouped_label_dims(node, shape_spec)
+    reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+    if len(reduced) != 1:
+        return None
+    k_lbl = reduced[0]
+    lhs_labels = tuple(node.attrs["labels"][0])
+    rhs_labels = tuple(node.attrs["labels"][1])
+    if lhs_labels == (m_lbl, k_lbl):
+        a_trans = False
+    elif lhs_labels == (k_lbl, m_lbl):
+        a_trans = True
+    else:
+        return None
+    if rhs_labels == (k_lbl, n_lbl):
+        b_trans = False
+    elif rhs_labels == (n_lbl, k_lbl):
+        b_trans = True
+    else:
+        return None
+    return _GroupedGemmRecipe(
+        a_trans=a_trans,
+        b_trans=b_trans,
+        m_expr=dims[m_lbl],
+        k_expr=dims[k_lbl],
+        n_expr=dims[n_lbl],
+        alpha_hex=_fraction_hex(node.attrs["coefficient"]),
+    )
+
+
 def _product_expr(dims: list[str]) -> str:
     if not dims:
         return "std::size_t{1}"
@@ -1472,55 +1528,102 @@ def _emit_cpu_node(
         reduced = [lbl for lbl in sorted(dims) if lbl not in output]
         num_groups = shape_spec.dimension_for_index(node.spec.indices[0])
         elem_dim = shape_spec.dimension_for_index(lhs.spec.indices[0])
-        lhs_idx = _flat_coords_expr(
-            ["e", *(f"l{lbl}" for lbl in labels[0])], lhs.spec, shape_spec
-        )
-        rhs_idx = _flat_coords_expr(
-            ["e", *(f"l{lbl}" for lbl in labels[1])], rhs.spec, shape_spec
-        )
-        lines += [
-            "  {",
-            f"    const std::size_t num_groups = {num_groups};",
-            f"    const std::size_t elem_dim = {elem_dim};",
-            "    for (std::size_t g = 0; g < num_groups; ++g) {",
-            f"      const std::int64_t seg_start = {names[off]}[g];",
-            f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
-            '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > elem_dim) throw std::invalid_argument("invalid AOT grouped_einsum offsets");',
-            "    }",
-            "    std::size_t flat = 0;",
-            "    for (std::size_t g = 0; g < num_groups; ++g) {",
-            f"      const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
-            f"      const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
-        ]
-        indent = "      "
-        for lbl in output:
+        grecipe = _grouped_gemm_recipe(node, shape_spec)
+        if grecipe is not None:
+            # Dispatch GEMM-shaped grouped contractions to HostGemmFn (BLAS/DGEMM)
+            # with optional OpenMP group-level parallelism.
+            lines += [
+                "  {",
+                f"    const std::size_t aot_groups = {num_groups};",
+                f"    const std::size_t aot_elems = {elem_dim};",
+                f"    const std::size_t aot_m = {grecipe.m_expr};",
+                f"    const std::size_t aot_k = {grecipe.k_expr};",
+                f"    const std::size_t aot_n = {grecipe.n_expr};",
+                "    for (std::size_t g = 0; g < aot_groups; ++g) {",
+                f"      const std::int64_t seg_start = {names[off]}[g];",
+                f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+                '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > aot_elems) throw std::invalid_argument("invalid AOT grouped_einsum offsets");',
+                "    }",
+                "    const std::size_t aot_mk = checked_product({aot_m, aot_k});",
+                "    const std::size_t aot_kn = checked_product({aot_k, aot_n});",
+                "    const std::size_t aot_mn = checked_product({aot_m, aot_n});",
+                "    const HostGemmFn aot_gemm = gemm ? gemm : &default_row_major_gemm;",
+                f"    const std::size_t aot_lda = {'aot_m' if grecipe.a_trans else 'aot_k'};",
+                f"    const std::size_t aot_ldb = {'aot_k' if grecipe.b_trans else 'aot_n'};",
+                "#ifdef _OPENMP",
+                "#pragma omp parallel for schedule(dynamic) if(aot_groups >= 4)",
+                "#endif",
+                "    for (std::size_t g = 0; g < aot_groups; ++g) {",
+                f"      const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+                f"      const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+                f"      double* const dst_g = {out_ptr} + g * aot_mn;",
+                "      if (seg_start == seg_stop || aot_k == 0) {",
+                "        std::fill_n(dst_g, aot_mn, 0.0);",
+                "      } else if (aot_m && aot_n) {",
+                "        for (std::size_t e = seg_start; e < seg_stop; ++e) {",
+                f"          aot_gemm({'true' if grecipe.a_trans else 'false'}, {'true' if grecipe.b_trans else 'false'}, aot_m, aot_n, aot_k, {grecipe.alpha_hex},",
+                f"                   {names[lhs]} + e * aot_mk, aot_lda, {names[rhs]} + e * aot_kn, aot_ldb,",
+                "                   (e == seg_start) ? 0.0 : 1.0, dst_g, aot_n);",
+                "        }",
+                "      }",
+                "    }",
+                f"    for (std::size_t i = 0; i < {size}; ++i) {{",
+                f'      if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT grouped_einsum");',
+                "    }",
+                "  }",
+            ]
+        else:
+            lhs_idx = _flat_coords_expr(
+                ["e", *(f"l{lbl}" for lbl in labels[0])], lhs.spec, shape_spec
+            )
+            rhs_idx = _flat_coords_expr(
+                ["e", *(f"l{lbl}" for lbl in labels[1])], rhs.spec, shape_spec
+            )
+            lines += [
+                "  {",
+                f"    const std::size_t num_groups = {num_groups};",
+                f"    const std::size_t elem_dim = {elem_dim};",
+                "    for (std::size_t g = 0; g < num_groups; ++g) {",
+                f"      const std::int64_t seg_start = {names[off]}[g];",
+                f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+                '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > elem_dim) throw std::invalid_argument("invalid AOT grouped_einsum offsets");',
+                "    }",
+                "    std::size_t flat = 0;",
+                "    for (std::size_t g = 0; g < num_groups; ++g) {",
+                f"      const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+                f"      const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+            ]
+            indent = "      "
+            for lbl in output:
+                lines.append(
+                    f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+                )
+                indent += "  "
+            lines.append(f"{indent}double sum = 0.0;")
             lines.append(
-                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+                f"{indent}for (std::size_t e = seg_start; e < seg_stop; ++e) {{"
             )
             indent += "  "
-        lines.append(f"{indent}double sum = 0.0;")
-        lines.append(f"{indent}for (std::size_t e = seg_start; e < seg_stop; ++e) {{")
-        indent += "  "
-        for lbl in reduced:
+            for lbl in reduced:
+                lines.append(
+                    f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+                )
+                indent += "  "
             lines.append(
-                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+                f"{indent}sum += {names[lhs]}[{lhs_idx}] * {names[rhs]}[{rhs_idx}];"
             )
-            indent += "  "
-        lines.append(
-            f"{indent}sum += {names[lhs]}[{lhs_idx}] * {names[rhs]}[{rhs_idx}];"
-        )
-        for _ in reduced:
+            for _ in reduced:
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
             indent = indent[:-2]
             lines.append(f"{indent}}}")
-        indent = indent[:-2]
-        lines.append(f"{indent}}}")
-        lines.append(
-            f"{indent}{out_ptr}[flat++] = {_fraction_hex(node.attrs['coefficient'])} * sum;"
-        )
-        for _ in output:
-            indent = indent[:-2]
-            lines.append(f"{indent}}}")
-        lines += ["    }", "  }"]
+            lines.append(
+                f"{indent}{out_ptr}[flat++] = {_fraction_hex(node.attrs['coefficient'])} * sum;"
+            )
+            for _ in output:
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines += ["    }", "  }"]
     else:
         raise ValueError(f"unsupported TensorIR op for runtime-shape AOT CPU: {op!r}")
     return lines
@@ -2620,10 +2723,49 @@ def _emit_cuda_node(
         axis = node.attrs["axis"]
         src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
         dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        outer_expr = _product_expr(src_dims[:axis])
         inner_expr = _product_expr(src_dims[axis + 1 :])
         src_axis_dim = src_dims[axis]
         num_seg = dst_dims[axis]
-        body = [
+        if axis == len(src.spec.indices) - 1:
+            # Statically inner == 1: assign one 32-thread warp per (o, g) segment
+            # for coalesced reads and warp-shuffle reduction across variable-length segments.
+            body = [
+                f"static __global__ void {kname}({sig_inputs}double* out, std::size_t aot_og, std::size_t aot_src_dim, std::size_t aot_num_seg) {{",
+                "  const std::size_t warp_id = (static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5U;",
+                "  if (warp_id >= aot_og) return;",
+                "  const unsigned lane = threadIdx.x & 31U;",
+                "  const std::size_t g = warp_id % aot_num_seg;",
+                "  const std::size_t o = warp_id / aot_num_seg;",
+                "  const std::int64_t s0 = a1[g];",
+                "  const std::int64_t s1 = a1[g + 1];",
+                "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > aot_src_dim) {",
+                "    if (lane == 0U) out[warp_id] = NAN;",
+                "    return;",
+                "  }",
+                "  double sum = 0.0;",
+                "  const double* const base = a0 + o * aot_src_dim;",
+                "  for (std::size_t e = static_cast<std::size_t>(s0) + lane; e < static_cast<std::size_t>(s1); e += 32U) {",
+                "    sum += base[e];",
+                "  }",
+                "  for (int offset = 16; offset > 0; offset >>= 1) {",
+                "    sum += __shfl_down_sync(0xffffffffU, sum, offset);",
+                "  }",
+                "  if (lane == 0U) out[warp_id] = sum;",
+                "}",
+            ]
+            kernels.append("\n".join(body))
+            return [
+                f"  if ({size}) {{",
+                f"    const std::size_t aot_og = {size};",
+                f"    {kname}<<<static_cast<unsigned>((aot_og + 7U) / 8U), 256, 0, stream>>>({call_inputs}{out_ptr}, aot_og, {src_axis_dim}, {num_seg});",
+                '    check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_sum");',
+                "  }",
+            ]
+        # General inner > 1: dispatch 2D block-per-segment when inner >= 64 to
+        # eliminate warp divergence across uneven segments and % inner / inner divides.
+        kname_blk = f"{kname}_blk"
+        body_1d = [
             f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, std::size_t inner, std::size_t src_dim, std::size_t num_seg) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
@@ -2641,9 +2783,38 @@ def _emit_cuda_node(
             "  out[flat] = sum;",
             "}",
         ]
-        kernels.append("\n".join(body))
+        body_2d = [
+            f"static __global__ void {kname_blk}({sig_inputs}double* out, std::size_t inner, std::size_t src_dim, std::size_t num_seg) {{",
+            "  const std::size_t og = static_cast<std::size_t>(blockIdx.x);",
+            "  const std::size_t j = static_cast<std::size_t>(blockIdx.y) * blockDim.x + threadIdx.x;",
+            "  if (j >= inner) return;",
+            "  const std::size_t g = og % num_seg;",
+            "  const std::size_t o = og / num_seg;",
+            "  const std::int64_t s0 = a1[g];",
+            "  const std::int64_t s1 = a1[g + 1];",
+            "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > src_dim) { out[og * inner + j] = NAN; return; }",
+            "  double sum = 0.0;",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+            "    sum += a0[(o * src_dim + e) * inner + j];",
+            "  }",
+            "  out[og * inner + j] = sum;",
+            "}",
+        ]
+        kernels.append("\n".join(body_1d))
+        kernels.append("\n".join(body_2d))
+        og_expr = _product_expr([outer_expr, num_seg])
         return [
-            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {inner_expr}, {src_axis_dim}, {num_seg}); check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_sum"); }}'
+            f"  if ({size}) {{",
+            f"    const std::size_t aot_inner = {inner_expr};",
+            f"    const std::size_t aot_og = {og_expr};",
+            "    if (aot_inner >= 64U && cuda_grid(aot_inner) <= 65535U) {",
+            "      const dim3 aot_grid(static_cast<unsigned>(aot_og), cuda_grid(aot_inner), 1U);",
+            f"      {kname_blk}<<<aot_grid, 256, 0, stream>>>({call_inputs}{out_ptr}, aot_inner, {src_axis_dim}, {num_seg});",
+            "    } else {",
+            f"      {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, aot_inner, {src_axis_dim}, {num_seg});",
+            "    }",
+            '    check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_sum");',
+            "  }",
         ]
     if op == "runtime_segment_broadcast":
         src, _off = node.inputs
@@ -2651,10 +2822,12 @@ def _emit_cuda_node(
         src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
         dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
         src_size = _spec_size(src.spec, shape_spec, checked=True)
+        outer_expr = _product_expr(dst_dims[:axis])
         inner_expr = _product_expr(dst_dims[axis + 1 :])
         dst_axis_dim = dst_dims[axis]
         num_seg = src_dims[axis]
-        body = [
+        kname_blk = f"{kname}_blk"
+        body_1d = [
             f"static __global__ void {kname}({sig_inputs}double* out, std::size_t src_n, std::size_t out_n, std::size_t inner, std::size_t dst_dim, std::size_t num_seg) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= src_n) return;",
@@ -2671,10 +2844,38 @@ def _emit_cuda_node(
             "  }",
             "}",
         ]
-        kernels.append("\n".join(body))
+        body_2d = [
+            f"static __global__ void {kname_blk}({sig_inputs}double* out, std::size_t out_n, std::size_t inner, std::size_t dst_dim, std::size_t num_seg) {{",
+            "  const std::size_t og = static_cast<std::size_t>(blockIdx.x);",
+            "  const std::size_t j = static_cast<std::size_t>(blockIdx.y) * blockDim.x + threadIdx.x;",
+            "  if (j >= inner) return;",
+            "  const std::size_t g = og % num_seg;",
+            "  const std::size_t o = og / num_seg;",
+            "  const std::int64_t s0 = a1[g];",
+            "  const std::int64_t s1 = a1[g + 1];",
+            "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > dst_dim) { if (out_n > 0) out[0] = NAN; return; }",
+            "  const double val = a0[og * inner + j];",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+            "    out[(o * dst_dim + e) * inner + j] = val;",
+            "  }",
+            "}",
+        ]
+        kernels.append("\n".join(body_1d))
+        kernels.append("\n".join(body_2d))
+        og_expr = _product_expr([outer_expr, num_seg])
         return [
             f'  if ({size}) {{ check_cuda_call(cudaMemsetAsync({out_ptr}, 0, ({size}) * sizeof(double), stream), "AOT CUDA runtime_segment_broadcast zero"); }}',
-            f'  if ({src_size}) {{ {kname}<<<cuda_grid({src_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {src_size}, {size}, {inner_expr}, {dst_axis_dim}, {num_seg}); check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_broadcast"); }}',
+            f"  if ({src_size}) {{",
+            f"    const std::size_t aot_inner = {inner_expr};",
+            f"    const std::size_t aot_og = {og_expr};",
+            "    if (aot_inner >= 64U && cuda_grid(aot_inner) <= 65535U) {",
+            "      const dim3 aot_grid(static_cast<unsigned>(aot_og), cuda_grid(aot_inner), 1U);",
+            f"      {kname_blk}<<<aot_grid, 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, aot_inner, {dst_axis_dim}, {num_seg});",
+            "    } else {",
+            f"      {kname}<<<cuda_grid({src_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {src_size}, {size}, aot_inner, {dst_axis_dim}, {num_seg});",
+            "    }",
+            '    check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_broadcast");',
+            "  }",
         ]
     if op == "grouped_einsum":
         lhs, rhs, _off = node.inputs
@@ -2682,7 +2883,85 @@ def _emit_cuda_node(
         output = tuple(node.attrs["output"])
         dims = _grouped_label_dims(node, shape_spec)
         reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+        num_groups = shape_spec.dimension_for_index(node.spec.indices[0])
         elem_dim = shape_spec.dimension_for_index(lhs.spec.indices[0])
+        grecipe = _grouped_gemm_recipe(node, shape_spec)
+        if grecipe is not None:
+            # 16x16 bank-conflict-free shared-memory tiled cooperative GEMM across
+            # ragged segments [s0, s1) with coalesced global loads for all 4 transposes.
+            a_load_lines = (
+                [
+                    "      const std::size_t ak = kt + ty;",
+                    "      const std::size_t am = tile_row + tx;",
+                    "      As[tx][ty] = (ak < aot_k && am < aot_m) ? a_e[ak * aot_m + am] : 0.0;",
+                ]
+                if grecipe.a_trans
+                else [
+                    "      const std::size_t ak = kt + tx;",
+                    "      As[ty][tx] = (row < aot_m && ak < aot_k) ? a_e[row * aot_k + ak] : 0.0;",
+                ]
+            )
+            b_load_lines = (
+                [
+                    "      const std::size_t bn = tile_col + ty;",
+                    "      const std::size_t bk = kt + tx;",
+                    "      Bs[tx][ty] = (bn < aot_n && bk < aot_k) ? b_e[bn * aot_k + bk] : 0.0;",
+                ]
+                if grecipe.b_trans
+                else [
+                    "      const std::size_t bk = kt + ty;",
+                    "      Bs[ty][tx] = (bk < aot_k && col < aot_n) ? b_e[bk * aot_n + col] : 0.0;",
+                ]
+            )
+            body = [
+                f"static __global__ void {kname}(const double* a0, const double* a1, const std::int64_t* a2, double* out,",
+                "                               std::size_t aot_elems, std::size_t aot_m, std::size_t aot_k, std::size_t aot_n) {",
+                "  __shared__ double As[16][17];",
+                "  __shared__ double Bs[16][17];",
+                "  const std::size_t g = static_cast<std::size_t>(blockIdx.x);",
+                "  const unsigned tx = threadIdx.x;",
+                "  const unsigned ty = threadIdx.y;",
+                "  const std::size_t tile_row = static_cast<std::size_t>(blockIdx.y) * 16U;",
+                "  const std::size_t tile_col = static_cast<std::size_t>(blockIdx.z) * 16U;",
+                "  const std::size_t row = tile_row + ty;",
+                "  const std::size_t col = tile_col + tx;",
+                "  const std::int64_t s0 = a2[g];",
+                "  const std::int64_t s1 = a2[g + 1];",
+                "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > aot_elems) {",
+                "    if (row < aot_m && col < aot_n) out[(g * aot_m + row) * aot_n + col] = NAN;",
+                "    return;",
+                "  }",
+                "  double acc = 0.0;",
+                "  const std::size_t a_stride = aot_m * aot_k;",
+                "  const std::size_t b_stride = aot_k * aot_n;",
+                "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+                "    const double* const a_e = a0 + e * a_stride;",
+                "    const double* const b_e = a1 + e * b_stride;",
+                "    for (std::size_t kt = 0; kt < aot_k; kt += 16U) {",
+                *a_load_lines,
+                *b_load_lines,
+                "      __syncthreads();",
+                "      #pragma unroll",
+                "      for (unsigned p = 0; p < 16U; ++p) acc += As[ty][p] * Bs[p][tx];",
+                "      __syncthreads();",
+                "    }",
+                "  }",
+                f"  if (row < aot_m && col < aot_n) out[(g * aot_m + row) * aot_n + col] = {grecipe.alpha_hex} * acc;",
+                "}",
+            ]
+            kernels.append("\n".join(body))
+            return [
+                f"  if ({size}) {{",
+                f"    const std::size_t aot_groups = {num_groups};",
+                f"    const std::size_t aot_m = {grecipe.m_expr};",
+                f"    const std::size_t aot_k = {grecipe.k_expr};",
+                f"    const std::size_t aot_n = {grecipe.n_expr};",
+                "    const dim3 aot_grid(static_cast<unsigned>(aot_groups), static_cast<unsigned>((aot_m + 15U) / 16U), static_cast<unsigned>((aot_n + 15U) / 16U));",
+                "    const dim3 aot_block(16U, 16U, 1U);",
+                f"    {kname}<<<aot_grid, aot_block, 0, stream>>>({call_inputs}{out_ptr}, {elem_dim}, aot_m, aot_k, aot_n);",
+                '    check_cuda_call(cudaGetLastError(), "AOT CUDA grouped_einsum tiled");',
+                "  }",
+            ]
         body = [
             f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
