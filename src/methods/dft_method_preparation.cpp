@@ -709,6 +709,12 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
   }
 
   const auto& semilocal_metadata = dft::semilocal_family_metadata(execution_plan.semilocal_family);
+  const bool r2scan_rvv10_electronic =
+      execution_plan.nonlocal_correlation &&
+      dft::r2scan_rvv10_electronic_model_matches(
+          execution_plan.semilocal_family, execution_plan.nonlocal_parameters,
+          options.semilocal_exchange_scale, options.semilocal_correlation_scale,
+          fock.exchange.present || execution_plan.range_exchange);
   const bool r2scan_rvv10 =
       execution_plan.nonlocal_correlation &&
       dft::r2scan_rvv10_model_matches(
@@ -748,7 +754,8 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                       "CUDA scaled/global-hybrid KS composition is not qualified");
   if (execution_plan.nonlocal_correlation && !semilocal_metadata.native_nonlocal_correlation &&
       !dft::generated::host_range_point(execution_plan.functional) &&
-      !(r2scan_rvv10 && cuda_nonlocal))
+      !(r2scan_rvv10 && cuda_nonlocal) &&
+      !(r2scan_rvv10_electronic && backend == GENERATIVEQC_BACKEND_CPU_REFERENCE))
     throw MethodError(
         GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
         "self-consistent nonlocal correlation has no lowerer for this semilocal graph");

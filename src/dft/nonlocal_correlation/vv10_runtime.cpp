@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <new>
 #include <stdexcept>
 
 #include "generated_nonlocal_pair_native.hpp"
+#include "runtime/web_threads.hpp"
 
 namespace generativeqc::dft::nlc {
 namespace {
@@ -267,10 +269,11 @@ generativeqc_status Vv10Plan::execute(
   double total_energy = 0.0;
   const auto tile = static_cast<std::size_t>(resources_.tile_points);
   const auto execute_pairs = [&]<bool MaskZeroWeights>() {
-    for (std::size_t i = 0; i < n; ++i) {
+    const auto eval_row = [&](std::size_t i, double& row_energy) -> bool {
       if (MaskZeroWeights && weights[i] == 0.0) {
         vrho[i] = vsigma[i] = 0.0;
-        continue;
+        row_energy = 0.0;
+        return true;
       }
       double sum_phi = 0.0;
       double sum_rho = 0.0;
@@ -293,10 +296,7 @@ generativeqc_status Vv10Plan::execute(
           const auto pair = pair_values<!MaskZeroWeights>(
               r2, omega_[i], omega_[j], kappa_[i], kappa_[j],
               MaskZeroWeights ? Vv10Variant::vv10 : parameters_.variant);
-          if (!finite_pair(pair)) {
-            detail = "VV10 pair kernel produced a nonfinite value";
-            return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
-          }
+          if (!finite_pair(pair)) return false;
           const auto partner = weighted_density_[j];
           sum_phi += partner * pair.phi;
           if (MaskZeroWeights || want_features) {
@@ -315,7 +315,7 @@ generativeqc_status Vv10Plan::execute(
           }
         }
       }
-      total_energy += weighted_density_[i] * (beta + 0.5 * sum_phi);
+      row_energy = weighted_density_[i] * (beta + 0.5 * sum_phi);
       if (MaskZeroWeights || want_features) {
         generated::row_sum_values(sum_phi, sum_rho, sum_sigma, density[i], beta, coefficient,
                                   vrho[i], vsigma[i]);
@@ -328,6 +328,44 @@ generativeqc_status Vv10Plan::execute(
         generated::weight_feature_value(sum_phi, density[i], beta, coefficient,
                                         weight_derivative[i]);
       }
+      return true;
+    };
+
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+    const unsigned n_threads = runtime::web_threads::worker_count(n);
+    if (n_threads > 1U && n >= 64) {
+      std::atomic<bool> failed{false};
+      std::vector<double> partial_energy(n_threads, 0.0);
+      runtime::web_threads::run_parallel(n_threads, [&](unsigned tid, unsigned num_workers) {
+        const std::size_t row_begin = (n * tid) / num_workers;
+        const std::size_t row_end = (n * (tid + 1U)) / num_workers;
+        double local_energy = 0.0;
+        for (std::size_t i = row_begin; i < row_end; ++i) {
+          if (failed.load(std::memory_order_relaxed)) return;
+          double row_energy = 0.0;
+          if (!eval_row(i, row_energy)) {
+            failed.store(true, std::memory_order_relaxed);
+            return;
+          }
+          local_energy += row_energy;
+        }
+        partial_energy[tid] = local_energy;
+      });
+      if (failed.load(std::memory_order_relaxed)) {
+        detail = "VV10 pair kernel produced a nonfinite value";
+        return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      }
+      for (double chunk : partial_energy) total_energy += chunk;
+      return GENERATIVEQC_STATUS_SUCCESS;
+    }
+#endif
+    for (std::size_t i = 0; i < n; ++i) {
+      double row_energy = 0.0;
+      if (!eval_row(i, row_energy)) {
+        detail = "VV10 pair kernel produced a nonfinite value";
+        return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      }
+      total_energy += row_energy;
     }
     return GENERATIVEQC_STATUS_SUCCESS;
   };

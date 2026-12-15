@@ -209,14 +209,10 @@ class _CalculatorExecutionMixin:
             cpu_composed_all_electron_force
             and self._ks_options.execution_plan.nonlocal_correlation is not None
         ):
-            cpu_composed_all_electron_force = (
-                self._basis == "sto-3g"
-                if isinstance(self._basis, str)
-                else all(
-                    shell.angular_momentum <= 1
-                    for element in self._basis.elements
-                    for shell in element.shells
-                )
+            # Native CPU range+nonlocal and r2SCAN-rVV10 forces support through
+            # f shells (l <= 3), matching CUDA nonlocal force basis admission.
+            cpu_composed_all_electron_force = cuda_nonlocal_force_basis_eligible(
+                self._basis
             )
         cpu_direct_semilocal_force = qualified_direct_semilocal_context(self)
         libxc_point = (
@@ -1209,7 +1205,10 @@ class _CalculatorExecutionMixin:
                 and self._method == _native.METHOD_MP2
                 and self._density_fitting_mode != _native.DENSITY_FITTING_NONE
             )
-            or qualified_direct_semilocal_context(self)
+            or (
+                qualified_direct_semilocal_context(self)
+                and not (native_forces and self._resource_budget is None)
+            )
             or self._automatic_libxc_name is not None
             or self._cuda_libxc_recipe
             or (
@@ -1653,10 +1652,13 @@ class _CalculatorExecutionMixin:
                     physical_residual_rms=item.physical_residual_rms,
                     ks_diagnostic=item.ks_diagnostic,
                     fock_builds=(
-                        item.fock_builds
-                        if item.executed_backend == "cuda"
-                        and item.ks_diagnostic is not None
-                        else None
+                        getattr(item, "fock_builds", None)
+                        if getattr(item, "fock_builds", None) is not None
+                        else (
+                            item.ks_diagnostic.fock_builds
+                            if getattr(item, "ks_diagnostic", None) is not None
+                            else None
+                        )
                     ),
                     exchange_provider=item.exchange_provider,
                     initial_guess=item.initial_guess,
@@ -1963,9 +1965,7 @@ class _CalculatorExecutionMixin:
                 physical_residual_rms=physical_residual_rms,
                 ks_diagnostic=ks_diagnostic,
                 fock_builds=(
-                    ks_diagnostic.fock_builds
-                    if backend == "cuda" and ks_diagnostic is not None
-                    else None
+                    ks_diagnostic.fock_builds if ks_diagnostic is not None else None
                 ),
                 exchange_provider=self._ks_options.exchange_provider
                 if self._ks_options

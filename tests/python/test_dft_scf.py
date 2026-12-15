@@ -58,7 +58,11 @@ def test_uks_public_energy_and_spin_contract(
     # An isolated atom has zero nuclear force by translational invariance.
     np.testing.assert_allclose(forced.forces, 0.0, atol=1e-9, rtol=0)
     if device == "cpu":
-        assert calculator.singlepoint(atoms, multiplicity=2).forces is None
+        default_result = calculator.singlepoint(atoms, multiplicity=2)
+        assert default_result.forces is not None
+        np.testing.assert_allclose(
+            default_result.forces, forced.forces, atol=1e-9, rtol=0
+        )
 
 
 @pytest.mark.parametrize("method", ["lda-uks", "pbe-uks"])

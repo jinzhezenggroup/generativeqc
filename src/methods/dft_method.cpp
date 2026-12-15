@@ -1152,10 +1152,19 @@ class KsPreparedState final : public KsSingleOwnerPort {
         !execution_plan_.automatic_program &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
         options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
+    const bool cpu_r2scan_rvv10 =
+        execution_plan_.semilocal_family == dft::SemilocalFamily::R2scan &&
+        execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange &&
+        !execution_plan_.automatic_program &&
+        options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
+        dft::r2scan_rvv10_electronic_model_matches(
+            execution_plan_.semilocal_family, execution_plan_.nonlocal_parameters,
+            options_.semilocal_exchange_scale, options_.semilocal_correlation_scale,
+            execution_plan_.full_range_exchange != 0);
     if ((execution_plan_.range_exchange &&
          (!scf::native_range_force_available || !range_strategy_)) ||
         (execution_plan_.nonlocal_correlation && !nonlocal_) ||
-        (composite && !host_range && !direct_pbe_nonlocal &&
+        (composite && !host_range && !direct_pbe_nonlocal && !cpu_r2scan_rvv10 &&
          !(execution_plan_.semilocal_family == dft::SemilocalFamily::Wb97mv &&
            execution_plan_.range_exchange && execution_plan_.nonlocal_correlation)))
       return false;
@@ -1192,8 +1201,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                  execution_plan_.dispersion.composite_profile == 1 && d4_ &&
                                  d4_->profile() == dft::dispersion::D4EEQProfile::r2scan3c;
     const bool automatic_cpu_fit =
-        (ordinary_df_j || (composite && !host_range) || ordinary_uncorrected_auto_fit ||
-         fitted_r2scan3c) &&
+        (ordinary_df_j || composite || ordinary_uncorrected_auto_fit || fitted_r2scan3c) &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
         strategy.backend == scf::FockBackend::Cpu && (!system_has_ecp || automatic_cpu_df_ecp);
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE ||
@@ -1770,13 +1778,19 @@ class KsPreparedState final : public KsSingleOwnerPort {
     runtime::DeviceCapacityScope capacity_scope(capacity_);
     output.clear();
     work = {};
-    // A generated CPU point with only nonlocal correlation still uses the
-    // ordinary full-range fitted J/K primary. Its VV10 gradient is added later.
+    // A generated CPU point or canonical r2SCAN+rVV10 with only nonlocal
+    // correlation still uses the ordinary full-range fitted J/K primary. Its
+    // VV10/rVV10 gradient is added later.
     const bool cpu_nonlocal_only_primary =
         backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
-        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
+        (options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
         execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange && nonlocal_ &&
-        dft::generated::host_range_point(execution_plan_.functional);
+        (dft::generated::host_range_point(execution_plan_.functional) ||
+         dft::r2scan_rvv10_electronic_model_matches(
+             execution_plan_.semilocal_family, nonlocal_->parameters(),
+             options_.semilocal_exchange_scale, options_.semilocal_correlation_scale,
+             fock_.strategy().spec.exchange.present || range_correction_ != nullptr));
     // This split export does not own COSX K. Never publish RI-J alone as
     // complete integral derivatives for a token with COSX exchange.
     if (execution_plan_.cosx_v1 ||
@@ -3347,11 +3361,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
       for (std::size_t source = 0; source < 4; ++source)
         gradient[coordinate] += integrals[source * ncoord + coordinate];
     if (nonlocal_) {
+      // Honor the caller's or method's configured nonlocal budget directly
+      // rather than silently clamping it down to cpu_stationary_force_source_bytes.
       const auto response = dft::nlc::stationary_vv10_derivative(
           basis_, options_.nonlocal_grid ? *options_.nonlocal_grid : grid_, frame.density,
           *nonlocal_, options_.xc_tile_points, dft::nlc::Vv10DensityDomain::MolecularV1,
-          std::min(dft::cpu_stationary_force_source_bytes,
-                   static_cast<std::size_t>(execution_plan_.nonlocal_maximum_bytes)));
+          static_cast<std::size_t>(execution_plan_.nonlocal_maximum_bytes));
       for (std::size_t c = 0; c < ncoord; ++c) gradient[c] += response[c];
     }
     molecule::add_nuclear_repulsion_gradient(system_, gradient);
@@ -3606,6 +3621,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
               ? scf::run_pbe_uks_nonlocal(fock_, basis_, grid_, execution_options, seed, *nonlocal_)
               : scf::run_pbe_rks_nonlocal(fock_, basis_, grid_, execution_options, seed,
                                           *nonlocal_);
+    else if (execution_plan_.semilocal_family == dft::SemilocalFamily::R2scan && nonlocal_)
+      native = ks_is_unrestricted(execution_plan_)
+                   ? scf::run_r2scan_uks_nonlocal(fock_, basis_, grid_, execution_options, seed,
+                                                  *nonlocal_)
+                   : scf::run_r2scan_rks_nonlocal(fock_, basis_, grid_, execution_options, seed,
+                                                  *nonlocal_);
     else
       native = scf::run_curated_semilocal_ks(fock_, basis_, grid_, execution_options,
                                              execution_plan_.semilocal_family,
@@ -3657,7 +3678,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
       if (execution_plan_.user_point)
         identity.model.user_expression_identity = execution_plan_.user_point->expression_identity;
       if (dft::semilocal_family_uses_molecular_nonlocal_domain(execution_plan_.semilocal_family) ||
-          (nonlocal_ && dft::generated::host_range_point(execution_plan_.functional)))
+          (nonlocal_ && dft::generated::host_range_point(execution_plan_.functional)) ||
+          (nonlocal_ &&
+           dft::r2scan_rvv10_electronic_model_matches(
+               execution_plan_.semilocal_family, nonlocal_->parameters(),
+               options_.semilocal_exchange_scale, options_.semilocal_correlation_scale,
+               fock_.strategy().spec.exchange.present || range_correction_ != nullptr)))
         identity.model.nonlocal_density_domain = dft::nlc::Vv10DensityDomain::MolecularV1;
       dft::KsPhysicalState physical{identity,
                                     true,

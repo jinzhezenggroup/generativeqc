@@ -443,7 +443,7 @@ std::vector<double> contract_weighted_one_electron_derivative(
     }
   };
   bool serial_required = true;
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const unsigned web_nthreads = runtime::web_threads::worker_count(system.shells.size());
   if (web_nthreads > 1U) {
     std::vector<Jet> partials(web_nthreads, Jet(0.0, ncoord));
