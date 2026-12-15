@@ -10,7 +10,7 @@ import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube
 import {extractIsosurface} from "./marching-cubes.mjs";
 import {orbitalRows} from "./orbitals.mjs";
 import {chooseMethod, groupMethods} from "./methods.mjs";
-import {smilesToGeometry} from "./smiles.mjs";
+import {cleanGeometryMmff94, geometryToOpenChemLibMolecule, molfileToGeometry, smilesToGeometry} from "./smiles.mjs";
 import {extraBases, packBasis, parseBasis} from "./basis.mjs";
 
 const site = resolve(process.argv[2] ?? "build-web/examples/web/site");
@@ -50,6 +50,23 @@ assert.equal(naphthalene.numbers.length, 18);
 assert.equal(naphthalene.numbers.filter(number => number === 1).length, 8);
 assert.ok(naphthalene.relaxed);
 assert.throws(() => smilesToGeometry(openChemLib, "CC.O"), /片段/);
+// Verify MOL/SDF roundtrip and MMFF94 in-place 3D geometry clean (GaussView Clean button).
+const ethanolMolfile = openChemLib.Molecule.fromSmiles("CCO").toMolfile();
+const ethanolFromMol = molfileToGeometry(openChemLib, ethanolMolfile, {forceConformer: true});
+assert.equal(ethanolFromMol.numbers.length, 9);
+assert.ok(ethanolFromMol.relaxed);
+const distortedWater = parseXYZ("3\nDistorted\nO 0 0 0\nH 1.35 0 0\nH -0.2 1.35 0\n");
+const cleanedWater = cleanGeometryMmff94(openChemLib, distortedWater);
+assert.equal(cleanedWater.numbers.length, 3);
+assert.ok(cleanedWater.relaxed && cleanedWater.energyAfter < cleanedWater.energyBefore);
+const ohClean = Math.hypot(
+  cleanedWater.coordinates[3] - cleanedWater.coordinates[0],
+  cleanedWater.coordinates[4] - cleanedWater.coordinates[1],
+  cleanedWater.coordinates[5] - cleanedWater.coordinates[2],
+);
+assert.ok(Math.abs(ohClean - 0.969) < 0.03, `cleaned O-H bond length: ${ohClean}`);
+const water2d = geometryToOpenChemLibMolecule(openChemLib, geometry, {for2D: true});
+assert.ok(water2d.getAllAtoms() >= 1);
 
 const model = {...geometry, basis: "sto-3g", charge: 0, multiplicity: 1, withForces: true, optimize: false};
 const provenance = JSON.parse(await readFile(resolve(site, "basis-data/provenance.json")));

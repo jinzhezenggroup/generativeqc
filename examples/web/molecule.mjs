@@ -22,6 +22,7 @@ const radii = [
   1.21, 1.22, 1.36, 1.43, 1.62, 1.75, 1.65, 1.57,
 ];
 const radiusOf = number => radii[number] || 1.4;
+export const covalentRadius = radiusOf;
 const colors = {
   1: "#d8e6df", 2: "#a8e6e2", 3: "#c996f2", 4: "#a8e070", 5: "#f5b59d",
   6: "#6f8584", 7: "#77acf4", 8: "#ef7667", 9: "#9bd876", 10: "#9cd8ef",

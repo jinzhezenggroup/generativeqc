@@ -404,6 +404,34 @@ try {
   await page.waitForFunction(() => document.querySelector("#xyz").value.includes("OpenChemLib"));
   assert.match(await page.locator("#xyz").inputValue(), /^5\n/);
   assert.equal(await page.locator("#charge").inputValue(), "1");
+  // Spacious viewport expand toggle, 2D OpenChemLib CanvasEditor sketcher modal,
+  // 3D fragment attachment, and MMFF94 Clean button.
+  await page.locator("#expand-view").click();
+  assert.equal(await page.locator("#workspace").getAttribute("data-expanded"), "true");
+  await page.locator("#expand-view").click();
+  assert.equal(await page.locator("#workspace").getAttribute("data-expanded"), "false");
+  await page.locator("#open-sketcher").click();
+  await page.waitForSelector("#sketcher-dialog[open]");
+  await page.waitForFunction(() => {
+    const host = document.querySelector('#sketcher-host [data-openchemlib-canvas-editor="true"]');
+    return Boolean(host?.shadowRoot?.querySelectorAll("canvas").length >= 2);
+  });
+  await page.locator('[data-sketch-smiles="CC(=O)Oc1ccccc1C(=O)O"]').click();
+  await page.waitForFunction(() => document.querySelector("#sketcher-smiles").textContent.includes("SMILES:"));
+  await page.locator("#sketcher-apply").click();
+  await page.waitForFunction(() => document.querySelector("#xyz").value.startsWith("21\n"));
+  // Distort water and relax it cleanly with MMFF94 Clean button.
+  await page.locator("#xyz").fill("3\nDistorted\nO 0 0 0\nH 1.35 0 0\nH -0.2 1.35 0\n");
+  await page.locator("#clean-geometry").click();
+  await page.waitForFunction(() => document.querySelector("#xyz").value.includes("MMFF94 Cleaned"));
+  // Attach a methyl fragment in empty space via 3D fragment mode.
+  await page.locator('[data-preset="water"]').click();
+  await page.locator("#edit-mode").selectOption("fragment");
+  await page.locator("#fragment").selectOption("methyl");
+  await page.locator("#molecule").click({position: {x: 35, y: 60}});
+  assert.match(await page.locator("#xyz").inputValue(), /^8\n/);
+  await page.locator("#undo").click();
+  assert.match(await page.locator("#xyz").inputValue(), /^3\n/);
   await page.locator('[data-preset="water"]').click();
   await page.locator("#edit-mode").selectOption("add");
   await page.locator("#element").selectOption("1");
