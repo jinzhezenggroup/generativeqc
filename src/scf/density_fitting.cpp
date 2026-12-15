@@ -1,6 +1,7 @@
 #include "scf/density_fitting.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "molecule/basis.hpp"
+#include "runtime/web_threads.hpp"
 #include "scf/cuda_density_fitting_eigen.hpp"
 #include "scf/cuda_density_fitting_final_state.hpp"
 #include "scf/df_exchange_policy.hpp"
@@ -71,6 +73,46 @@ std::size_t three_center_index(std::size_t mu, std::size_t nu, std::size_t auxil
   return (mu * nbf + nu) * naux + auxiliary;
 }
 
+bool df_can_parallelize_with_dense_blas() noexcept {
+#ifdef __EMSCRIPTEN__
+  // Eigen 5.0.1 SIMD128 is stateless and reentrant across WASM pthreads.
+  return true;
+#else
+  return !tensor::cpu_openblas_built() || tensor::cpu_openblas_local_thread_control_built();
+#endif
+}
+
+tensor::CpuLinalgPlan df_dense_plan(bool in_parallel) noexcept {
+  return {tensor::CpuLinalgProvider::automatic,
+          in_parallel ? tensor::CpuLinalgThreadOwnership::task_parallel
+                      : tensor::CpuLinalgThreadOwnership::provider_parallel,
+          1};
+}
+
+// Cache-blocked transpose from pair-major [pair][Q] to auxiliary-major [Q][pair].
+void transpose_pair_to_aux_major(const double* src, double* dst, std::size_t pairs,
+                                 std::size_t naux) {
+  constexpr std::size_t kTile = 32;
+  const std::size_t pair_tiles = (pairs + kTile - 1) / kTile;
+  const unsigned nthreads =
+      pairs * naux >= 65536 ? runtime::web_threads::worker_count(pair_tiles) : 1U;
+  runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+    const std::size_t tile_begin = (pair_tiles * tid) / active;
+    const std::size_t tile_end = (pair_tiles * (tid + 1)) / active;
+    for (std::size_t pt = tile_begin; pt < tile_end; ++pt) {
+      const std::size_t p0 = pt * kTile;
+      const std::size_t p1 = std::min(pairs, p0 + kTile);
+      for (std::size_t q0 = 0; q0 < naux; q0 += kTile) {
+        const std::size_t q1 = std::min(naux, q0 + kTile);
+        for (std::size_t p = p0; p < p1; ++p) {
+          const double* src_row = src + p * naux;
+          for (std::size_t q = q0; q < q1; ++q) dst[q * pairs + p] = src_row[q];
+        }
+      }
+    }
+  });
+}
+
 void validate_three_center(const DensityFittingThreeCenter& three_center) {
   const std::size_t expected = checked_three_center_elements(three_center.nbf, three_center.naux);
   if (three_center.values.size() != expected || three_center.effective_rank == 0 ||
@@ -79,16 +121,61 @@ void validate_three_center(const DensityFittingThreeCenter& three_center) {
        three_center.auxiliary_major_values.size() != expected)) {
     throw std::invalid_argument("orthonormalized DF three-center tensor is inconsistent");
   }
-  require_finite(three_center.values, "orthonormalized DF three-center entries must be finite");
+  if (expected >= 65536) {
+    const unsigned nthreads = runtime::web_threads::worker_count(expected / 16384);
+    std::atomic<bool> nonfinite{false};
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      const std::size_t begin = (expected * tid) / active;
+      const std::size_t end = (expected * (tid + 1)) / active;
+      const double* data = three_center.values.data();
+      for (std::size_t i = begin; i < end; ++i) {
+        if (!std::isfinite(data[i])) {
+          nonfinite.store(true, std::memory_order_relaxed);
+          return;
+        }
+      }
+    });
+    if (nonfinite.load(std::memory_order_relaxed))
+      throw std::invalid_argument("orthonormalized DF three-center entries must be finite");
+  } else {
+    require_finite(three_center.values, "orthonormalized DF three-center entries must be finite");
+  }
   if (!three_center.auxiliary_major_values.empty()) {
     // This cache is a layout copy, not a second scientific input. Both vectors
     // are publicly mutable; finite same-sized stale caches must not change J/K.
+    // Tile in 32x32 blocks so both layouts stay L1-resident during verification.
     const auto pairs = three_center.nbf * three_center.nbf;
-    for (std::size_t pair = 0; pair < pairs; ++pair)
-      for (std::size_t auxiliary = 0; auxiliary < three_center.naux; ++auxiliary)
-        if (three_center.auxiliary_major_values[auxiliary * pairs + pair] !=
-            three_center.values[pair * three_center.naux + auxiliary])
-          throw std::invalid_argument("orthonormalized DF provider cache is stale");
+    const auto naux = three_center.naux;
+    constexpr std::size_t kTile = 32;
+    const std::size_t pair_tiles = (pairs + kTile - 1) / kTile;
+    const unsigned nthreads =
+        expected >= 65536 ? runtime::web_threads::worker_count(pair_tiles) : 1U;
+    std::atomic<bool> stale{false};
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      const std::size_t tile_begin = (pair_tiles * tid) / active;
+      const std::size_t tile_end = (pair_tiles * (tid + 1)) / active;
+      const double* pair_major = three_center.values.data();
+      const double* aux_major = three_center.auxiliary_major_values.data();
+      for (std::size_t pt = tile_begin; pt < tile_end; ++pt) {
+        if (stale.load(std::memory_order_relaxed)) return;
+        const std::size_t p0 = pt * kTile;
+        const std::size_t p1 = std::min(pairs, p0 + kTile);
+        for (std::size_t q0 = 0; q0 < naux; q0 += kTile) {
+          const std::size_t q1 = std::min(naux, q0 + kTile);
+          for (std::size_t p = p0; p < p1; ++p) {
+            const double* pm = pair_major + p * naux;
+            for (std::size_t q = q0; q < q1; ++q) {
+              if (aux_major[q * pairs + p] != pm[q]) {
+                stale.store(true, std::memory_order_relaxed);
+                return;
+              }
+            }
+          }
+        }
+      }
+    });
+    if (stale.load(std::memory_order_relaxed))
+      throw std::invalid_argument("orthonormalized DF provider cache is stale");
   }
 }
 
@@ -108,46 +195,295 @@ std::vector<double> build_coulomb(const DensityFittingThreeCenter& three_center,
   std::vector<double> coulomb(pairs, 0.0);
 
   constexpr std::size_t kDenseCoulombMinimum = 16;
-  if (nbf >= kDenseCoulombMinimum && tensor::cpu_openblas_built()) {
-    std::vector<double> temporary_auxiliary_major;
-    const double* b = three_center.auxiliary_major_values.data();
-    if (three_center.auxiliary_major_values.empty()) {
-      temporary_auxiliary_major.resize(naux * pairs);
-      for (std::size_t pair = 0; pair < pairs; ++pair)
-        for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
-          temporary_auxiliary_major[auxiliary * pairs + pair] =
-              three_center.values[pair * naux + auxiliary];
-      b = temporary_auxiliary_major.data();
+  const bool use_dense = nbf >= kDenseCoulombMinimum && tensor::cpu_dense_provider_available();
+  const bool can_parallel = !use_dense || df_can_parallelize_with_dense_blas();
+
+  // Step 1: auxiliary_density[Q] = sum_{pair} B(pair, Q) * D(pair).
+  if (!three_center.auxiliary_major_values.empty()) {
+    const double* b_aux = three_center.auxiliary_major_values.data();
+    const unsigned nthreads =
+        (can_parallel && pairs * naux >= 16384) ? runtime::web_threads::worker_count(naux) : 1U;
+    const auto plan = df_dense_plan(nthreads > 1U);
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      const std::size_t q0 = (naux * tid) / active;
+      const std::size_t q1 = (naux * (tid + 1)) / active;
+      if (q0 >= q1) return;
+      if (use_dense) {
+        tensor::cpu_gemv('N', q1 - q0, pairs, b_aux + q0 * pairs, density.data(),
+                         auxiliary_density.data() + q0, 1.0, 0.0, plan);
+      } else {
+        for (std::size_t q = q0; q < q1; ++q) {
+          const double* row = b_aux + q * pairs;
+          double sum = 0.0;
+          for (std::size_t p = 0; p < pairs; ++p) sum += row[p] * density[p];
+          auxiliary_density[q] = sum;
+        }
+      }
+    });
+  } else {
+    // Contract directly from pair-major values without duplicating the full tensor.
+    unsigned nthreads =
+        (can_parallel && pairs * naux >= 16384) ? runtime::web_threads::worker_count(pairs) : 1U;
+    std::vector<std::vector<double>> partial;
+    if (nthreads > 1U) {
+      try {
+        partial.assign(nthreads, std::vector<double>(naux, 0.0));
+      } catch (const std::bad_alloc&) {
+        partial.clear();
+        nthreads = 1U;
+      }
     }
-    const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
-                                     tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
-    tensor::cpu_gemm('N', 'N', naux, 1, pairs, b, density.data(), auxiliary_density.data(), 1.0,
-                     0.0, plan);
-    tensor::cpu_gemm('T', 'N', pairs, 1, naux, b, auxiliary_density.data(), coulomb.data(), 1.0,
-                     0.0, plan);
-    return coulomb;
+    const auto plan = df_dense_plan(nthreads > 1U);
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      const std::size_t p0 = (pairs * tid) / active;
+      const std::size_t p1 = (pairs * (tid + 1)) / active;
+      if (p0 >= p1) return;
+      double* target = active > 1U ? partial[tid].data() : auxiliary_density.data();
+      if (use_dense) {
+        tensor::cpu_gemv('T', p1 - p0, naux, three_center.values.data() + p0 * naux,
+                         density.data() + p0, target, 1.0, 0.0, plan);
+      } else {
+        for (std::size_t p = p0; p < p1; ++p) {
+          const double d = density[p];
+          if (d == 0.0) continue;
+          const double* row = three_center.values.data() + p * naux;
+          for (std::size_t q = 0; q < naux; ++q) target[q] += d * row[q];
+        }
+      }
+    });
+    if (!partial.empty()) {
+      for (std::size_t tid = 0; tid < partial.size(); ++tid)
+        for (std::size_t q = 0; q < naux; ++q) auxiliary_density[q] += partial[tid][q];
+    }
   }
 
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    for (std::size_t nu = 0; nu < nbf; ++nu) {
-      const double density_value = density[index(mu, nu, nbf)];
-      for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-        auxiliary_density[auxiliary] +=
-            density_value * three_center.values[three_center_index(mu, nu, auxiliary, nbf, naux)];
+  // Step 2: coulomb[pair] = sum_Q B(pair, Q) * auxiliary_density[Q].
+  // Pair-major three_center.values is already contiguous in Q with disjoint output rows.
+  const unsigned nthreads =
+      (can_parallel && pairs * naux >= 16384) ? runtime::web_threads::worker_count(pairs) : 1U;
+  const auto plan = df_dense_plan(nthreads > 1U);
+  runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+    const std::size_t p0 = (pairs * tid) / active;
+    const std::size_t p1 = (pairs * (tid + 1)) / active;
+    if (p0 >= p1) return;
+    if (use_dense) {
+      tensor::cpu_gemv('N', p1 - p0, naux, three_center.values.data() + p0 * naux,
+                       auxiliary_density.data(), coulomb.data() + p0, 1.0, 0.0, plan);
+    } else {
+      for (std::size_t p = p0; p < p1; ++p) {
+        const double* row = three_center.values.data() + p * naux;
+        double sum = 0.0;
+        for (std::size_t q = 0; q < naux; ++q) sum += row[q] * auxiliary_density[q];
+        coulomb[p] = sum;
       }
     }
-  }
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    for (std::size_t nu = 0; nu < nbf; ++nu) {
-      double value = 0.0;
-      for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-        value += three_center.values[three_center_index(mu, nu, auxiliary, nbf, naux)] *
-                 auxiliary_density[auxiliary];
-      }
-      coulomb[index(mu, nu, nbf)] = value;
-    }
-  }
+  });
   return coulomb;
+}
+
+// Verify an explicit occupied-orbital factor D == scale * C_occ * C_occ^T and
+// return transposed scaled factors L^T (rank x nbf) so L * L^T == D.
+bool try_prepare_explicit_factor(const DensityFittingOccupiedFactor* occupied,
+                                 const std::vector<double>& density, std::size_t nbf,
+                                 std::size_t max_rank, std::vector<double>& factors_t,
+                                 std::size_t& rank_out) {
+  if (!occupied || occupied->nbf != nbf || occupied->nocc > max_rank ||
+      !std::isfinite(occupied->occupation_scale) || occupied->occupation_scale < 0.0)
+    return false;
+  double max_abs_d = 0.0;
+  for (double value : density) max_abs_d = std::max(max_abs_d, std::abs(value));
+  const double tol = 1.0e-12 * std::max(1.0, max_abs_d);
+  if (occupied->nocc == 0 || occupied->occupation_scale == 0.0) {
+    if (max_abs_d > tol) return false;
+    factors_t.clear();
+    rank_out = 0;
+    return true;
+  }
+  if (!occupied->coefficients) return false;
+  const std::size_t rank = occupied->nocc;
+  const double root_scale = std::sqrt(occupied->occupation_scale);
+  std::vector<double> check;
+  try {
+    factors_t.resize(rank * nbf);
+    check.resize(nbf * nbf);
+  } catch (const std::bad_alloc&) {
+    factors_t.clear();
+    return false;
+  }
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t i = 0; i < rank; ++i) {
+      const double value = occupied->coefficients[mu * rank + i];
+      if (!std::isfinite(value)) return false;
+      factors_t[i * nbf + mu] = root_scale * value;
+    }
+  }
+  const auto plan = df_dense_plan(false);
+  tensor::cpu_gemm('T', 'N', nbf, nbf, rank, factors_t.data(), factors_t.data(), check.data(), 1.0,
+                   0.0, plan);
+  for (std::size_t idx = 0; idx < check.size(); ++idx) {
+    if (!std::isfinite(check[idx]) || std::abs(check[idx] - density[idx]) > tol) {
+      factors_t.clear();
+      return false;
+    }
+  }
+  rank_out = rank;
+  return true;
+}
+
+// Self-verifying complete-pivoting Cholesky factorization D = L * L^T for
+// symmetric positive-semidefinite low-rank AO densities (e.g., RHF/RKS/UHF/UKS
+// SCF densities of rank N_occ << N_bf). Outputs L^T (rank x nbf). Rejects
+// asymmetric, indefinite, or high-rank densities cleanly for AO-density fallback.
+bool try_factor_psd_density(const std::vector<double>& density, std::size_t nbf,
+                            std::size_t max_rank, std::vector<double>& factors_t,
+                            std::size_t& rank_out) {
+  double max_abs_d = 0.0;
+  for (std::size_t i = 0; i < nbf; ++i) {
+    max_abs_d = std::max(max_abs_d, std::abs(density[i * nbf + i]));
+    for (std::size_t j = i + 1; j < nbf; ++j) {
+      const double a = density[i * nbf + j];
+      const double b = density[j * nbf + i];
+      max_abs_d = std::max(max_abs_d, std::max(std::abs(a), std::abs(b)));
+      if (std::abs(a - b) > 1.0e-13 * std::max({1.0, std::abs(a), std::abs(b)})) return false;
+    }
+  }
+  if (max_abs_d == 0.0) {
+    factors_t.clear();
+    rank_out = 0;
+    return true;
+  }
+  std::vector<double> residual;
+  try {
+    residual.resize(nbf * nbf);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  for (std::size_t i = 0; i < nbf; ++i) {
+    residual[i * nbf + i] = density[i * nbf + i];
+    for (std::size_t j = i + 1; j < nbf; ++j) {
+      const double avg = 0.5 * (density[i * nbf + j] + density[j * nbf + i]);
+      residual[i * nbf + j] = avg;
+      residual[j * nbf + i] = avg;
+    }
+  }
+  const double diag_tol = 1.0e-13 * max_abs_d;
+  const double residual_tol = 1.0e-13 * std::max(1.0, max_abs_d);
+  factors_t.clear();
+  try {
+    factors_t.reserve(max_rank * nbf);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  std::size_t rank = 0;
+  while (rank < max_rank) {
+    std::size_t pivot = 0;
+    double best_diag = residual[0];
+    for (std::size_t i = 1; i < nbf; ++i) {
+      const double d = residual[i * nbf + i];
+      if (d > best_diag) {
+        best_diag = d;
+        pivot = i;
+      }
+    }
+    if (best_diag <= diag_tol) break;
+    const double inv_root = 1.0 / std::sqrt(best_diag);
+    const std::size_t row_offset = rank * nbf;
+    factors_t.resize(row_offset + nbf);
+    double* col = factors_t.data() + row_offset;
+    const double* pivot_row = residual.data() + pivot * nbf;
+    for (std::size_t i = 0; i < nbf; ++i) col[i] = pivot_row[i] * inv_root;
+    for (std::size_t i = 0; i < nbf; ++i) {
+      const double ci = col[i];
+      if (ci == 0.0) continue;
+      double* r_row = residual.data() + i * nbf;
+      for (std::size_t j = 0; j < nbf; ++j) r_row[j] -= ci * col[j];
+    }
+    ++rank;
+  }
+  // Exact Schur-complement verification: R == D - L * L^T.
+  for (double r : residual) {
+    if (!std::isfinite(r) || std::abs(r) > residual_tol) {
+      factors_t.clear();
+      return false;
+    }
+  }
+  rank_out = rank;
+  return true;
+}
+
+// Compute K = sum_Q (B_Q * L) * (B_Q * L)^T in O(N_aux * rank * N_bf^2) FLOPs,
+// where `factors_t` is row-major L^T (rank x nbf). Batches small Q blocks so
+// the outer rank-k accumulation hits optimal BLAS/Eigen inner-dimension sizes.
+bool try_build_exchange_from_factors(const DensityFittingThreeCenter& three_center,
+                                     const std::vector<double>& factors_t, std::size_t rank,
+                                     std::vector<double>& exchange_out) {
+  const std::size_t nbf = three_center.nbf;
+  const std::size_t naux = three_center.naux;
+  const std::size_t pairs = nbf * nbf;
+  exchange_out.assign(pairs, 0.0);
+  if (rank == 0) return true;
+
+  const bool has_aux_major = !three_center.auxiliary_major_values.empty();
+  const bool allow_threads = df_can_parallelize_with_dense_blas();
+  unsigned nthreads = (allow_threads && naux >= 4 && pairs * rank >= 4096)
+                          ? runtime::web_threads::worker_count(naux)
+                          : 1U;
+  std::size_t q_block = std::clamp<std::size_t>(128 / std::max<std::size_t>(1, rank), 1, 16);
+
+  std::vector<std::vector<double>> local_k;
+  std::vector<std::vector<double>> w_blocks;
+  std::vector<std::vector<double>> bq_scratches;
+  const auto allocate_workers = [&](unsigned workers, std::size_t block) {
+    local_k.clear();
+    w_blocks.clear();
+    bq_scratches.clear();
+    if (workers > 1U) local_k.assign(workers - 1U, std::vector<double>(pairs, 0.0));
+    w_blocks.assign(workers, std::vector<double>(block * rank * nbf, 0.0));
+    if (!has_aux_major) bq_scratches.assign(workers, std::vector<double>(pairs, 0.0));
+  };
+  try {
+    allocate_workers(nthreads, q_block);
+  } catch (const std::bad_alloc&) {
+    nthreads = 1U;
+    q_block = 1;
+    try {
+      allocate_workers(1U, 1);
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
+  }
+
+  const auto plan = df_dense_plan(nthreads > 1U);
+  runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+    const std::size_t q_begin = (naux * tid) / active;
+    const std::size_t q_end = (naux * (tid + 1)) / active;
+    if (q_begin >= q_end) return;
+    double* target_k = tid == 0 ? exchange_out.data() : local_k[tid - 1].data();
+    double* w_block = w_blocks[tid].data();
+    double* bq_scratch = has_aux_major ? nullptr : bq_scratches[tid].data();
+    for (std::size_t q0 = q_begin; q0 < q_end; q0 += q_block) {
+      const std::size_t count = std::min(q_block, q_end - q0);
+      for (std::size_t dq = 0; dq < count; ++dq) {
+        const std::size_t q = q0 + dq;
+        const double* bq = nullptr;
+        if (has_aux_major) {
+          bq = three_center.auxiliary_major_values.data() + q * pairs;
+        } else {
+          for (std::size_t p = 0; p < pairs; ++p) bq_scratch[p] = three_center.values[p * naux + q];
+          bq = bq_scratch;
+        }
+        // W_q (rank x nbf) = L^T (rank x nbf) * B_q^T (nbf x nbf) = (B_q * L)^T.
+        double* w_q = w_block + dq * rank * nbf;
+        tensor::cpu_gemm('N', 'T', rank, nbf, nbf, factors_t.data(), bq, w_q, 1.0, 0.0, plan);
+      }
+      // K += sum_{dq} W_q^T * W_q = W_block^T * W_block.
+      tensor::cpu_gemm('T', 'N', nbf, nbf, count * rank, w_block, w_block, target_k, 1.0, 1.0,
+                       plan);
+    }
+  });
+  for (std::size_t idx = 0; idx < local_k.size(); ++idx)
+    for (std::size_t p = 0; p < pairs; ++p) exchange_out[p] += local_k[idx][p];
+  return true;
 }
 
 // Keep this hot scalar contraction aligned independently of surrounding
@@ -159,68 +495,109 @@ std::vector<double> build_coulomb(const DensityFittingThreeCenter& three_center,
 [[gnu::aligned(32)]]
 #endif
 std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center,
-                                   const std::vector<double>& density) {
+                                   const std::vector<double>& density,
+                                   const DensityFittingOccupiedFactor* occupied = nullptr) {
   const std::size_t nbf = three_center.nbf;
   const std::size_t naux = three_center.naux;
-  std::vector<double> exchange(nbf * nbf, 0.0);
-  std::vector<double> transformed_density(nbf * nbf, 0.0);
+  const std::size_t pairs = nbf * nbf;
 
+  constexpr std::size_t kDenseExchangeMinimum = 16;
+  const bool use_dense_provider =
+      nbf >= kDenseExchangeMinimum && tensor::cpu_dense_provider_available();
+
+  // Attempt exact O(N_aux * N_occ * N_bf^2) occupied-orbital / low-rank PSD
+  // DF-K whenever dense BLAS/Eigen is available (or an explicit occupied factor
+  // is supplied). Falls back cleanly to exact AO-density DF-K for asymmetric,
+  // indefinite, or high-rank densities.
+  const std::size_t max_factor_rank = (nbf * 3) / 4;
+  if (max_factor_rank > 0 && (use_dense_provider || occupied != nullptr)) {
+    std::vector<double> factors_t;
+    std::size_t rank = 0;
+    const bool factored =
+        try_prepare_explicit_factor(occupied, density, nbf, max_factor_rank, factors_t, rank) ||
+        (use_dense_provider &&
+         try_factor_psd_density(density, nbf, max_factor_rank, factors_t, rank));
+    if (factored) {
+      std::vector<double> exchange;
+      if (try_build_exchange_from_factors(three_center, factors_t, rank, exchange)) return exchange;
+    }
+  }
+
+  std::vector<double> exchange(pairs, 0.0);
+  if (use_dense_provider) {
+    const bool has_aux_major = !three_center.auxiliary_major_values.empty();
+    const bool allow_threads = df_can_parallelize_with_dense_blas();
+    unsigned nthreads = (allow_threads && naux >= 4 && pairs * nbf >= 4096)
+                            ? runtime::web_threads::worker_count(naux)
+                            : 1U;
+    std::vector<std::vector<double>> local_k;
+    std::vector<std::vector<double>> transformed_scratches;
+    std::vector<std::vector<double>> bq_scratches;
+    const auto allocate_workers = [&](unsigned workers) {
+      local_k.clear();
+      transformed_scratches.clear();
+      bq_scratches.clear();
+      if (workers > 1U) local_k.assign(workers - 1U, std::vector<double>(pairs, 0.0));
+      transformed_scratches.assign(workers, std::vector<double>(pairs, 0.0));
+      if (!has_aux_major) bq_scratches.assign(workers, std::vector<double>(pairs, 0.0));
+    };
+    try {
+      allocate_workers(nthreads);
+    } catch (const std::bad_alloc&) {
+      nthreads = 1U;
+      allocate_workers(1U);
+    }
+    const auto plan = df_dense_plan(nthreads > 1U);
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      const std::size_t q_begin = (naux * tid) / active;
+      const std::size_t q_end = (naux * (tid + 1)) / active;
+      if (q_begin >= q_end) return;
+      double* target_k = tid == 0 ? exchange.data() : local_k[tid - 1].data();
+      double* transformed = transformed_scratches[tid].data();
+      double* bq_scratch = has_aux_major ? nullptr : bq_scratches[tid].data();
+      for (std::size_t q = q_begin; q < q_end; ++q) {
+        const double* bq = nullptr;
+        if (has_aux_major) {
+          bq = three_center.auxiliary_major_values.data() + q * pairs;
+        } else {
+          for (std::size_t p = 0; p < pairs; ++p) bq_scratch[p] = three_center.values[p * naux + q];
+          bq = bq_scratch;
+        }
+        tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), transformed, 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, transformed, bq, target_k, 1.0, 1.0, plan);
+      }
+    });
+    for (std::size_t idx = 0; idx < local_k.size(); ++idx)
+      for (std::size_t p = 0; p < pairs; ++p) exchange[p] += local_k[idx][p];
+    return exchange;
+  }
+
+  std::vector<double> transformed_density(pairs, 0.0);
   // B is stored AO-pair-major, so one B_Q matrix is strided. The scalar path
   // stages one contiguous B_Q at a time rather than duplicating the tensor.
-  constexpr std::size_t kDenseExchangeMinimum = 16;
-  const bool use_dense_provider = nbf >= kDenseExchangeMinimum && tensor::cpu_openblas_built();
   std::vector<double> scalar_packed_auxiliary;
   std::vector<double> scalar_transpose;
   std::vector<double> auxiliary_exchange_row;
-  if (!use_dense_provider && three_center.auxiliary_major_values.empty() &&
-      nbf >= kDenseExchangeMinimum) {
+  if (three_center.auxiliary_major_values.empty() && nbf >= kDenseExchangeMinimum) {
     try {
-      scalar_packed_auxiliary.resize(nbf * nbf);
+      scalar_packed_auxiliary.resize(pairs);
     } catch (const std::bad_alloc&) {
       // Optional packing refusal retains the original strided contraction.
     }
   }
-  if (!use_dense_provider &&
-      (!three_center.auxiliary_major_values.empty() || !scalar_packed_auxiliary.empty())) {
+  if (!three_center.auxiliary_major_values.empty() || !scalar_packed_auxiliary.empty()) {
     // One AO matrix and one row enable both products' contiguous output lanes.
     // Optional scratch refusal retains the cached dot-product schedule below.
     try {
-      scalar_transpose.resize(nbf * nbf);
+      scalar_transpose.resize(pairs);
       auxiliary_exchange_row.resize(nbf);
     } catch (const std::bad_alloc&) {
       std::vector<double>().swap(scalar_transpose);
       std::vector<double>().swap(auxiliary_exchange_row);
     }
   }
-  std::vector<double> temporary_auxiliary_major;
-  const double* auxiliary_major = nullptr;
-  tensor::CpuLinalgPlan dense_plan;
-  if (use_dense_provider) {
-    if (!three_center.auxiliary_major_values.empty()) {
-      auxiliary_major = three_center.auxiliary_major_values.data();
-    } else {
-      temporary_auxiliary_major.resize(naux * nbf * nbf);
-      for (std::size_t mu = 0; mu < nbf; ++mu)
-        for (std::size_t nu = 0; nu < nbf; ++nu)
-          for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
-            temporary_auxiliary_major[auxiliary * nbf * nbf + index(mu, nu, nbf)] =
-                three_center.values[three_center_index(mu, nu, auxiliary, nbf, naux)];
-      auxiliary_major = temporary_auxiliary_major.data();
-    }
-    dense_plan = {tensor::CpuLinalgProvider::automatic,
-                  tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
-  }
 
   for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-    if (use_dense_provider) {
-      const double* bq = auxiliary_major + auxiliary * nbf * nbf;
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), transformed_density.data(), 1.0,
-                       0.0, dense_plan);
-      tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, transformed_density.data(), bq, exchange.data(),
-                       1.0, 1.0, dense_plan);
-      continue;
-    }
-
     if (!three_center.auxiliary_major_values.empty() || !scalar_packed_auxiliary.empty()) {
       const double* auxiliary_matrix = scalar_packed_auxiliary.data();
       if (scalar_packed_auxiliary.empty()) {
@@ -328,6 +705,13 @@ std::vector<double> metric_pseudoinverse(const integrals::DensityFittingIntegral
   std::vector<double> inverse(data.naux * data.naux, 0.0);
   // The symmetric inverse square root is also a convenient, stable way to
   // construct the metric pseudoinverse: M+ = M^{-1/2} M^{-1/2}.
+  constexpr std::size_t kDenseMetricMinimum = 16;
+  if (data.naux >= kDenseMetricMinimum && tensor::cpu_dense_provider_available()) {
+    const auto plan = df_dense_plan(false);
+    tensor::cpu_gemm('N', 'T', data.naux, data.naux, data.naux, factor.inverse_square_root.data(),
+                     factor.inverse_square_root.data(), inverse.data(), 1.0, 0.0, plan);
+    return inverse;
+  }
   for (std::size_t row = 0; row < data.naux; ++row) {
     for (std::size_t column = 0; column < data.naux; ++column) {
       double value = 0.0;
@@ -377,31 +761,65 @@ void accumulate_coulomb_reverse_weights(const integrals::DensityFittingIntegralD
   if (scale == 0.0) return;
   const std::size_t nbf = data.nbf;
   const std::size_t naux = data.naux;
+  const std::size_t pairs = nbf * nbf;
   std::vector<double> charge(naux, 0.0);
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    for (std::size_t nu = 0; nu < nbf; ++nu) {
-      const double density_value = density[index(mu, nu, nbf)];
-      for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-        charge[auxiliary] +=
-            density_value * data.three_center[three_center_index(mu, nu, auxiliary, nbf, naux)];
-      }
+  const bool use_dense = nbf >= 16 && tensor::cpu_dense_provider_available();
+  const bool can_parallel = !use_dense || df_can_parallelize_with_dense_blas();
+  unsigned nthreads =
+      (can_parallel && pairs * naux >= 16384) ? runtime::web_threads::worker_count(pairs) : 1U;
+  std::vector<std::vector<double>> partial;
+  if (nthreads > 1U) {
+    try {
+      partial.assign(nthreads, std::vector<double>(naux, 0.0));
+    } catch (const std::bad_alloc&) {
+      partial.clear();
+      nthreads = 1U;
     }
   }
+  const auto plan = df_dense_plan(nthreads > 1U);
+  runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+    const std::size_t p0 = (pairs * tid) / active;
+    const std::size_t p1 = (pairs * (tid + 1)) / active;
+    if (p0 >= p1) return;
+    double* target = active > 1U ? partial[tid].data() : charge.data();
+    if (use_dense) {
+      tensor::cpu_gemv('T', p1 - p0, naux, data.three_center.data() + p0 * naux,
+                       density.data() + p0, target, 1.0, 0.0, plan);
+    } else {
+      for (std::size_t p = p0; p < p1; ++p) {
+        const double d = density[p];
+        if (d == 0.0) continue;
+        const double* row = data.three_center.data() + p * naux;
+        for (std::size_t q = 0; q < naux; ++q) target[q] += d * row[q];
+      }
+    }
+  });
+  for (const auto& local : partial)
+    for (std::size_t q = 0; q < naux; ++q) charge[q] += local[q];
+
   std::vector<double> potential(naux, 0.0);
-  for (std::size_t row = 0; row < naux; ++row) {
-    for (std::size_t column = 0; column < naux; ++column) {
-      potential[row] += inverse[index(row, column, naux)] * charge[column];
-    }
-  }
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    for (std::size_t nu = 0; nu < nbf; ++nu) {
-      const double density_value = scale * density[index(mu, nu, nbf)];
-      for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-        three_center_weights[three_center_index(mu, nu, auxiliary, nbf, naux)] +=
-            density_value * potential[auxiliary];
+  if (use_dense) {
+    tensor::cpu_gemv('N', naux, naux, inverse.data(), charge.data(), potential.data(), 1.0, 0.0,
+                     df_dense_plan(false));
+  } else {
+    for (std::size_t row = 0; row < naux; ++row) {
+      for (std::size_t column = 0; column < naux; ++column) {
+        potential[row] += inverse[index(row, column, naux)] * charge[column];
       }
     }
   }
+  const unsigned w_threads = pairs * naux >= 16384 ? runtime::web_threads::worker_count(pairs) : 1U;
+  runtime::web_threads::run_parallel(w_threads, [&](unsigned tid, unsigned active) {
+    const std::size_t p0 = (pairs * tid) / active;
+    const std::size_t p1 = (pairs * (tid + 1)) / active;
+    for (std::size_t p = p0; p < p1; ++p) {
+      const double density_value = scale * density[p];
+      if (density_value == 0.0) continue;
+      double* out_row = three_center_weights.data() + p * naux;
+      for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
+        out_row[auxiliary] += density_value * potential[auxiliary];
+    }
+  });
   for (std::size_t row = 0; row < naux; ++row) {
     for (std::size_t column = 0; column < naux; ++column) {
       inverse_weights[index(row, column, naux)] += 0.5 * scale * charge[row] * charge[column];
@@ -418,65 +836,91 @@ void accumulate_exchange_reverse_weights(const integrals::DensityFittingIntegral
   const std::size_t nbf = data.nbf;
   const std::size_t naux = data.naux;
   const std::size_t matrix_elements = nbf * nbf;
-  const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
-                                   tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
+  const auto serial_plan = df_dense_plan(false);
 
   std::vector<double> b_aux(naux * matrix_elements);
-  for (std::size_t row = 0; row < nbf; ++row) {
-    for (std::size_t column = 0; column < nbf; ++column) {
-      const std::size_t pair = index(row, column, nbf);
-      for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-        b_aux[auxiliary * matrix_elements + pair] =
-            data.three_center[three_center_index(row, column, auxiliary, nbf, naux)];
-      }
-    }
-  }
+  transpose_pair_to_aux_major(data.three_center.data(), b_aux.data(), matrix_elements, naux);
 
   std::vector<double> response(naux * matrix_elements);
-  std::vector<double> transformed(matrix_elements);
-  for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-    const double* bq = b_aux.data() + auxiliary * matrix_elements;
-    double* rq = response.data() + auxiliary * matrix_elements;
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), transformed.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, density.data(), transformed.data(), rq, 1.0, 0.0,
-                     plan);
+  const bool allow_threads = df_can_parallelize_with_dense_blas();
+  unsigned q_threads = (allow_threads && naux >= 4 && matrix_elements * nbf >= 4096)
+                           ? runtime::web_threads::worker_count(naux)
+                           : 1U;
+  std::vector<std::vector<double>> transformed_scratches;
+  try {
+    transformed_scratches.assign(q_threads, std::vector<double>(matrix_elements));
+  } catch (const std::bad_alloc&) {
+    q_threads = 1U;
+    transformed_scratches.assign(1U, std::vector<double>(matrix_elements));
   }
+  const auto q_plan = df_dense_plan(q_threads > 1U);
+  runtime::web_threads::run_parallel(q_threads, [&](unsigned tid, unsigned active) {
+    const std::size_t q0 = (naux * tid) / active;
+    const std::size_t q1 = (naux * (tid + 1)) / active;
+    double* transformed = transformed_scratches[tid].data();
+    for (std::size_t auxiliary = q0; auxiliary < q1; ++auxiliary) {
+      const double* bq = b_aux.data() + auxiliary * matrix_elements;
+      double* rq = response.data() + auxiliary * matrix_elements;
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), transformed, 1.0, 0.0, q_plan);
+      tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, density.data(), transformed, rq, 1.0, 0.0, q_plan);
+    }
+  });
 
   std::vector<double> quadratic(naux * naux);
   tensor::cpu_gemm('N', 'T', naux, naux, matrix_elements, response.data(), b_aux.data(),
-                   quadratic.data(), 1.0, 0.0, plan);
+                   quadratic.data(), 1.0, 0.0, serial_plan);
   for (std::size_t item = 0; item < quadratic.size(); ++item)
     inverse_weights[item] += scale * quadratic[item];
 
   std::vector<double> bar_b_aux(naux * matrix_elements);
   tensor::cpu_gemm('T', 'N', naux, matrix_elements, naux, inverse.data(), response.data(),
-                   bar_b_aux.data(), scale, 0.0, plan);
+                   bar_b_aux.data(), scale, 0.0, serial_plan);
 
   std::vector<double> mixed(naux * matrix_elements);
   tensor::cpu_gemm('N', 'N', naux, matrix_elements, naux, inverse.data(), b_aux.data(),
-                   mixed.data(), 1.0, 0.0, plan);
-  std::vector<double> left(matrix_elements);
-  std::vector<double> indirect(matrix_elements);
-  for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-    const double* xq = mixed.data() + auxiliary * matrix_elements;
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, density.data(), xq, left.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, left.data(), density.data(), indirect.data(), 1.0,
-                     0.0, plan);
-    double* target = bar_b_aux.data() + auxiliary * matrix_elements;
-    for (std::size_t item = 0; item < matrix_elements; ++item)
-      target[item] += scale * indirect[item];
+                   mixed.data(), 1.0, 0.0, serial_plan);
+  std::vector<std::vector<double>> indirect_scratches;
+  try {
+    indirect_scratches.assign(q_threads, std::vector<double>(matrix_elements));
+  } catch (const std::bad_alloc&) {
+    q_threads = 1U;
+    indirect_scratches.assign(1U, std::vector<double>(matrix_elements));
   }
+  const auto q_plan2 = df_dense_plan(q_threads > 1U);
+  runtime::web_threads::run_parallel(q_threads, [&](unsigned tid, unsigned active) {
+    const std::size_t q0 = (naux * tid) / active;
+    const std::size_t q1 = (naux * (tid + 1)) / active;
+    double* left = transformed_scratches[tid].data();
+    double* indirect = indirect_scratches[tid].data();
+    for (std::size_t auxiliary = q0; auxiliary < q1; ++auxiliary) {
+      const double* xq = mixed.data() + auxiliary * matrix_elements;
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, density.data(), xq, left, 1.0, 0.0, q_plan2);
+      tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, left, density.data(), indirect, 1.0, 0.0, q_plan2);
+      double* target = bar_b_aux.data() + auxiliary * matrix_elements;
+      for (std::size_t item = 0; item < matrix_elements; ++item)
+        target[item] += scale * indirect[item];
+    }
+  });
 
-  for (std::size_t row = 0; row < nbf; ++row) {
-    for (std::size_t column = 0; column < nbf; ++column) {
-      const std::size_t pair = index(row, column, nbf);
-      for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary) {
-        three_center_weights[three_center_index(row, column, auxiliary, nbf, naux)] +=
-            bar_b_aux[auxiliary * matrix_elements + pair];
+  constexpr std::size_t kTile = 32;
+  const std::size_t pair_tiles = (matrix_elements + kTile - 1) / kTile;
+  const unsigned t_threads =
+      matrix_elements * naux >= 65536 ? runtime::web_threads::worker_count(pair_tiles) : 1U;
+  runtime::web_threads::run_parallel(t_threads, [&](unsigned tid, unsigned active) {
+    const std::size_t tile_begin = (pair_tiles * tid) / active;
+    const std::size_t tile_end = (pair_tiles * (tid + 1)) / active;
+    for (std::size_t pt = tile_begin; pt < tile_end; ++pt) {
+      const std::size_t p0 = pt * kTile;
+      const std::size_t p1 = std::min(matrix_elements, p0 + kTile);
+      for (std::size_t q0 = 0; q0 < naux; q0 += kTile) {
+        const std::size_t q1 = std::min(naux, q0 + kTile);
+        for (std::size_t p = p0; p < p1; ++p) {
+          double* dst_row = three_center_weights.data() + p * naux;
+          for (std::size_t q = q0; q < q1; ++q) dst_row[q] += bar_b_aux[q * matrix_elements + p];
+        }
       }
     }
-  }
+  });
 }
 
 DensityFittingReverseWeights density_fitting_reverse_weights(
@@ -488,8 +932,12 @@ DensityFittingReverseWeights density_fitting_reverse_weights(
   const auto& root = factor.inverse_square_root;
   const auto naux = data.naux;
   const auto pairs = data.nbf * data.nbf;
-  const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
-                                   tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
+  const bool allow_threads = df_can_parallelize_with_dense_blas();
+  const unsigned p_threads = (allow_threads && pairs >= 64 && pairs * naux >= 16384)
+                                 ? runtime::web_threads::worker_count(pairs)
+                                 : 1U;
+  const auto p_plan = df_dense_plan(p_threads > 1U);
+  const auto serial_plan = df_dense_plan(false);
   // Differentiate A M^{-1/2}, not an AO-space Gram followed by d(M+).
   // LR metrics can retain eigenvalues ten orders below their largest mode;
   // forming the raw Gram first loses its small spectral seeds, which d(M+)
@@ -498,8 +946,13 @@ DensityFittingReverseWeights density_fitting_reverse_weights(
   fitted.nbf = data.nbf;
   fitted.naux = naux;
   fitted.three_center.resize(pairs * naux);
-  tensor::cpu_gemm('N', 'N', pairs, naux, naux, data.three_center.data(), root.data(),
-                   fitted.three_center.data(), 1.0, 0.0, plan);
+  runtime::web_threads::run_parallel(p_threads, [&](unsigned tid, unsigned active) {
+    const std::size_t r0 = (pairs * tid) / active;
+    const std::size_t r1 = (pairs * (tid + 1)) / active;
+    if (r0 >= r1) return;
+    tensor::cpu_gemm('N', 'N', r1 - r0, naux, naux, data.three_center.data() + r0 * naux,
+                     root.data(), fitted.three_center.data() + r0 * naux, 1.0, 0.0, p_plan);
+  });
   std::vector<double> identity(naux * naux, 0.0);
   for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
     identity[auxiliary * naux + auxiliary] = 1.0;
@@ -519,11 +972,41 @@ DensityFittingReverseWeights density_fitting_reverse_weights(
                                         unused_inverse_weights, fitted_weights);
   }
   weights.three_center.resize(pairs * naux);
-  tensor::cpu_gemm('N', 'T', pairs, naux, naux, fitted_weights.data(), root.data(),
-                   weights.three_center.data(), 1.0, 0.0, plan);
-  std::vector<double> root_weights(naux * naux);
-  tensor::cpu_gemm('T', 'N', naux, naux, pairs, data.three_center.data(), fitted_weights.data(),
-                   root_weights.data(), 1.0, 0.0, plan);
+  runtime::web_threads::run_parallel(p_threads, [&](unsigned tid, unsigned active) {
+    const std::size_t r0 = (pairs * tid) / active;
+    const std::size_t r1 = (pairs * (tid + 1)) / active;
+    if (r0 >= r1) return;
+    tensor::cpu_gemm('N', 'T', r1 - r0, naux, naux, fitted_weights.data() + r0 * naux, root.data(),
+                     weights.three_center.data() + r0 * naux, 1.0, 0.0, p_plan);
+  });
+  std::vector<double> root_weights(naux * naux, 0.0);
+  if (p_threads > 1U && naux <= 512 && pairs >= 256) {
+    std::vector<std::vector<double>> partial;
+    bool allocated = true;
+    try {
+      partial.assign(p_threads - 1U, std::vector<double>(naux * naux, 0.0));
+    } catch (const std::bad_alloc&) {
+      allocated = false;
+    }
+    if (allocated) {
+      runtime::web_threads::run_parallel(p_threads, [&](unsigned tid, unsigned active) {
+        const std::size_t r0 = (pairs * tid) / active;
+        const std::size_t r1 = (pairs * (tid + 1)) / active;
+        if (r0 >= r1) return;
+        double* target = tid == 0 ? root_weights.data() : partial[tid - 1].data();
+        tensor::cpu_gemm('T', 'N', naux, naux, r1 - r0, data.three_center.data() + r0 * naux,
+                         fitted_weights.data() + r0 * naux, target, 1.0, 0.0, p_plan);
+      });
+      for (const auto& local : partial)
+        for (std::size_t i = 0; i < root_weights.size(); ++i) root_weights[i] += local[i];
+    } else {
+      tensor::cpu_gemm('T', 'N', naux, naux, pairs, data.three_center.data(), fitted_weights.data(),
+                       root_weights.data(), 1.0, 0.0, serial_plan);
+    }
+  } else {
+    tensor::cpu_gemm('T', 'N', naux, naux, pairs, data.three_center.data(), fitted_weights.data(),
+                     root_weights.data(), 1.0, 0.0, serial_plan);
+  }
   weights.metric = density_fitting_metric_inverse_square_root_response(
       data.metric, root, root_weights, naux, relative_threshold);
   return weights;
@@ -660,43 +1143,54 @@ DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
       metric_factor.effective_rank,
       std::vector<double>(tensor_elements, 0.0),
   };
+  const std::size_t pairs = nbf * nbf;
   constexpr std::size_t kDenseTransformMinimum = 16;
-  if (nbf >= kDenseTransformMinimum && tensor::cpu_openblas_built()) {
-    const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
-                                     tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
-    tensor::cpu_gemm('N', 'N', nbf * nbf, naux, naux, three_center.data(),
-                     metric_factor.inverse_square_root.data(), result.values.data(), 1.0, 0.0,
-                     plan);
+  const bool use_dense = nbf >= kDenseTransformMinimum && tensor::cpu_dense_provider_available();
+  const bool can_parallel = !use_dense || df_can_parallelize_with_dense_blas();
+  const unsigned nthreads = (can_parallel && pairs >= 64 && pairs * naux >= 16384)
+                                ? runtime::web_threads::worker_count(pairs)
+                                : 1U;
+  if (use_dense) {
+    const auto plan = df_dense_plan(nthreads > 1U);
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      const std::size_t r0 = (pairs * tid) / active;
+      const std::size_t r1 = (pairs * (tid + 1)) / active;
+      if (r0 >= r1) return;
+      tensor::cpu_gemm('N', 'N', r1 - r0, naux, naux, three_center.data() + r0 * naux,
+                       metric_factor.inverse_square_root.data(), result.values.data() + r0 * naux,
+                       1.0, 0.0, plan);
+    });
   } else {
-    for (std::size_t mu = 0; mu < nbf; ++mu) {
-      for (std::size_t nu = 0; nu < nbf; ++nu) {
+    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+      const std::size_t r0 = (pairs * tid) / active;
+      const std::size_t r1 = (pairs * (tid + 1)) / active;
+      for (std::size_t pair = r0; pair < r1; ++pair) {
+        const double* src = three_center.data() + pair * naux;
+        double* dst = result.values.data() + pair * naux;
         for (std::size_t target = 0; target < naux; ++target) {
           double value = 0.0;
           for (std::size_t source = 0; source < naux; ++source) {
-            value += three_center[three_center_index(mu, nu, source, nbf, naux)] *
-                     metric_factor.inverse_square_root[index(source, target, naux)];
+            value += src[source] * metric_factor.inverse_square_root[index(source, target, naux)];
           }
-          result.values[three_center_index(mu, nu, target, nbf, naux)] = value;
+          dst[target] = value;
         }
       }
-    }
+    });
   }
 
   constexpr std::size_t kPersistentDenseExchangeMinimum = 16;
-  if (nbf >= kPersistentDenseExchangeMinimum && tensor::cpu_openblas_built()) {
+  if (nbf >= kPersistentDenseExchangeMinimum && tensor::cpu_dense_provider_available()) {
     result.auxiliary_major_values.resize(tensor_elements);
-    for (std::size_t mu = 0; mu < nbf; ++mu)
-      for (std::size_t nu = 0; nu < nbf; ++nu)
-        for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
-          result.auxiliary_major_values[auxiliary * nbf * nbf + index(mu, nu, nbf)] =
-              result.values[three_center_index(mu, nu, auxiliary, nbf, naux)];
+    transpose_pair_to_aux_major(result.values.data(), result.auxiliary_major_values.data(), pairs,
+                                naux);
   }
   return result;
 }
 
 DensityFittingRhfJk build_density_fitting_rhf_jk(const DensityFittingThreeCenter& three_center,
                                                  const std::vector<double>& density,
-                                                 JkTermSelection terms) {
+                                                 JkTermSelection terms,
+                                                 const DensityFittingOccupiedFactor* occupied) {
   validate_three_center(three_center);
   const std::size_t matrix_elements =
       checked_matrix_elements(three_center.nbf, "DF orbital dimension is invalid");
@@ -709,16 +1203,17 @@ DensityFittingRhfJk build_density_fitting_rhf_jk(const DensityFittingThreeCenter
     ++result.coulomb_exchange_work.coulomb_applications;
   }
   if (terms.exchange) {
-    result.exchange = build_exchange(three_center, density);
+    result.exchange = build_exchange(three_center, density, occupied);
     ++result.coulomb_exchange_work.exchange_applications;
   }
   return result;
 }
 
-DensityFittingUhfJk build_density_fitting_uhf_jk(const DensityFittingThreeCenter& three_center,
-                                                 const std::vector<double>& alpha_density,
-                                                 const std::vector<double>& beta_density,
-                                                 JkTermSelection terms) {
+DensityFittingUhfJk build_density_fitting_uhf_jk(
+    const DensityFittingThreeCenter& three_center, const std::vector<double>& alpha_density,
+    const std::vector<double>& beta_density, JkTermSelection terms,
+    const DensityFittingOccupiedFactor* alpha_occupied,
+    const DensityFittingOccupiedFactor* beta_occupied) {
   validate_three_center(three_center);
   const std::size_t matrix_elements =
       checked_matrix_elements(three_center.nbf, "DF orbital dimension is invalid");
@@ -738,9 +1233,9 @@ DensityFittingUhfJk build_density_fitting_uhf_jk(const DensityFittingThreeCenter
     ++result.coulomb_exchange_work.coulomb_applications;
   }
   if (terms.exchange) {
-    result.alpha_exchange = build_exchange(three_center, alpha_density);
+    result.alpha_exchange = build_exchange(three_center, alpha_density, alpha_occupied);
     ++result.coulomb_exchange_work.exchange_applications;
-    result.beta_exchange = build_exchange(three_center, beta_density);
+    result.beta_exchange = build_exchange(three_center, beta_density, beta_occupied);
     ++result.coulomb_exchange_work.exchange_applications;
   }
   return result;

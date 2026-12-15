@@ -12,25 +12,42 @@
 #include "scf/initial_guess/density.hpp"
 #include "scf/reference/linalg.hpp"
 #include "scf/reference/mean_field.hpp"
+#include "scf/solver/cpu_target_eigen.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/proposal_control.hpp"
 
 namespace generativeqc::dft {
 namespace {
 
-using scf::reference::commutator_residual;
 using scf::reference::concatenate;
 using scf::reference::density_from_orbitals;
 using scf::reference::density_rms;
 using scf::reference::EigenResult;
 using scf::reference::electronic_energy;
 using scf::reference::energy_weighted_density;
-using scf::reference::generalized_eigen;
 using scf::reference::Matrix;
 using scf::reference::residual_rms;
 using scf::reference::split_spin_matrices;
-using scf::reference::symmetric_orthogonalizer;
 using scf::reference::uhf_electronic_energy;
+
+constexpr std::size_t kDenseCosxEigenMinimum = 16;
+
+Matrix cosx_orthogonalizer(const Matrix& overlap, std::size_t n) {
+  return n >= kDenseCosxEigenMinimum ? scf::solver::cpu_symmetric_orthogonalizer(overlap, n)
+                                     : scf::reference::symmetric_orthogonalizer(overlap, n);
+}
+
+EigenResult cosx_eigen(const Matrix& fock, const Matrix& overlap, const Matrix& x, std::size_t n) {
+  return n >= kDenseCosxEigenMinimum ? scf::solver::cpu_preliminary_eigen(fock, &overlap, &x, n)
+                                     : scf::reference::generalized_eigen(fock, x, n);
+}
+
+Matrix cosx_residual(const Matrix& fock, const Matrix& density, const Matrix& overlap,
+                     std::size_t n) {
+  return n >= kDenseCosxEigenMinimum
+             ? scf::solver::cpu_commutator_residual(fock, density, overlap, n)
+             : scf::reference::commutator_residual(fock, density, overlap, n);
+}
 
 void require(bool condition, const char* message) {
   if (!condition) throw std::invalid_argument(message);
@@ -77,13 +94,13 @@ void finalize_rhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& options, st
   const auto& ints = plan.one_electron();
   const auto n = ints.nbf;
   Matrix fock = rhf_fock(plan, density);
-  EigenResult orbitals = generalized_eigen(fock, x, n);
+  EigenResult orbitals = cosx_eigen(fock, ints.overlap, x, n);
   Matrix projected = density_from_orbitals(orbitals.vectors, n, occupied);
   result.density_rms = density_rms(projected, density);
   density = std::move(projected);
   fock = rhf_fock(plan, density);
   const double final_energy = electronic_energy(density, ints.hcore, fock) + ints.nuclear_repulsion;
-  const auto residual = commutator_residual(fock, density, ints.overlap, n);
+  const auto residual = cosx_residual(fock, density, ints.overlap, n);
   result.physical_residual_rms = residual_rms(residual);
   result.energy_change = std::abs(final_energy - result.energy);
   result.energy = final_energy;
@@ -104,8 +121,8 @@ void finalize_uhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& options,
   const auto& ints = plan.one_electron();
   const auto n = ints.nbf;
   auto [fa, fb] = uhf_focks(plan, alpha, beta);
-  const auto ca = generalized_eigen(fa, x, n);
-  const auto cb = generalized_eigen(fb, x, n);
+  const auto ca = cosx_eigen(fa, ints.overlap, x, n);
+  const auto cb = cosx_eigen(fb, ints.overlap, x, n);
   Matrix projected_a = density_from_orbitals(ca.vectors, n, alpha_occupied, 1.0);
   Matrix projected_b = density_from_orbitals(cb.vectors, n, beta_occupied, 1.0);
   result.density_rms = density_rms(concatenate(projected_a, projected_b), concatenate(alpha, beta));
@@ -114,8 +131,8 @@ void finalize_uhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& options,
   std::tie(fa, fb) = uhf_focks(plan, alpha, beta);
   const double final_energy =
       uhf_electronic_energy(alpha, beta, ints.hcore, fa, fb) + ints.nuclear_repulsion;
-  const auto ra = commutator_residual(fa, alpha, ints.overlap, n);
-  const auto rb = commutator_residual(fb, beta, ints.overlap, n);
+  const auto ra = cosx_residual(fa, alpha, ints.overlap, n);
+  const auto rb = cosx_residual(fb, beta, ints.overlap, n);
   result.physical_residual_rms = std::hypot(residual_rms(ra), residual_rms(rb)) / std::sqrt(2.0);
   result.energy_change = std::abs(final_energy - result.energy);
   result.energy = final_energy;
@@ -146,10 +163,14 @@ scf::ScfResult run_cosx_rhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& o
   const std::size_t occupied = static_cast<std::size_t>(system.electron_count / 2);
   require(occupied <= n, "COSX RHF occupations exceed the orbital space");
 
-  const Matrix x = symmetric_orthogonalizer(ints.overlap, n);
+  const Matrix x = cosx_orthogonalizer(ints.overlap, n);
   std::optional<EigenResult> initial_orbitals;
-  Matrix density = scf::initial_guess::prepare_initial_density(system, ints, x, occupied,
-                                                               initial_density, initial_orbitals);
+  Matrix density = scf::initial_guess::prepare_initial_density(
+      system, ints, x, occupied, initial_density, initial_orbitals,
+      scf::initial_guess::InitialOrbitalRequest::ColdDensityOnly,
+      n >= kDenseCosxEigenMinimum
+          ? scf::initial_guess::EigenOperation(scf::solver::cpu_preliminary_eigen)
+          : scf::initial_guess::EigenOperation{});
   if (options.strict_initial_density && initial_density) {
     scf::solver::validate_seed(ints.overlap, *initial_density, n,
                                {static_cast<unsigned>(system.electron_count)}, 2.0);
@@ -165,10 +186,10 @@ scf::ScfResult run_cosx_rhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& o
     ++result.fock_builds;
     const Matrix fock = rhf_fock(plan, density);
     const double energy = electronic_energy(density, ints.hcore, fock) + ints.nuclear_repulsion;
-    const Matrix residual = commutator_residual(fock, density, ints.overlap, n);
+    const Matrix residual = cosx_residual(fock, density, ints.overlap, n);
     const double physical_residual = residual_rms(residual);
     const Matrix effective = diis.update(fock, residual);
-    const auto orbitals = generalized_eigen(effective, x, n);
+    const auto orbitals = cosx_eigen(effective, ints.overlap, x, n);
     Matrix next_density = density_from_orbitals(orbitals.vectors, n, occupied);
 
     result.iterations = iteration;
@@ -212,10 +233,14 @@ scf::ScfResult run_cosx_uhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& o
   require(alpha_occupied <= n && beta_occupied <= n,
           "COSX UHF occupations exceed the orbital space");
 
-  const Matrix x = symmetric_orthogonalizer(ints.overlap, n);
+  const Matrix x = cosx_orthogonalizer(ints.overlap, n);
   std::optional<EigenResult> initial_alpha, initial_beta;
   auto [alpha, beta] = scf::initial_guess::prepare_initial_uhf_density(
-      ints, x, alpha_occupied, beta_occupied, initial_density, initial_alpha, initial_beta);
+      ints, x, alpha_occupied, beta_occupied, initial_density, initial_alpha, initial_beta,
+      scf::initial_guess::InitialOrbitalRequest::ColdDensityOnly,
+      n >= kDenseCosxEigenMinimum
+          ? scf::initial_guess::EigenOperation(scf::solver::cpu_preliminary_eigen)
+          : scf::initial_guess::EigenOperation{});
   if (options.strict_initial_density && initial_density) {
     scf::solver::validate_seed(
         ints.overlap, *initial_density, n,
@@ -233,13 +258,13 @@ scf::ScfResult run_cosx_uhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& o
     auto [fa, fb] = uhf_focks(plan, alpha, beta);
     const double energy =
         uhf_electronic_energy(alpha, beta, ints.hcore, fa, fb) + ints.nuclear_repulsion;
-    const Matrix ra = commutator_residual(fa, alpha, ints.overlap, n);
-    const Matrix rb = commutator_residual(fb, beta, ints.overlap, n);
+    const Matrix ra = cosx_residual(fa, alpha, ints.overlap, n);
+    const Matrix rb = cosx_residual(fb, beta, ints.overlap, n);
     const double residual_a = residual_rms(ra), residual_b = residual_rms(rb);
     const Matrix effective = diis.update(concatenate(fa, fb), concatenate(ra, rb));
     std::tie(fa, fb) = split_spin_matrices(effective, n * n);
-    const auto ca = generalized_eigen(fa, x, n);
-    const auto cb = generalized_eigen(fb, x, n);
+    const auto ca = cosx_eigen(fa, ints.overlap, x, n);
+    const auto cb = cosx_eigen(fb, ints.overlap, x, n);
     Matrix next_alpha = density_from_orbitals(ca.vectors, n, alpha_occupied, 1.0);
     Matrix next_beta = density_from_orbitals(cb.vectors, n, beta_occupied, 1.0);
 
