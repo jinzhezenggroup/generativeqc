@@ -47,6 +47,7 @@ from .calculator import (
     method_capabilities,
 )
 from .cbs import CBSBasis, CBSComponent, CBSResult, CCSDTCBSCalculator
+from .constants import codata_2022, constants_provenance
 from .dispersion import (
     D3CorrectionBatch,
     D3CorrectionResult,
@@ -63,7 +64,19 @@ from .dispersion import (
     evaluate_r2scan3c_correction,
     evaluate_r2scan3c_gcp,
 )
-from .elements import ElectronState, electron_state
+from .double_hybrid import (
+    DoubleHybridResult,
+    available_double_hybrids,
+    evaluate_double_hybrid,
+)
+from .elements import (
+    ElectronState,
+    default_atomic_masses,
+    electron_state,
+    isotope_mass,
+    most_abundant_isotope_mass,
+    standard_atomic_weight,
+)
 from .fock import FockBuildSpec, FockEvaluation, FockPlan, FockScfResult, FockTerm
 from .force_aware_numerics import (
     AdaptiveNumericsPolicy,
@@ -156,6 +169,14 @@ from .r2scan3c import load_r2scan3c_basis
 from .resources_hf import estimate_hf_resources
 from .resources_ks import estimate_ks_resources
 from .resources_planning import plan_resources
+from .solvation import (
+    SolventSpec,
+    available_solvents,
+    cavity_radius_angstrom,
+    cavity_radius_bohr,
+    get_solvent,
+    solvation_provenance,
+)
 from .spin_roots import (
     SpinRootPolicy,
     SpinRootReference,
@@ -197,6 +218,7 @@ __all__ = [
     "DensityFittingMetricDiagnostic",
     "DeterministicHFPlan",
     "DiscreteTransition",
+    "DoubleHybridResult",
     "EigensolverDiagnostic",
     "ElectronState",
     "ElectronicDensity",
@@ -279,6 +301,7 @@ __all__ = [
     "ScfForceErrorEstimator",
     "Shell",
     "ShellClassProfileEntry",
+    "SolventSpec",
     "SpinRootPolicy",
     "SpinRootReference",
     "SpinRootResult",
@@ -295,30 +318,43 @@ __all__ = [
     "TransferOperation",
     "analyze_harmonic_modes",
     "assemble_fixed_density_exchange",
+    "available_double_hybrids",
+    "available_solvents",
     "basis_capability",
+    "cavity_radius_angstrom",
+    "cavity_radius_bohr",
+    "codata_2022",
     "compare_observables",
+    "constants_provenance",
     "cross_overlap",
+    "default_atomic_masses",
     "electron_state",
     "estimate_hf_resources",
     "estimate_ks_resources",
     "evaluate_d3_correction",
     "evaluate_d4_correction",
+    "evaluate_double_hybrid",
     "evaluate_r2scan3c_correction",
     "evaluate_r2scan3c_gcp",
     "exchange_operator_key",
     "finalize_hf_verification",
+    "get_solvent",
     "import_bse",
+    "isotope_mass",
     "load_basis",
     "load_r2scan3c_basis",
     "make_adaptive_hf_plan",
     "make_deterministic_hf_plan",
     "method_capabilities",
+    "most_abundant_isotope_mass",
     "plan_resources",
     "project_density",
     "project_occupied",
     "projected_singlepoint",
     "run_adaptive_progressive_hf",
     "run_progressive_hf",
+    "solvation_provenance",
+    "standard_atomic_weight",
 ]
 try:
     from importlib.metadata import PackageNotFoundError

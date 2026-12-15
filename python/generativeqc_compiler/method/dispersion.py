@@ -330,6 +330,19 @@ def b3lyp_d3_bj_spec() -> D3Spec:
     return D3Spec(**_parameters.d3_parameters("B3LYP-D3(BJ)"))
 
 
+def d3_bj_spec_for_method(method: str) -> D3Spec:
+    """Resolve one exact functional-specific D3(BJ) two-body parameter set.
+
+    Accepts either the bare functional identifier (e.g. ``"B2PLYP"``,
+    ``"R2SCAN"``) or the full ``"<NAME>-D3(BJ)"`` catalog key.
+    """
+    if not isinstance(method, str) or not method:
+        raise TypeError("D3(BJ) method identifier must be a nonempty string")
+    suffix = "-D3(BJ)"
+    parameter_name = method if method.endswith(suffix) else f"{method}{suffix}"
+    return D3Spec(**_parameters.d3_parameters(parameter_name))
+
+
 def pbe_d3_bj_atm_spec() -> D3Spec:
     """Explicit PBE-D3(BJ)-ATM capability using the pinned BJ pair model."""
     return replace(pbe_d3_bj_spec(), s9=1.0, version="d3-bj-atm-spec-v1")

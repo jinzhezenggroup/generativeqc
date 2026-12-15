@@ -5,8 +5,10 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import numbers
 import typing
 from pathlib import Path
 
@@ -17,6 +19,11 @@ from generativeqc_compiler.method.correction import (
 
 ANGSTROM_TO_BOHR = 1.8897261254578281
 _DATA = Path(__file__).resolve().parents[2] / "tools/parameters/r2scan3c_gcp.json"
+_PROFILES_DATA = (
+    Path(__file__).resolve().parents[2] / "tools/parameters/gcp_profiles.json"
+)
+_HF3C_SRB_REXP = 0.75
+_HF3C_SRB_ZEXP = 1.5
 
 
 def _load() -> typing.Any:
@@ -189,5 +196,122 @@ def evaluate_r2scan3c_gcp(
             data_sha256="24c017481d97d7c0a7aba19c1512c3593e3e751bc5d0ee5f943444f41f1fdc65",
             license=data["upstream"]["license"],
             implementation="generativeqc-gcp-cpu-reference-v1",
+        ),
+    )
+
+
+def evaluate_gcp_profile(
+    profile_name: str, atomic_numbers: typing.Any, coordinates_bohr: typing.Any
+) -> CorrectionResult:
+    """Evaluate any pinned H-Ar mctc-gcp profile (damped, undamped, or HF-3c+SRB)."""
+    raw_bytes = _PROFILES_DATA.read_bytes()
+    catalog = json.loads(raw_bytes.decode("utf-8"))
+    if profile_name not in catalog["profiles"]:
+        supported = ", ".join(sorted(catalog["profiles"]))
+        raise KeyError(f"unknown gCP profile {profile_name!r}; available: {supported}")
+    entry = catalog["profiles"][profile_name]
+    domain = set(entry["supported_atomic_numbers"])
+    zs_list: list[int] = []
+    for raw_z in atomic_numbers:
+        if isinstance(raw_z, bool) or not isinstance(raw_z, numbers.Integral):
+            raise TypeError(f"gCP atomic numbers must be integers, got {raw_z!r}")
+        zs_list.append(int(raw_z))
+    zs = tuple(zs_list)
+    xyz = tuple(tuple(float(v) for v in row) for row in coordinates_bohr)
+    if len(zs) != len(xyz) or any(len(row) != 3 for row in xyz):
+        raise ValueError("gCP geometry requires one xyz triplet per atom")
+    if any(not math.isfinite(value) for row in xyz for value in row):
+        raise ValueError("gCP geometry requires finite coordinates")
+    bad = sorted(set(zs) - domain)
+    if bad:
+        raise ValueError(f"unsupported {profile_name} gCP elements {tuple(bad)}")
+
+    by_z = {row["atomic_number"]: row for row in entry["elements"]}
+    p = entry["parameters"]
+    radii = catalog["vdw_pair_radii_angstrom"]
+    srb = entry.get("srb")
+    grad = [[0.0, 0.0, 0.0] for _ in zs]
+    energy = 0.0
+    for i in range(len(zs)):
+        pi = by_z[zs[i]]
+        for j in range(i):
+            pj = by_z[zs[j]]
+            vec = [xyz[i][k] - xyz[j][k] for k in range(3)]
+            r = math.sqrt(sum(v * v for v in vec))
+            if r <= 0.0:
+                raise ValueError("coincident atoms are invalid for gCP")
+            m, n = max(zs[i], zs[j]), min(zs[i], zs[j])
+            r0_bohr = radii[m * (m - 1) // 2 + n - 1] * ANGSTROM_TO_BOHR
+            # At extreme separations where both the Slater overlap and the BSSE
+            # ratio exp(-alpha * r^beta) / sqrt(s) underflow below IEEE-754 FP64,
+            # the pair contribution vanishes without triggering a 0/0 overlap check.
+            half_z_sum = 0.5 * (pi["slater"] + pj["slater"])
+            if (
+                half_z_sum * r > 700.0
+                and p["alpha"] * r ** p["beta"]
+                - 0.5 * max(pi["slater"], pj["slater"]) * r
+                > 700.0
+            ):
+                pair = 0.0
+                dedr = 0.0
+            else:
+                s, ds = _overlap(
+                    r, pi["shell"], pj["shell"], pi["slater"], pj["slater"]
+                )
+                if s <= 0.0 or not math.isfinite(s):
+                    raise ValueError("invalid Slater overlap in gCP")
+                bsse = math.exp(-p["alpha"] * r ** p["beta"]) / math.sqrt(s)
+                dbsse = bsse * (
+                    -p["alpha"] * p["beta"] * r ** (p["beta"] - 1) - 0.5 * ds / s
+                )
+                if p["damping"]:
+                    x = r / r0_bohr
+                    t = p["damping_scale"] * x ** p["damping_exponent"]
+                    damp = 1.0 - 1.0 / (1.0 + t)
+                    ddamp = (
+                        p["damping_scale"]
+                        * p["damping_exponent"]
+                        * x ** (p["damping_exponent"] - 1)
+                        / r0_bohr
+                        / (1.0 + t) ** 2
+                    )
+                else:
+                    damp = 1.0
+                    ddamp = 0.0
+                xi = 1.0 / math.sqrt(pi["xv"]) if pi["xv"] >= 0.5 else 0.0
+                xj = 1.0 / math.sqrt(pj["xv"]) if pj["xv"] >= 0.5 else 0.0
+                pref = p["sigma"] * (pi["emiss"] * xj + pj["emiss"] * xi)
+                pair = pref * bsse * damp
+                dedr = pref * (dbsse * damp + bsse * ddamp)
+
+            if srb is not None:
+                r0_srb = srb["rscal"] * (r0_bohr**_HF3C_SRB_REXP)
+                ff = -((zs[i] * zs[j]) ** _HF3C_SRB_ZEXP)
+                expt = math.exp(-r0_srb * r)
+                pair += srb["qscal"] * ff * expt
+                dedr += -srb["qscal"] * ff * r0_srb * expt
+
+            energy += pair
+            for k in range(3):
+                g = dedr * vec[k] / r
+                grad[i][k] += g
+                grad[j][k] -= g
+
+    parameters = tuple(
+        sorted({"basis": entry["basis"], "profile": entry["profile"], **p}.items())
+    )
+    upstream = catalog["upstream"]
+    return CorrectionResult(
+        component="gcp",
+        energy=energy,
+        gradient=tuple(tuple(row) for row in grad),
+        status="ok",
+        parameters=parameters,
+        provenance=CorrectionProvenance(
+            source=upstream["source"],
+            source_revision=upstream["revision"],
+            data_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            license=upstream["license"],
+            implementation="generativeqc-gcp-cpu-reference-v2",
         ),
     )

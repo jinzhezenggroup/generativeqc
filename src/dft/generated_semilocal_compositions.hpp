@@ -28,6 +28,8 @@ constexpr double automatic_libxc_exact_exchange(std::uint32_t code) noexcept {
       return 0x1.999999999999ap-3;
     case 1171987755U:
       return 0x1.3d70a3d70a3d7p-1;
+    case 1187404421U:
+      return 0x1.0000000000000p-1;
     case 1188851609U:
       return 0x1.0000000000000p-2;
     case 1201525626U:
@@ -36,6 +38,8 @@ constexpr double automatic_libxc_exact_exchange(std::uint32_t code) noexcept {
       return 0x1.0000000000000p-1;
     case 1220203183U:
       return 0x1.999999999999ap-3;
+    case 1225067124U:
+      return 0x1.4cccccccccccdp-1;
     case 1234340983U:
       return 0x1.0000000000000p-2;
     case 1253065022U:
@@ -46,10 +50,16 @@ constexpr double automatic_libxc_exact_exchange(std::uint32_t code) noexcept {
       return 0x1.999999999999ap-3;
     case 1276041238U:
       return 0x1.0000000000000p-2;
+    case 1278260684U:
+      return 0x1.6147ae147ae14p-1;
     case 1285402575U:
       return 0x1.be76c8b439581p-3;
     case 1286452953U:
       return 0x1.3333333333333p-3;
+    case 1289332898U:
+      return 0x1.0000000000000p-1;
+    case 1301652583U:
+      return 0x1.0f5c28f5c28f6p-1;
     case 1308866354U:
       return 0x1.999999999999ap-4;
     case 1329999098U:
@@ -58,6 +68,8 @@ constexpr double automatic_libxc_exact_exchange(std::uint32_t code) noexcept {
       return 0x1.1d2f1a9fbe76dp-1;
     case 1333581025U:
       return 0x1.999999999999ap-3;
+    case 1335078082U:
+      return 0x1.6147ae147ae14p-1;
     default:
       return 0.0;
   }

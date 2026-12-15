@@ -35,6 +35,7 @@ from .dispersion import (
     D4Spec,
     DispersionCorrectionPrimitive,
     b3lyp_d3_bj_spec,
+    d3_bj_spec_for_method,
     d4_eeq_spec_for_method,
     pbe0_d3_bj_spec,
     pbe0_d3_zero_spec,
@@ -51,6 +52,7 @@ from .nonlocal_correlation import (
     NonlocalCorrelationPrimitive,
     NonlocalCorrelationSpec,
 )
+from .pt2 import PT2CorrelationPrimitive, PT2CorrelationSpec
 
 METHOD_IR_VERSION = "dft-method-ir-v1"
 METHOD_CATALOG_VERSION = "dft-method-catalog-v1"
@@ -98,6 +100,7 @@ class MethodSpec:
     nonlocal_correlation: NonlocalCorrelationSpec | None = None
     basis: BasisBinding | None = None
     gcp: GCPSpec | None = None
+    pt2_correlation: PT2CorrelationSpec | None = None
 
     def __post_init__(self) -> None:
         """Validate immutable exact-rational composition and correction bindings.
@@ -139,6 +142,10 @@ class MethodSpec:
             raise TypeError("basis requires BasisBinding")
         if self.gcp is not None and not isinstance(self.gcp, GCPSpec):
             raise TypeError("gCP requires GCPSpec")
+        if self.pt2_correlation is not None and not isinstance(
+            self.pt2_correlation, PT2CorrelationSpec
+        ):
+            raise TypeError("PT2 correlation requires PT2CorrelationSpec")
         if self.gcp is not None and self.basis is None:
             raise UnsupportedMethod("gCP requires an explicit basis binding")
         if (
@@ -195,6 +202,11 @@ class MethodSpec:
             **({"dispersion": self.dispersion.to_payload()} if self.dispersion else {}),
             **({"basis": self.basis.to_payload()} if self.basis else {}),
             **({"gcp": self.gcp.to_payload()} if self.gcp else {}),
+            **(
+                {"pt2_correlation": self.pt2_correlation.to_payload()}
+                if self.pt2_correlation
+                else {}
+            ),
         }
 
 
@@ -385,6 +397,7 @@ MethodPrimitive = (
     | RangeSeparatedExchangePrimitive
     | DispersionCorrectionPrimitive
     | GeometricCounterpoisePrimitive
+    | PT2CorrelationPrimitive
 )
 
 
@@ -426,6 +439,7 @@ class MethodIR:
             RangeSeparatedExchangePrimitive,
             DispersionCorrectionPrimitive,
             GeometricCounterpoisePrimitive,
+            PT2CorrelationPrimitive,
         )
         if not all(isinstance(primitive, allowed) for primitive in self.primitives):
             raise UnsupportedMethod("MethodIR contains an unsupported primitive")
@@ -441,7 +455,9 @@ class MethodIR:
                 return 4
             if isinstance(primitive, DispersionCorrectionPrimitive):
                 return 5
-            return 6
+            if isinstance(primitive, GeometricCounterpoisePrimitive):
+                return 6
+            return 7
 
         keys = [primitive_order(primitive) for primitive in self.primitives]
         if keys != sorted(keys) or len(keys) != len(set(keys)):
@@ -563,8 +579,10 @@ class MethodIR:
                     operators.append("geometry-d4-bj-eeq")
                 else:
                     operators.append("geometry-chg-wb97x-d")
-            else:
+            elif isinstance(primitive, GeometricCounterpoisePrimitive):
                 operators.append("geometry-gcp")
+            else:
+                operators.append("pt2-correlation")
         result = {
             "spin": self.spin,
             "reference": self.reference,
@@ -915,6 +933,105 @@ METHOD_CATALOG = MappingProxyType(
             identifier="B3LYP-D3(BJ)",
             dispersion=b3lyp_d3_bj_spec(),
         ),
+        "BLYP-D3(BJ)": MethodSpec(
+            "BLYP-D3(BJ)",
+            (("GGA_X_B88", Fraction(1)), ("GGA_C_LYP", Fraction(1))),
+            dispersion=d3_bj_spec_for_method("BLYP"),
+        ),
+        "SCAN-D3(BJ)": MethodSpec(
+            "SCAN-D3(BJ)",
+            (("MGGA_X_SCAN", Fraction(1)), ("MGGA_C_SCAN", Fraction(1))),
+            dispersion=d3_bj_spec_for_method("SCAN"),
+        ),
+        "R2SCAN-D3(BJ)": MethodSpec(
+            "R2SCAN-D3(BJ)",
+            (("MGGA_X_R2SCAN", Fraction(1)), ("MGGA_C_R2SCAN", Fraction(1))),
+            dispersion=d3_bj_spec_for_method("R2SCAN"),
+        ),
+        "R2SCANH-D3(BJ)": MethodSpec(
+            "R2SCANH-D3(BJ)",
+            (("MGGA_X_R2SCAN", Fraction(9, 10)), ("MGGA_C_R2SCAN", Fraction(1))),
+            exact_exchange=Fraction(1, 10),
+            dispersion=d3_bj_spec_for_method("R2SCANH"),
+        ),
+        "R2SCAN0-D3(BJ)": MethodSpec(
+            "R2SCAN0-D3(BJ)",
+            (("MGGA_X_R2SCAN", Fraction(3, 4)), ("MGGA_C_R2SCAN", Fraction(1))),
+            exact_exchange=Fraction(1, 4),
+            dispersion=d3_bj_spec_for_method("R2SCAN0"),
+        ),
+        "R2SCAN50-D3(BJ)": MethodSpec(
+            "R2SCAN50-D3(BJ)",
+            (("MGGA_X_R2SCAN", Fraction(1, 2)), ("MGGA_C_R2SCAN", Fraction(1))),
+            exact_exchange=Fraction(1, 2),
+            dispersion=d3_bj_spec_for_method("R2SCAN50"),
+        ),
+        # Canonical double-hybrid DFT recipes (exact rational coefficients;
+        # matching D4 composites resolve automatically via d4_eeq_spec_for_method).
+        "B2PLYP": MethodSpec(
+            "B2PLYP",
+            (("GGA_X_B88", Fraction(47, 100)), ("GGA_C_LYP", Fraction(73, 100))),
+            exact_exchange=Fraction(53, 100),
+            pt2_correlation=PT2CorrelationSpec(Fraction(27, 100), Fraction(27, 100)),
+        ),
+        "B2PLYP-D3(BJ)": MethodSpec(
+            "B2PLYP-D3(BJ)",
+            (("GGA_X_B88", Fraction(47, 100)), ("GGA_C_LYP", Fraction(73, 100))),
+            exact_exchange=Fraction(53, 100),
+            dispersion=d3_bj_spec_for_method("B2PLYP"),
+            pt2_correlation=PT2CorrelationSpec(Fraction(27, 100), Fraction(27, 100)),
+        ),
+        "B2GPPLYP": MethodSpec(
+            "B2GPPLYP",
+            (("GGA_X_B88", Fraction(35, 100)), ("GGA_C_LYP", Fraction(64, 100))),
+            exact_exchange=Fraction(65, 100),
+            pt2_correlation=PT2CorrelationSpec(Fraction(36, 100), Fraction(36, 100)),
+        ),
+        "B2GPPLYP-D3(BJ)": MethodSpec(
+            "B2GPPLYP-D3(BJ)",
+            (("GGA_X_B88", Fraction(35, 100)), ("GGA_C_LYP", Fraction(64, 100))),
+            exact_exchange=Fraction(65, 100),
+            dispersion=d3_bj_spec_for_method("B2GPPLYP"),
+            pt2_correlation=PT2CorrelationSpec(Fraction(36, 100), Fraction(36, 100)),
+        ),
+        "PBE0-DH": MethodSpec(
+            "PBE0-DH",
+            (("GGA_X_PBE", Fraction(1, 2)), ("GGA_C_PBE", Fraction(7, 8))),
+            exact_exchange=Fraction(1, 2),
+            pt2_correlation=PT2CorrelationSpec(Fraction(1, 8), Fraction(1, 8)),
+        ),
+        "DSDPBEP86": MethodSpec(
+            "DSDPBEP86",
+            (("GGA_X_PBE", Fraction(31, 100)), ("GGA_C_P86", Fraction(44, 100))),
+            exact_exchange=Fraction(69, 100),
+            pt2_correlation=PT2CorrelationSpec(Fraction(52, 100), Fraction(22, 100)),
+        ),
+        "DSDPBEP86-D3(BJ)": MethodSpec(
+            "DSDPBEP86-D3(BJ)",
+            (("GGA_X_PBE", Fraction(31, 100)), ("GGA_C_P86", Fraction(44, 100))),
+            exact_exchange=Fraction(69, 100),
+            dispersion=d3_bj_spec_for_method("DSDPBEP86"),
+            pt2_correlation=PT2CorrelationSpec(Fraction(52, 100), Fraction(22, 100)),
+        ),
+        "DSDBLYP": MethodSpec(
+            "DSDBLYP",
+            (("GGA_X_B88", Fraction(31, 100)), ("GGA_C_LYP", Fraction(54, 100))),
+            exact_exchange=Fraction(69, 100),
+            pt2_correlation=PT2CorrelationSpec(Fraction(46, 100), Fraction(37, 100)),
+        ),
+        "DSDBLYP-D3(BJ)": MethodSpec(
+            "DSDBLYP-D3(BJ)",
+            (("GGA_X_B88", Fraction(31, 100)), ("GGA_C_LYP", Fraction(54, 100))),
+            exact_exchange=Fraction(69, 100),
+            dispersion=d3_bj_spec_for_method("DSDBLYP"),
+            pt2_correlation=PT2CorrelationSpec(Fraction(46, 100), Fraction(37, 100)),
+        ),
+        "R2SCAN0-DH": MethodSpec(
+            "R2SCAN0-DH",
+            (("MGGA_X_R2SCAN", Fraction(1, 2)), ("MGGA_C_R2SCAN", Fraction(7, 8))),
+            exact_exchange=Fraction(1, 2),
+            pt2_correlation=PT2CorrelationSpec(Fraction(1, 8), Fraction(1, 8)),
+        ),
     }
 )
 
@@ -1035,4 +1152,6 @@ def _method_primitives(spec: typing.Any, spin: typing.Any) -> typing.Any:
         primitives.append(DispersionCorrectionPrimitive(spec.dispersion))
     if spec.gcp is not None:
         primitives.append(GeometricCounterpoisePrimitive(spec.gcp))
+    if spec.pt2_correlation is not None:
+        primitives.append(PT2CorrelationPrimitive(spec.pt2_correlation))
     return tuple(primitives)
