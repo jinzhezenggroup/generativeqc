@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import importlib
 import multiprocessing
 import os
 import sys
@@ -368,8 +369,13 @@ def response_header() -> str:
         ]:
             rendered_by_name[name] = (outputs, block)
         if len(buckets) > 1:
-            from tools.generate_uccsd_native import (
-                _emit_response_bucket_worker as worker,
+            # Resolve worker via its module path so __main__ execution remains picklable.
+            worker = (
+                _emit_response_bucket_worker
+                if __name__ == "tools.generate_uccsd_native"
+                else importlib.import_module(
+                    "tools.generate_uccsd_native"
+                )._emit_response_bucket_worker
             )
 
             prior_pythonpath = os.environ.get("PYTHONPATH")
