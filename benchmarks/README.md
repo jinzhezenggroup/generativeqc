@@ -66,8 +66,10 @@ diagnostics have a different lifetime from maintained runners. Permanent
 test-consumed numerical inputs belong under `tests/reference_data/`, never under
 `benchmarks/results/`. Retired unreferenced campaign summaries are indexed in
 [`history/INDEX.md`](history/INDEX.md) with offline Git-history recovery commands.
-The [granularity migration](results/retention-granularity-20261024/README.md)
-and the [2026-12-14 checkout slimming snapshots](results/retention-checkout-20261214/README.md)
+The [granularity migration](results/retention-granularity-20261024/README.md),
+the [2026-12-14 checkout slimming snapshot](results/retention-checkout-20261214/README.md),
+the [tombstone consolidation snapshot](results/retention-tombstones-20261214/README.md),
+and the [Phase 3 convergence snapshot](results/retention-checkout-20261214-phase3/README.md)
 record retired paths with a published master commit, original byte lengths and
 SHA-256.
 It also lists the retired issue-specific entry points; restore their source-era

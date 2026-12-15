@@ -143,3 +143,44 @@ For full retired historical measurement payloads, see
 | `xc-bounded-cross-20261024` | **Bounded FP64 XC cross-product proof** — Measured baseline: `f088d3fcd30435c125a5b92422e4d91088884977`. |
 | `xc-potential-unroll4-20261101` | **Portable CUDA XC potential loop unrolling** — This campaign measures bounded unrolling of the generated CUDA XC potential |
 | `xc-spatial-bisection-20261023` | **Explicit spatial bisection: water96 endpoints** — Measured source: `f7aa8c87087608b2f07d63eb5cfe564312566c44`. |
+
+## Phase 3 retired historical campaigns (2026-12-14)
+
+Source snapshot: `5f4ff21bb2f6c9749b12b076991cdbd7b5d8cc84` (published `master`).
+Restore offline via:
+
+```bash
+python tools/restore_retained_evidence.py --all \
+  --manifest benchmarks/results/retention-checkout-20261214-phase3/snapshot.manifest.json \
+  --output .artifacts/retention-checkout-20261214-phase3
+```
+
+| Campaign | Title & summary |
+| --- | --- |
+| `a100-native-stages-20261102` | **Source-bound A100 acceptance for PRs 2902 and 2900** — The exact 868,556-byte molecular receipt stream is retained in existing merged Git history through `molecular/historical-snapshot.json`. The CPU reader verifies |
+| `acceptance-closeout-20260922` | **Acceptance closeout audit — 2026-09-22** — This audit records completed checks and explicit failures for issues whose implementation was reported complete. It does not qualify the full production |
+| `becke-normalize-20261006` | **Ordered Cooperative Becke Normalization** — This publication retains complete PBE0/def2-SVP RKS E+F pairs on n2's RTX PRO 6000 Blackwell, under finite `main/gpu:pro6000:1` Slurm allocations and ccache. |
+| `bounded-dft-schedules-2475-2479` | **Bounded DFT scheduling experiments: #2475–#2479** — Qualification retains the existing defaults. Of 110 planned 12-call populations, 109 complete and 1 reaches the unchanged 1800-second point limit. |
+| `cbs-fast-diagnosis-20261021` | **CCSD(T)/CBS Fast bottleneck diagnosis** — This follow-up to PR #2648 investigates why the published Fast mode has limited complete energy-and-force speedup. It does **not** promote a new default or |
+| `cc-eri-orbits-20261003` | **cc-eri-orbits-20261003** — Historical campaign payloads retired to Git history. |
+| `cc-force-phases-20261003` | **cc-force-phases-20261003** — Historical campaign payloads retired to Git history. |
+| `cc-source-orbits-20261003` | **cc-source-orbits-20261003** — Historical campaign payloads retired to Git history. |
+| `cuda-ks-seed-products-20261101` | **CUDA KS seed-validation products** — This campaign measures borrowing the existing FP64 GPU matrix provider for large CUDA KS seed validation. The seed, scientific equations, quadratures, |
+| `df-hf-preconvergence-default-20261009` | **df-hf-preconvergence-default-20261009** — The original source patches are retained as XZ files. Before applying a patch, restore its original filename with `xz -dc NAME.patch.xz > NAME.patch`. |
+| `dft-shared-rys-streaming-20261108` | **Native DFT shared-Rys XY streaming qualification** — Run `PYTHONPATH=.:python python benchmarks/results/dft-shared-rys-streaming-20261108/replay.py`. Replay uses complete retained FP64 energy/force/settings/work r |
+| `dft-streaming-master-20261109` | **New-master native DFT streaming qualification** — This cohort qualifies the independent DFT optimization in PR #3051 against master `2bf3fd98da9c6cfba46ca83345e63e1d934e4780`, including its new derivative/AO |
+| `force-class-domains-20261010` | **Exact mixed-f force class-domain qualification** — This source-matched cold ethane CCSD(T) E+F campaign qualifies execution-domain partitioning, not a new integral equation, precision policy or universal speedup |
+| `hybrid-provider-crossover-20261013` | **Installed RTX 5090 hybrid-provider evidence, 2026-10-13** — This campaign records complete native 48-atom endpoints and independently accepted non-water coverage. Its conclusion for #2054 is that no qualified |
+| `hybrid-provider-crossover-2054` | **#2054 hybrid provider crossover pilot** — This directory owns a benchmark protocol, not a crossover conclusion. The source-matched runner is [`tools/benchmark_hybrid_provider_crossover.py`](../../../too |
+| `issue949-matched-768-20260923` | **Issue #949: matched 768-AO DF response qualification** — This directory contains a bounded protocol for the remaining complete energy-plus-force comparison. It is not a completed qualification receipt until |
+| `lambda-frontier-20261010` | **Owner-local Lambda invariant frontier: cold ethane E+F** — Measured baseline: merged master `7685c251ded6c986b3cb63336e3c1cd31c0cd739`. Candidate: that exact base plus `measured-source.patch.gz`, **dirty**, not an |
+| `occupied-xc-functionals-20261105` | **Cross-functional occupied-XC endpoint survey** — This survey asks whether the recovered generic initializer benefits functionals other than r2SCAN. **Yes for a qualified M06-2X population, but not universally: |
+| `readme-cbs-fast-20261020` | **Standard and Fast DF-CCSD(T)/CBS: QM7 C1–C7** — The homepage curves are fresh measurements of both policies with the same native binary and physical GPU within each pair. See [complete timings, |
+| `readme-defaults-20261020` | **README default-configuration endpoints (2026-10-20)** — Superseded by the [qualified README comparison](../readme-unified-20261021/README.md). This historical campaign retains its [original timings](timings.md); the  |
+| `readme-final-20261024` | **Default-grid README comparison (2026-10-25)** — [Direct figure](../../../assets/readme-direct-defaults.svg) · [DF figure](../../../assets/readme-df-defaults.svg) · [All timings](timings.md) · [Executed work]( |
+| `selective-eri-rhf-partial-20261011` | **Selective canonical ERI residency: scoped RHF E+F experiment** — The measured source is frozen master `637466c624c4c4c4dd4eb7c511a2c88675744325` plus `measured-endpoint-source.patch.xz`. It uses an experimental 14-bucket mask |
+| `wb97mv-hessian-bounded-scaling-20261016` | **Bounded larger-than-water WB97M-V Hessian observations** — Measured October 16, 2026 on one Slurm-assigned NVIDIA GeForce RTX 5090 (32 GiB class), CUDA 12.9, GPU4PySCF 1.8.1 / PySCF 2.14.0 / CuPy 13.6.0. |
+| `wb97mv-hessian-direction-reuse-20261016` | **Native WB97M-V Hessian direction/symmetry reuse** — Measured candidate: `5aa703721fdce6a220838676af615d574f0fed05` (clean compiled inputs). Native baseline: `f37f96a1c3fee0da04ea0cc2c490f04140d65ae6` (clean merge |
+| `wb97mv-hessian-dispatch-20261017` | **Bounded WB97M-V Hessian dispatch optimization** — The four paired cases and ethane controls use the same-node RTX 5090 for a linked C++ CUDA compiler-AD Hessian. The corrected DF/ECP qualification and |
+| `wb97mv-hessian-matched-cphf-20261016` | **Grid-aligned native WB97M-V Hessian comparison** — Measured source: `17c539db5aa05dce9e2396aef814732f68cdfcb6`. Slurm 3241 used an exclusive node2 allocation and one Slurm-visible NVIDIA RTX PRO 6000 Blackwell w |
+| `wb97mv-vv10-default-20261018` | **Production default: bounded frozen-VV10 inner relaxation** — This is the production-default follow-up to the [original experiment](../wb97mv-vv10-inner-20261018/README.md). Base revision: `e4aff7810b0462204831eb5168f19b6e |
