@@ -25,7 +25,7 @@ from generativeqc_compiler.common.storage import (
 from .program import Program
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Mapping
 
     from .ir import Index, Node
 
@@ -182,6 +182,7 @@ def plan_symbolic_arena(
     dimension_symbol: Callable[[Index], str],
     execution_nodes: Sequence[Node] | None = None,
     retained_nodes: Sequence[Node] = (),
+    absorbed_nodes: Collection[Node] = (),
     storage_dtype: str = "float64",
     cross_size_reuse: bool = False,
 ) -> SymbolicArenaPlan:
@@ -228,13 +229,44 @@ def plan_symbolic_arena(
         or any(node not in numbers for node in expected_nodes)
     ):
         raise ValueError("arena execution order must contain every live node once")
+    absorbed_set = frozenset(absorbed_nodes)
+    outputs_set = frozenset(program.outputs.values())
+    retained_set = frozenset(retained_nodes)
+    for node in absorbed_set:
+        if node not in numbers:
+            raise ValueError("absorbed arena node is not in execution order")
+        if node.op == "input" or node in outputs_set or node in retained_set:
+            raise ValueError(
+                "inputs, outputs, and retained nodes cannot be absorbed out of the arena"
+            )
+    absorbed_nums = frozenset(numbers[node] for node in absorbed_set)
+
+    # Expand effective reads for each materialized node transitively through any
+    # absorbed producers so external inputs stay live until the fused consumer
+    # finishes, while absorbed intermediates take zero arena slots.
+    expanded_reads: dict[int, tuple[int, ...]] = {}
+    for number, node in enumerate(nodes):
+        reads: list[int] = []
+        seen_reads: set[int] = set()
+        for source in node.inputs:
+            src_num = numbers[source]
+            if src_num in absorbed_nums:
+                for transitive in expanded_reads[src_num]:
+                    if transitive not in seen_reads:
+                        seen_reads.add(transitive)
+                        reads.append(transitive)
+            elif src_num not in seen_reads:
+                seen_reads.add(src_num)
+                reads.append(src_num)
+        expanded_reads[number] = tuple(reads)
+
     shapes: dict[int, tuple[str, ...]] = {}
     dimensions: dict[Index, str] = {}
     for number, node in enumerate(nodes):
         for source in node.inputs:
             if numbers[source] >= number:
                 raise ValueError("arena execution order must be dependency ordered")
-        if node.op == "input":
+        if node.op == "input" or number in absorbed_nums:
             continue
         if node.spec.dtype != storage_dtype:
             label = "FP64" if storage_dtype == "float64" else "FP32"
@@ -260,14 +292,20 @@ def plan_symbolic_arena(
     # never participate in the symbolic capacity or slot assignment.
     lifetimes = analyze_lifetimes(
         [
-            BufferValue(number, 8, "native", compiler_owned=node.op != "input")
+            BufferValue(
+                number,
+                8,
+                "native",
+                compiler_owned=(node.op != "input" and number not in absorbed_nums),
+            )
             for number, node in enumerate(nodes)
+            if number not in absorbed_nums
         ],
         [
             BufferOp(
                 number,
-                tuple(numbers[source] for source in node.inputs),
-                () if node.op == "input" else (number,),
+                () if number in absorbed_nums else expanded_reads[number],
+                () if (node.op == "input" or number in absorbed_nums) else (number,),
                 MemoryEffect.EXPLICIT,
             )
             for number, node in enumerate(nodes)
@@ -292,7 +330,7 @@ def plan_symbolic_arena(
     for number, node in enumerate(nodes):
         for slot in releases[number]:
             available[slots[slot]].append(slot)
-        if node.op == "input" or number in node_slots:
+        if node.op == "input" or number in absorbed_nums or number in node_slots:
             continue
         shape = shapes[number]
         if available[shape]:

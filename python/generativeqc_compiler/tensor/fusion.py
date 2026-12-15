@@ -1,0 +1,306 @@
+"""Universal elementwise fusion analysis for TensorIR programs.
+
+This module provides a backend-neutral, legality-checked fusion planner that
+identifies single-consumer elementwise producer/consumer chains in a TensorIR
+:class:`~generativeqc_compiler.tensor.program.Program`.  Both CPU and CUDA AOT
+emitters (such as :mod:`~generativeqc_compiler.tensor.runtime_aot`) consume the
+resulting :class:`ElementwiseFusionPlan` to:
+
+1. Compute entire elementwise subgraphs in registers / scalar temporaries
+   without writing or reading intermediate buffers.
+2. Eliminate arena slots for absorbed intermediate nodes via
+   :func:`~generativeqc_compiler.tensor.native_arena.plan_symbolic_arena`.
+3. Preserve exact SSA evaluation order (no algebraic reassociation) and
+   fail-closed domain checks for ``divide``, ``power``, ``sqrt``, ``log``, and
+   ``scaled_bilinear``.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+
+from generativeqc_compiler.common.provenance import canonical_hash
+
+from .program import Program
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Mapping, Sequence
+
+    from .ir import Node
+
+# Elementwise TensorIR primitives eligible for single-consumer fusion into a
+# same-shape consumer loop/kernel.  Constant nodes are only admitted as
+# absorbed producers when they are scalar or uniform (handled via
+# `_is_uniform_constant`), never identity matrices or general dense tables.
+FUSIBLE_ELEMENTWISE_OPS: frozenset[str] = frozenset(
+    (
+        "add",
+        "multiply",
+        "divide",
+        "power",
+        "sqrt",
+        "exp",
+        "log",
+        "scaled_bilinear",
+        "stop_gradient",
+    )
+)
+
+
+def _is_uniform_constant(node: Node) -> bool:
+    """Return True when ``node`` is a scalar or uniform floating constant."""
+    if node.op != "constant":
+        return False
+    values = node.attrs.get("values", ())
+    if not values:
+        return False
+    first = values[0]
+    return all(item == first for item in values)
+
+
+@dataclass(frozen=True)
+class FusedElementwiseGroup:
+    """One fused elementwise subgraph rooted at a materialized consumer node.
+
+    Attributes:
+        root: Materialized TensorIR output node of the fused kernel/loop.
+        members: Topologically ordered sequence of nodes computed inside this
+            fused group, ending with ``root``.
+        absorbed: Intermediate producer nodes absorbed into this group (all
+            ``members`` except ``root``).
+        external_inputs: Ordered unique materialized nodes read by the group.
+        depth: Maximum DAG depth from an external input/constant to ``root``.
+    """
+
+    root: Node
+    members: tuple[Node, ...]
+    absorbed: frozenset[Node]
+    external_inputs: tuple[Node, ...]
+    depth: int
+
+    @property
+    def launches_eliminated(self) -> int:
+        """Number of standalone loops/kernels eliminated by fusing this group."""
+        return len(self.absorbed)
+
+
+@dataclass(frozen=True)
+class ElementwiseFusionPlan:
+    """Immutable elementwise fusion plan over an ordered TensorIR node sequence.
+
+    Attributes:
+        program_identity: Logical hash of the source TensorIR program.
+        groups: Mapping from each fused root node to its
+            :class:`FusedElementwiseGroup`.
+        absorbed: Union of all absorbed intermediate nodes across all groups.
+        owner_of: Mapping from each absorbed node to its owning fused root.
+        identity: Deterministic canonical hash of the fusion decisions.
+    """
+
+    program_identity: str
+    groups: Mapping[Node, FusedElementwiseGroup]
+    absorbed: frozenset[Node]
+    owner_of: Mapping[Node, Node]
+    identity: str
+
+    @property
+    def fused_group_count(self) -> int:
+        return len(self.groups)
+
+    @property
+    def absorbed_count(self) -> int:
+        return len(self.absorbed)
+
+    def to_payload(self, nodes: Sequence[Node]) -> dict[str, Any]:
+        """Return compact deterministic diagnostics keyed by node position."""
+        positions = {node: idx for idx, node in enumerate(nodes)}
+        return {
+            "schema": "generativeqc.tensor.elementwise-fusion.v1",
+            "program_identity": self.program_identity,
+            "identity": self.identity,
+            "fused_groups": len(self.groups),
+            "absorbed_nodes": len(self.absorbed),
+            "groups": [
+                {
+                    "root": positions[group.root],
+                    "members": [positions[m] for m in group.members],
+                    "external_inputs": [
+                        positions[inp] for inp in group.external_inputs
+                    ],
+                    "depth": group.depth,
+                }
+                for group in sorted(
+                    self.groups.values(), key=lambda g: positions[g.root]
+                )
+            ],
+        }
+
+
+def plan_elementwise_fusion(
+    program: Program,
+    execution_nodes: Sequence[Node] | None = None,
+    *,
+    allowed_ops: Collection[str] = FUSIBLE_ELEMENTWISE_OPS,
+    max_depth: int = 8,
+    max_inputs: int = 12,
+    storage_dtype: str = "float64",
+) -> ElementwiseFusionPlan:
+    """Plan conservative single-consumer elementwise fusion for a TensorIR Program.
+
+    Fusion invariants (fail-closed):
+    - Only single-use (``uses[src] == 1``), non-output, non-input producers
+      with matching ``spec.dtype == storage_dtype`` and matching
+      ``spec.indices`` (or uniform/scalar ``constant``) are absorbed into a
+      fusible consumer.
+    - No algebraic reassociation occurs: every absorbed node is emitted in
+      exact dependency order as a local SSA temporary before its consumer.
+    - Register/parameter pressure is bounded by ``max_depth`` and
+      ``max_inputs`` (distinct external buffer pointers per fused kernel).
+    """
+    if not isinstance(program, Program):
+        raise TypeError("elementwise fusion requires a TensorIR Program")
+    if type(max_depth) is not int or max_depth < 1:
+        raise ValueError("max_depth must be a positive integer")
+    if type(max_inputs) is not int or max_inputs < 1:
+        raise ValueError("max_inputs must be a positive integer")
+    allowed = frozenset(allowed_ops)
+    nodes = tuple(program.live_nodes if execution_nodes is None else execution_nodes)
+    positions = {node: idx for idx, node in enumerate(nodes)}
+    outputs = frozenset(program.outputs.values())
+    uses: Counter[Node] = Counter(src for node in nodes for src in node.inputs)
+
+    def _is_fusible_root(node: Node) -> bool:
+        return (
+            node.op in allowed
+            and node.spec.dtype == storage_dtype
+            and not node.spec.symmetries
+        )
+
+    def _is_fusible_producer(src: Node, consumer: Node) -> bool:
+        if src in outputs or src.op == "input" or uses[src] != 1:
+            return False
+        if src.spec.dtype != consumer.spec.dtype:
+            return False
+        if src.spec.symmetries:
+            return False
+        if _is_uniform_constant(src):
+            return src.spec.indices == consumer.spec.indices or not src.spec.indices
+        if src.op not in allowed:
+            return False
+        return src.spec.indices == consumer.spec.indices
+
+    # Bottom-up (dependency-order) chain construction: track each node's
+    # candidate fused members, external inputs, and DAG depth so we respect
+    # max_depth and max_inputs without exponential backtracking.
+    node_members: dict[Node, tuple[Node, ...]] = {}
+    node_externals: dict[Node, tuple[Node, ...]] = {}
+    node_depth: dict[Node, int] = {}
+    absorbed_by_consumer: dict[Node, set[Node]] = {}
+
+    for node in nodes:
+        if not _is_fusible_root(node):
+            continue
+        candidate_absorbed: list[Node] = []
+        candidate_members: list[Node] = []
+        seen_members: set[Node] = set()
+        candidate_externals: list[Node] = []
+        seen_externals: set[Node] = set()
+        depth = 1
+
+        # Evaluate each input in declaration order; absorb greedily while
+        # respecting both max_depth and max_inputs bounds.
+        for src in node.inputs:
+            if _is_fusible_producer(src, node):
+                if _is_uniform_constant(src):
+                    # Uniform constants add zero external buffer pointers.
+                    sub_members = (src,)
+                    sub_externals: tuple[Node, ...] = ()
+                    sub_depth = 1
+                else:
+                    sub_members = node_members.get(src, (src,))
+                    sub_externals = node_externals.get(src, ())
+                    sub_depth = node_depth.get(src, 1)
+
+                merged_depth = max(depth, sub_depth + 1)
+                new_exts = [e for e in sub_externals if e not in seen_externals]
+                if (
+                    merged_depth <= max_depth
+                    and len(candidate_externals) + len(new_exts) <= max_inputs
+                ):
+                    depth = merged_depth
+                    for m in sub_members:
+                        if m not in seen_members:
+                            seen_members.add(m)
+                            candidate_members.append(m)
+                    for e in new_exts:
+                        seen_externals.add(e)
+                        candidate_externals.append(e)
+                    candidate_absorbed.append(src)
+                    continue
+            if src not in seen_externals:
+                seen_externals.add(src)
+                candidate_externals.append(src)
+
+        candidate_members.append(node)
+        node_members[node] = tuple(candidate_members)
+        node_externals[node] = tuple(candidate_externals)
+        node_depth[node] = depth
+        if candidate_absorbed:
+            absorbed_by_consumer[node] = set(candidate_absorbed)
+
+    # Identify all nodes absorbed into their unique consumer.  Only maximal
+    # (non-absorbed) consumers with >= 1 absorbed member become FusedElementwiseGroup roots.
+    directly_absorbed: set[Node] = set()
+    for children in absorbed_by_consumer.values():
+        directly_absorbed.update(children)
+
+    groups: dict[Node, FusedElementwiseGroup] = {}
+    all_absorbed: set[Node] = set()
+    owner_of: dict[Node, Node] = {}
+
+    for node in nodes:
+        if node in directly_absorbed:
+            continue
+        if node not in absorbed_by_consumer:
+            continue
+        members = node_members[node]
+        # Order members strictly by topological position in `nodes`.
+        ordered_members = tuple(sorted(members, key=lambda m: positions[m]))
+        absorbed = frozenset(m for m in ordered_members if m is not node)
+        externals = tuple(sorted(node_externals[node], key=lambda ext: positions[ext]))
+        group = FusedElementwiseGroup(
+            root=node,
+            members=ordered_members,
+            absorbed=absorbed,
+            external_inputs=externals,
+            depth=node_depth[node],
+        )
+        groups[node] = group
+        all_absorbed.update(absorbed)
+        for member in absorbed:
+            owner_of[member] = node
+
+    identity = canonical_hash(
+        {
+            "schema": "generativeqc.tensor.elementwise-fusion.v1",
+            "program_identity": program.logical_hash,
+            "groups": [
+                {
+                    "root": positions[group.root],
+                    "members": [positions[m] for m in group.members],
+                    "external_inputs": [positions[e] for e in group.external_inputs],
+                }
+                for group in sorted(groups.values(), key=lambda g: positions[g.root])
+            ],
+        }
+    )
+    return ElementwiseFusionPlan(
+        program_identity=program.logical_hash,
+        groups=MappingProxyType(groups),
+        absorbed=frozenset(all_absorbed),
+        owner_of=MappingProxyType(owner_of),
+        identity=identity,
+    )

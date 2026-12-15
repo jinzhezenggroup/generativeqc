@@ -20,6 +20,11 @@ from .lowering_provider import (
 )
 from .provenance import canonical_hash
 from .resources import checked_bytes
+from .schedule_cache import (
+    ScheduleCache,
+    ScheduleCacheEntry,
+    build_schedule_cache_key,
+)
 from .specialization import CompilationIdentity, TargetCapabilities
 
 
@@ -76,6 +81,7 @@ class LoweringBinding:
     compilation: CompilationIdentity
     expected_replays: int
     retained_incumbent: bool = False
+    cache_hit: bool = False
 
     @property
     def cache_identity(self) -> str:
@@ -137,6 +143,9 @@ def select_lowering_binding(
     *,
     expected_replays: int = 1,
     qualified_incumbent: str | None = None,
+    schedule_cache: ScheduleCache | None = None,
+    shape_bucket: str = "default",
+    record_on_miss: bool = True,
 ) -> LoweringBinding:
     """Rank complete prepare + replay costs, preserving a strict fallback.
 
@@ -244,6 +253,61 @@ def select_lowering_binding(
                 expected_replays,
                 retained_incumbent=True,
             )
+    if qualified_incumbent is None and schedule_cache is not None:
+        if not isinstance(schedule_cache, ScheduleCache):
+            raise TypeError("schedule_cache must be a ScheduleCache instance or None")
+        cache_key = build_schedule_cache_key(
+            request,
+            target,
+            compilation,
+            offered,
+            expected_replays=expected_replays,
+            shape_bucket=shape_bucket,
+        )
+        cached = schedule_cache.get(cache_key)
+        if cached is not None:
+            admitted_by_id = {candidate.identity: candidate for candidate in legal}
+            cached_selected = admitted_by_id.get(cached.selected_candidate_identity)
+            if (
+                cached_selected is not None
+                and cached_selected.execution is not None
+                and any(_strict(candidate) for candidate in legal)
+            ):
+                # Reconstruct fallbacks strictly from currently legal candidates,
+                # preserving cached priority order while never weakening strictness.
+                fallback_order = {
+                    ident: idx for idx, ident in enumerate(cached.fallback_identities)
+                }
+                fallbacks = tuple(
+                    sorted(
+                        (
+                            candidate
+                            for candidate in legal
+                            if candidate != cached_selected
+                            and candidate.execution is not None
+                            and (
+                                _strict(candidate)
+                                or candidate.execution.precision
+                                == cached_selected.execution.precision
+                            )
+                        ),
+                        key=lambda c: (
+                            fallback_order.get(c.identity, len(fallback_order)),
+                            c.identity,
+                        ),
+                    )
+                )
+                return LoweringBinding(
+                    cached_selected,
+                    fallbacks,
+                    offered,
+                    tuple(rejections),
+                    target,
+                    compilation,
+                    expected_replays,
+                    cache_hit=True,
+                )
+
     if not ranked:
         raise ValueError(
             "no admitted lowering candidate with complete cost evidence: "
@@ -264,7 +328,7 @@ def select_lowering_binding(
             or candidate.execution.precision == selected.execution.precision
         )
     )
-    return LoweringBinding(
+    binding = LoweringBinding(
         selected,
         fallbacks,
         offered,
@@ -273,3 +337,26 @@ def select_lowering_binding(
         compilation,
         expected_replays,
     )
+    if qualified_incumbent is None and schedule_cache is not None and record_on_miss:
+        cache_key = build_schedule_cache_key(
+            request,
+            target,
+            compilation,
+            offered,
+            expected_replays=expected_replays,
+            shape_bucket=shape_bucket,
+        )
+        schedule_cache.put(
+            cache_key,
+            ScheduleCacheEntry(
+                key_digest=cache_key.digest,
+                selected_candidate_identity=selected.identity,
+                fallback_identities=tuple(
+                    candidate.identity for candidate in fallbacks
+                ),
+                binding_cache_identity=binding.cache_identity,
+                expected_replays=expected_replays,
+                total_cost_ns=ranked[0][0],
+            ),
+        )
+    return binding
