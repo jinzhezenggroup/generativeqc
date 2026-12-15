@@ -22,6 +22,16 @@ no backend server or Python runtime.
   bundled native bases, offline Basis Set Exchange (BSE) presets for H–Ar
   (`6-31G`, `6-31G(d)`, `6-31G(d,p)`, `cc-pVDZ`, `cc-pVTZ`, `aug-cc-pVDZ`,
   `def2-TZVPP`), and custom BSE JSON 0.1 import (including scalar ECPs).
+- **Transparent accuracy presets & two-stage pre-optimization**: choose
+  **Low** (`GFN2-xTB`), **Medium** (`r²SCAN-3c` for H–Ar with automatic
+  `PBE-D3(BJ)/def2-SVP + RI-J` fallback for `Z > 18`), **High**
+  (`B3LYP-D3(BJ)/def2-TZVP + RI-JK`, with automatic `def2-TZVPD` / diffuse
+  guidance for anions), **XHigh** (`ωB97M-V/def2-TZVPP + RI-JK`), or
+  **Custom**. Presets visibly update the underlying method, basis, grid, RI/DF,
+  and optimization controls (never hiding them), emit non-blocking domain and
+  browser-size advisories, and enable optional two-stage **GFN2-xTB → DFT**
+  pre-optimization (with automatic fallback to direct Stage 2 if xTB is
+  unsupported for a system).
 - **Smart default RI/DF with lightweight auxiliary bases**: for SCF methods
   (DFT and HF) on non-minimal bases (`def2-SVP`, `def2-TZVP`, `cc-pVDZ`,
   `6-31G(d)`, etc.), the workbench automatically enables density fitting

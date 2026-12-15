@@ -18,6 +18,9 @@ export function makeJobLog(job, {result, duration, state, error}) {
     `Job: ${job.optimize ? "Cartesian optimization (analytic forces)" : job.withForces ? "Single point + analytic forces" : "Single point"}`,
     `Method: ${job.method.toUpperCase()}`, `Basis: ${job.basis || "method built-in"}`,
     `Charge: ${job.charge}   Spin multiplicity: ${job.multiplicity}   Atoms: ${job.numbers.length}`];
+  if (job.accuracyPreset && job.accuracyPreset !== "custom") {
+    lines.push(`Accuracy preset: ${job.accuracyPreset.toUpperCase()}`);
+  }
   if (job.startupTelemetry && !job.remoteBackend) {
     const st = job.startupTelemetry;
     const cacheText = st.moduleReused
@@ -44,6 +47,7 @@ export function makeJobLog(job, {result, duration, state, error}) {
     if (job.solverOptions.energyTolerance) parts.push(`energy tol: ${job.solverOptions.energyTolerance}`);
     if (job.solverOptions.densityTolerance) parts.push(`density tol: ${job.solverOptions.densityTolerance}`);
     if (job.solverOptions.maxOptSteps) parts.push(`max opt steps: ${job.solverOptions.maxOptSteps}`);
+    if (job.solverOptions.optForceTolerance) parts.push(`opt force tol: ${job.solverOptions.optForceTolerance}`);
     if (parts.length) lines.push(`Solver overrides: ${parts.join(", ")}`);
   }
   if (job.basisRepresentation) lines.push(`BSE data version: ${job.basisVersion}   AO representation: ${job.basisRepresentation}`);
@@ -76,7 +80,17 @@ export function makeJobLog(job, {result, duration, state, error}) {
     } else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
       "Harmonic vibrational thermochemistry withheld: central forces exceed the stationarity threshold.");
   }
-  const {ks, correlation, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch} = result.diagnostics;
+  const {ks, correlation, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch, xtbPreOpt} = result.diagnostics;
+  if (xtbPreOpt) {
+    if (xtbPreOpt.status === "completed") {
+      lines.push(
+        `Stage 1 GFN2-xTB pre-optimization: completed in ${xtbPreOpt.steps} steps ` +
+        `(max force ${sci(xtbPreOpt.maxForce)} Eh/Bohr, ${fixed(xtbPreOpt.seconds)} s)`,
+      );
+    } else {
+      lines.push(`Stage 1 GFN2-xTB pre-optimization: skipped (${xtbPreOpt.reason || "fallback to direct optimization"})`);
+    }
+  }
   if (integralScratch) {
     const mib = bytes => (bytes / 2**20).toFixed(1);
     lines.push(`Local integral scratch (MiB): wrote ${mib(integralScratch.writtenBytes)}, read ${mib(integralScratch.readBytes)}`);

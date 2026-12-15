@@ -130,7 +130,7 @@ assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "sto-3g", {cor
 assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "def2-tzvp", {correlation: true}), "def2-tzvp-rifit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "cc-pvdz", {correlation: true}), "cc-pvdz-rifit");
 
-// Job log reports RI/DF auxiliary basis and startup telemetry clearly.
+// Job log reports RI/DF auxiliary basis, accuracy preset, two-stage xTB pre-opt, and startup telemetry clearly.
 const sampleLog = makeJobLog({
   method: "pbe-rks",
   basis: "def2-svp",
@@ -138,16 +138,36 @@ const sampleLog = makeJobLog({
   multiplicity: 1,
   numbers: [1, 1],
   coordinates: [0, 0, 0, 0, 0, 0.74],
-  optimize: false,
+  optimize: true,
   withForces: false,
+  accuracyPreset: "medium",
   auxiliaryBasis: "def2-universal-jfit",
   scfDensityFitting: true,
   scfDensityFittingAvailable: true,
   wasmThreads: 4,
   startupTelemetry: {downloadMs: 12, compileMs: 140, instantiateMs: 35, cacheHit: true, cachedParts: 4, totalParts: 4, threaded: true, threadCount: 4, moduleReused: false},
-}, {duration: 0.2, state: "Converged"});
+}, {
+  duration: 0.2,
+  state: "Converged",
+  result: {
+    energy: -1.16,
+    iterations: 2,
+    residual: 1e-5,
+    optimized: true,
+    coordinates: [0, 0, 0, 0, 0, 0.74],
+    forces: null,
+    wasmSeconds: 0.15,
+    diagnostics: {
+      electronicIterations: 6,
+      geometryEvaluations: [[-1.15, 1e-2], [-1.16, 1e-5]],
+      xtbPreOpt: {status: "completed", steps: 5, maxForce: 4e-4, seconds: 0.02},
+    },
+  },
+});
+assert.match(sampleLog, /Accuracy preset: MEDIUM/);
 assert.match(sampleLog, /SCF density fitting auxiliary basis: def2-universal-jfit \(RI\/DF active\)/);
 assert.match(sampleLog, /WASM startup telemetry: download 12 ms, compile 140 ms, instantiate 35 ms, cache hit: yes \(4\/4 shards\)/);
+assert.match(sampleLog, /Stage 1 GFN2-xTB pre-optimization: completed in 5 steps/);
 
 // 7. Bilingual i18n parity check (zero missing keys and zero Chinese characters in English strings).
 const zhKeys = Object.keys(translations.zh).sort();

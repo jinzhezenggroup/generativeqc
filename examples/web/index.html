@@ -31,6 +31,19 @@
         <div class="label-row"><label for="xyz" data-i18n="xyzLabel">结构 · XYZ (Å)</label><label for="file" class="file-link" data-i18n="openFile">打开文件 ↗</label><input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles" hidden></div>
         <textarea id="xyz" rows="7" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标" data-i18n-placeholder="xyzPlaceholder"></textarea>
         <p class="input-detail" id="input-detail" aria-live="polite"></p>
+        <div class="accuracy-presets">
+          <div class="label-row"><span data-i18n="accuracyPresetLabel">精度档位</span></div>
+          <div id="accuracy-preset-bar" class="preset-bar" role="radiogroup" aria-label="精度档位" data-i18n-aria="accuracyPresetsAria">
+            <button type="button" role="radio" aria-checked="false" data-accuracy-preset="low" data-i18n="presetTierLow">极速</button>
+            <button type="button" role="radio" aria-checked="false" data-accuracy-preset="medium" data-i18n="presetTierMedium">标准</button>
+            <button type="button" role="radio" aria-checked="false" data-accuracy-preset="high" data-i18n="presetTierHigh">高精度</button>
+            <button type="button" role="radio" aria-checked="false" data-accuracy-preset="xhigh" data-i18n="presetTierXHigh">基准</button>
+            <button type="button" role="radio" aria-checked="true" data-accuracy-preset="custom" data-i18n="presetTierCustom">自定义</button>
+          </div>
+          <p id="accuracy-preset-summary" class="input-detail preset-summary" aria-live="polite" hidden></p>
+          <p id="accuracy-preset-note" class="input-detail preset-note" aria-live="polite" hidden></p>
+          <p id="accuracy-preset-warning" class="input-detail preset-warning" aria-live="polite" hidden></p>
+        </div>
         <div class="method-picker">
           <div class="label-row"><label for="method" data-i18n="methodLabel">方法</label><span id="method-filter-count" class="filter-count" aria-live="polite" hidden></span></div>
           <input id="method-filter" class="method-filter" type="search" spellcheck="false" placeholder="筛选方法，如 b3lyp / pbe0 / ccsd" data-i18n-placeholder="methodFilterPlaceholder" aria-label="筛选计算方法" data-i18n-aria="methodFilterAria" disabled>
@@ -73,6 +86,7 @@
             <label><span data-i18n="maxOptStepsLabel">优化最大步数</span> <input id="max-opt-steps" type="number" min="1" max="500" step="1" placeholder="60"></label>
             <label><span data-i18n="energyTolLabel">能量收敛阈值</span> <input id="energy-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-8)" data-i18n-placeholder="placeholderEnergyTol"></label>
             <label><span data-i18n="densityTolLabel">密度收敛阈值</span> <input id="density-tol" type="text" spellcheck="false" placeholder="默认 (如 1e-6)" data-i18n-placeholder="placeholderDensityTol"></label>
+            <label><span data-i18n="optForceTolLabel">优化力阈值 (Eₕ/Bohr)</span> <input id="opt-force-tol" type="text" spellcheck="false" placeholder="默认 (如 3e-4)" data-i18n-placeholder="placeholderOptForceTol"></label>
           </div>
           <div class="backend-config">
             <label class="field-inline"><span data-i18n="computeBackendLabel">计算后端</span>
@@ -93,6 +107,7 @@
           </div>
         </details>
         <label class="force-option"><input id="with-forces" type="checkbox"> <span data-i18n="withForcesLabel">额外计算解析力（单点）</span></label>
+        <label id="xtb-preopt-option" class="force-option xtb-preopt-option"><input id="use-xtb-preopt" type="checkbox"> <span data-i18n="xtbPreOptLabel">优化前先用 GFN2-xTB 快速预优化</span></label>
         <div class="frequency-options">
           <label><input id="with-vibrations" type="checkbox" disabled> <span data-i18n="withVibrationsLabel">振动分析</span></label>
           <label for="vibration-temperature" data-i18n="temperatureLabel">温度 (K)</label><input id="vibration-temperature" type="number" min="0" step="any" value="298.15" disabled>

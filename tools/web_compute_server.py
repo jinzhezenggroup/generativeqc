@@ -54,10 +54,14 @@ _CATALOG_METHODS: tuple[tuple[str, bool, str, bool], ...] = (
     # (selector, is_dft, fixed_basis, requires_corr_aux)
     ("pbe-rks", True, "", False),
     ("pbe-uks", True, "", False),
+    ("pbe-d3(bj)-rks", True, "", False),
+    ("pbe-d3(bj)-uks", True, "", False),
     ("pbe-d4(bj-eeq-atm)-rks", True, "", False),
     ("pbe-d4(bj-eeq-atm)-uks", True, "", False),
     ("b3lyp-rks", True, "", False),
     ("b3lyp-uks", True, "", False),
+    ("b3lyp-d3(bj)-rks", True, "", False),
+    ("b3lyp-d3(bj)-uks", True, "", False),
     ("pbe0-rks", True, "", False),
     ("pbe0-uks", True, "", False),
     ("r2scan-rks", True, "", False),
@@ -102,7 +106,9 @@ _CATALOG_BASES: tuple[str, ...] = (
     "6-31g*",
     "6-31g**",
     "def2-svp",
+    "def2-svpd",
     "def2-tzvp",
+    "def2-tzvpd",
     "def2-tzvpp",
     "cc-pvdz",
     "cc-pvtz",
@@ -566,7 +572,16 @@ class ComputeEngine:
         numbers, coords_ang, charge, multiplicity = self._validate_geometry(payload)
         x = (coords_ang * BOHR_PER_ANGSTROM).ravel().copy()
         n_dim = x.size
-        force_tol = 3.0e-4
+        solver = payload.get("solverOptions") or {}
+        raw_force_tol = (
+            solver.get("optForceTolerance") if isinstance(solver, dict) else None
+        )
+        if raw_force_tol is not None:
+            force_tol = float(raw_force_tol)
+            if not math.isfinite(force_tol) or not 1e-6 <= force_tol < 1.0:
+                raise RequestError("optForceTolerance must be in [1e-6, 1).")
+        else:
+            force_tol = 3.0e-4
         max_step_bohr = 0.3
 
         started = time.perf_counter()
