@@ -232,6 +232,7 @@ export const translations = {
     citationCopied: "已复制引用文本到剪贴板。",
     bibtexCopied: "已复制 BibTeX 到剪贴板。",
     bibtexDownloaded: "已下载 generativeqc.bib。",
+    citationCopyFailed: "剪贴板不可用，请手动复制上方引用文本或下载 .bib 文件。",
     citationEcosystem: "开源协议：GPL-3.0-or-later · 内置扩展基组来自 Basis Set Exchange (Pritchard et al., JCIM 2019)，DFT 泛函支持包含 LibXC (Lehtola et al., SoftwareX 2018)，2D/3D 分子构象工具基于 OpenChemLib 与 xTBloom，矩阵运算基于 Eigen。",
     langButton: "EN",
     // Dynamic UI strings
@@ -599,6 +600,7 @@ export const translations = {
     citationCopied: "Citation text copied to clipboard.",
     bibtexCopied: "BibTeX copied to clipboard.",
     bibtexDownloaded: "Downloaded generativeqc.bib.",
+    citationCopyFailed: "Clipboard unavailable; copy the displayed text above or download the .bib file.",
     citationEcosystem: "License: GPL-3.0-or-later · Bundled basis sets from Basis Set Exchange (Pritchard et al., JCIM 2019), DFT functionals include LibXC (Lehtola et al., SoftwareX 2018), 2D/3D structure tools powered by OpenChemLib & xTBloom, and linear algebra via Eigen.",
     langButton: "中文",
     // Dynamic UI strings

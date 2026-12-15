@@ -41,13 +41,24 @@ export const ECOSYSTEM_CITATIONS = Object.freeze({
 /** Return true when the job selected an explicit LibXC functional identifier. */
 export function usesLibxcMethod(method) {
   const name = String(method || "").toLowerCase();
-  return name.startsWith("xc_") || name.includes(":xc_") || name.includes("+xc_");
+  return (
+    name.startsWith("libxc:") ||
+    name.startsWith("libxc-uks:") ||
+    name.startsWith("xc_") ||
+    name.includes(":xc_") ||
+    name.includes("+xc_")
+  );
+}
+
+/** Return true when the job uses Basis Set Exchange orbital or auxiliary data. */
+export function usesBseBasis(job) {
+  return Boolean(job?.basisRepresentation || job?.auxiliaryBasis);
 }
 
 /** Build structured citation metadata for JSON result exports. */
 export function buildCitationMetadata(job = null) {
   const related = [];
-  if (job?.basisRepresentation) {
+  if (usesBseBasis(job)) {
     related.push({component: "Basis Set Exchange", reference: ECOSYSTEM_CITATIONS.bse});
   }
   if (usesLibxcMethod(job?.method)) {
@@ -73,7 +84,7 @@ export function buildCitationLogLines(job = null) {
     "If you use GenerativeQC in your research, please cite:",
     `  ${PRIMARY_CITATION_TEXT}`,
   ];
-  if (job?.basisRepresentation) {
+  if (usesBseBasis(job)) {
     lines.push("Basis Set Exchange data used in this job:", `  ${ECOSYSTEM_CITATIONS.bse}`);
   }
   if (usesLibxcMethod(job?.method)) {

@@ -7,6 +7,7 @@ import {
   PRIMARY_CITATION_TEXT,
   buildCitationLogLines,
   buildCitationMetadata,
+  usesBseBasis,
   usesLibxcMethod,
 } from "./citation.mjs";
 import {makeJobLog} from "./job-log.mjs";
@@ -26,14 +27,24 @@ assert.match(PRIMARY_CITATION_TEXT, /2611\.24744/);
 assert.equal(usesLibxcMethod("pbe"), false);
 assert.equal(usesLibxcMethod("xc_gga_x_pbe+xc_gga_c_pbe"), true);
 assert.equal(usesLibxcMethod("rks:xc_hyb_gga_xc_b3lyp"), true);
+assert.equal(usesLibxcMethod("libxc:gga_x_pbe+gga_c_pbe"), true);
+assert.equal(usesLibxcMethod("libxc-uks:hyb_gga_xc_b3lyp"), true);
+
+assert.equal(usesBseBasis({method: "pbe"}), false);
+assert.equal(usesBseBasis({method: "pbe", basisRepresentation: "spherical"}), true);
+assert.equal(usesBseBasis({method: "pbe", auxiliaryBasis: "def2-svp-rifit"}), true);
 
 const baseMeta = buildCitationMetadata({method: "pbe"});
 assert.equal(baseMeta.arxiv, "2611.24744");
 assert.equal(baseMeta.bibtex, PRIMARY_BIBTEX);
 assert.equal(baseMeta.related, undefined);
 
+const auxOnlyMeta = buildCitationMetadata({method: "ccsd_t", auxiliaryBasis: "def2-svp-rifit"});
+assert.equal(auxOnlyMeta.related.length, 1);
+assert.equal(auxOnlyMeta.related[0].component, "Basis Set Exchange");
+
 const fullMeta = buildCitationMetadata({
-  method: "xc_gga_x_pbe+xc_gga_c_pbe",
+  method: "libxc-uks:hyb_gga_xc_b3lyp",
   basisRepresentation: "spherical",
 });
 assert.equal(fullMeta.related.length, 2);
@@ -75,6 +86,7 @@ const citationKeys = [
   "citationCopied",
   "bibtexCopied",
   "bibtexDownloaded",
+  "citationCopyFailed",
   "citationEcosystem",
 ];
 for (const key of citationKeys) {

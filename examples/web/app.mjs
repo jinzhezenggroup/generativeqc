@@ -947,11 +947,9 @@ function showResult() {
   draw();
 }
 
-let lastCompletedJob = null;
 let lastCitationFeedbackKey = null;
 
 function recordLog(job, started, state, result, error) {
-  lastCompletedJob = job;
   logText = makeJobLog(job, {result, duration: (performance.now() - started) / 1000, state, error});
   byId("job-log").textContent = logText;
   byId("log-results").hidden = false;
@@ -1474,6 +1472,7 @@ function finalizeJobSuccess(job, started, jobId, payload) {
     multiplicity: job.multiplicity,
     remoteBackend: Boolean(job.remoteBackend),
     serverDevice: payload.serverDevice ?? job.serverDevice ?? null,
+    citation: buildCitationMetadata(job),
   };
   const gap = homoLumoGapEv(result.orbitals);
   runHistory.unshift({
@@ -2238,7 +2237,7 @@ function resultJsonPayload() {
   return JSON.stringify({
     ...result,
     units: {coordinates: "angstrom", energy: "hartree", forces: "hartree/bohr"},
-    citation: buildCitationMetadata(lastCompletedJob),
+    citation: result?.citation ?? buildCitationMetadata(result),
   }, null, 2);
 }
 function showCitationFeedback(key, isError = false) {
@@ -2260,7 +2259,7 @@ byId("copy-citation").addEventListener("click", async () => {
     await navigator.clipboard.writeText(PRIMARY_CITATION_TEXT);
     showCitationFeedback("citationCopied");
   } catch {
-    showCitationFeedback("copyFailed", true);
+    showCitationFeedback("citationCopyFailed", true);
   }
 });
 byId("copy-bibtex").addEventListener("click", async () => {
@@ -2268,7 +2267,7 @@ byId("copy-bibtex").addEventListener("click", async () => {
     await navigator.clipboard.writeText(PRIMARY_BIBTEX);
     showCitationFeedback("bibtexCopied");
   } catch {
-    showCitationFeedback("copyFailed", true);
+    showCitationFeedback("citationCopyFailed", true);
   }
 });
 byId("download-bibtex").addEventListener("click", () => {
