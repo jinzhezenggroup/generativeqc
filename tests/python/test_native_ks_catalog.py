@@ -677,7 +677,11 @@ def test_entire_catalog_against_independent_compiler_programs(
             ), row.name
             # The prefix-only API must not publish a truncated electronic
             # program for a corrected method. Named preparation owns those.
-            electronic_only = eligible and not row.dispersion[0]
+            electronic_only = (
+                eligible
+                and not row.dispersion[0]
+                and not (row.pt2_correlation[0] > 0.0 or row.pt2_correlation[1] > 0.0)
+            )
             assert selected.value == int(electronic_only), (row.name, backend)
             if not electronic_only:
                 assert bytes(output) == before

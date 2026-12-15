@@ -53,6 +53,7 @@
 #include "methods/ks_frontier_stability.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
+#include "posthf/ks_pt2.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/precision_facade_policy.hpp"
 #include "runtime/resource_ledger.hpp"
@@ -1127,6 +1128,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
    * have a derivative owner. CUDA additionally requires an authenticated linked
    * binding and checked capacity. Unsupported inventories remain fail-closed. */
   [[nodiscard]] bool supports_native_gga_force() const noexcept {
+    if (execution_plan_.pt2_correlation.active()) return false;
     if (execution_plan_.cosx_v1) return true;
     if (has_energy_only_df_capacity_promise()) return false;
     if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
@@ -1144,14 +1146,13 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
     const bool composite = execution_plan_.range_exchange || execution_plan_.nonlocal_correlation;
     const bool host_range = dft::generated::host_range_point(execution_plan_.functional) != nullptr;
-    // The Direct FP64 owner already composes semilocal PBE and the prepared
-    // nonlocal gradient; retiring the Python route must not hide that capability.
-    const bool direct_pbe_nonlocal =
-        execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
-        execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange &&
-        !execution_plan_.automatic_program &&
-        options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
-        options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
+    // Both Direct and DF FP64 owners compose semilocal PBE with the prepared
+    // nonlocal gradient; allow both just like canonical r2SCAN+rVV10.
+    const bool cpu_pbe_nonlocal = execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
+                                  execution_plan_.nonlocal_correlation &&
+                                  !execution_plan_.range_exchange &&
+                                  !execution_plan_.automatic_program &&
+                                  options_.precision_mode == GENERATIVEQC_PRECISION_FP64;
     const bool cpu_r2scan_rvv10 =
         execution_plan_.semilocal_family == dft::SemilocalFamily::R2scan &&
         execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange &&
@@ -1164,7 +1165,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if ((execution_plan_.range_exchange &&
          (!scf::native_range_force_available || !range_strategy_)) ||
         (execution_plan_.nonlocal_correlation && !nonlocal_) ||
-        (composite && !host_range && !direct_pbe_nonlocal && !cpu_r2scan_rvv10 &&
+        (composite && !host_range && !cpu_pbe_nonlocal && !cpu_r2scan_rvv10 &&
          !(execution_plan_.semilocal_family == dft::SemilocalFamily::Wb97mv &&
            execution_plan_.range_exchange && execution_plan_.nonlocal_correlation)))
       return false;
@@ -1387,8 +1388,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
   dft::CudaKsPlan* cuda_plan() noexcept { return cuda_.get(); }
 #endif
 
-  generativeqc_status final_state_token(dft::CudaKsFinalStateToken& token,
-                                        std::string& detail) const override {
+  generativeqc_status internal_final_state_token(dft::CudaKsFinalStateToken& token,
+                                                 std::string& detail) const {
     runtime::DeviceCapacityScope capacity_scope(capacity_);
 #if GENERATIVEQC_HAS_CUDA
     if (cuda_) return cuda_->final_state_token(token, detail);
@@ -1403,17 +1404,27 @@ class KsPreparedState final : public KsSingleOwnerPort {
     return GENERATIVEQC_STATUS_SUCCESS;
   }
 
-  generativeqc_status read_final_state(const dft::CudaKsFinalStateToken& expected,
-                                       bool compute_weighted_density,
-                                       dft::VerifiedKsFinalState& state,
-                                       std::string& detail) override {
+  generativeqc_status final_state_token(dft::CudaKsFinalStateToken& token,
+                                        std::string& detail) const override {
+    if (backend_ != GENERATIVEQC_BACKEND_CUDA && !execution_plan_.allow_public_ks_export) {
+      token = {};
+      detail = "CPU KS owner has no exported current final state";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    return internal_final_state_token(token, detail);
+  }
+
+  generativeqc_status read_final_state_internal(const dft::CudaKsFinalStateToken& expected,
+                                                bool compute_weighted_density,
+                                                dft::VerifiedKsFinalState& state,
+                                                std::string& detail) {
     runtime::DeviceCapacityScope capacity_scope(capacity_);
 #if GENERATIVEQC_HAS_CUDA
     if (cuda_) return cuda_->read_final_state(expected, compute_weighted_density, state, detail);
 #endif
     state = {};
     dft::CudaKsFinalStateToken current;
-    const auto status = final_state_token(current, detail);
+    const auto status = internal_final_state_token(current, detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     if (expected != current) {
       detail = "CPU KS final-state token is stale";
@@ -1451,6 +1462,18 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
     }
     return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+  generativeqc_status read_final_state(const dft::CudaKsFinalStateToken& expected,
+                                       bool compute_weighted_density,
+                                       dft::VerifiedKsFinalState& state,
+                                       std::string& detail) override {
+    if (backend_ != GENERATIVEQC_BACKEND_CUDA && !execution_plan_.allow_public_ks_export) {
+      state = {};
+      detail = "CPU KS owner has no exported current final state";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    return read_final_state_internal(expected, compute_weighted_density, state, detail);
   }
 
   generativeqc_status resident_orbital_frame(const dft::CudaKsFinalStateToken& expected,
@@ -1787,6 +1810,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
          options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO) &&
         execution_plan_.nonlocal_correlation && !execution_plan_.range_exchange && nonlocal_ &&
         (dft::generated::host_range_point(execution_plan_.functional) ||
+         (execution_plan_.semilocal_family == dft::SemilocalFamily::Pbe &&
+          !execution_plan_.automatic_program &&
+          options_.precision_mode == GENERATIVEQC_PRECISION_FP64) ||
          dft::r2scan_rvv10_electronic_model_matches(
              execution_plan_.semilocal_family, nonlocal_->parameters(),
              options_.semilocal_exchange_scale, options_.semilocal_correlation_scale,
@@ -3362,10 +3388,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
         gradient[coordinate] += integrals[source * ncoord + coordinate];
     if (nonlocal_) {
       // Honor the caller's or method's configured nonlocal budget directly
-      // rather than silently clamping it down to cpu_stationary_force_source_bytes.
+      // rather than silently clamping it down to cpu_stationary_force_source_bytes,
+      // and use the exact nonlocal density domain recorded in the SCF final state.
       const auto response = dft::nlc::stationary_vv10_derivative(
           basis_, options_.nonlocal_grid ? *options_.nonlocal_grid : grid_, frame.density,
-          *nonlocal_, options_.xc_tile_points, dft::nlc::Vv10DensityDomain::MolecularV1,
+          *nonlocal_, options_.xc_tile_points, frame.identity.model.nonlocal_density_domain,
           static_cast<std::size_t>(execution_plan_.nonlocal_maximum_bytes));
       for (std::size_t c = 0; c < ncoord; ++c) gradient[c] += response[c];
     }
@@ -3383,6 +3410,38 @@ class KsPreparedState final : public KsSingleOwnerPort {
                           "nonfinite complete native DFT nuclear gradient");
       result.forces[coordinate] = -gradient[coordinate];
     }
+  }
+
+  void apply_pt2_correlation(Result& result) {
+    if (!result.convergence.converged || !execution_plan_.pt2_correlation.active()) return;
+    dft::CudaKsFinalStateToken token;
+    std::string detail;
+    auto status = internal_final_state_token(token, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) {
+      throw MethodError(
+          status, detail.empty() ? "double-hybrid PT2 final-state token unavailable" : detail);
+    }
+    dft::VerifiedKsFinalState state;
+    status = read_final_state_internal(token, false, state, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) {
+      throw MethodError(status,
+                        detail.empty() ? "double-hybrid PT2 canonical state unavailable" : detail);
+    }
+    posthf::KsPt2SpinEnergies pt2{};
+    try {
+      pt2 = posthf::evaluate_ks_pt2_spin_energies(system_, state, fock_.one_electron().overlap, 0,
+                                                  1.0e-10, execution_plan_.pt2_budget_bytes);
+    } catch (const std::length_error& error) {
+      throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY, error.what());
+    }
+    const double correlation_energy =
+        execution_plan_.pt2_correlation.opposite_spin * pt2.opposite_spin +
+        execution_plan_.pt2_correlation.same_spin * pt2.same_spin;
+    if (!std::isfinite(correlation_energy) || !std::isfinite(result.energy + correlation_energy)) {
+      throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                        "double-hybrid PT2 correlation energy is nonfinite");
+    }
+    result.energy += correlation_energy;
   }
 
   void apply_dispersion(Result& result) {
@@ -4508,6 +4567,7 @@ class KsPreparedBatch final : public PreparedBatch,
     if (item_wants_forces && result.calculation.convergence.converged)
       items_[i].plan->add_prepared_native_forces(result.calculation);
     items_[i].plan->apply_dispersion(result.calculation);
+    items_[i].plan->apply_pt2_correlation(result.calculation);
     const auto& calculation = result.calculation;
     result.status = calculation.convergence.converged ? GENERATIVEQC_STATUS_SUCCESS
                                                       : GENERATIVEQC_STATUS_NOT_CONVERGED;
@@ -5423,7 +5483,8 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     const named_ks::Dispersion* dispersion = nullptr, std::uint64_t dispersion_bytes = 0,
     std::uint64_t cpu_packed_eri_bytes = 0, const scf::RksColdFockDamping* cold_damping = nullptr,
     std::uint64_t cpu_shell_eri_cache_bytes = 0,
-    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {}) {
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {},
+    const named_ks::Pt2Correlation* pt2 = nullptr) {
   constexpr generativeqc_batch_flags supported_flags =
       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS | GENERATIVEQC_BATCH_DISABLE_KS_EXPORT;
   if ((flags & ~supported_flags) != 0)
@@ -5484,7 +5545,30 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   if (disable_export && context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "disabling KS export requires a CPU KS owner");
+  execution_plan.allow_public_ks_export = !disable_export;
   options.certify_ks_export = !disable_export;
+  if (pt2 && pt2->active()) {
+    if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "native double-hybrid PT2 correlation currently requires CPU");
+    if (options.precision_mode != GENERATIVEQC_PRECISION_FP64)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "native double-hybrid PT2 correlation requires strict FP64");
+    if (pt2->frozen_core || !std::isfinite(pt2->opposite_spin) || !std::isfinite(pt2->same_spin) ||
+        pt2->opposite_spin < 0.0 || pt2->same_spin < 0.0)
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "invalid native double-hybrid PT2 correlation specification");
+    // Post-SCF PT2 correlation reads canonical KS orbitals internally while
+    // `allow_public_ks_export` preserves the caller's snapshot export opt-out.
+    options.retain_ks_state = true;
+    options.certify_ks_export = true;
+    constexpr std::size_t kDefaultPt2MemoryBudgetBytes = 256ULL << 20;
+    execution_plan.pt2_budget_bytes =
+        descriptor.correlation_memory_budget_bytes
+            ? static_cast<std::size_t>(descriptor.correlation_memory_budget_bytes)
+            : kDefaultPt2MemoryBudgetBytes;
+    execution_plan.pt2_correlation = *pt2;
+  }
   if (dispersion) {
     if (!dispersion_bytes || execution_plan.d4_correction || dispersion->kind < 1 ||
         dispersion->kind > 4)
@@ -5817,11 +5901,12 @@ std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
     const Capabilities& capabilities, core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis,
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
-    std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes) {
-  auto owner =
-      prepare_ks_batch(capabilities, context, {system}, descriptor,
-                       GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,
-                       maximum_bytes, cpu_packed_eri_bytes, nullptr, cpu_shell_eri_cache_bytes);
+    std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes,
+    const named_ks::Pt2Correlation* pt2) {
+  auto owner = prepare_ks_batch(capabilities, context, {system}, descriptor,
+                                GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,
+                                maximum_bytes, cpu_packed_eri_bytes, nullptr,
+                                cpu_shell_eri_cache_bytes, {}, pt2);
   return std::make_unique<KsPreparedCalculation>(capabilities, system.atoms.size(),
                                                  context.requested_backend, context.device_id,
                                                  std::move(owner));
@@ -5834,10 +5919,11 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
     std::uint64_t cpu_packed_eri_bytes, const scf::RksColdFockDamping* cold_damping,
     std::uint64_t cpu_shell_eri_cache_bytes,
-    std::shared_ptr<const dft::SemilocalPointProgram> user_point) {
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point,
+    const named_ks::Pt2Correlation* pt2) {
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,
-                          cold_damping, cpu_shell_eri_cache_bytes, std::move(user_point));
+                          cold_damping, cpu_shell_eri_cache_bytes, std::move(user_point), pt2);
 }
 
 }  // namespace generativeqc::methods::detail

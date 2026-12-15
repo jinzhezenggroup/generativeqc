@@ -17,6 +17,7 @@ from generativeqc_compiler.common.provenance import canonical_hash
 from .dispersion import DispersionCorrectionPrimitive
 from .gcp import GeometricCounterpoisePrimitive
 from .nonlocal_correlation import NonlocalCorrelationPrimitive
+from .pt2 import PT2CorrelationPrimitive
 from .spec import (
     FULL_RANGE,
     LONG_RANGE,
@@ -58,8 +59,21 @@ class KsExecutionPlan:
     semilocal: SemilocalXCPrimitive | UserExpressionXCPrimitive
     exchange: tuple[KsExchangeContribution, ...]
     nonlocal_correlation: NonlocalCorrelationPrimitive | None
-    post_scf: tuple[DispersionCorrectionPrimitive | GeometricCounterpoisePrimitive, ...]
+    post_scf: tuple[
+        DispersionCorrectionPrimitive
+        | GeometricCounterpoisePrimitive
+        | PT2CorrelationPrimitive,
+        ...,
+    ]
     version: str = KS_EXECUTION_PLAN_VERSION
+
+    @property
+    def pt2_correlation(self) -> PT2CorrelationPrimitive | None:
+        """Return the optional post-SCF PT2 correlation primitive."""
+        for primitive in self.post_scf:
+            if isinstance(primitive, PT2CorrelationPrimitive):
+                return primitive
+        return None
 
     @property
     def required_lowerers(self) -> tuple[str, ...]:
@@ -170,9 +184,18 @@ def compile_ks_execution_plan(method: MethodIR) -> KsExecutionPlan:
         p
         for p in method.primitives
         if isinstance(
-            p, (DispersionCorrectionPrimitive, GeometricCounterpoisePrimitive)
+            p,
+            (
+                DispersionCorrectionPrimitive,
+                GeometricCounterpoisePrimitive,
+                PT2CorrelationPrimitive,
+            ),
         )
     )
+    if sum(1 for p in post_scf if isinstance(p, PT2CorrelationPrimitive)) > 1:
+        raise UnsupportedMethod(
+            "KS execution accepts at most one post-SCF PT2 correlation primitive"
+        )
     consumed = (
         len(semilocal)
         + len(exchange_primitives)

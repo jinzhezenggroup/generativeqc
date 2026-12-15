@@ -521,6 +521,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/cc/rccsdt_force.cpp
       src/cc/uccsd_solver.cpp
       src/cc/uccsd_force.cpp
+      src/posthf/ks_pt2.cpp
       src/posthf/mp2_derivative_common.cpp
       src/posthf/mp2_derivative_cpu.cpp
       src/posthf/mp2_energy.cpp

@@ -791,8 +791,16 @@ class Calculator(
                     carrier = named_model.facade_carrier if named_model else None
                     if carrier is None:
                         carrier = _named_dft_carrier_for_ir(discovered_ir)
+                    from generativeqc_compiler.method.pt2 import (
+                        PT2CorrelationPrimitive,
+                    )
+
                     role = named_model.correction_role if named_model else None
-                    if role is CorrectionRole.DETACHED:
+                    has_pt2 = any(
+                        isinstance(node, PT2CorrelationPrimitive)
+                        for node in discovered_ir.primitives
+                    )
+                    if role is CorrectionRole.DETACHED or has_pt2:
                         electronic_graph = _dispersion_electronic_projection(
                             discovered_ir
                         )

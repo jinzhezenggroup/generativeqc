@@ -30,7 +30,8 @@ namespace generativeqc::methods {
 
 namespace named_ks {
 struct Dispersion;
-}
+struct Pt2Correlation;
+}  // namespace named_ks
 
 /** Registry metadata used by the public capability query and method factory. */
 struct Capabilities {
@@ -328,7 +329,8 @@ std::unique_ptr<PreparedCalculation> prepare_calculation(
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis = nullptr,
     const named_ks::Dispersion* dispersion = nullptr, std::uint64_t dispersion_bytes = 0,
     std::uint64_t cpu_packed_eri_bytes = 0, std::uint64_t cpu_shell_eri_cache_bytes = 0,
-    const core::System* correlation_auxiliary_basis = nullptr);
+    const core::System* correlation_auxiliary_basis = nullptr,
+    const named_ks::Pt2Correlation* pt2 = nullptr);
 
 std::unique_ptr<PreparedBatch> prepare_batch(
     core::ContextState& context, std::vector<core::System> systems,
@@ -337,7 +339,8 @@ std::unique_ptr<PreparedBatch> prepare_batch(
     std::uint64_t dispersion_bytes = 0, std::uint64_t cpu_packed_eri_bytes = 0,
     const scf::RksColdFockDamping* cold_damping = nullptr,
     std::uint64_t cpu_shell_eri_cache_bytes = 0,
-    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {},
+    const named_ks::Pt2Correlation* pt2 = nullptr);
 
 }  // namespace generativeqc::methods
 

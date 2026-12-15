@@ -7,9 +7,12 @@ from fractions import Fraction
 import numpy as np
 import pytest
 from generativeqc import (
+    Atom,
+    Calculator,
     DoubleHybridResult,
     available_double_hybrids,
     evaluate_double_hybrid,
+    method_capabilities,
 )
 from generativeqc.dispersion import evaluate_d3_correction, evaluate_d4_correction
 from generativeqc_compiler.method import (
@@ -18,7 +21,6 @@ from generativeqc_compiler.method import (
     MethodSpec,
     PT2CorrelationPrimitive,
     PT2CorrelationSpec,
-    UnsupportedMethod,
     compile_ks_execution_plan,
     d3_bj_spec_for_method,
     resolve_method,
@@ -80,9 +82,9 @@ def test_double_hybrid_and_d3_composite_catalog_entries() -> None:
         ir = resolve_method(name)
         assert "pt2-correlation" in ir.requirements["operators"]
         assert "geometry-d4-bj-eeq" in ir.requirements["operators"]
-        # Pure self-consistent KS planner must still fail closed on PT2 methods.
-        with pytest.raises(UnsupportedMethod):
-            compile_ks_execution_plan(ir)
+        plan = compile_ks_execution_plan(ir)
+        assert plan.pt2_correlation is not None
+        assert any(isinstance(p, PT2CorrelationPrimitive) for p in plan.post_scf)
 
     # New D3(BJ) composites resolve cleanly as pure KS + D3(BJ).
     for name in (
@@ -320,3 +322,61 @@ def test_double_hybrid_dispersion_composites_add_exact_native_d3_and_d4() -> Non
     assert all_frozen.pt2_same_spin_energy == 0.0
     with pytest.raises(RuntimeError, match="frozen_core|occupied|invalid"):
         evaluate_double_hybrid(H2O_BOHR, fc_spec, basis="sto-3g", frozen_core=6)
+
+
+@pytest.mark.parametrize(
+    ("selector", "dh_name", "atoms", "multiplicity"),
+    [
+        ("b2plyp-rks", "B2PLYP", H2O_BOHR, 1),
+        ("b2plyp-d3(bj)-rks", "B2PLYP-D3(BJ)", H2O_BOHR, 1),
+        ("b2plyp-d4(bj-eeq-atm)-rks", "B2PLYP-D4(BJ-EEQ-ATM)", H2O_BOHR, 1),
+        ("b2gpplyp-rks", "B2GPPLYP", H2O_BOHR, 1),
+        ("pbe0-dh-rks", "PBE0-DH", H2O_BOHR, 1),
+        ("dsdblyp-rks", "DSDBLYP", H2O_BOHR, 1),
+        ("dsdpbep86-rks", "DSDPBEP86", H2O_BOHR, 1),
+        ("r2scan0-dh-rks", "R2SCAN0-DH", H2O_BOHR, 1),
+        ("dsdpbep86-uks", "DSDPBEP86", NH2_BOHR, 2),
+        ("b2plyp-d3(bj)-uks", "B2PLYP-D3(BJ)", NH2_BOHR, 2),
+    ],
+)
+def test_native_calculator_double_hybrids_match_reference(
+    selector: str,
+    dh_name: str,
+    atoms: list[tuple[str, tuple[float, float, float]]],
+    multiplicity: int,
+) -> None:
+    """Native Calculator / named-KS C++ path matches evaluate_double_hybrid and stays energy-only."""
+    calc = Calculator(
+        method=selector,
+        basis="sto-3g",
+        device="cpu",
+        energy_tolerance=1e-11,
+        density_tolerance=1e-8,
+    )
+    atom_list = [Atom(symbol, position) for symbol, position in atoms]
+    res = calc.singlepoint(
+        atom_list,
+        charge=0,
+        multiplicity=multiplicity,
+        properties=("energy",),
+    )
+    ref = evaluate_double_hybrid(
+        atoms,
+        dh_name,
+        basis="sto-3g",
+        charge=0,
+        multiplicity=multiplicity,
+        energy_tolerance=1e-11,
+        density_tolerance=1e-8,
+    )
+    assert res.converged
+    assert abs(res.energy - ref.energy) < 1e-11
+    caps = method_capabilities(selector)
+    assert caps.available
+    with pytest.raises((ValueError, NotImplementedError, RuntimeError), match="forces"):
+        calc.singlepoint(
+            atom_list,
+            charge=0,
+            multiplicity=multiplicity,
+            properties=("energy", "forces"),
+        )

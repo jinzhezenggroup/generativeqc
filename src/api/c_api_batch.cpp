@@ -469,7 +469,9 @@ static generativeqc_status prepare_batch(
                                      context->state.executed_backend == GENERATIVEQC_BACKEND_CUDA
                                          ? context->state.device_id
                                          : -1)
-                   : nullptr);
+                   : nullptr,
+        named_inputs && named_inputs->program->pt2.active() ? &named_inputs->program->pt2
+                                                            : nullptr);
     if ((cpu_host_admission && cpu_host_admission->forces()) ||
         (direct_cpu_host_admission && direct_cpu_host_admission->forces())) {
       for (std::uint32_t index = 0; index < system_count; ++index) {

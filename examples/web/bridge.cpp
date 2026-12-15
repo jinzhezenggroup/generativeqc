@@ -457,7 +457,8 @@ class Model {
                              named->name.find("gas22") != std::string_view::npos);
     const bool grid_dominated = grid_level_ >= 5 || (grid_level_ >= 3 && nonlocal_vv10);
     const bool allow_two_stage =
-        capture_outputs && named != nullptr && local_atoms.size() >= 3 && grid_dominated &&
+        capture_outputs && named != nullptr && !named->pt2.active() && local_atoms.size() >= 3 &&
+        grid_dominated &&
         !(local_atoms.size() <= 3 && (basis_ == "sto-3g" || basis_ == "STO-3G")) &&
         (solver_overrides.max_scf_iterations == 0 || solver_overrides.max_scf_iterations > 25);
     if (allow_two_stage) {
@@ -1044,12 +1045,14 @@ extern "C" const char* gqc_web_catalog() {
       json += '}';
     };
     for (const auto& entry : named_ks::methods())
-      append(entry.name, entry.cpu, entry.cuda, entry.reason, entry.basis_name, true, entry.cpu);
+      append(entry.name, entry.cpu, entry.cuda, entry.reason, entry.basis_name, true,
+             entry.cpu && !entry.pt2.active());
     for (const auto& [alias, canonical] : legacy_ks_names) {
       const auto* existing = named_ks::find_method(alias);
       if (const auto* entry = named_ks::find_method(canonical);
           entry && (!existing || existing->name != alias))
-        append(alias, entry->cpu, entry->cuda, entry->reason, entry->basis_name, true, entry->cpu);
+        append(alias, entry->cpu, entry->cuda, entry->reason, entry->basis_name, true,
+               entry->cpu && !entry->pt2.active());
     }
     for (const auto& entry : native_methods::kMethodManifest) {
       if (web_ks_method(entry.name)) continue;
