@@ -107,6 +107,12 @@ async function checkPolarizedBasisAndPackedSolve() {
     await page.waitForSelector('#engine[data-state="ready"]');
     await page.locator("#method").selectOption("b3lyp");
     await page.locator("#basis").selectOption({label: "6-31G(d,p)"});
+    // Non-minimal polarized bases auto-enable RI/DF with a matched JK-fitting set.
+    assert.equal(await page.locator("#use-scf-df").isChecked(), true);
+    assert.equal(await page.locator("#auxiliary-basis").inputValue(), "def2-universal-jkfit");
+    // Uncheck RI/DF manually to verify exact Direct 4-center ERI parity against PySCF
+    // and ensure the manual override is respected when switching to 6-31G(d) below.
+    await page.locator("#use-scf-df").uncheck();
     await page.locator("#with-forces").check();
     await page.locator("#run").click();
     await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("已收敛"));
@@ -124,6 +130,7 @@ async function checkPolarizedBasisAndPackedSolve() {
       }));
     await page.locator("#xyz").fill(benzene.join("\n"));
     await page.locator("#basis").selectOption("6-31g-d");
+    assert.equal(await page.locator("#use-scf-df").isChecked(), false);
     await page.locator("#with-forces").uncheck();
     await page.locator("#run").click();
     await page.waitForSelector('#calculation-activity:not([hidden])');
@@ -389,6 +396,8 @@ try {
   await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
   await page.locator("#with-forces").uncheck();
   await page.locator("#basis").selectOption("cc-pvdz");
+  assert.equal(await page.locator("#use-scf-df").isChecked(), true);
+  await page.locator("#use-scf-df").uncheck();
   await page.locator("#run").click();
   await converged();
   assert.ok(Math.abs(Number(await energy()) + 1.1287000935564433) < 1e-8);
@@ -536,7 +545,8 @@ try {
   await page.locator("#use-scf-df").check();
   await page.locator("#run").click();
   await converged();
-  assert.match(await page.locator("#job-log").textContent(), /SCF density fitting auxiliary basis: def2-svp-rifit/);
+  assert.match(await page.locator("#job-log").textContent(), /SCF density fitting auxiliary basis: def2-universal-jfit/);
+  assert.match(await page.locator("#result-meta").textContent(), /RI\/DF \(def2-universal-jfit\)/);
   await page.locator("#use-scf-df").uncheck();
   const waterXyz = await page.locator("#xyz").inputValue();
   await page.locator("#xyz").fill("H 0 0 0\nH 0 0 0.74");

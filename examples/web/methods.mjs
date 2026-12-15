@@ -90,6 +90,68 @@ export function supportsScfDf(group, entry) {
   return group.dft || group.id === "hf";
 }
 
+const minimalBases = new Set(["", "sto-3g", "3-21g"]);
+const wavefunctionMethodIds = new Set([
+  "hf", "rhf", "uhf", "mp2", "ump2", "ccsd", "rccsd", "uccsd",
+  "ccsd(t)", "rccsd(t)", "uccsd(t)", "df-ccsd(t)", "df-rccsd(t)",
+  "gfn1-xtb", "gfn2-xtb",
+]);
+const hybridDftPattern = /^(?:hyb_|b3|b1|b97-[123k]|bhandh|cam-|lc-|wb97|hse|pbe0|pbeh|scan0|r2scan0|r2scan50|tpss0|tpssh|o3lyp|x3lyp|pw6b95|mpw1|mpwb1|sogga11-x|b2plyp|dsd-|revdsd|xyg)/i;
+const minnesotaHybridPattern = /^(?:m05|m06|m08|m11|mn12|mn15)(?!-?l(?:\b|[-_]))/i;
+
+/** Whether a DFT method is a pure semilocal functional (Coulomb-only J-fitting)
+ * rather than HF or a hybrid/range-separated functional requiring K-fitting. */
+export function isPureDftMethod(methodOrGroup) {
+  if (methodOrGroup && typeof methodOrGroup === "object" && methodOrGroup.dft === false) {
+    return false;
+  }
+  const raw = typeof methodOrGroup === "string" ? methodOrGroup : methodOrGroup?.id;
+  if (!raw) return false;
+  const id = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:libxc(?:-uks)?):/, "")
+    .replace(/-(?:rks|uks)$/, "");
+  if (!id || wavefunctionMethodIds.has(id)) return false;
+  if (hybridDftPattern.test(id) || minnesotaHybridPattern.test(id)) return false;
+  return true;
+}
+
+/** Whether SCF density fitting (RI/DF) should be enabled by default for a
+ * method/basis pair. Minimal bases (STO-3G, 3-21G) stay on exact Direct ERI
+ * where 4-center integrals are already negligible; polarized/split-valence
+ * bases default to RI/DF for much faster interactive SCF. */
+export function shouldDefaultScfDf(group, entry, basis) {
+  if (!supportsScfDf(group, entry)) return false;
+  const normalized = String(basis ?? "").trim().toLowerCase();
+  return !minimalBases.has(normalized);
+}
+
+/** Select the best bundled auxiliary basis for SCF RI/DF or DF-CCSD(T).
+ * For H–Ar molecules (the coverage of bundled orbital bases), Weigend's
+ * lightweight def2-universal-jfit (pure DFT, ~35 KiB) and def2-universal-jkfit
+ * (hybrid DFT/HF, ~62 KiB) give ~10–100 uEh fidelity to exact 4-center ERI.
+ * Heavy-atom custom BSE jobs (Z > 18) fall back to Z=1..86 -rifit sets, and
+ * DF-CCSD(T) always selects a correlation-fitting -rifit set. */
+export function recommendedAuxiliaryBasis(methodOrGroup, basis, options = {}) {
+  const {correlation = false, maxAtomicNumber = 18} = options;
+  const normalized = String(basis ?? "").trim().toLowerCase();
+  const maxZ = Number.isFinite(maxAtomicNumber) && maxAtomicNumber > 0 ? maxAtomicNumber : 18;
+  const isCcBasis = /^(?:aug-)?cc-pv[dtq]z/i.test(normalized);
+  const isDef2Tz = /^def2-tzv/i.test(normalized);
+  if (correlation) {
+    if (isCcBasis && maxZ <= 36) return "cc-pvdz-rifit";
+    if (isDef2Tz) return "def2-tzvp-rifit";
+    return "def2-svp-rifit";
+  }
+  if (maxZ <= 18) {
+    return isPureDftMethod(methodOrGroup) ? "def2-universal-jfit" : "def2-universal-jkfit";
+  }
+  if (isDef2Tz) return "def2-tzvp-rifit";
+  if (isCcBasis && maxZ <= 36) return "cc-pvdz-rifit";
+  return "def2-svp-rifit";
+}
+
 /** Group the compiled selectors by physical method without inventing missing spin variants. */
 export function groupMethods(entries) {
   const groups = new Map();

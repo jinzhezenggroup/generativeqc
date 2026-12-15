@@ -11,17 +11,32 @@ function coordinateLines(numbers, coordinates, render = fixed) {
 
 /** A plain-text report of the exact input and actual native outputs, not a Gaussian file. */
 export function makeJobLog(job, {result, duration, state, error}) {
-  const threadNote = job.wasmThreads > 1 ? ` (${job.wasmThreads} threads)` : "";
-  const lines = [`GenerativeQC / WASM FP64${threadNote}`, `Status: ${state}`, `Wall time (s): ${fixed(duration)}`,
+  const header = job.remoteBackend
+    ? `GenerativeQC / Native Server (${(result?.serverDevice || job.serverDevice || "CPU").toUpperCase()})`
+    : `GenerativeQC / WASM FP64${job.wasmThreads > 1 ? ` (${job.wasmThreads} threads)` : ""}`;
+  const lines = [header, `Status: ${state}`, `Wall time (s): ${fixed(duration)}`,
     `Job: ${job.optimize ? "Cartesian optimization (analytic forces)" : job.withForces ? "Single point + analytic forces" : "Single point"}`,
     `Method: ${job.method.toUpperCase()}`, `Basis: ${job.basis || "method built-in"}`,
     `Charge: ${job.charge}   Spin multiplicity: ${job.multiplicity}   Atoms: ${job.numbers.length}`];
+  if (job.startupTelemetry && !job.remoteBackend) {
+    const st = job.startupTelemetry;
+    const cacheText = st.moduleReused
+      ? "reused WebAssembly.Module"
+      : st.totalParts > 0
+        ? `${st.cacheHit ? "yes" : "no"} (${st.cachedParts}/${st.totalParts} shards)`
+        : "n/a (unbundled)";
+    lines.push(
+      `WASM startup telemetry: download ${st.downloadMs} ms, compile ${st.compileMs} ms, instantiate ${st.instantiateMs} ms, cache hit: ${cacheText}, threaded: ${st.threaded ? `yes (${st.threadCount}T)` : "no"}`,
+    );
+  }
   if (job.grid !== undefined) lines.push(`DFT quadrature level: ${job.grid}`);
   if (job.vibrationTemperature !== undefined) lines.push(`Vibrational analysis temperature: ${job.vibrationTemperature} K`);
   if (job.auxiliaryBasis) {
     lines.push(job.scfDensityFitting
-      ? `SCF density fitting auxiliary basis: ${job.auxiliaryBasis}`
+      ? `SCF density fitting auxiliary basis: ${job.auxiliaryBasis} (RI/DF active)`
       : `Correlation fitting basis: ${job.auxiliaryBasis} (RHF not fitted)`);
+  } else if (job.scfDensityFittingAvailable) {
+    lines.push("SCF density fitting: disabled (Direct 4-center ERI)");
   }
   if (job.solverOptions) {
     const parts = [];
@@ -35,7 +50,7 @@ export function makeJobLog(job, {result, duration, state, error}) {
   lines.push("", "Input orientation (Å)", ...coordinateLines(job.numbers, job.coordinates));
   if (error) lines.push("", `Diagnostic: ${error}`);
   if (!result) return lines.join("\n") + "\n";
-  lines.push(`WASM job time (s): ${fixed(result.wasmSeconds)}`);
+  lines.push(`${job.remoteBackend ? "Server" : "WASM"} job time (s): ${fixed(result.wasmSeconds)}`);
   if (result.vibrationError) lines.push(`Vibrational analysis failed: ${result.vibrationError}`);
   if (result.vibrations) {
     const {temperatureK, stepBohr, rigidCount, asymmetry, modes, thermo,

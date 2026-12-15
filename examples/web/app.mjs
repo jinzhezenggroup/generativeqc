@@ -10,11 +10,24 @@ import {geometryToOpenChemLibMolecule} from "./smiles.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
 import {extractIsosurface} from "./marching-cubes.mjs";
 import {
-  groupMethods, chooseMethod, organizeMethods, supportsScfDf, isBuiltinBasisMethod, formatReferenceName,
+  groupMethods,
+  chooseMethod,
+  organizeMethods,
+  supportsScfDf,
+  shouldDefaultScfDf,
+  recommendedAuxiliaryBasis,
+  isBuiltinBasisMethod,
+  formatReferenceName,
 } from "./methods.mjs";
 import {makeJobLog} from "./job-log.mjs";
 import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
+import {
+  checkServerHealth,
+  executeRemoteJob,
+  fetchServerCatalog,
+  normalizeServerUrl,
+} from "./remote-engine.mjs";
 import {
   ENERGY_UNITS,
   decodeShareHash,
@@ -51,6 +64,9 @@ const auxiliaryBasis = byId("auxiliary-basis"), useScfDf = byId("use-scf-df");
 const methodFilter = byId("method-filter"), methodFilterCount = byId("method-filter-count"), retryBasis = byId("retry-basis");
 const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
 const energyTol = byId("energy-tol"), densityTol = byId("density-tol");
+const computeBackend = byId("compute-backend"), remoteServerConfig = byId("remote-server-config");
+const remoteUrl = byId("remote-url"), remoteToken = byId("remote-token");
+const remoteConnect = byId("remote-connect"), remoteStatus = byId("remote-status");
 const langToggle = byId("lang-toggle");
 const renderModeButton = byId("render-mode");
 const toggleLabelsButton = byId("toggle-labels");
@@ -71,13 +87,18 @@ const presets = {
 };
 const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
+const remoteUrlKey = "gqc.web.remoteUrl";
 let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
-let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = false;
+let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = false, wasmStartupTelemetry = null;
+let wasmReady = false, wasmCatalogData = null;
+let backendMode = "wasm", remoteReady = false, remoteDevice = "cpu", remoteAbort = null, remoteStatusSpec = null;
+let scfDfUserOverride = null, auxBasisUserOverride = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
 let sketcherRuntime, sketcherEditor;
 let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered = false;
-let customBasis, basisError, geometryErrorSpec, orbitalStatusSpec;
+let customBasis, customBasisRawText, basisError, geometryErrorSpec, orbitalStatusSpec;
 const parsedPresets = new Map();
+const presetRawTexts = new Map();
 const loadingPresets = new Set();
 const undo = [], redo = [], runHistory = [];
 let selectedUnit = "eh";
@@ -99,9 +120,20 @@ function writeStorage(key, value) {
 function updateEngineBadge() {
   engine.textContent = tr(lastEngineSpec.key, lastEngineSpec.vars);
   if (lastEngineSpec.state) engine.dataset.state = lastEngineSpec.state;
-  engineTag.textContent = wasmThreads > 1
-    ? tr("engineTagThreads", {threads: wasmThreads})
-    : tr("engineTagSingle");
+  if (backendMode === "remote") {
+    engineTag.textContent = tr("remoteEngineTag", {device: remoteDevice.toUpperCase()});
+  } else {
+    engineTag.textContent = wasmThreads > 1
+      ? tr("engineTagThreads", {threads: wasmThreads})
+      : tr("engineTagSingle");
+  }
+}
+
+function setRemoteStatus(spec) {
+  remoteStatusSpec = spec;
+  if (!remoteStatus) return;
+  remoteStatus.dataset.error = String(Boolean(spec?.error));
+  remoteStatus.textContent = !spec ? "" : spec.key ? tr(spec.key, spec.vars) : spec.raw;
 }
 
 function applyLanguage(lang) {
@@ -126,6 +158,7 @@ function applyLanguage(lang) {
   }
   langToggle.textContent = dict.langButton;
   updateEngineBadge();
+  if (remoteStatusSpec) setRemoteStatus(remoteStatusSpec);
   if (lastStatusSpec) {
     status.textContent = lastStatusSpec.render();
     status.dataset.error = lastStatusSpec.error;
@@ -260,8 +293,8 @@ function buttons() {
     elapsed.textContent = "";
   }
   for (const control of [xyz, charge, multiplicity, file, grid, smiles,
-    maxScfIter, maxOptSteps, energyTol, densityTol, byId("sample-cube"),
-    byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
+    maxScfIter, maxOptSteps, energyTol, densityTol, computeBackend, remoteUrl, remoteToken, remoteConnect,
+    byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
     ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
   methodFilter.disabled = busy || !ready;
   method.disabled = busy || !ready || !method.value;
@@ -345,14 +378,6 @@ function syncMethod() {
   const group = catalog.get(method.value);
   const selected = mode === "invalid" ? undefined : chooseMethod(group, spin);
   byId("dft-options").hidden = !group?.dft;
-  const canScfDf = supportsScfDf(group, selected);
-  byId("scf-df-option").hidden = !canScfDf;
-  const showAux = Boolean(selected?.auxiliary || (canScfDf && useScfDf.checked));
-  byId("auxiliary-controls").hidden = !showAux;
-  if (showAux) {
-    byId("auxiliary-label").textContent = tr(selected?.auxiliary ? "auxLabelCorr" : "auxLabelScf");
-    byId("auxiliary-detail").textContent = tr(selected?.auxiliary ? "auxDetailCorr" : "auxDetailScf");
-  }
   const basisChoices = !catalog.size ? [] : isBuiltinBasisMethod(method.value) ? [""] : selected?.basis ? [selected.basis] :
     buildBasisChoices(bases, Boolean(customBasis));
   const basisLabel = name => name === "local-bse" ? tr("basisLocal", {name: customBasis.name}) :
@@ -363,6 +388,33 @@ function syncMethod() {
     basis.replaceChildren(...basisChoices.map(name => new Option(basisLabel(name), name)));
     if (basisChoices.includes(previous)) basis.value = previous;
     else if (basisChoices.includes(defaultBasis)) basis.value = defaultBasis;
+  }
+  const canScfDf = supportsScfDf(group, selected);
+  byId("scf-df-option").hidden = !canScfDf;
+  if (canScfDf && scfDfUserOverride === null) {
+    useScfDf.checked = shouldDefaultScfDf(group, selected, basis.value);
+  }
+  const showAux = Boolean(selected?.auxiliary || (canScfDf && useScfDf.checked));
+  byId("auxiliary-controls").hidden = !showAux;
+  if (showAux) {
+    const isCorrelationAux = Boolean(selected?.auxiliary);
+    const maxZ = model?.numbers?.length ? Math.max(...model.numbers) : 18;
+    const recommendedAux = recommendedAuxiliaryBasis(group, basis.value, {
+      correlation: isCorrelationAux,
+      maxAtomicNumber: maxZ,
+    });
+    for (const opt of auxiliaryBasis.options) {
+      // Correlation fitting (DF-CCSD(T)) requires -rifit sets, never Coulomb/JK-only sets.
+      const isScfOnly = opt.value === "def2-universal-jfit" || opt.value === "def2-universal-jkfit";
+      opt.disabled = isCorrelationAux && isScfOnly;
+    }
+    if (!auxBasisUserOverride || auxiliaryBasis.selectedOptions[0]?.disabled) {
+      if (auxiliaryBasis.querySelector(`option[value="${CSS.escape(recommendedAux)}"]`)) {
+        auxiliaryBasis.value = recommendedAux;
+      }
+    }
+    byId("auxiliary-label").textContent = tr(isCorrelationAux ? "auxLabelCorr" : "auxLabelScf");
+    byId("auxiliary-detail").textContent = tr(isCorrelationAux ? "auxDetailCorr" : "auxDetailScf");
   }
   const reference = formatReferenceName(selected?.name);
   const explanation = mode === "invalid" ? tr("spinInvalid")
@@ -401,7 +453,9 @@ async function showBasisStatus() {
       if (!response.ok) {
         basisError = {choice, key: "basisPresetFailed"};
       } else {
-        parsedPresets.set(choice, parseBasis(await response.text()));
+        const rawText = await response.text();
+        presetRawTexts.set(choice, rawText);
+        parsedPresets.set(choice, parseBasis(rawText));
       }
     } catch (error) { basisError = {choice, message: error.message}; }
     loadingPresets.delete(choice);
@@ -715,13 +769,27 @@ function renderMetrics() {
     return;
   }
   const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
-  meta.textContent = tr("resultMeta", {
-    method: formatReferenceName(result.method),
-    basis: result.basis ?? tr("basisBuiltin"),
-    charge: result.charge,
-    spin: result.multiplicity,
-    wasm: result.wasmSeconds.toFixed(2),
-  });
+  const backendLabel = result.remoteBackend
+    ? (result.serverDevice ? `Server/${result.serverDevice.toUpperCase()}` : "Server")
+    : "WASM";
+  meta.textContent = result.auxiliaryBasis
+    ? tr("resultMetaDf", {
+      method: formatReferenceName(result.method),
+      basis: result.basis ?? tr("basisBuiltin"),
+      aux: result.auxiliaryBasis,
+      charge: result.charge,
+      spin: result.multiplicity,
+      backend: backendLabel,
+      wasm: result.wasmSeconds.toFixed(2),
+    })
+    : tr("resultMetaBackend", {
+      method: formatReferenceName(result.method),
+      basis: result.basis ?? tr("basisBuiltin"),
+      charge: result.charge,
+      spin: result.multiplicity,
+      backend: backendLabel,
+      wasm: result.wasmSeconds.toFixed(2),
+    });
   meta.hidden = false;
   const data = [
     [tr("metricEnergyUnit", {unit: unitSpec.symbol}), formatEnergy(result.energy, selectedUnit)],
@@ -1113,8 +1181,10 @@ function initialize(reuseCompiled = false) {
     current.terminate(); worker = undefined;
     if (canReuse) cachedWasm = undefined;
     const reasonText = typeof reason === "function" ? reason() : reason;
-    if (active) recordLog(active.job, active.started, "Failed", undefined, reasonText);
-    active = undefined;
+    if (active && !active.job?.remoteBackend) {
+      recordLog(active.job, active.started, "Failed", undefined, reasonText);
+      active = undefined;
+    }
     if (pendingOrbital) {
       pendingOrbital = undefined; byId("orbital-tables").removeAttribute("aria-busy");
       setOrbitalStatus({key: "orbitalWorkerStopped", error: true});
@@ -1136,19 +1206,20 @@ function initialize(reuseCompiled = false) {
   watch(30);
   current.onmessage = ({data}) => {
     if (current !== worker) return;
-    if (!ready && data.type === "startup-variant") {
+    if (!wasmReady && data.type === "startup-variant") {
       attemptedThreaded = Boolean(data.threaded);
       return;
     }
-    if (!ready && data.type === "mt-fallback") {
+    if (!wasmReady && data.type === "mt-fallback") {
       fallbackToSingleThread();
       return;
     }
-    if (!ready && data.type === "startup") {
+    if (!wasmReady && data.type === "startup") {
       stageKey = {runtime: "stageRuntime", download: "stageDownload", compile: "stageCompile",
         instantiate: "stageInstantiate"}[data.stage] ?? "stageWorkerStart";
       const currentStageKey = stageKey;
       watch(data.stage === "compile" || data.stage === "instantiate" ? 60 : 30);
+      if (backendMode !== "wasm") return;
       const downloading = data.stage === "download";
       const bytes = data.bytes;
       const total = data.total;
@@ -1191,9 +1262,13 @@ function initialize(reuseCompiled = false) {
     if (data.type === "ready") {
       clearTimeout(timer);
       wasmThreads = Number.isInteger(data.threads) && data.threads > 0 ? data.threads : 1;
+      wasmStartupTelemetry = data.startup ?? null;
+      wasmCatalogData = data.catalog;
+      wasmReady = true;
       if (data.compiledModule && data.glueUrl) {
         cachedWasm = {compiledModule: data.compiledModule, glueUrl: data.glueUrl};
       }
+      if (backendMode !== "wasm") return;
       try { loadCatalog(data.catalog); }
       catch (error) { failed(() => tr("catalogLoadFailed", {message: error.message})); return; }
       ready = true;
@@ -1230,32 +1305,7 @@ function initialize(reuseCompiled = false) {
       else message(data.message, true);
       return;
     }
-    resultJobId = data.id;
-    result = {...data.result, method: job.method, basis: isBuiltinBasisMethod(job.method) ? null : job.basis, grid: job.grid,
-      numbers: job.numbers, charge: job.charge, multiplicity: job.multiplicity};
-    const gap = homoLumoGapEv(result.orbitals);
-    runHistory.unshift({
-      method: result.method,
-      basis: result.basis,
-      charge: result.charge,
-      multiplicity: result.multiplicity,
-      energy: result.energy,
-      gapEv: gap ? gap.gapEv : null,
-      wasmSeconds: result.wasmSeconds,
-    });
-    if (runHistory.length > 20) runHistory.pop();
-    if (result.optimized) {
-      rememberGeometry(); clearSelection();
-      xyz.value = formatXYZ(result.numbers, result.coordinates, "Optimized · Å");
-      commitGeometrySnapshot();
-      model = parseXYZ(xyz.value); selectCube(null); buttons(); persistSession();
-    }
-    recordLog(job, started, "Converged", result);
-    showResult();
-    messageKey("convergedStatus", {
-      wasm: result.wasmSeconds.toFixed(2),
-      total: ((performance.now() - started) / 1000).toFixed(2),
-    });
+    finalizeJobSuccess(job, started, data.id, data.result);
   };
   current.onerror = event => {
     event.preventDefault();
@@ -1272,7 +1322,134 @@ function initialize(reuseCompiled = false) {
   }
 }
 
+function finalizeJobSuccess(job, started, jobId, payload) {
+  resultJobId = jobId;
+  result = {
+    ...payload,
+    method: job.method,
+    basis: isBuiltinBasisMethod(job.method) ? null : job.basis,
+    auxiliaryBasis: job.auxiliaryBasis ?? null,
+    scfDensityFitting: Boolean(job.scfDensityFitting),
+    grid: job.grid,
+    numbers: job.numbers,
+    charge: job.charge,
+    multiplicity: job.multiplicity,
+    remoteBackend: Boolean(job.remoteBackend),
+    serverDevice: payload.serverDevice ?? job.serverDevice ?? null,
+  };
+  const gap = homoLumoGapEv(result.orbitals);
+  runHistory.unshift({
+    method: result.method,
+    basis: result.basis,
+    charge: result.charge,
+    multiplicity: result.multiplicity,
+    energy: result.energy,
+    gapEv: gap ? gap.gapEv : null,
+    wasmSeconds: result.wasmSeconds,
+  });
+  if (runHistory.length > 20) runHistory.pop();
+  if (result.optimized) {
+    rememberGeometry(); clearSelection();
+    xyz.value = formatXYZ(result.numbers, result.coordinates, "Optimized · Å");
+    commitGeometrySnapshot();
+    model = parseXYZ(xyz.value); selectCube(null); buttons(); persistSession();
+  }
+  recordLog(job, started, "Converged", result);
+  showResult();
+  if (result.remoteBackend) {
+    messageKey("remoteConvergedStatus", {
+      server: result.wasmSeconds.toFixed(2),
+      total: ((performance.now() - started) / 1000).toFixed(2),
+    });
+  } else {
+    messageKey("convergedStatus", {
+      wasm: result.wasmSeconds.toFixed(2),
+      total: ((performance.now() - started) / 1000).toFixed(2),
+    });
+  }
+}
+
+async function connectRemoteServer() {
+  if (active) return;
+  let normalized;
+  try {
+    normalized = normalizeServerUrl(remoteUrl.value);
+    remoteUrl.value = normalized;
+    writeStorage(remoteUrlKey, normalized);
+  } catch (error) {
+    remoteReady = false;
+    ready = false;
+    lastEngineSpec = {state: "error", key: "remoteEngineError"};
+    updateEngineBadge();
+    setRemoteStatus({key: "remoteConnectFailed", vars: {message: error.message}, error: true});
+    messageKey("remoteConnectFailed", {message: error.message}, true);
+    buttons();
+    return;
+  }
+  remoteReady = false;
+  ready = false;
+  wasmProgress.hidden = true;
+  retryWasm.hidden = true;
+  lastEngineSpec = {state: "loading", key: "remoteEngineConnecting"};
+  updateEngineBadge();
+  setRemoteStatus({key: "remoteConnecting"});
+  messageKey("remoteConnecting");
+  buttons();
+  try {
+    const token = remoteToken.value;
+    const [health, serverCatalog] = await Promise.all([
+      checkServerHealth(normalized, {token}),
+      fetchServerCatalog(normalized, {token}),
+    ]);
+    if (backendMode !== "remote") return;
+    remoteDevice = String(health.device || "cpu").toLowerCase();
+    loadCatalog(serverCatalog);
+    remoteReady = true;
+    ready = true;
+    lastEngineSpec = {state: "ready", key: "remoteEngineReady", vars: {device: remoteDevice.toUpperCase()}};
+    updateEngineBadge();
+    setRemoteStatus({key: "remoteConnected", vars: {device: remoteDevice.toUpperCase()}});
+    messageKey("remoteConnected", {device: remoteDevice.toUpperCase()});
+    buttons();
+  } catch (error) {
+    if (backendMode !== "remote") return;
+    remoteReady = false;
+    ready = false;
+    lastEngineSpec = {state: "error", key: "remoteEngineError"};
+    updateEngineBadge();
+    setRemoteStatus({key: "remoteConnectFailed", vars: {message: error.message}, error: true});
+    messageKey("remoteConnectFailed", {message: error.message}, true);
+    buttons();
+  }
+}
+
+function switchBackend(nextMode) {
+  const mode = nextMode === "remote" ? "remote" : "wasm";
+  if (mode === backendMode) return;
+  backendMode = mode;
+  remoteServerConfig.hidden = mode !== "remote";
+  if (mode === "remote") {
+    connectRemoteServer();
+    return;
+  }
+  setRemoteStatus(null);
+  if (wasmReady && wasmCatalogData) {
+    loadCatalog(wasmCatalogData);
+    ready = true;
+    lastEngineSpec = wasmThreads > 1
+      ? {state: "ready", key: "engineReadyThreads", vars: {threads: wasmThreads}}
+      : {state: "ready", key: "engineReady"};
+    updateEngineBadge();
+    messageKey("readyDefault");
+    buttons();
+  } else {
+    initialize(false);
+  }
+}
+
 function showStartupFailure(reason) {
+  wasmReady = false;
+  if (backendMode !== "wasm") return;
   ready = false; buttons();
   wasmProgress.hidden = true;
   lastEngineSpec = {state: "error", key: "engineUnavailable"};
@@ -1295,9 +1472,15 @@ function submit(geometry) {
     persistSession();
   }
   if (group.dft && !grid.checkValidity()) { messageKey("errGridLevel", undefined, true); return; }
+  const isRemote = backendMode === "remote";
+  const canScfDf = supportsScfDf(group, selected);
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
     wasmThreads,
+    startupTelemetry: wasmStartupTelemetry,
+    scfDensityFittingAvailable: canScfDf,
+    remoteBackend: isRemote,
+    serverDevice: isRemote ? remoteDevice : undefined,
     ...(group.dft ? {grid: Number(grid.value)} : {})};
   if (vibrationToggle.checked && !vibrationToggle.disabled) {
     const kelvin = temperature.valueAsNumber;
@@ -1307,7 +1490,7 @@ function submit(geometry) {
   if (selected.auxiliary) {
     job.auxiliaryBasis = auxiliaryBasis.value;
     job.scfDensityFitting = false;
-  } else if (supportsScfDf(group, selected) && useScfDf.checked) {
+  } else if (canScfDf && useScfDf.checked) {
     job.auxiliaryBasis = auxiliaryBasis.value;
     job.scfDensityFitting = true;
   }
@@ -1339,9 +1522,13 @@ function submit(geometry) {
     try {
       const packed = packBasis(data, model.numbers, basisRepresentation.value);
       job.basis = extraBases.get(basis.value) ?? data.name;
+      job.basisId = basis.value;
       job.basisData = packed.data;
       job.basisRepresentation = packed.representation;
       job.basisVersion = data.version;
+      if (isRemote) {
+        job.basisJson = basis.value === "local-bse" ? customBasisRawText : presetRawTexts.get(basis.value);
+      }
     } catch (error) { message(error.message, true); return; }
   }
   const electrons = electronCount(job.numbers, job.charge);
@@ -1350,8 +1537,30 @@ function submit(geometry) {
   }
   previousResult = result;
   result = null; showResult();
-  active = {job, id: ++nextId, started: performance.now()};
+  const jobId = ++nextId;
+  active = {job, id: jobId, started: performance.now()};
   buttons();
+  if (isRemote) {
+    const controller = new AbortController();
+    remoteAbort = controller;
+    messageKey(geometry ? "remoteRunningOptimize" : "remoteRunningSinglePoint", {method: job.method.toUpperCase()});
+    executeRemoteJob(remoteUrl.value, job, {token: remoteToken.value, signal: controller.signal})
+      .then(remoteResult => {
+        if (!active || active.id !== jobId) return;
+        const {job: doneJob, started} = active;
+        active = undefined; remoteAbort = null; previousResult = undefined; buttons();
+        finalizeJobSuccess(doneJob, started, jobId, remoteResult);
+      })
+      .catch(error => {
+        if (!active || active.id !== jobId) return;
+        const {job: failedJob, started} = active;
+        active = undefined; remoteAbort = null; previousResult = undefined; buttons();
+        if (error?.name === "AbortError") return;
+        recordLog(failedJob, started, "Failed", undefined, error.message);
+        message(error.message, true);
+      });
+    return;
+  }
   messageKey(geometry ? "runningOptimize" : "runningSinglePoint", {method: job.method.toUpperCase()});
   worker.postMessage({job, id: active.id});
 }
@@ -1471,7 +1680,23 @@ method.addEventListener("blur", () => {
   }
   methodInteractedWhileFiltered = false;
 });
-useScfDf.addEventListener("change", syncMethod);
+useScfDf.addEventListener("change", () => {
+  // Remember explicit user toggles so switching methods/bases does not fight them.
+  scfDfUserOverride = useScfDf.checked;
+  syncMethod();
+});
+auxiliaryBasis.addEventListener("change", () => {
+  auxBasisUserOverride = true;
+});
+computeBackend.addEventListener("change", () => switchBackend(computeBackend.value));
+remoteConnect.addEventListener("click", () => {
+  if (backendMode !== "remote") {
+    computeBackend.value = "remote";
+    switchBackend("remote");
+  } else {
+    connectRemoteServer();
+  }
+});
 retryBasis.addEventListener("click", () => {
   basisError = undefined;
   showBasisStatus();
@@ -1490,6 +1715,7 @@ basisFile.addEventListener("change", async () => {
     const text = await input.text();
     if (active || importing || basisFile.disabled) return;
     customBasis = parseBasis(text, input.name);
+    customBasisRawText = text;
     const existing = basis.querySelector('option[value="local-bse"]');
     if (existing) existing.textContent = tr("basisLocal", {name: customBasis.name});
     defaultBasis = "local-bse";
@@ -1759,13 +1985,22 @@ run.addEventListener("click", () => submit(false));
 optimize.addEventListener("click", () => submit(true));
 cancel.addEventListener("click", () => {
   if (!active) return;
+  const cancelledJob = active.job;
   recordLog(active.job, active.started, "Cancelled");
-  worker.terminate(); active = undefined;
+  active = undefined;
   if (previousResult) {
     result = previousResult;
     previousResult = undefined;
     showResult();
   }
+  if (cancelledJob.remoteBackend) {
+    remoteAbort?.abort();
+    remoteAbort = null;
+    messageKey("remoteCancelled");
+    buttons();
+    return;
+  }
+  worker.terminate();
   messageKey("cancellingRestart");
   initialize(true);
 });
@@ -1823,6 +2058,8 @@ byId("download").addEventListener("click", () => {
 
 const savedLang = readStorage(langKey);
 if (savedLang) applyLanguage(savedLang);
+const savedRemoteUrl = readStorage(remoteUrlKey);
+if (savedRemoteUrl) remoteUrl.value = savedRemoteUrl;
 const sharedState = decodeShareHash(location.hash);
 const savedSession = readStorage(sessionKey);
 let restored = false;

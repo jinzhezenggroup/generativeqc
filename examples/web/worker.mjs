@@ -4,12 +4,18 @@ import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
 import {loadWasmPackage} from "./wasm-package.mjs";
 
-const fittingBases = new Set(["def2-svp-rifit", "def2-tzvp-rifit", "cc-pvdz-rifit"]);
+const fittingBases = new Set([
+  "def2-universal-jfit",
+  "def2-universal-jkfit",
+  "def2-svp-rifit",
+  "def2-tzvp-rifit",
+  "cc-pvdz-rifit",
+]);
 const fittingData = new Map();
 
-/** Load a pinned correlation-fitting basis only when it is requested. */
+/** Load a pinned auxiliary fitting basis only when it is requested. */
 async function loadFittingBasis(name) {
-  if (!fittingBases.has(name)) throw new Error("请选择支持的相关拟合辅助基组。");
+  if (!fittingBases.has(name)) throw new Error("请选择支持的辅助拟合基组。");
   if (!fittingData.has(name)) {
     const response = await fetch(new URL(`./basis-data/${name}.json`, import.meta.url));
     if (!response.ok) throw new Error(`不能加载辅助基组 ${name} (HTTP ${response.status})。`);
@@ -23,19 +29,28 @@ const validSize = size => Number.isSafeInteger(size) && size > 0 ? size : undefi
 
 /** Compile verified, gzip-compressed shards without retaining the decoded binary. */
 async function compilePackage(manifest) {
+  const startedAt = performance.now();
+  let downloadedAt = startedAt;
   let received = 0, total, last = -Infinity, updateTimer, transferError;
+  let packageCacheStats = {hits: 0, misses: 0, totalParts: manifest?.parts?.length ?? 0, cacheHit: false};
   const publish = () => {
     clearTimeout(updateTimer); updateTimer = undefined;
     last = performance.now();
     progress("download", received, total);
   };
   try {
-    const {stream, decodedBytes, glueUrl} = await loadWasmPackage(manifest, (bytes, expected) => {
+    const {stream, decodedBytes, glueUrl, cacheStats} = await loadWasmPackage(manifest, (bytes, expected) => {
       received = bytes; total = expected;
       const delay = 250 - (performance.now() - last);
       if (delay <= 0) publish();
       else updateTimer ??= setTimeout(publish, delay);
-    }, () => { publish(); progress("compile"); }, error => { transferError = error; });
+    }, stats => {
+      downloadedAt = performance.now();
+      if (stats) packageCacheStats = stats;
+      publish();
+      progress("compile");
+    }, error => { transferError = error; });
+    packageCacheStats = cacheStats ?? packageCacheStats;
     let decoded = 0;
     const checked = stream.pipeThrough(new TransformStream({
       transform(chunk, controller) {
@@ -48,7 +63,18 @@ async function compilePackage(manifest) {
     const compiled = typeof WebAssembly.compileStreaming === "function"
       ? await WebAssembly.compileStreaming(new Response(checked, {headers: {"Content-Type": "application/wasm"}}))
       : await WebAssembly.compile(await new Response(checked).arrayBuffer());
-    return {compiled, glueUrl};
+    const compiledAt = performance.now();
+    return {
+      compiled,
+      glueUrl,
+      timing: {
+        downloadMs: Math.max(0, downloadedAt - startedAt),
+        compileMs: Math.max(0, compiledAt - downloadedAt),
+        cacheHit: Boolean(packageCacheStats.cacheHit),
+        cachedParts: packageCacheStats.hits ?? 0,
+        totalParts: packageCacheStats.totalParts ?? 0,
+      },
+    };
   } catch (error) {
     // compileStreaming can mask the precise stream failure.
     throw transferError ?? error;
@@ -112,6 +138,7 @@ async function compile({allowThreads = canUseThreads, onVariant} = {}) {
   }
   onVariant?.(threaded);
   const glueUrl = new URL(glueFile, import.meta.url).href;
+  const unbundledStart = performance.now();
   response ??= await fetch(new URL(wasmFile, import.meta.url), {cache: "no-cache"});
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (response.body && typeof TransformStream === "function" && typeof WebAssembly.compileStreaming === "function") {
@@ -119,6 +146,7 @@ async function compile({allowThreads = canUseThreads, onVariant} = {}) {
     const length = Number(response.headers.get("Content-Length"));
     let total = !encoding || encoding === "identity" ? validSize(length) : undefined;
     let bytes = 0, last = -Infinity, finished = false, updateTimer;
+    let downloadedAt = unbundledStart;
     const publish = () => {
       clearTimeout(updateTimer); updateTimer = undefined;
       last = performance.now();
@@ -155,18 +183,44 @@ async function compile({allowThreads = canUseThreads, onVariant} = {}) {
         }
         controller.enqueue(chunk);
       },
-      flush() { stopProgress(); progress("compile", bytes); },
+      flush() { downloadedAt = performance.now(); stopProgress(); progress("compile", bytes); },
     }));
     try {
       const compiled = await WebAssembly.compileStreaming(new Response(stream, {headers: {"Content-Type": "application/wasm"}}));
-      return {compiled, glueUrl, threaded};
+      const compiledAt = performance.now();
+      return {
+        compiled,
+        glueUrl,
+        threaded,
+        timing: {
+          downloadMs: Math.max(0, downloadedAt - unbundledStart),
+          compileMs: Math.max(0, compiledAt - downloadedAt),
+          cacheHit: false,
+          cachedParts: 0,
+          totalParts: 0,
+        },
+      };
     } finally {
       stopProgress();
     }
   }
   const binary = await response.arrayBuffer();
+  const downloadedAt = performance.now();
   progress("compile", binary.byteLength);
-  return {compiled: await WebAssembly.compile(binary), glueUrl, threaded};
+  const compiled = await WebAssembly.compile(binary);
+  const compiledAt = performance.now();
+  return {
+    compiled,
+    glueUrl,
+    threaded,
+    timing: {
+      downloadMs: Math.max(0, downloadedAt - unbundledStart),
+      compileMs: Math.max(0, compiledAt - downloadedAt),
+      cacheHit: false,
+      cachedParts: 0,
+      totalParts: 0,
+    },
+  };
 }
 
 /** Instantiate Emscripten using either a freshly compiled or cached WebAssembly.Module. */
@@ -202,14 +256,15 @@ async function instantiate(compiled, glueUrl, {threaded = false} = {}) {
   }
 }
 
-function publishReady(instance, compiled, glueUrl) {
+function publishReady(instance, compiled, glueUrl, startup) {
   const catalog = readCatalog(instance);
   const threads = typeof instance._gqc_web_thread_count === "function" ? instance._gqc_web_thread_count() : 1;
+  const telemetry = startup ? {...startup, threadCount: threads} : undefined;
   try {
-    self.postMessage({type: "ready", catalog, compiledModule: compiled, glueUrl, threads});
+    self.postMessage({type: "ready", catalog, compiledModule: compiled, glueUrl, threads, startup: telemetry});
   } catch {
     // Some environments disallow structured cloning of WebAssembly.Module.
-    self.postMessage({type: "ready", catalog, threads});
+    self.postMessage({type: "ready", catalog, threads, startup: telemetry});
   }
 }
 
@@ -222,15 +277,27 @@ const reportVariant = threaded => self.postMessage({type: "startup-variant", thr
 async function bootFresh() {
   let attemptedThreaded = false;
   try {
-    const {compiled, glueUrl, threaded} = await compile({
+    const {compiled, glueUrl, threaded, timing} = await compile({
       allowThreads: allowThreadsDefault,
       onVariant: usedThreads => {
         attemptedThreaded = usedThreads;
         reportVariant(usedThreads);
       },
     });
+    const instStart = performance.now();
     module = await instantiate(compiled, glueUrl, {threaded});
-    publishReady(module, compiled, glueUrl);
+    const instantiateMs = Math.max(0, performance.now() - instStart);
+    const startup = {
+      downloadMs: Math.round(timing?.downloadMs ?? 0),
+      compileMs: Math.round(timing?.compileMs ?? 0),
+      instantiateMs: Math.round(instantiateMs),
+      cacheHit: Boolean(timing?.cacheHit),
+      cachedParts: timing?.cachedParts ?? 0,
+      totalParts: timing?.totalParts ?? 0,
+      threaded: Boolean(threaded),
+      moduleReused: false,
+    };
+    publishReady(module, compiled, glueUrl, startup);
   } catch (error) {
     if (attemptedThreaded) {
       // Ask the page to terminate this tainted worker (tearing down any spawned
@@ -256,8 +323,19 @@ self.onmessage = async ({data}) => {
       if (!threaded || allowThreadsDefault) {
         reportVariant(threaded);
         try {
+          const instStart = performance.now();
           module = await instantiate(data.compiledModule, data.glueUrl, {threaded});
-          publishReady(module, data.compiledModule, data.glueUrl);
+          const instantiateMs = Math.max(0, performance.now() - instStart);
+          publishReady(module, data.compiledModule, data.glueUrl, {
+            downloadMs: 0,
+            compileMs: 0,
+            instantiateMs: Math.round(instantiateMs),
+            cacheHit: true,
+            cachedParts: 0,
+            totalParts: 0,
+            threaded: Boolean(threaded),
+            moduleReused: true,
+          });
           return;
         } catch (error) {
           if (threaded) {

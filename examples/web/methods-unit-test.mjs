@@ -5,12 +5,16 @@ import {
   formatReferenceName,
   groupMethods,
   isBuiltinBasisMethod,
+  isPureDftMethod,
   matchesMethodFilter,
   methodCategory,
   organizeMethods,
+  recommendedAuxiliaryBasis,
+  shouldDefaultScfDf,
   supportsScfDf,
 } from "./methods.mjs";
 import {buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice} from "./basis.mjs";
+import {makeJobLog} from "./job-log.mjs";
 import {translations} from "./i18n.mjs";
 
 // 1. groupMethods prefers runnable CPU entries over unavailable ones, and plain selectors over libxc ties.
@@ -95,7 +99,57 @@ assert.equal(isExternalBasisChoice("cc-pvdz", expandedBuiltins), false);
 assert.equal(isExternalBasisChoice("6-31g-dp", expandedBuiltins), true);
 assert.equal(isExternalBasisChoice("local-bse", expandedBuiltins), true);
 
-// 6. Bilingual i18n parity check (zero missing keys and zero Chinese characters in English strings).
+// 6. Smart default RI/DF & auxiliary basis recommendation.
+assert.equal(isPureDftMethod(grouped.get("pbe")), true);
+assert.equal(isPureDftMethod(grouped.get("r2scan")), true);
+assert.equal(isPureDftMethod("m06-l"), true);
+assert.equal(isPureDftMethod(grouped.get("b3lyp")), false);
+assert.equal(isPureDftMethod(grouped.get("wb97x-v")), false);
+assert.equal(isPureDftMethod("m06-2x"), false);
+assert.equal(isPureDftMethod("pbe0"), false);
+assert.equal(isPureDftMethod(grouped.get("hf")), false);
+
+// Minimal bases stay on Direct; non-minimal bases default to RI/DF for SCF methods.
+assert.equal(shouldDefaultScfDf(grouped.get("pbe"), chooseMethod(grouped.get("pbe"), 1), "sto-3g"), false);
+assert.equal(shouldDefaultScfDf(grouped.get("pbe"), chooseMethod(grouped.get("pbe"), 1), "3-21g"), false);
+assert.equal(shouldDefaultScfDf(grouped.get("pbe"), chooseMethod(grouped.get("pbe"), 1), "def2-svp"), true);
+assert.equal(shouldDefaultScfDf(grouped.get("b3lyp"), chooseMethod(grouped.get("b3lyp"), 1), "6-31g-dp"), true);
+assert.equal(shouldDefaultScfDf(grouped.get("hf"), chooseMethod(grouped.get("hf"), 1), "cc-pvdz"), true);
+assert.equal(shouldDefaultScfDf(grouped.get("mp2"), chooseMethod(grouped.get("mp2"), 1), "def2-svp"), false);
+assert.equal(shouldDefaultScfDf(grouped.get("gfn2-xtb"), chooseMethod(grouped.get("gfn2-xtb"), 1), "def2-svp"), false);
+
+// Lightweight def2-universal-jfit/jkfit for H–Ar, -rifit fallback for Z > 18 and correlation DF-CCSD(T).
+assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp"), "def2-universal-jfit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("r2scan"), "def2-tzvp"), "def2-universal-jfit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("b3lyp"), "6-31g-dp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("hf"), "cc-pvdz"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp", {maxAtomicNumber: 26}), "def2-svp-rifit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-tzvp", {maxAtomicNumber: 26}), "def2-tzvp-rifit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("hf"), "cc-pvdz", {maxAtomicNumber: 26}), "cc-pvdz-rifit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "sto-3g", {correlation: true}), "def2-svp-rifit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "def2-tzvp", {correlation: true}), "def2-tzvp-rifit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "cc-pvdz", {correlation: true}), "cc-pvdz-rifit");
+
+// Job log reports RI/DF auxiliary basis and startup telemetry clearly.
+const sampleLog = makeJobLog({
+  method: "pbe-rks",
+  basis: "def2-svp",
+  charge: 0,
+  multiplicity: 1,
+  numbers: [1, 1],
+  coordinates: [0, 0, 0, 0, 0, 0.74],
+  optimize: false,
+  withForces: false,
+  auxiliaryBasis: "def2-universal-jfit",
+  scfDensityFitting: true,
+  scfDensityFittingAvailable: true,
+  wasmThreads: 4,
+  startupTelemetry: {downloadMs: 12, compileMs: 140, instantiateMs: 35, cacheHit: true, cachedParts: 4, totalParts: 4, threaded: true, threadCount: 4, moduleReused: false},
+}, {duration: 0.2, state: "Converged"});
+assert.match(sampleLog, /SCF density fitting auxiliary basis: def2-universal-jfit \(RI\/DF active\)/);
+assert.match(sampleLog, /WASM startup telemetry: download 12 ms, compile 140 ms, instantiate 35 ms, cache hit: yes \(4\/4 shards\)/);
+
+// 7. Bilingual i18n parity check (zero missing keys and zero Chinese characters in English strings).
 const zhKeys = Object.keys(translations.zh).sort();
 const enKeys = Object.keys(translations.en).sort();
 assert.deepEqual(enKeys, zhKeys, "zh and en translation key sets must match");
