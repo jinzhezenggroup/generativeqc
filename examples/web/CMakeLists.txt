@@ -99,13 +99,13 @@ endforeach()
 file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"type\":\"module\"}\n")
 
 foreach(asset index.html style.css app.mjs builder.mjs charts.mjs i18n.mjs molecule.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
-    smiles.mjs smiles-worker.mjs methods.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs
+    smiles.mjs smiles-worker.mjs methods.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs remote-engine.mjs
     webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs orbital-sampler.mjs)
   configure_file("${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/${asset}" COPYONLY)
 endforeach()
 
 foreach(asset 6-31g 6-31g-d 6-31g-dp cc-pvdz cc-pvtz aug-cc-pvdz def2-tzvpp
-    cc-pvdz-rifit def2-svp-rifit def2-tzvp-rifit provenance)
+    cc-pvdz-rifit def2-svp-rifit def2-tzvp-rifit def2-universal-jfit def2-universal-jkfit provenance)
   configure_file("basis-data/${asset}.json" "${GENERATIVEQC_WEB_SITE_DIR}/basis-data/${asset}.json" COPYONLY)
 endforeach()
 configure_file("${PROJECT_SOURCE_DIR}/tests/data/external_basis/BSE-LICENSE"

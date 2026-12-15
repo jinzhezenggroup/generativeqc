@@ -68,5 +68,19 @@
     "source": "https://www.basissetexchange.org/api/basis/def2-tzvp-rifit/format/json/",
     "sourceSha256": "afc9dd9d87d4a29d4531cc47371081d08ca82206cb16d118900f6dea97f39e2e",
     "assetSha256": "85b4f97c5061498713905be780ad8720fadaa7b7becfa96a459008ea715b3339"
+  },
+  {
+    "id": "def2-universal-jfit",
+    "version": "1",
+    "source": "data/basis_pack.json (Basis Set Exchange 0.11)",
+    "sourceSha256": "3f1886a144b7f619d6a672d211c68c4081ab19c656afa15159f4f9594285d3ab",
+    "assetSha256": "6c00e8b8d73b46cce474d760321b39b75eee31b855b9ed73c6481391e965f04f"
+  },
+  {
+    "id": "def2-universal-jkfit",
+    "version": "1",
+    "source": "data/basis_pack.json (Basis Set Exchange 0.11)",
+    "sourceSha256": "3f1886a144b7f619d6a672d211c68c4081ab19c656afa15159f4f9594285d3ab",
+    "assetSha256": "f1acdf1bc62a66ccd021eba67fbb9e10faf41479e40544380ed9359d7b57a109"
   }
 ]

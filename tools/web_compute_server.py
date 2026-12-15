@@ -1,0 +1,1015 @@
+"""Optional local/remote native HTTP compute server for the GenerativeQC Web Workbench.
+
+By default the browser workbench runs 100% client-side in WebAssembly with zero
+server cost and zero uploads. Users who want native multi-core CPU or CUDA GPU
+execution for larger molecules can start this companion server locally (bound to
+127.0.0.1 by default) and point the workbench's Compute Backend setting to it.
+
+Endpoints (JSON over HTTP, matching the examples/web/worker.mjs result schema):
+  GET  /health      -> server status, active device (cpu/cuda), thread count
+  GET  /catalog     -> runnable method and orbital basis catalog
+  POST /run         -> single-point energy (+ optional analytic forces)
+  POST /optimize    -> Cartesian geometry optimization using analytic forces
+  POST /vibrations  -> central-difference harmonic vibrations & RRHO thermo
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import math
+import os
+import tempfile
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import generativeqc as gqc
+import numpy as np
+
+BOHR_PER_ANGSTROM = 1.8897261259077822
+DEFAULT_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+DEFAULT_ALLOW_ORIGINS = ("http://127.0.0.1:8765", "http://localhost:8765")
+DEFAULT_BASIS_DIR = (
+    Path(__file__).resolve().parents[1] / "examples" / "web" / "basis-data"
+)
+
+# Map web UI preset slugs / display names to native basis_pack selectors.
+WEB_BASIS_ALIASES = {
+    "6-31g-d": "6-31g*",
+    "6-31g(d)": "6-31g*",
+    "6-31g-dp": "6-31g**",
+    "6-31g(d,p)": "6-31g**",
+}
+
+BUILTIN_BASIS_METHODS = frozenset({"gfn1-xtb", "gfn2-xtb"})
+
+# Curated catalog exposed to the web workbench. Each entry is probed against
+# generativeqc.method_capabilities so unavailable methods report real status.
+_CATALOG_METHODS: tuple[tuple[str, bool, str, bool], ...] = (
+    # (selector, is_dft, fixed_basis, requires_corr_aux)
+    ("pbe-rks", True, "", False),
+    ("pbe-uks", True, "", False),
+    ("pbe-d4(bj-eeq-atm)-rks", True, "", False),
+    ("pbe-d4(bj-eeq-atm)-uks", True, "", False),
+    ("b3lyp-rks", True, "", False),
+    ("b3lyp-uks", True, "", False),
+    ("pbe0-rks", True, "", False),
+    ("pbe0-uks", True, "", False),
+    ("r2scan-rks", True, "", False),
+    ("r2scan-uks", True, "", False),
+    ("r2scan-3c", True, "def2-mtzvpp", False),
+    ("r2scan-3c-uks", True, "def2-mtzvpp", False),
+    ("wb97m-v-rks", True, "", False),
+    ("wb97m-v-uks", True, "", False),
+    ("wb97x-v-rks", True, "", False),
+    ("wb97x-v-uks", True, "", False),
+    ("cam-b3lyp-rks", True, "", False),
+    ("cam-b3lyp-uks", True, "", False),
+    ("m06-2x-rks", True, "", False),
+    ("m06-2x-uks", True, "", False),
+    ("lda-rks", True, "", False),
+    ("lda-uks", True, "", False),
+    ("blyp-rks", True, "", False),
+    ("blyp-uks", True, "", False),
+    ("bp86-rks", True, "", False),
+    ("bp86-uks", True, "", False),
+    ("tpss-rks", True, "", False),
+    ("tpss-uks", True, "", False),
+    ("tpssh-rks", True, "", False),
+    ("tpssh-uks", True, "", False),
+    ("rhf", False, "", False),
+    ("uhf", False, "", False),
+    ("mp2", False, "", False),
+    ("ump2", False, "", False),
+    ("rccsd", False, "", False),
+    ("uccsd", False, "", False),
+    ("rccsd(t)", False, "", False),
+    ("uccsd(t)", False, "", False),
+    ("df-rccsd(t)", False, "", True),
+    ("gfn2-xtb", False, "", False),
+    ("gfn1-xtb", False, "", False),
+)
+
+_CATALOG_BASES: tuple[str, ...] = (
+    "sto-3g",
+    "3-21g",
+    "6-31g",
+    "6-31g*",
+    "6-31g**",
+    "def2-svp",
+    "def2-tzvp",
+    "def2-tzvpp",
+    "cc-pvdz",
+    "cc-pvtz",
+    "aug-cc-pvdz",
+)
+
+
+class RequestError(ValueError):
+    """Client input validation error mapped to an explicit HTTP status."""
+
+    def __init__(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
+        super().__init__(message)
+        self.status = int(status)
+
+
+def _finite_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _resolve_device(requested: str) -> str:
+    """Resolve 'auto', 'cpu', or 'cuda' without crashing when CUDA is absent."""
+    choice = requested.strip().lower()
+    if choice not in {"auto", "cpu", "cuda"}:
+        raise ValueError("device must be 'auto', 'cpu', or 'cuda'")
+    if choice == "cpu":
+        return "cpu"
+    try:
+        gqc.Calculator("rhf", "sto-3g", device="cuda")
+        return "cuda"
+    except Exception:
+        if choice == "cuda":
+            raise
+        return "cpu"
+
+
+def _build_catalog(device: str) -> dict[str, Any]:
+    """Query native method capabilities once so GET /catalog is fast and truthful."""
+    methods: list[dict[str, Any]] = []
+    for name, is_dft, fixed_basis, requires_aux in _CATALOG_METHODS:
+        runnable = False
+        has_forces = False
+        reason = ""
+        try:
+            caps = gqc.method_capabilities(name)
+            runnable = bool(caps.available)
+            has_forces = "forces" in caps.supported_properties
+            if not runnable:
+                reason = "Unavailable in this native build"
+        except (ValueError, RuntimeError, NotImplementedError, OSError) as exc:
+            reason = str(exc)
+        entry: dict[str, Any] = {
+            "name": name,
+            # The web frontend checks entry.cpu for runnable methods on the active backend.
+            "cpu": runnable,
+            "cuda": runnable and device == "cuda",
+            "dft": is_dft,
+            "forces": runnable and has_forces,
+            "basis": fixed_basis,
+            "reason": reason,
+        }
+        if requires_aux:
+            entry["auxiliary"] = True
+        methods.append(entry)
+    return {"methods": methods, "bases": list(_CATALOG_BASES)}
+
+
+def _is_dft_method(method: str) -> bool:
+    low = method.strip().lower()
+    if low in BUILTIN_BASIS_METHODS or low in {
+        "rhf",
+        "uhf",
+        "mp2",
+        "ump2",
+        "rccsd",
+        "uccsd",
+        "rccsd(t)",
+        "uccsd(t)",
+        "df-rccsd(t)",
+    }:
+        return False
+    return low.endswith(("-rks", "-uks")) or low.startswith(("libxc", "r2scan-3c"))
+
+
+def _format_diagnostics(result: gqc.Result) -> dict[str, Any]:
+    """Translate a generativeqc.Result into the examples/web/worker.mjs schema."""
+    diag: dict[str, Any] = {"electronicIterations": int(result.iterations)}
+    if result.physical_residual_rms is not None:
+        diag["scfPhysicalRms"] = _finite_or_none(result.physical_residual_rms)
+    ks = result.ks_diagnostic
+    if ks is not None:
+        history = []
+        for row in ks.history:
+            comp = row.components
+            term_sum = comp.nuclear + comp.one_electron + comp.hartree + comp.xc
+            history.append(
+                [
+                    int(row.iteration),
+                    _finite_or_none(term_sum),
+                    _finite_or_none(row.energy_change),
+                    _finite_or_none(row.density_change_max),
+                    _finite_or_none(row.physical_residual_max),
+                ]
+            )
+        diag["ks"] = {
+            "gridPoints": int(ks.grid_points),
+            "fockBuilds": int(ks.fock_builds),
+            "requiredAoOrder": int(ks.ao_order),
+            "electrons": [float(e) for e in ks.electrons],
+            "nuclear": _finite_or_none(ks.components.nuclear),
+            "oneElectron": _finite_or_none(ks.components.one_electron),
+            "hartree": _finite_or_none(ks.components.hartree),
+            "xc": _finite_or_none(ks.components.xc),
+            "history": history,
+        }
+    corr = result.correlation
+    if corr is not None:
+        corr_payload: dict[str, Any] = {
+            "referenceEnergy": _finite_or_none(corr.reference_energy),
+            "referenceResidual": _finite_or_none(corr.reference_residual),
+        }
+        if corr.ccsd_iterations:
+            corr_payload["ccIterations"] = int(corr.ccsd_iterations)
+            corr_payload["ccCorrelation"] = _finite_or_none(
+                corr.ccsd_correlation_energy
+            )
+            corr_payload["singlesResidual"] = _finite_or_none(
+                corr.ccsd_singles_residual_max
+            )
+            corr_payload["doublesResidual"] = _finite_or_none(
+                corr.ccsd_doubles_residual_max
+            )
+            if corr.ccsd_t_equation_hash:
+                corr_payload["triples"] = _finite_or_none(corr.ccsd_t_triples_energy)
+        else:
+            corr_payload["oppositeSpin"] = _finite_or_none(corr.opposite_spin_energy)
+            corr_payload["sameSpin"] = _finite_or_none(corr.same_spin_energy)
+        diag["correlation"] = corr_payload
+    return diag
+
+
+def _compute_rrho_thermo(
+    frequencies_cm1: np.ndarray,
+    temperature_k: float,
+    masses_amu: np.ndarray,
+    coordinates_bohr: np.ndarray,
+    multiplicity: int,
+    linear: bool,
+) -> dict[str, Any] | None:
+    """Compute ideal-gas RRHO thermochemistry matching examples/web/vibrations.hpp."""
+    if np.any(frequencies_cm1 <= 1.0):
+        return None
+    gas_constant = 8.31446261815324
+    hc_over_k = 1.4387768775039338
+    boltzmann = 1.380649e-23
+    planck = 6.62607015e-34
+    amu_kg = 1.66053906892e-27
+    bohr_m = 5.29177210544e-11
+    pressure_pa = 101325.0
+
+    zpe = 0.0
+    thermal = 0.0
+    entropy = 0.0
+    heat_capacity = 0.0
+    for freq in frequencies_cm1:
+        kelvin = hc_over_k * float(freq)
+        zpe += gas_constant * kelvin / 2.0
+        scaled = kelvin / temperature_k
+        if scaled > 700.0:
+            continue
+        exponential = math.exp(-scaled)
+        vacancy = -math.expm1(-scaled)
+        occupation = exponential / vacancy
+        thermal += gas_constant * kelvin * occupation
+        entropy += gas_constant * (scaled * occupation - math.log(vacancy))
+        heat_capacity += gas_constant * (scaled / vacancy) ** 2 * exponential
+
+    internal_energy = zpe + thermal
+    free_energy = (internal_energy - temperature_k * entropy) / 1000.0
+
+    total_mass_amu = float(np.sum(masses_amu))
+    mass_kg = total_mass_amu * amu_kg
+    q_trans = (
+        (2.0 * math.pi * mass_kg * boltzmann * temperature_k / (planck * planck)) ** 1.5
+    ) * (boltzmann * temperature_k / pressure_pa)
+    u_trans = 1.5 * gas_constant * temperature_k
+    s_trans = gas_constant * (math.log(q_trans) + 2.5)
+
+    com = np.sum(masses_amu[:, None] * coordinates_bohr, axis=0) / total_mass_amu
+    shifted = coordinates_bohr - com[None, :]
+    inertia = np.zeros((3, 3), dtype=np.float64)
+    for mass, vec in zip(masses_amu, shifted, strict=True):
+        r2 = float(np.dot(vec, vec))
+        inertia += mass * (r2 * np.eye(3) - np.outer(vec, vec))
+    moments = np.sort(np.linalg.eigvalsh(inertia))
+
+    u_rot = 0.0
+    s_rot = 0.0
+    moment_scale = amu_kg * bohr_m * bohr_m
+    rot_prefactor = planck * planck / (8.0 * math.pi * math.pi * boltzmann)
+    if len(masses_amu) > 1:
+        if linear:
+            moment = 0.5 * float(moments[1] + moments[2]) * moment_scale
+            theta_rot = rot_prefactor / moment
+            q_rot = temperature_k / theta_rot
+            u_rot = gas_constant * temperature_k
+            s_rot = gas_constant * (math.log(q_rot) + 1.0)
+        else:
+            t0 = rot_prefactor / (float(moments[0]) * moment_scale)
+            t1 = rot_prefactor / (float(moments[1]) * moment_scale)
+            t2 = rot_prefactor / (float(moments[2]) * moment_scale)
+            q_rot = math.sqrt(math.pi * (temperature_k**3) / (t0 * t1 * t2))
+            u_rot = 1.5 * gas_constant * temperature_k
+            s_rot = gas_constant * (math.log(q_rot) + 1.5)
+
+    s_elec = gas_constant * math.log(float(max(1, multiplicity)))
+    total_entropy = s_trans + s_rot + entropy + s_elec
+    enthalpy_corr = (
+        u_trans + u_rot + internal_energy + gas_constant * temperature_k
+    ) / 1000.0
+    gibbs_corr = enthalpy_corr - temperature_k * total_entropy / 1000.0
+
+    values = (
+        internal_energy,
+        free_energy,
+        entropy,
+        heat_capacity,
+        enthalpy_corr,
+        gibbs_corr,
+        total_entropy,
+    )
+    if not all(math.isfinite(v) for v in values):
+        return None
+    return {
+        "zpeKJMol": zpe / 1000.0,
+        "internalKJMol": internal_energy / 1000.0,
+        "helmholtzKJMol": free_energy,
+        "entropyJMolK": entropy,
+        "cvJMolK": heat_capacity,
+        "pressurePa": pressure_pa,
+        "symmetryNumber": 1,
+        "transInternalKJMol": u_trans / 1000.0,
+        "transEntropyJMolK": s_trans,
+        "rotInternalKJMol": u_rot / 1000.0,
+        "rotEntropyJMolK": s_rot,
+        "elecEntropyJMolK": s_elec,
+        "totalEntropyJMolK": total_entropy,
+        "enthalpyCorrectionKJMol": enthalpy_corr,
+        "gibbsCorrectionKJMol": gibbs_corr,
+    }
+
+
+class ComputeEngine:
+    """Thread-safe wrapper over generativeqc.Calculator for HTTP requests."""
+
+    def __init__(
+        self,
+        *,
+        device: str = "auto",
+        basis_dir: Path = DEFAULT_BASIS_DIR,
+    ) -> None:
+        self.device = _resolve_device(device)
+        self.basis_dir = Path(basis_dir)
+        self._lock = threading.Lock()
+        self._aux_cache: dict[str, gqc.BasisSet] = {}
+        self._catalog = _build_catalog(self.device)
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "service": "generativeqc-web-compute-server",
+            "version": getattr(gqc, "__version__", "dev"),
+            "device": self.device,
+            "cpu": True,
+            "cuda": self.device == "cuda",
+            "threads": os.cpu_count() or 1,
+        }
+
+    def catalog(self) -> dict[str, Any]:
+        return self._catalog
+
+    def _validate_geometry(
+        self, payload: dict[str, Any]
+    ) -> tuple[list[int], np.ndarray, int, int]:
+        numbers = payload.get("numbers")
+        coordinates = payload.get("coordinates")
+        if (
+            not isinstance(numbers, list)
+            or not numbers
+            or len(numbers) > 2000
+            or any(type(z) is not int or not 1 <= z <= 118 for z in numbers)
+        ):
+            raise RequestError(
+                "numbers must be a non-empty list of atomic numbers (1..118)."
+            )
+        if (
+            not isinstance(coordinates, list)
+            or len(coordinates) != 3 * len(numbers)
+            or any(
+                isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or not math.isfinite(float(v))
+                for v in coordinates
+            )
+        ):
+            raise RequestError(
+                "coordinates must be a flat list of 3*N finite Ångström values."
+            )
+        charge = payload.get("charge", 0)
+        multiplicity = payload.get("multiplicity", 1)
+        if type(charge) is not int or not -1000 <= charge <= 1000:
+            raise RequestError("charge must be an integer in [-1000, 1000].")
+        if type(multiplicity) is not int or not 1 <= multiplicity <= 100:
+            raise RequestError("multiplicity must be an integer >= 1.")
+        coords_ang = np.asarray(coordinates, dtype=np.float64).reshape(-1, 3)
+        return numbers, coords_ang, charge, multiplicity
+
+    def _load_bse_from_text(self, text: str) -> gqc.BasisSet:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", encoding="utf-8", delete=True
+        ) as handle:
+            handle.write(text)
+            handle.flush()
+            return gqc.import_bse(
+                Path(handle.name),
+                source="web-workbench-upload",
+                source_version="1",
+                license="user-provided",
+            )
+
+    def _resolve_auxiliary_basis(self, name: str) -> gqc.BasisSet | str:
+        clean = name.strip().lower()
+        if not clean or "/" in clean or "\\" in clean or ".." in clean:
+            raise RequestError("Invalid auxiliary basis name.")
+        if clean in self._aux_cache:
+            return self._aux_cache[clean]
+        candidate = self.basis_dir / f"{clean}.json"
+        if candidate.is_file():
+            loaded = gqc.import_bse(
+                candidate,
+                source="examples/web/basis-data",
+                source_version="1",
+                license="BSD-3-Clause",
+            )
+            self._aux_cache[clean] = loaded
+            return loaded
+        return clean
+
+    def _build_calculator(self, payload: dict[str, Any]) -> tuple[gqc.Calculator, int]:
+        method = payload.get("method")
+        if not isinstance(method, str) or not method.strip():
+            raise RequestError("method must be a non-empty string.")
+        method = method.strip()
+
+        raw_basis = payload.get("basis", "")
+        basis_json = payload.get("basisJson")
+        basis_rep = payload.get("basisRepresentation") or None
+        if basis_rep is not None and basis_rep not in {"spherical", "cartesian"}:
+            raise RequestError(
+                "basisRepresentation must be 'spherical' or 'cartesian'."
+            )
+
+        basis_arg: Any = None
+        if method.lower() in BUILTIN_BASIS_METHODS or method.lower().startswith(
+            "r2scan-3c"
+        ):
+            basis_arg = None
+        elif isinstance(basis_json, str) and basis_json.strip():
+            basis_arg = self._load_bse_from_text(basis_json)
+        elif isinstance(raw_basis, str) and raw_basis.strip():
+            normalized = WEB_BASIS_ALIASES.get(
+                raw_basis.strip().lower(), raw_basis.strip()
+            )
+            basis_arg = normalized
+        else:
+            raise RequestError("basis is required for this method.")
+
+        kwargs: dict[str, Any] = {"device": self.device}
+        if basis_rep is not None:
+            kwargs["basis_representation"] = basis_rep
+
+        if _is_dft_method(method):
+            grid_level = payload.get("grid", 3)
+            if type(grid_level) is not int or not 0 <= grid_level <= 9:
+                raise RequestError("grid must be an integer from 0 to 9.")
+            kwargs["ks_options"] = gqc.KsOptions(grid=gqc.GridSpec.treutler(grid_level))
+
+        aux_name = payload.get("auxiliaryBasis")
+        if isinstance(aux_name, str) and aux_name.strip():
+            aux_basis = self._resolve_auxiliary_basis(aux_name)
+            kwargs["density_fitting"] = self.device
+            kwargs["auxiliary_basis"] = aux_basis
+
+        solver = payload.get("solverOptions") or {}
+        if not isinstance(solver, dict):
+            raise RequestError("solverOptions must be a JSON object.")
+        if "maxScfIterations" in solver and solver["maxScfIterations"] is not None:
+            val = solver["maxScfIterations"]
+            if type(val) is not int or not 1 <= val <= 2000:
+                raise RequestError("maxScfIterations must be an integer in [1, 2000].")
+            kwargs["max_iterations"] = val
+        if "energyTolerance" in solver and solver["energyTolerance"] is not None:
+            val = float(solver["energyTolerance"])
+            if not math.isfinite(val) or not 0.0 < val < 1.0:
+                raise RequestError("energyTolerance must be in (0, 1).")
+            kwargs["energy_tolerance"] = val
+        if "densityTolerance" in solver and solver["densityTolerance"] is not None:
+            val = float(solver["densityTolerance"])
+            if not math.isfinite(val) or not 0.0 < val < 1.0:
+                raise RequestError("densityTolerance must be in (0, 1).")
+            kwargs["density_tolerance"] = val
+        max_opt_steps = 60
+        if "maxOptSteps" in solver and solver["maxOptSteps"] is not None:
+            val = solver["maxOptSteps"]
+            if type(val) is not int or not 1 <= val <= 500:
+                raise RequestError("maxOptSteps must be an integer in [1, 500].")
+            max_opt_steps = val
+
+        calc = gqc.Calculator(method, basis_arg, **kwargs)
+        return calc, max_opt_steps
+
+    def run_singlepoint(self, payload: dict[str, Any]) -> dict[str, Any]:
+        numbers, coords_ang, charge, multiplicity = self._validate_geometry(payload)
+        with_forces = bool(payload.get("withForces", False))
+        props = ("energy", "forces") if with_forces else ("energy",)
+        coords_bohr = coords_ang * BOHR_PER_ANGSTROM
+        atoms = [
+            gqc.Atom(z, tuple(float(c) for c in xyz))
+            for z, xyz in zip(numbers, coords_bohr, strict=True)
+        ]
+        started = time.perf_counter()
+        with self._lock:
+            calc, _ = self._build_calculator(payload)
+            result = calc.singlepoint(
+                atoms, charge=charge, multiplicity=multiplicity, properties=props
+            )
+        elapsed = time.perf_counter() - started
+        forces_flat = (
+            None
+            if result.forces is None
+            else [float(v) for v in np.asarray(result.forces, dtype=np.float64).ravel()]
+        )
+        return {
+            "energy": float(result.energy),
+            "iterations": int(result.iterations),
+            "residual": float(result.density_rms),
+            "optimized": False,
+            "coordinates": [float(v) for v in coords_ang.ravel()],
+            "forces": forces_flat,
+            "diagnostics": _format_diagnostics(result),
+            "orbitals": None,
+            "wasmSeconds": elapsed,
+            "backendSeconds": elapsed,
+            "serverDevice": self.device,
+        }
+
+    def run_optimize(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Bounded Cartesian BFGS geometry optimizer using native analytic forces."""
+        numbers, coords_ang, charge, multiplicity = self._validate_geometry(payload)
+        x = (coords_ang * BOHR_PER_ANGSTROM).ravel().copy()
+        n_dim = x.size
+        force_tol = 3.0e-4
+        max_step_bohr = 0.3
+
+        started = time.perf_counter()
+        with self._lock:
+            calc, max_steps = self._build_calculator(payload)
+
+            def evaluate(vec_bohr: np.ndarray) -> tuple[float, np.ndarray, gqc.Result]:
+                pts = vec_bohr.reshape(-1, 3)
+                atoms = [
+                    gqc.Atom(z, tuple(float(c) for c in xyz))
+                    for z, xyz in zip(numbers, pts, strict=True)
+                ]
+                res = calc.singlepoint(
+                    atoms,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    properties=("energy", "forces"),
+                )
+                if res.forces is None:
+                    raise RuntimeError(
+                        "Analytic forces were not returned by calculator."
+                    )
+                grad = -np.asarray(res.forces, dtype=np.float64).ravel()
+                return float(res.energy), grad, res
+
+            energy, grad, last_result = evaluate(x)
+            max_force = float(np.max(np.linalg.norm(grad.reshape(-1, 3), axis=1)))
+            evaluations: list[list[float]] = [[energy, max_force]]
+            inv_hess = np.eye(n_dim, dtype=np.float64)
+            steps = 0
+
+            while steps < max_steps and max_force > force_tol:
+                direction = -(inv_hess @ grad)
+                if float(np.dot(direction, grad)) >= 0.0:
+                    inv_hess = np.eye(n_dim, dtype=np.float64)
+                    direction = -grad
+                atom_norms = np.linalg.norm(direction.reshape(-1, 3), axis=1)
+                max_disp = float(np.max(atom_norms)) if atom_norms.size else 0.0
+                if max_disp > max_step_bohr:
+                    direction *= max_step_bohr / max_disp
+
+                # Backtracking Armijo line search to guarantee monotone descent.
+                alpha = 1.0
+                slope = float(np.dot(grad, direction))
+                accepted = False
+                for _ in range(8):
+                    trial_x = x + alpha * direction
+                    trial_e, trial_g, trial_res = evaluate(trial_x)
+                    trial_max_f = float(
+                        np.max(np.linalg.norm(trial_g.reshape(-1, 3), axis=1))
+                    )
+                    evaluations.append([trial_e, trial_max_f])
+                    if (
+                        trial_e <= energy + 1.0e-4 * alpha * slope
+                        or trial_max_f < max_force
+                    ):
+                        s = trial_x - x
+                        y = trial_g - grad
+                        sy = float(np.dot(s, y))
+                        if sy > 1.0e-12:
+                            rho = 1.0 / sy
+                            ident = np.eye(n_dim, dtype=np.float64)
+                            v = ident - rho * np.outer(s, y)
+                            inv_hess = v @ inv_hess @ v.T + rho * np.outer(s, s)
+                        x, energy, grad, last_result, max_force = (
+                            trial_x,
+                            trial_e,
+                            trial_g,
+                            trial_res,
+                            trial_max_f,
+                        )
+                        steps += 1
+                        accepted = True
+                        break
+                    alpha *= 0.5
+                if not accepted:
+                    break
+
+        elapsed = time.perf_counter() - started
+        diagnostics = _format_diagnostics(last_result)
+        diagnostics["geometryEvaluations"] = evaluations
+        coords_out_ang = (x / BOHR_PER_ANGSTROM).tolist()
+        forces_out = (-grad).tolist()
+        return {
+            "energy": float(energy),
+            "iterations": int(steps),
+            "residual": float(max_force),
+            "optimized": True,
+            "coordinates": coords_out_ang,
+            "forces": forces_out,
+            "diagnostics": diagnostics,
+            "orbitals": None,
+            "wasmSeconds": elapsed,
+            "backendSeconds": elapsed,
+            "serverDevice": self.device,
+        }
+
+    def run_vibrations(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Central-difference harmonic vibrations and RRHO thermochemistry."""
+        numbers, coords_ang, charge, multiplicity = self._validate_geometry(payload)
+        temperature = payload.get("temperature", 298.15)
+        if (
+            isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
+            or not math.isfinite(float(temperature))
+            or float(temperature) <= 0.0
+        ):
+            raise RequestError("temperature must be a finite positive number (K).")
+        temperature_k = float(temperature)
+
+        masses = np.asarray(
+            [float(gqc.standard_atomic_weight(z)) for z in numbers], dtype=np.float64
+        )
+        coords_bohr = coords_ang * BOHR_PER_ANGSTROM
+        n_dim = coords_bohr.size
+        step_bohr = 0.005
+        force_tol = 1.0e-3
+
+        with self._lock:
+            calc, _ = self._build_calculator(payload)
+
+            def forces_at(vec_bohr: np.ndarray) -> np.ndarray:
+                pts = vec_bohr.reshape(-1, 3)
+                atoms = [
+                    gqc.Atom(z, tuple(float(c) for c in xyz))
+                    for z, xyz in zip(numbers, pts, strict=True)
+                ]
+                res = calc.singlepoint(
+                    atoms,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    properties=("energy", "forces"),
+                )
+                if res.forces is None:
+                    raise RuntimeError(
+                        "Analytic forces are unavailable for vibrations."
+                    )
+                return np.asarray(res.forces, dtype=np.float64).ravel()
+
+            center_vec = coords_bohr.ravel()
+            center_forces = forces_at(center_vec)
+            max_force = float(
+                np.max(np.linalg.norm(center_forces.reshape(-1, 3), axis=1))
+            )
+            stationary = max_force <= force_tol
+
+            hessian = np.zeros((n_dim, n_dim), dtype=np.float64)
+            displaced = center_vec.copy()
+            for col in range(n_dim):
+                displaced[col] = center_vec[col] + step_bohr
+                f_plus = forces_at(displaced)
+                displaced[col] = center_vec[col] - step_bohr
+                f_minus = forces_at(displaced)
+                displaced[col] = center_vec[col]
+                hessian[:, col] = (f_minus - f_plus) / (2.0 * step_bohr)
+
+        asymmetry = float(np.max(np.abs(hessian - hessian.T)))
+        sym_hessian = 0.5 * (hessian + hessian.T)
+        analysis = gqc.analyze_harmonic_modes(
+            sym_hessian,
+            coordinates=coords_bohr,
+            masses=masses,
+            hessian_units="hartree/bohr^2",
+            coordinate_units="bohr",
+            mass_units="dalton",
+            symmetrize=False,
+        )
+        modes = [
+            {
+                "frequencyCm1": float(freq),
+                "displacements": [float(v) for v in mode.ravel()],
+            }
+            for freq, mode in zip(
+                analysis.frequencies_cm1, analysis.cartesian_modes, strict=True
+            )
+        ]
+        thermo = (
+            _compute_rrho_thermo(
+                analysis.frequencies_cm1,
+                temperature_k,
+                masses,
+                coords_bohr,
+                multiplicity,
+                bool(analysis.linear),
+            )
+            if stationary
+            else None
+        )
+        return {
+            "temperatureK": temperature_k,
+            "stepBohr": step_bohr,
+            "rigidCount": int(analysis.rigid_mode_count),
+            "asymmetry": asymmetry,
+            "stationary": stationary,
+            "maxForceEhBohr": max_force,
+            "forceToleranceEhBohr": force_tol,
+            "modes": modes,
+            "thermo": thermo,
+        }
+
+
+class WebComputeHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer carrying ComputeEngine and security configuration."""
+
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        engine: ComputeEngine,
+        allow_origins: tuple[str, ...],
+        token: str | None,
+        max_payload_bytes: int,
+    ) -> None:
+        self.engine = engine
+        self.allow_origins = allow_origins
+        self.token = token
+        self.max_payload_bytes = max_payload_bytes
+        super().__init__(server_address, WebComputeHandler)
+
+
+class WebComputeHandler(BaseHTTPRequestHandler):
+    """Minimal JSON HTTP handler matching examples/web/remote-engine.mjs."""
+
+    server: WebComputeHTTPServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _cors_origin(self) -> str | None:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return None
+        if "*" in self.server.allow_origins:
+            return "*"
+        if origin in self.server.allow_origins:
+            return origin
+        return None
+
+    def _send_cors_headers(self) -> None:
+        allowed = self._cors_origin()
+        if allowed is not None:
+            self.send_header("Access-Control-Allow-Origin", allowed)
+            self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, allow_nan=False).encode("utf-8")
+        self.send_response(status)
+        self._send_cors_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _check_auth(self) -> bool:
+        expected = self.server.token
+        if not expected:
+            return True
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED, {"error": "Missing or invalid Bearer token."}
+            )
+            return False
+        provided = auth[len("Bearer ") :].strip()
+        if not hmac.compare_digest(provided, expected):
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized Bearer token."}
+            )
+            return False
+        return True
+
+    def _read_json_body(self) -> dict[str, Any]:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise RequestError(
+                "Missing Content-Length header.", HTTPStatus.LENGTH_REQUIRED
+            )
+        try:
+            length = int(raw_length)
+        except ValueError as exc:
+            raise RequestError("Invalid Content-Length header.") from exc
+        if length < 0 or length > self.server.max_payload_bytes:
+            raise RequestError(
+                f"Payload exceeds maximum limit ({self.server.max_payload_bytes} bytes).",
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            )
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise RequestError(f"Invalid JSON request body: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise RequestError("JSON request body must be an object.")
+        return parsed
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        if not self._check_auth():
+            return
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send_json(HTTPStatus.OK, self.server.engine.health())
+        elif path == "/catalog":
+            self._send_json(HTTPStatus.OK, self.server.engine.catalog())
+        else:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"})
+
+    def do_POST(self) -> None:
+        if not self._check_auth():
+            return
+        path = self.path.split("?", 1)[0]
+        try:
+            payload = self._read_json_body()
+            if path == "/run":
+                result = self.server.engine.run_singlepoint(payload)
+            elif path == "/optimize":
+                result = self.server.engine.run_optimize(payload)
+            elif path == "/vibrations":
+                result = self.server.engine.run_vibrations(payload)
+            else:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {path}"}
+                )
+                return
+            self._send_json(HTTPStatus.OK, result)
+        except RequestError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+        except (
+            ValueError,
+            TypeError,
+            RuntimeError,
+            NotImplementedError,
+            OSError,
+        ) as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+
+def create_server(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8787,
+    device: str = "auto",
+    allow_origins: tuple[str, ...] = DEFAULT_ALLOW_ORIGINS,
+    token: str | None = None,
+    max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+    basis_dir: Path = DEFAULT_BASIS_DIR,
+) -> WebComputeHTTPServer:
+    """Create a configured WebComputeHTTPServer instance (used by CLI and tests)."""
+    engine = ComputeEngine(device=device, basis_dir=basis_dir)
+    return WebComputeHTTPServer(
+        (host, port),
+        engine=engine,
+        allow_origins=allow_origins,
+        token=token,
+        max_payload_bytes=max_payload_bytes,
+    )
+
+
+def _parse_origins(values: list[str] | None) -> tuple[str, ...]:
+    if not values:
+        return DEFAULT_ALLOW_ORIGINS
+    origins: list[str] = []
+    for item in values:
+        for piece in item.split(","):
+            cleaned = piece.strip()
+            if cleaned:
+                origins.append(cleaned)
+    return tuple(origins) or DEFAULT_ALLOW_ORIGINS
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Optional local/remote native compute server for GenerativeQC Web Workbench."
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind address (default: 127.0.0.1 loopback only).",
+    )
+    parser.add_argument(
+        "--port", type=int, default=8787, help="TCP listen port (default: 8787)."
+    )
+    parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="Compute backend device (default: auto).",
+    )
+    parser.add_argument(
+        "--allow-origin",
+        action="append",
+        help="Allowed CORS Origin(s) (repeatable or comma-separated; pass '*' explicitly to allow all).",
+    )
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="Optional Bearer token required on all HTTP requests.",
+    )
+    parser.add_argument(
+        "--max-payload-bytes",
+        type=int,
+        default=DEFAULT_MAX_PAYLOAD_BYTES,
+        help=f"Maximum JSON request body size in bytes (default: {DEFAULT_MAX_PAYLOAD_BYTES}).",
+    )
+    parser.add_argument(
+        "--basis-dir",
+        type=Path,
+        default=DEFAULT_BASIS_DIR,
+        help="Directory of bundled web BSE JSON auxiliary bases.",
+    )
+    args = parser.parse_args(argv)
+    server = create_server(
+        host=args.host,
+        port=args.port,
+        device=args.device,
+        allow_origins=_parse_origins(args.allow_origin),
+        token=args.token,
+        max_payload_bytes=args.max_payload_bytes,
+        basis_dir=args.basis_dir,
+    )
+    bound_host, bound_port = server.server_address[:2]
+    print(
+        f"GenerativeQC Web Compute Server listening on http://{bound_host}:{bound_port} "
+        f"(device={server.engine.device}, auth={'on' if args.token else 'off'})",
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
