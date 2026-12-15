@@ -183,6 +183,19 @@ try {
   await converged();
   assert.ok(await page.locator("#force-results").isHidden());
   assert.match(await page.locator("#job-status").textContent(), /WASM [\d.]+ 秒 · 总计 [\d.]+ 秒/);
+  assert.match(await page.locator("#result-meta").textContent(), /PBE-RKS/);
+  assert.ok(await page.locator("#convergence-chart svg").count() === 1, "SCF convergence SVG should render for KS-DFT");
+  assert.ok(await page.locator("#history-results").isVisible(), "run comparison table should appear after first run");
+  const energyEh = Number(await energy());
+  await page.locator("#energy-unit").selectOption("ev");
+  const energyEv = Number(await energy());
+  assert.ok(Math.abs(energyEv - energyEh * 27.211386245988) < 1e-3, "eV unit toggle must convert displayed energy");
+  await page.locator("#energy-unit").selectOption("eh");
+  await page.locator("#toggle-labels").click();
+  assert.equal(await page.locator("#toggle-labels").getAttribute("aria-pressed"), "true");
+  await page.locator("#toggle-labels").click();
+  assert.equal(await page.locator("#toggle-labels").getAttribute("aria-pressed"), "false");
+  await page.locator('[data-view-axis="xy"]').click();
   await page.locator("#with-forces").check();
   await page.evaluate(() => {
     const status = document.querySelector("#job-status");
