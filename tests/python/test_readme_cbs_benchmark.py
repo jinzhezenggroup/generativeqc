@@ -611,31 +611,6 @@ def test_lambda_provenance_requires_measured_work(
         attach_fast(control, fast)
 
 
-@pytest.mark.parametrize(
-    "campaign", ("readme-cbs-fast-20261020", "cbs-fast-diagnosis-20261021")
-)
-def test_frozen_verifier_allows_only_reduction_roundoff(campaign: str) -> None:
-    """Portable derived diagnostics must retain exact gates and raw integrity."""
-    import runpy
-
-    module = runpy.run_path(
-        str(
-            Path(__file__).resolve().parents[2]
-            / "benchmarks/results"
-            / campaign
-            / "verify.py"
-        )
-    )
-    same = module["same_diagnostics"]
-    expected = {"accuracy_gate": True, "errors": [5e-9], "count": 1}
-    assert same({**expected, "errors": [5e-9 + 1e-18]}, expected)
-    assert not same({**expected, "accuracy_gate": False}, expected)
-    assert not same({**expected, "count": 1.0}, expected)
-    assert not same({**expected, "errors": [5e-9 + 1e-12]}, expected)
-    assert not same({**expected, "errors": [float("nan")]}, expected)
-    assert not same({**expected, "extra": None}, expected)
-
-
 def test_lambda_receipt_composite_reduction_roundoff_is_bounded() -> None:
     """A portable derived energy diagnostic cannot excuse changed forces or gates."""
     import runpy

@@ -86,7 +86,7 @@ def _check_readme_g_auxiliary_endpoint(
     from benchmarks.df_component_ledger import read_trace
 
     bundle = Path(__file__).resolve().parents[2] / (
-        "benchmarks/results/readme-refresh-20261026/auxiliary-inputs.json.xz"
+        "tests/reference_data/df_basis_fixtures/wb97m-v-auxiliary.json.xz"
     )
     payload = json.loads(lzma.decompress(bundle.read_bytes()))["wb97m-v-auxiliary.json"]
     auxiliary = tmp_path / "auxiliary.json"

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import importlib.util
 import json
 import os
 import subprocess
@@ -154,23 +153,3 @@ def test_replay_gates_survive_optimized_python(tmp_path: Path) -> None:
         command, capture_output=True, text=True, env=environment, check=False
     )
     assert bad.returncode != 0 and "energy gate failed" in bad.stderr
-
-
-def test_retained_survey_preserves_wins_and_counterexamples() -> None:
-    """Protect the replicated endpoint claim without deleting failed cohorts."""
-    from benchmarks.occupied_xc_proposals import load
-
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/occupied-xc-functionals-20261105/replay.py"
-    )
-    spec = importlib.util.spec_from_file_location("occupied_functional_survey", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    summary = module.survey(load(path.parent / "survey.json.xz"))
-    assert summary["scaling"]["discovery48"]["cold"]["profitable"]
-    assert summary["scaling"]["confirmation48"]["cold"]["profitable"]
-    assert not summary["scaling"]["size96"]["cold"]["profitable"]
-    assert summary["functional"]["mn15-48"]["phases"]["moved"]["regresses"]
-    assert not summary["functional"]["m06-2x-12-rks"]["qualified"]

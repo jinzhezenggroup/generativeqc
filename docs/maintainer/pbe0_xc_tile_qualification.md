@@ -17,7 +17,7 @@ independent GPU4PySCF reference generated for the exact protocol:
 
 ```bash
 python -m benchmarks.pbe0_xc_tile_pairs --atoms 96 \
-  --basis-file benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json \
+  --basis-file tests/reference_data/df_basis_fixtures/def2-svp-ho.json \
   --reference .artifacts/reference-96.json --repeats 5 \
   --output .artifacts/xc-tiles-96.json
 ```

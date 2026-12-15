@@ -20,19 +20,19 @@ def test_every_original_byte_remains_available_offline() -> None:
     """Transport compaction preserves observations, failures and input hashes.
 
     Payloads still present in the working tree are verified byte-for-byte on
-    disk; historical payloads moved to Git history by retention-checkout-20261214
-    must be hash-bound in its snapshot manifest with the exact payload SHA-256.
+    disk; historical payloads moved to Git history by any retention checkout
+    snapshot must be hash-bound in its snapshot manifest with the exact payload
+    SHA-256.
     """
     index = json.loads(
         (ROOT / "benchmarks/results/evidence-storage-20261115/index.json").read_text()
     )
-    snapshot_records = {
-        rec["path"]: rec
-        for rec in _records(
-            ROOT
-            / "benchmarks/results/retention-checkout-20261214/snapshot.manifest.json"
-        )
-    }
+    snapshot_records: dict[str, dict] = {}
+    for manifest in sorted(
+        (ROOT / "benchmarks/results").glob("retention-*/snapshot.manifest.json")
+    ):
+        for rec in _records(manifest):
+            snapshot_records[rec["path"]] = rec
     for row in index["files"]:
         payload_path = ROOT / row["payload"]
         if not payload_path.is_file():

@@ -15,7 +15,7 @@ readme_df="${README_BENCHMARK_DENSITY_FITTING:-none}"
 readme_pruning="${README_BENCHMARK_GRID_PRUNING:-auto}"
 case "$readme_pruning" in auto|none|radial-v1) ;; *) exit 2 ;; esac
 case "$readme_df" in none|cuda) ;; *) exit 2 ;; esac
-readme_aux="${README_BENCHMARK_AUXILIARY_BASIS:-benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json}"
+readme_aux="${README_BENCHMARK_AUXILIARY_BASIS:-tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json}"
 [[ "$readme_timeout" =~ ^[1-9][0-9]*$ && "$readme_repeats" =~ ^[1-9][0-9]*$ ]] || exit 2
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 MKL_NUM_THREADS=8
 export PYTHONPATH=".:python${PYTHONPATH:+:$PYTHONPATH}"
