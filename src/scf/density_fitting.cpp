@@ -887,6 +887,102 @@ void accumulate_whitened_exchange_weights(const double* fitted_values, const dou
   });
 }
 
+bool verify_precomputed_three_center_matches(const integrals::DensityFittingIntegralData& data,
+                                             const DensityFittingMetricFactor& factor,
+                                             const DensityFittingThreeCenter& precomputed,
+                                             bool& aux_major_verified) {
+  aux_major_verified = false;
+  const std::size_t naux = data.naux;
+  const std::size_t pairs = data.nbf * data.nbf;
+  if (precomputed.nbf != data.nbf || precomputed.naux != naux ||
+      precomputed.effective_rank != factor.effective_rank ||
+      precomputed.values.size() != pairs * naux) {
+    return false;
+  }
+  // Verify B * v == A * (R * v) across two deterministic full-support probe
+  // vectors in O(pairs * naux) time with O(pairs) scratch so stale geometries,
+  // changed operators, or mutated caches never bypass exact whitened values.
+  std::vector<double> v(naux), rv(naux);
+  for (int probe = 0; probe < 2; ++probe) {
+    double norm_sq = 0.0;
+    for (std::size_t q = 0; q < naux; ++q) {
+      const double x = probe == 0 ? std::cos(0.7 * static_cast<double>(q + 1))
+                                  : std::sin(1.3 * static_cast<double>(q + 1));
+      v[q] = x;
+      norm_sq += x * x;
+    }
+    const double inv_norm = norm_sq > 0.0 ? 1.0 / std::sqrt(norm_sq) : 1.0;
+    for (double& x : v) x *= inv_norm;
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* r_row = factor.inverse_square_root.data() + p * naux;
+      double s = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) s += r_row[q] * v[q];
+      rv[p] = s;
+    }
+    for (std::size_t row = 0; row < pairs; ++row) {
+      const double* a_row = data.three_center.data() + row * naux;
+      const double* b_row = precomputed.values.data() + row * naux;
+      double expected = 0.0;
+      double actual = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) {
+        expected += a_row[q] * rv[q];
+        actual += b_row[q] * v[q];
+      }
+      if (!std::isfinite(actual) ||
+          std::abs(actual - expected) > 1e-10 * (1.0 + std::abs(expected))) {
+        return false;
+      }
+    }
+  }
+  if (precomputed.auxiliary_major_values.size() == pairs * naux) {
+    // Confirm the Q-major layout copy matches pair-major values bit-for-bit
+    // before reading it directly; stale caches fall back to pair-major staging.
+    constexpr std::size_t kTile = 32;
+    const double* pair_major = precomputed.values.data();
+    const double* aux_major = precomputed.auxiliary_major_values.data();
+    bool match = true;
+    for (std::size_t p0 = 0; p0 < pairs && match; p0 += kTile) {
+      const std::size_t p1 = std::min(pairs, p0 + kTile);
+      for (std::size_t q0 = 0; q0 < naux && match; q0 += kTile) {
+        const std::size_t q1 = std::min(naux, q0 + kTile);
+        for (std::size_t p = p0; p < p1 && match; ++p) {
+          const double* pm = pair_major + p * naux;
+          for (std::size_t q = q0; q < q1; ++q) {
+            if (aux_major[q * pairs + p] != pm[q]) {
+              match = false;
+              break;
+            }
+          }
+        }
+      }
+    }
+    aux_major_verified = match;
+  }
+  return true;
+}
+
+void validate_weighted_df_gradient_geometry(const core::System& orbital_system,
+                                            const core::System& auxiliary_system,
+                                            const integrals::DensityFittingIntegralData& integrals,
+                                            double omega, const char* label) {
+  if (!std::isfinite(omega) || omega < 0.0)
+    throw std::invalid_argument("DF range omega must be finite and nonnegative");
+  if (orbital_system.atoms.size() != auxiliary_system.atoms.size() ||
+      integrals.ncoord != orbital_system.atoms.size() * 3 ||
+      integrals.nbf != molecule::ao_count(orbital_system) ||
+      integrals.naux != molecule::ao_count(auxiliary_system)) {
+    throw std::invalid_argument(label);
+  }
+  for (std::size_t atom = 0; atom < orbital_system.atoms.size(); ++atom) {
+    const auto& orb_atom = orbital_system.atoms[atom];
+    const auto& aux_atom = auxiliary_system.atoms[atom];
+    if (orb_atom.atomic_number != aux_atom.atomic_number ||
+        orb_atom.position != aux_atom.position) {
+      throw std::invalid_argument("DF weighted gradient orbital and auxiliary geometries differ");
+    }
+  }
+}
+
 DensityFittingReverseWeights density_fitting_reverse_weights(
     const integrals::DensityFittingIntegralData& data,
     const std::vector<std::pair<const std::vector<double>*, JkCoefficients>>& terms,
@@ -906,17 +1002,16 @@ DensityFittingReverseWeights density_fitting_reverse_weights(
   // LR metrics can retain eigenvalues ten orders below their largest mode;
   // forming the raw Gram first loses its small spectral seeds, which d(M+)
   // then amplifies by two inverse powers of the metric eigenvalue.
-  const bool reuse_precomputed = precomputed != nullptr && precomputed->nbf == data.nbf &&
-                                 precomputed->naux == naux &&
-                                 precomputed->values.size() == pairs * naux;
+  bool aux_major_verified = false;
+  const bool reuse_precomputed =
+      precomputed != nullptr &&
+      verify_precomputed_three_center_matches(data, factor, *precomputed, aux_major_verified);
   std::vector<double> owned_fitted_values;
   const double* fitted_values = nullptr;
   const double* aux_major = nullptr;
   if (reuse_precomputed) {
     fitted_values = precomputed->values.data();
-    if (precomputed->auxiliary_major_values.size() == pairs * naux) {
-      aux_major = precomputed->auxiliary_major_values.data();
-    }
+    if (aux_major_verified) aux_major = precomputed->auxiliary_major_values.data();
   } else {
     owned_fitted_values.resize(pairs * naux);
     runtime::web_threads::run_parallel(p_threads, [&](unsigned tid, unsigned active) {
@@ -1015,9 +1110,9 @@ std::vector<double> build_pure_coulomb_df_weighted_derivative(
     double relative_threshold, double coulomb_coefficient, double omega) {
   validate_density_fitting_value_data(integrals);
   validate_gradient_density(density, integrals.nbf, "DF weighted gradient density is inconsistent");
-  if (coulomb_coefficient == 0.0) return std::vector<double>(integrals.ncoord, 0.0);
   const std::size_t naux = integrals.naux;
   const auto factor = factor_density_fitting_metric(integrals.metric, naux, relative_threshold);
+  if (coulomb_coefficient == 0.0) return std::vector<double>(integrals.ncoord, 0.0);
   const auto& root = factor.inverse_square_root;
   const std::vector<double> raw_charge =
       contract_three_center_density(integrals.three_center.data(), integrals.nbf, naux, density);
@@ -1370,11 +1465,9 @@ DensityFittingRhfGradient build_density_fitting_rhf_weighted_gradient(
     const integrals::DensityFittingIntegralData& integrals, const std::vector<double>& density,
     double relative_threshold, JkCoefficients coefficients, double omega,
     const DensityFittingThreeCenter* precomputed) {
-  if (integrals.ncoord != orbital_system.atoms.size() * 3 ||
-      integrals.nbf != molecule::ao_count(orbital_system) ||
-      integrals.naux != molecule::ao_count(auxiliary_system)) {
-    throw std::invalid_argument("DF weighted RHF gradient geometry dimensions are inconsistent");
-  }
+  validate_weighted_df_gradient_geometry(
+      orbital_system, auxiliary_system, integrals, omega,
+      "DF weighted RHF gradient geometry dimensions are inconsistent");
   if (!std::isfinite(coefficients.coulomb) || !std::isfinite(coefficients.exchange))
     throw std::invalid_argument("DF weighted gradient coefficients are invalid");
   DensityFittingRhfGradient result;
@@ -1401,11 +1494,9 @@ DensityFittingUhfGradient build_density_fitting_uhf_weighted_gradient(
     const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
     double relative_threshold, JkCoefficients coefficients, double omega,
     const DensityFittingThreeCenter* precomputed) {
-  if (integrals.ncoord != orbital_system.atoms.size() * 3 ||
-      integrals.nbf != molecule::ao_count(orbital_system) ||
-      integrals.naux != molecule::ao_count(auxiliary_system)) {
-    throw std::invalid_argument("DF weighted UHF gradient geometry dimensions are inconsistent");
-  }
+  validate_weighted_df_gradient_geometry(
+      orbital_system, auxiliary_system, integrals, omega,
+      "DF weighted UHF gradient geometry dimensions are inconsistent");
   if (!std::isfinite(coefficients.coulomb) || !std::isfinite(coefficients.exchange))
     throw std::invalid_argument("DF weighted gradient coefficients are invalid");
   validate_gradient_density(alpha_density, integrals.nbf,

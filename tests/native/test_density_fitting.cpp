@@ -29,7 +29,8 @@ void require(bool condition, const char* message) {
 }
 
 void require_close(double actual, double expected, double tolerance, const char* message) {
-  if (std::abs(actual - expected) > tolerance) {
+  if (!std::isfinite(actual) || !std::isfinite(expected) ||
+      std::abs(actual - expected) > tolerance) {
     throw std::runtime_error(std::string(message) + ": actual=" + std::to_string(actual) +
                              " expected=" + std::to_string(expected));
   }
@@ -2770,8 +2771,27 @@ int main() {
             orthonormalize_density_fitting_three_center(raw.three_center, nbf, factor, false);
         require(pre_no_aux.auxiliary_major_values.empty(),
                 "build_auxiliary_major=false unexpectedly allocated auxiliary_major_values");
-        const auto pre_with_aux =
+        auto pre_with_aux =
             orthonormalize_density_fitting_three_center(raw.three_center, nbf, factor, true);
+        if (pre_with_aux.auxiliary_major_values.empty()) {
+          // Exercise the Q-major cached reverse-weight branch explicitly even
+          // on fixtures below the dense-provider AO threshold.
+          const std::size_t pairs = nbf * nbf;
+          pre_with_aux.auxiliary_major_values.resize(pairs * raw.naux);
+          for (std::size_t p = 0; p < pairs; ++p)
+            for (std::size_t q = 0; q < raw.naux; ++q)
+              pre_with_aux.auxiliary_major_values[q * pairs + p] =
+                  pre_with_aux.values[p * raw.naux + q];
+        }
+        require(!pre_with_aux.auxiliary_major_values.empty(),
+                "pre_with_aux fixture must populate auxiliary_major_values");
+
+        // Verify stale Q-major caches and stale geometries never corrupt exchange weights.
+        auto pre_stale_aux = pre_with_aux;
+        std::fill(pre_stale_aux.auxiliary_major_values.begin(),
+                  pre_stale_aux.auxiliary_major_values.end(), 0.0);
+        auto pre_stale_values = pre_with_aux;
+        for (double& v : pre_stale_values.values) v *= 0.5;
 
         const auto j_ref = build_density_fitting_rhf_gradient(full, d_sym, 1e-10, {1.0, 0.0});
         const auto j_fast = build_density_fitting_rhf_weighted_gradient(
@@ -2791,10 +2811,27 @@ int main() {
             orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_with_aux);
         const auto jk_no_aux = build_density_fitting_rhf_weighted_gradient(
             orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_no_aux);
+        const auto jk_stale_aux = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_stale_aux);
+        const auto jk_stale_values = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_stale_values);
         require_matrix_close(jk_pre.derivative, jk_ref.derivative, 1e-12,
                              "streamed hybrid RHF DF derivative (with aux_major) disagrees");
         require_matrix_close(jk_no_aux.derivative, jk_ref.derivative, 1e-12,
                              "streamed hybrid RHF DF derivative (no aux_major) disagrees");
+        require_matrix_close(jk_stale_aux.derivative, jk_ref.derivative, 1e-12,
+                             "stale Q-major cache corrupted streamed hybrid RHF DF derivative");
+        require_matrix_close(jk_stale_values.derivative, jk_ref.derivative, 1e-12,
+                             "stale precomputed B corrupted streamed hybrid RHF DF derivative");
+
+        bool rejected_bad_omega = false;
+        try {
+          (void)build_density_fitting_rhf_weighted_gradient(orb, aux, raw, d_sym, 1e-10, {0.0, 0.0},
+                                                            -1.0, &pre_no_aux);
+        } catch (const std::invalid_argument&) {
+          rejected_bad_omega = true;
+        }
+        require(rejected_bad_omega, "zero-weight DF gradient accepted invalid negative omega");
 
         const auto ns_ref = build_density_fitting_rhf_gradient(full, d_nonsym, 1e-10, {0.0, -0.5});
         const auto ns_fast = build_density_fitting_rhf_weighted_gradient(

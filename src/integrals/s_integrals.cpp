@@ -177,11 +177,13 @@ CoulombAuxiliary fill_coulomb(unsigned maximum_angular, double exponent, const V
   // Long-range erf(omega * r) / r scales the Boys argument by tau = omega^2 / (rho + omega^2)
   // and multiplies radial order n by tau^(n + 1/2), preserving exact McMurchie-Davidson
   // recurrences and Jet nuclear derivatives for arbitrary angular momentum.
-  const double omega2 = omega * omega;
-  const double tau = omega2 / (exponent + omega2);
+  // Compute scale0 = sqrt(tau) via std::hypot so extreme finite omega neither overflows
+  // omega * omega nor underflows prematurely when omega^2 is subnormal.
+  const double scale0 = omega / std::hypot(omega, std::sqrt(exponent));
+  const double tau = scale0 * scale0;
   std::vector<Jet> radial =
       boys_values(maximum_angular, (exponent * tau) * distance_squared(product, center));
-  double scale = std::sqrt(tau);
+  double scale = scale0;
   for (unsigned n = 0; n <= maximum_angular; ++n) {
     radial[n] = scale * radial[n];
     scale *= tau;

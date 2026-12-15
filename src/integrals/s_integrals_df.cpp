@@ -468,8 +468,9 @@ struct ThreeCenterWeightSource {
   std::span<const double> dense;
   std::span<const double> orbital_matrix;
   std::span<const double> auxiliary_vec;
+  bool is_factored = false;
 
-  [[nodiscard]] bool factored() const noexcept { return dense.empty(); }
+  [[nodiscard]] bool factored() const noexcept { return is_factored; }
 };
 
 // Pull back one shell-triple block (si, sj, sp) of public three-center weights
@@ -688,11 +689,29 @@ std::vector<double> contract_weighted_range_density_fitting_derivative_impl(
                                                                cartesian_naux, public_auxiliary_aos)
                                      : std::vector<double>{};
 
-  const auto bounded_workers = [&](std::size_t items) {
+  std::size_t max_ci = 0;
+  for (const auto& span : orb_spans) max_ci = std::max(max_ci, span.ao_count);
+  std::size_t max_cp = 0;
+  for (const auto& span : aux_spans) max_cp = std::max(max_cp, span.ao_count);
+  std::size_t max_pi = 0;
+  for (const auto& pb : orb_pullbacks) max_pi = std::max(max_pi, pb.pub_count);
+  const std::size_t per_worker_staging =
+      three_center_source.factored()
+          ? (max_ci * max_ci * max_cp)
+          : (max_pi * max_pi * max_cp + max_pi * max_ci * max_cp + max_ci * max_ci * max_cp);
+  if (max_extra_doubles < std::numeric_limits<std::size_t>::max() &&
+      per_worker_staging > max_extra_doubles) {
+    throw std::length_error("density-fitting derivative shell staging exceeds memory budget");
+  }
+
+  const auto bounded_workers = [&](std::size_t items, std::size_t worker_staging_doubles) {
     unsigned workers = df_host_worker_count(items);
-    if (ncoord > 0) {
-      const std::size_t budget_workers = max_extra_doubles / ncoord;
-      if (budget_workers < workers) workers = static_cast<unsigned>(budget_workers);
+    if (max_extra_doubles < std::numeric_limits<std::size_t>::max() && workers > 1U) {
+      const std::size_t per_worker = ncoord + worker_staging_doubles;
+      if (per_worker > 0) {
+        const std::size_t budget_workers = max_extra_doubles / per_worker;
+        if (budget_workers < workers) workers = static_cast<unsigned>(budget_workers);
+      }
     }
     return std::max(workers, 1U);
   };
@@ -740,10 +759,11 @@ std::vector<double> contract_weighted_range_density_fitting_derivative_impl(
           if (external != 0.0) metric_pairs.emplace_back(p, q);
         }
       }
-      const unsigned nthreads = bounded_workers(metric_pairs.size());
-      std::vector<std::vector<double>> partials(nthreads, std::vector<double>(ncoord, 0.0));
+      const unsigned nthreads = bounded_workers(metric_pairs.size(), 0);
+      std::vector<std::vector<double>> partials;
+      if (nthreads > 1U) partials.assign(nthreads, std::vector<double>(ncoord, 0.0));
       run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
-        auto& local = partials[tid];
+        auto& local = nthreads > 1U ? partials[tid] : result;
         for (std::size_t idx = tid; idx < metric_pairs.size(); idx += active) {
           const auto [p, q] = metric_pairs[idx];
           const AoView& first_aux = auxiliary_aos[p];
@@ -783,10 +803,11 @@ std::vector<double> contract_weighted_range_density_fitting_derivative_impl(
     }
 
     {
-      const unsigned nthreads = bounded_workers(shell_pairs.size());
-      std::vector<std::vector<double>> partials(nthreads, std::vector<double>(ncoord, 0.0));
+      const unsigned nthreads = bounded_workers(shell_pairs.size(), per_worker_staging);
+      std::vector<std::vector<double>> partials;
+      if (nthreads > 1U) partials.assign(nthreads, std::vector<double>(ncoord, 0.0));
       run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
-        auto& local = partials[tid];
+        auto& local = nthreads > 1U ? partials[tid] : result;
         std::vector<double> g_val;
         std::vector<double> g_deriv;
         std::vector<double> t1, t2, w_blk;
@@ -988,10 +1009,12 @@ std::vector<double> contract_weighted_range_density_fitting_derivative_impl(
     target[3 * atom + 2] += weight * value.z;
   };
 
-  const unsigned nthreads = bounded_workers(std::max(cartesian_naux, shell_pairs.size()));
-  std::vector<std::vector<double>> partials(nthreads, std::vector<double>(ncoord, 0.0));
+  const unsigned nthreads =
+      bounded_workers(std::max(cartesian_naux, shell_pairs.size()), per_worker_staging);
+  std::vector<std::vector<double>> partials;
+  if (nthreads > 1U) partials.assign(nthreads, std::vector<double>(ncoord, 0.0));
   run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
-    auto& local = partials[tid];
+    auto& local = nthreads > 1U ? partials[tid] : result;
     for (std::size_t p = tid; p < cartesian_naux; p += active) {
       const AoView& first = auxiliary_aos[p];
       const std::size_t atom_a = first.shell->atom_index;
@@ -1115,7 +1138,7 @@ std::vector<double> contract_weighted_range_density_fitting_derivative_factored(
     std::span<const double> auxiliary_weights, double omega) {
   return contract_weighted_range_density_fitting_derivative_impl(
       orbital_system, auxiliary_system, metric_weights,
-      ThreeCenterWeightSource{{}, orbital_weights, auxiliary_weights}, omega,
+      ThreeCenterWeightSource{{}, orbital_weights, auxiliary_weights, true}, omega,
       std::numeric_limits<std::size_t>::max());
 }
 
