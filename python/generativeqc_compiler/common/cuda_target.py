@@ -111,6 +111,9 @@ class CudaTargetInfo:
     tuning_maximum_stack_bytes: int = 128
     tuning_maximum_shared_bytes: int = 49152
     packed_register_caps: tuple[int, ...] = (192, 208)
+    fp64_tensor_cores: bool = False
+    interconnect: str = "pcie"
+    memory_bandwidth_gb_s: float | None = None
 
     def __post_init__(self) -> None:
         canonical = normalize_cuda_architecture(self.architecture)
