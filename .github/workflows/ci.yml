@@ -1637,9 +1637,9 @@ jobs:
         # reached 98–99% in merge-group runs 45677490008 and 45711126425.
         # uccsd-forces compiles ~680 cold JIT kernels (including wB97X Hessian)
         # and timed out at 30 minutes with zero failures in runs 49377218097
-        # and 49434375416; give it 45 minutes inside the 60-minute job budget.
-        # Keep all tests and diagnostics, with headroom for job cleanup.
-        timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || (matrix.shard == 'uccsd-forces' && 45 || (((github.event_name == 'merge_group' && matrix.shard == 'core-a') || matrix.shard == 'posthf' || matrix.shard == 'core-b' || matrix.shard == 'core-c' || matrix.shard == 'compiler-heavy' || matrix.shard == 'runtime-heavy') && 35 || 30)) }}
+        # and 49434375416; include it in the 35-minute extended shard budget.
+        # Keep all tests and diagnostics, with ten further minutes for job cleanup.
+        timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || (((github.event_name == 'merge_group' && matrix.shard == 'core-a') || matrix.shard == 'posthf' || matrix.shard == 'core-b' || matrix.shard == 'core-c' || matrix.shard == 'compiler-heavy' || matrix.shard == 'runtime-heavy' || matrix.shard == 'uccsd-forces') && 35 || 30) }}
         env:
           GENERATIVEQC_BUILD_DIR: ${{ github.workspace }}/build
           # Coverage keeps repository-relative Python paths; the native target
