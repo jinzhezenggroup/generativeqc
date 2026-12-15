@@ -67,6 +67,17 @@ const ohClean = Math.hypot(
 assert.ok(Math.abs(ohClean - 0.969) < 0.03, `cleaned O-H bond length: ${ohClean}`);
 const water2d = geometryToOpenChemLibMolecule(openChemLib, geometry, {for2D: true});
 assert.ok(water2d.getAllAtoms() >= 1);
+// Verify fused aromatic ring perception (naphthalene) and formal-charge preservation ([NH4+]).
+const nap2d = geometryToOpenChemLibMolecule(openChemLib, naphthalene, {for2D: true});
+assert.equal(nap2d.getIDCode(), openChemLib.Molecule.fromSmiles("c1ccc2ccccc2c1").getIDCode());
+const ammonium = smilesToGeometry(openChemLib, "[NH4+]");
+assert.equal(ammonium.charge, 1);
+assert.deepEqual(ammonium.atomCharges.filter(c => c !== 0), [1]);
+const ammonium2d = geometryToOpenChemLibMolecule(openChemLib, ammonium, {for2D: true});
+assert.equal(ammonium2d.getIDCode(), openChemLib.Molecule.fromSmiles("[NH4+]").getIDCode());
+const ammoniumCleaned = cleanGeometryMmff94(openChemLib, ammonium);
+assert.equal(ammoniumCleaned.charge, 1);
+assert.deepEqual(ammoniumCleaned.atomCharges.filter(c => c !== 0), [1]);
 
 const model = {...geometry, basis: "sto-3g", charge: 0, multiplicity: 1, withForces: true, optimize: false};
 const provenance = JSON.parse(await readFile(resolve(site, "basis-data/provenance.json")));

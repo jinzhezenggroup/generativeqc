@@ -424,6 +424,23 @@ try {
   await page.locator("#xyz").fill("3\nDistorted\nO 0 0 0\nH 1.35 0 0\nH -0.2 1.35 0\n");
   await page.locator("#clean-geometry").click();
   await page.waitForFunction(() => document.querySelector("#xyz").value.includes("MMFF94 Cleaned"));
+  // Verify decimal geometry targets in #geom-editor and language-toggle state retention.
+  await page.locator("#xyz").fill("2\nH2\nH -1.0 0 0\nH 1.0 0 0\n");
+  await page.locator("#reset-view").click();
+  await page.locator('[data-view-axis="xy"]').click();
+  await page.locator("#edit-mode").selectOption("measure");
+  const mBox = await page.locator("#molecule").boundingBox();
+  const hOffset = Math.min(mBox.width, mBox.height) * 0.2;
+  await page.locator("#molecule").click({position: {x: mBox.width / 2 - hOffset, y: mBox.height / 2}});
+  await page.locator("#molecule").click({position: {x: mBox.width / 2 + hOffset, y: mBox.height / 2}});
+  assert.equal(await page.locator("#geom-editor").isVisible(), true);
+  await page.locator("#lang-toggle").click();
+  assert.equal(await page.locator("#geom-editor").isVisible(), true);
+  await page.locator("#lang-toggle").click();
+  assert.equal(await page.locator("#geom-editor").isVisible(), true);
+  await page.locator("#geom-value").fill("1.23");
+  await page.locator("#geom-editor button[type='submit']").click();
+  assert.match(await page.locator("#measurement").textContent(), /1\.2300/);
   // Attach a methyl fragment in empty space via 3D fragment mode.
   await page.locator('[data-preset="water"]').click();
   await page.locator("#edit-mode").selectOption("fragment");

@@ -67,7 +67,7 @@ const presets = {
 };
 const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
-let worker, ready = false, active, nextId = 0, model, result, previousResult, cube, surface, surfaceMesh;
+let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
 let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
 let sketcherRuntime, sketcherEditor;
@@ -137,7 +137,6 @@ function applyLanguage(lang) {
   if (selection.length && model) {
     byId("measurement").textContent = formatMeasurement(selection);
   }
-  syncGeomEditor();
   syncExpandButton();
   updateSketcherSmiles();
   lastMenuKey = undefined;
@@ -159,6 +158,7 @@ function applyLanguage(lang) {
       draw();
     }
   }
+  syncGeomEditor();
   if (active) updateElapsed();
 }
 
@@ -779,17 +779,21 @@ function refreshSurface() {
   draw();
 }
 
-function updateGeometry(clearCube = true) {
+function updateGeometry(clearCube = true, nextAtomCharges = null) {
   const detail = byId("input-detail");
   result = null;
   clearSelection();
   try {
     model = parseXYZ(xyz.value);
+    atomCharges = Array.isArray(nextAtomCharges) && nextAtomCharges.length === model.numbers.length
+      ? nextAtomCharges.slice()
+      : null;
     geometryErrorSpec = undefined;
     detail.textContent = tr("atomCount", {count: model.numbers.length});
     detail.dataset.error = "false";
   } catch (error) {
     model = undefined;
+    atomCharges = null;
     geometryErrorSpec = error?.code && translations.zh[error.code]
       ? {key: error.code, vars: error.vars}
       : {raw: error.message};
@@ -819,17 +823,17 @@ function syncGeomEditor() {
   if (measured.kind === "distance") {
     geomValue.min = "0.2";
     geomValue.max = "50";
-    geomValue.step = "0.05";
+    geomValue.step = "any";
     geomValue.value = measured.value.toFixed(4);
   } else if (measured.kind === "angle") {
     geomValue.min = "2";
     geomValue.max = "179";
-    geomValue.step = "1";
+    geomValue.step = "any";
     geomValue.value = measured.value.toFixed(2);
   } else {
     geomValue.min = "-180";
     geomValue.max = "180";
-    geomValue.step = "1";
+    geomValue.step = "any";
     geomValue.value = measured.value.toFixed(2);
   }
 }
@@ -857,7 +861,13 @@ function electronCount(numbers, chargeValue) {
 }
 
 function snapshotState(keepView = false) {
-  return {xyz: xyz.value, charge: charge.value, spin: multiplicity.value, keepView};
+  return {
+    xyz: xyz.value,
+    charge: charge.value,
+    spin: multiplicity.value,
+    atomCharges: atomCharges ? atomCharges.slice() : null,
+    keepView,
+  };
 }
 
 function commitGeometrySnapshot() {
@@ -935,10 +945,10 @@ function editAt({index, point, target, moved, dragged}) {
   } else if (mode === "move") coordinates.splice(index * 3, 3, ...moved);
   else if (mode === "replace") numbers[index] = number;
   else if (mode === "delete") { numbers.splice(index, 1); coordinates.splice(index * 3, 3); }
+  const preservedAtomCharges = mode === "move" && atomCharges ? atomCharges.slice() : null;
   rememberGeometry(true); view.holdFit();
   xyz.value = numbers.length ? formatXYZ(numbers, coordinates, "Edited · Å") : "";
-  commitGeometrySnapshot();
-  updateGeometry(); repairSpin(); persistSession();
+  updateGeometry(true, preservedAtomCharges); commitGeometrySnapshot(); repairSpin(); persistSession();
 }
 
 function runChemWorker(payload, runningKey, onSuccess) {
@@ -961,24 +971,22 @@ function runChemWorker(payload, runningKey, onSuccess) {
 
 function importSmiles(text) {
   if (!text.trim()) return;
-  runChemWorker({action: "smiles", text}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, relaxed}) => {
+  runChemWorker({action: "smiles", text}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed}) => {
     rememberGeometry();
     xyz.value = formatXYZ(numbers, coordinates, "OpenChemLib 3D · Å");
     charge.value = formalCharge; multiplicity.value = "1";
-    commitGeometrySnapshot();
-    updateGeometry(); repairSpin(); view.reset(); persistSession();
+    updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
     messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
   });
 }
 
 function importMolfile(text, {forceConformer = false, filename = ""} = {}) {
   if (!text.trim()) return;
-  runChemWorker({action: "molfile", text, forceConformer}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, relaxed, preserved3d}) => {
+  runChemWorker({action: "molfile", text, forceConformer}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed, preserved3d}) => {
     rememberGeometry();
     xyz.value = formatXYZ(numbers, coordinates, preserved3d ? "Imported 3D · Å" : "OpenChemLib 3D · Å");
     charge.value = formalCharge; multiplicity.value = "1";
-    commitGeometrySnapshot();
-    updateGeometry(); repairSpin(); view.reset(); persistSession();
+    updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
     if (preserved3d && filename) messageKey("molImported3d", {name: filename});
     else messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
   });
@@ -986,13 +994,16 @@ function importMolfile(text, {forceConformer = false, filename = ""} = {}) {
 
 function cleanGeometry() {
   if (!model || model.numbers.length < 2) return;
-  runChemWorker({action: "clean", numbers: model.numbers, coordinates: model.coordinates}, "cleanRunning", ({numbers, coordinates, relaxed}) => {
-    rememberGeometry(true); view.holdFit();
-    xyz.value = formatXYZ(numbers, coordinates, "MMFF94 Cleaned · Å");
-    commitGeometrySnapshot();
-    updateGeometry(); repairSpin(); persistSession();
-    messageKey(relaxed ? "cleanDone" : "cleanDoneUnconverged");
-  });
+  runChemWorker(
+    {action: "clean", numbers: model.numbers, coordinates: model.coordinates, atomCharges},
+    "cleanRunning",
+    ({numbers, coordinates, atomCharges: cleanedCharges, relaxed}) => {
+      rememberGeometry(true); view.holdFit();
+      xyz.value = formatXYZ(numbers, coordinates, "MMFF94 Cleaned · Å");
+      updateGeometry(true, cleanedCharges); commitGeometrySnapshot(); repairSpin(); persistSession();
+      messageKey(relaxed ? "cleanDone" : "cleanDoneUnconverged");
+    },
+  );
 }
 
 async function ensureSketcherLoaded() {
@@ -1036,7 +1047,7 @@ async function openSketcher() {
     const chem = await ensureSketcherLoaded();
     const current = sketcherEditor.getMolecule();
     if (!current?.getAllAtoms() && model?.numbers.length && model.numbers.length <= 60) {
-      sketcherEditor.setMolecule(geometryToOpenChemLibMolecule(chem, model, {for2D: true}));
+      sketcherEditor.setMolecule(geometryToOpenChemLibMolecule(chem, {...model, atomCharges}, {for2D: true}));
     }
     updateSketcherSmiles();
   } catch (error) {
@@ -1398,11 +1409,17 @@ for (const control of [method, basis, basisRepresentation, charge, multiplicity,
     methodInteractedWhileFiltered = false;
   }
   if (control === basis) { defaultBasis = basis.value; basisError = undefined; basisRepresentation.value = ""; }
+  if (control === charge && atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) {
+    atomCharges = null;
+  }
   if (control === charge || control === basis) repairSpin();
   result = null; showResult(); syncMethod(); persistSession();
 });
 for (const control of [charge, multiplicity, grid]) control.addEventListener("input", () => {
-  if (control === charge) repairSpin();
+  if (control === charge) {
+    if (atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) atomCharges = null;
+    repairSpin();
+  }
   syncMethod();
 });
 methodFilter.addEventListener("input", () => {
@@ -1500,7 +1517,7 @@ byId("sketcher-load-current").addEventListener("click", async () => {
   if (!model?.numbers.length) return;
   try {
     const chem = await ensureSketcherLoaded();
-    sketcherEditor.setMolecule(geometryToOpenChemLibMolecule(chem, model, {for2D: true}));
+    sketcherEditor.setMolecule(geometryToOpenChemLibMolecule(chem, {...model, atomCharges}, {for2D: true}));
     updateSketcherSmiles();
   } catch (error) { sketcherSmiles.textContent = error.message; }
 });
@@ -1541,10 +1558,10 @@ geomEditor.addEventListener("submit", event => {
     else if (selection.length === 4) updated = setDihedralAngle(model, selection[0], selection[1], selection[2], selection[3], targetVal);
     else return;
     const savedSelection = selection.slice();
+    const savedAtomCharges = atomCharges ? atomCharges.slice() : null;
     rememberGeometry(true); view.holdFit();
     xyz.value = formatXYZ(updated.numbers, updated.coordinates, "Adjusted · Å");
-    commitGeometrySnapshot();
-    updateGeometry();
+    updateGeometry(true, savedAtomCharges); commitGeometrySnapshot();
     selection = savedSelection;
     byId("measurement").textContent = formatMeasurement(selection);
     syncGeomEditor();
@@ -1617,18 +1634,16 @@ byId("undo").addEventListener("click", () => {
   if (!previous) return;
   redo.push(snapshotState(previous.keepView));
   xyz.value = previous.xyz; charge.value = previous.charge; multiplicity.value = previous.spin;
-  commitGeometrySnapshot();
   if (previous.keepView) view.holdFit();
-  updateGeometry(); persistSession();
+  updateGeometry(true, previous.atomCharges ?? null); commitGeometrySnapshot(); persistSession();
 });
 byId("redo").addEventListener("click", () => {
   const next = redo.pop();
   if (!next) return;
   undo.push(snapshotState(next.keepView));
   xyz.value = next.xyz; charge.value = next.charge; multiplicity.value = next.spin;
-  commitGeometrySnapshot();
   if (next.keepView) view.holdFit();
-  updateGeometry(); persistSession();
+  updateGeometry(true, next.atomCharges ?? null); commitGeometrySnapshot(); persistSession();
 });
 run.addEventListener("click", () => submit(false));
 optimize.addEventListener("click", () => submit(true));

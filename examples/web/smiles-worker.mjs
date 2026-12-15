@@ -15,7 +15,13 @@ async function loadRuntime() {
 
 self.onmessage = async ({data}) => {
   try {
-    const chem = await (runtime ??= loadRuntime());
+    if (!runtime) {
+      runtime = loadRuntime().catch(error => {
+        runtime = undefined;
+        throw error;
+      });
+    }
+    const chem = await runtime;
     let result;
     if (typeof data === "string") {
       result = smilesToGeometry(chem, data);

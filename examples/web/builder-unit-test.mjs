@@ -10,6 +10,7 @@ import {
   setDihedralAngle,
 } from "./builder.mjs";
 import {parseXYZ} from "./molecule.mjs";
+import {inferBondsWithOrders} from "./smiles.mjs";
 
 const water = parseXYZ("3\nWater\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0\n");
 
@@ -74,12 +75,90 @@ assert.ok(Math.abs(measureSelection(bent, [0, 2]).value - oh2) < 1e-9);
 const twisted = setDihedralAngle(methanol, 1, 0, carbonIdx, carbonIdx + 1, 75.0);
 const newDih = measureSelection(twisted, [1, 0, carbonIdx, carbonIdx + 1]);
 assert.ok(newDih && Math.abs(newDih.value - 75.0) < 1e-7, `target dihedral: ${newDih?.value}`);
-// Verify all methyl C-H bonds stay intact after rotating the methyl rotor.
-for (const hIdx of [carbonIdx + 1, carbonIdx + 2, carbonIdx + 3]) {
+// Verify the full methyl rotor rotates rigidly: all C-H lengths, H-C-H angles, and H-H distances stay intact.
+const methylH = [carbonIdx + 1, carbonIdx + 2, carbonIdx + 3];
+for (const hIdx of methylH) {
   const before = measureSelection(methanol, [carbonIdx, hIdx]).value;
   const after = measureSelection(twisted, [carbonIdx, hIdx]).value;
   assert.ok(Math.abs(before - after) < 1e-9, `C-H ${hIdx} distorted after dihedral twist`);
 }
+for (let a = 0; a < methylH.length; ++a) {
+  for (let b = a + 1; b < methylH.length; ++b) {
+    const angBefore = measureSelection(methanol, [methylH[a], carbonIdx, methylH[b]]).value;
+    const angAfter = measureSelection(twisted, [methylH[a], carbonIdx, methylH[b]]).value;
+    assert.ok(Math.abs(angBefore - angAfter) < 1e-9, `methyl H-C-H angle distorted: ${angBefore} -> ${angAfter}`);
+    const hhBefore = measureSelection(methanol, [methylH[a], methylH[b]]).value;
+    const hhAfter = measureSelection(twisted, [methylH[a], methylH[b]]).value;
+    assert.ok(Math.abs(hhBefore - hhAfter) < 1e-9, `methyl H-H distance distorted: ${hhBefore} -> ${hhAfter}`);
+  }
+}
+
+// 4. Cyclic handling: stretching a ring bond moves non-ring substituents rigidly with the ring atom.
+const cyclohexane = attachFragment({numbers: [], coordinates: []}, "cyclohexyl", undefined, [0, 0, 0]);
+const cyAdj = inferAdjacency(cyclohexane.numbers, cyclohexane.coordinates);
+const c1Hydrogens = cyAdj[1].filter(idx => cyclohexane.numbers[idx] === 1);
+assert.equal(c1Hydrogens.length, 2, "C1 on cyclohexane should carry two hydrogens");
+const ringStretched = setBondLength(cyclohexane, 0, 1, 1.63);
+assert.ok(Math.abs(measureSelection(ringStretched, [0, 1]).value - 1.63) < 1e-9);
+for (const hIdx of c1Hydrogens) {
+  const before = measureSelection(cyclohexane, [1, hIdx]).value;
+  const after = measureSelection(ringStretched, [1, hIdx]).value;
+  assert.ok(Math.abs(before - after) < 1e-9, `ring C1-H${hIdx} distorted: ${before} -> ${after}`);
+}
+// Cyclic dihedral edit preserves pendant C-H lengths on the moved ring carbon.
+const c3Hydrogens = cyAdj[3].filter(idx => cyclohexane.numbers[idx] === 1);
+const ringTwisted = setDihedralAngle(cyclohexane, 0, 1, 2, 3, 40.0);
+assert.ok(Math.abs(measureSelection(ringTwisted, [0, 1, 2, 3]).value - 40.0) < 1e-7);
+for (const hIdx of c3Hydrogens) {
+  const before = measureSelection(cyclohexane, [3, hIdx]).value;
+  const after = measureSelection(ringTwisted, [3, hIdx]).value;
+  assert.ok(Math.abs(before - after) < 1e-9, `ring C3-H${hIdx} distorted on dihedral: ${before} -> ${after}`);
+}
+
+// 5. Cross-bonded angle & dihedral selections keep reference atoms fixed so targets are reached.
+const crossBonded = {numbers: [1, 1, 1], coordinates: [0, 0, 0, 0, 3, 0, 0.74, 0, 0]};
+const crossBent = setBondAngle(crossBonded, 0, 1, 2, 60.0);
+assert.ok(Math.abs(measureSelection(crossBent, [0, 1, 2]).value - 60.0) < 1e-9);
+assert.deepEqual(crossBent.coordinates.slice(0, 6), [0, 0, 0, 0, 3, 0]);
+const crossDihedralModel = {
+  numbers: [1, 1, 1, 1],
+  coordinates: [0, 0, 0, 0, 3, 0, 3, 3, 0, 0.74, 0, 0.3],
+};
+const crossTwisted = setDihedralAngle(crossDihedralModel, 0, 1, 2, 3, 75.5);
+assert.ok(Math.abs(measureSelection(crossTwisted, [0, 1, 2, 3]).value - 75.5) < 1e-7);
+assert.deepEqual(crossTwisted.coordinates.slice(0, 9), [0, 0, 0, 0, 3, 0, 3, 3, 0]);
+
+// 6. Bond-order perception across fused aromatic rings (naphthalene at uniform 1.42 A C-C) and formal charges.
+const R = 1.42;
+const dx = R * Math.sqrt(3) / 2;
+const dy = R / 2;
+const napC = [
+  [0, dy, 0], [0, -dy, 0],
+  [dx, R, 0], [2 * dx, dy, 0], [2 * dx, -dy, 0], [dx, -R, 0],
+  [-dx, R, 0], [-2 * dx, dy, 0], [-2 * dx, -dy, 0], [-dx, -R, 0],
+];
+const napH = [
+  [0, 1.09, 0], [0.94, 0.54, 0], [0.94, -0.54, 0], [0, -1.09, 0],
+  [0, 1.09, 0], [-0.94, 0.54, 0], [-0.94, -0.54, 0], [0, -1.09, 0],
+];
+const napNumbers = Array(10).fill(6).concat(Array(8).fill(1));
+const napCoords = napC.flat().concat(napH.flatMap((off, k) => [
+  napC[k + 2][0] + off[0], napC[k + 2][1] + off[1], 0,
+]));
+const napGraph = inferBondsWithOrders(napNumbers, napCoords);
+assert.equal(napGraph.pairs.filter(p => p.order === 2).length, 5, "fused naphthalene must receive 5 double bonds");
+for (let c = 0; c < 10; ++c) {
+  const valence = napGraph.pairs.filter(p => p.i === c || p.j === c).reduce((s, p) => s + p.order, 0);
+  assert.equal(valence, 4, `naphthalene C${c} valence must equal 4 (got ${valence})`);
+}
+const nh4Graph = inferBondsWithOrders(
+  [7, 1, 1, 1, 1],
+  [0, 0, 0, 0.59, 0.59, 0.59, -0.59, -0.59, 0.59, -0.59, 0.59, -0.59, 0.59, -0.59, -0.59],
+  [1, 0, 0, 0, 0],
+);
+assert.equal(nh4Graph.pairs.length, 4);
+assert.ok(nh4Graph.pairs.every(p => p.order === 1));
+assert.deepEqual(nh4Graph.atomCharges, [1, 0, 0, 0, 0]);
 
 // Invalid inputs fail closed cleanly.
 assert.throws(() => setBondLength(water, 0, 1, -1), /Invalid/);

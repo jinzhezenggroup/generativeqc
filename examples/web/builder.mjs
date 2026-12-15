@@ -285,24 +285,38 @@ export function attachFragment(model, fragmentId, targetIndex, fallbackPoint = [
   return {numbers, coordinates};
 }
 
-/** Collect the substituent atoms attached on the `root` side of bond (`anchor`–`root`).
- * If the bond belongs to a ring (`anchor` is reachable from `root` without crossing the
- * direct edge), fall back to moving only `[root]` so the ring does not shear apart. */
-export function collectMovedAtoms(adjacency, anchor, root) {
-  const visited = new Set([root]);
-  const queue = [root];
-  while (queue.length) {
-    const curr = queue.shift();
-    for (const next of adjacency[curr]) {
-      if (curr === root && next === anchor) continue;
-      if (next === anchor) return [root]; // Cyclic path detected
-      if (!visited.has(next)) {
-        visited.add(next);
-        queue.push(next);
+/** Collect `root` plus every substituent branch separated from `fixedAnchors` by `root`.
+ * For an acyclic cut bond this collects the entire `root`-side subtree. For a cyclic or
+ * cross-bonded selection, paths that loop back to any fixed reference atom stay stationary
+ * while pendant substituents attached exclusively through `root` move rigidly with `root`. */
+export function collectMovedAtoms(adjacency, fixedAnchors, root) {
+  const fixed = typeof fixedAnchors === "number" ? new Set([fixedAnchors]) : new Set(fixedAnchors);
+  const moved = new Set([root]);
+  for (const neighbor of adjacency[root]) {
+    if (fixed.has(neighbor) || moved.has(neighbor)) continue;
+    const branch = new Set([neighbor]);
+    const queue = [neighbor];
+    let touchesFixed = false;
+    while (queue.length) {
+      const curr = queue.shift();
+      for (const next of adjacency[curr]) {
+        if (next === root) continue;
+        if (fixed.has(next)) {
+          touchesFixed = true;
+          break;
+        }
+        if (!branch.has(next)) {
+          branch.add(next);
+          queue.push(next);
+        }
       }
+      if (touchesFixed) break;
+    }
+    if (!touchesFixed) {
+      for (const idx of branch) moved.add(idx);
     }
   }
-  return [...visited];
+  return [...moved];
 }
 
 /** Measure bond length (Å), bond angle (°), or dihedral angle (°) for 2/3/4 picked atoms. */
@@ -370,7 +384,7 @@ export function setBondAngle(model, i, j, k, targetDegrees) {
   const axis = unit3(cross3(u, v)) ?? frameFromDirection(u).u;
   const deltaRad = targetDegrees * DEG - currentRad;
   const adj = inferAdjacency(model.numbers, coords);
-  const moved = collectMovedAtoms(adj, j, k);
+  const moved = collectMovedAtoms(adj, [i, j], k);
   for (const idx of moved) {
     const rotated = rotateAroundAxis(coords.slice(3 * idx, 3 * idx + 3), pj, axis, deltaRad);
     coords[3 * idx] = rotated[0];
@@ -394,7 +408,12 @@ export function setDihedralAngle(model, i, j, k, l, targetDegrees) {
   if (!axis) throw new Error("Coincident bond axis.");
   const deltaRad = (targetDegrees - current.value) * DEG;
   const adj = inferAdjacency(model.numbers, coords);
-  const moved = collectMovedAtoms(adj, k, l);
+  // For an acyclic central j-k bond, rotate the entire k-side substituent rigidly around j -> k
+  // so sibling groups on k (e.g. methyl hydrogens) keep their internal angles intact.
+  // For cyclic or cross-bonded selections where l loops back to {i, j}, fall back to rotating l
+  // and its pendant substituents while keeping {i, j, k} fixed.
+  const kSide = collectMovedAtoms(adj, [i, j], k);
+  const moved = kSide.includes(l) ? kSide : collectMovedAtoms(adj, [i, j, k], l);
   // Check sign convention directly on l to ensure positive delta matches atan2 sign.
   const testPoint = rotateAroundAxis(coords.slice(3 * l, 3 * l + 3), pk, axis, deltaRad);
   const testCoords = coords.slice();
