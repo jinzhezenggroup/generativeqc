@@ -489,6 +489,64 @@ void exercise_distinct_f_shells() {
                 "shared four-f preparation differs from the scalar recurrence");
 }
 
+void exercise_shell_parallel_parity() {
+  using namespace generativeqc::scf;
+  using generativeqc::integrals::CoulombShellStream;
+  for (auto representation : {GENERATIVEQC_BASIS_CARTESIAN, GENERATIVEQC_BASIS_SPHERICAL}) {
+    auto system = fixture(false, true, true);
+    system.basis_representation = representation;
+    const auto dense = build_integrals(system, false);
+    const auto basis = dense.nbf;
+    std::vector<double> alpha(basis * basis), beta(basis * basis);
+    for (std::size_t item = 0; item < alpha.size(); ++item) {
+      alpha[item] = static_cast<double>((item * 7) % 29) / 53.0 - 0.27;
+      beta[item] = static_cast<double>((item * 11) % 31) / 61.0 - 0.19;
+    }
+    const auto packed = generativeqc::integrals::build_packed_coulomb_eri(system, 64U << 20);
+    for (auto spin : {FockSpin::Restricted, FockSpin::Unrestricted}) {
+      const auto secondary =
+          spin == FockSpin::Restricted ? std::span<const double>{} : std::span<const double>(beta);
+      for (int mode = 0; mode < 3; ++mode) {
+        auto spec = make_hf_fock_spec(spin);
+        spec.derivative_order = 0;
+        spec.coulomb.present = (mode != 1);
+        spec.exchange.present = (mode != 0);
+        const auto strategy = resolve_fock_build(spec, FockBackend::Cpu);
+        const auto expected = build_exact_direct_jk(strategy, basis, dense.eri, alpha, secondary);
+        const auto check_tight = [&](const DirectJkMatrices& jk, const char* label) {
+          const auto check_vec = [&](std::span<const double> a, std::span<const double> b) {
+            require(a.size() == b.size(), label);
+            for (std::size_t i = 0; i < a.size(); ++i) {
+              const double diff = std::abs(a[i] - b[i]);
+              if (!std::isfinite(a[i]) || diff > 1.0e-13 * (1.0 + std::abs(b[i])))
+                throw std::runtime_error(std::string(label) + ": error=" + std::to_string(diff));
+            }
+          };
+          check_vec(jk.coulomb, expected.coulomb);
+          check_vec(jk.exchange_alpha, expected.exchange_alpha);
+          check_vec(jk.exchange_beta, expected.exchange_beta);
+        };
+        // Packed parallel streamed contraction vs exact ordered oracle.
+        check_tight(build_packed_spherical_jk(strategy, packed, alpha, secondary,
+                                              PackedEriContraction::Streamed),
+                    "parallel packed streamed J/K parity failure");
+        // Shell-direct cold + two warm passes across uncached, partial-cache, and full-cache.
+        for (std::size_t cache_bytes : {std::size_t{0}, std::size_t{512}, std::size_t{1U << 20}}) {
+          CoulombShellStream stream(system, 0.0, cache_bytes);
+          const auto cold = build_shell_direct_jk(strategy, stream, alpha, secondary);
+          const auto warm1 = build_shell_direct_jk(strategy, stream, alpha, secondary);
+          const auto warm2 = build_shell_direct_jk(strategy, stream, alpha, secondary);
+          check_tight(cold, "shell-direct cold parallel J/K parity failure");
+          check_tight(warm1, "shell-direct warm parallel J/K parity failure");
+          require(warm1.coulomb == warm2.coulomb && warm1.exchange_alpha == warm2.exchange_alpha &&
+                      warm1.exchange_beta == warm2.exchange_beta,
+                  "warm parallel shell-direct J/K is not deterministically repeatable");
+        }
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -501,6 +559,7 @@ int main() {
     exercise_asymmetric_adapter();
     exercise_distinct_f_shells();
     exercise_shell_fock();
+    exercise_shell_parallel_parity();
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {
     std::cerr << "test failure: " << error.what() << '\n';

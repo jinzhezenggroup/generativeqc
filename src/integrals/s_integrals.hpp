@@ -119,6 +119,9 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
 class CoulombShellStream {
  public:
   using Sink = std::function<void(const std::array<std::size_t, 4>&, double)>;
+  // Worker-indexed sink for parallel cold/warm contraction: `tid` is strictly
+  // less than `max_threads` passed to `visit_parallel`.
+  using ParallelSink = std::function<void(unsigned, const std::array<std::size_t, 4>&, double)>;
   struct Work {
     std::uint64_t screened_quartets{}, computed_quartets{}, cached_quartets{};
     std::uint64_t computed_primitive_quartets{};
@@ -132,6 +135,7 @@ class CoulombShellStream {
   std::size_t basis() const noexcept;
   std::size_t capacity_bytes() const noexcept;
   Work visit(const Sink& sink) const;
+  Work visit_parallel(unsigned max_threads, const ParallelSink& sink) const;
 
  private:
   struct Impl;

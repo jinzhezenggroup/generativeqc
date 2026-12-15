@@ -26,9 +26,9 @@
 #include "molecule/basis.hpp"
 #include "molecule/nuclear_gradient.hpp"
 #include "posthf/raw_source.hpp"
+#include "runtime/web_threads.hpp"
 #ifdef __EMSCRIPTEN__
 #include "runtime/df_progress_trace.hpp"
-#include "runtime/web_threads.hpp"
 #endif
 
 namespace generativeqc::integrals {
@@ -1815,6 +1815,11 @@ struct CoulombShellStream::Impl {
       cache.reset(new (std::nothrow) CacheWord[cache_capacity]);
       if (!cache) cache_capacity = 0;
     }
+    if (cache) {
+      for (std::size_t rank = 0; rank < cost_classes; ++rank) {
+        if (cache_ends[rank] > cache_offsets[rank]) active_ranks.push_back(rank);
+      }
+    }
   }
 
   std::size_t basis() const noexcept { return public_offsets.back(); }
@@ -1929,19 +1934,230 @@ struct CoulombShellStream::Impl {
   }
 #endif
 
-  Work visit(const Sink& sink) const {
+  struct Chunk {
+    std::size_t row_begin{};
+    std::size_t col_begin{};
+    std::size_t quartet_count{};
+    std::size_t cursor_offset{};
+    bool has_disk_spill{};
+  };
+
+  // Replay one contiguous chunk of live quartets starting from saved cursors.
+  // When `allow_disk` is false, this chunk is guaranteed to have no OPFS disk
+  // spills and can execute concurrently across worker threads with zero locks.
+  void replay_chunk(const Chunk& chunk, unsigned tid, const ParallelSink& sink,
+                    Scratch& local_scratch, std::array<std::size_t, cost_classes>& local_cursors,
+                    Work& local_work, bool allow_disk, std::uint64_t& spilled_quartets) const {
+#ifndef __EMSCRIPTEN__
+    (void)allow_disk;
+    (void)spilled_quartets;
+#endif
+    // Initialize every rank cursor to its empty-bucket offset first so ranks
+    // absent from `active_ranks` have `cache_ends[rank] - cursor == 0`.
+    local_cursors = cache_offsets;
+    const std::size_t ar = active_ranks.size();
+    for (std::size_t k = 0; k < ar; ++k) {
+      local_cursors[active_ranks[k]] = chunk_cursors[chunk.cursor_offset + k];
+    }
+    std::size_t row = chunk.row_begin;
+    std::size_t col = chunk.col_begin;
+    std::size_t remaining = chunk.quartet_count;
+    while (remaining > 0) {
+      const auto& bra = pairs[row];
+      const auto end = live_end(row);
+      while (col < end && remaining > 0) {
+        const auto& ket = pairs[col];
+        const Quartet shells{bra.high, bra.low, ket.high, ket.low};
+        const auto count = quartet_extent(row, col);
+        const auto rank = prefix_cache ? 0 : bra.cost_class + ket.cost_class;
+        auto& cursor = local_cursors[rank];
+        const bool retained = cache && count <= cache_ends[rank] - cursor;
+#ifdef __EMSCRIPTEN__
+        if (!retained && allow_disk) {
+          const auto values = disk.take(count);
+          if (!values.empty()) {
+            std::size_t item = 0;
+            for_each_shell_orbit(public_offsets, shells,
+                                 [&](const auto& ao) { sink(tid, ao, values[item++]); });
+            ++spilled_quartets;
+            ++col;
+            --remaining;
+            continue;
+          }
+        }
+        if (retained && cache[cursor] == sparse_tag) {
+          const auto* block = cache.get() + cursor;
+          const auto* masks = block + 1;
+          cursor += 1 + (count + mask_bits - 1) / mask_bits;
+          std::size_t item = 0;
+          for_each_shell_orbit(public_offsets, shells, [&](const auto& ao) {
+            const bool live = (masks[item / mask_bits] >> (item % mask_bits)) & 1U;
+            ++item;
+            sink(tid, ao, live ? std::bit_cast<double>(cache[cursor++]) : 0.0);
+          });
+          ++local_work.compressed_quartets;
+          ++local_work.cached_quartets;
+          ++col;
+          --remaining;
+          continue;
+        }
+#endif
+        if (retained) {
+          for_each_shell_orbit(public_offsets, shells, [&](const auto& ao) {
+            sink(tid, ao, std::bit_cast<double>(cache[cursor++]));
+          });
+          ++local_work.cached_quartets;
+        } else {
+          evaluate(shells, local_scratch, [&](const auto& ao, double eri) { sink(tid, ao, eri); });
+          ++local_work.computed_quartets;
+          local_work.computed_primitive_quartets +=
+              std::uint64_t{bra.primitive_pairs} * ket.primitive_pairs;
+        }
+        ++col;
+        --remaining;
+      }
+      if (remaining > 0) {
+        ++row;
+        col = row;
+      }
+    }
+  }
+
+  Work visit_impl(unsigned sink_threads, const ParallelSink& sink) const {
+    const bool parallel_sink = sink_threads > 1U;
     Work work;
-    Scratch scratch;
-    auto cursors = cache_offsets;
 #ifdef __EMSCRIPTEN__
     std::uint64_t spilled_quartets = 0;
+#endif
+    // Fast parallel warm replay using chunk checkpoints recorded on the cold pass.
+    if (cache_ready && parallel_sink) {
+#ifdef __EMSCRIPTEN__
+      disk.rewind_read();
+#endif
+      work.screened_quartets = cached_screened_quartets;
+      if (!chunks.empty()) {
+        const bool has_tail_spill = chunks.back().has_disk_spill;
+        const std::size_t parallel_count = has_tail_spill ? chunks.size() - 1 : chunks.size();
+        if (parallel_count > 0) {
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+          const unsigned warm_workers =
+              std::min(sink_threads, runtime::web_threads::worker_count(parallel_count));
+#else
+          const unsigned warm_workers = 1U;
+#endif
+          if (warm_workers > 1U) {
+            std::vector<Work> worker_work(warm_workers);
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+            runtime::web_threads::run_parallel(
+                warm_workers, [&](unsigned tid, unsigned total_workers) {
+                  Scratch local_scratch;
+                  std::array<std::size_t, cost_classes> local_cursors{};
+                  std::uint64_t unused_spilled = 0;
+                  auto& local_w = worker_work[tid];
+                  for (std::size_t ci = tid; ci < parallel_count; ci += total_workers) {
+                    replay_chunk(chunks[ci], tid, sink, local_scratch, local_cursors, local_w,
+                                 false, unused_spilled);
+                  }
+                });
+#endif
+            for (const auto& lw : worker_work) {
+              work.computed_quartets += lw.computed_quartets;
+              work.cached_quartets += lw.cached_quartets;
+              work.computed_primitive_quartets += lw.computed_primitive_quartets;
+#ifdef __EMSCRIPTEN__
+              work.compressed_quartets += lw.compressed_quartets;
+#endif
+            }
+          } else {
+            Scratch local_scratch;
+            std::array<std::size_t, cost_classes> local_cursors{};
+            std::uint64_t unused_spilled = 0;
+            for (std::size_t ci = 0; ci < parallel_count; ++ci) {
+              replay_chunk(chunks[ci], 0U, sink, local_scratch, local_cursors, work, false,
+                           unused_spilled);
+            }
+          }
+        }
+        if (has_tail_spill) {
+          Scratch local_scratch;
+          std::array<std::size_t, cost_classes> local_cursors{};
+          std::uint64_t tail_spilled = 0;
+          replay_chunk(chunks.back(), 0U, sink, local_scratch, local_cursors, work, true,
+                       tail_spilled);
+#ifdef __EMSCRIPTEN__
+          spilled_quartets += tail_spilled;
+#endif
+        }
+      }
+#ifdef __EMSCRIPTEN__
+      runtime::df_progress::number("disk_replayed_shell_quartets", spilled_quartets);
+#endif
+      return work;
+    }
+
+    Scratch scratch;
+    auto cursors = cache_offsets;
+    constexpr std::size_t kMaxChunks = 1024;
+    std::size_t chunk_stride = 32;
+    bool any_disk_spill = false;
+    if (!cache_ready) {
+      chunks.clear();
+      chunk_cursors.clear();
+      cached_screened_quartets = 0;
+    }
+    const auto record_quartet = [&](std::size_t row, std::size_t col, bool spilled,
+                                    const std::array<std::size_t, cost_classes>& cursors_before) {
+      if (cache_ready) return;
+      if (spilled) any_disk_spill = true;
+      const bool tail_spill = any_disk_spill;
+      const bool need_new_chunk = chunks.empty() || (tail_spill && !chunks.back().has_disk_spill) ||
+                                  (!tail_spill && chunks.back().quartet_count >= chunk_stride);
+      if (need_new_chunk) {
+        if (!tail_spill && chunks.size() >= kMaxChunks) {
+          // Pairwise compaction bounds checkpoint metadata to O(kMaxChunks * active_ranks)
+          // (~150 KB) even for tens of millions of small quartets.
+          std::vector<Chunk> merged;
+          std::vector<std::size_t> merged_cursors;
+          const std::size_t ar = active_ranks.size();
+          merged.reserve((chunks.size() + 1) / 2 + 1);
+          merged_cursors.reserve(merged.capacity() * ar);
+          for (std::size_t i = 0; i < chunks.size();) {
+            Chunk c = chunks[i];
+            if (!c.has_disk_spill && i + 1 < chunks.size() && !chunks[i + 1].has_disk_spill) {
+              c.quartet_count += chunks[i + 1].quartet_count;
+              i += 2;
+            } else {
+              ++i;
+            }
+            const std::size_t new_off = merged_cursors.size();
+            if (ar) {
+              merged_cursors.insert(
+                  merged_cursors.end(),
+                  chunk_cursors.begin() + static_cast<std::ptrdiff_t>(c.cursor_offset),
+                  chunk_cursors.begin() + static_cast<std::ptrdiff_t>(c.cursor_offset + ar));
+            }
+            c.cursor_offset = new_off;
+            merged.push_back(c);
+          }
+          chunks = std::move(merged);
+          chunk_cursors = std::move(merged_cursors);
+          chunk_stride *= 2;
+        }
+        const std::size_t off = chunk_cursors.size();
+        for (const auto r : active_ranks) chunk_cursors.push_back(cursors_before[r]);
+        chunks.push_back({row, col, 0, off, tail_spill});
+      }
+      ++chunks.back().quartet_count;
+    };
+#ifdef __EMSCRIPTEN__
     if (cache_ready)
       disk.rewind_read();
     else
       disk.restart_write();
 #endif
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
-    const unsigned nthreads = runtime::web_threads::worker_count(pairs.size());
+    const unsigned pool_cap = runtime::web_threads::worker_count(pairs.size());
+    const unsigned nthreads = parallel_sink ? std::min(sink_threads, pool_cap) : pool_cap;
     struct PendingQuartet {
       std::size_t row, column, count, rank;
       Quartet shells;
@@ -1956,15 +2172,33 @@ struct CoulombShellStream::Impl {
     const auto flush_pending = [&] {
       if (pending.empty()) return;
       const std::size_t batch_size = pending.size();
-      const unsigned active_workers = runtime::web_threads::worker_count(batch_size);
+      const unsigned active_workers =
+          std::min(nthreads, runtime::web_threads::worker_count(batch_size));
+#ifdef __EMSCRIPTEN__
+      const bool need_batch_values = !parallel_sink || !cache_ready;
+#else
+      const bool need_batch_values = !parallel_sink || (!cache_ready && cache != nullptr);
+#endif
       runtime::web_threads::run_parallel(active_workers, [&](unsigned tid, unsigned total_workers) {
         Scratch local_scratch;
         for (std::size_t idx = tid; idx < batch_size; idx += total_workers) {
-          auto& out = batch_values[idx];
-          out.clear();
-          out.reserve(pending[idx].count);
-          evaluate(pending[idx].shells, local_scratch,
-                   [&](const auto&, double eri) { out.push_back(eri); });
+          if (need_batch_values) {
+            auto& out = batch_values[idx];
+            out.clear();
+            out.reserve(pending[idx].count);
+            if (parallel_sink) {
+              evaluate(pending[idx].shells, local_scratch, [&](const auto& ao, double eri) {
+                out.push_back(eri);
+                sink(tid, ao, eri);
+              });
+            } else {
+              evaluate(pending[idx].shells, local_scratch,
+                       [&](const auto&, double eri) { out.push_back(eri); });
+            }
+          } else {
+            evaluate(pending[idx].shells, local_scratch,
+                     [&](const auto& ao, double eri) { sink(tid, ao, eri); });
+          }
         }
       });
       for (std::size_t idx = 0; idx < batch_size; ++idx) {
@@ -1976,27 +2210,58 @@ struct CoulombShellStream::Impl {
 #ifdef __EMSCRIPTEN__
         std::span<double> spill;
         if (!retained && !cache_ready) spill = disk.append(item.count);
+        const bool spilled = !spill.empty();
+#else
+        constexpr bool spilled = false;
 #endif
+        record_quartet(item.row, item.column, spilled, cursors);
         const auto begin = cursor;
-        const auto& vals = batch_values[idx];
-        std::size_t pos = 0;
-        for_each_shell_orbit(public_offsets, item.shells, [&](const auto& ao) {
-          const double eri = vals[pos];
-          if (retained) {
-            cache[cursor++] = std::bit_cast<CacheWord>(eri);
-            if (cache[cursor - 1] == sparse_tag)
-              throw std::runtime_error("nonfinite shell direct Coulomb integral");
+        if (need_batch_values) {
+          const auto& vals = batch_values[idx];
+          if (!parallel_sink) {
+            std::size_t pos = 0;
+            for_each_shell_orbit(public_offsets, item.shells, [&](const auto& ao) {
+              const double eri = vals[pos];
+              if (retained) {
+                cache[cursor++] = std::bit_cast<CacheWord>(eri);
+#ifdef __EMSCRIPTEN__
+                if (cache[cursor - 1] == sparse_tag)
+                  throw std::runtime_error("nonfinite shell direct Coulomb integral");
+#endif
+              }
+#ifdef __EMSCRIPTEN__
+              if (!spill.empty()) spill[pos] = eri;
+#endif
+              sink(0U, ao, eri);
+              ++pos;
+            });
+          } else {
+            // Worker threads already contracted `sink(tid, ao, eri)` in parallel;
+            // only commit retained/spilled values on the main thread.
+            if (retained) {
+              for (std::size_t pos = 0; pos < item.count; ++pos) {
+                cache[cursor++] = std::bit_cast<CacheWord>(vals[pos]);
+#ifdef __EMSCRIPTEN__
+                if (cache[cursor - 1] == sparse_tag)
+                  throw std::runtime_error("nonfinite shell direct Coulomb integral");
+#endif
+              }
+            }
+#ifdef __EMSCRIPTEN__
+            if (!spill.empty()) {
+              std::copy_n(vals.data(), item.count, spill.data());
+            }
+#endif
           }
 #ifdef __EMSCRIPTEN__
-          if (!spill.empty()) spill[pos] = eri;
+          if (retained) {
+            const auto length = compress_block(cache.get() + begin, item.count);
+            cursor = begin + length;
+            if (length < item.count) ++work.compressed_quartets;
+          }
+#else
+          (void)begin;
 #endif
-          sink(ao, eri);
-          ++pos;
-        });
-        if (retained) {
-          const auto length = compress_block(cache.get() + begin, item.count);
-          cursor = begin + length;
-          if (length < item.count) ++work.compressed_quartets;
         }
         ++work.computed_quartets;
         work.computed_primitive_quartets +=
@@ -2023,15 +2288,23 @@ struct CoulombShellStream::Impl {
 #endif
         auto& cursor = cursors[rank];
         const bool retained = cache && count <= cache_ends[rank] - cursor;
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+        // Preserve exact canonical orbit order on serial warm `visit()` when
+        // cached/spilled quartets interleave with recomputed uncached quartets.
+        if (cache_ready && batch_limit && !pending.empty() && retained) flush_pending();
+#endif
 #ifdef __EMSCRIPTEN__
         std::span<double> spill;
         if (!retained) {
           if (cache_ready) {
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+            if (batch_limit && !pending.empty()) flush_pending();
+#endif
             const auto values = disk.take(count);
             if (!values.empty()) {
               std::size_t item = 0;
               for_each_shell_orbit(public_offsets, shells,
-                                   [&](const auto& ao) { sink(ao, values[item++]); });
+                                   [&](const auto& ao) { sink(0U, ao, values[item++]); });
               ++spilled_quartets;
               continue;
             }
@@ -2047,7 +2320,7 @@ struct CoulombShellStream::Impl {
           for_each_shell_orbit(public_offsets, shells, [&](const auto& ao) {
             const bool live = (masks[item / mask_bits] >> (item % mask_bits)) & 1U;
             ++item;
-            sink(ao, live ? std::bit_cast<double>(cache[cursor++]) : 0.0);
+            sink(0U, ao, live ? std::bit_cast<double>(cache[cursor++]) : 0.0);
           });
           ++work.compressed_quartets;
           ++work.cached_quartets;
@@ -2056,7 +2329,7 @@ struct CoulombShellStream::Impl {
 #endif
         if (cache_ready && retained) {
           for_each_shell_orbit(public_offsets, shells, [&](const auto& ao) {
-            sink(ao, std::bit_cast<double>(cache[cursor++]));
+            sink(0U, ao, std::bit_cast<double>(cache[cursor++]));
           });
           ++work.cached_quartets;
         } else {
@@ -2068,9 +2341,13 @@ struct CoulombShellStream::Impl {
           }
 #endif
 #ifdef __EMSCRIPTEN__
+          const bool spilled = !spill.empty();
           const auto begin = cursor;
           std::size_t item = 0;
+#else
+          constexpr bool spilled = false;
 #endif
+          record_quartet(row, column, spilled, cursors);
           evaluate(shells, scratch, [&](const auto& ao, double eri) {
             if (retained) cache[cursor++] = std::bit_cast<CacheWord>(eri);
 #ifdef __EMSCRIPTEN__
@@ -2078,7 +2355,7 @@ struct CoulombShellStream::Impl {
               throw std::runtime_error("nonfinite shell direct Coulomb integral");
             if (!spill.empty()) spill[item++] = eri;
 #endif
-            sink(ao, eri);
+            sink(0U, ao, eri);
           });
 #ifdef __EMSCRIPTEN__
           if (retained) {
@@ -2100,8 +2377,17 @@ struct CoulombShellStream::Impl {
     if (!cache_ready) disk.finish_write();
     runtime::df_progress::number("disk_replayed_shell_quartets", spilled_quartets);
 #endif
+    if (!cache_ready) cached_screened_quartets = work.screened_quartets;
     cache_ready = true;
     return work;
+  }
+
+  Work visit(const Sink& sink) const {
+    return visit_impl(1U, [&](unsigned, const auto& ao, double eri) { sink(ao, eri); });
+  }
+
+  Work visit_parallel(unsigned max_threads, const ParallelSink& sink) const {
+    return visit_impl(max_threads > 0U ? max_threads : 1U, sink);
   }
 
   core::System geometry;
@@ -2114,6 +2400,10 @@ struct CoulombShellStream::Impl {
   std::array<std::size_t, cost_classes> cache_offsets{}, cache_ends{};
   std::unique_ptr<CacheWord[]> cache;
   bool prefix_cache{};
+  std::vector<std::size_t> active_ranks;
+  mutable std::vector<Chunk> chunks;
+  mutable std::vector<std::size_t> chunk_cursors;
+  mutable std::uint64_t cached_screened_quartets{};
   mutable bool cache_ready{};
 #ifdef __EMSCRIPTEN__
   mutable web_eri_scratch::Blocks disk;
@@ -2135,6 +2425,10 @@ std::size_t CoulombShellStream::capacity_bytes() const noexcept {
 }
 CoulombShellStream::Work CoulombShellStream::visit(const Sink& sink) const {
   return impl_->visit(sink);
+}
+CoulombShellStream::Work CoulombShellStream::visit_parallel(unsigned max_threads,
+                                                            const ParallelSink& sink) const {
+  return impl_->visit_parallel(max_threads, sink);
 }
 
 IntegralData build_integrals(const core::System& system, bool include_derivatives,

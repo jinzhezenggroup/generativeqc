@@ -17,6 +17,7 @@
 #include "generativeqc/generativeqc.hpp"
 #include "generativeqc/geometry_optimizer.hpp"
 #include "generativeqc/ks.hpp"
+#include "generativeqc/warm_seed.h"
 #include "methods/generated_method_manifest.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "runtime/web_job_progress.hpp"
@@ -382,6 +383,16 @@ class Model {
     const auto family = generativeqc::method_capabilities(options.method).family;
     const bool mean_field = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
                             family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
+    // Use native automatic Modified Huckel initial guess for restricted CPU HF/KS
+    // cold starts (zero 4c ERIs, automatically falls back to Hcore for ineligible
+    // open-shell/ECP/heavy-element systems while preserving final target convergence).
+    generativeqc_initial_guess_options auto_guess{};
+    auto_guess.struct_size = sizeof(auto_guess);
+    auto_guess.abi_version = GENERATIVEQC_ABI_VERSION;
+    auto_guess.kind = GENERATIVEQC_INITIAL_GUESS_AUTO_HUCKEL_CPU;
+    if (mean_field && !xtb &&
+        (named ? named->spin == 1 : options.method == GENERATIVEQC_METHOD_RHF))
+      options.initial_guess = &auto_guess;
     std::optional<generativeqc::System> auxiliary_system;
     if (options.method == GENERATIVEQC_METHOD_DF_RCCSD_T) {
       if (!auxiliary_)
@@ -400,13 +411,44 @@ class Model {
       options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
       options.density_fitting_auxiliary_basis = auxiliary_system->get();
     }
+    const auto properties =
+        GENERATIVEQC_PROPERTY_ENERGY | (forces ? GENERATIVEQC_PROPERTY_FORCES : 0);
+
+    // Two-stage coarse-to-fine DFT grid pre-convergence for cold dense-grid solves
+    // (grid_level >= 3). Pre-converges energy-only on Treutler/Lebedev level 1 with
+    // loose tolerances, captures the validated density via warm_seed, destroys the
+    // coarse batch to keep peak WASM memory identical, then runs the full target
+    // grid and exact target tolerances. Any coarse failure falls back cleanly.
+    // Two-stage coarse-to-fine DFT grid pre-convergence for cold dense-grid solves.
+    // Because preparing a separate coarse batch rebuilds ERIs once, benchmarked
+    // A/B sweeps show single-stage + Modified Huckel + SIMD128 AO grids win at
+    // grid levels 3-4 for semilocal/global-hybrid/DF functionals, while two-stage
+    // strictly wins where quadrature work dominates ERI setup:
+    //   - very dense grids (grid_level >= 5), or
+    //   - nonlocal VV10 functionals at grid_level >= 3 (O(N_grid^2)).
+    // Pre-converges energy-only on Treutler/Lebedev level 1 with loose tolerances,
+    // captures the validated density via warm_seed, destroys the coarse batch to
+    // keep peak memory bounded, then runs the full target grid and exact target
+    // tolerances. Any coarse failure falls back cleanly.
+    const bool nonlocal_vv10 =
+        named != nullptr && (named->name.find("-v-") != std::string_view::npos ||
+                             named->name.find("vv10") != std::string_view::npos ||
+                             named->name.find("gas22") != std::string_view::npos);
+    const bool grid_dominated = grid_level_ >= 5 || (grid_level_ >= 3 && nonlocal_vv10);
+    const bool allow_two_stage =
+        capture_outputs && named != nullptr && local_atoms.size() >= 3 && grid_dominated &&
+        !(local_atoms.size() <= 3 && (basis_ == "sto-3g" || basis_ == "STO-3G")) &&
+        (solver_overrides.max_scf_iterations == 0 || solver_overrides.max_scf_iterations > 25);
+    if (allow_two_stage) {
+      auto two_stage = try_two_stage_ks(local_context, system, options, *named, forces);
+      if (two_stage) return std::move(*two_stage);
+    }
+
     generativeqc::KsGrid grid;
     grid.radial_points = grid_level_;
     auto calculation = named ? generativeqc::prepare_named_ks(local_context, system, options,
                                                               std::string(named->name), grid)
                              : generativeqc::Calculation(local_context, system, options);
-    const auto properties =
-        GENERATIVEQC_PROPERTY_ENERGY | (forces ? GENERATIVEQC_PROPERTY_FORCES : 0);
     if (forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
       throw std::invalid_argument(
           "Analytic forces are unavailable for this method, basis and geometry. Try an energy-only "
@@ -431,17 +473,228 @@ class Model {
     return result;
   }
 
+  /** Execute a two-stage coarse (grid_level=1) -> target (grid_level_) KS solve.
+   * Returns std::nullopt to fall back to ordinary single-stage preparation if the
+   * method/system does not admit batch warm seeds or coarse pre-convergence fails. */
+  std::optional<CalculationResult> try_two_stage_ks(generativeqc::Context& local_context,
+                                                    const generativeqc::System& system,
+                                                    generativeqc_method_descriptor options,
+                                                    const named_ks::Method& named,
+                                                    bool forces) const {
+    const generativeqc_system* systems[]{system.get()};
+    const std::string name_copy(named.name);
+    const generativeqc_named_ks_descriptor named_desc{sizeof(named_desc), GENERATIVEQC_ABI_VERSION,
+                                                      name_copy.c_str(), nullptr, 256ull << 20};
+
+    // Stage 1: loose energy-only pre-convergence on coarse grid level 1.
+    generativeqc::KsGrid coarse_grid;
+    coarse_grid.radial_points = 1;
+    generativeqc_ks_options coarse_ks{};
+    coarse_ks.struct_size = sizeof(coarse_ks);
+    coarse_ks.abi_version = GENERATIVEQC_ABI_VERSION;
+    coarse_ks.grid_version = coarse_grid.version;
+    coarse_ks.radial_points = coarse_grid.radial_points;
+    coarse_ks.angular_polar = coarse_grid.angular_polar;
+    coarse_ks.angular_azimuth = coarse_grid.angular_azimuth;
+    coarse_ks.partition_iterations = coarse_grid.partition_iterations;
+    coarse_ks.coincident_tolerance = coarse_grid.coincident_tolerance;
+    coarse_ks.tile_points = coarse_grid.tile_points;
+    coarse_ks.force_tile_points = coarse_grid.force_tile_points;
+    coarse_ks.xc_execution_schedule = GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED;
+    coarse_ks.nonlocal_maximum_bytes = 256ull << 20;
+
+    auto coarse_options = options;
+    coarse_options.ks_options = &coarse_ks;
+    coarse_options.max_iterations = 25;
+    coarse_options.energy_tolerance = 1e-4;
+    coarse_options.density_tolerance = 1e-3;
+
+    generativeqc_batch* coarse_batch = nullptr;
+    if (generativeqc_batch_prepare_named_ks_v1(local_context.get(), systems, 1, &coarse_options,
+                                               &named_desc, GENERATIVEQC_BATCH_ENABLE_WARM_STARTS,
+                                               &coarse_batch) != GENERATIVEQC_STATUS_SUCCESS ||
+        !coarse_batch) {
+      if (coarse_batch) generativeqc_batch_destroy(coarse_batch);
+      return std::nullopt;
+    }
+
+    // Check density footprint: avoid rebuilding expensive shell-direct 4c ERIs twice
+    // when the orbital basis exceeds packed-ERI capacity (nbf > ~135) without DF.
+    generativeqc_warm_seed_capacity_v1 seed_cap{
+        sizeof(seed_cap), GENERATIVEQC_ABI_VERSION, 0, 0, 0, 0};
+    if (generativeqc_batch_query_warm_seed_capacity_v1(coarse_batch, &seed_cap) !=
+        GENERATIVEQC_STATUS_SUCCESS) {
+      generativeqc_batch_destroy(coarse_batch);
+      return std::nullopt;
+    }
+    const std::size_t spin_channels = named.spin == 2 ? 2U : 1U;
+    const std::size_t nbf_sq = seed_cap.largest_density_bytes / (sizeof(double) * spin_channels);
+    if (!auxiliary_ && nbf_sq > 135U * 135U) {
+      generativeqc_batch_destroy(coarse_batch);
+      return std::nullopt;
+    }
+
+    job_progress::report(job_progress::Phase::Electronic);
+    generativeqc_batch_item_result_descriptor coarse_item{sizeof(coarse_item),
+                                                          GENERATIVEQC_ABI_VERSION,
+                                                          GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                                                          0.0,
+                                                          nullptr,
+                                                          0,
+                                                          0,
+                                                          0.0,
+                                                          0.0,
+                                                          0,
+                                                          GENERATIVEQC_BACKEND_CPU_REFERENCE,
+                                                          0,
+                                                          0,
+                                                          0};
+    const auto coarse_exec = generativeqc_batch_execute(coarse_batch, nullptr, 0, &coarse_item, 1);
+
+    generativeqc_warm_seed_snapshot* snapshot = nullptr;
+    if (coarse_exec == GENERATIVEQC_STATUS_SUCCESS &&
+        coarse_item.status == GENERATIVEQC_STATUS_SUCCESS) {
+      generativeqc_warm_seed_snapshot_info_v1 info{
+          sizeof(info), GENERATIVEQC_ABI_VERSION, 0, 0, 0, 0};
+      if (generativeqc_batch_capture_warm_seeds_v1(coarse_batch, seed_cap.total_bytes, &info,
+                                                   &snapshot) != GENERATIVEQC_STATUS_SUCCESS) {
+        snapshot = nullptr;
+      }
+    }
+    // Release coarse ERIs and grid before allocating the target-grid batch.
+    generativeqc_batch_destroy(coarse_batch);
+    if (!snapshot) return std::nullopt;
+
+    struct SnapshotGuard {
+      generativeqc_warm_seed_snapshot* ptr;
+      ~SnapshotGuard() {
+        if (ptr) generativeqc_warm_seed_snapshot_destroy(ptr);
+      }
+    } snapshot_guard{snapshot};
+
+    // Stage 2: exact target grid, exact target tolerances, seeded by Stage 1 density.
+    generativeqc::KsGrid target_grid;
+    target_grid.radial_points = grid_level_;
+    generativeqc_ks_options target_ks = coarse_ks;
+    target_ks.radial_points = target_grid.radial_points;
+    auto target_options = options;
+    target_options.ks_options = &target_ks;
+
+    generativeqc_batch* target_batch = nullptr;
+    if (generativeqc_batch_prepare_named_ks_v1(local_context.get(), systems, 1, &target_options,
+                                               &named_desc, GENERATIVEQC_BATCH_ENABLE_WARM_STARTS,
+                                               &target_batch) != GENERATIVEQC_STATUS_SUCCESS ||
+        !target_batch) {
+      if (target_batch) generativeqc_batch_destroy(target_batch);
+      return std::nullopt;
+    }
+    struct BatchGuard {
+      generativeqc_batch* ptr;
+      ~BatchGuard() {
+        if (ptr) generativeqc_batch_destroy(ptr);
+      }
+    } batch_guard{target_batch};
+
+    if (generativeqc_batch_restore_warm_seeds_v1(target_batch, snapshot) !=
+        GENERATIVEQC_STATUS_SUCCESS) {
+      return std::nullopt;
+    }
+    snapshot_guard.ptr = nullptr;
+    generativeqc_warm_seed_snapshot_destroy(snapshot);
+
+    std::vector<double> force_buf;
+    if (forces) force_buf.assign(atoms_.size() * 3, 0.0);
+    generativeqc_batch_item_result_descriptor item{
+        sizeof(item),
+        GENERATIVEQC_ABI_VERSION,
+        GENERATIVEQC_STATUS_INTERNAL_ERROR,
+        0.0,
+        forces ? force_buf.data() : nullptr,
+        forces ? static_cast<std::uint32_t>(force_buf.size()) : 0u,
+        0,
+        0.0,
+        0.0,
+        0,
+        GENERATIVEQC_BACKEND_CPU_REFERENCE,
+        0,
+        0,
+        0};
+    last_orbitals.reset();
+    orbital_preview::Capture capture(save_orbitals);
+    const auto exec_status = generativeqc_batch_execute(target_batch, nullptr, 0, &item, 1);
+    if (exec_status != GENERATIVEQC_STATUS_SUCCESS) {
+      const char* detail = generativeqc_context_get_last_detail(local_context.get());
+      throw generativeqc::Error(exec_status,
+                                detail && *detail ? detail : "Native KS execution failed.");
+    }
+    if (item.status != GENERATIVEQC_STATUS_SUCCESS) {
+      if (item.status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED) {
+        throw std::invalid_argument(
+            "Analytic forces are unavailable for this method, basis and geometry. Try an "
+            "energy-only calculation.");
+      }
+      const char* detail = generativeqc_context_get_last_detail(local_context.get());
+      throw generativeqc::Error(item.status,
+                                detail && *detail ? detail : "Native KS calculation failed.");
+    }
+
+    job_progress::report(job_progress::Phase::Results);
+    std::ostringstream diagnostic;
+    diagnostic << std::setprecision(17) << "{\"electronicIterations\":" << item.iterations;
+    generativeqc_scf_diagnostic scf_diag{sizeof(scf_diag), GENERATIVEQC_ABI_VERSION, 0, 0};
+    std::optional<double> phys_rms;
+    if (generativeqc_batch_get_scf_diagnostic(target_batch, 0, &scf_diag) ==
+        GENERATIVEQC_STATUS_SUCCESS) {
+      phys_rms = scf_diag.physical_residual_rms;
+      diagnostic << ",\"scfPhysicalRms\":";
+      number(diagnostic, scf_diag.physical_residual_rms);
+    }
+    generativeqc_ks_diagnostic ks_summary{};
+    ks_summary.struct_size = sizeof(ks_summary);
+    ks_summary.abi_version = GENERATIVEQC_ABI_VERSION;
+    if (generativeqc_batch_get_ks_diagnostic(target_batch, 0, &ks_summary, nullptr, 0) ==
+        GENERATIVEQC_STATUS_SUCCESS) {
+      generativeqc::KsDiagnostics ks;
+      ks.summary = ks_summary;
+      if (ks_summary.history_count > 0) {
+        ks.iterations.resize(ks_summary.history_count);
+        for (auto& row : ks.iterations) {
+          row.struct_size = sizeof(row);
+          row.abi_version = GENERATIVEQC_ABI_VERSION;
+        }
+        if (generativeqc_batch_get_ks_diagnostic(
+                target_batch, 0, &ks.summary, ks.iterations.data(),
+                static_cast<std::uint32_t>(ks.iterations.size())) != GENERATIVEQC_STATUS_SUCCESS) {
+          ks.iterations.clear();
+        }
+      }
+      append_ks(diagnostic, ks);
+    }
+    if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+    diagnostic << '}';
+    last_diagnostics = diagnostic.str();
+
+    CalculationResult out;
+    out.energy = item.energy;
+    out.iterations = item.iterations;
+    out.reference_residual = item.density_rms;
+    out.density_rms = item.density_rms;
+    out.executed_backend = item.executed_backend;
+    out.physical_residual_rms = phys_rms;
+    if (forces) out.forces = std::move(force_buf);
+    return out;
+  }
+
   /** Persistent size-1 Batch session reusing converged densities across geometry
    * optimization steps via GENERATIVEQC_BATCH_ENABLE_WARM_STARTS (with automatic
    * cold-start retry inside the native engine and cold fallback for non-batch methods). */
   class WarmOptimizeSession {
    public:
-    explicit WarmOptimizeSession(const Model& model)
+    explicit WarmOptimizeSession(const Model& model, bool tight_tolerances = false)
         : context_({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0,
                     GENERATIVEQC_BACKEND_CPU_REFERENCE}),
           atom_count_(model.atoms_.size()) {
       const bool xtb = is_xtb_method(model.method_);
-      if (xtb) return;
       const auto* named = web_ks_method(model.method_);
       std::vector<generativeqc_atom> local_atoms = model.atoms_;
       for (std::size_t atom = 0; atom < local_atoms.size(); ++atom) {
@@ -449,15 +702,23 @@ class Model {
         local_atoms[atom].y = model.coordinates[atom * 3 + 1];
         local_atoms[atom].z = model.coordinates[atom * 3 + 2];
       }
+      generativeqc_system_descriptor descriptor{};
+      descriptor.struct_size = sizeof(descriptor);
+      descriptor.abi_version = GENERATIVEQC_ABI_VERSION;
+      descriptor.atoms = local_atoms.data();
+      descriptor.atom_count = static_cast<unsigned>(local_atoms.size());
+      descriptor.charge = model.charge_;
+      descriptor.multiplicity = model.multiplicity_;
       auto system = [&] {
         if (model.external_) {
-          if (named && named->bound_basis)
+          if (xtb || (named && named->bound_basis))
             throw std::invalid_argument(
                 "This method requires its own basis; external basis data is not used.");
           return generativeqc::System(context_, local_atoms, model.external_->descriptor(),
                                       model.charge_, model.multiplicity_,
                                       model.external_->representation);
         }
+        if (xtb) return generativeqc::System(context_, descriptor);
         if (named && named->bound_basis &&
             (model.basis_.empty() || model.basis_ == named->basis_name)) {
           const generativeqc_named_ks_descriptor selection{
@@ -471,15 +732,34 @@ class Model {
       }();
       auto options = generativeqc::default_method_descriptor(
           named ? (named->spin == 2 ? "pbe-uks" : "pbe-rks") : model.method_);
+      if (xtb) {
+        options.max_iterations = 250;
+        options.diis_history = 8;
+        options.energy_tolerance = 1e-10;
+        options.density_tolerance = 1e-8;
+      }
       if (solver_overrides.max_scf_iterations > 0)
         options.max_iterations = solver_overrides.max_scf_iterations;
       if (solver_overrides.energy_tolerance > 0.0)
         options.energy_tolerance = solver_overrides.energy_tolerance;
       if (solver_overrides.density_tolerance > 0.0)
         options.density_tolerance = solver_overrides.density_tolerance;
+      if (tight_tolerances) {
+        options.energy_tolerance =
+            options.energy_tolerance > 0.0 ? std::min(options.energy_tolerance, 1e-11) : 1e-11;
+        options.density_tolerance =
+            options.density_tolerance > 0.0 ? std::min(options.density_tolerance, 1e-9) : 1e-9;
+      }
       const auto family = generativeqc::method_capabilities(options.method).family;
       mean_field_ = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
                     family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
+      generativeqc_initial_guess_options auto_guess{};
+      auto_guess.struct_size = sizeof(auto_guess);
+      auto_guess.abi_version = GENERATIVEQC_ABI_VERSION;
+      auto_guess.kind = GENERATIVEQC_INITIAL_GUESS_AUTO_HUCKEL_CPU;
+      if (mean_field_ && !xtb &&
+          (named ? named->spin == 1 : options.method == GENERATIVEQC_METHOD_RHF))
+        options.initial_guess = &auto_guess;
       std::optional<generativeqc::System> auxiliary_system;
       if (options.method == GENERATIVEQC_METHOD_DF_RCCSD_T) {
         if (!model.auxiliary_)
@@ -490,7 +770,7 @@ class Model {
         options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
         options.density_fitting_auxiliary_basis = auxiliary_system->get();
       } else if (model.auxiliary_) {
-        if (!mean_field_)
+        if (!mean_field_ || xtb)
           throw std::invalid_argument(
               "Auxiliary basis data is only used for DF-CCSD(T), HF, or KS-DFT.");
         auxiliary_system.emplace(context_, local_atoms, model.auxiliary_->descriptor(),
@@ -877,7 +1157,7 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
         job_progress::Capture forward_scf(forward_vibration_scf_progress);
         Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                     {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
-        Model::WarmOptimizeSession warm_session(model);
+        Model::WarmOptimizeSession warm_session(model, true);
         std::span<const double> precomputed_central;
         if (last_central_forces && last_central_forces->method == method &&
             last_central_forces->basis == basis && last_central_forces->charge == charge &&

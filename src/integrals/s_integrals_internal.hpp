@@ -29,6 +29,7 @@
 #include "integrals/generated_scalar_ad.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/web_threads.hpp"
 
 namespace generativeqc::integrals::detail {
 
@@ -51,11 +52,15 @@ inline std::size_t three_center_index(std::size_t i, std::size_t j, std::size_t 
   return (i * n + j) * naux + auxiliary;
 }
 
-// Native-host deterministic worker fan-out for CPU density-fitting and F12
-// 3-center integral loops. Emscripten builds remain single-threaded here to
-// respect WASM PTHREAD_POOL_SIZE accounting.
+// Deterministic worker fan-out for CPU density-fitting and F12 3-center
+// integral loops. Emscripten pthreads builds reuse the persistent web worker
+// pool so PTHREAD_POOL_SIZE accounting stays exact; single-threaded Emscripten
+// stays serial.
 [[nodiscard]] inline unsigned df_host_worker_count(std::size_t item_count) noexcept {
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  if (item_count < 16) return 1U;
+  return runtime::web_threads::worker_count(item_count);
+#elif defined(__EMSCRIPTEN__)
   (void)item_count;
   return 1U;
 #else
@@ -72,7 +77,9 @@ void run_df_host_parallel_workers(unsigned nthreads, Fn&& fn) {
     fn(0U, 1U);
     return;
   }
-#if !defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  runtime::web_threads::run_parallel(nthreads, std::forward<Fn>(fn));
+#elif !defined(__EMSCRIPTEN__)
   std::exception_ptr first_exc;
   std::mutex exc_mutex;
   std::vector<std::thread> workers;
