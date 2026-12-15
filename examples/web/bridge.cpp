@@ -357,7 +357,9 @@ class Model {
                                     multiplicity_, external_->representation);
       }
       if (xtb) return generativeqc::System(local_context, descriptor);
-      if (named && named->bound_basis && (basis_.empty() || basis_ == named->basis_name)) {
+      if (named && named->bound_basis &&
+          (basis_.empty() || basis_ == named->basis_name ||
+           basis_ == std::string(named->basis_name) + ":direct")) {
         const generativeqc_named_ks_descriptor selection{
             sizeof(selection), GENERATIVEQC_ABI_VERSION, named->name.data(), nullptr, 256ull << 20};
         return generativeqc::System(local_context, local_atoms, selection, charge_, multiplicity_);
@@ -402,6 +404,22 @@ class Model {
                                multiplicity_, auxiliary_->representation);
       options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
       options.density_fitting_auxiliary_basis = auxiliary_system->get();
+    } else if (named && named->dispersion.composite_profile == 1 &&
+               basis_ != std::string(named->basis_name) + ":direct") {
+      // r2SCAN-3c is a pure meta-GGA (0% HF exchange) formulated with RI-J using
+      // the universal def2/J Coulomb fitting basis (already bundled in
+      // native_basis_pack.hpp for its exact H-Ar domain). Fall back explicitly to
+      // exact Direct ERIs if any atom lacks built-in def2-universal-jfit data.
+      try {
+        auxiliary_system.emplace(local_context, local_atoms, "def2-universal-jfit", charge_,
+                                 multiplicity_, GENERATIVEQC_BASIS_SPHERICAL);
+        options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+        options.density_fitting_auxiliary_basis = auxiliary_system->get();
+      } catch (const std::exception&) {
+        auxiliary_system.reset();
+        options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+        options.density_fitting_auxiliary_basis = nullptr;
+      }
     }
     generativeqc::KsGrid grid;
     grid.radial_points = grid_level_;
@@ -462,7 +480,8 @@ class Model {
                                       model.external_->representation);
         }
         if (named && named->bound_basis &&
-            (model.basis_.empty() || model.basis_ == named->basis_name)) {
+            (model.basis_.empty() || model.basis_ == named->basis_name ||
+             model.basis_ == std::string(named->basis_name) + ":direct")) {
           const generativeqc_named_ks_descriptor selection{
               sizeof(selection), GENERATIVEQC_ABI_VERSION, named->name.data(), nullptr,
               256ull << 20};
@@ -501,6 +520,20 @@ class Model {
                                  model.auxiliary_->representation);
         options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
         options.density_fitting_auxiliary_basis = auxiliary_system->get();
+      } else if (named && named->dispersion.composite_profile == 1 &&
+                 model.basis_ != std::string(named->basis_name) + ":direct") {
+        // Keep optimization and vibrations on the exact same built-in def2/J RI-J
+        // Hamiltonian as Model::evaluate, with explicit fallback to Direct ERIs.
+        try {
+          auxiliary_system.emplace(context_, local_atoms, "def2-universal-jfit", model.charge_,
+                                   model.multiplicity_, GENERATIVEQC_BASIS_SPHERICAL);
+          options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
+          options.density_fitting_auxiliary_basis = auxiliary_system->get();
+        } catch (const std::exception&) {
+          auxiliary_system.reset();
+          options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+          options.density_fitting_auxiliary_basis = nullptr;
+        }
       }
       const generativeqc_system* systems[]{system.get()};
       generativeqc_status status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
