@@ -5,6 +5,7 @@ import base64
 import gzip
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -81,6 +82,19 @@ def package(site: Path, output: Path, threaded_site: Path | None = None) -> None
     (output / "engine-manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
+    css_path = output / "style.css"
+    index_path = output / "index.html"
+    if css_path.is_file() and index_path.is_file():
+        # Bust browser/CDN caches automatically whenever style.css changes.
+        css_hash = hashlib.sha256(css_path.read_bytes()).hexdigest()[:12]
+        html = index_path.read_text(encoding="utf-8")
+        updated = re.sub(
+            r'href="style\.css(?:\?[^"]*)?"',
+            f'href="style.css?v={css_hash}"',
+            html,
+            count=1,
+        )
+        index_path.write_text(updated, encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("_headers"), output / "_headers")
 
 

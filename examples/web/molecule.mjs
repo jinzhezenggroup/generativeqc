@@ -298,8 +298,8 @@ export function moleculeView(canvas, onPick, getElement) {
   }
 
   function gesture(event) {
-    const end = pointerPosition(event), {anchor, start, world, projectBack} = down;
-    const dragged = Math.hypot(end[0] - start[0], end[1] - start[1]) > 4;
+    const end = pointerPosition(event), {anchor, start, world, projectBack, dragThreshold} = down;
+    const dragged = Math.hypot(end[0] - start[0], end[1] - start[1]) > dragThreshold;
     const point = projectBack(...end);
     if (!anchor) return {point, dragged};
     const target = projectBack(...end, anchor.z);
@@ -325,8 +325,11 @@ export function moleculeView(canvas, onPick, getElement) {
       return;
     }
     if (!event.isPrimary || activePointers.size > 1) return;
-    const anchor = hits.find(({x, y, radius}) => Math.hypot(x - start[0], y - start[1]) <= radius + 4);
+    const isTouch = event.pointerType === "touch";
+    const hitSlop = isTouch ? 12 : 4;
+    const anchor = hits.find(({x, y, radius}) => Math.hypot(x - start[0], y - start[1]) <= radius + hitSlop);
     down = {start, last: start, anchor, pointerId: event.pointerId, projectBack: unproject,
+      dragThreshold: isTouch ? 8 : 4,
       world: anchor ? unproject(...start, anchor.z) : undefined};
     if (mode === "add") {
       const number = getElement();
