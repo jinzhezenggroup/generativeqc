@@ -30,14 +30,17 @@
         <div class="label-row"><label for="xyz" data-i18n="xyzLabel">结构 · XYZ (Å)</label><label for="file" class="file-link" data-i18n="openFile">打开文件 ↗</label><input id="file" type="file" accept=".xyz,.cube,.cub,.smi,.smiles" hidden></div>
         <textarea id="xyz" rows="7" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标" data-i18n-placeholder="xyzPlaceholder"></textarea>
         <p class="input-detail" id="input-detail" aria-live="polite"></p>
-        <input id="method-filter" class="method-filter" type="search" spellcheck="false" placeholder="筛选方法，如 b3lyp / pbe0 / ccsd" data-i18n-placeholder="methodFilterPlaceholder" aria-label="筛选计算方法" data-i18n-aria="methodFilterAria">
+        <div class="method-picker">
+          <div class="label-row"><label for="method" data-i18n="methodLabel">方法</label><span id="method-filter-count" class="filter-count" aria-live="polite" hidden></span></div>
+          <input id="method-filter" class="method-filter" type="search" spellcheck="false" placeholder="筛选方法，如 b3lyp / pbe0 / ccsd" data-i18n-placeholder="methodFilterPlaceholder" aria-label="筛选计算方法" data-i18n-aria="methodFilterAria" disabled>
+          <select id="method" disabled><option value="pbe" data-i18n="methodLoading">正在读取 WASM 目录…</option></select>
+        </div>
+        <p id="method-detail" class="input-detail" aria-live="polite"></p>
         <div class="fields">
-          <label><span data-i18n="methodLabel">方法</span><select id="method" disabled><option value="pbe" data-i18n="methodLoading">正在读取 WASM 目录…</option></select></label>
-          <label><span data-i18n="basisLabel">基组</span><select id="basis" disabled></select></label>
+          <label class="field-basis"><span data-i18n="basisLabel">基组</span><select id="basis" disabled></select></label>
           <label><span data-i18n="chargeLabel">电荷</span><input id="charge" type="number" value="0" step="1" required></label>
           <label><span data-i18n="multiplicityLabel">自旋多重度</span><input id="multiplicity" type="number" value="1" min="1" step="1" required></label>
         </div>
-        <p id="method-detail" class="input-detail" aria-live="polite"></p>
         <div id="basis-controls" class="basis-controls">
           <label class="file-link" for="basis-file" data-i18n="importBasis">导入 BSE 基组 JSON ↗</label><input id="basis-file" type="file" accept=".json,application/json" hidden>
           <button type="button" id="retry-basis" class="quiet" data-i18n="retryBasis" hidden>重试加载基组</button>

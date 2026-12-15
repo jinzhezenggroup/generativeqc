@@ -313,10 +313,35 @@ try {
   assert.equal(optJsonFile.suggestedFilename(), "generativeqc-result.json");
   assert.match(await page.locator("#job-log").textContent(), /Optimization evaluations[\s\S]*Optimized orientation[\s\S]*Analytic forces/);
 
-  // Method filter, invalid-spin menu stability, and language toggle.
+  // Method filter, match counter, Enter-to-commit vs clear-to-restore, invalid-spin menu stability, and language toggle.
   await page.locator("#method-filter").fill("b3lyp");
   assert.ok(await page.locator('#method option[value="b3lyp"]').count() === 1);
+  assert.match(await page.locator("#method-filter-count").textContent(), /匹配 \d+ \/ \d+/);
+  // Clearing the filter without committing restores the previously selected method (HF).
   await page.locator("#method-filter").fill("");
+  assert.equal(await page.locator("#method").inputValue(), "hf");
+  assert.equal(await page.locator("#method-filter-count").isHidden(), true);
+  // Zero matches disables the method dropdown and shows an error hint; Escape clears cleanly.
+  await page.locator("#method-filter").fill("zz_no_such_method");
+  assert.equal(await page.locator("#method").isDisabled(), true);
+  assert.equal(await page.locator("#run").isDisabled(), true);
+  await page.locator("#method-filter").press("Escape");
+  assert.equal(await page.locator("#method").inputValue(), "hf");
+  assert.equal(await page.locator("#method").isDisabled(), false);
+  // Pressing Enter commits the first filtered match and clears the filter without snapping back.
+  await page.locator("#method-filter").fill("b3lyp");
+  await page.locator("#method-filter").press("Enter");
+  assert.equal(await page.locator("#method-filter").inputValue(), "");
+  assert.equal(await page.locator("#method").inputValue(), "b3lyp");
+  // Restore HF before the HF/cc-pVDZ check below.
+  await page.locator("#method").selectOption("hf");
+  // GFN1-xTB must lock the basis selector to built-in just like GFN2-xTB.
+  if (await page.locator('#method option[value="gfn1-xtb"]').count() === 1) {
+    await page.locator("#method").selectOption("gfn1-xtb");
+    assert.equal(await page.locator("#basis").isDisabled(), true);
+    assert.equal(await page.locator("#basis-controls").isHidden(), true);
+    await page.locator("#method").selectOption("hf");
+  }
   await page.locator("#multiplicity").fill("0");
   assert.ok(await page.locator("#method option").count() > 0, "invalid multiplicity must not empty method list");
   assert.equal(await page.locator("#run").isDisabled(), true);
@@ -448,15 +473,15 @@ try {
   await page.locator("#redo").click();
   assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 0.74");
   let failBasisOnce = true;
-  await page.route("**/basis-data/cc-pvtz.json", route => {
+  await page.route("**/basis-data/6-31g-dp.json", route => {
     if (failBasisOnce) { failBasisOnce = false; return route.fulfill({status: 503}); }
     return route.continue();
   });
-  await page.locator("#basis").selectOption("cc-pvtz");
+  await page.locator("#basis").selectOption("6-31g-dp");
   await page.waitForSelector("#retry-basis:not([hidden])");
   await page.locator("#retry-basis").click();
   await page.waitForFunction(() => document.querySelector("#retry-basis").hidden && !document.querySelector("#run").disabled);
-  await page.unroute("**/basis-data/cc-pvtz.json");
+  await page.unroute("**/basis-data/6-31g-dp.json");
   await page.setViewportSize({width: 390, height: 844});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(issues, []);
