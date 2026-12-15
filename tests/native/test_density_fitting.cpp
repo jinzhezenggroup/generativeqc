@@ -29,7 +29,8 @@ void require(bool condition, const char* message) {
 }
 
 void require_close(double actual, double expected, double tolerance, const char* message) {
-  if (std::abs(actual - expected) > tolerance) {
+  if (!std::isfinite(actual) || !std::isfinite(expected) ||
+      std::abs(actual - expected) > tolerance) {
     throw std::runtime_error(std::string(message) + ": actual=" + std::to_string(actual) +
                              " expected=" + std::to_string(expected));
   }
@@ -2719,6 +2720,167 @@ int main() {
             require_matrix_close(zero_jk.exchange, d_zero, 0.0, "zero-density DF-K is nonzero");
           }
         }
+      }
+    }
+
+    // Regression tests for streamed DF reverse weights, pure-Coulomb rank-1
+    // weighted derivatives, non-symmetric density exchange response, and
+    // arbitrary-L (g-shell) long-range DF values + streamed derivatives.
+    {
+      using namespace generativeqc::core;
+      using namespace generativeqc::integrals;
+      using namespace generativeqc::scf;
+
+      const auto make_pair = [](double z, unsigned aux_l) {
+        System orb;
+        orb.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
+        orb.atoms = {{8, {0.0, 0.0, 0.0}}, {1, {0.25, -0.15, z}}};
+        orb.shells = {
+            {0, 0, {{3.2, 0.7}, {0.75, 0.3}}}, {0, 1, {{0.95, 1.0}}}, {0, 2, {{0.65, 1.0}}},
+            {1, 0, {{1.8, 0.6}, {0.42, 0.4}}}, {1, 1, {{0.70, 1.0}}},
+        };
+        System aux = orb;
+        aux.shells = {
+            {0, 0, {{2.6, 1.0}}}, {0, 2, {{1.1, 1.0}}}, {0, aux_l, {{0.85, 1.0}}},
+            {1, 0, {{1.5, 1.0}}}, {1, 1, {{0.6, 1.0}}},
+        };
+        return std::pair{orb, aux};
+      };
+
+      // 1. Spherical s/p/d/f: pure-Coulomb rank-1, hybrid with/without precomputed
+      //    and non-symmetric density must match materialized DF oracle to < 1e-12.
+      {
+        const auto [orb, aux] = make_pair(1.72, 3);
+        const auto full = build_density_fitting_integrals(orb, aux, true, 0.0);
+        auto raw = build_density_fitting_integrals(orb, aux, false, 0.0);
+        raw.ncoord = orb.atoms.size() * 3U;
+        const std::size_t nbf = raw.nbf;
+        std::vector<double> d_sym(nbf * nbf, 0.0), d_beta(nbf * nbf, 0.0), d_nonsym(nbf * nbf, 0.0);
+        for (std::size_t i = 0; i < nbf; ++i) {
+          for (std::size_t j = 0; j < nbf; ++j) {
+            const double sym = 0.09 / (1.0 + static_cast<double>((i + 1) * (j + 1)));
+            d_sym[i * nbf + j] = sym;
+            d_beta[i * nbf + j] = 0.06 / (1.5 + static_cast<double>(i + j));
+            d_nonsym[i * nbf + j] =
+                sym + 0.02 * static_cast<double>(i) - 0.01 * static_cast<double>(j);
+          }
+        }
+        const auto factor =
+            generativeqc::scf::factor_density_fitting_metric(raw.metric, raw.naux, 1e-10);
+        const auto pre_no_aux =
+            orthonormalize_density_fitting_three_center(raw.three_center, nbf, factor, false);
+        require(pre_no_aux.auxiliary_major_values.empty(),
+                "build_auxiliary_major=false unexpectedly allocated auxiliary_major_values");
+        auto pre_with_aux =
+            orthonormalize_density_fitting_three_center(raw.three_center, nbf, factor, true);
+        if (pre_with_aux.auxiliary_major_values.empty()) {
+          // Exercise the Q-major cached reverse-weight branch explicitly even
+          // on fixtures below the dense-provider AO threshold.
+          const std::size_t pairs = nbf * nbf;
+          pre_with_aux.auxiliary_major_values.resize(pairs * raw.naux);
+          for (std::size_t p = 0; p < pairs; ++p)
+            for (std::size_t q = 0; q < raw.naux; ++q)
+              pre_with_aux.auxiliary_major_values[q * pairs + p] =
+                  pre_with_aux.values[p * raw.naux + q];
+        }
+        require(!pre_with_aux.auxiliary_major_values.empty(),
+                "pre_with_aux fixture must populate auxiliary_major_values");
+
+        // Verify stale Q-major caches and stale geometries never corrupt exchange weights.
+        auto pre_stale_aux = pre_with_aux;
+        std::fill(pre_stale_aux.auxiliary_major_values.begin(),
+                  pre_stale_aux.auxiliary_major_values.end(), 0.0);
+        auto pre_stale_values = pre_with_aux;
+        for (double& v : pre_stale_values.values) v *= 0.5;
+
+        const auto j_ref = build_density_fitting_rhf_gradient(full, d_sym, 1e-10, {1.0, 0.0});
+        const auto j_fast = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_sym, 1e-10, {1.0, 0.0}, 0.0, &pre_no_aux);
+        require_matrix_close(j_fast.derivative, j_ref.derivative, 1e-12,
+                             "pure-Coulomb rank-1 RHF DF derivative disagrees with oracle");
+
+        const auto uhf_j_ref =
+            build_density_fitting_uhf_gradient(full, d_sym, d_beta, 1e-10, {1.0, 0.0});
+        const auto uhf_j_fast = build_density_fitting_uhf_weighted_gradient(
+            orb, aux, raw, d_sym, d_beta, 1e-10, {1.0, 0.0}, 0.0, &pre_no_aux);
+        require_matrix_close(uhf_j_fast.derivative, uhf_j_ref.derivative, 1e-12,
+                             "pure-Coulomb rank-1 UHF DF derivative disagrees with oracle");
+
+        const auto jk_ref = build_density_fitting_rhf_gradient(full, d_sym, 1e-10, {1.0, -0.5});
+        const auto jk_pre = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_with_aux);
+        const auto jk_no_aux = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_no_aux);
+        const auto jk_stale_aux = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_stale_aux);
+        const auto jk_stale_values = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_sym, 1e-10, {1.0, -0.5}, 0.0, &pre_stale_values);
+        require_matrix_close(jk_pre.derivative, jk_ref.derivative, 1e-12,
+                             "streamed hybrid RHF DF derivative (with aux_major) disagrees");
+        require_matrix_close(jk_no_aux.derivative, jk_ref.derivative, 1e-12,
+                             "streamed hybrid RHF DF derivative (no aux_major) disagrees");
+        require_matrix_close(jk_stale_aux.derivative, jk_ref.derivative, 1e-12,
+                             "stale Q-major cache corrupted streamed hybrid RHF DF derivative");
+        require_matrix_close(jk_stale_values.derivative, jk_ref.derivative, 1e-12,
+                             "stale precomputed B corrupted streamed hybrid RHF DF derivative");
+
+        bool rejected_bad_omega = false;
+        try {
+          (void)build_density_fitting_rhf_weighted_gradient(orb, aux, raw, d_sym, 1e-10, {0.0, 0.0},
+                                                            -1.0, &pre_no_aux);
+        } catch (const std::invalid_argument&) {
+          rejected_bad_omega = true;
+        }
+        require(rejected_bad_omega, "zero-weight DF gradient accepted invalid negative omega");
+
+        const auto ns_ref = build_density_fitting_rhf_gradient(full, d_nonsym, 1e-10, {0.0, -0.5});
+        const auto ns_fast = build_density_fitting_rhf_weighted_gradient(
+            orb, aux, raw, d_nonsym, 1e-10, {0.0, -0.5}, 0.0, &pre_no_aux);
+        require_matrix_close(ns_fast.derivative, ns_ref.derivative, 1e-12,
+                             "non-symmetric exchange DF derivative disagrees with oracle");
+      }
+
+      // 2. Arbitrary-L (g-shell, L=4) long-range DF (omega=0.3): energy gradient
+      //    via streamed local-Jet pullback matches central finite differences.
+      {
+        constexpr double omega = 0.3;
+        constexpr double z0 = 1.72;
+        constexpr double h = 1e-5;
+        const auto [orb0, aux0] = make_pair(z0, 4);
+        auto raw0 = build_density_fitting_integrals(orb0, aux0, false, omega);
+        raw0.ncoord = orb0.atoms.size() * 3U;
+        const std::size_t nbf = raw0.nbf;
+        std::vector<double> d_sym(nbf * nbf, 0.0);
+        for (std::size_t i = 0; i < nbf; ++i)
+          for (std::size_t j = 0; j < nbf; ++j)
+            d_sym[i * nbf + j] = 0.08 / (1.0 + static_cast<double>((i + 1) * (j + 1)));
+
+        const auto df_lr_energy = [&](double z) {
+          const auto [o, a] = make_pair(z, 4);
+          const auto data = build_density_fitting_integrals(o, a, false, omega);
+          const auto fac =
+              generativeqc::scf::factor_density_fitting_metric(data.metric, data.naux, 1e-10);
+          const auto b = orthonormalize_density_fitting_three_center(data.three_center, nbf, fac);
+          const auto jk = build_density_fitting_rhf_jk(b, d_sym, {true, true});
+          double e_j = 0.0, e_k = 0.0;
+          for (std::size_t idx = 0; idx < d_sym.size(); ++idx) {
+            e_j += 0.5 * d_sym[idx] * jk.coulomb[idx];
+            e_k += -0.25 * d_sym[idx] * jk.exchange[idx];
+          }
+          return std::pair{e_j, e_k};
+        };
+        const auto [ej_p, ek_p] = df_lr_energy(z0 + h);
+        const auto [ej_m, ek_m] = df_lr_energy(z0 - h);
+        const double fd_j = (ej_p - ej_m) / (2.0 * h);
+        const double fd_k = (ek_p - ek_m) / (2.0 * h);
+        const auto g_j = build_density_fitting_rhf_weighted_gradient(orb0, aux0, raw0, d_sym, 1e-10,
+                                                                     {1.0, 0.0}, omega);
+        const auto g_k = build_density_fitting_rhf_weighted_gradient(orb0, aux0, raw0, d_sym, 1e-10,
+                                                                     {0.0, -0.5}, omega);
+        require_close(g_j.derivative[5], fd_j, 5e-7,
+                      "arbitrary-L (g-shell) LR DF Coulomb derivative disagrees with FD");
+        require_close(g_k.derivative[5], fd_k, 5e-7,
+                      "arbitrary-L (g-shell) LR DF exchange derivative disagrees with FD");
       }
     }
 

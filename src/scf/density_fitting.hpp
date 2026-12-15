@@ -86,7 +86,7 @@ struct DensityFittingScfData {
  */
 [[nodiscard]] DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
     const std::vector<double>& three_center, std::size_t nbf,
-    const DensityFittingMetricFactor& metric_factor);
+    const DensityFittingMetricFactor& metric_factor, bool build_auxiliary_major = true);
 
 /** Optional occupied-orbital factor for O(N_aux * N_occ * N_bf^2) DF-K.
  *
@@ -185,7 +185,8 @@ struct DensityFittingUhfGradient {
 [[nodiscard]] DensityFittingRhfGradient build_density_fitting_rhf_weighted_gradient(
     const core::System& orbital_system, const core::System& auxiliary_system,
     const integrals::DensityFittingIntegralData& integrals, const std::vector<double>& density,
-    double relative_threshold = 1.0e-10, JkCoefficients coefficients = {}, double omega = 0.0);
+    double relative_threshold = 1.0e-10, JkCoefficients coefficients = {}, double omega = 0.0,
+    const DensityFittingThreeCenter* precomputed = nullptr);
 
 /** UHF analogue of build_density_fitting_rhf_weighted_gradient. */
 [[nodiscard]] DensityFittingUhfGradient build_density_fitting_uhf_weighted_gradient(
@@ -193,7 +194,7 @@ struct DensityFittingUhfGradient {
     const integrals::DensityFittingIntegralData& integrals,
     const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
     double relative_threshold = 1.0e-10, JkCoefficients coefficients = {1.0, -1.0},
-    double omega = 0.0);
+    double omega = 0.0, const DensityFittingThreeCenter* precomputed = nullptr);
 
 /**
  * Construct the thresholded Moore--Penrose inverse of a Coulomb metric.

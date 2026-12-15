@@ -207,7 +207,8 @@ std::vector<double> CpuFockProviderView::derivative(FockBuildSpec spec,
     if (weighted)
       return build_density_fitting_rhf_weighted_gradient(
                  *fitted_->df_gradient_orbital, *fitted_->df_gradient_auxiliary, fitted_->raw,
-                 density, fitted_->metric_relative_threshold, coefficients, fitted_->range_omega)
+                 density, fitted_->metric_relative_threshold, coefficients, fitted_->range_omega,
+                 &fitted_->three_center)
           .derivative;
     return build_density_fitting_rhf_gradient(fitted_->raw, density,
                                               fitted_->metric_relative_threshold, coefficients)
@@ -217,7 +218,7 @@ std::vector<double> CpuFockProviderView::derivative(FockBuildSpec spec,
     return build_density_fitting_uhf_weighted_gradient(
                *fitted_->df_gradient_orbital, *fitted_->df_gradient_auxiliary, fitted_->raw,
                density, beta, fitted_->metric_relative_threshold, coefficients,
-               fitted_->range_omega)
+               fitted_->range_omega, &fitted_->three_center)
         .derivative;
   return build_density_fitting_uhf_gradient(fitted_->raw, density, beta,
                                             fitted_->metric_relative_threshold, coefficients)

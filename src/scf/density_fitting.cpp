@@ -753,14 +753,10 @@ void validate_density_fitting_value_data(const integrals::DensityFittingIntegral
   require_finite(data.three_center, "DF three-center entries must be finite");
 }
 
-void accumulate_coulomb_reverse_weights(const integrals::DensityFittingIntegralData& data,
-                                        const std::vector<double>& density,
-                                        const std::vector<double>& inverse, double scale,
-                                        std::vector<double>& inverse_weights,
-                                        std::vector<double>& three_center_weights) {
-  if (scale == 0.0) return;
-  const std::size_t nbf = data.nbf;
-  const std::size_t naux = data.naux;
+// Compute A^T * d where A is row-major (pairs x naux) and d has length pairs.
+std::vector<double> contract_three_center_density(const double* three_center, std::size_t nbf,
+                                                  std::size_t naux,
+                                                  const std::vector<double>& density) {
   const std::size_t pairs = nbf * nbf;
   std::vector<double> charge(naux, 0.0);
   const bool use_dense = nbf >= 16 && tensor::cpu_dense_provider_available();
@@ -783,31 +779,38 @@ void accumulate_coulomb_reverse_weights(const integrals::DensityFittingIntegralD
     if (p0 >= p1) return;
     double* target = active > 1U ? partial[tid].data() : charge.data();
     if (use_dense) {
-      tensor::cpu_gemv('T', p1 - p0, naux, data.three_center.data() + p0 * naux,
-                       density.data() + p0, target, 1.0, 0.0, plan);
+      tensor::cpu_gemv('T', p1 - p0, naux, three_center + p0 * naux, density.data() + p0, target,
+                       1.0, 0.0, plan);
     } else {
       for (std::size_t p = p0; p < p1; ++p) {
         const double d = density[p];
         if (d == 0.0) continue;
-        const double* row = data.three_center.data() + p * naux;
+        const double* row = three_center + p * naux;
         for (std::size_t q = 0; q < naux; ++q) target[q] += d * row[q];
       }
     }
   });
   for (const auto& local : partial)
     for (std::size_t q = 0; q < naux; ++q) charge[q] += local[q];
+  return charge;
+}
 
-  std::vector<double> potential(naux, 0.0);
-  if (use_dense) {
-    tensor::cpu_gemv('N', naux, naux, inverse.data(), charge.data(), potential.data(), 1.0, 0.0,
-                     df_dense_plan(false));
-  } else {
-    for (std::size_t row = 0; row < naux; ++row) {
-      for (std::size_t column = 0; column < naux; ++column) {
-        potential[row] += inverse[index(row, column, naux)] * charge[column];
-      }
+bool is_symmetric_matrix(const std::vector<double>& matrix, std::size_t n) noexcept {
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = i + 1; j < n; ++j) {
+      if (matrix[i * n + j] != matrix[j * n + i]) return false;
     }
   }
+  return true;
+}
+
+void accumulate_whitened_coulomb_weights(const double* fitted_values, std::size_t nbf,
+                                         std::size_t naux, const std::vector<double>& density,
+                                         double scale, std::vector<double>& fitted_weights) {
+  if (scale == 0.0) return;
+  const std::size_t pairs = nbf * nbf;
+  const std::vector<double> charge =
+      contract_three_center_density(fitted_values, nbf, naux, density);
   const unsigned w_threads = pairs * naux >= 16384 ? runtime::web_threads::worker_count(pairs) : 1U;
   runtime::web_threads::run_parallel(w_threads, [&](unsigned tid, unsigned active) {
     const std::size_t p0 = (pairs * tid) / active;
@@ -815,118 +818,175 @@ void accumulate_coulomb_reverse_weights(const integrals::DensityFittingIntegralD
     for (std::size_t p = p0; p < p1; ++p) {
       const double density_value = scale * density[p];
       if (density_value == 0.0) continue;
-      double* out_row = three_center_weights.data() + p * naux;
+      double* out_row = fitted_weights.data() + p * naux;
       for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
-        out_row[auxiliary] += density_value * potential[auxiliary];
+        out_row[auxiliary] += density_value * charge[auxiliary];
     }
   });
-  for (std::size_t row = 0; row < naux; ++row) {
-    for (std::size_t column = 0; column < naux; ++column) {
-      inverse_weights[index(row, column, naux)] += 0.5 * scale * charge[row] * charge[column];
-    }
-  }
 }
 
-void accumulate_exchange_reverse_weights(const integrals::DensityFittingIntegralData& data,
-                                         const std::vector<double>& density,
-                                         const std::vector<double>& inverse, double scale,
-                                         std::vector<double>& inverse_weights,
-                                         std::vector<double>& three_center_weights) {
+// Stream exchange reverse weights directly into fitted_weights(p, q) in O(nbf^2)
+// scratch per thread rather than materializing four O(nbf^2 * naux) copies
+// (b_aux, response, bar_b_aux, mixed). Because the whitened metric is identity,
+// bar_B_q = scale * (D^T B_q D + D B_q D^T), collapsing to 2*scale*(D B_q D)
+// when D is symmetric.
+void accumulate_whitened_exchange_weights(const double* fitted_values, const double* aux_major,
+                                          std::size_t nbf, std::size_t naux,
+                                          const std::vector<double>& density, double scale,
+                                          std::vector<double>& fitted_weights) {
   if (scale == 0.0) return;
-  const std::size_t nbf = data.nbf;
-  const std::size_t naux = data.naux;
-  const std::size_t matrix_elements = nbf * nbf;
-  const auto serial_plan = df_dense_plan(false);
-
-  std::vector<double> b_aux(naux * matrix_elements);
-  transpose_pair_to_aux_major(data.three_center.data(), b_aux.data(), matrix_elements, naux);
-
-  std::vector<double> response(naux * matrix_elements);
+  const std::size_t pairs = nbf * nbf;
+  const bool symmetric_density = is_symmetric_matrix(density, nbf);
   const bool allow_threads = df_can_parallelize_with_dense_blas();
-  unsigned q_threads = (allow_threads && naux >= 4 && matrix_elements * nbf >= 4096)
-                           ? runtime::web_threads::worker_count(naux)
+  // Partition q in chunks aligned to 8 doubles (64-byte cache line) so workers
+  // write disjoint columns of row-major fitted_weights without false sharing.
+  constexpr std::size_t kAlign = 8;
+  const std::size_t aligned_blocks = (naux + kAlign - 1) / kAlign;
+  unsigned q_threads = (allow_threads && aligned_blocks >= 2 && pairs * nbf >= 4096)
+                           ? runtime::web_threads::worker_count(aligned_blocks)
                            : 1U;
-  std::vector<std::vector<double>> transformed_scratches;
+  const std::size_t buffers_per_thread = (aux_major ? 0U : 1U) + (symmetric_density ? 2U : 3U);
+  std::vector<std::vector<double>> scratches;
   try {
-    transformed_scratches.assign(q_threads, std::vector<double>(matrix_elements));
+    scratches.assign(q_threads, std::vector<double>(buffers_per_thread * pairs));
   } catch (const std::bad_alloc&) {
     q_threads = 1U;
-    transformed_scratches.assign(1U, std::vector<double>(matrix_elements));
+    scratches.assign(1U, std::vector<double>(buffers_per_thread * pairs));
   }
   const auto q_plan = df_dense_plan(q_threads > 1U);
   runtime::web_threads::run_parallel(q_threads, [&](unsigned tid, unsigned active) {
-    const std::size_t q0 = (naux * tid) / active;
-    const std::size_t q1 = (naux * (tid + 1)) / active;
-    double* transformed = transformed_scratches[tid].data();
-    for (std::size_t auxiliary = q0; auxiliary < q1; ++auxiliary) {
-      const double* bq = b_aux.data() + auxiliary * matrix_elements;
-      double* rq = response.data() + auxiliary * matrix_elements;
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), transformed, 1.0, 0.0, q_plan);
-      tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, density.data(), transformed, rq, 1.0, 0.0, q_plan);
-    }
-  });
-
-  std::vector<double> quadratic(naux * naux);
-  tensor::cpu_gemm('N', 'T', naux, naux, matrix_elements, response.data(), b_aux.data(),
-                   quadratic.data(), 1.0, 0.0, serial_plan);
-  for (std::size_t item = 0; item < quadratic.size(); ++item)
-    inverse_weights[item] += scale * quadratic[item];
-
-  std::vector<double> bar_b_aux(naux * matrix_elements);
-  tensor::cpu_gemm('T', 'N', naux, matrix_elements, naux, inverse.data(), response.data(),
-                   bar_b_aux.data(), scale, 0.0, serial_plan);
-
-  std::vector<double> mixed(naux * matrix_elements);
-  tensor::cpu_gemm('N', 'N', naux, matrix_elements, naux, inverse.data(), b_aux.data(),
-                   mixed.data(), 1.0, 0.0, serial_plan);
-  std::vector<std::vector<double>> indirect_scratches;
-  try {
-    indirect_scratches.assign(q_threads, std::vector<double>(matrix_elements));
-  } catch (const std::bad_alloc&) {
-    q_threads = 1U;
-    indirect_scratches.assign(1U, std::vector<double>(matrix_elements));
-  }
-  const auto q_plan2 = df_dense_plan(q_threads > 1U);
-  runtime::web_threads::run_parallel(q_threads, [&](unsigned tid, unsigned active) {
-    const std::size_t q0 = (naux * tid) / active;
-    const std::size_t q1 = (naux * (tid + 1)) / active;
-    double* left = transformed_scratches[tid].data();
-    double* indirect = indirect_scratches[tid].data();
-    for (std::size_t auxiliary = q0; auxiliary < q1; ++auxiliary) {
-      const double* xq = mixed.data() + auxiliary * matrix_elements;
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, density.data(), xq, left, 1.0, 0.0, q_plan2);
-      tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, left, density.data(), indirect, 1.0, 0.0, q_plan2);
-      double* target = bar_b_aux.data() + auxiliary * matrix_elements;
-      for (std::size_t item = 0; item < matrix_elements; ++item)
-        target[item] += scale * indirect[item];
-    }
-  });
-
-  constexpr std::size_t kTile = 32;
-  const std::size_t pair_tiles = (matrix_elements + kTile - 1) / kTile;
-  const unsigned t_threads =
-      matrix_elements * naux >= 65536 ? runtime::web_threads::worker_count(pair_tiles) : 1U;
-  runtime::web_threads::run_parallel(t_threads, [&](unsigned tid, unsigned active) {
-    const std::size_t tile_begin = (pair_tiles * tid) / active;
-    const std::size_t tile_end = (pair_tiles * (tid + 1)) / active;
-    for (std::size_t pt = tile_begin; pt < tile_end; ++pt) {
-      const std::size_t p0 = pt * kTile;
-      const std::size_t p1 = std::min(matrix_elements, p0 + kTile);
-      for (std::size_t q0 = 0; q0 < naux; q0 += kTile) {
-        const std::size_t q1 = std::min(naux, q0 + kTile);
-        for (std::size_t p = p0; p < p1; ++p) {
-          double* dst_row = three_center_weights.data() + p * naux;
-          for (std::size_t q = q0; q < q1; ++q) dst_row[q] += bar_b_aux[q * matrix_elements + p];
-        }
+    const std::size_t b0 = (aligned_blocks * tid) / active;
+    const std::size_t b1 = (aligned_blocks * (tid + 1)) / active;
+    const std::size_t q0 = std::min(naux, b0 * kAlign);
+    const std::size_t q1 = std::min(naux, b1 * kAlign);
+    if (q0 >= q1) return;
+    double* scratch = scratches[tid].data();
+    double* bq_buf = aux_major ? nullptr : scratch;
+    double* work1 = scratch + (aux_major ? 0U : pairs);
+    double* work2 = work1 + pairs;
+    double* work3 = symmetric_density ? nullptr : (work2 + pairs);
+    for (std::size_t q = q0; q < q1; ++q) {
+      const double* bq = aux_major ? (aux_major + q * pairs) : bq_buf;
+      if (!aux_major) {
+        for (std::size_t p = 0; p < pairs; ++p) bq_buf[p] = fitted_values[p * naux + q];
+      }
+      // work2 = D^T * B_q * D
+      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), work1, 1.0, 0.0, q_plan);
+      tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, density.data(), work1, work2, 1.0, 0.0, q_plan);
+      if (symmetric_density) {
+        const double factor = 2.0 * scale;
+        for (std::size_t p = 0; p < pairs; ++p) fitted_weights[p * naux + q] += factor * work2[p];
+      } else {
+        // work3 = D * B_q * D^T
+        tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, density.data(), bq, work1, 1.0, 0.0, q_plan);
+        tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, work1, density.data(), work3, 1.0, 0.0, q_plan);
+        for (std::size_t p = 0; p < pairs; ++p)
+          fitted_weights[p * naux + q] += scale * (work2[p] + work3[p]);
       }
     }
   });
 }
 
+bool verify_precomputed_three_center_matches(const integrals::DensityFittingIntegralData& data,
+                                             const DensityFittingMetricFactor& factor,
+                                             const DensityFittingThreeCenter& precomputed,
+                                             bool& aux_major_verified) {
+  aux_major_verified = false;
+  const std::size_t naux = data.naux;
+  const std::size_t pairs = data.nbf * data.nbf;
+  if (precomputed.nbf != data.nbf || precomputed.naux != naux ||
+      precomputed.effective_rank != factor.effective_rank ||
+      precomputed.values.size() != pairs * naux) {
+    return false;
+  }
+  // Verify B * v == A * (R * v) across two deterministic full-support probe
+  // vectors in O(pairs * naux) time with O(pairs) scratch so stale geometries,
+  // changed operators, or mutated caches never bypass exact whitened values.
+  std::vector<double> v(naux), rv(naux);
+  for (int probe = 0; probe < 2; ++probe) {
+    double norm_sq = 0.0;
+    for (std::size_t q = 0; q < naux; ++q) {
+      const double x = probe == 0 ? std::cos(0.7 * static_cast<double>(q + 1))
+                                  : std::sin(1.3 * static_cast<double>(q + 1));
+      v[q] = x;
+      norm_sq += x * x;
+    }
+    const double inv_norm = norm_sq > 0.0 ? 1.0 / std::sqrt(norm_sq) : 1.0;
+    for (double& x : v) x *= inv_norm;
+    for (std::size_t p = 0; p < naux; ++p) {
+      const double* r_row = factor.inverse_square_root.data() + p * naux;
+      double s = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) s += r_row[q] * v[q];
+      rv[p] = s;
+    }
+    for (std::size_t row = 0; row < pairs; ++row) {
+      const double* a_row = data.three_center.data() + row * naux;
+      const double* b_row = precomputed.values.data() + row * naux;
+      double expected = 0.0;
+      double actual = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) {
+        expected += a_row[q] * rv[q];
+        actual += b_row[q] * v[q];
+      }
+      if (!std::isfinite(actual) ||
+          std::abs(actual - expected) > 1e-10 * (1.0 + std::abs(expected))) {
+        return false;
+      }
+    }
+  }
+  if (precomputed.auxiliary_major_values.size() == pairs * naux) {
+    // Confirm the Q-major layout copy matches pair-major values bit-for-bit
+    // before reading it directly; stale caches fall back to pair-major staging.
+    constexpr std::size_t kTile = 32;
+    const double* pair_major = precomputed.values.data();
+    const double* aux_major = precomputed.auxiliary_major_values.data();
+    bool match = true;
+    for (std::size_t p0 = 0; p0 < pairs && match; p0 += kTile) {
+      const std::size_t p1 = std::min(pairs, p0 + kTile);
+      for (std::size_t q0 = 0; q0 < naux && match; q0 += kTile) {
+        const std::size_t q1 = std::min(naux, q0 + kTile);
+        for (std::size_t p = p0; p < p1 && match; ++p) {
+          const double* pm = pair_major + p * naux;
+          for (std::size_t q = q0; q < q1; ++q) {
+            if (aux_major[q * pairs + p] != pm[q]) {
+              match = false;
+              break;
+            }
+          }
+        }
+      }
+    }
+    aux_major_verified = match;
+  }
+  return true;
+}
+
+void validate_weighted_df_gradient_geometry(const core::System& orbital_system,
+                                            const core::System& auxiliary_system,
+                                            const integrals::DensityFittingIntegralData& integrals,
+                                            double omega, const char* label) {
+  if (!std::isfinite(omega) || omega < 0.0)
+    throw std::invalid_argument("DF range omega must be finite and nonnegative");
+  if (orbital_system.atoms.size() != auxiliary_system.atoms.size() ||
+      integrals.ncoord != orbital_system.atoms.size() * 3 ||
+      integrals.nbf != molecule::ao_count(orbital_system) ||
+      integrals.naux != molecule::ao_count(auxiliary_system)) {
+    throw std::invalid_argument(label);
+  }
+  for (std::size_t atom = 0; atom < orbital_system.atoms.size(); ++atom) {
+    const auto& orb_atom = orbital_system.atoms[atom];
+    const auto& aux_atom = auxiliary_system.atoms[atom];
+    if (orb_atom.atomic_number != aux_atom.atomic_number ||
+        orb_atom.position != aux_atom.position) {
+      throw std::invalid_argument("DF weighted gradient orbital and auxiliary geometries differ");
+    }
+  }
+}
+
 DensityFittingReverseWeights density_fitting_reverse_weights(
     const integrals::DensityFittingIntegralData& data,
     const std::vector<std::pair<const std::vector<double>*, JkCoefficients>>& terms,
-    double relative_threshold) {
+    double relative_threshold, const DensityFittingThreeCenter* precomputed = nullptr) {
   validate_density_fitting_value_data(data);
   const auto factor = factor_density_fitting_metric(data.metric, data.naux, relative_threshold);
   const auto& root = factor.inverse_square_root;
@@ -942,43 +1002,42 @@ DensityFittingReverseWeights density_fitting_reverse_weights(
   // LR metrics can retain eigenvalues ten orders below their largest mode;
   // forming the raw Gram first loses its small spectral seeds, which d(M+)
   // then amplifies by two inverse powers of the metric eigenvalue.
-  integrals::DensityFittingIntegralData fitted;
-  fitted.nbf = data.nbf;
-  fitted.naux = naux;
-  fitted.three_center.resize(pairs * naux);
-  runtime::web_threads::run_parallel(p_threads, [&](unsigned tid, unsigned active) {
-    const std::size_t r0 = (pairs * tid) / active;
-    const std::size_t r1 = (pairs * (tid + 1)) / active;
-    if (r0 >= r1) return;
-    tensor::cpu_gemm('N', 'N', r1 - r0, naux, naux, data.three_center.data() + r0 * naux,
-                     root.data(), fitted.three_center.data() + r0 * naux, 1.0, 0.0, p_plan);
-  });
-  std::vector<double> identity(naux * naux, 0.0);
-  for (std::size_t auxiliary = 0; auxiliary < naux; ++auxiliary)
-    identity[auxiliary * naux + auxiliary] = 1.0;
-  DensityFittingReverseWeights weights;
-  // Reuse the J/K quadratic algebra; the identity metric is constant, so its
-  // adjoint is deliberately discarded. Only the whitened-factor adjoint flows
-  // through the original metric's inverse-square-root Frechet derivative.
-  std::vector<double> unused_inverse_weights(naux * naux, 0.0);
+  bool aux_major_verified = false;
+  const bool reuse_precomputed =
+      precomputed != nullptr &&
+      verify_precomputed_three_center_matches(data, factor, *precomputed, aux_major_verified);
+  std::vector<double> owned_fitted_values;
+  const double* fitted_values = nullptr;
+  const double* aux_major = nullptr;
+  if (reuse_precomputed) {
+    fitted_values = precomputed->values.data();
+    if (aux_major_verified) aux_major = precomputed->auxiliary_major_values.data();
+  } else {
+    owned_fitted_values.resize(pairs * naux);
+    runtime::web_threads::run_parallel(p_threads, [&](unsigned tid, unsigned active) {
+      const std::size_t r0 = (pairs * tid) / active;
+      const std::size_t r1 = (pairs * (tid + 1)) / active;
+      if (r0 >= r1) return;
+      tensor::cpu_gemm('N', 'N', r1 - r0, naux, naux, data.three_center.data() + r0 * naux,
+                       root.data(), owned_fitted_values.data() + r0 * naux, 1.0, 0.0, p_plan);
+    });
+    fitted_values = owned_fitted_values.data();
+  }
+
   std::vector<double> fitted_weights(pairs * naux, 0.0);
   for (const auto& [density, coefficients] : terms) {
     if (!density || !std::isfinite(coefficients.coulomb) || !std::isfinite(coefficients.exchange))
       throw std::invalid_argument("DF weighted gradient coefficients are invalid");
     validate_gradient_density(*density, data.nbf, "DF weighted gradient density is inconsistent");
-    accumulate_coulomb_reverse_weights(fitted, *density, identity, coefficients.coulomb,
-                                       unused_inverse_weights, fitted_weights);
-    accumulate_exchange_reverse_weights(fitted, *density, identity, 0.5 * coefficients.exchange,
-                                        unused_inverse_weights, fitted_weights);
+    accumulate_whitened_coulomb_weights(fitted_values, data.nbf, naux, *density,
+                                        coefficients.coulomb, fitted_weights);
+    accumulate_whitened_exchange_weights(fitted_values, aux_major, data.nbf, naux, *density,
+                                         0.5 * coefficients.exchange, fitted_weights);
   }
-  weights.three_center.resize(pairs * naux);
-  runtime::web_threads::run_parallel(p_threads, [&](unsigned tid, unsigned active) {
-    const std::size_t r0 = (pairs * tid) / active;
-    const std::size_t r1 = (pairs * (tid + 1)) / active;
-    if (r0 >= r1) return;
-    tensor::cpu_gemm('N', 'T', r1 - r0, naux, naux, fitted_weights.data() + r0 * naux, root.data(),
-                     weights.three_center.data() + r0 * naux, 1.0, 0.0, p_plan);
-  });
+  // Release any locally formed B = A M^{-1/2} before metric/root contraction.
+  std::vector<double>().swap(owned_fitted_values);
+
+  // Compute bar_R = A^T * fitted_weights BEFORE transforming fitted_weights in-place.
   std::vector<double> root_weights(naux * naux, 0.0);
   if (p_threads > 1U && naux <= 512 && pairs >= 256) {
     std::vector<std::vector<double>> partial;
@@ -1007,9 +1066,88 @@ DensityFittingReverseWeights density_fitting_reverse_weights(
     tensor::cpu_gemm('T', 'N', naux, naux, pairs, data.three_center.data(), fitted_weights.data(),
                      root_weights.data(), 1.0, 0.0, serial_plan);
   }
+
+  // Transform fitted_weights = fitted_weights * root^T in-place via bounded row
+  // tiles so weights.three_center reuses fitted_weights with zero second O(N^2 * N_aux)
+  // allocation.
+  constexpr std::size_t kRowTile = 64;
+  unsigned t_threads = p_threads;
+  std::vector<std::vector<double>> row_tiles;
+  try {
+    row_tiles.assign(t_threads, std::vector<double>(std::min(kRowTile, pairs) * naux));
+  } catch (const std::bad_alloc&) {
+    t_threads = 1U;
+    row_tiles.assign(1U, std::vector<double>(std::min(kRowTile, pairs) * naux));
+  }
+  const auto t_plan = df_dense_plan(t_threads > 1U);
+  runtime::web_threads::run_parallel(t_threads, [&](unsigned tid, unsigned active) {
+    const std::size_t r0 = (pairs * tid) / active;
+    const std::size_t r1 = (pairs * (tid + 1)) / active;
+    double* tile = row_tiles[tid].data();
+    for (std::size_t rb = r0; rb < r1; rb += kRowTile) {
+      const std::size_t rows = std::min(kRowTile, r1 - rb);
+      double* slice = fitted_weights.data() + rb * naux;
+      tensor::cpu_gemm('N', 'T', rows, naux, naux, slice, root.data(), tile, 1.0, 0.0, t_plan);
+      std::copy_n(tile, rows * naux, slice);
+    }
+  });
+
+  DensityFittingReverseWeights weights;
+  weights.three_center = std::move(fitted_weights);
   weights.metric = density_fitting_metric_inverse_square_root_response(
       data.metric, root, root_weights, naux, relative_threshold);
   return weights;
+}
+
+// Pure-Coulomb rank-1 DF weighted gradient: for c_K == 0,
+//   fitted_weights(p, q) = c_J * D(p) * (R * (A^T * D))(q),
+//   three_center_weights(p, s) = D(p) * (c_J * R * (R * (A^T * D)))(s),
+//   root_weights(a, b) = (A^T * D)(a) * (c_J * (R * (A^T * D))(b)),
+// eliminating ALL O(nbf^2 * naux) weight buffers during pure-DFT DF forces.
+std::vector<double> build_pure_coulomb_df_weighted_derivative(
+    const core::System& orbital_system, const core::System& auxiliary_system,
+    const integrals::DensityFittingIntegralData& integrals, const std::vector<double>& density,
+    double relative_threshold, double coulomb_coefficient, double omega) {
+  validate_density_fitting_value_data(integrals);
+  validate_gradient_density(density, integrals.nbf, "DF weighted gradient density is inconsistent");
+  const std::size_t naux = integrals.naux;
+  const auto factor = factor_density_fitting_metric(integrals.metric, naux, relative_threshold);
+  if (coulomb_coefficient == 0.0) return std::vector<double>(integrals.ncoord, 0.0);
+  const auto& root = factor.inverse_square_root;
+  const std::vector<double> raw_charge =
+      contract_three_center_density(integrals.three_center.data(), integrals.nbf, naux, density);
+  const auto serial_plan = df_dense_plan(false);
+  const bool use_dense = integrals.nbf >= 16 && tensor::cpu_dense_provider_available();
+  std::vector<double> charge(naux, 0.0);
+  std::vector<double> gamma(naux, 0.0);
+  if (use_dense) {
+    tensor::cpu_gemv('T', naux, naux, root.data(), raw_charge.data(), charge.data(), 1.0, 0.0,
+                     serial_plan);
+    tensor::cpu_gemv('N', naux, naux, root.data(), charge.data(), gamma.data(), coulomb_coefficient,
+                     0.0, serial_plan);
+  } else {
+    for (std::size_t q = 0; q < naux; ++q) {
+      double s = 0.0;
+      for (std::size_t p = 0; p < naux; ++p) s += root[index(p, q, naux)] * raw_charge[p];
+      charge[q] = s;
+    }
+    for (std::size_t s = 0; s < naux; ++s) {
+      double acc = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) acc += root[index(s, q, naux)] * charge[q];
+      gamma[s] = coulomb_coefficient * acc;
+    }
+  }
+  std::vector<double> root_weights(naux * naux, 0.0);
+  for (std::size_t a = 0; a < naux; ++a) {
+    const double va = raw_charge[a];
+    if (va == 0.0) continue;
+    double* row = root_weights.data() + a * naux;
+    for (std::size_t b = 0; b < naux; ++b) row[b] = va * (coulomb_coefficient * charge[b]);
+  }
+  const std::vector<double> metric_weights = density_fitting_metric_inverse_square_root_response(
+      integrals.metric, root, root_weights, naux, relative_threshold);
+  return integrals::contract_weighted_range_density_fitting_derivative_factored(
+      orbital_system, auxiliary_system, metric_weights, density, gamma, omega);
 }
 std::size_t workspace_bytes(std::size_t ao_pair_tile, std::size_t auxiliary_tile,
                             std::size_t batch_size, std::size_t nbf, std::size_t naux,
@@ -1124,7 +1262,7 @@ DensityFittingMetricFactor factor_density_fitting_metric(const std::vector<doubl
 
 DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
     const std::vector<double>& three_center, std::size_t nbf,
-    const DensityFittingMetricFactor& metric_factor) {
+    const DensityFittingMetricFactor& metric_factor, bool build_auxiliary_major) {
   const std::size_t naux = metric_factor.dimension;
   const std::size_t tensor_elements = checked_three_center_elements(nbf, naux);
   const std::size_t metric_elements =
@@ -1138,10 +1276,7 @@ DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
   require_finite(metric_factor.inverse_square_root, "DF metric factor entries must be finite");
 
   DensityFittingThreeCenter result{
-      nbf,
-      naux,
-      metric_factor.effective_rank,
-      std::vector<double>(tensor_elements, 0.0),
+      nbf, naux, metric_factor.effective_rank, std::vector<double>(tensor_elements, 0.0), {},
   };
   const std::size_t pairs = nbf * nbf;
   constexpr std::size_t kDenseTransformMinimum = 16;
@@ -1179,10 +1314,23 @@ DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
   }
 
   constexpr std::size_t kPersistentDenseExchangeMinimum = 16;
-  if (nbf >= kPersistentDenseExchangeMinimum && tensor::cpu_dense_provider_available()) {
-    result.auxiliary_major_values.resize(tensor_elements);
-    transpose_pair_to_aux_major(result.values.data(), result.auxiliary_major_values.data(), pairs,
-                                naux);
+  bool keep_auxiliary_major = build_auxiliary_major && nbf >= kPersistentDenseExchangeMinimum &&
+                              tensor::cpu_dense_provider_available();
+#ifdef __EMSCRIPTEN__
+  // Bound retained Q-major cache under browser WASM32 linear-memory caps;
+  // exchange SCF and reverse weights stream cleanly from row-major values.
+  if (keep_auxiliary_major && tensor_elements > (32ULL << 20) / sizeof(double)) {
+    keep_auxiliary_major = false;
+  }
+#endif
+  if (keep_auxiliary_major) {
+    try {
+      result.auxiliary_major_values.resize(tensor_elements);
+      transpose_pair_to_aux_major(result.values.data(), result.auxiliary_major_values.data(), pairs,
+                                  naux);
+    } catch (const std::bad_alloc&) {
+      std::vector<double>().swap(result.auxiliary_major_values);
+    }
   }
   return result;
 }
@@ -1315,18 +1463,25 @@ DensityFittingUhfGradient build_density_fitting_uhf_gradient(
 DensityFittingRhfGradient build_density_fitting_rhf_weighted_gradient(
     const core::System& orbital_system, const core::System& auxiliary_system,
     const integrals::DensityFittingIntegralData& integrals, const std::vector<double>& density,
-    double relative_threshold, JkCoefficients coefficients, double omega) {
-  if (integrals.ncoord != orbital_system.atoms.size() * 3 ||
-      integrals.nbf != molecule::ao_count(orbital_system) ||
-      integrals.naux != molecule::ao_count(auxiliary_system)) {
-    throw std::invalid_argument("DF weighted RHF gradient geometry dimensions are inconsistent");
-  }
-  const DensityFittingReverseWeights weights =
-      density_fitting_reverse_weights(integrals, {{&density, coefficients}}, relative_threshold);
+    double relative_threshold, JkCoefficients coefficients, double omega,
+    const DensityFittingThreeCenter* precomputed) {
+  validate_weighted_df_gradient_geometry(
+      orbital_system, auxiliary_system, integrals, omega,
+      "DF weighted RHF gradient geometry dimensions are inconsistent");
+  if (!std::isfinite(coefficients.coulomb) || !std::isfinite(coefficients.exchange))
+    throw std::invalid_argument("DF weighted gradient coefficients are invalid");
   DensityFittingRhfGradient result;
   result.ncoord = integrals.ncoord;
-  result.derivative = integrals::contract_weighted_range_density_fitting_derivative(
-      orbital_system, auxiliary_system, weights.metric, weights.three_center, omega);
+  if (coefficients.exchange == 0.0) {
+    result.derivative = build_pure_coulomb_df_weighted_derivative(
+        orbital_system, auxiliary_system, integrals, density, relative_threshold,
+        coefficients.coulomb, omega);
+  } else {
+    const DensityFittingReverseWeights weights = density_fitting_reverse_weights(
+        integrals, {{&density, coefficients}}, relative_threshold, precomputed);
+    result.derivative = integrals::contract_weighted_range_density_fitting_derivative(
+        orbital_system, auxiliary_system, weights.metric, weights.three_center, omega);
+  }
   result.forces.resize(result.derivative.size());
   for (std::size_t coordinate = 0; coordinate < result.derivative.size(); ++coordinate)
     result.forces[coordinate] = -result.derivative[coordinate];
@@ -1337,12 +1492,13 @@ DensityFittingUhfGradient build_density_fitting_uhf_weighted_gradient(
     const core::System& orbital_system, const core::System& auxiliary_system,
     const integrals::DensityFittingIntegralData& integrals,
     const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
-    double relative_threshold, JkCoefficients coefficients, double omega) {
-  if (integrals.ncoord != orbital_system.atoms.size() * 3 ||
-      integrals.nbf != molecule::ao_count(orbital_system) ||
-      integrals.naux != molecule::ao_count(auxiliary_system)) {
-    throw std::invalid_argument("DF weighted UHF gradient geometry dimensions are inconsistent");
-  }
+    double relative_threshold, JkCoefficients coefficients, double omega,
+    const DensityFittingThreeCenter* precomputed) {
+  validate_weighted_df_gradient_geometry(
+      orbital_system, auxiliary_system, integrals, omega,
+      "DF weighted UHF gradient geometry dimensions are inconsistent");
+  if (!std::isfinite(coefficients.coulomb) || !std::isfinite(coefficients.exchange))
+    throw std::invalid_argument("DF weighted gradient coefficients are invalid");
   validate_gradient_density(alpha_density, integrals.nbf,
                             "DF UHF alpha weighted gradient density is inconsistent");
   validate_gradient_density(beta_density, integrals.nbf,
@@ -1350,16 +1506,22 @@ DensityFittingUhfGradient build_density_fitting_uhf_weighted_gradient(
   std::vector<double> total_density(alpha_density.size());
   for (std::size_t item = 0; item < total_density.size(); ++item)
     total_density[item] = alpha_density[item] + beta_density[item];
-  const DensityFittingReverseWeights weights =
-      density_fitting_reverse_weights(integrals,
-                                      {{&total_density, {coefficients.coulomb, 0.0}},
-                                       {&alpha_density, {0.0, coefficients.exchange}},
-                                       {&beta_density, {0.0, coefficients.exchange}}},
-                                      relative_threshold);
   DensityFittingUhfGradient result;
   result.ncoord = integrals.ncoord;
-  result.derivative = integrals::contract_weighted_range_density_fitting_derivative(
-      orbital_system, auxiliary_system, weights.metric, weights.three_center, omega);
+  if (coefficients.exchange == 0.0) {
+    result.derivative = build_pure_coulomb_df_weighted_derivative(
+        orbital_system, auxiliary_system, integrals, total_density, relative_threshold,
+        coefficients.coulomb, omega);
+  } else {
+    const DensityFittingReverseWeights weights =
+        density_fitting_reverse_weights(integrals,
+                                        {{&total_density, {coefficients.coulomb, 0.0}},
+                                         {&alpha_density, {0.0, coefficients.exchange}},
+                                         {&beta_density, {0.0, coefficients.exchange}}},
+                                        relative_threshold, precomputed);
+    result.derivative = integrals::contract_weighted_range_density_fitting_derivative(
+        orbital_system, auxiliary_system, weights.metric, weights.three_center, omega);
+  }
   result.forces.resize(result.derivative.size());
   for (std::size_t coordinate = 0; coordinate < result.derivative.size(); ++coordinate)
     result.forces[coordinate] = -result.derivative[coordinate];
