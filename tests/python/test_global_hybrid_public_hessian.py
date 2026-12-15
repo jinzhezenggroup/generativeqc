@@ -283,16 +283,14 @@ def test_unqualified_df_pbe0_uks_stays_closed() -> None:
 
 @pytest.mark.parametrize("method", ("b3lyp-rks", "pbe0-rks"))
 def test_fitting_does_not_inherit_direct_admission(method: str) -> None:
-    """DF has separate response and approximation gates, even on the CPU."""
+    """CPU DF full-range hybrids expose qualified composite second-order endpoints."""
     calculator = Calculator(
         method=method,
         device="cpu",
         density_fitting="cpu",
         ks_options=KsOptions(grid=GRID),
     )
-    assert not calculator.second_order_capabilities
-    with pytest.raises(NotImplementedError, match="does not expose public hessian"):
-        calculator.hessian(ATOMS)
+    assert calculator.second_order_capabilities == {"hessian", "hvp"}
 
 
 @pytest.mark.parametrize("method", ("B3LYP", "PBE0"))
@@ -332,7 +330,7 @@ def test_basis_and_precision_admission_preserves_the_exact_native_ecp_exception(
             Calculator(method=method, device="cpu", **options)
         return
     public = Calculator(method=method, device="cpu", **options)
-    if domain == "ecp" and method == "b3lyp-rks":
+    if domain == "ecp" and method in ("b3lyp-rks", "pbe0-rks"):
         assert public.second_order_capabilities == {"hessian", "hvp"}
         return
     assert not public.second_order_capabilities

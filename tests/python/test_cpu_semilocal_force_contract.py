@@ -996,4 +996,4 @@ def test_intrinsic_d4_constructor_does_not_request_second_order_projection(
     calculator = Calculator(method="pbe-d4-rks", ks_options=options)
     assert calculator.ks_options.method_ir.identity == graph.identity
     assert calculator.capabilities.supported_properties == FORCES
-    assert not calculator.second_order_capabilities
+    assert calculator.second_order_capabilities == {"hessian", "hvp"}

@@ -64,7 +64,7 @@ def test_public_wb97mv_second_order_admission(method: str) -> None:
     "kwargs",
     (
         {"method": "pbe0-uks", "density_fitting": "cpu"},
-        {"method": "b3lyp-uks", "density_fitting": "cpu"},
+        {"method": "pbe-d3(0)-rks"},
     ),
 )
 def test_unqualified_second_order_contexts_fail_before_scf(

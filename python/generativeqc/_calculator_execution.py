@@ -567,10 +567,34 @@ class _CalculatorExecutionMixin:
                 )
             )
         )
-        cpu_df_admitted = density_fitting_mode in (
-            _native.DENSITY_FITTING_NONE,
-            _native.DENSITY_FITTING_CPU_REFERENCE,
-            _native.DENSITY_FITTING_AUTO,
+        cpu_df_explicit = (
+            density_fitting_mode == _native.DENSITY_FITTING_CPU_REFERENCE
+            or (
+                density_fitting_mode == _native.DENSITY_FITTING_AUTO
+                and self._auxiliary_basis is not None
+            )
+        )
+        cpu_df_admitted = (
+            density_fitting_mode == _native.DENSITY_FITTING_NONE or cpu_df_explicit
+        )
+        cpu_direct_r2scan = (
+            graph is not None
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and not basis_has_ecp
+            and cpu_semilocal_composite_second_order_eligible(
+                graph, include_lda_pbe=False
+            )
+        )
+        cpu_df_all_electron = (
+            graph is not None
+            and cpu_df_explicit
+            and not basis_has_ecp
+            and (
+                full_range_stationary_second_order_eligible(graph)
+                or cpu_semilocal_composite_second_order_eligible(
+                    graph, include_lda_pbe=True
+                )
+            )
         )
         self._composite_rks_second_order = graph is not None and (
             (
@@ -588,19 +612,26 @@ class _CalculatorExecutionMixin:
             or (
                 self._device_name == "cpu"
                 and cpu_df_admitted
+                and not basis_has_ecp
                 and wb97x_stationary_second_order_eligible(self._ks_options.method_ir)
             )
             or (
                 self._device_name == "cpu"
-                and cpu_df_admitted
                 and (
-                    full_range_stationary_second_order_eligible(
-                        self._ks_options.method_ir
+                    (
+                        density_fitting_mode == _native.DENSITY_FITTING_NONE
+                        and (not basis_has_ecp or native_cpu_b3lyp)
+                        and full_range_stationary_second_order_eligible(
+                            self._ks_options.method_ir
+                        )
                     )
-                    or cpu_semilocal_composite_second_order_eligible(
-                        self._ks_options.method_ir
+                    or cpu_direct_r2scan
+                    or cpu_df_all_electron
+                    or (
+                        density_fitting_mode == _native.DENSITY_FITTING_NONE
+                        and not basis_has_ecp
+                        and self._method == _native.METHOD_PBE_D4_RKS
                     )
-                    or self._method == _native.METHOD_PBE_D4_RKS
                 )
             )
         )
@@ -767,6 +798,26 @@ class _CalculatorExecutionMixin:
             and self._ks_options.method_ir.spin == "polarized"
             and not self._composite_rks_second_order
         )
+        canonical_cpu_ecp_linked = (
+            self._device_name == "cpu"
+            and density_fitting_mode == _native.DENSITY_FITTING_NONE
+            and graph is not None
+            and any(
+                matches_catalog_method(
+                    self._library,
+                    graph,
+                    f"{family}-{spin_suffix}",
+                    _native.BACKEND_CPU_REFERENCE,
+                    legacy_identifier=legacy,
+                )
+                for family, legacy in (
+                    ("lda", "LDA"),
+                    ("pbe", "PBE"),
+                    ("pbe0", "PBE0"),
+                    ("b3lyp", "B3LYP"),
+                )
+            )
+        )
         second_order_context = (
             (self._device_name == "cpu" or self._cuda_rks_second_order)
             and (
@@ -776,8 +827,11 @@ class _CalculatorExecutionMixin:
             )
             and (
                 not basis_has_ecp
-                or self._device_name == "cpu"
-                or self._composite_rks_second_order
+                or canonical_cpu_ecp_linked
+                or (
+                    self._composite_rks_second_order
+                    and self._ks_options.has_nonlocal_correlation
+                )
                 or self._cuda_rks_second_order
             )
             and (
@@ -793,6 +847,7 @@ class _CalculatorExecutionMixin:
             and self._ks_options is not None
             and (
                 stationary_semilocal
+                or canonical_cpu_ecp_linked
                 or self._composite_rks_second_order
                 or self._cuda_rks_second_order
                 or native_cpu_exact_uks
@@ -812,6 +867,7 @@ class _CalculatorExecutionMixin:
             and density_fitting_mode == _native.DENSITY_FITTING_NONE
             and (
                 stationary_semilocal
+                or canonical_cpu_ecp_linked
                 or native_cpu_exact_uks
                 or (
                     self._composite_rks_second_order
@@ -870,7 +926,7 @@ class _CalculatorExecutionMixin:
             and (
                 full_range_stationary_second_order_eligible(self._ks_options.method_ir)
                 or cpu_semilocal_composite_second_order_eligible(
-                    self._ks_options.method_ir
+                    self._ks_options.method_ir, include_lda_pbe=cpu_df_explicit
                 )
                 or wb97x_stationary_second_order_eligible(self._ks_options.method_ir)
                 or self._method == _native.METHOD_PBE_D4_RKS

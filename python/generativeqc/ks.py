@@ -1001,7 +1001,7 @@ def full_range_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
         or plan.post_scf
     ):
         return False
-    profiles = ("PBE0", "B3LYP")
+    profiles = ("PBE0", "B3LYP") if method_ir.spin == "unpolarized" else ("B3LYP",)
     return any(
         plan.semilocal.semantic_payload()
         == compile_ks_execution_plan(
@@ -1011,8 +1011,10 @@ def full_range_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
     )
 
 
-def cpu_semilocal_composite_second_order_eligible(method_ir: MethodIR) -> bool:
-    """Recognize canonical CPU semilocal KS graphs (LDA, PBE, r2SCAN) for composite Hessians."""
+def cpu_semilocal_composite_second_order_eligible(
+    method_ir: MethodIR, *, include_lda_pbe: bool = False
+) -> bool:
+    """Recognize canonical CPU semilocal KS graphs (r2SCAN, and LDA/PBE under DF) for composite Hessians."""
     if not isinstance(method_ir, MethodIR) or method_ir.spin not in (
         "unpolarized",
         "polarized",
@@ -1029,12 +1031,13 @@ def cpu_semilocal_composite_second_order_eligible(method_ir: MethodIR) -> bool:
         or plan.post_scf
     ):
         return False
+    profiles = ("LDA_XC_PW", "PBE", "R2SCAN") if include_lda_pbe else ("R2SCAN",)
     return any(
         plan.semilocal.semantic_payload()
         == compile_ks_execution_plan(
             resolve_method(profile, spin=method_ir.spin)
         ).semilocal.semantic_payload()
-        for profile in ("LDA_XC_PW", "PBE", "R2SCAN")
+        for profile in profiles
     )
 
 
