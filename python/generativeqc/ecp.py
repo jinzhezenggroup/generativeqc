@@ -9,9 +9,11 @@ No runtime reference-package dependency or implicit parameter download.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import typing
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from generativeqc_compiler.integral.ecp_policy import (
@@ -19,7 +21,7 @@ from generativeqc_compiler.integral.ecp_policy import (
     MAX_CPU_RADIAL_POINTS,
 )
 
-from .basis import BasisSet, validate_ecp_data
+from .basis import BasisSet, load_basis, validate_ecp_data
 from .elements import checked_integer
 
 _SMALL_CORE_HALIDE_ECP_ELECTRONS = {35: 10, 53: 28}
@@ -413,3 +415,50 @@ def ecp_integrals(
         if system is not None:
             calculator._library.generativeqc_system_destroy(system)
         calculator._library.generativeqc_context_destroy(context)
+
+
+_BUNDLED_ECP_DIR = Path(__file__).resolve().parent / "data" / "ecp"
+_BUNDLED_ECP_MANIFEST = _BUNDLED_ECP_DIR / "manifest.json"
+
+
+def _load_ecp_manifest() -> dict[str, typing.Any]:
+    payload = json.loads(_BUNDLED_ECP_MANIFEST.read_text(encoding="utf-8"))
+    if payload.get("schema") != "generativeqc.ecp-basis-pack" or payload.get(
+        "schema_version"
+    ) != 1:
+        raise ValueError("unsupported bundled ECP basis manifest schema")
+    return payload
+
+
+def bundled_ecp_basis_names() -> tuple[str, ...]:
+    """Return canonical selectors for offline-imported heavy-element ECP basis sets."""
+    return tuple(sorted(_load_ecp_manifest()["bases"]))
+
+
+def load_ecp_basis(name: str) -> BasisSet:
+    """Load and checksum-verify a bundled heavy-element BSE ECP basis record.
+
+    Returned records carry full BSE provenance and scalar ECP definitions, and
+    can be passed directly to ``Calculator(basis=load_ecp_basis("def2-svp"))``.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("ECP basis name must be a non-empty string")
+    canonical = name.strip().lower().replace("_", "-")
+    entry = _load_ecp_manifest()["bases"].get(canonical)
+    if entry is None:
+        supported = ", ".join(bundled_ecp_basis_names())
+        raise ValueError(
+            f"unknown bundled ECP basis {name!r}; available: {supported}"
+        )
+    path = _BUNDLED_ECP_DIR / str(entry["file"])
+    actual_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual_sha != entry["output_sha256"]:
+        raise RuntimeError(
+            f"bundled ECP basis {canonical!r} failed SHA-256 verification"
+        )
+    basis = load_basis(path)
+    if basis.identity != entry["basis_identity"]:
+        raise RuntimeError(
+            f"bundled ECP basis {canonical!r} identity mismatch against manifest"
+        )
+    return basis

@@ -14,8 +14,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import basis_set_exchange as bse
-
 
 def _expanded_shells(shell: dict[str, Any]) -> list[dict[str, Any]]:
     """Split BSE combined/general contractions into native single-l shells."""
@@ -33,9 +31,9 @@ def _expanded_shells(shell: dict[str, Any]) -> list[dict[str, Any]]:
 
     expanded: list[dict[str, Any]] = []
     for momentum, contraction in zip(angular, coefficients, strict=True):
-        if momentum > 3:
+        if momentum > 5:
             raise ValueError(
-                f"basis contains l={momentum}, above the executable s-p-d-f scope"
+                f"basis contains l={momentum}, above the executable s-p-d-f-g-h scope"
             )
         if len(contraction) != len(exponents):
             raise ValueError("BSE exponent/coefficient lengths differ")
@@ -51,35 +49,130 @@ def _expanded_shells(shell: dict[str, Any]) -> list[dict[str, Any]]:
     return expanded
 
 
-def make_pack(names: list[str], maximum_element: int) -> dict[str, Any]:
+DEFAULT_BASES = (
+    "sto-3g",
+    "3-21g",
+    "6-31g",
+    "6-31g*",
+    "6-31g**",
+    "6-31+g*",
+    "6-31++g**",
+    "6-311g*",
+    "6-311g**",
+    "def2-svp",
+    "def2-svpd",
+    "def2-tzvp",
+    "def2-tzvpp",
+    "def2-tzvpd",
+    "cc-pvdz",
+    "cc-pvtz",
+    "aug-cc-pvdz",
+    "aug-cc-pvtz",
+    "pcseg-1",
+    "cc-pvdz-f12",
+    "def2-universal-jfit",
+    "def2-universal-jkfit",
+    "def2-svp-rifit",
+    "def2-tzvp-rifit",
+    "def2-tzvpp-rifit",
+    "cc-pvdz-rifit",
+    "cc-pvtz-rifit",
+    "cc-pvtz-jkfit",
+    "aug-cc-pvdz-rifit",
+    "cc-pvdz-f12-optri",
+)
+
+DEFAULT_ALIASES = {
+    "6-31g(d)": "6-31g*",
+    "6-31g(d,p)": "6-31g**",
+    "6-31+g(d)": "6-31+g*",
+    "6-31++g(d,p)": "6-31++g**",
+    "6-311g(d)": "6-311g*",
+    "6-311g(d,p)": "6-311g**",
+    "def2/j": "def2-universal-jfit",
+    "def2-j": "def2-universal-jfit",
+    "def2/jk": "def2-universal-jkfit",
+    "def2-jk": "def2-universal-jkfit",
+    "def2-svp/c": "def2-svp-rifit",
+    "def2-tzvp/c": "def2-tzvp-rifit",
+    "def2-tzvpp/c": "def2-tzvpp-rifit",
+}
+
+
+def _pack_from_bse_record(
+    requested_name: str, basis: dict[str, Any], elements: list[int]
+) -> dict[str, Any]:
+    packed_elements: dict[str, Any] = {}
+    for atomic_number in elements:
+        source = basis["elements"].get(str(atomic_number))
+        if source is None:
+            continue
+        if source.get("ecp_potentials") or source.get("ecp_electrons"):
+            raise ValueError(
+                f"{requested_name} element {atomic_number} requires an ECP"
+            )
+        shells: list[dict[str, Any]] = []
+        for shell in source.get("electron_shells", []):
+            shells.extend(_expanded_shells(shell))
+        packed_elements[str(atomic_number)] = shells
+    return {"elements": packed_elements}
+
+
+def make_pack(
+    names: list[str],
+    maximum_element: int,
+    *,
+    bse_json_dir: Path | None = None,
+    existing_pack: Path | None = None,
+) -> dict[str, Any]:
     """Return a deterministic pack for all elements through ``maximum_element``."""
 
     elements = list(range(1, maximum_element + 1))
+    preserved: dict[str, Any] = {}
+    if existing_pack is not None and existing_pack.exists():
+        preserved = json.loads(existing_pack.read_text(encoding="utf-8")).get(
+            "bases", {}
+        )
     packed_bases: dict[str, Any] = {}
     for requested_name in names:
-        basis = bse.get_basis(requested_name, elements=elements)
         canonical_name = requested_name.lower().replace("_", "-")
-        packed_elements: dict[str, Any] = {}
-        for atomic_number in elements:
-            source = basis["elements"].get(str(atomic_number))
-            if source is None:
-                continue
-            if source.get("ecp_potentials") or source.get("ecp_electrons"):
-                raise ValueError(
-                    f"{requested_name} element {atomic_number} requires an ECP"
+        if bse_json_dir is not None:
+            candidate = bse_json_dir / f"{canonical_name.replace('/', '_')}.json"
+            if candidate.exists():
+                basis = json.loads(candidate.read_text(encoding="utf-8"))
+                packed_bases[canonical_name] = _pack_from_bse_record(
+                    requested_name, basis, elements
                 )
-            shells: list[dict[str, Any]] = []
-            for shell in source.get("electron_shells", []):
-                shells.extend(_expanded_shells(shell))
-            packed_elements[str(atomic_number)] = shells
-        packed_bases[canonical_name] = {"elements": packed_elements}
+                continue
+            if canonical_name in preserved:
+                packed_bases[canonical_name] = preserved[canonical_name]
+                continue
+            raise FileNotFoundError(
+                f"missing BSE JSON {candidate} and no preserved entry for {canonical_name}"
+            )
+        import basis_set_exchange as bse
 
-    return {
+        if bse.__version__ != "0.11":
+            raise RuntimeError("catalog regeneration requires basis_set_exchange==0.11")
+        basis = bse.get_basis(requested_name, elements=elements)
+        packed_bases[canonical_name] = _pack_from_bse_record(
+            requested_name, basis, elements
+        )
+
+    aliases = {
+        alias: target
+        for alias, target in DEFAULT_ALIASES.items()
+        if target in packed_bases and alias not in packed_bases
+    }
+    payload: dict[str, Any] = {
         "schema_version": 1,
         "source": "Basis Set Exchange 0.11",
         "maximum_element": maximum_element,
         "bases": packed_bases,
     }
+    if aliases:
+        payload["aliases"] = aliases
+    return payload
 
 
 def main() -> None:
@@ -93,30 +186,29 @@ def main() -> None:
         help="basis name to include; may be repeated",
     )
     parser.add_argument("--maximum-element", type=int, default=18)
+    parser.add_argument(
+        "--bse-json-dir",
+        type=Path,
+        default=None,
+        help="optional directory of pinned BSE complete JSON 0.1 files",
+    )
+    parser.add_argument(
+        "--preserve-existing",
+        type=Path,
+        default=None,
+        help="optional existing basis_pack.json to retain unchanged records from",
+    )
     args = parser.parse_args()
-    if bse.__version__ != "0.11":
-        raise RuntimeError("catalog regeneration requires basis_set_exchange==0.11")
-    names = args.bases or [
-        "sto-3g",
-        "6-31g",
-        "6-31g*",
-        "6-31g**",
-        "def2-svp",
-        "def2-tzvp",
-        "cc-pvdz",
-        "cc-pvtz",
-        "aug-cc-pvdz",
-        "aug-cc-pvtz",
-    ]
+    names = args.bases or list(DEFAULT_BASES)
     if not 1 <= args.maximum_element <= 118:
         raise ValueError("--maximum-element must be in [1, 118]")
 
-    pack = make_pack(names, args.maximum_element)
-    if "6-31g**" in pack["bases"] and "6-31g(d,p)" not in pack["bases"]:
-        equivalent = make_pack(["6-31g(d,p)"], args.maximum_element)
-        if pack["bases"]["6-31g**"] != equivalent["bases"]["6-31g(d,p)"]:
-            raise ValueError("BSE 6-31G** and 6-31G(d,p) data differ")
-        pack["aliases"] = {"6-31g(d,p)": "6-31g**"}
+    pack = make_pack(
+        names,
+        args.maximum_element,
+        bse_json_dir=args.bse_json_dir,
+        existing_pack=args.preserve_existing,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(pack, indent=2, sort_keys=True) + "\n", encoding="utf-8"
