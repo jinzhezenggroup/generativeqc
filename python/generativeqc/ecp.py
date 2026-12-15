@@ -423,9 +423,10 @@ _BUNDLED_ECP_MANIFEST = _BUNDLED_ECP_DIR / "manifest.json"
 
 def _load_ecp_manifest() -> dict[str, typing.Any]:
     payload = json.loads(_BUNDLED_ECP_MANIFEST.read_text(encoding="utf-8"))
-    if payload.get("schema") != "generativeqc.ecp-basis-pack" or payload.get(
-        "schema_version"
-    ) != 1:
+    if (
+        payload.get("schema") != "generativeqc.ecp-basis-pack"
+        or payload.get("schema_version") != 1
+    ):
         raise ValueError("unsupported bundled ECP basis manifest schema")
     return payload
 
@@ -447,9 +448,7 @@ def load_ecp_basis(name: str) -> BasisSet:
     entry = _load_ecp_manifest()["bases"].get(canonical)
     if entry is None:
         supported = ", ".join(bundled_ecp_basis_names())
-        raise ValueError(
-            f"unknown bundled ECP basis {name!r}; available: {supported}"
-        )
+        raise ValueError(f"unknown bundled ECP basis {name!r}; available: {supported}")
     path = _BUNDLED_ECP_DIR / str(entry["file"])
     actual_sha = hashlib.sha256(path.read_bytes()).hexdigest()
     if actual_sha != entry["output_sha256"]:

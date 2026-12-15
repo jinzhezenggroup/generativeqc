@@ -2319,16 +2319,16 @@ generativeqc_status generativeqc_xc_point_batch_v4(std::uint32_t functional, std
 }
 
 generativeqc_status generativeqc_ks_snapshot_pt2_spin_energies_v1(
-    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot,
-    std::uint32_t frozen_core, double denominator_threshold, std::size_t budget_bytes,
-    double* opposite_spin_energy, double* same_spin_energy) {
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint32_t frozen_core,
+    double denominator_threshold, std::size_t budget_bytes, double* opposite_spin_energy,
+    double* same_spin_energy) {
   if (!batch || !snapshot || !opposite_spin_energy || !same_spin_energy ||
       !std::isfinite(denominator_threshold) || denominator_threshold <= 0.0 || !budget_bytes)
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
-  if (auto status = check_current(*batch, *snapshot); status != GENERATIVEQC_STATUS_SUCCESS)
-    return status;
   try {
+    if (auto status = check_current(*batch, *snapshot); status != GENERATIVEQC_STATUS_SUCCESS)
+      return status;
     generativeqc::methods::detail::KsDerivativeSnapshot source;
     std::string detail;
     const auto status = generativeqc::methods::detail::read_dft_derivative_state(
@@ -2375,8 +2375,8 @@ generativeqc_status generativeqc_ks_snapshot_pt2_spin_energies_v1(
       ref.source_multiplicity = source.system.multiplicity;
       (void)generativeqc::mp2::validate_unrestricted_energy_input(
           ref, raw_source, denominator_threshold, frozen_core);
-      generativeqc::posthf::NativeBlockProvider provider(
-          raw_source, ref, budget_bytes, 2, generativeqc::posthf::AOTileDomain::Shell);
+      generativeqc::posthf::NativeBlockProvider provider(raw_source, ref, budget_bytes, 2,
+                                                         generativeqc::posthf::AOTileDomain::Shell);
       const std::array<std::array<unsigned, 2>, 3> channels{{{0, 0}, {1, 1}, {0, 1}}};
       std::array<double, 3> channel_energies{};
       for (unsigned ch = 0; ch < 3; ++ch) {
@@ -2386,44 +2386,64 @@ generativeqc_status generativeqc_ks_snapshot_pt2_spin_energies_v1(
         const auto nv_l = nbf - ref.nocc[left];
         const auto nv_r = nbf - ref.nocc[right];
         if (!no_l || !no_r || !nv_l || !nv_r) continue;
-        generativeqc::posthf::SpinMOSlots request;
-        request.spins = {left, left, right, right};
-        request.slots[0].resize(no_l);
-        request.slots[1].resize(nv_l);
-        request.slots[2].resize(no_r);
-        request.slots[3].resize(nv_r);
-        for (std::size_t k = 0; k < no_l; ++k) request.slots[0][k] = frozen_core + k;
-        for (std::size_t k = 0; k < nv_l; ++k) request.slots[1][k] = ref.nocc[left] + k;
-        for (std::size_t k = 0; k < no_r; ++k) request.slots[2][k] = frozen_core + k;
-        for (std::size_t k = 0; k < nv_r; ++k) request.slots[3][k] = ref.nocc[right] + k;
-        const auto block = provider.get_spin(request);
-        const auto idx = [&](std::size_t i, std::size_t a, std::size_t j, std::size_t b) {
-          return ((i * nv_l + a) * no_r + j) * nv_r + b;
-        };
+        // Tile over occupied pairs so the MO block stays bounded within budget_bytes
+        // while small molecules still complete in a single AO-to-MO pass.
+        const std::size_t pair_bytes =
+            (nv_l <= std::numeric_limits<std::size_t>::max() / nv_r &&
+             nv_l * nv_r <= std::numeric_limits<std::size_t>::max() / sizeof(double))
+                ? nv_l * nv_r * sizeof(double)
+                : std::numeric_limits<std::size_t>::max();
+        const std::size_t max_pairs =
+            pair_bytes ? std::max<std::size_t>(1, (budget_bytes / 4) / pair_bytes) : 1;
+        const std::size_t tile_o = std::max<std::size_t>(
+            1, static_cast<std::size_t>(std::sqrt(static_cast<double>(max_pairs))));
+        const std::size_t tile_l = std::min(no_l, tile_o);
+        const std::size_t tile_r = std::min(no_r, tile_o);
+
         const auto& eps_l = ref.orbital_energies[left];
         const auto& eps_r = ref.orbital_energies[right];
         double sum = 0.0;
         double comp = 0.0;
-        for (std::size_t i = 0; i < no_l; ++i) {
-          const double ei = eps_l[frozen_core + i];
-          for (std::size_t j = 0; j < no_r; ++j) {
-            const double eij = ei + eps_r[frozen_core + j];
-            for (std::size_t a = 0; a < nv_l; ++a) {
-              const double ea = eps_l[ref.nocc[left] + a];
-              for (std::size_t b = 0; b < nv_r; ++b) {
-                const double denom = eij - ea - eps_r[ref.nocc[right] + b];
-                const double g = block[idx(i, a, j, b)];
-                double contrib = 0.0;
-                if (left == right) {
-                  const double diff = g - block[idx(i, b, j, a)];
-                  contrib = 0.25 * diff * diff / denom;
-                } else {
-                  contrib = g * g / denom;
+        for (std::size_t i0 = 0; i0 < no_l; i0 += tile_l) {
+          const std::size_t ni = std::min(tile_l, no_l - i0);
+          for (std::size_t j0 = 0; j0 < no_r; j0 += tile_r) {
+            const std::size_t nj = std::min(tile_r, no_r - j0);
+            generativeqc::posthf::SpinMOSlots request;
+            request.spins = {left, left, right, right};
+            request.slots[0].resize(ni);
+            request.slots[1].resize(nv_l);
+            request.slots[2].resize(nj);
+            request.slots[3].resize(nv_r);
+            for (std::size_t k = 0; k < ni; ++k) request.slots[0][k] = frozen_core + i0 + k;
+            for (std::size_t k = 0; k < nv_l; ++k) request.slots[1][k] = ref.nocc[left] + k;
+            for (std::size_t k = 0; k < nj; ++k) request.slots[2][k] = frozen_core + j0 + k;
+            for (std::size_t k = 0; k < nv_r; ++k) request.slots[3][k] = ref.nocc[right] + k;
+            const auto block = provider.get_spin(request);
+            const auto idx = [&](std::size_t i, std::size_t a, std::size_t j, std::size_t b) {
+              return ((i * nv_l + a) * nj + j) * nv_r + b;
+            };
+            for (std::size_t i = 0; i < ni; ++i) {
+              const double ei = eps_l[frozen_core + i0 + i];
+              for (std::size_t j = 0; j < nj; ++j) {
+                const double eij = ei + eps_r[frozen_core + j0 + j];
+                for (std::size_t a = 0; a < nv_l; ++a) {
+                  const double ea = eps_l[ref.nocc[left] + a];
+                  for (std::size_t b = 0; b < nv_r; ++b) {
+                    const double denom = eij - ea - eps_r[ref.nocc[right] + b];
+                    const double g = block[idx(i, a, j, b)];
+                    double contrib = 0.0;
+                    if (left == right) {
+                      const double diff = g - block[idx(i, b, j, a)];
+                      contrib = 0.25 * diff * diff / denom;
+                    } else {
+                      contrib = g * g / denom;
+                    }
+                    const double y = contrib - comp;
+                    const double t = sum + y;
+                    comp = (t - sum) - y;
+                    sum = t;
+                  }
                 }
-                const double y = contrib - comp;
-                const double t = sum + y;
-                comp = (t - sum) - y;
-                sum = t;
               }
             }
           }
@@ -2438,15 +2458,11 @@ generativeqc_status generativeqc_ks_snapshot_pt2_spin_energies_v1(
     *opposite_spin_energy = os_energy;
     *same_spin_energy = ss_energy;
     return GENERATIVEQC_STATUS_SUCCESS;
-  } catch (const std::invalid_argument& error) {
-    batch->context->last_detail = error.what();
-    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   } catch (const std::length_error& error) {
-    batch->context->last_detail = error.what();
+    generativeqc::api::set_detail_nothrow(&batch->context->last_detail, error.what());
     return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
-  } catch (const std::exception& error) {
-    batch->context->last_detail = error.what();
-    return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
   }
 }
 

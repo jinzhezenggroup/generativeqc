@@ -110,7 +110,7 @@ def _extract_atoms(
             coords.append([float(v) for v in item.position])
         else:
             species, position = item
-            z = species if isinstance(species, int) else atomic_number(str(species))
+            z = atomic_number(species)
             pos = tuple(float(v) for v in position)
             if len(pos) != 3:
                 raise ValueError("each atom coordinate must have length 3")
@@ -197,16 +197,31 @@ def evaluate_double_hybrid(
     )
 
     atom_list, atomic_numbers, coordinates = _extract_atoms(atoms)
-    resolved_frozen_core = 0 if frozen_core is None else int(frozen_core)
-    if resolved_frozen_core < 0:
-        raise ValueError("frozen_core must be nonnegative")
-
-    if ks_options is not None and (
-        ks_options.functional is not None or ks_options.composition is not None
+    if frozen_core is not None and (
+        type(frozen_core) is not int or not 0 <= frozen_core <= 0xFFFFFFFF
     ):
+        raise ValueError("frozen_core must be an integer in [0, 2**32 - 1]")
+    resolved_frozen_core = 0 if frozen_core is None else frozen_core
+    if pt2_spec.frozen_core and resolved_frozen_core == 0:
         raise ValueError(
-            "ks_options for evaluate_double_hybrid may only set execution controls"
+            "PT2CorrelationSpec declares frozen_core=True; pass an explicit "
+            "positive frozen_core orbital count"
         )
+    if not pt2_spec.frozen_core and resolved_frozen_core > 0:
+        raise ValueError(
+            "frozen_core > 0 requires a PT2CorrelationSpec with frozen_core=True "
+            "so MethodIR identity matches execution"
+        )
+
+    if ks_options is not None:
+        from .ks import KsOptions as _KsOptions
+
+        if not isinstance(ks_options, _KsOptions):
+            raise TypeError("ks_options must be KsOptions")
+        if ks_options.functional is not None or ks_options.composition is not None:
+            raise ValueError(
+                "ks_options for evaluate_double_hybrid may only set execution controls"
+            )
     from ._ks_snapshot import NativeKsSnapshot
 
     calc = Calculator(

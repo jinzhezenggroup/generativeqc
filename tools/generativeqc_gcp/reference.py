@@ -18,11 +18,11 @@ from generativeqc_compiler.method.correction import (
 
 ANGSTROM_TO_BOHR = 1.8897261254578281
 _DATA = Path(__file__).resolve().parents[2] / "tools/parameters/r2scan3c_gcp.json"
-_PROFILES_DATA = Path(__file__).resolve().parents[2] / "tools/parameters/gcp_profiles.json"
+_PROFILES_DATA = (
+    Path(__file__).resolve().parents[2] / "tools/parameters/gcp_profiles.json"
+)
 _HF3C_SRB_REXP = 0.75
 _HF3C_SRB_ZEXP = 1.5
-_B973C_SRB_REXP = -1.0
-_B973C_SRB_ZEXP = 0.5
 
 
 def _load() -> typing.Any:
@@ -264,7 +264,7 @@ def evaluate_gcp_profile(
             dedr = pref * (dbsse * damp + bsse * ddamp)
 
             if srb is not None:
-                r0_srb = srb["rscal"] * (r0_bohr ** _HF3C_SRB_REXP)
+                r0_srb = srb["rscal"] * (r0_bohr**_HF3C_SRB_REXP)
                 ff = -((zs[i] * zs[j]) ** _HF3C_SRB_ZEXP)
                 expt = math.exp(-r0_srb * r)
                 pair += srb["qscal"] * ff * expt

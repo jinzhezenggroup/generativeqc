@@ -2143,8 +2143,8 @@ class NativeKsSnapshot:
         budget_bytes: int = 1024 * 1024 * 1024,
     ) -> tuple[float, float]:
         """Evaluate native opposite-spin and same-spin PT2 energies on KS orbitals."""
-        if type(frozen_core) is not int or frozen_core < 0:
-            raise ValueError("frozen_core must be a nonnegative integer")
+        if type(frozen_core) is not int or not 0 <= frozen_core <= 0xFFFFFFFF:
+            raise ValueError("frozen_core must be an integer in [0, 2**32 - 1]")
         if (
             isinstance(denominator_threshold, bool)
             or not isinstance(denominator_threshold, (int, float))

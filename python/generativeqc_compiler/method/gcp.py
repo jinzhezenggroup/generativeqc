@@ -53,10 +53,13 @@ class GCPSpec:
             raise ValueError(
                 "gCP specification requires provenance and profile metadata"
             )
+        if type(self.damping) is not bool:
+            raise TypeError("gCP damping flag must be a bool")
         for name in ("sigma", "eta", "eta_spec", "alpha", "beta"):
             value = getattr(self, name)
             if (
-                not isinstance(value, (int, float))
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
                 or not math.isfinite(value)
                 or value <= 0
             ):
@@ -64,12 +67,15 @@ class GCPSpec:
         for name in ("damping_scale", "damping_exponent"):
             value = getattr(self, name)
             if (
-                not isinstance(value, (int, float))
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
                 or not math.isfinite(value)
-                or (value <= 0 if self.damping else value < 0)
             ):
-                qualifier = "positive" if self.damping else "non-negative"
-                raise ValueError(f"gCP {name} must be finite and {qualifier}")
+                raise ValueError(f"gCP {name} must be a finite real number")
+            if self.damping and value <= 0:
+                raise ValueError(f"gCP {name} must be finite and positive")
+            if not self.damping and value != 0:
+                raise ValueError(f"undamped gCP requires {name} == 0.0")
         for name in (
             "parameter_sha256",
             "implementation_sha256",

@@ -37,13 +37,22 @@ def test_codata_2022_constants_identities_and_vibrations_parity() -> None:
     assert gqc_constants.HARTREE_ENERGY_J == 4.3597447222060e-18
     assert gqc_constants.DALTON_KG == 1.66053906892e-27
     assert abs(gqc_constants.BOHR_TO_ANGSTROM - 0.529177210544) < 1e-15
-    assert abs(gqc_constants.BOHR_TO_ANGSTROM * gqc_constants.ANGSTROM_TO_BOHR - 1.0) < 1e-15
+    assert (
+        abs(gqc_constants.BOHR_TO_ANGSTROM * gqc_constants.ANGSTROM_TO_BOHR - 1.0)
+        < 1e-15
+    )
     assert abs(gqc_constants.HARTREE_TO_EV * gqc_constants.EV_TO_HARTREE - 1.0) < 1e-15
-    assert abs(
-        gqc_constants.HARTREE_TO_EV
-        - gqc_constants.HARTREE_ENERGY_J / gqc_constants.ELEMENTARY_CHARGE_C
-    ) < 1e-11
-    assert abs(gqc_constants.HARTREE_TO_KJ_MOL / 4.184 - gqc_constants.HARTREE_TO_KCAL_MOL) < 1e-14
+    assert (
+        abs(
+            gqc_constants.HARTREE_TO_EV
+            - gqc_constants.HARTREE_ENERGY_J / gqc_constants.ELEMENTARY_CHARGE_C
+        )
+        < 1e-11
+    )
+    assert (
+        abs(gqc_constants.HARTREE_TO_KJ_MOL / 4.184 - gqc_constants.HARTREE_TO_KCAL_MOL)
+        < 1e-14
+    )
     assert abs(gqc_constants.HARTREE_TO_KCAL_MOL - 627.5094740631) < 1e-7
 
     # Exact bit-for-bit match with vibrations.py's pinned 2022 CODATA SI values
@@ -140,12 +149,16 @@ def test_atomic_weights_and_isotopes_cover_all_118_elements_and_match_pyscf() ->
     assert masses[1] == isotope_mass("H", 1)
     assert masses[2] == isotope_mass("D")
 
-    std = default_atomic_masses(["O", "H", "H"], mode="standard")
+    std = default_atomic_masses(["O", "H", "D"], mode="standard")
     assert std == (
         standard_atomic_weight("O"),
         standard_atomic_weight("H"),
-        standard_atomic_weight("H"),
+        isotope_mass("D"),
     )
+    with pytest.raises(TypeError, match="not str/bytes"):
+        default_atomic_masses("OH")
+    with pytest.raises(ValueError, match="integer"):
+        isotope_mass("D", 2.0)  # type: ignore[arg-type]
 
     # Cross-check against PySCF's element table when available
     pyscf_elements = pytest.importorskip("pyscf.data.elements")
@@ -205,9 +218,17 @@ def test_solvation_registry_solvents_aliases_and_cavity_radii() -> None:
     assert water == get_solvent("H2O")
     assert water.dielectric == pytest.approx(78.36)
     assert water.refractive_index == pytest.approx(1.3328)
-    assert water.optical_dielectric == pytest.approx(water.refractive_index**2, rel=1e-12)
+    assert water.optical_dielectric == pytest.approx(
+        water.refractive_index**2, rel=1e-12
+    )
     assert water.abraham_acidity == pytest.approx(0.82)
     assert water.abraham_basicity == pytest.approx(0.35)
+    assert water.aromaticity_squared == pytest.approx(0.0)
+    assert water.halogenicity_squared == pytest.approx(0.0)
+    chloroform = get_solvent("chloroform")
+    assert chloroform.halogenicity_squared == pytest.approx(0.5625)
+    toluene = get_solvent("toluene")
+    assert toluene.aromaticity_squared == pytest.approx(0.734449)
 
     # Aliases normalize case, spaces, and punctuation
     assert get_solvent("DMSO").name == "dimethylsulfoxide"

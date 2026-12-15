@@ -145,12 +145,19 @@ def _pyscf_double_hybrid_reference(
         nvir = mo_coeff.shape[1] - nocc
         eri_mo = pyscf.ao2mo.general(
             mol,
-            (mo_coeff[:, :nocc], mo_coeff[:, nocc:], mo_coeff[:, :nocc], mo_coeff[:, nocc:]),
+            (
+                mo_coeff[:, :nocc],
+                mo_coeff[:, nocc:],
+                mo_coeff[:, :nocc],
+                mo_coeff[:, nocc:],
+            ),
             compact=False,
         ).reshape(nocc, nvir, nocc, nvir)
         # eri_mo[i, a, j, b] = (ia|jb); t2[i, j, a, b] = (ia|jb) / (e_i + e_j - e_a - e_b)
         e_os = float(np.einsum("ijab,iajb->", t2, eri_mo))
-        e_ss = float(np.einsum("ijab,iajb->", t2, eri_mo) - np.einsum("ijab,ibja->", t2, eri_mo))
+        e_ss = float(
+            np.einsum("ijab,iajb->", t2, eri_mo) - np.einsum("ijab,ibja->", t2, eri_mo)
+        )
         assert abs((e_os + e_ss) - float(pt2.e_corr)) < 1e-12
     else:
         pt2 = mp.UMP2(mf)
@@ -186,9 +193,13 @@ def test_closed_shell_double_hybrids_match_pyscf_reference(
     assert res.converged
     assert res.spin == "unpolarized"
     assert res.dispersion_energy == 0.0
-    assert abs(
-        res.energy - (res.ks_energy + res.pt2_correlation_energy + res.dispersion_energy)
-    ) < 1e-14
+    assert (
+        abs(
+            res.energy
+            - (res.ks_energy + res.pt2_correlation_energy + res.dispersion_energy)
+        )
+        < 1e-14
+    )
 
     ref_ks, ref_os, ref_ss = _pyscf_double_hybrid_reference(
         H2O_BOHR, pyscf_xc, c_os, c_ss, basis="sto-3g", spin=0
@@ -244,12 +255,16 @@ def test_double_hybrid_dispersion_composites_add_exact_native_d3_and_d4() -> Non
     d3_only_ir = MethodIR(
         "B2PLYP-D3-ONLY",
         "unpolarized",
-        tuple(p for p in ir_d3.primitives if not isinstance(p, PT2CorrelationPrimitive)),
+        tuple(
+            p for p in ir_d3.primitives if not isinstance(p, PT2CorrelationPrimitive)
+        ),
     )
     d4_only_ir = MethodIR(
         "B2PLYP-D4-ONLY",
         "unpolarized",
-        tuple(p for p in ir_d4.primitives if not isinstance(p, PT2CorrelationPrimitive)),
+        tuple(
+            p for p in ir_d4.primitives if not isinstance(p, PT2CorrelationPrimitive)
+        ),
     )
     e_d3 = evaluate_d3_correction(d3_only_ir, zs, xyz).energy
     e_d4 = evaluate_d4_correction(d4_only_ir, zs, xyz, total_charge=0.0).energy
@@ -270,3 +285,23 @@ def test_double_hybrid_dispersion_composites_add_exact_native_d3_and_d4() -> Non
     pbe0_dh = evaluate_double_hybrid(H2O_BOHR, "PBE0-DH", basis="sto-3g")
     assert custom_res.method_identity == pbe0_dh.method_identity
     assert abs(custom_res.energy - pbe0_dh.energy) < 1e-12
+
+    # Frozen-core specification and execution contract fail closed on mismatches.
+    with pytest.raises(
+        ValueError, match="requires a PT2CorrelationSpec with frozen_core=True"
+    ):
+        evaluate_double_hybrid(H2O_BOHR, "PBE0-DH", basis="sto-3g", frozen_core=1)
+    fc_spec = MethodSpec(
+        "PBE0-DH-FC",
+        (("GGA_X_PBE", Fraction(1, 2)), ("GGA_C_PBE", Fraction(7, 8))),
+        exact_exchange=Fraction(1, 2),
+        pt2_correlation=PT2CorrelationSpec(
+            Fraction(1, 8), Fraction(1, 8), frozen_core=True
+        ),
+    )
+    with pytest.raises(ValueError, match="declares frozen_core=True"):
+        evaluate_double_hybrid(H2O_BOHR, fc_spec, basis="sto-3g")
+    with pytest.raises(ValueError, match="frozen_core"):
+        evaluate_double_hybrid(H2O_BOHR, fc_spec, basis="sto-3g", frozen_core=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="ks_options must be KsOptions"):
+        evaluate_double_hybrid(H2O_BOHR, "PBE0-DH", basis="sto-3g", ks_options="bad")  # type: ignore[arg-type]

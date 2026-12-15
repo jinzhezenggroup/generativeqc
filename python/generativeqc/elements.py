@@ -252,20 +252,23 @@ def _resolve_element_and_isotope(
     element: typing.Any, mass_number: int | None = None
 ) -> tuple[int, int | None]:
     """Resolve an element symbol, Z, or D/T shorthand into (Z, optional A)."""
+    checked_a = (
+        None
+        if mass_number is None
+        else checked_integer(mass_number, "mass_number", low=1, high=400)
+    )
     if isinstance(element, str):
-        key = element.strip()
-        if key.upper() == "D":
-            if mass_number is not None and mass_number != 2:
+        key = element.upper()
+        if key == "D":
+            if checked_a is not None and checked_a != 2:
                 raise ValueError("deuterium 'D' conflicts with explicit mass_number")
             return 1, 2
-        if key.upper() == "T":
-            if mass_number is not None and mass_number != 3:
+        if key == "T":
+            if checked_a is not None and checked_a != 3:
                 raise ValueError("tritium 'T' conflicts with explicit mass_number")
             return 1, 3
     z = atomic_number(element)
-    if mass_number is not None:
-        mass_number = checked_integer(mass_number, "mass_number", low=1, high=400)
-    return z, mass_number
+    return z, checked_a
 
 
 def standard_atomic_weight(element: typing.Any) -> float:
@@ -309,20 +312,32 @@ def default_atomic_masses(
 
     ``mode`` selects ``"most_abundant"`` (NIST principal isotope mass, standard
     for harmonic vibrational frequencies) or ``"standard"`` (IUPAC abundance-
-    weighted standard atomic weight). Callers pass the returned tuple explicitly
-    to consumers such as :func:`generativeqc.analyze_harmonic_modes`.
+    weighted standard atomic weight; explicit ``"D"``/``"T"`` isotope symbols
+    still resolve to their exact nuclide masses). Callers pass the returned
+    tuple explicitly to consumers such as :func:`generativeqc.analyze_harmonic_modes`.
     """
+    if isinstance(atoms, (str, bytes)):
+        raise TypeError(
+            "atoms must be a sequence of atoms or element identifiers, not str/bytes"
+        )
     if mode not in ("most_abundant", "standard"):
         raise ValueError("mode must be 'most_abundant' or 'standard'")
-    lookup = most_abundant_isotope_mass if mode == "most_abundant" else standard_atomic_weight
+
+    def _lookup(species: typing.Any) -> float:
+        if mode == "most_abundant":
+            return most_abundant_isotope_mass(species)
+        if isinstance(species, str) and species.upper() in ("D", "T"):
+            return isotope_mass(species)
+        return standard_atomic_weight(species)
+
     masses: list[float] = []
     for item in atoms:
         if hasattr(item, "atomic_number"):
-            masses.append(lookup(item.atomic_number))
+            masses.append(_lookup(item.atomic_number))
         elif isinstance(item, (tuple, list)) and item:
-            masses.append(lookup(item[0]))
+            masses.append(_lookup(item[0]))
         else:
-            masses.append(lookup(item))
+            masses.append(_lookup(item))
     if not masses:
         raise ValueError("default_atomic_masses requires at least one atom")
     return tuple(masses)

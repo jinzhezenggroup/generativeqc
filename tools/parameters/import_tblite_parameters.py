@@ -165,7 +165,9 @@ def verify_against_native_headers(snapshot: dict[str, Any]) -> dict[str, Any]:
     )
     rows = re.findall(r"\{\{([^{}]+)\}\}", spin_hpp)
     if len(rows) != 86:
-        raise AssertionError(f"expected 86 spin rows in tblite_spin.hpp, got {len(rows)}")
+        raise AssertionError(
+            f"expected 86 spin rows in tblite_spin.hpp, got {len(rows)}"
+        )
     max_spin_diff = 0.0
     for z_idx, row_text in enumerate(rows):
         native_vals = [float(x.strip()) for x in row_text.split(",")]
@@ -173,7 +175,9 @@ def verify_against_native_headers(snapshot: dict[str, Any]) -> dict[str, Any]:
         for a, b in zip(native_vals, ref_vals, strict=True):
             max_spin_diff = max(max_spin_diff, abs(a - b))
     if max_spin_diff > 1e-12:
-        raise AssertionError(f"spin_constants mismatch vs tblite_spin.hpp: {max_spin_diff}")
+        raise AssertionError(
+            f"spin_constants mismatch vs tblite_spin.hpp: {max_spin_diff}"
+        )
 
     gfn2_hpp = (ROOT / "src/xtb/native/data/parameters/gfn2.hpp").read_text(
         encoding="utf-8"
@@ -184,7 +188,8 @@ def verify_against_native_headers(snapshot: dict[str, Any]) -> dict[str, Any]:
     if m_global is None:
         raise AssertionError("missing kGlobal in gfn2.hpp")
     global_nums = [
-        float(x) for x in re.findall(r"[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", m_global.group(1))
+        float(x)
+        for x in re.findall(r"[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", m_global.group(1))
     ]
     # In gfn2.hpp: wexp=0.5, kpol=2.0, enscale=0.02, shell_pair_scale[9], pair_default,
     # s6, s8, a1, a2, s9, rep_kexp, rep_klight

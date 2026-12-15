@@ -38,7 +38,21 @@ _EXTRA_ALIASES: dict[str, str] = {
 
 @dataclass(frozen=True)
 class SolventSpec:
-    """Immutable continuum-solvent parameter record (Minnesota SMD / CPCM)."""
+    """Immutable continuum-solvent parameter record (Minnesota SMD / CPCM).
+
+    Field units and conventions follow ``tblite`` / Minnesota SMD:
+      - ``dielectric``: static relative permittivity (dimensionless).
+      - ``refractive_index``: optical refractive index ``n`` (dimensionless).
+      - ``optical_dielectric``: optical permittivity ``n**2`` (dimensionless).
+      - ``abraham_acidity`` / ``abraham_basicity``: Abraham hydrogen-bond
+        acidity ``alpha`` and basicity ``beta`` (dimensionless).
+      - ``surface_tension``: macroscopic surface tension ``gamma`` in
+        Minnesota SMD units (``cal mol^-1 Angstrom^-2``).
+      - ``aromaticity_squared``: squared aromaticity fraction ``phi**2``
+        (dimensionless), matching ``tblite``'s ``phi2`` column directly.
+      - ``halogenicity_squared``: squared electronegative halogenicity fraction
+        ``psi**2`` (dimensionless), matching ``tblite``'s ``psi2`` column.
+    """
 
     name: str
     dielectric: float
@@ -47,8 +61,8 @@ class SolventSpec:
     abraham_acidity: float
     abraham_basicity: float
     surface_tension: float
-    aromaticity: float
-    halogenicity: float
+    aromaticity_squared: float
+    halogenicity_squared: float
 
 
 @lru_cache(maxsize=1)
@@ -97,7 +111,9 @@ def cavity_radius_angstrom(element: Any, *, model: str = "bondi") -> float:
     ``ValueError`` when an element has no tabulated radius in the chosen model.
     """
     if model not in ("bondi", "cosmo", "d3"):
-        raise ValueError(f"unsupported cavity radius model {model!r}; expected 'bondi', 'cosmo', or 'd3'")
+        raise ValueError(
+            f"unsupported cavity radius model {model!r}; expected 'bondi', 'cosmo', or 'd3'"
+        )
     z = atomic_number(element)
     table = _load_solvation_data()["cavity_radii_angstrom"][model]
     if z > len(table) or table[z - 1] is None:

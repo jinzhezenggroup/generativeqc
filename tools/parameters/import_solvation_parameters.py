@@ -55,7 +55,9 @@ def _join_fortran(text: str) -> str:
     return "\n".join(lines)
 
 
-def _parse_radii_array(joined: str, name: str, symbols: dict[str, float | None]) -> list[float | None]:
+def _parse_radii_array(
+    joined: str, name: str, symbols: dict[str, float | None]
+) -> list[float | None]:
     m = re.search(
         rf"real\(wp\),\s*parameter\s*::\s*{re.escape(name)}\([^)]*\)\s*=\s*aatoau\s*\*\s*\[(.*?)\]",
         joined,
@@ -72,7 +74,11 @@ def _parse_radii_array(joined: str, name: str, symbols: dict[str, float | None])
         if low in symbols:
             out.append(symbols[low])
             continue
-        cleaned = re.sub(r"_wp$", "", tok, flags=re.IGNORECASE).replace("d", "e").replace("D", "e")
+        cleaned = (
+            re.sub(r"_wp$", "", tok, flags=re.IGNORECASE)
+            .replace("d", "e")
+            .replace("D", "e")
+        )
         out.append(float(cleaned))
     return out
 
@@ -95,16 +101,22 @@ def parse_solvation_data(f90_path: Path) -> dict[str, Any]:
     aliases: dict[str, str] = {}
 
     case_re = re.compile(
-        r'case\(([^)]+)\)\s*\n\s*data\s*=\s*solvent_data\(([^)]+)\)',
+        r"case\(([^)]+)\)\s*\n\s*data\s*=\s*solvent_data\(([^)]+)\)",
         re.IGNORECASE,
     )
     for match in case_re.finditer(joined):
-        raw_keys = [k.strip().strip('"').strip("'").lower() for k in match.group(1).split(",")]
+        raw_keys = [
+            k.strip().strip('"').strip("'").lower() for k in match.group(1).split(",")
+        ]
         if "inf" in raw_keys:
             continue
         raw_args = [a.strip() for a in match.group(2).split(",")]
         nums = [
-            float(re.sub(r"_wp$", "", tok, flags=re.IGNORECASE).replace("d", "e").replace("D", "e"))
+            float(
+                re.sub(r"_wp$", "", tok, flags=re.IGNORECASE)
+                .replace("d", "e")
+                .replace("D", "e")
+            )
             for tok in raw_args[:7]
         ]
         canonical = (
@@ -121,12 +133,13 @@ def parse_solvation_data(f90_path: Path) -> dict[str, Any]:
             "abraham_acidity": alpha,
             "abraham_basicity": beta,
             "surface_tension": gamma,
-            "aromaticity": phi2,
-            "halogenicity": psi2,
+            "aromaticity_squared": phi2,
+            "halogenicity_squared": psi2,
         }
         for key in raw_keys:
-            if key != canonical:
-                aliases[key] = canonical
+            normalized_key = re.sub(r"[\s,\-_]+", "", key)
+            if normalized_key != canonical:
+                aliases[normalized_key] = canonical
 
     if len(solvents) < 80:
         raise ValueError(f"expected >=80 solvents, parsed only {len(solvents)}")

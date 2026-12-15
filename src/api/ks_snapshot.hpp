@@ -303,7 +303,7 @@ generativeqc_status generativeqc_ks_snapshot_ecp_gaussian_v1(
  * snapshot using the native CPU conventional MP2/UMP2 integral kernels.
  * Caller outputs remain untouched on failure. */
 GENERATIVEQC_API generativeqc_status generativeqc_ks_snapshot_pt2_spin_energies_v1(
-    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot,
-    std::uint32_t frozen_core, double denominator_threshold, std::size_t budget_bytes,
-    double* opposite_spin_energy, double* same_spin_energy);
+    generativeqc_batch* batch, const generativeqc_ks_snapshot* snapshot, std::uint32_t frozen_core,
+    double denominator_threshold, std::size_t budget_bytes, double* opposite_spin_energy,
+    double* same_spin_energy);
 }

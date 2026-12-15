@@ -34,7 +34,9 @@ def _strip_fortran_comments_and_join(text: str) -> str:
         if not line:
             continue
         if cleaned and cleaned[-1].endswith("&"):
-            cleaned[-1] = cleaned[-1][:-1].rstrip() + " " + line.lstrip().lstrip("&").lstrip()
+            cleaned[-1] = (
+                cleaned[-1][:-1].rstrip() + " " + line.lstrip().lstrip("&").lstrip()
+            )
         else:
             cleaned.append(line)
     return "\n".join(cleaned)
@@ -473,7 +475,9 @@ def main() -> None:
         json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     data_sha = hashlib.sha256(args.output.read_bytes()).hexdigest()
-    print(f"Wrote {args.output.relative_to(ROOT)} ({len(profiles_out)} profiles, sha256={data_sha})")
+    print(
+        f"Wrote {args.output.relative_to(ROOT)} ({len(profiles_out)} profiles, sha256={data_sha})"
+    )
 
 
 if __name__ == "__main__":

@@ -150,6 +150,9 @@ def make_pack(
             raise FileNotFoundError(
                 f"missing BSE JSON {candidate} and no preserved entry for {canonical_name}"
             )
+        if canonical_name in preserved:
+            packed_bases[canonical_name] = preserved[canonical_name]
+            continue
         import basis_set_exchange as bse
 
         if bse.__version__ != "0.11":
@@ -211,7 +214,8 @@ def main() -> None:
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
-        json.dumps(pack, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(pack, separators=(",", ":"), sort_keys=True) + "\n",
+        encoding="utf-8",
     )
 
 

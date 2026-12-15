@@ -301,8 +301,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.58,
       "surface_tension": 47.5,
-      "aromaticity": 0.509796,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.509796,
+      "halogenicity_squared": 0.0
     },
     "4methyl2pentanone": {
       "name": "4methyl2pentanone",
@@ -312,8 +312,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.51,
       "surface_tension": 33.83,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "aceticacid": {
       "name": "aceticacid",
@@ -323,8 +323,8 @@
       "abraham_acidity": 0.61,
       "abraham_basicity": 0.44,
       "surface_tension": 39.01,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "acetone": {
       "name": "acetone",
@@ -334,8 +334,8 @@
       "abraham_acidity": 0.04,
       "abraham_basicity": 0.49,
       "surface_tension": 33.77,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "acetonitrile": {
       "name": "acetonitrile",
@@ -345,8 +345,8 @@
       "abraham_acidity": 0.07,
       "abraham_basicity": 0.32,
       "surface_tension": 41.25,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "acetophenone": {
       "name": "acetophenone",
@@ -356,8 +356,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.48,
       "surface_tension": 56.19,
-      "aromaticity": 0.444889,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.444889,
+      "halogenicity_squared": 0.0
     },
     "aniline": {
       "name": "aniline",
@@ -367,8 +367,8 @@
       "abraham_acidity": 0.26,
       "abraham_basicity": 0.41,
       "surface_tension": 60.62,
-      "aromaticity": 0.734449,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.734449,
+      "halogenicity_squared": 0.0
     },
     "anisole": {
       "name": "anisole",
@@ -378,8 +378,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.29,
       "surface_tension": 50.52,
-      "aromaticity": 0.5625,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.5625,
+      "halogenicity_squared": 0.0
     },
     "benzaldehyde": {
       "name": "benzaldehyde",
@@ -389,8 +389,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 0.0,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "benzene": {
       "name": "benzene",
@@ -400,8 +400,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.14,
       "surface_tension": 40.62,
-      "aromaticity": 1.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 1.0,
+      "halogenicity_squared": 0.0
     },
     "benzonitrile": {
       "name": "benzonitrile",
@@ -411,8 +411,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.33,
       "surface_tension": 55.83,
-      "aromaticity": 0.5625,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.5625,
+      "halogenicity_squared": 0.0
     },
     "benzylalcohol": {
       "name": "benzylalcohol",
@@ -422,8 +422,8 @@
       "abraham_acidity": 0.33,
       "abraham_basicity": 0.56,
       "surface_tension": 52.96,
-      "aromaticity": 0.5625,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.5625,
+      "halogenicity_squared": 0.0
     },
     "bromobenzene": {
       "name": "bromobenzene",
@@ -433,8 +433,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.09,
       "surface_tension": 50.72,
-      "aromaticity": 0.734449,
-      "halogenicity": 0.020449
+      "aromaticity_squared": 0.734449,
+      "halogenicity_squared": 0.020449
     },
     "bromoethane": {
       "name": "bromoethane",
@@ -444,8 +444,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.12,
       "surface_tension": 34.0,
-      "aromaticity": 0.0,
-      "halogenicity": 0.110889
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.110889
     },
     "bromoform": {
       "name": "bromoform",
@@ -455,8 +455,8 @@
       "abraham_acidity": 0.15,
       "abraham_basicity": 0.06,
       "surface_tension": 64.58,
-      "aromaticity": 0.0,
-      "halogenicity": 0.5625
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.5625
     },
     "bromooctane": {
       "name": "bromooctane",
@@ -466,8 +466,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.12,
       "surface_tension": 41.28,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0121
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0121
     },
     "butanol": {
       "name": "butanol",
@@ -477,8 +477,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 35.88,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "butanone": {
       "name": "butanone",
@@ -488,8 +488,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.51,
       "surface_tension": 34.5,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "butylacetate": {
       "name": "butylacetate",
@@ -499,8 +499,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.45,
       "surface_tension": 35.81,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "butylbenzene": {
       "name": "butylbenzene",
@@ -510,8 +510,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.15,
       "surface_tension": 41.33,
-      "aromaticity": 0.36,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.36,
+      "halogenicity_squared": 0.0
     },
     "carbondisulfide": {
       "name": "carbondisulfide",
@@ -521,8 +521,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.07,
       "surface_tension": 45.45,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "carbontet": {
       "name": "carbontet",
@@ -532,8 +532,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 38.04,
-      "aromaticity": 0.0,
-      "halogenicity": 0.64
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.64
     },
     "chlorobenzene": {
       "name": "chlorobenzene",
@@ -543,8 +543,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.07,
       "surface_tension": 47.48,
-      "aromaticity": 0.734449,
-      "halogenicity": 0.020449
+      "aromaticity_squared": 0.734449,
+      "halogenicity_squared": 0.020449
     },
     "chloroform": {
       "name": "chloroform",
@@ -554,8 +554,8 @@
       "abraham_acidity": 0.15,
       "abraham_basicity": 0.02,
       "surface_tension": 38.39,
-      "aromaticity": 0.0,
-      "halogenicity": 0.5625
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.5625
     },
     "chlorohexane": {
       "name": "chlorohexane",
@@ -565,8 +565,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.1,
       "surface_tension": 37.03,
-      "aromaticity": 0.0,
-      "halogenicity": 0.020449
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.020449
     },
     "cyclohexane": {
       "name": "cyclohexane",
@@ -576,8 +576,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 35.48,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "cyclohexanone": {
       "name": "cyclohexanone",
@@ -587,8 +587,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.56,
       "surface_tension": 49.76,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "decalin": {
       "name": "decalin",
@@ -598,8 +598,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 43.82,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "decane": {
       "name": "decane",
@@ -609,8 +609,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 33.64,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "decanol": {
       "name": "decanol",
@@ -620,8 +620,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 41.04,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "dibromoethane": {
       "name": "dibromoethane",
@@ -631,8 +631,8 @@
       "abraham_acidity": 0.1,
       "abraham_basicity": 0.17,
       "surface_tension": 56.93,
-      "aromaticity": 0.0,
-      "halogenicity": 0.25
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.25
     },
     "dibutylether": {
       "name": "dibutylether",
@@ -642,8 +642,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.45,
       "surface_tension": 35.98,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "dichloroethane": {
       "name": "dichloroethane",
@@ -653,8 +653,8 @@
       "abraham_acidity": 0.1,
       "abraham_basicity": 0.11,
       "surface_tension": 45.86,
-      "aromaticity": 0.0,
-      "halogenicity": 0.25
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.25
     },
     "diethylether": {
       "name": "diethylether",
@@ -664,8 +664,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.41,
       "surface_tension": 23.96,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "diisopropylether": {
       "name": "diisopropylether",
@@ -675,8 +675,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.41,
       "surface_tension": 24.86,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "dimethylacetamide": {
       "name": "dimethylacetamide",
@@ -686,8 +686,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.78,
       "surface_tension": 47.62,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "dimethylformamide": {
       "name": "dimethylformamide",
@@ -697,8 +697,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.74,
       "surface_tension": 49.56,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "dimethylpyridine": {
       "name": "dimethylpyridine",
@@ -708,8 +708,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.63,
       "surface_tension": 44.64,
-      "aromaticity": 0.390625,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.390625,
+      "halogenicity_squared": 0.0
     },
     "dimethylsulfoxide": {
       "name": "dimethylsulfoxide",
@@ -719,8 +719,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.88,
       "surface_tension": 61.78,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "dioxane": {
       "name": "dioxane",
@@ -730,8 +730,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 0.0,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "dodecane": {
       "name": "dodecane",
@@ -741,8 +741,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 35.85,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "ethanol": {
       "name": "ethanol",
@@ -752,8 +752,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 31.62,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "ethoxybenzene": {
       "name": "ethoxybenzene",
@@ -763,8 +763,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.32,
       "surface_tension": 46.65,
-      "aromaticity": 0.444889,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.444889,
+      "halogenicity_squared": 0.0
     },
     "ethylacetate": {
       "name": "ethylacetate",
@@ -774,8 +774,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.45,
       "surface_tension": 33.67,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "ethylbenzene": {
       "name": "ethylbenzene",
@@ -785,8 +785,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.15,
       "surface_tension": 41.38,
-      "aromaticity": 0.5625,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.5625,
+      "halogenicity_squared": 0.0
     },
     "fluorobenzene": {
       "name": "fluorobenzene",
@@ -796,8 +796,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.1,
       "surface_tension": 38.37,
-      "aromaticity": 0.734449,
-      "halogenicity": 0.020449
+      "aromaticity_squared": 0.734449,
+      "halogenicity_squared": 0.020449
     },
     "fluoroctane": {
       "name": "fluoroctane",
@@ -807,8 +807,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.1,
       "surface_tension": 33.92,
-      "aromaticity": 0.0,
-      "halogenicity": 0.012321
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.012321
     },
     "furane": {
       "name": "furane",
@@ -818,8 +818,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 0.0,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "heptane": {
       "name": "heptane",
@@ -829,8 +829,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 28.28,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "heptanol": {
       "name": "heptanol",
@@ -840,8 +840,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 38.5,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "hexadecane": {
       "name": "hexadecane",
@@ -851,8 +851,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 38.93,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "hexadecyliodide": {
       "name": "hexadecyliodide",
@@ -862,8 +862,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.15,
       "surface_tension": 46.48,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "hexane": {
       "name": "hexane",
@@ -873,8 +873,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 25.7495,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "hexanol": {
       "name": "hexanol",
@@ -884,8 +884,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 37.15,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "iodobenzene": {
       "name": "iodobenzene",
@@ -895,8 +895,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.12,
       "surface_tension": 55.72,
-      "aromaticity": 0.734449,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.734449,
+      "halogenicity_squared": 0.0
     },
     "isobutanol": {
       "name": "isobutanol",
@@ -906,8 +906,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 32.38,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "isooctane": {
       "name": "isooctane",
@@ -917,8 +917,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 26.38,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "isopropanol": {
       "name": "isopropanol",
@@ -928,8 +928,8 @@
       "abraham_acidity": 0.33,
       "abraham_basicity": 0.56,
       "surface_tension": 30.13,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "isopropylbenzene": {
       "name": "isopropylbenzene",
@@ -939,8 +939,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.16,
       "surface_tension": 39.85,
-      "aromaticity": 0.444889,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.444889,
+      "halogenicity_squared": 0.0
     },
     "mcresol": {
       "name": "mcresol",
@@ -950,8 +950,8 @@
       "abraham_acidity": 0.57,
       "abraham_basicity": 0.34,
       "surface_tension": 51.37,
-      "aromaticity": 0.5625,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.5625,
+      "halogenicity_squared": 0.0
     },
     "mesitylene": {
       "name": "mesitylene",
@@ -961,8 +961,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.19,
       "surface_tension": 39.65,
-      "aromaticity": 0.444889,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.444889,
+      "halogenicity_squared": 0.0
     },
     "methanol": {
       "name": "methanol",
@@ -972,8 +972,8 @@
       "abraham_acidity": 0.43,
       "abraham_basicity": 0.47,
       "surface_tension": 31.77,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "methoxyethanol": {
       "name": "methoxyethanol",
@@ -983,8 +983,8 @@
       "abraham_acidity": 0.3,
       "abraham_basicity": 0.84,
       "surface_tension": 44.39,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "methylenechloride": {
       "name": "methylenechloride",
@@ -994,8 +994,8 @@
       "abraham_acidity": 0.1,
       "abraham_basicity": 0.05,
       "surface_tension": 39.15,
-      "aromaticity": 0.0,
-      "halogenicity": 0.444889
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.444889
     },
     "methylformamide": {
       "name": "methylformamide",
@@ -1005,8 +1005,8 @@
       "abraham_acidity": 0.4,
       "abraham_basicity": 0.55,
       "surface_tension": 55.4372,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "nitrobenzene": {
       "name": "nitrobenzene",
@@ -1016,8 +1016,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.28,
       "surface_tension": 57.54,
-      "aromaticity": 0.444889,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.444889,
+      "halogenicity_squared": 0.0
     },
     "nitroethane": {
       "name": "nitroethane",
@@ -1027,8 +1027,8 @@
       "abraham_acidity": 0.02,
       "abraham_basicity": 0.33,
       "surface_tension": 46.25,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "nitromethane": {
       "name": "nitromethane",
@@ -1038,8 +1038,8 @@
       "abraham_acidity": 0.06,
       "abraham_basicity": 0.31,
       "surface_tension": 52.58,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "nonane": {
       "name": "nonane",
@@ -1049,8 +1049,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 32.21,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "nonanol": {
       "name": "nonanol",
@@ -1060,8 +1060,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 40.14,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "octane": {
       "name": "octane",
@@ -1071,8 +1071,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 30.4273,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "octanol": {
       "name": "octanol",
@@ -1082,8 +1082,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 39.01,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "odichlorobenzene": {
       "name": "odichlorobenzene",
@@ -1093,8 +1093,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.04,
       "surface_tension": 52.72,
-      "aromaticity": 0.5625,
-      "halogenicity": 0.0625
+      "aromaticity_squared": 0.5625,
+      "halogenicity_squared": 0.0625
     },
     "onitrotoluene": {
       "name": "onitrotoluene",
@@ -1104,8 +1104,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.27,
       "surface_tension": 59.12,
-      "aromaticity": 0.36,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.36,
+      "halogenicity_squared": 0.0
     },
     "pentadecane": {
       "name": "pentadecane",
@@ -1115,8 +1115,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 38.34,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "pentane": {
       "name": "pentane",
@@ -1126,8 +1126,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 22.3,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "pentanol": {
       "name": "pentanol",
@@ -1137,8 +1137,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 36.5,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "perfluorobenzene": {
       "name": "perfluorobenzene",
@@ -1148,8 +1148,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 31.74,
-      "aromaticity": 0.25,
-      "halogenicity": 0.25
+      "aromaticity_squared": 0.25,
+      "halogenicity_squared": 0.25
     },
     "phenol": {
       "name": "phenol",
@@ -1159,8 +1159,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 0.0,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "phenylether": {
       "name": "phenylether",
@@ -1170,8 +1170,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.2,
       "surface_tension": 38.5,
-      "aromaticity": 0.851929,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.851929,
+      "halogenicity_squared": 0.0
     },
     "propanol": {
       "name": "propanol",
@@ -1181,8 +1181,8 @@
       "abraham_acidity": 0.37,
       "abraham_basicity": 0.48,
       "surface_tension": 33.57,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "pyridine": {
       "name": "pyridine",
@@ -1192,8 +1192,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.52,
       "surface_tension": 52.62,
-      "aromaticity": 0.693889,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.693889,
+      "halogenicity_squared": 0.0
     },
     "secbutanol": {
       "name": "secbutanol",
@@ -1203,8 +1203,8 @@
       "abraham_acidity": 0.33,
       "abraham_basicity": 0.56,
       "surface_tension": 32.44,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "secbutylbenzene": {
       "name": "secbutylbenzene",
@@ -1214,8 +1214,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.16,
       "surface_tension": 40.35,
-      "aromaticity": 0.36,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.36,
+      "halogenicity_squared": 0.0
     },
     "tbutylbenzene": {
       "name": "tbutylbenzene",
@@ -1225,8 +1225,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.16,
       "surface_tension": 39.78,
-      "aromaticity": 0.36,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.36,
+      "halogenicity_squared": 0.0
     },
     "tetrachloroethene": {
       "name": "tetrachloroethene",
@@ -1236,8 +1236,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 45.19,
-      "aromaticity": 0.0,
-      "halogenicity": 0.444889
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.444889
     },
     "tetrahydrofuran": {
       "name": "tetrahydrofuran",
@@ -1247,8 +1247,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.48,
       "surface_tension": 39.44,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "tetrahydrothiophenedioxide": {
       "name": "tetrahydrothiophenedioxide",
@@ -1258,8 +1258,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.88,
       "surface_tension": 87.49,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "tetralin": {
       "name": "tetralin",
@@ -1269,8 +1269,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.19,
       "surface_tension": 47.74,
-      "aromaticity": 0.36,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.36,
+      "halogenicity_squared": 0.0
     },
     "toluene": {
       "name": "toluene",
@@ -1280,8 +1280,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.14,
       "surface_tension": 40.2,
-      "aromaticity": 0.734449,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.734449,
+      "halogenicity_squared": 0.0
     },
     "tributylphosphate": {
       "name": "tributylphosphate",
@@ -1291,8 +1291,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 1.21,
       "surface_tension": 27.55,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "triethylamine": {
       "name": "triethylamine",
@@ -1302,8 +1302,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.79,
       "surface_tension": 29.1,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "trimethylbenzene": {
       "name": "trimethylbenzene",
@@ -1313,8 +1313,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.19,
       "surface_tension": 42.03,
-      "aromaticity": 0.444889,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.444889,
+      "halogenicity_squared": 0.0
     },
     "undecane": {
       "name": "undecane",
@@ -1324,8 +1324,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 34.85,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "water": {
       "name": "water",
@@ -1335,8 +1335,8 @@
       "abraham_acidity": 0.82,
       "abraham_basicity": 0.35,
       "surface_tension": 103.62,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "woctanol": {
       "name": "woctanol",
@@ -1346,8 +1346,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.0,
       "surface_tension": 0.0,
-      "aromaticity": 0.0,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.0,
+      "halogenicity_squared": 0.0
     },
     "xylene": {
       "name": "xylene",
@@ -1357,8 +1357,8 @@
       "abraham_acidity": 0.0,
       "abraham_basicity": 0.16,
       "surface_tension": 41.38,
-      "aromaticity": 0.5625,
-      "halogenicity": 0.0
+      "aromaticity_squared": 0.5625,
+      "halogenicity_squared": 0.0
     }
   },
   "aliases": {
@@ -1373,8 +1373,6 @@
     "furan": "furane",
     "h2o": "water",
     "mecn": "acetonitrile",
-    "n-hexan": "hexane",
-    "n-hexane": "hexane",
     "nhexan": "hexane",
     "nhexane": "hexane",
     "thf": "tetrahydrofuran"
