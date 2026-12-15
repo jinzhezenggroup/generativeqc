@@ -18,6 +18,7 @@ from .basis_binding import BasisBinding
 from .dispersion import ChgSpec, D3Spec, D4Spec, DispersionCorrectionPrimitive
 from .gcp import GCPSpec, GeometricCounterpoisePrimitive
 from .nonlocal_correlation import NonlocalCorrelationPrimitive, NonlocalCorrelationSpec
+from .pt2 import PT2CorrelationPrimitive, PT2CorrelationSpec
 from .spec import (
     ExactExchangePrimitive,
     MethodIR,
@@ -61,6 +62,15 @@ def _encode_primitive(node: MethodPrimitive) -> tuple[Any, ...]:
         return ("d3" if isinstance(spec, D3Spec) else "d4", asdict(spec))
     if isinstance(node, GeometricCounterpoisePrimitive):
         return ("gcp", asdict(node.specification))
+    if isinstance(node, PT2CorrelationPrimitive):
+        spec = node.specification
+        return (
+            "pt2",
+            spec.version,
+            str(spec.opposite_spin),
+            str(spec.same_spin),
+            spec.frozen_core,
+        )
     raise TypeError(f"unsupported native KS graph primitive {type(node).__name__}")
 
 
@@ -132,6 +142,17 @@ def _decode_primitive(record: Any, spin: str) -> MethodPrimitive:
             return DispersionCorrectionPrimitive(_construct_record(ChgSpec, spec))
         case ["gcp", spec]:
             return GeometricCounterpoisePrimitive(_construct_record(GCPSpec, spec))
+        case ["pt2", str(version), opposite_spin, same_spin, bool(frozen_core)] if (
+            type(frozen_core) is bool
+        ):
+            return PT2CorrelationPrimitive(
+                PT2CorrelationSpec(
+                    _fraction(opposite_spin),
+                    _fraction(same_spin),
+                    frozen_core=frozen_core,
+                    version=version,
+                )
+            )
     raise ValueError("invalid native KS graph primitive")
 
 

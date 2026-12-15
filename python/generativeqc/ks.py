@@ -530,6 +530,8 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
     remains authoritative for correction admission and native composition.
     Additional post-SCF operators remain in the graph and retain their gates.
     """
+    from generativeqc_compiler.method.pt2 import PT2CorrelationPrimitive
+
     if not isinstance(method_ir, MethodIR):
         return None
     corrections = tuple(
@@ -537,7 +539,16 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
         for primitive in method_ir.primitives
         if isinstance(primitive, DispersionCorrectionPrimitive)
     )
-    if len(corrections) != 1 or not isinstance(
+    pt2_terms = tuple(
+        primitive
+        for primitive in method_ir.primitives
+        if isinstance(primitive, PT2CorrelationPrimitive)
+    )
+    if not corrections and not pt2_terms:
+        return None
+    if len(corrections) > 1 or len(pt2_terms) > 1:
+        return None
+    if corrections and not isinstance(
         corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     ):
         return None
@@ -547,7 +558,9 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
         primitives=tuple(
             primitive
             for primitive in method_ir.primitives
-            if not isinstance(primitive, DispersionCorrectionPrimitive)
+            if not isinstance(
+                primitive, (DispersionCorrectionPrimitive, PT2CorrelationPrimitive)
+            )
         ),
     )
 

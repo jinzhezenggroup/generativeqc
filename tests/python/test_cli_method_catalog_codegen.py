@@ -78,6 +78,7 @@ class NativeMethodirProjectionTests(unittest.TestCase):
                 "nonlocal_correlation",
                 "dispersion_correction",
                 "geometric_counterpoise",
+                "pt2_correlation",
             },
         )
 
@@ -212,9 +213,19 @@ class NativeMethodirProjectionTests(unittest.TestCase):
         for suffix in ("rks", "uks"):
             revised = table[f"r2scan+rvv10-{suffix}"]
             self.assertTrue(revised.cuda)
-            self.assertFalse(revised.cpu)
+            self.assertTrue(revised.cpu)
             self.assertEqual(revised.exchange, ())
             self.assertEqual(revised.nonlocal_correlation, (2, 11.95, 0.0093, 1.0))
+        for suffix in ("rks", "uks"):
+            b2plyp = table[f"b2plyp-{suffix}"]
+            self.assertTrue(b2plyp.cpu)
+            self.assertFalse(b2plyp.cuda)
+            self.assertEqual(b2plyp.pt2_correlation, (0.27, 0.27, False))
+            dsd = table[f"dsdpbep86-d3(bj)-{suffix}"]
+            self.assertTrue(dsd.cpu)
+            self.assertFalse(dsd.cuda)
+            self.assertEqual(dsd.pt2_correlation, (0.52, 0.22, False))
+            self.assertEqual(dsd.dispersion[0], 1)
         for name in ("pbe-d3(bj)-rks", "pbe0-d3(0)-uks", "b3lyp-d4(bj-eeq-atm)-rks"):
             self.assertTrue(table[name].cpu)
             self.assertNotEqual(table[name].dispersion[0], 0)

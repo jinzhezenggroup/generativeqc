@@ -107,6 +107,13 @@ assert.equal(isPureDftMethod(grouped.get("b3lyp")), false);
 assert.equal(isPureDftMethod(grouped.get("wb97x-v")), false);
 assert.equal(isPureDftMethod("m06-2x"), false);
 assert.equal(isPureDftMethod("pbe0"), false);
+assert.equal(isPureDftMethod("b2plyp"), false);
+assert.equal(isPureDftMethod("b2gpplyp"), false);
+assert.equal(isPureDftMethod("dsdblyp"), false);
+assert.equal(isPureDftMethod("dsdpbep86"), false);
+assert.equal(isPureDftMethod("pbe0-dh"), false);
+assert.equal(isPureDftMethod("r2scan0-dh"), false);
+assert.equal(isPureDftMethod("r2scan+rvv10"), true);
 assert.equal(isPureDftMethod(grouped.get("hf")), false);
 
 // Minimal bases stay on Direct; non-minimal bases default to RI/DF for SCF methods.
@@ -122,6 +129,13 @@ assert.equal(shouldDefaultScfDf(grouped.get("gfn2-xtb"), chooseMethod(grouped.ge
 assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp"), "def2-universal-jfit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("r2scan"), "def2-tzvp"), "def2-universal-jfit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("b3lyp"), "6-31g-dp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis("b2plyp", "def2-svp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis("b2gpplyp", "def2-svp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis("dsdblyp", "def2-svp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis("dsdpbep86", "def2-svp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis("pbe0-dh", "def2-svp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis("r2scan0-dh", "def2-svp"), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis("r2scan+rvv10", "def2-svp"), "def2-universal-jfit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("hf"), "cc-pvdz"), "def2-universal-jkfit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp", {maxAtomicNumber: 26}), "def2-svp-rifit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-tzvp", {maxAtomicNumber: 26}), "def2-tzvp-rifit");

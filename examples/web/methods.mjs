@@ -99,7 +99,7 @@ const wavefunctionMethodIds = new Set([
   "ccsd(t)", "rccsd(t)", "uccsd(t)", "df-ccsd(t)", "df-rccsd(t)",
   "gfn1-xtb", "gfn2-xtb",
 ]);
-const hybridDftPattern = /^(?:hyb_|b3|b1|b97-[123k]|bhandh|cam-|lc-|wb97|hse|pbe0|pbeh|scan0|r2scan0|r2scan50|tpss0|tpssh|o3lyp|x3lyp|pw6b95|mpw1|mpwb1|sogga11-x|b2plyp|dsd-|revdsd|xyg)/i;
+const hybridDftPattern = /^(?:hyb_|b3|b1|b97-[123k]|bhandh|cam-|lc-|wb97|hse|pbe0|pbeh|scan0|r2scan0|r2scan50|tpss0|tpssh|o3lyp|x3lyp|pw6b95|mpw1|mpwb1|sogga11-x|b2plyp|b2gpplyp|b2gp-plyp|dsd|revdsd|xyg)/i;
 const minnesotaHybridPattern = /^(?:m05|m06|m08|m11|mn12|mn15)(?!-?l(?:\b|[-_]))/i;
 
 /** Whether a DFT method is a pure semilocal functional (Coulomb-only J-fitting)

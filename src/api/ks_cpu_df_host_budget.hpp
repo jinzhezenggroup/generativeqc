@@ -104,6 +104,7 @@ class CpuKsHostAdmission {
       throw methods::MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                                  "invalid CPU Direct Hessian host admission controls");
     if (backend != GENERATIVEQC_BACKEND_CPU_REFERENCE || named.program->dispersion.kind == 3 ||
+        named.program->pt2.active() ||
         !generativeqc_ks_hessian_cpu_method_v1(named.program->identity.data()))
       throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                  "host admission requires a linked ordinary Direct CPU Hessian");

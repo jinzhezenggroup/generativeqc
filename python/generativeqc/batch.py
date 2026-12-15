@@ -1359,10 +1359,16 @@ class PreparedBatch:
             calculator._dispersion_method_ir is not None
             or (dispersion_request is not None and calculator._device_name == "cpu")
         ):
-            from ._named_ks import NativeKsDispersion
+            from generativeqc_compiler.method import DispersionCorrectionPrimitive
 
-            self._native_dispersion = NativeKsDispersion(self, native_graph)
-            self._intrinsic_dispersion_energy = True
+            if native_graph is not None and any(
+                isinstance(node, DispersionCorrectionPrimitive)
+                for node in native_graph.primitives
+            ):
+                from ._named_ks import NativeKsDispersion
+
+                self._native_dispersion = NativeKsDispersion(self, native_graph)
+                self._intrinsic_dispersion_energy = True
         elif (
             native_name is not None
             and self._intrinsic_dispersion_energy
@@ -1400,6 +1406,8 @@ class PreparedBatch:
                 for node in graph.primitives
                 if isinstance(node, DispersionCorrectionPrimitive)
             )
+            if not correction_nodes:
+                return
             gcp_nodes = tuple(
                 node
                 for node in graph.primitives

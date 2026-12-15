@@ -28,6 +28,18 @@ struct Dispersion {
   std::uint32_t composite_profile{};
 };
 
+/** Compiler-owned post-SCF spin-component-scaled PT2 correlation primitive for
+ * double-hybrid DFT: E_PT2 = opposite_spin * E_OS + same_spin * E_SS. */
+struct Pt2Correlation {
+  double opposite_spin{};
+  double same_spin{};
+  bool frozen_core{};
+
+  [[nodiscard]] constexpr bool active() const noexcept {
+    return opposite_spin != 0.0 || same_spin != 0.0;
+  }
+};
+
 /** Build-time compiler output, owned once by the native library. These flags
  * describe catalog representability, never per-system scientific admission. */
 struct Method {
@@ -40,6 +52,7 @@ struct Method {
   double range_omega{};
   NonlocalCorrelation nonlocal{};
   Dispersion dispersion{};
+  Pt2Correlation pt2{};
   const generativeqc_basis_template_descriptor_v1* bound_basis{};
   std::string_view basis_name, basis_identity;
   /** Registry presentation may differ from preparation; zero leaves discovery explicit. */
