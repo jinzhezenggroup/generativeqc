@@ -266,6 +266,9 @@ def test_wheels_preserve_scoped_pr_and_periodic_qualification() -> None:
         ".github/actions/restore-wheel-ccache/**",
         "tools/ci_cpu_ccache_snapshot.py",
         "tools/ci_select_wheel_matrix.py",
+        "tools/publish_github_release.py",
+        "tools/verify_wheel_payload.py",
+        "tools/wheel_metadata.py",
         "python/ci/repair-wheel.sh",
         "src/runtime/nvidia_host_api/**",
         "tools/generate_cuda_implib.py",
@@ -283,6 +286,7 @@ def test_wheels_refresh_default_branch_cache_on_every_master_push() -> None:
     # packaging change must refresh master wheels; only non-packaged prose,
     # notes, and Python-test-only paths may appear in `paths-ignore:`.
     assert "branches: [master]" in push
+    assert "tags: ['v[0-9]*']" in push
     assert "\n    paths:" not in push
     ignored = set(re.findall(r'^\s*-\s*"([^"]+)"', push, flags=re.MULTILINE))
     assert ignored <= {"docs/**", "**.md", ".agents/**", "tests/python/**"}

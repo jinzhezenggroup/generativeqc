@@ -310,15 +310,7 @@ jobs:
           # mandatory CTest oracle needs the declared CPU Python dependencies,
           # not a wheel rebuild, reference extras or NVIDIA runtime providers.
           mapfile -t requirements < <(
-            .venv/bin/python - <<'PY_INNER'
-          import tomllib
-
-          with open("pyproject.toml", "rb") as handle:
-              config = tomllib.load(handle)
-          for requirement in config["project"]["dependencies"]:
-              if not requirement.lstrip().startswith("nvidia-"):
-                  print(requirement)
-          PY_INNER
+            .venv/bin/python tools/wheel_metadata.py --cpu --print-dependencies
           )
           uv pip install --python .venv/bin/python "${requirements[@]}"
           PYTHONPATH="$PWD/python" .venv/bin/python -c "import generativeqc"
@@ -1511,14 +1503,11 @@ jobs:
           mapfile -t ci_requirements < <(
             .venv/bin/python - <<'PY_INNER'
           import tomllib
+          from tools.wheel_metadata import resolve_wheel_metadata
 
           with open("pyproject.toml", "rb") as handle:
               config = tomllib.load(handle)
-          requirements = [
-              item
-              for item in config["project"]["dependencies"]
-              if not item.lstrip().startswith("nvidia-")
-          ]
+          requirements = list(resolve_wheel_metadata(cuda=False)["dependencies"])
           requirements += config["project"]["optional-dependencies"]["test"]
           requirements += config["project"]["optional-dependencies"]["reference-test"]
           requirements += config["build-system"]["requires"]
@@ -2613,43 +2602,25 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require version tag on master history
-        shell: bash
-        run: |
-          git fetch --no-tags origin master:refs/remotes/origin/master
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || {
-            echo "::error::Release tag must point to a commit on master"
-            exit 1
-          }
       - name: Download verified distribution artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: generativeqc-native-cli-cuda12.9-sm120-${{ github.sha }}
           path: dist
-      - name: Publish only if this tagged version has no Release
+      - name: Publish verified CLI assets to Draft GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          (cd dist && sha256sum --check SHA256SUMS)
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME already exists; leaving it and its assets unchanged."
-            exit 0
-          fi
-          # A tag may have moved during the build. --verify-tag checks only
-          # existence; require its current peeled commit to match these assets.
-          git fetch --no-tags origin "$GITHUB_REF"
-          current_tag_commit="$(git rev-parse 'FETCH_HEAD^{commit}')"
-          built_commit="$(git rev-parse "$GITHUB_SHA^{commit}")"
-          if [[ "$current_tag_commit" != "$built_commit" ]]; then
-            echo "::error::Release tag moved after this artifact was built"
-            exit 1
-          fi
-          gh release create "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes \
-            dist/*.tar.gz dist/SHA256SUMS
+          shopt -s nullglob
+          archives=(dist/*.tar.gz)
+          [[ "${#archives[@]}" -eq 1 ]]
+          python3 tools/publish_github_release.py \
+            --mode draft-release \
+            --checksum-file dist/SHA256SUMS \
+            --asset "${archives[0]}" \
+            --asset dist/SHA256SUMS
 
   pass:
     name: Pass CI checks
