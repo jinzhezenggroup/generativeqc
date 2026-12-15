@@ -51,9 +51,24 @@ struct AoGridComponent {
 struct ActivePrimitive {
   double alpha;
   double coeff;
+#if defined(__EMSCRIPTEN__)
   double r2_cut;
+#endif
 };
 
+template <std::size_t JetCount>
+void zero_shell_tile(double* output, std::size_t npoint, std::size_t count, std::size_t group_begin,
+                     std::size_t components, std::size_t tile_begin, std::size_t tile_end) {
+  for (std::size_t jet = 0; jet < JetCount; ++jet) {
+    double* jet_base = output + jet * npoint * count + group_begin;
+    for (std::size_t point = tile_begin; point < tile_end; ++point) {
+      double* dst = jet_base + point * count;
+      for (std::size_t c = 0; c < components; ++c) dst[c] = 0.0;
+    }
+  }
+}
+
+#if defined(__EMSCRIPTEN__)
 // Rigorous squared-distance cutoff beyond which a primitive's contribution to
 // any AO jet through `order` and angular momentum <= 3 is strictly < 1e-24.
 // For u = r^2 with alpha * u > 3, u^3 * exp(-alpha * u) is strictly decreasing,
@@ -88,18 +103,6 @@ inline void store_pair_checked(double* out0, double* out1, v128_t vec) {
 inline void store_scalar_checked(double* out, double value) {
   if (!std::isfinite(value)) throw std::runtime_error("nonfinite AO jet result");
   *out = value;
-}
-
-template <std::size_t JetCount>
-void zero_shell_tile(double* output, std::size_t npoint, std::size_t count, std::size_t group_begin,
-                     std::size_t components, std::size_t tile_begin, std::size_t tile_end) {
-  for (std::size_t jet = 0; jet < JetCount; ++jet) {
-    double* jet_base = output + jet * npoint * count + group_begin;
-    for (std::size_t point = tile_begin; point < tile_end; ++point) {
-      double* dst = jet_base + point * count;
-      for (std::size_t c = 0; c < components; ++c) dst[c] = 0.0;
-    }
-  }
 }
 
 template <std::size_t JetCount>
@@ -461,6 +464,22 @@ void evaluate_factored_shell_points(std::size_t npoint, std::size_t count, std::
     }
   }
 }
+#else
+// Bit-exact IEEE-754 underflow screening on native CPU:
+// Native CPU AO evaluation maintains exact bitwise parity with the frozen
+// per-primitive operation order (see test_cpu_ao_polynomial_specialization.py).
+// Skipping a primitive is bit-exact whenever alpha > 0 and its radial factor at
+// a strict lower bound on r^2 across the tile already flushes to exact zero.
+inline bool primitive_underflows_at_r2(double alpha, double coeff, double min_r2) {
+  if (!(alpha > 0.0)) return false;
+  if (coeff == 0.0) return true;
+  if (!(min_r2 > 0.0)) return false;
+  // Margin of 1e-12 protects against FMA-vs-non-FMA rounding differences on r^2
+  // and 1-ULP libm exp() variance near the subnormal underflow boundary.
+  const double safe_min_r2 = std::isfinite(min_r2) ? min_r2 * (1.0 - 1e-12) : min_r2;
+  return coeff * std::exp(-alpha * safe_min_r2) == 0.0;
+}
+#endif
 
 }  // namespace
 
@@ -539,9 +558,11 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
     std::size_t atom{};
     std::size_t prim_begin{};
     std::size_t prim_end{};
+#if defined(__EMSCRIPTEN__)
     double max_weight{};
     bool is_pure_s{};
     bool is_pure_p{};
+#endif
     std::array<std::array<bool, 4>, 3> needed{};
     std::array<AoGridComponent, maximum_components> expansions{};
   };
@@ -569,7 +590,9 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
       for (unsigned term = 0; term < expansion.term_count; ++term) {
         auto& decoded = expansion.terms[term];
         decoded.weight = record[7 + 4 * term];
+#if defined(__EMSCRIPTEN__)
         group.max_weight = std::max(group.max_weight, std::abs(decoded.weight));
+#endif
         for (unsigned axis = 0; axis < 3; ++axis) {
           decoded.angular[axis] = static_cast<unsigned>(record[4 + 4 * term + axis]);
           group.needed[axis][decoded.angular[axis]] = true;
@@ -579,6 +602,7 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
     group.atom = static_cast<std::size_t>(first_record[0]);
     group.prim_begin = static_cast<std::size_t>(first_record[1]);
     group.prim_end = group.prim_begin + static_cast<std::size_t>(first_record[2]);
+#if defined(__EMSCRIPTEN__)
     group.is_pure_s = group.components == 1 && group.expansions[0].term_count == 1 &&
                       group.expansions[0].terms[0].angular == std::array<unsigned, 3>{0, 0, 0};
     group.is_pure_p = group.components == 3 && group.expansions[0].term_count == 1 &&
@@ -586,6 +610,7 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
                       group.expansions[0].terms[0].angular == std::array<unsigned, 3>{1, 0, 0} &&
                       group.expansions[1].terms[0].angular == std::array<unsigned, 3>{0, 1, 0} &&
                       group.expansions[2].terms[0].angular == std::array<unsigned, 3>{0, 0, 1};
+#endif
     group_begin += group.components;
     groups.push_back(group);
   }
@@ -593,6 +618,7 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
   const auto evaluate_jets = [&]<std::size_t JetCount>() {
     constexpr unsigned Order = JetCount == 1 ? 0 : JetCount == 4 ? 1 : JetCount == 10 ? 2 : 3;
 
+#if defined(__EMSCRIPTEN__)
     // Precompute per-primitive cutoff radii once per call.
     std::vector<double> prim_r2_cuts(nprimitive, std::numeric_limits<double>::infinity());
     std::vector<double> group_max_r2_cut(groups.size(), -1.0);
@@ -607,6 +633,7 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
       }
       group_max_r2_cut[gi] = g_cut;
     }
+#endif
 
     const auto run_tile = [&](std::size_t tile_begin, std::size_t tile_end) {
       const std::size_t n_tile = tile_end - tile_begin;
@@ -629,10 +656,12 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
         if (pz > max_z) max_z = pz;
       }
 
+#if defined(__EMSCRIPTEN__)
       std::array<double, kAoTile> rx, ry, rz, r2;
       std::array<double, kAoTile> g0, g1, g2;
       std::array<std::uint8_t, kAoTile> live;
       std::array<std::size_t, kAoTile> active_idx;
+#endif
       std::vector<ActivePrimitive> active_prims;
       active_prims.reserve(16);
 
@@ -644,7 +673,12 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
         const double bdx = cx < min_x ? (min_x - cx) : (cx > max_x ? (cx - max_x) : 0.0);
         const double bdy = cy < min_y ? (min_y - cy) : (cy > max_y ? (cy - max_y) : 0.0);
         const double bdz = cz < min_z ? (min_z - cz) : (cz > max_z ? (cz - max_z) : 0.0);
-        const double bbox_min_r2 = bdx * bdx + bdy * bdy + bdz * bdz;
+        double bbox_min_r2 = 0.0;
+        bbox_min_r2 += bdx * bdx;
+        bbox_min_r2 += bdy * bdy;
+        bbox_min_r2 += bdz * bdz;
+
+#if defined(__EMSCRIPTEN__)
         if (!(bbox_min_r2 < group_max_r2_cut[gi])) {
           zero_shell_tile<JetCount>(output, npoint, count, group.group_begin, group.components,
                                     tile_begin, tile_end);
@@ -804,6 +838,71 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
               }
           }
         }
+#else
+        // Native CPU path: keep exact per-primitive IEEE-754 operation order while
+        // screening out primitives that provably flush to exact zero across the tile.
+        active_prims.clear();
+        for (std::size_t p = group.prim_begin; p < group.prim_end; ++p) {
+          const double alpha = primitives[2 * p];
+          const double coeff = primitives[2 * p + 1];
+          if (!primitive_underflows_at_r2(alpha, coeff, bbox_min_r2)) {
+            active_prims.push_back({alpha, coeff});
+          }
+        }
+        if (active_prims.empty()) {
+          zero_shell_tile<JetCount>(output, npoint, count, group.group_begin, group.components,
+                                    tile_begin, tile_end);
+          continue;
+        }
+        for (std::size_t point = tile_begin; point < tile_end; ++point) {
+          std::array<double, 3> r{};
+          double r2 = 0;
+          for (unsigned k = 0; k < 3; ++k) {
+            r[k] = points[3 * point + k] - packed[3 * group.atom + k];
+            r2 += r[k] * r[k];
+          }
+          std::array<std::array<double, JetCount>, maximum_components> values{};
+          std::array<std::array<std::array<double, Order + 1>, 4>, 3> powers;
+          bool have_point_powers = false;
+          for (const auto& prim : active_prims) {
+            const double alpha = prim.alpha;
+            const double radial = prim.coeff * std::exp(-alpha * r2);
+            if (radial == 0) continue;
+            if (!have_point_powers) {
+              for (unsigned axis = 0; axis < 3; ++axis)
+                for (unsigned angular = 0; angular <= 3; ++angular)
+                  if (group.needed[axis][angular])
+                    powers[axis][angular][0] = differentiated_power(angular, 0, 0.0, r[axis]);
+              have_point_powers = true;
+            }
+            for (unsigned axis = 0; axis < 3; ++axis)
+              for (unsigned angular = 0; angular <= 3; ++angular)
+                if (group.needed[axis][angular])
+                  for (unsigned derivative = 1; derivative <= Order; ++derivative)
+                    powers[axis][angular][derivative] =
+                        differentiated_power(angular, derivative, alpha, r[axis]);
+            for (std::size_t component = 0; component < group.components; ++component) {
+              const auto& expansion = group.expansions[component];
+              auto& jet_values = values[component];
+              for (unsigned term = 0; term < expansion.term_count; ++term) {
+                const auto& decoded = expansion.terms[term];
+                const double weighted_radial = radial * decoded.weight;
+                const auto& x_powers = powers[0][decoded.angular[0]];
+                const auto& y_powers = powers[1][decoded.angular[1]];
+                const auto& z_powers = powers[2][decoded.angular[2]];
+                generated_ao::accumulate_spatial_jets(weighted_radial, x_powers, y_powers, z_powers,
+                                                      jet_values);
+              }
+            }
+          }
+          for (std::size_t component = 0; component < group.components; ++component)
+            for (std::size_t jet = 0; jet < JetCount; ++jet) {
+              const double value = values[component][jet];
+              if (!std::isfinite(value)) throw std::runtime_error("nonfinite AO jet result");
+              output[(jet * npoint + point) * count + group.group_begin + component] = value;
+            }
+        }
+#endif
       }
     };
 
