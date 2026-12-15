@@ -170,6 +170,56 @@ try {
   });
   await page.goto(url.href);
   await page.waitForSelector('#engine[data-state="ready"]');
+  const assertToolbarIconsAndSizes = async label => {
+    const metrics = await page.evaluate(() => {
+      const readButtons = sel => [...document.querySelectorAll(sel)].map(el => {
+        const rect = el.getBoundingClientRect();
+        return {
+          id: el.id || el.dataset.editMode || el.dataset.viewAxis || el.textContent.trim(),
+          w: rect.width,
+          h: rect.height,
+          iconOnly: el.classList.contains("icon-btn"),
+        };
+      });
+      const icons = [...document.querySelectorAll(".view-actions svg.ico, .tool-group svg.ico, .editor-actions svg.ico")].map(svg => {
+        const rect = svg.getBoundingClientRect();
+        const style = getComputedStyle(svg);
+        return {
+          w: rect.width,
+          h: rect.height,
+          stroke: style.stroke,
+          fill: style.fill,
+          attrW: svg.getAttribute("width"),
+          attrStroke: svg.getAttribute("stroke"),
+        };
+      });
+      return {
+        viewActions: readButtons(".view-actions button"),
+        toolBtns: readButtons(".tool-btn"),
+        editorActions: readButtons(".editor-actions button"),
+        icons,
+      };
+    });
+    assert.ok(metrics.icons.length >= 20, `${label}: expected >=20 toolbar icons, got ${metrics.icons.length}`);
+    for (const icon of metrics.icons) {
+      assert.ok(icon.w >= 13 && icon.w <= 16 && icon.h >= 13 && icon.h <= 16, `${label}: bad icon box ${JSON.stringify(icon)}`);
+      assert.notEqual(icon.stroke, "none", `${label}: icon stroke must be visible`);
+      assert.equal(icon.fill, "none", `${label}: icon fill must stay none`);
+      assert.equal(icon.attrW, "15", `${label}: SVG must keep intrinsic width attribute for stale-CSS resilience`);
+      assert.equal(icon.attrStroke, "currentColor", `${label}: SVG must keep intrinsic stroke attribute`);
+    }
+    for (const [groupName, buttons] of [["viewActions", metrics.viewActions], ["toolBtns", metrics.toolBtns], ["editorActions", metrics.editorActions]]) {
+      const heights = buttons.map(b => b.h);
+      const spread = Math.max(...heights) - Math.min(...heights);
+      assert.ok(spread <= 0.5, `${label} ${groupName}: button heights must match (${JSON.stringify(buttons)})`);
+      for (const btn of buttons) {
+        if (btn.iconOnly) {
+          assert.ok(Math.abs(btn.w - btn.h) <= 0.5, `${label} ${groupName}: icon-only button must be square (${JSON.stringify(btn)})`);
+        }
+      }
+    }
+  };
+  await assertToolbarIconsAndSizes("desktop");
   const energy = () => page.locator("#metrics strong").first().textContent();
   const converged = async () => {
     await page.waitForFunction(() => {
@@ -557,6 +607,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#retry-basis").hidden && !document.querySelector("#run").disabled);
   await page.unroute("**/basis-data/6-31g-dp.json");
   await page.setViewportSize({width: 390, height: 844});
+  await assertToolbarIconsAndSizes("mobile");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(issues, []);
   console.log("Chromium browser test passed (CPU only)");
