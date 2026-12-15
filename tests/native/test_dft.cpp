@@ -348,6 +348,71 @@ void stationary_b3lyp_xc_nuclear_finite_difference() {
       }
   }
 }
+void check_ao_grid_screening_and_factorization() {
+  using generativeqc::dft::AoBasis;
+  using generativeqc::molecule::validate_and_normalize;
+  // Build a multi-tile grid (600 points > 512 parallel threshold) with near,
+  // intermediate, far-screened (60 Bohr), and overflow-tail (1e100) tiles.
+  constexpr std::size_t n_near = 300;
+  constexpr std::size_t n_far = 300;
+  constexpr std::size_t npoint = n_near + n_far;
+  std::vector<double> points(3 * npoint);
+  for (std::size_t i = 0; i < n_near; ++i) {
+    const double t = static_cast<double>(i) * 0.13;
+    points[3 * i] = 0.8 * std::sin(t);
+    points[3 * i + 1] = 0.7 * std::cos(1.7 * t);
+    points[3 * i + 2] = 0.9 * std::sin(0.6 * t) - 0.2;
+  }
+  for (std::size_t i = 0; i < n_far; ++i) {
+    points[3 * (n_near + i)] = 60.0 + 0.01 * static_cast<double>(i);
+    points[3 * (n_near + i) + 1] = -55.0;
+    points[3 * (n_near + i) + 2] = 50.0;
+  }
+  points[3 * (npoint - 1)] = 1.0e100;
+  points[3 * (npoint - 1) + 1] = -1.0e100;
+  points[3 * (npoint - 1) + 2] = 1.0e100;
+
+  for (auto representation : {GENERATIVEQC_BASIS_CARTESIAN, GENERATIVEQC_BASIS_SPHERICAL}) {
+    generativeqc::core::System system;
+    system.atoms = {{6, {0.1, -0.2, 0.3}}, {8, {-0.6, 0.5, -0.4}}};
+    system.basis_representation = representation;
+    for (std::uint32_t atom = 0; atom < 2; ++atom) {
+      system.shells.push_back({atom, 0, {{18.0, 0.3}, {2.4, 0.5}, {0.35, 0.4}}});
+      system.shells.push_back({atom, 1, {{5.2, 0.25}, {0.9, 0.65}, {0.22, 0.3}}});
+      system.shells.push_back({atom, 2, {{1.7, 0.45}, {0.42, 0.6}}});
+      system.shells.push_back({atom, 3, {{0.85, 0.7}, {0.28, 0.35}}});
+    }
+    std::string detail;
+    if (validate_and_normalize(system, detail) != GENERATIVEQC_STATUS_SUCCESS)
+      throw std::runtime_error(detail);
+    const AoBasis basis(system);
+    const std::size_t stride = npoint * basis.nao;
+    std::vector<double> o0(stride), o1(4 * stride), o2(10 * stride), o3(20 * stride);
+    basis.evaluate(points.data(), npoint, 0, 0, basis.nao, o0.data(), o0.size());
+    basis.evaluate(points.data(), npoint, 1, 0, basis.nao, o1.data(), o1.size());
+    basis.evaluate(points.data(), npoint, 2, 0, basis.nao, o2.data(), o2.size());
+    // Order 3 uses the independent generated_ao::axis_nonzero + accumulate_spatial_jets path.
+    basis.evaluate(points.data(), npoint, 3, 0, basis.nao, o3.data(), o3.size());
+    const auto check_match = [&](const std::vector<double>& actual, std::size_t jets,
+                                 const char* msg) {
+      for (std::size_t i = 0; i < jets * stride; ++i) {
+        const double diff = std::abs(actual[i] - o3[i]);
+        if (!std::isfinite(actual[i]) || diff > 1.0e-13 * (1.0 + std::abs(o3[i])))
+          throw std::runtime_error(std::string(msg) + ": error=" + std::to_string(diff));
+      }
+    };
+    check_match(o0, 1, "factored AO order 0 disagrees with order 3 oracle");
+    check_match(o1, 4, "factored AO order 1 disagrees with order 3 oracle");
+    check_match(o2, 10, "factored AO order 2 disagrees with order 3 oracle");
+    // Far-field tile (points >= 512, all at distance ~95 Bohr) must screen cleanly to 0.
+    for (std::size_t j = 0; j < 10; ++j)
+      for (std::size_t pt = 512; pt < npoint; ++pt)
+        for (std::size_t ao = 0; ao < basis.nao; ++ao)
+          require(o2[(j * npoint + pt) * basis.nao + ao] == 0.0,
+                  "far-field screened AO tile did not evaluate to exact zero");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1079,6 +1144,7 @@ int main() {
     }
     require(pbe_tail_rejected, "PBE tail-v1 accepted an out-of-domain density");
     check_ao_grid_low_order_jets();
+    check_ao_grid_screening_and_factorization();
     stationary_pbe_xc_nuclear_finite_difference();
     stationary_b3lyp_xc_nuclear_finite_difference();
     tiled_b3lyp_potential();

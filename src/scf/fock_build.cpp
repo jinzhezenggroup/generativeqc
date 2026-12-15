@@ -1,8 +1,10 @@
 #include "scf/fock_build.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <utility>
 
@@ -10,6 +12,7 @@
 #include "integrals/packed_spherical_eri.hpp"
 #include "integrals/s_integrals.hpp"
 #include "runtime/df_progress_trace.hpp"
+#include "runtime/web_threads.hpp"
 #include "tensor/cpu_compensated_sum.hpp"
 #include "tensor/cpu_linalg.hpp"
 
@@ -170,6 +173,34 @@ void dispatch_exact_contraction(const FockBuildSpec& spec, std::size_t basis, co
   }
 }
 
+/** Bound optional thread-local J/K scratch so parallel Fock contraction never
+ * balloons host/WASM linear memory on very large bases; falls back cleanly to 1T. */
+constexpr std::size_t kMaxThreadLocalJkBytes =
+#ifdef __EMSCRIPTEN__
+    32ULL << 20;
+#else
+    64ULL << 20;
+#endif
+
+struct LocalJkAccumulator {
+  std::vector<double> coulomb;
+  std::vector<double> exchange_alpha;
+  std::vector<double> exchange_beta;
+};
+
+[[nodiscard]] unsigned bounded_jk_worker_count(std::size_t work_items, std::size_t matrix_elements,
+                                               unsigned matrix_count) noexcept {
+  if (work_items <= 1U || matrix_count == 0U || matrix_elements == 0U) return 1U;
+  const std::size_t per_thread_bytes =
+      matrix_elements > std::numeric_limits<std::size_t>::max() / (matrix_count * sizeof(double))
+          ? std::numeric_limits<std::size_t>::max()
+          : matrix_elements * matrix_count * sizeof(double);
+  if (per_thread_bytes > kMaxThreadLocalJkBytes) return 1U;
+  const unsigned mem_cap = static_cast<unsigned>(
+      std::min<std::size_t>(64U, 1U + kMaxThreadLocalJkBytes / per_thread_bytes));
+  return runtime::web_threads::worker_count(work_items, mem_cap);
+}
+
 /** Visit each eightfold orbit once, in its stored pair-triangle order. Coulomb
  * uses its lower output triangle as scratch and mirrors it on return. Exchange
  * scatters every distinct ordered tuple, even for nonsymmetric spin densities.
@@ -180,54 +211,155 @@ void contract_packed_orbits(const integrals::PackedSphericalEri& eri,
                             std::span<const double> density, std::span<const double> beta,
                             DirectJkMatrices& result) {
   const auto basis = eri.basis();
+  const auto count = basis * basis;
   const auto values = eri.values();
-  std::size_t cursor{};
-  const auto total = [&](std::size_t index) {
-    if constexpr (Unrestricted) return density[index] + beta[index];
-    return density[index];
-  };
-  const auto charge = [&](std::size_t high, std::size_t low) {
-    const double first = total(high * basis + low);
-    return high == low ? first : first + total(low * basis + high);
-  };
-  const auto exchange = [&](std::size_t output, std::size_t input, double value) {
-    result.exchange_alpha[output] += density[input] * value;
-    if constexpr (Unrestricted) result.exchange_beta[output] += beta[input] * value;
-  };
-  const auto scatter = [&](std::size_t first_high, std::size_t first_low, std::size_t second_high,
-                           std::size_t second_low, double value) {
-    const auto high_row = first_high * basis;
-    const auto low_row = first_low * basis;
-    exchange(high_row + second_high, low_row + second_low, value);
-    if (second_high != second_low) exchange(high_row + second_low, low_row + second_high, value);
-    if (first_high != first_low) {
-      exchange(low_row + second_high, high_row + second_low, value);
-      if (second_high != second_low) exchange(low_row + second_low, high_row + second_high, value);
+  const std::size_t num_pairs = basis * (basis + 1) / 2;
+  // Precompute symmetrized pair charges D_tot[p,q] + (p != q ? D_tot[q,p] : 0)
+  // in compact lower-triangle pair order for single-load inner contraction.
+  std::vector<double> pair_charge;
+  if constexpr (Coulomb) {
+    pair_charge.resize(num_pairs);
+    std::size_t p = 0;
+    for (std::size_t high = 0; high < basis; ++high) {
+      for (std::size_t low = 0; low <= high; ++low, ++p) {
+        const auto fwd = high * basis + low;
+        double sum = density[fwd];
+        if constexpr (Unrestricted) sum += beta[fwd];
+        if (high != low) {
+          const auto rev = low * basis + high;
+          sum += density[rev];
+          if constexpr (Unrestricted) sum += beta[rev];
+        }
+        pair_charge[p] = sum;
+      }
     }
-  };
-  for (std::size_t left_high = 0; left_high < basis; ++left_high) {
-    for (std::size_t left_low = 0; left_low <= left_high; ++left_low) {
-      const auto left_index = left_high * basis + left_low;
-      const double left_charge = Coulomb ? charge(left_high, left_low) : 0.0;
-      double left_output = Coulomb ? result.coulomb[left_index] : 0.0;
-      for (std::size_t right_high = 0; right_high <= left_high; ++right_high) {
-        const auto stop = right_high == left_high ? left_low : right_high + 1;
-        for (std::size_t right_low = 0; right_low < stop; ++right_low) {
-          const double value = values[cursor++];
-          if constexpr (Coulomb) {
-            left_output += charge(right_high, right_low) * value;
-            result.coulomb[right_high * basis + right_low] += left_charge * value;
-          }
-          if constexpr (Exchange) {
-            scatter(left_high, left_low, right_high, right_low, value);
-            scatter(right_high, right_low, left_high, left_low, value);
-          }
+  }
+  const unsigned num_matrices = (Coulomb ? 1U : 0U) + (Exchange ? (Unrestricted ? 2U : 1U) : 0U);
+  unsigned nthreads = basis >= 12 ? bounded_jk_worker_count(num_pairs, count, num_matrices) : 1U;
+  std::vector<LocalJkAccumulator> tls;
+  if (nthreads > 1U) {
+    try {
+      tls.resize(nthreads - 1U);
+      for (auto& local : tls) {
+        if constexpr (Coulomb) local.coulomb.assign(count, 0.0);
+        if constexpr (Exchange) {
+          local.exchange_alpha.assign(count, 0.0);
+          if constexpr (Unrestricted) local.exchange_beta.assign(count, 0.0);
         }
       }
-      const double diagonal = values[cursor++];
-      if constexpr (Coulomb) result.coulomb[left_index] = left_output + left_charge * diagonal;
+    } catch (const std::bad_alloc&) {
+      tls.clear();
+      nthreads = 1U;
+    }
+  }
+  std::vector<std::pair<std::size_t, std::size_t>> pair_coords;
+  if (nthreads > 1U) {
+    pair_coords.reserve(num_pairs);
+    for (std::size_t high = 0; high < basis; ++high)
+      for (std::size_t low = 0; low <= high; ++low) pair_coords.emplace_back(high, low);
+  }
+  const double* d_ptr = density.data();
+  const double* b_ptr = Unrestricted ? beta.data() : nullptr;
+  const double* q_ptr = Coulomb ? pair_charge.data() : nullptr;
+  const auto run_worker = [&](unsigned tid, unsigned active) {
+    double* j_buf =
+        Coulomb ? (tid == 0U ? result.coulomb.data() : tls[tid - 1U].coulomb.data()) : nullptr;
+    double* ka_buf =
+        Exchange ? (tid == 0U ? result.exchange_alpha.data() : tls[tid - 1U].exchange_alpha.data())
+                 : nullptr;
+    double* kb_buf = (Exchange && Unrestricted) ? (tid == 0U ? result.exchange_beta.data()
+                                                             : tls[tid - 1U].exchange_beta.data())
+                                                : nullptr;
+    const auto exchange = [&](std::size_t output, std::size_t input, double value) {
+      ka_buf[output] += d_ptr[input] * value;
+      if constexpr (Unrestricted) kb_buf[output] += b_ptr[input] * value;
+    };
+    const auto scatter = [&](std::size_t first_high, std::size_t first_low, std::size_t second_high,
+                             std::size_t second_low, double value) {
+      const auto high_row = first_high * basis;
+      const auto low_row = first_low * basis;
+      exchange(high_row + second_high, low_row + second_low, value);
+      if (second_high != second_low) exchange(high_row + second_low, low_row + second_high, value);
+      if (first_high != first_low) {
+        exchange(low_row + second_high, high_row + second_low, value);
+        if (second_high != second_low)
+          exchange(low_row + second_low, high_row + second_high, value);
+      }
+    };
+    if (active == 1U) {
+      std::size_t cursor{};
+      std::size_t left_pair{};
+      for (std::size_t left_high = 0; left_high < basis; ++left_high) {
+        for (std::size_t left_low = 0; left_low <= left_high; ++left_low, ++left_pair) {
+          const auto left_index = left_high * basis + left_low;
+          const double left_charge = Coulomb ? q_ptr[left_pair] : 0.0;
+          double left_output = Coulomb ? j_buf[left_index] : 0.0;
+          std::size_t right_pair{};
+          for (std::size_t right_high = 0; right_high <= left_high; ++right_high) {
+            const auto stop = right_high == left_high ? left_low : right_high + 1;
+            for (std::size_t right_low = 0; right_low < stop; ++right_low, ++right_pair) {
+              const double value = values[cursor++];
+              if constexpr (Coulomb) {
+                left_output += q_ptr[right_pair] * value;
+                j_buf[right_high * basis + right_low] += left_charge * value;
+              }
+              if constexpr (Exchange) {
+                scatter(left_high, left_low, right_high, right_low, value);
+                scatter(right_high, right_low, left_high, left_low, value);
+              }
+            }
+          }
+          const double diagonal = values[cursor++];
+          if constexpr (Coulomb) j_buf[left_index] = left_output + left_charge * diagonal;
+          if constexpr (Exchange) scatter(left_high, left_low, left_high, left_low, diagonal);
+        }
+      }
+      return;
+    }
+    // Stride across left_pair in closed form: each left_pair owns contiguous
+    // packed slice [left_pair*(left_pair+1)/2, (left_pair+1)*(left_pair+2)/2).
+    for (std::size_t left_pair = tid; left_pair < num_pairs; left_pair += active) {
+      const auto [left_high, left_low] = pair_coords[left_pair];
+      std::size_t cursor = left_pair * (left_pair + 1) / 2;
+      const auto left_index = left_high * basis + left_low;
+      const double left_charge = Coulomb ? q_ptr[left_pair] : 0.0;
+      double left_output = Coulomb ? j_buf[left_index] : 0.0;
+      for (std::size_t right_pair = 0; right_pair < left_pair; ++right_pair) {
+        const auto [right_high, right_low] = pair_coords[right_pair];
+        const double value = values[cursor++];
+        if constexpr (Coulomb) {
+          left_output += q_ptr[right_pair] * value;
+          j_buf[right_high * basis + right_low] += left_charge * value;
+        }
+        if constexpr (Exchange) {
+          scatter(left_high, left_low, right_high, right_low, value);
+          scatter(right_high, right_low, left_high, left_low, value);
+        }
+      }
+      const double diagonal = values[cursor];
+      if constexpr (Coulomb) j_buf[left_index] = left_output + left_charge * diagonal;
       if constexpr (Exchange) scatter(left_high, left_low, left_high, left_low, diagonal);
     }
+  };
+  if (nthreads > 1U) {
+    runtime::web_threads::run_parallel(nthreads, run_worker);
+    // Deterministic reduction across tid = 1..nthreads-1.
+    for (unsigned t = 1U; t < nthreads; ++t) {
+      const auto& local = tls[t - 1U];
+      if constexpr (Coulomb) {
+        for (std::size_t idx = 0; idx < count; ++idx) result.coulomb[idx] += local.coulomb[idx];
+      }
+      if constexpr (Exchange) {
+        for (std::size_t idx = 0; idx < count; ++idx)
+          result.exchange_alpha[idx] += local.exchange_alpha[idx];
+        if constexpr (Unrestricted) {
+          for (std::size_t idx = 0; idx < count; ++idx)
+            result.exchange_beta[idx] += local.exchange_beta[idx];
+        }
+      }
+    }
+  } else {
+    run_worker(0U, 1U);
   }
   if constexpr (Coulomb) {
     for (std::size_t row = 0; row < basis; ++row)
@@ -598,41 +730,113 @@ DirectJkMatrices build_shell_direct_jk(const ResolvedFockBuild& strategy,
     result.exchange_alpha.resize(count);
     if (!beta.empty()) result.exchange_beta.resize(count);
   }
-  // Unlike ordered packed AO pairs, shell-stream bra/ket order is sorted by
-  // the size of the bound. Only equality, not ordering, controls multiplicity.
-  const auto charge = [&](std::size_t first, std::size_t second) {
-    const auto forward = first * basis + second, reverse = second * basis + first;
-    auto total = density[forward] + (beta.empty() ? 0.0 : beta[forward]);
-    if (first != second) total += density[reverse] + (beta.empty() ? 0.0 : beta[reverse]);
-    return total;
-  };
-  const auto exchange = [&](std::size_t output, std::size_t input, double value) {
-    result.exchange_alpha[output] += density[input] * value;
-    if (!beta.empty()) result.exchange_beta[output] += beta[input] * value;
-  };
-  const auto scatter = [&](std::size_t first, std::size_t second, std::size_t third,
-                           std::size_t fourth, double value) {
-    exchange(first * basis + third, second * basis + fourth, value);
-    if (third != fourth) exchange(first * basis + fourth, second * basis + third, value);
-    if (first != second) {
-      exchange(second * basis + third, first * basis + fourth, value);
-      if (third != fourth) exchange(second * basis + fourth, first * basis + third, value);
+  const bool has_coulomb = spec.coulomb.present;
+  const bool has_exchange = spec.exchange.present;
+  const bool has_beta = !beta.empty();
+  // Precompute symmetrized pair charges D_tot[p,q] + (p != q ? D_tot[q,p] : 0)
+  // once so each quartet contraction performs a single contiguous load.
+  std::vector<double> d_charge;
+  if (has_coulomb) {
+    d_charge.resize(count);
+    for (std::size_t i = 0; i < basis; ++i) {
+      for (std::size_t j = 0; j < basis; ++j) {
+        const auto fwd = i * basis + j;
+        double sum = density[fwd] + (has_beta ? beta[fwd] : 0.0);
+        if (i != j) {
+          const auto rev = j * basis + i;
+          sum += density[rev] + (has_beta ? beta[rev] : 0.0);
+        }
+        d_charge[fwd] = sum;
+      }
     }
-  };
+  }
+  const unsigned num_matrices =
+      (has_coulomb ? 1U : 0U) + (has_exchange ? (has_beta ? 2U : 1U) : 0U);
+  unsigned nthreads = bounded_jk_worker_count(basis * (basis + 1) / 2, count, num_matrices);
+  std::vector<LocalJkAccumulator> tls;
+  if (nthreads > 1U) {
+    try {
+      tls.resize(nthreads - 1U);
+      for (auto& local : tls) {
+        if (has_coulomb) local.coulomb.assign(count, 0.0);
+        if (has_exchange) {
+          local.exchange_alpha.assign(count, 0.0);
+          if (has_beta) local.exchange_beta.assign(count, 0.0);
+        }
+      }
+    } catch (const std::bad_alloc&) {
+      tls.clear();
+      nthreads = 1U;
+    }
+  }
+  std::vector<double*> j_ptrs(nthreads, nullptr);
+  std::vector<double*> ka_ptrs(nthreads, nullptr);
+  std::vector<double*> kb_ptrs(nthreads, nullptr);
+  if (has_coulomb) {
+    j_ptrs[0] = result.coulomb.data();
+    for (unsigned t = 1U; t < nthreads; ++t) j_ptrs[t] = tls[t - 1U].coulomb.data();
+  }
+  if (has_exchange) {
+    ka_ptrs[0] = result.exchange_alpha.data();
+    for (unsigned t = 1U; t < nthreads; ++t) ka_ptrs[t] = tls[t - 1U].exchange_alpha.data();
+    if (has_beta) {
+      kb_ptrs[0] = result.exchange_beta.data();
+      for (unsigned t = 1U; t < nthreads; ++t) kb_ptrs[t] = tls[t - 1U].exchange_beta.data();
+    }
+  }
+  const double* d_ptr = density.data();
+  const double* b_ptr = has_beta ? beta.data() : nullptr;
+  const double* q_ptr = has_coulomb ? d_charge.data() : nullptr;
   runtime::df_progress::Scope trace("cpu_shell_direct_jk");
-  const auto work = source.visit([&](const auto& ao, double eri) {
+  const auto work = source.visit_parallel(nthreads, [&](unsigned tid, const auto& ao, double eri) {
     const auto [first, second, third, fourth] = ao;
     const bool same_pair = first == third && second == fourth;
     if (!std::isfinite(eri)) throw std::runtime_error("nonfinite shell direct Coulomb integral");
-    if (spec.coulomb.present) {
-      result.coulomb[first * basis + second] += charge(third, fourth) * eri;
-      if (!same_pair) result.coulomb[third * basis + fourth] += charge(first, second) * eri;
+    if (has_coulomb) {
+      double* j_buf = j_ptrs[tid];
+      j_buf[first * basis + second] += q_ptr[third * basis + fourth] * eri;
+      if (!same_pair) j_buf[third * basis + fourth] += q_ptr[first * basis + second] * eri;
     }
-    if (spec.exchange.present) {
-      scatter(first, second, third, fourth, eri);
-      if (!same_pair) scatter(third, fourth, first, second, eri);
+    if (has_exchange) {
+      double* ka_buf = ka_ptrs[tid];
+      double* kb_buf = kb_ptrs[tid];
+      const auto scatter = [&](std::size_t a, std::size_t b, std::size_t c, std::size_t d) {
+        const auto a_row = a * basis;
+        const auto b_row = b * basis;
+        ka_buf[a_row + c] += d_ptr[b_row + d] * eri;
+        if (has_beta) kb_buf[a_row + c] += b_ptr[b_row + d] * eri;
+        if (c != d) {
+          ka_buf[a_row + d] += d_ptr[b_row + c] * eri;
+          if (has_beta) kb_buf[a_row + d] += b_ptr[b_row + c] * eri;
+        }
+        if (a != b) {
+          ka_buf[b_row + c] += d_ptr[a_row + d] * eri;
+          if (has_beta) kb_buf[b_row + c] += b_ptr[a_row + d] * eri;
+          if (c != d) {
+            ka_buf[b_row + d] += d_ptr[a_row + c] * eri;
+            if (has_beta) kb_buf[b_row + d] += b_ptr[a_row + c] * eri;
+          }
+        }
+      };
+      scatter(first, second, third, fourth);
+      if (!same_pair) scatter(third, fourth, first, second);
     }
   });
+  // Deterministic reduction across worker-local J/K buffers in tid order.
+  for (unsigned t = 1U; t < nthreads; ++t) {
+    const auto& local = tls[t - 1U];
+    if (has_coulomb) {
+      for (std::size_t idx = 0; idx < count; ++idx) result.coulomb[idx] += local.coulomb[idx];
+    }
+    if (has_exchange) {
+      for (std::size_t idx = 0; idx < count; ++idx)
+        result.exchange_alpha[idx] += local.exchange_alpha[idx];
+      if (has_beta) {
+        for (std::size_t idx = 0; idx < count; ++idx)
+          result.exchange_beta[idx] += local.exchange_beta[idx];
+      }
+    }
+  }
   trace.number("screened_shell_quartets", work.screened_quartets);
   trace.number("computed_shell_quartets", work.computed_quartets);
   trace.number("computed_primitive_quartets", work.computed_primitive_quartets);
