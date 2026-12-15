@@ -78,7 +78,6 @@ bool cpu_stationary_direct_force_work_admitted(const core::System& system, bool 
     if (!tile_points) return false;
     std::size_t primitive_sum = 0;
     for (const auto& shell : system.shells) {
-      if (shell.angular_momentum > 3) return false;
       for (const auto& expansion :
            molecule::ao_expansions(shell.angular_momentum, system.basis_representation))
         primitive_sum = runtime::size_add(
@@ -412,9 +411,12 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
             }
           }
           std::uint64_t evaluations = 0;
+          const auto execution =
+              integrals::supports_packaged_cpu_eri_shell_derivatives(system, shells)
+                  ? integrals::WeightedEriDerivativeExecution::PackagedCpu
+                  : integrals::WeightedEriDerivativeExecution::Reference;
           const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
-              system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
-              integrals::WeightedEriDerivativeExecution::PackagedCpu);
+              system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations, execution);
           if (evaluations > std::numeric_limits<std::uint64_t>::max() - acc.primitives)
             throw std::overflow_error("stationary Direct primitive work count overflow");
           acc.primitives += evaluations;
@@ -535,9 +537,11 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
         }
       }
       std::uint64_t evaluations = 0;
+      const auto execution = integrals::supports_packaged_cpu_eri_shell_derivatives(system, shells)
+                                 ? integrals::WeightedEriDerivativeExecution::PackagedCpu
+                                 : integrals::WeightedEriDerivativeExecution::Reference;
       const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
-          system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
-          integrals::WeightedEriDerivativeExecution::PackagedCpu);
+          system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations, execution);
       if (evaluations > std::numeric_limits<std::uint64_t>::max() - result.primitive_evaluations)
         throw std::overflow_error("stationary Direct primitive work count overflow");
       result.primitive_evaluations += evaluations;

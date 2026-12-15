@@ -200,7 +200,7 @@ generativeqc_status catalog_binding(const char* name, std::size_t name_size,
     binding.spin = entry->spin;
     if constexpr (requires { binding.correction_role; }) {
       binding.facade_carrier = entry->registry_carrier;
-      if (entry->bound_basis || entry->dispersion.composite_profile)
+      if (entry->bound_basis || entry->dispersion.composite_profile || entry->pt2.active())
         binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_BOUND;
       else if (!entry->dispersion.kind)
         binding.correction_role = GENERATIVEQC_KS_CATALOG_CORRECTION_NONE;
@@ -388,7 +388,7 @@ extern "C" GENERATIVEQC_API generativeqc_status generativeqc_ks_catalog_plan_v1(
       }
     }
   }
-  if (!entry || entry->dispersion.kind ||
+  if (!entry || entry->dispersion.kind || entry->pt2.active() ||
       (!requested_identity.empty() && entry->identity != requested_identity) ||
       !(backend == GENERATIVEQC_BACKEND_CUDA ? entry->cuda : entry->cpu) ||
       (output->scf_domain && entry->domain != domain)) {

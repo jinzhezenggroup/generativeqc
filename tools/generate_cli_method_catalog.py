@@ -47,6 +47,7 @@ from generativeqc_compiler.method.native_carriers import (
     electronic_carrier,
     is_pbe_d4_composition,
 )
+from generativeqc_compiler.method.pt2 import PT2CorrelationPrimitive
 from generativeqc_compiler.method.spec import (
     METHOD_CATALOG,
     d4_composite_method_identifiers,
@@ -81,6 +82,7 @@ class Row:
     range_omega: float = 0.0
     nonlocal_correlation: tuple[int, float, float, float] = (0, 0.0, 0.0, 0.0)
     dispersion: tuple[float | int, ...] = (0,) + (0.0,) * 16
+    pt2_correlation: tuple[float, float, bool] = (0.0, 0.0, False)
     bound_basis: bool = False
     registry_carrier: str | None = None
     graph: str = ""
@@ -140,13 +142,49 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
             "",
             "basis/dispersion/gCP correction is not natively composed",
         )
-    if plan.post_scf and (
-        len(plan.post_scf) != 1
-        or not isinstance(plan.post_scf[0], DispersionCorrectionPrimitive)
-        or not isinstance(plan.post_scf[0].specification, (D3Spec, D4Spec, ChgSpec))
+    dispersion_terms = tuple(
+        p for p in plan.post_scf if isinstance(p, DispersionCorrectionPrimitive)
+    )
+    pt2_terms = tuple(
+        p for p in plan.post_scf if isinstance(p, PT2CorrelationPrimitive)
+    )
+    if len(dispersion_terms) + len(pt2_terms) != len(plan.post_scf):
+        return False, False, "", "no complete native post-SCF correction owner"
+    if len(dispersion_terms) > 1 or len(pt2_terms) > 1:
+        return False, False, "", "no complete native post-SCF correction owner"
+    if dispersion_terms and not isinstance(
+        dispersion_terms[0].specification, (D3Spec, D4Spec, ChgSpec)
     ):
         return False, False, "", "no complete native post-SCF correction owner"
-    if plan.post_scf and isinstance(plan.post_scf[0].specification, ChgSpec):
+    if pt2_terms:
+        pt2_spec = pt2_terms[0].specification
+        if pt2_spec.frozen_core:
+            return (
+                False,
+                False,
+                "",
+                "frozen-core post-SCF PT2 requires explicit orbital count",
+            )
+        if dispersion_terms and isinstance(dispersion_terms[0].specification, ChgSpec):
+            return False, False, "", "CHG cannot be combined with post-SCF PT2"
+        if (
+            plan.nonlocal_correlation is not None
+            or plan.semilocal.functional.range_omega
+        ):
+            return (
+                False,
+                False,
+                "",
+                "double-hybrid PT2 requires full-range semilocal/global-hybrid KS",
+            )
+        # Admit double-hybrid CPU execution whenever the electronic KS graph is
+        # admitted on CPU; keep CUDA disabled until GPU post-SCF PT2 is wired.
+        electronic_plan = replace(plan, post_scf=dispersion_terms)
+        cpu_ok, _, domain, reason = _admit(electronic_plan)
+        if not cpu_ok:
+            return False, False, "", reason
+        return True, False, domain, ""
+    if dispersion_terms and isinstance(dispersion_terms[0].specification, ChgSpec):
         canonical = resolve_method("WB97X-D", spin=plan.method.spin)
         if plan.method.semantic_payload() != canonical.semantic_payload():
             return False, False, "", "CHG requires the original ωB97X-D graph"
@@ -157,9 +195,9 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
             plan.method.semantic_payload()
             == resolve_method("R2SCAN+RVV10", spin=plan.method.spin).semantic_payload()
         ):
-            # The CUDA variational domain is selected at native preparation;
-            # CPU r²SCAN with its legacy work-density continuation is distinct.
-            return False, bool(record["cuda_ks"]), str(record["scf_domain"]), ""
+            # Both native CPU (Direct/DF energy + analytic forces) and CUDA
+            # support canonical r²SCAN+rVV10 in strict FP64.
+            return True, bool(record["cuda_ks"]), str(record["scf_domain"]), ""
         if record["exchange_policy"] == "canonical":
             canonical = compile_ks_execution_plan(
                 resolve_method(record["canonical_method"], spin=plan.method.spin)
@@ -244,9 +282,15 @@ def _registry_carrier(plan: KsExecutionPlan, bound_basis: bool) -> str | None:
         return f"r2scan-{suffix}"
     if not plan.post_scf:
         return f"pbe-{suffix}"
-    if len(plan.post_scf) != 1 or not isinstance(
-        plan.post_scf[0], DispersionCorrectionPrimitive
-    ):
+    dispersion_terms = tuple(
+        p for p in plan.post_scf if isinstance(p, DispersionCorrectionPrimitive)
+    )
+    pt2_terms = tuple(
+        p for p in plan.post_scf if isinstance(p, PT2CorrelationPrimitive)
+    )
+    if len(dispersion_terms) + len(pt2_terms) != len(plan.post_scf):
+        return None
+    if len(dispersion_terms) > 1 or len(pt2_terms) > 1:
         return None
     if is_pbe_d4_composition(plan.method):
         return "pbe-d4-rks"
@@ -267,6 +311,7 @@ def _row(identifier: str, spin: str) -> Row:
     range_omega = 0.0
     nonlocal_correlation = (0, 0.0, 0.0, 0.0)
     dispersion = (0,) + (0.0,) * 16
+    pt2_correlation = (0.0, 0.0, False)
     bound_basis = False
     registry_carrier = None
     try:
@@ -301,8 +346,11 @@ def _row(identifier: str, spin: str) -> Row:
                     float(nlc.spec.c),
                     float(nlc.coefficient),
                 )
-            if plan.post_scf:
-                spec = plan.post_scf[0].specification
+            dispersion_terms = tuple(
+                p for p in plan.post_scf if isinstance(p, DispersionCorrectionPrimitive)
+            )
+            if dispersion_terms:
+                spec = dispersion_terms[0].specification
                 if (
                     isinstance(spec, D4Spec)
                     and spec.profile != "standard"
@@ -338,6 +386,13 @@ def _row(identifier: str, spin: str) -> Row:
                 dispersion = (kind,) + tuple(
                     float(getattr(spec, field, 0) or 0) for field in fields
                 )
+            if plan.pt2_correlation is not None:
+                pt2_spec = plan.pt2_correlation.specification
+                pt2_correlation = (
+                    float(pt2_spec.opposite_spin),
+                    float(pt2_spec.same_spin),
+                    bool(pt2_spec.frozen_core),
+                )
             fock_coefficients = tuple(
                 float(term.fock_coefficient) for term in plan.exchange
             )
@@ -363,6 +418,7 @@ def _row(identifier: str, spin: str) -> Row:
         range_omega=range_omega,
         nonlocal_correlation=nonlocal_correlation,
         dispersion=dispersion,
+        pt2_correlation=pt2_correlation,
         bound_basis=bound_basis,
         registry_carrier=registry_carrier,
         graph=encode_named_ks_graph(method) if cpu or cuda else "",
@@ -582,6 +638,10 @@ def render(items: tuple[Row, ...]) -> str:
             "{"
             + ", ".join(repr(value) for value in row.dispersion)
             + (", 1" if row.bound_basis else ", 0")
+            + "}",
+            "{"
+            + f"{row.pt2_correlation[0]!r}, {row.pt2_correlation[1]!r}, "
+            + ("true" if row.pt2_correlation[2] else "false")
             + "}",
             "&kBoundBasis" if row.bound_basis else "nullptr",
             "kBoundBasisName" if row.bound_basis else '""',

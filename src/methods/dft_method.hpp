@@ -365,13 +365,14 @@ std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
     const Capabilities&, core::ContextState&, const core::System&,
     const generativeqc_method_descriptor&, const core::System*, const named_ks::Dispersion*,
     std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes,
-    std::uint64_t cpu_shell_eri_cache_bytes);
+    std::uint64_t cpu_shell_eri_cache_bytes, const named_ks::Pt2Correlation* pt2 = nullptr);
 std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     const Capabilities&, core::ContextState&, std::vector<core::System>,
     const generativeqc_method_descriptor&, generativeqc_batch_flags, const core::System*,
     const named_ks::Dispersion*, std::uint64_t maximum_bytes, std::uint64_t cpu_packed_eri_bytes,
     const scf::RksColdFockDamping* cold_damping, std::uint64_t cpu_shell_eri_cache_bytes,
-    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {});
+    std::shared_ptr<const dft::SemilocalPointProgram> user_point = {},
+    const named_ks::Pt2Correlation* pt2 = nullptr);
 
 }  // namespace generativeqc::methods::detail
 

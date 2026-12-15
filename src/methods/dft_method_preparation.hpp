@@ -79,6 +79,8 @@ struct NativeKsExecutionPlan {
    * Their force is applied after the qualified stationary electronic force. */
   named_ks::Dispersion dispersion{};
   std::uint64_t dispersion_maximum_bytes{};
+  /** Post-SCF SCS-PT2 correlation for double-hybrid DFT. */
+  named_ks::Pt2Correlation pt2_correlation{};
   /** Pins the executable independently of the input Calculator and geometry. */
   std::shared_ptr<const dft::SemilocalPointProgram> user_point{};
   std::shared_ptr<const dft::CudaStationaryBinding> user_stationary{};
