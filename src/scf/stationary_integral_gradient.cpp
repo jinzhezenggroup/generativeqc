@@ -412,12 +412,9 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
             }
           }
           std::uint64_t evaluations = 0;
-          const auto execution =
-              integrals::supports_packaged_cpu_eri_shell_derivatives(system, shells)
-                  ? integrals::WeightedEriDerivativeExecution::PackagedCpu
-                  : integrals::WeightedEriDerivativeExecution::Reference;
           const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
-              system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations, execution);
+              system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
+              integrals::WeightedEriDerivativeExecution::PackagedCpu);
           if (evaluations > std::numeric_limits<std::uint64_t>::max() - acc.primitives)
             throw std::overflow_error("stationary Direct primitive work count overflow");
           acc.primitives += evaluations;
@@ -538,11 +535,9 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
         }
       }
       std::uint64_t evaluations = 0;
-      const auto execution = integrals::supports_packaged_cpu_eri_shell_derivatives(system, shells)
-                                 ? integrals::WeightedEriDerivativeExecution::PackagedCpu
-                                 : integrals::WeightedEriDerivativeExecution::Reference;
       const auto derivatives = integrals::contract_weighted_eri_shell_derivatives(
-          system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations, execution);
+          system, shells, std::span(channels).first(hybrid ? 2 : 1), &evaluations,
+          integrals::WeightedEriDerivativeExecution::PackagedCpu);
       if (evaluations > std::numeric_limits<std::uint64_t>::max() - result.primitive_evaluations)
         throw std::overflow_error("stationary Direct primitive work count overflow");
       result.primitive_evaluations += evaluations;
