@@ -83,9 +83,7 @@ def test_mp2_batch_checkpoint_restores_hf_warm_state(
     assert all(item.warm_start_used for item in replay.items)
     assert all(not item.warm_start_fallback for item in replay.items)
     for item, reference in zip(replay.items, baseline.items, strict=True):
-        assert item.executed_backend == (
-            "cuda" if device == "cuda" else "cpu_reference"
-        )
+        assert item.executed_backend == ("cuda" if device == "cuda" else "cpu")
         assert item.converged and item.iterations > 0
         if forces:
             np.testing.assert_allclose(item.forces, reference.forces, atol=2e-9, rtol=0)
@@ -370,7 +368,7 @@ def test_mp2_changed_geometry_warm_energy_and_forces_match_pyscf(device: str) ->
     with Calculator(method="mp2", device=device).prepare_batch([H2[0]]) as batch:
         batch.execute(strict=True)
         result = batch.execute([np.array([a[1] for a in moved])], strict=True).items[0]
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert result.warm_start_used and not result.warm_start_fallback
     assert result.converged and result.iterations > 0
     assert result.energy == pytest.approx(reference.e_tot, abs=1e-9)

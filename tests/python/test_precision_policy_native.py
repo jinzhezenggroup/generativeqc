@@ -112,7 +112,7 @@ def test_hf_endpoints_against_independent_pinned_pyscf(name: str, profile: str) 
         observed.forces, fixture["data"]["forces"], atol=1e-8, rtol=0
     )
     assert all(
-        stage.executed_backend == "cpu_reference"
+        stage.executed_backend == "cpu"
         for stage in observed.precision_validation.solves
     )
 

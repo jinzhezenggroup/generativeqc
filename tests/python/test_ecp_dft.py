@@ -91,7 +91,7 @@ def endpoint(
         atoms, charge=spin, multiplicity=spin + 1, properties=("energy",)
     )
     assert result.converged and result.forces is None
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert result.physical_residual_rms < 1e-9
     assert abs(result.energy - expected) < 1e-8
     diagnostic = result.ks_diagnostic

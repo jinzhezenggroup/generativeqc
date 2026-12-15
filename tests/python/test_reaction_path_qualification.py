@@ -178,7 +178,7 @@ def test_cpu_h3_composite_qzstar_energy_and_analytic_forces_match_fd() -> None:
         bases=("sto-3g", "6-31g", "def2-svp"),
         aux_bases=("sto-3g", "6-31g", "def2-svp"),
         device="cpu",
-        density_fitting="cpu_reference",
+        density_fitting="cpu",
         representation="spherical",
         memory_budget_bytes=2 * 1024**3,
         with_forces=True,

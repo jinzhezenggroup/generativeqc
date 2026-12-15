@@ -177,7 +177,7 @@ def test_automatic_cpu_complete_final_state_lifecycle(name: str, spins: int) -> 
             ).items[0]
             endpoint_seconds = perf_counter() - started
             assert result.succeeded and result.converged, (name, spins, phase)
-            assert result.executed_backend == "cpu_reference"
+            assert result.executed_backend == "cpu"
             assert result.warm_start_used == (phase != "cold")
             assert 0 < result.iterations <= 200
             diagnostic = result.ks_diagnostic

@@ -854,9 +854,7 @@ class PrecisionCalculator:
                 candidate_calculator, native_atoms, charge, multiplicity
             )
             solves = []
-            backend_name = (
-                "cpu_reference" if self._options["device"] == "cpu" else "cuda"
-            )
+            backend_name = "cpu" if self._options["device"] == "cpu" else "cuda"
             use_native_auditor = (
                 type(candidate_calculator) is _RealCalculator
                 and "_reference" not in self.__dict__

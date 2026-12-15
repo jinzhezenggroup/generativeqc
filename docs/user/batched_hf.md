@@ -45,7 +45,7 @@ batch lifetime, see [checkpoint/restart](checkpoint.md) and
   the supported s/p/d/f contracted Cartesian and real-spherical HF work
   on the GPU; different shapes are grouped internally.
 
-The backend diagnostic labels are `cpu_reference` and `cuda`.
+The backend diagnostic labels are `cpu` and `cuda`.
 `hybrid_cuda` remains an older ABI value and is not reported by current runs.
 
 ## Incremental Direct J/K

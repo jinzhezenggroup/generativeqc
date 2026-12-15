@@ -110,7 +110,7 @@ def test_direct_cpu_ks_host_lease_exact_admission_and_cleanup(
                 if properties == ("energy",)
                 else batch.execute(properties=properties, strict=True)
             ).items[0]
-            assert first.executed_backend == second.executed_backend == "cpu_reference"
+            assert first.executed_backend == second.executed_backend == "cpu"
             assert second.warm_start_used
             assert second.energy == pytest.approx(first.energy, abs=1e-11)
             if "forces" in properties:

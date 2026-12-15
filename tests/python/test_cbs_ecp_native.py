@@ -119,9 +119,7 @@ def test_ecp_analytic_components(
             rtol=0,
         )
         np.testing.assert_allclose(value.forces.sum(axis=0), 0, atol=3e-9, rtol=0)
-        assert value.executed_backend == (
-            "cuda" if ecp_device == "cuda" else "cpu_reference"
-        )
+        assert value.executed_backend == ("cuda" if ecp_device == "cuda" else "cpu")
     assert energy_only.forces is None
     assert energy_only.energy == pytest.approx(result.energy, abs=1e-11)
     calculator = Calculator(method=mp2, basis=basis, device=ecp_device, **OPTIONS)
@@ -298,7 +296,7 @@ def test_fitted_ecp_analytic_components(
             actual[selected].forces.sum(axis=0), 0, atol=3e-9, rtol=0
         )
         assert actual[selected].executed_backend == (
-            "cuda" if ecp_device == "cuda" else "cpu_reference"
+            "cuda" if ecp_device == "cuda" else "cpu"
         )
     calculator = Calculator(
         method=mp2,

@@ -22,7 +22,7 @@ build containing GFN2 CUDA admit energy-only and energy plus analytic forces
 in FP64 with the intrinsic GFN2 basis. CUDA wheels do not currently include
 this native CUDA execution owner; requesting a missing backend fails rather
 than substituting CPU scientific execution. CPU execution reports
-`cpu_reference`; this is the native CPU backend name, not a PySCF/tblite call.
+`cpu`; this is the native CPU backend name, not a PySCF/tblite call.
 
 The public method bridge supplies 300 K Fermi occupations on every request.
 Its energy is the corresponding free energy, and analytic forces differentiate

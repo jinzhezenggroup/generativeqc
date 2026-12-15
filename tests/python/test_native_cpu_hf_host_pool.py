@@ -107,7 +107,7 @@ def test_cpu_hf_host_lease_direct_and_fitted_exact_admission_and_cleanup(
             second = batch.execute(properties=("energy", "forces"), strict=True).items[
                 0
             ]
-            assert first.executed_backend == second.executed_backend == "cpu_reference"
+            assert first.executed_backend == second.executed_backend == "cpu"
             assert second.warm_start_used
             assert second.energy == pytest.approx(first.energy, abs=1e-11)
             np.testing.assert_allclose(second.forces, first.forces, atol=1e-9, rtol=0)

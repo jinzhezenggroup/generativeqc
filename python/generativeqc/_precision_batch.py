@@ -678,9 +678,7 @@ class PreparedPrecisionBatch:
                 )
             )
         model = self._candidate_model(index, atoms)
-        backend = (
-            "cpu_reference" if self._facade._options["device"] == "cpu" else "cuda"
-        )
+        backend = "cpu" if self._facade._options["device"] == "cpu" else "cuda"
         solves = []
         attempt = None
         audit_started = None

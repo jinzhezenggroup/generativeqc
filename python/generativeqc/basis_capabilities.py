@@ -83,7 +83,6 @@ def basis_capability(
         raise ValueError("basis role must be orbital or auxiliary")
     if type(derivative_order) is not int or derivative_order < 0:
         raise ValueError("derivative order must be a nonnegative integer")
-    backend = "cpu" if backend == "cpu_reference" else backend
     reasons, rows = [], []
     maximum = LIMITS.get(backend, {}).get(operator, {}).get(derivative_order)
     if consumer is not None:

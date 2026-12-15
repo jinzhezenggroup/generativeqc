@@ -343,7 +343,7 @@ def test_cuda_replays_raw_gates_instead_of_trusting_pass_labels(
     record = deepcopy(bundle["functionals"][NAME]["cuda"][0])
     row = record["rows"][0]
     if corruption == "backend":
-        row["executed_backend"] = "cpu_reference"
+        row["executed_backend"] = "cpu"
     elif corruption == "spin":
         record["spins"] = 3 - record["spins"]
     elif corruption == "schedule":

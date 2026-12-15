@@ -562,7 +562,7 @@ def test_backend_independent_cpu_cuda_restart_both_directions(
                 assert report["items"][0]["compatibility"] == expected
                 warm = target.execute(strict=True).items[0]
             assert warm.executed_backend == (
-                "cuda" if target_device == "cuda" else "cpu_reference"
+                "cuda" if target_device == "cuda" else "cpu"
             )
             assert warm.energy == pytest.approx(cold.energy, abs=2e-10)
             np.testing.assert_allclose(warm.forces, cold.forces, atol=1e-8, rtol=0)

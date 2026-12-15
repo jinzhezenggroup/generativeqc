@@ -67,7 +67,7 @@ class GaussianCliTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     actual = json.loads(result.stdout)
                     self.assertEqual(actual["basis"], inputs["basis_name"])
-                    self.assertEqual(actual["backend"], "cpu_reference")
+                    self.assertEqual(actual["backend"], "cpu")
                     self.assertAlmostEqual(
                         actual["energy_hartree"], fixture["data"]["energy"], delta=1e-8
                     )

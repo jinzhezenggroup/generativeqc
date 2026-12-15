@@ -56,7 +56,7 @@ def test_public_native_hf_to_mp2_components(
     os_ref, ss_ref = float(np.sum(t * g)), float(np.sum(t * (g - g.swapaxes(2, 3))))
     diag = result.correlation
     assert result.forces is None and result.converged
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert abs(result.energy - ref["hf_energy"] - ref["correlation_energy"]) <= 1e-9
     np.testing.assert_allclose(
         [diag.opposite_spin_energy, diag.same_spin_energy],
@@ -163,7 +163,7 @@ def test_hf_identity_ignores_mp2_only_controls() -> None:
         assert len(identities) == 1
 
 
-@pytest.mark.parametrize("mode", ["cpu", "cpu_reference", "cuda", "auto", True])
+@pytest.mark.parametrize("mode", ["cpu", "cuda", "auto", True])
 def test_mp2_model_resolves_density_fitting(mode: typing.Any) -> None:
     atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
     model = Calculator(method="mp2", density_fitting=mode).resolved_model(atoms)

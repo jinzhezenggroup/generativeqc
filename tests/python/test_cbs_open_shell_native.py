@@ -223,9 +223,7 @@ def test_open_shell_df_analytic_components(
         basis, charge, multiplicity, auxiliary=auxiliary, full_reference=full_reference
     )
     for method, result in actual.items():
-        assert result.executed_backend == (
-            "cuda" if device == "cuda" else "cpu_reference"
-        )
+        assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
         assert result.energy == pytest.approx(expected[method], abs=1e-8)
     standalone = Calculator(**{**options, "method": "ump2"})
     try:
@@ -428,7 +426,7 @@ def test_fitted_open_shell_cpu_cbs_native_transaction_against_pyscf(
         "correction_ccsdt": expected_roles[4],
         "correction_mp2": expected_roles[5],
     }
-    assert result.executed_backend == "cpu_reference" and result.converged
+    assert result.executed_backend == "cpu" and result.converged
     assert result.basis_metadata["density_fitting"] is True
     assert result.basis_metadata["auxiliary_basis_identities"] == {
         low.basis.identity: auxiliary.identity,
@@ -579,7 +577,7 @@ def test_physical_fitted_open_shell_cpu_cbs_against_independent_oracle(
         for component in result.components
         for role in component.roles
     }
-    assert result.converged and result.executed_backend == "cpu_reference"
+    assert result.converged and result.executed_backend == "cpu"
     assert result.basis_metadata["density_fitting"] is True
     assert result.basis_metadata["auxiliary_basis_identities"] == {
         basis.basis.identity: auxiliary.identity
@@ -837,7 +835,7 @@ def test_complete_open_shell_cbs_against_independent_oracle(
     assert result.energy == pytest.approx(
         expected_hf + expected_mp2 + expected_delta, abs=tolerance
     )
-    assert result.converged and result.executed_backend == "cpu_reference"
+    assert result.converged and result.executed_backend == "cpu"
     assert result.forces is None
     for component in result.components:
         assert component.result.energy == pytest.approx(
@@ -1298,7 +1296,7 @@ def test_open_shell_cbs_correction_above_twelve_aos() -> None:
         + low_reference["uccsd(t)"]
         - low_reference["ump2"]
     )
-    assert result.converged and result.executed_backend == "cpu_reference"
+    assert result.converged and result.executed_backend == "cpu"
     assert result.energy == pytest.approx(expected, abs=1e-8)
 
 

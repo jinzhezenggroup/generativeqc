@@ -99,7 +99,7 @@ def paired_receipts(tmp_path: Path, backend: str) -> Path:
                                 "native": True,
                                 "executed_backend": "cuda"
                                 if backend == "cuda"
-                                else "cpu_reference",
+                                else "cpu",
                                 "energy": -1.0,
                                 "forces": [[0.0] * 3 for _ in range(atoms)],
                                 "iterations": 13 + sample % 3,

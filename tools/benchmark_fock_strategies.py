@@ -122,7 +122,7 @@ def worker(args: typing.Any) -> None:
 
     def encode(result: typing.Any) -> typing.Any:
         items = result.items if hasattr(result, "items") else (result,)
-        expected = "cuda" if args.device == "cuda" else "cpu_reference"
+        expected = "cuda" if args.device == "cuda" else "cpu"
         if any(
             item.executed_backend != expected or not item.converged for item in items
         ):

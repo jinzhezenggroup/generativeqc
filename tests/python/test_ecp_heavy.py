@@ -244,7 +244,7 @@ def test_heavy_complete_hf_and_core_bookkeeping(
         **scf_options(symbol),
     ).singlepoint(atoms, charge=molecular_charge(symbol, spin), multiplicity=spin + 1)
     assert result.converged
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     np.testing.assert_allclose(result.energy, oracle.e_tot, atol=2e-8, rtol=0)
     np.testing.assert_allclose(
         result.forces, -oracle.nuc_grad_method().kernel(), atol=2e-6, rtol=0

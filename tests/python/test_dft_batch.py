@@ -114,9 +114,7 @@ def test_ragged_replay_geometry_failure_and_frozen_seed(
             assert item.index == i and item.forces is None
             assert item.energy == pytest.approx(reference.energy, abs=1e-9)
             assert item.physical_residual_rms < 1e-9
-            assert item.executed_backend == (
-                "cuda" if device == "cuda" else "cpu_reference"
-            )
+            assert item.executed_backend == ("cuda" if device == "cuda" else "cpu")
         replay = prepared.execute(strict=True, properties=("energy",))
         assert all(item.warm_start_used for item in replay.items)
         assert all(not item.warm_start_fallback for item in replay.items)
@@ -299,9 +297,7 @@ def test_open_shell_large_solver_ragged_replay_and_failure(
         cold = prepared.execute(strict=True, properties=("energy",))
         for item in cold.items:
             assert item.physical_residual_rms < 1e-9
-            assert item.executed_backend == (
-                "cuda" if device == "cuda" else "cpu_reference"
-            )
+            assert item.executed_backend == ("cuda" if device == "cuda" else "cpu")
         original_seed = warm_snapshot(prepared, 0)
         assert original_seed[0].size > 2 * 16 * 16
         replay = prepared.execute(strict=True, properties=("energy",))

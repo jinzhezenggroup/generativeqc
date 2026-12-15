@@ -82,7 +82,7 @@ def check_result(
     changed: typing.Any = False,
 ) -> typing.Any:
     """Gate independent total energy/force values and the actual native backend."""
-    expected_backend = "cuda" if device == "cuda" else "cpu_reference"
+    expected_backend = "cuda" if device == "cuda" else "cpu"
     assert result.converged and result.executed_backend == expected_backend
     if hasattr(result, "succeeded"):
         assert result.succeeded
@@ -325,7 +325,7 @@ def main() -> None:
                 "revision": revision,
                 "dirty": dirty,
                 "device": device,
-                "backend_selected": "cuda" if args.cuda else "cpu_reference",
+                "backend_selected": "cuda" if args.cuda else "cpu",
                 "settings": {
                     "device": devices[-1],
                     "scf": SCF_OPTIONS,

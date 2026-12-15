@@ -327,7 +327,7 @@ class NativeDftDfCliTests(unittest.TestCase):
         self.assertEqual(pbe0.returncode, 0, pbe0.stderr)
         data = json.loads(pbe0.stdout)
         self.assertEqual(data["method"], "pbe0-rks")
-        self.assertEqual(data["backend"], "cpu_reference")
+        self.assertEqual(data["backend"], "cpu")
         # Independent PySCF 2.14 / Libxc 7, H2/STO-3G at +/-0.7 Bohr:
         # level 3 Treutler-Ahlrichs/NWChem, Treutler radii adjustment,
         # original Becke, no density pruning, conv_tol=1e-14.
@@ -381,7 +381,7 @@ class NativeDftDfCliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 data = json.loads(result.stdout)
                 self.assertEqual(data["method"], method)
-                self.assertEqual(data["backend"], "cpu_reference")
+                self.assertEqual(data["backend"], "cpu")
                 self.assertTrue(math.isfinite(data["energy_hartree"]))
                 self.assertGreater(data["iterations"], 0)
                 self.assertEqual(len(data["method_ir_identity"]), 64)
@@ -396,7 +396,7 @@ class NativeDftDfCliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 data = json.loads(result.stdout)
                 self.assertEqual(data["method"], method)
-                self.assertEqual(data["backend"], "cpu_reference")
+                self.assertEqual(data["backend"], "cpu")
                 self.assertTrue(math.isfinite(data["energy_hartree"]))
 
     def test_generated_methods_reject_unsupported_graphs_and_forces(self) -> None:
@@ -424,7 +424,7 @@ class NativeDftDfCliTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         data = json.loads(first.stdout)
         self.assertEqual(data["method"], "pbe-rks")
-        self.assertEqual(data["backend"], "cpu_reference")
+        self.assertEqual(data["backend"], "cpu")
         self.assertEqual(data["density_fitting"], "cpu")
         self.assertEqual(data["auxiliary_basis"], "def2-svp")
         self.assertTrue(math.isfinite(data["energy_hartree"]))

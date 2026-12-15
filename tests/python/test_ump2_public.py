@@ -151,7 +151,7 @@ def test_public_ump2_li_matches_independent_pyscf_214() -> None:
     calc = Calculator(method="ump2", basis="sto-3g", device="cpu", initial_guess=None)
     result = calc.singlepoint(atoms, multiplicity=2)
     assert result.converged and result.forces is None
-    assert result.executed_backend == "cpu_reference"
+    assert result.executed_backend == "cpu"
     assert abs(result.correlation.reference_energy - mf.e_tot) <= 1e-8
     assert abs(result.energy - oracle.e_tot) <= 1e-8
     assert abs(result.correlation.opposite_spin_energy) > 1e-8

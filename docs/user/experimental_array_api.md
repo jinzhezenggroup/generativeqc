@@ -835,8 +835,8 @@ or resident memory.
 
 `backend="cuda"` must be selected on both `MolecularModel` and `compile`/AD, with the same
 logical `device`. The interface stages host coordinates/results, not resident
-GPU arrays. CUDA failures do not rerun on CPU. The native CPU ABI calls its
-scientific backend `cpu_reference`; this label means the **native C++ CPU method**,
+GPU arrays. CUDA failures do not rerun on CPU. The native CPU ABI reports its
+scientific backend as `cpu`; this label means the **native C++ CPU method**,
 not `backend="reference"`'s Array API interpreter. Molecular source execution
 does not support the latter. `compilation_info()["molecular_calls"]` reports
 native backend, source/force call counts, SCF iteration totals and last geometry

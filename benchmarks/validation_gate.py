@@ -186,7 +186,7 @@ def hf_evidence(
     atoms = list(zip(inputs["atomic_numbers"], inputs["coordinates"], strict=True))
     options = calculator_inputs(inputs)
     calculator = Calculator(device=device, **options)
-    expected_backend = "cuda" if device == "cuda" else "cpu_reference"
+    expected_backend = "cuda" if device == "cuda" else "cpu"
 
     def diagnostics(item: typing.Any) -> typing.Any:
         if not item.converged or item.executed_backend != expected_backend:

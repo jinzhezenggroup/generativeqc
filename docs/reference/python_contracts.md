@@ -573,7 +573,7 @@ does not add that device to the eager namespace or native chemistry support.
 `MolecularModel` sources admit explicit CPU or CUDA, with the same backend/logical
 device as the surrounding compiled algebra. CUDA stages host coordinates and
 returns host values; no resident GPU-array or performance qualification follows.
-The native CPU method's ABI label `cpu_reference` is not the Array API
+The native CPU method's backend label `cpu` is not the Array API
 `backend="reference"` interpreter; the latter cannot execute molecular sources.
 
 (python-fock-values)=
