@@ -116,6 +116,7 @@ jobs:
           cmake --build build-web-mt --target generativeqc_web generativeqc_web_size
           ccache --show-stats || true
           node examples/web/methods-unit-test.mjs
+          node examples/web/charts-unit-test.mjs
           node examples/web/eri-scratch-smoke.mjs
           node examples/web/wasm-smoke.mjs
           node examples/web/wasm-smoke.mjs build-web-mt/examples/web/site

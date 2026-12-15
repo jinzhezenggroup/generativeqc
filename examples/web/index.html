@@ -86,11 +86,12 @@
         </div>
       </section>
       <section class="panel inspection" aria-labelledby="view-title">
-        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle">WebGL2</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
+        <div class="section"><span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2><button id="toggle-labels" type="button" class="quiet" aria-pressed="false" title="显示或隐藏原子序号标签" data-i18n="toggleLabels" data-i18n-title="toggleLabelsTitle">原子编号</button><button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle">WebGL2</button><button id="save-png" type="button" class="quiet" data-i18n="savePng">截图 PNG</button><button id="sample-cube" type="button" class="quiet" data-i18n="sampleCube">示例轨道</button><button id="reset-view" type="button" class="quiet" data-i18n="resetView">重置</button></div>
         <div class="editor-bar" aria-label="分子编辑器" data-i18n-aria="editorBarAria">
           <label><span data-i18n="toolLabel">工具</span> <select id="edit-mode"><option value="move" data-i18n="toolMove">移动原子</option><option value="rotate" data-i18n="toolRotate">仅旋转</option><option value="add" data-i18n="toolAdd">加原子</option><option value="replace" data-i18n="toolReplace">换元素</option><option value="delete" data-i18n="toolDelete">删原子</option><option value="measure" data-i18n="toolMeasure">测几何（距/角/二面角）</option></select></label>
           <label><span data-i18n="elementLabel">元素</span> <select id="element" aria-label="编辑元素" data-i18n-aria="elementAria"></select></label>
-          <button type="button" id="undo" class="quiet" data-i18n="undo" disabled>撤销</button><button type="button" id="redo" class="quiet" data-i18n="redo" disabled>重做</button><button type="button" id="save-xyz" class="quiet" data-i18n="saveXyz">导出 XYZ</button>
+          <button type="button" id="undo" class="quiet" data-i18n="undo" disabled>撤销</button><button type="button" id="redo" class="quiet" data-i18n="redo" disabled>重做</button><button type="button" id="copy-xyz" class="quiet" data-i18n="copyXyz">复制 XYZ</button><button type="button" id="save-xyz" class="quiet" data-i18n="saveXyz">导出 XYZ</button><button type="button" id="share-link" class="quiet" data-i18n="shareLink">分享链接</button>
+          <span class="axis-buttons"><button type="button" class="quiet" data-view-axis="xy">XY</button><button type="button" class="quiet" data-view-axis="xz">XZ</button><button type="button" class="quiet" data-view-axis="yz">YZ</button></span>
         </div>
         <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器" data-i18n-aria="viewportAria">
           <canvas id="molecule"></canvas><span class="view-tag" id="view-tag">BALL &amp; STICK</span><span class="view-help" id="view-help"></span>
@@ -100,11 +101,14 @@
           <label><span data-i18n="isovalueLabel">等值</span> <input id="isovalue" type="range" min="1" max="100" value="16"></label><output id="iso-label"></output><span id="orbital-phase" data-i18n="orbitalPhase" hidden>蓝：正相位 · 红：负相位</span><button type="button" id="download-cube" class="quiet" data-i18n="downloadCube" hidden>下载轨道 Cube ⤓</button><button type="button" id="clear-cube" class="quiet" data-i18n="clearCube">移除 Cube</button>
         </div>
         <div class="output" aria-labelledby="result-title">
-          <div class="section"><span>03</span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
+          <div class="section"><span>03</span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
+          <p id="result-meta" class="input-detail result-meta" hidden></p>
           <div id="metrics" class="metrics"><span class="placeholder" data-i18n="resultsPlaceholder">运行一次计算后，结果在这里显示。</span></div>
+          <div id="convergence-chart" class="chart-box" hidden></div>
           <details id="force-results" hidden><summary data-i18n="forceResultsSummary">查看原子力 · Eₕ / Bohr</summary><pre id="forces"></pre></details>
           <details id="vibration-results" open hidden><summary data-i18n="vibrationResultsSummary">振动频率与热力学</summary>
             <p id="vibration-status" class="input-detail" aria-live="polite"></p>
+            <div id="vibration-spectrum" class="chart-box" hidden></div>
             <div id="vibration-controls" class="surface-controls" hidden>
               <label><span data-i18n="vibrationModeLabel">振动模式</span> <select id="vibration-mode"></select></label>
               <button id="play-vibration" type="button" class="quiet" aria-pressed="false" data-i18n="playVibration">播放</button>
@@ -114,6 +118,10 @@
           </details>
           <details id="orbital-results" open hidden><summary data-i18n="orbitalResultsSummary">分子轨道 · 能级与占据</summary>
             <p id="orbital-status" class="input-detail" aria-live="polite"></p><div id="orbital-tables" class="orbital-tables"></div>
+          </details>
+          <details id="history-results" hidden><summary id="history-summary">计算历史对比</summary>
+            <div class="history-bar"><button id="clear-history" type="button" class="quiet" data-i18n="clearHistory">清空历史</button></div>
+            <div id="history-table" class="orbital-tables"></div>
           </details>
           <details id="log-results" hidden><summary data-i18n="logResultsSummary">计算日志</summary><button id="download-log" type="button" class="quiet" data-i18n="downloadLog">下载 .log ⤓</button><pre id="job-log"></pre></details>
         </div>
