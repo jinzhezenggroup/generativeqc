@@ -118,21 +118,23 @@ def test_spmd_sharding_propagation_lowering_arena_and_cpp_dispatch(
     arena = plan_program_arena(storage)
     verify_program_arena(storage, arena)
 
-    # Emit and compile BOTH MPI and NCCL C++17 dispatch headers!
+    # Emit and compile BOTH host-MPI and vendor-neutral device-collective C++17 headers!
     mpi_hdr = emit_spmd_dispatch_cpp(rank0, transport="mpi", namespace="spmd_mpi")
-    nccl_hdr = emit_spmd_dispatch_cpp(rank0, transport="nccl", namespace="spmd_nccl")
+    dev_hdr = emit_spmd_dispatch_cpp(
+        rank0, transport="device_collective", namespace="spmd_dev"
+    )
     assert "MPI_Allreduce" in mpi_hdr and "MPI_Sendrecv" in mpi_hdr
-    assert "ncclAllReduce" in nccl_hdr and "ncclGroupStart_SendRecv_Halo" in nccl_hdr
+    assert "gqc_device_all_reduce" in dev_hdr and "gqc_device_halo_exchange" in dev_hdr
 
     compiler = shutil.which("c++")
     if compiler is not None:
         (tmp_path / "mpi_disp.hpp").write_text(mpi_hdr, encoding="utf-8")
-        (tmp_path / "nccl_disp.hpp").write_text(nccl_hdr, encoding="utf-8")
+        (tmp_path / "dev_disp.hpp").write_text(dev_hdr, encoding="utf-8")
         src = tmp_path / "check_spmd.cpp"
         src.write_text(
-            '#include "mpi_disp.hpp"\n#include "nccl_disp.hpp"\n'
+            '#include "mpi_disp.hpp"\n#include "dev_disp.hpp"\n'
             "static_assert(spmd_mpi::k_spmd_collective_count == 2);\n"
-            "static_assert(spmd_nccl::k_spmd_collective_count == 2);\n"
+            "static_assert(spmd_dev::k_spmd_collective_count == 2);\n"
             "int main() { return 0; }\n",
             encoding="utf-8",
         )
