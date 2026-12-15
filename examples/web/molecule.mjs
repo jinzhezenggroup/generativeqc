@@ -22,6 +22,7 @@ const radii = [
   1.21, 1.22, 1.36, 1.43, 1.62, 1.75, 1.65, 1.57,
 ];
 const radiusOf = number => radii[number] || 1.4;
+export const covalentRadius = radiusOf;
 const colors = {
   1: "#d8e6df", 2: "#a8e6e2", 3: "#c996f2", 4: "#a8e070", 5: "#f5b59d",
   6: "#6f8584", 7: "#77acf4", 8: "#ef7667", 9: "#9bd876", 10: "#9cd8ef",
@@ -103,6 +104,7 @@ export function moleculeView(canvas, onPick, getElement) {
   let useWebGL = Boolean(glRenderer);
   let model, forces, surface, surfaceMesh, yaw = -.23, pitch = -.31, zoom = 1, down;
   let mode = "move", selection = [], hits = [], unproject, preview, frame, retainFrame = false;
+  let showAtomIndices = false;
   let backingWidth = 0, backingHeight = 0;
   const activePointers = new Map();
   let pinchDistance = null;
@@ -210,17 +212,26 @@ export function moleculeView(canvas, onPick, getElement) {
         atoms, bonds, arrows, selectionLines, surfaceMesh,
       });
       context.drawImage(glRenderer.canvas, 0, 0, width, height);
-      // Draw crisp HiDPI element symbols on top of atoms when no orbital covers them.
-      if (!surfaceMesh) {
+      // Draw crisp HiDPI element symbols (with optional 1-based atom indices) on top of atoms.
+      if (!surfaceMesh || showAtomIndices) {
         for (let index = 0; index < projected.length; ++index) {
           const [screenX, screenY] = projected[index];
           const radius = atomSize(index);
-          if (radius > 10) {
-            context.font = `700 ${Math.max(10, radius * .5)}px system-ui`;
+          if (showAtomIndices || radius > 10) {
+            const label = showAtomIndices ? `${elements[numbers[index]]}${index + 1}` : elements[numbers[index]];
+            const fontSize = showAtomIndices ? Math.max(9.5, Math.min(13, radius * .44)) : Math.max(10, radius * .5);
+            context.font = `700 ${fontSize}px system-ui`;
             context.textAlign = "center";
             context.textBaseline = "middle";
-            context.fillStyle = "#10231e";
-            context.fillText(elements[numbers[index]], screenX, screenY);
+            if (showAtomIndices && surfaceMesh) {
+              context.fillStyle = "#142921d8";
+              const w = context.measureText(label).width + 8;
+              context.fillRect(screenX - w / 2, screenY - 7.5, w, 15);
+              context.fillStyle = "#e7f6ea";
+            } else {
+              context.fillStyle = "#10231e";
+            }
+            context.fillText(label, screenX, screenY);
           }
         }
       }
@@ -253,10 +264,11 @@ export function moleculeView(canvas, onPick, getElement) {
         context.beginPath(); context.arc(screenX, screenY, radius, 0, 2 * Math.PI);
         context.fillStyle = gradient; context.fill();
         if (selection.includes(index) || preview?.index === index) { context.strokeStyle = "#f2d371"; context.lineWidth = 2; context.stroke(); }
-        if (radius > 9) {
-          context.font = `650 ${Math.max(10, radius * .53)}px system-ui`;
+        if (showAtomIndices || radius > 9) {
+          const label = showAtomIndices ? `${elements[number]}${index + 1}` : elements[number];
+          context.font = `650 ${showAtomIndices ? Math.max(9.5, Math.min(13, radius * .44)) : Math.max(10, radius * .53)}px system-ui`;
           context.textAlign = "center"; context.textBaseline = "middle";
-          context.fillStyle = "#142c26"; context.fillText(elements[number], screenX, screenY);
+          context.fillStyle = "#142c26"; context.fillText(label, screenX, screenY);
         }
       }});
       if (maxForce > 1e-7) {
@@ -387,6 +399,10 @@ export function moleculeView(canvas, onPick, getElement) {
     holdFit() { retainFrame = true; },
     setMode(next) { mode = next; down = preview = undefined; },
     reset() { yaw = -.23; pitch = -.31; zoom = 1; frame = undefined; draw(); },
+    setOrientation(nextYaw, nextPitch) { yaw = nextYaw; pitch = clampPitch(nextPitch); draw(); },
+    showLabels() { return showAtomIndices; },
+    setShowLabels(enabled) { showAtomIndices = Boolean(enabled); draw(); return showAtomIndices; },
+    toPngDataUrl() { draw(); return canvas.toDataURL("image/png"); },
     hasWebGL() { return Boolean(glRenderer); },
     renderer() { return useWebGL && glRenderer ? "webgl2" : "2d"; },
     setRenderer(kind) {

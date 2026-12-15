@@ -51,9 +51,11 @@ void validate_descriptor(const generativeqc_method_descriptor& descriptor,
       descriptor.method == GENERATIVEQC_METHOD_MP2 &&
       descriptor.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA;
   if (host && descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE &&
-      descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_AUTO)
+      descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_AUTO &&
+      descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA &&
+      descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_FULL_CUDA)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "CPU DF-RCCSD(T) requires CPU or automatic density fitting");
+                      "CPU DF-RCCSD(T) requires CPU, full, or automatic density fitting");
   if (!host && !correlation_mp2 &&
       descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_CUDA &&
       descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_AUTO &&
@@ -483,9 +485,6 @@ std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation_with_correlat
     if (descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_FULL_CUDA)
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "separate correlation auxiliary basis requires full_cuda density fitting");
-    if (!execution.cuda_requested())
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "dual-auxiliary DF correlation requires CUDA");
     correlation_auxiliary = *correlation_auxiliary_basis;
     validate_auxiliary_geometry(*correlation_auxiliary, "correlation");
   }
@@ -497,10 +496,9 @@ std::unique_ptr<PreparedCalculation> prepare_df_rccsdt_calculation_with_correlat
     if (correlation_convergence(descriptor).relaxed())
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "CPU DF-RCCSD(T) requires the strict convergence profile");
-    if (descriptor.ccsd_frozen_core != 0)
-      return std::make_unique<CpuDfRccsdtPrepared>(capabilities, std::move(execution), system,
-                                                   std::move(auxiliary), descriptor);
-    return prepare_uccsd_calculation(capabilities, context, system, descriptor, &auxiliary);
+    return prepare_uccsd_calculation_with_correlation_auxiliary(
+        capabilities, context, system, descriptor, &auxiliary,
+        correlation_auxiliary ? &*correlation_auxiliary : nullptr);
   }
   return std::make_unique<DfRccsdtPrepared>(capabilities, std::move(execution), system,
                                             std::move(auxiliary), std::move(correlation_auxiliary),

@@ -55,14 +55,13 @@ def test_fitted_exact_force_maps_oracle_replay_rebinding_and_fallback(
     if spin == "uks":
         case = replace(case, atoms=case.atoms[:3])
     basis, reference_basis = load_comparison_basis(
-        ROOT / "benchmarks/results/pbe0-def2-svp-20261003/def2-svp-ho.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/def2-svp-ho.json",
         case,
         role="orbital",
         compute_forces=True,
     )
     auxiliary, reference_auxiliary = load_retained_comparison_basis(
-        ROOT
-        / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json",
+        ROOT / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json",
         case,
         role="auxiliary",
         compute_forces=True,

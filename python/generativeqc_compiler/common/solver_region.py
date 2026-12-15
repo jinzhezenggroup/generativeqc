@@ -18,8 +18,16 @@ from .resources import ResourceCandidate, ResourceIdentity, ResourceRequest
 
 _BOUNDARIES = frozenset(("entry", "iteration", "success", "failure", "exit"))
 _DERIVATIVE_MODES = frozenset(
-    ("implicit_vjp", "implicit_jvp", "stationary_vjp", "stationary_jvp")
+    (
+        "implicit_vjp",
+        "implicit_jvp",
+        "implicit_hvp",
+        "stationary_vjp",
+        "stationary_jvp",
+        "stationary_hvp",
+    )
 )
+_ORDER_TWO_MODES = frozenset(("implicit_hvp", "stationary_hvp"))
 
 
 def _text(value: typing.Any, name: str) -> str:
@@ -100,7 +108,8 @@ class RegionDerivative:
         if self.mode not in _DERIVATIVE_MODES:
             raise ValueError("unsupported solver-region derivative mode")
         _text(self.identity, "derivative identity")
-        if type(self.order) is not int or self.order != 1:
+        expected_order = 2 if self.mode in _ORDER_TWO_MODES else 1
+        if type(self.order) is not int or self.order != expected_order:
             raise ValueError("solver-region derivative order is not registered")
 
 

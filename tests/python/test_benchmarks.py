@@ -293,7 +293,7 @@ def test_batch_benchmark_writes_reproducible_json(tmp_path: typing.Any) -> None:
     assert payload["benchmark"] == "batch_throughput"
     assert payload["settings"]["batch_size"] == 2
     assert len(payload["result"]["timings_seconds"]["warm_batches"]) == 2
-    assert payload["result"]["executed_backend"] == "cpu_reference"
+    assert payload["result"]["executed_backend"] == "cpu"
     assert payload["environment"]["git"]["commit"]
     assert payload["environment"]["packages"]["numpy"]
 

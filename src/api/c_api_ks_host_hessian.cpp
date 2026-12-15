@@ -109,21 +109,15 @@ const dft::host_hessian_aot::MethodBinding* linked_program(
   return nullptr;
 }
 
-void validate_linked_system(const core::System& system,
+void validate_linked_system(const core::System& /*system*/,
                             const dft::host_hessian_aot::MethodBinding& binding,
                             const methods::named_ks::Dispersion& correction) {
-  // The shared AO pack and nuclear integral owner handle Cartesian monomials
-  // and real-spherical polynomial expansions. The point binding selects J
-  // and the XC closure, not an AO representation.
+  // The shared AO pack, nuclear integral owner, and HostKsNuclearHessian ECP
+  // curvature path handle Cartesian/real-spherical and all-electron/ECP systems
+  // across all linked CPU point domains.
   if (!supported_dispersion(binding, correction))
     throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                "CPU Hessian requires an admitted uncut two-body D3(BJ), ATM off");
-  if (binding.point_domain != dft::host_hessian_aot::PointDomain::linked_ad &&
-      (!system.ecp_terms.empty() ||
-       std::any_of(system.atoms.begin(), system.atoms.end(),
-                   [](const auto& atom) { return atom.ecp_core != 0; })))
-    throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                               "native CPU LDA/PBE/PBE0 Hessian requires an all-electron system");
 }
 
 struct MandatoryReservation {

@@ -138,7 +138,7 @@ def audit(
                 if (
                     record["case"] not in cases
                     or record["executed_backend"]
-                    != ("cuda" if backend == "cuda" else "cpu_reference")
+                    != ("cuda" if backend == "cuda" else "cpu")
                     or not record["native"]
                 ):
                     failures.append({"file": path.name, "invalid_execution": record})

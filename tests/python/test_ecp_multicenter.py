@@ -143,7 +143,7 @@ def endpoint(
         atoms, charge=spin, multiplicity=spin + 1
     )
     assert result.converged
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     forces = -ref.nuc_grad_method().kernel()
     np.testing.assert_allclose(result.energy, ref.e_tot, atol=2e-8, rtol=0)
     np.testing.assert_allclose(result.forces, forces, atol=2e-6, rtol=0)

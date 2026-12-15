@@ -5,29 +5,69 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
+#if !defined(__EMSCRIPTEN__)
+#include "runtime/resource_ledger.hpp"
+#endif
+
+// Enable the persistent host worker pool on all native platforms as well as
+// Emscripten pthreads builds; only single-threaded Emscripten stays serial.
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
+#define GENERATIVEQC_HAS_HOST_THREAD_POOL 1
+#else
+#define GENERATIVEQC_HAS_HOST_THREAD_POOL 0
+#endif
+
 namespace generativeqc::runtime::web_threads {
 
-/** Return the bounded Emscripten pthread worker capacity matching PTHREAD_POOL_SIZE.
- * Non-threaded builds always report 1 so single-threaded WASM and native host
- * resource accounting remain completely unchanged. */
+namespace detail {
+#if !defined(__EMSCRIPTEN__)
+[[nodiscard]] inline unsigned parse_positive_thread_env(const char* name) noexcept {
+  const char* raw = std::getenv(name);
+  if (!raw || !*raw) return 0U;
+  char* end = nullptr;
+  const unsigned long parsed = std::strtoul(raw, &end, 10);
+  if (end == raw || !end || *end != '\0' || parsed == 0UL) return 0U;
+  return static_cast<unsigned>(std::min<unsigned long>(parsed, 64UL));
+}
+#endif
+}  // namespace detail
+
+/** Return the bounded host worker pool capacity.
+ *
+ * - Native hosts honor ``GENERATIVEQC_NUM_THREADS`` then ``OMP_NUM_THREADS``
+ *   (clamped to [1, 64]), defaulting to ``clamp(hardware_concurrency, 1, 16)``
+ *   so per-thread scratch stays bounded on many-core nodes.
+ * - Emscripten pthreads builds clamp to [2, 6] to match ``PTHREAD_POOL_SIZE``.
+ * - Single-threaded Emscripten builds report 1.
+ */
 [[nodiscard]] inline unsigned max_web_threads() noexcept {
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
   const unsigned hw = std::thread::hardware_concurrency();
   return std::clamp<unsigned>(hw > 0U ? hw : 4U, 2U, 6U);
+#elif !defined(__EMSCRIPTEN__)
+  if (const unsigned explicit_threads =
+          detail::parse_positive_thread_env("GENERATIVEQC_NUM_THREADS"))
+    return explicit_threads;
+  if (const unsigned omp_threads = detail::parse_positive_thread_env("OMP_NUM_THREADS"))
+    return omp_threads;
+  const unsigned hw = std::thread::hardware_concurrency();
+  return std::clamp<unsigned>(hw > 0U ? hw : 4U, 1U, 16U);
 #else
   return 1U;
 #endif
 }
 
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
 inline thread_local bool in_parallel_region = false;
 
-/** RAII guard preventing nested pthread fan-out from exceeding PTHREAD_POOL_SIZE. */
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+/** RAII guard preventing nested pool fan-out and oversubscription. */
 class ParallelGuard {
  public:
   ParallelGuard() noexcept : previous_(in_parallel_region) { in_parallel_region = true; }
@@ -39,32 +79,41 @@ class ParallelGuard {
   bool previous_;
 };
 
-/** Persistent WASM worker pool.
+/** Persistent host worker pool shared by native CPU builds and WASM pthreads.
  *
- * Emscripten returns joined pthreads to `unusedWorkers` asynchronously on the
- * spawning thread's JS event loop. Synchronous C++ calls (such as multi-step
- * SCF, geometry optimization, or 6N vibrational displacements) invoke
- * `run_parallel` many times before returning to JS, so creating and joining
- * fresh `std::thread`s on every loop would exhaust `PTHREAD_POOL_SIZE`.
- * Spawning `max_web_threads() - 1` persistent workers once eliminates pool
- * exhaustion and per-loop thread-creation overhead.
+ * Workers are spawned lazily up to the largest requested concurrency so
+ * single-threaded runs (``GENERATIVEQC_NUM_THREADS=1``) spawn zero background
+ * threads. Concurrent outer callers (e.g., multi-system batch workers or
+ * multi-threaded Python callers) acquire ``busy_`` non-blockingly and fall back
+ * to serial execution on their own thread when the pool is already active,
+ * preventing deadlocks, data races, and thread oversubscription.
  */
 class PersistentPool {
  public:
   static PersistentPool& instance() {
-    // Immortal singleton: avoids joining pthreads during JS module teardown.
+    // Immortal singleton avoids joining threads during shared-library / WASM
+    // teardown after static destructors begin running.
     static auto* pool = new PersistentPool();
     return *pool;
   }
 
+  [[nodiscard]] static bool is_busy() noexcept {
+    return instance().busy_.load(std::memory_order_acquire);
+  }
+
   template <class Fn>
   void run(unsigned nthreads, Fn&& fn) {
-    const unsigned max_n = static_cast<unsigned>(workers_.size()) + 1U;
-    const unsigned active = std::min(nthreads, max_n);
-    if (active <= 1U || in_parallel_region) {
+    const unsigned cap = max_web_threads();
+    const unsigned active = std::min(nthreads, cap);
+    if (active <= 1U || in_parallel_region || busy_.exchange(true, std::memory_order_acq_rel)) {
       fn(0U, 1U);
       return;
     }
+
+    struct BusyGuard {
+      std::atomic<bool>& flag;
+      ~BusyGuard() { flag.store(false, std::memory_order_release); }
+    } busy_guard{busy_};
 
     struct Invocation {
       Fn* body;
@@ -83,17 +132,26 @@ class PersistentPool {
       }
     };
 
+    unsigned dispatched = active;
     {
       std::lock_guard<std::mutex> lock(start_mutex_);
-      ctx_ = &inv;
-      trampoline_ = trampoline;
-      active_threads_ = active;
-      remaining_.store(active - 1U, std::memory_order_release);
-      ++generation_;
+      ensure_workers_locked(active);
+      dispatched = std::min(active, static_cast<unsigned>(workers_.size()) + 1U);
+      if (dispatched > 1U) {
+        ctx_ = &inv;
+        trampoline_ = trampoline;
+        active_threads_ = dispatched;
+        remaining_.store(dispatched - 1U, std::memory_order_release);
+        ++generation_;
+      }
+    }
+    if (dispatched <= 1U) {
+      fn(0U, 1U);
+      return;
     }
     cv_start_.notify_all();
 
-    trampoline(&inv, 0U, active);
+    trampoline(&inv, 0U, dispatched);
 
     {
       std::unique_lock<std::mutex> lock(done_mutex_);
@@ -109,11 +167,17 @@ class PersistentPool {
   }
 
  private:
-  PersistentPool() {
-    const unsigned total = max_web_threads();
-    workers_.reserve(total > 1U ? total - 1U : 0U);
-    for (unsigned tid = 1U; tid < total; ++tid) {
-      workers_.emplace_back([this, tid] { worker_loop(tid); });
+  PersistentPool() = default;
+
+  void ensure_workers_locked(unsigned total) {
+    const unsigned target_workers = total > 1U ? total - 1U : 0U;
+    while (workers_.size() < target_workers) {
+      const unsigned tid = static_cast<unsigned>(workers_.size()) + 1U;
+      try {
+        workers_.emplace_back([this, tid] { worker_loop(tid); });
+      } catch (const std::system_error&) {
+        break;
+      }
     }
   }
 
@@ -141,6 +205,7 @@ class PersistentPool {
     }
   }
 
+  std::atomic<bool> busy_{false};
   std::mutex start_mutex_;
   std::condition_variable cv_start_;
   std::mutex done_mutex_;
@@ -154,11 +219,15 @@ class PersistentPool {
 };
 #endif
 
-/** Resolve deterministic worker count for an Emscripten pthreads parallel loop. */
+/** Resolve deterministic worker count for a host parallel loop. */
 [[nodiscard]] inline unsigned worker_count(std::size_t work_items, unsigned cap = 0U) noexcept {
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
-  if (in_parallel_region || work_items <= 1U) return 1U;
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+  if (in_parallel_region || work_items <= 1U || PersistentPool::is_busy()) return 1U;
   unsigned limit = max_web_threads();
+#if !defined(__EMSCRIPTEN__)
+  const unsigned resource_cap = runtime::resource_cpu_worker_limit();
+  if (resource_cap > 0U) limit = std::min(limit, resource_cap);
+#endif
   if (cap > 0U) limit = std::min(limit, cap);
   return static_cast<unsigned>(std::min<std::size_t>(limit, work_items));
 #else
@@ -169,10 +238,10 @@ class PersistentPool {
 }
 
 /** Run `fn(tid, nthreads)` on `nthreads` persistent workers (tid=0 on caller,
- * tid=1..n-1 on pooled pthreads), propagating the first exception cleanly. */
+ * tid=1..n-1 on pooled workers), propagating the first exception cleanly. */
 template <class Fn>
 void run_parallel(unsigned nthreads, Fn&& fn) {
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   PersistentPool::instance().run(nthreads, std::forward<Fn>(fn));
 #else
   (void)nthreads;

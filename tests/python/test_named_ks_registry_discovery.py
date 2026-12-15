@@ -132,7 +132,7 @@ def test_calculator_binds_catalog_libxc_alias_without_offline_resolution(
     reference.kernel()
     actual = calculator.singlepoint(atoms, properties=("energy",))
     assert actual.converged and reference.converged
-    assert actual.executed_backend == "cpu_reference"
+    assert actual.executed_backend == "cpu"
     assert actual.energy == pytest.approx(reference.e_tot, abs=1e-8, rel=0)
 
 
@@ -194,7 +194,7 @@ def test_native_calculator_projects_default_functional_from_catalog_graph(
             properties=("energy",),
         )
         assert result.converged
-        assert result.executed_backend == "cpu_reference"
+        assert result.executed_backend == "cpu"
 
 
 def test_native_catalog_default_projection_preserves_explicit_composition(

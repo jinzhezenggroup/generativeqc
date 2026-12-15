@@ -126,7 +126,7 @@ def test_full_range_spin_domain_before_owner_allocation(
     monkeypatch.setattr(response, "StationaryHVPPlan", allocate)
     admitted = (
         backend == "cpu"
-        and provider == "exact"
+        and provider in ("exact", "density-fitted")
         and (
             hamiltonian == "all-electron"
             or spins == 1

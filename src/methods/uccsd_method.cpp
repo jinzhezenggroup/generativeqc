@@ -18,6 +18,8 @@
 #include "molecule/basis.hpp"
 #include "posthf/capacity.hpp"
 #include "posthf/df_interaction_source.hpp"
+#include "posthf/mp2_energy.hpp"
+#include "posthf/mp2_force.hpp"
 #include "posthf/ump2_cpu_generated.hpp"
 #include "posthf/ump2_energy.hpp"
 #include "posthf/ump2_force.hpp"
@@ -29,15 +31,22 @@ namespace generativeqc::methods::detail {
 namespace {
 
 /** Lift a physical RHF state into the two identical spin blocks of the
- * host CC equations. The exact RHF reference is preserved; fitting belongs
- * only to the correlation interaction and its nuclear pullback. */
-scf::ScfResult closed_shell_spin_reference(const core::System& system,
-                                           const scf::ScfOptions& options) {
-  auto result = scf::run_rhf(system, options);
+ * host CC equations. Exact RHF or DF-RHF (when `auxiliary` is provided) is
+ * preserved verbatim; optional `rhf_out` retains the restricted reference for
+ * dual-auxiliary closed-shell MP2 companions. */
+scf::ScfResult closed_shell_spin_reference(
+    const core::System& system, const scf::ScfOptions& options,
+    const core::System* auxiliary = nullptr,
+    std::shared_ptr<const hf::PhysicalReference>* rhf_out = nullptr) {
+  auto rhf_options = options;
+  rhf_options.resolved_fock_build.reset();
+  auto result = auxiliary ? scf::run_rhf_density_fitting(system, *auxiliary, rhf_options)
+                          : scf::run_rhf(system, rhf_options);
   if (!result.converged || !result.reference)
     throw MethodError(GENERATIVEQC_STATUS_NOT_CONVERGED,
                       "DF-RCCSD(T) did not produce a physical RHF reference");
   const auto& rhf = *result.reference;
+  if (rhf_out) *rhf_out = result.reference;
   auto spin_reference = std::make_shared<hf::UnrestrictedPhysicalReference>();
   spin_reference->nbf = rhf.nbf;
   spin_reference->nocc = {rhf.nocc, rhf.nocc};
@@ -125,18 +134,16 @@ class UccsdPrepared final : public PreparedCalculation {
             static_cast<std::size_t>((system_.electron_count + system_.multiplicity - 1) / 2);
         const auto beta = static_cast<std::size_t>(system_.electron_count) - alpha;
         if (fitting_.auxiliary) {
-          estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting_.auxiliary), alpha, beta,
-                                     frozen_core_, options_, triples, true, cuda_,
-                                     reference_capacity);
+          const auto& corr_aux = fitting_.correlation_auxiliary ? *fitting_.correlation_auxiliary
+                                                                : *fitting_.auxiliary;
+          estimate_df_uccsd_capacity(nbf, molecule::ao_count(corr_aux), alpha, beta, frozen_core_,
+                                     options_, triples, true, cuda_, reference_capacity);
         } else {
           cc::unrestricted_force_capacity(nbf, alpha, beta, options_, triples, reference_capacity,
                                           false, derivative_capacity);
         }
       }
       const auto started = std::chrono::steady_clock::now();
-      std::optional<scf::ScfResult> restricted_reference;
-      if (restricted_df)
-        restricted_reference.emplace(closed_shell_spin_reference(system_, reference_options_));
       const auto strategy = scf::resolve_fock_build(
           fitting_.reference_spec(compute_forces),
           cuda_ ? scf::FockBackend::Cuda : scf::FockBackend::Cpu, 0, fitting_.threshold);
@@ -152,6 +159,12 @@ class UccsdPrepared final : public PreparedCalculation {
           (cuda_ || fitting_.full_reference) && compute_forces && (components & kHfComponent);
       reference_options.density_fitting_relative_threshold = fitting_.threshold;
       reference_options.resolved_fock_build = reference_plan.strategy();
+      std::optional<scf::ScfResult> restricted_reference;
+      std::shared_ptr<const hf::PhysicalReference> closed_shell_rhf;
+      if (restricted_df)
+        restricted_reference.emplace(closed_shell_spin_reference(
+            system_, reference_options, fitting_.full_reference ? &*fitting_.auxiliary : nullptr,
+            &closed_shell_rhf));
       auto reference_result =
           restricted_reference
               ? std::move(*restricted_reference)
@@ -174,7 +187,9 @@ class UccsdPrepared final : public PreparedCalculation {
       if (fitting_.auxiliary) {
         if (retained_reference_capacity >= options_.max_bytes)
           throw std::length_error("unrestricted DF reference exceeds endpoint budget");
-        fitted.emplace(reference_source, reference, *fitting_.auxiliary, fitting_.threshold,
+        const auto& corr_aux =
+            fitting_.correlation_auxiliary ? *fitting_.correlation_auxiliary : *fitting_.auxiliary;
+        fitted.emplace(reference_source, reference, corr_aux, fitting_.threshold,
                        std::min(fitting_.budget, options_.max_bytes - retained_reference_capacity),
                        cuda_, device_, compute_forces, unrestricted_integral_backend());
         retained_reference_capacity =
@@ -220,56 +235,117 @@ class UccsdPrepared final : public PreparedCalculation {
         if (mp2_reference_capacity >= options_.max_bytes)
           throw std::length_error("UMP2 companion reference/source exceeds endpoint budget");
         const auto phase_budget = options_.max_bytes - mp2_reference_capacity;
-        // Finish the bounded MP2 phase before CC allocates its solver workspace.
-        // Both phases use this exact physical UHF frame and interaction owner.
-        const auto corr = mp2::conventional_unrestricted_energy(
-            reference, source, phase_budget, mp2_threshold_, cuda_, device_, frozen_core_);
-        result.mp2_component.emplace();
-        auto& companion = *result.mp2_component;
-        companion.energy =
-            reference.energy + corr.channels[0] + corr.channels[1] + corr.channels[2];
-        std::optional<mp2::ConventionalForceResult> companion_force;
-        if (compute_forces) {
-          companion_force = mp2::unrestricted_force_cpu(
-              reference, orbital_problem ? &*orbital_problem : nullptr, source, phase_budget,
-              mp2_threshold_, cuda_, device_, fitted ? &*fitted : nullptr, independent_reference,
-              unrestricted_integral_backend(), frozen_core_);
-          companion.forces = std::move(companion_force->forces);
+        // Closed-shell dual-auxiliary DF-RHF(JKFIT) + DF-MP2(RIFIT) reuses the
+        // restricted dual-auxiliary MP2 energy and analytic-force path directly.
+        if (restricted_df && !cuda_ && fitting_.full_reference && fitting_.correlation_auxiliary &&
+            closed_shell_rhf) {
+          posthf::RawSource ref_raw(system_, &*fitting_.auxiliary);
+          posthf::RawSource corr_raw(system_, &*fitting_.correlation_auxiliary);
+          const auto corr =
+              mp2::density_fitted_energy(*closed_shell_rhf, corr_raw, phase_budget, mp2_threshold_,
+                                         fitting_.threshold, 8, false, 0, frozen_core_);
+          result.mp2_component.emplace();
+          auto& companion = *result.mp2_component;
+          companion.energy = closed_shell_rhf->energy + corr.opposite_spin + corr.same_spin;
+          std::optional<mp2::ConventionalForceResult> companion_force;
+          if (compute_forces) {
+            response::GmresOptions response_options;
+            response_options.relative_tolerance = 1e-10;
+            response_options.absolute_tolerance = 1e-11;
+            response_options.restart = 30;
+            response_options.max_iterations = 200;
+            response_options.max_workspace_bytes = phase_budget;
+            companion_force = mp2::density_fitted_force_cpu(
+                *closed_shell_rhf, ref_raw, phase_budget, mp2_threshold_, fitting_.threshold, 1e-10,
+                response_options, &corr_raw, frozen_core_);
+            companion.forces = std::move(companion_force->forces);
+          }
+          if (!std::isfinite(companion.energy))
+            throw std::runtime_error("nonfinite DF-MP2 companion energy");
+          companion.correlation.emplace();
+          auto& diagnostic = *companion.correlation;
+          diagnostic.struct_size = sizeof(diagnostic);
+          diagnostic.abi_version = GENERATIVEQC_ABI_VERSION;
+          diagnostic.reference_energy = closed_shell_rhf->energy;
+          diagnostic.reference_residual = closed_shell_rhf->commutator_residual;
+          diagnostic.opposite_spin_energy = corr.opposite_spin;
+          diagnostic.same_spin_energy = corr.same_spin;
+          diagnostic.minimum_absolute_denominator = corr.minimum_denominator;
+          diagnostic.numeric_capacity_bytes =
+              posthf::checked_add(mp2_reference_capacity, corr.numeric_capacity_bytes);
+          diagnostic.energy_tile_count = corr.tiles;
+          diagnostic.mo_host_staging = 0;
+          if (companion_force) {
+            const auto& force = *companion_force;
+            diagnostic.response_iterations = force.response.iterations;
+            diagnostic.response_restarts = force.response.restarts;
+            diagnostic.response_absolute_residual = force.response.residual_norm;
+            diagnostic.response_relative_residual = force.response.relative_residual;
+            diagnostic.response_workspace_bytes = force.response.workspace_bytes;
+            diagnostic.measured_response_workspace_peak_bytes =
+                force.response.measured_workspace_peak_bytes;
+            diagnostic.response_workspace_allocation_count =
+                force.response.workspace_allocation_count;
+            diagnostic.derivative_workspace_bytes = force.derivative_workspace_bytes;
+            diagnostic.planned_endpoint_peak_bytes = std::max<std::uint64_t>(
+                diagnostic.numeric_capacity_bytes,
+                posthf::checked_add(mp2_reference_capacity, force.planned_endpoint_peak_bytes));
+            diagnostic.numeric_capacity_bytes = diagnostic.planned_endpoint_peak_bytes;
+            diagnostic.force_provenance_flags = 0x7;
+          }
+          std::copy_n(mp2::generated::kUmp2InventoryHash, 64, diagnostic.equation_hash);
+        } else {
+          // Finish the bounded MP2 phase before CC allocates its solver workspace.
+          // Both phases use this exact physical UHF frame and interaction owner.
+          const auto corr = mp2::conventional_unrestricted_energy(
+              reference, source, phase_budget, mp2_threshold_, cuda_, device_, frozen_core_);
+          result.mp2_component.emplace();
+          auto& companion = *result.mp2_component;
+          companion.energy =
+              reference.energy + corr.channels[0] + corr.channels[1] + corr.channels[2];
+          std::optional<mp2::ConventionalForceResult> companion_force;
+          if (compute_forces) {
+            companion_force = mp2::unrestricted_force_cpu(
+                reference, orbital_problem ? &*orbital_problem : nullptr, source, phase_budget,
+                mp2_threshold_, cuda_, device_, fitted ? &*fitted : nullptr, independent_reference,
+                unrestricted_integral_backend(), frozen_core_);
+            companion.forces = std::move(companion_force->forces);
+          }
+          if (!std::isfinite(companion.energy))
+            throw std::runtime_error("nonfinite UMP2 companion energy");
+          companion.correlation.emplace();
+          auto& diagnostic = *companion.correlation;
+          diagnostic.struct_size = sizeof(diagnostic);
+          diagnostic.abi_version = GENERATIVEQC_ABI_VERSION;
+          diagnostic.reference_energy = reference.energy;
+          diagnostic.reference_residual = reference.commutator_residual;
+          diagnostic.opposite_spin_energy = corr.channels[2];
+          diagnostic.same_spin_energy = corr.channels[0] + corr.channels[1];
+          diagnostic.minimum_absolute_denominator = corr.minimum_denominator;
+          diagnostic.numeric_capacity_bytes =
+              posthf::checked_add(mp2_reference_capacity, corr.numeric_capacity_bytes);
+          diagnostic.energy_tile_count = corr.tiles;
+          diagnostic.mo_host_staging = cuda_ ? 1 : 0;
+          if (companion_force) {
+            const auto& force = *companion_force;
+            diagnostic.response_iterations = force.response.iterations;
+            diagnostic.response_restarts = force.response.restarts;
+            diagnostic.response_absolute_residual = force.response.residual_norm;
+            diagnostic.response_relative_residual = force.response.relative_residual;
+            diagnostic.response_workspace_bytes = force.response.workspace_bytes;
+            diagnostic.measured_response_workspace_peak_bytes =
+                force.response.measured_workspace_peak_bytes;
+            diagnostic.response_workspace_allocation_count =
+                force.response.workspace_allocation_count;
+            diagnostic.derivative_workspace_bytes = force.derivative_workspace_bytes;
+            diagnostic.planned_endpoint_peak_bytes = std::max<std::uint64_t>(
+                diagnostic.numeric_capacity_bytes,
+                posthf::checked_add(mp2_reference_capacity, force.planned_endpoint_peak_bytes));
+            diagnostic.numeric_capacity_bytes = diagnostic.planned_endpoint_peak_bytes;
+            diagnostic.force_provenance_flags = fitted && cuda_ ? 0x1 : 0x7;
+          }
+          std::copy_n(mp2::generated::kUmp2InventoryHash, 64, diagnostic.equation_hash);
         }
-        if (!std::isfinite(companion.energy))
-          throw std::runtime_error("nonfinite UMP2 companion energy");
-        companion.correlation.emplace();
-        auto& diagnostic = *companion.correlation;
-        diagnostic.struct_size = sizeof(diagnostic);
-        diagnostic.abi_version = GENERATIVEQC_ABI_VERSION;
-        diagnostic.reference_energy = reference.energy;
-        diagnostic.reference_residual = reference.commutator_residual;
-        diagnostic.opposite_spin_energy = corr.channels[2];
-        diagnostic.same_spin_energy = corr.channels[0] + corr.channels[1];
-        diagnostic.minimum_absolute_denominator = corr.minimum_denominator;
-        diagnostic.numeric_capacity_bytes =
-            posthf::checked_add(mp2_reference_capacity, corr.numeric_capacity_bytes);
-        diagnostic.energy_tile_count = corr.tiles;
-        diagnostic.mo_host_staging = cuda_ ? 1 : 0;
-        if (companion_force) {
-          const auto& force = *companion_force;
-          diagnostic.response_iterations = force.response.iterations;
-          diagnostic.response_restarts = force.response.restarts;
-          diagnostic.response_absolute_residual = force.response.residual_norm;
-          diagnostic.response_relative_residual = force.response.relative_residual;
-          diagnostic.response_workspace_bytes = force.response.workspace_bytes;
-          diagnostic.measured_response_workspace_peak_bytes =
-              force.response.measured_workspace_peak_bytes;
-          diagnostic.response_workspace_allocation_count =
-              force.response.workspace_allocation_count;
-          diagnostic.derivative_workspace_bytes = force.derivative_workspace_bytes;
-          diagnostic.planned_endpoint_peak_bytes = std::max<std::uint64_t>(
-              diagnostic.numeric_capacity_bytes,
-              posthf::checked_add(mp2_reference_capacity, force.planned_endpoint_peak_bytes));
-          diagnostic.numeric_capacity_bytes = diagnostic.planned_endpoint_peak_bytes;
-          diagnostic.force_provenance_flags = fitted && cuda_ ? 0x1 : 0x7;
-        }
-        std::copy_n(mp2::generated::kUmp2InventoryHash, 64, diagnostic.equation_hash);
       }
       // Route DF-backed unrestricted CC through the compiler-generated
       // device-resident DF-UCCSD(T) engine (zero O(V^4)/O(OV^3) storage,
@@ -480,9 +556,10 @@ generativeqc_status validate_uccsd_system(generativeqc_method method, const core
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
-std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
+std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation_with_correlation_auxiliary(
     const Capabilities& capabilities, core::ContextState& context, const core::System& system,
-    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary) {
+    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary,
+    const core::System* correlation_auxiliary) {
   if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
       context.requested_backend != GENERATIVEQC_BACKEND_CUDA)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -493,9 +570,6 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "native unrestricted CC requires unscreened real FP64 without "
                       "KS or initial-guess controls");
-  if (capabilities.method == GENERATIVEQC_METHOD_DF_RCCSD_T && descriptor.ccsd_frozen_core)
-    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "DF-RCCSD(T) frozen-core references are not implemented");
   if (descriptor.correlation_memory_budget_bytes > static_cast<std::uint64_t>(INT64_MAX))
     throw std::invalid_argument("unrestricted CC memory budget exceeds signed-64-bit capacity");
   cc::SolverOptions options;
@@ -530,7 +604,8 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   reference_options.compute_forces = false;
   reference_options.export_physical_reference = true;
   reference_options.reference_memory_budget_bytes = options.max_bytes;
-  auto fitting = unrestricted_fitting(descriptor, auxiliary, options.max_bytes);
+  auto fitting =
+      unrestricted_fitting(descriptor, auxiliary, options.max_bytes, correlation_auxiliary);
   if (!fitting.auxiliary && descriptor.ccsd_frozen_core)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "non-DF unrestricted CC frozen-core references are not implemented");
@@ -554,8 +629,10 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
                       "unrestricted CC frozen-core count exceeds occupied spin orbitals");
   try {
     if (fitting.auxiliary) {
-      estimate_df_uccsd_capacity(nbf, molecule::ao_count(*fitting.auxiliary), alpha, beta,
-                                 frozen_core, options, triples, false, cuda, reference_capacity);
+      const auto& corr_aux =
+          fitting.correlation_auxiliary ? *fitting.correlation_auxiliary : *fitting.auxiliary;
+      estimate_df_uccsd_capacity(nbf, molecule::ao_count(corr_aux), alpha, beta, frozen_core,
+                                 options, triples, false, cuda, reference_capacity);
     } else {
       cc::unrestricted_capacity(nbf, alpha, beta, options, triples, reference_capacity);
     }
@@ -565,6 +642,13 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
   return std::make_unique<UccsdPrepared>(capabilities, system, reference_options, options,
                                          reference_capacity, mp2_threshold, cuda, context.device_id,
                                          std::move(fitting), frozen_core);
+}
+
+std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation(
+    const Capabilities& capabilities, core::ContextState& context, const core::System& system,
+    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary) {
+  return prepare_uccsd_calculation_with_correlation_auxiliary(capabilities, context, system,
+                                                              descriptor, auxiliary, nullptr);
 }
 
 }  // namespace generativeqc::methods::detail

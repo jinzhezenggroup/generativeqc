@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import time
 import typing
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -19,7 +20,12 @@ from generativeqc_compiler.geometry.d3 import (
 )
 from generativeqc_compiler.method.dispersion import (
     D3Spec,
+    D4Spec,
     DispersionCorrectionPrimitive,
+)
+from generativeqc_compiler.method.gcp import (
+    GCPSpec,
+    GeometricCounterpoisePrimitive,
 )
 from generativeqc_compiler.tensor.cpu import NativeTensorProgram
 from generativeqc_compiler.tensor.types import checked_size
@@ -65,6 +71,64 @@ def second_order_spec(method: typing.Any) -> D3Spec | None:
     if compiled.cn_cutoff is not None or compiled.pair_cutoff is not None:
         return None
     return spec
+
+
+def additive_second_order_specs(
+    method: typing.Any,
+) -> tuple[D3Spec | D4Spec | None, GCPSpec | None] | None:
+    """Recognize qualified geometry-only second-order corrections (D3(BJ), D4-EEQ, r2SCAN-3c gCP).
+
+    Returns ``(dispersion_spec, gcp_spec)`` when every geometry-only primitive
+    in ``method`` has a native second-order HVP owner, or ``None`` otherwise.
+    """
+    allowed_kinds = {
+        "semilocal_xc",
+        "exact_exchange",
+        "range_separated_exchange",
+        "nonlocal_correlation",
+        "dispersion_correction",
+        "geometric_counterpoise",
+    }
+    if any(primitive.kind not in allowed_kinds for primitive in method.primitives):
+        return None
+    disp_primitives = tuple(
+        primitive
+        for primitive in method.primitives
+        if isinstance(primitive, DispersionCorrectionPrimitive)
+    )
+    gcp_primitives = tuple(
+        primitive
+        for primitive in method.primitives
+        if isinstance(primitive, GeometricCounterpoisePrimitive)
+    )
+    if len(disp_primitives) > 1 or len(gcp_primitives) > 1:
+        return None
+    if not disp_primitives and not gcp_primitives:
+        return None
+    disp_spec: D3Spec | D4Spec | None = None
+    if disp_primitives:
+        raw = disp_primitives[0].specification
+        if isinstance(raw, D3Spec):
+            try:
+                compiled = D3CompilerSpec.from_spec(raw)
+            except (TypeError, ValueError):
+                return None
+            if compiled.cn_cutoff is not None or compiled.pair_cutoff is not None:
+                return None
+            disp_spec = raw
+        elif isinstance(raw, D4Spec):
+            if raw.reference_model != "eeq" or raw.charge_model != "eeq2019":
+                return None
+            disp_spec = raw
+        else:
+            return None
+    gcp_spec: GCPSpec | None = None
+    if gcp_primitives:
+        raw_gcp = gcp_primitives[0].specification
+        if not isinstance(raw_gcp, GCPSpec) or raw_gcp.profile != "r2scan3c":
+            return None
+        gcp_spec = raw_gcp
+    return disp_spec, gcp_spec
 
 
 @dataclass(frozen=True)
@@ -344,6 +408,257 @@ class NativeD3SecondOrder:
         )
 
 
+class NativeD4SecondOrder:
+    """Bind one immutable D4(BJ)-EEQ-ATM geometry and charge to linked native CPU HVP."""
+
+    def __init__(
+        self,
+        spec: D4Spec,
+        elements: typing.Iterable[int],
+        coordinates: object,
+        *,
+        charge: int = 0,
+        max_workspace_bytes: int = 64 << 20,
+    ) -> None:
+        started = time.perf_counter()
+        checked_size(max_workspace_bytes, "D4 workspace budget")
+        numbers = np.asarray(tuple(elements))
+        if numbers.ndim != 1 or numbers.dtype.kind not in "iu" or numbers.size == 0:
+            raise ValueError("D4 elements must be a nonempty 1D integer sequence")
+        if np.any((numbers < 1) | (numbers > 86)):
+            raise ValueError("D4 supports atomic numbers 1 through 86")
+        positions_raw = np.asarray(coordinates)
+        if (
+            positions_raw.ndim != 2
+            or positions_raw.shape != (numbers.size, 3)
+            or np.iscomplexobj(positions_raw)
+            or not np.isfinite(positions_raw).all()
+        ):
+            raise ValueError("D4 coordinates must be finite real [atom,3] data")
+        positions = immutable(np.ascontiguousarray(positions_raw, dtype=np.float64))
+        reserve = 8 * positions.nbytes
+        if reserve >= max_workspace_bytes:
+            raise MemoryError("D4 coordinate/response workspace exceeds budget")
+        numbers_i32 = np.array(numbers, dtype=np.int32, copy=True, order="C")
+        numbers_i32.setflags(write=False)
+        library = _native.load_library(device="cpu")
+        if (
+            getattr(library, "generativeqc_d4_bj_eeq_hvp_v1", None) is None
+            or getattr(library, "generativeqc_d4_bj_eeq_hvp_workspace_bytes_v1", None)
+            is None
+        ):
+            raise RuntimeError(
+                "loaded GENERATIVEQC library does not expose linked native D4(BJ)-EEQ HVP"
+            )
+        required_bytes = int(
+            library.generativeqc_d4_bj_eeq_hvp_workspace_bytes_v1(int(numbers.size))
+        )
+        if required_bytes <= 0 or reserve + required_bytes > max_workspace_bytes:
+            raise MemoryError("D4 coordinate/response workspace exceeds budget")
+        table_sha = library.generativeqc_d4_table_sha256().decode("ascii")
+        charge_sha = library.generativeqc_d4_charge_parameter_sha256().decode("ascii")
+        if table_sha != spec.table_sha256 or charge_sha != spec.charge_parameter_sha256:
+            raise RuntimeError(
+                "loaded GENERATIVEQC D4 tables do not match pinned specification digests"
+            )
+        self._library = library
+        self._spec = spec
+        self._profile_code = (
+            _native.D4_PROFILE_R2SCAN3C_EEQ
+            if spec.profile == "r2scan3c"
+            else _native.D4_PROFILE_STANDARD_EEQ
+        )
+        self._numbers = numbers_i32
+        self._positions = positions
+        self._charge = float(charge)
+        self._pair_count = int(numbers.size * (numbers.size - 1) // 2)
+        self._reserved_bytes = reserve
+        self._required_native_bytes = required_bytes
+        self._max_workspace_bytes = max_workspace_bytes
+        self._scalar_work_per_hvp = max(1, int(numbers.size) ** 3)
+        self.identity = canonical_hash(
+            {
+                "kind": "native-d4-bj-eeq-second-order/v1-linked-aot",
+                "spec": spec.identity,
+                "table_sha256": table_sha,
+                "charge_parameter_sha256": charge_sha,
+                "charge": self._charge,
+                "elements": self._numbers.tolist(),
+                "coordinates": positions.tolist(),
+            }
+        )
+        self.preparation_seconds = time.perf_counter() - started
+
+    def hvp(self, direction: object) -> D3HVPResult:
+        started = time.perf_counter()
+        vector = np.asarray(direction)
+        if (
+            vector.shape != self._positions.shape
+            or np.iscomplexobj(vector)
+            or not np.isfinite(vector).all()
+        ):
+            raise ValueError("D4 direction must be finite real [atom,3] data")
+        vector = np.ascontiguousarray(vector, dtype=np.float64)
+        out = np.empty(self._positions.shape, dtype=np.float64)
+        used = ctypes.c_uint64(0)
+        status = self._library.generativeqc_d4_bj_eeq_hvp_v1(
+            self._numbers.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self._numbers.size,
+            self._positions.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            self._positions.size,
+            vector.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            vector.size,
+            self._charge,
+            self._profile_code,
+            float(self._spec.s6),
+            float(self._spec.s8),
+            float(self._spec.s9),
+            float(self._spec.a1),
+            float(self._spec.a2),
+            float(self._spec.ga),
+            float(self._spec.gc),
+            float(self._spec.cn_cutoff),
+            float(self._spec.pair_cutoff),
+            float(self._spec.atm_cutoff),
+            int(self._max_workspace_bytes - self._reserved_bytes),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out.size,
+            ctypes.byref(used),
+        )
+        _native.check(self._library, status)
+        value = immutable(out)
+        diag = {
+            "component": "d4_bj_eeq",
+            "source_identity": self.identity,
+            "specification_identity": self._spec.identity,
+            "backend": "cpu",
+            "derivative_method": "compiler-automatic-differentiation",
+            "execution_mode": "linked-native-aot",
+            "public_calculator_endpoint": False,
+            "units": "hartree/bohr^2",
+            "ordering": "atom-major/cartesian-xyz",
+            "native_hvp_evaluations": 1,
+            "electronic_response_solves": 0,
+            "displaced_scf_evaluations": 0,
+            "pairs": self._pair_count,
+            "scalar_work_per_hvp": self._scalar_work_per_hvp,
+            "workspace_bytes": self._required_native_bytes + self._reserved_bytes,
+            "preparation_seconds": self.preparation_seconds,
+            "assembly_seconds": time.perf_counter() - started,
+        }
+        return D3HVPResult(
+            immutable(vector),
+            value,
+            canonical_hash({"source": self.identity, "direction": vector.tolist()}),
+            MappingProxyType(diag),
+        )
+
+
+class NativeGcpSecondOrder:
+    """Bind one immutable r2SCAN-3c gCP geometry to linked native CPU HVP."""
+
+    def __init__(
+        self,
+        spec: GCPSpec,
+        elements: typing.Iterable[int],
+        coordinates: object,
+        *,
+        max_workspace_bytes: int = 64 << 20,
+    ) -> None:
+        started = time.perf_counter()
+        checked_size(max_workspace_bytes, "gCP workspace budget")
+        if spec.profile != "r2scan3c":
+            raise NotImplementedError("CPU gCP second order supports r2SCAN-3c only")
+        numbers = np.asarray(tuple(elements))
+        if numbers.ndim != 1 or numbers.dtype.kind not in "iu" or numbers.size == 0:
+            raise ValueError("gCP elements must be a nonempty 1D integer sequence")
+        positions_raw = np.asarray(coordinates)
+        if (
+            positions_raw.ndim != 2
+            or positions_raw.shape != (numbers.size, 3)
+            or np.iscomplexobj(positions_raw)
+            or not np.isfinite(positions_raw).all()
+        ):
+            raise ValueError("gCP coordinates must be finite real [atom,3] data")
+        positions = immutable(np.ascontiguousarray(positions_raw, dtype=np.float64))
+        reserve = 4 * positions.nbytes
+        if reserve >= max_workspace_bytes:
+            raise MemoryError("gCP coordinate/response workspace exceeds budget")
+        numbers_i32 = np.array(numbers, dtype=np.int32, copy=True, order="C")
+        numbers_i32.setflags(write=False)
+        library = _native.load_library(device="cpu")
+        if getattr(library, "generativeqc_r2scan3c_gcp_hvp_v1", None) is None:
+            raise RuntimeError(
+                "loaded GENERATIVEQC library does not expose linked native r2SCAN-3c gCP HVP"
+            )
+        self._library = library
+        self._spec = spec
+        self._spec_identity = canonical_hash(spec.to_payload())
+        self._numbers = numbers_i32
+        self._positions = positions
+        self._pair_count = int(numbers.size * (numbers.size - 1) // 2)
+        self._reserved_bytes = reserve
+        self._scalar_work_per_hvp = max(1, self._pair_count)
+        self.identity = canonical_hash(
+            {
+                "kind": "native-gcp-r2scan3c-second-order/v1-linked-aot",
+                "spec": self._spec_identity,
+                "elements": self._numbers.tolist(),
+                "coordinates": positions.tolist(),
+            }
+        )
+        self.preparation_seconds = time.perf_counter() - started
+
+    def hvp(self, direction: object) -> D3HVPResult:
+        started = time.perf_counter()
+        vector = np.asarray(direction)
+        if (
+            vector.shape != self._positions.shape
+            or np.iscomplexobj(vector)
+            or not np.isfinite(vector).all()
+        ):
+            raise ValueError("gCP direction must be finite real [atom,3] data")
+        vector = np.ascontiguousarray(vector, dtype=np.float64)
+        out = np.empty(self._positions.shape, dtype=np.float64)
+        status = self._library.generativeqc_r2scan3c_gcp_hvp_v1(
+            self._numbers.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            self._numbers.size,
+            self._positions.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            self._positions.size,
+            vector.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            vector.size,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out.size,
+        )
+        _native.check(self._library, status)
+        value = immutable(out)
+        diag = {
+            "component": "gcp_r2scan3c",
+            "source_identity": self.identity,
+            "specification_identity": self._spec_identity,
+            "backend": "cpu",
+            "derivative_method": "compiler-automatic-differentiation",
+            "execution_mode": "linked-native-aot",
+            "public_calculator_endpoint": False,
+            "units": "hartree/bohr^2",
+            "ordering": "atom-major/cartesian-xyz",
+            "native_hvp_evaluations": 1,
+            "electronic_response_solves": 0,
+            "displaced_scf_evaluations": 0,
+            "pairs": self._pair_count,
+            "scalar_work_per_hvp": self._scalar_work_per_hvp,
+            "workspace_bytes": self._reserved_bytes,
+            "preparation_seconds": self.preparation_seconds,
+            "assembly_seconds": time.perf_counter() - started,
+        }
+        return D3HVPResult(
+            immutable(vector),
+            value,
+            canonical_hash({"source": self.identity, "direction": vector.tolist()}),
+            MappingProxyType(diag),
+        )
+
+
 def compose_second_order(
     electronic: typing.Any,
     method: MethodIR,
@@ -352,41 +667,59 @@ def compose_second_order(
     cache: Path,
     max_workspace_bytes: int,
     output_budget_bytes: int | None = None,
+    charge: int = 0,
 ) -> typing.Any:
-    """Add one complete geometry-only source after electronic owners are closed.
-
-    The requested graph must project to the authenticated electronic method
-    and geometry. A Hessian streams correction actions into a private matrix rather than
-    retaining another dense correction matrix. Budgets include the detached
-    electronic arrays, the sum and immutable publication while the generated
-    D3 program is live. Publication is transactional: a failed correction never
-    returns the otherwise successful electronic-only result. Electronic CPKS
-    work is retained verbatim and no electronic response is repeated.
-    """
+    """Add complete geometry-only sources (D3(BJ), D4-EEQ, r2SCAN-3c gCP) after electronic owners close."""
     started = time.perf_counter()
-    checked_size(max_workspace_bytes, "composed D3 workspace budget")
+    checked_size(max_workspace_bytes, "composed dispersion workspace budget")
     if len(atoms) == 0:
-        raise ValueError("D3 composition requires at least one atom")
-    spec = second_order_spec(method)
-    if spec is None:
+        raise ValueError("dispersion composition requires at least one atom")
+    specs = additive_second_order_specs(method)
+    if specs is None:
         raise NotImplementedError(
-            "D3 second order requires one uncut two-body BJ source"
+            "second-order composition requires uncut two-body D3(BJ), D4-EEQ, or r2SCAN-3c gCP"
         )
-    source = "d3_bj_two_body"
-    diagnostics = electronic.diagnostics
+    disp_spec, gcp_spec = specs
+    planned_sources: list[str] = []
+    if isinstance(disp_spec, D3Spec):
+        planned_sources.append("d3_bj_two_body")
+    elif isinstance(disp_spec, D4Spec):
+        planned_sources.append("d4_bj_eeq")
+    if gcp_spec is not None:
+        planned_sources.append("gcp_r2scan3c")
+    diagnostics = dict(electronic.diagnostics)
     sources = tuple(diagnostics["source_names"])
-    if source in sources or source in getattr(electronic, "components", {}):
-        raise ValueError("D3 second-order source is already present")
-    projection = replace(
-        method,
-        primitives=tuple(
-            primitive
-            for primitive in method.primitives
-            if not isinstance(primitive, DispersionCorrectionPrimitive)
-        ),
+    for source_name in planned_sources:
+        if source_name in sources or source_name in getattr(
+            electronic, "components", {}
+        ):
+            raise ValueError(f"{source_name} second-order source is already present")
+    from generativeqc_compiler.method.spec import UnsupportedMethod
+
+    electronic_primitives = tuple(
+        primitive
+        for primitive in method.primitives
+        if not isinstance(
+            primitive,
+            (DispersionCorrectionPrimitive, GeometricCounterpoisePrimitive),
+        )
     )
-    if diagnostics.get("electronic_method_identity") != projection.identity:
-        raise ValueError("D3 composition requires the same electronic MethodIR")
+    allowed_electronic_identities = {method.identity}
+    for identifier in (f"{method.identifier}/electronic", method.identifier):
+        for basis in (None, method.basis):
+            with suppress(ValueError, UnsupportedMethod):
+                projected = replace(
+                    method,
+                    identifier=identifier,
+                    primitives=electronic_primitives,
+                    basis=basis,
+                )
+                allowed_electronic_identities.add(projected.identity)
+    if (
+        diagnostics.get("electronic_method_identity")
+        not in allowed_electronic_identities
+    ):
+        raise ValueError("dispersion composition requires the same electronic MethodIR")
     geometry_identity = canonical_hash(
         {
             "schema": "generativeqc.stationary-geometry/v1",
@@ -397,14 +730,16 @@ def compose_second_order(
         }
     )
     if diagnostics.get("geometry_identity") != geometry_identity:
-        raise ValueError("D3 composition requires the same electronic geometry")
+        raise ValueError("dispersion composition requires the same electronic geometry")
     positions = np.asarray([atom.position for atom in atoms], dtype=np.float64)
     matrix_result = output_budget_bytes is not None
     if matrix_result:
         checked_size(output_budget_bytes, "composed Hessian output budget")
         output_bytes = electronic.matrix.nbytes
         if electronic.matrix.shape != (positions.size, positions.size):
-            raise ValueError("electronic Hessian shape does not match D3 geometry")
+            raise ValueError(
+                "electronic Hessian shape does not match dispersion geometry"
+            )
         retained = output_bytes
         publication = 2 * output_bytes
         if retained + publication > output_budget_bytes:
@@ -428,49 +763,110 @@ def compose_second_order(
     reserve = retained + publication + 4 * positions.nbytes
     available = max_workspace_bytes - reserve
     if available <= 0:
-        raise MemoryError("simultaneous electronic/D3 publication exceeds budget")
-    correction = NativeD3SecondOrder(
-        spec,
-        [atom.atomic_number for atom in atoms],
-        positions,
-        cache=Path(cache),
-        max_generation_bytes=available,
-        max_workspace_bytes=available,
-    )
+        raise MemoryError(
+            "simultaneous electronic/dispersion publication exceeds budget"
+        )
+    atomic_numbers = [atom.atomic_number for atom in atoms]
+    owners: list[tuple[str, typing.Any]] = []
+    if isinstance(disp_spec, D3Spec):
+        owners.append(
+            (
+                "d3_bj_two_body",
+                NativeD3SecondOrder(
+                    disp_spec,
+                    atomic_numbers,
+                    positions,
+                    cache=Path(cache),
+                    max_generation_bytes=available,
+                    max_workspace_bytes=available,
+                ),
+            )
+        )
+    elif isinstance(disp_spec, D4Spec):
+        owners.append(
+            (
+                "d4_bj_eeq",
+                NativeD4SecondOrder(
+                    disp_spec,
+                    atomic_numbers,
+                    positions,
+                    charge=charge,
+                    max_workspace_bytes=available,
+                ),
+            )
+        )
+    if gcp_spec is not None:
+        owners.append(
+            (
+                "gcp_r2scan3c",
+                NativeGcpSecondOrder(
+                    gcp_spec,
+                    atomic_numbers,
+                    positions,
+                    max_workspace_bytes=available,
+                ),
+            )
+        )
+    added_components: dict[str, np.ndarray] = {}
+    correction_diagnostics: dict[str, typing.Any] = {}
     if matrix_result:
         total = np.array(electronic.matrix, copy=True)
         direction = np.zeros_like(positions)
-        for column in range(positions.size):
-            direction.reshape(-1)[column] = 1
-            action = correction.hvp(direction)
-            total[:, column] += action.value.reshape(-1)
-            direction.reshape(-1)[column] = 0
-        correction_diagnostics = dict(action.diagnostics)
-        correction_diagnostics["native_hvp_evaluations"] = positions.size
+        for source_name, owner in owners:
+            last_action = None
+            for column in range(positions.size):
+                direction.reshape(-1)[column] = 1
+                last_action = owner.hvp(direction)
+                total[:, column] += last_action.value.reshape(-1)
+                direction.reshape(-1)[column] = 0
+            assert last_action is not None
+            diag_entry = dict(last_action.diagnostics)
+            diag_entry["native_hvp_evaluations"] = positions.size
+            diag_entry["total_scalar_work"] = (
+                diag_entry["scalar_work_per_hvp"] * positions.size
+            )
+            correction_diagnostics[source_name] = diag_entry
         changes = {"matrix": immutable(total)}
     else:
-        action = correction.hvp(electronic.direction)
-        correction_diagnostics = dict(action.diagnostics)
+        total_value = np.array(electronic.value, copy=True)
+        for source_name, owner in owners:
+            action = owner.hvp(electronic.direction)
+            total_value += action.value
+            added_components[source_name] = action.value
+            diag_entry = dict(action.diagnostics)
+            diag_entry["total_scalar_work"] = diag_entry["scalar_work_per_hvp"]
+            correction_diagnostics[source_name] = diag_entry
         changes = {
-            "value": immutable(electronic.value + action.value),
+            "value": immutable(total_value),
             "components": MappingProxyType(
-                {**electronic.components, source: action.value}
+                {**electronic.components, **added_components}
             ),
         }
-    correction_diagnostics.update(
+    primary_source, primary_owner = owners[0]
+    primary_diag = dict(correction_diagnostics[primary_source])
+    primary_diag.update(
         {
             "assembly_seconds": time.perf_counter()
             - started
-            - correction.preparation_seconds,
-            "simultaneous_bytes": reserve + correction_diagnostics["workspace_bytes"],
-            "total_scalar_work": correction_diagnostics["scalar_work_per_hvp"]
-            * correction_diagnostics["native_hvp_evaluations"],
+            - primary_owner.preparation_seconds,
+            "simultaneous_bytes": reserve + primary_diag["workspace_bytes"],
         }
     )
+    if len(owners) > 1:
+        primary_diag["additional_sources"] = {
+            name: correction_diagnostics[name] for name, _ in owners[1:]
+        }
+    composition_tag = (
+        "electronic-plus-d3-bj-two-body"
+        if planned_sources == ["d3_bj_two_body"]
+        else "electronic-plus-"
+        + "-and-".join(s.replace("_", "-") for s in planned_sources)
+    )
+    all_sources = (*sources, *planned_sources)
     diagnostics.update(
         {
-            "source_names": (*sources, source),
-            "source_order": (*sources, source),
+            "source_names": all_sources,
+            "source_order": all_sources,
             "electronic_source_names": sources,
             "complete_source_coverage": True,
             "electronic_identity": electronic.identity,
@@ -481,24 +877,24 @@ def compose_second_order(
                 {
                     "kind": "additive-nuclear-second-order-plan/v1",
                     "method": method.identity,
-                    "sources": (*sources, source),
+                    "sources": all_sources,
                 }
             ),
-            "dispersion": correction_diagnostics,
-            "composition": "electronic-plus-d3-bj-two-body",
+            "dispersion": primary_diag,
+            "composition": composition_tag,
         }
     )
     if "contributors" in diagnostics:
         diagnostics["contributors"] = (
             *diagnostics["contributors"],
-            (source, correction.identity),
+            *((name, owner.identity) for name, owner in owners),
         )
     if "executor_identity" in diagnostics:
         diagnostics["electronic_executor_identity"] = diagnostics["executor_identity"]
         diagnostics["executor_identity"] = canonical_hash(
             {
                 "electronic": electronic.identity,
-                "correction": correction.identity,
+                "corrections": [owner.identity for _, owner in owners],
             }
         )
     if matrix_result:
@@ -513,7 +909,11 @@ def compose_second_order(
             {
                 "composition": diagnostics["composition"],
                 "electronic": electronic.identity,
-                "correction": correction.identity,
+                "correction": (
+                    primary_owner.identity
+                    if len(owners) == 1
+                    else [owner.identity for _, owner in owners]
+                ),
             }
         ),
         _diagnostics=MappingProxyType(diagnostics),

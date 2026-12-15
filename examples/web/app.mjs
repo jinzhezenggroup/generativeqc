@@ -1,10 +1,29 @@
 import {parseXYZ, formatXYZ, elements, moleculeView, bondPosition} from "./molecule.mjs";
+import {
+  attachFragment,
+  measureSelection,
+  setBondAngle,
+  setBondLength,
+  setDihedralAngle,
+} from "./builder.mjs";
+import {geometryToOpenChemLibMolecule} from "./smiles.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
 import {extractIsosurface} from "./marching-cubes.mjs";
-import {groupMethods, chooseMethod, unavailableReason, methodCategory, matchesMethodFilter, supportsScfDf} from "./methods.mjs";
+import {
+  groupMethods, chooseMethod, organizeMethods, supportsScfDf, isBuiltinBasisMethod, formatReferenceName,
+} from "./methods.mjs";
 import {makeJobLog} from "./job-log.mjs";
-import {extraBases, packBasis, parseBasis} from "./basis.mjs";
+import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
+import {
+  ENERGY_UNITS,
+  decodeShareHash,
+  encodeShareHash,
+  formatEnergy,
+  homoLumoGapEv,
+  renderConvergenceSvg,
+  renderSpectrumSvg,
+} from "./charts.mjs";
 import {translations, t} from "./i18n.mjs";
 
 const byId = id => document.getElementById(id);
@@ -17,13 +36,21 @@ const retryWasm = byId("retry-wasm"), wasmProgress = byId("wasm-progress");
 const activity = byId("calculation-activity"), elapsed = byId("calculation-elapsed");
 const file = byId("file"), viewport = byId("viewport"), slider = byId("isovalue"), grid = byId("grid");
 const smiles = byId("smiles"), element = byId("element"), editMode = byId("edit-mode");
+const fragmentSelect = byId("fragment"), workspace = byId("workspace");
+const expandViewButton = byId("expand-view"), cleanGeometryButton = byId("clean-geometry");
+const geomEditor = byId("geom-editor"), geomLabel = byId("geom-label");
+const geomValue = byId("geom-value"), geomUnit = byId("geom-unit");
+const sketcherDialog = byId("sketcher-dialog"), sketcherHost = byId("sketcher-host");
+const sketcherSmiles = byId("sketcher-smiles");
 const basisFile = byId("basis-file"), basisRepresentation = byId("basis-representation");
 const auxiliaryBasis = byId("auxiliary-basis"), useScfDf = byId("use-scf-df");
-const methodFilter = byId("method-filter"), retryBasis = byId("retry-basis");
+const methodFilter = byId("method-filter"), methodFilterCount = byId("method-filter-count"), retryBasis = byId("retry-basis");
 const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
 const energyTol = byId("energy-tol"), densityTol = byId("density-tol");
 const langToggle = byId("lang-toggle");
 const renderModeButton = byId("render-mode");
+const toggleLabelsButton = byId("toggle-labels");
+const energyUnit = byId("energy-unit");
 const engineTag = byId("engine-tag");
 const view = moleculeView(byId("molecule"), editAt, () => Number(element.value));
 const presets = {
@@ -40,14 +67,16 @@ const presets = {
 };
 const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
-let worker, ready = false, active, nextId = 0, model, result, previousResult, cube, surface, surfaceMesh;
+let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
 let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
-let preferredMethod = "pbe", lastMenuKey, logText;
+let sketcherRuntime, sketcherEditor;
+let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered = false;
 let customBasis, basisError, geometryErrorSpec, orbitalStatusSpec;
 const parsedPresets = new Map();
 const loadingPresets = new Set();
-const undo = [], redo = [];
+const undo = [], redo = [], runHistory = [];
+let selectedUnit = "eh";
 let lastCommittedSnapshot, xyzUndoTimer;
 let surfaceTimer;
 let elapsedTimer;
@@ -108,6 +137,8 @@ function applyLanguage(lang) {
   if (selection.length && model) {
     byId("measurement").textContent = formatMeasurement(selection);
   }
+  syncExpandButton();
+  updateSketcherSmiles();
   lastMenuKey = undefined;
   if (catalog.size) syncMethod();
   else {
@@ -127,6 +158,7 @@ function applyLanguage(lang) {
       draw();
     }
   }
+  syncGeomEditor();
   if (active) updateElapsed();
 }
 
@@ -223,10 +255,12 @@ function buttons() {
     clearInterval(elapsedTimer); elapsedTimer = undefined;
     elapsed.textContent = "";
   }
-  for (const control of [xyz, charge, multiplicity, file, grid, smiles, editMode, methodFilter,
+  for (const control of [xyz, charge, multiplicity, file, grid, smiles, editMode,
     maxScfIter, maxOptSteps, energyTol, densityTol, byId("sample-cube"),
-    byId("import-smiles"), ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
-  method.disabled = busy || !ready;
+    byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
+    ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
+  methodFilter.disabled = busy || !ready;
+  method.disabled = busy || !ready || !method.value;
   checkbox.disabled = busy || !selected?.cpu || !selected.forces;
   vibrationToggle.disabled = checkbox.disabled;
   temperature.disabled = vibrationToggle.disabled || !vibrationToggle.checked;
@@ -237,15 +271,20 @@ function buttons() {
     vibrationCost.textContent = tr(dftLowGrid ? "vibrationCostLowGrid" : "vibrationCost");
   }
   editMode.disabled = busy || Boolean(vibrationFrame);
-  basis.disabled = busy || !ready || method.value === "gfn2-xtb" || Boolean(selected?.basis);
+  basis.disabled = busy || !ready || isBuiltinBasisMethod(method.value) || Boolean(selected?.basis);
   basisFile.disabled = basisRepresentation.disabled = basis.disabled;
   const canScfDf = supportsScfDf(group, selected);
   useScfDf.disabled = busy || !ready || !canScfDf;
   auxiliaryBasis.disabled = busy || !ready || !(selected?.auxiliary || (canScfDf && useScfDf.checked));
   element.disabled = busy || !["add", "replace"].includes(editMode.value);
+  fragmentSelect.disabled = busy || editMode.value !== "fragment";
+  cleanGeometryButton.disabled = busy || !model || model.numbers.length < 2;
   byId("undo").disabled = busy || !undo.length;
   byId("redo").disabled = busy || !redo.length;
   byId("save-xyz").disabled = !model;
+  byId("copy-xyz").disabled = !model;
+  byId("share-link").disabled = !model;
+  byId("save-png").disabled = !model;
   byId("stop-smiles").hidden = !importing;
   byId("import-smiles").hidden = importing;
 }
@@ -262,26 +301,17 @@ function syncMethod() {
       ["wavefunction", tr("catWavefunction")],
       ["dft", tr("catDft")],
       ["libxc", tr("catLibxc")],
+      ["libxcComponent", tr("catLibxcComponent")],
     ];
-    const groups = new Map(categoryOrder.map(([key, label]) => {
+    const {buckets, matchCount, totalRunnable, unavailable} = organizeMethods(catalog, spin, filter, currentLang);
+    const populated = [];
+    for (const [key, label] of categoryOrder) {
+      if (!buckets[key].length) continue;
       const optgroup = document.createElement("optgroup");
       optgroup.label = label;
-      return [key, optgroup];
-    }));
-    const excluded = new Map();
-    for (const group of catalog.values()) {
-      const entry = chooseMethod(group, spin);
-      if (entry?.cpu) {
-        if (matchesMethodFilter(group, entry, filter)) {
-          groups.get(methodCategory(group, entry)).append(new Option(group.label, group.id));
-        }
-      } else {
-        const reason = unavailableReason(entry, currentLang);
-        if (!excluded.has(reason)) excluded.set(reason, []);
-        excluded.get(reason).push(group.label);
-      }
+      for (const {group} of buckets[key]) optgroup.append(new Option(group.label, group.id));
+      populated.push(optgroup);
     }
-    const populated = [...groups.values()].filter(optgroup => optgroup.children.length);
     if (populated.length) {
       method.replaceChildren(...populated);
       if (method.querySelector(`option[value="${CSS.escape(preferredMethod)}"]`)) method.value = preferredMethod;
@@ -289,10 +319,19 @@ function syncMethod() {
     } else {
       method.replaceChildren(new Option(tr("noMatchingMethod"), ""));
     }
-    const unavailableCount = [...excluded.values()].reduce((count, list) => count + list.length, 0);
+    if (filter) {
+      methodFilterCount.hidden = false;
+      methodFilterCount.textContent = tr("methodFilterCount", {match: matchCount, total: totalRunnable});
+      methodFilterCount.dataset.error = String(matchCount === 0);
+    } else {
+      methodFilterCount.hidden = true;
+      methodFilterCount.textContent = "";
+      methodFilterCount.dataset.error = "false";
+    }
+    const unavailableCount = [...unavailable.values()].reduce((count, list) => count + list.length, 0);
     byId("unavailable-methods").hidden = !unavailableCount;
     byId("unavailable-summary").textContent = tr("unavailableSummary", {count: unavailableCount});
-    byId("unavailable-list").textContent = [...excluded].map(([reason, names]) =>
+    byId("unavailable-list").textContent = [...unavailable].map(([reason, names]) =>
       `${reason} (${names.length})\n${names.join(" · ")}`).join("\n\n");
   }
   const group = catalog.get(method.value);
@@ -306,8 +345,8 @@ function syncMethod() {
     byId("auxiliary-label").textContent = tr(selected?.auxiliary ? "auxLabelCorr" : "auxLabelScf");
     byId("auxiliary-detail").textContent = tr(selected?.auxiliary ? "auxDetailCorr" : "auxDetailScf");
   }
-  const basisChoices = !catalog.size ? [] : method.value === "gfn2-xtb" ? [""] : selected?.basis ? [selected.basis] :
-    [...bases, ...extraBases.keys(), ...(customBasis ? ["local-bse"] : [])];
+  const basisChoices = !catalog.size ? [] : isBuiltinBasisMethod(method.value) ? [""] : selected?.basis ? [selected.basis] :
+    buildBasisChoices(bases, Boolean(customBasis));
   const basisLabel = name => name === "local-bse" ? tr("basisLocal", {name: customBasis.name}) :
     extraBases.get(name) ?? (name || tr("basisBuiltin"));
   const desiredBasisKey = basisChoices.map(name => `${name}=${basisLabel(name)}`).join("\0");
@@ -317,20 +356,25 @@ function syncMethod() {
     if (basisChoices.includes(previous)) basis.value = previous;
     else if (basisChoices.includes(defaultBasis)) basis.value = defaultBasis;
   }
-  const reference = selected?.name.toUpperCase().replace("WB97M", "ωB97M");
+  const reference = formatReferenceName(selected?.name);
   const explanation = mode === "invalid" ? tr("spinInvalid")
-    : !selected?.forces ? tr("methodEnergyOnly") : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
-      : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
+    : !group && filter ? tr("methodFilterEmpty")
+      : !selected?.forces ? tr("methodEnergyOnly") : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
+        : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
   const switched = group && mode !== "invalid" && !filter && preferredMethod !== method.value
     ? tr("methodSwitched", {label: group.label}) : "";
-  byId("method-detail").textContent = mode === "invalid" ? explanation
-    : group ? [reference ?? group.label, explanation, switched].filter(Boolean).join(" · ") : "";
-  byId("basis-controls").hidden = Boolean(selected?.basis) || method.value === "gfn2-xtb";
+  const filterHint = group && mode !== "invalid" && filter && preferredMethod !== method.value
+    ? tr("methodFilterHint") : "";
+  const methodDetail = byId("method-detail");
+  methodDetail.dataset.error = String(mode === "invalid" || (!group && Boolean(filter)));
+  methodDetail.textContent = mode === "invalid" || (!group && filter) ? explanation
+    : group ? [reference || group.label, explanation, switched, filterHint].filter(Boolean).join(" · ") : "";
+  byId("basis-controls").hidden = Boolean(selected?.basis) || isBuiltinBasisMethod(method.value);
   showBasisStatus();
   buttons();
 }
 
-function usesExternalBasis() { return extraBases.has(basis.value) || basis.value === "local-bse"; }
+function usesExternalBasis() { return isExternalBasisChoice(basis.value, bases); }
 
 function pickedBasis() { return basis.value === "local-bse" ? customBasis : parsedPresets.get(basis.value); }
 
@@ -375,7 +419,8 @@ async function showBasisStatus() {
 
 /** Source both runnable choices and unavailable reasons from this Worker build. */
 function loadCatalog(data) {
-  catalog = groupMethods(data.methods); bases = data.bases;
+  catalog = groupMethods(data.methods);
+  bases = data.bases.filter(name => !isAuxiliaryBasis(name));
   defaultBasis ??= bases.find(name => name.toLowerCase() === "sto-3g") ?? bases[0];
   lastMenuKey = undefined;
   syncMethod();
@@ -479,6 +524,31 @@ function renderVibrationLabels() {
   }
 }
 
+/** Render clickable frequency spectrum stick plot inside vibration panel. */
+function renderVibrationSpectrum() {
+  const container = byId("vibration-spectrum");
+  const modes = result?.vibrations?.modes;
+  if (!modes?.length) {
+    container.hidden = true;
+    container.innerHTML = "";
+    return;
+  }
+  const activeIndex = Number(modePicker.value) || 0;
+  container.innerHTML = renderSpectrumSvg(modes, activeIndex, {spectrumAria: tr("spectrumAria")});
+  container.hidden = false;
+  container.querySelectorAll("[data-mode-index]").forEach(node => {
+    const pick = () => {
+      modePicker.value = node.dataset.modeIndex;
+      renderVibrationSpectrum();
+      if (!vibrationFrame) playVibration();
+    };
+    node.addEventListener("click", pick);
+    node.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); pick(); }
+    });
+  });
+}
+
 /** Keep modes visible when an unstable spectrum precludes thermochemistry. */
 function showVibrations() {
   stopVibration();
@@ -491,6 +561,7 @@ function showVibrations() {
     vibrations.modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
       `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
   }
+  renderVibrationSpectrum();
   renderVibrationLabels();
 }
 
@@ -558,20 +629,93 @@ function previewOrbital(button, spin, index, label) {
   worker.postMessage({type: "orbital", id: pendingOrbital.id, jobId: resultJobId, spin, index});
 }
 
+function renderConvergence() {
+  const box = byId("convergence-chart");
+  if (!result) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const svg = renderConvergenceSvg(result, {
+    energy: tr("chartEnergyLabel"),
+    maxForce: tr("chartMaxForceLabel"),
+    densityRms: tr("chartDensityRmsLabel"),
+    optSteps: tr("chartOptStepsLabel"),
+    scfCycles: tr("chartScfCyclesLabel"),
+  });
+  box.innerHTML = svg;
+  box.hidden = !svg;
+}
+
+function renderHistory() {
+  const panel = byId("history-results");
+  const container = byId("history-table");
+  byId("history-summary").textContent = tr("historySummary", {count: runHistory.length});
+  panel.hidden = !runHistory.length;
+  container.replaceChildren();
+  if (!runHistory.length) return;
+  const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
+  const minEnergy = Math.min(...runHistory.map(row => row.energy));
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const label of [
+    tr("historyColMethod"),
+    tr("historyColSpin"),
+    tr("historyColEnergy", {unit: unitSpec.symbol}),
+    tr("historyColDelta"),
+    tr("historyColGap"),
+    tr("historyColTime"),
+  ]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = label;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const entry of runHistory) {
+    const row = body.insertRow();
+    const deltaKcal = (entry.energy - minEnergy) * ENERGY_UNITS.kcal.factor;
+    const cells = [
+      `${formatReferenceName(entry.method)} / ${entry.basis ?? tr("basisBuiltin")}`,
+      `${entry.charge} / ${entry.multiplicity}`,
+      formatEnergy(entry.energy, selectedUnit),
+      deltaKcal.toFixed(2),
+      entry.gapEv !== null ? entry.gapEv.toFixed(2) : "—",
+      entry.wasmSeconds.toFixed(2),
+    ];
+    for (const text of cells) row.insertCell().textContent = text;
+  }
+  container.append(table);
+}
+
 function renderMetrics() {
   const container = byId("metrics");
+  const meta = byId("result-meta");
   container.replaceChildren();
   if (!result) {
+    meta.hidden = true;
+    meta.textContent = "";
     const hint = document.createElement("p");
     hint.className = "placeholder"; hint.textContent = tr("resultsPlaceholder");
     container.append(hint);
     return;
   }
+  const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
+  meta.textContent = tr("resultMeta", {
+    method: formatReferenceName(result.method),
+    basis: result.basis ?? tr("basisBuiltin"),
+    charge: result.charge,
+    spin: result.multiplicity,
+    wasm: result.wasmSeconds.toFixed(2),
+  });
+  meta.hidden = false;
   const data = [
-    [tr("metricEnergy"), result.energy.toFixed(9)],
+    [tr("metricEnergyUnit", {unit: unitSpec.symbol}), formatEnergy(result.energy, selectedUnit)],
     [tr(result.optimized ? "metricOptSteps" : "metricIterations"), result.iterations],
     [tr(result.optimized ? "metricMaxForce" : "metricResidual"), result.residual.toExponential(2)],
   ];
+  const gap = homoLumoGapEv(result.orbitals);
+  if (gap) data.push([tr("metricGap"), gap.gapEv.toFixed(3)]);
   for (const [label, value] of data) {
     const card = document.createElement("div"), key = document.createElement("small"), number = document.createElement("strong");
     key.textContent = label; number.textContent = value; card.append(key, number); container.append(card);
@@ -581,8 +725,11 @@ function renderMetrics() {
 /** Re-render translated result labels on language change without resetting cube or vibration state. */
 function refreshResultLabels() {
   renderMetrics();
+  renderConvergence();
+  renderVibrationSpectrum();
   renderVibrationLabels();
   refreshOrbitalLabels();
+  renderHistory();
   draw();
 }
 
@@ -593,6 +740,8 @@ function showResult() {
   showVibrations();
   showOrbitals();
   renderMetrics();
+  renderConvergence();
+  renderHistory();
   if (result?.forces) byId("forces").textContent = result.numbers.map((number, index) =>
     `${String(index + 1).padStart(2)} ${elements[number].padEnd(2)}  ${result.forces.slice(3 * index, 3 * index + 3).map(value => value.toExponential(7).padStart(14)).join(" ")}`
   ).join("\n");
@@ -630,17 +779,21 @@ function refreshSurface() {
   draw();
 }
 
-function updateGeometry(clearCube = true) {
+function updateGeometry(clearCube = true, nextAtomCharges = null) {
   const detail = byId("input-detail");
   result = null;
   clearSelection();
   try {
     model = parseXYZ(xyz.value);
+    atomCharges = Array.isArray(nextAtomCharges) && nextAtomCharges.length === model.numbers.length
+      ? nextAtomCharges.slice()
+      : null;
     geometryErrorSpec = undefined;
     detail.textContent = tr("atomCount", {count: model.numbers.length});
     detail.dataset.error = "false";
   } catch (error) {
     model = undefined;
+    atomCharges = null;
     geometryErrorSpec = error?.code && translations.zh[error.code]
       ? {key: error.code, vars: error.vars}
       : {raw: error.message};
@@ -651,9 +804,44 @@ function updateGeometry(clearCube = true) {
   showResult(); syncMethod();
 }
 
+function syncGeomEditor() {
+  if (editMode.value !== "measure" || !model || selection.length < 2) {
+    geomEditor.hidden = true;
+    return;
+  }
+  const measured = measureSelection(model, selection);
+  if (!measured) {
+    geomEditor.hidden = true;
+    return;
+  }
+  geomEditor.hidden = false;
+  geomLabel.textContent = tr(
+    measured.kind === "distance" ? "geomDistanceLabel"
+      : measured.kind === "angle" ? "geomAngleLabel" : "geomDihedralLabel",
+  );
+  geomUnit.textContent = measured.unit;
+  if (measured.kind === "distance") {
+    geomValue.min = "0.2";
+    geomValue.max = "50";
+    geomValue.step = "any";
+    geomValue.value = measured.value.toFixed(4);
+  } else if (measured.kind === "angle") {
+    geomValue.min = "2";
+    geomValue.max = "179";
+    geomValue.step = "any";
+    geomValue.value = measured.value.toFixed(2);
+  } else {
+    geomValue.min = "-180";
+    geomValue.max = "180";
+    geomValue.step = "any";
+    geomValue.value = measured.value.toFixed(2);
+  }
+}
+
 function clearSelection() {
   selection = [];
   byId("measurement").textContent = "";
+  syncGeomEditor();
 }
 
 /** Only adjust the default spin when the edited electron count makes the current value impossible. */
@@ -673,7 +861,13 @@ function electronCount(numbers, chargeValue) {
 }
 
 function snapshotState(keepView = false) {
-  return {xyz: xyz.value, charge: charge.value, spin: multiplicity.value, keepView};
+  return {
+    xyz: xyz.value,
+    charge: charge.value,
+    spin: multiplicity.value,
+    atomCharges: atomCharges ? atomCharges.slice() : null,
+    keepView,
+  };
 }
 
 function commitGeometrySnapshot() {
@@ -731,48 +925,140 @@ function formatMeasurement(picked) {
 function editAt({index, point, target, moved, dragged}) {
   if (active || importing) return;
   const mode = editMode.value, number = Number(element.value);
-  if (mode === "move" ? index === undefined || !dragged : mode !== "add" && (index === undefined || dragged)) return;
+  if (mode === "move" ? index === undefined || !dragged
+    : mode === "add" ? false
+      : mode === "fragment" ? dragged
+        : (index === undefined || dragged)) return;
   if (mode === "measure") {
     if (selection.length >= 4 || selection.includes(index)) clearSelection();
     selection.push(index);
     byId("measurement").textContent = formatMeasurement(selection);
+    syncGeomEditor();
     draw(); return;
   }
-  const numbers = [...(model?.numbers ?? [])], coordinates = [...(model?.coordinates ?? [])];
+  let numbers = [...(model?.numbers ?? [])], coordinates = [...(model?.coordinates ?? [])];
   if (mode === "add") {
     numbers.push(number);
     coordinates.push(...(index === undefined ? point : bondPosition(model, index, number, dragged ? target : undefined)));
+  } else if (mode === "fragment") {
+    ({numbers, coordinates} = attachFragment(model, fragmentSelect.value, index, point));
   } else if (mode === "move") coordinates.splice(index * 3, 3, ...moved);
   else if (mode === "replace") numbers[index] = number;
   else if (mode === "delete") { numbers.splice(index, 1); coordinates.splice(index * 3, 3); }
+  const preservedAtomCharges = mode === "move" && atomCharges ? atomCharges.slice() : null;
   rememberGeometry(true); view.holdFit();
   xyz.value = numbers.length ? formatXYZ(numbers, coordinates, "Edited · Å") : "";
-  commitGeometrySnapshot();
-  updateGeometry(); repairSpin(); persistSession();
+  updateGeometry(true, preservedAtomCharges); commitGeometrySnapshot(); repairSpin(); persistSession();
 }
 
-function importSmiles(text) {
-  if (active || importing || !text.trim()) return;
+function runChemWorker(payload, runningKey, onSuccess) {
+  if (active || importing) return;
   const current = smilesWorker ??= new Worker(new URL("./smiles-worker.mjs", import.meta.url), {type: "module"});
-  importing = true; buttons(); messageKey("smilesRunning");
+  importing = true; buttons(); messageKey(runningKey);
   current.onmessage = ({data}) => {
     if (current !== smilesWorker) return;
     importing = false;
     if (data.error) { buttons(); message(data.error, true); return; }
-    rememberGeometry();
-    const {numbers, coordinates, charge: formalCharge, relaxed} = data.result;
-    xyz.value = formatXYZ(numbers, coordinates, "OpenChemLib 3D · Å");
-    charge.value = formalCharge; multiplicity.value = "1";
-    commitGeometrySnapshot();
-    updateGeometry(); repairSpin(); view.reset(); persistSession();
-    messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
+    onSuccess(data.result);
   };
   current.onerror = () => {
     if (current !== smilesWorker) return;
     current.terminate(); smilesWorker = undefined; importing = false; buttons();
     messageKey("smilesWorkerFailed", undefined, true);
   };
-  current.postMessage(text);
+  current.postMessage(payload);
+}
+
+function importSmiles(text) {
+  if (!text.trim()) return;
+  runChemWorker({action: "smiles", text}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed}) => {
+    rememberGeometry();
+    xyz.value = formatXYZ(numbers, coordinates, "OpenChemLib 3D · Å");
+    charge.value = formalCharge; multiplicity.value = "1";
+    updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
+    messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
+  });
+}
+
+function importMolfile(text, {forceConformer = false, filename = ""} = {}) {
+  if (!text.trim()) return;
+  runChemWorker({action: "molfile", text, forceConformer}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed, preserved3d}) => {
+    rememberGeometry();
+    xyz.value = formatXYZ(numbers, coordinates, preserved3d ? "Imported 3D · Å" : "OpenChemLib 3D · Å");
+    charge.value = formalCharge; multiplicity.value = "1";
+    updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
+    if (preserved3d && filename) messageKey("molImported3d", {name: filename});
+    else messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
+  });
+}
+
+function cleanGeometry() {
+  if (!model || model.numbers.length < 2) return;
+  runChemWorker(
+    {action: "clean", numbers: model.numbers, coordinates: model.coordinates, atomCharges},
+    "cleanRunning",
+    ({numbers, coordinates, atomCharges: cleanedCharges, relaxed}) => {
+      rememberGeometry(true); view.holdFit();
+      xyz.value = formatXYZ(numbers, coordinates, "MMFF94 Cleaned · Å");
+      updateGeometry(true, cleanedCharges); commitGeometrySnapshot(); repairSpin(); persistSession();
+      messageKey(relaxed ? "cleanDone" : "cleanDoneUnconverged");
+    },
+  );
+}
+
+async function ensureSketcherLoaded() {
+  if (!sketcherRuntime) {
+    sketcherSmiles.textContent = tr("sketcherLoading");
+    const base = new URL("./openchemlib-9.21.0/", import.meta.url);
+    const [chem, response] = await Promise.all([
+      import(new URL("openchemlib.js", base)),
+      fetch(new URL("resources.json", base)),
+    ]);
+    if (!response.ok) throw new Error("Failed to load 2D sketcher resources.");
+    chem.Resources.register(await response.json());
+    sketcherRuntime = chem;
+  }
+  if (!sketcherEditor || sketcherEditor.isDestroyed) {
+    sketcherHost.replaceChildren();
+    sketcherEditor = new sketcherRuntime.CanvasEditor(sketcherHost);
+    sketcherEditor.setOnChangeListener(() => updateSketcherSmiles());
+  }
+  return sketcherRuntime;
+}
+
+function updateSketcherSmiles() {
+  if (!sketcherEditor || sketcherEditor.isDestroyed) {
+    sketcherSmiles.textContent = "";
+    return;
+  }
+  try {
+    const mol = sketcherEditor.getMolecule();
+    const smi = mol?.getAllAtoms() ? mol.toSmiles() : "";
+    sketcherSmiles.textContent = smi ? `SMILES: ${smi}` : tr("sketcherSmilesEmpty");
+  } catch {
+    sketcherSmiles.textContent = "";
+  }
+}
+
+async function openSketcher() {
+  if (active || importing) return;
+  if (!sketcherDialog.open) sketcherDialog.showModal();
+  try {
+    const chem = await ensureSketcherLoaded();
+    const current = sketcherEditor.getMolecule();
+    if (!current?.getAllAtoms() && model?.numbers.length && model.numbers.length <= 60) {
+      sketcherEditor.setMolecule(geometryToOpenChemLibMolecule(chem, {...model, atomCharges}, {for2D: true}));
+    }
+    updateSketcherSmiles();
+  } catch (error) {
+    sketcherSmiles.textContent = error.message;
+  }
+}
+
+function syncExpandButton() {
+  const expanded = workspace.dataset.expanded === "true";
+  expandViewButton.textContent = tr(expanded ? "collapseView" : "expandView");
+  expandViewButton.setAttribute("aria-pressed", String(expanded));
 }
 
 function initialize(reuseCompiled = false) {
@@ -929,8 +1215,19 @@ function initialize(reuseCompiled = false) {
       return;
     }
     resultJobId = data.id;
-    result = {...data.result, method: job.method, basis: job.method === "gfn2-xtb" ? null : job.basis, grid: job.grid,
+    result = {...data.result, method: job.method, basis: isBuiltinBasisMethod(job.method) ? null : job.basis, grid: job.grid,
       numbers: job.numbers, charge: job.charge, multiplicity: job.multiplicity};
+    const gap = homoLumoGapEv(result.orbitals);
+    runHistory.unshift({
+      method: result.method,
+      basis: result.basis,
+      charge: result.charge,
+      multiplicity: result.multiplicity,
+      energy: result.energy,
+      gapEv: gap ? gap.gapEv : null,
+      wasmSeconds: result.wasmSeconds,
+    });
+    if (runHistory.length > 20) runHistory.pop();
     if (result.optimized) {
       rememberGeometry(); clearSelection();
       xyz.value = formatXYZ(result.numbers, result.coordinates, "Optimized · Å");
@@ -977,6 +1274,10 @@ function submit(geometry) {
   const group = catalog.get(method.value);
   const selected = chooseMethod(group, Number(multiplicity.value));
   if (!selected?.cpu || (geometry && !selected.forces)) return;
+  if (method.value && preferredMethod !== method.value) {
+    preferredMethod = method.value;
+    persistSession();
+  }
   if (group.dft && !grid.checkValidity()) { messageKey("errGridLevel", undefined, true); return; }
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
@@ -1047,6 +1348,9 @@ async function open(input) {
     if (/\.smi(les)?$/i.test(input.name)) {
       smiles.value = text.trim().split(/\s+/, 1)[0]; importSmiles(smiles.value); return;
     }
+    if (/\.(mol|sdf)$/i.test(input.name)) {
+      importMolfile(text, {filename: input.name}); return;
+    }
     if (/\.cub(e)?$/i.test(input.name)) {
       const volume = parseCube(text);
       rememberGeometry();
@@ -1087,17 +1391,70 @@ xyz.addEventListener("input", () => {
   }, 800);
   updateGeometry(); repairSpin(); persistSession();
 });
+function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
+  methodInteractedWhileFiltered = false;
+  if (!method.value) return;
+  const changed = preferredMethod !== method.value;
+  preferredMethod = method.value;
+  if (clearFilter) methodFilter.value = "";
+  if (changed) { result = null; showResult(); }
+  syncMethod();
+  persistSession();
+  if (focusSelect) method.focus();
+}
+
 for (const control of [method, basis, basisRepresentation, charge, multiplicity, grid]) control.addEventListener("change", () => {
-  if (control === method && method.value) preferredMethod = method.value;
+  if (control === method && method.value) {
+    preferredMethod = method.value;
+    methodInteractedWhileFiltered = false;
+  }
   if (control === basis) { defaultBasis = basis.value; basisError = undefined; basisRepresentation.value = ""; }
+  if (control === charge && atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) {
+    atomCharges = null;
+  }
   if (control === charge || control === basis) repairSpin();
   result = null; showResult(); syncMethod(); persistSession();
 });
 for (const control of [charge, multiplicity, grid]) control.addEventListener("input", () => {
-  if (control === charge) repairSpin();
+  if (control === charge) {
+    if (atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) atomCharges = null;
+    repairSpin();
+  }
   syncMethod();
 });
-methodFilter.addEventListener("input", syncMethod);
+methodFilter.addEventListener("input", () => {
+  methodInteractedWhileFiltered = false;
+  syncMethod();
+});
+methodFilter.addEventListener("keydown", event => {
+  if (event.key === "Enter" && method.value) {
+    event.preventDefault();
+    commitFilteredMethod({clearFilter: true, focusSelect: true});
+  } else if (event.key === "Escape" && methodFilter.value) {
+    event.preventDefault();
+    methodFilter.value = "";
+    methodInteractedWhileFiltered = false;
+    syncMethod();
+  }
+});
+// Selecting the already-highlighted first filtered option does not fire `change`;
+// track explicit interaction on `#method` so that choice persists after clearing the filter.
+method.addEventListener("pointerdown", () => {
+  if (methodFilter.value.trim() && method.value) methodInteractedWhileFiltered = true;
+});
+method.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    methodInteractedWhileFiltered = false;
+  } else if (event.key === "Enter" && methodFilter.value.trim() && method.value) {
+    commitFilteredMethod();
+  }
+});
+method.addEventListener("blur", () => {
+  if (methodInteractedWhileFiltered && methodFilter.value.trim() && method.value) {
+    commitFilteredMethod();
+  }
+  methodInteractedWhileFiltered = false;
+});
 useScfDf.addEventListener("change", syncMethod);
 retryBasis.addEventListener("click", () => {
   basisError = undefined;
@@ -1134,31 +1491,159 @@ element.replaceChildren(...elements.slice(1).map((symbol, index) => new Option(s
 element.value = "6";
 function editorMode() {
   const instructions = {move: tr("helpMove"), rotate: tr("helpRotate"), add: tr("helpAdd"),
-    replace: tr("helpReplace"), delete: tr("helpDelete"), measure: tr("helpMeasure")};
+    fragment: tr("helpFragment"), replace: tr("helpReplace"), delete: tr("helpDelete"), measure: tr("helpMeasure")};
   viewport.dataset.mode = editMode.value;
   byId("view-help").textContent = instructions[editMode.value];
+  byId("element-control").hidden = editMode.value === "fragment";
+  byId("fragment-control").hidden = editMode.value !== "fragment";
   view.setMode(editMode.value); clearSelection(); draw(); buttons();
 }
 editMode.addEventListener("change", editorMode);
+cleanGeometryButton.addEventListener("click", cleanGeometry);
+expandViewButton.addEventListener("click", () => {
+  workspace.dataset.expanded = workspace.dataset.expanded === "true" ? "false" : "true";
+  syncExpandButton();
+  draw();
+});
+byId("open-sketcher").addEventListener("click", openSketcher);
+byId("open-sketcher-view").addEventListener("click", openSketcher);
+byId("sketcher-close").addEventListener("click", () => sketcherDialog.close());
+byId("sketcher-cancel").addEventListener("click", () => sketcherDialog.close());
+byId("sketcher-clear").addEventListener("click", () => {
+  sketcherEditor?.clearAll();
+  updateSketcherSmiles();
+});
+byId("sketcher-load-current").addEventListener("click", async () => {
+  if (!model?.numbers.length) return;
+  try {
+    const chem = await ensureSketcherLoaded();
+    sketcherEditor.setMolecule(geometryToOpenChemLibMolecule(chem, {...model, atomCharges}, {for2D: true}));
+    updateSketcherSmiles();
+  } catch (error) { sketcherSmiles.textContent = error.message; }
+});
+document.querySelectorAll("[data-sketch-smiles]").forEach(button => button.addEventListener("click", async () => {
+  try {
+    const chem = await ensureSketcherLoaded();
+    const mol = chem.Molecule.fromSmiles(button.dataset.sketchSmiles);
+    mol.inventCoordinates();
+    sketcherEditor.setMolecule(mol);
+    updateSketcherSmiles();
+  } catch (error) { sketcherSmiles.textContent = error.message; }
+}));
+byId("sketcher-apply").addEventListener("click", () => {
+  if (!sketcherEditor || sketcherEditor.isDestroyed) return;
+  const mol = sketcherEditor.getMolecule();
+  if (!mol?.getAllAtoms()) {
+    sketcherSmiles.textContent = tr("sketcherEmpty");
+    return;
+  }
+  try {
+    const smi = mol.toSmiles();
+    if (smi) smiles.value = smi;
+    const molfile = mol.toMolfile();
+    sketcherDialog.close();
+    importMolfile(molfile, {forceConformer: true});
+  } catch (error) {
+    sketcherSmiles.textContent = error.message;
+  }
+});
+geomEditor.addEventListener("submit", event => {
+  event.preventDefault();
+  if (!model || selection.length < 2 || active || importing) return;
+  const targetVal = Number(geomValue.value);
+  try {
+    let updated;
+    if (selection.length === 2) updated = setBondLength(model, selection[0], selection[1], targetVal);
+    else if (selection.length === 3) updated = setBondAngle(model, selection[0], selection[1], selection[2], targetVal);
+    else if (selection.length === 4) updated = setDihedralAngle(model, selection[0], selection[1], selection[2], selection[3], targetVal);
+    else return;
+    const savedSelection = selection.slice();
+    const savedAtomCharges = atomCharges ? atomCharges.slice() : null;
+    rememberGeometry(true); view.holdFit();
+    xyz.value = formatXYZ(updated.numbers, updated.coordinates, "Adjusted · Å");
+    updateGeometry(true, savedAtomCharges); commitGeometrySnapshot();
+    selection = savedSelection;
+    byId("measurement").textContent = formatMeasurement(selection);
+    syncGeomEditor();
+    draw(); repairSpin(); persistSession();
+    messageKey("geomUpdated");
+  } catch (error) {
+    message(error.message, true);
+  }
+});
 vibrationToggle.addEventListener("change", buttons);
+modePicker.addEventListener("change", renderVibrationSpectrum);
 vibrationPlayer.addEventListener("click", playVibration);
+energyUnit.addEventListener("change", () => {
+  selectedUnit = ENERGY_UNITS[energyUnit.value] ? energyUnit.value : "eh";
+  renderMetrics();
+  renderHistory();
+});
+byId("clear-history").addEventListener("click", () => {
+  runHistory.length = 0;
+  renderHistory();
+});
+toggleLabelsButton.addEventListener("click", () => {
+  const shown = view.setShowLabels(!view.showLabels());
+  toggleLabelsButton.setAttribute("aria-pressed", String(shown));
+});
+byId("save-png").addEventListener("click", () => {
+  if (!model) return;
+  const link = document.createElement("a");
+  link.href = view.toPngDataUrl();
+  link.download = "generativeqc-molecule.png";
+  link.click();
+});
+document.querySelectorAll("[data-view-axis]").forEach(button => button.addEventListener("click", () => {
+  const presetsAxis = {xy: [0, 0], xz: [0, Math.PI / 2 - 0.01], yz: [Math.PI / 2, 0]};
+  const angles = presetsAxis[button.dataset.viewAxis];
+  if (angles) view.setOrientation(...angles);
+}));
+byId("copy-xyz").addEventListener("click", async () => {
+  if (!model) return;
+  try {
+    await navigator.clipboard.writeText(formatXYZ(model.numbers, model.coordinates));
+    messageKey("copiedXyz");
+  } catch {
+    messageKey("copyFailed", undefined, true);
+  }
+});
+byId("share-link").addEventListener("click", async () => {
+  if (!model) return;
+  const hash = encodeShareHash({
+    xyz: formatXYZ(model.numbers, model.coordinates),
+    charge: Number(charge.value),
+    multiplicity: Number(multiplicity.value),
+    method: method.value || preferredMethod,
+    basis: basis.value || defaultBasis || "",
+    grid: Number(grid.value),
+  });
+  if (!hash) { messageKey("shareTooLarge", undefined, true); return; }
+  const shareUrl = `${location.origin}${location.pathname}${location.search}${hash}`;
+  try {
+    history.replaceState(null, "", hash);
+    await navigator.clipboard.writeText(shareUrl);
+    messageKey("sharedLinkCopied");
+  } catch {
+    history.replaceState(null, "", hash);
+    messageKey("copyFailed", undefined, true);
+  }
+});
 byId("undo").addEventListener("click", () => {
   const previous = undo.pop();
   if (!previous) return;
   redo.push(snapshotState(previous.keepView));
   xyz.value = previous.xyz; charge.value = previous.charge; multiplicity.value = previous.spin;
-  commitGeometrySnapshot();
   if (previous.keepView) view.holdFit();
-  updateGeometry(); persistSession();
+  updateGeometry(true, previous.atomCharges ?? null); commitGeometrySnapshot(); persistSession();
 });
 byId("redo").addEventListener("click", () => {
   const next = redo.pop();
   if (!next) return;
   undo.push(snapshotState(next.keepView));
   xyz.value = next.xyz; charge.value = next.charge; multiplicity.value = next.spin;
-  commitGeometrySnapshot();
   if (next.keepView) view.holdFit();
-  updateGeometry(); persistSession();
+  updateGeometry(true, next.atomCharges ?? null); commitGeometrySnapshot(); persistSession();
 });
 run.addEventListener("click", () => submit(false));
 optimize.addEventListener("click", () => submit(true));
@@ -1228,9 +1713,18 @@ byId("download").addEventListener("click", () => {
 
 const savedLang = readStorage(langKey);
 if (savedLang) applyLanguage(savedLang);
+const sharedState = decodeShareHash(location.hash);
 const savedSession = readStorage(sessionKey);
 let restored = false;
-if (savedSession) {
+if (sharedState) {
+  xyz.value = sharedState.xyz;
+  charge.value = String(sharedState.charge);
+  multiplicity.value = String(sharedState.multiplicity);
+  if (sharedState.method) preferredMethod = sharedState.method;
+  if (sharedState.basis) defaultBasis = sharedState.basis;
+  if (sharedState.grid !== undefined) grid.value = String(sharedState.grid);
+  restored = true;
+} else if (savedSession) {
   try {
     const data = JSON.parse(savedSession);
     if (typeof data?.xyz === "string" && data.xyz.trim()) {
@@ -1248,3 +1742,4 @@ if (!restored) xyz.value = presets.water;
 commitGeometrySnapshot();
 syncRenderModeButton();
 updateGeometry(); editorMode(); initialize();
+if (sharedState) messageKey("restoredSharedLink");

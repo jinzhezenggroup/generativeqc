@@ -92,6 +92,12 @@ ScfResult run_r2scan_rks(const PreparedFockPlan& plan, const dft::AoBasis& basis
                          const dft::MolecularGrid& grid, const ScfOptions& options,
                          const std::vector<double>* initial_density = nullptr);
 
+/** r2SCAN RKS with one MethodIR-owned molecular-domain VV10/rVV10 contribution. */
+ScfResult run_r2scan_rks_nonlocal(const PreparedFockPlan& plan, const dft::AoBasis& basis,
+                                  const dft::MolecularGrid& grid, const ScfOptions& options,
+                                  const std::vector<double>* initial_density,
+                                  dft::nlc::Vv10Plan& nonlocal_correlation);
+
 /** CPU qualification entry for one evidence-bound compiled semilocal point
  * program. It reuses the ordinary RKS loop and does not register a public
  * method or infer production admission from the descriptor. */
@@ -171,6 +177,12 @@ ScfResult run_pbe_rsh_uks(const PreparedFockPlan& primary,
 ScfResult run_r2scan_uks(const PreparedFockPlan& plan, const dft::AoBasis& basis,
                          const dft::MolecularGrid& grid, const ScfOptions& options,
                          const std::vector<double>* initial_density = nullptr);
+
+/** r2SCAN UKS with one MethodIR-owned molecular-domain VV10/rVV10 contribution. */
+ScfResult run_r2scan_uks_nonlocal(const PreparedFockPlan& plan, const dft::AoBasis& basis,
+                                  const dft::MolecularGrid& grid, const ScfOptions& options,
+                                  const std::vector<double>* initial_density,
+                                  dft::nlc::Vv10Plan& nonlocal_correlation);
 
 /** Common CPU entry for curated LDA/PBE/r2SCAN semilocal execution. The typed
  * family is shared with the prepared CUDA owner; composed B3/RSH/VV10 paths

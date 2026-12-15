@@ -224,7 +224,6 @@ class MolecularModel:
             "none",
             "auto",
             "cpu",
-            "cpu_reference",
             "cuda",
         ):
             raise ValueError("unsupported molecular density_fitting mode")
@@ -376,7 +375,7 @@ class MolecularModel:
     def _result_values(
         self, result: Any, geometry: np.ndarray, derivative: bool
     ) -> tuple[np.ndarray, np.ndarray | None]:
-        expected_backend = "cpu_reference" if self._backend == "cpu" else "cuda"
+        expected_backend = "cpu" if self._backend == "cpu" else "cuda"
         if not result.converged or result.executed_backend != expected_backend:
             raise RuntimeError(
                 "molecular source did not converge on the selected backend"
@@ -524,7 +523,7 @@ class _IntegralRHFSource:
             basis_gradients=gradient,
             integral_ad_diagnostics=diagnostic,
             converged=True,
-            executed_backend="cpu_reference" if self.owner.backend == "cpu" else "cuda",
+            executed_backend="cpu" if self.owner.backend == "cpu" else "cuda",
             iterations=diagnostic["iterations"],
             energy_change=diagnostic["energy_change"],
             density_rms=diagnostic["density_rms"],

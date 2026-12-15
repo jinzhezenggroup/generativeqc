@@ -181,7 +181,7 @@ def test_oh_correlation_cuda_df_uccsdt_matches_cpu_and_fd() -> None:
         method="uccsd(t)",
         basis=basis,
         auxiliary_basis=aux,
-        density_fitting="cpu_reference",
+        density_fitting="cpu",
         device="cpu",
         correlation_memory_budget_bytes=BUDGET_24G,
     )

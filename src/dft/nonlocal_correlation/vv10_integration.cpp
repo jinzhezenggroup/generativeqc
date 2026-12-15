@@ -82,9 +82,10 @@ Vv10Integral integrate_vv10_rks(const AoBasis& basis, const MolecularGrid& grid,
   if (domain != Vv10DensityDomain::StrictPositive && domain != Vv10DensityDomain::MolecularV1)
     throw std::invalid_argument("unknown VV10 integration density domain");
   // The host AO bridge applies the same molecular padding before either
-  // resident CUDA or CPU VV10 pair execution. Keep rVV10 outside this domain.
-  if (domain == Vv10DensityDomain::MolecularV1 && plan.parameters().variant != Vv10Variant::vv10)
-    throw std::invalid_argument("molecular VV10 density screening requires VV10");
+  // resident CUDA or CPU VV10/rVV10 pair execution.
+  if (domain == Vv10DensityDomain::MolecularV1 && plan.parameters().variant != Vv10Variant::vv10 &&
+      plan.parameters().variant != Vv10Variant::rvv10)
+    throw std::invalid_argument("molecular VV10 density screening requires VV10 or rVV10");
   if (source.route != XcDensityRoute::DensityMatrix)
     throw std::invalid_argument(
         "self-consistent VV10 currently requires the density-matrix AO route");

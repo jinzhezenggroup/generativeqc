@@ -34,6 +34,11 @@ from string import ascii_letters
 from typing import TYPE_CHECKING
 
 from .cuda_gemm import GemmContract, gemm_contract
+from .fusion import (
+    ElementwiseFusionPlan,
+    FusedElementwiseGroup,
+    plan_elementwise_fusion,
+)
 from .ir import Node, _infer, einsum, transpose
 from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
 from .optimize import prepare_for_backend
@@ -41,7 +46,7 @@ from .program import Program
 from .scaled_arithmetic import emit_scaled_bilinear
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from .types import Index, TensorSpec
 
@@ -494,6 +499,314 @@ def _ordered_inputs(program: Program) -> tuple[str, ...]:
     )
 
 
+def _input_field_decls(program: Program) -> tuple[str, ...]:
+    """Emit typed C++ input struct pointer fields (float64 or int64 controls)."""
+    input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
+    decls: list[str] = []
+    for name in _ordered_inputs(program):
+        ctype = (
+            "const std::int64_t*"
+            if input_nodes[name].spec.dtype == "int64"
+            else "const double*"
+        )
+        decls.append(f"  {ctype} {name}{{}};")
+    return tuple(decls)
+
+
+def _product_expr(dims: list[str]) -> str:
+    if not dims:
+        return "std::size_t{1}"
+    if len(dims) == 1:
+        return f"({dims[0]})"
+    return "checked_product({" + ", ".join(dims) + "})"
+
+
+def _grouped_label_dims(node: Node, shape_spec: RuntimeShapeSpec) -> dict[int, str]:
+    lhs, rhs, _ = node.inputs
+    labels = node.attrs["labels"]
+    dims: dict[int, str] = {}
+    for operand, op_labels in ((lhs, labels[0]), (rhs, labels[1])):
+        for lbl, idx in zip(op_labels, operand.spec.indices[1:], strict=True):
+            dims.setdefault(lbl, shape_spec.dimension_for_index(idx))
+    return dims
+
+
+@dataclass(frozen=True)
+class _PreparedProgramPlan:
+    """Ordered execution nodes, elementwise fusion plan, and symbolic arena."""
+
+    nodes: tuple[Node, ...]
+    fusion: ElementwiseFusionPlan | None
+    arena: SymbolicArenaPlan
+
+
+def _plan_runtime_program(
+    program: Program,
+    shape_spec: RuntimeShapeSpec,
+    *,
+    fuse_elementwise: bool = True,
+) -> _PreparedProgramPlan:
+    """Plan execution order, optional elementwise fusion, and symbolic arena together."""
+    nodes = _execution_nodes(program)
+    fusion = plan_elementwise_fusion(program, nodes) if fuse_elementwise else None
+    arena = plan_symbolic_arena(
+        program,
+        dimension_symbol=shape_spec.dimension_for_index,
+        execution_nodes=nodes,
+        absorbed_nodes=() if fusion is None else fusion.absorbed,
+    )
+    return _PreparedProgramPlan(nodes=nodes, fusion=fusion, arena=arena)
+
+
+def _power_scalar_expr(var: str, exponent: tuple[int, int], *, cuda: bool) -> str:
+    """Emit exact rational power expression matching standalone runtime_aot lowering."""
+    exp_frac = Fraction(*exponent)
+    exp_hex = float(exp_frac).hex()
+    sqrt_fn = "sqrt" if cuda else "std::sqrt"
+    pow_fn = "pow" if cuda else "std::pow"
+    if exp_frac == 2:
+        return f"({var} * {var})"
+    if exp_frac == -1:
+        return f"(1.0 / {var})"
+    if exp_frac == Fraction(1, 2):
+        return f"{sqrt_fn}({var})"
+    if exp_frac == Fraction(-1, 2):
+        return f"(1.0 / {sqrt_fn}({var}))"
+    return f"{pow_fn}({var}, {exp_hex})"
+
+
+def _emit_cpu_fused_group(
+    group: FusedElementwiseGroup,
+    out_ptr: str,
+    names: dict[Node, str],
+    shape_spec: RuntimeShapeSpec,
+) -> list[str]:
+    """Emit one fused vectorizable C++ loop with fail-closed domain checks."""
+    size = _spec_size(group.root.spec, shape_spec, checked=True)
+    local_var: dict[Node, str] = {}
+    ops_present = {m.op for m in group.members}
+    lines: list[str] = ["  {"]
+    if "divide" in ops_present:
+        lines.append("    bool err_zero_div = false;")
+    if "sqrt" in ops_present:
+        lines.append("    bool err_neg_sqrt = false;")
+    if "log" in ops_present:
+        lines.append("    bool err_nonpos_log = false;")
+    if "power" in ops_present:
+        lines.append("    bool err_nonpos_pow = false;")
+    if "scaled_bilinear" in ops_present:
+        lines.append("    bool err_scaled_bilinear = false;")
+    lines.append("    bool err_nonfinite = false;")
+    lines.append(f"    for (std::size_t i = 0; i < {size}; ++i) {{")
+
+    def _ref(src: Node) -> str:
+        if src in local_var:
+            return local_var[src]
+        return f"{names[src]}[i]"
+
+    for k, member in enumerate(group.members):
+        v = f"v{k}"
+        local_var[member] = v
+        mop = member.op
+        if mop == "constant":
+            _, val = _classify_constant(member)
+            lines.append(f"      const double {v} = {float(val).hex()};")
+        elif mop == "stop_gradient":
+            lines.append(f"      const double {v} = {_ref(member.inputs[0])};")
+        elif mop == "add":
+            terms = [
+                f"{_fraction_hex(coeff)} * {_ref(src)}"
+                for src, coeff in zip(
+                    member.inputs, member.attrs["coefficients"], strict=True
+                )
+            ]
+            lines.append(f"      const double {v} = {' + '.join(terms)};")
+        elif mop == "multiply":
+            lines.append(
+                f"      const double {v} = {_ref(member.inputs[0])} * {_ref(member.inputs[1])};"
+            )
+        elif mop == "divide":
+            a, b = _ref(member.inputs[0]), _ref(member.inputs[1])
+            lines.append(f"      const double d{k} = {b};")
+            lines.append(f"      if (d{k} == 0.0) err_zero_div = true;")
+            lines.append(
+                f"      const double {v} = (d{k} == 0.0) ? std::numeric_limits<double>::quiet_NaN() : ({a} / d{k});"
+            )
+        elif mop == "power":
+            a = _ref(member.inputs[0])
+            expr = _power_scalar_expr(f"b{k}", member.attrs["exponent"], cuda=False)
+            lines.append(f"      const double b{k} = {a};")
+            lines.append(
+                f"      const bool ok_p{k} = (b{k} > 0.0) && std::isfinite(b{k});"
+            )
+            lines.append(f"      if (!ok_p{k}) err_nonpos_pow = true;")
+            lines.append(
+                f"      const double {v} = ok_p{k} ? {expr} : std::numeric_limits<double>::quiet_NaN();"
+            )
+        elif mop == "sqrt":
+            a = _ref(member.inputs[0])
+            lines.append(f"      const double x{k} = {a};")
+            lines.append(f"      const bool ok_s{k} = (x{k} >= 0.0);")
+            lines.append(f"      if (!ok_s{k}) err_neg_sqrt = true;")
+            lines.append(
+                f"      const double {v} = ok_s{k} ? std::sqrt(x{k}) : std::numeric_limits<double>::quiet_NaN();"
+            )
+        elif mop == "log":
+            a = _ref(member.inputs[0])
+            lines.append(f"      const double x{k} = {a};")
+            lines.append(f"      const bool ok_l{k} = (x{k} > 0.0);")
+            lines.append(f"      if (!ok_l{k}) err_nonpos_log = true;")
+            lines.append(
+                f"      const double {v} = ok_l{k} ? std::log(x{k}) : std::numeric_limits<double>::quiet_NaN();"
+            )
+        elif mop == "exp":
+            lines.append(
+                f"      const double {v} = std::exp({_ref(member.inputs[0])});"
+            )
+        elif mop == "scaled_bilinear":
+            args = ", ".join(_ref(src) for src in member.inputs)
+            lines.append(f"      double {v} = 0.0;")
+            lines.append(
+                f"      if (!generated_scaled_bilinear({args}, {v})) {{ err_scaled_bilinear = true; {v} = std::numeric_limits<double>::quiet_NaN(); }}"
+            )
+        else:
+            raise ValueError(f"unsupported fused CPU elementwise op: {mop!r}")
+        if mop != "constant":
+            lines.append(f"      if (!std::isfinite({v})) err_nonfinite = true;")
+
+    root_var = local_var[group.root]
+    lines.append(f"      {out_ptr}[i] = {root_var};")
+    lines.append("    }")
+    if "divide" in ops_present:
+        lines.append(
+            '    if (err_zero_div) throw std::runtime_error("zero AOT denominator");'
+        )
+    if "sqrt" in ops_present:
+        lines.append(
+            '    if (err_neg_sqrt) throw std::runtime_error("negative AOT sqrt");'
+        )
+    if "log" in ops_present:
+        lines.append(
+            '    if (err_nonpos_log) throw std::runtime_error("nonpositive AOT log");'
+        )
+    if "power" in ops_present:
+        lines.append(
+            '    if (err_nonpos_pow) throw std::runtime_error("nonpositive AOT power base");'
+        )
+    if "scaled_bilinear" in ops_present:
+        lines.append(
+            '    if (err_scaled_bilinear) throw std::runtime_error("nonfinite AOT scaled_bilinear");'
+        )
+    lines.append(
+        '    if (err_nonfinite) throw std::runtime_error("nonfinite AOT fused elementwise");'
+    )
+    lines.append("  }")
+    return lines
+
+
+def _emit_cuda_fused_group(
+    group: FusedElementwiseGroup,
+    node_idx: int,
+    fn_name: str,
+    out_ptr: str,
+    names: dict[Node, str],
+    shape_spec: RuntimeShapeSpec,
+    kernels: list[str],
+) -> list[str]:
+    """Emit one fused CUDA kernel computing ``group`` in registers."""
+    size = _spec_size(group.root.spec, shape_spec, checked=True)
+    kname = f"{fn_name}_kf{node_idx}"
+    ext_index = {ext: idx for idx, ext in enumerate(group.external_inputs)}
+    in_params = ", ".join(
+        f"const double* a{idx}" for idx in range(len(group.external_inputs))
+    )
+    in_args = ", ".join(names[ext] for ext in group.external_inputs)
+    sig_inputs = (in_params + ", ") if in_params else ""
+    call_inputs = (in_args + ", ") if in_args else ""
+
+    kbody = [
+        f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n) {{",
+        "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (flat >= n) return;",
+        "  bool valid = true;",
+    ]
+    local_var: dict[Node, str] = {}
+
+    def _ref(src: Node) -> str:
+        if src in local_var:
+            return local_var[src]
+        return f"a{ext_index[src]}[flat]"
+
+    for k, member in enumerate(group.members):
+        v = f"v{k}"
+        local_var[member] = v
+        mop = member.op
+        if mop == "constant":
+            _, val = _classify_constant(member)
+            kbody.append(f"  const double {v} = {float(val).hex()};")
+        elif mop == "stop_gradient":
+            kbody.append(f"  const double {v} = {_ref(member.inputs[0])};")
+        elif mop == "add":
+            terms = [
+                f"{_fraction_hex(coeff)} * {_ref(src)}"
+                for src, coeff in zip(
+                    member.inputs, member.attrs["coefficients"], strict=True
+                )
+            ]
+            kbody.append(f"  const double {v} = {' + '.join(terms)};")
+        elif mop == "multiply":
+            kbody.append(
+                f"  const double {v} = {_ref(member.inputs[0])} * {_ref(member.inputs[1])};"
+            )
+        elif mop == "divide":
+            a, b = _ref(member.inputs[0]), _ref(member.inputs[1])
+            kbody.append(f"  const double d{k} = {b};")
+            kbody.append(f"  if (d{k} == 0.0) valid = false;")
+            kbody.append(f"  const double {v} = (d{k} == 0.0) ? NAN : ({a} / d{k});")
+        elif mop == "power":
+            a = _ref(member.inputs[0])
+            expr = _power_scalar_expr(f"b{k}", member.attrs["exponent"], cuda=True)
+            kbody.append(f"  const double b{k} = {a};")
+            kbody.append(f"  const bool ok_p{k} = (b{k} > 0.0 && isfinite(b{k}));")
+            kbody.append(f"  if (!ok_p{k}) valid = false;")
+            kbody.append(f"  const double {v} = ok_p{k} ? {expr} : NAN;")
+        elif mop == "sqrt":
+            a = _ref(member.inputs[0])
+            kbody.append(f"  const double x{k} = {a};")
+            kbody.append(f"  const bool ok_s{k} = (x{k} >= 0.0);")
+            kbody.append(f"  if (!ok_s{k}) valid = false;")
+            kbody.append(f"  const double {v} = ok_s{k} ? sqrt(x{k}) : NAN;")
+        elif mop == "log":
+            a = _ref(member.inputs[0])
+            kbody.append(f"  const double x{k} = {a};")
+            kbody.append(f"  const bool ok_l{k} = (x{k} > 0.0);")
+            kbody.append(f"  if (!ok_l{k}) valid = false;")
+            kbody.append(f"  const double {v} = ok_l{k} ? log(x{k}) : NAN;")
+        elif mop == "exp":
+            a = _ref(member.inputs[0])
+            kbody.append(f"  const double x{k} = {a};")
+            kbody.append(f"  const bool ok_e{k} = isfinite(x{k});")
+            kbody.append(f"  if (!ok_e{k}) valid = false;")
+            kbody.append(f"  const double {v} = ok_e{k} ? exp(x{k}) : NAN;")
+        elif mop == "scaled_bilinear":
+            args = ", ".join(_ref(src) for src in member.inputs)
+            kbody.append(f"  double {v} = 0.0;")
+            kbody.append(
+                f"  if (!generated_scaled_bilinear_device({args}, {v})) {{ valid = false; {v} = NAN; }}"
+            )
+        else:
+            raise ValueError(f"unsupported fused CUDA elementwise op: {mop!r}")
+        if mop != "constant":
+            kbody.append(f"  if (!isfinite({v})) valid = false;")
+
+    kbody.append(f"  out[flat] = valid ? {local_var[group.root]} : NAN;")
+    kbody.append("}")
+    kernels.append("\n".join(kbody))
+    return [
+        f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA fused"); }}'
+    ]
+
+
 @dataclass(frozen=True)
 class RuntimeAotSpecialization:
     """Specialized TensorIR graph dispatched when a runtime condition holds.
@@ -772,6 +1085,8 @@ def _emit_cpu_node(
                 f"  std::fill_n({out_ptr}, {size}, 0.0);",
                 f"  for (std::size_t i = 0; i < {n}; ++i) {out_ptr}[i * ({n}) + i] = 1.0;",
             ]
+    elif op == "stop_gradient":
+        lines.append(f"  std::copy_n({names[node.inputs[0]]}, {size}, {out_ptr});")
     elif op == "add":
         terms = [
             f"{_fraction_hex(coeff)} * {names[src]}[i]"
@@ -1081,6 +1396,131 @@ def _emit_cpu_node(
                 f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT einsum");',
                 "  }",
             ]
+    elif op == "runtime_segment_sum":
+        src, off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        outer_expr = _product_expr(src_dims[:axis])
+        inner_expr = _product_expr(src_dims[axis + 1 :])
+        src_axis_dim = src_dims[axis]
+        num_seg = dst_dims[axis]
+        lines += [
+            "  {",
+            f"    const std::size_t outer = {outer_expr};",
+            f"    const std::size_t inner = {inner_expr};",
+            f"    const std::size_t src_dim = {src_axis_dim};",
+            f"    const std::size_t num_seg = {num_seg};",
+            "    for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"      const std::int64_t seg_start = {names[off]}[g];",
+            f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+            '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > src_dim) throw std::invalid_argument("invalid AOT runtime_segment_sum offsets");',
+            "    }",
+            "    for (std::size_t o = 0; o < outer; ++o) {",
+            "      for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"        const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+            f"        const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+            "        double* dst_row = " + out_ptr + " + (o * num_seg + g) * inner;",
+            "        std::fill_n(dst_row, inner, 0.0);",
+            "        for (std::size_t e = seg_start; e < seg_stop; ++e) {",
+            f"          const double* src_row = {names[src]} + (o * src_dim + e) * inner;",
+            "          for (std::size_t j = 0; j < inner; ++j) dst_row[j] += src_row[j];",
+            "        }",
+            "      }",
+            "    }",
+            "  }",
+        ]
+    elif op == "runtime_segment_broadcast":
+        src, off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        outer_expr = _product_expr(dst_dims[:axis])
+        inner_expr = _product_expr(dst_dims[axis + 1 :])
+        dst_axis_dim = dst_dims[axis]
+        num_seg = src_dims[axis]
+        lines += [
+            "  {",
+            f"    const std::size_t outer = {outer_expr};",
+            f"    const std::size_t inner = {inner_expr};",
+            f"    const std::size_t dst_dim = {dst_axis_dim};",
+            f"    const std::size_t num_seg = {num_seg};",
+            "    for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"      const std::int64_t seg_start = {names[off]}[g];",
+            f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+            '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > dst_dim) throw std::invalid_argument("invalid AOT runtime_segment_broadcast offsets");',
+            "    }",
+            f"    std::fill_n({out_ptr}, {size}, 0.0);",
+            "    for (std::size_t o = 0; o < outer; ++o) {",
+            "      for (std::size_t g = 0; g < num_seg; ++g) {",
+            f"        const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+            f"        const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+            f"        const double* src_row = {names[src]} + (o * num_seg + g) * inner;",
+            "        for (std::size_t e = seg_start; e < seg_stop; ++e) {",
+            "          double* dst_row = " + out_ptr + " + (o * dst_dim + e) * inner;",
+            "          std::copy_n(src_row, inner, dst_row);",
+            "        }",
+            "      }",
+            "    }",
+            "  }",
+        ]
+    elif op == "grouped_einsum":
+        lhs, rhs, off = node.inputs
+        labels = node.attrs["labels"]
+        output = tuple(node.attrs["output"])
+        dims = _grouped_label_dims(node, shape_spec)
+        reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+        num_groups = shape_spec.dimension_for_index(node.spec.indices[0])
+        elem_dim = shape_spec.dimension_for_index(lhs.spec.indices[0])
+        lhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[0])], lhs.spec, shape_spec
+        )
+        rhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[1])], rhs.spec, shape_spec
+        )
+        lines += [
+            "  {",
+            f"    const std::size_t num_groups = {num_groups};",
+            f"    const std::size_t elem_dim = {elem_dim};",
+            "    for (std::size_t g = 0; g < num_groups; ++g) {",
+            f"      const std::int64_t seg_start = {names[off]}[g];",
+            f"      const std::int64_t seg_stop = {names[off]}[g + 1];",
+            '      if (seg_start < 0 || seg_stop < seg_start || static_cast<std::size_t>(seg_stop) > elem_dim) throw std::invalid_argument("invalid AOT grouped_einsum offsets");',
+            "    }",
+            "    std::size_t flat = 0;",
+            "    for (std::size_t g = 0; g < num_groups; ++g) {",
+            f"      const std::size_t seg_start = static_cast<std::size_t>({names[off]}[g]);",
+            f"      const std::size_t seg_stop = static_cast<std::size_t>({names[off]}[g + 1]);",
+        ]
+        indent = "      "
+        for lbl in output:
+            lines.append(
+                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+            )
+            indent += "  "
+        lines.append(f"{indent}double sum = 0.0;")
+        lines.append(f"{indent}for (std::size_t e = seg_start; e < seg_stop; ++e) {{")
+        indent += "  "
+        for lbl in reduced:
+            lines.append(
+                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dims[lbl]}); ++l{lbl}) {{"
+            )
+            indent += "  "
+        lines.append(
+            f"{indent}sum += {names[lhs]}[{lhs_idx}] * {names[rhs]}[{rhs_idx}];"
+        )
+        for _ in reduced:
+            indent = indent[:-2]
+            lines.append(f"{indent}}}")
+        indent = indent[:-2]
+        lines.append(f"{indent}}}")
+        lines.append(
+            f"{indent}{out_ptr}[flat++] = {_fraction_hex(node.attrs['coefficient'])} * sum;"
+        )
+        for _ in output:
+            indent = indent[:-2]
+            lines.append(f"{indent}}}")
+        lines += ["    }", "  }"]
     else:
         raise ValueError(f"unsupported TensorIR op for runtime-shape AOT CPU: {op!r}")
     return lines
@@ -1088,14 +1528,16 @@ def _emit_cpu_node(
 
 def _emit_cpu_program_body(
     program: Program,
-    nodes: tuple[Node, ...],
-    arena: SymbolicArenaPlan,
+    plan: _PreparedProgramPlan,
     out_struct: str,
     all_outputs: tuple[str, ...],
     shape_spec: RuntimeShapeSpec,
     *,
     indent: str = "",
 ) -> list[str]:
+    nodes, fusion, arena = plan.nodes, plan.fusion, plan.arena
+    absorbed = frozenset() if fusion is None else fusion.absorbed
+    groups = {} if fusion is None else fusion.groups
     lines: list[str] = []
     inputs = _ordered_inputs(program)
     input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
@@ -1115,11 +1557,18 @@ def _emit_cpu_program_body(
     for idx, node in enumerate(nodes):
         if node.op == "input":
             names[node] = f"inputs.{node.attrs['name']}"
+        elif node in absorbed:
+            continue
         else:
             slot = arena.node_slots[idx]
             out_ptr = f"s{slot}"
             names[node] = out_ptr
-            for stmt in _emit_cpu_node(node, out_ptr, names, shape_spec):
+            stmts = (
+                _emit_cpu_fused_group(groups[node], out_ptr, names, shape_spec)
+                if node in groups
+                else _emit_cpu_node(node, out_ptr, names, shape_spec)
+            )
+            for stmt in stmts:
                 lines.append(indent + stmt)
     ret_fields = ", ".join(
         names[program.outputs[name]] if name in program.outputs else "nullptr"
@@ -1214,6 +1663,7 @@ def _emit_cpu_bundle_declarations(
     namespace: str,
     banner: str,
     inline_bodies: bool,
+    fuse_elementwise: bool = True,
 ) -> tuple[
     list[str],
     list[
@@ -1222,9 +1672,8 @@ def _emit_cpu_bundle_declarations(
             str,
             str,
             tuple[str, ...],
-            tuple[Node, ...],
-            SymbolicArenaPlan,
-            dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+            _PreparedProgramPlan,
+            dict[str, _PreparedProgramPlan],
         ]
     ],
 ]:
@@ -1264,21 +1713,19 @@ def _emit_cpu_bundle_declarations(
             str,
             str,
             tuple[str, ...],
-            tuple[Node, ...],
-            SymbolicArenaPlan,
-            dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+            _PreparedProgramPlan,
+            dict[str, _PreparedProgramPlan],
         ]
     ] = []
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             header_lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:
@@ -1288,23 +1735,18 @@ def _emit_cpu_bundle_declarations(
                 *(f"  const double* {name}{{}};" for name in outputs),
                 "};",
             ]
-        nodes = _execution_nodes(fn.program)
-        arena = plan_symbolic_arena(
-            fn.program,
-            dimension_symbol=shape_spec.dimension_for_index,
-            execution_nodes=nodes,
+        main_plan = _plan_runtime_program(
+            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
         )
-        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        arena = main_plan.arena
+        spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
-            s_nodes = _execution_nodes(spec.program)
-            s_arena = plan_symbolic_arena(
-                spec.program,
-                dimension_symbol=shape_spec.dimension_for_index,
-                execution_nodes=s_nodes,
+            s_plan = _plan_runtime_program(
+                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
             )
-            spec_plans[spec.suffix] = (s_nodes, s_arena)
-            spec_arenas[spec.suffix] = s_arena
+            spec_plans[spec.suffix] = s_plan
+            spec_arenas[spec.suffix] = s_plan.arena
         header_lines.append(
             f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
         )
@@ -1327,7 +1769,7 @@ def _emit_cpu_bundle_declarations(
                 f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
                 "    HostGemmFn gemm = nullptr);",
             ]
-        prepared.append((fn, in_struct, out_struct, outputs, nodes, arena, spec_plans))
+        prepared.append((fn, in_struct, out_struct, outputs, main_plan, spec_plans))
     return header_lines, prepared
 
 
@@ -1336,9 +1778,8 @@ def _emit_cpu_function_definition(
     in_struct: str,
     out_struct: str,
     outputs: tuple[str, ...],
-    nodes: tuple[Node, ...],
-    arena: SymbolicArenaPlan,
-    spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+    main_plan: _PreparedProgramPlan,
+    spec_plans: dict[str, _PreparedProgramPlan],
     shape_spec: RuntimeShapeSpec,
     *,
     inline_qual: bool,
@@ -1358,12 +1799,11 @@ def _emit_cpu_function_definition(
         '  if (arena_elements < required) throw std::length_error("AOT arena too small");',
     ]
     for spec in fn.specializations:
-        s_nodes, s_arena = spec_plans[spec.suffix]
+        s_plan = spec_plans[spec.suffix]
         lines.append(f"  if ({spec.condition}) {{")
         lines += _emit_cpu_program_body(
             spec.program,
-            s_nodes,
-            s_arena,
+            s_plan,
             out_struct,
             outputs,
             shape_spec,
@@ -1371,7 +1811,7 @@ def _emit_cpu_function_definition(
         )
         lines.append("  }")
     lines += _emit_cpu_program_body(
-        fn.program, nodes, arena, out_struct, outputs, shape_spec
+        fn.program, main_plan, out_struct, outputs, shape_spec
     )
     lines.append("}")
     return lines
@@ -1385,6 +1825,7 @@ def emit_runtime_aot_cpu_split(
     header_include: str,
     shard_count: int,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+    fuse_elementwise: bool = True,
 ) -> tuple[str, tuple[str, ...]]:
     """Emit a compact declaration header plus ``shard_count`` parallel CPU ``.cpp`` TUs."""
     fn_list = tuple(functions)
@@ -1392,7 +1833,12 @@ def emit_runtime_aot_cpu_split(
         raise ValueError("at least one RuntimeAotFunction is required")
     _validate_aot_bundle(fn_list, shape_spec)
     header_lines, prepared = _emit_cpu_bundle_declarations(
-        fn_list, shape_spec, namespace=namespace, banner=banner, inline_bodies=False
+        fn_list,
+        shape_spec,
+        namespace=namespace,
+        banner=banner,
+        inline_bodies=False,
+        fuse_elementwise=fuse_elementwise,
     )
     header_lines.append(f"}}  // namespace {namespace}")
     prepared_by_name = {entry[0].name: entry for entry in prepared}
@@ -1417,16 +1863,15 @@ def emit_runtime_aot_cpu_split(
         src_lines += _emit_cpu_gemm_helper()[4:]
         src_lines.append("}  // namespace")
         for fn in shard_fns:
-            _, in_struct, out_struct, outputs, nodes, arena, spec_plans = (
-                prepared_by_name[fn.name]
-            )
+            _, in_struct, out_struct, outputs, main_plan, spec_plans = prepared_by_name[
+                fn.name
+            ]
             src_lines += _emit_cpu_function_definition(
                 fn,
                 in_struct,
                 out_struct,
                 outputs,
-                nodes,
-                arena,
+                main_plan,
                 spec_plans,
                 shape_spec,
                 inline_qual=False,
@@ -1442,6 +1887,7 @@ def emit_runtime_aot_cpu(
     *,
     namespace: str,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+    fuse_elementwise: bool = True,
 ) -> str:
     """Emit a self-contained dynamic-dimension FP64 C++ header with host BLAS GEMM."""
     fn_list = tuple(functions)
@@ -1471,13 +1917,12 @@ def emit_runtime_aot_cpu(
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:
@@ -1487,23 +1932,18 @@ def emit_runtime_aot_cpu(
                 *(f"  const double* {name}{{}};" for name in outputs),
                 "};",
             ]
-        nodes = _execution_nodes(fn.program)
-        arena = plan_symbolic_arena(
-            fn.program,
-            dimension_symbol=shape_spec.dimension_for_index,
-            execution_nodes=nodes,
+        main_plan = _plan_runtime_program(
+            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
         )
-        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        arena = main_plan.arena
+        spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
-            s_nodes = _execution_nodes(spec.program)
-            s_arena = plan_symbolic_arena(
-                spec.program,
-                dimension_symbol=shape_spec.dimension_for_index,
-                execution_nodes=s_nodes,
+            s_plan = _plan_runtime_program(
+                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
             )
-            spec_plans[spec.suffix] = (s_nodes, s_arena)
-            spec_arenas[spec.suffix] = s_arena
+            spec_plans[spec.suffix] = s_plan
+            spec_arenas[spec.suffix] = s_plan.arena
         lines.append(
             f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
         )
@@ -1520,35 +1960,16 @@ def emit_runtime_aot_cpu(
             )
         lines += _emit_work_query(fn, shape_spec)
         lines += _emit_arena_query(fn, arena, spec_arenas, shape_spec)
-        lines += [
-            f"inline {out_struct} run_{fn.name}_cpu({shape_spec.dim_params()},",
-            f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
-            "    HostGemmFn gemm = nullptr) {",
-            "  (void)gemm;",
-            *shape_spec.runtime_check_stmts(),
-            *fn.runtime_check_stmts(),
-            *shape_spec.derived_decls(),
-            f"  const std::size_t required = {fn.name}_arena_elements({', '.join(shape_spec.dimensions)});",
-            '  if (required && !arena) throw std::invalid_argument("null AOT arena");',
-            '  if (arena_elements < required) throw std::length_error("AOT arena too small");',
-        ]
-        for spec in fn.specializations:
-            s_nodes, s_arena = spec_plans[spec.suffix]
-            lines.append(f"  if ({spec.condition}) {{")
-            lines += _emit_cpu_program_body(
-                spec.program,
-                s_nodes,
-                s_arena,
-                out_struct,
-                outputs,
-                shape_spec,
-                indent="  ",
-            )
-            lines.append("  }")
-        lines += _emit_cpu_program_body(
-            fn.program, nodes, arena, out_struct, outputs, shape_spec
+        lines += _emit_cpu_function_definition(
+            fn,
+            in_struct,
+            out_struct,
+            outputs,
+            main_plan,
+            spec_plans,
+            shape_spec,
+            inline_qual=True,
         )
-        lines.append("}")
     lines.append(f"}}  // namespace {namespace}")
     return "\n".join(lines) + "\n"
 
@@ -1692,7 +2113,10 @@ def _emit_cuda_node(
             ]
 
     # General CUDA kernel emission for elementwise / structural / non-GEMM ops.
-    in_params = ", ".join(f"const double* a{i}" for i in range(len(node.inputs)))
+    in_params = ", ".join(
+        f"{'const std::int64_t*' if src.spec.dtype == 'int64' else 'const double*'} a{i}"
+        for i, src in enumerate(node.inputs)
+    )
     in_args = ", ".join(names[src] for src in node.inputs)
     sig_inputs = (in_params + ", ") if in_params else ""
     call_inputs = (in_args + ", ") if in_args else ""
@@ -1742,6 +2166,10 @@ def _emit_cuda_node(
         )
         return [
             f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA divide"); }}'
+        ]
+    if op == "stop_gradient":
+        return [
+            f'  if ({size}) {{ check_cuda_call(cudaMemcpyAsync({out_ptr}, {names[node.inputs[0]]}, ({size}) * sizeof(double), cudaMemcpyDeviceToDevice, stream), "AOT CUDA stop_gradient"); }}'
         ]
     if op == "power":
         exp_frac = Fraction(*node.attrs["exponent"])
@@ -2187,13 +2615,126 @@ def _emit_cuda_node(
         return [
             f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA einsum"); }}'
         ]
+    if op == "runtime_segment_sum":
+        src, _off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        inner_expr = _product_expr(src_dims[axis + 1 :])
+        src_axis_dim = src_dims[axis]
+        num_seg = dst_dims[axis]
+        body = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, std::size_t inner, std::size_t src_dim, std::size_t num_seg) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  const std::size_t j = flat % inner;",
+            "  const std::size_t og = flat / inner;",
+            "  const std::size_t g = og % num_seg;",
+            "  const std::size_t o = og / num_seg;",
+            "  const std::int64_t s0 = a1[g];",
+            "  const std::int64_t s1 = a1[g + 1];",
+            "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > src_dim) { out[flat] = NAN; return; }",
+            "  double sum = 0.0;",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+            "    sum += a0[(o * src_dim + e) * inner + j];",
+            "  }",
+            "  out[flat] = sum;",
+            "}",
+        ]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {inner_expr}, {src_axis_dim}, {num_seg}); check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_sum"); }}'
+        ]
+    if op == "runtime_segment_broadcast":
+        src, _off = node.inputs
+        axis = node.attrs["axis"]
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
+        inner_expr = _product_expr(dst_dims[axis + 1 :])
+        dst_axis_dim = dst_dims[axis]
+        num_seg = src_dims[axis]
+        body = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t src_n, std::size_t out_n, std::size_t inner, std::size_t dst_dim, std::size_t num_seg) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= src_n) return;",
+            "  const std::size_t j = flat % inner;",
+            "  const std::size_t og = flat / inner;",
+            "  const std::size_t g = og % num_seg;",
+            "  const std::size_t o = og / num_seg;",
+            "  const std::int64_t s0 = a1[g];",
+            "  const std::int64_t s1 = a1[g + 1];",
+            "  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > dst_dim) { if (out_n > 0) out[0] = NAN; return; }",
+            "  const double val = a0[flat];",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+            "    out[(o * dst_dim + e) * inner + j] = val;",
+            "  }",
+            "}",
+        ]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ check_cuda_call(cudaMemsetAsync({out_ptr}, 0, ({size}) * sizeof(double), stream), "AOT CUDA runtime_segment_broadcast zero"); }}',
+            f'  if ({src_size}) {{ {kname}<<<cuda_grid({src_size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {src_size}, {size}, {inner_expr}, {dst_axis_dim}, {num_seg}); check_cuda_call(cudaGetLastError(), "AOT CUDA runtime_segment_broadcast"); }}',
+        ]
+    if op == "grouped_einsum":
+        lhs, rhs, _off = node.inputs
+        labels = node.attrs["labels"]
+        output = tuple(node.attrs["output"])
+        dims = _grouped_label_dims(node, shape_spec)
+        reduced = [lbl for lbl in sorted(dims) if lbl not in output]
+        elem_dim = shape_spec.dimension_for_index(lhs.spec.indices[0])
+        body = [
+            f"static __global__ void {kname}({sig_inputs}double* out, std::size_t n, {dim_params}) {{",
+            "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+            "  if (flat >= n) return;",
+            "  std::size_t rem = flat;",
+        ]
+        for lbl in reversed(output):
+            dim = dims[lbl]
+            body += [
+                f"  const std::size_t l{lbl} = rem % ({dim});",
+                f"  rem /= ({dim});",
+            ]
+        body += [
+            "  const std::size_t g = rem;",
+            "  const std::int64_t s0 = a2[g];",
+            "  const std::int64_t s1 = a2[g + 1];",
+            f"  if (s0 < 0 || s1 < s0 || static_cast<std::size_t>(s1) > ({elem_dim})) {{ out[flat] = NAN; return; }}",
+            "  double sum = 0.0;",
+            "  for (std::size_t e = static_cast<std::size_t>(s0); e < static_cast<std::size_t>(s1); ++e) {",
+        ]
+        indent = "    "
+        for lbl in reduced:
+            dim = dims[lbl]
+            body.append(
+                f"{indent}for (std::size_t l{lbl} = 0; l{lbl} < ({dim}); ++l{lbl}) {{"
+            )
+            indent += "  "
+        lhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[0])], lhs.spec, shape_spec
+        )
+        rhs_idx = _flat_coords_expr(
+            ["e", *(f"l{lbl}" for lbl in labels[1])], rhs.spec, shape_spec
+        )
+        body.append(f"{indent}sum += a0[{lhs_idx}] * a1[{rhs_idx}];")
+        for _ in reduced:
+            indent = indent[:-2]
+            body.append(f"{indent}}}")
+        body += [
+            "  }",
+            f"  out[flat] = {_fraction_hex(node.attrs['coefficient'])} * sum;",
+            "}",
+        ]
+        kernels.append("\n".join(body))
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA grouped_einsum"); }}'
+        ]
     raise ValueError(f"unsupported TensorIR op for runtime-shape AOT CUDA: {op!r}")
 
 
 def _emit_cuda_program_body(
     program: Program,
-    nodes: tuple[Node, ...],
-    arena: SymbolicArenaPlan,
+    plan: _PreparedProgramPlan,
     kernel_prefix: str,
     out_struct: str,
     all_outputs: tuple[str, ...],
@@ -2202,6 +2743,9 @@ def _emit_cuda_program_body(
     *,
     indent: str = "",
 ) -> list[str]:
+    nodes, fusion, arena = plan.nodes, plan.fusion, plan.arena
+    absorbed = frozenset() if fusion is None else fusion.absorbed
+    groups = {} if fusion is None else fusion.groups
     body_lines: list[str] = []
     inputs = _ordered_inputs(program)
     input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
@@ -2221,13 +2765,28 @@ def _emit_cuda_program_body(
     for idx, node in enumerate(nodes):
         if node.op == "input":
             names[node] = f"inputs.{node.attrs['name']}"
+        elif node in absorbed:
+            continue
         else:
             slot = arena.node_slots[idx]
             out_ptr = f"s{slot}"
             names[node] = out_ptr
-            for stmt in _emit_cuda_node(
-                node, idx, kernel_prefix, out_ptr, names, shape_spec, kernels
-            ):
+            stmts = (
+                _emit_cuda_fused_group(
+                    groups[node],
+                    idx,
+                    kernel_prefix,
+                    out_ptr,
+                    names,
+                    shape_spec,
+                    kernels,
+                )
+                if node in groups
+                else _emit_cuda_node(
+                    node, idx, kernel_prefix, out_ptr, names, shape_spec, kernels
+                )
+            )
+            for stmt in stmts:
                 body_lines.append(indent + stmt)
     body_lines.append(f"{indent}  if (device_nonfinite_flag) {{")
     for out_name, out_node in program.outputs.items():
@@ -2251,6 +2810,7 @@ def emit_runtime_aot_cuda(
     *,
     namespace: str,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+    fuse_elementwise: bool = True,
 ) -> str:
     """Emit a self-contained dynamic-dimension FP64 CUDA/cuBLAS header."""
     fn_list = tuple(functions)
@@ -2269,13 +2829,12 @@ def emit_runtime_aot_cuda(
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             body_lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:
@@ -2285,23 +2844,18 @@ def emit_runtime_aot_cuda(
                 *(f"  const double* {name}{{}};" for name in outputs),
                 "};",
             ]
-        nodes = _execution_nodes(fn.program)
-        arena = plan_symbolic_arena(
-            fn.program,
-            dimension_symbol=shape_spec.dimension_for_index,
-            execution_nodes=nodes,
+        main_plan = _plan_runtime_program(
+            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
         )
-        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        arena = main_plan.arena
+        spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
-            s_nodes = _execution_nodes(spec.program)
-            s_arena = plan_symbolic_arena(
-                spec.program,
-                dimension_symbol=shape_spec.dimension_for_index,
-                execution_nodes=s_nodes,
+            s_plan = _plan_runtime_program(
+                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
             )
-            spec_plans[spec.suffix] = (s_nodes, s_arena)
-            spec_arenas[spec.suffix] = s_arena
+            spec_plans[spec.suffix] = s_plan
+            spec_arenas[spec.suffix] = s_plan.arena
         body_lines.append(
             f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
         )
@@ -2331,12 +2885,11 @@ def emit_runtime_aot_cuda(
             '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
         ]
         for spec in fn.specializations:
-            s_nodes, s_arena = spec_plans[spec.suffix]
+            s_plan = spec_plans[spec.suffix]
             body_lines.append(f"  if ({spec.condition}) {{")
             body_lines += _emit_cuda_program_body(
                 spec.program,
-                s_nodes,
-                s_arena,
+                s_plan,
                 f"{fn.name}_{spec.suffix}",
                 out_struct,
                 outputs,
@@ -2347,8 +2900,7 @@ def emit_runtime_aot_cuda(
             body_lines.append("  }")
         body_lines += _emit_cuda_program_body(
             fn.program,
-            nodes,
-            arena,
+            main_plan,
             fn.name,
             out_struct,
             outputs,
@@ -2387,8 +2939,7 @@ def emit_runtime_aot_cuda(
 
 
 def _emit_cuda_stage_slice(
-    nodes: tuple[Node, ...],
-    arena: SymbolicArenaPlan,
+    plan: _PreparedProgramPlan,
     kernel_prefix: str,
     shape_spec: RuntimeShapeSpec,
     kernels: list[str],
@@ -2398,6 +2949,9 @@ def _emit_cuda_stage_slice(
     indent: str = "",
 ) -> tuple[list[str], dict[Node, str]]:
     """Emit arena slot pointers and CUDA node execution for ``nodes[start_idx:stop_idx]``."""
+    nodes, fusion, arena = plan.nodes, plan.fusion, plan.arena
+    absorbed = frozenset() if fusion is None else fusion.absorbed
+    groups = {} if fusion is None else fusion.groups
     body_lines: list[str] = []
     if arena.slots:
         body_lines.append(f"{indent}  std::size_t arena_cursor = 0;")
@@ -2411,15 +2965,28 @@ def _emit_cuda_stage_slice(
     for idx, node in enumerate(nodes):
         if node.op == "input":
             names[node] = f"inputs.{node.attrs['name']}"
-        else:
+        elif node not in absorbed:
             names[node] = f"s{arena.node_slots[idx]}"
     for idx in range(start_idx, stop_idx):
         node = nodes[idx]
-        if node.op == "input":
+        if node.op == "input" or node in absorbed:
             continue
-        for stmt in _emit_cuda_node(
-            node, idx, kernel_prefix, names[node], names, shape_spec, kernels
-        ):
+        stmts = (
+            _emit_cuda_fused_group(
+                groups[node],
+                idx,
+                kernel_prefix,
+                names[node],
+                names,
+                shape_spec,
+                kernels,
+            )
+            if node in groups
+            else _emit_cuda_node(
+                node, idx, kernel_prefix, names[node], names, shape_spec, kernels
+            )
+        )
+        for stmt in stmts:
             body_lines.append(indent + stmt)
     return body_lines, names
 
@@ -2432,6 +2999,7 @@ def emit_runtime_aot_cuda_split(
     header_include: str,
     shard_count: int,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
+    fuse_elementwise: bool = True,
 ) -> tuple[str, tuple[str, ...]]:
     """Emit a compact declaration header plus ``shard_count`` parallel CUDA ``.cu`` TUs.
 
@@ -2468,21 +3036,19 @@ def emit_runtime_aot_cuda_split(
             str,
             str,
             tuple[str, ...],
-            tuple[Node, ...],
-            SymbolicArenaPlan,
-            dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]],
+            _PreparedProgramPlan,
+            dict[str, _PreparedProgramPlan],
         ],
     ] = {}
     for fn in fn_list:
         in_struct = fn.inputs_struct or f"{fn.name}_Inputs"
         out_struct = fn.outputs_struct or f"{fn.name}_Outputs"
-        inputs = _ordered_inputs(fn.program)
         outputs = tuple(fn.program.outputs)
         if in_struct not in emitted_structs:
             emitted_structs.add(in_struct)
             header_lines += [
                 f"struct {in_struct} {{",
-                *(f"  const double* {name}{{}};" for name in inputs),
+                *_input_field_decls(fn.program),
                 "};",
             ]
         if out_struct not in emitted_structs:
@@ -2492,23 +3058,18 @@ def emit_runtime_aot_cuda_split(
                 *(f"  const double* {name}{{}};" for name in outputs),
                 "};",
             ]
-        nodes = _execution_nodes(fn.program)
-        arena = plan_symbolic_arena(
-            fn.program,
-            dimension_symbol=shape_spec.dimension_for_index,
-            execution_nodes=nodes,
+        main_plan = _plan_runtime_program(
+            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
         )
-        spec_plans: dict[str, tuple[tuple[Node, ...], SymbolicArenaPlan]] = {}
+        arena = main_plan.arena
+        spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
-            s_nodes = _execution_nodes(spec.program)
-            s_arena = plan_symbolic_arena(
-                spec.program,
-                dimension_symbol=shape_spec.dimension_for_index,
-                execution_nodes=s_nodes,
+            s_plan = _plan_runtime_program(
+                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
             )
-            spec_plans[spec.suffix] = (s_nodes, s_arena)
-            spec_arenas[spec.suffix] = s_arena
+            spec_plans[spec.suffix] = s_plan
+            spec_arenas[spec.suffix] = s_plan.arena
         header_lines.append(
             f'inline constexpr char k_{fn.name}_equation_hash[] = "{fn.program.logical_hash}";'
         )
@@ -2535,8 +3096,7 @@ def emit_runtime_aot_cuda_split(
             in_struct,
             out_struct,
             outputs,
-            nodes,
-            arena,
+            main_plan,
             spec_plans,
         )
     header_lines.append(f"}}  // namespace {namespace}")
@@ -2552,8 +3112,14 @@ def emit_runtime_aot_cuda_split(
     units: list[tuple[int, int, str, str, int]] = []
     order_seq = 0
     for fn in fn_list:
-        _, _, _, _, nodes, _, _ = prepared_by_name[fn.name]
-        compute_indices = [i for i, n in enumerate(nodes) if n.op != "input"]
+        _, _, _, _, main_plan, _ = prepared_by_name[fn.name]
+        nodes = main_plan.nodes
+        absorbed = (
+            frozenset() if main_plan.fusion is None else main_plan.fusion.absorbed
+        )
+        compute_indices = [
+            i for i, n in enumerate(nodes) if n.op != "input" and n not in absorbed
+        ]
         if (
             shard_count >= 2
             and not fn.specializations
@@ -2583,6 +3149,19 @@ def emit_runtime_aot_cuda_split(
         buckets[target].append(idx)
         loads[target] += units[idx][1]
 
+    def _slice_uses_scaled_bilinear(
+        plan: _PreparedProgramPlan, slice_nodes: Sequence[Node]
+    ) -> bool:
+        absorbed = frozenset() if plan.fusion is None else plan.fusion.absorbed
+        groups = {} if plan.fusion is None else plan.fusion.groups
+        for node in slice_nodes:
+            if node in absorbed:
+                continue
+            members = groups[node].members if node in groups else (node,)
+            if any(m.op == "scaled_bilinear" for m in members):
+                return True
+        return False
+
     dim_args = ", ".join(shape_spec.dimensions)
     shards: list[str] = []
     for shard_idx, bucket in enumerate(buckets):
@@ -2591,14 +3170,15 @@ def emit_runtime_aot_cuda_split(
         kernels: list[str] = []
         body_lines: list[str] = []
         for _, _, kind, fn_name, mid in shard_units:
-            fn, in_struct, out_struct, outputs, nodes, arena, spec_plans = (
+            fn, in_struct, out_struct, outputs, main_plan, spec_plans = (
                 prepared_by_name[fn_name]
             )
+            nodes = main_plan.nodes
             if kind == "stage0":
-                if any(n.op == "scaled_bilinear" for n in nodes[:mid]):
+                if _slice_uses_scaled_bilinear(main_plan, nodes[:mid]):
                     shard_has_scaled = True
                 slice_lines, _ = _emit_cuda_stage_slice(
-                    nodes, arena, fn.name, shape_spec, kernels, 0, mid
+                    main_plan, fn.name, shape_spec, kernels, 0, mid
                 )
                 body_lines += [
                     f"void _run_{fn.name}_stage0_cuda({shape_spec.dim_params()},",
@@ -2612,7 +3192,7 @@ def emit_runtime_aot_cuda_split(
                 ]
                 continue
             if kind == "stage1":
-                if any(n.op == "scaled_bilinear" for n in nodes[mid:]):
+                if _slice_uses_scaled_bilinear(main_plan, nodes[mid:]):
                     shard_has_scaled = True
                 inputs = _ordered_inputs(fn.program)
                 input_nodes = {
@@ -2623,7 +3203,7 @@ def emit_runtime_aot_cuda_split(
                     for name in inputs
                 ]
                 slice_lines, names = _emit_cuda_stage_slice(
-                    nodes, arena, fn.name, shape_spec, kernels, mid, len(nodes)
+                    main_plan, fn.name, shape_spec, kernels, mid, len(nodes)
                 )
                 body_lines += [
                     f"void _run_{fn.name}_stage0_cuda({shape_spec.dim_params()},",
@@ -2681,12 +3261,11 @@ def emit_runtime_aot_cuda_split(
                 '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
             ]
             for spec in fn.specializations:
-                s_nodes, s_arena = spec_plans[spec.suffix]
+                s_plan = spec_plans[spec.suffix]
                 body_lines.append(f"  if ({spec.condition}) {{")
                 body_lines += _emit_cuda_program_body(
                     spec.program,
-                    s_nodes,
-                    s_arena,
+                    s_plan,
                     f"{fn.name}_{spec.suffix}",
                     out_struct,
                     outputs,
@@ -2697,8 +3276,7 @@ def emit_runtime_aot_cuda_split(
                 body_lines.append("  }")
             body_lines += _emit_cuda_program_body(
                 fn.program,
-                nodes,
-                arena,
+                main_plan,
                 fn.name,
                 out_struct,
                 outputs,

@@ -51,7 +51,7 @@ def test_real_cold_replay_geometry_reset_failure_recovery_and_close(
         cold = batch.execute(properties=("energy",), strict=True)
         assert lifecycle(batch)[0] == 3
         assert all(
-            item.executed_backend == ("cuda" if backend == "cuda" else "cpu_reference")
+            item.executed_backend == ("cuda" if backend == "cuda" else "cpu")
             for item in cold.items
         )
         replay = batch.execute(properties=("energy",), strict=True)

@@ -1,5 +1,5 @@
 {
-  "benchmark_results_max_bytes": 31167881,
+  "benchmark_results_max_bytes": 20604647,
   "change_review_max_bytes": 2097152,
   "exceptions": {
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-cbs-smoke.log.gz": {
@@ -46,12 +46,6 @@
       "owner": "ccsdt-cbs-native-reuse-20261012",
       "reason": "Exact compact tight-budget CUDA receipt preserving GPU/toolkit identity and 1 passed, 44 deselected. The matching retained journal establishes resource-only source fallback with zero optional MO cache; this receipt is not evidence for every cache-construction allocation-refusal scenario.",
       "sha256": "84b6e7007370c23bc6fa68e77ed0f09251cae86128f3d1918589bb30d01103fd"
-    },
-    "benchmarks/results/readme-defaults-20261020/fp64.xz": {
-      "owner": "README default-grid baseline and replacement comparison",
-      "reason": "Exact FP64 stream of the original 256-population historical baseline, whose complete container is reconstructed byte for byte by the authenticated loader. Carry the pre-existing historical change-review exception to its lossless numerical representation; no new experiment, erased failure, or per-file/aggregate limit change.",
-      "sha256": "16c59f8b372ff6729f26d9826cdb1d280e7507d4763eb98867853193f6bd337b",
-      "review_change": true
     },
     "benchmarks/results/paper-hfdft-cold3-20261115/h100/timings.csv": {
       "owner": "paper-hfdft-cold3-20261115",

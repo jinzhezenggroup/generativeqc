@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import {
+  chooseMethod,
+  formatMethodLabel,
+  formatReferenceName,
+  groupMethods,
+  isBuiltinBasisMethod,
+  matchesMethodFilter,
+  methodCategory,
+  organizeMethods,
+  supportsScfDf,
+} from "./methods.mjs";
+import {buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice} from "./basis.mjs";
+import {translations} from "./i18n.mjs";
+
+// 1. groupMethods prefers runnable CPU entries over unavailable ones, and plain selectors over libxc ties.
+const grouped = groupMethods([
+  {name: "pbe-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "libxc:pbe", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "libxc:custom_fn", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "custom_fn-rks", cpu: false, cuda: false, dft: true, forces: false, basis: "", reason: "unavailable"},
+  {name: "b3lyp-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "r2scan-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "wb97x-v-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "libxc:gga_x_pbe", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "libxc:hyb_gga_xc_b3lyp", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "rccsd(t)", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
+  {name: "mp2", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
+  {name: "rccsd", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
+  {name: "rhf", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
+  {name: "gfn2-xtb", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
+  {name: "gfn1-xtb", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
+  {name: "df-rccsd(t)", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: "", auxiliary: true},
+]);
+
+assert.equal(chooseMethod(grouped.get("pbe"), 1).name, "pbe-rks");
+assert.equal(chooseMethod(grouped.get("custom_fn"), 1).name, "libxc:custom_fn");
+assert.equal(chooseMethod(grouped.get("custom_fn"), 1).cpu, true);
+
+// 2. Scientific typography and built-in basis classification.
+assert.equal(formatMethodLabel("r2scan"), "r²SCAN");
+assert.equal(formatMethodLabel("r2scan-3c"), "r²SCAN-3c");
+assert.equal(formatMethodLabel("wb97x-v"), "ωB97X-V");
+assert.equal(formatMethodLabel("gfn1-xtb"), "GFN1-xTB");
+assert.equal(formatMethodLabel("gfn2-xtb"), "GFN2-xTB");
+assert.equal(formatReferenceName("wb97x-v-rks"), "ωB97X-V-RKS");
+assert.equal(formatReferenceName("r2scan-3c-uks"), "r²SCAN-3c-UKS");
+assert.equal(formatReferenceName("gfn1-xtb"), "GFN1-xTB");
+
+assert.equal(isBuiltinBasisMethod("gfn2-xtb"), true);
+assert.equal(isBuiltinBasisMethod("gfn1-xtb"), true);
+assert.equal(isBuiltinBasisMethod(grouped.get("gfn1-xtb")), true);
+assert.equal(isBuiltinBasisMethod("pbe"), false);
+assert.equal(supportsScfDf(grouped.get("gfn1-xtb"), chooseMethod(grouped.get("gfn1-xtb"), 1)), false);
+assert.equal(supportsScfDf(grouped.get("pbe"), chooseMethod(grouped.get("pbe"), 1)), true);
+
+// 3. Curated Featured ordering and LibXC single-component separation.
+const organized = organizeMethods(grouped, 1, "", "zh");
+assert.deepEqual(
+  organized.buckets.featured.map(item => item.group.id),
+  ["pbe", "b3lyp", "r2scan", "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)", "gfn2-xtb", "gfn1-xtb"],
+);
+assert.equal(methodCategory(grouped.get("gga_x_pbe"), chooseMethod(grouped.get("gga_x_pbe"), 1)), "libxcComponent");
+assert.equal(methodCategory(grouped.get("hyb_gga_xc_b3lyp"), chooseMethod(grouped.get("hyb_gga_xc_b3lyp"), 1)), "libxc");
+assert.deepEqual(organized.buckets.libxc.map(item => item.group.id), ["custom_fn", "hyb_gga_xc_b3lyp"]);
+assert.deepEqual(organized.buckets.libxcComponent.map(item => item.group.id), ["gga_x_pbe"]);
+
+// 4. Multi-token and Unicode-normalized filtering.
+assert.equal(matchesMethodFilter(grouped.get("r2scan"), chooseMethod(grouped.get("r2scan"), 1), "r2scan"), true);
+assert.equal(matchesMethodFilter(grouped.get("wb97x-v"), chooseMethod(grouped.get("wb97x-v"), 1), "wb97 v"), true);
+assert.equal(matchesMethodFilter(grouped.get("hf"), chooseMethod(grouped.get("hf"), 1), "hartree fock"), true);
+const filtered = organizeMethods(grouped, 1, "wb97 v", "en");
+assert.equal(filtered.matchCount, 1);
+assert.equal(filtered.buckets.dft[0].group.id, "wb97x-v");
+const empty = organizeMethods(grouped, 1, "does_not_exist", "en");
+assert.equal(empty.matchCount, 0);
+assert.ok(empty.totalRunnable > 0);
+
+// 5. Orbital basis deduplication and auxiliary basis exclusion.
+assert.equal(isAuxiliaryBasis("def2-svp-rifit"), true);
+assert.equal(isAuxiliaryBasis("cc-pvtz-jkfit"), true);
+assert.equal(isAuxiliaryBasis("def2-universal-jfit"), true);
+assert.equal(isAuxiliaryBasis("cc-pvdz-f12-optri"), true);
+assert.equal(isAuxiliaryBasis("cc-pvdz"), false);
+
+const expandedBuiltins = ["sto-3g", "def2-svp", "def2-svp-rifit", "cc-pvdz", "cc-pvtz", "def2-tzvpp", "6-31g", "cc-pvtz-jkfit"];
+const choices = buildBasisChoices(expandedBuiltins, true);
+assert.equal(new Set(choices).size, choices.length, "basis choices must not contain duplicates");
+assert.ok(!choices.includes("def2-svp-rifit"));
+assert.ok(!choices.includes("cc-pvtz-jkfit"));
+assert.ok(choices.includes("6-31g-d"));
+assert.ok(choices.includes("6-31g-dp"));
+assert.equal(choices.at(-1), "local-bse");
+assert.equal(isExternalBasisChoice("cc-pvdz", expandedBuiltins), false);
+assert.equal(isExternalBasisChoice("6-31g-dp", expandedBuiltins), true);
+assert.equal(isExternalBasisChoice("local-bse", expandedBuiltins), true);
+
+// 6. Bilingual i18n parity check (zero missing keys and zero Chinese characters in English strings).
+const zhKeys = Object.keys(translations.zh).sort();
+const enKeys = Object.keys(translations.en).sort();
+assert.deepEqual(enKeys, zhKeys, "zh and en translation key sets must match");
+for (const [key, value] of Object.entries(translations.en)) {
+  if (key === "langButton") continue;
+  assert.doesNotMatch(value, /[\u4e00-\u9fff]/, `English i18n key ${key} leaked Chinese text: ${value}`);
+}
+
+console.log("Web method & basis selector unit tests passed.");

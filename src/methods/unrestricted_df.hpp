@@ -15,6 +15,7 @@ namespace generativeqc::methods::detail {
  * the UHF stationary problem; full fitting uses the same metric branch in both. */
 struct UnrestrictedFitting {
   std::optional<core::System> auxiliary;
+  std::optional<core::System> correlation_auxiliary;
   bool full_reference{};
   double threshold{1e-10};
   std::size_t budget{};
@@ -83,13 +84,13 @@ struct UnrestrictedFitting {
   }
 };
 
-inline UnrestrictedFitting unrestricted_fitting(const generativeqc_method_descriptor& descriptor,
-                                                const core::System* auxiliary,
-                                                std::size_t endpoint_budget) {
+inline UnrestrictedFitting unrestricted_fitting(
+    const generativeqc_method_descriptor& descriptor, const core::System* auxiliary,
+    std::size_t endpoint_budget, const core::System* correlation_auxiliary = nullptr) {
   UnrestrictedFitting result;
   const auto mode = descriptor.density_fitting_mode;
   if (mode == GENERATIVEQC_DENSITY_FITTING_NONE) {
-    if (auxiliary || descriptor.density_fitting_auxiliary_basis ||
+    if (auxiliary || correlation_auxiliary || descriptor.density_fitting_auxiliary_basis ||
         descriptor.density_fitting_memory_budget_bytes)
       throw std::invalid_argument("unrestricted auxiliary controls require density fitting");
     return result;
@@ -101,6 +102,7 @@ inline UnrestrictedFitting unrestricted_fitting(const generativeqc_method_descri
       mode != GENERATIVEQC_DENSITY_FITTING_CORRELATION_CUDA)
     throw std::invalid_argument("unknown unrestricted density-fitting mode");
   result.auxiliary = *auxiliary;
+  if (correlation_auxiliary) result.correlation_auxiliary = *correlation_auxiliary;
   result.full_reference = mode == GENERATIVEQC_DENSITY_FITTING_FULL_CUDA;
   result.threshold = descriptor.density_fitting_relative_threshold
                          ? descriptor.density_fitting_relative_threshold

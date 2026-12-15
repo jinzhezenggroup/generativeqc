@@ -289,7 +289,7 @@ def item(index: int = 0, energy: float = -1.0, **changes: Any) -> BatchItemResul
             4,
             1e-12,
             1e-10,
-            "cpu_reference",
+            "cpu",
             0,
             False,
             False,
@@ -610,9 +610,7 @@ def fleet(backend: Any, monkeypatch: Any, policy_library: Any) -> Any:
                         np.full(4, observed.energy),
                         np.asarray(positions).reshape(-1).copy(),
                     )
-                    self._warm_state.record_success(
-                        index, controls={}, backend="cpu_reference"
-                    )
+                    self._warm_state.record_success(index, controls={}, backend="cpu")
             return BatchResult(tuple(values))
 
         def set_warm_start_updates(self, enabled: bool) -> None:
@@ -1270,7 +1268,7 @@ def test_seed_lease_limits_and_detached_metadata(fleet: Any) -> None:
         lease.capture(0, owner)
         assert lease.snapshots.query(0).numeric_bytes == 80
         owner._warm_state.metadata[0]["backend"] = "changed"
-        assert lease.metadata[0].metadata[0]["backend"] == "cpu_reference"
+        assert lease.metadata[0].metadata[0]["backend"] == "cpu"
         owner.resource_plan = SimpleNamespace(
             budget=ResourceBudget(host_bytes=1), peak_bytes={"host": 0}
         )

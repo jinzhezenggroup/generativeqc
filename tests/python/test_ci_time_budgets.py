@@ -332,7 +332,7 @@ def test_full_qualification_has_a_separate_finite_budget(
         ("core-a", 60, 30),
         ("core-b", 60, 35),
         ("core-c", 60, 35),
-        ("uccsd-forces", 60, 30),
+        ("uccsd-forces", 60, 35),
         ("runtime-heavy", 60, 35),
         ("posthf", 60, 35),
         ("compiler-heavy", 60, 35),
@@ -441,7 +441,7 @@ def test_python_ci_shards_the_known_long_tail_without_invalidating_ccache() -> N
     assert 'GENERATIVEQC_ENABLE_CUDA: "OFF"' in producer
     assert 'cache-suffix: "python-cpu-v1"' in section
     assert "prune-cache: true" in section
-    assert 'if not item.lstrip().startswith("nvidia-")' in section
+    assert 'resolve_wheel_metadata(cuda=False)["dependencies"]' in section
     assert ".venv-gfn2-build" not in section
     for path_name in (
         "test_cc_complete_gradient.py",

@@ -122,11 +122,6 @@ def test_df_rccsdt_constructor_and_descriptor(
             "density fitting must match its device",
         ),
         (
-            {"density_fitting": "cpu_reference"},
-            NotImplementedError,
-            "density fitting must match its device",
-        ),
-        (
             {"device": "cpu", "density_fitting": "cuda"},
             NotImplementedError,
             "density fitting must match its device",

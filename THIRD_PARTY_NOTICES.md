@@ -253,3 +253,42 @@ are divided by it.
 basis-function contraction excerpts from `cc-pVDZ-F12` and `aug-cc-pVTZ-RI`
 (H, O) from the MolSSI Basis Set Exchange under BSD-3-Clause; the license is
 retained in `LICENSES/bse-data-BSD-3-Clause.txt`.
+
+## Bundled heavy-element ECP basis packs
+
+`python/generativeqc/data/ecp/{def2-svp,def2-tzvp,lanl2dz}.json` and
+`python/generativeqc/data/ecp/manifest.json` are derived offline from the
+MolSSI Basis Set Exchange (v0.11, BSD-3-Clause) via
+`tools/import_bse_ecp_pack.py`; the license text is retained in
+`LICENSES/bse-data-BSD-3-Clause.txt`.
+
+## Pinned `simple-dftd3` / `mctc-gcp` geometric counterpoise profiles
+
+`tools/parameters/gcp_profiles.json` and the corresponding entries in
+`python/generativeqc_compiler/method/method_parameters.json` are derived
+offline from `dftd3/simple-dftd3` commit
+`41d5a07b98ce15e97bec7a1815869725f6c7b0c2` (LGPL-3.0-or-later) via
+`tools/parameters/import_mctc_gcp_profiles.py`, registered in
+`upstream/manifest.json`.
+
+## Pinned `tblite` xTB and implicit-solvent parameter snapshots
+
+`tools/parameters/tblite_parameters.json` and the bundled continuum-solvent
+and atomic cavity-radius registry in
+`python/generativeqc/data/solvation/solvents.json` are derived offline from
+`tblite/tblite` commit `9cc26b019710cc188ed341e3da27e39e788b4ac0`
+(LGPL-3.0-or-later) via `tools/parameters/import_tblite_parameters.py` and
+`tools/parameters/import_solvation_parameters.py`. No `tblite` runtime library
+is linked or imported.
+
+## NIST CODATA 2022 constants and NIST/IUPAC atomic weights & isotopes
+
+- `python/generativeqc/data/constants_codata_2022.json` and
+  `include/generativeqc/constants.hpp` are derived from the official NIST
+  CODATA 2022 fundamental physical constants table (`allascii.txt`, U.S.
+  Government Public Domain).
+- `python/generativeqc/data/isotopes_nist.json` and `src/molecule/isotopes.hpp`
+  combine NIST SRD144 nuclide masses via `MolSSI/QCElemental` commit
+  `90fda8fa100444da90b47c316a600130af3f1dc4` (BSD-3-Clause / NIST Public Domain)
+  with IUPAC CIAAW standard atomic weights via `PySCF` v2.14.0
+  (`pyscf/data/elements.py`, Apache-2.0, `LICENSES/pyscf-Apache-2.0.txt`).

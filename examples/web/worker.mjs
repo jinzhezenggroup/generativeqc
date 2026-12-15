@@ -1,5 +1,6 @@
 import {execute, readCatalog, sampleOrbital} from "./engine.mjs";
 import {packBasis, parseBasis} from "./basis.mjs";
+import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
 import {loadWasmPackage} from "./wasm-package.mjs";
 
@@ -290,7 +291,7 @@ self.onmessage = async ({data}) => {
       data.job.auxiliaryData = packBasis(basis, data.job.numbers).data;
     }
     if (data.job.integralScratch !== false && !data.job.optimize && !data.job.auxiliaryBasis &&
-        data.job.vibrationTemperature === undefined && data.job.method !== "gfn2-xtb") {
+        data.job.vibrationTemperature === undefined && !isBuiltinBasisMethod(data.job.method)) {
       scratch = await openEriScratch();
       module.eriScratch = scratch;
     }

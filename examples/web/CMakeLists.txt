@@ -98,7 +98,7 @@ endforeach()
 # Node and browser both import the upstream .js as a standard ES module.
 file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"type\":\"module\"}\n")
 
-foreach(asset index.html style.css app.mjs i18n.mjs molecule.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
+foreach(asset index.html style.css app.mjs builder.mjs charts.mjs i18n.mjs molecule.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
     smiles.mjs smiles-worker.mjs methods.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs)
   configure_file("${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/${asset}" COPYONLY)
 endforeach()

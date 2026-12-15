@@ -64,7 +64,7 @@ def test_range_only_df_force_admission_requires_the_native_source_inventory(
         primitives=(*pure.primitives, *ranges),
     )
     assert mixed_density_fitted_force_eligible(method, backend="cuda")
-    assert not mixed_density_fitted_force_eligible(method, backend="cpu")
+    assert mixed_density_fitted_force_eligible(method, backend="cpu")
     assert not mixed_density_fitted_force_eligible(method, backend="unsupported")
     equal = replace(
         method,
@@ -74,6 +74,7 @@ def test_range_only_df_force_admission_requires_the_native_source_inventory(
         ),
     )
     assert not mixed_density_fitted_force_eligible(equal, backend="cuda")
+    assert not mixed_density_fitted_force_eligible(equal, backend="cpu")
 
 
 @pytest.mark.parametrize("spin", ("unpolarized", "polarized"))
@@ -699,7 +700,7 @@ def test_complete_mixed_df_forces_against_independent_energies(
         assert (
             cold.executed_backend
             == warm.executed_backend
-            == ("cpu_reference" if device == "cpu" else device)
+            == ("cpu" if device == "cpu" else device)
         )
         assert warm.energy == pytest.approx(cold.energy, abs=2e-10)
         np.testing.assert_allclose(warm.forces, cold.forces, atol=2e-8, rtol=0)

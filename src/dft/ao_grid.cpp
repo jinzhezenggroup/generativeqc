@@ -201,7 +201,7 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
         group_begin += components;
       }
     };
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     constexpr std::size_t kAoTile = 256;
     const std::size_t num_tiles = (npoint + kAoTile - 1) / kAoTile;
     const unsigned web_nthreads =

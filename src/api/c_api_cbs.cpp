@@ -199,13 +199,6 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
     const auto& reference = descriptor->groups[0].system->data;
     if ((reference.multiplicity == 1) != (descriptor->schedule->spin_channels == 1))
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-    const bool cpu_unrestricted_correlation_fit =
-        descriptor->schedule->fitted && !descriptor->schedule->fitted_reference &&
-        descriptor->schedule->spin_channels == 2 &&
-        context->state.executed_backend == core::kCpuReferenceBackend;
-    if (descriptor->schedule->fitted && context->state.executed_backend != core::kCudaBackend &&
-        !cpu_unrestricted_correlation_fit)
-      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     if (context->state.executed_backend != core::kCpuReferenceBackend &&
         context->state.executed_backend != core::kCudaBackend)
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -219,8 +212,12 @@ extern "C" generativeqc_status generativeqc_cbs_execute_v1(
       if (!api::valid_descriptor(input.method) ||
           !methods::detail::valid_method_descriptor_layout(*input.method))
         return GENERATIVEQC_STATUS_ABI_MISMATCH;
-      if (input.method->method != group.components[0].method ||
-          input.method->density_fitting_mode != group.density_fitting ||
+      const bool fitting_mode_matches =
+          input.method->density_fitting_mode == group.density_fitting ||
+          (context->state.executed_backend == core::kCpuReferenceBackend &&
+           group.density_fitting == GENERATIVEQC_DENSITY_FITTING_CUDA &&
+           input.method->density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE);
+      if (input.method->method != group.components[0].method || !fitting_mode_matches ||
           input.method->ccsd_frozen_core != descriptor->groups[0].method->ccsd_frozen_core ||
           (descriptor->schedule->fitted && !input.method->density_fitting_auxiliary_basis) ||
           !api::valid_system_roles(*input.system, *input.method, context->state.executed_backend) ||

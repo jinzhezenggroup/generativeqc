@@ -57,7 +57,7 @@ def test_weighted_df_public_forces_match_materialized_and_independent_oracle(
         monkeypatch.setenv("GENERATIVEQC_CPU_DF_MATERIALIZED_DERIVATIVES", flag)
         result = calculator().singlepoint(atoms, multiplicity=multiplicity)
         assert result.converged
-        assert result.executed_backend == "cpu_reference"
+        assert result.executed_backend == "cpu"
         assert result.forces is not None and np.isfinite(result.forces).all()
         results.append(result)
     fused, materialized = results

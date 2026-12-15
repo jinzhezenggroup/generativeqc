@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import lzma
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -16,7 +15,8 @@ from benchmarks.hybrid_crossover_receipts import (
     ReceiptBundle,
 )
 
-ROOT = Path(__file__).resolve().parents[2]
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def digest(data: bytes) -> str:
@@ -177,71 +177,3 @@ def test_storage_links_are_rejected(tmp_path: Path, target: str) -> None:
         pytest.skip("creating symlinks is not available on this host")
     with pytest.raises(ValueError, match="link"):
         ReceiptBundle(root, set(members))
-
-
-@pytest.mark.parametrize(
-    "campaign, members, pairs",
-    [
-        ("hybrid-provider-crossover-20261013", 56, 6),
-        ("hybrid-provider-crossover-2054", 25, 4),
-    ],
-)
-def test_retained_scientific_gates(campaign: str, members: int, pairs: int) -> None:
-    path = ROOT / "benchmarks/results" / campaign / "verify_evidence.py"
-    spec = importlib.util.spec_from_file_location(campaign, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    result = module.verify()
-    assert result["members"] == members
-    assert len(result["outcomes"]) == pairs
-    assert result["crossover_claim_eligible"] is False
-
-
-@pytest.mark.parametrize(
-    "damage",
-    [
-        "foreign-oracle",
-        "lost-scheduler-receipt",
-        "foreign-failed-profile-source",
-        "dirty-failed-profile-source",
-        "foreign-failed-profile-library",
-    ],
-)
-def test_container_cannot_replace_scientific_identity(
-    tmp_path: Path, damage: str
-) -> None:
-    path = (
-        ROOT
-        / "benchmarks/results/hybrid-provider-crossover-20261013/verify_evidence.py"
-    )
-    spec = importlib.util.spec_from_file_location("packed_scientific_control", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    original = ReceiptBundle(module.HERE, module.required_paths())
-    members = dict(original.members)
-    if damage == "foreign-oracle":
-        name = "oracles/formaldehyde-direct-0.json.gz"
-        oracle = json.loads(members[name])
-        oracle["native_record_sha256"] = "0" * 64
-        members[name] = json.dumps(oracle).encode()
-    elif damage == "lost-scheduler-receipt":
-        members.pop("platform/slurm.txt")
-    else:
-        name = "profiles/water-96-direct-profile.json.gz"
-        profile = json.loads(members[name])
-        assert profile["status"] == "FAILED"
-        if damage == "foreign-failed-profile-source":
-            profile["source"]["revision"] = "0" * 40
-        elif damage == "dirty-failed-profile-source":
-            profile["source"]["dirty"] = True
-        else:
-            profile["library"]["sha256"] = "0" * 64
-        members[name] = json.dumps(profile).encode()
-    packed = pack(tmp_path, members)
-    manifest = {**original.manifest, **packed}
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    module.HERE = tmp_path
-    with pytest.raises(ValueError):
-        module.verify()

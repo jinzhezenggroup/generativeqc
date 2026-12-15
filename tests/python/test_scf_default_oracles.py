@@ -96,7 +96,7 @@ def test_default_cold_warm_and_displaced_endpoints_against_pyscf(
                     result = owner.execute(
                         properties=("energy", "forces"), strict=True
                     ).items[0]
-                    backend = "cpu_reference" if device == "cpu" else "cuda"
+                    backend = "cpu" if device == "cpu" else "cuda"
                     assert result.converged and result.executed_backend == backend
                     if _repeat:
                         assert result.warm_start_used

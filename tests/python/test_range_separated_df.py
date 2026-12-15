@@ -86,7 +86,7 @@ def _check_readme_g_auxiliary_endpoint(
     from benchmarks.df_component_ledger import read_trace
 
     bundle = Path(__file__).resolve().parents[2] / (
-        "benchmarks/results/readme-refresh-20261026/auxiliary-inputs.json.xz"
+        "tests/reference_data/df_basis_fixtures/wb97m-v-auxiliary.json.xz"
     )
     payload = json.loads(lzma.decompress(bundle.read_bytes()))["wb97m-v-auxiliary.json"]
     auxiliary = tmp_path / "auxiliary.json"
@@ -313,7 +313,7 @@ def _practical_auxiliary() -> Any:
     """Reuse checksum-verified primitive tables without a network basis lookup."""
     return load_retained_basis(
         Path(__file__).resolve().parents[2]
-        / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
+        / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json"
     )
 
 
@@ -677,7 +677,7 @@ def test_complete_ri_jk_vv10_energy_and_force(
     assert (
         cold.executed_backend
         == warm.executed_backend
-        == ("cpu_reference" if device == "cpu" else device)
+        == ("cpu" if device == "cpu" else device)
     )
     assert warm.energy == pytest.approx(cold.energy, abs=2e-10)
     np.testing.assert_allclose(warm.forces, cold.forces, atol=2e-8, rtol=0)

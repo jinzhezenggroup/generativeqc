@@ -8,7 +8,7 @@ import typing
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ._generated_parameters import gcp_parameters
+from ._generated_parameters import GCP_PARAMETER_SETS, gcp_parameters
 
 GCP_SPEC_VERSION = "gcp-spec-v1"
 
@@ -53,22 +53,29 @@ class GCPSpec:
             raise ValueError(
                 "gCP specification requires provenance and profile metadata"
             )
-        for name in (
-            "sigma",
-            "eta",
-            "eta_spec",
-            "alpha",
-            "beta",
-            "damping_scale",
-            "damping_exponent",
-        ):
+        if type(self.damping) is not bool:
+            raise TypeError("gCP damping flag must be a bool")
+        for name in ("sigma", "eta", "eta_spec", "alpha", "beta"):
             value = getattr(self, name)
             if (
-                not isinstance(value, (int, float))
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
                 or not math.isfinite(value)
                 or value <= 0
             ):
                 raise ValueError(f"gCP {name} must be finite and positive")
+        for name in ("damping_scale", "damping_exponent"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"gCP {name} must be a finite real number")
+            if self.damping and value <= 0:
+                raise ValueError(f"gCP {name} must be finite and positive")
+            if not self.damping and value != 0:
+                raise ValueError(f"undamped gCP requires {name} == 0.0")
         for name in (
             "parameter_sha256",
             "implementation_sha256",
@@ -111,6 +118,19 @@ class GCPSpec:
             "license": self.license,
             "supported_atomic_numbers": list(self.supported_atomic_numbers),
         }
+
+
+def available_gcp_profiles() -> tuple[str, ...]:
+    """Return canonical names for all pinned gCP parameter profiles."""
+    return tuple(sorted(GCP_PARAMETER_SETS))
+
+
+def gcp_spec(name: str) -> GCPSpec:
+    """Return the audited GCPSpec for a pinned Grimme/mctc-gcp profile name."""
+    if not isinstance(name, str) or name not in GCP_PARAMETER_SETS:
+        supported = ", ".join(available_gcp_profiles())
+        raise KeyError(f"unknown gCP profile {name!r}; available: {supported}")
+    return GCPSpec(**gcp_parameters(name))
 
 
 def r2scan3c_gcp() -> typing.Any:

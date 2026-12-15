@@ -39,7 +39,7 @@ def test_gfn2_native_energy_force_against_tblite(case: dict, device: str) -> Non
     atoms = list(zip(case["symbols"], case["positions"], strict=True))
     result = calculator.singlepoint(atoms)
     assert result.converged
-    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu_reference")
+    assert result.executed_backend == ("cuda" if device == "cuda" else "cpu")
     assert result.energy == pytest.approx(case["energy"], rel=0, abs=5e-7)
     np.testing.assert_allclose(result.forces, case["forces"], rtol=0, atol=5e-7)
     np.testing.assert_allclose(np.sum(result.forces, axis=0), 0, rtol=0, atol=1e-10)

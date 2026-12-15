@@ -38,7 +38,7 @@ from .ir import (
 )
 from .program import Program
 from .scaled_arithmetic import scaled_bilinear_value
-from .types import checked_size
+from .types import TensorSpec, checked_size
 
 AD_SCHEMA = "generativeqc.tensor.autodiff"
 AD_VERSION = 1
@@ -598,6 +598,78 @@ def _jvp_segment_sum(
     return result
 
 
+def _jvp_runtime_segment_sum(
+    node: Node,
+    values: typing.Sequence[np.ndarray],
+    tangents: typing.Sequence[np.ndarray],
+) -> np.ndarray:
+    offsets = values[1]
+    result = _zeros(node.spec)
+    source = np.moveaxis(tangents[0], node.attrs["axis"], 0)
+    target = np.moveaxis(result, node.attrs["axis"], 0)
+    for segment in range(target.shape[0]):
+        start = int(offsets[segment])
+        stop = int(offsets[segment + 1])
+        if stop > start:
+            target[segment] = np.sum(source[start:stop], axis=0, dtype=node.spec.dtype)
+    return result
+
+
+def _jvp_runtime_segment_broadcast(
+    node: Node,
+    values: typing.Sequence[np.ndarray],
+    tangents: typing.Sequence[np.ndarray],
+) -> np.ndarray:
+    offsets = values[1]
+    result = _zeros(node.spec)
+    source = np.moveaxis(tangents[0], node.attrs["axis"], 0)
+    target = np.moveaxis(result, node.attrs["axis"], 0)
+    for segment in range(source.shape[0]):
+        start = int(offsets[segment])
+        stop = int(offsets[segment + 1])
+        if stop > start:
+            target[start:stop] = source[segment]
+    return result
+
+
+def _jvp_grouped_einsum(
+    node: Node,
+    values: typing.Sequence[np.ndarray],
+    tangents: typing.Sequence[np.ndarray],
+) -> np.ndarray:
+    lhs, rhs, offsets = values
+    d_lhs, d_rhs = tangents[0], tangents[1]
+    labels = node.attrs["labels"]
+    out_labels = list(node.attrs["output"])
+    coeff = _coefficient(node.attrs["coefficient"], node.spec.dtype)
+    result = _zeros(node.spec)
+    elem_label = max((lbl for row in labels for lbl in row), default=-1) + 1
+    lhs_idx = [elem_label, *labels[0]]
+    rhs_idx = [elem_label, *labels[1]]
+    for group in range(node.spec.shape[0]):
+        start = int(offsets[group])
+        stop = int(offsets[group + 1])
+        if stop > start and lhs.size > 0 and rhs.size > 0:
+            t1 = np.einsum(
+                d_lhs[start:stop],
+                lhs_idx,
+                rhs[start:stop],
+                rhs_idx,
+                out_labels,
+                optimize=False,
+            )
+            t2 = np.einsum(
+                lhs[start:stop],
+                lhs_idx,
+                d_rhs[start:stop],
+                rhs_idx,
+                out_labels,
+                optimize=False,
+            )
+            result[group] = (t1 + t2) * coeff
+    return result
+
+
 def _jvp_runtime_indexed_select(
     node: Node,
     values: typing.Sequence[np.ndarray],
@@ -714,6 +786,9 @@ _JVP_RULES = {
     "indexed_gather": _jvp_gather,
     "scatter_add": _jvp_scatter_add,
     "segment_sum": _jvp_segment_sum,
+    "runtime_segment_sum": _jvp_runtime_segment_sum,
+    "runtime_segment_broadcast": _jvp_runtime_segment_broadcast,
+    "grouped_einsum": _jvp_grouped_einsum,
     "runtime_indexed_select": _jvp_runtime_indexed_select,
     "runtime_indexed_scatter_add": _jvp_runtime_indexed_scatter_add,
     "runtime_cartesian_select": _jvp_runtime_cartesian,
@@ -891,6 +966,85 @@ def _vjp_segment_sum(
     return [np.take(bar, positions, axis=node.attrs["axis"])]
 
 
+def _vjp_runtime_segment_sum(
+    node: Node, values: typing.Sequence[np.ndarray], bar: np.ndarray
+) -> list[np.ndarray]:
+    offsets = values[1]
+    result = _zeros(node.inputs[0].spec)
+    source = np.moveaxis(bar, node.attrs["axis"], 0)
+    target = np.moveaxis(result, node.attrs["axis"], 0)
+    for segment in range(source.shape[0]):
+        start = int(offsets[segment])
+        stop = int(offsets[segment + 1])
+        if stop > start:
+            target[start:stop] = source[segment]
+    return [result, _zeros(node.inputs[1].spec)]
+
+
+def _vjp_runtime_segment_broadcast(
+    node: Node, values: typing.Sequence[np.ndarray], bar: np.ndarray
+) -> list[np.ndarray]:
+    offsets = values[1]
+    result = _zeros(node.inputs[0].spec)
+    source = np.moveaxis(bar, node.attrs["axis"], 0)
+    target = np.moveaxis(result, node.attrs["axis"], 0)
+    for segment in range(target.shape[0]):
+        start = int(offsets[segment])
+        stop = int(offsets[segment + 1])
+        if stop > start:
+            target[segment] = np.sum(source[start:stop], axis=0, dtype=result.dtype)
+    return [result, _zeros(node.inputs[1].spec)]
+
+
+def _vjp_grouped_einsum(
+    node: Node, values: typing.Sequence[np.ndarray], bar: np.ndarray
+) -> list[np.ndarray]:
+    lhs, rhs, offsets = values
+    labels = node.attrs["labels"]
+    out_labels = list(node.attrs["output"])
+    coeff = _coefficient(node.attrs["coefficient"], node.spec.dtype)
+    bar_lhs = _zeros(node.inputs[0].spec)
+    bar_rhs = _zeros(node.inputs[1].spec)
+    if lhs.size == 0 or rhs.size == 0:
+        return [bar_lhs, bar_rhs, _zeros(node.inputs[2].spec)]
+    # Broadcast bar[g] onto elements e in [offsets[g], offsets[g+1]) then apply
+    # the exact per-element einsum VJP (handling repeated/omitted labels).
+    b_out = np.zeros((lhs.shape[0], *bar.shape[1:]), dtype=node.spec.dtype)
+    for group in range(bar.shape[0]):
+        start = int(offsets[group])
+        stop = int(offsets[group + 1])
+        if stop > start:
+            b_out[start:stop] = bar[group]
+    synth_spec = TensorSpec(
+        (node.inputs[0].spec.indices[0], *node.spec.indices[1:]),
+        dtype=node.spec.dtype,
+        representation=node.spec.representation,
+        role="intermediate",
+        differentiable=node.spec.differentiable,
+    )
+    synth_node = Node(
+        "einsum",
+        (node.inputs[0], node.inputs[1]),
+        synth_spec,
+        tuple(
+            sorted(
+                {
+                    "labels": (
+                        (0, *(lbl + 1 for lbl in labels[0])),
+                        (0, *(lbl + 1 for lbl in labels[1])),
+                    ),
+                    "output": (0, *(lbl + 1 for lbl in out_labels)),
+                    "coefficient": node.attrs["coefficient"],
+                }.items()
+            )
+        ),
+    )
+    g_lhs, g_rhs = _vjp_einsum(synth_node, (lhs, rhs), b_out)
+    # _vjp_einsum already multiplies by coefficient.
+    _ = coeff
+    return [g_lhs, g_rhs, _zeros(node.inputs[2].spec)]
+
+
 def _vjp_runtime_indexed_select(
     node: Node,
     values: typing.Sequence[np.ndarray],
@@ -988,6 +1142,9 @@ _VJP_RULES = {
     "indexed_gather": _vjp_gather,
     "scatter_add": _vjp_scatter_add,
     "segment_sum": _vjp_segment_sum,
+    "runtime_segment_sum": _vjp_runtime_segment_sum,
+    "runtime_segment_broadcast": _vjp_runtime_segment_broadcast,
+    "grouped_einsum": _vjp_grouped_einsum,
     "runtime_indexed_select": _vjp_runtime_indexed_select,
     "runtime_indexed_scatter_add": _vjp_runtime_indexed_scatter_add,
     "runtime_cartesian_select": _vjp_runtime_cartesian,

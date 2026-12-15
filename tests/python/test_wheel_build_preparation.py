@@ -28,6 +28,7 @@ def _prepare(
     tmp_path: Path,
     *,
     cuda_repo: bool,
+    enable_cuda: str = "ON",
     package_status: int = 0,
     nvprune_status: int = 0,
     receipt_status: int | None = None,
@@ -102,6 +103,7 @@ def _prepare(
         env={
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "GENERATIVEQC_ENABLE_CUDA": enable_cuda,
             "CUDA_HOME": str(tmp_path / "absent-cuda"),
             "CCACHE_DIR": str(tmp_path / "ccache"),
             "GQC_WHEEL_SNAPSHOT_ID": "123-2" if receipt_status is not None else "",
@@ -179,3 +181,16 @@ def test_optional_receipt_failure_does_not_hide_required_package_failure(
     calls = (tmp_path / "python-calls.txt").read_text()
     assert "record_wheel_toolchain" in calls
     assert "scipy-openblas32==" not in calls
+
+
+def test_cpu_wheel_preparation_skips_cuda_nvprune(tmp_path: Path) -> None:
+    result = _prepare(
+        tmp_path,
+        cuda_repo=False,
+        enable_cuda="OFF",
+        nvprune_status=99,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "dnf-calls.jsonl").exists()
+    calls = (tmp_path / "python-calls.txt").read_text()
+    assert "scipy-openblas32==" in calls and "resolve-openblas-wheel.py" in calls

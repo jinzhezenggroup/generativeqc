@@ -32,10 +32,13 @@ def test_native_json_is_build_only_not_runtime_python_dependency() -> None:
     tomllib = pytest.importorskip("tomllib")
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert "nlohmann_json==3.11.3" in config["build-system"]["requires"]
-    assert not any(
-        requirement.startswith("nlohmann")
-        for requirement in config["project"]["dependencies"]
-    )
+    from tools.wheel_metadata import resolve_wheel_metadata
+
+    for cuda in (False, True):
+        assert not any(
+            requirement.startswith("nlohmann")
+            for requirement in resolve_wheel_metadata(ROOT, cuda=cuda)["dependencies"]
+        )
 
 
 def test_only_python_entrypoint_is_explicit_tuner() -> None:

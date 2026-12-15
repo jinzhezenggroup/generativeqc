@@ -83,7 +83,7 @@ def main() -> None:
             elapsed = (perf_counter() - start) * 1000
             assert result.converged
             assert result.executed_backend == (
-                "cuda" if args.device == "cuda" else "cpu_reference"
+                "cuda" if args.device == "cuda" else "cpu"
             )
             expected_forces = -target.nuc_grad_method().kernel()
             errors = {

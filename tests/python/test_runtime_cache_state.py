@@ -188,27 +188,42 @@ class CacheStateTests(unittest.TestCase):
         self.assertEqual(observer.events[0]["error_type"], "RuntimeError")
 
     def test_retained_water_oracle_gate_rejects_changed_observables(self) -> None:
-        root = driver.ROOT / "benchmarks/results/readme-final-20261022"
-        references = json.loads(
-            lzma.decompress((root / "oracles.json.xz").read_bytes())
+        from benchmarks.readme_defaults_qualification import _reference_contract
+
+        oracle_path = (
+            driver.ROOT / "benchmarks/results/readme-refresh-20261026/oracles.json.xz"
         )
-        native = json.loads(lzma.decompress((root / "standard.json.xz").read_bytes()))
-        original = next(
+        references = json.loads(lzma.decompress(oracle_path.read_bytes()))
+        target = next(
             r
-            for r in native
-            if r["method"] == "pbe0" and r["mode"] == "direct" and r["atoms"] == 12
+            for r in references
+            if r["method"] == "pbe0" and r["atoms"] == 12 and r["backend"] == "cuda"
         )
+        scientific = {
+            "method": "pbe0",
+            "orbital_basis": "def2-SVP",
+            "basis_representation": "spherical",
+            "charge": 0,
+            "spin": 0,
+        }
         config = {
             "water_references": references,
-            "reference_reuse": json.loads((root / "reference-reuse.json").read_text()),
+            "reference_reuse": {
+                "entries": {
+                    driver.identity(oracle): _reference_contract(scientific, oracle)
+                    for oracle in references
+                    if oracle["method"] == "pbe0"
+                }
+            },
         }
+        ref_sample = target["samples"][-1]
         record = {
-            "environment": original["environment"],
+            "environment": copy.deepcopy(target["environment"]),
             "endpoint": {
                 "method": "pbe0",
                 "atoms": 12,
-                "geometry_bohr": original["geometry_bohr"],
-                "sample": copy.deepcopy(original["samples"][0]),
+                "geometry_bohr": target["geometry_bohr"],
+                "sample": copy.deepcopy(ref_sample),
             },
         }
         self.assertEqual(driver.water_gate(record, config)["status"], "PASS")

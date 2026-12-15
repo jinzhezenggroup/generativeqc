@@ -213,9 +213,7 @@ def test_public_native_rccsdt_matches_pinned_standard_triples(
     )
     diag = result.correlation
     assert result.converged and result.forces is None
-    assert result.executed_backend == (
-        "cuda" if energy_device == "cuda" else "cpu_reference"
-    )
+    assert result.executed_backend == ("cuda" if energy_device == "cuda" else "cpu")
     assert diag is not None
     assert diag.ccsd_t_triples_energy == pytest.approx(triples, abs=2e-9)
     assert result.energy == pytest.approx(reference["total_energy"] + triples, abs=3e-9)

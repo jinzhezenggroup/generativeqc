@@ -90,7 +90,7 @@ def test_split_hybrid_cpu_direct_and_df_forces_match_finite_difference(
         assert batch._native_dft_force_eligible(0)
         result = batch.execute(properties=("energy", "forces"), strict=True).items[0]
         assert result.converged
-        assert result.executed_backend == "cpu_reference"
+        assert result.executed_backend == "cpu"
         assert result.forces is not None
         analytic = float(np.sum(result.forces * direction))
         numeric = _central_difference_directional_force(batch, coordinates, direction)

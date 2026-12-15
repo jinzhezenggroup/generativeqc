@@ -87,9 +87,13 @@ the pilot runner and gates. Each ratio uses the GPU4PySCF arm from the same
 run. Pass the candidate streams as the third argument:
 
 ```bash
+python tools/restore_retained_evidence.py \
+  benchmarks/results/rmd17-h100-steady-20261201/candidate/streams.json.xz \
+  --manifest benchmarks/results/retention-checkout-20261214-phase3/snapshot.manifest.json \
+  --output "$scratch/rmd17-h100-steady-streams.json.xz"
 python -I benchmarks/rmd17_dataset_projection.py \
   benchmarks/results/rmd17-pilot-20261129 "$scratch/dataset-projection-3414.json" \
-  benchmarks/results/rmd17-h100-steady-20261201/candidate/streams.json.xz
+  "$scratch/rmd17-h100-steady-streams.json.xz"
 ```
 
 | Arm | Projected GPU·h for 999,988 structures | Labels per GPU·h |

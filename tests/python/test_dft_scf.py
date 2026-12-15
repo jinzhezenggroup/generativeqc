@@ -46,7 +46,7 @@ def test_uks_public_energy_and_spin_contract(
     atoms = [("H", (0, 0, 0))]
     result = calculator.singlepoint(atoms, multiplicity=2, properties=("energy",))
     assert result.converged and result.forces is None
-    assert result.executed_backend == ("cpu_reference" if device == "cpu" else "cuda")
+    assert result.executed_backend == ("cpu" if device == "cpu" else "cuda")
     assert calculator.capabilities.supported_properties == frozenset(
         {"energy", "forces"}
     )
@@ -58,7 +58,11 @@ def test_uks_public_energy_and_spin_contract(
     # An isolated atom has zero nuclear force by translational invariance.
     np.testing.assert_allclose(forced.forces, 0.0, atol=1e-9, rtol=0)
     if device == "cpu":
-        assert calculator.singlepoint(atoms, multiplicity=2).forces is None
+        default_result = calculator.singlepoint(atoms, multiplicity=2)
+        assert default_result.forces is not None
+        np.testing.assert_allclose(
+            default_result.forces, forced.forces, atol=1e-9, rtol=0
+        )
 
 
 @pytest.mark.parametrize("method", ["lda-uks", "pbe-uks"])
@@ -191,7 +195,7 @@ def test_native_matches_independent_scf(
     assert native.converged and native.density_rms < 1e-9
     assert native.physical_residual_rms is not None
     assert native.physical_residual_rms < 1e-9
-    assert native.executed_backend == ("cpu_reference" if device == "cpu" else "cuda")
+    assert native.executed_backend == ("cpu" if device == "cpu" else "cuda")
     # Axial OH has degenerate pi orientations in the continuum, but a finite
     # Lebedev grid distinguishes the axis and diagonal C2v subgroups. Enumerate
     # those two geometric branches before looking at the native energy; neither

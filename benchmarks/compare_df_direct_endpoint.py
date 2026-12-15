@@ -53,9 +53,7 @@ CONTROLS = {
     "df-final-k": ("auto", "spectral"),
     "df": ("auto", "auto"),
 }
-AUXILIARY = Path(
-    "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
-)
+AUXILIARY = Path("tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json")
 
 
 @contextmanager

@@ -40,7 +40,7 @@ def run_benchmark(
                 items[-1].energy = float(defect)
             elif defect == "unconverged":
                 items[-1].converged = False
-            elif defect in ("cpu_reference", "unknown_backend"):
+            elif defect in ("cpu", "unknown_backend"):
                 items[-1].executed_backend = defect
             elif defect == "missing_backend":
                 del items[-1].executed_backend
@@ -99,7 +99,7 @@ def run_benchmark(
         "inf",
         "-inf",
         "unconverged",
-        "cpu_reference",
+        "cpu",
         "unknown_backend",
         "missing_backend",
     ],

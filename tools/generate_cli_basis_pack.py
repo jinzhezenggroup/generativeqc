@@ -335,7 +335,7 @@ def emit(
     )
     for alias, target in sorted(aliases.items()):
         if (
-            not re.fullmatch(r"[a-z0-9,*()+-]+", alias)
+            not re.fullmatch(r"[a-z0-9,*()+/-]+", alias)
             or alias in indices
             or target not in indices
         ):

@@ -55,28 +55,49 @@ def test_release_admission_matrix(
 
 
 @pytest.mark.parametrize(
-    ("current_commit", "exists", "missing", "expected", "published"),
+    (
+        "current_commit",
+        "release_state",
+        "missing_tag",
+        "master_ancestor",
+        "expected",
+        "expected_gh_action",
+    ),
     [
-        ("a" * 40, False, False, 0, True),
-        ("b" * 40, False, False, 1, False),
-        ("a" * 40, False, True, 1, False),
-        ("b" * 40, True, False, 0, False),
+        # Fresh tag on master -> creates Draft Release with both assets.
+        ("a" * 40, "none", False, True, 0, "create"),
+        # Concurrent sibling created Draft Release first -> falls back to upload.
+        ("a" * 40, "create_race", False, True, 0, "upload"),
+        # Existing Draft Release without our assets -> uploads missing assets only.
+        ("a" * 40, "draft_empty", False, True, 0, "upload"),
+        # Existing Draft Release already containing our assets -> no-op.
+        ("a" * 40, "draft_complete", False, True, 0, None),
+        # Already-published Release -> never modified even if tag moved.
+        ("b" * 40, "published", False, True, 0, None),
+        # Moved tag -> fails closed before creating/uploading.
+        ("b" * 40, "none", False, True, 1, None),
+        # Deleted/missing tag -> fails closed.
+        ("a" * 40, "none", True, True, 1, None),
+        # Commit outside origin/master history -> fails closed.
+        ("a" * 40, "none", False, False, 1, None),
     ],
 )
 def test_publisher_rechecks_tag_and_never_overwrites(
     tmp_path: Path,
     current_commit: str,
-    exists: bool,
-    missing: bool,
+    release_state: str,
+    missing_tag: bool,
+    master_ancestor: bool,
     expected: int,
-    published: bool,
+    expected_gh_action: str | None,
 ) -> None:
     job = _release_job()
-    step = job.split(
-        "      - name: Publish only if this tagged version has no Release\n", 1
-    )[1]
-    script = "\n".join(
-        line[10:] for line in step.split("        run: |\n", 1)[1].splitlines()
+    assert "python3 tools/publish_github_release.py" in job
+    assert "--mode draft-release" in job
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "project(GenerativeQC VERSION 0.1.0 LANGUAGES CXX)\n",
+        encoding="utf-8",
     )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -84,18 +105,49 @@ def test_publisher_rechecks_tag_and_never_overwrites(
     git.write_text(
         "#!/bin/sh\n"
         'printf "%s\\n" "$*" >> "$GIT_CALLS"\n'
-        'if [ "$1" = fetch ]; then [ "$MISSING_TAG" = 0 ]; exit $?; fi\n'
+        'if [ "$1" = fetch ]; then\n'
+        '  if [ "$4" = "master:refs/remotes/origin/master" ]; then exit 0; fi\n'
+        '  [ "$MISSING_TAG" = 0 ]; exit $?\n'
+        "fi\n"
+        'if [ "$1" = merge-base ]; then [ "$MASTER_ANCESTOR" = 1 ]; exit $?; fi\n'
         'if [ "$1" = rev-parse ]; then\n'
         '  if [ "$2" = "FETCH_HEAD^{commit}" ]; then printf "%s\\n" "$CURRENT_TAG_COMMIT";\n'
         '  else printf "%s\\n" "$GITHUB_SHA"; fi; exit 0\n'
-        "fi\nexit 90\n"
+        "fi\nexit 90\n",
+        encoding="utf-8",
     )
     gh = bin_dir / "gh"
     gh.write_text(
         "#!/bin/sh\n"
-        'if [ "$1 $2" = "release view" ]; then [ "$RELEASE_EXISTS" = 1 ]; exit $?; fi\n'
-        'if [ "$1 $2" = "release create" ]; then printf "%s\\n" "$*" > "$PUBLISH_CALL"; exit 0; fi\n'
-        "exit 91\n"
+        'if [ "$1 $2" = "release view" ]; then\n'
+        '  case "$RELEASE_STATE" in\n'
+        "    none) exit 1 ;;\n"
+        "    create_race)\n"
+        '      if [ -f "$RACE_FLAG" ]; then\n'
+        "        printf '%s\\n' '{\"isDraft\":true,\"assets\":[]}'\n"
+        "        exit 0\n"
+        "      fi\n"
+        "      exit 1 ;;\n"
+        '    draft_empty) printf \'%s\\n\' \'{"isDraft":true,"assets":[{"name":"other.whl"}]}\'; exit 0 ;;\n'
+        '    draft_complete) printf \'%s\\n\' \'{"isDraft":true,"assets":[{"name":"fixture.tar.gz"},{"name":"SHA256SUMS"}]}\'; exit 0 ;;\n'
+        "    published) printf '%s\\n' '{\"isDraft\":false,\"assets\":[]}'; exit 0 ;;\n"
+        "  esac\n"
+        "fi\n"
+        'if [ "$1 $2" = "release create" ]; then\n'
+        '  if [ "$RELEASE_STATE" = "create_race" ]; then\n'
+        '    touch "$RACE_FLAG"\n'
+        '    echo "already exists" >&2\n'
+        "    exit 1\n"
+        "  fi\n"
+        '  printf "%s\\n" "$*" > "$PUBLISH_CALL"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1 $2" = "release upload" ]; then\n'
+        '  printf "%s\\n" "$*" > "$UPLOAD_CALL"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 91\n",
+        encoding="utf-8",
     )
     git.chmod(0o755)
     gh.chmod(0o755)
@@ -103,10 +155,13 @@ def test_publisher_rechecks_tag_and_never_overwrites(
     dist.mkdir()
     archive = dist / "fixture.tar.gz"
     archive.write_bytes(b"synthetic distribution fixture")
-    (dist / "SHA256SUMS").write_text(
-        f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
+    checksum = dist / "SHA256SUMS"
+    checksum.write_text(
+        f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n",
+        encoding="utf-8",
     )
     publish_call = tmp_path / "publish.txt"
+    upload_call = tmp_path / "upload.txt"
     git_calls = tmp_path / "git.txt"
     env = {
         **os.environ,
@@ -116,13 +171,27 @@ def test_publisher_rechecks_tag_and_never_overwrites(
         "GITHUB_REPOSITORY": "example/fixture",
         "GITHUB_SHA": "a" * 40,
         "CURRENT_TAG_COMMIT": current_commit,
-        "MISSING_TAG": str(int(missing)),
-        "RELEASE_EXISTS": str(int(exists)),
+        "MISSING_TAG": str(int(missing_tag)),
+        "MASTER_ANCESTOR": str(int(master_ancestor)),
+        "RELEASE_STATE": release_state,
+        "RACE_FLAG": str(tmp_path / "race.flag"),
         "PUBLISH_CALL": str(publish_call),
+        "UPLOAD_CALL": str(upload_call),
         "GIT_CALLS": str(git_calls),
     }
     result = subprocess.run(
-        ["bash", "-c", script],
+        [
+            "python3",
+            str(ROOT / "tools/publish_github_release.py"),
+            "--mode",
+            "draft-release",
+            "--checksum-file",
+            str(checksum),
+            "--asset",
+            str(archive),
+            "--asset",
+            str(checksum),
+        ],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -130,11 +199,20 @@ def test_publisher_rechecks_tag_and_never_overwrites(
         check=False,
     )
     assert result.returncode == expected, result.stdout + result.stderr
-    assert publish_call.exists() is published
-    if exists:
+    assert publish_call.exists() is (expected_gh_action == "create")
+    assert upload_call.exists() is (expected_gh_action == "upload")
+    if expected_gh_action == "create":
+        cmd = publish_call.read_text(encoding="utf-8")
+        assert "--draft" in cmd
+        assert "--verify-tag" in cmd
+    elif expected_gh_action == "upload":
+        cmd = upload_call.read_text(encoding="utf-8")
+        assert "--clobber" not in cmd
+        assert "fixture.tar.gz" in cmd and "SHA256SUMS" in cmd
+    if release_state == "published":
         assert not git_calls.exists()
-    elif not missing:
+    elif not missing_tag and master_ancestor:
         assert "fetch --no-tags origin refs/tags/v0.1.0" in git_calls.read_text()
         assert "rev-parse FETCH_HEAD^{commit}" in git_calls.read_text()
-        if not published:
+        if current_commit != "a" * 40:
             assert "Release tag moved" in result.stdout

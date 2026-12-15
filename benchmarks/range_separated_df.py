@@ -128,9 +128,7 @@ def _measure(arguments: argparse.Namespace, payload: dict, save: typing.Any) -> 
     auxiliary = arguments.auxiliary
     if auxiliary == "cc-pvdz-jkfit":
         auxiliary = load_retained_basis(
-            Path(
-                "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
-            )
+            Path("tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json")
         )
     properties = ("energy", "forces") if arguments.endpoint == "forces" else ("energy",)
 
@@ -257,7 +255,7 @@ def _measure(arguments: argparse.Namespace, payload: dict, save: typing.Any) -> 
             seconds = time.perf_counter() - started
             if not result.converged or not np.isfinite(result.energy):
                 raise RuntimeError("benchmark endpoint did not converge")
-            expected = "cuda" if arguments.device == "cuda" else "cpu_reference"
+            expected = "cuda" if arguments.device == "cuda" else "cpu"
             if result.executed_backend != expected:
                 raise RuntimeError(f"unexpected backend: {result.executed_backend}")
             with closing(NativeKsSnapshot(batch, 0)) as snapshot:

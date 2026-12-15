@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .backend import TargetInfo
+
 
 @dataclass(frozen=True, slots=True)
 class CpuTargetInfo:
@@ -14,6 +16,10 @@ class CpuTargetInfo:
     features: tuple[str, ...]
     vector_lanes: int
     compiler_options: tuple[str, ...]
+    l1d_bytes: int | None = None
+    l2_bytes: int | None = None
+    core_count: int | None = None
+    memory_bandwidth_gb_s: float | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.architecture:
@@ -41,6 +47,28 @@ class CpuTargetInfo:
         }[self.vector_lanes]
         if self.compiler_options != expected_options:
             raise ValueError("CPU compiler options must exactly match the declared ISA")
+        for field_name in ("l1d_bytes", "l2_bytes", "core_count"):
+            val = getattr(self, field_name)
+            if val is not None and (type(val) is not int or val < 1):
+                raise ValueError(
+                    f"CPU {field_name} must be a positive integer when known"
+                )
+        if self.memory_bandwidth_gb_s is not None and (
+            type(self.memory_bandwidth_gb_s) not in (int, float)
+            or self.memory_bandwidth_gb_s <= 0
+        ):
+            raise ValueError("CPU memory_bandwidth_gb_s must be positive when known")
+
+    @property
+    def target_info(self) -> TargetInfo:
+        """Return the backend-neutral schedule-validation view."""
+        return TargetInfo(
+            backend="cpu",
+            architecture=self.architecture,
+            subgroup_size=self.vector_lanes,
+            maximum_workgroup_threads=max(self.vector_lanes, 1),
+            maximum_resident_workgroups=self.core_count,
+        )
 
     def to_payload(self) -> dict[str, object]:
         return {

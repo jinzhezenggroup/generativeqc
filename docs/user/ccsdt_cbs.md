@@ -424,8 +424,8 @@ auxiliary_basis=..., correlation_memory_budget_bytes=2 << 30)`;
 `density_fitting="cuda"` RI-MP2. Full DF currently supports restricted and
 unrestricted single points and same-basis groups, not prepared batches or CPU fallback.
 The unrestricted UMP2/UCCSD owners also admit an explicitly requested native
-CPU-reference context with these fitting selectors; results report
-`cpu_reference`. This separate reference domain never substitutes CPU work for
+CPU context with these fitting selectors; results report
+`cpu`. This separate CPU domain never substitutes CPU work for
 a requested CUDA context. The restricted full-DF owners remain CUDA-only.
 The restricted full-DF closure admits orbital shells through **g (`l=4`)** and
 complete fitting bases through **h (`l=5`)**, for both energies and first
@@ -656,7 +656,7 @@ resident multi-basis GPU workflow.
 
 Select `device="cpu"` or `device="cuda"` explicitly; there is no CPU fallback
 when CUDA is requested. `executed_backend` retains the native backend spelling
-(`cpu_reference` or `cuda`). Chemistry, force-domain and resource support are
+(`cpu` or `cuda`). Chemistry, force-domain and resource support are
 inherited from each actual native component, not broadened by composition.
 In particular, legacy DF-HF CUDA RI-MP2 forces remain unsupported, and the small
 CCSD(T) force calculation must fit its actual native domain. The explicit

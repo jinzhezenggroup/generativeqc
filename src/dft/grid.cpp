@@ -343,7 +343,7 @@ MolecularGrid::MolecularGrid(const core::System& system, GridSpec spec)
         ++cursor;
       }
     }
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
     constexpr std::size_t kGridTile = 256;
     const std::size_t num_tiles = (total + kGridTile - 1) / kGridTile;
     const unsigned web_nthreads = runtime::web_threads::worker_count(num_tiles);
@@ -473,7 +473,7 @@ std::vector<double> MolecularGrid::contract_weight_derivative(
     return result;
   }
 
-#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
   constexpr std::size_t kBeckeTile = 256;
   const std::size_t total_points = point_count();
   const std::size_t num_tiles = (total_points + kBeckeTile - 1) / kBeckeTile;

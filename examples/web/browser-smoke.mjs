@@ -183,6 +183,19 @@ try {
   await converged();
   assert.ok(await page.locator("#force-results").isHidden());
   assert.match(await page.locator("#job-status").textContent(), /WASM [\d.]+ 秒 · 总计 [\d.]+ 秒/);
+  assert.match(await page.locator("#result-meta").textContent(), /PBE-RKS/);
+  assert.ok(await page.locator("#convergence-chart svg").count() === 1, "SCF convergence SVG should render for KS-DFT");
+  assert.ok(await page.locator("#history-results").isVisible(), "run comparison table should appear after first run");
+  const energyEh = Number(await energy());
+  await page.locator("#energy-unit").selectOption("ev");
+  const energyEv = Number(await energy());
+  assert.ok(Math.abs(energyEv - energyEh * 27.211386245988) < 1e-3, "eV unit toggle must convert displayed energy");
+  await page.locator("#energy-unit").selectOption("eh");
+  await page.locator("#toggle-labels").click();
+  assert.equal(await page.locator("#toggle-labels").getAttribute("aria-pressed"), "true");
+  await page.locator("#toggle-labels").click();
+  assert.equal(await page.locator("#toggle-labels").getAttribute("aria-pressed"), "false");
+  await page.locator('[data-view-axis="xy"]').click();
   await page.locator("#with-forces").check();
   await page.evaluate(() => {
     const status = document.querySelector("#job-status");
@@ -313,10 +326,35 @@ try {
   assert.equal(optJsonFile.suggestedFilename(), "generativeqc-result.json");
   assert.match(await page.locator("#job-log").textContent(), /Optimization evaluations[\s\S]*Optimized orientation[\s\S]*Analytic forces/);
 
-  // Method filter, invalid-spin menu stability, and language toggle.
+  // Method filter, match counter, Enter-to-commit vs clear-to-restore, invalid-spin menu stability, and language toggle.
   await page.locator("#method-filter").fill("b3lyp");
   assert.ok(await page.locator('#method option[value="b3lyp"]').count() === 1);
+  assert.match(await page.locator("#method-filter-count").textContent(), /匹配 \d+ \/ \d+/);
+  // Clearing the filter without committing restores the previously selected method (HF).
   await page.locator("#method-filter").fill("");
+  assert.equal(await page.locator("#method").inputValue(), "hf");
+  assert.equal(await page.locator("#method-filter-count").isHidden(), true);
+  // Zero matches disables the method dropdown and shows an error hint; Escape clears cleanly.
+  await page.locator("#method-filter").fill("zz_no_such_method");
+  assert.equal(await page.locator("#method").isDisabled(), true);
+  assert.equal(await page.locator("#run").isDisabled(), true);
+  await page.locator("#method-filter").press("Escape");
+  assert.equal(await page.locator("#method").inputValue(), "hf");
+  assert.equal(await page.locator("#method").isDisabled(), false);
+  // Pressing Enter commits the first filtered match and clears the filter without snapping back.
+  await page.locator("#method-filter").fill("b3lyp");
+  await page.locator("#method-filter").press("Enter");
+  assert.equal(await page.locator("#method-filter").inputValue(), "");
+  assert.equal(await page.locator("#method").inputValue(), "b3lyp");
+  // Restore HF before the HF/cc-pVDZ check below.
+  await page.locator("#method").selectOption("hf");
+  // GFN1-xTB must lock the basis selector to built-in just like GFN2-xTB.
+  if (await page.locator('#method option[value="gfn1-xtb"]').count() === 1) {
+    await page.locator("#method").selectOption("gfn1-xtb");
+    assert.equal(await page.locator("#basis").isDisabled(), true);
+    assert.equal(await page.locator("#basis-controls").isHidden(), true);
+    await page.locator("#method").selectOption("hf");
+  }
   await page.locator("#multiplicity").fill("0");
   assert.ok(await page.locator("#method option").count() > 0, "invalid multiplicity must not empty method list");
   assert.equal(await page.locator("#run").isDisabled(), true);
@@ -366,6 +404,51 @@ try {
   await page.waitForFunction(() => document.querySelector("#xyz").value.includes("OpenChemLib"));
   assert.match(await page.locator("#xyz").inputValue(), /^5\n/);
   assert.equal(await page.locator("#charge").inputValue(), "1");
+  // Spacious viewport expand toggle, 2D OpenChemLib CanvasEditor sketcher modal,
+  // 3D fragment attachment, and MMFF94 Clean button.
+  await page.locator("#expand-view").click();
+  assert.equal(await page.locator("#workspace").getAttribute("data-expanded"), "true");
+  await page.locator("#expand-view").click();
+  assert.equal(await page.locator("#workspace").getAttribute("data-expanded"), "false");
+  await page.locator("#open-sketcher").click();
+  await page.waitForSelector("#sketcher-dialog[open]");
+  await page.waitForFunction(() => {
+    const host = document.querySelector('#sketcher-host [data-openchemlib-canvas-editor="true"]');
+    return Boolean(host?.shadowRoot?.querySelectorAll("canvas").length >= 2);
+  });
+  await page.locator('[data-sketch-smiles="CC(=O)Oc1ccccc1C(=O)O"]').click();
+  await page.waitForFunction(() => document.querySelector("#sketcher-smiles").textContent.includes("SMILES:"));
+  await page.locator("#sketcher-apply").click();
+  await page.waitForFunction(() => document.querySelector("#xyz").value.startsWith("21\n"));
+  // Distort water and relax it cleanly with MMFF94 Clean button.
+  await page.locator("#xyz").fill("3\nDistorted\nO 0 0 0\nH 1.35 0 0\nH -0.2 1.35 0\n");
+  await page.locator("#clean-geometry").click();
+  await page.waitForFunction(() => document.querySelector("#xyz").value.includes("MMFF94 Cleaned"));
+  // Verify decimal geometry targets in #geom-editor and language-toggle state retention.
+  await page.locator("#xyz").fill("2\nH2\nH -1.0 0 0\nH 1.0 0 0\n");
+  await page.locator("#reset-view").click();
+  await page.locator('[data-view-axis="xy"]').click();
+  await page.locator("#edit-mode").selectOption("measure");
+  const mBox = await page.locator("#molecule").boundingBox();
+  const hOffset = Math.min(mBox.width, mBox.height) * 0.2;
+  await page.locator("#molecule").click({position: {x: mBox.width / 2 - hOffset, y: mBox.height / 2}});
+  await page.locator("#molecule").click({position: {x: mBox.width / 2 + hOffset, y: mBox.height / 2}});
+  assert.equal(await page.locator("#geom-editor").isVisible(), true);
+  await page.locator("#lang-toggle").click();
+  assert.equal(await page.locator("#geom-editor").isVisible(), true);
+  await page.locator("#lang-toggle").click();
+  assert.equal(await page.locator("#geom-editor").isVisible(), true);
+  await page.locator("#geom-value").fill("1.23");
+  await page.locator("#geom-editor button[type='submit']").click();
+  assert.match(await page.locator("#measurement").textContent(), /1\.2300/);
+  // Attach a methyl fragment in empty space via 3D fragment mode.
+  await page.locator('[data-preset="water"]').click();
+  await page.locator("#edit-mode").selectOption("fragment");
+  await page.locator("#fragment").selectOption("methyl");
+  await page.locator("#molecule").click({position: {x: 35, y: 60}});
+  assert.match(await page.locator("#xyz").inputValue(), /^8\n/);
+  await page.locator("#undo").click();
+  assert.match(await page.locator("#xyz").inputValue(), /^3\n/);
   await page.locator('[data-preset="water"]').click();
   await page.locator("#edit-mode").selectOption("add");
   await page.locator("#element").selectOption("1");
@@ -448,15 +531,15 @@ try {
   await page.locator("#redo").click();
   assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 0.74");
   let failBasisOnce = true;
-  await page.route("**/basis-data/cc-pvtz.json", route => {
+  await page.route("**/basis-data/6-31g-dp.json", route => {
     if (failBasisOnce) { failBasisOnce = false; return route.fulfill({status: 503}); }
     return route.continue();
   });
-  await page.locator("#basis").selectOption("cc-pvtz");
+  await page.locator("#basis").selectOption("6-31g-dp");
   await page.waitForSelector("#retry-basis:not([hidden])");
   await page.locator("#retry-basis").click();
   await page.waitForFunction(() => document.querySelector("#retry-basis").hidden && !document.querySelector("#run").disabled);
-  await page.unroute("**/basis-data/cc-pvtz.json");
+  await page.unroute("**/basis-data/6-31g-dp.json");
   await page.setViewportSize({width: 390, height: 844});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(issues, []);

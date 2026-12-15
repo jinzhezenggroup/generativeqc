@@ -43,9 +43,7 @@ from benchmarks.compare_gpu4pyscf_batch import (
 from benchmarks.readme_hf_scaling import scaling_cases
 
 ROOT = Path(__file__).resolve().parents[1]
-AUXILIARY = (
-    ROOT / "benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json"
-)
+AUXILIARY = ROOT / "tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json"
 
 
 def _native_library_mappings(

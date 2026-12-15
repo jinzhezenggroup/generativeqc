@@ -45,11 +45,28 @@ class DFSecondOrder:
         self.auxiliary = auxiliary
         self.auxiliary_map = HessianBasis(auxiliary)
         self.spins = len(state.density)
-        self.exchange = next(
-            primitive.coefficient
-            for primitive in state._source.method_ir.primitives
-            if primitive.kind == "range_separated_exchange"
-            and primitive.operator == "short-range"
+        short_exchange = next(
+            (
+                primitive.coefficient
+                for primitive in state._source.method_ir.primitives
+                if primitive.kind == "range_separated_exchange"
+                and primitive.operator == "short-range"
+            ),
+            None,
+        )
+        full_exchange = next(
+            (
+                primitive.coefficient
+                for primitive in state._source.method_ir.primitives
+                if primitive.kind == "exact_exchange"
+                and primitive.operator == "full-range"
+            ),
+            None,
+        )
+        self.exchange = (
+            short_exchange
+            if short_exchange is not None
+            else (full_exchange if full_exchange is not None else Fraction(0))
         )
         self.threshold = threshold
         self.budget_bytes = budget_bytes

@@ -71,7 +71,7 @@ if [[ "$readme_group" == all || "$readme_group" == hf || "$readme_group" == hf-d
         readme_extra=()
         if [[ "$mode" == df ]]; then
             readme_extra=(--density-fitting cuda --reference-full-fock
-                --auxiliary-basis-file benchmarks/results/issue206-practical-auxiliary/identity/cc-pvdz-jkfit.json)
+                --auxiliary-basis-file tests/reference_data/df_basis_fixtures/cc-pvdz-jkfit.json)
         fi
         readme_sizes="3 6 12 24 48 96"
         [[ "$readme_group" == smoke ]] && readme_sizes=3

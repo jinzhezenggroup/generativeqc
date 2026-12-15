@@ -149,9 +149,15 @@ bool valid_model(const KsFinalStateIdentity& identity) {
   const bool wb97mv = family_metadata && family == SemilocalFamily::Wb97mv;
   const bool revised =
       family_metadata && model.nonlocal_correlation &&
-      r2scan_rvv10_model_matches(family, *model.nonlocal_correlation,
-                                 model.semilocal_exchange_scale, model.semilocal_correlation_scale,
-                                 fock.spec.exchange.present || model.range_correction.has_value());
+      (fock.backend == scf::FockBackend::Cpu
+           ? r2scan_rvv10_electronic_model_matches(
+                 family, *model.nonlocal_correlation, model.semilocal_exchange_scale,
+                 model.semilocal_correlation_scale,
+                 fock.spec.exchange.present || model.range_correction.has_value())
+           : r2scan_rvv10_model_matches(
+                 family, *model.nonlocal_correlation, model.semilocal_exchange_scale,
+                 model.semilocal_correlation_scale,
+                 fock.spec.exchange.present || model.range_correction.has_value()));
   const auto hybrid = global_hybrid_composition(model.functional);
   const bool canonical_global_hybrid = hybrid.present && hybrid.fixed_semilocal;
   // CPU authenticates the physical K coefficient in the determinant's immutable
@@ -252,11 +258,13 @@ bool valid_model(const KsFinalStateIdentity& identity) {
       (family_metadata && model.range_correction && !family_metadata->native_range_exchange) ||
       (family_metadata && fock.backend == scf::FockBackend::Cuda && model.nonlocal_correlation &&
        !family_metadata->cuda_nonlocal_correlation && !revised) ||
-      (revised && (fock.backend != scf::FockBackend::Cuda ||
-                   model.scf_domain_version != kCudaR2scanVariationalDomain ||
-                   model.nonlocal_density_domain != nlc::Vv10DensityDomain::MolecularV1 ||
-                   model.grid.partition_iterations != 3 ||
-                   (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
+      (revised &&
+       ((fock.backend == scf::FockBackend::Cuda &&
+         (model.scf_domain_version != kCudaR2scanVariationalDomain ||
+          model.grid.partition_iterations != 3 ||
+          (model.nonlocal_grid && model.nonlocal_grid->partition_iterations != 3))) ||
+        (fock.backend != scf::FockBackend::Cuda && fock.backend != scf::FockBackend::Cpu) ||
+        model.nonlocal_density_domain != nlc::Vv10DensityDomain::MolecularV1)) ||
       (!canonical_global_hybrid && !host_split && !wb97mv && !host_range &&
        (!scalable_semilocal ||
         (fock.backend == scf::FockBackend::Cuda && !cuda_scaled_global_hybrid &&

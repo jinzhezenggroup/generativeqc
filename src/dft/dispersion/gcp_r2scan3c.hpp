@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "dft/dispersion/gcp_r2scan3c_data.hpp"
 #include "generated_dispersion_scalar.hpp"
@@ -195,6 +196,64 @@ inline GCPStatus evaluate_r2scan3c_gcp(int n, const std::int32_t* z, const doubl
     }
   }
   return std::isfinite(*energy) ? GCPStatus::success : GCPStatus::numerical_failure;
+}
+
+/** Host Cartesian Hessian-vector product for r2SCAN-3c gCP.
+ * Reuses the shared pair_hvp kernel over all unique atom pairs (i > j) and
+ * writes hvp transactionally only when every element is finite. */
+inline GCPStatus evaluate_r2scan3c_gcp_hvp(int n, const std::int32_t* z, const double* xyz,
+                                           const double* direction, const GCPParameters& p,
+                                           double* hvp) {
+  if (n < 0 || n > std::numeric_limits<int>::max() / 3 ||
+      (n > 0 && (!z || !xyz || !direction || !hvp)) ||
+      (n > 0 && (hvp == xyz || hvp == direction))) {
+    return GCPStatus::invalid_argument;
+  }
+  if (!(std::isfinite(p.sigma) && p.sigma > 0.0 && std::isfinite(p.alpha) && p.alpha > 0.0 &&
+        std::isfinite(p.beta) && p.beta > 0.0 && std::isfinite(p.damping_scale) &&
+        p.damping_scale > 0.0 && std::isfinite(p.damping_exponent) && p.damping_exponent > 0.0)) {
+    return GCPStatus::invalid_argument;
+  }
+  for (int i = 0; i < n; ++i) {
+    if (!::generativeqc::generated::method_parameters::r2scan3cGcpSupportsAtomicNumber(z[i]))
+      return GCPStatus::unsupported_element;
+    for (int k = 0; k < 3; ++k) {
+      if (!std::isfinite(xyz[3 * i + k]) || !std::isfinite(direction[3 * i + k]))
+        return GCPStatus::invalid_argument;
+    }
+  }
+  std::vector<double> candidate(static_cast<std::size_t>(3 * n), 0.0);
+  for (int i = 0; i < n; ++i) {
+    const auto& ei = gcp_data::kElements[static_cast<std::size_t>(z[i] - 1)];
+    for (int j = 0; j < i; ++j) {
+      const auto& ej = gcp_data::kElements[static_cast<std::size_t>(z[j] - 1)];
+      std::array<double, 3> separation{}, motion{};
+      double r2 = 0.0;
+      for (int k = 0; k < 3; ++k) {
+        separation[k] = xyz[3 * i + k] - xyz[3 * j + k];
+        motion[k] = direction[3 * i + k] - direction[3 * j + k];
+        r2 += separation[k] * separation[k];
+      }
+      if (!(r2 > 0.0) || !std::isfinite(r2)) return GCPStatus::coincident_atoms;
+      const int hi = std::max(z[i], z[j]), lo = std::min(z[i], z[j]);
+      const auto ridx = static_cast<std::size_t>(hi * (hi - 1) / 2 + lo - 1);
+      double pair[3]{};
+      const auto status =
+          gcp_detail::pair_hvp(ei, ej, gcp_data::kVdwAngstrom[ridx] * gcp_detail::kAngstromToBohr,
+                               std::sqrt(r2), separation.data(), motion.data(), p, pair);
+      if (status != GCPStatus::success) return status;
+      for (int k = 0; k < 3; ++k) {
+        candidate[static_cast<std::size_t>(3 * i + k)] += pair[k];
+        candidate[static_cast<std::size_t>(3 * j + k)] -= pair[k];
+      }
+    }
+  }
+  if (!std::all_of(candidate.begin(), candidate.end(),
+                   [](double value) { return std::isfinite(value); })) {
+    return GCPStatus::numerical_failure;
+  }
+  if (n > 0) std::copy(candidate.begin(), candidate.end(), hvp);
+  return GCPStatus::success;
 }
 
 }  // namespace generativeqc::dft::dispersion

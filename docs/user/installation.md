@@ -1,5 +1,31 @@
 # Installation
 
+## Prebuilt packages
+
+For Linux x86_64 CPU-only installations from PyPI:
+
+```bash
+pip install generativeqc
+```
+
+PyPI distributes the lightweight CPU-only `manylinux_2_28_x86_64` wheel
+(`X.Y.Z`, without NVIDIA CUDA runtime dependencies).
+
+For Linux x86_64 CUDA 12.9 wheels (`X.Y.Z+cu129`, multi-architecture
+`sm_80`/`sm_90`/`sm_120` + `compute_80` PTX) and the standalone C++ CUDA CLI
+archive, download the release assets from
+[GitHub Releases](https://github.com/jinzhezenggroup/generativeqc/releases)
+and verify their `.sha256` / `SHA256SUMS` checksums:
+
+```bash
+pip install https://github.com/jinzhezenggroup/generativeqc/releases/download/v0.1.0/generativeqc-0.1.0%2Bcu129-py3-none-manylinux_2_28_x86_64.whl
+```
+
+The CUDA wheel declares the required `nvidia-*-cu12` runtime packages as Linux
+dependencies rather than bundling CUDA DSOs inside the wheel.
+
+## Building from source
+
 Source builds require CMake 3.24+, a C++20 compiler, and Python 3.10+. CUDA
 builds also require NVCC from a supported toolkit. To run on CUDA, install
 a compatible NVIDIA driver and CUDA runtime libraries. The

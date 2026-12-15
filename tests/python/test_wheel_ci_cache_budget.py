@@ -9,14 +9,19 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github/workflows/wheels.yml").read_text()
 
 
-def _step(name: str) -> str:
+def _cuda_job() -> str:
+    return WORKFLOW.split("  build_wheels:\n", 1)[1].split("\n  build_cpu_wheel:\n", 1)[
+        0
+    ]
+
+
+def _step(name: str, *, section: str | None = None) -> str:
+    text = WORKFLOW if section is None else section
     marker = f"      - name: {name}\n"
-    start = WORKFLOW.index(marker)
-    following = re.search(r"\n      - (?:name|uses):", WORKFLOW[start + len(marker) :])
-    end = (
-        len(WORKFLOW) if following is None else start + len(marker) + following.start()
-    )
-    return WORKFLOW[start:end]
+    start = text.index(marker)
+    following = re.search(r"\n      - (?:name|uses):", text[start + len(marker) :])
+    end = len(text) if following is None else start + len(marker) + following.start()
+    return text[start:end]
 
 
 def _timeout(section: str) -> int:
@@ -80,14 +85,16 @@ def test_compiler_cache_saves_partial_progress_without_masking_failure() -> None
         < WORKFLOW.index("name: Save completed compiler cache entries")
         < WORKFLOW.index("name: Verify wheel payload and CUDA linkage")
     )
-    # Keep the required wheel artifact separate from the single optional,
+    # Keep the required CUDA wheel artifact separate from the single optional,
     # master-only snapshot. Additional uploads must be explicitly reviewed.
-    assert WORKFLOW.count("actions/upload-artifact@") == 2
-    wheel_artifact = WORKFLOW.split("      - uses: actions/upload-artifact@", 1)[
+    cuda_job = _cuda_job()
+    assert cuda_job.count("actions/upload-artifact@") == 2
+    wheel_artifact = cuda_job.split("      - uses: actions/upload-artifact@", 1)[
         1
     ].split("\n      - name:", 1)[0]
     assert "name: generativeqc-wheel-manylinux_x86_64" in wheel_artifact
-    assert "path: wheelhouse/*.whl" in wheel_artifact
+    assert "wheelhouse/*.whl" in wheel_artifact
+    assert "wheelhouse/*.whl.sha256" in wheel_artifact
     assert "if-no-files-found: error" in wheel_artifact
     assert "continue-on-error" not in wheel_artifact
     snapshot = _step("Publish bounded wheel compiler snapshot")
@@ -126,12 +133,16 @@ def test_retries_and_new_runs_can_save_a_more_complete_snapshot() -> None:
 
 
 def test_tool_environment_cache_remains_success_only() -> None:
-    tooling = _step("Restore cibuildwheel tool cache")
+    cuda_job = _cuda_job()
+    tooling = _step("Restore cibuildwheel tool cache", section=cuda_job)
     assert "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" in tooling
     assert "save-always" not in tooling
     assert "always()" not in tooling
-    assert WORKFLOW.count("actions/cache/save@") == 1
-    assert "if:" not in _step("Verify wheel payload and CUDA linkage")
+    assert cuda_job.count("actions/cache/save@") == 1
+    assert "if:" not in _step("Verify wheel payload and CUDA linkage", section=cuda_job)
     aggregate = WORKFLOW.split("\n  pass:\n", 1)[1]
-    assert "needs: [build_wheels]" in aggregate
+    assert (
+        "needs: [build_wheels, build_cpu_wheel, release_cpu_wheel, "
+        "release_cuda_wheel, publish_pypi]"
+    ) in aggregate
     assert "if: always()" in aggregate

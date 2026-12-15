@@ -739,7 +739,7 @@ def hf_resource_request(
         raise NotImplementedError(
             "HF resource planning requires an explicit RHF/UHF CPU/CUDA provider"
         )
-    if density_fitting not in ("none", "cpu", "cpu_reference", "cuda", "auto"):
+    if density_fitting not in ("none", "cpu", "cuda", "auto"):
         raise ValueError("unknown density-fitting provider")
     if auxiliary_basis is not None and density_fitting == "none":
         raise ValueError("auxiliary basis requires density fitting")
@@ -762,7 +762,7 @@ def hf_resource_request(
     if precision not in ("fp64", "auto"):
         raise ValueError("precision must be 'fp64' or 'auto'")
     fitted = density_fitting != "none"
-    executed_backend = "cpu" if density_fitting in ("cpu", "cpu_reference") else backend
+    executed_backend = "cpu" if density_fitting == "cpu" else backend
     if density_fitting == "cuda" and backend != "cuda":
         raise ValueError("CUDA DF requires a CUDA backend")
     selected_basis = _resource_basis_snapshot(basis, basis_representation, library)

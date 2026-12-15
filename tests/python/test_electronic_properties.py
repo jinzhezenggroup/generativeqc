@@ -107,7 +107,7 @@ def test_hf_properties_match_independent_scf(
         properties=PROPERTIES,
     )
     assert result.density.device == device
-    assert result.executed_backend == ("cpu_reference" if device == "cpu" else "cuda")
+    assert result.executed_backend == ("cpu" if device == "cpu" else "cuda")
     density = reference.make_rdm1()
     total = density if density.ndim == 2 else density.sum(axis=0)
     spin = np.zeros_like(total) if density.ndim == 2 else density[0] - density[1]

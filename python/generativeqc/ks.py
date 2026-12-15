@@ -666,7 +666,7 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
 
     if backend not in ("cpu", "cuda"):
         return False
-    if backend == "cuda" and is_canonical_r2scan_rvv10(method_ir):
+    if is_canonical_r2scan_rvv10(method_ir):
         return True
     try:
         record = _native_semilocal_record(method_ir)
@@ -677,13 +677,27 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
         )
     except (TypeError, ValueError, NotImplementedError):
         return False
-    if parameters is None or record["scf_domain"] == HOST_RANGE_DOMAIN:
+    if parameters is None:
         return False
+    if record["scf_domain"] == HOST_RANGE_DOMAIN:
+        return (
+            backend == "cpu"
+            and execution.nonlocal_correlation is None
+            and find_host_range_point(execution) is not None
+        )
     short, long, omega = parameters
     if execution.nonlocal_correlation is None:
         # Range-only forces use the ordinary compiled CUDA geometry owner and
-        # the native five-row mixed integral bridge. A VV10 feature lease is
-        # neither needed nor meaningful for this independent source inventory.
+        # the native five-row mixed integral bridge on CUDA, or the native CPU
+        # stationary DF force path on CPU.
+        if backend == "cpu":
+            return (
+                bool(record["native_range_exchange"])
+                and bool(record["stationary_ecp_gradient"])
+                and len(execution.exchange) == 2
+                and omega > 0
+                and short != long
+            )
         return (
             backend == "cuda"
             and record["cuda_ks"]
@@ -831,6 +845,14 @@ def cpu_stationary_all_electron_force_eligible(
     nonlocal_range = plan.nonlocal_correlation is not None and {
         term.operator for term in plan.exchange
     } == {"short-range", "long-range"}
+    host_range_only = (
+        plan.nonlocal_correlation is None
+        and any(
+            term.operator in ("short-range", "long-range") for term in plan.exchange
+        )
+        and find_host_range_point(plan) is not None
+    )
+    canonical_r2scan_rvv10 = is_canonical_r2scan_rvv10(method_ir)
     # This is a candidate capability only. The native prepared owner still
     # authenticates the actual basis, integral work bound and final-state token.
     exchange, correlation, _ = ks_coefficients(electronic_method_ir(method_ir))
@@ -858,9 +880,14 @@ def cpu_stationary_all_electron_force_eligible(
                 or (full_range and record["coefficient_policy"] == "native-scales")
             )
         )
-    return native_profile or (
-        bool(record["stationary_ecp_gradient"])
-        and (has_dispersion or full_range or nonlocal_range)
+    return (
+        native_profile
+        or canonical_r2scan_rvv10
+        or host_range_only
+        or (
+            bool(record["stationary_ecp_gradient"])
+            and (has_dispersion or full_range or nonlocal_range)
+        )
     )
 
 
@@ -1002,6 +1029,36 @@ def full_range_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
     ):
         return False
     profiles = ("PBE0", "B3LYP") if method_ir.spin == "unpolarized" else ("B3LYP",)
+    return any(
+        plan.semilocal.semantic_payload()
+        == compile_ks_execution_plan(
+            resolve_method(profile, spin=method_ir.spin)
+        ).semilocal.semantic_payload()
+        for profile in profiles
+    )
+
+
+def cpu_semilocal_composite_second_order_eligible(
+    method_ir: MethodIR, *, include_lda_pbe: bool = False
+) -> bool:
+    """Recognize canonical CPU semilocal KS graphs (r2SCAN, and LDA/PBE under DF) for composite Hessians."""
+    if not isinstance(method_ir, MethodIR) or method_ir.spin not in (
+        "unpolarized",
+        "polarized",
+    ):
+        return False
+    try:
+        plan = compile_ks_execution_plan(method_ir)
+    except (TypeError, ValueError, NotImplementedError):
+        return False
+    if (
+        len(method_ir.primitives) != 1
+        or plan.exchange
+        or plan.nonlocal_correlation is not None
+        or plan.post_scf
+    ):
+        return False
+    profiles = ("LDA_XC_PW", "PBE", "R2SCAN") if include_lda_pbe else ("R2SCAN",)
     return any(
         plan.semilocal.semantic_payload()
         == compile_ks_execution_plan(

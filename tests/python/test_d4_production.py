@@ -166,7 +166,7 @@ def test_public_named_pbe_d4_cpu_adds_native_correction() -> None:
     combined = Calculator(
         method="pbe-d4-rks", basis="sto-3g", device="cpu"
     ).singlepoint(atoms, properties=("energy",))
-    assert combined.executed_backend == "cpu_reference"
+    assert combined.executed_backend == "cpu"
     assert combined.energy == pytest.approx(pbe.energy + d4.energy, abs=2.0e-12)
     with pytest.raises(NotImplementedError, match="strict FP64"):
         Calculator(method="pbe-d4-rks", basis="sto-3g", device="cuda", precision="auto")
