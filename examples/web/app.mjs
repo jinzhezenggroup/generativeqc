@@ -21,6 +21,7 @@ import {
 } from "./methods.mjs";
 import {ACCURACY_PRESET_ORDER, resolveAccuracyPreset} from "./presets.mjs";
 import {makeJobLog} from "./job-log.mjs";
+import {PRIMARY_BIBTEX, PRIMARY_CITATION_TEXT, buildCitationMetadata} from "./citation.mjs";
 import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
 import {
@@ -183,6 +184,10 @@ function applyLanguage(lang) {
   }
   syncExpandButton();
   updateSketcherSmiles();
+  if (lastCitationFeedbackKey) {
+    const fb = byId("citation-feedback");
+    if (fb && !fb.hidden) fb.textContent = tr(lastCitationFeedbackKey);
+  }
   lastMenuKey = undefined;
   if (catalog.size) {
     if (activeAccuracyPreset !== "custom") applyAccuracyPreset(activeAccuracyPreset);
@@ -942,7 +947,11 @@ function showResult() {
   draw();
 }
 
+let lastCompletedJob = null;
+let lastCitationFeedbackKey = null;
+
 function recordLog(job, started, state, result, error) {
+  lastCompletedJob = job;
   logText = makeJobLog(job, {result, duration: (performance.now() - started) / 1000, state, error});
   byId("job-log").textContent = logText;
   byId("log-results").hidden = false;
@@ -2226,8 +2235,46 @@ function download(data, name, type) {
   link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 function resultJsonPayload() {
-  return JSON.stringify({...result, units: {coordinates: "angstrom", energy: "hartree", forces: "hartree/bohr"}}, null, 2);
+  return JSON.stringify({
+    ...result,
+    units: {coordinates: "angstrom", energy: "hartree", forces: "hartree/bohr"},
+    citation: buildCitationMetadata(lastCompletedJob),
+  }, null, 2);
 }
+function showCitationFeedback(key, isError = false) {
+  const fb = byId("citation-feedback");
+  if (!fb) return;
+  lastCitationFeedbackKey = key;
+  fb.textContent = tr(key);
+  fb.dataset.error = String(isError);
+  fb.hidden = false;
+}
+byId("citation-bibtex").textContent = PRIMARY_BIBTEX;
+byId("open-citation").addEventListener("click", () => {
+  const details = byId("citation-bibtex-details");
+  if (details) details.open = true;
+  byId("citation-footer")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+});
+byId("copy-citation").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(PRIMARY_CITATION_TEXT);
+    showCitationFeedback("citationCopied");
+  } catch {
+    showCitationFeedback("copyFailed", true);
+  }
+});
+byId("copy-bibtex").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(PRIMARY_BIBTEX);
+    showCitationFeedback("bibtexCopied");
+  } catch {
+    showCitationFeedback("copyFailed", true);
+  }
+});
+byId("download-bibtex").addEventListener("click", () => {
+  download(`${PRIMARY_BIBTEX}\n`, "generativeqc.bib", "application/x-bibtex;charset=utf-8");
+  showCitationFeedback("bibtexDownloaded");
+});
 byId("save-xyz").addEventListener("click", () => download(formatXYZ(model.numbers, model.coordinates), "geometry.xyz", "text/plain"));
 byId("download-log").addEventListener("click", () => download(logText, "generativeqc.log", "text/plain;charset=utf-8"));
 byId("download-json").addEventListener("click", () => {
