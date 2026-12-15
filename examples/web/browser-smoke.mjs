@@ -442,6 +442,12 @@ try {
   assert.deepEqual(leakedZh, [], `English UI leaked Chinese text: ${leakedZh.join(" | ")}`);
   await page.locator("#lang-toggle").click();
   assert.equal(await page.locator("#lang-toggle").textContent(), "EN");
+  // Verify citation section is visible, contains arXiv:2611.24744 & BibTeX, and opens cleanly.
+  assert.ok(await page.locator("#citation-footer").isVisible());
+  assert.match(await page.locator("#citation-ref").textContent(), /2611\.24744/);
+  await page.locator("#open-citation").click();
+  assert.equal(await page.locator("#citation-bibtex-details").evaluate(el => el.open), true);
+  assert.match(await page.locator("#citation-bibtex").textContent(), /@misc\{xu2026generativeqc,/);
 
   await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
   await page.locator("#with-forces").uncheck();

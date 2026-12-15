@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>GenerativeQC · Browser Workbench</title>
-  <link rel="stylesheet" href="style.css?v=20261215">
+  <link rel="stylesheet" href="style.css?v=20261215-cite">
 </head>
 <body>
   <header class="top">
     <div class="brand"><span class="mark" aria-hidden="true">G</span><strong>GenerativeQC</strong><span class="slash">/</span><span data-i18n="brandSub">工作台</span></div>
-    <div class="top-right"><button type="button" id="lang-toggle" class="quiet" aria-label="Switch language">EN</button><span class="engine" id="engine" data-state="page-loading">正在加载页面</span></div>
+    <div class="top-right"><button type="button" id="open-citation" class="quiet" title="查看论文引用与 BibTeX" data-i18n="citeButton" data-i18n-title="citeButtonTitle">引用</button><button type="button" id="lang-toggle" class="quiet" aria-label="Switch language">EN</button><span class="engine" id="engine" data-state="page-loading">正在加载页面</span></div>
   </header>
   <main>
     <div class="intro">
@@ -232,6 +232,37 @@
         </div>
       </section>
     </div>
+    <footer id="citation-footer" class="panel site-footer" aria-labelledby="citation-title">
+      <div class="citation-head">
+        <div class="citation-title-group">
+          <span class="citation-badge">CITATION</span>
+          <h2 id="citation-title" data-i18n="citationTitle">引用信息</h2>
+        </div>
+        <div class="citation-actions">
+          <button type="button" id="copy-citation" class="quiet" data-i18n="copyCitation">复制引用</button>
+          <button type="button" id="copy-bibtex" class="quiet" data-i18n="copyBibtex">复制 BibTeX</button>
+          <button type="button" id="download-bibtex" class="quiet" data-i18n="downloadBibtex">下载 .bib ⤓</button>
+          <a class="citation-link" href="https://arxiv.org/abs/2611.24744" target="_blank" rel="noopener noreferrer">arXiv:2611.24744 ↗</a>
+          <a class="citation-link" href="https://github.com/jinzhezenggroup/generativeqc" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        </div>
+      </div>
+      <p class="citation-lead" data-i18n="citationLead">如果您在研究中使用了 GenerativeQC，请引用：</p>
+      <p class="citation-ref" id="citation-ref">Xu, S.; Shen, L.; Zhai, W.; Zhu, T.; Zeng, J. <a href="https://arxiv.org/abs/2611.24744" target="_blank" rel="noopener noreferrer"><strong>GenerativeQC: A Generative, GPU-Accelerated Quantum Chemistry Program</strong></a>. <em>arXiv</em> <strong>2026</strong>, 2611.24744.</p>
+      <p class="input-detail citation-feedback" id="citation-feedback" role="status" aria-live="polite" hidden></p>
+      <details id="citation-bibtex-details" class="citation-bibtex-details">
+        <summary data-i18n="citationBibtexSummary">展开 BibTeX</summary>
+        <pre id="citation-bibtex">@misc{xu2026generativeqc,
+  title = {{GenerativeQC}: A Generative, {GPU}-Accelerated Quantum Chemistry Program},
+  author = {Xu, Shengrui and Shen, Longhan and Zhai, Wenxi and Zhu, Tong and Zeng, Jinzhe},
+  year = {2026},
+  eprint = {2611.24744},
+  archivePrefix = {arXiv},
+  primaryClass = {physics.chem-ph},
+  url = {https://arxiv.org/abs/2611.24744}
+}</pre>
+      </details>
+      <p class="citation-meta" data-i18n="citationEcosystem">开源协议：GPL-3.0-or-later · 内置扩展基组来自 Basis Set Exchange (Pritchard et al., JCIM 2019)，DFT 泛函支持包含 LibXC (Lehtola et al., SoftwareX 2018)，2D/3D 分子构象工具基于 OpenChemLib 与 xTBloom，矩阵运算基于 Eigen。</p>
+    </footer>
   </main>
   <dialog id="sketcher-dialog" class="sketcher-dialog" aria-labelledby="sketcher-title">
     <div class="sketcher-head">
