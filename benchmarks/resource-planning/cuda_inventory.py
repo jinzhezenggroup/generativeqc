@@ -27,16 +27,14 @@ _BENCHMARKS_DIR = next(
 _compiler_sys.path.insert(0, str(_BENCHMARKS_DIR))
 import numpy as np
 from _retention import raw_output_path
-from generativeqc import (
-    Calculator,
-    ResourceBudget,
-    ResourcePlan,
-    ResourceSession,
-    _native,
-    plan_resources,
-)
+from generativeqc import Calculator, ResourceBudget, _native
 from generativeqc.autotune import source_identity
 from generativeqc.profiles import file_hash, find_nvcc
+from generativeqc.resources_planning import (
+    ResourcePlan,
+    ResourceSession,
+    plan_resources,
+)
 from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.tensor import (

@@ -7,7 +7,8 @@ integrals or convergence criteria, and a converged source is never reported as
 a converged target.
 
 ```python
-from generativeqc import Calculator, projected_singlepoint
+from generativeqc import Calculator
+from generativeqc.progressive import projected_singlepoint
 
 atoms = [("H", (0, 0, -0.7)), ("H", (0.1, 0, 0.7))]  # Bohr
 source = Calculator(basis="sto-3g")

@@ -12,12 +12,12 @@ import pytest
 from generativeqc import (
     Calculator,
     GridSpec,
-    HostResources,
     InitialGuessSpec,
     KsOptions,
     _named_ks,
     _native,
 )
+from generativeqc.host_resources import HostResources
 from generativeqc_compiler.common.resources import ResourceBudget
 
 H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))

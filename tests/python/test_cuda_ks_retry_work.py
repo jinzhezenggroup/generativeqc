@@ -10,8 +10,9 @@ from time import perf_counter
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, _native, cross_overlap
+from generativeqc import Calculator, _native
 from generativeqc.ks import GridSpec, KsOptions
+from generativeqc.overlap import cross_overlap
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_CUDA_KS_WORK_TEST") != "1",

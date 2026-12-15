@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from _ump2_force_reference import analytic_gradient
-from generativeqc import Calculator, ResolvedModel, _native, method_capabilities
+from generativeqc import Calculator, _native, method_capabilities
+from generativeqc.accuracy import ResolvedModel
 from generativeqc.checkpoint import inspect_checkpoint
 from generativeqc.fock import FockBuildSpec, FockPlan
 from generativeqc_compiler.dft import NativeAO

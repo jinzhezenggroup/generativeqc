@@ -27,12 +27,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
-from generativeqc import (
-    Calculator,
-    ObservableTarget,
-    TargetAccuracy,
-    compare_observables,
-)
+from generativeqc import Calculator
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy, compare_observables
 from generativeqc.accuracy_estimator import (
     EmpiricalHFEstimator,
     HFCalibrationDomain,

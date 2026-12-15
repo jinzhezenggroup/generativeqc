@@ -5,8 +5,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, GridSpec, ResourceBudget, estimate_ks_resources
+from generativeqc import Calculator, GridSpec, ResourceBudget
 from generativeqc.ks import KsOptions
+from generativeqc.resources_ks import estimate_ks_resources
 from test_r1_native_forces import forbid_python_force
 
 HE = [("He", (0.03, -0.02, 0.01))]

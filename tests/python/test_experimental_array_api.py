@@ -247,7 +247,7 @@ def test_public_namespace_declares_eager_standard_and_bounded_capture() -> None:
     assert report["namespace_dispatch"] == "array-api-cpu-eager-or-symbolic-tensorir"
 
     value = xp.input_array("x", _vector_spec())
-    assert isinstance(value, xp.VibeArray)
+    assert isinstance(value, xp.SymbolicArray)
     assert value.size == 3
     assert not hasattr(value, "__array_namespace__")
 

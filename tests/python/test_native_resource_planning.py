@@ -7,16 +7,10 @@ import typing
 from types import SimpleNamespace
 
 import pytest
-from generativeqc import (
-    Calculator,
-    GridSpec,
-    KsOptions,
-    _native,
-    estimate_hf_resources,
-    estimate_ks_resources,
-    plan_resources,
-    resources_planning,
-)
+from generativeqc import Calculator, GridSpec, KsOptions, _native, resources_planning
+from generativeqc.resources_hf import estimate_hf_resources
+from generativeqc.resources_ks import estimate_ks_resources
+from generativeqc.resources_planning import plan_resources
 from generativeqc_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,

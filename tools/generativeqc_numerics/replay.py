@@ -9,7 +9,8 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
-from generativeqc import Calculator, ResolvedModel
+from generativeqc import Calculator
+from generativeqc.accuracy import ResolvedModel
 from generativeqc.profiles import canonical_hash, file_hash
 
 from tools.generativeqc_numerics.audit import HFProbe, ProbeControls, StrictHFAudit

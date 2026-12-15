@@ -10,12 +10,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    HostResources,
-    InitialGuessSpec,
-    ResourceBudget,
-)
+from generativeqc import Calculator, InitialGuessSpec, ResourceBudget
+from generativeqc.host_resources import HostResources
 
 H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))
 

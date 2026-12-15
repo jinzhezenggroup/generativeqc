@@ -5,13 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    GridSpec,
-    HostResources,
-    KsOptions,
-    ResourceAllocationError,
-)
+from generativeqc import Calculator, GridSpec, KsOptions, ResourceAllocationError
 from generativeqc._dft_gradient import StationaryDerivativeContract, StationaryKsState
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc.basis import (
@@ -21,6 +15,7 @@ from generativeqc.basis import (
     ElementBasis,
     canonical_hash,
 )
+from generativeqc.host_resources import HostResources
 from generativeqc_compiler.dft import NativeAO
 from test_ecp import fixture
 from test_r1_native_forces import forbid_python_force

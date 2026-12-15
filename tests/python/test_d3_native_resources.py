@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, D3CorrectionBatch, _native, resources_d3
+from generativeqc import Calculator, _native, resources_d3
+from generativeqc.dispersion import D3CorrectionBatch
 from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
 from generativeqc_compiler.method import resolve_method
 

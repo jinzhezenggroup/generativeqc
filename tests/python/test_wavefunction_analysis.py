@@ -12,6 +12,8 @@ from generativeqc import (
     Calculator,
     Primitive,
     Shell,
+)
+from generativeqc.wavefunction import (
     analyze_esp_surface,
     analyze_fukui,
     analyze_populations,

@@ -99,7 +99,7 @@ def test_capture_context_is_always_restored_on_trace_error() -> None:
 
     def fail(x: object) -> object:
         assert active_capture()
-        assert isinstance(xp.ones((2,), dtype=xp.float64), xp.VibeArray)
+        assert isinstance(xp.ones((2,), dtype=xp.float64), xp.SymbolicArray)
         raise RuntimeError("intentional failure")
 
     with pytest.raises(RuntimeError, match="intentional failure"):

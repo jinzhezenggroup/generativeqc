@@ -124,7 +124,7 @@ Both corrections are also usable standalone, for example to compare against an
 external implementation or to post-process coordinates:
 
 ```python
-from generativeqc import evaluate_d3_correction, evaluate_d4_correction
+from generativeqc.dispersion import evaluate_d3_correction, evaluate_d4_correction
 
 d3 = evaluate_d3_correction("PBE-D3(BJ)", atomic_numbers, coordinates)
 d4 = evaluate_d4_correction(

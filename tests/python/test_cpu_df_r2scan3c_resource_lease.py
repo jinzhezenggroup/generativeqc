@@ -9,7 +9,6 @@ import pytest
 from generativeqc import (
     Calculator,
     GridSpec,
-    HostResources,
     InitialGuessSpec,
     KsOptions,
     Primitive,
@@ -18,6 +17,7 @@ from generativeqc import (
     Shell,
     _native,
 )
+from generativeqc.host_resources import HostResources
 from generativeqc.r2scan3c import load_r2scan3c_basis
 from generativeqc.resources_d4 import _r2scan3c_inventory
 

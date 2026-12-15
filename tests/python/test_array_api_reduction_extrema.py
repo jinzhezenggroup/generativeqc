@@ -7,7 +7,7 @@ import array_api_strict as strict
 import numpy as np
 import pytest
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import VibeArray, input_array
+from generativeqc_compiler.array_api import SymbolicArray, input_array
 from generativeqc_compiler.array_api import namespace as ns
 from generativeqc_compiler.tensor import autodiff, ir
 from generativeqc_compiler.tensor.interpreter import execute
@@ -16,7 +16,7 @@ from generativeqc_compiler.tensor.program import Program
 from generativeqc_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
 
 
-def symbolic(shape: tuple[int, ...], dtype: str = "float64") -> VibeArray:
+def symbolic(shape: tuple[int, ...], dtype: str = "float64") -> SymbolicArray:
     return input_array(
         "x", TensorSpec(ns._generic_indices(shape), dtype=dtype, role="input")
     )
@@ -118,7 +118,7 @@ def test_axes_metadata_and_empty_errors(name: str) -> None:
     for spec in specs:
         for axis in (None, ()):
             with pytest.raises(TypeError, match="scientific annotations"):
-                operation(VibeArray(ir.input_tensor("x", spec)), axis=axis)
+                operation(SymbolicArray(ir.input_tensor("x", spec)), axis=axis)
 
 
 @pytest.mark.parametrize("name", ("max", "min"))

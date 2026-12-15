@@ -16,7 +16,7 @@ from fractions import Fraction
 import numpy as np
 from generativeqc_compiler.array_api import (
     ExactScalar,
-    VibeArray,
+    SymbolicArray,
     input_array,
 )
 from generativeqc_compiler.array_api import namespace as _namespace
@@ -51,7 +51,7 @@ def _capture_backend(backend: str) -> typing.Iterator[None]:
 
 
 def _symbolic(*values: object) -> builtins.bool:
-    return builtins.any(isinstance(value, VibeArray) for value in values)
+    return builtins.any(isinstance(value, SymbolicArray) for value in values)
 
 
 def _check_host_values(value: object) -> frozenset[str]:
@@ -242,17 +242,17 @@ def where(condition: object, x1: object, x2: object) -> typing.Any:
     return _eager_compute(np.where, predicate, *_eager_operands(x1, x2, scalars=True))
 
 
-def minimum(x1: object, x2: object) -> VibeArray:
+def minimum(x1: object, x2: object) -> SymbolicArray:
     """Capture finite generic real minimum, including named compiler inputs."""
     return _namespace.minimum(x1, x2)
 
 
-def maximum(x1: object, x2: object) -> VibeArray:
+def maximum(x1: object, x2: object) -> SymbolicArray:
     """Capture finite generic real maximum, including named compiler inputs."""
     return _namespace.maximum(x1, x2)
 
 
-def clip(x: object, min: object = None, max: object = None) -> VibeArray:
+def clip(x: object, min: object = None, max: object = None) -> SymbolicArray:
     """Capture bounded finite generic real clamping without changing eager clip."""
     return _namespace.clip(x, min, max)
 
@@ -316,14 +316,14 @@ def logical_not(x: object) -> typing.Any:
 
 def positive(x: object) -> typing.Any:
     """Preserve a real array under eager or symbolic unary plus."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.positive(x)
     return _eager_compute(np.positive, _eager_array(x))
 
 
 def negative(x: object) -> typing.Any:
     """Negate each element of a host or symbolic array."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.negative(x)
     return _eager_compute(np.negative, _eager_array(x))
 
@@ -333,7 +333,7 @@ def pow(x: object, exponent: object) -> typing.Any:
 
     Inputs must be strictly positive; unrepresentable exponents are rejected.
     """
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.pow(x, exponent)
     array = _eager_array(x)
     if np.any(array <= 0):
@@ -347,14 +347,14 @@ def pow(x: object, exponent: object) -> typing.Any:
 
 def exp(x: object) -> typing.Any:
     """Apply the exponential function elementwise to host or symbolic input."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.exp(x)
     return _eager_compute(np.exp, _eager_array(x))
 
 
 def log(x: object) -> typing.Any:
     """Take the elementwise natural logarithm of strictly positive values."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.log(x)
     array = _eager_array(x)
     if np.any(array <= 0):
@@ -364,7 +364,7 @@ def log(x: object) -> typing.Any:
 
 def sqrt(x: object) -> typing.Any:
     """Take the elementwise square root of nonnegative values."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.sqrt(x)
     array = _eager_array(x)
     if np.any(array < 0):
@@ -374,21 +374,21 @@ def sqrt(x: object) -> typing.Any:
 
 def sin(x: object) -> typing.Any:
     """Apply the elementwise sine function to host or symbolic input."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.sin(x)
     return _eager_compute(np.sin, _eager_array(x))
 
 
 def cos(x: object) -> typing.Any:
     """Apply the elementwise cosine function to host or symbolic input."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.cos(x)
     return _eager_compute(np.cos, _eager_array(x))
 
 
 def tanh(x: object) -> typing.Any:
     """Apply the elementwise hyperbolic tangent to host or symbolic input."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.tanh(x)
     return _eager_compute(np.tanh, _eager_array(x))
 
@@ -402,14 +402,14 @@ def atan2(x1: object, x2: object) -> typing.Any:
 
 def square(x: object) -> typing.Any:
     """Return elementwise squares for an eager or symbolic array."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.square(x)
     return _eager_compute(np.square, _eager_array(x))
 
 
 def reciprocal(x: object) -> typing.Any:
     """Return elementwise reciprocals for an eager or symbolic array."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.reciprocal(x)
     return _eager_compute(np.reciprocal, _eager_array(x))
 
@@ -424,7 +424,7 @@ def reshape(
 
     Explicit TensorIR indices are only supported for symbolic arrays.
     """
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.reshape(x, shape, indices=indices)
     if indices is not None:
         raise ValueError("explicit TensorIR indices require a symbolic array")
@@ -443,7 +443,7 @@ def broadcast_to(
 
     Explicit indices and axes are reserved for symbolic TensorIR values.
     """
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.broadcast_to(x, shape, indices=indices, axes=axes)
     if indices is not None or axes is not None:
         raise ValueError(
@@ -462,30 +462,30 @@ def broadcast_shapes(*shapes: tuple[int, ...]) -> tuple[int, ...]:
 def broadcast_arrays(*arrays: object) -> tuple[typing.Any, ...]:
     """Broadcast eager arrays or generic symbolic arrays to one common shape.
 
-    Preserve each input dtype. Symbolic inputs must all be VibeArray values
+    Preserve each input dtype. Symbolic inputs must all be SymbolicArray values
     with generic index spaces; an empty argument list returns an empty tuple.
     """
     if not arrays:
         return ()
-    if builtins.any(isinstance(value, VibeArray) for value in arrays):
+    if builtins.any(isinstance(value, SymbolicArray) for value in arrays):
         return _namespace.broadcast_arrays(*arrays)
     values = tuple(_eager_data_array(value) for value in arrays)
     return tuple(np.broadcast_arrays(*values))
 
 
-def concat(arrays: object, /, *, axis: int | None = 0) -> VibeArray:
+def concat(arrays: object, /, *, axis: int | None = 0) -> SymbolicArray:
     """Capture a static sequence as one positional TensorIR join."""
     return _namespace.concat(arrays, axis=axis)
 
 
-def stack(arrays: object, /, *, axis: int = 0) -> VibeArray:
+def stack(arrays: object, /, *, axis: int = 0) -> SymbolicArray:
     """Capture a static sequence joined on a newly inserted axis."""
     return _namespace.stack(arrays, axis=axis)
 
 
 def expand_dims(x: object, axis: int | tuple[int, ...]) -> typing.Any:
     """Insert singleton dimensions at unique signed axes in eager or generic symbolic arrays."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.expand_dims(x, axis)
     array = _eager_data_array(x)
     _namespace._expand_shape(array.shape, axis)
@@ -494,7 +494,7 @@ def expand_dims(x: object, axis: int | tuple[int, ...]) -> typing.Any:
 
 def squeeze(x: object, axis: int | tuple[int, ...]) -> typing.Any:
     """Remove the specified singleton axes from an eager or generic symbolic array."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.squeeze(x, axis)
     array = _eager_data_array(x)
     _namespace._squeezed_shape(array.shape, axis)
@@ -505,7 +505,7 @@ def moveaxis(
     x: object, source: int | tuple[int, ...], destination: int | tuple[int, ...]
 ) -> typing.Any:
     """Move selected axes to matching destinations, preserving the order of the others."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.moveaxis(x, source, destination)
     array = _eager_data_array(x)
     order = _namespace._moveaxis_order(array.ndim, source, destination)
@@ -518,7 +518,7 @@ def flip(x: object, *, axis: int | tuple[int, ...] | None = None) -> typing.Any:
     Symbolic inputs require generic index spaces and at most 65,536 elements
     along each flipped axis to bound the static gather maps.
     """
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.flip(x, axis=axis)
     array = _eager_data_array(x)
     axes = (
@@ -536,21 +536,21 @@ def roll(
     axis: int | tuple[int, ...] | None = None,
 ) -> typing.Any:
     """Roll generic arrays along static axes using bounded gather maps."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.roll(x, shift, axis=axis)
     return np.roll(_eager_data_array(x), shift, axis=axis)
 
 
 def repeat(x: object, repeats: int, *, axis: int | None = None) -> typing.Any:
     """Repeat elements using a static integer count during capture."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.repeat(x, repeats, axis=axis)
     return np.repeat(_eager_data_array(x), repeats, axis=axis)
 
 
 def tile(x: object, repetitions: tuple[int, ...]) -> typing.Any:
     """Tile whole blocks using static repetition metadata during capture."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.tile(x, repetitions)
     return np.tile(_eager_data_array(x), repetitions)
 
@@ -560,7 +560,7 @@ def slice(x: object, ranges: tuple[tuple[int, int], ...]) -> typing.Any:
 
     Ranges must lie inside the input shape; slicing never changes the axis rank.
     """
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.slice(x, ranges)
     array = _eager_data_array(x)
     if not isinstance(ranges, tuple) or builtins.any(
@@ -660,7 +660,7 @@ def scatter_max(
 
 def stop_gradient(x: object) -> typing.Any:
     """Return x unchanged while stopping gradient flow during AD."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.stop_gradient(x)
     return _eager_array(x)
 
@@ -673,7 +673,7 @@ def sum(
     keepdims: builtins.bool = False,
 ) -> typing.Any:
     """Capture finite reductions with an optional explicit real input cast."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         if dtype is not None and _CAPTURE_BACKEND.get() == "cuda":
             raise ValueError(
                 "sum explicit dtype capture is not qualified for backend='cuda'"
@@ -695,7 +695,7 @@ def prod(
     axis: int | tuple[int, ...] | None = None,
     dtype: object = None,
     keepdims: builtins.bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Capture finite generic products with an optional explicit input cast."""
     if _CAPTURE_BACKEND.get() == "cuda":
         raise ValueError("prod capture is not qualified for backend='cuda'")
@@ -709,7 +709,7 @@ def var(
     axis: int | tuple[int, ...] | None = None,
     correction: float = 0.0,
     keepdims: builtins.bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Capture finite centered variance without broadening backend admission."""
     if _CAPTURE_BACKEND.get() == "cuda":
         raise ValueError("var capture is not qualified for backend='cuda'")
@@ -721,7 +721,7 @@ def max(
     *,
     axis: int | tuple[int, ...] | None = None,
     keepdims: builtins.bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Capture bounded finite generic maximum reductions."""
     return _namespace.max(x, axis=axis, keepdims=keepdims)
 
@@ -731,7 +731,7 @@ def min(
     *,
     axis: int | tuple[int, ...] | None = None,
     keepdims: builtins.bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Capture bounded finite generic minimum reductions."""
     return _namespace.min(x, axis=axis, keepdims=keepdims)
 
@@ -746,7 +746,7 @@ def mean(
 
     Support eager and symbolic arrays; reject reductions over zero elements.
     """
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.mean(x, axis=axis, keepdims=keepdims)
     array = _eager_array(x)
     if type(keepdims) is not builtins.bool:
@@ -762,7 +762,7 @@ def mean(
 
 def permute_dims(x: object, axes: tuple[int, ...]) -> typing.Any:
     """Reorder the axes of a host or symbolic array."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.permute_dims(x, axes)
     array = _eager_data_array(x)
     return np.transpose(array, _namespace._permutation(axes, array.ndim))
@@ -770,7 +770,7 @@ def permute_dims(x: object, axes: tuple[int, ...]) -> typing.Any:
 
 def matrix_transpose(x: object) -> typing.Any:
     """Swap the last two axes of a host or symbolic matrix-like array."""
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.matrix_transpose(x)
     array = _eager_data_array(x)
     if array.ndim < 2:
@@ -801,7 +801,7 @@ def vecdot(x1: object, x2: object, *, axis: object = -1) -> typing.Any:
     return _eager_compute(np.vecdot, *_eager_operands(x1, x2), axis=axis)
 
 
-def linalg_trace(x: object, *, offset: int = 0, dtype: object = None) -> VibeArray:
+def linalg_trace(x: object, *, offset: int = 0, dtype: object = None) -> SymbolicArray:
     """Capture a diagonal reduction with the existing explicit dtype policy."""
     return _namespace.matrix_trace(
         x, offset=offset, dtype=None if dtype is None else _dtype_name(dtype)
@@ -864,7 +864,7 @@ def _data_dtype_name(dtype: object) -> str:
 
 def _dtype_of(value: object) -> np.dtype:
     """Read an admitted data dtype without converting external array objects."""
-    if isinstance(value, VibeArray):
+    if isinstance(value, SymbolicArray):
         return np.dtype(_data_dtype_name(value.dtype))
     if isinstance(value, np.ndarray):
         _check_host_values(value)
@@ -887,7 +887,7 @@ def astype(
     if device is not None:
         raise ValueError("astype currently supports device=None only")
     target = _dtype_name(dtype)
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return _namespace.astype(x, target, copy=copy)
     array = _eager_array(x)
     if not copy and array.dtype.name == target:
@@ -965,7 +965,7 @@ def asarray(
     """
     if copy not in (None, True, False):
         raise TypeError("copy must be True, False, or None")
-    if isinstance(value, VibeArray):
+    if isinstance(value, SymbolicArray):
         if dtype is None:
             return value
         if value.dtype == "int64":
@@ -979,7 +979,7 @@ def asarray(
             raise TypeError("cross-kind bool/real TensorIR casts are unsupported")
         if copy is False:
             raise ValueError("asarray dtype conversion requires a copy")
-        return VibeArray(_cast(value.node, name))
+        return SymbolicArray(_cast(value.node, name))
     source_kinds = _check_host_values(value)
     if "unknown-nested" in source_kinds:
         raise TypeError("nested host containers require scalar or NumPy array leaves")
@@ -1136,7 +1136,7 @@ def full_like(
 ) -> typing.Any:
     """Create a uniform generic array inheriting the input's shape/dtype."""
     _creation_device(device)
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         name = x.dtype if dtype is None else _data_dtype_name(dtype)
         if name == "bool":
             if type(fill_value) is not builtins.bool:
@@ -1165,7 +1165,7 @@ def full_like(
 def _like_dtype(x: object, dtype: object) -> str:
     if dtype is not None:
         return _data_dtype_name(dtype)
-    if isinstance(x, VibeArray):
+    if isinstance(x, SymbolicArray):
         return x.dtype
     return _data_dtype_name(asarray(x).dtype)
 

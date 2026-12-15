@@ -5,7 +5,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 from generativeqc_compiler.array_api import (
-    VibeArray,
+    SymbolicArray,
     capabilities,
     input_array,
     trace,
@@ -108,7 +108,7 @@ def test_float_scalar_and_python_control_flow_are_rejected() -> None:
 def test_preview_does_not_advertise_array_namespace_conformance() -> None:
     ao = IndexSpace("ao", "ao", 1)
     value = input_array("x", TensorSpec((Index("p", ao),), role="input"))
-    assert isinstance(value, VibeArray)
+    assert isinstance(value, SymbolicArray)
     assert not hasattr(value, "__array_namespace__")
 
 

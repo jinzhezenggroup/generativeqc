@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, ResourceBudget, estimate_ks_resources
+from generativeqc import Calculator, ResourceBudget
+from generativeqc.resources_ks import estimate_ks_resources
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 HE = [(2, (0.0, 0.0, 0.0))]

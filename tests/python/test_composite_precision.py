@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import GridSpec, TargetErrorBudget, _native
+from generativeqc import GridSpec, _native
 from generativeqc._composite_precision import (
     COMPOSITE_DF_GRADIENT_QUALIFICATION,
     COMPOSITE_GRADIENT_QUALIFICATION,
@@ -14,6 +14,7 @@ from generativeqc._composite_precision import (
     composite_gradient_precision,
 )
 from generativeqc._ks_snapshot import NativeKsSnapshot
+from generativeqc.force_aware_numerics import TargetErrorBudget
 from generativeqc_compiler.dft.nonlocal_policy import MOLECULAR_VV10_DENSITY_POLICY
 from generativeqc_compiler.method import RangeSeparatedExchangePrimitive, resolve_method
 

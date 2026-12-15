@@ -5,15 +5,8 @@ import os
 from typing import Any, NoReturn
 
 import pytest
-from generativeqc import (
-    Calculator,
-    GridSpec,
-    KsOptions,
-    _native,
-    estimate_ks_resources,
-    ks,
-)
-from generativeqc.resources_ks import ks_resource_request
+from generativeqc import Calculator, GridSpec, KsOptions, _native, ks
+from generativeqc.resources_ks import estimate_ks_resources, ks_resource_request
 from generativeqc_compiler.dft.grid import GridPolicy
 from generativeqc_compiler.method import resolve_method
 

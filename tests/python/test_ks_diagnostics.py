@@ -12,8 +12,9 @@ from dataclasses import FrozenInstanceError
 
 import numpy as np
 import pytest
-from generativeqc import Atom, Calculator, KsDiagnostic, KsTransportDiagnostic, _native
+from generativeqc import Atom, Calculator, _native
 from generativeqc.ks import KsOptions
+from generativeqc.ks_diagnostics import KsDiagnostic, KsTransportDiagnostic
 from generativeqc_compiler.dft.grid import MolecularGrid
 
 H3 = [("H", (0, 0, 0)), ("H", (0.15, 0.13, 1.5)), ("H", (0.6, 0.26, 3.0))]
@@ -387,7 +388,7 @@ def test_cold_retry_replaces_the_failed_warm_attempt_history(
     device: typing.Any,
 ) -> None:
     """A normalized virtual determinant forces a retry within a two-step limit."""
-    from generativeqc import cross_overlap
+    from generativeqc.overlap import cross_overlap
 
     atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
     calculator = Calculator(method="pbe-rks", device=device, max_iterations=2)

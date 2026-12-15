@@ -14,14 +14,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import (
-    Calculator,
-    GridSpec,
-    KsOptions,
-    PrecisionCalculator,
-    TargetErrorBudget,
-    _native,
-)
+from generativeqc import Calculator, GridSpec, KsOptions, PrecisionCalculator, _native
+from generativeqc.force_aware_numerics import TargetErrorBudget
 from generativeqc.initial_guess import _initial_guess_precision
 
 from tools.generativeqc_validation.native_registry_stub import install_registry_stub

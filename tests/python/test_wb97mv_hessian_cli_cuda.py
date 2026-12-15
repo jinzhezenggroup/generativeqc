@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 import pytest
-from generativeqc import Atom, Calculator, GridSpec, KsOptions, TargetErrorBudget
+from generativeqc import Atom, Calculator, GridSpec, KsOptions
 from generativeqc.basis import BasisProvenance, BasisSet, BasisShell, ElementBasis
+from generativeqc.force_aware_numerics import TargetErrorBudget
 from generativeqc.ks_diagnostics import (
     CUDA_M062X_STATIONARY_DOMAIN_VERSION,
     CUDA_MN15_STATIONARY_DOMAIN_VERSION,

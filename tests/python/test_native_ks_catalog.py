@@ -114,7 +114,7 @@ def test_complete_native_triatomic_keeps_nonzero_atm(
     here their full gradient must enter the native molecular endpoint once.
     """
     import numpy as np
-    from generativeqc import evaluate_d3_correction, evaluate_d4_correction
+    from generativeqc.dispersion import evaluate_d3_correction, evaluate_d4_correction
 
     numbers = [8, 1, 1]
     positions = np.array([(0.0, 0.0, 0.0), (1.8, 0.0, 0.0), (-0.45, 1.75, 0.0)])

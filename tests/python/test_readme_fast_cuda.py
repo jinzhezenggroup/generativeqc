@@ -18,9 +18,9 @@ from generativeqc import (
     KsOptions,
     PrecisionCalculator,
     ResourceBudget,
-    TargetErrorBudget,
     _native,
 )
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 from benchmarks._cases import benchmark_cases
 from benchmarks.pbe0_precision import reference

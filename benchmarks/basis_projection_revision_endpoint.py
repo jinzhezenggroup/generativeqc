@@ -19,8 +19,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import generativeqc
-from generativeqc import Calculator, projected_singlepoint
+from generativeqc import Calculator
 from generativeqc.autotune import source_identity
+from generativeqc.progressive import projected_singlepoint
 
 try:
     from _support import raw_output_path

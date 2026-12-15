@@ -5,7 +5,7 @@ import typing
 from dataclasses import replace
 
 import pytest
-from generativeqc import (
+from generativeqc.accuracy import (
     AccuracyAssessment,
     ObservableTarget,
     ResolvedModel,

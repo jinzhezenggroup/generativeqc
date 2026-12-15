@@ -596,14 +596,10 @@ def run_uks_reaction_path(
     (``Calculator.stable_singlepoint``) across adjacent geometries and checks
     ``#3661`` Davidson RKS internal/external stability at every frame.
     """
-    from generativeqc import (
-        Calculator,
-        GridSpec,
-        KsOptions,
-        SpinRootPolicy,
-        StabilityCheckOptions,
-    )
+    from generativeqc import Calculator, GridSpec, KsOptions
+    from generativeqc.orbital_stability import StabilityCheckOptions
     from generativeqc.projection import ProjectionRejected
+    from generativeqc.spin_roots import SpinRootPolicy
 
     if functional not in ("pbe", "pbe0", "b3lyp"):
         raise ValueError(f"unsupported reaction-path functional: {functional!r}")

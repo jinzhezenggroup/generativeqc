@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from generativeqc import ObservableDelta, TargetErrorBudget
+from generativeqc.force_aware_numerics import ObservableDelta, TargetErrorBudget
 from generativeqc.force_aware_scf import (
     ForceAwareScfPolicy,
     ScfEffortLevel,

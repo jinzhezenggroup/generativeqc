@@ -133,7 +133,7 @@ The architecture rationale and sign/failure invariants are recorded in the
 ## Production API and ownership
 
 ```python
-from generativeqc import D3CorrectionBatch, evaluate_d3_correction
+from generativeqc.dispersion import D3CorrectionBatch, evaluate_d3_correction
 
 one = evaluate_d3_correction("PBE-D3(BJ)", atomic_numbers, coordinates)
 with D3CorrectionBatch(

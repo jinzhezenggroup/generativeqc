@@ -4,14 +4,9 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    ObservableTarget,
-    PrecisionCalculator,
-    PrecisionPolicy,
-    TargetAccuracy,
-)
+from generativeqc import Calculator, PrecisionCalculator, PrecisionPolicy
 from generativeqc._precision_batch import _seed_identity
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 
 H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))
 PBE_H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))

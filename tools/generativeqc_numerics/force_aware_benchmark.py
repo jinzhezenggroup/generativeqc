@@ -38,22 +38,18 @@ TRANSITION_FAMILIES = (
     "standard-to-strict-v1",
 )
 
-from generativeqc import (
+from generativeqc import Calculator, KsOptions, Primitive, Shell, method_capabilities
+from generativeqc._dft_gradient import StationaryKsState
+from generativeqc.force_aware_numerics import (
     AdaptiveNumericsPolicy,
-    Calculator,
-    KsOptions,
     NumericalEstimate,
     NumericalLevel,
     NumericalTargetModel,
     ObservableDelta,
     PairedCalibrationSample,
     PairedDifferenceEstimator,
-    Primitive,
-    Shell,
     TargetErrorBudget,
-    method_capabilities,
 )
-from generativeqc._dft_gradient import StationaryKsState
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft import GridPolicy, MolecularGrid, NativeAO
 from generativeqc_compiler.dft.spatial import SpatialPolicy

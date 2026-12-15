@@ -14,7 +14,7 @@ from _support import (
     raw_output_path,
     write_result,
 )
-from generativeqc import D4CorrectionBatch
+from generativeqc.dispersion import D4CorrectionBatch
 
 if TYPE_CHECKING:
     from collections.abc import Callable

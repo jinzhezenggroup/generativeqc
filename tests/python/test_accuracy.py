@@ -6,9 +6,9 @@ from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
 import pytest
-from generativeqc import (
+from generativeqc import Calculator
+from generativeqc.accuracy import (
     AccuracyAssessment,
-    Calculator,
     ErrorEvidence,
     EvidenceKind,
     ObservableTarget,

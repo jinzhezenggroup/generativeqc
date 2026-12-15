@@ -5,7 +5,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, HostResources
+from generativeqc import Calculator
+from generativeqc.host_resources import HostResources
 from test_dft_df_public import pyscf_energy
 
 H2 = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]

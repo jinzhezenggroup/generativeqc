@@ -9,15 +9,10 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    ObservableTarget,
-    PrecisionCalculator,
-    PrecisionPolicy,
-    TargetAccuracy,
-    TargetErrorBudget,
-)
+from generativeqc import Calculator, PrecisionCalculator, PrecisionPolicy
 from generativeqc._warm_seed_native import capture_snapshot, seed_capacity
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 from test_df_fast_public_cuda import auxiliary_bases
 from test_df_fast_public_cuda import options as fitted_options
 from test_hf_fast_cuda import oracle as hf_oracle

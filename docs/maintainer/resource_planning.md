@@ -7,7 +7,8 @@ Estimation builds basis/topology metadata without SCF iteration or production
 integral, density, derivative or tensor arrays.
 
 ```python
-from generativeqc import Calculator, ResourceBudget, estimate_hf_resources
+from generativeqc import Calculator, ResourceBudget
+from generativeqc.resources_hf import estimate_hf_resources
 
 h2 = [(1, (0, 0, -0.7)), (1, (0, 0, 0.7))]  # coordinates in bohr
 budget = ResourceBudget(host_bytes=128 << 20, headroom_fraction=0.1)
@@ -711,7 +712,7 @@ TensorIR planner. Its `request` joins an HF request in the same global plan;
 `choices.selected(plan)` returns the corresponding exact TensorIR plan.
 
 ```python
-from generativeqc import ResourceSession, plan_resources
+from generativeqc.resources_planning import ResourceSession, plan_resources
 from generativeqc_compiler.tensor.resources import tensor_resource_choices
 
 # program, compiler and cache are ordinary TensorIR objects/paths.

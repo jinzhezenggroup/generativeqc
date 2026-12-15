@@ -12,10 +12,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import CBSBasis, CCSDTCBSCalculator, TargetErrorBudget, _native
+from generativeqc import CBSBasis, CCSDTCBSCalculator, _native
 from generativeqc import _correlation_convergence as policy
 from generativeqc._cbs_plan import native_cbs_plan, native_cbs_schedule
 from generativeqc._model_resolution import snapshot_basis
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 ROOT = Path(__file__).resolve().parents[2]
 

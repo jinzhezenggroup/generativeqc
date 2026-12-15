@@ -6,11 +6,10 @@ target. The controller never treats the source energy, residual, basis or
 provider as the target result.
 
 ```python
-from generativeqc import (
-    Calculator,
-    ObservableTarget,
+from generativeqc import Calculator
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
+from generativeqc.progressive_controller import (
     ProgressiveBudget,
-    TargetAccuracy,
     TargetProblem,
     make_deterministic_hf_plan,
     run_progressive_hf,
@@ -216,12 +215,11 @@ coarse-to-fine HF bases) before the exact target, GenerativeQC exposes
 `generativeqc_progressive_hf_execute_adaptive_v1`:
 
 ```python
-from generativeqc import (
+from generativeqc import Calculator
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
+from generativeqc.progressive_controller import (
     AdaptiveHFPolicy,
-    Calculator,
-    ObservableTarget,
     ProgressiveBudget,
-    TargetAccuracy,
     TargetProblem,
     make_adaptive_hf_plan,
     run_adaptive_progressive_hf,

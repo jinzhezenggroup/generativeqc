@@ -5,7 +5,8 @@ import typing
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, ResourceBudget, estimate_hf_resources
+from generativeqc import Calculator, ResourceBudget
+from generativeqc.resources_hf import estimate_hf_resources
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 

@@ -15,11 +15,11 @@ from generativeqc import (
     ElementBasis,
     ResourceBudget,
     _native,
-    estimate_hf_resources,
-    estimate_ks_resources,
     resources_hf,
     resources_ks,
 )
+from generativeqc.resources_hf import estimate_hf_resources
+from generativeqc.resources_ks import estimate_ks_resources
 
 
 @pytest.fixture(scope="module")
