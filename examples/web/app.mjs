@@ -19,6 +19,7 @@ import {
   isBuiltinBasisMethod,
   formatReferenceName,
 } from "./methods.mjs";
+import {ACCURACY_PRESET_ORDER, resolveAccuracyPreset} from "./presets.mjs";
 import {makeJobLog} from "./job-log.mjs";
 import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
@@ -63,7 +64,12 @@ const basisFile = byId("basis-file"), basisRepresentation = byId("basis-represen
 const auxiliaryBasis = byId("auxiliary-basis"), useScfDf = byId("use-scf-df");
 const methodFilter = byId("method-filter"), methodFilterCount = byId("method-filter-count"), retryBasis = byId("retry-basis");
 const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
-const energyTol = byId("energy-tol"), densityTol = byId("density-tol");
+const energyTol = byId("energy-tol"), densityTol = byId("density-tol"), optForceTol = byId("opt-force-tol");
+const useXtbPreOpt = byId("use-xtb-preopt");
+const accuracyPresetButtons = [...document.querySelectorAll("[data-accuracy-preset]")];
+const accuracyPresetSummary = byId("accuracy-preset-summary");
+const accuracyPresetNote = byId("accuracy-preset-note");
+const accuracyPresetWarning = byId("accuracy-preset-warning");
 const computeBackend = byId("compute-backend"), remoteServerConfig = byId("remote-server-config");
 const remoteUrl = byId("remote-url"), remoteToken = byId("remote-token");
 const remoteConnect = byId("remote-connect"), remoteStatus = byId("remote-status");
@@ -93,6 +99,7 @@ let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = f
 let wasmReady = false, wasmCatalogData = null;
 let backendMode = "wasm", remoteReady = false, remoteDevice = "cpu", remoteAbort = null, remoteStatusSpec = null;
 let scfDfUserOverride = null, auxBasisUserOverride = false;
+let activeAccuracyPreset = "custom", applyingAccuracyPreset = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
 let sketcherRuntime, sketcherEditor;
 let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered = false;
@@ -177,8 +184,10 @@ function applyLanguage(lang) {
   syncExpandButton();
   updateSketcherSmiles();
   lastMenuKey = undefined;
-  if (catalog.size) syncMethod();
-  else {
+  if (catalog.size) {
+    if (activeAccuracyPreset !== "custom") applyAccuracyPreset(activeAccuracyPreset);
+    else syncMethod();
+  } else {
     showBasisStatus();
     buttons();
   }
@@ -203,6 +212,8 @@ function persistSession() {
   writeStorage(sessionKey, JSON.stringify({
     xyz: xyz.value, charge: charge.value, multiplicity: multiplicity.value,
     method: preferredMethod, basis: defaultBasis, grid: grid.value,
+    accuracyPreset: activeAccuracyPreset,
+    xtbPreOpt: useXtbPreOpt.checked,
   }));
 }
 
@@ -243,6 +254,19 @@ function updateElapsed() {
 }
 
 function calculationProgress({phase, count}) {
+  if (phase === "xtb-preopt") {
+    messageRender(() => count > 0 ? tr("progXtbPreOptStep", {count}) : tr("progXtbPreOpt"));
+    return;
+  }
+  if (phase === "xtb-preopt-fallback") {
+    messageRender(() => tr("progXtbPreOptFallback"));
+    return;
+  }
+  if (phase === "stage2-opt") {
+    const methodName = active.job.method.toUpperCase();
+    messageRender(() => `${tr("progStage2Opt")} · ${methodName}…`);
+    return;
+  }
   if (phase === "geometry") active.evaluation = count;
   if (phase === "vibrations") active.vibrationStep = count;
   const methodName = active.job.method.toUpperCase();
@@ -295,12 +319,14 @@ function buttons() {
     elapsed.textContent = "";
   }
   for (const control of [xyz, charge, multiplicity, file, grid, smiles,
-    maxScfIter, maxOptSteps, energyTol, densityTol, computeBackend, remoteUrl, remoteToken, remoteConnect,
+    maxScfIter, maxOptSteps, energyTol, densityTol, optForceTol, computeBackend, remoteUrl, remoteToken, remoteConnect,
     byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
     ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
+  for (const btn of accuracyPresetButtons) btn.disabled = busy || !ready;
   methodFilter.disabled = busy || !ready;
   method.disabled = busy || !ready || !method.value;
   checkbox.disabled = busy || !selected?.cpu || !selected.forces;
+  useXtbPreOpt.disabled = busy || !ready || !selected?.cpu || !selected?.forces || isBuiltinBasisMethod(method.value);
   vibrationToggle.disabled = checkbox.disabled;
   temperature.disabled = vibrationToggle.disabled || !vibrationToggle.checked;
   const vibrationCost = byId("vibration-cost");
@@ -481,13 +507,97 @@ async function showBasisStatus() {
   }
 }
 
+function syncAccuracyPresetPills() {
+  syncRadioGroup(accuracyPresetButtons, btn => btn.dataset.accuracyPreset === activeAccuracyPreset);
+}
+
+function renderAccuracyPresetMessages(resolved) {
+  const showSummary = Boolean(resolved?.summaryText);
+  accuracyPresetSummary.hidden = !showSummary;
+  accuracyPresetSummary.textContent = resolved?.summaryText ?? "";
+  const showNote = Boolean(resolved?.domainNote);
+  accuracyPresetNote.hidden = !showNote;
+  accuracyPresetNote.textContent = resolved?.domainNote ?? "";
+  const showWarning = Boolean(resolved?.sizeWarning);
+  accuracyPresetWarning.hidden = !showWarning;
+  accuracyPresetWarning.textContent = resolved?.sizeWarning ?? "";
+}
+
+function setCustomAccuracyPreset() {
+  if (applyingAccuracyPreset || activeAccuracyPreset === "custom") return;
+  activeAccuracyPreset = "custom";
+  syncAccuracyPresetPills();
+  renderAccuracyPresetMessages(null);
+}
+
+/** Apply a transparent accuracy preset tier without hiding underlying controls.
+ * Re-evaluates automatically when molecule, charge, spin, or backend changes. */
+function applyAccuracyPreset(presetId, {persist = false} = {}) {
+  const normalized = ACCURACY_PRESET_ORDER.includes(presetId) ? presetId : "custom";
+  activeAccuracyPreset = normalized;
+  syncAccuracyPresetPills();
+  if (normalized === "custom") {
+    renderAccuracyPresetMessages(null);
+    if (persist) persistSession();
+    return;
+  }
+  const resolved = resolveAccuracyPreset({
+    presetId: normalized,
+    numbers: model?.numbers ?? [],
+    charge: Number(charge.value) || 0,
+    multiplicity: Number(multiplicity.value) || 1,
+    task: "optimize",
+    computeBackend: backendMode,
+    catalog,
+    bases,
+    lang: currentLang,
+  });
+  applyingAccuracyPreset = true;
+  try {
+    if (resolved.method) {
+      preferredMethod = resolved.method;
+      if (methodFilter.value.trim()) methodFilter.value = "";
+    }
+    if (resolved.grid !== null && resolved.grid !== undefined) {
+      grid.value = String(resolved.grid);
+    }
+    optForceTol.value = resolved.optForceTol ? String(resolved.optForceTol) : "";
+    useXtbPreOpt.checked = Boolean(resolved.useXtbPreOpt);
+    scfDfUserOverride = resolved.dfMode && resolved.dfMode !== "none";
+    auxBasisUserOverride = false;
+    if (resolved.basis) {
+      defaultBasis = resolved.basis;
+      basisError = undefined;
+      basisRepresentation.value = "";
+    }
+    lastMenuKey = undefined;
+    syncMethod();
+    if (resolved.method && method.querySelector(`option[value="${CSS.escape(resolved.method)}"]`)) {
+      method.value = resolved.method;
+    }
+    if (resolved.basis && basis.querySelector(`option[value="${CSS.escape(resolved.basis)}"]`)) {
+      basis.value = resolved.basis;
+    }
+    useScfDf.checked = Boolean(resolved.dfMode && resolved.dfMode !== "none");
+    if (resolved.auxBasis && auxiliaryBasis.querySelector(`option[value="${CSS.escape(resolved.auxBasis)}"]`)) {
+      auxiliaryBasis.value = resolved.auxBasis;
+    }
+    syncMethod();
+  } finally {
+    applyingAccuracyPreset = false;
+  }
+  renderAccuracyPresetMessages(resolved);
+  if (persist) persistSession();
+}
+
 /** Source both runnable choices and unavailable reasons from this Worker build. */
 function loadCatalog(data) {
   catalog = groupMethods(data.methods);
   bases = data.bases.filter(name => !isAuxiliaryBasis(name));
   defaultBasis ??= bases.find(name => name.toLowerCase() === "sto-3g") ?? bases[0];
   lastMenuKey = undefined;
-  syncMethod();
+  if (activeAccuracyPreset !== "custom") applyAccuracyPreset(activeAccuracyPreset);
+  else syncMethod();
 }
 
 function setButtonLabel(button, text) {
@@ -885,7 +995,9 @@ function updateGeometry(clearCube = true, nextAtomCharges = null) {
     detail.dataset.error = "true";
   }
   if (clearCube) selectCube(null);
-  showResult(); syncMethod();
+  showResult();
+  if (activeAccuracyPreset !== "custom" && catalog.size) applyAccuracyPreset(activeAccuracyPreset);
+  else syncMethod();
 }
 
 function syncGeomEditor() {
@@ -1493,6 +1605,8 @@ function submit(geometry) {
   const canScfDf = supportsScfDf(group, selected);
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
+    accuracyPreset: activeAccuracyPreset,
+    xtbPreOptimize: Boolean(geometry && useXtbPreOpt.checked && !useXtbPreOpt.disabled),
     wasmThreads,
     startupTelemetry: wasmStartupTelemetry,
     scfDensityFittingAvailable: canScfDf,
@@ -1532,6 +1646,11 @@ function submit(geometry) {
     if (!Number.isFinite(val) || val <= 0 || val >= 1) { messageKey("errDensityTol", undefined, true); return; }
     solverOptions.densityTolerance = val;
   }
+  if (optForceTol.value.trim()) {
+    const val = Number(optForceTol.value);
+    if (!Number.isFinite(val) || val < 1e-6 || val >= 1) { messageKey("errOptForceTol", undefined, true); return; }
+    solverOptions.optForceTolerance = val;
+  }
   if (Object.keys(solverOptions).length) job.solverOptions = solverOptions;
   if (usesExternalBasis()) {
     const data = pickedBasis();
@@ -1561,7 +1680,13 @@ function submit(geometry) {
     const controller = new AbortController();
     remoteAbort = controller;
     messageKey(geometry ? "remoteRunningOptimize" : "remoteRunningSinglePoint", {method: job.method.toUpperCase()});
-    executeRemoteJob(remoteUrl.value, job, {token: remoteToken.value, signal: controller.signal})
+    executeRemoteJob(remoteUrl.value, job, {
+      token: remoteToken.value,
+      signal: controller.signal,
+      onProgress: progressEvent => {
+        if (active && active.id === jobId) calculationProgress(progressEvent);
+      },
+    })
       .then(remoteResult => {
         if (!active || active.id !== jobId) return;
         const {job: doneJob, started} = active;
@@ -1639,7 +1764,7 @@ function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
   const changed = preferredMethod !== method.value;
   preferredMethod = method.value;
   if (clearFilter) methodFilter.value = "";
-  if (changed) { result = null; showResult(); }
+  if (changed) { setCustomAccuracyPreset(); result = null; showResult(); }
   syncMethod();
   persistSession();
   if (focusSelect) method.focus();
@@ -1649,20 +1774,36 @@ for (const control of [method, basis, basisRepresentation, charge, multiplicity,
   if (control === method && method.value) {
     preferredMethod = method.value;
     methodInteractedWhileFiltered = false;
+    setCustomAccuracyPreset();
   }
-  if (control === basis) { defaultBasis = basis.value; basisError = undefined; basisRepresentation.value = ""; }
+  if (control === basis) {
+    defaultBasis = basis.value; basisError = undefined; basisRepresentation.value = "";
+    setCustomAccuracyPreset();
+  }
+  if (control === basisRepresentation || control === grid) setCustomAccuracyPreset();
   if (control === charge && atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) {
     atomCharges = null;
   }
   if (control === charge || control === basis) repairSpin();
-  result = null; showResult(); syncMethod(); persistSession();
+  result = null; showResult();
+  if ((control === charge || control === multiplicity) && activeAccuracyPreset !== "custom" && catalog.size) {
+    applyAccuracyPreset(activeAccuracyPreset);
+  } else {
+    syncMethod();
+  }
+  persistSession();
 });
 for (const control of [charge, multiplicity, grid]) control.addEventListener("input", () => {
+  if (control === grid) setCustomAccuracyPreset();
   if (control === charge) {
     if (atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) atomCharges = null;
     repairSpin();
   }
-  syncMethod();
+  if ((control === charge || control === multiplicity) && activeAccuracyPreset !== "custom" && catalog.size) {
+    applyAccuracyPreset(activeAccuracyPreset);
+  } else {
+    syncMethod();
+  }
 });
 methodFilter.addEventListener("input", () => {
   methodInteractedWhileFiltered = false;
@@ -1700,10 +1841,28 @@ method.addEventListener("blur", () => {
 useScfDf.addEventListener("change", () => {
   // Remember explicit user toggles so switching methods/bases does not fight them.
   scfDfUserOverride = useScfDf.checked;
+  setCustomAccuracyPreset();
   syncMethod();
 });
 auxiliaryBasis.addEventListener("change", () => {
   auxBasisUserOverride = true;
+  setCustomAccuracyPreset();
+});
+optForceTol.addEventListener("input", setCustomAccuracyPreset);
+useXtbPreOpt.addEventListener("change", () => {
+  setCustomAccuracyPreset();
+  persistSession();
+});
+for (const btn of accuracyPresetButtons) {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    result = null; showResult();
+    applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true});
+  });
+}
+wireRadioGroupKeyboard(accuracyPresetButtons, btn => {
+  result = null; showResult();
+  applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true});
 });
 computeBackend.addEventListener("change", () => switchBackend(computeBackend.value));
 remoteConnect.addEventListener("click", () => {
@@ -1737,6 +1896,7 @@ basisFile.addEventListener("change", async () => {
     if (existing) existing.textContent = tr("basisLocal", {name: customBasis.name});
     defaultBasis = "local-bse";
     basisRepresentation.value = "";
+    setCustomAccuracyPreset();
     syncMethod(); basis.value = defaultBasis;
     result = null; showResult(); syncMethod(); repairSpin();
     messageKey("importedBasis", {name: customBasis.name});
@@ -2105,11 +2265,16 @@ if (sharedState) {
       if (typeof data.method === "string" && data.method) preferredMethod = data.method;
       if (typeof data.basis === "string" && data.basis) defaultBasis = data.basis;
       if (data.grid !== undefined) grid.value = String(data.grid);
+      if (typeof data.accuracyPreset === "string" && ACCURACY_PRESET_ORDER.includes(data.accuracyPreset)) {
+        activeAccuracyPreset = data.accuracyPreset;
+      }
+      if (typeof data.xtbPreOpt === "boolean") useXtbPreOpt.checked = data.xtbPreOpt;
       restored = true;
     }
   } catch { /* Ignore corrupted local storage. */ }
 }
 if (!restored) xyz.value = presets.water;
+syncAccuracyPresetPills();
 commitGeometrySnapshot();
 syncRenderModeButton();
 updateGeometry(); editorMode(); initialize();

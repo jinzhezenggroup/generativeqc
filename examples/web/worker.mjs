@@ -385,16 +385,71 @@ self.onmessage = async ({data}) => {
   }
   orbitalSource = undefined;
   orbitalSampler?.invalidate();
-  const publish = (phase, count = 0) => self.postMessage({type: "job-progress", id: data.id, phase, count});
+  const publish = (phase, count = 0, detail) => self.postMessage({type: "job-progress", id: data.id, phase, count, detail});
   let scratch;
   try {
-    if (data.job.auxiliaryBasis) {
-      publish("auxiliary");
-      const basis = await loadFittingBasis(data.job.auxiliaryBasis);
-      data.job.auxiliaryData = packBasis(basis, data.job.numbers).data;
+    let stage2Job = data.job;
+    let xtbPreOptMeta;
+    const shouldPreOpt = Boolean(
+      data.job.optimize &&
+      data.job.xtbPreOptimize &&
+      !isBuiltinBasisMethod(data.job.method),
+    );
+    if (shouldPreOpt) {
+      publish("xtb-preopt", 0);
+      let preOptLastEval = 0;
+      module.onJobProgress = (code, count) => {
+        // Phase 5 is Geometry evaluation inside native geometry::minimize.
+        if (code === 5 && count !== preOptLastEval) {
+          preOptLastEval = count;
+          publish("xtb-preopt", count);
+        }
+      };
+      try {
+        const preOptResult = execute(module, {
+          numbers: data.job.numbers,
+          coordinates: data.job.coordinates,
+          charge: data.job.charge,
+          multiplicity: data.job.multiplicity,
+          method: "gfn2-xtb",
+          basis: "",
+          withForces: false,
+          optimize: true,
+          solverOptions: {maxOptSteps: 30},
+        });
+        if (
+          Array.isArray(preOptResult.coordinates) &&
+          preOptResult.coordinates.length === data.job.coordinates.length &&
+          preOptResult.coordinates.every(Number.isFinite)
+        ) {
+          stage2Job = {...data.job, coordinates: preOptResult.coordinates};
+          xtbPreOptMeta = {
+            status: "completed",
+            steps: preOptResult.iterations,
+            energy: preOptResult.energy,
+            maxForce: preOptResult.residual,
+            seconds: preOptResult.wasmSeconds,
+          };
+        } else {
+          xtbPreOptMeta = {status: "skipped", reason: "GFN2-xTB returned non-finite coordinates."};
+          publish("xtb-preopt-fallback", 0, xtbPreOptMeta.reason);
+        }
+      } catch (preOptError) {
+        // Safety fallback: unsupported elements/spin or xTB failure never blocks Stage 2 DFT.
+        xtbPreOptMeta = {status: "skipped", reason: preOptError?.message || String(preOptError)};
+        publish("xtb-preopt-fallback", 0, xtbPreOptMeta.reason);
+      } finally {
+        module.onJobProgress = undefined;
+      }
+      publish("stage2-opt", 0);
     }
-    if (data.job.integralScratch !== false && !data.job.optimize && !data.job.auxiliaryBasis &&
-        data.job.vibrationTemperature === undefined && !isBuiltinBasisMethod(data.job.method)) {
+    if (stage2Job.auxiliaryBasis) {
+      publish("auxiliary");
+      const basis = await loadFittingBasis(stage2Job.auxiliaryBasis);
+      stage2Job = {...stage2Job, auxiliaryData: packBasis(basis, stage2Job.numbers).data};
+    }
+    if (stage2Job.integralScratch !== false && !stage2Job.optimize && !stage2Job.auxiliaryBasis &&
+        stage2Job.vibrationTemperature === undefined && !isBuiltinBasisMethod(stage2Job.method)) {
       scratch = await openEriScratch();
       module.eriScratch = scratch;
     }
@@ -413,12 +468,18 @@ self.onmessage = async ({data}) => {
       lastPhase = phase;
       publish(phase, count);
     };
-    const result = execute(module, data.job);
+    const result = execute(module, stage2Job);
+    if (xtbPreOptMeta) {
+      result.diagnostics.xtbPreOpt = xtbPreOptMeta;
+      if (xtbPreOptMeta.status === "completed" && Number.isFinite(xtbPreOptMeta.seconds)) {
+        result.wasmSeconds += xtbPreOptMeta.seconds;
+      }
+    }
     if (scratch?.stats.writtenBytes || scratch?.stats.failures) {
       result.diagnostics.integralScratch = {...scratch.stats};
     }
     if (result.orbitals?.canSample) {
-      orbitalSource = {id: data.id, numbers: data.job.numbers, coordinates: result.coordinates};
+      orbitalSource = {id: data.id, numbers: stage2Job.numbers, coordinates: result.coordinates};
     }
     self.postMessage({type: "result", id: data.id, result});
   } catch (error) {

@@ -127,6 +127,57 @@ const spVibFail = await executeRemoteJob("http://127.0.0.1:8787", {
 assert.equal(spVibFail.energy, -1.1167143);
 assert.match(spVibFail.vibrationError, /Analytic forces unavailable/);
 
+// 5b. Two-stage GFN2-xTB -> DFT pre-optimization (success path and graceful fallback path).
+const stageCalls = [];
+const stagesSeen = [];
+const twoStageFetch = async (url, init) => {
+  const body = init.body ? JSON.parse(init.body) : undefined;
+  stageCalls.push({url, method: body?.method, coords: body?.coordinates});
+  if (body?.method === "gfn2-xtb") {
+    return new Response(JSON.stringify({
+      energy: -0.95, iterations: 4, residual: 5e-4, optimized: true,
+      coordinates: [0, 0, 0, 0, 0, 0.73], forces: [0, 0, 0, 0, 0, 0],
+      diagnostics: {electronicIterations: 3}, backendSeconds: 0.005, serverDevice: "cpu",
+    }), {status: 200});
+  }
+  return new Response(JSON.stringify({
+    energy: -1.16, iterations: 2, residual: 1e-5, optimized: true,
+    coordinates: [0, 0, 0, 0, 0, 0.74], forces: [0, 0, 0, 0, 0, 0],
+    diagnostics: {electronicIterations: 5}, backendSeconds: 0.02, serverDevice: "cpu",
+  }), {status: 200});
+};
+const twoStageRes = await executeRemoteJob("http://127.0.0.1:8787", {
+  numbers: [1, 1], coordinates: [0, 0, 0, 0, 0, 1.2], charge: 0, multiplicity: 1,
+  method: "pbe-rks", basis: "def2-svp", optimize: true, xtbPreOptimize: true,
+}, {fetchImpl: twoStageFetch, onProgress: p => stagesSeen.push(p.phase)});
+assert.equal(stageCalls.length, 2);
+assert.equal(stageCalls[0].method, "gfn2-xtb");
+assert.equal(stageCalls[1].method, "pbe-rks");
+assert.equal(stageCalls[1].coords[5], 0.73, "Stage 2 must start from Stage 1 xTB coordinates");
+assert.equal(twoStageRes.diagnostics.xtbPreOpt.status, "completed");
+assert.deepEqual(stagesSeen, ["xtb-preopt", "stage2-opt"]);
+
+// Fallback when GFN2-xTB fails: Stage 2 still runs on original coordinates without aborting.
+const fallbackCalls = [];
+const fallbackStages = [];
+const xtbFailFetch = async (url, init) => {
+  const body = init.body ? JSON.parse(init.body) : undefined;
+  fallbackCalls.push({method: body?.method, coords: body?.coordinates});
+  if (body?.method === "gfn2-xtb") {
+    return new Response(JSON.stringify({error: "Unsupported element in GFN2-xTB"}), {status: 500});
+  }
+  return twoStageFetch(url, init);
+};
+const fallbackRes = await executeRemoteJob("http://127.0.0.1:8787", {
+  numbers: [1, 1], coordinates: [0, 0, 0, 0, 0, 1.2], charge: 0, multiplicity: 1,
+  method: "pbe-rks", basis: "def2-svp", optimize: true, xtbPreOptimize: true,
+}, {fetchImpl: xtbFailFetch, onProgress: p => fallbackStages.push(p.phase)});
+assert.equal(fallbackCalls.length, 2);
+assert.equal(fallbackCalls[1].coords[5], 1.2, "Fallback Stage 2 must keep original coordinates");
+assert.equal(fallbackRes.diagnostics.xtbPreOpt.status, "skipped");
+assert.match(fallbackRes.diagnostics.xtbPreOpt.reason, /Unsupported element/);
+assert.deepEqual(fallbackStages, ["xtb-preopt", "xtb-preopt-fallback", "stage2-opt"]);
+
 // 6. Unauthorized / HTTP errors surface server message cleanly.
 await assert.rejects(
   () => checkServerHealth("http://127.0.0.1:8787", {
