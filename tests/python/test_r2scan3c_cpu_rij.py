@@ -368,3 +368,54 @@ def test_streamed_matrix_free_rij_matches_dense_df_and_fd(
         ).energy
         fd_force = -(e_plus - e_minus) / (2.0 * step)
         assert abs(streamed.forces[atom_idx, axis] - fd_force) < 1e-6
+
+
+def _n_pentane() -> list[tuple[str, tuple[float, float, float]]]:
+    """Extended 17-atom trans n-pentane (C5H12) exercising natoms >= 16 MARI-J."""
+    atoms: list[tuple[str, tuple[float, float, float]]] = []
+    dx = 1.26 * BOHR_PER_ANGSTROM
+    dy = 0.89 * BOHR_PER_ANGSTROM
+    ch = 1.09 * BOHR_PER_ANGSTROM
+    for i in range(5):
+        x = i * dx
+        y = dy if (i % 2 == 0) else 0.0
+        atoms.append(("C", (x, y, 0.0)))
+        sy = 1.0 if (i % 2 == 0) else -1.0
+        atoms.append(("H", (x, y + sy * 0.63 * ch, 0.78 * ch)))
+        atoms.append(("H", (x, y + sy * 0.63 * ch, -0.78 * ch)))
+    atoms.append(("H", (-0.85 * ch, dy - 0.52 * ch, 0.0)))
+    atoms.append(("H", (4 * dx + 0.85 * ch, dy - 0.52 * ch, 0.0)))
+    return atoms
+
+
+def test_streamed_marij_and_incremental_match_exact_streamed_on_extended_alkane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Atom-centered MARI-J + incremental RI-J match exact streamed RI-J (<1e-8 Ha, <1e-7 F)."""
+    atoms = _n_pentane()
+    common_kwargs: dict[str, object] = {
+        "method": "r2scan-3c-rks",
+        "device": "cpu",
+        "density_fitting": "cpu",
+        "auxiliary_basis": "def2-universal-jfit",
+        "ks_options": KsOptions(grid=SMALL_GRID),
+        "density_fitting_memory_budget_bytes": 1,
+    }
+
+    monkeypatch.setenv("GENERATIVEQC_CPU_DF_MARIJ", "0")
+    monkeypatch.setenv("GENERATIVEQC_CPU_DF_INCREMENTAL", "0")
+    exact_ref = Calculator(**common_kwargs).singlepoint(
+        atoms, properties=("energy", "forces")
+    )
+
+    monkeypatch.setenv("GENERATIVEQC_CPU_DF_MARIJ", "1")
+    monkeypatch.setenv("GENERATIVEQC_CPU_DF_INCREMENTAL", "1")
+    marij_inc = Calculator(**common_kwargs).singlepoint(
+        atoms, properties=("energy", "forces")
+    )
+
+    assert exact_ref.converged and marij_inc.converged
+    assert exact_ref.forces is not None and marij_inc.forces is not None
+    assert abs(marij_inc.energy - exact_ref.energy) < 1e-8
+    np.testing.assert_allclose(marij_inc.forces, exact_ref.forces, atol=1e-7, rtol=0)
+    np.testing.assert_allclose(marij_inc.forces.sum(axis=0), 0.0, atol=1e-10, rtol=0)

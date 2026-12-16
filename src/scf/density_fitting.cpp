@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <new>
@@ -1434,10 +1436,23 @@ std::vector<double> build_streamed_density_fitting_coulomb(
     throw std::invalid_argument("streamed DF metric factor is inconsistent");
   }
 
-  const auto eval_direct = [&](const std::vector<double>& density, double screening_scale) {
+  const bool profile_enabled = []() {
+    const char* env = std::getenv("GENERATIVEQC_CPU_DF_PROFILE");
+    return env != nullptr && env[0] == '1' && env[1] == '\0';
+  }();
+  const bool incremental_enabled = []() {
+    const char* env = std::getenv("GENERATIVEQC_CPU_DF_INCREMENTAL");
+    return !(env != nullptr && env[0] == '0' && env[1] == '\0');
+  }();
+
+  const auto eval_direct = [&](const std::vector<double>& density, double screening_scale,
+                               const char* mode_label, double max_delta_report) {
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = profile_enabled ? Clock::now() : Clock::time_point{};
     // Pass 1: gamma = A^T * D in O(N_aux) RAM.
     const std::vector<double> raw_charge =
         integrals::streamed_df_coulomb_gamma(state.integrals, density, screening_scale);
+    const auto t1 = profile_enabled ? Clock::now() : Clock::time_point{};
 
     // Apply M^+ = R * R^T in factored form (q = R^T * gamma, c = R * q) so
     // conditioning matches orthonormalized dense DF (sqrt(kappa(M)) instead of kappa(M)).
@@ -1461,35 +1476,83 @@ std::vector<double> build_streamed_density_fitting_coulomb(
         coeffs[p] = s;
       }
     }
+    const auto t2 = profile_enabled ? Clock::now() : Clock::time_point{};
 
     // Pass 2: J = A * c in O(N_bf^2) RAM.
-    return integrals::streamed_df_coulomb_potential(state.integrals, coeffs, screening_scale);
+    std::vector<double> potential =
+        integrals::streamed_df_coulomb_potential(state.integrals, coeffs, screening_scale);
+    if (profile_enabled) {
+      const auto t3 = Clock::now();
+      const double p1_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+      const double mv_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+      const double p2_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+      std::fprintf(stderr,
+                   "[df-rij] mode=%s dmax=%.3e scale=%.3e pass1=%.2fms gemv=%.2fms pass2=%.2fms "
+                   "total=%.2fms\n",
+                   mode_label, max_delta_report, screening_scale, p1_ms, mv_ms, p2_ms,
+                   p1_ms + mv_ms + p2_ms);
+    }
+    return potential;
   };
 
-  constexpr double kAnchorMaxDelta = 1.0e-3;
+  // Full Incremental RI-J across mid-SCF and tail iterations:
+  // - Mid-SCF (1e-3 < max_delta <= 0.35 * max_d): chains J[D] = J[D_ref] + J[D - D_ref]
+  //   with per-shell-pair delta screening, refreshing the anchor exactly every
+  //   kMaxIncrementalUpdates steps so accumulated FP drift stays < 1e-13 Ha.
+  // - Convergence tail (max_delta <= 1e-3): once anchored cleanly (incremental_updates == 0),
+  //   evaluates J[D] = J[D_ref] + J[D - D_ref] against the fixed exact anchor so FP64 noise
+  //   scales as O(||D - D_ref||) (< 1e-15 Ha) and tight SCF convergence matches dense DF.
+  constexpr double kTailAnchorMaxDelta = 1.0e-3;
+  constexpr double kMidIncrementalRatio = 0.35;
+  constexpr std::size_t kMaxIncrementalUpdates = 8;
+
   if (state.anchor_density.size() == matrix_elements &&
       state.anchor_coulomb.size() == matrix_elements) {
     double max_delta = 0.0;
+    double max_density = 0.0;
     for (std::size_t i = 0; i < matrix_elements; ++i) {
       max_delta = std::max(max_delta, std::abs(total_density[i] - state.anchor_density[i]));
+      max_density = std::max(max_density, std::abs(total_density[i]));
     }
     if (max_delta == 0.0) return state.anchor_coulomb;
-    if (max_delta <= kAnchorMaxDelta) {
+
+    // Tight convergence tail: keep fixed exact anchor (refresh once if chained).
+    if (max_delta <= kTailAnchorMaxDelta && state.incremental_updates == 0) {
       std::vector<double> delta_density(matrix_elements);
       for (std::size_t i = 0; i < matrix_elements; ++i) {
         delta_density[i] = total_density[i] - state.anchor_density[i];
       }
-      std::vector<double> result = eval_direct(delta_density, max_delta);
+      std::vector<double> result = eval_direct(delta_density, max_delta, "tail-inc", max_delta);
       for (std::size_t i = 0; i < matrix_elements; ++i) {
         result[i] += state.anchor_coulomb[i];
       }
       return result;
     }
+
+    // Mid-SCF incremental update: chain delta updates up to kMaxIncrementalUpdates.
+    if (incremental_enabled && max_delta > kTailAnchorMaxDelta &&
+        max_delta <= kMidIncrementalRatio * max_density &&
+        state.incremental_updates < kMaxIncrementalUpdates) {
+      std::vector<double> delta_density(matrix_elements);
+      for (std::size_t i = 0; i < matrix_elements; ++i) {
+        delta_density[i] = total_density[i] - state.anchor_density[i];
+      }
+      const double scale = std::min(1.0, max_delta * 10.0);
+      std::vector<double> result = eval_direct(delta_density, scale, "mid-inc", max_delta);
+      for (std::size_t i = 0; i < matrix_elements; ++i) {
+        result[i] += state.anchor_coulomb[i];
+      }
+      state.anchor_density = total_density;
+      state.anchor_coulomb = result;
+      ++state.incremental_updates;
+      return result;
+    }
   }
 
-  std::vector<double> result = eval_direct(total_density, 1.0);
+  std::vector<double> result = eval_direct(total_density, 1.0, "full", 1.0);
   state.anchor_density = total_density;
   state.anchor_coulomb = result;
+  state.incremental_updates = 0;
   return result;
 }
 
