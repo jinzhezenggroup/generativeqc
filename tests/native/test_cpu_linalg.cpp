@@ -70,6 +70,72 @@ bool check_gemm(CpuLinalgProvider provider,
   return close(zero_inner[0], 6.0) && check_zero_scaling(provider, ownership, threads);
 }
 
+bool check_sgemm(CpuLinalgProvider provider,
+                 CpuLinalgThreadOwnership ownership = CpuLinalgThreadOwnership::task_parallel,
+                 int threads = 1) {
+  const CpuLinalgPlan plan{provider, ownership, threads};
+  const float poison = std::numeric_limits<float>::quiet_NaN();
+
+  // Check small exact cases + beta=0 NaN poison safety + alpha=0 / k=0.
+  const std::array<float, 6> a_small{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+  const std::array<float, 6> b_small{7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f};
+  std::array<float, 4> c_small{1.0f, 1.0f, 1.0f, 1.0f};
+  generativeqc::tensor::cpu_sgemm('N', 'N', 2, 2, 3, a_small.data(), b_small.data(), c_small.data(),
+                                  1.0f, 2.0f, plan);
+  const std::array<float, 4> expected_small{60.0f, 66.0f, 141.0f, 156.0f};
+  for (std::size_t i = 0; i < c_small.size(); ++i)
+    if (!close(c_small[i], expected_small[i], 1.0e-5)) return false;
+
+  std::array<float, 4> c_poison{poison, poison, poison, poison};
+  generativeqc::tensor::cpu_sgemm('N', 'N', 2, 2, 0, nullptr, nullptr, c_poison.data(), 1.0f, 0.0f,
+                                  plan);
+  if (!std::all_of(c_poison.begin(), c_poison.end(), [](float x) { return x == 0.0f; }))
+    return false;
+  c_poison.fill(2.0f);
+  std::array<float, 4> nan_buf{poison, poison, poison, poison};
+  generativeqc::tensor::cpu_sgemm('N', 'N', 2, 2, 2, nan_buf.data(), nan_buf.data(),
+                                  c_poison.data(), 0.0f, 3.0f, plan);
+  if (!std::all_of(c_poison.begin(), c_poison.end(), [](float x) { return x == 6.0f; }))
+    return false;
+
+  // Test all 4 transpose combinations on non-multiple-of-tile dimensions (triggers blocked kernel).
+  for (const auto [m, n, k] :
+       std::array<std::array<std::size_t, 3>, 2>{{{17, 23, 19}, {131, 137, 129}}}) {
+    std::vector<float> a(m * k), b(k * n), c0(m * n);
+    std::vector<double> ad(m * k), bd(k * n), c0d(m * n);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      a[i] = static_cast<float>(std::sin(0.13 * static_cast<double>(i + 1)));
+      ad[i] = static_cast<double>(a[i]);
+    }
+    for (std::size_t i = 0; i < b.size(); ++i) {
+      b[i] = static_cast<float>(std::cos(0.17 * static_cast<double>(i + 1)));
+      bd[i] = static_cast<double>(b[i]);
+    }
+    for (std::size_t i = 0; i < c0.size(); ++i) {
+      c0[i] = static_cast<float>(std::sin(0.07 * static_cast<double>(i + 3)));
+      c0d[i] = static_cast<double>(c0[i]);
+    }
+    for (char ta : {'N', 'T'}) {
+      for (char tb : {'N', 'T'}) {
+        std::vector<float> cf = c0;
+        std::vector<double> cd = c0d;
+        const float alpha = 1.25f;
+        const float beta = (ta == 'N' && tb == 'N') ? 0.0f : -0.5f;
+        if (beta == 0.0f) std::fill(cf.begin(), cf.end(), poison);
+        generativeqc::tensor::cpu_sgemm(ta, tb, m, n, k, a.data(), b.data(), cf.data(), alpha, beta,
+                                        plan);
+        generativeqc::tensor::cpu_gemm(ta, tb, m, n, k, ad.data(), bd.data(), cd.data(),
+                                       static_cast<double>(alpha), static_cast<double>(beta), plan);
+        for (std::size_t i = 0; i < cf.size(); ++i) {
+          if (!std::isfinite(cf[i]) || std::abs(static_cast<double>(cf[i]) - cd[i]) > 2.0e-4)
+            return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool check_congruence(CpuLinalgProvider provider,
                       CpuLinalgThreadOwnership ownership = CpuLinalgThreadOwnership::task_parallel,
                       int threads = 1) {
@@ -532,14 +598,20 @@ bool check_eigen(CpuLinalgProvider provider,
 }  // namespace
 
 int main() {
-  if (!check_gemm(CpuLinalgProvider::scalar) || !check_congruence(CpuLinalgProvider::scalar) ||
-      !check_gemv(CpuLinalgProvider::scalar) || !check_ger(CpuLinalgProvider::scalar) ||
-      !check_symm(CpuLinalgProvider::scalar) || !check_syr(CpuLinalgProvider::scalar) ||
-      !check_syr2(CpuLinalgProvider::scalar) || !check_syrk(CpuLinalgProvider::scalar) ||
-      !check_syr2k(CpuLinalgProvider::scalar) || !check_trsm(CpuLinalgProvider::scalar) ||
-      !check_trmm(CpuLinalgProvider::scalar) || !check_cholesky(CpuLinalgProvider::scalar) ||
-      !check_eigen(CpuLinalgProvider::scalar) || !check_absolute_eigen_tolerance()) {
+  if (!check_gemm(CpuLinalgProvider::scalar) || !check_sgemm(CpuLinalgProvider::scalar) ||
+      !check_congruence(CpuLinalgProvider::scalar) || !check_gemv(CpuLinalgProvider::scalar) ||
+      !check_ger(CpuLinalgProvider::scalar) || !check_symm(CpuLinalgProvider::scalar) ||
+      !check_syr(CpuLinalgProvider::scalar) || !check_syr2(CpuLinalgProvider::scalar) ||
+      !check_syrk(CpuLinalgProvider::scalar) || !check_syr2k(CpuLinalgProvider::scalar) ||
+      !check_trsm(CpuLinalgProvider::scalar) || !check_trmm(CpuLinalgProvider::scalar) ||
+      !check_cholesky(CpuLinalgProvider::scalar) || !check_eigen(CpuLinalgProvider::scalar) ||
+      !check_absolute_eigen_tolerance()) {
     std::cerr << "scalar CPU linear algebra failed\n";
+    return 1;
+  }
+
+  if (!check_sgemm(CpuLinalgProvider::automatic)) {
+    std::cerr << "automatic CPU SGEMM failed\n";
     return 1;
   }
 
@@ -566,6 +638,7 @@ int main() {
     const auto ownership = local ? CpuLinalgThreadOwnership::task_parallel
                                  : CpuLinalgThreadOwnership::provider_parallel;
     if ((local || global) && (!check_gemm(CpuLinalgProvider::openblas, ownership) ||
+                              !check_sgemm(CpuLinalgProvider::openblas, ownership) ||
                               !check_congruence(CpuLinalgProvider::openblas, ownership) ||
                               !check_gemv(CpuLinalgProvider::openblas, ownership) ||
                               !check_ger(CpuLinalgProvider::openblas, ownership) ||
