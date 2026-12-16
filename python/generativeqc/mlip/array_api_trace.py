@@ -1,0 +1,939 @@
+"""Generic Array API 2025.12 symbolic tracer lowering third-party MLIPs to TensorIR.
+
+Third-party pure Array API models (such as ``deepmd.dpmodel`` DPA4 and DPA4C)
+dispatch array operations through ``array_api_compat.array_namespace(...)``.
+Binding :class:`ArrayApiTracer` via
+:func:`generativeqc_compiler.array_api.array.array_namespace_context` routes
+those operations straight into GenerativeQC's ``TensorIR`` graph, automatically
+externalizing large model parameter arrays as named static inputs for
+``weights.bin`` and applying reverse-mode AD (``transpose_program``) to derive
+exact conservative forces ``F = -dE/dR`` with zero hand-written gradients.
+"""
+
+from __future__ import annotations
+
+import builtins
+import math
+import typing
+from contextlib import contextmanager
+from dataclasses import dataclass
+from fractions import Fraction
+
+import numpy as np
+from generativeqc_compiler.array_api import namespace as ns
+from generativeqc_compiler.array_api.array import SymbolicArray
+from generativeqc_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    ad_program,
+    optimize,
+    transpose_program,
+)
+from generativeqc_compiler.tensor import ir as tensor_ir
+
+# Finite sentinel replacing ``-inf`` masks inside softmax/log-sum-exp so
+# TensorIR's strict IEEE finite checks stay green while ``exp(-1e30) == 0``.
+_FINITE_NEG_INF_F32 = -1.0e30
+_FINITE_NEG_INF_F64 = -1.0e300
+
+
+def _norm_dtype(dtype: object, default: str = "float32") -> str:
+    if dtype is None:
+        return default
+    if isinstance(dtype, str):
+        if dtype in ("float32", "float64", "int64", "bool"):
+            return dtype
+        return np.dtype(dtype).name
+    name = np.dtype(typing.cast("typing.Any", dtype)).name
+    if name in ("int32", "int16", "int8", "uint8", "uint16", "uint32"):
+        return "int64"
+    return name
+
+
+def _to_exact_scalar(value: object, dtype: str) -> Fraction | bool:
+    if dtype == "bool":
+        return builtins.bool(value)
+    if isinstance(value, (int, Fraction)):
+        return Fraction(value)
+    if isinstance(value, (np.floating, float)):
+        fval = float(value)
+        if not math.isfinite(fval):
+            if fval < 0:
+                fval = (
+                    _FINITE_NEG_INF_F32 if dtype == "float32" else _FINITE_NEG_INF_F64
+                )
+            else:
+                raise ValueError("positive infinity cannot enter finite TensorIR")
+        return Fraction(fval)
+    if isinstance(value, np.integer):
+        return Fraction(int(value))
+    return Fraction(str(value))
+
+
+@dataclass(frozen=True)
+class _DeferredIntGather:
+    """Lazy composition ``source[index]`` or shape view for int64 control arrays.
+
+    Because TensorIR restricts ``int64`` tensors to immutable inputs, gathering
+    a floating table by ``atype[src_idx]`` is lowered identically as
+    ``take(take(table, atype), src_idx)`` without materializing an ``int64``
+    intermediate. When ``index is None``, this represents a pure shape view
+    (for example ``reshape(atype, (1, N))``).
+    """
+
+    source: SymbolicArray | _DeferredIntGather
+    index: SymbolicArray | None
+    shape: tuple[int, ...]
+    dtype: str = "int64"
+    device: str = "cpu"
+
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
+
+    @property
+    def size(self) -> int:
+        return math.prod(self.shape)
+
+    def __array_namespace__(self, *, api_version: str | None = None) -> object:
+        base = self.index if self.index is not None else self.source
+        return typing.cast("typing.Any", base).__array_namespace__(
+            api_version=api_version
+        )
+
+
+@dataclass(frozen=True)
+class TracedMlipProgram:
+    """Traced TensorIR energy + conservative force program and externalized weights."""
+
+    program: Program
+    weight_feeds: dict[str, np.ndarray]
+    dynamic_axes: dict[str, dict[int, str]]
+    symbol_order: tuple[str, ...]
+    seed_input_name: str
+
+
+class ArrayApiTracer:
+    """Array API 2025.12 symbolic namespace capturing TensorIR + external weights.
+
+    Parameters
+    ----------
+    weight_min_elements
+        NumPy floating arrays with at least this many elements passed to
+        :meth:`asarray` are externalized into ``self.weights`` as static
+        TensorIR inputs rather than inlined as IR constant payloads.
+    """
+
+    __array_api_version__ = "2025.12"
+    __name__ = "generativeqc.mlip.array_api_trace"
+
+    bool = "bool"
+    int64 = "int64"
+    int32 = "int64"
+    float32 = "float32"
+    float64 = "float64"
+    newaxis = None
+    pi: float = math.pi
+    e: float = math.e
+
+    def __init__(self, *, weight_min_elements: int = 1) -> None:
+        self.weight_min_elements = int(weight_min_elements)
+        self.weights: dict[str, np.ndarray] = {}
+        self._weight_cache: dict[tuple[int, str], SymbolicArray] = {}
+        self._kept_refs: list[np.ndarray] = []
+        self._const_int_arrays: dict[int, np.ndarray] = {}
+        self._weight_counter = 0
+
+    def register_input(
+        self,
+        name: str,
+        shape: tuple[int, ...],
+        *,
+        dtype: str,
+        differentiable: builtins.bool = False,
+        axis_spaces: typing.Sequence[IndexSpace | None] | None = None,
+    ) -> SymbolicArray:
+        """Create a named symbolic input tensor (optionally carrying named IndexSpaces)."""
+        indices: list[Index] = []
+        for ax, ext in enumerate(shape):
+            sp = axis_spaces[ax] if axis_spaces is not None else None
+            if sp is None:
+                sp = ns._generic_space(ext)
+            indices.append(Index(f"axis_{ax}", sp))
+        spec = TensorSpec(
+            tuple(indices),
+            dtype=_norm_dtype(dtype),
+            role="parameter" if differentiable else "input",
+            differentiable=differentiable,
+        )
+        return SymbolicArray(tensor_ir.input_tensor(name, spec))
+
+    def _externalize_weight(self, arr: np.ndarray, dtype: str) -> SymbolicArray:
+        key = (id(arr), dtype)
+        cached = self._weight_cache.get(key)
+        if cached is not None:
+            return cached
+        concrete = np.ascontiguousarray(arr, dtype=np.dtype(dtype))
+        name = f"w_{self._weight_counter}"
+        self._weight_counter += 1
+        self.weights[name] = concrete
+        # Keep the original array alive for the trace lifetime so Python cannot
+        # recycle ``id(arr)`` onto a different temporary array and alias weights.
+        self._kept_refs.append(arr)
+        spec = TensorSpec(
+            ns._generic_indices(tuple(int(d) for d in concrete.shape)),
+            dtype=dtype,
+            role="input",
+            differentiable=False,
+        )
+        va = SymbolicArray(tensor_ir.input_tensor(name, spec))
+        self._weight_cache[key] = va
+        return va
+
+    def _as_vibe(self, x: object, *, dtype: str | None = None) -> SymbolicArray:
+        if isinstance(x, SymbolicArray):
+            if dtype is not None and x.dtype != _norm_dtype(dtype):
+                return ns.astype(x, _norm_dtype(dtype))
+            return x
+        return self.asarray(x, dtype=dtype)
+
+    # --- Creation & conversion ---
+
+    def asarray(
+        self,
+        obj: object,
+        /,
+        *,
+        dtype: object = None,
+        device: object = None,
+        copy: builtins.bool | None = None,
+    ) -> SymbolicArray:
+        del device, copy
+        if isinstance(obj, SymbolicArray):
+            if dtype is not None:
+                target = _norm_dtype(dtype)
+                if target != obj.dtype:
+                    return ns.astype(obj, target)
+            return obj
+        if isinstance(obj, (builtins.bool, np.bool_)):
+            target = _norm_dtype(dtype, "bool")
+            if target == "bool":
+                return SymbolicArray(
+                    tensor_ir.constant(
+                        builtins.bool(obj), TensorSpec(dtype="bool", role="constant")
+                    )
+                )
+            return SymbolicArray(
+                tensor_ir.constant(
+                    Fraction(1 if obj else 0), TensorSpec(dtype=target, role="constant")
+                )
+            )
+        if isinstance(obj, (int, float, Fraction, np.integer, np.floating)):
+            default_dt = (
+                "int64"
+                if isinstance(obj, (int, np.integer))
+                else ("float32" if isinstance(obj, np.float32) else "float64")
+            )
+            target = _norm_dtype(dtype, default_dt)
+            if target == "int64":
+                arr = np.asarray(int(obj), dtype=np.int64)
+                va = self._externalize_weight(arr, "int64")
+                self._const_int_arrays[id(va.node)] = arr
+                return va
+            val = _to_exact_scalar(obj, target)
+            return SymbolicArray(
+                tensor_ir.constant(val, TensorSpec(dtype=target, role="constant"))
+            )
+        arr = np.asarray(obj)
+        if dtype is not None:
+            target = _norm_dtype(dtype)
+        else:
+            if arr.dtype == np.bool_:
+                target = "bool"
+            elif np.issubdtype(arr.dtype, np.integer):
+                target = "int64"
+            elif arr.dtype == np.float32:
+                target = "float32"
+            else:
+                target = "float64"
+        concrete = np.ascontiguousarray(arr, dtype=np.dtype(target))
+        if target == "int64":
+            va = self._externalize_weight(concrete, "int64")
+            self._const_int_arrays[id(va.node)] = concrete
+            return va
+        if (
+            target in ("float32", "float64")
+            and concrete.size >= self.weight_min_elements
+        ):
+            return self._externalize_weight(concrete, target)
+        if concrete.ndim == 0:
+            val = _to_exact_scalar(concrete.item(), target)
+            return SymbolicArray(
+                tensor_ir.constant(val, TensorSpec(dtype=target, role="constant"))
+            )
+        vals = tuple(_to_exact_scalar(v, target) for v in concrete.ravel().tolist())
+        spec = TensorSpec(
+            ns._generic_indices(tuple(int(d) for d in concrete.shape)),
+            dtype=target,
+            role="constant",
+        )
+        return SymbolicArray(tensor_ir.constant(vals, spec))
+
+    def astype(
+        self,
+        x: object,
+        dtype: object,
+        /,
+        *,
+        copy: builtins.bool = True,
+        device: object = None,
+    ) -> SymbolicArray | _DeferredIntGather:
+        del device
+        if isinstance(x, _DeferredIntGather):
+            target = _norm_dtype(dtype)
+            if target == "int64":
+                return x
+            if (
+                isinstance(x.source, SymbolicArray)
+                and id(x.source.node) in self._const_int_arrays
+            ):
+                tbl = self._const_int_arrays[id(x.source.node)]
+                if target == "bool":
+                    if not np.any(tbl):
+                        return self.zeros(x.shape, dtype="bool")
+                    if np.all(tbl):
+                        return self.ones(x.shape, dtype="bool")
+                    f_tbl = self.asarray(tbl.astype(np.float32), dtype="float32")
+                    gathered = self.take(f_tbl, x.index, axis=0)
+                    return self.not_equal(gathered, 0.0)
+                if target in ("float32", "float64"):
+                    f_tbl = self.asarray(tbl.astype(np.dtype(target)), dtype=target)
+                    return self.take(f_tbl, x.index, axis=0)
+            raise TypeError("cannot cast deferred int64 gather to non-int64")
+        val = self._as_vibe(x)
+        target = _norm_dtype(dtype)
+        if val.dtype == target:
+            return val
+        if val.dtype == "bool" and target in ("float32", "float64"):
+            one = ns.full(val.shape, Fraction(1), dtype=target)
+            zero = ns.full(val.shape, Fraction(0), dtype=target)
+            return ns.where(val, one, zero)
+        if val.dtype in ("float32", "float64") and target == "bool":
+            zero = ns.full(val.shape, Fraction(0), dtype=val.dtype)
+            return ns.not_equal(val, zero)
+        if val.dtype == "int64" and target == "int64":
+            return val
+        if val.dtype == "int64" and id(val.node) in self._const_int_arrays:
+            return self.asarray(self._const_int_arrays[id(val.node)], dtype=target)
+        return ns.astype(val, target, copy=copy)
+
+    def full(
+        self,
+        shape: int | tuple[int, ...],
+        fill_value: object,
+        *,
+        dtype: object = None,
+        device: object = None,
+    ) -> SymbolicArray:
+        del device
+        shp = (int(shape),) if isinstance(shape, int) else tuple(int(d) for d in shape)
+        if dtype is None:
+            if isinstance(fill_value, (builtins.bool, np.bool_)):
+                target = "bool"
+            elif isinstance(fill_value, (int, np.integer)):
+                target = "int64"
+            else:
+                target = "float32"
+        else:
+            target = _norm_dtype(dtype)
+        if target == "int64":
+            arr = np.full(
+                shp, int(typing.cast("typing.Any", fill_value)), dtype=np.int64
+            )
+            va = self._externalize_weight(arr, "int64")
+            self._const_int_arrays[id(va.node)] = arr
+            return va
+        scalar = _to_exact_scalar(fill_value, target)
+        return ns.full(shp, scalar, dtype=target)
+
+    def zeros(
+        self,
+        shape: int | tuple[int, ...],
+        *,
+        dtype: object = None,
+        device: object = None,
+    ) -> SymbolicArray:
+        target = _norm_dtype(dtype, "float32")
+        return self.full(
+            shape, False if target == "bool" else 0, dtype=target, device=device
+        )
+
+    def ones(
+        self,
+        shape: int | tuple[int, ...],
+        *,
+        dtype: object = None,
+        device: object = None,
+    ) -> SymbolicArray:
+        target = _norm_dtype(dtype, "float32")
+        return self.full(
+            shape, True if target == "bool" else 1, dtype=target, device=device
+        )
+
+    def full_like(
+        self,
+        x: object,
+        /,
+        fill_value: object,
+        *,
+        dtype: object = None,
+        device: object = None,
+    ) -> SymbolicArray:
+        val = self._as_vibe(x)
+        target = val.dtype if dtype is None else _norm_dtype(dtype)
+        return self.full(val.shape, fill_value, dtype=target, device=device)
+
+    def zeros_like(
+        self, x: object, /, *, dtype: object = None, device: object = None
+    ) -> SymbolicArray:
+        val = self._as_vibe(x)
+        target = val.dtype if dtype is None else _norm_dtype(dtype)
+        return self.zeros(val.shape, dtype=target, device=device)
+
+    def ones_like(
+        self, x: object, /, *, dtype: object = None, device: object = None
+    ) -> SymbolicArray:
+        val = self._as_vibe(x)
+        target = val.dtype if dtype is None else _norm_dtype(dtype)
+        return self.ones(val.shape, dtype=target, device=device)
+
+    def arange(
+        self,
+        start: object,
+        /,
+        stop: object = None,
+        step: object = 1,
+        *,
+        dtype: object = None,
+        device: object = None,
+    ) -> SymbolicArray:
+        del device
+        if stop is None:
+            start, stop = 0, start
+        arr = np.arange(
+            typing.cast("typing.Any", start),
+            typing.cast("typing.Any", stop),
+            typing.cast("typing.Any", step),
+        )
+        target = _norm_dtype(
+            dtype, "int64" if np.issubdtype(arr.dtype, np.integer) else "float32"
+        )
+        return self.asarray(arr, dtype=target)
+
+    def finfo(self, type_: object, /) -> np.finfo:
+        return np.finfo(np.dtype(_norm_dtype(type_)))
+
+    def isdtype(self, dtype: object, kind: object) -> builtins.bool:
+        name = _norm_dtype(dtype)
+        if isinstance(kind, tuple):
+            return any(self.isdtype(name, k) for k in kind)
+        if kind == "real floating":
+            return name in ("float32", "float64")
+        if kind == "integral":
+            return name == "int64"
+        if kind == "bool":
+            return name == "bool"
+        if kind == "numeric":
+            return name in ("float32", "float64", "int64")
+        return name == _norm_dtype(kind)
+
+    def result_type(self, *arrays_and_dtypes: object) -> str:
+        names = [
+            _norm_dtype(v.dtype if isinstance(v, SymbolicArray) else v)
+            for v in arrays_and_dtypes
+            if not isinstance(v, (int, float))
+        ]
+        if "float64" in names:
+            return "float64"
+        if "float32" in names:
+            return "float32"
+        if "int64" in names:
+            return "int64"
+        return "bool"
+
+    # --- Elementwise arithmetic & math ---
+
+    def _binary(
+        self, fn: typing.Callable[..., SymbolicArray], x1: object, x2: object
+    ) -> SymbolicArray:
+        # Handle constant int64 arithmetic on CPU (e.g. static index math) cleanly.
+        if (
+            isinstance(x1, SymbolicArray)
+            and x1.dtype == "int64"
+            and id(x1.node) in self._const_int_arrays
+            and not isinstance(x2, SymbolicArray)
+        ):
+            pass
+        if isinstance(x1, SymbolicArray) and isinstance(
+            x2, (int, float, np.floating, np.integer)
+        ):
+            return fn(x1, _to_exact_scalar(x2, x1.dtype))
+        if isinstance(x2, SymbolicArray) and isinstance(
+            x1, (int, float, np.floating, np.integer)
+        ):
+            return fn(_to_exact_scalar(x1, x2.dtype), x2)
+        return fn(self._as_vibe(x1), self._as_vibe(x2))
+
+    def add(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.add, x1, x2)
+
+    def subtract(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.subtract, x1, x2)
+
+    def multiply(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.multiply, x1, x2)
+
+    def divide(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.divide, x1, x2)
+
+    def negative(self, x: object, /) -> SymbolicArray:
+        return ns.negative(self._as_vibe(x))
+
+    def positive(self, x: object, /) -> SymbolicArray:
+        return ns.positive(self._as_vibe(x))
+
+    def abs(self, x: object, /) -> SymbolicArray:
+        v = self._as_vibe(x)
+        return ns.where(ns.greater_equal(v, Fraction(0)), v, ns.negative(v))
+
+    def square(self, x: object, /) -> SymbolicArray:
+        v = self._as_vibe(x)
+        return ns.multiply(v, v)
+
+    def pow(self, x1: object, x2: object, /) -> SymbolicArray:
+        v = self._as_vibe(x1)
+        if isinstance(x2, (int, np.integer)) and int(x2) == 2:
+            return ns.multiply(v, v)
+        if isinstance(x2, (int, np.integer)) and int(x2) == 3:
+            return ns.multiply(ns.multiply(v, v), v)
+        return ns.pow(v, _to_exact_scalar(x2, v.dtype))
+
+    def exp(self, x: object, /) -> SymbolicArray:
+        return ns.exp(self._as_vibe(x))
+
+    def log(self, x: object, /) -> SymbolicArray:
+        return ns.log(self._as_vibe(x))
+
+    def sqrt(self, x: object, /) -> SymbolicArray:
+        return ns.sqrt(self._as_vibe(x))
+
+    def sin(self, x: object, /) -> SymbolicArray:
+        return ns.sin(self._as_vibe(x))
+
+    def cos(self, x: object, /) -> SymbolicArray:
+        return ns.cos(self._as_vibe(x))
+
+    def tanh(self, x: object, /) -> SymbolicArray:
+        return ns.tanh(self._as_vibe(x))
+
+    def atan2(self, x1: object, x2: object, /) -> SymbolicArray:
+        return ns.atan2(self._as_vibe(x1), self._as_vibe(x2))
+
+    def equal(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.equal, x1, x2)
+
+    def not_equal(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.not_equal, x1, x2)
+
+    def greater(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.greater, x1, x2)
+
+    def greater_equal(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.greater_equal, x1, x2)
+
+    def less(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.less, x1, x2)
+
+    def less_equal(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.less_equal, x1, x2)
+
+    def logical_and(self, x1: object, x2: object, /) -> SymbolicArray:
+        return ns.logical_and(self._as_vibe(x1), self._as_vibe(x2))
+
+    def logical_or(self, x1: object, x2: object, /) -> SymbolicArray:
+        return ns.logical_or(self._as_vibe(x1), self._as_vibe(x2))
+
+    def logical_not(self, x: object, /) -> SymbolicArray:
+        return ns.logical_not(self._as_vibe(x))
+
+    def where(self, condition: object, x1: object, x2: object, /) -> SymbolicArray:
+        cond = self._as_vibe(condition)
+        if isinstance(x1, SymbolicArray) and isinstance(
+            x2, (int, float, np.floating, np.integer)
+        ):
+            x2 = _to_exact_scalar(x2, x1.dtype)
+        elif isinstance(x2, SymbolicArray) and isinstance(
+            x1, (int, float, np.floating, np.integer)
+        ):
+            x1 = _to_exact_scalar(x1, x2.dtype)
+        else:
+            x1 = self._as_vibe(x1)
+            x2 = self._as_vibe(x2)
+        return ns.where(cond, x1, x2)
+
+    def minimum(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.minimum, x1, x2)
+
+    def maximum(self, x1: object, x2: object, /) -> SymbolicArray:
+        return self._binary(ns.maximum, x1, x2)
+
+    def clip(
+        self, x: object, /, min: object = None, max: object = None
+    ) -> SymbolicArray:
+        v = self._as_vibe(x)
+        lo = (
+            None
+            if min is None
+            else (
+                min
+                if isinstance(min, SymbolicArray)
+                else _to_exact_scalar(min, v.dtype)
+            )
+        )
+        hi = (
+            None
+            if max is None
+            else (
+                max
+                if isinstance(max, SymbolicArray)
+                else _to_exact_scalar(max, v.dtype)
+            )
+        )
+        return ns.clip(v, lo, hi)
+
+    # --- Shape, manipulation, linear algebra, reductions ---
+
+    def reshape(
+        self, x: object, /, shape: tuple[int, ...], *, copy: builtins.bool | None = None
+    ) -> SymbolicArray | _DeferredIntGather:
+        del copy
+        if isinstance(x, _DeferredIntGather):
+            target = ns._reshape_shape(tuple(int(d) for d in shape), x.size)
+            if x.shape == target:
+                return x
+            return _DeferredIntGather(source=x.source, index=x.index, shape=target)
+        val = self._as_vibe(x)
+        target = ns._reshape_shape(tuple(int(d) for d in shape), val.size)
+        if val.shape == target:
+            return val
+        if val.dtype == "int64":
+            if id(val.node) in self._const_int_arrays:
+                return self.asarray(
+                    self._const_int_arrays[id(val.node)].reshape(target), dtype="int64"
+                )
+            return _DeferredIntGather(source=val, index=None, shape=target)
+        return ns.reshape(val, target)
+
+    def permute_dims(self, x: object, /, axes: typing.Sequence[int]) -> SymbolicArray:
+        return ns.permute_dims(self._as_vibe(x), tuple(int(a) for a in axes))
+
+    def matrix_transpose(self, x: object, /) -> SymbolicArray:
+        return ns.matrix_transpose(self._as_vibe(x))
+
+    def broadcast_to(self, x: object, /, shape: tuple[int, ...]) -> SymbolicArray:
+        return ns.broadcast_to(self._as_vibe(x), tuple(int(d) for d in shape))
+
+    def expand_dims(self, x: object, /, *, axis: int = 0) -> SymbolicArray:
+        return ns.expand_dims(self._as_vibe(x), axis=axis)
+
+    def squeeze(self, x: object, /, axis: int | tuple[int, ...]) -> SymbolicArray:
+        return ns.squeeze(self._as_vibe(x), axis=axis)
+
+    def concat(
+        self, arrays: typing.Sequence[object], /, *, axis: int | None = 0
+    ) -> SymbolicArray:
+        return ns.concat(tuple(self._as_vibe(a) for a in arrays), axis=axis)
+
+    def stack(
+        self, arrays: typing.Sequence[object], /, *, axis: int = 0
+    ) -> SymbolicArray:
+        return ns.stack(tuple(self._as_vibe(a) for a in arrays), axis=axis)
+
+    def matmul(self, x1: object, x2: object, /) -> SymbolicArray:
+        return ns.matmul(self._as_vibe(x1), self._as_vibe(x2))
+
+    def tensordot(
+        self, x1: object, x2: object, /, *, axes: object = 2
+    ) -> SymbolicArray:
+        return ns.tensordot(self._as_vibe(x1), self._as_vibe(x2), axes=axes)
+
+    def sum(
+        self,
+        x: object,
+        /,
+        *,
+        axis: int | tuple[int, ...] | None = None,
+        dtype: object = None,
+        keepdims: builtins.bool = False,
+    ) -> SymbolicArray:
+        target = None if dtype is None else _norm_dtype(dtype)
+        return ns.sum(self._as_vibe(x), axis=axis, dtype=target, keepdims=keepdims)
+
+    def mean(
+        self,
+        x: object,
+        /,
+        *,
+        axis: int | tuple[int, ...] | None = None,
+        keepdims: builtins.bool = False,
+    ) -> SymbolicArray:
+        return ns.mean(self._as_vibe(x), axis=axis, keepdims=keepdims)
+
+    def max(
+        self,
+        x: object,
+        /,
+        *,
+        axis: int | tuple[int, ...] | None = None,
+        keepdims: builtins.bool = False,
+    ) -> SymbolicArray:
+        return ns.max(self._as_vibe(x), axis=axis, keepdims=keepdims)
+
+    def min(
+        self,
+        x: object,
+        /,
+        *,
+        axis: int | tuple[int, ...] | None = None,
+        keepdims: builtins.bool = False,
+    ) -> SymbolicArray:
+        return ns.min(self._as_vibe(x), axis=axis, keepdims=keepdims)
+
+    def take(
+        self, x: object, indices: object, /, *, axis: int | None = None
+    ) -> SymbolicArray | _DeferredIntGather:
+        if (
+            isinstance(x, SymbolicArray)
+            and x.dtype == "int64"
+            and isinstance(indices, (SymbolicArray, _DeferredIntGather))
+        ):
+            pos = ns._take_axis(axis, x.ndim)
+            if pos == 0 and x.ndim == 1:
+                if isinstance(indices, SymbolicArray) and indices.ndim == 1:
+                    return _DeferredIntGather(
+                        source=x, index=indices, shape=indices.shape
+                    )
+                if (
+                    isinstance(indices, _DeferredIntGather)
+                    and indices.index is None
+                    and isinstance(indices.source, SymbolicArray)
+                    and indices.source.ndim == 1
+                ):
+                    return _DeferredIntGather(
+                        source=x, index=indices.source, shape=indices.shape
+                    )
+        if isinstance(indices, _DeferredIntGather):
+            if indices.index is None:
+                # Pure shape view over indices.source (e.g. (1, N) over (N,)).
+                gathered = self.take(x, indices.source, axis=axis)
+                val = self._as_vibe(x)
+                pos = ns._take_axis(axis, val.ndim)
+                out_shape = val.shape[:pos] + indices.shape + val.shape[pos + 1 :]
+                return self.reshape(gathered, out_shape)
+            first = self.take(x, indices.source, axis=axis)
+            res = self.take(first, indices.index, axis=axis)
+            if indices.ndim != 1:
+                val = self._as_vibe(x)
+                pos = ns._take_axis(axis, val.ndim)
+                out_shape = val.shape[:pos] + indices.shape + val.shape[pos + 1 :]
+                return self.reshape(res, out_shape)
+            return res
+        val = self._as_vibe(x)
+        if (
+            isinstance(indices, SymbolicArray)
+            and id(indices.node) in self._const_int_arrays
+        ):
+            idx_arr = self._const_int_arrays[id(indices.node)]
+            if idx_arr.ndim == 1:
+                return ns.take(val, tuple(int(v) for v in idx_arr.tolist()), axis=axis)
+        if isinstance(indices, SymbolicArray):
+            if indices.ndim == 1:
+                return ns.take(val, indices, axis=axis)
+            # Multi-dimensional runtime index gather: flatten indices, gather, reshape.
+            pos = ns._take_axis(axis, val.ndim)
+            flat_idx = ns.reshape(indices, (-1,))
+            gathered = ns.take(val, flat_idx, axis=pos)
+            out_shape = val.shape[:pos] + indices.shape + val.shape[pos + 1 :]
+            return ns.reshape(gathered, out_shape)
+        arr = np.asarray(indices, dtype=np.int64)
+        if arr.ndim == 1:
+            return ns.take(val, tuple(int(v) for v in arr.tolist()), axis=axis)
+        pos = ns._take_axis(axis, val.ndim)
+        gathered = ns.take(val, tuple(int(v) for v in arr.ravel().tolist()), axis=pos)
+        out_shape = (
+            val.shape[:pos] + tuple(int(d) for d in arr.shape) + val.shape[pos + 1 :]
+        )
+        return ns.reshape(gathered, out_shape)
+
+    def take_along_axis(
+        self, arr: object, indices: object, /, *, axis: int = -1
+    ) -> SymbolicArray:
+        """Lower static-index ``take_along_axis`` cleanly to TensorIR gather."""
+        val = self._as_vibe(arr)
+        pos = axis + val.ndim if axis < 0 else axis
+        if (
+            isinstance(indices, SymbolicArray)
+            and id(indices.node) in self._const_int_arrays
+        ):
+            idx_np = self._const_int_arrays[id(indices.node)]
+        elif not isinstance(indices, SymbolicArray):
+            idx_np = np.asarray(indices, dtype=np.int64)
+        else:
+            raise NotImplementedError(
+                "dynamic runtime take_along_axis is not supported; use take() along a 1D index"
+            )
+        # Check if idx_np is constant across all non-target axes (e.g. wignerd power selection).
+        reduced_axes = tuple(ax for ax in range(idx_np.ndim) if ax != pos)
+        if reduced_axes:
+            sl = tuple(0 if ax != pos else slice(None) for ax in range(idx_np.ndim))
+            first = idx_np[sl]
+            bcast_shape = tuple(
+                1 if ax != pos else idx_np.shape[pos] for ax in range(idx_np.ndim)
+            )
+            if np.array_equal(
+                idx_np, np.broadcast_to(first.reshape(bcast_shape), idx_np.shape)
+            ):
+                return ns.take(val, tuple(int(v) for v in first.tolist()), axis=pos)
+        # General static index map when all non-axis dims are static: gather along flattened array.
+        if val.shape == idx_np.shape or all(
+            idx_np.shape[ax] == val.shape[ax] or idx_np.shape[ax] == 1
+            for ax in range(val.ndim)
+            if ax != pos
+        ):
+            # Broadcast idx_np to output shape on static non-pos dims where possible.
+            raise NotImplementedError(
+                f"non-uniform static take_along_axis with arr={val.shape}, indices={idx_np.shape}, axis={pos}"
+            )
+        raise NotImplementedError("unsupported take_along_axis shape")
+
+    def scatter_add(
+        self,
+        target: object,
+        indices: object,
+        updates: object,
+        *,
+        axis: int = 0,
+    ) -> SymbolicArray:
+        return ns.scatter_add(
+            self._as_vibe(target),
+            self._as_vibe(indices),
+            self._as_vibe(updates),
+            axis=axis,
+        )
+
+    def scatter_max(
+        self,
+        target: object,
+        indices: object,
+        updates: object,
+        *,
+        axis: int = 0,
+    ) -> SymbolicArray:
+        # Stop gradient through segment-max shift (exact for softmax stabilization).
+        return ns.stop_gradient(
+            ns.scatter_max(
+                self._as_vibe(target),
+                self._as_vibe(indices),
+                self._as_vibe(updates),
+                axis=axis,
+            )
+        )
+
+    def stop_gradient(self, x: object, /) -> SymbolicArray:
+        return ns.stop_gradient(self._as_vibe(x))
+
+    @contextmanager
+    def activate(self) -> typing.Iterator[ArrayApiTracer]:
+        """Temporarily bind ``__array_namespace__`` and ``device`` on ``SymbolicArray`` during tracing."""
+
+        def _array_namespace(
+            _self: SymbolicArray, *, api_version: str | None = None
+        ) -> ArrayApiTracer:
+            del api_version
+            return self
+
+        patches: tuple[tuple[str, object], ...] = (
+            ("__array_namespace__", _array_namespace),
+            ("device", "cpu"),
+        )
+        previous = {name: getattr(SymbolicArray, name, None) for name, _ in patches}
+        for name, value in patches:
+            setattr(SymbolicArray, name, value)
+        try:
+            yield self
+        finally:
+            for name, old in previous.items():
+                if old is None:
+                    delattr(SymbolicArray, name)
+                else:
+                    setattr(SymbolicArray, name, old)
+
+
+def build_energy_and_forces_program(
+    energy_node: SymbolicArray,
+    *,
+    coords_name: str = "coords",
+    weight_feeds: typing.Mapping[str, np.ndarray],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    symbol_order: typing.Sequence[str],
+    allow_external_mask_where: builtins.bool = True,
+    allow_comparison_where: builtins.bool = True,
+) -> TracedMlipProgram:
+    """Apply TensorIR reverse-mode AD to derive conservative forces ``F = -dE/dR``."""
+    primal = Program({"energy": energy_node.node})
+    reverse = transpose_program(
+        primal,
+        ("energy",),
+        inputs=(coords_name,),
+        allow_external_mask_where=allow_external_mask_where,
+        allow_comparison_where=allow_comparison_where,
+    )
+    rev_prog = reverse.program
+    rev_inputs = {nd.attrs["name"]: nd for nd in rev_prog.nodes if nd.op == "input"}
+    rebuilt_primal = ad_program._rebuild(
+        primal,
+        {
+            nd: rev_inputs[nd.attrs["name"]]
+            for nd in primal.nodes
+            if nd.op == "input" and nd.attrs["name"] in rev_inputs
+        },
+    )
+    grad_out_name = next(
+        gen for gen, orig in reverse.output_map.items() if orig == coords_name
+    )
+    seed_name = next(iter(reverse.input_map))
+    grad_coords = rev_prog.outputs[grad_out_name]
+    # Conservative force F = -dE/dR
+    forces = tensor_ir.add(grad_coords, coefficients=(Fraction(-1),))
+    combined = optimize(
+        Program(
+            {"energy": rebuilt_primal.outputs["energy"], "forces": forces},
+            tuple(dict.fromkeys((*rebuilt_primal.nodes, *rev_prog.nodes, forces))),
+        )
+    )
+    live_inputs = {nd.attrs["name"] for nd in combined.nodes if nd.op == "input"}
+    feeds = {k: v for k, v in weight_feeds.items() if k in live_inputs}
+    if seed_name in live_inputs:
+        feeds[seed_name] = np.array(
+            1.0, dtype=np.dtype(rebuilt_primal.outputs["energy"].spec.dtype)
+        )
+    dyn_live = {k: dict(v) for k, v in dynamic_axes.items() if k in live_inputs}
+    return TracedMlipProgram(
+        program=combined,
+        weight_feeds=feeds,
+        dynamic_axes=dyn_live,
+        symbol_order=tuple(symbol_order),
+        seed_input_name=seed_name,
+    )

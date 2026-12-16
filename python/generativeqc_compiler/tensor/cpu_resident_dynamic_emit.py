@@ -1,0 +1,1960 @@
+"""Symbolic dynamic-extent CPU/WASM resident AOT emitter for planned TensorIR programs.
+
+Extends :mod:`generativeqc_compiler.tensor.cpu_resident_emit` so a single compiled
+C++17 / WebAssembly module evaluates arbitrary runtime outer dimensions (for
+example, variable atom counts ``N`` and directed edge counts ``E`` in graph
+potentials) without padding waste or per-size recompilation.
+
+Architecture
+------------
+- Static tensors (weights, constants, index tables, and static intermediates)
+  live in ``static_arena`` at compile-time offsets and are populated once via
+  ``<prefix>model_load_weights``.
+- Dynamically sized tensors whose total element count is linear in one declared
+  symbol ``S`` (``k * S``) live in ``dynamic_arena``. Calling
+  ``<prefix>model_prepare(ctx, sym_extents, n_syms)`` runs a fast deterministic
+  first-fit lifetime pack (16-byte aligned) and grows ``dynamic_arena`` only
+  when peak capacity increases, keeping steady-state evaluations allocation-free.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import typing
+from dataclasses import dataclass
+from math import prod
+from pathlib import Path
+
+from .cpu_resident_emit import (
+    _PREFIX_RE,
+    CpuResidentBundle,
+    _accumulation_dtype,
+    _cast_expr,
+    _collect_static_records,
+    _ctype,
+    _literal,
+    _zero,
+)
+from .cuda_gemm import gemm_contract
+from .cuda_plan import _index_table_values
+from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
+
+
+@dataclass(frozen=True)
+class SymDim:
+    """Linear symbolic extent: ``factor`` when ``sym is None``, else ``factor * sym``."""
+
+    sym: str | None
+    factor: int
+
+    def __post_init__(self) -> None:
+        if self.factor < 0:
+            raise ValueError(f"SymDim factor must be non-negative, got {self.factor}")
+        if self.sym is not None and self.factor == 0:
+            raise ValueError("symbolic SymDim must have positive factor")
+
+    @property
+    def is_static(self) -> bool:
+        return self.sym is None
+
+    def concrete(self, trace_extents: typing.Mapping[str, int]) -> int:
+        if self.sym is None:
+            return self.factor
+        return self.factor * trace_extents[self.sym]
+
+    def cpp_expr(self, sym_ids: typing.Mapping[str, int]) -> str:
+        if self.sym is None:
+            return f"{self.factor}LL"
+        sid = sym_ids[self.sym]
+        if self.factor == 1:
+            return f"static_cast<std::int64_t>(ctx->sym_extents[{sid}])"
+        return f"({self.factor}LL * static_cast<std::int64_t>(ctx->sym_extents[{sid}]))"
+
+
+def _sym_product(dims: typing.Sequence[SymDim]) -> SymDim:
+    """Multiply a sequence of SymDims, rejecting non-linear symbol products."""
+    sym: str | None = None
+    factor = 1
+    for d in dims:
+        if d.sym is not None:
+            if sym is not None:
+                raise ValueError(
+                    f"non-linear symbolic product {sym} * {d.sym} is not supported "
+                    "by dynamic resident lowering"
+                )
+            sym = d.sym
+        factor *= d.factor
+    if factor == 0:
+        return SymDim(None, 0)
+    return SymDim(sym, factor)
+
+
+def _sym_strides(shape: typing.Sequence[SymDim]) -> tuple[SymDim, ...]:
+    out: list[SymDim] = []
+    for axis in range(len(shape)):
+        out.append(_sym_product(shape[axis + 1 :]))
+    return tuple(out)
+
+
+def _sym_coordinate(
+    linear: str,
+    shape: typing.Sequence[SymDim],
+    axis: int,
+    sym_ids: typing.Mapping[str, int],
+) -> str:
+    stride = _sym_product(shape[axis + 1 :])
+    extent = shape[axis]
+    if axis == 0:
+        if stride.is_static and stride.factor == 1:
+            return f"({linear})"
+        return f"(({linear}) / ({stride.cpp_expr(sym_ids)}))"
+    ext_expr = extent.cpp_expr(sym_ids)
+    if stride.is_static and stride.factor == 1:
+        return f"(({linear}) % ({ext_expr}))"
+    return f"((({linear}) / ({stride.cpp_expr(sym_ids)})) % ({ext_expr}))"
+
+
+def _sym_flat(
+    coordinates: typing.Sequence[str],
+    shape: typing.Sequence[SymDim],
+    sym_ids: typing.Mapping[str, int],
+) -> str:
+    terms: list[str] = []
+    for coord, stride in zip(coordinates, _sym_strides(shape), strict=True):
+        if stride.is_static and stride.factor == 1:
+            terms.append(f"({coord})")
+        else:
+            terms.append(f"(({coord}) * ({stride.cpp_expr(sym_ids)}))")
+    return " + ".join(terms) or "0LL"
+
+
+def _propagate_reshape(
+    in_sym: tuple[SymDim, ...],
+    out_trace_shape: tuple[int, ...],
+    trace_extents: typing.Mapping[str, int],
+) -> tuple[SymDim, ...]:
+    """Propagate a single linear symbolic dimension across a reshape."""
+    in_trace_shape = tuple(d.concrete(trace_extents) for d in in_sym)
+    if out_trace_shape == in_trace_shape:
+        return in_sym
+    in_total = _sym_product(in_sym)
+    if in_total.is_static:
+        if 0 in out_trace_shape:
+            # Preserve any symbolic axis on a zero-sized tensor across reshape.
+            sym_dims = [d for d in in_sym if not d.is_static]
+            if len(sym_dims) == 1:
+                sd = sym_dims[0]
+                t_ext = trace_extents[typing.cast("str", sd.sym)]
+                cands = [
+                    i for i, d in enumerate(out_trace_shape) if d == sd.factor * t_ext
+                ]
+                if len(cands) == 1:
+                    return tuple(
+                        sd if i == cands[0] else SymDim(None, d)
+                        for i, d in enumerate(out_trace_shape)
+                    )
+        return tuple(SymDim(None, d) for d in out_trace_shape)
+
+    sym = in_total.sym
+    assert sym is not None
+    t_ext = trace_extents[sym]
+    if t_ext <= 0:
+        raise ValueError(f"trace extent for symbol {sym!r} must be positive")
+
+    # Greedily match static trailing axes and static leading axes from in_sym
+    # against out_trace_shape, then resolve the single symbolic axis.
+    sym_axes = [i for i, d in enumerate(in_sym) if d.sym is not None]
+    assert len(sym_axes) == 1
+    in_sym_ax = sym_axes[0]
+
+    # Try exact leading/trailing static prefix/suffix alignment first.
+    out_dims: list[SymDim | None] = [None] * len(out_trace_shape)
+    lead_static = [d.factor for d in in_sym[:in_sym_ax]]
+    trail_static = [d.factor for d in in_sym[in_sym_ax + 1 :]]
+
+    lead_matched = 0
+    for a, b in zip(lead_static, out_trace_shape, strict=False):
+        if a == b:
+            out_dims[lead_matched] = SymDim(None, a)
+            lead_matched += 1
+        else:
+            break
+
+    trail_matched = 0
+    max_trail = len(out_trace_shape) - lead_matched
+    for a, b in zip(
+        reversed(trail_static), reversed(out_trace_shape[lead_matched:]), strict=False
+    ):
+        if trail_matched >= max_trail:
+            break
+        if a == b:
+            out_dims[len(out_trace_shape) - 1 - trail_matched] = SymDim(None, a)
+            trail_matched += 1
+        else:
+            break
+
+    remaining = [i for i, v in enumerate(out_dims) if v is None]
+    divisible = [i for i in remaining if out_trace_shape[i] % t_ext == 0]
+    if len(divisible) == 1:
+        chosen = divisible[0]
+        for i in remaining:
+            if i == chosen:
+                out_dims[i] = SymDim(sym, out_trace_shape[i] // t_ext)
+            else:
+                out_dims[i] = SymDim(None, out_trace_shape[i])
+        result = tuple(typing.cast("SymDim", d) for d in out_dims)
+        if _sym_product(result) == in_total:
+            return result
+
+    # Fallback: match the unique axis in out_trace_shape whose extent is a
+    # multiple of t_ext and leaves total product identical.
+    candidates = [i for i, d in enumerate(out_trace_shape) if d > 0 and d % t_ext == 0]
+    if len(candidates) == 1:
+        chosen = candidates[0]
+        result = tuple(
+            SymDim(sym, d // t_ext) if i == chosen else SymDim(None, d)
+            for i, d in enumerate(out_trace_shape)
+        )
+        if _sym_product(result) == in_total:
+            return result
+
+    # Last fallback when multiple axes are divisible by t_ext (e.g. if t_ext==1):
+    # prefer axis 0 if divisible and preserving product.
+    if out_trace_shape and out_trace_shape[0] % t_ext == 0:
+        result = tuple(
+            SymDim(sym, d // t_ext) if i == 0 else SymDim(None, d)
+            for i, d in enumerate(out_trace_shape)
+        )
+        if _sym_product(result) == in_total:
+            return result
+
+    raise ValueError(
+        f"cannot unambiguously propagate symbolic reshape {in_sym} -> {out_trace_shape} "
+        f"(trace extent {sym}={t_ext}; trace with a distinct prime extent for {sym})"
+    )
+
+
+def propagate_symbolic_shapes(
+    plan: typing.Any,
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    symbol_order: typing.Sequence[str],
+) -> tuple[list[tuple[SymDim, ...]], dict[str, int]]:
+    """Infer exact linear symbolic shapes for every step in a TensorPlan."""
+    symbol_set = set(symbol_order)
+    if len(symbol_set) != len(symbol_order):
+        raise ValueError("symbol_order must contain unique symbol names")
+
+    trace_extents: dict[str, int] = {}
+    space_to_sym: dict[str, str] = {}
+
+    # Pass 1: validate declared dynamic input axes and collect trace extents.
+    input_names = {plan.steps[idx].node.attrs["name"] for idx in plan.inputs}
+    unknown_dyn = set(dynamic_axes) - input_names
+    if unknown_dyn:
+        raise ValueError(
+            f"dynamic_axes references unknown inputs: {sorted(unknown_dyn)}"
+        )
+
+    for idx in plan.inputs:
+        node = plan.steps[idx].node
+        name = node.attrs["name"]
+        axis_map = dynamic_axes.get(name, {})
+        for ax, sym in axis_map.items():
+            if sym not in symbol_set:
+                raise ValueError(f"dynamic axis symbol {sym!r} not in symbol_order")
+            if not (0 <= ax < len(node.spec.shape)):
+                raise ValueError(f"dynamic axis {ax} out of range for input {name!r}")
+            ext = int(node.spec.shape[ax])
+            if ext <= 0:
+                raise ValueError(
+                    f"trace extent for dynamic input {name!r} axis {ax} must be positive"
+                )
+            if sym in trace_extents and trace_extents[sym] != ext:
+                raise ValueError(
+                    f"inconsistent trace extent for symbol {sym!r}: "
+                    f"{trace_extents[sym]} vs {ext} on input {name!r}"
+                )
+            trace_extents[sym] = ext
+            space_name = node.spec.indices[ax].space.name
+            if not space_name.startswith("_array_extent_"):
+                space_to_sym[space_name] = sym
+
+    missing_syms = [s for s in symbol_order if s not in trace_extents]
+    if missing_syms:
+        raise ValueError(f"unused symbols in symbol_order: {missing_syms}")
+
+    # Reverse lookup from unique trace extent -> symbol (used for scatter targets
+    # and broadcast-created axes that do not collide with any static input extent).
+    extent_to_syms: dict[int, list[str]] = {}
+    for sym, ext in trace_extents.items():
+        extent_to_syms.setdefault(ext, []).append(sym)
+    static_known_extents: set[int] = set()
+    for idx in plan.inputs:
+        node = plan.steps[idx].node
+        axis_map = dynamic_axes.get(node.attrs["name"], {})
+        for ax, d in enumerate(node.spec.shape):
+            if ax not in axis_map:
+                static_known_extents.add(int(d))
+
+    # Also inspect consumers of runtime_indexed_scatter_add to resolve target symbol
+    # whenever a scatter_add feeds directly into an add/where with a known symbolic operand.
+    consumers: dict[int, list[int]] = {i: [] for i in range(len(plan.steps))}
+    for i, step in enumerate(plan.steps):
+        for child in step.inputs:
+            consumers[child].append(i)
+
+    # Track which axes of each step were created by a broadcast (and therefore
+    # carry no literal payload along that axis and may be unified with a
+    # symbolic peer axis in elementwise consumers, e.g. ``1 - tanh(x)^2`` or
+    # ``zeros_like(x)``).
+    broadcast_created: list[set[int]] = [set() for _ in plan.steps]
+    bc_reshape_map: dict[tuple[int, int], int] = {}
+
+    def _upgrade_broadcast_axis(step_idx: int, ax: int, target: SymDim) -> bool:
+        """Promote a broadcast-created or zero-sized static axis to a matching SymDim."""
+        step_obj = plan.steps[step_idx]
+        if step_obj.node.spec.size != 0 and ax not in broadcast_created[step_idx]:
+            return False
+        cur = sym_shapes[step_idx][ax]
+        if cur == target:
+            return True
+        if not cur.is_static or target.concrete(trace_extents) != cur.factor:
+            return False
+        updated = list(sym_shapes[step_idx])
+        updated[ax] = target
+        try:
+            _sym_product(updated)
+        except ValueError:
+            return False
+        if step_obj.node.spec.size == 0:
+            sym_shapes[step_idx] = tuple(updated)
+            return True
+        # Recursively propagate to any child that also has this broadcast-created axis.
+        if step_obj.node.op in (
+            "add",
+            "multiply",
+            "divide",
+            "scaled_bilinear",
+            "cast",
+            "stop_gradient",
+            "logical_not",
+            "logical_and",
+            "logical_or",
+            "where",
+            *COMPARISONS,
+            *TRANSCENDENTALS,
+            *BINARY_TRANSCENDENTALS,
+        ):
+            for ch in step_obj.inputs:
+                if sym_shapes[ch][ax] != target and not _upgrade_broadcast_axis(
+                    ch, ax, target
+                ):
+                    return False
+        elif step_obj.node.op == "transpose":
+            src_ax = step_obj.node.attrs["axes"][ax]
+            if not _upgrade_broadcast_axis(step_obj.inputs[0], src_ax, target):
+                return False
+        elif step_obj.node.op == "slice":
+            if not _upgrade_broadcast_axis(step_obj.inputs[0], ax, target):
+                return False
+        elif step_obj.node.op == "reshape":
+            src_ax = bc_reshape_map.get((step_idx, ax))
+            if src_ax is None or not _upgrade_broadcast_axis(
+                step_obj.inputs[0], src_ax, target
+            ):
+                return False
+        elif step_obj.node.op == "broadcast":
+            if ax in step_obj.node.attrs["axes"]:
+                src_ax = list(step_obj.node.attrs["axes"]).index(ax)
+                if not _upgrade_broadcast_axis(step_obj.inputs[0], src_ax, target):
+                    return False
+        elif step_obj.node.op == "concat":
+            if ax == step_obj.node.attrs["axis"]:
+                return False
+            for ch in step_obj.inputs:
+                if sym_shapes[ch][ax] != target and not _upgrade_broadcast_axis(
+                    ch, ax, target
+                ):
+                    return False
+        elif step_obj.node.op in (
+            "gather",
+            "indexed_gather",
+            "scatter_add",
+            "segment_sum",
+        ):
+            if ax == step_obj.node.attrs["axis"]:
+                return False
+            if not _upgrade_broadcast_axis(step_obj.inputs[0], ax, target):
+                return False
+        elif step_obj.node.op == "reduce":
+            kept_axes = [
+                k
+                for k in range(len(sym_shapes[step_obj.inputs[0]]))
+                if k not in set(step_obj.node.attrs["axes"])
+            ]
+            if not _upgrade_broadcast_axis(step_obj.inputs[0], kept_axes[ax], target):
+                return False
+        elif step_obj.node.op == "einsum":
+            out_lbl = step_obj.node.attrs["output"][ax]
+            for ch, labels in zip(
+                step_obj.inputs, step_obj.node.attrs["labels"], strict=True
+            ):
+                for ch_ax, lbl in enumerate(labels):
+                    if (
+                        lbl == out_lbl
+                        and sym_shapes[ch][ch_ax] != target
+                        and not _upgrade_broadcast_axis(ch, ch_ax, target)
+                    ):
+                        return False
+        sym_shapes[step_idx] = tuple(updated)
+        return True
+
+    sym_shapes: list[tuple[SymDim, ...]] = []
+    for i, step in enumerate(plan.steps):
+        node, a, args = step.node, step.node.attrs, step.inputs
+        shape = node.spec.shape
+
+        if node.op == "input":
+            axis_map = dynamic_axes.get(a["name"], {})
+            s = tuple(
+                SymDim(axis_map[ax], 1) if ax in axis_map else SymDim(None, d)
+                for ax, d in enumerate(shape)
+            )
+        elif node.op == "constant":
+            s = tuple(SymDim(None, d) for d in shape)
+            is_unif, _ = _uniform_constant_value(node)
+            if node.spec.size == 0 or is_unif:
+                # Zero-element and uniform-scalar constants carry no per-index payload
+                # and may take any matching symbolic shape without resizing a table.
+                broadcast_created[i].update(range(len(shape)))
+        elif node.op in (
+            "add",
+            "multiply",
+            "divide",
+            "scaled_bilinear",
+            "cast",
+            "stop_gradient",
+            "logical_not",
+            "logical_and",
+            "logical_or",
+            "where",
+            *COMPARISONS,
+            *TRANSCENDENTALS,
+            *BINARY_TRANSCENDENTALS,
+        ):
+            # Unify any broadcast-created static axes with symbolic peers.
+            merged: list[SymDim] = list(sym_shapes[args[0]])
+            for ax in range(len(merged)):
+                # Find any symbolic dim on this axis across operands.
+                sym_candidates = {
+                    sym_shapes[ch][ax]
+                    for ch in args
+                    if not sym_shapes[ch][ax].is_static
+                }
+                if len(sym_candidates) > 1:
+                    raise ValueError(
+                        f"step {i} ({node.op}) conflicting symbolic dims on axis {ax}: {sym_candidates}"
+                    )
+                if len(sym_candidates) == 1:
+                    target = next(iter(sym_candidates))
+                    for ch in args:
+                        if sym_shapes[ch][ax] != target and not _upgrade_broadcast_axis(
+                            ch, ax, target
+                        ):
+                            raise ValueError(
+                                f"step {i} ({node.op}) mismatched symbolic operand shapes: "
+                                f"{sym_shapes[ch]} vs {target} on axis {ax}"
+                            )
+                    merged[ax] = target
+            s = tuple(merged)
+            # An axis remains broadcast-created only if ALL operands had it broadcast-created.
+            broadcast_created[i] = set.intersection(
+                *(broadcast_created[ch] for ch in args)
+            )
+        elif node.op == "transpose":
+            src_s = sym_shapes[args[0]]
+            s = tuple(src_s[ax] for ax in a["axes"])
+            broadcast_created[i] = {
+                out_ax
+                for out_ax, src_ax in enumerate(a["axes"])
+                if src_ax in broadcast_created[args[0]]
+            }
+        elif node.op == "broadcast":
+            src_s = sym_shapes[args[0]]
+            kept = dict(zip(a["axes"], src_s, strict=True))
+            kept_bc = {
+                out_ax
+                for src_ax, out_ax in enumerate(a["axes"])
+                if src_ax in broadcast_created[args[0]]
+            }
+            has_existing_sym = any(not d.is_static for d in kept.values())
+            dims_b: list[SymDim] = []
+            for ax, d in enumerate(shape):
+                if ax in kept:
+                    dims_b.append(kept[ax])
+                else:
+                    space_name = node.spec.indices[ax].space.name
+                    if space_name in space_to_sym:
+                        dims_b.append(SymDim(space_to_sym[space_name], 1))
+                        has_existing_sym = True
+                    elif (
+                        not has_existing_sym
+                        and d not in static_known_extents
+                        and d in extent_to_syms
+                        and len(extent_to_syms[d]) == 1
+                    ):
+                        dims_b.append(SymDim(extent_to_syms[d][0], 1))
+                        has_existing_sym = True
+                    else:
+                        dims_b.append(SymDim(None, d))
+                    broadcast_created[i].add(ax)
+            broadcast_created[i].update(kept_bc)
+            s = tuple(dims_b)
+        elif node.op == "slice":
+            src_s = sym_shapes[args[0]]
+            src_trace = plan.steps[args[0]].node.spec.shape
+            dims: list[SymDim] = []
+            for ax, (start, stop) in enumerate(a["ranges"]):
+                if start == 0 and stop == src_trace[ax]:
+                    dims.append(src_s[ax])
+                    if ax in broadcast_created[args[0]]:
+                        broadcast_created[i].add(ax)
+                else:
+                    if not src_s[ax].is_static:
+                        raise ValueError(
+                            f"step {i} (slice) slices a symbolic axis {ax} ({src_s[ax]})"
+                        )
+                    dims.append(SymDim(None, stop - start))
+            s = tuple(dims)
+        elif node.op == "reshape":
+            src_s = sym_shapes[args[0]]
+            src_trace = plan.steps[args[0]].node.spec.shape
+            s = _propagate_reshape(src_s, shape, trace_extents)
+            # Preserve broadcast-created metadata for any axis whose extent and
+            # leading/trailing element products match identically across reshape.
+            if broadcast_created[args[0]]:
+                for sax in broadcast_created[args[0]]:
+                    if not src_s[sax].is_static:
+                        continue
+                    ext = src_trace[sax]
+                    lead_p = prod(src_trace[:sax])
+                    trail_p = prod(src_trace[sax + 1 :])
+                    for dax, d in enumerate(shape):
+                        if (
+                            d == ext
+                            and prod(shape[:dax]) == lead_p
+                            and prod(shape[dax + 1 :]) == trail_p
+                        ):
+                            broadcast_created[i].add(dax)
+                            bc_reshape_map[(i, dax)] = sax
+                            break
+        elif node.op == "concat":
+            axis = a["axis"]
+            # Unify non-concat axes when one operand has a broadcast-created static axis
+            # (e.g. concat([x_dyn (N, 1, C), zeros (N, 3, C)], axis=1)).
+            merged_nc: list[SymDim] = list(sym_shapes[args[0]])
+            for ax in range(len(shape)):
+                if ax == axis:
+                    continue
+                sym_cands = {
+                    sym_shapes[ch][ax]
+                    for ch in args
+                    if not sym_shapes[ch][ax].is_static
+                }
+                if len(sym_cands) > 1:
+                    raise ValueError(
+                        f"step {i} (concat) non-concat axis {ax} conflicting symbols: {sym_cands}"
+                    )
+                if len(sym_cands) == 1:
+                    target = next(iter(sym_cands))
+                    for ch in args:
+                        if sym_shapes[ch][ax] != target and not _upgrade_broadcast_axis(
+                            ch, ax, target
+                        ):
+                            raise ValueError(
+                                f"step {i} (concat) non-concat axis {ax} mismatch: "
+                                f"{sym_shapes[ch]} vs {target}"
+                            )
+                    merged_nc[ax] = target
+                if all(
+                    plan.steps[ch].node.spec.size == 0 or ax in broadcast_created[ch]
+                    for ch in args
+                ):
+                    broadcast_created[i].add(ax)
+            concat_syms = {sym_shapes[ch][axis].sym for ch in args}
+            if len(concat_syms) != 1:
+                raise ValueError(
+                    f"step {i} (concat) mixes incompatible symbolic dimensions on concat axis {axis}"
+                )
+            only_sym = next(iter(concat_syms))
+            total_factor = sum(sym_shapes[ch][axis].factor for ch in args)
+            s = tuple(
+                SymDim(only_sym, total_factor) if ax == axis else merged_nc[ax]
+                for ax in range(len(shape))
+            )
+        elif node.op in ("gather", "indexed_gather"):
+            src_s = sym_shapes[args[0]]
+            axis = a["axis"]
+            if not src_s[axis].is_static:
+                raise ValueError(
+                    f"step {i} ({node.op}) cannot statically gather symbolic axis {axis}"
+                )
+            s = tuple(
+                SymDim(None, shape[ax]) if ax == axis else src_s[ax]
+                for ax in range(len(shape))
+            )
+            broadcast_created[i] = {
+                ax for ax in broadcast_created[args[0]] if ax != axis
+            }
+        elif node.op in ("scatter_add", "segment_sum"):
+            src_s = sym_shapes[args[0]]
+            axis = a["axis"]
+            if not src_s[axis].is_static:
+                raise ValueError(
+                    f"step {i} ({node.op}) cannot statically scatter symbolic axis {axis}"
+                )
+            s = tuple(
+                SymDim(None, shape[ax]) if ax == axis else src_s[ax]
+                for ax in range(len(shape))
+            )
+            broadcast_created[i] = {
+                ax for ax in broadcast_created[args[0]] if ax != axis
+            }
+        elif node.op == "reduce":
+            src_s = sym_shapes[args[0]]
+            red_axes = set(a["axes"])
+            s = tuple(d for ax, d in enumerate(src_s) if ax not in red_axes)
+            out_ax = 0
+            for ax in range(len(src_s)):
+                if ax not in red_axes:
+                    if ax in broadcast_created[args[0]]:
+                        broadcast_created[i].add(out_ax)
+                    out_ax += 1
+        elif node.op == "einsum":
+            # First unify any broadcast-created static axes on shared labels.
+            label_sym: dict[str, SymDim] = {}
+            for ch, labels in zip(args, a["labels"], strict=True):
+                for ax, (lbl, d) in enumerate(zip(labels, sym_shapes[ch], strict=True)):
+                    if not d.is_static:
+                        if lbl in label_sym and label_sym[lbl] != d:
+                            raise ValueError(
+                                f"step {i} (einsum) label {lbl!r} conflicting symbols: {label_sym[lbl]} vs {d}"
+                            )
+                        label_sym[lbl] = d
+            for ch, labels in zip(args, a["labels"], strict=True):
+                for ax, lbl in enumerate(labels):
+                    if (
+                        lbl in label_sym
+                        and sym_shapes[ch][ax] != label_sym[lbl]
+                        and not _upgrade_broadcast_axis(ch, ax, label_sym[lbl])
+                    ):
+                        raise ValueError(
+                            f"step {i} (einsum) label {lbl!r} mismatch: {sym_shapes[ch][ax]} vs {label_sym[lbl]}"
+                        )
+            label_dims: dict[str, SymDim] = {}
+            for ch, labels in zip(args, a["labels"], strict=True):
+                for lbl, d in zip(labels, sym_shapes[ch], strict=True):
+                    if lbl in label_dims and label_dims[lbl] != d:
+                        raise ValueError(
+                            f"step {i} (einsum) label {lbl!r} mismatch: {label_dims[lbl]} vs {d}"
+                        )
+                    label_dims[lbl] = d
+            s = tuple(label_dims[lbl] for lbl in a["output"])
+            for out_ax, out_lbl in enumerate(a["output"]):
+                if not s[out_ax].is_static:
+                    continue
+                carriers = [
+                    (ch, ch_ax)
+                    for ch, labels in zip(args, a["labels"], strict=True)
+                    for ch_ax, lbl in enumerate(labels)
+                    if lbl == out_lbl
+                ]
+                if carriers and all(
+                    plan.steps[ch].node.spec.size == 0 or ch_ax in broadcast_created[ch]
+                    for ch, ch_ax in carriers
+                ):
+                    broadcast_created[i].add(out_ax)
+        elif node.op == "runtime_indexed_select":
+            src_s = sym_shapes[args[0]]
+            map_s = sym_shapes[args[1]]
+            for extra_map in args[2:]:
+                if sym_shapes[extra_map] != map_s:
+                    raise ValueError(
+                        f"step {i} (runtime_indexed_select) maps have mismatched shapes"
+                    )
+            selected = set(a["axes"])
+            s = (map_s[0],) + tuple(
+                d for ax, d in enumerate(src_s) if ax not in selected
+            )
+        elif node.op == "runtime_indexed_max":
+            # Target shape matches the init tensor args[0], upgrading any broadcast-created
+            # selected target axis if its trace extent matches a declared symbol.
+            init_s = list(sym_shapes[args[0]])
+            selected_set = set(a["axes"])
+            for ax in selected_set:
+                if init_s[ax].is_static:
+                    space_name = node.spec.indices[ax].space.name
+                    cand_sym: str | None = None
+                    if space_name in space_to_sym:
+                        cand_sym = space_to_sym[space_name]
+                    elif (
+                        shape[ax] in extent_to_syms
+                        and len(extent_to_syms[shape[ax]]) == 1
+                    ):
+                        cand_sym = extent_to_syms[shape[ax]][0]
+                    if cand_sym is not None and _upgrade_broadcast_axis(
+                        args[0], ax, SymDim(cand_sym, 1)
+                    ):
+                        init_s[ax] = SymDim(cand_sym, 1)
+            s = tuple(init_s)
+        elif node.op == "runtime_indexed_scatter_add":
+            src_s = sym_shapes[args[0]]
+            selected_axes = tuple(a["axes"])
+            selected_set = set(selected_axes)
+            dims_out: list[SymDim] = []
+            src_ax = 1
+            for ax, d in enumerate(shape):
+                if ax in selected_set:
+                    space_name = node.spec.indices[ax].space.name
+                    if space_name in space_to_sym:
+                        dims_out.append(SymDim(space_to_sym[space_name], 1))
+                    elif d in extent_to_syms and len(extent_to_syms[d]) == 1:
+                        dims_out.append(SymDim(extent_to_syms[d][0], 1))
+                    else:
+                        dims_out.append(SymDim(None, d))
+                else:
+                    dims_out.append(src_s[src_ax])
+                    src_ax += 1
+            s = tuple(dims_out)
+        elif node.op == "runtime_cartesian_select":
+            src_s = sym_shapes[args[0]]
+            axis_to_map = dict(zip(a["axes"], args[1:], strict=True))
+            s = tuple(
+                sym_shapes[axis_to_map[ax]][0] if ax in axis_to_map else src_s[ax]
+                for ax in range(len(shape))
+            )
+        elif node.op == "runtime_cartesian_scatter_add":
+            src_s = sym_shapes[args[0]]
+            selected_set = set(a["axes"])
+            dims_out = []
+            for ax, d in enumerate(shape):
+                if ax in selected_set:
+                    space_name = node.spec.indices[ax].space.name
+                    if space_name in space_to_sym:
+                        dims_out.append(SymDim(space_to_sym[space_name], 1))
+                    elif d in extent_to_syms and len(extent_to_syms[d]) == 1:
+                        dims_out.append(SymDim(extent_to_syms[d][0], 1))
+                    else:
+                        dims_out.append(SymDim(None, d))
+                else:
+                    dims_out.append(src_s[ax])
+            s = tuple(dims_out)
+        else:
+            raise ValueError(
+                f"unsupported primitive in symbolic shape propagation: {node.op}"
+            )
+
+        # Validate linearity and exact trace-shape agreement.
+        _sym_product(s)
+        concrete = tuple(d.concrete(trace_extents) for d in s)
+        if concrete != shape:
+            raise ValueError(
+                f"step {i} ({node.op}) symbolic shape {s} evaluates to {concrete}, "
+                f"expected trace shape {shape}"
+            )
+        sym_shapes.append(s)
+
+    return sym_shapes, trace_extents
+
+
+def _uniform_constant_value(node: typing.Any) -> tuple[bool, typing.Any]:
+    """Return ``(True, scalar_val)`` when a constant node has all identical entries."""
+    if node.op != "constant":
+        return False, None
+    vals = node.attrs["values"]
+    if not vals:
+        return False, None
+    first = vals[0]
+    if all(v == first for v in vals):
+        return True, first
+    return False, None
+
+
+def _constant_scalar_literal(dtype: str, raw_val: typing.Any) -> str:
+    if dtype == "bool":
+        return (
+            "static_cast<unsigned char>(1)"
+            if raw_val
+            else "static_cast<unsigned char>(0)"
+        )
+    if dtype == "int64":
+        return f"{int(raw_val)}LL"
+    return _literal(dtype, raw_val)
+
+
+def _pack_static_arena(
+    plan: typing.Any,
+    is_dynamic_step: list[bool],
+    uniform_constants: typing.Mapping[int, typing.Any],
+) -> tuple[dict[int, int], dict[int, int], int]:
+    """Assign 16-byte-aligned static-arena offsets for all static steps and index tables."""
+    # Static steps (inputs, constants, and static-shape intermediates) + index tables.
+    # Static inputs/constants/outputs stay live for the full plan; static intermediates
+    # reuse free intervals cleanly.
+    live: list[tuple[int, int, int]] = []  # (begin, end, last_use)
+    step_offsets: dict[int, int] = {}
+    table_offsets: dict[int, int] = {}
+    peak = 0
+
+    def alloc(nbytes: int, first_step: int, last_step: int) -> int:
+        nonlocal peak, live
+        if nbytes == 0:
+            return 0
+        aligned = (nbytes + 15) & ~15
+        live = [iv for iv in live if iv[2] >= first_step]
+        live.sort(key=lambda iv: iv[0])
+        cursor = 0
+        for b, e, _ in live:
+            if b >= cursor and (b - cursor) >= aligned:
+                break
+            cursor = max(cursor, e)
+        end = cursor + aligned
+        peak = max(peak, end)
+        live.append((cursor, end, last_step))
+        return cursor
+
+    # Pin index tables for the entire plan lifetime.
+    full_life = len(plan.steps)
+    for i, step in enumerate(plan.steps):
+        table_vals = _index_table_values(step.node)
+        if table_vals:
+            table_offsets[i] = alloc(len(table_vals) * 8, 0, full_life)
+
+    for i, step in enumerate(plan.steps):
+        if step.virtual or is_dynamic_step[i] or i in uniform_constants:
+            continue
+        node = step.node
+        nbytes = int(node.spec.size * node.spec.itemsize)
+        first = 0 if node.op in ("input", "constant") else i
+        last = full_life if node.op in ("input", "constant") else int(step.last_use)
+        step_offsets[i] = alloc(nbytes, first, last)
+
+    return step_offsets, table_offsets, peak
+
+
+def _sym_reduce_source_index(
+    node: typing.Any,
+    src_sym: tuple[SymDim, ...],
+    dst_sym: tuple[SymDim, ...],
+    sym_ids: typing.Mapping[str, int],
+) -> tuple[str, SymDim]:
+    """Emit dynamic source linear index expression and reduction SymDim for reduce."""
+    reduced_axes = tuple(node.attrs["axes"])
+    reduced_set = set(reduced_axes)
+    red_shape = tuple(src_sym[ax] for ax in reduced_axes)
+    red_size = _sym_product(red_shape)
+
+    dst_coords = [
+        _sym_coordinate("z", dst_sym, ax, sym_ids) for ax in range(len(dst_sym))
+    ]
+    red_coords = [
+        _sym_coordinate("r", red_shape, ax, sym_ids) for ax in range(len(red_shape))
+    ]
+    src_coords: list[str] = []
+    d_pos = 0
+    r_pos = 0
+    for ax in range(len(src_sym)):
+        if ax in reduced_set:
+            src_coords.append(red_coords[r_pos])
+            r_pos += 1
+        else:
+            src_coords.append(dst_coords[d_pos])
+            d_pos += 1
+    return _sym_flat(src_coords, src_sym, sym_ids), red_size
+
+
+def _sym_einsum_reduction_term(
+    plan: typing.Any,
+    i: int,
+    sym_shapes: list[tuple[SymDim, ...]],
+    sym_ids: typing.Mapping[str, int],
+) -> tuple[str, SymDim]:
+    """Emit dynamic host-C++17 einsum reduction product and symbolic reduction extent."""
+    step = plan.steps[i]
+    node = step.node
+    domains: dict[str, SymDim] = {}
+    for ch, labels in zip(step.inputs, node.attrs["labels"], strict=True):
+        domains.update(zip(labels, sym_shapes[ch], strict=True))
+    reduced = tuple(lbl for lbl in sorted(domains) if lbl not in node.attrs["output"])
+    red_shape = tuple(domains[lbl] for lbl in reduced)
+    out_sym = sym_shapes[i]
+    out_coords = [
+        _sym_coordinate("z", out_sym, ax, sym_ids) for ax in range(len(out_sym))
+    ]
+    mapping = dict(zip(node.attrs["output"], out_coords, strict=True))
+    mapping.update(
+        (lbl, _sym_coordinate("r", red_shape, ax, sym_ids))
+        for ax, lbl in enumerate(reduced)
+    )
+    values = [
+        f"read_{ch}(ctx, {_sym_flat([mapping[lbl] for lbl in labels], sym_shapes[ch], sym_ids)}, error)"
+        for ch, labels in zip(step.inputs, node.attrs["labels"], strict=True)
+    ]
+    term = values[0]
+    for val in values[1:]:
+        term = f"({term} * {val})"
+    return term, _sym_product(red_shape)
+
+
+def _dyn_read(i: int, index: str) -> str:
+    return f"read_{i}(ctx, {index}, error)"
+
+
+def _dyn_eval_body(
+    plan: typing.Any,
+    i: int,
+    sym_shapes: list[tuple[SymDim, ...]],
+    sym_ids: typing.Mapping[str, int],
+    table_offsets: typing.Mapping[int, int],
+) -> str:
+    step = plan.steps[i]
+    node, a, args = step.node, step.node.attrs, step.inputs
+    dtype = node.spec.dtype
+    ty = _ctype(dtype)
+    if node.spec.size == 0:
+        return f"return {_zero(dtype)};"
+    shape = sym_shapes[i]
+    c = [_sym_coordinate("z", shape, ax, sym_ids) for ax in range(len(shape))]
+
+    if node.op == "concat":
+        axis = a["axis"]
+        inner = _sym_product(shape[axis + 1 :])
+        if not all(sym_shapes[ch][axis].is_static for ch in args):
+            # Dynamic concat along symbolic axis: branch via runtime prefix sums.
+            inner_expr = inner.cpp_expr(sym_ids)
+            row_width = _sym_product(shape[axis:]).cpp_expr(sym_ids)
+            lines = [
+                f"const std::int64_t row = z / ({row_width});",
+                f"const std::int64_t col = z % ({row_width});",
+                "std::int64_t off = 0LL;",
+            ]
+            for ch in args:
+                w_expr = _sym_product((sym_shapes[ch][axis], inner)).cpp_expr(sym_ids)
+                lines.append(
+                    f"{{ const std::int64_t w = {w_expr}; "
+                    f"if (col < off + w) return {_dyn_read(ch, 'row * w + (col - off)')}; "
+                    f"off += w; }}"
+                )
+            lines.append(f"return {_zero(dtype)};")
+            return "\n".join(lines)
+
+        # Static concat axis (even when outer/inner axes are symbolic).
+        inner_expr = inner.cpp_expr(sym_ids)
+        row_width = _sym_product(shape[axis:]).cpp_expr(sym_ids)
+        spans: list[tuple[int, int, int]] = []
+        offset = 0
+        for ch in args:
+            w_ax = sym_shapes[ch][axis].factor
+            if w_ax:
+                spans.append((offset, w_ax, ch))
+            offset += w_ax
+        if not spans:
+            return f"return {_zero(dtype)};"
+
+        def emit_tree(begin: int, end: int) -> str:
+            if end - begin == 1:
+                start, w_ax, ch = spans[begin]
+                idx = (
+                    f"(row * ({w_ax}LL * ({inner_expr})) "
+                    f"+ (ax_coord - {start}LL) * ({inner_expr}) + inner_coord)"
+                )
+                return f"return {_dyn_read(ch, idx)};"
+            mid = (begin + end) // 2
+            return (
+                f"if (ax_coord < {spans[mid][0]}LL) {{\n"
+                f"{emit_tree(begin, mid)}\n}}"
+                f" else {{\n{emit_tree(mid, end)}\n}}"
+            )
+
+        return (
+            f"const std::int64_t row = z / ({row_width});\n"
+            f"const std::int64_t rem = z % ({row_width});\n"
+            f"const std::int64_t ax_coord = rem / ({inner_expr});\n"
+            f"const std::int64_t inner_coord = rem % ({inner_expr});\n"
+            f"{emit_tree(0, len(spans))}"
+        )
+
+    if node.op in COMPARISONS:
+        op_ty = _ctype(plan.steps[args[0]].node.spec.dtype)
+        op_sym = {
+            "equal": "==",
+            "not_equal": "!=",
+            "greater": ">",
+            "greater_equal": ">=",
+            "less": "<",
+            "less_equal": "<=",
+        }[node.op]
+        return (
+            f"const {op_ty} lhs = {_dyn_read(args[0], 'z')};\n"
+            f"const {op_ty} rhs = {_dyn_read(args[1], 'z')};\n"
+            f"return static_cast<unsigned char>(lhs {op_sym} rhs);"
+        )
+    if node.op == "logical_not":
+        return f"return static_cast<unsigned char>(!({_dyn_read(args[0], 'z')} != 0));"
+    if node.op in ("logical_and", "logical_or"):
+        op_sym = "&&" if node.op == "logical_and" else "||"
+        return (
+            f"const unsigned char lhs = {_dyn_read(args[0], 'z')};\n"
+            f"const unsigned char rhs = {_dyn_read(args[1], 'z')};\n"
+            f"return static_cast<unsigned char>((lhs != 0) {op_sym} (rhs != 0));"
+        )
+    if node.op == "where":
+        return (
+            f"const unsigned char cond = {_dyn_read(args[0], 'z')};\n"
+            f"const {ty} left = {_dyn_read(args[1], 'z')};\n"
+            f"const {ty} right = {_dyn_read(args[2], 'z')};\n"
+            "return cond ? left : right;"
+        )
+    if node.op == "stop_gradient":
+        return f"return {_dyn_read(args[0], 'z')};"
+    if node.op in (
+        "reshape",
+        "transpose",
+        "slice",
+        "broadcast",
+        "gather",
+        "indexed_gather",
+    ):
+        child = args[0]
+        src_sym = sym_shapes[child]
+        if node.op == "reshape":
+            index = "z"
+        elif node.op == "transpose":
+            src = [c[a["axes"].index(ax)] for ax in range(len(src_sym))]
+            index = _sym_flat(src, src_sym, sym_ids)
+        elif node.op == "slice":
+            index = _sym_flat(
+                [
+                    f"(({coord}) + {int(start)}LL)"
+                    for coord, (start, _) in zip(c, a["ranges"], strict=True)
+                ],
+                src_sym,
+                sym_ids,
+            )
+        elif node.op == "broadcast":
+            index = _sym_flat([c[ax] for ax in a["axes"]], src_sym, sym_ids)
+        else:
+            table = table_offsets[i]
+            c[a["axis"]] = (
+                f"load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>({c[a['axis']]}))"
+            )
+            index = _sym_flat(c, src_sym, sym_ids)
+        return f"return {_dyn_read(child, index)};"
+    if node.op == "cast":
+        return f"return check_finite(static_cast<{ty}>({_dyn_read(args[0], 'z')}), error, {i});"
+    if node.op == "add":
+        lines = [f"{ty} value = {_zero(dtype)};"]
+        for ch, factor in zip(args, a["coefficients"], strict=True):
+            lines.append(
+                f"value = value + ({_literal(dtype, factor)} * {_dyn_read(ch, 'z')});"
+            )
+        lines.append(f"return check_finite(value, error, {i});")
+        return "\n".join(lines)
+    if node.op == "multiply":
+        return f"return check_finite({_dyn_read(args[0], 'z')} * {_dyn_read(args[1], 'z')}, error, {i});"
+    if node.op == "divide":
+        return f"return safe_quotient({_dyn_read(args[0], 'z')}, {_dyn_read(args[1], 'z')}, error, {i});"
+    if node.op == "scaled_bilinear":
+        ops = ", ".join(_dyn_read(ch, "z") for ch in args)
+        return f"return scaled_bilinear({ops}, error, {i});"
+    if node.op in TRANSCENDENTALS:
+        lines = [f"const {ty} x = {_dyn_read(args[0], 'z')};"]
+        if node.op in ("log", "power", "sqrt"):
+            pred = (
+                f"x >= static_cast<{ty}>(0)"
+                if node.op == "sqrt"
+                else f"x > static_cast<{ty}>(0)"
+            )
+            lines.append(
+                f"if (!({pred})) {{ if (*error == 0) *error = -{len(plan.steps) + i + 1}; return {_zero(dtype)}; }}"
+            )
+        fn = "std::pow" if node.op == "power" else f"std::{node.op}"
+        call_args = (
+            f"x, {_literal(dtype, a['exponent'])}" if node.op == "power" else "x"
+        )
+        lines.append(
+            f"return check_finite(static_cast<{ty}>({fn}({call_args})), error, {i});"
+        )
+        return "\n".join(lines)
+    if node.op in BINARY_TRANSCENDENTALS:
+        return (
+            f"const {ty} y = {_dyn_read(args[0], 'z')};\n"
+            f"const {ty} x = {_dyn_read(args[1], 'z')};\n"
+            f"return check_finite(static_cast<{ty}>(std::{node.op}(y, x)), error, {i});"
+        )
+    if node.op == "einsum":
+        term, red_dim = _sym_einsum_reduction_term(plan, i, sym_shapes, sym_ids)
+        acc_dtype = _accumulation_dtype(plan, i)
+        acc_ty = _ctype(acc_dtype)
+        contrib = _cast_expr(term, dtype, acc_dtype)
+        coeff = _literal(dtype, a["coefficient"])
+        narrowed = _cast_expr(f"check_finite(value, error, {i})", acc_dtype, dtype)
+        return (
+            f"{acc_ty} value = {_zero(acc_dtype)};\n"
+            f"const std::int64_t r_end = {red_dim.cpp_expr(sym_ids)};\n"
+            "for (std::int64_t r = 0; r < r_end; ++r)\n"
+            f"    value = value + ({contrib});\n"
+            f"return check_finite({narrowed} * {coeff}, error, {i});"
+        )
+    if node.op == "runtime_indexed_select":
+        child, maps = args[0], args[1:]
+        src_sym = sym_shapes[child]
+        domain = c[0]
+        selected: dict[int, str] = {}
+        lines = []
+        err_code = -(2 * len(plan.steps) + i + 1)
+        for ordinal, (ax, mapping) in enumerate(zip(a["axes"], maps, strict=True)):
+            raw_var = f"raw_{ordinal}"
+            ext_expr = src_sym[ax].cpp_expr(sym_ids)
+            lines.append(
+                f"const std::int64_t {raw_var} = {_dyn_read(mapping, domain)};"
+            )
+            lines.append(
+                f"if ({raw_var} < 0LL || {raw_var} >= ({ext_expr})) "
+                f"{{ if (*error == 0) *error = {err_code}; return {_zero(dtype)}; }}"
+            )
+            selected[ax] = raw_var
+        coords: list[str] = []
+        out_ax = 1
+        for ax in range(len(src_sym)):
+            if ax in selected:
+                coords.append(selected[ax])
+            else:
+                coords.append(c[out_ax])
+                out_ax += 1
+        lines.append(f"return {_dyn_read(child, _sym_flat(coords, src_sym, sym_ids))};")
+        return "\n".join(lines)
+    if node.op in ("runtime_cartesian_select", "runtime_cartesian_scatter_add"):
+        child, maps = args[0], args[1:]
+        src_sym = sym_shapes[child]
+        select = node.op == "runtime_cartesian_select"
+        coords = list(c)
+        lines = [] if select else [f"{ty} value = {_zero(dtype)};"]
+        err_code = -(2 * len(plan.steps) + i + 1)
+        for ordinal, (ax, mapping) in enumerate(zip(a["axes"], maps, strict=True)):
+            pos = c[ax] if select else f"rl_{ordinal}"
+            if not select:
+                lines.append(
+                    f"for (std::int64_t {pos} = 0; {pos} < ({src_sym[ax].cpp_expr(sym_ids)}); ++{pos}) {{"
+                )
+            raw_var = f"raw_{ordinal}"
+            ext_expr = (src_sym[ax] if select else shape[ax]).cpp_expr(sym_ids)
+            lines.append(f"const std::int64_t {raw_var} = {_dyn_read(mapping, pos)};")
+            lines.append(
+                f"if ({raw_var} < 0LL || {raw_var} >= ({ext_expr})) "
+                f"{{ if (*error == 0) *error = {err_code}; return {_zero(dtype)}; }}"
+            )
+            coords[ax] = raw_var if select else pos
+            if not select:
+                lines.append(f"if ({raw_var} == ({c[ax]})) {{")
+        contrib = _dyn_read(child, _sym_flat(coords, src_sym, sym_ids))
+        if select:
+            lines.append(f"return {contrib};")
+        else:
+            lines.append(f"value = value + {contrib};")
+            lines.extend("}}" for _ in maps)
+            lines.append(f"return check_finite(value, error, {i});")
+        return "\n".join(lines)
+    if node.op == "scatter_add":
+        child = args[0]
+        src_sym = sym_shapes[child]
+        axis = a["axis"]
+        if src_sym[axis].is_static and src_sym[axis].factor == 0:
+            return f"return {_zero(dtype)};"
+        positions = a["positions"]
+        target = c[axis]
+        if positions and positions == tuple(
+            range(positions[0], positions[0] + len(positions))
+        ):
+            start, stop = positions[0], positions[0] + len(positions)
+            src = list(c)
+            src[axis] = f"(t - {start}LL)"
+            return (
+                f"const std::int64_t t = {target};\n"
+                f"if (t >= {start}LL && t < {stop}LL) {{\n"
+                f"    return check_finite({_dyn_read(child, _sym_flat(src, src_sym, sym_ids))}, error, {i});\n"
+                "}\n"
+                f"return {_zero(dtype)};"
+            )
+        table = table_offsets[i]
+        target_extent = node.spec.shape[axis]
+        src = list(c)
+        src[axis] = "r"
+        return (
+            f"{ty} value = {_zero(dtype)};\n"
+            f"const std::int64_t t64 = {target};\n"
+            f"const std::int64_t begin = load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>(t64));\n"
+            f"const std::int64_t end = load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>(t64 + 1LL));\n"
+            "for (std::int64_t q = begin; q < end; ++q) {\n"
+            f"    const std::int64_t r = load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>({int(target_extent) + 1}LL + q));\n"
+            f"    value = value + {_dyn_read(child, _sym_flat(src, src_sym, sym_ids))};\n"
+            "}\n"
+            f"return check_finite(value, error, {i});"
+        )
+    if node.op == "segment_sum":
+        child = args[0]
+        src_sym = sym_shapes[child]
+        table = table_offsets[i]
+        axis = a["axis"]
+        seg = c[axis]
+        src = list(c)
+        src[axis] = "r"
+        return (
+            f"{ty} value = {_zero(dtype)};\n"
+            f"const std::int64_t s64 = {seg};\n"
+            f"const std::int64_t begin = load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>(s64));\n"
+            f"const std::int64_t end = load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>(s64 + 1LL));\n"
+            "for (std::int64_t r = begin; r < end; ++r)\n"
+            f"    value = value + {_dyn_read(child, _sym_flat(src, src_sym, sym_ids))};\n"
+            f"return check_finite(value, error, {i});"
+        )
+    if node.op == "reduce":
+        child = args[0]
+        src_index, red_dim = _sym_reduce_source_index(
+            node, sym_shapes[child], shape, sym_ids
+        )
+        acc_dtype = _accumulation_dtype(plan, i)
+        acc_ty = _ctype(acc_dtype)
+        contrib = _cast_expr(_dyn_read(child, src_index), dtype, acc_dtype)
+        result_expr = _cast_expr("value", acc_dtype, dtype)
+        return (
+            f"{acc_ty} value = {_zero(acc_dtype)};\n"
+            f"const std::int64_t r_end = {red_dim.cpp_expr(sym_ids)};\n"
+            "for (std::int64_t r = 0; r < r_end; ++r)\n"
+            f"    value = value + ({contrib});\n"
+            f"return check_finite({result_expr}, error, {i});"
+        )
+    raise ValueError(f"unsupported dynamic CPU/WASM resident primitive: {node.op}")
+
+
+def _gemm_sym_dims(
+    plan: typing.Any,
+    i: int,
+    sym_shapes: list[tuple[SymDim, ...]],
+) -> tuple[SymDim, SymDim, SymDim, SymDim]:
+    """Compute symbolic (batch, m, n, k) for a direct GEMM einsum step."""
+    step = plan.steps[i]
+    node = step.node
+    g = gemm_contract(node)
+    if g is None:
+        raise ValueError("direct GEMM step missing GemmContract")
+    domains: dict[str, SymDim] = {}
+    for ch, labels in zip(step.inputs, node.attrs["labels"], strict=True):
+        domains.update(zip(labels, sym_shapes[ch], strict=True))
+    left_labels, right_labels = node.attrs["labels"]
+    out_labels = node.attrs["output"]
+    left_set = set(left_labels)
+    right_set = set(right_labels)
+    out_set = set(out_labels)
+    batch_lbls = [lbl for lbl in out_labels if lbl in left_set and lbl in right_set]
+    m_lbls = [lbl for lbl in out_labels if lbl in left_set and lbl not in right_set]
+    n_lbls = [lbl for lbl in out_labels if lbl in right_set and lbl not in left_set]
+    k_lbls = [lbl for lbl in left_labels if lbl in right_set and lbl not in out_set]
+    b_dim = _sym_product([domains[lbl] for lbl in batch_lbls])
+    m_dim = _sym_product([domains[lbl] for lbl in m_lbls])
+    n_dim = _sym_product([domains[lbl] for lbl in n_lbls])
+    k_dim = _sym_product([domains[lbl] for lbl in k_lbls])
+    return b_dim, m_dim, n_dim, k_dim
+
+
+def emit_cpu_resident_dynamic_source(
+    plan: typing.Any,
+    *,
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    symbol_order: typing.Sequence[str],
+    static_input_names: typing.Iterable[str] = (),
+    weight_storage_dtype: str = "float32",
+    prefix: str = "gqc_",
+    extra_cpp: str = "",
+) -> tuple[str, dict[str, typing.Any]]:
+    """Emit portable C++17 / WASM dynamic-extent resident source and layout metadata."""
+    if not _PREFIX_RE.match(prefix):
+        raise ValueError("CPU resident symbol prefix must be empty or a C identifier")
+    if weight_storage_dtype not in ("float32", "float16"):
+        raise ValueError("weight_storage_dtype must be 'float32' or 'float16'")
+    for step in plan.steps:
+        if (
+            not step.virtual
+            and step.layout is not None
+            and not step.layout.is_c_contiguous
+        ):
+            raise ValueError(
+                "dynamic CPU resident emitter requires C-contiguous layouts; plan with layouts=False"
+            )
+    for _, idx in plan.outputs:
+        step = plan.steps[idx]
+        if step.virtual or step.last_use != len(plan.steps):
+            raise ValueError(
+                "resident outputs must be materialized and pinned for the full plan lifetime"
+            )
+    for idx in plan.inputs:
+        step = plan.steps[idx]
+        if step.virtual or step.last_use != len(plan.steps):
+            raise ValueError(
+                "resident inputs must be pinned for the full plan lifetime"
+            )
+
+    static_names = frozenset(static_input_names)
+    known_inputs = {plan.steps[idx].node.attrs["name"] for idx in plan.inputs}
+    unknown = static_names - known_inputs
+    if unknown:
+        raise ValueError(f"unknown static input names: {sorted(unknown)}")
+
+    sym_order = tuple(symbol_order)
+    sym_ids = {s: idx for idx, s in enumerate(sym_order)}
+    sym_shapes, trace_extents = propagate_symbolic_shapes(plan, dynamic_axes, sym_order)
+
+    # Detect uniform constants (all elements identical) so they emit as inline
+    # scalar literals instead of occupying arena/blob bytes or blocking dynamic shapes.
+    uniform_constants: dict[int, typing.Any] = {}
+    for i, step in enumerate(plan.steps):
+        if step.node.op == "constant":
+            is_unif, val = _uniform_constant_value(step.node)
+            if is_unif:
+                uniform_constants[i] = val
+
+    # Classify each step as static vs dynamic (depends on a runtime symbol).
+    is_dynamic_step: list[bool] = [
+        (not _sym_product(s).is_static) and (i not in uniform_constants)
+        for i, s in enumerate(sym_shapes)
+    ]
+    for idx in plan.inputs:
+        name = plan.steps[idx].node.attrs["name"]
+        if name in static_names and is_dynamic_step[idx]:
+            raise ValueError(f"static weight input {name!r} cannot have dynamic axes")
+
+    static_offsets, table_offsets, static_arena_bytes = _pack_static_arena(
+        plan, is_dynamic_step, uniform_constants
+    )
+
+    # Assign dynamic slot IDs and compile-time DynSlotSpec descriptors.
+    dyn_slot_id: dict[int, int] = {}
+    dyn_slot_specs: list[tuple[int, int, int, int]] = []
+    full_life = len(plan.steps)
+    for i, step in enumerate(plan.steps):
+        if step.virtual or not is_dynamic_step[i] or i in uniform_constants:
+            continue
+        total = _sym_product(sym_shapes[i])
+        assert total.sym is not None
+        sid = sym_ids[total.sym]
+        bytes_per_unit = int(total.factor * step.node.spec.itemsize)
+        first = 0 if step.node.op == "input" else i
+        last = full_life if step.node.op == "input" else int(step.last_use)
+        dyn_slot_id[i] = len(dyn_slot_specs)
+        dyn_slot_specs.append((sid, bytes_per_unit, first, last))
+
+    def step_arena_and_offset(idx: int) -> tuple[str, str]:
+        if idx in dyn_slot_id:
+            return "ctx->dynamic_arena", f"ctx->dyn_offsets[{dyn_slot_id[idx]}]"
+        return "ctx->static_arena", f"{static_offsets[idx]}ULL"
+
+    # Collect static records (constants + index tables) using static_arena offsets.
+    static_records: list[tuple[int, bytes]] = []
+    # Reuse _collect_static_records logic mapped onto static_offsets / table_offsets.
+    orig_records = _collect_static_records(plan)
+    # Build lookup from step -> static record raw bytes directly so offsets match static_offsets.
+    import struct
+    from fractions import Fraction
+
+    static_entries: list[dict[str, int]] = []
+    blob_cursor = 0
+    for step_idx, step in enumerate(plan.steps):
+        node = step.node
+        if (
+            node.op == "constant"
+            and node.spec.size
+            and step_idx not in uniform_constants
+        ):
+            dt = node.spec.dtype
+            vals = node.attrs["values"]
+            if dt == "bool":
+                raw = bytes(1 if v else 0 for v in vals)
+            elif dt == "int64":
+                raw = struct.pack(f"<{len(vals)}q", *(int(v) for v in vals))
+            elif dt == "float32":
+                raw = struct.pack(
+                    f"<{len(vals)}f", *(float(Fraction(*pair)) for pair in vals)
+                )
+            else:
+                raw = struct.pack(
+                    f"<{len(vals)}d", *(float(Fraction(*pair)) for pair in vals)
+                )
+            static_records.append((static_offsets[step_idx], raw))
+            static_entries.append(
+                {
+                    "arena_offset": static_offsets[step_idx],
+                    "blob_offset": blob_cursor,
+                    "nbytes": len(raw),
+                }
+            )
+            blob_cursor += len(raw)
+        table_vals = _index_table_values(node)
+        if table_vals:
+            raw = struct.pack(f"<{len(table_vals)}q", *(int(v) for v in table_vals))
+            static_records.append((table_offsets[step_idx], raw))
+            static_entries.append(
+                {
+                    "arena_offset": table_offsets[step_idx],
+                    "blob_offset": blob_cursor,
+                    "nbytes": len(raw),
+                }
+            )
+            blob_cursor += len(raw)
+    del orig_records
+
+    # Build weight entries, public slot table (dynamic inputs + outputs), and validation calls.
+    weight_entries: list[dict[str, typing.Any]] = []
+    dynamic_inputs: dict[str, dict[str, typing.Any]] = {}
+    outputs_meta: dict[str, dict[str, typing.Any]] = {}
+    # Slot table exposed via <prefix>model_slot_ptr(ctx, slot_id) / model_slot_bytes(ctx, slot_id)
+    # Each entry: (is_dyn, offset_or_dyn_id, static_nbytes)
+    public_slots: list[tuple[bool, int, int]] = []
+    validation_calls: list[str] = []
+
+    def _sym_shape_json(s: tuple[SymDim, ...]) -> list[typing.Any]:
+        return [
+            d.factor
+            if d.sym is None
+            else (d.sym if d.factor == 1 else f"{d.factor}*{d.sym}")
+            for d in s
+        ]
+
+    for step_idx in plan.inputs:
+        step = plan.steps[step_idx]
+        node = step.node
+        name = node.attrs["name"]
+        dtype = node.spec.dtype
+        if name in static_names:
+            nbytes = int(node.spec.size * node.spec.itemsize)
+            use_fp16 = weight_storage_dtype == "float16" and dtype == "float32"
+            blob_nbytes = int(node.spec.size * 2) if use_fp16 else nbytes
+            weight_entries.append(
+                {
+                    "name": name,
+                    "arena_offset": static_offsets[step_idx],
+                    "blob_offset": blob_cursor,
+                    "nbytes": nbytes,
+                    "blob_nbytes": blob_nbytes,
+                    "dtype": dtype,
+                    "storage_dtype": "float16" if use_fp16 else dtype,
+                    "shape": list(node.spec.shape),
+                }
+            )
+            blob_cursor += blob_nbytes
+        else:
+            pub_id = len(public_slots)
+            is_dyn = step_idx in dyn_slot_id
+            if is_dyn:
+                public_slots.append((True, dyn_slot_id[step_idx], 0))
+            else:
+                public_slots.append(
+                    (
+                        False,
+                        static_offsets[step_idx],
+                        int(node.spec.size * node.spec.itemsize),
+                    )
+                )
+            total_dim = _sym_product(sym_shapes[step_idx])
+            dynamic_inputs[name] = {
+                "slot": pub_id,
+                "dynamic": is_dyn,
+                "dtype": dtype,
+                "sym_shape": _sym_shape_json(sym_shapes[step_idx]),
+                "bytes_per_unit": int(total_dim.factor * node.spec.itemsize),
+                "symbol": total_dim.sym,
+            }
+            arena_expr, off_expr = step_arena_and_offset(step_idx)
+            count_expr = f"static_cast<std::size_t>({total_dim.cpp_expr(sym_ids)})"
+            if dtype in ("float32", "float64"):
+                validation_calls.append(
+                    f"validate_real_span<{_ctype(dtype)}>({arena_expr}, {off_expr}, {count_expr}, &err, {step_idx});"
+                )
+            elif dtype == "bool":
+                validation_calls.append(
+                    f"validate_bool_span({arena_expr}, {off_expr}, {count_expr}, &err, {step_idx});"
+                )
+
+    for name, step_idx in plan.outputs:
+        step = plan.steps[step_idx]
+        node = step.node
+        pub_id = len(public_slots)
+        is_dyn = step_idx in dyn_slot_id
+        if is_dyn:
+            public_slots.append((True, dyn_slot_id[step_idx], 0))
+        else:
+            public_slots.append(
+                (
+                    False,
+                    static_offsets[step_idx],
+                    int(node.spec.size * node.spec.itemsize),
+                )
+            )
+        total_dim = _sym_product(sym_shapes[step_idx])
+        outputs_meta[name] = {
+            "slot": pub_id,
+            "dynamic": is_dyn,
+            "dtype": node.spec.dtype,
+            "sym_shape": _sym_shape_json(sym_shapes[step_idx]),
+            "bytes_per_unit": int(total_dim.factor * node.spec.itemsize),
+            "symbol": total_dim.sym,
+        }
+
+    ns = f"generativeqc_cpu_resident_dyn_{prefix or 'default'}"
+    parts: list[str] = [
+        f"""// Generated by GenerativeQC TensorIR Dynamic-Extent CPU/WASM Resident AOT Emitter
+#include "cpu_resident_runtime.hpp"
+
+namespace {ns} {{
+using namespace generativeqc_tensor_cpu_resident;
+"""
+    ]
+
+    emitted_steps: list[int] = []
+    emitted_calls: list[str] = []
+    gemm_steps = 0
+
+    for i, step in enumerate(plan.steps):
+        node = step.node
+        ty = _ctype(node.spec.dtype)
+        if i in uniform_constants:
+            lit = _constant_scalar_literal(node.spec.dtype, uniform_constants[i])
+            parts.append(
+                f"static inline {ty} read_{i}(const DynamicResidentContext*, std::int64_t, int*) noexcept "
+                f"{{ return {lit}; }}\n"
+            )
+            continue
+        if step.virtual:
+            body = _dyn_eval_body(plan, i, sym_shapes, sym_ids, table_offsets)
+            parts.append(
+                f"static inline {ty} read_{i}(const DynamicResidentContext* ctx, std::int64_t z, int* error) noexcept {{\n"
+                f"{body}\n"
+                "}\n"
+            )
+            continue
+
+        arena_expr, off_expr = step_arena_and_offset(i)
+        parts.append(
+            f"static inline {ty} read_{i}(const DynamicResidentContext* ctx, std::int64_t z, int*) noexcept "
+            f"{{ return load_elem<{ty}>({arena_expr}, {off_expr}, static_cast<std::size_t>(z)); }}\n"
+        )
+        if node.op in ("input", "constant"):
+            continue
+
+        total_dim = _sym_product(sym_shapes[i])
+        if total_dim.is_static and total_dim.factor == 0:
+            continue
+
+        # 1. Direct GEMM -> Eigen SIMD / portable fallback
+        if (
+            step.gemm.startswith("direct-")
+            and _accumulation_dtype(plan, i) == node.spec.dtype
+        ):
+            b_dim, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
+            alpha = _literal(node.spec.dtype, node.attrs["coefficient"])
+            if step.gemm.startswith("direct-swap-"):
+                left_step, right_step = step.inputs[1], step.inputs[0]
+                flags = step.gemm.removeprefix("direct-swap-")
+                m_eff, n_eff = n_dim, m_dim
+            else:
+                left_step, right_step = step.inputs[0], step.inputs[1]
+                flags = step.gemm.removeprefix("direct-")
+                m_eff, n_eff = m_dim, n_dim
+            ta = "true" if flags[0] == "T" else "false"
+            tb = "true" if flags[1] == "T" else "false"
+            a_arena, a_off = step_arena_and_offset(left_step)
+            b_arena, b_off = step_arena_and_offset(right_step)
+            c_arena, c_off = step_arena_and_offset(i)
+            parts.append(
+                f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
+                f"    gemm_rowmajor_ptrs<{ty}, {ta}, {tb}>(\n"
+                f"        {a_arena}, {a_off}, {b_arena}, {b_off}, {c_arena}, {c_off},\n"
+                f"        {b_dim.cpp_expr(sym_ids)}, {m_eff.cpp_expr(sym_ids)}, "
+                f"{n_eff.cpp_expr(sym_ids)}, {k_dim.cpp_expr(sym_ids)}, {alpha}, error, {i});\n"
+                "}\n"
+            )
+            emitted_steps.append(i)
+            emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+            gemm_steps += 1
+            continue
+
+        # 2. runtime_indexed_scatter_add / runtime_indexed_max
+        if node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
+            is_max = node.op == "runtime_indexed_max"
+            src_step = step.inputs[1] if is_max else step.inputs[0]
+            maps = step.inputs[2:] if is_max else step.inputs[1:]
+            src_sym = sym_shapes[src_step]
+            dst_sym = sym_shapes[i]
+            src_total = _sym_product(src_sym).cpp_expr(sym_ids)
+            dst_total = _sym_product(dst_sym).cpp_expr(sym_ids)
+            c_src = [
+                _sym_coordinate("z", src_sym, ax, sym_ids) for ax in range(len(src_sym))
+            ]
+            domain = c_src[0]
+            err_code = -(2 * len(plan.steps) + i + 1)
+            selected: dict[int, str] = {}
+            body_lines: list[str] = []
+            for ordinal, (ax, mapping) in enumerate(
+                zip(node.attrs["axes"], maps, strict=True)
+            ):
+                raw_var = f"raw_{ordinal}"
+                ext_expr = dst_sym[ax].cpp_expr(sym_ids)
+                body_lines.append(
+                    f"        const std::int64_t {raw_var} = {_dyn_read(mapping, domain)};"
+                )
+                body_lines.append(
+                    f"        if ({raw_var} < 0LL || {raw_var} >= ({ext_expr})) "
+                    f"{{ if (*error == 0) *error = {err_code}; return; }}"
+                )
+                selected[ax] = raw_var
+            dst_coords: list[str] = []
+            src_ax = 1
+            for ax in range(len(dst_sym)):
+                if ax in selected:
+                    dst_coords.append(selected[ax])
+                else:
+                    dst_coords.append(c_src[src_ax])
+                    src_ax += 1
+            dst_flat = _sym_flat(dst_coords, dst_sym, sym_ids)
+            if is_max:
+                init_code = (
+                    f"    for (std::int64_t z = 0; z < dst_total; ++z)\n"
+                    f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), {_dyn_read(step.inputs[0], 'z')});"
+                )
+                update_code = (
+                    f"        const {ty} cur = load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst));\n"
+                    f"        if (val > cur) store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst), val);"
+                )
+            else:
+                init_code = (
+                    f"    for (std::int64_t z = 0; z < dst_total; ++z)\n"
+                    f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), {_zero(node.spec.dtype)});"
+                )
+                update_code = (
+                    f"        const {ty} cur = load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst));\n"
+                    f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst), cur + val);"
+                )
+            parts.append(
+                f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
+                f"    unsigned char* dst_arena = {arena_expr};\n"
+                f"    const std::size_t dst_off = {off_expr};\n"
+                f"    const std::int64_t dst_total = {dst_total};\n"
+                f"    const std::int64_t src_total = {src_total};\n"
+                f"{init_code}\n"
+                f"    for (std::int64_t z = 0; z < src_total; ++z) {{\n"
+                f"{chr(10).join(body_lines)}\n"
+                f"        const std::int64_t dst = {dst_flat};\n"
+                f"        const {ty} val = {_dyn_read(src_step, 'z')};\n"
+                f"{update_code}\n"
+                "    }\n"
+                f"    for (std::int64_t z = 0; z < dst_total; ++z) check_finite(load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z)), error, {i});\n"
+                "}\n"
+            )
+            emitted_steps.append(i)
+            emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+            continue
+
+        # 3. General materialized loop
+        body = _dyn_eval_body(plan, i, sym_shapes, sym_ids, table_offsets)
+        size_expr = total_dim.cpp_expr(sym_ids)
+        parts.append(
+            f"static inline {ty} eval_{i}(const DynamicResidentContext* ctx, std::int64_t z, int* error) noexcept {{\n"
+            f"{body}\n"
+            "}\n"
+            f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
+            f"    unsigned char* dst_arena = {arena_expr};\n"
+            f"    const std::size_t dst_off = {off_expr};\n"
+            f"    const std::int64_t total = {size_expr};\n"
+            "    for (std::int64_t z = 0; z < total; ++z) {\n"
+            f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), eval_{i}(ctx, z, error));\n"
+            "    }\n"
+            "}\n"
+        )
+        emitted_steps.append(i)
+        emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+
+    all_copies = [
+        {
+            "arena_offset": e["arena_offset"],
+            "blob_offset": e["blob_offset"],
+            "blob_nbytes": e["nbytes"],
+            "fp16_to_fp32": False,
+        }
+        for e in static_entries
+    ] + [
+        {
+            "arena_offset": e["arena_offset"],
+            "blob_offset": e["blob_offset"],
+            "blob_nbytes": e["blob_nbytes"],
+            "fp16_to_fp32": e["storage_dtype"] == "float16",
+        }
+        for e in weight_entries
+    ]
+    copy_rows = ",\n    ".join(
+        f"{{{e['arena_offset']}ULL, {e['blob_offset']}ULL, {e['blob_nbytes']}ULL, {'true' if e['fp16_to_fp32'] else 'false'}}}"
+        for e in all_copies
+    )
+    dyn_spec_rows = ",\n    ".join(
+        f"{{{sid}, {bpu}ULL, {first}, {last}}}"
+        for sid, bpu, first, last in dyn_slot_specs
+    )
+    pub_slot_rows = ",\n    ".join(
+        f"{{{'true' if is_d else 'false'}, {idx_or_off}ULL, {st_bytes}ULL}}"
+        for is_d, idx_or_off, st_bytes in public_slots
+    )
+    validate_block = "\n    ".join(
+        f"{call} if (err) return err;" for call in validation_calls
+    )
+    step_calls = "\n    ".join(emitted_calls)
+    needs_blob = bool(all_copies)
+
+    parts.append(
+        f"""
+struct PublicSlotDesc {{
+    bool is_dynamic;
+    std::size_t index_or_offset;
+    std::size_t static_nbytes;
+}};
+
+static constexpr std::size_t kStaticArenaBytes = static_cast<std::size_t>({static_arena_bytes}ULL);
+static constexpr std::size_t kWeightsBlobBytes = static_cast<std::size_t>({blob_cursor}ULL);
+static constexpr std::size_t kBlobCopyCount = {len(all_copies)}ULL;
+static constexpr std::size_t kNumSyms = {len(sym_order)}ULL;
+static constexpr std::size_t kNumDynSlots = {len(dyn_slot_specs)}ULL;
+static constexpr std::size_t kNumPublicSlots = {len(public_slots)}ULL;
+
+static const BlobCopyEx kBlobCopies[{max(1, len(all_copies))}] = {{
+    {copy_rows if copy_rows else "{0ULL, 0ULL, 0ULL, false}"}
+}};
+static const DynSlotSpec kDynSlotSpecs[{max(1, len(dyn_slot_specs))}] = {{
+    {dyn_spec_rows if dyn_spec_rows else "{0, 0ULL, 0, 0}"}
+}};
+static const PublicSlotDesc kPublicSlots[{max(1, len(public_slots))}] = {{
+    {pub_slot_rows if pub_slot_rows else "{false, 0ULL, 0ULL}"}
+}};
+
+static int run_plan(DynamicResidentContext* ctx) noexcept {{
+    int err = 0;
+    {validate_block}
+    {step_calls}
+    (void)ctx;
+    return err;
+}}
+
+}}  // namespace {ns}
+
+extern "C" {{
+
+void* {prefix}model_create() {{
+    auto* ctx = new generativeqc_tensor_cpu_resident::DynamicResidentContext(
+        {ns}::kStaticArenaBytes, {ns}::kNumDynSlots, {ns}::kNumSyms);
+    {"ctx->weights_loaded = true;" if not needs_blob else ""}
+    return ctx;
+}}
+
+void {prefix}model_destroy(void* ptr) {{
+    delete static_cast<generativeqc_tensor_cpu_resident::DynamicResidentContext*>(ptr);
+}}
+
+std::size_t {prefix}model_static_arena_bytes() {{
+    return {ns}::kStaticArenaBytes;
+}}
+
+std::size_t {prefix}model_weights_bytes() {{
+    return {ns}::kWeightsBlobBytes;
+}}
+
+int {prefix}model_load_weights(void* ptr, const unsigned char* blob, std::size_t nbytes) {{
+    return generativeqc_tensor_cpu_resident::load_dynamic_blob_ex(
+        static_cast<generativeqc_tensor_cpu_resident::DynamicResidentContext*>(ptr),
+        blob, nbytes, {ns}::kWeightsBlobBytes, {ns}::kBlobCopies, {ns}::kBlobCopyCount);
+}}
+
+int {prefix}model_prepare(void* ptr, const std::int32_t* sym_extents, std::size_t n_syms) {{
+    return generativeqc_tensor_cpu_resident::prepare_dynamic_arena(
+        static_cast<generativeqc_tensor_cpu_resident::DynamicResidentContext*>(ptr),
+        sym_extents, n_syms, {ns}::kDynSlotSpecs, {ns}::kNumDynSlots);
+}}
+
+std::size_t {prefix}model_dynamic_arena_bytes(void* ptr) {{
+    if (!ptr) return 0;
+    return static_cast<generativeqc_tensor_cpu_resident::DynamicResidentContext*>(ptr)->dynamic_used_bytes;
+}}
+
+unsigned char* {prefix}model_slot_ptr(void* ptr, std::size_t slot_id) {{
+    if (!ptr || slot_id >= {ns}::kNumPublicSlots) return nullptr;
+    auto* ctx = static_cast<generativeqc_tensor_cpu_resident::DynamicResidentContext*>(ptr);
+    const auto& desc = {ns}::kPublicSlots[slot_id];
+    if (desc.is_dynamic) {{
+        if (!ctx->prepared) return nullptr;
+        if (ctx->dyn_nbytes[desc.index_or_offset] == 0) return nullptr;
+        return ctx->dynamic_arena + ctx->dyn_offsets[desc.index_or_offset];
+    }}
+    return ctx->static_arena + desc.index_or_offset;
+}}
+
+std::size_t {prefix}model_slot_bytes(void* ptr, std::size_t slot_id) {{
+    if (!ptr || slot_id >= {ns}::kNumPublicSlots) return 0;
+    auto* ctx = static_cast<generativeqc_tensor_cpu_resident::DynamicResidentContext*>(ptr);
+    const auto& desc = {ns}::kPublicSlots[slot_id];
+    if (desc.is_dynamic) {{
+        return ctx->prepared ? ctx->dyn_nbytes[desc.index_or_offset] : 0;
+    }}
+    return desc.static_nbytes;
+}}
+
+int {prefix}model_run(void* ptr) {{
+    if (!ptr) return -1;
+    auto* ctx = static_cast<generativeqc_tensor_cpu_resident::DynamicResidentContext*>(ptr);
+    if (!ctx->weights_loaded) return -2;
+    if (!ctx->prepared) return -3;
+    ctx->last_error = {ns}::run_plan(ctx);
+    return ctx->last_error;
+}}
+
+}}  // extern "C"
+{extra_cpp}
+"""
+    )
+
+    manifest = {
+        "format": "gqc-cpu-resident-v2-dynamic",
+        "prefix": prefix,
+        "symbols": list(sym_order),
+        "trace_extents": dict(trace_extents),
+        "static_arena_bytes": static_arena_bytes,
+        "num_dynamic_slots": len(dyn_slot_specs),
+        "emitted_steps": len(emitted_steps),
+        "gemm_steps": gemm_steps,
+        "weights_bin": {
+            "nbytes": blob_cursor,
+            "weight_storage_dtype": weight_storage_dtype,
+            "n_static_records": len(static_entries),
+            "n_weight_tensors": len(weight_entries),
+            "n_parameters": int(sum(prod(e["shape"]) for e in weight_entries)),
+            "weights": weight_entries,
+        },
+        "dynamic_inputs": dynamic_inputs,
+        "outputs": outputs_meta,
+    }
+    return "".join(parts), manifest
+
+
+def pack_cpu_resident_dynamic_bundle(
+    plan: typing.Any,
+    *,
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    symbol_order: typing.Sequence[str],
+    weight_feeds: typing.Mapping[str, typing.Any] | None = None,
+    weight_storage_dtype: str = "float32",
+    prefix: str = "gqc_",
+    extra_cpp: str = "",
+    out_dir: str | Path | None = None,
+) -> CpuResidentBundle:
+    """Emit dynamic-extent C++17 source and pack static data + weights into blob + manifest."""
+    import struct
+    from fractions import Fraction
+
+    import numpy as np
+
+    weights = dict(weight_feeds or {})
+    cpp_source, manifest = emit_cpu_resident_dynamic_source(
+        plan,
+        dynamic_axes=dynamic_axes,
+        symbol_order=symbol_order,
+        static_input_names=weights.keys(),
+        weight_storage_dtype=weight_storage_dtype,
+        prefix=prefix,
+        extra_cpp=extra_cpp,
+    )
+
+    blob_parts: list[bytes] = []
+    for step in plan.steps:
+        node = step.node
+        is_unif, _ = _uniform_constant_value(node)
+        if node.op == "constant" and node.spec.size and not is_unif:
+            dt = node.spec.dtype
+            vals = node.attrs["values"]
+            if dt == "bool":
+                blob_parts.append(bytes(1 if v else 0 for v in vals))
+            elif dt == "int64":
+                blob_parts.append(
+                    struct.pack(f"<{len(vals)}q", *(int(v) for v in vals))
+                )
+            elif dt == "float32":
+                blob_parts.append(
+                    struct.pack(
+                        f"<{len(vals)}f", *(float(Fraction(*pair)) for pair in vals)
+                    )
+                )
+            else:
+                blob_parts.append(
+                    struct.pack(
+                        f"<{len(vals)}d", *(float(Fraction(*pair)) for pair in vals)
+                    )
+                )
+        table_vals = _index_table_values(node)
+        if table_vals:
+            blob_parts.append(
+                struct.pack(f"<{len(table_vals)}q", *(int(v) for v in table_vals))
+            )
+
+    for entry in manifest["weights_bin"]["weights"]:
+        name = entry["name"]
+        raw_input = weights[name]
+        dtype = entry["dtype"]
+        storage_dtype = entry["storage_dtype"]
+        raw_arr = np.asarray(raw_input)
+        if dtype == "int64" and raw_arr.dtype != np.dtype("int64"):
+            raise ValueError(f"weight {name!r} must be an int64 array")
+        arr = np.asarray(raw_arr, dtype=np.dtype(dtype))
+        if list(arr.shape) != entry["shape"]:
+            raise ValueError(
+                f"weight {name!r} shape mismatch: expected {entry['shape']}, got {list(arr.shape)}"
+            )
+        if dtype in ("float32", "float64") and not np.all(np.isfinite(arr)):
+            raise ValueError(f"weight {name!r} contains non-finite values")
+        if storage_dtype == "float16":
+            packed = np.asarray(arr, dtype=np.float16)
+            if not np.all(np.isfinite(packed)):
+                raise ValueError(
+                    f"weight {name!r} overflows float16 representation; use weight_storage_dtype='float32'"
+                )
+            raw = packed.tobytes()
+        else:
+            raw = arr.tobytes()
+        if len(raw) != entry["blob_nbytes"]:
+            raise ValueError(
+                f"weight {name!r} byte length mismatch: expected {entry['blob_nbytes']}, got {len(raw)}"
+            )
+        blob_parts.append(raw)
+
+    weights_blob = b"".join(blob_parts)
+    if len(weights_blob) != manifest["weights_bin"]["nbytes"]:
+        raise AssertionError("packed dynamic weights blob byte count mismatch")
+    manifest["weights_bin"]["sha256"] = hashlib.sha256(weights_blob).hexdigest()
+
+    if out_dir is not None:
+        target_dir = Path(out_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "model.cpp").write_text(cpp_source, encoding="utf-8")
+        (target_dir / "weights.bin").write_bytes(weights_blob)
+        (target_dir / "manifest.json").write_text(
+            json.dumps(manifest, indent=2), encoding="utf-8"
+        )
+
+    return CpuResidentBundle(
+        cpp_source=cpp_source,
+        weights_blob=weights_blob,
+        manifest=manifest,
+    )

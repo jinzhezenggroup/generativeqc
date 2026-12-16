@@ -576,3 +576,250 @@ def test_cpu_resident_rejects_non_c_contiguous_layout() -> None:
     ), "expected planner to materialize at least one non-C-contiguous layout"
     with pytest.raises(ValueError, match="C-contiguous"):
         emit_cpu_resident_source(plan)
+
+
+def test_cpu_resident_fp16_weights_roundtrip(
+    tmp_path: Path, required_native_cxx: typing.Any
+) -> None:
+    """Verify FP16 wire compression halves float32 weights.bin and unpacks bit-exact IEEE-754."""
+    m, k, n = _idx("m", 4), _idx("k", 8), _idx("n", 6)
+    x = input_tensor("x", _spec((m, k), dtype="float32"))
+    w = input_tensor("w", _spec((k, n), dtype="float32"))
+    out = einsum("mk,kn->mn", x, w)
+    prog = optimize(Program({"out": out}))
+    plan = plan_cuda(prog, TARGET, schedule=SCHED)
+
+    # Exercise normal, negative, zero, and subnormal binary16 weights.
+    rng = np.random.default_rng(77)
+    w_f32 = rng.standard_normal((8, 6)).astype(np.float32)
+    w_f32[0, 0] = 0.0
+    w_f32[0, 1] = -0.0
+    w_f32[0, 2] = np.float32(5.9604645e-8)  # binary16 smallest subnormal
+    w_f32[0, 3] = np.float32(-1.5e-5)  # negative binary16 subnormal
+    w_f16_ref = w_f32.astype(np.float16).astype(np.float32)
+
+    bundle_f32 = pack_cpu_resident_bundle(
+        plan, weight_feeds={"w": w_f32}, weight_storage_dtype="float32"
+    )
+    bundle_f16 = pack_cpu_resident_bundle(
+        plan, weight_feeds={"w": w_f32}, weight_storage_dtype="float16"
+    )
+    assert len(bundle_f16.weights_blob) * 2 == len(bundle_f32.weights_blob)
+    assert (
+        bundle_f16.manifest["weights_bin"]["weights"][0]["storage_dtype"] == "float16"
+    )
+
+    lib = _compile_resident_so(bundle_f16, tmp_path, required_native_cxx)
+    ctx = lib.gqc_model_create()
+    try:
+        blob_buf = (ctypes.c_ubyte * len(bundle_f16.weights_blob)).from_buffer_copy(
+            bundle_f16.weights_blob
+        )
+        assert (
+            lib.gqc_model_load_weights(ctx, blob_buf, len(bundle_f16.weights_blob)) == 0
+        )
+        arena_addr = lib.gqc_model_arena_ptr(ctx)
+        x_val = rng.standard_normal((4, 8)).astype(np.float32)
+        _write_arena(arena_addr, bundle_f16.manifest["dynamic_inputs"]["x"], x_val)
+        assert lib.gqc_model_run(ctx) == 0
+        got = _read_arena(arena_addr, bundle_f16.manifest["outputs"]["out"])
+        np.testing.assert_allclose(got, x_val @ w_f16_ref, rtol=1e-6, atol=1e-6)
+    finally:
+        lib.gqc_model_destroy(ctx)
+
+
+@pytest.mark.parametrize("weight_storage_dtype", ("float32", "float16"))
+def test_cpu_resident_dynamic_graph_energy_and_forces_ad(
+    tmp_path: Path, required_native_cxx: typing.Any, weight_storage_dtype: str
+) -> None:
+    """Compile one symbolic-(N, E) reverse-AD GNN and verify arbitrary sizes (including E=0)."""
+    from generativeqc_compiler.tensor import ad_program
+    from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
+        pack_cpu_resident_dynamic_bundle,
+    )
+
+    def build_gnn_program(n_atoms: int, n_edges: int) -> Program:
+        n_idx = Index("n", IndexSpace("node_space", "matrix", n_atoms))
+        e_idx = Index("e", IndexSpace("edge_space", "matrix", n_edges))
+        d3 = _idx("d3", 3)
+        h_idx = _idx("h", 8)
+        k_idx = _idx("k", 8)
+        t_idx = _idx("t", 4)
+
+        coords = input_tensor(
+            "coords", _spec((n_idx, d3), dtype="float32", differentiable=True)
+        )
+        src = input_tensor("src", _spec((e_idx,), dtype="int64"))
+        dst = input_tensor("dst", _spec((e_idx,), dtype="int64"))
+        atype = input_tensor("atype", _spec((n_idx,), dtype="int64"))
+        emb_w = input_tensor("emb_w", _spec((t_idx, h_idx), dtype="float32"))
+        w1 = input_tensor("w1", _spec((d3, h_idx), dtype="float32"))
+        w2 = input_tensor("w2", _spec((h_idx, k_idx), dtype="float32"))
+        w_out = input_tensor("w_out", _spec((k_idx,), dtype="float32"))
+
+        c_src = runtime_indexed_select(coords, ((0, src),), e_idx)
+        c_dst = runtime_indexed_select(coords, ((0, dst),), e_idx)
+        edge_vec = add(c_src, c_dst, coefficients=(1, -1))
+        edge_feat = tanh(einsum("ed,dh->eh", edge_vec, w1))
+        node_emb = runtime_indexed_select(emb_w, ((0, atype),), n_idx)
+        # Exercise runtime_indexed_max (stopped gradient) + runtime_indexed_scatter_add
+        node_max = stop_gradient(runtime_indexed_max(node_emb, edge_feat, ((0, dst),)))
+        msg = runtime_indexed_scatter_add(edge_feat, ((0, dst),), (n_idx, h_idx))
+        h = sin(einsum("nh,hk->nk", add(node_emb, msg, node_max), w2))
+        atom_e = einsum("nh,h->n", h, w_out)
+        energy = reduce_sum(cast(atom_e, "float64"), (0,))
+        primal = Program({"energy": energy})
+        rev = transpose_program(primal, ("energy",), inputs=("coords",)).program
+        rev_inputs = {nd.attrs["name"]: nd for nd in rev.nodes if nd.op == "input"}
+        rebuilt = ad_program._rebuild(
+            primal,
+            {
+                nd: rev_inputs[nd.attrs["name"]]
+                for nd in primal.nodes
+                if nd.op == "input"
+            },
+        )
+        grad_node = rev.outputs[next(iter(rev.outputs))]
+        seed_name = next(
+            nd.attrs["name"]
+            for nd in rev.nodes
+            if nd.op == "input"
+            and nd.attrs["name"]
+            not in {n.attrs["name"] for n in primal.nodes if n.op == "input"}
+        )
+        return optimize(
+            Program(
+                {"energy": rebuilt.outputs["energy"], "grad_coords": grad_node},
+                tuple(dict.fromkeys((*rebuilt.nodes, *rev.nodes))),
+                provenance={"seed": seed_name},
+            )
+        )
+
+    # Trace ONCE at prime sentinel extents (N=7, E=13).
+    prog_trace = build_gnn_program(7, 13)
+    seed_name = prog_trace.provenance["seed"]
+    plan = plan_cuda(prog_trace, TARGET, schedule=SCHED)
+
+    rng = np.random.default_rng(2026)
+    weights = {
+        "emb_w": (rng.standard_normal((4, 8)) * 0.4).astype(np.float32),
+        "w1": (rng.standard_normal((3, 8)) * 0.4).astype(np.float32),
+        "w2": (rng.standard_normal((8, 8)) * 0.3).astype(np.float32),
+        "w_out": (rng.standard_normal((8,)) * 0.5).astype(np.float32),
+        seed_name: np.array(1.0, dtype=np.float64),
+    }
+
+    bundle = pack_cpu_resident_dynamic_bundle(
+        plan,
+        dynamic_axes={
+            "coords": {0: "N"},
+            "atype": {0: "N"},
+            "src": {0: "E"},
+            "dst": {0: "E"},
+        },
+        symbol_order=("N", "E"),
+        weight_feeds=weights,
+        weight_storage_dtype=weight_storage_dtype,
+        prefix="dyn_",
+    )
+    assert bundle.manifest["format"] == "gqc-cpu-resident-v2-dynamic"
+    assert bundle.manifest["gemm_steps"] >= 2
+
+    src_path = tmp_path / f"dyn_{weight_storage_dtype}.cpp"
+    src_path.write_text(bundle.cpp_source, encoding="utf-8")
+    so = required_native_cxx.build_shared(
+        [src_path],
+        tmp_path / f"dyn_{weight_storage_dtype}.so",
+        compile_args=["-std=c++17", "-O2", "-I", str(ROOT / "src" / "tensor")],
+    )
+    lib = ctypes.CDLL(str(so))
+    lib.dyn_model_create.restype = ctypes.c_void_p
+    lib.dyn_model_destroy.argtypes = [ctypes.c_void_p]
+    lib.dyn_model_load_weights.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    lib.dyn_model_load_weights.restype = ctypes.c_int
+    lib.dyn_model_prepare.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+    lib.dyn_model_prepare.restype = ctypes.c_int
+    lib.dyn_model_slot_ptr.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    lib.dyn_model_slot_ptr.restype = ctypes.c_void_p
+    lib.dyn_model_slot_bytes.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    lib.dyn_model_slot_bytes.restype = ctypes.c_size_t
+    lib.dyn_model_run.argtypes = [ctypes.c_void_p]
+    lib.dyn_model_run.restype = ctypes.c_int
+
+    # Effective reference weights after FP16 quantization if enabled.
+    ref_weights = {
+        k: (
+            v.astype(np.float16).astype(np.float32)
+            if (weight_storage_dtype == "float16" and v.dtype == np.float32)
+            else v
+        )
+        for k, v in weights.items()
+    }
+
+    ctx = lib.dyn_model_create()
+    try:
+        blob_buf = (ctypes.c_ubyte * len(bundle.weights_blob)).from_buffer_copy(
+            bundle.weights_blob
+        )
+        assert lib.dyn_model_load_weights(ctx, blob_buf, len(bundle.weights_blob)) == 0
+        # Must fail before prepare().
+        assert lib.dyn_model_run(ctx) == -3
+
+        dyn_inputs = bundle.manifest["dynamic_inputs"]
+        out_meta = bundle.manifest["outputs"]
+
+        for n_atoms, n_edges in ((1, 0), (3, 6), (19, 76), (4, 10)):
+            syms = (ctypes.c_int32 * 2)(n_atoms, n_edges)
+            assert lib.dyn_model_prepare(ctx, syms, 2) == 0
+
+            coords_v = (rng.standard_normal((n_atoms, 3)) * 1.2).astype(np.float32)
+            atype_v = rng.integers(0, 4, size=(n_atoms,), dtype=np.int64)
+            src_v = rng.integers(0, n_atoms, size=(n_edges,), dtype=np.int64)
+            dst_v = rng.integers(0, n_atoms, size=(n_edges,), dtype=np.int64)
+
+            feeds = {"coords": coords_v, "atype": atype_v, "src": src_v, "dst": dst_v}
+            for name, arr in feeds.items():
+                slot = dyn_inputs[name]["slot"]
+                raw = np.ascontiguousarray(arr).tobytes()
+                assert lib.dyn_model_slot_bytes(ctx, slot) == len(raw)
+                if len(raw):
+                    ptr = lib.dyn_model_slot_ptr(ctx, slot)
+                    assert ptr
+                    ctypes.memmove(ptr, raw, len(raw))
+
+            assert lib.dyn_model_run(ctx) == 0
+
+            def read_slot(name: str, shape: tuple[int, ...]) -> np.ndarray:
+                slot = out_meta[name]["slot"]
+                nbytes = lib.dyn_model_slot_bytes(ctx, slot)
+                buf = (ctypes.c_ubyte * nbytes)()
+                if nbytes:
+                    ctypes.memmove(buf, lib.dyn_model_slot_ptr(ctx, slot), nbytes)
+                return (
+                    np.frombuffer(buf, dtype=np.dtype(out_meta[name]["dtype"]))
+                    .reshape(shape)
+                    .copy()
+                )
+
+            got_e = read_slot("energy", ())
+            got_g = read_slot("grad_coords", (n_atoms, 3))
+
+            if n_edges > 0:
+                ref_prog = build_gnn_program(n_atoms, n_edges)
+                ref = execute(ref_prog, {**ref_weights, **feeds}).outputs
+                np.testing.assert_allclose(got_e, ref["energy"], rtol=1e-5, atol=1e-5)
+                np.testing.assert_allclose(
+                    got_g, ref["grad_coords"], rtol=1e-4, atol=1e-4
+                )
+            else:
+                # Zero edges: isolated atom energy must be finite and force identically zero.
+                assert np.isfinite(got_e)
+                np.testing.assert_array_equal(
+                    got_g, np.zeros((n_atoms, 3), dtype=np.float32)
+                )
+    finally:
+        lib.dyn_model_destroy(ctx)

@@ -1,3 +1,5 @@
+import {isMlipMethod} from "./mlip-loader.mjs";
+
 /** Canonical citation metadata and BibTeX for the GenerativeQC browser workbench.
  *
  * Kept synchronized with the repository root ``CITATION.bib`` (enforced by
@@ -36,7 +38,13 @@ export const PRIMARY_BIBTEX = `@misc{xu2026generativeqc,
 export const ECOSYSTEM_CITATIONS = Object.freeze({
   bse: "Pritchard, B. P.; Altarawy, D.; Didier, B.; Gibson, T. D.; Windus, T. L. New Basis Set Exchange: An Open, Up-to-Date Resource for the Molecular Sciences Community. J. Chem. Inf. Model. 2019, 59 (11), 4814-4820.",
   libxc: "Lehtola, S.; Steigemann, C.; Oliveira, M. J. T.; Marques, M. A. L. Recent developments in libxc - A comprehensive library of functionals for density functional theory. SoftwareX 2018, 7, 1-5.",
+  dpa4Omol: "DeepModeling DPA4-OMol (deepmodelingcommunity/DPA4-OMol, CC-BY-NC-4.0) & Meta FAIR Open Molecules 2025 (OMol25): Levine, D. S. et al. The Open Molecules 2025 (OMol25) Dataset, Evaluations, and Models. arXiv 2025, 2505.08762.",
 });
+
+/** Return true when the job selected a lazy-loaded DPA4-OMol MLIP model. */
+export function usesMlipMethod(method) {
+  return isMlipMethod(method) || /^dpa4-/i.test(String(method || ""));
+}
 
 /** Return true when the job selected an explicit LibXC functional identifier. */
 export function usesLibxcMethod(method) {
@@ -64,6 +72,9 @@ export function buildCitationMetadata(job = null) {
   if (usesLibxcMethod(job?.method)) {
     related.push({component: "LibXC", reference: ECOSYSTEM_CITATIONS.libxc});
   }
+  if (usesMlipMethod(job?.method)) {
+    related.push({component: "DPA4-OMol / OMol25", reference: ECOSYSTEM_CITATIONS.dpa4Omol});
+  }
   return {
     software: "GenerativeQC",
     license: PRIMARY_CITATION.license,
@@ -89,6 +100,9 @@ export function buildCitationLogLines(job = null) {
   }
   if (usesLibxcMethod(job?.method)) {
     lines.push("LibXC functional evaluation used in this job:", `  ${ECOSYSTEM_CITATIONS.libxc}`);
+  }
+  if (usesMlipMethod(job?.method)) {
+    lines.push("Machine-learning interatomic potential used in this job:", `  ${ECOSYSTEM_CITATIONS.dpa4Omol}`);
   }
   return lines;
 }

@@ -116,6 +116,7 @@ jobs:
           cmake --build build-web-mt --target generativeqc_web generativeqc_web_size
           ccache --show-stats || true
           node examples/web/methods-unit-test.mjs
+          node examples/web/mlip-loader-unit-test.mjs
           node examples/web/charts-unit-test.mjs
           node examples/web/properties-unit-test.mjs
           node examples/web/builder-unit-test.mjs

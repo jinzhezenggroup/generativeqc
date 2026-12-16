@@ -1,3 +1,7 @@
+import {getMlipPreset, isMlipMethod} from "./mlip-loader.mjs";
+
+export {isMlipMethod};
+
 const nativeSpins = {
   rhf: ["hf", "restricted"], uhf: ["hf", "unrestricted"],
   mp2: ["mp2", "restricted"], ump2: ["mp2", "unrestricted"],
@@ -31,6 +35,8 @@ const singleComponentLibxcPattern = /^(?:lda|gga|mgga)_(?:x|c)_/i;
 
 /** Format a canonical method id with consistent scientific typography. */
 export function formatMethodLabel(id) {
+  const mlip = getMlipPreset(id);
+  if (mlip) return mlip.label;
   if (labels[id]) return labels[id];
   return id.toUpperCase()
     .replace(/^WB97/, "ωB97")
@@ -42,6 +48,8 @@ export function formatMethodLabel(id) {
 /** Format a native spin-specific selector (e.g. wb97m-v-rks) for detail text. */
 export function formatReferenceName(name) {
   if (!name) return "";
+  const mlip = getMlipPreset(name);
+  if (mlip) return mlip.label;
   return name.toUpperCase()
     .replace(/(^|:)WB97/, "$1ωB97")
     .replace(/(^|:)R2SCAN/, "$1r²SCAN")
@@ -49,16 +57,17 @@ export function formatReferenceName(name) {
     .replace(/-XTB$/, "-xTB");
 }
 
-/** Whether a method uses an internal minimal basis rather than a user-selected Gaussian basis. */
+/** Whether a method uses an internal minimal basis (or MLIP) rather than a user-selected Gaussian basis. */
 export function isBuiltinBasisMethod(methodOrGroup) {
   const id = typeof methodOrGroup === "string" ? methodOrGroup : methodOrGroup?.id;
-  return Boolean(id && builtinBasisMethods.has(id.toLowerCase()));
+  return Boolean(id && (builtinBasisMethods.has(id.toLowerCase()) || isMlipMethod(id)));
 }
 
 /** Categorize methods so popular choices stay ordered at the top, complete DFT/LibXC
  * functionals follow, and raw single-component (X-only / C-only) LibXC entries are
  * separated clearly at the bottom while remaining searchable. */
 export function methodCategory(group, entry) {
+  if (isMlipMethod(group) || entry?.mlip) return "mlip";
   if (featuredRank.has(group.id)) return "featured";
   if (!group.dft) return "wavefunction";
   if (entry?.name.startsWith("libxc")) {
@@ -179,6 +188,7 @@ export function groupMethods(entries) {
 export function organizeMethods(catalog, multiplicity, query = "", lang = "zh") {
   const buckets = {
     featured: [],
+    mlip: [],
     wavefunction: [],
     dft: [],
     libxc: [],
