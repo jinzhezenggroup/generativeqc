@@ -84,35 +84,55 @@ void CpuFockProviderView::validate(const ResolvedFockBuild& strategy) const {
     const auto& raw = fitted_->raw;
     const auto& b = fitted_->three_center;
     const std::size_t metric = product(raw.naux, raw.naux);
-    const std::size_t tensor = product(matrix, raw.naux);
-    require(raw.naux > 0 && raw.metric.size() == metric && raw.three_center.size() == tensor &&
-                b.nbf == nbf() && b.naux == raw.naux && b.values.size() == tensor &&
-                b.effective_rank > 0 && b.effective_rank <= raw.naux,
-            "DF Fock provider tensor shape/rank mismatch");
     require(fitted_->metric_relative_threshold == strategy.metric_relative_threshold,
             "DF value/response metric cutoff differs from the resolved provider");
     const auto& exchange = strategy.spec.exchange;
     require(fitted_->range_omega ==
                 (exchange.present && exchange.op == FockOperator::LongRange ? exchange.omega : 0.0),
             "DF value/response radial operator differs from the resolved provider");
-    finite(raw.metric);
-    finite(raw.three_center);
-    finite(b.values);
-    if (!b.auxiliary_major_values.empty()) {
-      require(b.auxiliary_major_values.size() == tensor,
-              "DF Fock provider Q-major cache shape mismatch");
-      finite(b.auxiliary_major_values);
-    }
-    if (strategy.spec.derivative_order) {
-      const bool materialized = raw.metric_derivative.size() == product(ncoord(), metric) &&
-                                raw.three_center_derivative.size() == product(ncoord(), tensor);
-      const bool weighted = raw.metric_derivative.empty() && raw.three_center_derivative.empty() &&
-                            fitted_->df_gradient_orbital.has_value() &&
-                            fitted_->df_gradient_auxiliary.has_value();
-      require(materialized || weighted, "DF Fock provider derivative shape/source mismatch");
-      if (materialized) {
-        finite(raw.metric_derivative);
-        finite(raw.three_center_derivative);
+    if (fitted_->streamed_coulomb) {
+      const auto& streamed = *fitted_->streamed_coulomb;
+      require(!exchange.present && strategy.spec.coulomb.present && fitted_->range_omega == 0.0,
+              "streamed DF provider admits only pure full-range Coulomb");
+      require(raw.naux > 0 && raw.metric.size() == metric && raw.three_center.empty() &&
+                  b.nbf == nbf() && b.naux == raw.naux && b.values.empty() &&
+                  b.effective_rank > 0 && b.effective_rank <= raw.naux &&
+                  streamed.integrals.nbf == nbf() && streamed.integrals.naux == raw.naux &&
+                  streamed.metric_pseudoinverse.size() == metric,
+              "streamed DF Fock provider state shape/rank mismatch");
+      finite(raw.metric);
+      finite(streamed.metric_factor.inverse_square_root);
+      finite(streamed.metric_pseudoinverse);
+      if (strategy.spec.derivative_order) {
+        require(
+            fitted_->df_gradient_orbital.has_value() && fitted_->df_gradient_auxiliary.has_value(),
+            "streamed DF Fock provider derivative source missing");
+      }
+    } else {
+      const std::size_t tensor = product(matrix, raw.naux);
+      require(raw.naux > 0 && raw.metric.size() == metric && raw.three_center.size() == tensor &&
+                  b.nbf == nbf() && b.naux == raw.naux && b.values.size() == tensor &&
+                  b.effective_rank > 0 && b.effective_rank <= raw.naux,
+              "DF Fock provider tensor shape/rank mismatch");
+      finite(raw.metric);
+      finite(raw.three_center);
+      finite(b.values);
+      if (!b.auxiliary_major_values.empty()) {
+        require(b.auxiliary_major_values.size() == tensor,
+                "DF Fock provider Q-major cache shape mismatch");
+        finite(b.auxiliary_major_values);
+      }
+      if (strategy.spec.derivative_order) {
+        const bool materialized = raw.metric_derivative.size() == product(ncoord(), metric) &&
+                                  raw.three_center_derivative.size() == product(ncoord(), tensor);
+        const bool weighted =
+            raw.metric_derivative.empty() && raw.three_center_derivative.empty() &&
+            fitted_->df_gradient_orbital.has_value() && fitted_->df_gradient_auxiliary.has_value();
+        require(materialized || weighted, "DF Fock provider derivative shape/source mismatch");
+        if (materialized) {
+          finite(raw.metric_derivative);
+          finite(raw.three_center_derivative);
+        }
       }
     }
   }
@@ -165,6 +185,25 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
         matrix[j * n + i] = avg;
       }
   };
+  if (fitted_->streamed_coulomb) {
+    require(!spec.exchange.present, "streamed DF provider does not support exchange");
+    DirectJkMatrices result;
+    result.nbf = nbf();
+    result.coulomb_exchange_work = CoulombExchangeWork::empty();
+    if (spec.coulomb.present) {
+      if (spec.spin == FockSpin::Restricted) {
+        result.coulomb =
+            build_streamed_density_fitting_coulomb(*fitted_->streamed_coulomb, density);
+      } else {
+        std::vector<double> total(density.size());
+        for (std::size_t i = 0; i < density.size(); ++i) total[i] = density[i] + beta[i];
+        result.coulomb = build_streamed_density_fitting_coulomb(*fitted_->streamed_coulomb, total);
+      }
+      symmetrize_square(result.coulomb, result.nbf);
+      ++result.coulomb_exchange_work.coulomb_applications;
+    }
+    return result;
+  }
   const JkTermSelection terms{spec.coulomb.present, spec.exchange.present};
   if (spec.spin == FockSpin::Restricted) {
     auto jk = build_density_fitting_rhf_jk(fitted_->three_center, density, terms);
@@ -197,6 +236,19 @@ std::vector<double> CpuFockProviderView::derivative(FockBuildSpec spec,
           std::span(exact_->eri_derivative).subspan(coordinate * eri_size, eri_size), density,
           beta);
     return result;
+  }
+  if (fitted_->streamed_coulomb) {
+    require(!spec.exchange.present || spec.exchange.coefficient == 0.0,
+            "streamed DF derivative does not support exchange");
+    const double coulomb_coeff = spec.coulomb.present ? spec.coulomb.coefficient : 0.0;
+    if (spec.spin == FockSpin::Restricted) {
+      return build_streamed_pure_coulomb_df_weighted_derivative(
+          *fitted_->streamed_coulomb, density, fitted_->metric_relative_threshold, coulomb_coeff);
+    }
+    std::vector<double> total(density.size());
+    for (std::size_t i = 0; i < density.size(); ++i) total[i] = density[i] + beta[i];
+    return build_streamed_pure_coulomb_df_weighted_derivative(
+        *fitted_->streamed_coulomb, total, fitted_->metric_relative_threshold, coulomb_coeff);
   }
   const JkCoefficients coefficients{spec.coulomb.present ? spec.coulomb.coefficient : 0.0,
                                     spec.exchange.present ? spec.exchange.coefficient : 0.0};

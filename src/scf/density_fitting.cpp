@@ -1389,6 +1389,132 @@ DensityFittingUhfJk build_density_fitting_uhf_jk(
   return result;
 }
 
+StreamedCoulombDfScfState prepare_streamed_coulomb_df_scf(const core::System& orbital_system,
+                                                          const core::System& auxiliary_system,
+                                                          double relative_threshold,
+                                                          double screening_tolerance) {
+  StreamedCoulombDfScfState state;
+  state.integrals =
+      integrals::prepare_streamed_coulomb_df(orbital_system, auxiliary_system, screening_tolerance);
+  const std::size_t naux = state.integrals.naux;
+  state.metric_factor =
+      factor_density_fitting_metric(state.integrals.metric, naux, relative_threshold);
+  state.metric_pseudoinverse.assign(checked_matrix_elements(naux, "DF metric dimension is invalid"),
+                                    0.0);
+  const auto& root = state.metric_factor.inverse_square_root;
+  if (naux >= 16) {
+    const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
+                                     tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+    tensor::cpu_gemm('N', 'T', naux, naux, naux, root.data(), root.data(),
+                     state.metric_pseudoinverse.data(), 1.0, 0.0, plan);
+  } else {
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t q = p; q < naux; ++q) {
+        double acc = 0.0;
+        for (std::size_t k = 0; k < naux; ++k) {
+          acc += root[index(p, k, naux)] * root[index(q, k, naux)];
+        }
+        state.metric_pseudoinverse[index(p, q, naux)] = acc;
+        state.metric_pseudoinverse[index(q, p, naux)] = acc;
+      }
+    }
+  }
+  return state;
+}
+
+std::vector<double> build_streamed_density_fitting_coulomb(
+    const StreamedCoulombDfScfState& state, const std::vector<double>& total_density) {
+  const std::size_t nbf = state.integrals.nbf;
+  const std::size_t naux = state.integrals.naux;
+  const std::size_t matrix_elements =
+      checked_matrix_elements(nbf, "DF orbital dimension is invalid");
+  validate_density(total_density, matrix_elements);
+  if (state.metric_factor.dimension != naux ||
+      state.metric_factor.inverse_square_root.size() != naux * naux) {
+    throw std::invalid_argument("streamed DF metric factor is inconsistent");
+  }
+
+  // Pass 1: gamma = A^T * D_tot in O(N_aux) RAM.
+  const std::vector<double> raw_charge =
+      integrals::streamed_df_coulomb_gamma(state.integrals, total_density);
+
+  // Apply M^+ = R * R^T in factored form (q = R^T * gamma, c = R * q) so
+  // conditioning matches orthonormalized dense DF (sqrt(kappa(M)) instead of kappa(M)).
+  const auto& root = state.metric_factor.inverse_square_root;
+  std::vector<double> charge(naux, 0.0);
+  std::vector<double> coeffs(naux, 0.0);
+  if (naux >= 16 && tensor::cpu_dense_provider_available()) {
+    const auto plan = df_dense_plan(false);
+    tensor::cpu_gemv('T', naux, naux, root.data(), raw_charge.data(), charge.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemv('N', naux, naux, root.data(), charge.data(), coeffs.data(), 1.0, 0.0, plan);
+  } else {
+    for (std::size_t q = 0; q < naux; ++q) {
+      double s = 0.0;
+      for (std::size_t p = 0; p < naux; ++p) s += root[index(p, q, naux)] * raw_charge[p];
+      charge[q] = s;
+    }
+    for (std::size_t p = 0; p < naux; ++p) {
+      double s = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) s += root[index(p, q, naux)] * charge[q];
+      coeffs[p] = s;
+    }
+  }
+
+  // Pass 2: J = A * c in O(N_bf^2) RAM.
+  return integrals::streamed_df_coulomb_potential(state.integrals, coeffs);
+}
+
+std::vector<double> build_streamed_pure_coulomb_df_weighted_derivative(
+    const StreamedCoulombDfScfState& state, const std::vector<double>& total_density,
+    double relative_threshold, double coulomb_coefficient) {
+  if (!std::isfinite(coulomb_coefficient))
+    throw std::invalid_argument("streamed DF gradient coefficient must be finite");
+  const std::size_t nbf = state.integrals.nbf;
+  const std::size_t naux = state.integrals.naux;
+  const std::size_t ncoord = state.integrals.orbital_system.atoms.size() * 3U;
+  validate_gradient_density(total_density, nbf,
+                            "streamed DF weighted gradient density is inconsistent");
+  if (coulomb_coefficient == 0.0) return std::vector<double>(ncoord, 0.0);
+
+  const auto& root = state.metric_factor.inverse_square_root;
+  // Exact raw_charge = A^T * D_tot via streamed Pass 1 (O(N_aux) RAM).
+  const std::vector<double> raw_charge =
+      integrals::streamed_df_coulomb_gamma(state.integrals, total_density);
+  std::vector<double> charge(naux, 0.0);
+  std::vector<double> gamma(naux, 0.0);
+  if (naux >= 16 && tensor::cpu_dense_provider_available()) {
+    const auto plan = df_dense_plan(false);
+    tensor::cpu_gemv('T', naux, naux, root.data(), raw_charge.data(), charge.data(), 1.0, 0.0,
+                     plan);
+    tensor::cpu_gemv('N', naux, naux, root.data(), charge.data(), gamma.data(), coulomb_coefficient,
+                     0.0, plan);
+  } else {
+    for (std::size_t q = 0; q < naux; ++q) {
+      double s = 0.0;
+      for (std::size_t p = 0; p < naux; ++p) s += root[index(p, q, naux)] * raw_charge[p];
+      charge[q] = s;
+    }
+    for (std::size_t s = 0; s < naux; ++s) {
+      double acc = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) acc += root[index(s, q, naux)] * charge[q];
+      gamma[s] = coulomb_coefficient * acc;
+    }
+  }
+  std::vector<double> root_weights(naux * naux, 0.0);
+  for (std::size_t a = 0; a < naux; ++a) {
+    const double va = raw_charge[a];
+    if (va == 0.0) continue;
+    double* row = root_weights.data() + a * naux;
+    for (std::size_t b = 0; b < naux; ++b) row[b] = va * (coulomb_coefficient * charge[b]);
+  }
+  const std::vector<double> metric_weights = density_fitting_metric_inverse_square_root_response(
+      state.integrals.metric, root, root_weights, naux, relative_threshold);
+  return integrals::contract_weighted_range_density_fitting_derivative_factored(
+      state.integrals.orbital_system, state.integrals.auxiliary_system, metric_weights,
+      total_density, gamma, 0.0);
+}
+
 DensityFittingRhfGradient build_density_fitting_rhf_gradient(
     const integrals::DensityFittingIntegralData& integrals, const std::vector<double>& density,
     double relative_threshold, JkCoefficients coefficients) {

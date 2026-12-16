@@ -27,6 +27,472 @@ struct AoView {
   double component_normalization{};
 };
 
+// Pure-FP64 scalar McMurchie-Davidson primitives used for zero-Jet 2c/3c value
+// evaluation, Schwarz diagonal bounds, streamed matrix-free RI-J, and factored
+// Coulomb nuclear derivatives across arbitrary angular momentum (including g+).
+struct ScalarHermite {
+  unsigned jdim{};
+  unsigned tdim{};
+  std::vector<double> data;
+
+  double& at(unsigned i, unsigned j, unsigned t) {
+    return data[(static_cast<std::size_t>(i) * jdim + j) * tdim + t];
+  }
+  double at(unsigned i, unsigned j, unsigned t) const {
+    return data[(static_cast<std::size_t>(i) * jdim + j) * tdim + t];
+  }
+};
+
+inline void boys_values_scalar(unsigned maximum_order, double t, double* out) {
+  if (t == 0.0) {
+    for (unsigned n = 0; n <= maximum_order; ++n) {
+      out[n] = 1.0 / (2.0 * static_cast<double>(n) + 1.0);
+    }
+    return;
+  }
+  const double exponential = std::exp(-t);
+  if (t < static_cast<double>(maximum_order) + 16.0) {
+    // Evaluate F_{max}(t) by its strictly positive power series, then apply the
+    // unconditionally stable strictly positive downward recurrence to F_0(t).
+    const double two_t = 2.0 * t;
+    double term = 1.0 / (2.0 * static_cast<double>(maximum_order) + 1.0);
+    double sum = term;
+    for (unsigned k = 1; k < 512; ++k) {
+      term *= two_t / (2.0 * static_cast<double>(maximum_order + k) + 1.0);
+      sum += term;
+      if (term <= sum * 2.0e-16) break;
+    }
+    out[maximum_order] = exponential * sum;
+    for (unsigned n = maximum_order; n > 0; --n) {
+      out[n - 1] = (two_t * out[n] + exponential) / (2.0 * static_cast<double>(n) - 1.0);
+    }
+  } else {
+    out[0] = 0.5 * std::sqrt(std::numbers::pi / t) * std::erf(std::sqrt(t));
+    const double inv_two_t = 0.5 / t;
+    for (unsigned n = 1; n <= maximum_order; ++n) {
+      out[n] = ((2.0 * static_cast<double>(n) - 1.0) * out[n - 1] - exponential) * inv_two_t;
+    }
+  }
+}
+
+inline void fill_hermite_scalar(unsigned maximum_i, unsigned maximum_j, double product,
+                                double center_a, double center_b, double alpha, double beta,
+                                ScalarHermite& coefficients) {
+  const unsigned idim = maximum_i + 1;
+  coefficients.jdim = maximum_j + 1;
+  coefficients.tdim = maximum_i + maximum_j + 2;
+  const std::size_t total = static_cast<std::size_t>(idim) * coefficients.jdim * coefficients.tdim;
+  coefficients.data.assign(total, 0.0);
+
+  const double p = alpha + beta;
+  const double mu = alpha * beta / p;
+  const double ab = center_a - center_b;
+  coefficients.at(0, 0, 0) = std::exp(-mu * ab * ab);
+  const double pa = product - center_a;
+  const double pb = product - center_b;
+  const double inverse_two_p = 0.5 / p;
+
+  for (unsigned i = 0; i <= maximum_i; ++i) {
+    for (unsigned j = 0; j <= maximum_j; ++j) {
+      if (i == 0 && j == 0) continue;
+      if (i > 0) {
+        coefficients.at(i, j, 0) = pa * coefficients.at(i - 1, j, 0) + coefficients.at(i - 1, j, 1);
+      } else {
+        coefficients.at(i, j, 0) = pb * coefficients.at(i, j - 1, 0) + coefficients.at(i, j - 1, 1);
+      }
+      for (unsigned t = 1; t <= i + j; ++t) {
+        if (i > 0) {
+          coefficients.at(i, j, t) = pa * coefficients.at(i - 1, j, t) +
+                                     inverse_two_p * coefficients.at(i - 1, j, t - 1) +
+                                     static_cast<double>(t + 1) * coefficients.at(i - 1, j, t + 1);
+        } else {
+          coefficients.at(i, j, t) = pb * coefficients.at(i, j - 1, t) +
+                                     inverse_two_p * coefficients.at(i, j - 1, t - 1) +
+                                     static_cast<double>(t + 1) * coefficients.at(i, j - 1, t + 1);
+        }
+      }
+    }
+  }
+}
+
+// Compute R_{0, t, u, v}(rho, (dx, dy, dz); omega) for all t + u + v <= max_angular
+// into r_cur[(t * dim + u) * dim + v] where dim = max_angular + 1, using only
+// two O(dim^3) scratch buffers instead of an O(dim^4) Jet table.
+inline void fill_coulomb_scalar(unsigned max_angular, double rho, double dx, double dy, double dz,
+                                double omega, std::vector<double>& r_cur,
+                                std::vector<double>& r_prev) {
+  const unsigned dim = max_angular + 1;
+  const std::size_t size = static_cast<std::size_t>(dim) * dim * dim;
+  if (r_cur.size() < size) r_cur.resize(size);
+  if (r_prev.size() < size) r_prev.resize(size);
+
+  double radial_stack[32];
+  std::vector<double> radial_heap;
+  double* radial = radial_stack;
+  if (max_angular + 1 > 32) {
+    radial_heap.resize(max_angular + 1);
+    radial = radial_heap.data();
+  }
+  const double r2 = dx * dx + dy * dy + dz * dz;
+  if (omega == 0.0) {
+    boys_values_scalar(max_angular, rho * r2, radial);
+  } else {
+    const double scale0 = omega / std::hypot(omega, std::sqrt(rho));
+    const double tau = scale0 * scale0;
+    boys_values_scalar(max_angular, (rho * tau) * r2, radial);
+    double scale = scale0;
+    for (unsigned n = 0; n <= max_angular; ++n) {
+      radial[n] *= scale;
+      scale *= tau;
+    }
+  }
+  double factor = 1.0;
+  for (unsigned n = 0; n <= max_angular; ++n) {
+    radial[n] *= factor;
+    factor *= -2.0 * rho;
+  }
+
+  if (max_angular == 0) {
+    r_cur[0] = radial[0];
+    return;
+  }
+  if (max_angular == 1) {
+    r_cur[0] = radial[0];
+    r_cur[1] = dz * radial[1];
+    r_cur[2] = dy * radial[1];
+    r_cur[4] = dx * radial[1];
+    return;
+  }
+
+  r_cur[0] = radial[max_angular];
+
+  for (unsigned step = 1; step <= max_angular; ++step) {
+    const unsigned n = max_angular - step;
+    std::swap(r_cur, r_prev);
+    double* cur = r_cur.data();
+    const double* prev = r_prev.data();
+    cur[0] = radial[n];
+    for (unsigned v = 1; v <= step; ++v) {
+      double val = dz * prev[v - 1];
+      if (v > 1) val += static_cast<double>(v - 1) * prev[v - 2];
+      cur[v] = val;
+    }
+    for (unsigned u = 1; u <= step; ++u) {
+      const unsigned max_v = step - u;
+      double* cur_row = cur + static_cast<std::size_t>(u) * dim;
+      const double* prev_u1 = prev + static_cast<std::size_t>(u - 1) * dim;
+      const double* prev_u2 = (u > 1) ? (prev + static_cast<std::size_t>(u - 2) * dim) : nullptr;
+      for (unsigned v = 0; v <= max_v; ++v) {
+        double val = dy * prev_u1[v];
+        if (prev_u2) val += static_cast<double>(u - 1) * prev_u2[v];
+        cur_row[v] = val;
+      }
+    }
+    for (unsigned t = 1; t <= step; ++t) {
+      const unsigned max_uv = step - t;
+      const std::size_t t_off = static_cast<std::size_t>(t) * dim * dim;
+      const std::size_t t1_off = static_cast<std::size_t>(t - 1) * dim * dim;
+      const std::size_t t2_off = (t > 1) ? (static_cast<std::size_t>(t - 2) * dim * dim) : 0;
+      for (unsigned u = 0; u <= max_uv; ++u) {
+        const unsigned max_v = max_uv - u;
+        double* cur_row = cur + t_off + static_cast<std::size_t>(u) * dim;
+        const double* prev_t1 = prev + t1_off + static_cast<std::size_t>(u) * dim;
+        const double* prev_t2 =
+            (t > 1) ? (prev + t2_off + static_cast<std::size_t>(u) * dim) : nullptr;
+        for (unsigned v = 0; v <= max_v; ++v) {
+          double val = dx * prev_t1[v];
+          if (prev_t2) val += static_cast<double>(t - 1) * prev_t2[v];
+          cur_row[v] = val;
+        }
+      }
+    }
+  }
+}
+
+constexpr double kPrimitiveOverlapCutoff = 60.0;  // exp(-60) ~= 8.7e-27
+constexpr double kTwoPiFiveHalves = 2.0 * std::numbers::pi * std::numbers::pi *
+                                    1.77245385090551602729816748334114518279754945612238;
+
+// Precomputed single-center auxiliary primitive Hermite tables E(c, 0, tau).
+// Because an auxiliary shell sits on one center (beta = 0), E_x == E_y == E_z
+// and depends solely on (lc, exponent), independent of all orbital centers.
+struct AuxShellHermite {
+  std::vector<ScalarHermite> prim_hermite;  // [prim_idx]
+};
+
+std::vector<AuxShellHermite> precompute_aux_shell_hermite(const core::System& auxiliary_system) {
+  std::vector<AuxShellHermite> result(auxiliary_system.shells.size());
+  for (std::size_t sp = 0; sp < auxiliary_system.shells.size(); ++sp) {
+    const core::Shell& shell = auxiliary_system.shells[sp];
+    auto& list = result[sp].prim_hermite;
+    list.resize(shell.primitives.size());
+    for (std::size_t pp = 0; pp < shell.primitives.size(); ++pp) {
+      fill_hermite_scalar(shell.angular_momentum, 0, 0.0, 0.0, 0.0, shell.primitives[pp].exponent,
+                          0.0, list[pp]);
+    }
+  }
+  return result;
+}
+
+// Build the Cartesian 2-center auxiliary metric in parallel using pure-FP64
+// scalar McMurchie-Davidson recurrences for arbitrary angular momentum.
+std::vector<double> build_cartesian_metric_scalar(const core::System& auxiliary_system,
+                                                  const std::vector<AoView>& auxiliary_aos,
+                                                  const std::vector<CartesianShellSpan>& aux_spans,
+                                                  const std::vector<AuxShellHermite>& aux_hermite,
+                                                  double omega) {
+  const std::size_t cart_naux = auxiliary_aos.size();
+  std::vector<double> metric(checked_product(cart_naux, cart_naux), 0.0);
+  std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
+  shell_pairs.reserve(aux_spans.size() * (aux_spans.size() + 1) / 2);
+  for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+    for (std::size_t sq = sp; sq < aux_spans.size(); ++sq) shell_pairs.emplace_back(sp, sq);
+  }
+  run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned active) {
+    std::vector<double> r_cur, r_prev, g_q;
+    for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+      const auto [sp, sq] = shell_pairs[idx];
+      const auto& span_p = aux_spans[sp];
+      const auto& span_q = aux_spans[sq];
+      const core::Shell& shell_p = auxiliary_system.shells[sp];
+      const core::Shell& shell_q = auxiliary_system.shells[sq];
+      const auto& pos_a = auxiliary_system.atoms[shell_p.atom_index].position;
+      const auto& pos_b = auxiliary_system.atoms[shell_q.atom_index].position;
+      const double dx = pos_a[0] - pos_b[0];
+      const double dy = pos_a[1] - pos_b[1];
+      const double dz = pos_a[2] - pos_b[2];
+      const unsigned lp = span_p.angular_momentum;
+      const unsigned lq = span_q.angular_momentum;
+      const unsigned dim_p = lp + 1;
+      const unsigned dim_r = lp + lq + 1;
+      const std::size_t g_size = static_cast<std::size_t>(dim_p) * dim_p * dim_p;
+      if (g_q.size() < g_size) g_q.resize(g_size);
+      const bool same_shell = (sp == sq);
+
+      for (std::size_t ip = 0; ip < shell_p.primitives.size(); ++ip) {
+        const auto& prim_p = shell_p.primitives[ip];
+        const auto& hp = aux_hermite[sp].prim_hermite[ip];
+        const double p_exp = prim_p.exponent;
+        for (std::size_t iq = 0; iq < shell_q.primitives.size(); ++iq) {
+          const auto& prim_q = shell_q.primitives[iq];
+          const auto& hq = aux_hermite[sq].prim_hermite[iq];
+          const double q_exp = prim_q.exponent;
+          const double rho = p_exp * q_exp / (p_exp + q_exp);
+          const double prefactor = kTwoPiFiveHalves / (p_exp * q_exp * std::sqrt(p_exp + q_exp));
+          const double prim_w = prefactor * prim_p.coefficient * prim_q.coefficient;
+          fill_coulomb_scalar(lp + lq, rho, dx, dy, dz, omega, r_cur, r_prev);
+
+          for (std::size_t lq_idx = 0; lq_idx < span_q.ao_count; ++lq_idx) {
+            const std::size_t q_ao = span_q.ao_begin + lq_idx;
+            const AoView& ao_q = auxiliary_aos[q_ao];
+            const unsigned bx = ao_q.angular[0], by = ao_q.angular[1], bz = ao_q.angular[2];
+            const double w_q = prim_w * ao_q.component_normalization;
+            for (unsigned t = 0; t <= lp; ++t) {
+              for (unsigned u = 0; u + t <= lp; ++u) {
+                for (unsigned v = 0; v + u + t <= lp; ++v) {
+                  double acc = 0.0;
+                  for (unsigned tau = 0; tau <= bx; ++tau) {
+                    const double ex = hq.at(bx, 0, tau);
+                    if (ex == 0.0) continue;
+                    const std::size_t t_off = static_cast<std::size_t>(t + tau) * dim_r * dim_r;
+                    for (unsigned nu = 0; nu <= by; ++nu) {
+                      const double ey = ex * hq.at(by, 0, nu);
+                      if (ey == 0.0) continue;
+                      const double* r_row =
+                          r_cur.data() + t_off + static_cast<std::size_t>(u + nu) * dim_r + v;
+                      for (unsigned phi = 0; phi <= bz; ++phi) {
+                        const double ez = hq.at(bz, 0, phi);
+                        if (ez == 0.0) continue;
+                        const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                        acc += sign * ey * ez * r_row[phi];
+                      }
+                    }
+                  }
+                  g_q[(static_cast<std::size_t>(t) * dim_p + u) * dim_p + v] = acc;
+                }
+              }
+            }
+            const std::size_t lp_end = same_shell ? (lq_idx + 1) : span_p.ao_count;
+            for (std::size_t lp_idx = 0; lp_idx < lp_end; ++lp_idx) {
+              const std::size_t p_ao = span_p.ao_begin + lp_idx;
+              const AoView& ao_p = auxiliary_aos[p_ao];
+              const unsigned ax = ao_p.angular[0], ay = ao_p.angular[1], az = ao_p.angular[2];
+              double sum = 0.0;
+              for (unsigned t = 0; t <= ax; ++t) {
+                const double ex = hp.at(ax, 0, t);
+                if (ex == 0.0) continue;
+                for (unsigned u = 0; u <= ay; ++u) {
+                  const double ey = ex * hp.at(ay, 0, u);
+                  if (ey == 0.0) continue;
+                  const double* g_row =
+                      g_q.data() + (static_cast<std::size_t>(t) * dim_p + u) * dim_p;
+                  for (unsigned v = 0; v <= az; ++v) {
+                    const double ez = hp.at(az, 0, v);
+                    if (ez != 0.0) sum += ey * ez * g_row[v];
+                  }
+                }
+              }
+              const double contrib = w_q * ao_p.component_normalization * sum;
+              metric[matrix_index(p_ao, q_ao, cart_naux)] += contrib;
+              if (p_ao != q_ao) metric[matrix_index(q_ao, p_ao, cart_naux)] += contrib;
+            }
+          }
+        }
+      }
+    }
+  });
+  return metric;
+}
+
+// Compute exact Cartesian orbital shell-pair Cauchy-Schwarz bounds:
+//   Q_{ab} = max_{mu in a, nu in b} sqrt(max(0, (mu nu | mu nu))).
+std::vector<double> compute_orbital_schwarz_bounds_scalar(
+    const core::System& orbital_system, const std::vector<AoView>& orbital_aos,
+    const std::vector<CartesianShellSpan>& orb_spans) {
+  const std::size_t nshells = orb_spans.size();
+  const std::size_t npairs = nshells * (nshells + 1) / 2;
+  std::vector<double> bounds(npairs, 0.0);
+  std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
+  shell_pairs.reserve(npairs);
+  for (std::size_t si = 0; si < nshells; ++si) {
+    for (std::size_t sj = si; sj < nshells; ++sj) shell_pairs.emplace_back(si, sj);
+  }
+
+  struct PrimPairHermite {
+    double p_exp{};
+    double cij{};
+    std::array<double, 3> center{};
+    std::array<ScalarHermite, 3> h;
+  };
+
+  run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned active) {
+    std::vector<PrimPairHermite> pp_list;
+    std::vector<double> r_cur, r_prev;
+    std::vector<std::vector<double>> comp_e;
+    for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+      const auto [si, sj] = shell_pairs[idx];
+      const auto& span_i = orb_spans[si];
+      const auto& span_j = orb_spans[sj];
+      const core::Shell& shell_i = orbital_system.shells[si];
+      const core::Shell& shell_j = orbital_system.shells[sj];
+      const auto& pos_a = orbital_system.atoms[shell_i.atom_index].position;
+      const auto& pos_b = orbital_system.atoms[shell_j.atom_index].position;
+      const double rab2 = (pos_a[0] - pos_b[0]) * (pos_a[0] - pos_b[0]) +
+                          (pos_a[1] - pos_b[1]) * (pos_a[1] - pos_b[1]) +
+                          (pos_a[2] - pos_b[2]) * (pos_a[2] - pos_b[2]);
+      const unsigned la = span_i.angular_momentum;
+      const unsigned lb = span_j.angular_momentum;
+      pp_list.clear();
+      for (const auto& pi : shell_i.primitives) {
+        for (const auto& pj : shell_j.primitives) {
+          const double p_exp = pi.exponent + pj.exponent;
+          const double mu = pi.exponent * pj.exponent / p_exp;
+          if (mu * rab2 > kPrimitiveOverlapCutoff) continue;
+          PrimPairHermite entry;
+          entry.p_exp = p_exp;
+          entry.cij = pi.coefficient * pj.coefficient;
+          for (std::size_t axis = 0; axis < 3; ++axis) {
+            entry.center[axis] = (pi.exponent * pos_a[axis] + pj.exponent * pos_b[axis]) / p_exp;
+            fill_hermite_scalar(la, lb, entry.center[axis], pos_a[axis], pos_b[axis], pi.exponent,
+                                pj.exponent, entry.h[axis]);
+          }
+          pp_list.push_back(std::move(entry));
+        }
+      }
+      if (pp_list.empty()) {
+        bounds[idx] = 0.0;
+        continue;
+      }
+
+      const bool same_shell = (si == sj);
+      const std::size_t npp = pp_list.size();
+      comp_e.resize(npp);
+      double max_diag = 0.0;
+      for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+        const AoView& ao_i = orbital_aos[span_i.ao_begin + li];
+        const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
+        for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+          const AoView& ao_j = orbital_aos[span_j.ao_begin + lj];
+          const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
+          const unsigned tx_max = ax + bx;
+          const unsigned ty_max = ay + by;
+          const unsigned tz_max = az + bz;
+          const unsigned lab_comp = tx_max + ty_max + tz_max;
+          const unsigned dim_y = ty_max + 1;
+          const unsigned dim_z = tz_max + 1;
+          const std::size_t comp_size = static_cast<std::size_t>(tx_max + 1) * dim_y * dim_z;
+          for (std::size_t k = 0; k < npp; ++k) {
+            auto& ev = comp_e[k];
+            ev.resize(comp_size);
+            const auto& pp = pp_list[k];
+            for (unsigned t = 0; t <= tx_max; ++t) {
+              const double ex = pp.cij * pp.h[0].at(ax, bx, t);
+              for (unsigned u = 0; u <= ty_max; ++u) {
+                const double ey = ex * pp.h[1].at(ay, by, u);
+                double* row = ev.data() + (static_cast<std::size_t>(t) * dim_y + u) * dim_z;
+                for (unsigned v = 0; v <= tz_max; ++v) {
+                  row[v] = ey * pp.h[2].at(az, bz, v);
+                }
+              }
+            }
+          }
+          const unsigned max_L = 2 * lab_comp;
+          const unsigned dim_r = max_L + 1;
+          double diag = 0.0;
+          for (std::size_t k1 = 0; k1 < npp; ++k1) {
+            const auto& p1 = pp_list[k1];
+            const auto& e1 = comp_e[k1];
+            for (std::size_t k2 = k1; k2 < npp; ++k2) {
+              const auto& p2 = pp_list[k2];
+              const auto& e2 = comp_e[k2];
+              const double rho = p1.p_exp * p2.p_exp / (p1.p_exp + p2.p_exp);
+              const double prefactor =
+                  kTwoPiFiveHalves / (p1.p_exp * p2.p_exp * std::sqrt(p1.p_exp + p2.p_exp));
+              const double sym = (k1 == k2) ? 1.0 : 2.0;
+              fill_coulomb_scalar(max_L, rho, p1.center[0] - p2.center[0],
+                                  p1.center[1] - p2.center[1], p1.center[2] - p2.center[2], 0.0,
+                                  r_cur, r_prev);
+              double sum = 0.0;
+              for (unsigned t = 0; t <= tx_max; ++t) {
+                for (unsigned u = 0; u <= ty_max; ++u) {
+                  const double* e1_row =
+                      e1.data() + (static_cast<std::size_t>(t) * dim_y + u) * dim_z;
+                  for (unsigned v = 0; v <= tz_max; ++v) {
+                    const double v1 = e1_row[v];
+                    if (v1 == 0.0) continue;
+                    double inner = 0.0;
+                    for (unsigned tau = 0; tau <= tx_max; ++tau) {
+                      const std::size_t t_off = static_cast<std::size_t>(t + tau) * dim_r * dim_r;
+                      for (unsigned nu = 0; nu <= ty_max; ++nu) {
+                        const double* e2_row =
+                            e2.data() + (static_cast<std::size_t>(tau) * dim_y + nu) * dim_z;
+                        const double* r_row =
+                            r_cur.data() + t_off + static_cast<std::size_t>(u + nu) * dim_r + v;
+                        for (unsigned phi = 0; phi <= tz_max; ++phi) {
+                          const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                          inner += sign * e2_row[phi] * r_row[phi];
+                        }
+                      }
+                    }
+                    sum += v1 * inner;
+                  }
+                }
+              }
+              diag += sym * prefactor * sum;
+            }
+          }
+          const double norm = ao_i.component_normalization * ao_j.component_normalization;
+          const double value = diag * norm * norm;
+          if (!std::isfinite(value)) throw std::runtime_error("nonfinite DF Schwarz diagonal");
+          max_diag = std::max(max_diag, std::max(0.0, value));
+        }
+      }
+      bounds[idx] = std::sqrt(max_diag);
+    }
+  });
+  return bounds;
+}
+
 std::vector<AoView> expand_cartesian_aos(const core::System& system) {
   std::vector<AoView> aos;
   aos.reserve(molecule::cartesian_ao_count(system));
@@ -722,6 +1188,480 @@ std::vector<double> contract_weighted_range_density_fitting_derivative_impl(
     for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
   }
 
+  if (three_center_source.factored()) {
+    // Fast scalar McMurchie-Davidson Hermite J-engine nuclear derivative for
+    // rank-1 factored pure-Coulomb weights W(mu,nu,P) = D(mu,nu) * c(P).
+    // Works for arbitrary angular momentum (s/p/d/f/g/h+) and all omega >= 0:
+    //  - Uses dR_{0,T,U,V}/dP_x = R_{0,T+1,U,V} so the inner sp loop is 100%
+    //    scalar FP64 with ZERO Jet objects.
+    //  - Hoists orbital Hermite tables (D_H, dD_H/dA, dD_H/dB) outside the sp
+    //    loop and auxiliary Hermite vectors C_H outside the (si, sj) loop.
+    const auto aux_hermite = precompute_aux_shell_hermite(auxiliary_system);
+    std::vector<double> result(ncoord, 0.0);
+
+    // 1. Two-center metric derivative (shell-pair scalar MD with L+1).
+    {
+      const std::vector<double> cartesian_metric_weights =
+          pullback_matrix_weights(metric_weights, cartesian_naux, public_auxiliary_aos);
+      std::vector<std::pair<std::size_t, std::size_t>> metric_shell_pairs;
+      metric_shell_pairs.reserve(aux_spans.size() * (aux_spans.size() + 1) / 2);
+      for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+        const std::size_t atom_a = auxiliary_system.shells[sp].atom_index;
+        for (std::size_t sq = sp; sq < aux_spans.size(); ++sq) {
+          // Translation invariance: two-center integral on one atom has zero gradient.
+          if (atom_a == auxiliary_system.shells[sq].atom_index) continue;
+          const auto& span_p = aux_spans[sp];
+          const auto& span_q = aux_spans[sq];
+          bool any_nonzero = false;
+          for (std::size_t lp = 0; lp < span_p.ao_count && !any_nonzero; ++lp) {
+            const std::size_t p = span_p.ao_begin + lp;
+            for (std::size_t lq = 0; lq < span_q.ao_count; ++lq) {
+              const std::size_t q = span_q.ao_begin + lq;
+              const double ext = cartesian_metric_weights[matrix_index(p, q, cartesian_naux)] +
+                                 cartesian_metric_weights[matrix_index(q, p, cartesian_naux)];
+              if (ext != 0.0) {
+                any_nonzero = true;
+                break;
+              }
+            }
+          }
+          if (any_nonzero) metric_shell_pairs.emplace_back(sp, sq);
+        }
+      }
+      const unsigned nthreads = bounded_workers(metric_shell_pairs.size(), 0);
+      std::vector<std::vector<double>> partials;
+      if (nthreads > 1U) partials.assign(nthreads, std::vector<double>(ncoord, 0.0));
+      run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
+        auto& local = nthreads > 1U ? partials[tid] : result;
+        std::vector<double> r_cur, r_prev, wp_h;
+        for (std::size_t idx = tid; idx < metric_shell_pairs.size(); idx += active) {
+          const auto [sp, sq] = metric_shell_pairs[idx];
+          const auto& span_p = aux_spans[sp];
+          const auto& span_q = aux_spans[sq];
+          const core::Shell& shell_p = auxiliary_system.shells[sp];
+          const core::Shell& shell_q = auxiliary_system.shells[sq];
+          const std::size_t atom_a = shell_p.atom_index;
+          const std::size_t atom_b = shell_q.atom_index;
+          const auto& pos_a = orbital_system.atoms[atom_a].position;
+          const auto& pos_b = orbital_system.atoms[atom_b].position;
+          const double dx = pos_a[0] - pos_b[0];
+          const double dy = pos_a[1] - pos_b[1];
+          const double dz = pos_a[2] - pos_b[2];
+          const unsigned lp = span_p.angular_momentum;
+          const unsigned lq = span_q.angular_momentum;
+          const unsigned dim_p = lp + 1;
+          const unsigned dim_r = lp + lq + 2;
+          const std::size_t p_cube = static_cast<std::size_t>(dim_p) * dim_p * dim_p;
+          if (wp_h.size() < p_cube) wp_h.resize(p_cube);
+
+          double gx = 0.0, gy = 0.0, gz = 0.0;
+          for (std::size_t ip = 0; ip < shell_p.primitives.size(); ++ip) {
+            const auto& prim_p = shell_p.primitives[ip];
+            const auto& hp = aux_hermite[sp].prim_hermite[ip];
+            const double p_exp = prim_p.exponent;
+            for (std::size_t iq = 0; iq < shell_q.primitives.size(); ++iq) {
+              const auto& prim_q = shell_q.primitives[iq];
+              const auto& hq = aux_hermite[sq].prim_hermite[iq];
+              const double q_exp = prim_q.exponent;
+              const double rho = p_exp * q_exp / (p_exp + q_exp);
+              const double prefactor =
+                  kTwoPiFiveHalves / (p_exp * q_exp * std::sqrt(p_exp + q_exp));
+              const double prim_w = prefactor * prim_p.coefficient * prim_q.coefficient;
+              fill_coulomb_scalar(lp + lq + 1, rho, dx, dy, dz, omega, r_cur, r_prev);
+
+              for (std::size_t lq_idx = 0; lq_idx < span_q.ao_count; ++lq_idx) {
+                const std::size_t q_ao = span_q.ao_begin + lq_idx;
+                const AoView& ao_q = auxiliary_aos[q_ao];
+                const unsigned bx = ao_q.angular[0], by = ao_q.angular[1], bz = ao_q.angular[2];
+                // Contract Cartesian metric weights into Hermite coefficients for shell p.
+                std::fill_n(wp_h.data(), p_cube, 0.0);
+                bool any_w = false;
+                for (std::size_t lp_idx = 0; lp_idx < span_p.ao_count; ++lp_idx) {
+                  const std::size_t p_ao = span_p.ao_begin + lp_idx;
+                  const double ext =
+                      cartesian_metric_weights[matrix_index(p_ao, q_ao, cartesian_naux)] +
+                      cartesian_metric_weights[matrix_index(q_ao, p_ao, cartesian_naux)];
+                  if (ext == 0.0) continue;
+                  any_w = true;
+                  const AoView& ao_p = auxiliary_aos[p_ao];
+                  const unsigned ax = ao_p.angular[0], ay = ao_p.angular[1], az = ao_p.angular[2];
+                  const double wp =
+                      ext * prim_w * ao_p.component_normalization * ao_q.component_normalization;
+                  for (unsigned t = 0; t <= ax; ++t) {
+                    const double ex = wp * hp.at(ax, 0, t);
+                    if (ex == 0.0) continue;
+                    for (unsigned u = 0; u <= ay; ++u) {
+                      const double ey = ex * hp.at(ay, 0, u);
+                      if (ey == 0.0) continue;
+                      double* dst = wp_h.data() + (static_cast<std::size_t>(t) * dim_p + u) * dim_p;
+                      for (unsigned v = 0; v <= az; ++v) {
+                        const double ez = hp.at(az, 0, v);
+                        if (ez != 0.0) dst[v] += ey * ez;
+                      }
+                    }
+                  }
+                }
+                if (!any_w) continue;
+                for (unsigned tau = 0; tau <= bx; ++tau) {
+                  const double qx = hq.at(bx, 0, tau);
+                  if (qx == 0.0) continue;
+                  for (unsigned nu = 0; nu <= by; ++nu) {
+                    const double qy = qx * hq.at(by, 0, nu);
+                    if (qy == 0.0) continue;
+                    for (unsigned phi = 0; phi <= bz; ++phi) {
+                      const double qz = hq.at(bz, 0, phi);
+                      if (qz == 0.0) continue;
+                      const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                      const double cq = sign * qy * qz;
+                      for (unsigned t = 0; t <= lp; ++t) {
+                        const std::size_t t0_off =
+                            static_cast<std::size_t>(t + tau) * dim_r * dim_r;
+                        const std::size_t t1_off =
+                            static_cast<std::size_t>(t + tau + 1) * dim_r * dim_r;
+                        for (unsigned u = 0; u + t <= lp; ++u) {
+                          const double* wp_row =
+                              wp_h.data() + (static_cast<std::size_t>(t) * dim_p + u) * dim_p;
+                          const double* rx_row = r_cur.data() + t1_off +
+                                                 static_cast<std::size_t>(u + nu) * dim_r + phi;
+                          const double* ry_row = r_cur.data() + t0_off +
+                                                 static_cast<std::size_t>(u + nu + 1) * dim_r + phi;
+                          const double* rz_row = r_cur.data() + t0_off +
+                                                 static_cast<std::size_t>(u + nu) * dim_r +
+                                                 (phi + 1);
+                          for (unsigned v = 0; v + u + t <= lp; ++v) {
+                            const double w = wp_row[v];
+                            if (w == 0.0) continue;
+                            const double wc = w * cq;
+                            gx += wc * rx_row[v];
+                            gy += wc * ry_row[v];
+                            gz += wc * rz_row[v];
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          local[3 * atom_a] += gx;
+          local[3 * atom_a + 1] += gy;
+          local[3 * atom_a + 2] += gz;
+          local[3 * atom_b] -= gx;
+          local[3 * atom_b + 1] -= gy;
+          local[3 * atom_b + 2] -= gz;
+        }
+      });
+      for (const auto& local : partials) {
+        for (std::size_t c = 0; c < ncoord; ++c) result[c] += local[c];
+      }
+    }
+
+    // 2. Three-center factored derivative via Hermite J-engine.
+    {
+      // Precompute auxiliary Hermite coefficient tables C_H[sp][pp] ONCE.
+      struct AuxPrimCoeff {
+        double q_exp{};
+        std::vector<double> coeff;  // flat [dim_c^3] with (-1)^(tau+nu+phi) baked in
+      };
+      struct AuxShellCoeff {
+        std::size_t atom_index{};
+        unsigned lc{};
+        bool active{};
+        std::vector<AuxPrimCoeff> prims;
+      };
+      std::vector<AuxShellCoeff> aux_coeffs(aux_spans.size());
+      for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+        const auto& span_p = aux_spans[sp];
+        const core::Shell& shell_p = auxiliary_system.shells[sp];
+        auto& entry = aux_coeffs[sp];
+        entry.atom_index = shell_p.atom_index;
+        entry.lc = span_p.angular_momentum;
+        bool any_nonzero = false;
+        for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+          if (cart_aux_weights[span_p.ao_begin + lp] != 0.0) {
+            any_nonzero = true;
+            break;
+          }
+        }
+        entry.active = any_nonzero;
+        if (!any_nonzero) continue;
+        const unsigned dim_c = entry.lc + 1;
+        const std::size_t c_cube = static_cast<std::size_t>(dim_c) * dim_c * dim_c;
+        entry.prims.resize(shell_p.primitives.size());
+        for (std::size_t pp = 0; pp < shell_p.primitives.size(); ++pp) {
+          const auto& prim_p = shell_p.primitives[pp];
+          const auto& hp = aux_hermite[sp].prim_hermite[pp];
+          auto& pc = entry.prims[pp];
+          pc.q_exp = prim_p.exponent;
+          pc.coeff.assign(c_cube, 0.0);
+          for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+            const std::size_t p_ao = span_p.ao_begin + lp;
+            const double cw = cart_aux_weights[p_ao];
+            if (cw == 0.0) continue;
+            const AoView& aux_ao = auxiliary_aos[p_ao];
+            const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1], cz = aux_ao.angular[2];
+            const double w_p = cw * prim_p.coefficient * aux_ao.component_normalization;
+            for (unsigned tau = 0; tau <= cx; ++tau) {
+              const double ex = w_p * hp.at(cx, 0, tau);
+              if (ex == 0.0) continue;
+              for (unsigned nu = 0; nu <= cy; ++nu) {
+                const double ey = ex * hp.at(cy, 0, nu);
+                if (ey == 0.0) continue;
+                double* dst =
+                    pc.coeff.data() + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+                for (unsigned phi = 0; phi <= cz; ++phi) {
+                  const double ez = hp.at(cz, 0, phi);
+                  if (ez == 0.0) continue;
+                  const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                  dst[phi] += sign * ey * ez;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      auto make_local_center6 = [&](std::size_t atom, std::size_t slot_offset) {
+        Vec3 position;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          position[axis] =
+              Jet::variable(orbital_system.atoms[atom].position[axis], 6, slot_offset + axis);
+        }
+        return position;
+      };
+
+      const unsigned nthreads = bounded_workers(shell_pairs.size(), 0);
+      std::vector<std::vector<double>> partials;
+      if (nthreads > 1U) partials.assign(nthreads, std::vector<double>(ncoord, 0.0));
+      run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
+        auto& local = nthreads > 1U ? partials[tid] : result;
+        std::vector<double> r_cur, r_prev, d_val, d_deriv, v_val;
+        for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+          const auto [si, sj] = shell_pairs[idx];
+          const auto& span_i = orb_spans[si];
+          const auto& span_j = orb_spans[sj];
+          const core::Shell& shell_i = orbital_system.shells[si];
+          const core::Shell& shell_j = orbital_system.shells[sj];
+          const bool same_shell = (si == sj);
+
+          bool any_orb_w = false;
+          for (std::size_t li = 0; li < span_i.ao_count && !any_orb_w; ++li) {
+            const std::size_t i = span_i.ao_begin + li;
+            for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+              const std::size_t j = span_j.ao_begin + lj;
+              const double orb_w = (i == j) ? cart_orb_weights[matrix_index(i, j, cartesian_nbf)]
+                                            : (cart_orb_weights[matrix_index(i, j, cartesian_nbf)] +
+                                               cart_orb_weights[matrix_index(j, i, cartesian_nbf)]);
+              if (orb_w != 0.0) {
+                any_orb_w = true;
+                break;
+              }
+            }
+          }
+          if (!any_orb_w) continue;
+
+          const std::size_t atom_a = shell_i.atom_index;
+          const std::size_t atom_b = shell_j.atom_index;
+          const auto& pos_a = orbital_system.atoms[atom_a].position;
+          const auto& pos_b = orbital_system.atoms[atom_b].position;
+          const double rab2 = (pos_a[0] - pos_b[0]) * (pos_a[0] - pos_b[0]) +
+                              (pos_a[1] - pos_b[1]) * (pos_a[1] - pos_b[1]) +
+                              (pos_a[2] - pos_b[2]) * (pos_a[2] - pos_b[2]);
+          const unsigned la = span_i.angular_momentum;
+          const unsigned lb = span_j.angular_momentum;
+          const unsigned lab = la + lb;
+          const unsigned dim_ab = lab + 1;
+          const std::size_t ab_cube = static_cast<std::size_t>(dim_ab) * dim_ab * dim_ab;
+          if (d_val.size() < ab_cube) {
+            d_val.resize(ab_cube);
+            d_deriv.resize(ab_cube * 6U);
+            v_val.resize(ab_cube);
+          }
+
+          const Vec3 center_a = make_local_center6(atom_a, 0);
+          const Vec3 center_b = make_local_center6(atom_b, 3);
+
+          for (const core::Primitive& prim_i : shell_i.primitives) {
+            for (const core::Primitive& prim_j : shell_j.primitives) {
+              const double p_exp = prim_i.exponent + prim_j.exponent;
+              const double mu = prim_i.exponent * prim_j.exponent / p_exp;
+              if (mu * rab2 > kPrimitiveOverlapCutoff) continue;
+
+              const Vec3 prod_p =
+                  product_center(prim_i.exponent, center_a, prim_j.exponent, center_b);
+              const std::array<HermiteCoefficients, 3> h_ab{
+                  fill_hermite(la, lb, prod_p[0], center_a[0], center_b[0], prim_i.exponent,
+                               prim_j.exponent),
+                  fill_hermite(la, lb, prod_p[1], center_a[1], center_b[1], prim_i.exponent,
+                               prim_j.exponent),
+                  fill_hermite(la, lb, prod_p[2], center_a[2], center_b[2], prim_i.exponent,
+                               prim_j.exponent)};
+              const double px = prod_p[0].value;
+              const double py = prod_p[1].value;
+              const double pz = prod_p[2].value;
+              const double frac_a = prim_i.exponent / p_exp;
+              const double frac_b = prim_j.exponent / p_exp;
+              const double cij = prim_i.coefficient * prim_j.coefficient;
+
+              // Contract D_cart with h_ab ONCE outside the auxiliary shell loop.
+              std::fill_n(d_val.data(), ab_cube, 0.0);
+              std::fill_n(d_deriv.data(), ab_cube * 6U, 0.0);
+              for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+                const std::size_t i = span_i.ao_begin + li;
+                const AoView& ao_i = orbital_aos[i];
+                const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
+                for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+                  const std::size_t j = span_j.ao_begin + lj;
+                  const double orb_w = (i == j)
+                                           ? cart_orb_weights[matrix_index(i, j, cartesian_nbf)]
+                                           : (cart_orb_weights[matrix_index(i, j, cartesian_nbf)] +
+                                              cart_orb_weights[matrix_index(j, i, cartesian_nbf)]);
+                  if (orb_w == 0.0) continue;
+                  const AoView& ao_j = orbital_aos[j];
+                  const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
+                  const double w_ij =
+                      orb_w * cij * ao_i.component_normalization * ao_j.component_normalization;
+                  for (unsigned t = 0; t <= ax + bx; ++t) {
+                    const Jet& ex = h_ab[0].at(ax, bx, t);
+                    const double ex_v = ex.value;
+                    const double* ex_d = ex.derivative.data();
+                    for (unsigned u = 0; u <= ay + by; ++u) {
+                      const Jet& ey = h_ab[1].at(ay, by, u);
+                      const double ey_v = ey.value;
+                      const double* ey_d = ey.derivative.data();
+                      const double exy_v = ex_v * ey_v;
+                      const std::size_t row_base =
+                          (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                      double* dv_row = d_val.data() + row_base;
+                      double* dd_row = d_deriv.data() + row_base * 6U;
+                      for (unsigned v = 0; v <= az + bz; ++v) {
+                        const Jet& ez = h_ab[2].at(az, bz, v);
+                        const double ez_v = ez.value;
+                        const double* ez_d = ez.derivative.data();
+                        dv_row[v] += w_ij * (exy_v * ez_v);
+                        const double eyz_v = ey_v * ez_v;
+                        const double exz_v = ex_v * ez_v;
+                        double* dd = dd_row + v * 6U;
+                        for (std::size_t c = 0; c < 6U; ++c) {
+                          dd[c] += w_ij * (ex_d[c] * eyz_v + ey_d[c] * exz_v + ez_d[c] * exy_v);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              std::fill_n(v_val.data(), ab_cube, 0.0);
+              for (std::size_t sp = 0; sp < aux_coeffs.size(); ++sp) {
+                const auto& aux_entry = aux_coeffs[sp];
+                if (!aux_entry.active) continue;
+                const std::size_t atom_c = aux_entry.atom_index;
+                if (atom_a == atom_b && atom_b == atom_c) continue;
+                const auto& pos_c = orbital_system.atoms[atom_c].position;
+                const double dx = px - pos_c[0];
+                const double dy = py - pos_c[1];
+                const double dz = pz - pos_c[2];
+                const unsigned lc = aux_entry.lc;
+                const unsigned dim_c = lc + 1;
+                const unsigned dim_r = lab + lc + 2;
+
+                double gx = 0.0, gy = 0.0, gz = 0.0;
+                for (const auto& pc : aux_entry.prims) {
+                  const double q_exp = pc.q_exp;
+                  const double rho = p_exp * q_exp / (p_exp + q_exp);
+                  const double prefactor =
+                      kTwoPiFiveHalves / (p_exp * q_exp * std::sqrt(p_exp + q_exp));
+                  fill_coulomb_scalar(lab + lc + 1, rho, dx, dy, dz, omega, r_cur, r_prev);
+
+                  for (unsigned tau = 0; tau <= lc; ++tau) {
+                    for (unsigned nu = 0; nu + tau <= lc; ++nu) {
+                      const double* c_row =
+                          pc.coeff.data() + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+                      for (unsigned phi = 0; phi + nu + tau <= lc; ++phi) {
+                        const double cw = prefactor * c_row[phi];
+                        if (cw == 0.0) continue;
+                        double s_gx = 0.0, s_gy = 0.0, s_gz = 0.0;
+                        for (unsigned t = 0; t <= lab; ++t) {
+                          const std::size_t t0_off =
+                              static_cast<std::size_t>(t + tau) * dim_r * dim_r;
+                          const std::size_t t1_off =
+                              static_cast<std::size_t>(t + tau + 1) * dim_r * dim_r;
+                          for (unsigned u = 0; u + t <= lab; ++u) {
+                            const std::size_t ab_off =
+                                (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                            const double* dv_row = d_val.data() + ab_off;
+                            double* vv_row = v_val.data() + ab_off;
+                            const double* r0_row = r_cur.data() + t0_off +
+                                                   static_cast<std::size_t>(u + nu) * dim_r + phi;
+                            const double* rx_row = r_cur.data() + t1_off +
+                                                   static_cast<std::size_t>(u + nu) * dim_r + phi;
+                            const double* ry_row = r_cur.data() + t0_off +
+                                                   static_cast<std::size_t>(u + nu + 1) * dim_r +
+                                                   phi;
+                            const double* rz_row = r_cur.data() + t0_off +
+                                                   static_cast<std::size_t>(u + nu) * dim_r +
+                                                   (phi + 1);
+                            const unsigned max_v = lab - t - u;
+                            for (unsigned v = 0; v <= max_v; ++v) {
+                              vv_row[v] += cw * r0_row[v];
+                              const double d = dv_row[v];
+                              s_gx += d * rx_row[v];
+                              s_gy += d * ry_row[v];
+                              s_gz += d * rz_row[v];
+                            }
+                          }
+                        }
+                        gx += cw * s_gx;
+                        gy += cw * s_gy;
+                        gz += cw * s_gz;
+                      }
+                    }
+                  }
+                }
+                local[3 * atom_a] += frac_a * gx;
+                local[3 * atom_a + 1] += frac_a * gy;
+                local[3 * atom_a + 2] += frac_a * gz;
+                local[3 * atom_b] += frac_b * gx;
+                local[3 * atom_b + 1] += frac_b * gy;
+                local[3 * atom_b + 2] += frac_b * gz;
+                local[3 * atom_c] -= gx;
+                local[3 * atom_c + 1] -= gy;
+                local[3 * atom_c + 2] -= gz;
+              }
+
+              // Contract accumulated V_H with dD_H/dA and dD_H/dB ONCE per (prim_i, prim_j).
+              std::array<double, 6> ab_grad{};
+              for (unsigned t = 0; t <= lab; ++t) {
+                for (unsigned u = 0; u + t <= lab; ++u) {
+                  const std::size_t ab_off = (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                  const double* vv_row = v_val.data() + ab_off;
+                  const double* dd_row = d_deriv.data() + ab_off * 6U;
+                  const unsigned max_v = lab - t - u;
+                  for (unsigned v = 0; v <= max_v; ++v) {
+                    const double vv = vv_row[v];
+                    if (vv == 0.0) continue;
+                    const double* dd = dd_row + v * 6U;
+                    for (std::size_t c = 0; c < 6U; ++c) ab_grad[c] += vv * dd[c];
+                  }
+                }
+              }
+              for (std::size_t axis = 0; axis < 3; ++axis) {
+                local[3 * atom_a + axis] += ab_grad[axis];
+                local[3 * atom_b + axis] += ab_grad[3 + axis];
+              }
+            }
+          }
+        }
+      });
+      for (const auto& local : partials) {
+        for (std::size_t c = 0; c < ncoord; ++c) result[c] += local[c];
+      }
+    }
+
+    return result;
+  }
+
   if (!generated_supported) {
     // Streamed local-Jet Coulomb and long-range derivative contraction for arbitrary
     // angular momentum (e.g. g shells in def2-universal-jfit / def2-universal-jkfit /
@@ -1149,6 +2089,271 @@ DensityFittingIntegralData build_density_fitting_integrals(const core::System& o
     throw std::invalid_argument("DF range omega must be finite and nonnegative");
   require_matching_density_fitting_geometry(orbital_system, auxiliary_system);
 
+  if (!include_derivatives) {
+    // Direct-to-public value build: transforms each tiny Cartesian shell-triple
+    // block (<= 12 KiB/thread) into the public (spherical or Cartesian) output
+    // tensor without ever allocating the 1.6x larger Cartesian three-center copy,
+    // using pure-FP64 scalar McMurchie-Davidson recurrences for all l (s..g+).
+    const std::vector<AoView> orbital_aos = expand_cartesian_aos(orbital_system);
+    const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(auxiliary_system);
+    const auto orb_spans = group_cartesian_shells(orbital_system);
+    const auto aux_spans = group_cartesian_shells(auxiliary_system);
+    const auto orb_pb = build_shell_pullbacks(orbital_system);
+    const auto aux_pb = build_shell_pullbacks(auxiliary_system);
+    const auto aux_hermite = precompute_aux_shell_hermite(auxiliary_system);
+    const std::vector<GlobalAoExpansion> target_auxiliary_aos =
+        public_ao_expansions(auxiliary_system);
+
+    DensityFittingIntegralData result;
+    result.nbf = molecule::ao_count(orbital_system);
+    result.naux = molecule::ao_count(auxiliary_system);
+    result.ncoord = 0;
+
+    std::vector<double> cart_metric = build_cartesian_metric_scalar(auxiliary_system, auxiliary_aos,
+                                                                    aux_spans, aux_hermite, omega);
+    if (target_auxiliary_aos.size() == auxiliary_aos.size()) {
+      result.metric = std::move(cart_metric);
+    } else {
+      result.metric =
+          transform_matrix(cart_metric.data(), auxiliary_aos.size(), target_auxiliary_aos);
+    }
+
+    const std::size_t tensor_size =
+        checked_product(checked_product(result.nbf, result.nbf), result.naux);
+    result.three_center.assign(tensor_size, 0.0);
+
+    std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
+    shell_pairs.reserve(orb_spans.size() * (orb_spans.size() + 1) / 2);
+    for (std::size_t si = 0; si < orb_spans.size(); ++si) {
+      for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
+    }
+
+    struct PrimPairVal {
+      double p_exp{};
+      double cij{};
+      std::array<double, 3> center{};
+      std::array<ScalarHermite, 3> h;
+    };
+
+    run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned active) {
+      std::vector<PrimPairVal> pp_list;
+      std::vector<double> r_cur, r_prev, g_val, blk_cart, t1, t2, blk_pub;
+      for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+        const auto [si, sj] = shell_pairs[idx];
+        const auto& span_i = orb_spans[si];
+        const auto& span_j = orb_spans[sj];
+        const auto& pb_i = orb_pb[si];
+        const auto& pb_j = orb_pb[sj];
+        const core::Shell& shell_i = orbital_system.shells[si];
+        const core::Shell& shell_j = orbital_system.shells[sj];
+        const auto& pos_a = orbital_system.atoms[shell_i.atom_index].position;
+        const auto& pos_b = orbital_system.atoms[shell_j.atom_index].position;
+        const double rab2 = (pos_a[0] - pos_b[0]) * (pos_a[0] - pos_b[0]) +
+                            (pos_a[1] - pos_b[1]) * (pos_a[1] - pos_b[1]) +
+                            (pos_a[2] - pos_b[2]) * (pos_a[2] - pos_b[2]);
+        const unsigned la = span_i.angular_momentum;
+        const unsigned lb = span_j.angular_momentum;
+        const unsigned lab = la + lb;
+        const unsigned dim_ab = lab + 1;
+        const std::size_t g_stride = static_cast<std::size_t>(dim_ab) * dim_ab * dim_ab;
+        if (g_val.size() < g_stride) g_val.resize(g_stride);
+
+        pp_list.clear();
+        for (const auto& pi : shell_i.primitives) {
+          for (const auto& pj : shell_j.primitives) {
+            const double p_exp = pi.exponent + pj.exponent;
+            const double mu = pi.exponent * pj.exponent / p_exp;
+            if (mu * rab2 > kPrimitiveOverlapCutoff) continue;
+            PrimPairVal entry;
+            entry.p_exp = p_exp;
+            entry.cij = pi.coefficient * pj.coefficient;
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+              entry.center[axis] = (pi.exponent * pos_a[axis] + pj.exponent * pos_b[axis]) / p_exp;
+              fill_hermite_scalar(la, lb, entry.center[axis], pos_a[axis], pos_b[axis], pi.exponent,
+                                  pj.exponent, entry.h[axis]);
+            }
+            pp_list.push_back(std::move(entry));
+          }
+        }
+        if (pp_list.empty()) continue;
+
+        const bool same_shell = (si == sj);
+        const std::size_t ci = span_i.ao_count;
+        const std::size_t cj = span_j.ao_count;
+        const std::size_t pi_n = pb_i.pub_count;
+        const std::size_t pj_n = pb_j.pub_count;
+
+        for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+          const auto& span_p = aux_spans[sp];
+          const auto& pb_p = aux_pb[sp];
+          const core::Shell& shell_p = auxiliary_system.shells[sp];
+          const auto& pos_c = orbital_system.atoms[shell_p.atom_index].position;
+          const unsigned lc = span_p.angular_momentum;
+          const unsigned dim_r = lab + lc + 1;
+          const std::size_t cp = span_p.ao_count;
+          const std::size_t pp_n = pb_p.pub_count;
+          const std::size_t blk_size = ci * cj * cp;
+          if (blk_cart.size() < blk_size) blk_cart.resize(blk_size);
+          std::fill_n(blk_cart.data(), blk_size, 0.0);
+
+          for (const auto& pp : pp_list) {
+            const double dx = pp.center[0] - pos_c[0];
+            const double dy = pp.center[1] - pos_c[1];
+            const double dz = pp.center[2] - pos_c[2];
+            for (std::size_t ip = 0; ip < shell_p.primitives.size(); ++ip) {
+              const auto& prim_p = shell_p.primitives[ip];
+              const auto& hp = aux_hermite[sp].prim_hermite[ip];
+              const double q_exp = prim_p.exponent;
+              const double rho = pp.p_exp * q_exp / (pp.p_exp + q_exp);
+              const double prefactor =
+                  kTwoPiFiveHalves / (pp.p_exp * q_exp * std::sqrt(pp.p_exp + q_exp));
+              const double prim_w = prefactor * pp.cij * prim_p.coefficient;
+              fill_coulomb_scalar(lab + lc, rho, dx, dy, dz, omega, r_cur, r_prev);
+
+              for (std::size_t lp = 0; lp < cp; ++lp) {
+                const AoView& aux_ao = auxiliary_aos[span_p.ao_begin + lp];
+                const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1],
+                               cz = aux_ao.angular[2];
+                const double w_p = prim_w * aux_ao.component_normalization;
+                for (unsigned t = 0; t <= lab; ++t) {
+                  for (unsigned u = 0; u + t <= lab; ++u) {
+                    for (unsigned v = 0; v + u + t <= lab; ++v) {
+                      double acc = 0.0;
+                      for (unsigned tau = 0; tau <= cx; ++tau) {
+                        const double ex = hp.at(cx, 0, tau);
+                        if (ex == 0.0) continue;
+                        const std::size_t t_off = static_cast<std::size_t>(t + tau) * dim_r * dim_r;
+                        for (unsigned nu = 0; nu <= cy; ++nu) {
+                          const double ey = ex * hp.at(cy, 0, nu);
+                          if (ey == 0.0) continue;
+                          const double* r_row =
+                              r_cur.data() + t_off + static_cast<std::size_t>(u + nu) * dim_r + v;
+                          for (unsigned phi = 0; phi <= cz; ++phi) {
+                            const double ez = hp.at(cz, 0, phi);
+                            if (ez == 0.0) continue;
+                            const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                            acc += sign * ey * ez * r_row[phi];
+                          }
+                        }
+                      }
+                      g_val[(static_cast<std::size_t>(t) * dim_ab + u) * dim_ab + v] = acc;
+                    }
+                  }
+                }
+                for (std::size_t li = 0; li < ci; ++li) {
+                  const AoView& ao_i = orbital_aos[span_i.ao_begin + li];
+                  const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
+                  const double w_ip = w_p * ao_i.component_normalization;
+                  for (std::size_t lj = same_shell ? li : 0; lj < cj; ++lj) {
+                    const AoView& ao_j = orbital_aos[span_j.ao_begin + lj];
+                    const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
+                    double sum = 0.0;
+                    for (unsigned t = 0; t <= ax + bx; ++t) {
+                      const double ex = pp.h[0].at(ax, bx, t);
+                      if (ex == 0.0) continue;
+                      for (unsigned u = 0; u <= ay + by; ++u) {
+                        const double ey = ex * pp.h[1].at(ay, by, u);
+                        if (ey == 0.0) continue;
+                        const double* g_row =
+                            g_val.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                        for (unsigned v = 0; v <= az + bz; ++v) {
+                          const double ez = pp.h[2].at(az, bz, v);
+                          if (ez != 0.0) sum += ey * ez * g_row[v];
+                        }
+                      }
+                    }
+                    blk_cart[(li * cj + lj) * cp + lp] += w_ip * ao_j.component_normalization * sum;
+                  }
+                }
+              }
+            }
+          }
+
+          if (same_shell) {
+            for (std::size_t li = 0; li < ci; ++li) {
+              for (std::size_t lj = li + 1; lj < ci; ++lj) {
+                std::copy_n(blk_cart.data() + (li * ci + lj) * cp, cp,
+                            blk_cart.data() + (lj * ci + li) * cp);
+              }
+            }
+          }
+
+          // Transform blk_cart[ci, cj, cp] -> public[pi_n, pj_n, pp_n] in-block.
+          const double* s1 = blk_cart.data();
+          if (!pb_p.is_identity) {
+            const std::size_t t1_size = ci * cj * pp_n;
+            if (t1.size() < t1_size) t1.resize(t1_size);
+            for (std::size_t pair = 0; pair < ci * cj; ++pair) {
+              const double* src = blk_cart.data() + pair * cp;
+              double* dst = t1.data() + pair * pp_n;
+              for (std::size_t p_out = 0; p_out < pp_n; ++p_out) {
+                const double* c_row = pb_p.coeff.data() + p_out * cp;
+                double acc = 0.0;
+                for (std::size_t lp = 0; lp < cp; ++lp) acc += c_row[lp] * src[lp];
+                dst[p_out] = acc;
+              }
+            }
+            s1 = t1.data();
+          }
+          const double* s2 = s1;
+          if (!pb_j.is_identity) {
+            const std::size_t t2_size = ci * pj_n * pp_n;
+            if (t2.size() < t2_size) t2.resize(t2_size);
+            for (std::size_t li = 0; li < ci; ++li) {
+              for (std::size_t pj = 0; pj < pj_n; ++pj) {
+                const double* c_row = pb_j.coeff.data() + pj * cj;
+                double* dst = t2.data() + (li * pj_n + pj) * pp_n;
+                std::fill_n(dst, pp_n, 0.0);
+                for (std::size_t lj = 0; lj < cj; ++lj) {
+                  const double c = c_row[lj];
+                  if (c == 0.0) continue;
+                  const double* src = s1 + (li * cj + lj) * pp_n;
+                  for (std::size_t p_out = 0; p_out < pp_n; ++p_out) dst[p_out] += c * src[p_out];
+                }
+              }
+            }
+            s2 = t2.data();
+          }
+          const double* s3 = s2;
+          if (!pb_i.is_identity) {
+            const std::size_t pub_size = pi_n * pj_n * pp_n;
+            if (blk_pub.size() < pub_size) blk_pub.resize(pub_size);
+            const std::size_t slice = pj_n * pp_n;
+            for (std::size_t pi = 0; pi < pi_n; ++pi) {
+              const double* c_row = pb_i.coeff.data() + pi * ci;
+              double* dst = blk_pub.data() + pi * slice;
+              std::fill_n(dst, slice, 0.0);
+              for (std::size_t li = 0; li < ci; ++li) {
+                const double c = c_row[li];
+                if (c == 0.0) continue;
+                const double* src = s2 + li * slice;
+                for (std::size_t k = 0; k < slice; ++k) dst[k] += c * src[k];
+              }
+            }
+            s3 = blk_pub.data();
+          }
+
+          for (std::size_t pi = 0; pi < pi_n; ++pi) {
+            const std::size_t gpi = pb_i.pub_begin + pi;
+            for (std::size_t pj = same_shell ? pi : 0; pj < pj_n; ++pj) {
+              const std::size_t gpj = pb_j.pub_begin + pj;
+              const double* src = s3 + (pi * pj_n + pj) * pp_n;
+              double* dst_ij = result.three_center.data() + (gpi * result.nbf + gpj) * result.naux +
+                               pb_p.pub_begin;
+              std::copy_n(src, pp_n, dst_ij);
+              if (gpi != gpj) {
+                double* dst_ji = result.three_center.data() +
+                                 (gpj * result.nbf + gpi) * result.naux + pb_p.pub_begin;
+                std::copy_n(src, pp_n, dst_ji);
+              }
+            }
+          }
+        }
+      }
+    });
+    return result;
+  }
+
   DensityFittingIntegralData cartesian;
   cartesian.nbf = molecule::cartesian_ao_count(orbital_system);
   cartesian.naux = molecule::cartesian_ao_count(auxiliary_system);
@@ -1465,6 +2670,583 @@ DensityFittingIntegralData build_density_fitting_integrals(const core::System& o
                                                three_center_derivative.end());
   }
   return transformed;
+}
+
+StreamedCoulombDfData prepare_streamed_coulomb_df(const core::System& orbital_system,
+                                                  const core::System& auxiliary_system,
+                                                  double screening_tolerance) {
+  if (!std::isfinite(screening_tolerance) || screening_tolerance < 0.0)
+    throw std::invalid_argument("streamed DF screening tolerance must be finite and nonnegative");
+  require_matching_density_fitting_geometry(orbital_system, auxiliary_system);
+
+  const std::vector<AoView> orbital_aos = expand_cartesian_aos(orbital_system);
+  const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(auxiliary_system);
+  const auto orb_spans = group_cartesian_shells(orbital_system);
+  const auto aux_spans = group_cartesian_shells(auxiliary_system);
+  const auto aux_hermite = precompute_aux_shell_hermite(auxiliary_system);
+  const std::vector<GlobalAoExpansion> target_auxiliary_aos =
+      public_ao_expansions(auxiliary_system);
+
+  StreamedCoulombDfData state;
+  state.orbital_system = orbital_system;
+  state.auxiliary_system = auxiliary_system;
+  state.nbf = molecule::ao_count(orbital_system);
+  state.naux = molecule::ao_count(auxiliary_system);
+  state.cartesian_nbf = orbital_aos.size();
+  state.cartesian_naux = auxiliary_aos.size();
+  state.screening_tolerance = screening_tolerance;
+
+  std::vector<double> cart_metric =
+      build_cartesian_metric_scalar(auxiliary_system, auxiliary_aos, aux_spans, aux_hermite, 0.0);
+  state.auxiliary_shell_bounds.assign(aux_spans.size(), 0.0);
+  double max_aux_bound = 0.0;
+  for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+    double max_diag = 0.0;
+    const auto& span_p = aux_spans[sp];
+    for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+      const std::size_t p = span_p.ao_begin + lp;
+      const double diag = cart_metric[matrix_index(p, p, state.cartesian_naux)];
+      if (!std::isfinite(diag)) throw std::runtime_error("nonfinite DF auxiliary metric diagonal");
+      max_diag = std::max(max_diag, std::max(0.0, diag));
+    }
+    const double bound = std::sqrt(max_diag);
+    state.auxiliary_shell_bounds[sp] = bound;
+    max_aux_bound = std::max(max_aux_bound, bound);
+  }
+  state.max_auxiliary_shell_bound = max_aux_bound;
+
+  if (target_auxiliary_aos.size() == state.cartesian_naux) {
+    state.metric = std::move(cart_metric);
+  } else {
+    state.metric = transform_matrix(cart_metric.data(), state.cartesian_naux, target_auxiliary_aos);
+  }
+  state.orbital_pair_bounds =
+      compute_orbital_schwarz_bounds_scalar(orbital_system, orbital_aos, orb_spans);
+  return state;
+}
+
+std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state,
+                                              std::span<const double> density_public) {
+  const std::size_t pub_matrix = checked_product(state.nbf, state.nbf);
+  if (density_public.size() != pub_matrix)
+    throw std::invalid_argument("streamed DF gamma density shape mismatch");
+
+  const std::vector<GlobalAoExpansion> public_orbital_aos =
+      public_ao_expansions(state.orbital_system);
+  const std::vector<GlobalAoExpansion> public_auxiliary_aos =
+      public_ao_expansions(state.auxiliary_system);
+  const std::vector<AoView> orbital_aos = expand_cartesian_aos(state.orbital_system);
+  const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(state.auxiliary_system);
+  const auto orb_spans = group_cartesian_shells(state.orbital_system);
+  const auto aux_spans = group_cartesian_shells(state.auxiliary_system);
+  const auto aux_hermite = precompute_aux_shell_hermite(state.auxiliary_system);
+
+  // Pull back D_pub -> D_cart once (O(N_bf^2)).
+  const std::vector<double> cart_density =
+      (public_orbital_aos.size() == state.cartesian_nbf)
+          ? std::vector<double>(density_public.begin(), density_public.end())
+          : pullback_matrix_weights(density_public, state.cartesian_nbf, public_orbital_aos);
+
+  // Build compact per-auxiliary-primitive Hermite accumulator offsets.
+  struct AuxPrimLayout {
+    std::size_t offset{};
+    double q_exp{};
+  };
+  struct AuxShellLayout {
+    std::size_t atom_index{};
+    unsigned lc{};
+    double bound{};
+    std::vector<AuxPrimLayout> prims;
+  };
+  std::vector<AuxShellLayout> aux_layout(aux_spans.size());
+  std::size_t total_aux_h = 0;
+  for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+    const core::Shell& shell_p = state.auxiliary_system.shells[sp];
+    auto& entry = aux_layout[sp];
+    entry.atom_index = shell_p.atom_index;
+    entry.lc = aux_spans[sp].angular_momentum;
+    entry.bound = state.auxiliary_shell_bounds[sp];
+    const unsigned dim_c = entry.lc + 1;
+    const std::size_t cube = static_cast<std::size_t>(dim_c) * dim_c * dim_c;
+    entry.prims.resize(shell_p.primitives.size());
+    for (std::size_t pp = 0; pp < shell_p.primitives.size(); ++pp) {
+      entry.prims[pp] = {total_aux_h, shell_p.primitives[pp].exponent};
+      total_aux_h += cube;
+    }
+  }
+
+  std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
+  shell_pairs.reserve(orb_spans.size() * (orb_spans.size() + 1) / 2);
+  for (std::size_t si = 0; si < orb_spans.size(); ++si) {
+    for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
+  }
+
+  const unsigned nthreads = df_host_worker_count(shell_pairs.size());
+  std::vector<std::vector<double>> partials(nthreads, std::vector<double>(total_aux_h, 0.0));
+  const double tol = state.screening_tolerance;
+  const double max_aux_bound = state.max_auxiliary_shell_bound;
+
+  run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
+    auto& local_aux = partials[tid];
+    std::vector<double> d_h, r_cur, r_prev;
+    std::array<ScalarHermite, 3> h_ab;
+    for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+      const double q_ab = state.orbital_pair_bounds[idx];
+      if (q_ab == 0.0) continue;
+      const auto [si, sj] = shell_pairs[idx];
+      const auto& span_i = orb_spans[si];
+      const auto& span_j = orb_spans[sj];
+      const bool same_shell = (si == sj);
+      double pair_l1 = 0.0;
+      for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+        const std::size_t i = span_i.ao_begin + li;
+        for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+          const std::size_t j = span_j.ao_begin + lj;
+          const double d_sym = (i == j) ? cart_density[matrix_index(i, j, state.cartesian_nbf)]
+                                        : (cart_density[matrix_index(i, j, state.cartesian_nbf)] +
+                                           cart_density[matrix_index(j, i, state.cartesian_nbf)]);
+          pair_l1 += std::abs(d_sym);
+        }
+      }
+      if (pair_l1 == 0.0 || q_ab * max_aux_bound * pair_l1 < tol) continue;
+
+      const core::Shell& shell_i = state.orbital_system.shells[si];
+      const core::Shell& shell_j = state.orbital_system.shells[sj];
+      const auto& pos_a = state.orbital_system.atoms[shell_i.atom_index].position;
+      const auto& pos_b = state.orbital_system.atoms[shell_j.atom_index].position;
+      const double rab2 = (pos_a[0] - pos_b[0]) * (pos_a[0] - pos_b[0]) +
+                          (pos_a[1] - pos_b[1]) * (pos_a[1] - pos_b[1]) +
+                          (pos_a[2] - pos_b[2]) * (pos_a[2] - pos_b[2]);
+      const unsigned la = span_i.angular_momentum;
+      const unsigned lb = span_j.angular_momentum;
+      const unsigned lab = la + lb;
+      const unsigned dim_ab = lab + 1;
+      const std::size_t ab_cube = static_cast<std::size_t>(dim_ab) * dim_ab * dim_ab;
+      if (d_h.size() < ab_cube) d_h.resize(ab_cube);
+
+      for (const core::Primitive& prim_i : shell_i.primitives) {
+        for (const core::Primitive& prim_j : shell_j.primitives) {
+          const double p_exp = prim_i.exponent + prim_j.exponent;
+          const double mu = prim_i.exponent * prim_j.exponent / p_exp;
+          if (mu * rab2 > kPrimitiveOverlapCutoff) continue;
+          const double px = (prim_i.exponent * pos_a[0] + prim_j.exponent * pos_b[0]) / p_exp;
+          const double py = (prim_i.exponent * pos_a[1] + prim_j.exponent * pos_b[1]) / p_exp;
+          const double pz = (prim_i.exponent * pos_a[2] + prim_j.exponent * pos_b[2]) / p_exp;
+          fill_hermite_scalar(la, lb, px, pos_a[0], pos_b[0], prim_i.exponent, prim_j.exponent,
+                              h_ab[0]);
+          fill_hermite_scalar(la, lb, py, pos_a[1], pos_b[1], prim_i.exponent, prim_j.exponent,
+                              h_ab[1]);
+          fill_hermite_scalar(la, lb, pz, pos_a[2], pos_b[2], prim_i.exponent, prim_j.exponent,
+                              h_ab[2]);
+
+          // Pre-contract D_cart into Hermite density D_H(t,u,v) ONCE outside sp loop.
+          const double cij = prim_i.coefficient * prim_j.coefficient;
+          std::fill_n(d_h.data(), ab_cube, 0.0);
+          for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+            const std::size_t i = span_i.ao_begin + li;
+            const AoView& ao_i = orbital_aos[i];
+            const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
+            for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+              const std::size_t j = span_j.ao_begin + lj;
+              const double d_sym = (i == j)
+                                       ? cart_density[matrix_index(i, j, state.cartesian_nbf)]
+                                       : (cart_density[matrix_index(i, j, state.cartesian_nbf)] +
+                                          cart_density[matrix_index(j, i, state.cartesian_nbf)]);
+              if (d_sym == 0.0) continue;
+              const AoView& ao_j = orbital_aos[j];
+              const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
+              const double w =
+                  d_sym * cij * ao_i.component_normalization * ao_j.component_normalization;
+              for (unsigned t = 0; t <= ax + bx; ++t) {
+                const double ex = w * h_ab[0].at(ax, bx, t);
+                if (ex == 0.0) continue;
+                for (unsigned u = 0; u <= ay + by; ++u) {
+                  const double ey = ex * h_ab[1].at(ay, by, u);
+                  if (ey == 0.0) continue;
+                  double* dst = d_h.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                  for (unsigned v = 0; v <= az + bz; ++v) {
+                    const double ez = h_ab[2].at(az, bz, v);
+                    if (ez != 0.0) dst[v] += ey * ez;
+                  }
+                }
+              }
+            }
+          }
+
+          // Skip dead primitive pairs whose contracted Hermite density vanishes.
+          bool any_dh = false;
+          for (std::size_t k = 0; k < ab_cube; ++k) {
+            if (d_h[k] != 0.0) {
+              any_dh = true;
+              break;
+            }
+          }
+          if (!any_dh) continue;
+
+          for (std::size_t sp = 0; sp < aux_layout.size(); ++sp) {
+            const auto& aux_entry = aux_layout[sp];
+            if (q_ab * aux_entry.bound * pair_l1 < tol) continue;
+            const auto& pos_c = state.orbital_system.atoms[aux_entry.atom_index].position;
+            const double dx = px - pos_c[0];
+            const double dy = py - pos_c[1];
+            const double dz = pz - pos_c[2];
+            const unsigned lc = aux_entry.lc;
+            const unsigned dim_c = lc + 1;
+            const unsigned dim_r = lab + lc + 1;
+            const unsigned lc_parity = lc & 1U;
+
+            for (const auto& ap : aux_entry.prims) {
+              const double q_exp = ap.q_exp;
+              const double rho = p_exp * q_exp / (p_exp + q_exp);
+              const double prefactor =
+                  kTwoPiFiveHalves / (p_exp * q_exp * std::sqrt(p_exp + q_exp));
+              fill_coulomb_scalar(lab + lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
+
+              double* aux_dst = local_aux.data() + ap.offset;
+              if (lab == 0) {
+                const double scale = prefactor * d_h[0];
+                for (unsigned tau = 0; tau <= lc; ++tau) {
+                  const std::size_t t_off = static_cast<std::size_t>(tau) * dim_r * dim_r;
+                  for (unsigned nu = 0; nu + tau <= lc; ++nu) {
+                    double* dst_row =
+                        aux_dst + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+                    const double* r_row =
+                        r_cur.data() + t_off + static_cast<std::size_t>(nu) * dim_r;
+                    const unsigned max_phi = lc - tau - nu;
+                    // Single-center auxiliary Hermite E(c,0,tau) vanishes unless
+                    // (tau + nu + phi) has the same parity as lc.
+                    const unsigned phi0 = ((tau + nu) & 1U) == lc_parity ? 0U : 1U;
+                    for (unsigned phi = phi0; phi <= max_phi; phi += 2U) {
+                      dst_row[phi] += scale * r_row[phi];
+                    }
+                  }
+                }
+              } else {
+                for (unsigned tau = 0; tau <= lc; ++tau) {
+                  for (unsigned nu = 0; nu + tau <= lc; ++nu) {
+                    double* dst_row =
+                        aux_dst + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+                    const unsigned max_phi = lc - tau - nu;
+                    const unsigned phi0 = ((tau + nu) & 1U) == lc_parity ? 0U : 1U;
+                    for (unsigned phi = phi0; phi <= max_phi; phi += 2U) {
+                      double acc = 0.0;
+                      for (unsigned t = 0; t <= lab; ++t) {
+                        const std::size_t t_off = static_cast<std::size_t>(t + tau) * dim_r * dim_r;
+                        for (unsigned u = 0; u + t <= lab; ++u) {
+                          const double* d_row =
+                              d_h.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                          const double* r_row =
+                              r_cur.data() + t_off + static_cast<std::size_t>(u + nu) * dim_r + phi;
+                          const unsigned max_v = lab - t - u;
+                          for (unsigned v = 0; v <= max_v; ++v) acc += d_row[v] * r_row[v];
+                        }
+                      }
+                      dst_row[phi] += prefactor * acc;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  // Deterministic reduction across threads, then transform Hermite -> Cartesian -> public.
+  std::vector<double> aux_h(total_aux_h, 0.0);
+  for (unsigned tid = 0; tid < nthreads; ++tid) {
+    const auto& local = partials[tid];
+    for (std::size_t k = 0; k < total_aux_h; ++k) aux_h[k] += local[k];
+  }
+
+  std::vector<double> gamma_cart(state.cartesian_naux, 0.0);
+  for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+    const auto& span_p = aux_spans[sp];
+    const core::Shell& shell_p = state.auxiliary_system.shells[sp];
+    const auto& entry = aux_layout[sp];
+    const unsigned dim_c = entry.lc + 1;
+    for (std::size_t pp = 0; pp < shell_p.primitives.size(); ++pp) {
+      const double cp_coeff = shell_p.primitives[pp].coefficient;
+      const auto& hp = aux_hermite[sp].prim_hermite[pp];
+      const double* h_block = aux_h.data() + entry.prims[pp].offset;
+      for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+        const std::size_t p_ao = span_p.ao_begin + lp;
+        const AoView& aux_ao = auxiliary_aos[p_ao];
+        const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1], cz = aux_ao.angular[2];
+        double sum = 0.0;
+        for (unsigned tau = 0; tau <= cx; ++tau) {
+          const double ex = hp.at(cx, 0, tau);
+          if (ex == 0.0) continue;
+          for (unsigned nu = 0; nu <= cy; ++nu) {
+            const double ey = ex * hp.at(cy, 0, nu);
+            if (ey == 0.0) continue;
+            const double* h_row = h_block + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+            for (unsigned phi = 0; phi <= cz; ++phi) {
+              const double ez = hp.at(cz, 0, phi);
+              if (ez == 0.0) continue;
+              const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+              sum += sign * ey * ez * h_row[phi];
+            }
+          }
+        }
+        gamma_cart[p_ao] += cp_coeff * aux_ao.component_normalization * sum;
+      }
+    }
+  }
+
+  if (public_auxiliary_aos.size() == state.cartesian_naux) return gamma_cart;
+  std::vector<double> gamma_public(state.naux, 0.0);
+  for (std::size_t p = 0; p < state.naux; ++p) {
+    double acc = 0.0;
+    for (const GlobalExpansionTerm& term : public_auxiliary_aos[p]) {
+      acc += term.coefficient * gamma_cart[term.cartesian_ao];
+    }
+    gamma_public[p] = acc;
+  }
+  return gamma_public;
+}
+
+std::vector<double> streamed_df_coulomb_potential(const StreamedCoulombDfData& state,
+                                                  std::span<const double> coeffs_public) {
+  if (coeffs_public.size() != state.naux)
+    throw std::invalid_argument("streamed DF potential coefficient shape mismatch");
+
+  const std::vector<GlobalAoExpansion> public_orbital_aos =
+      public_ao_expansions(state.orbital_system);
+  const std::vector<GlobalAoExpansion> public_auxiliary_aos =
+      public_ao_expansions(state.auxiliary_system);
+  const std::vector<AoView> orbital_aos = expand_cartesian_aos(state.orbital_system);
+  const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(state.auxiliary_system);
+  const auto orb_spans = group_cartesian_shells(state.orbital_system);
+  const auto aux_spans = group_cartesian_shells(state.auxiliary_system);
+  const auto aux_hermite = precompute_aux_shell_hermite(state.auxiliary_system);
+
+  const std::vector<double> cart_coeffs =
+      (public_auxiliary_aos.size() == state.cartesian_naux)
+          ? std::vector<double>(coeffs_public.begin(), coeffs_public.end())
+          : pullback_vector_weights(coeffs_public, state.cartesian_naux, public_auxiliary_aos);
+
+  // Precompute auxiliary Hermite coefficients C_H[sp][pp] and shell weight bounds ONCE.
+  struct AuxPrimCoeff {
+    double q_exp{};
+    std::vector<double> coeff;
+  };
+  struct AuxShellCoeff {
+    std::size_t atom_index{};
+    unsigned lc{};
+    double weight_bound{};
+    std::vector<AuxPrimCoeff> prims;
+  };
+  std::vector<AuxShellCoeff> aux_coeffs(aux_spans.size());
+  double max_aux_weight = 0.0;
+  for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+    const auto& span_p = aux_spans[sp];
+    const core::Shell& shell_p = state.auxiliary_system.shells[sp];
+    auto& entry = aux_coeffs[sp];
+    entry.atom_index = shell_p.atom_index;
+    entry.lc = span_p.angular_momentum;
+    double shell_l1 = 0.0;
+    for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+      shell_l1 += std::abs(cart_coeffs[span_p.ao_begin + lp]);
+    }
+    entry.weight_bound = state.auxiliary_shell_bounds[sp] * shell_l1;
+    max_aux_weight = std::max(max_aux_weight, entry.weight_bound);
+    if (entry.weight_bound == 0.0) continue;
+
+    const unsigned dim_c = entry.lc + 1;
+    const std::size_t c_cube = static_cast<std::size_t>(dim_c) * dim_c * dim_c;
+    entry.prims.resize(shell_p.primitives.size());
+    for (std::size_t pp = 0; pp < shell_p.primitives.size(); ++pp) {
+      const auto& prim_p = shell_p.primitives[pp];
+      const auto& hp = aux_hermite[sp].prim_hermite[pp];
+      auto& pc = entry.prims[pp];
+      pc.q_exp = prim_p.exponent;
+      pc.coeff.assign(c_cube, 0.0);
+      for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+        const std::size_t p_ao = span_p.ao_begin + lp;
+        const double cw = cart_coeffs[p_ao];
+        if (cw == 0.0) continue;
+        const AoView& aux_ao = auxiliary_aos[p_ao];
+        const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1], cz = aux_ao.angular[2];
+        const double w_p = cw * prim_p.coefficient * aux_ao.component_normalization;
+        for (unsigned tau = 0; tau <= cx; ++tau) {
+          const double ex = w_p * hp.at(cx, 0, tau);
+          if (ex == 0.0) continue;
+          for (unsigned nu = 0; nu <= cy; ++nu) {
+            const double ey = ex * hp.at(cy, 0, nu);
+            if (ey == 0.0) continue;
+            double* dst = pc.coeff.data() + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+            for (unsigned phi = 0; phi <= cz; ++phi) {
+              const double ez = hp.at(cz, 0, phi);
+              if (ez == 0.0) continue;
+              const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+              dst[phi] += sign * ey * ez;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  std::vector<double> j_cart(checked_product(state.cartesian_nbf, state.cartesian_nbf), 0.0);
+  if (max_aux_weight == 0.0) {
+    return std::vector<double>(checked_product(state.nbf, state.nbf), 0.0);
+  }
+
+  std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
+  shell_pairs.reserve(orb_spans.size() * (orb_spans.size() + 1) / 2);
+  for (std::size_t si = 0; si < orb_spans.size(); ++si) {
+    for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
+  }
+
+  const double tol = state.screening_tolerance;
+  // Disjoint (si, sj) blocks write directly into j_cart with zero locks or thread-local nbf^2
+  // buffers.
+  run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned active) {
+    std::vector<double> j_h, r_cur, r_prev;
+    std::array<ScalarHermite, 3> h_ab;
+    for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+      const double q_ab = state.orbital_pair_bounds[idx];
+      if (q_ab == 0.0 || q_ab * max_aux_weight < tol) continue;
+
+      const auto [si, sj] = shell_pairs[idx];
+      const auto& span_i = orb_spans[si];
+      const auto& span_j = orb_spans[sj];
+      const core::Shell& shell_i = state.orbital_system.shells[si];
+      const core::Shell& shell_j = state.orbital_system.shells[sj];
+      const auto& pos_a = state.orbital_system.atoms[shell_i.atom_index].position;
+      const auto& pos_b = state.orbital_system.atoms[shell_j.atom_index].position;
+      const double rab2 = (pos_a[0] - pos_b[0]) * (pos_a[0] - pos_b[0]) +
+                          (pos_a[1] - pos_b[1]) * (pos_a[1] - pos_b[1]) +
+                          (pos_a[2] - pos_b[2]) * (pos_a[2] - pos_b[2]);
+      const unsigned la = span_i.angular_momentum;
+      const unsigned lb = span_j.angular_momentum;
+      const unsigned lab = la + lb;
+      const unsigned dim_ab = lab + 1;
+      const std::size_t ab_cube = static_cast<std::size_t>(dim_ab) * dim_ab * dim_ab;
+      if (j_h.size() < ab_cube) j_h.resize(ab_cube);
+      const bool same_shell = (si == sj);
+
+      for (const core::Primitive& prim_i : shell_i.primitives) {
+        for (const core::Primitive& prim_j : shell_j.primitives) {
+          const double p_exp = prim_i.exponent + prim_j.exponent;
+          const double mu = prim_i.exponent * prim_j.exponent / p_exp;
+          if (mu * rab2 > kPrimitiveOverlapCutoff) continue;
+
+          const double px = (prim_i.exponent * pos_a[0] + prim_j.exponent * pos_b[0]) / p_exp;
+          const double py = (prim_i.exponent * pos_a[1] + prim_j.exponent * pos_b[1]) / p_exp;
+          const double pz = (prim_i.exponent * pos_a[2] + prim_j.exponent * pos_b[2]) / p_exp;
+          std::fill_n(j_h.data(), ab_cube, 0.0);
+
+          for (std::size_t sp = 0; sp < aux_coeffs.size(); ++sp) {
+            const auto& aux_entry = aux_coeffs[sp];
+            if (q_ab * aux_entry.weight_bound < tol) continue;
+            const auto& pos_c = state.orbital_system.atoms[aux_entry.atom_index].position;
+            const double dx = px - pos_c[0];
+            const double dy = py - pos_c[1];
+            const double dz = pz - pos_c[2];
+            const unsigned lc = aux_entry.lc;
+            const unsigned dim_c = lc + 1;
+            const unsigned dim_r = lab + lc + 1;
+
+            for (const auto& pc : aux_entry.prims) {
+              const double q_exp = pc.q_exp;
+              const double rho = p_exp * q_exp / (p_exp + q_exp);
+              const double prefactor =
+                  kTwoPiFiveHalves / (p_exp * q_exp * std::sqrt(p_exp + q_exp));
+              fill_coulomb_scalar(lab + lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
+              const unsigned lc_parity = lc & 1U;
+
+              if (lab == 0) {
+                double acc = 0.0;
+                for (unsigned tau = 0; tau <= lc; ++tau) {
+                  const std::size_t t_off = static_cast<std::size_t>(tau) * dim_r * dim_r;
+                  for (unsigned nu = 0; nu + tau <= lc; ++nu) {
+                    const double* c_row =
+                        pc.coeff.data() + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+                    const double* r_row =
+                        r_cur.data() + t_off + static_cast<std::size_t>(nu) * dim_r;
+                    const unsigned max_phi = lc - tau - nu;
+                    const unsigned phi0 = ((tau + nu) & 1U) == lc_parity ? 0U : 1U;
+                    for (unsigned phi = phi0; phi <= max_phi; phi += 2U) {
+                      acc += c_row[phi] * r_row[phi];
+                    }
+                  }
+                }
+                j_h[0] += prefactor * acc;
+              } else {
+                for (unsigned tau = 0; tau <= lc; ++tau) {
+                  for (unsigned nu = 0; nu + tau <= lc; ++nu) {
+                    const double* c_row =
+                        pc.coeff.data() + (static_cast<std::size_t>(tau) * dim_c + nu) * dim_c;
+                    const unsigned max_phi = lc - tau - nu;
+                    const unsigned phi0 = ((tau + nu) & 1U) == lc_parity ? 0U : 1U;
+                    for (unsigned phi = phi0; phi <= max_phi; phi += 2U) {
+                      const double cw = prefactor * c_row[phi];
+                      if (cw == 0.0) continue;
+                      for (unsigned t = 0; t <= lab; ++t) {
+                        const std::size_t t_off = static_cast<std::size_t>(t + tau) * dim_r * dim_r;
+                        for (unsigned u = 0; u + t <= lab; ++u) {
+                          double* dst =
+                              j_h.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                          const double* r_row =
+                              r_cur.data() + t_off + static_cast<std::size_t>(u + nu) * dim_r + phi;
+                          const unsigned max_v = lab - t - u;
+                          for (unsigned v = 0; v <= max_v; ++v) dst[v] += cw * r_row[v];
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Transform accumulated J_H(t,u,v) -> J_cart(i,j) ONCE per (prim_i, prim_j).
+          fill_hermite_scalar(la, lb, px, pos_a[0], pos_b[0], prim_i.exponent, prim_j.exponent,
+                              h_ab[0]);
+          fill_hermite_scalar(la, lb, py, pos_a[1], pos_b[1], prim_i.exponent, prim_j.exponent,
+                              h_ab[1]);
+          fill_hermite_scalar(la, lb, pz, pos_a[2], pos_b[2], prim_i.exponent, prim_j.exponent,
+                              h_ab[2]);
+          const double cij = prim_i.coefficient * prim_j.coefficient;
+          for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+            const std::size_t i = span_i.ao_begin + li;
+            const AoView& ao_i = orbital_aos[i];
+            const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
+            const double w_i = cij * ao_i.component_normalization;
+            for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+              const std::size_t j = span_j.ao_begin + lj;
+              const AoView& ao_j = orbital_aos[j];
+              const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
+              double sum = 0.0;
+              for (unsigned t = 0; t <= ax + bx; ++t) {
+                const double ex = h_ab[0].at(ax, bx, t);
+                if (ex == 0.0) continue;
+                for (unsigned u = 0; u <= ay + by; ++u) {
+                  const double ey = ex * h_ab[1].at(ay, by, u);
+                  if (ey == 0.0) continue;
+                  const double* j_row =
+                      j_h.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                  for (unsigned v = 0; v <= az + bz; ++v) {
+                    const double ez = h_ab[2].at(az, bz, v);
+                    if (ez != 0.0) sum += ey * ez * j_row[v];
+                  }
+                }
+              }
+              const double contrib = w_i * ao_j.component_normalization * sum;
+              j_cart[matrix_index(i, j, state.cartesian_nbf)] += contrib;
+              if (i != j) j_cart[matrix_index(j, i, state.cartesian_nbf)] += contrib;
+            }
+          }
+        }
+      }
+    }
+  });
+
+  if (public_orbital_aos.size() == state.cartesian_nbf) return j_cart;
+  return transform_matrix(j_cart.data(), state.cartesian_nbf, public_orbital_aos);
 }
 
 std::vector<double> contract_weighted_density_fitting_derivative(
