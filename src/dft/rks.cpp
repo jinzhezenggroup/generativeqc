@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -517,6 +518,20 @@ dft::XcIntegral evaluate_cam_b3lyp_xc_rks(const dft::AoBasis& basis, const dft::
   return dft::integrate_cam_b3lyp_rks(basis, grid, density, tile, source);
 }
 
+bool resolve_fp32_xc_proposal_allowed(std::size_t n, const ScfOptions& options,
+                                      bool incremental_xc) {
+  if (incremental_xc || options.strict_initial_density || runtime::cpu_resource_observation.active)
+    return false;
+  if (!std::isfinite(options.density_tolerance) || !std::isfinite(options.energy_tolerance) ||
+      options.density_tolerance > 1.0e-5 || options.energy_tolerance > 1.0e-5)
+    return false;
+  if (const char* env = std::getenv("GENERATIVEQC_CPU_XC_FP32_PROPOSAL")) {
+    if (std::strcmp(env, "0") == 0) return false;
+    if (std::strcmp(env, "1") == 0) return n >= 32;
+  }
+  return n >= 48;
+}
+
 template <class PrimaryPlan>
 RksEvaluation evaluate_rks(PrimaryPlan& plan, const PreparedFockPlan* long_range_correction,
                            const dft::AoBasis& basis, const dft::MolecularGrid& grid,
@@ -815,8 +830,28 @@ ScfResult run_rks(
                               runtime::add_capacity(packing_bytes, extra_live_bytes)));
   };
   if (use_orbitals && !initial_density) make_current_factor(density);
+  // Fail-closed FP32-proposal -> exact-FP64-polish gate for large-basis SCF.
+  // Cold starts use FP32 XC panel GEMMs while far from convergence (commutator
+  // residual > 5e-5), warm seeds probe iteration 1 in exact FP64 first, and once
+  // the physical commutator residual enters <= 5e-5 (or strict_full/final audit
+  // runs) XC latches permanently to exact FP64. DIIS is retained across the
+  // transition so large-residual early vectors naturally receive negligible
+  // weight without resetting Krylov curvature.
+  constexpr double kFp32XcPolishSwitchThreshold = 5.0e-5;
+  const bool fp32_xc_allowed = resolve_fp32_xc_proposal_allowed(n, options, incremental_xc);
+  bool fp32_xc_latched_off = !fp32_xc_allowed;
+  bool fp32_xc_proposal_active = fp32_xc_allowed && (initial_density == nullptr);
+  bool fp32_warm_probe_pending = fp32_xc_allowed && (initial_density != nullptr);
+  double last_commutator_rms = std::numeric_limits<double>::infinity();
+
   const auto evaluate_current = [&](const Matrix& current_density, std::size_t extra_live_bytes = 0,
                                     bool require_full_xc = false) {
+    if (require_full_xc) {
+      fp32_xc_latched_off = true;
+      fp32_xc_proposal_active = false;
+    }
+    const bool use_fp32_xc = fp32_xc_proposal_active && !require_full_xc;
+    dft::ScopedXcFp32Proposal fp32_xc_scope(use_fp32_xc);
     std::optional<dft::XcIntegral> xc_override;
     if (incremental_state) {
       if (!incremental_identity) throw std::logic_error("incremental XC identity was not prepared");
@@ -852,6 +887,14 @@ ScfResult run_rks(
     runtime::sample_cpu_capacity(runtime::add_capacity(
         retained_capacity(current_density),
         runtime::add_capacity(runtime::vector_bytes(next), extra_live_bytes)));
+    if (fp32_xc_proposal_active && !fp32_xc_latched_off) {
+      const double d_rms = density_rms(next, current_density);
+      if (!std::isfinite(d_rms) || (d_rms <= kFp32XcPolishSwitchThreshold &&
+                                    last_commutator_rms <= 5.0 * kFp32XcPolishSwitchThreshold)) {
+        fp32_xc_latched_off = true;
+        fp32_xc_proposal_active = false;
+      }
+    }
     return next;
   };
   const auto retain_factor = [&] {
@@ -864,8 +907,26 @@ ScfResult run_rks(
   // helpers and keeps small systems (n < 16) bit-identical to the reference path.
   const auto commutator_residual = [&](const Matrix& fock, const Matrix& current,
                                        const Matrix& overlap, std::size_t order) {
-    return order >= 16 ? cpu_commutator_residual(fock, current, overlap, order)
-                       : reference::commutator_residual(fock, current, overlap, order);
+    Matrix res = order >= 16 ? cpu_commutator_residual(fock, current, overlap, order)
+                             : reference::commutator_residual(fock, current, overlap, order);
+    if (!fp32_xc_latched_off) {
+      const double r_rms = residual_rms(res);
+      last_commutator_rms = r_rms;
+      if (fp32_warm_probe_pending) {
+        fp32_warm_probe_pending = false;
+        if (!std::isfinite(r_rms) || r_rms <= kFp32XcPolishSwitchThreshold) {
+          fp32_xc_latched_off = true;
+          fp32_xc_proposal_active = false;
+        } else {
+          fp32_xc_proposal_active = true;
+        }
+      } else if (fp32_xc_proposal_active &&
+                 (!std::isfinite(r_rms) || r_rms <= kFp32XcPolishSwitchThreshold)) {
+        fp32_xc_latched_off = true;
+        fp32_xc_proposal_active = false;
+      }
+    }
+    return res;
   };
   const auto generalized_eigen = [&](const Matrix& fock, const Matrix& x, std::size_t order) {
     return order >= 16 ? cpu_preliminary_eigen(fock, &ints.overlap, &x, order)
