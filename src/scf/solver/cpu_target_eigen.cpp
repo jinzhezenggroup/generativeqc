@@ -235,6 +235,21 @@ tensor::CpuLinalgProvider resolve_scf_dense_provider(std::size_t n, bool require
   return tensor::resolve_cpu_linalg_provider({}, require_lapack);
 #endif
 }
+
+tensor::CpuLinalgPlan resolve_scf_dense_plan(std::size_t n, bool require_lapack) {
+  const auto provider = resolve_scf_dense_provider(n, require_lapack);
+#ifdef __EMSCRIPTEN__
+  // On Emscripten pthreads builds, allow top-level SCF dense GEMM and
+  // eigensolver calls to fan out across the persistent web worker pool
+  // (nested calls inside parallel regions automatically stay serial).
+  const auto ownership = provider == tensor::CpuLinalgProvider::scalar
+                             ? tensor::CpuLinalgThreadOwnership::task_parallel
+                             : tensor::CpuLinalgThreadOwnership::provider_parallel;
+  return {provider, ownership, 1};
+#else
+  return {provider, tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+#endif
+}
 }  // namespace
 
 reference::EigenResult cpu_target_eigen(const reference::Matrix& matrix,
@@ -244,9 +259,7 @@ reference::EigenResult cpu_target_eigen(const reference::Matrix& matrix,
   // dispatch overhead and preserve small-basis scalar test contracts.
   // Larger systems dispatch to OpenBLAS/LAPACKE (native CPU) or Eigen SIMD128
   // (Emscripten) while enforcing the exact same validate_eigen_frame gates.
-  const auto provider = resolve_scf_dense_provider(n, true);
-  return cpu_target_eigen_impl(matrix, overlap, orthogonalizer, n,
-                               {provider, tensor::CpuLinalgThreadOwnership::task_parallel, 1});
+  return cpu_target_eigen_impl(matrix, overlap, orthogonalizer, n, resolve_scf_dense_plan(n, true));
 }
 
 reference::EigenResult cpu_preliminary_eigen(const reference::Matrix& matrix,
@@ -257,9 +270,7 @@ reference::EigenResult cpu_preliminary_eigen(const reference::Matrix& matrix,
   // unavailable LAPACK/thread-control providers keep the deterministic scalar
   // owner. Numerical failures never switch providers, and the original F/S
   // residual gates validate either result.
-  const auto provider = resolve_scf_dense_provider(n, true);
-  return cpu_target_eigen_impl(matrix, overlap, orthogonalizer, n,
-                               {provider, tensor::CpuLinalgThreadOwnership::task_parallel, 1});
+  return cpu_target_eigen_impl(matrix, overlap, orthogonalizer, n, resolve_scf_dense_plan(n, true));
 }
 reference::Matrix cpu_preliminary_density(const reference::Matrix& coefficients, std::size_t n,
                                           std::size_t occupied) {
@@ -269,7 +280,8 @@ reference::Matrix cpu_preliminary_density(const reference::Matrix& coefficients,
   reference::Matrix density(n * n, 0.0);
   // D = 2 Cocc Cocc^T. Publish both triangles so the strict seed symmetry
   // gate stays independent of the provider's one-triangle storage contract.
-  tensor::cpu_syrk('L', 'N', n, occupied, coefficients.data(), density.data(), 2.0);
+  tensor::cpu_syrk('L', 'N', n, occupied, coefficients.data(), density.data(), 2.0, 0.0,
+                   resolve_scf_dense_plan(n, false));
   for (std::size_t row = 0; row < n; ++row)
     for (std::size_t column = 0; column < row; ++column)
       density[column * n + row] = density[row * n + column];
@@ -286,8 +298,7 @@ reference::Matrix cpu_symmetric_orthogonalizer(const reference::Matrix& overlap,
     for (std::size_t row = 0; row < n; ++row) scaled[row * n + column] *= factor;
   }
   reference::Matrix orthogonalizer(n * n, 0.0);
-  const tensor::CpuLinalgPlan plan{resolve_scf_dense_provider(n, false),
-                                   tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+  const auto plan = resolve_scf_dense_plan(n, false);
   tensor::cpu_gemm('N', 'T', n, n, n, scaled.data(), eigen.vectors.data(), orthogonalizer.data(),
                    1.0, 0.0, plan);
   return orthogonalizer;
@@ -298,8 +309,7 @@ reference::Matrix cpu_commutator_residual(const reference::Matrix& fock,
                                           const reference::Matrix& overlap, std::size_t n) {
   if (!n || fock.size() != n * n || density.size() != n * n || overlap.size() != n * n)
     throw std::invalid_argument("CPU commutator residual requires matching square matrices");
-  const tensor::CpuLinalgPlan plan{resolve_scf_dense_provider(n, false),
-                                   tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+  const auto plan = resolve_scf_dense_plan(n, false);
   reference::Matrix tmp(n * n);
   reference::Matrix fps(n * n);
   reference::Matrix spf(n * n);

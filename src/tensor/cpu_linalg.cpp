@@ -12,6 +12,12 @@
 #ifdef __EMSCRIPTEN__
 #include <new>
 #include <string>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
+#ifdef __EMSCRIPTEN_PTHREADS__
+#include "runtime/web_threads.hpp"
+#endif
 
 #include "tensor/cpu/lp64_provider.hpp"
 #else
@@ -175,6 +181,223 @@ std::size_t checked_matrix_elements(std::size_t rows, std::size_t columns) {
   if (columns && rows > std::numeric_limits<std::size_t>::max() / sizeof(double) / columns)
     throw std::length_error("CPU matrix storage extent overflows");
   return rows * columns;
+}
+
+std::size_t checked_float_matrix_elements(std::size_t rows, std::size_t columns) {
+  if (columns && rows > std::numeric_limits<std::size_t>::max() / sizeof(float) / columns)
+    throw std::length_error("CPU single-precision matrix storage extent overflows");
+  return rows * columns;
+}
+
+void sgemm_microkernel_4x8(std::size_t kc, const float* __restrict__ ap,
+                           const float* __restrict__ bp, float* __restrict__ c_tile,
+                           std::size_t ldc, float alpha, std::size_t mr, std::size_t nr) noexcept {
+#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
+  v128_t c00 = wasm_f32x4_splat(0.0f);
+  v128_t c01 = wasm_f32x4_splat(0.0f);
+  v128_t c10 = wasm_f32x4_splat(0.0f);
+  v128_t c11 = wasm_f32x4_splat(0.0f);
+  v128_t c20 = wasm_f32x4_splat(0.0f);
+  v128_t c21 = wasm_f32x4_splat(0.0f);
+  v128_t c30 = wasm_f32x4_splat(0.0f);
+  v128_t c31 = wasm_f32x4_splat(0.0f);
+
+  std::size_t p = 0;
+  for (; p + 2 <= kc; p += 2) {
+    const v128_t b0_0 = wasm_v128_load(bp);
+    const v128_t b1_0 = wasm_v128_load(bp + 4);
+    const v128_t a0_0 = wasm_v128_load32_splat(ap + 0);
+    const v128_t a1_0 = wasm_v128_load32_splat(ap + 1);
+    const v128_t a2_0 = wasm_v128_load32_splat(ap + 2);
+    const v128_t a3_0 = wasm_v128_load32_splat(ap + 3);
+    c00 = wasm_f32x4_add(c00, wasm_f32x4_mul(a0_0, b0_0));
+    c01 = wasm_f32x4_add(c01, wasm_f32x4_mul(a0_0, b1_0));
+    c10 = wasm_f32x4_add(c10, wasm_f32x4_mul(a1_0, b0_0));
+    c11 = wasm_f32x4_add(c11, wasm_f32x4_mul(a1_0, b1_0));
+    c20 = wasm_f32x4_add(c20, wasm_f32x4_mul(a2_0, b0_0));
+    c21 = wasm_f32x4_add(c21, wasm_f32x4_mul(a2_0, b1_0));
+    c30 = wasm_f32x4_add(c30, wasm_f32x4_mul(a3_0, b0_0));
+    c31 = wasm_f32x4_add(c31, wasm_f32x4_mul(a3_0, b1_0));
+
+    const v128_t b0_1 = wasm_v128_load(bp + 8);
+    const v128_t b1_1 = wasm_v128_load(bp + 12);
+    const v128_t a0_1 = wasm_v128_load32_splat(ap + 4);
+    const v128_t a1_1 = wasm_v128_load32_splat(ap + 5);
+    const v128_t a2_1 = wasm_v128_load32_splat(ap + 6);
+    const v128_t a3_1 = wasm_v128_load32_splat(ap + 7);
+    c00 = wasm_f32x4_add(c00, wasm_f32x4_mul(a0_1, b0_1));
+    c01 = wasm_f32x4_add(c01, wasm_f32x4_mul(a0_1, b1_1));
+    c10 = wasm_f32x4_add(c10, wasm_f32x4_mul(a1_1, b0_1));
+    c11 = wasm_f32x4_add(c11, wasm_f32x4_mul(a1_1, b1_1));
+    c20 = wasm_f32x4_add(c20, wasm_f32x4_mul(a2_1, b0_1));
+    c21 = wasm_f32x4_add(c21, wasm_f32x4_mul(a2_1, b1_1));
+    c30 = wasm_f32x4_add(c30, wasm_f32x4_mul(a3_1, b0_1));
+    c31 = wasm_f32x4_add(c31, wasm_f32x4_mul(a3_1, b1_1));
+    ap += 8;
+    bp += 16;
+  }
+  for (; p < kc; ++p) {
+    const v128_t b0 = wasm_v128_load(bp);
+    const v128_t b1 = wasm_v128_load(bp + 4);
+    const v128_t a0 = wasm_v128_load32_splat(ap + 0);
+    const v128_t a1 = wasm_v128_load32_splat(ap + 1);
+    const v128_t a2 = wasm_v128_load32_splat(ap + 2);
+    const v128_t a3 = wasm_v128_load32_splat(ap + 3);
+    c00 = wasm_f32x4_add(c00, wasm_f32x4_mul(a0, b0));
+    c01 = wasm_f32x4_add(c01, wasm_f32x4_mul(a0, b1));
+    c10 = wasm_f32x4_add(c10, wasm_f32x4_mul(a1, b0));
+    c11 = wasm_f32x4_add(c11, wasm_f32x4_mul(a1, b1));
+    c20 = wasm_f32x4_add(c20, wasm_f32x4_mul(a2, b0));
+    c21 = wasm_f32x4_add(c21, wasm_f32x4_mul(a2, b1));
+    c30 = wasm_f32x4_add(c30, wasm_f32x4_mul(a3, b0));
+    c31 = wasm_f32x4_add(c31, wasm_f32x4_mul(a3, b1));
+    ap += 4;
+    bp += 8;
+  }
+
+  const v128_t va = wasm_f32x4_splat(alpha);
+  c00 = wasm_f32x4_mul(c00, va);
+  c01 = wasm_f32x4_mul(c01, va);
+  c10 = wasm_f32x4_mul(c10, va);
+  c11 = wasm_f32x4_mul(c11, va);
+  c20 = wasm_f32x4_mul(c20, va);
+  c21 = wasm_f32x4_mul(c21, va);
+  c30 = wasm_f32x4_mul(c30, va);
+  c31 = wasm_f32x4_mul(c31, va);
+
+  if (mr == 4 && nr == 8) {
+    float* r0 = c_tile;
+    float* r1 = c_tile + ldc;
+    float* r2 = c_tile + 2 * ldc;
+    float* r3 = c_tile + 3 * ldc;
+    wasm_v128_store(r0, wasm_f32x4_add(wasm_v128_load(r0), c00));
+    wasm_v128_store(r0 + 4, wasm_f32x4_add(wasm_v128_load(r0 + 4), c01));
+    wasm_v128_store(r1, wasm_f32x4_add(wasm_v128_load(r1), c10));
+    wasm_v128_store(r1 + 4, wasm_f32x4_add(wasm_v128_load(r1 + 4), c11));
+    wasm_v128_store(r2, wasm_f32x4_add(wasm_v128_load(r2), c20));
+    wasm_v128_store(r2 + 4, wasm_f32x4_add(wasm_v128_load(r2 + 4), c21));
+    wasm_v128_store(r3, wasm_f32x4_add(wasm_v128_load(r3), c30));
+    wasm_v128_store(r3 + 4, wasm_f32x4_add(wasm_v128_load(r3 + 4), c31));
+    return;
+  }
+  alignas(16) float tmp[32];
+  wasm_v128_store(tmp + 0, c00);
+  wasm_v128_store(tmp + 4, c01);
+  wasm_v128_store(tmp + 8, c10);
+  wasm_v128_store(tmp + 12, c11);
+  wasm_v128_store(tmp + 16, c20);
+  wasm_v128_store(tmp + 20, c21);
+  wasm_v128_store(tmp + 24, c30);
+  wasm_v128_store(tmp + 28, c31);
+  for (std::size_t r = 0; r < mr; ++r)
+    for (std::size_t j = 0; j < nr; ++j) c_tile[r * ldc + j] += tmp[r * 8 + j];
+#else
+  float acc[4][8] = {};
+  for (std::size_t p = 0; p < kc; ++p) {
+    for (std::size_t r = 0; r < 4; ++r) {
+      const float a_r = ap[r];
+      for (std::size_t j = 0; j < 8; ++j) acc[r][j] += a_r * bp[j];
+    }
+    ap += 4;
+    bp += 8;
+  }
+  for (std::size_t r = 0; r < mr; ++r)
+    for (std::size_t j = 0; j < nr; ++j) c_tile[r * ldc + j] += alpha * acc[r][j];
+#endif
+}
+
+void blocked_sgemm_strided(bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k,
+                           const float* a, std::size_t lda, const float* b, std::size_t ldb,
+                           float* c, std::size_t ldc, float alpha, float beta) {
+  if (beta == 0.0f) {
+    for (std::size_t i = 0; i < m; ++i) std::fill_n(c + i * ldc, n, 0.0f);
+  } else if (beta != 1.0f) {
+    for (std::size_t i = 0; i < m; ++i) {
+      float* row = c + i * ldc;
+      for (std::size_t j = 0; j < n; ++j) row[j] *= beta;
+    }
+  }
+  if (alpha == 0.0f || k == 0 || m == 0 || n == 0) return;
+
+  if (static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k) < 1024.0) {
+    for (std::size_t i = 0; i < m; ++i) {
+      float* ci = c + i * ldc;
+      for (std::size_t j = 0; j < n; ++j) {
+        float sum = 0.0f;
+        for (std::size_t p = 0; p < k; ++p) {
+          const float av = ta ? a[p * lda + i] : a[i * lda + p];
+          const float bv = tb ? b[j * ldb + p] : b[p * ldb + j];
+          sum += av * bv;
+        }
+        ci[j] += alpha * sum;
+      }
+    }
+    return;
+  }
+
+  constexpr std::size_t kMc = 64;
+  constexpr std::size_t kNc = 128;
+  constexpr std::size_t kKc = 128;
+  constexpr std::size_t kMr = 4;
+  constexpr std::size_t kNr = 8;
+
+  std::vector<float> a_pack(kMc * kKc);
+  std::vector<float> b_pack(kKc * kNc);
+
+  for (std::size_t j0 = 0; j0 < n; j0 += kNc) {
+    const std::size_t nc = std::min(kNc, n - j0);
+    for (std::size_t p0 = 0; p0 < k; p0 += kKc) {
+      const std::size_t kc = std::min(kKc, k - p0);
+      // Pack B[p0..p0+kc, j0..j0+nc] into contiguous kc x 8 micro-panels.
+      for (std::size_t jb = 0; jb < nc; jb += kNr) {
+        const std::size_t nr = std::min(kNr, nc - jb);
+        float* dst = b_pack.data() + jb * kc;
+        if (!tb) {
+          for (std::size_t p = 0; p < kc; ++p) {
+            const float* src = b + (p0 + p) * ldb + (j0 + jb);
+            for (std::size_t j = 0; j < nr; ++j) dst[p * kNr + j] = src[j];
+            for (std::size_t j = nr; j < kNr; ++j) dst[p * kNr + j] = 0.0f;
+          }
+        } else {
+          for (std::size_t p = 0; p < kc; ++p) {
+            for (std::size_t j = 0; j < nr; ++j)
+              dst[p * kNr + j] = b[(j0 + jb + j) * ldb + (p0 + p)];
+            for (std::size_t j = nr; j < kNr; ++j) dst[p * kNr + j] = 0.0f;
+          }
+        }
+      }
+      for (std::size_t i0 = 0; i0 < m; i0 += kMc) {
+        const std::size_t mc = std::min(kMc, m - i0);
+        // Pack A[i0..i0+mc, p0..p0+kc] into contiguous 4 x kc micro-panels.
+        for (std::size_t ib = 0; ib < mc; ib += kMr) {
+          const std::size_t mr = std::min(kMr, mc - ib);
+          float* dst = a_pack.data() + ib * kc;
+          if (!ta) {
+            for (std::size_t p = 0; p < kc; ++p) {
+              for (std::size_t r = 0; r < mr; ++r)
+                dst[p * kMr + r] = a[(i0 + ib + r) * lda + (p0 + p)];
+              for (std::size_t r = mr; r < kMr; ++r) dst[p * kMr + r] = 0.0f;
+            }
+          } else {
+            for (std::size_t p = 0; p < kc; ++p) {
+              const float* src = a + (p0 + p) * lda + (i0 + ib);
+              for (std::size_t r = 0; r < mr; ++r) dst[p * kMr + r] = src[r];
+              for (std::size_t r = mr; r < kMr; ++r) dst[p * kMr + r] = 0.0f;
+            }
+          }
+        }
+        for (std::size_t jb = 0; jb < nc; jb += kNr) {
+          const std::size_t nr = std::min(kNr, nc - jb);
+          const float* bp = b_pack.data() + jb * kc;
+          for (std::size_t ib = 0; ib < mc; ib += kMr) {
+            const std::size_t mr = std::min(kMr, mc - ib);
+            const float* ap = a_pack.data() + ib * kc;
+            sgemm_microkernel_4x8(kc, ap, bp, c + (i0 + ib) * ldc + (j0 + jb), ldc, alpha, mr, nr);
+          }
+        }
+      }
+    }
+  }
 }
 
 void scalar_gemm(bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k, const double* a,
@@ -673,6 +896,27 @@ void openblas_gemm(bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k
 #endif
 }
 
+#if defined(CBLAS_H) || defined(CBLAS_ENUM_DEFINED_H)
+void openblas_sgemm(bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k, const float* a,
+                    const float* b, float* c, float alpha, float beta, const CpuLinalgPlan& plan) {
+  const auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+  if (m > limit || n > limit || k > limit)
+    throw std::length_error("OpenBLAS SGEMM dimensions exceed int range");
+  OpenBlasThreadGuard guard(plan);
+  const auto trans_a = ta ? CblasTrans : CblasNoTrans;
+  const auto trans_b = tb ? CblasTrans : CblasNoTrans;
+#if GENERATIVEQC_OPENBLAS_SCIPY_PREFIX
+  scipy_cblas_sgemm(CblasRowMajor, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+                    static_cast<int>(k), alpha, a, static_cast<int>(ta ? m : k), b,
+                    static_cast<int>(tb ? k : n), beta, c, static_cast<int>(n));
+#else
+  cblas_sgemm(CblasRowMajor, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+              static_cast<int>(k), alpha, a, static_cast<int>(ta ? m : k), b,
+              static_cast<int>(tb ? k : n), beta, c, static_cast<int>(n));
+#endif
+}
+#endif
+
 void openblas_gemv(bool trans, std::size_t m, std::size_t n, const double* a, const double* x,
                    double* y, double alpha, double beta, const CpuLinalgPlan& plan) {
   const auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
@@ -910,20 +1154,127 @@ constexpr int kEmscriptenTrans = 112;
 constexpr std::size_t kEmscriptenSmallEigenLimit = 16;
 constexpr std::size_t kEmscriptenSmallBlockLimit = 16;
 
-void emscripten_gemm(const cpu::CpuLinearAlgebraBackend& backend, bool ta, bool tb, std::size_t m,
-                     std::size_t n, std::size_t k, const double* a, const double* b, double* c,
-                     double alpha, double beta) {
+void emscripten_gemm_strided(const cpu::CpuLinearAlgebraBackend& backend, bool ta, bool tb,
+                             std::size_t m, std::size_t n, std::size_t k, const double* a,
+                             std::size_t lda, const double* b, std::size_t ldb, double* c,
+                             std::size_t ldc, double alpha, double beta) {
+  if (m == 0 || n == 0) return;
   const auto gemm = cpu::bind_gemm(backend);
   gemm(kEmscriptenRowMajor, ta ? kEmscriptenTrans : kEmscriptenNoTrans,
        tb ? kEmscriptenTrans : kEmscriptenNoTrans, static_cast<cpu::LapackInt>(m),
        static_cast<cpu::LapackInt>(n), static_cast<cpu::LapackInt>(k), alpha, a,
-       static_cast<cpu::LapackInt>(ta ? m : k), b, static_cast<cpu::LapackInt>(tb ? k : n), beta, c,
-       static_cast<cpu::LapackInt>(n));
+       static_cast<cpu::LapackInt>(lda), b, static_cast<cpu::LapackInt>(ldb), beta, c,
+       static_cast<cpu::LapackInt>(ldc));
+}
+
+#ifdef __EMSCRIPTEN_PTHREADS__
+std::pair<std::size_t, std::size_t> split_work_range(std::size_t extent, unsigned tid,
+                                                     unsigned total) noexcept {
+  const std::size_t base = extent / total;
+  const std::size_t rem = extent % total;
+  const std::size_t begin = tid * base + std::min<std::size_t>(tid, rem);
+  const std::size_t end = begin + base + (tid < rem ? 1U : 0U);
+  return {begin, end};
+}
+
+void emscripten_gemm_parallel(const cpu::CpuLinearAlgebraBackend& backend, bool ta, bool tb,
+                              std::size_t m, std::size_t n, std::size_t k, const double* a,
+                              std::size_t lda, const double* b, std::size_t ldb, double* c,
+                              std::size_t ldc, double alpha, double beta, bool allow_parallel) {
+  const double work = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k);
+  const std::size_t max_dim = std::max(m, n);
+  // Fan out disjoint output stripes across persistent WASM workers only when
+  // outside an outer parallel region and permitted by thread ownership.
+  // Because PersistentPool::run wakes all spawned workers via condvar (~3-4 ms
+  // in Node/browser WASM pthreads), use full worker concurrency once FLOPs
+  // exceed the wakeup breakeven rather than partially waking the pool.
+  if (allow_parallel && work >= 20.0e6 && max_dim >= 32 &&
+      !runtime::web_threads::in_parallel_region &&
+      !runtime::web_threads::PersistentPool::is_busy()) {
+    const unsigned nt = runtime::web_threads::worker_count(max_dim / 8);
+    if (nt > 1U) {
+      if (m >= n) {
+        runtime::web_threads::run_parallel(nt, [&](unsigned tid, unsigned total) {
+          const auto [r0, r1] = split_work_range(m, tid, total);
+          if (r0 >= r1) return;
+          const double* a_tile = ta ? (a + r0) : (a + r0 * lda);
+          double* c_tile = c + r0 * ldc;
+          emscripten_gemm_strided(backend, ta, tb, r1 - r0, n, k, a_tile, lda, b, ldb, c_tile, ldc,
+                                  alpha, beta);
+        });
+      } else {
+        runtime::web_threads::run_parallel(nt, [&](unsigned tid, unsigned total) {
+          const auto [c0, c1] = split_work_range(n, tid, total);
+          if (c0 >= c1) return;
+          const double* b_tile = tb ? (b + c0 * ldb) : (b + c0);
+          double* c_tile = c + c0;
+          emscripten_gemm_strided(backend, ta, tb, m, c1 - c0, k, a, lda, b_tile, ldb, c_tile, ldc,
+                                  alpha, beta);
+        });
+      }
+      return;
+    }
+  }
+  emscripten_gemm_strided(backend, ta, tb, m, n, k, a, lda, b, ldb, c, ldc, alpha, beta);
+}
+
+void emscripten_sgemm_parallel(bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k,
+                               const float* a, const float* b, float* c, float alpha, float beta,
+                               bool allow_parallel) {
+  const std::size_t lda = ta ? m : k;
+  const std::size_t ldb = tb ? k : n;
+  const std::size_t ldc = n;
+  const double work = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k);
+  const std::size_t max_dim = std::max(m, n);
+  if (allow_parallel && work >= 32.0e6 && max_dim >= 32 &&
+      !runtime::web_threads::in_parallel_region &&
+      !runtime::web_threads::PersistentPool::is_busy()) {
+    const unsigned nt = runtime::web_threads::worker_count(max_dim / 16);
+    if (nt > 1U) {
+      if (m >= n) {
+        runtime::web_threads::run_parallel(nt, [&](unsigned tid, unsigned total) {
+          const auto [r0, r1] = split_work_range(m, tid, total);
+          if (r0 >= r1) return;
+          const float* a_tile = ta ? (a + r0) : (a + r0 * lda);
+          float* c_tile = c + r0 * ldc;
+          blocked_sgemm_strided(ta, tb, r1 - r0, n, k, a_tile, lda, b, ldb, c_tile, ldc, alpha,
+                                beta);
+        });
+      } else {
+        runtime::web_threads::run_parallel(nt, [&](unsigned tid, unsigned total) {
+          const auto [c0, c1] = split_work_range(n, tid, total);
+          if (c0 >= c1) return;
+          const float* b_tile = tb ? (b + c0 * ldb) : (b + c0);
+          float* c_tile = c + c0;
+          blocked_sgemm_strided(ta, tb, m, c1 - c0, k, a, lda, b_tile, ldb, c_tile, ldc, alpha,
+                                beta);
+        });
+      }
+      return;
+    }
+  }
+  blocked_sgemm_strided(ta, tb, m, n, k, a, lda, b, ldb, c, ldc, alpha, beta);
+}
+#endif
+
+void emscripten_gemm(const cpu::CpuLinearAlgebraBackend& backend, bool ta, bool tb, std::size_t m,
+                     std::size_t n, std::size_t k, const double* a, const double* b, double* c,
+                     double alpha, double beta, const CpuLinalgPlan& plan) {
+  const std::size_t lda = ta ? m : k;
+  const std::size_t ldb = tb ? k : n;
+#ifdef __EMSCRIPTEN_PTHREADS__
+  const bool allow_parallel = plan.thread_ownership != CpuLinalgThreadOwnership::task_parallel;
+  emscripten_gemm_parallel(backend, ta, tb, m, n, k, a, lda, b, ldb, c, n, alpha, beta,
+                           allow_parallel);
+#else
+  (void)plan;
+  emscripten_gemm_strided(backend, ta, tb, m, n, k, a, lda, b, ldb, c, n, alpha, beta);
+#endif
 }
 
 bool try_emscripten_syrk(const cpu::CpuLinearAlgebraBackend& backend, bool upper, bool transposed,
                          std::size_t n, std::size_t k, const double* a, double* c, double alpha,
-                         double beta) {
+                         double beta, const CpuLinalgPlan& plan) {
   if (n < kEmscriptenSmallBlockLimit || !fits_emscripten_lp64(n, n, k)) return false;
   std::vector<double> full;
   try {
@@ -931,7 +1282,7 @@ bool try_emscripten_syrk(const cpu::CpuLinearAlgebraBackend& backend, bool upper
   } catch (const std::bad_alloc&) {
     return false;
   }
-  emscripten_gemm(backend, transposed, !transposed, n, n, k, a, a, full.data(), alpha, 0.0);
+  emscripten_gemm(backend, transposed, !transposed, n, n, k, a, a, full.data(), alpha, 0.0, plan);
   // Write only the requested triangle so the one-triangle SYRK contract holds.
   for (std::size_t i = 0; i < n; ++i) {
     const std::size_t first = upper ? i : 0;
@@ -1035,6 +1386,1109 @@ bool try_emscripten_symmetric_eigen(const cpu::CpuLinearAlgebraBackend& backend,
   out = {std::move(values), std::move(matrix)};
   return true;
 }
+
+#ifdef __EMSCRIPTEN_PTHREADS__
+constexpr std::size_t kEmscriptenParallelEigenMin = 192;
+
+// Lock-free atomic spin-barrier used inside a single persistent run_parallel
+// session so per-column/per-panel synchronization avoids millisecond-scale
+// condvar/futex wakeups in Node/browser WASM pthreads.
+struct SpinBarrier {
+  void wait(unsigned total) noexcept {
+    if (total <= 1U) return;
+    const unsigned gen = phase.load(std::memory_order_acquire);
+    if (arrived.fetch_add(1U, std::memory_order_acq_rel) + 1U == total) {
+      arrived.store(0U, std::memory_order_relaxed);
+      phase.store(gen + 1U, std::memory_order_release);
+    } else {
+      unsigned spins = 0;
+      while (phase.load(std::memory_order_acquire) == gen) {
+        if (++spins > 2048U) {
+          std::this_thread::yield();
+          spins = 0;
+        }
+      }
+    }
+  }
+  std::atomic<unsigned> arrived{0U};
+  std::atomic<unsigned> phase{0U};
+};
+
+// Implicit QL with Wilkinson shift for small symmetric tridiagonal leaves (m <= 32).
+// z is m-by-m row-major, initialized to identity on entry.
+bool tridiag_leaf_tql2(std::size_t m, double* d, const double* e_in, double* z) noexcept {
+  if (m <= 1) return true;
+  std::vector<double> e(m, 0.0);
+  for (std::size_t i = 0; i + 1 < m; ++i) e[i] = e_in[i];
+
+  constexpr double kEps = std::numeric_limits<double>::epsilon();
+  for (std::size_t l = 0; l < m; ++l) {
+    int iter = 0;
+    for (;;) {
+      std::size_t mm = l;
+      for (; mm + 1 < m; ++mm) {
+        const double dd = std::abs(d[mm]) + std::abs(d[mm + 1]);
+        if (std::abs(e[mm]) <= kEps * dd) {
+          e[mm] = 0.0;
+          break;
+        }
+      }
+      if (mm == l) break;
+      if (++iter > 64) return false;
+
+      double g = (d[l + 1] - d[l]) / (2.0 * e[l]);
+      double r = std::hypot(g, 1.0);
+      g = d[mm] - d[l] + e[l] / (g + (g >= 0.0 ? r : -r));
+      double s = 1.0;
+      double c = 1.0;
+      double p = 0.0;
+      bool broke = false;
+      for (std::size_t ii = mm; ii-- > l;) {
+        const double f = s * e[ii];
+        const double b = c * e[ii];
+        r = std::hypot(f, g);
+        e[ii + 1] = r;
+        if (r == 0.0) {
+          d[ii + 1] -= p;
+          e[mm] = 0.0;
+          broke = true;
+          break;
+        }
+        s = f / r;
+        c = g / r;
+        g = d[ii + 1] - p;
+        r = (d[ii] - g) * s + 2.0 * c * b;
+        p = s * r;
+        d[ii + 1] = g + p;
+        g = c * r - b;
+        for (std::size_t row = 0; row < m; ++row) {
+          const double z0 = z[row * m + ii];
+          const double z1 = z[row * m + (ii + 1)];
+          z[row * m + (ii + 1)] = s * z0 + c * z1;
+          z[row * m + ii] = c * z0 - s * z1;
+        }
+      }
+      if (broke) continue;
+      d[l] -= p;
+      e[l] = g;
+      e[mm] = 0.0;
+    }
+  }
+
+  // Insertion sort eigenpairs into ascending eigenvalue order.
+  for (std::size_t i = 0; i + 1 < m; ++i) {
+    std::size_t min_idx = i;
+    double min_val = d[i];
+    for (std::size_t j = i + 1; j < m; ++j) {
+      if (d[j] < min_val) {
+        min_val = d[j];
+        min_idx = j;
+      }
+    }
+    if (min_idx != i) {
+      std::swap(d[i], d[min_idx]);
+      for (std::size_t row = 0; row < m; ++row) std::swap(z[row * m + i], z[row * m + min_idx]);
+    }
+  }
+  return true;
+}
+
+// Solve the k-th root of 1 + rho * sum_j z2[j] / (d[j] - lambda) = 0 in shifted
+// coordinates lambda = origin + tau anchored at the nearer pole (Gu-Eisenstat / dlaed4)
+// so (d[j] - origin) - tau retains full 53-bit relative precision even near poles.
+bool solve_secular_root(std::size_t k, std::size_t n_act, double rho, const double* d,
+                        const double* z2, double& origin_out, double& tau_out) noexcept {
+  constexpr double kEps = std::numeric_limits<double>::epsilon();
+  double origin = 0.0;
+  double lo = 0.0;
+  double hi = 0.0;
+  double tau = 0.0;
+
+  if (k + 1 < n_act) {
+    const double mid = 0.5 * (d[k] + d[k + 1]);
+    const double half_gap = 0.5 * (d[k + 1] - d[k]);
+    double f_mid = 1.0;
+    for (std::size_t j = 0; j < n_act; ++j) f_mid += rho * z2[j] / (d[j] - mid);
+    if (!std::isfinite(f_mid)) return false;
+    if (f_mid >= 0.0) {
+      origin = d[k];
+      lo = 0.0;
+      hi = half_gap;
+      tau = (f_mid == 0.0) ? half_gap : 0.5 * half_gap;
+    } else {
+      origin = d[k + 1];
+      lo = -half_gap;
+      hi = 0.0;
+      tau = -0.5 * half_gap;
+    }
+  } else {
+    origin = d[n_act - 1];
+    double z_sum = 0.0;
+    for (std::size_t j = 0; j < n_act; ++j) z_sum += z2[j];
+    lo = 0.0;
+    hi = rho * z_sum;
+    tau = 0.5 * hi;
+  }
+
+  double prev_width = hi - lo;
+  double w = 0.0;
+  double psi = 0.0;
+  double phi = 0.0;
+  for (int iter = 0; iter < 80; ++iter) {
+    psi = 0.0;
+    phi = 0.0;
+    double psi_p = 0.0;
+    double phi_p = 0.0;
+    for (std::size_t j = 0; j <= k; ++j) {
+      const double dj = (d[j] - origin) - tau;
+      const double term = rho * z2[j] / dj;
+      psi += term;
+      psi_p += term / dj;
+    }
+    for (std::size_t j = k + 1; j < n_act; ++j) {
+      const double dj = (d[j] - origin) - tau;
+      const double term = rho * z2[j] / dj;
+      phi += term;
+      phi_p += term / dj;
+    }
+    w = 1.0 + psi + phi;
+    if (!std::isfinite(w)) return false;
+    const double err_bound = 8.0 * kEps * (1.0 + std::abs(psi) + std::abs(phi));
+    if (std::abs(w) <= err_bound) {
+      origin_out = origin;
+      tau_out = tau;
+      return true;
+    }
+    if (w < 0.0)
+      lo = tau;
+    else
+      hi = tau;
+    const double width = hi - lo;
+    // Check bracket width relative to |tau| alone (NOT |origin|!) so roots
+    // within 1e-10 of a pole retain all 53 bits of shifted precision.
+    if (width <= 4.0 * kEps * std::abs(tau)) {
+      origin_out = origin;
+      tau_out = tau;
+      return true;
+    }
+
+    double tau_next = std::numeric_limits<double>::quiet_NaN();
+    const double fp = psi_p + phi_p;
+    if (k + 1 < n_act) {
+      // Two-pole rational interpolation matching w, psi', phi' at poles d[k], d[k+1].
+      const double d0 = (d[k] - origin) - tau;
+      const double d1 = (d[k + 1] - origin) - tau;
+      const double a_coef = w - d0 * psi_p - d1 * phi_p;
+      const double b_coef = w * (d0 + d1) - d0 * d1 * fp;
+      const double c_coef = w * d0 * d1;
+      if (std::abs(a_coef) <= 1.0e-30 * std::abs(b_coef)) {
+        if (b_coef != 0.0) tau_next = tau + c_coef / b_coef;
+      } else {
+        const double disc = b_coef * b_coef - 4.0 * a_coef * c_coef;
+        if (disc >= 0.0) {
+          const double root_disc = std::sqrt(disc);
+          const double q =
+              (b_coef >= 0.0) ? 0.5 * (b_coef + root_disc) : 0.5 * (b_coef - root_disc);
+          const double cand1 = tau + q / a_coef;
+          const double cand2 =
+              (q != 0.0) ? (tau + c_coef / q) : std::numeric_limits<double>::quiet_NaN();
+          if (cand1 > lo && cand1 < hi)
+            tau_next = cand1;
+          else if (cand2 > lo && cand2 < hi)
+            tau_next = cand2;
+        }
+      }
+    } else {
+      const double d0 = -tau;
+      const double denom = w - d0 * psi_p;
+      if (denom != 0.0) tau_next = tau + (w * d0) / denom;
+    }
+
+    if (!(tau_next > lo && tau_next < hi)) {
+      const double newton = (fp > 0.0) ? (tau - w / fp) : std::numeric_limits<double>::quiet_NaN();
+      tau_next = (newton > lo && newton < hi) ? newton : 0.5 * (lo + hi);
+    }
+    if ((iter & 7) == 7 && width > 0.5 * prev_width) {
+      tau_next = 0.5 * (lo + hi);
+    }
+    if ((iter & 7) == 7) prev_width = width;
+    if (tau_next == tau) {
+      origin_out = origin;
+      tau_out = tau;
+      return true;
+    }
+    tau = tau_next;
+  }
+
+  if (std::abs(w) <= 1.0e-10 * (1.0 + std::abs(psi) + std::abs(phi)) ||
+      (hi - lo) <= 1.0e-12 * std::abs(tau)) {
+    origin_out = origin;
+    tau_out = tau;
+    return true;
+  }
+  return false;
+}
+
+// Shared scratch for merging two solved tridiagonal sub-blocks (m1, m2) with
+// coupling beta in the bottom-up iterative Gu-Eisenstat D&C eigensolver.
+struct DstedcMergeScratch {
+  std::vector<double> lam_s;
+  std::vector<double> d_act;
+  std::vector<double> z_act;
+  std::vector<double> z2_act;
+  std::vector<double> q_cols;
+  std::vector<std::size_t> def_idx;
+  std::vector<std::size_t> bucket_order;
+  std::vector<double> q_top_lm;
+  std::vector<double> q_bot_mr;
+  std::vector<double> origin;
+  std::vector<double> tau;
+  std::vector<double> act_evals;
+  std::vector<double> z_hat;
+  std::vector<double> u_mat;
+  std::vector<double> q_act_top;
+  std::vector<double> q_act_bot;
+  std::vector<double> q_out;
+  std::vector<std::size_t> merge_src;
+  std::vector<std::uint8_t> merge_is_act;
+  std::size_t n_act{0};
+  std::size_t k_left{0};
+  std::size_t k_lm{0};
+  std::size_t k_mr{0};
+  double scale_s{1.0};
+  double rho_s{0.0};
+  bool trivial_done{false};
+  std::atomic<bool> ok{true};
+};
+
+// Merge two already-solved adjacent tridiagonal blocks [0..m1) (in q1) and
+// [m1..m1+m2) (in q2) coupled by off-diagonal `beta`, writing the combined
+// eigenvalues to d[0..m1+m2) and row-major eigenvectors into q1 (clearing q2).
+// When total == 1 this runs purely serially (used for independent sub-merges);
+// when total > 1 all `total` threads cooperate via `barrier` inside a single
+// persistent run_parallel session.
+void dstedc_merge_pair(const cpu::CpuLinearAlgebraBackend& backend, double* d, double beta,
+                       std::size_t m1, std::size_t m2, std::vector<double>& q1,
+                       std::vector<double>& q2, DstedcMergeScratch& ws, unsigned tid,
+                       unsigned total, SpinBarrier& barrier) {
+  const std::size_t m = m1 + m2;
+  if (tid == 0U) {
+    ws.ok.store(true, std::memory_order_relaxed);
+    ws.trivial_done = false;
+    const double rho = std::abs(beta);
+
+    if (rho == 0.0) {
+      std::vector<double> d_merged(m);
+      ws.q_out.assign(m * m, 0.0);
+      std::size_t i1 = 0;
+      std::size_t i2 = 0;
+      for (std::size_t col = 0; col < m; ++col) {
+        if (i2 == m2 || (i1 < m1 && d[i1] <= d[m1 + i2])) {
+          d_merged[col] = d[i1];
+          for (std::size_t r = 0; r < m1; ++r) ws.q_out[r * m + col] = q1[r * m1 + i1];
+          ++i1;
+        } else {
+          d_merged[col] = d[m1 + i2];
+          for (std::size_t r = 0; r < m2; ++r) ws.q_out[(m1 + r) * m + col] = q2[r * m2 + i2];
+          ++i2;
+        }
+      }
+      std::copy(d_merged.begin(), d_merged.end(), d);
+      q1.swap(ws.q_out);
+      q2.clear();
+      q2.shrink_to_fit();
+      ws.trivial_done = true;
+    } else {
+      const double sign_b = beta >= 0.0 ? 1.0 : -1.0;
+      std::vector<double> z_raw(m);
+      double z_norm_sq = 0.0;
+      for (std::size_t i = 0; i < m1; ++i) {
+        const double v = q1[(m1 - 1) * m1 + i];
+        z_raw[i] = v;
+        z_norm_sq += v * v;
+      }
+      for (std::size_t j = 0; j < m2; ++j) {
+        const double v = sign_b * q2[j];
+        z_raw[m1 + j] = v;
+        z_norm_sq += v * v;
+      }
+
+      std::vector<std::size_t> perm(m);
+      std::iota(perm.begin(), perm.end(), 0);
+      std::sort(perm.begin(), perm.end(),
+                [&](std::size_t a, std::size_t b) { return d[a] < d[b]; });
+
+      ws.lam_s.resize(m);
+      std::vector<double> z_s(m);
+      std::vector<std::uint8_t> coltype(m);  // 0 = left, 1 = mixed, 2 = right
+      const double inv_z_norm = (z_norm_sq > 0.0) ? (1.0 / std::sqrt(z_norm_sq)) : 0.0;
+      const double rho_eff = rho * z_norm_sq;
+      for (std::size_t i = 0; i < m; ++i) {
+        const std::size_t src = perm[i];
+        ws.lam_s[i] = d[src];
+        z_s[i] = z_raw[src] * inv_z_norm;
+        coltype[i] = src < m1 ? 0U : 2U;
+      }
+
+      // Store sorted block eigenvectors column-major for unit-stride Givens updates.
+      ws.q_cols.assign(m * m, 0.0);
+      for (std::size_t i = 0; i < m; ++i) {
+        const std::size_t src = perm[i];
+        double* dst = ws.q_cols.data() + i * m;
+        if (src < m1) {
+          for (std::size_t r = 0; r < m1; ++r) dst[r] = q1[r * m1 + src];
+        } else {
+          const std::size_t c2 = src - m1;
+          for (std::size_t r = 0; r < m2; ++r) dst[m1 + r] = q2[r * m2 + c2];
+        }
+      }
+      q1.clear();
+      q1.shrink_to_fit();
+      q2.clear();
+      q2.shrink_to_fit();
+
+      double max_lam = 0.0;
+      for (double v : ws.lam_s) max_lam = std::max(max_lam, std::abs(v));
+      ws.scale_s = std::max(max_lam, rho_eff);
+      if (ws.scale_s == 0.0 || rho_eff == 0.0) {
+        q1.resize(m * m);
+        for (std::size_t c = 0; c < m; ++c) {
+          d[c] = ws.lam_s[c];
+          const double* src = ws.q_cols.data() + c * m;
+          for (std::size_t r = 0; r < m; ++r) q1[r * m + c] = src[r];
+        }
+        ws.trivial_done = true;
+      } else {
+        // Deflation pass (dlaed2).
+        constexpr double kEps = std::numeric_limits<double>::epsilon();
+        const double inv_scale = 1.0 / ws.scale_s;
+        ws.rho_s = rho_eff * inv_scale;
+        const double tol = 8.0 * kEps;
+        std::vector<double> d_s(m);
+        for (std::size_t i = 0; i < m; ++i) d_s[i] = ws.lam_s[i] * inv_scale;
+
+        std::vector<std::uint8_t> deflated(m, 0U);
+        std::size_t pj = m;
+        for (std::size_t i = 0; i < m; ++i) {
+          if (std::abs(ws.rho_s * z_s[i]) <= tol) {
+            deflated[i] = 1U;
+            continue;
+          }
+          if (pj < m) {
+            const double r = std::hypot(z_s[pj], z_s[i]);
+            const double c = z_s[i] / r;
+            const double s = -z_s[pj] / r;
+            if (std::abs(c * s * (d_s[i] - d_s[pj])) <= tol) {
+              const double d_pj = d_s[pj];
+              const double d_i = d_s[i];
+              d_s[pj] = c * c * d_pj + s * s * d_i;
+              d_s[i] = s * s * d_pj + c * c * d_i;
+              const double l_pj = ws.lam_s[pj];
+              const double l_i = ws.lam_s[i];
+              ws.lam_s[pj] = c * c * l_pj + s * s * l_i;
+              ws.lam_s[i] = s * s * l_pj + c * c * l_i;
+              z_s[pj] = 0.0;
+              z_s[i] = r;
+              deflated[pj] = 1U;
+
+              std::size_t r_begin = 0;
+              std::size_t r_end = m;
+              if (coltype[pj] == 0U && coltype[i] == 0U) {
+                r_end = m1;
+              } else if (coltype[pj] == 2U && coltype[i] == 2U) {
+                r_begin = m1;
+              } else {
+                coltype[pj] = 1U;
+                coltype[i] = 1U;
+              }
+              double* qp = ws.q_cols.data() + pj * m;
+              double* qi = ws.q_cols.data() + i * m;
+              for (std::size_t row = r_begin; row < r_end; ++row) {
+                const double vp = qp[row];
+                const double vi = qi[row];
+                qp[row] = c * vp + s * vi;
+                qi[row] = -s * vp + c * vi;
+              }
+              pj = i;
+              continue;
+            }
+          }
+          pj = i;
+        }
+
+        std::vector<std::size_t> act_idx;
+        ws.def_idx.clear();
+        act_idx.reserve(m);
+        ws.def_idx.reserve(m);
+        for (std::size_t i = 0; i < m; ++i) {
+          if (deflated[i])
+            ws.def_idx.push_back(i);
+          else
+            act_idx.push_back(i);
+        }
+        std::sort(ws.def_idx.begin(), ws.def_idx.end(),
+                  [&](std::size_t a, std::size_t b) { return ws.lam_s[a] < ws.lam_s[b]; });
+
+        const std::size_t n_act = act_idx.size();
+        ws.n_act = n_act;
+        if (n_act == 0) {
+          q1.resize(m * m);
+          for (std::size_t c = 0; c < m; ++c) {
+            const std::size_t src_col = ws.def_idx[c];
+            d[c] = ws.lam_s[src_col];
+            const double* src = ws.q_cols.data() + src_col * m;
+            for (std::size_t r = 0; r < m; ++r) q1[r * m + c] = src[r];
+          }
+          ws.trivial_done = true;
+        } else {
+          ws.d_act.resize(n_act);
+          ws.z_act.resize(n_act);
+          ws.z2_act.resize(n_act);
+          for (std::size_t a = 0; a < n_act; ++a) {
+            const std::size_t idx = act_idx[a];
+            ws.d_act[a] = d_s[idx];
+            ws.z_act[a] = z_s[idx];
+            ws.z2_act[a] = ws.z_act[a] * ws.z_act[a];
+            if (a > 0 && !(ws.d_act[a] > ws.d_act[a - 1])) {
+              ws.ok.store(false, std::memory_order_relaxed);
+              break;
+            }
+          }
+          if (ws.ok.load(std::memory_order_relaxed)) {
+            ws.bucket_order.clear();
+            ws.bucket_order.reserve(n_act);
+            std::size_t k_left = 0;
+            std::size_t k_mixed = 0;
+            std::size_t k_right = 0;
+            for (std::size_t a = 0; a < n_act; ++a) {
+              if (coltype[act_idx[a]] == 0U) {
+                ws.bucket_order.push_back(a);
+                ++k_left;
+              }
+            }
+            for (std::size_t a = 0; a < n_act; ++a) {
+              if (coltype[act_idx[a]] == 1U) {
+                ws.bucket_order.push_back(a);
+                ++k_mixed;
+              }
+            }
+            for (std::size_t a = 0; a < n_act; ++a) {
+              if (coltype[act_idx[a]] == 2U) {
+                ws.bucket_order.push_back(a);
+                ++k_right;
+              }
+            }
+            ws.k_left = k_left;
+            ws.k_lm = k_left + k_mixed;
+            ws.k_mr = k_mixed + k_right;
+
+            ws.q_top_lm.resize(m1 * ws.k_lm);
+            ws.q_bot_mr.resize(m2 * ws.k_mr);
+            for (std::size_t j = 0; j < ws.k_lm; ++j) {
+              const double* src = ws.q_cols.data() + act_idx[ws.bucket_order[j]] * m;
+              for (std::size_t r = 0; r < m1; ++r) ws.q_top_lm[r * ws.k_lm + j] = src[r];
+            }
+            for (std::size_t j = 0; j < ws.k_mr; ++j) {
+              const double* src = ws.q_cols.data() + act_idx[ws.bucket_order[k_left + j]] * m + m1;
+              for (std::size_t r = 0; r < m2; ++r) ws.q_bot_mr[r * ws.k_mr + j] = src[r];
+            }
+
+            ws.origin.resize(n_act);
+            ws.tau.resize(n_act);
+            ws.act_evals.resize(n_act);
+            ws.z_hat.resize(n_act);
+            ws.u_mat.resize(n_act * n_act);
+            ws.q_act_top.assign(m1 * n_act, 0.0);
+            ws.q_act_bot.assign(m2 * n_act, 0.0);
+            ws.q_out.resize(m * m);
+            ws.merge_src.resize(m);
+            ws.merge_is_act.resize(m);
+
+            if (n_act == 1) {
+              ws.origin[0] = ws.d_act[0];
+              ws.tau[0] = ws.rho_s * ws.z2_act[0];
+              ws.act_evals[0] = ws.scale_s * (ws.origin[0] + ws.tau[0]);
+              ws.z_hat[0] = ws.z_act[0];
+              ws.u_mat[0] = 1.0;
+              if (ws.k_lm > 0)
+                emscripten_gemm_strided(backend, false, false, m1, 1, ws.k_lm, ws.q_top_lm.data(),
+                                        ws.k_lm, ws.u_mat.data(), 1, ws.q_act_top.data(), 1, 1.0,
+                                        0.0);
+              if (ws.k_mr > 0)
+                emscripten_gemm_strided(backend, false, false, m2, 1, ws.k_mr, ws.q_bot_mr.data(),
+                                        ws.k_mr, ws.u_mat.data() + ws.k_left, 1,
+                                        ws.q_act_bot.data(), 1, 1.0, 0.0);
+              const std::size_t n_def = ws.def_idx.size();
+              std::size_t ia = 0;
+              std::size_t id = 0;
+              for (std::size_t col = 0; col < m; ++col) {
+                if (id == n_def || (ia < 1 && ws.act_evals[ia] <= ws.lam_s[ws.def_idx[id]])) {
+                  d[col] = ws.act_evals[ia];
+                  for (std::size_t r = 0; r < m1; ++r) ws.q_out[r * m + col] = ws.q_act_top[r];
+                  for (std::size_t r = 0; r < m2; ++r)
+                    ws.q_out[(m1 + r) * m + col] = ws.q_act_bot[r];
+                  ++ia;
+                } else {
+                  const std::size_t def_col = ws.def_idx[id];
+                  d[col] = ws.lam_s[def_col];
+                  const double* src = ws.q_cols.data() + def_col * m;
+                  for (std::size_t r = 0; r < m; ++r) ws.q_out[r * m + col] = src[r];
+                  ++id;
+                }
+              }
+              q1.swap(ws.q_out);
+              ws.trivial_done = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  barrier.wait(total);
+  const bool done_or_err = !ws.ok.load(std::memory_order_acquire) || ws.trivial_done;
+  // Wait before returning so tid 0 cannot overwrite ws.trivial_done / ws.ok in the
+  // next pair before other workers finish reading them.
+  barrier.wait(total);
+  if (done_or_err) return;
+
+  const std::size_t n_act = ws.n_act;
+  const auto [k0, k1] = split_work_range(n_act, tid, total);
+
+  // 1. Solve shifted secular equations.
+  for (std::size_t k = k0; k < k1; ++k) {
+    if (!ws.ok.load(std::memory_order_relaxed)) break;
+    if (!solve_secular_root(k, n_act, ws.rho_s, ws.d_act.data(), ws.z2_act.data(), ws.origin[k],
+                            ws.tau[k])) {
+      ws.ok.store(false, std::memory_order_relaxed);
+      break;
+    }
+    ws.act_evals[k] = ws.scale_s * (ws.origin[k] + ws.tau[k]);
+  }
+  barrier.wait(total);
+  const bool ok_secular = ws.ok.load(std::memory_order_acquire);
+  barrier.wait(total);
+  if (!ok_secular) return;
+
+  // 2. Gu-Eisenstat modified coupling vector z_hat.
+  for (std::size_t i = k0; i < k1; ++i) {
+    if (!ws.ok.load(std::memory_order_relaxed)) break;
+    double prod = ((ws.origin[n_act - 1] - ws.d_act[i]) + ws.tau[n_act - 1]) / ws.rho_s;
+    if (!(prod > 0.0) || !std::isfinite(prod)) {
+      ws.ok.store(false, std::memory_order_relaxed);
+      break;
+    }
+    int exp_sum = 0;
+    for (std::size_t j = 0; j < i; ++j) {
+      const double ratio = ((ws.origin[j] - ws.d_act[i]) + ws.tau[j]) / (ws.d_act[j] - ws.d_act[i]);
+      if (!(ratio > 0.0) || !std::isfinite(ratio)) {
+        ws.ok.store(false, std::memory_order_relaxed);
+        break;
+      }
+      prod *= ratio;
+      if (prod < 1.0e-150 || prod > 1.0e150) {
+        int e_part = 0;
+        prod = std::frexp(prod, &e_part);
+        exp_sum += e_part;
+      }
+    }
+    if (!ws.ok.load(std::memory_order_relaxed)) break;
+    for (std::size_t j = i + 1; j < n_act; ++j) {
+      const double ratio =
+          ((ws.origin[j - 1] - ws.d_act[i]) + ws.tau[j - 1]) / (ws.d_act[j] - ws.d_act[i]);
+      if (!(ratio > 0.0) || !std::isfinite(ratio)) {
+        ws.ok.store(false, std::memory_order_relaxed);
+        break;
+      }
+      prod *= ratio;
+      if (prod < 1.0e-150 || prod > 1.0e150) {
+        int e_part = 0;
+        prod = std::frexp(prod, &e_part);
+        exp_sum += e_part;
+      }
+    }
+    if (!ws.ok.load(std::memory_order_relaxed)) break;
+    const double scaled_prod = std::ldexp(prod, exp_sum);
+    if (!(scaled_prod >= 0.0) || !std::isfinite(scaled_prod)) {
+      ws.ok.store(false, std::memory_order_relaxed);
+      break;
+    }
+    ws.z_hat[i] = std::copysign(std::sqrt(scaled_prod), ws.z_act[i]);
+  }
+  barrier.wait(total);
+  const bool ok_zhat = ws.ok.load(std::memory_order_acquire);
+  barrier.wait(total);
+  if (!ok_zhat) return;
+
+  // 3. Form normalized eigenvector columns U[:, k0:k1] and immediately multiply
+  // into Q_act_top[:, k0:k1] and Q_act_bot[:, k0:k1] (no extra barrier needed!).
+  if (k0 < k1) {
+    std::vector<double> col_buf(n_act);
+    for (std::size_t k = k0; k < k1; ++k) {
+      double norm_sq = 0.0;
+      const double orig_k = ws.origin[k];
+      const double tau_k = ws.tau[k];
+      for (std::size_t a = 0; a < n_act; ++a) {
+        const double val = ws.z_hat[a] / ((ws.d_act[a] - orig_k) - tau_k);
+        col_buf[a] = val;
+        norm_sq += val * val;
+      }
+      const double inv_norm = 1.0 / std::sqrt(norm_sq);
+      for (std::size_t row = 0; row < n_act; ++row) {
+        ws.u_mat[row * n_act + k] = col_buf[ws.bucket_order[row]] * inv_norm;
+      }
+    }
+    const std::size_t ncols = k1 - k0;
+    if (ws.k_lm > 0) {
+      emscripten_gemm_strided(backend, false, false, m1, ncols, ws.k_lm, ws.q_top_lm.data(),
+                              ws.k_lm, ws.u_mat.data() + k0, n_act, ws.q_act_top.data() + k0, n_act,
+                              1.0, 0.0);
+    }
+    if (ws.k_mr > 0) {
+      emscripten_gemm_strided(backend, false, false, m2, ncols, ws.k_mr, ws.q_bot_mr.data(),
+                              ws.k_mr, ws.u_mat.data() + ws.k_left * n_act + k0, n_act,
+                              ws.q_act_bot.data() + k0, n_act, 1.0, 0.0);
+    }
+  }
+
+  if (tid == 0U) {
+    const std::size_t n_def = ws.def_idx.size();
+    std::size_t ia = 0;
+    std::size_t id = 0;
+    for (std::size_t col = 0; col < m; ++col) {
+      if (id == n_def || (ia < n_act && ws.act_evals[ia] <= ws.lam_s[ws.def_idx[id]])) {
+        d[col] = ws.act_evals[ia];
+        ws.merge_is_act[col] = 1U;
+        ws.merge_src[col] = ia++;
+      } else {
+        const std::size_t def_col = ws.def_idx[id++];
+        d[col] = ws.lam_s[def_col];
+        ws.merge_is_act[col] = 0U;
+        ws.merge_src[col] = def_col;
+      }
+    }
+  }
+  barrier.wait(total);
+
+  // 4. Parallel row-contiguous merge of active & deflated columns into ws.q_out.
+  const auto [r0, r1] = split_work_range(m, tid, total);
+  for (std::size_t r = r0; r < r1; ++r) {
+    double* dst_row = ws.q_out.data() + r * m;
+    if (r < m1) {
+      const double* act_row = ws.q_act_top.data() + r * n_act;
+      for (std::size_t col = 0; col < m; ++col) {
+        dst_row[col] = ws.merge_is_act[col] ? act_row[ws.merge_src[col]]
+                                            : ws.q_cols[ws.merge_src[col] * m + r];
+      }
+    } else {
+      const double* act_row = ws.q_act_bot.data() + (r - m1) * n_act;
+      for (std::size_t col = 0; col < m; ++col) {
+        dst_row[col] = ws.merge_is_act[col] ? act_row[ws.merge_src[col]]
+                                            : ws.q_cols[ws.merge_src[col] * m + r];
+      }
+    }
+  }
+  barrier.wait(total);
+
+  if (tid == 0U) q1.swap(ws.q_out);
+  barrier.wait(total);
+}
+
+// Single-session parallel blocked WY symmetric eigensolver for WASM-MT (n >= 192):
+// Executes ALL three phases inside ONE persistent run_parallel session using a
+// lock-free atomic spin-barrier, eliminating repeated condvar wakeup latency:
+//   Phase 1: Blocked WY Householder tridiagonalization (dsytrd, nb = 32) with
+//            SIMD128 f64x2 4-row matvec + parallel Eigen GEMM trailing update.
+//   Phase 2: Bottom-up iterative Gu-Eisenstat divide-and-conquer (dstedc).
+//   Phase 3: Blocked WY Householder back-transformation (dormtr, nb = 32) on
+//            independent column stripes of Q across all workers.
+// Any allocation or convergence failure returns false so the caller falls back
+// cleanly to Eigen's single-threaded dsyevd without modifying `matrix`.
+bool try_emscripten_parallel_symmetric_eigen(const cpu::CpuLinearAlgebraBackend& backend,
+                                             const std::vector<double>& matrix, std::size_t n,
+                                             CpuSymmetricEigenResult& out) {
+  if (n < kEmscriptenParallelEigenMin || !fits_emscripten_lp64(n, n, n)) return false;
+  if (runtime::web_threads::in_parallel_region || runtime::web_threads::PersistentPool::is_busy())
+    return false;
+  const unsigned nt_all = runtime::web_threads::worker_count(n / 16);
+  if (nt_all <= 1U) return false;
+
+  try {
+    // Phase 0: Symmetrize lower triangle into full row-major workspace and handle scaling.
+    std::vector<double> a(n * n);
+    double max_abs = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double diag_val = matrix[i * n + i];
+      a[i * n + i] = diag_val;
+      max_abs = std::max(max_abs, std::abs(diag_val));
+      for (std::size_t j = 0; j < i; ++j) {
+        const double val = matrix[i * n + j];
+        a[i * n + j] = val;
+        a[j * n + i] = val;
+        max_abs = std::max(max_abs, std::abs(val));
+      }
+    }
+    if (max_abs == 0.0) {
+      std::vector<double> values(n, 0.0);
+      std::vector<double> vectors(n * n, 0.0);
+      for (std::size_t i = 0; i < n; ++i) vectors[i * n + i] = 1.0;
+      out = {std::move(values), std::move(vectors)};
+      return true;
+    }
+    double scale = 1.0;
+    if (max_abs > 1.0e100 || max_abs < 1.0e-100) {
+      scale = max_abs;
+      const double inv_scale = 1.0 / scale;
+      for (double& x : a) x *= inv_scale;
+    }
+
+    constexpr std::size_t kBlock = 32;
+    std::vector<double> diag(n, 0.0);
+    std::vector<double> sub(n - 1, 0.0);
+    std::vector<double> tau(n - 2, 0.0);
+    std::vector<double> v_panel(n * kBlock);
+    std::vector<double> w_panel(n * kBlock);
+    std::vector<double> v_cur(n);
+    std::vector<double> y_cur(n);
+    std::vector<double> b_trail(n * n);
+    std::vector<double> t_wy(kBlock * kBlock);
+    std::uint8_t step_active[kBlock] = {};
+
+    // Bottom-up D&C tree geometry: power-of-2 leaves of size <= 48.
+    std::size_t num_leaves = 1;
+    while (n / num_leaves > 48) num_leaves <<= 1U;
+    std::vector<std::size_t> leaf_starts(num_leaves + 1);
+    for (std::size_t p = 0; p <= num_leaves; ++p) leaf_starts[p] = (p * n) / num_leaves;
+    std::vector<std::vector<double>> block_q(num_leaves);
+    DstedcMergeScratch shared_merge_ws;
+    std::atomic<bool> solve_ok{true};
+    SpinBarrier barrier;
+
+    runtime::web_threads::run_parallel(nt_all, [&](unsigned tid, unsigned total) {
+      // ===== Phase 1: Blocked WY Householder tridiagonalization (dsytrd, nb = 32) =====
+      std::size_t k0 = 0;
+      while (k0 + 2 < n) {
+        const std::size_t b = std::min(kBlock, n - 2 - k0);
+        const std::size_t p_len = n - k0;
+        if (tid == 0U) {
+          std::fill_n(v_panel.data(), p_len * b, 0.0);
+          std::fill_n(w_panel.data(), p_len * b, 0.0);
+        }
+
+        for (std::size_t j = 0; j < b; ++j) {
+          const std::size_t k = k0 + j;
+          const std::size_t r0 = k + 1;
+          const std::size_t rem = n - r0;
+
+          if (tid == 0U) {
+            for (std::size_t r = j; r < p_len; ++r) {
+              double acc = a[(k0 + r) * n + k];
+              const double* vr = v_panel.data() + r * b;
+              const double* wr = w_panel.data() + r * b;
+              const double* vj = v_panel.data() + j * b;
+              const double* wj = w_panel.data() + j * b;
+              for (std::size_t c = 0; c < j; ++c) acc -= vr[c] * wj[c] + wr[c] * vj[c];
+              a[(k0 + r) * n + k] = acc;
+            }
+            diag[k] = a[k * n + k];
+
+            double sigma = 0.0;
+            for (std::size_t i = r0 + 1; i < n; ++i) {
+              const double val = a[i * n + k];
+              sigma += val * val;
+            }
+            if (sigma == 0.0) {
+              tau[k] = 0.0;
+              sub[k] = a[r0 * n + k];
+              v_panel[(j + 1) * b + j] = 1.0;
+              for (std::size_t i = r0 + 1; i < n; ++i) a[i * n + k] = 0.0;
+              step_active[j] = 0U;
+            } else {
+              const double x0 = a[r0 * n + k];
+              const double norm = std::hypot(x0, std::sqrt(sigma));
+              const double beta_h = (x0 >= 0.0) ? -norm : norm;
+              sub[k] = beta_h;
+              const double v0 = x0 - beta_h;
+              const double inv_v0 = 1.0 / v0;
+              tau[k] = -v0 / beta_h;
+
+              v_cur[0] = 1.0;
+              v_panel[(j + 1) * b + j] = 1.0;
+              for (std::size_t idx = 1; idx < rem; ++idx) {
+                const double vi = a[(r0 + idx) * n + k] * inv_v0;
+                v_cur[idx] = vi;
+                v_panel[(j + 1 + idx) * b + j] = vi;
+                a[(r0 + idx) * n + k] = vi;
+              }
+              step_active[j] = 1U;
+            }
+          }
+
+          barrier.wait(total);
+          if (!step_active[j]) continue;
+
+          // Parallel SIMD128 f64x2 4-row symmetric matvec y_cur = A[r0:n, r0:n] * v_cur.
+          const auto [i0, i1] = split_work_range(rem, tid, total);
+          const double* __restrict__ vp = v_cur.data();
+          std::size_t row = i0;
+          for (; row + 4 <= i1; row += 4) {
+            const double* __restrict__ a0 = a.data() + (r0 + row + 0) * n + r0;
+            const double* __restrict__ a1 = a.data() + (r0 + row + 1) * n + r0;
+            const double* __restrict__ a2 = a.data() + (r0 + row + 2) * n + r0;
+            const double* __restrict__ a3 = a.data() + (r0 + row + 3) * n + r0;
+#ifdef __wasm_simd128__
+            v128_t acc0 = wasm_f64x2_splat(0.0);
+            v128_t acc1 = wasm_f64x2_splat(0.0);
+            v128_t acc2 = wasm_f64x2_splat(0.0);
+            v128_t acc3 = wasm_f64x2_splat(0.0);
+            std::size_t col = 0;
+            for (; col + 2 <= rem; col += 2) {
+              const v128_t vc = wasm_v128_load(vp + col);
+              acc0 = wasm_f64x2_add(acc0, wasm_f64x2_mul(wasm_v128_load(a0 + col), vc));
+              acc1 = wasm_f64x2_add(acc1, wasm_f64x2_mul(wasm_v128_load(a1 + col), vc));
+              acc2 = wasm_f64x2_add(acc2, wasm_f64x2_mul(wasm_v128_load(a2 + col), vc));
+              acc3 = wasm_f64x2_add(acc3, wasm_f64x2_mul(wasm_v128_load(a3 + col), vc));
+            }
+            double s0 = wasm_f64x2_extract_lane(acc0, 0) + wasm_f64x2_extract_lane(acc0, 1);
+            double s1 = wasm_f64x2_extract_lane(acc1, 0) + wasm_f64x2_extract_lane(acc1, 1);
+            double s2 = wasm_f64x2_extract_lane(acc2, 0) + wasm_f64x2_extract_lane(acc2, 1);
+            double s3 = wasm_f64x2_extract_lane(acc3, 0) + wasm_f64x2_extract_lane(acc3, 1);
+            if (col < rem) {
+              const double vc = vp[col];
+              s0 += a0[col] * vc;
+              s1 += a1[col] * vc;
+              s2 += a2[col] * vc;
+              s3 += a3[col] * vc;
+            }
+#else
+            double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+            for (std::size_t col = 0; col < rem; ++col) {
+              const double vc = vp[col];
+              s0 += a0[col] * vc;
+              s1 += a1[col] * vc;
+              s2 += a2[col] * vc;
+              s3 += a3[col] * vc;
+            }
+#endif
+            y_cur[row + 0] = s0;
+            y_cur[row + 1] = s1;
+            y_cur[row + 2] = s2;
+            y_cur[row + 3] = s3;
+          }
+          for (; row < i1; ++row) {
+            const double* __restrict__ ar = a.data() + (r0 + row) * n + r0;
+            double s = 0.0;
+            for (std::size_t col = 0; col < rem; ++col) s += ar[col] * vp[col];
+            y_cur[row] = s;
+          }
+
+          barrier.wait(total);
+
+          if (tid == 0U) {
+            if (j > 0) {
+              double t1[kBlock] = {};
+              double t2[kBlock] = {};
+              for (std::size_t idx = 0; idx < rem; ++idx) {
+                const double vc = vp[idx];
+                const double* vr = v_panel.data() + (j + 1 + idx) * b;
+                const double* wr = w_panel.data() + (j + 1 + idx) * b;
+                for (std::size_t c = 0; c < j; ++c) {
+                  t1[c] += wr[c] * vc;
+                  t2[c] += vr[c] * vc;
+                }
+              }
+              for (std::size_t idx = 0; idx < rem; ++idx) {
+                double corr = 0.0;
+                const double* vr = v_panel.data() + (j + 1 + idx) * b;
+                const double* wr = w_panel.data() + (j + 1 + idx) * b;
+                for (std::size_t c = 0; c < j; ++c) corr += vr[c] * t1[c] + wr[c] * t2[c];
+                y_cur[idx] -= corr;
+              }
+            }
+
+            const double tau_k = tau[k];
+            double v_dot_w = 0.0;
+            for (std::size_t idx = 0; idx < rem; ++idx) {
+              const double w_val = tau_k * y_cur[idx];
+              y_cur[idx] = w_val;
+              v_dot_w += w_val * vp[idx];
+            }
+            const double alpha_w = -0.5 * tau_k * v_dot_w;
+            for (std::size_t idx = 0; idx < rem; ++idx) {
+              w_panel[(j + 1 + idx) * b + j] = y_cur[idx] + alpha_w * vp[idx];
+            }
+          }
+        }
+
+        barrier.wait(total);
+
+        const std::size_t t0 = k0 + b;
+        const std::size_t m_trail = n - t0;
+        const double* v_tr = v_panel.data() + b * b;
+        const double* w_tr = w_panel.data() + b * b;
+        const auto [i0, i1] = split_work_range(m_trail, tid, total);
+        if (i0 < i1) {
+          emscripten_gemm_strided(backend, false, true, i1 - i0, m_trail, b, v_tr + i0 * b, b, w_tr,
+                                  b, b_trail.data() + i0 * m_trail, m_trail, 1.0, 0.0);
+        }
+
+        barrier.wait(total);
+
+        for (std::size_t i = i0; i < i1; ++i) {
+          double* a_row = a.data() + (t0 + i) * n + t0;
+          const double* b_row = b_trail.data() + i * m_trail;
+          for (std::size_t j = 0; j < m_trail; ++j) {
+            a_row[j] -= b_row[j] + b_trail[j * m_trail + i];
+          }
+        }
+
+        barrier.wait(total);
+        k0 += b;
+      }
+
+      if (tid == 0U) {
+        diag[n - 2] = a[(n - 2) * n + (n - 2)];
+        sub[n - 2] = a[(n - 1) * n + (n - 2)];
+        diag[n - 1] = a[(n - 1) * n + (n - 1)];
+        b_trail.clear();
+        b_trail.shrink_to_fit();
+        w_panel.clear();
+        w_panel.shrink_to_fit();
+        // Pre-subtract all rank-1 split boundaries so all leaves decouple in parallel.
+        for (std::size_t p = 1; p < num_leaves; ++p) {
+          const std::size_t split = leaf_starts[p];
+          const double rho = std::abs(sub[split - 1]);
+          diag[split - 1] -= rho;
+          diag[split] -= rho;
+        }
+      }
+      barrier.wait(total);
+
+      // ===== Phase 2: Bottom-up iterative Gu-Eisenstat D&C (dstedc) =====
+      for (std::size_t p = tid; p < num_leaves; p += total) {
+        if (!solve_ok.load(std::memory_order_relaxed)) break;
+        const std::size_t s0 = leaf_starts[p];
+        const std::size_t len = leaf_starts[p + 1] - s0;
+        block_q[p].assign(len * len, 0.0);
+        for (std::size_t i = 0; i < len; ++i) block_q[p][i * len + i] = 1.0;
+        if (!tridiag_leaf_tql2(len, diag.data() + s0, sub.data() + s0, block_q[p].data())) {
+          solve_ok.store(false, std::memory_order_relaxed);
+          break;
+        }
+      }
+      barrier.wait(total);
+      if (!solve_ok.load(std::memory_order_acquire)) return;
+
+      DstedcMergeScratch local_ws;
+      SpinBarrier dummy_barrier;
+      for (std::size_t stride = 1; stride < num_leaves; stride <<= 1U) {
+        const std::size_t num_pairs = num_leaves / (2 * stride);
+        if (num_pairs >= 4) {
+          for (std::size_t g = tid; g < num_pairs; g += total) {
+            if (!solve_ok.load(std::memory_order_relaxed)) break;
+            const std::size_t left = 2 * g * stride;
+            const std::size_t right = left + stride;
+            const std::size_t s0 = leaf_starts[left];
+            const std::size_t s1 = leaf_starts[right];
+            const std::size_t s2 = leaf_starts[left + 2 * stride];
+            dstedc_merge_pair(backend, diag.data() + s0, sub[s1 - 1], s1 - s0, s2 - s1,
+                              block_q[left], block_q[right], local_ws, 0U, 1U, dummy_barrier);
+            if (!local_ws.ok.load(std::memory_order_relaxed)) {
+              solve_ok.store(false, std::memory_order_relaxed);
+              break;
+            }
+          }
+          barrier.wait(total);
+          if (!solve_ok.load(std::memory_order_acquire)) return;
+        } else {
+          for (std::size_t g = 0; g < num_pairs; ++g) {
+            const std::size_t left = 2 * g * stride;
+            const std::size_t right = left + stride;
+            const std::size_t s0 = leaf_starts[left];
+            const std::size_t s1 = leaf_starts[right];
+            const std::size_t s2 = leaf_starts[left + 2 * stride];
+            dstedc_merge_pair(backend, diag.data() + s0, sub[s1 - 1], s1 - s0, s2 - s1,
+                              block_q[left], block_q[right], shared_merge_ws, tid, total, barrier);
+            const bool pair_ok = shared_merge_ws.ok.load(std::memory_order_acquire);
+            barrier.wait(total);
+            if (!pair_ok) {
+              if (tid == 0U) solve_ok.store(false, std::memory_order_release);
+              barrier.wait(total);
+              return;
+            }
+          }
+        }
+      }
+
+      // ===== Phase 3: Blocked WY Householder back-transformation (dormtr, nb = 32) =====
+      std::vector<double>& q = block_q[0];
+      const auto [c0, c1] = split_work_range(n, tid, total);
+      const std::size_t ncols = c1 - c0;
+      std::vector<double> w1_loc(kBlock * ncols);
+      std::vector<double> w2_loc(kBlock * ncols);
+
+      std::size_t panel_end = n - 2;
+      while (panel_end > 0) {
+        const std::size_t b = std::min(kBlock, panel_end);
+        const std::size_t p_start = panel_end - b;
+        const std::size_t r0 = p_start + 1;
+        const std::size_t m_sub = n - r0;
+
+        if (tid == 0U) {
+          std::fill_n(v_panel.data(), m_sub * b, 0.0);
+          for (std::size_t j = 0; j < b; ++j) {
+            const std::size_t k = p_start + j;
+            v_panel[j * b + j] = 1.0;
+            for (std::size_t r = j + 1; r < m_sub; ++r) v_panel[r * b + j] = a[(r0 + r) * n + k];
+          }
+          std::fill_n(t_wy.data(), b * b, 0.0);
+          for (std::size_t j = 0; j < b; ++j) {
+            const double tau_j = tau[p_start + j];
+            t_wy[j * b + j] = tau_j;
+            if (tau_j == 0.0 || j == 0) continue;
+            double z_col[kBlock] = {};
+            for (std::size_t r = j; r < m_sub; ++r) {
+              const double vrj = v_panel[r * b + j];
+              const double* vr = v_panel.data() + r * b;
+              for (std::size_t c = 0; c < j; ++c) z_col[c] += vr[c] * vrj;
+            }
+            for (std::size_t c = 0; c < j; ++c) z_col[c] *= -tau_j;
+            for (std::size_t row = 0; row < j; ++row) {
+              double acc = 0.0;
+              for (std::size_t c = row; c < j; ++c) acc += t_wy[row * b + c] * z_col[c];
+              t_wy[row * b + j] = acc;
+            }
+          }
+        }
+
+        barrier.wait(total);
+
+        if (ncols > 0) {
+          double* q_sub = q.data() + r0 * n + c0;
+          emscripten_gemm_strided(backend, true, false, b, ncols, m_sub, v_panel.data(), b, q_sub,
+                                  n, w1_loc.data(), ncols, 1.0, 0.0);
+          emscripten_gemm_strided(backend, false, false, b, ncols, b, t_wy.data(), b, w1_loc.data(),
+                                  ncols, w2_loc.data(), ncols, 1.0, 0.0);
+          emscripten_gemm_strided(backend, false, false, m_sub, ncols, b, v_panel.data(), b,
+                                  w2_loc.data(), ncols, q_sub, n, -1.0, 1.0);
+        }
+
+        barrier.wait(total);
+        panel_end = p_start;
+      }
+    });
+
+    if (!solve_ok.load(std::memory_order_acquire)) return false;
+    if (scale != 1.0) {
+      for (double& val : diag) val *= scale;
+    }
+    out = {std::move(diag), std::move(block_q[0])};
+    return true;
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+}
+#endif
 #endif
 
 }  // namespace
@@ -1155,12 +2609,56 @@ void cpu_gemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::siz
   if (plan.provider != CpuLinalgProvider::scalar && fits_emscripten_lp64(m, n, k) &&
       static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k) >= 256.0) {
     if (const auto* backend = emscripten_lp64_backend()) {
-      emscripten_gemm(*backend, ta, tb, m, n, k, a, b, c, alpha, beta);
+      emscripten_gemm(*backend, ta, tb, m, n, k, a, b, c, alpha, beta, plan);
       return;
     }
   }
 #endif
   scalar_gemm(ta, tb, m, n, k, a, b, c, alpha, beta);
+}
+
+void cpu_sgemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::size_t k,
+               const float* a, const float* b, float* c, float alpha, float beta,
+               const CpuLinalgPlan& plan) {
+  const bool ta = transpose(a_trans);
+  const bool tb = transpose(b_trans);
+  validate_plan(plan);
+  if (!m || !n) return;
+  const auto elements = checked_float_matrix_elements(m, n);
+  if (!c) throw std::invalid_argument("CPU SGEMM received null storage");
+  if (!k || alpha == 0.0f) {
+    if (beta == 0.0f)
+      std::fill(c, c + elements, 0.0f);
+    else if (beta != 1.0f)
+      for (std::size_t i = 0; i < elements; ++i) c[i] *= beta;
+    return;
+  }
+  checked_float_matrix_elements(m, k);
+  checked_float_matrix_elements(k, n);
+  if (!a || !b) throw std::invalid_argument("CPU SGEMM received null storage");
+
+  CpuLinalgProvider provider = plan.provider;
+  if (provider == CpuLinalgProvider::automatic) {
+    provider =
+        fits_openblas(m, n, k) ? resolve_cpu_linalg_provider(plan) : CpuLinalgProvider::scalar;
+  } else {
+    provider = resolve_cpu_linalg_provider(plan);
+  }
+#if GENERATIVEQC_HAS_OPENBLAS && (defined(CBLAS_H) || defined(CBLAS_ENUM_DEFINED_H))
+  if (provider == CpuLinalgProvider::openblas) {
+    openblas_sgemm(ta, tb, m, n, k, a, b, c, alpha, beta, plan);
+    return;
+  }
+#elif defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  (void)provider;
+  const bool allow_parallel = plan.provider != CpuLinalgProvider::scalar &&
+                              plan.thread_ownership != CpuLinalgThreadOwnership::task_parallel;
+  emscripten_sgemm_parallel(ta, tb, m, n, k, a, b, c, alpha, beta, allow_parallel);
+  return;
+#else
+  (void)provider;
+#endif
+  blocked_sgemm_strided(ta, tb, m, n, k, a, ta ? m : k, b, tb ? k : n, c, n, alpha, beta);
 }
 
 void cpu_congruence(char coefficient_transpose, std::size_t n, const double* coefficients,
@@ -1224,8 +2722,8 @@ void cpu_gemv(char trans, std::size_t m, std::size_t n, const double* a, const d
   if (plan.provider != CpuLinalgProvider::scalar && fits_emscripten_lp64(m, n, 1) &&
       static_cast<double>(m) * static_cast<double>(n) >= 256.0) {
     if (const auto* backend = emscripten_lp64_backend()) {
-      emscripten_gemm(*backend, transposed, false, output_size, 1, input_size, a, x, y, alpha,
-                      beta);
+      emscripten_gemm(*backend, transposed, false, output_size, 1, input_size, a, x, y, alpha, beta,
+                      plan);
       return;
     }
   }
@@ -1382,7 +2880,7 @@ void cpu_syrk(char uplo, char trans, std::size_t n, std::size_t k, const double*
 #elif defined(__EMSCRIPTEN__)
   if (plan.provider != CpuLinalgProvider::scalar) {
     if (const auto* backend = emscripten_lp64_backend();
-        backend && try_emscripten_syrk(*backend, upper, transposed, n, k, a, c, alpha, beta))
+        backend && try_emscripten_syrk(*backend, upper, transposed, n, k, a, c, alpha, beta, plan))
       return;
   }
 #endif
@@ -1564,10 +3062,16 @@ CpuSymmetricEigenResult cpu_symmetric_eigen(std::vector<double> matrix, std::siz
   // On Emscripten, GENERATIVEQC_CPU_LINALG_PROVIDER=scalar and OpenBLAS is absent.
   // Dispatch matrices of order >= 16 without an explicit scalar Jacobi cap to the
   // linked Eigen 5.0.1 SIMD128 dsyevd provider (this also accelerates DF metric
-  // eigensolves that pass an uncapped scalar plan).
+  // eigensolves that pass an uncapped scalar plan). For large matrices (n >= 192)
+  // on WASM-MT outside any parallel region, use the parallel blocked WY + D&C
+  // solver with bounded fallback to single-threaded Eigen dsyevd.
   if (absolute_off_diagonal_tolerance == 0.0) {
     if (const auto* backend = emscripten_lp64_backend()) {
       CpuSymmetricEigenResult eigen_result;
+#ifdef __EMSCRIPTEN_PTHREADS__
+      if (try_emscripten_parallel_symmetric_eigen(*backend, matrix, n, eigen_result))
+        return eigen_result;
+#endif
       if (try_emscripten_symmetric_eigen(*backend, matrix, n, eigen_result)) return eigen_result;
     }
   }
@@ -1618,6 +3122,9 @@ void cpu_gemm_compensated(bool trans_a, bool trans_b, std::size_t m, std::size_t
   const std::size_t mk = checked_matrix_elements(m, k);
   const std::size_t nk = checked_matrix_elements(n, k);
   const std::size_t mn = checked_matrix_elements(m, n);
+#ifdef __EMSCRIPTEN__
+  (void)mn;
+#endif
 
   struct CompensatedDouble {
     double hi{0.0};
