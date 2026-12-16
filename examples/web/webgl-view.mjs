@@ -193,19 +193,24 @@ const meshVs = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aVertColor;
 ${commonCameraGlsl}
 out vec3 vNormal;
+out vec3 vVertColor;
 void main() {
   vec3 v = toView(aPos);
   gl_Position = projectView(v);
   vNormal = normalToView(aNorm);
+  vVertColor = aVertColor;
 }
 `;
 
 const meshFs = `#version 300 es
 precision highp float;
 in vec3 vNormal;
+in vec3 vVertColor;
 uniform vec4 uMeshColor;
+uniform float uUseVertColor;
 out vec4 fragColor;
 void main() {
   vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
@@ -216,8 +221,9 @@ void main() {
   vec3 halfVec = normalize(light1 + viewDir);
   float spec = pow(max(dot(n, halfVec), 0.0), 42.0) * 0.35;
   float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 2.0);
-  vec3 rgb = uMeshColor.rgb * (0.34 + diff) + vec3(spec) + uMeshColor.rgb * (0.28 * fresnel);
-  float alpha = clamp(uMeshColor.a * (0.72 + 0.45 * fresnel), 0.22, 0.88);
+  vec3 baseRgb = mix(uMeshColor.rgb, vVertColor, uUseVertColor);
+  vec3 rgb = baseRgb * (0.34 + diff) + vec3(spec) + baseRgb * (0.28 * fresnel);
+  float alpha = clamp(uMeshColor.a * (0.72 + 0.45 * fresnel), 0.22, 0.92);
   fragColor = vec4(clamp(rgb, 0.0, 1.0), alpha);
 }
 `;
@@ -295,8 +301,12 @@ export function createWebGLRenderer() {
     gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    const colorBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+    gl.disableVertexAttribArray(2);
     gl.bindVertexArray(null);
-    return {vao, posBuf, normBuf, vertexCount: 0};
+    return {vao, posBuf, normBuf, colorBuf, vertexCount: 0, hasColors: false};
   };
 
   const posLobe = createMeshVao();
@@ -317,15 +327,28 @@ export function createWebGLRenderer() {
     viewport: gl.getUniformLocation(meshProg, "uViewport"),
     angles: gl.getUniformLocation(meshProg, "uAngles"),
     color: gl.getUniformLocation(meshProg, "uMeshColor"),
+    useVertColor: gl.getUniformLocation(meshProg, "uUseVertColor"),
   };
 
   const uploadLobe = (target, lobe) => {
     target.vertexCount = lobe?.vertexCount ?? 0;
+    target.hasColors = Boolean(lobe?.colors && lobe.colors.length === target.vertexCount * 3);
     if (!target.vertexCount) return;
+    gl.bindVertexArray(target.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, target.posBuf);
     gl.bufferData(gl.ARRAY_BUFFER, lobe.positions, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, target.normBuf);
     gl.bufferData(gl.ARRAY_BUFFER, lobe.normals, gl.STATIC_DRAW);
+    if (target.hasColors) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, target.colorBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, lobe.colors, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+    } else {
+      gl.disableVertexAttribArray(2);
+      gl.vertexAttrib3f(2, 1, 1, 1);
+    }
+    gl.bindVertexArray(null);
   };
 
   const drawInstanced = (shape, data, count) => {
@@ -409,8 +432,9 @@ export function createWebGLRenderer() {
           pushCyl(bond.start, mid, bond.radius, cA);
           pushCyl(mid, bond.end, bond.radius, cB);
         }
-        const arrowRgb = hexToRgb("#d5f0a8");
-        for (const arrow of arrows) pushCyl(arrow.start, arrow.shaftEnd, arrow.radius, arrowRgb);
+        for (const arrow of arrows) {
+          pushCyl(arrow.start, arrow.shaftEnd, arrow.radius, hexToRgb(arrow.color ?? "#d5f0a8"));
+        }
         const selRgb = hexToRgb("#f2d371");
         for (const seg of selectionLines) pushCyl(seg.start, seg.end, seg.radius, selRgb);
         drawInstanced(cylinder, buf, idx);
@@ -418,9 +442,9 @@ export function createWebGLRenderer() {
 
       if (arrows.length) {
         const buf = new Float32Array(arrows.length * 11);
-        const arrowRgb = hexToRgb("#d5f0a8");
         for (let i = 0; i < arrows.length; ++i) {
           const a = arrows[i], o = i * 11;
+          const arrowRgb = hexToRgb(a.color ?? "#d5f0a8");
           buf[o] = a.shaftEnd[0]; buf[o + 1] = a.shaftEnd[1]; buf[o + 2] = a.shaftEnd[2];
           buf[o + 3] = a.end[0] - a.shaftEnd[0]; buf[o + 4] = a.end[1] - a.shaftEnd[1]; buf[o + 5] = a.end[2] - a.shaftEnd[2];
           buf[o + 6] = a.radius * 2.4;
@@ -442,14 +466,17 @@ export function createWebGLRenderer() {
         const drawLobe = (target, color) => {
           if (!target.vertexCount) return;
           gl.uniform4fv(meshLoc.color, color);
+          gl.uniform1f(meshLoc.useVertColor, target.hasColors ? 1.0 : 0.0);
           gl.bindVertexArray(target.vao);
           gl.cullFace(gl.FRONT);
           gl.drawArrays(gl.TRIANGLES, 0, target.vertexCount);
           gl.cullFace(gl.BACK);
           gl.drawArrays(gl.TRIANGLES, 0, target.vertexCount);
         };
-        drawLobe(posLobe, [0.36, 0.78, 1.0, 0.64]);
-        drawLobe(negLobe, [1.0, 0.46, 0.42, 0.64]);
+        const posColor = surfaceMesh?.positiveColor ?? [0.36, 0.78, 1.0, 0.64];
+        const negColor = surfaceMesh?.negativeColor ?? [1.0, 0.46, 0.42, 0.64];
+        drawLobe(posLobe, posColor);
+        drawLobe(negLobe, negColor);
         gl.depthMask(true);
         gl.disable(gl.BLEND);
       }

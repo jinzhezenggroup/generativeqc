@@ -44,8 +44,14 @@ assert.equal(displaced.forceToleranceEhBohr, 3e-4);
 assert.ok(Math.abs(displaced.maxForceEhBohr - .027679600707) < 1e-7);
 assert.ok(sampleOrbital(wasm, hydrogen, 0, 0, {origin: [-.1, -.1, -.1], step: .2, sizes: [2, 2, 2]}).maximum > 0,
   "the last canonical orbitals still belong to the undisplaced geometry");
-checkModes(water, [2043.106125, 4488.053154, 4790.295162], 6, [15.999, 1.008, 1.008]);
+const waterVib = checkModes(water, [2043.106125, 4488.053154, 4790.295162], 6, [15.999, 1.008, 1.008]);
+assert.equal(waterVib.hasIrIntensities, true, "RHF water must produce real IR absorption intensities");
+assert.ok(waterVib.modes.every(m => Number.isFinite(m.irIntensityKmMol) && m.irIntensityKmMol > 1.0),
+  `expected positive IR intensities for H2O modes, got ${waterVib.modes.map(m => m.irIntensityKmMol)}`);
 const equilibrium = checkModes(equilibriumHydrogen, [5480.768238], 5, [1.008, 1.008]);
+assert.equal(equilibrium.hasIrIntensities, true);
+assert.ok(equilibrium.modes[0].irIntensityKmMol < 1e-6,
+  `homonuclear H2 must be IR-inactive, got ${equilibrium.modes[0].irIntensityKmMol} km/mol`);
 assert.equal(equilibrium.stationary, true, "a stationary single point also qualifies");
 assert.ok(equilibrium.maxForceEhBohr < 1e-7);
 const warm = equilibrium.thermo;
@@ -67,6 +73,8 @@ assert.equal(checkModes({...hydrogen, numbers: [2], coordinates: [0, 0, 0]}, [],
 const pbe = execute(wasm, {...water, method: "pbe-rks", grid: 3, vibrationTemperature: 298.15});
 assert.ok(!pbe.vibrationError, pbe.vibrationError);
 assert.equal(pbe.vibrations.modes.length, 3);
+assert.equal(pbe.vibrations.hasIrIntensities, true, "PBE water must produce IR intensities");
+assert.ok(pbe.vibrations.modes.every(m => Number.isFinite(m.irIntensityKmMol) && m.irIntensityKmMol > 0.5));
 console.log(`WASM vibrational frequencies, rigid modes, thermochemistry and orbital ownership passed (${wasm._gqc_web_thread_count?.() ?? 1}T)`);
 
 if (process.env.GQC_WEB_URL) {

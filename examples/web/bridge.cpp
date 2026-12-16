@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "dft/ao_grid.hpp"
+#include "electronic_properties.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "generativeqc/geometry_optimizer.hpp"
 #include "generativeqc/ks.hpp"
@@ -98,14 +99,32 @@ const named_ks::Method* web_ks_method(std::string_view name) noexcept {
 }
 
 struct OrbitalSnapshot {
+  generativeqc::core::System system;
   std::optional<generativeqc::dft::AoBasis> basis;
   bool cartesian = false;
   std::vector<std::size_t> occupied;
   std::vector<generativeqc::scf::reference::EigenResult> channels;
+  Eigen::MatrixXd p_total;
+  std::optional<web_properties::ElectronicProperties> properties;
+  mutable std::vector<web_properties::HermitePair> esp_pairs;
+  mutable bool esp_pairs_built = false;
 };
 std::optional<OrbitalSnapshot> last_orbitals;
 
-/** Retain only the basis evaluator and canonical orbitals, not a prepared SCF or Fock plan. */
+thread_local std::optional<std::array<double, 3>> tls_vibration_dipole;
+
+void capture_vibration_dipole(const generativeqc::core::System& system,
+                              std::span<const std::size_t> occupied,
+                              std::span<generativeqc::scf::reference::EigenResult> channels) {
+  try {
+    tls_vibration_dipole = web_properties::compute_dipole_from_orbitals(system, occupied, channels);
+  } catch (...) {
+    tls_vibration_dipole.reset();
+  }
+}
+
+/** Retain only the basis evaluator, canonical orbitals, and electronic properties, not a prepared
+ * SCF plan. */
 void save_orbitals(const generativeqc::core::System& system, std::span<const std::size_t> occupied,
                    std::span<generativeqc::scf::reference::EigenResult> channels) {
   OrbitalSnapshot snapshot;
@@ -117,6 +136,7 @@ void save_orbitals(const generativeqc::core::System& system, std::span<const std
         !std::ranges::all_of(channel.values, [](double value) { return std::isfinite(value); }))
       return;
   }
+  snapshot.system = system;
   // The AO jet owner is qualified through f. An HF basis with higher shells
   // can still publish its complete energies/occupations without a volume.
   if (std::ranges::all_of(system.shells,
@@ -126,6 +146,13 @@ void save_orbitals(const generativeqc::core::System& system, std::span<const std
   snapshot.occupied.assign(occupied.begin(), occupied.end());
   snapshot.channels.assign(std::make_move_iterator(channels.begin()),
                            std::make_move_iterator(channels.end()));
+  try {
+    snapshot.properties = web_properties::compute_electronic_properties(
+        snapshot.system, snapshot.occupied, snapshot.channels, snapshot.p_total);
+  } catch (...) {
+    // Property post-processing is optional and must never fail the SCF result.
+    snapshot.properties.reset();
+  }
   last_orbitals.emplace(std::move(snapshot));
 }
 
@@ -151,6 +178,13 @@ void append_orbitals(std::ostream& out, const OrbitalSnapshot& snapshot) {
     out << "]}";
   }
   out << "]}";
+  if (snapshot.properties) {
+    const bool can_density = snapshot.basis.has_value();
+    const bool can_spin_density = can_density && snapshot.channels.size() == 2;
+    const bool can_esp = snapshot.p_total.size() > 0 && can_density;
+    web_properties::append_electronic_properties(out, *snapshot.properties, can_density,
+                                                 can_spin_density, can_esp);
+  }
 }
 
 void append_ks(std::ostream& out, const generativeqc::KsDiagnostics& ks) {
@@ -863,8 +897,9 @@ class Model {
     [[nodiscard]] bool active() const noexcept { return batch_ != nullptr; }
     [[nodiscard]] std::size_t warm_start_steps() const noexcept { return warm_start_steps_; }
 
-    generativeqc::geometry::EnergyForces evaluate(std::span<const double> point,
-                                                  bool capture_outputs = true) {
+    generativeqc::geometry::EnergyForces evaluate(
+        std::span<const double> point, bool capture_outputs = true,
+        orbital_preview::Capture::Consume custom_capture = nullptr) {
       std::vector<double> forces(atom_count_ * 3, 0.0);
       const generativeqc_batch_input_descriptor input{sizeof(input), GENERATIVEQC_ABI_VERSION,
                                                       point.data(),
@@ -884,7 +919,9 @@ class Model {
                                                      0,
                                                      0};
       if (capture_outputs) last_orbitals.reset();
-      orbital_preview::Capture capture(capture_outputs && mean_field_ ? save_orbitals : nullptr);
+      const auto sink = custom_capture ? custom_capture
+                                       : (capture_outputs && mean_field_ ? save_orbitals : nullptr);
+      orbital_preview::Capture capture(sink);
       if (capture_outputs) job_progress::report(job_progress::Phase::Electronic);
       const auto exec_status = generativeqc_batch_execute(batch_, &input, 1, &item, 1);
       if (exec_status != GENERATIVEQC_STATUS_SUCCESS) {
@@ -1218,12 +1255,17 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
         diagnostic << std::setprecision(17);
         web_vibrations::write_modes(
             diagnostic, {numbers, count}, model.coordinates, temperature,
-            [&](std::span<const double> point) {
-              if (warm_session.active()) return warm_session.evaluate(point, false).forces;
+            [&](std::span<const double> point) -> web_vibrations::ForceDipole {
+              tls_vibration_dipole.reset();
+              if (warm_session.active()) {
+                auto evaluated = warm_session.evaluate(point, false, capture_vibration_dipole);
+                return {std::move(evaluated.forces), tls_vibration_dipole};
+              }
+              orbital_preview::Capture dipole_capture(capture_vibration_dipole);
               auto evaluation = model.evaluate(point, true, false);
               if (!evaluation.forces)
                 throw std::runtime_error("A vibrational force evaluation did not return forces.");
-              return std::move(*evaluation.forces);
+              return {std::move(*evaluation.forces), tls_vibration_dipole};
             },
             [](std::size_t completed) {
               forward_job_progress(job_progress::Phase::Vibrations, completed);
@@ -1278,6 +1320,54 @@ extern "C" int gqc_web_sample_orbital(unsigned spin, unsigned orbital, unsigned 
                                                          aos.data() + point * basis.nao, 0.0);
           }
         });
+      },
+      false);
+}
+
+/** Sample total electron density (mode=0) or spin density (mode=1) on a z-fastest
+ * orthogonal grid in Bohr from the last successful calculation. */
+extern "C" int gqc_web_sample_density(unsigned mode, unsigned nx, unsigned ny, unsigned nz,
+                                      const double* grid, double* output, unsigned capacity) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
+          throw std::invalid_argument("No density volume is available for this calculation.");
+        if (!grid || !output || std::min({nx, ny, nz}) < 2 || std::max({nx, ny, nz}) > 64 ||
+            capacity != nx * ny * nz ||
+            !std::ranges::all_of(std::span{grid, 4},
+                                 [](double value) { return std::isfinite(value); }) ||
+            grid[3] <= 0)
+          throw std::invalid_argument("Invalid density grid.");
+        web_properties::sample_density_grid(*last_orbitals->basis, last_orbitals->occupied,
+                                            last_orbitals->channels, mode, nx, ny, nz, grid, output,
+                                            capacity);
+      },
+      false);
+}
+
+/** Evaluate exact analytic electrostatic potential V(r) (Hartree/e) at arbitrary Bohr points
+ * from the last successful calculation (e.g. extracted electron-density isosurface vertices). */
+extern "C" int gqc_web_evaluate_esp_points(const double* points_bohr, unsigned point_count,
+                                           double* output) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || last_orbitals->p_total.size() == 0)
+          throw std::invalid_argument("No wavefunction is available for ESP evaluation.");
+        if (point_count > 500000u || (point_count && (!points_bohr || !output)))
+          throw std::invalid_argument("Invalid ESP probe point buffer.");
+        if (!point_count) return;
+        for (std::size_t i = 0; i < static_cast<std::size_t>(point_count) * 3; ++i) {
+          if (!std::isfinite(points_bohr[i]))
+            throw std::invalid_argument("ESP probe coordinates must be finite.");
+        }
+        if (last_orbitals->basis && !last_orbitals->esp_pairs_built) {
+          last_orbitals->esp_pairs = web_properties::build_hermite_esp_pairs(
+              *last_orbitals->basis, last_orbitals->p_total);
+          last_orbitals->esp_pairs_built = true;
+        }
+        web_properties::evaluate_esp_points(last_orbitals->system, last_orbitals->basis,
+                                            last_orbitals->p_total, last_orbitals->esp_pairs,
+                                            points_bohr, point_count, output);
       },
       false);
 }

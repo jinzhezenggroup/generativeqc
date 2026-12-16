@@ -4,7 +4,7 @@ import {existsSync} from "node:fs";
 import {readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {execute, readCatalog, sampleOrbital} from "./engine.mjs";
+import {evaluateEspPoints, execute, readCatalog, sampleDensity, sampleOrbital} from "./engine.mjs";
 import {formatXYZ, parseXYZ} from "./molecule.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
 import {extractIsosurface} from "./marching-cubes.mjs";
@@ -358,6 +358,57 @@ assert.equal(orbitalRows(uks.orbitals, 0)[1].frontier, "HOMO");
 assert.equal(orbitalRows(uks.orbitals, 1)[1].frontier, "LUMO");
 checkOrbital(lihUKS, uks, 1, 1, -.28626407202,
   [-.070218994267, -.070198834009, -.16135799463, -.23142878528, -.010852962637, .0020560734485, -.044256491742, -.037591907191], 1e-5);
+
+// Verify P0 electronic properties (dipole, Mulliken/Lowdin charges, Mayer bond orders,
+// density & spin density sampling, and exact analytic ESP on closed- and open-shell systems).
+assert.ok(uks.properties, "UKS must emit electronic properties");
+assert.equal(uks.properties.mullikenSpin?.length, 2);
+const uksSpinSum = uks.properties.mullikenSpin.reduce((a, b) => a + b, 0);
+assert.ok(Math.abs(uksSpinSum - 1.0) < 1e-10, `LiH+ doublet spin sum = ${uksSpinSum}`);
+const uksChargeSum = uks.properties.mullikenCharges.reduce((a, b) => a + b, 0);
+assert.ok(Math.abs(uksChargeSum - 1.0) < 1e-10, `LiH+ Mulliken charge sum = ${uksChargeSum}`);
+assert.equal(uks.properties.originDependent, true);
+assert.equal(uks.properties.canSampleSpinDensity, true);
+const spinGrid = sampleDensity(wasm, lihUKS, 1, probeGrid);
+assert.ok(spinGrid.maximum > 0 || spinGrid.minimum < 0, "open-shell spin density must be nonzero");
+
+const waterPropsRun = execute(wasm, {...model, method: "rhf", basis: "6-31G(d,p)", withForces: false,
+  basisData: packBasis(presets.get("6-31g-dp"), model.numbers).data});
+const wp = waterPropsRun.properties;
+assert.ok(wp, "RHF/6-31G(d,p) water must emit electronic properties");
+assert.equal(wp.originDependent, false);
+// Independent PySCF 2.14.0 oracle for H2O RHF/6-31G(d,p) Cartesian (unit-normalized AOs, S_ii=1):
+//   dipole = [0, -2.185565685, 0] D, Mulliken = [-0.673723601, +0.336861801, +0.336861801],
+//   Lowdin = [-0.454582197, +0.227291098, +0.227291098], Mayer O-H = 0.882107451,
+//   ESP([0,1.4,0], [-1.4,-1,0], [1.4,-1,0] A) = [-0.095745822, +0.143656083, +0.143656083] a.u.
+assert.ok(Math.abs(wp.dipoleDebye[0]) < 1e-8 && Math.abs(wp.dipoleDebye[2]) < 1e-8, "C2v water dipole lies on y-axis");
+assert.ok(Math.abs(wp.dipoleDebye[1] + 2.185565685) < 1e-5, `RHF/6-31G(d,p) dipole_y = ${wp.dipoleDebye[1]} D`);
+assert.ok(Math.abs(wp.dipoleNormDebye - 2.185565685) < 1e-5, `RHF/6-31G(d,p) |dipole| = ${wp.dipoleNormDebye} D`);
+assert.ok(Math.abs(wp.mullikenCharges.reduce((a, b) => a + b, 0)) < 1e-10, "neutral Mulliken charge conservation");
+assert.ok(Math.abs(wp.lowdinCharges.reduce((a, b) => a + b, 0)) < 1e-10, "neutral Lowdin charge conservation");
+assert.ok(Math.abs(wp.mullikenCharges[0] + 0.673723601) < 1e-5, `O Mulliken = ${wp.mullikenCharges[0]}`);
+assert.ok(Math.abs(wp.lowdinCharges[0] + 0.454582197) < 1e-5, `O Lowdin = ${wp.lowdinCharges[0]}`);
+assert.ok(Math.abs(wp.mullikenCharges[1] - wp.mullikenCharges[2]) < 1e-10, "symmetric H Mulliken charges");
+assert.ok(Math.abs(wp.lowdinCharges[1] - wp.lowdinCharges[2]) < 1e-10, "symmetric H Lowdin charges");
+const ohBonds = wp.mayerBondOrders.filter(b => b.a === 0 && (b.b === 1 || b.b === 2));
+assert.equal(ohBonds.length, 2);
+assert.ok(ohBonds.every(b => Math.abs(b.order - 0.882107451) < 1e-5), `O-H Mayer bond orders: ${JSON.stringify(ohBonds)}`);
+const waterRho = sampleDensity(wasm, model, 0, {origin: [-1.5, -1.5, -1.5], step: 0.5, sizes: [7, 7, 7]});
+assert.ok(waterRho.minimum >= 0 && waterRho.maximum > 0.1, "electron density must be nonnegative and peaked");
+const espProbePts = new Float64Array([0.0, 1.4, 0.0, -1.4, -1.0, 0.0, 1.4, -1.0, 0.0]);
+const espProbe = evaluateEspPoints(wasm, espProbePts);
+assert.ok(Math.abs(espProbe[0] + 0.095745822) < 1e-6, `Cartesian ESP O lone pair = ${espProbe[0]}`);
+assert.ok(Math.abs(espProbe[1] - 0.143656083) < 1e-6, `Cartesian ESP H1 = ${espProbe[1]}`);
+assert.ok(Math.abs(espProbe[1] - espProbe[2]) < 1e-10, "C2v symmetric ESP probes must match");
+// Also verify real-spherical cc-pVDZ dipole and Hermite ESP against PySCF 2.14.0 oracle.
+const waterSphRun = execute(wasm, {...model, method: "rhf", basis: "cc-pVDZ", withForces: false,
+  basisData: packBasis(presets.get("cc-pvdz"), model.numbers).data});
+assert.ok(Math.abs(waterSphRun.properties.dipoleDebye[1] + 2.057360877) < 1e-5,
+  `cc-pVDZ spherical dipole_y = ${waterSphRun.properties.dipoleDebye[1]} D`);
+const espSph = evaluateEspPoints(wasm, espProbePts);
+assert.ok(Math.abs(espSph[0] + 0.093819822) < 1e-6, `Spherical ESP O lone pair = ${espSph[0]}`);
+assert.ok(Math.abs(espSph[1] - 0.139945461) < 1e-6, `Spherical ESP H1 = ${espSph[1]}`);
+assert.ok(Math.abs(espSph[1] - espSph[2]) < 1e-10, "Spherical symmetric ESP probes must match");
 
 const finalH2 = execute(wasm, {...initialH2, optimize: true});
 const finalSample = sampleOrbital(wasm, {...initialH2, coordinates: finalH2.coordinates}, 0, 1, probeGrid);
