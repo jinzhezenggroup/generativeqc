@@ -111,7 +111,7 @@ inline const BoysTaylorTable& boys_taylor_table() {
   return table;
 }
 
-inline void boys_values_scalar(unsigned maximum_order, double t, double* out) {
+inline void boys_values_scalar_fast(unsigned maximum_order, double t, double* out) {
   if (t == 0.0) {
     for (unsigned n = 0; n <= maximum_order; ++n) {
       out[n] = 1.0 / (2.0 * static_cast<double>(n) + 1.0);
@@ -146,7 +146,10 @@ inline void boys_values_scalar(unsigned maximum_order, double t, double* out) {
     }
     return;
   }
-  if (t >= 38.0) {
+  // Only drop exp(-t) in the upward recurrence once exp(-t) / F_{max}(t) < 1e-16
+  // across ALL requested orders (requires t >= 38 + 2 * maximum_order, e.g. >= 54
+  // for l=8 g-g metric integrals).
+  if (t >= 38.0 + 2.0 * static_cast<double>(maximum_order)) {
     const double inv_two_t = 0.5 / t;
     out[0] = 0.5 * std::sqrt(std::numbers::pi / t);
     for (unsigned n = 1; n <= maximum_order; ++n) {
@@ -200,6 +203,10 @@ inline void fill_hermite_scalar(unsigned maximum_i, unsigned maximum_j, double p
 // Compute R_{0, t, u, v}(rho, (dx, dy, dz); omega) for all t + u + v <= max_angular
 // into r_cur[(t * dim + u) * dim + v] where dim = max_angular + 1, using only
 // two O(dim^3) scratch buffers instead of an O(dim^4) Jet table.
+// FastBoys = true uses the L1-resident Taylor table (for hot streamed RI-J loops);
+// FastBoys = false uses boys_values_scalar_exact for bit-for-bit parity with Jet
+// E+F integrals in dense DF / focal energy-only paths.
+template <bool FastBoys = false>
 inline void fill_coulomb_scalar(unsigned max_angular, double rho, double dx, double dy, double dz,
                                 double omega, std::vector<double>& r_cur,
                                 std::vector<double>& r_prev) {
@@ -216,12 +223,19 @@ inline void fill_coulomb_scalar(unsigned max_angular, double rho, double dx, dou
     radial = radial_heap.data();
   }
   const double r2 = dx * dx + dy * dy + dz * dz;
+  const auto eval_boys = [](unsigned order, double arg, double* out) {
+    if constexpr (FastBoys) {
+      boys_values_scalar_fast(order, arg, out);
+    } else {
+      boys_values_scalar_exact(order, arg, out);
+    }
+  };
   if (omega == 0.0) {
-    boys_values_scalar(max_angular, rho * r2, radial);
+    eval_boys(max_angular, rho * r2, radial);
   } else {
     const double scale0 = omega / std::hypot(omega, std::sqrt(rho));
     const double tau = scale0 * scale0;
-    boys_values_scalar(max_angular, (rho * tau) * r2, radial);
+    eval_boys(max_angular, (rho * tau) * r2, radial);
     double scale = scale0;
     for (unsigned n = 0; n <= max_angular; ++n) {
       radial[n] *= scale;
@@ -1077,7 +1091,7 @@ std::vector<double> transform_matrix(const double* source, std::size_t cartesian
                                      const std::vector<GlobalAoExpansion>& target_aos) {
   const std::size_t target_count = target_aos.size();
   std::vector<double> transformed(target_count * target_count, 0.0);
-  if (target_count < 64) {
+  if (target_count < 256) {
     for (std::size_t p = 0; p < target_count; ++p) {
       for (std::size_t q = 0; q < target_count; ++q) {
         double value = 0.0;
@@ -1366,7 +1380,7 @@ std::vector<double> pullback_matrix_weights(std::span<const double> source,
                                             const std::vector<GlobalAoExpansion>& public_aos) {
   std::vector<double> result(checked_product(cartesian_count, cartesian_count), 0.0);
   const std::size_t public_count = public_aos.size();
-  if (public_count < 64) {
+  if (public_count < 256) {
     for (std::size_t p = 0; p < public_count; ++p) {
       for (std::size_t q = 0; q < public_count; ++q) {
         const double weight = source[matrix_index(p, q, public_count)];
@@ -3829,7 +3843,7 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                 const unsigned dim_r = lab + lc + 1U;
                 const std::size_t r_stride = static_cast<std::size_t>(dim_r) * dim_r;
                 const unsigned lc_parity = lc & 1U;
-                fill_coulomb_scalar(lab + lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
+                fill_coulomb_scalar<true>(lab + lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
 
                 double* aux_dst = local_aux.data() + ap.aux_h_offset;
                 if (lab == 0) {
@@ -4663,7 +4677,7 @@ std::vector<double> streamed_df_coulomb_potential(const StreamedCoulombDfData& s
                 const double prefactor =
                     kTwoPiFiveHalves / (p_exp * q_exp * std::sqrt(p_exp + q_exp));
                 const unsigned dim_r = lab + pc.lc + 1U;
-                fill_coulomb_scalar(lab + pc.lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
+                fill_coulomb_scalar<true>(lab + pc.lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
                 any_jh = true;
                 accumulate_jh(lab, dim_ab, dim_r, prefactor, pc.nz, r_cur.data(), j_h.data());
               }
