@@ -17,8 +17,10 @@ import {
   shouldDefaultScfDf,
   recommendedAuxiliaryBasis,
   isBuiltinBasisMethod,
+  isMlipMethod,
   formatReferenceName,
 } from "./methods.mjs";
+import {getMlipPreset} from "./mlip-loader.mjs";
 import {ACCURACY_PRESET_ORDER, resolveAccuracyPreset} from "./presets.mjs";
 import {
   deduplicateVertices,
@@ -94,6 +96,9 @@ const historyClearAllButton = byId("history-clear-all");
 const basisFile = byId("basis-file"), basisRepresentation = byId("basis-representation");
 const auxiliaryBasis = byId("auxiliary-basis"), useScfDf = byId("use-scf-df");
 const methodFilter = byId("method-filter"), methodFilterCount = byId("method-filter-count"), retryBasis = byId("retry-basis");
+const mlipControls = byId("mlip-controls"), mlipMirror = byId("mlip-mirror"), mlipCustomUrl = byId("mlip-custom-url");
+const mlipLoadButton = byId("mlip-load"), mlipFiles = byId("mlip-files"), mlipClearCacheButton = byId("mlip-clear-cache");
+const mlipProgress = byId("mlip-progress"), mlipStatus = byId("mlip-status");
 const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
 const energyTol = byId("energy-tol"), densityTol = byId("density-tol"), optForceTol = byId("opt-force-tol");
 const useXtbPreOpt = byId("use-xtb-preopt");
@@ -172,6 +177,9 @@ let customBasis, customBasisRawText, basisError, geometryErrorSpec, orbitalStatu
 const parsedPresets = new Map();
 const presetRawTexts = new Map();
 const loadingPresets = new Set();
+const mlipLoaded = new Map();
+let mlipBusy = false;
+let mlipStatusSpec = null;
 const undo = [], redo = [], runHistory = [];
 const historyStore = createHistoryStore();
 let savedHistory = [], activeHistoryId = null, historySidebarOpen = false, historyRenderSeq = 0;
@@ -311,6 +319,7 @@ function applyLanguage(lang) {
     }
   }
   syncGeomEditor();
+  renderMlipControls();
   if (active) updateElapsed();
 }
 
@@ -371,6 +380,10 @@ function calculationProgress({phase, count}) {
   if (phase === "stage2-opt") {
     const methodName = active.job.method.toUpperCase();
     messageRender(() => `${tr("progStage2Opt")} · ${methodName}…`);
+    return;
+  }
+  if (phase === "mlip-load") {
+    messageRender(() => tr("progMlipLoad"));
     return;
   }
   if (phase === "geometry") active.evaluation = count;
@@ -463,6 +476,79 @@ function buttons() {
   byId("save-png").disabled = !model;
   byId("stop-smiles").hidden = !importing;
   byId("import-smiles").hidden = importing;
+  if (mlipLoadButton) {
+    const mlipDisabled = busy || mlipBusy || !ready;
+    mlipLoadButton.disabled = mlipDisabled;
+    mlipMirror.disabled = mlipDisabled;
+    mlipCustomUrl.disabled = mlipDisabled;
+    mlipFiles.disabled = mlipDisabled;
+    mlipClearCacheButton.disabled = mlipDisabled;
+  }
+}
+
+function renderMlipControls() {
+  if (!mlipControls) return;
+  const modelId = method.value;
+  const preset = isMlipMethod(modelId) && backendMode === "wasm" ? getMlipPreset(modelId) : null;
+  mlipControls.hidden = !preset;
+  if (!preset) return;
+  mlipCustomUrl.hidden = mlipMirror.value !== "custom";
+  const loaded = mlipLoaded.get(modelId);
+  mlipLoadButton.textContent = tr(loaded ? "mlipReloadButton" : "mlipLoadButton");
+  mlipStatus.dataset.error = "false";
+  if (mlipStatusSpec && (!mlipStatusSpec.modelId || mlipStatusSpec.modelId === modelId)) {
+    if (mlipStatusSpec.error) {
+      mlipStatus.dataset.error = "true";
+      mlipStatus.textContent = tr("mlipError", {message: mlipStatusSpec.message});
+      return;
+    }
+    if (mlipStatusSpec.cleared) {
+      mlipStatus.textContent = tr("mlipCacheCleared");
+      return;
+    }
+    if (mlipStatusSpec.loadingLocal) {
+      mlipStatus.textContent = tr("mlipLoadingLocal");
+      return;
+    }
+    if (mlipStatusSpec.progress) {
+      const p = mlipStatusSpec.progress;
+      const mirrorLabel = p.mirror === "modelscope" ? "ModelScope" : p.mirror === "custom" ? "Custom" : "Hugging Face";
+      if (p.stage === "manifest") {
+        mlipStatus.textContent = tr("mlipLoadingManifest", {label: preset.label, mirror: mirrorLabel});
+      } else if (p.stage === "verify" || p.stage === "instantiate") {
+        mlipStatus.textContent = tr("mlipVerifying", {label: preset.label});
+      } else {
+        const totalMb = (Math.max(1, p.total || 0) / 1048576).toFixed(2);
+        const loadedMb = ((p.loaded || 0) / 1048576).toFixed(2);
+        const pct = p.total > 0 ? Math.min(99, Math.floor((100 * p.loaded) / p.total)) : 0;
+        mlipStatus.textContent = tr("mlipDownloading", {
+          label: preset.label, mirror: mirrorLabel, loaded: loadedMb, total: totalMb, percent: pct,
+        });
+      }
+      return;
+    }
+  }
+  if (loaded) {
+    const dtype = loaded.manifest?.weight_storage_dtype ?? loaded.manifest?.weights?.dtype ?? "float32";
+    if (loaded.source === "local") {
+      mlipStatus.textContent = tr("mlipLoadedLocal", {dtype});
+    } else {
+      const sourceLabel = loaded.source === "modelscope" ? "ModelScope" : loaded.source === "custom" ? "Custom URL" : "Hugging Face";
+      mlipStatus.textContent = tr("mlipLoadedRemote", {
+        source: sourceLabel,
+        cache: loaded.cacheHit ? tr("mlipCacheTag") : "",
+        dtype,
+      });
+    }
+    return;
+  }
+  mlipStatus.textContent = tr("mlipNotLoaded", {
+    size: preset.approxSizeMb,
+    params: preset.paramsLabel,
+    elements: preset.elementsLabel,
+    level: preset.trainingLevel,
+    license: preset.license,
+  });
 }
 
 function syncMethod() {
@@ -474,6 +560,7 @@ function syncMethod() {
     lastMenuKey = menuKey;
     const categoryOrder = [
       ["featured", tr("catFeatured")],
+      ["mlip", tr("catMlip")],
       ["wavefunction", tr("catWavefunction")],
       ["dft", tr("catDft")],
       ["libxc", tr("catLibxc")],
@@ -566,6 +653,7 @@ function syncMethod() {
     : group ? [reference || group.label, explanation, switched, filterHint].filter(Boolean).join(" · ") : "";
   byId("basis-controls").hidden = Boolean(selected?.basis) || isBuiltinBasisMethod(method.value);
   showBasisStatus();
+  renderMlipControls();
   buttons();
 }
 
@@ -1761,6 +1849,9 @@ function initialize(reuseCompiled = false) {
     }
     if (data.type === "ready") {
       clearTimeout(timer);
+      mlipLoaded.clear();
+      mlipBusy = false;
+      if (mlipProgress) mlipProgress.hidden = true;
       wasmThreads = Number.isInteger(data.threads) && data.threads > 0 ? data.threads : 1;
       wasmStartupTelemetry = data.startup ?? null;
       wasmCatalogData = data.catalog;
@@ -1847,6 +1938,44 @@ function initialize(reuseCompiled = false) {
       espStatus.textContent = tr("espReady", {count, ms: (data.elapsedMs ?? 0).toFixed(1)});
       espStatus.dataset.error = "false";
       applyEspColorScale();
+      return;
+    }
+    if (data.type === "mlip-progress") {
+      mlipStatusSpec = {modelId: data.modelId, progress: data};
+      if (mlipProgress) {
+        mlipProgress.hidden = false;
+        if (data.stage === "download" && data.total > 0) {
+          mlipProgress.value = Math.min(99, Math.floor((100 * data.loaded) / data.total));
+        } else {
+          mlipProgress.removeAttribute("value");
+        }
+      }
+      renderMlipControls();
+      return;
+    }
+    if (data.type === "mlip-loaded") {
+      mlipBusy = false;
+      if (mlipProgress) mlipProgress.hidden = true;
+      mlipLoaded.set(data.modelId, {manifest: data.manifest, source: data.source, cacheHit: data.cacheHit});
+      mlipStatusSpec = null;
+      renderMlipControls();
+      buttons();
+      return;
+    }
+    if (data.type === "mlip-error") {
+      mlipBusy = false;
+      if (mlipProgress) mlipProgress.hidden = true;
+      mlipStatusSpec = {modelId: data.modelId, error: true, message: data.message};
+      renderMlipControls();
+      buttons();
+      return;
+    }
+    if (data.type === "mlip-cache-cleared") {
+      mlipBusy = false;
+      mlipLoaded.clear();
+      mlipStatusSpec = {cleared: true};
+      renderMlipControls();
+      buttons();
       return;
     }
     if (!active || data.id !== active.id) return;
@@ -2049,6 +2178,9 @@ function submit(geometry) {
     scfDensityFittingAvailable: canScfDf,
     remoteBackend: isRemote,
     serverDevice: isRemote ? remoteDevice : undefined,
+    ...(isMlipMethod(selected.name) ? {
+      mlipConfig: {mirror: mlipMirror?.value || "huggingface", customUrl: mlipCustomUrl?.value.trim() || ""},
+    } : {}),
     ...(group.dft ? {grid: Number(grid.value)} : {})};
   if (vibrationToggle.checked && !vibrationToggle.disabled) {
     const kelvin = temperature.valueAsNumber;
@@ -2771,6 +2903,53 @@ byId("download-bibtex").addEventListener("click", () => {
 });
 byId("save-xyz").addEventListener("click", () => download(formatXYZ(model.numbers, model.coordinates), "geometry.xyz", "text/plain"));
 byId("download-log").addEventListener("click", () => download(logText, "generativeqc.log", "text/plain;charset=utf-8"));
+mlipMirror?.addEventListener("change", () => { mlipStatusSpec = null; renderMlipControls(); });
+mlipLoadButton?.addEventListener("click", () => {
+  if (!worker || !ready || active || mlipBusy || !isMlipMethod(method.value)) return;
+  mlipBusy = true;
+  mlipStatusSpec = {modelId: method.value, progress: {stage: "manifest", mirror: mlipMirror.value}};
+  if (mlipProgress) { mlipProgress.hidden = false; mlipProgress.removeAttribute("value"); }
+  renderMlipControls();
+  buttons();
+  worker.postMessage({
+    type: "mlip-load-remote",
+    modelId: method.value,
+    mirror: mlipMirror.value,
+    customUrl: mlipCustomUrl.value.trim(),
+  });
+});
+mlipFiles?.addEventListener("change", async () => {
+  const picked = [...(mlipFiles.files ?? [])];
+  mlipFiles.value = "";
+  if (!picked.length || !worker || !ready || active || mlipBusy) return;
+  mlipBusy = true;
+  mlipStatusSpec = {modelId: method.value, loadingLocal: true};
+  if (mlipProgress) { mlipProgress.hidden = false; mlipProgress.removeAttribute("value"); }
+  renderMlipControls();
+  buttons();
+  try {
+    const files = {};
+    const transfers = [];
+    for (const f of picked) {
+      const buf = await f.arrayBuffer();
+      files[f.name] = new Uint8Array(buf);
+      transfers.push(buf);
+    }
+    worker.postMessage({type: "mlip-load-local", modelId: method.value, files}, transfers);
+  } catch (error) {
+    mlipBusy = false;
+    if (mlipProgress) mlipProgress.hidden = true;
+    mlipStatusSpec = {modelId: method.value, error: true, message: error?.message || String(error)};
+    renderMlipControls();
+    buttons();
+  }
+});
+mlipClearCacheButton?.addEventListener("click", () => {
+  if (!worker || !ready || active || mlipBusy) return;
+  mlipBusy = true;
+  buttons();
+  worker.postMessage({type: "mlip-clear-cache"});
+});
 byId("download-json").addEventListener("click", () => {
   if (!result) return;
   download(resultJsonPayload(), "generativeqc-result.json", "application/json");

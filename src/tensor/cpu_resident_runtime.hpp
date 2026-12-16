@@ -13,6 +13,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <vector>
 
 #ifdef GENERATIVEQC_CPU_RESIDENT_USE_EIGEN
 #include <Eigen/Core>
@@ -25,6 +26,45 @@ struct BlobCopy {
   std::size_t blob_offset;
   std::size_t nbytes;
 };
+
+struct BlobCopyEx {
+  std::size_t arena_offset;
+  std::size_t blob_offset;
+  std::size_t blob_nbytes;
+  // When true, blob_nbytes holds IEEE-754 binary16 values expanded into
+  // float32 in the arena (arena_nbytes = 2 * blob_nbytes).
+  bool fp16_to_fp32;
+};
+
+// Exact IEEE-754 binary16 -> binary32 conversion (normal, subnormal, zero, Inf/NaN).
+inline float fp16_to_fp32(std::uint16_t h) noexcept {
+  const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000u) << 16;
+  const std::uint32_t exp = static_cast<std::uint32_t>((h >> 10) & 0x1fu);
+  const std::uint32_t frac = static_cast<std::uint32_t>(h & 0x03ffu);
+  std::uint32_t bits = 0u;
+  if (exp == 0u) {
+    if (frac == 0u) {
+      bits = sign;
+    } else {
+      // Subnormal binary16 -> normalized binary32.
+      std::uint32_t m = frac;
+      int e = -14;
+      while ((m & 0x0400u) == 0u) {
+        m <<= 1;
+        --e;
+      }
+      m &= 0x03ffu;
+      bits = sign | (static_cast<std::uint32_t>(e + 127) << 23) | (m << 13);
+    }
+  } else if (exp == 31u) {
+    bits = sign | 0x7f800000u | (frac << 13);
+  } else {
+    bits = sign | ((exp + 112u) << 23) | (frac << 13);
+  }
+  float out = 0.0f;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
 
 // Byte-safe typed element loads/stores preserve object-lifetime and aliasing
 // rules on raw arena byte storage, matching src/tensor/cpu_runtime.hpp.
@@ -179,23 +219,28 @@ inline T* start_typed_array(unsigned char* arena, std::size_t offset, std::size_
 #endif
 
 template <class T, bool TransA, bool TransB>
-inline void gemm_rowmajor(unsigned char* arena, std::size_t off_a, std::size_t off_b,
-                          std::size_t off_c, std::int64_t batch, std::int64_t m, std::int64_t n,
-                          std::int64_t k, T alpha, int* error, int step) noexcept {
+inline void gemm_rowmajor_ptrs(unsigned char* arena_a, std::size_t off_a, unsigned char* arena_b,
+                               std::size_t off_b, unsigned char* arena_c, std::size_t off_c,
+                               std::int64_t batch, std::int64_t m, std::int64_t n, std::int64_t k,
+                               T alpha, int* error, int step) noexcept {
   const std::int64_t stride_a = m * k;
   const std::int64_t stride_b = k * n;
   const std::int64_t stride_c = m * n;
   const std::int64_t total = batch * stride_c;
+  if (total == 0) return;
 #ifdef GENERATIVEQC_CPU_RESIDENT_USE_EIGEN
   using MatRM = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
   using ConstMap = Eigen::Map<const MatRM>;
   using MutMap = Eigen::Map<MatRM>;
-  const T* A = start_typed_array<T>(arena, off_a, static_cast<std::size_t>(batch * stride_a));
-  const T* B = start_typed_array<T>(arena, off_b, static_cast<std::size_t>(batch * stride_b));
-  T* C = total > 0 ? ::new (static_cast<void*>(arena + off_c)) T[static_cast<std::size_t>(total)]
-                   : nullptr;
+  const T* A = start_typed_array<T>(arena_a, off_a, static_cast<std::size_t>(batch * stride_a));
+  const T* B = start_typed_array<T>(arena_b, off_b, static_cast<std::size_t>(batch * stride_b));
+  T* C = ::new (static_cast<void*>(arena_c + off_c)) T[static_cast<std::size_t>(total)];
   for (std::int64_t b = 0; b < batch; ++b) {
     MutMap cm(C + b * stride_c, static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(n));
+    if (k == 0) {
+      cm.setZero();
+      continue;
+    }
     if constexpr (!TransA && !TransB) {
       ConstMap am(A + b * stride_a, static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(k));
       ConstMap bm(B + b * stride_b, static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(n));
@@ -230,17 +275,48 @@ inline void gemm_rowmajor(unsigned char* arena, std::size_t off_a, std::size_t o
               ab_base + static_cast<std::size_t>(TransA ? l * m + i : i * k + l);
           const std::size_t b_idx =
               bb_base + static_cast<std::size_t>(TransB ? j * k + l : l * n + j);
-          const T av = load_elem<T>(arena, off_a, a_idx);
-          const T bv = load_elem<T>(arena, off_b, b_idx);
+          const T av = load_elem<T>(arena_a, off_a, a_idx);
+          const T bv = load_elem<T>(arena_b, off_b, b_idx);
           acc += av * bv;
         }
         const T out_val = alpha * acc;
-        store_elem<T>(arena, off_c, cb_base + static_cast<std::size_t>(i * n + j), out_val);
+        store_elem<T>(arena_c, off_c, cb_base + static_cast<std::size_t>(i * n + j), out_val);
         check_finite(out_val, error, step);
       }
     }
   }
 #endif
+}
+
+template <class T, bool TransA, bool TransB>
+inline void gemm_rowmajor(unsigned char* arena, std::size_t off_a, std::size_t off_b,
+                          std::size_t off_c, std::int64_t batch, std::int64_t m, std::int64_t n,
+                          std::int64_t k, T alpha, int* error, int step) noexcept {
+  gemm_rowmajor_ptrs<T, TransA, TransB>(arena, off_a, arena, off_b, arena, off_c, batch, m, n, k,
+                                        alpha, error, step);
+}
+
+inline int copy_blob_into_arena(unsigned char* arena, const unsigned char* blob, std::size_t nbytes,
+                                std::size_t expected_bytes, const BlobCopyEx* copies,
+                                std::size_t copy_count) noexcept {
+  if (nbytes != expected_bytes || (nbytes > 0 && !blob)) return -1;
+  for (std::size_t i = 0; i < copy_count; ++i) {
+    const auto& c = copies[i];
+    if (c.blob_nbytes == 0) continue;
+    if (c.fp16_to_fp32) {
+      if ((c.blob_nbytes & 1u) != 0u) return -1;
+      const std::size_t count = c.blob_nbytes >> 1;
+      for (std::size_t k = 0; k < count; ++k) {
+        std::uint16_t h = 0;
+        std::memcpy(&h, blob + c.blob_offset + (k << 1), sizeof(h));
+        const float f = fp16_to_fp32(h);
+        std::memcpy(arena + c.arena_offset + (k << 2), &f, sizeof(f));
+      }
+    } else {
+      std::memcpy(arena + c.arena_offset, blob + c.blob_offset, c.blob_nbytes);
+    }
+  }
+  return 0;
 }
 
 inline int load_blob(ResidentContext* ctx, const unsigned char* blob, std::size_t nbytes,
@@ -254,6 +330,152 @@ inline int load_blob(ResidentContext* ctx, const unsigned char* blob, std::size_
     }
   }
   ctx->weights_loaded = true;
+  return 0;
+}
+
+inline int load_blob_ex(ResidentContext* ctx, const unsigned char* blob, std::size_t nbytes,
+                        std::size_t expected_bytes, const BlobCopyEx* copies,
+                        std::size_t copy_count) noexcept {
+  if (!ctx) return -1;
+  const int rc =
+      copy_blob_into_arena(ctx->arena(), blob, nbytes, expected_bytes, copies, copy_count);
+  if (rc == 0) ctx->weights_loaded = true;
+  return rc;
+}
+
+// Compile-time descriptor of one dynamically sized tensor slot.
+// Its runtime byte length is ``bytes_per_unit * sym_extents[sym_id]`` (16-byte aligned in arena).
+struct DynSlotSpec {
+  std::int32_t sym_id;
+  std::size_t bytes_per_unit;
+  std::int32_t first_step;
+  std::int32_t last_step;
+};
+
+// Two-slab resident context for symbolic-extent TensorIR AOT plans:
+// - static_arena holds weights, constants, and static-shape intermediates (allocated once);
+// - dynamic_arena holds runtime-sized tensors (lazily grown, never shrinks, zero malloc on reuse).
+struct DynamicResidentContext {
+  unsigned char* static_arena = nullptr;
+  std::size_t static_alloc_bytes = 0;
+  unsigned char* dynamic_arena = nullptr;
+  std::size_t dynamic_cap_bytes = 0;
+  std::size_t dynamic_used_bytes = 0;
+  std::vector<std::size_t> dyn_offsets;
+  std::vector<std::size_t> dyn_nbytes;
+  std::vector<std::int32_t> sym_extents;
+  bool weights_loaded = false;
+  bool prepared = false;
+  int last_error = 0;
+
+  DynamicResidentContext(std::size_t static_bytes, std::size_t num_dyn_slots, std::size_t num_syms)
+      : dyn_offsets(num_dyn_slots, 0), dyn_nbytes(num_dyn_slots, 0), sym_extents(num_syms, 0) {
+    if (static_bytes > 0) {
+      const std::size_t rem = static_bytes % 16u;
+      const std::size_t pad = rem == 0u ? 0u : (16u - rem);
+      static_alloc_bytes = static_bytes + pad;
+      static_arena =
+          static_cast<unsigned char*>(::operator new(static_alloc_bytes, std::align_val_t{16}));
+      std::memset(static_arena, 0, static_alloc_bytes);
+    }
+  }
+
+  ~DynamicResidentContext() {
+    if (static_arena) {
+      ::operator delete(static_arena, std::align_val_t{16});
+    }
+    if (dynamic_arena) {
+      ::operator delete(dynamic_arena, std::align_val_t{16});
+    }
+  }
+
+  DynamicResidentContext(const DynamicResidentContext&) = delete;
+  DynamicResidentContext& operator=(const DynamicResidentContext&) = delete;
+};
+
+inline int load_dynamic_blob_ex(DynamicResidentContext* ctx, const unsigned char* blob,
+                                std::size_t nbytes, std::size_t expected_bytes,
+                                const BlobCopyEx* copies, std::size_t copy_count) noexcept {
+  if (!ctx) return -1;
+  const int rc =
+      copy_blob_into_arena(ctx->static_arena, blob, nbytes, expected_bytes, copies, copy_count);
+  if (rc == 0) ctx->weights_loaded = true;
+  return rc;
+}
+
+// Compute 16-byte-aligned lifetime-reused offsets for every dynamic tensor slot
+// given concrete runtime symbol extents, growing ``dynamic_arena`` only if needed.
+inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t* extents,
+                                 std::size_t n_syms, const DynSlotSpec* specs,
+                                 std::size_t n_slots) noexcept {
+  if (!ctx || n_syms != ctx->sym_extents.size() || n_slots != ctx->dyn_offsets.size()) return -1;
+  if (n_syms > 0 && !extents) return -1;
+  for (std::size_t s = 0; s < n_syms; ++s) {
+    if (extents[s] < 0) return -2;
+    ctx->sym_extents[s] = extents[s];
+  }
+
+  // Deterministic first-fit interval packing matching cuda_plan's lifetime model.
+  struct Interval {
+    std::size_t begin;
+    std::size_t end;
+    std::int32_t last_step;
+  };
+  std::vector<Interval> live;
+  live.reserve(n_slots);
+  std::size_t peak = 0;
+
+  for (std::size_t i = 0; i < n_slots; ++i) {
+    const auto& sp = specs[i];
+    const std::size_t ext = static_cast<std::size_t>(ctx->sym_extents[sp.sym_id]);
+    if (ext > 0 && sp.bytes_per_unit > (std::numeric_limits<std::size_t>::max() - 16u) / ext) {
+      return -3;
+    }
+    const std::size_t raw_bytes = ext * sp.bytes_per_unit;
+    ctx->dyn_nbytes[i] = raw_bytes;
+    if (raw_bytes == 0) {
+      ctx->dyn_offsets[i] = 0;
+      continue;
+    }
+    const std::size_t aligned = (raw_bytes + 15u) & ~static_cast<std::size_t>(15u);
+
+    // Retire intervals whose last_step < sp.first_step.
+    std::size_t write = 0;
+    for (std::size_t k = 0; k < live.size(); ++k) {
+      if (live[k].last_step >= sp.first_step) {
+        live[write++] = live[k];
+      }
+    }
+    live.resize(write);
+
+    // Sort live intervals by start offset and pick first gap >= aligned.
+    std::sort(live.begin(), live.end(),
+              [](const Interval& a, const Interval& b) { return a.begin < b.begin; });
+    std::size_t cursor = 0;
+    for (const auto& iv : live) {
+      if (iv.begin >= cursor && (iv.begin - cursor) >= aligned) break;
+      if (iv.end > cursor) cursor = iv.end;
+    }
+    if (cursor > std::numeric_limits<std::size_t>::max() - aligned) return -3;
+    ctx->dyn_offsets[i] = cursor;
+    const std::size_t end = cursor + aligned;
+    if (end > peak) peak = end;
+    live.push_back(Interval{cursor, end, sp.last_step});
+  }
+
+  ctx->dynamic_used_bytes = peak;
+  if (peak > ctx->dynamic_cap_bytes) {
+    unsigned char* next =
+        static_cast<unsigned char*>(::operator new(peak, std::align_val_t{16}, std::nothrow));
+    if (!next) return -4;
+    std::memset(next, 0, peak);
+    if (ctx->dynamic_arena) {
+      ::operator delete(ctx->dynamic_arena, std::align_val_t{16});
+    }
+    ctx->dynamic_arena = next;
+    ctx->dynamic_cap_bytes = peak;
+  }
+  ctx->prepared = true;
   return 0;
 }
 

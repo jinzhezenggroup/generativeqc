@@ -4,6 +4,17 @@ import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
 import {loadWasmPackage} from "./wasm-package.mjs";
 import {createOrbitalSampler} from "./orbital-sampler.mjs";
+import {
+  buildMlipCatalogEntries,
+  clearMlipCache,
+  getMlipPreset,
+  instantiateMlipRuntime,
+  isMlipMethod,
+  loadMlipBundleFromFiles,
+  loadMlipBundleFromUrl,
+  resolveMlipMirrorUrl,
+  runMlipJob,
+} from "./mlip-loader.mjs";
 
 const fittingBases = new Set([
   "def2-universal-jfit",
@@ -258,7 +269,11 @@ async function instantiate(compiled, glueUrl, {threaded = false} = {}) {
 }
 
 function publishReady(instance, compiled, glueUrl, startup) {
-  const catalog = readCatalog(instance);
+  const rawCatalog = readCatalog(instance);
+  const catalog = {
+    ...rawCatalog,
+    methods: [...rawCatalog.methods, ...buildMlipCatalogEntries()],
+  };
   const threads = typeof instance._gqc_web_thread_count === "function" ? instance._gqc_web_thread_count() : 1;
   const telemetry = startup ? {...startup, threadCount: threads} : undefined;
   try {
@@ -318,6 +333,34 @@ if (!waitForInit) {
 let orbitalSource;
 let orbitalSampler;
 let orbitalSamplerModule;
+const mlipRuntimes = new Map();
+
+async function loadRemoteMlipWithFallback(modelId, mirror = "huggingface", customUrl = "", onProgress = () => {}) {
+  const preset = getMlipPreset(modelId);
+  if (!preset) throw new Error(`Unknown MLIP model: ${modelId}`);
+  const tryMirrors = mirror === "custom"
+    ? ["custom"]
+    : mirror === "modelscope"
+      ? ["modelscope", "huggingface"]
+      : ["huggingface", "modelscope"];
+  let lastError;
+  for (const candidate of tryMirrors) {
+    try {
+      const url = resolveMlipMirrorUrl(preset, candidate, customUrl);
+      const bundle = await loadMlipBundleFromUrl(url, {
+        onProgress: evt => onProgress({...evt, mirror: candidate, modelId}),
+      });
+      onProgress({stage: "instantiate", loaded: 1, total: 1, cacheHit: bundle.cacheHit, mirror: candidate, modelId});
+      const runtime = await instantiateMlipRuntime(bundle);
+      mlipRuntimes.get(modelId)?.destroy();
+      mlipRuntimes.set(modelId, runtime);
+      return {runtime, mirror: candidate};
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error(`Failed to load MLIP model ${modelId}.`);
+}
 
 function getOrbitalSampler() {
   if (!orbitalSampler || orbitalSamplerModule !== module) {
@@ -420,9 +463,92 @@ self.onmessage = async ({data}) => {
     }
     return;
   }
+  if (data.type === "mlip-load-local") {
+    try {
+      const bundle = await loadMlipBundleFromFiles(data.files);
+      const runtime = await instantiateMlipRuntime(bundle);
+      const targetId = data.modelId || bundle.manifest.model_id;
+      mlipRuntimes.get(targetId)?.destroy();
+      mlipRuntimes.set(targetId, runtime);
+      // Also register under the manifest's own model_id when different.
+      if (bundle.manifest.model_id && bundle.manifest.model_id !== targetId) {
+        mlipRuntimes.set(bundle.manifest.model_id, runtime);
+      }
+      self.postMessage({
+        type: "mlip-loaded",
+        modelId: targetId,
+        manifest: bundle.manifest,
+        source: "local",
+        cacheHit: false,
+      });
+    } catch (error) {
+      self.postMessage({type: "mlip-error", modelId: data.modelId, message: error?.message || String(error)});
+    }
+    return;
+  }
+  if (data.type === "mlip-load-remote") {
+    try {
+      const {runtime, mirror} = await loadRemoteMlipWithFallback(
+        data.modelId,
+        data.mirror,
+        data.customUrl,
+        progressEvent => self.postMessage({type: "mlip-progress", ...progressEvent}),
+      );
+      self.postMessage({
+        type: "mlip-loaded",
+        modelId: data.modelId,
+        manifest: runtime.manifest,
+        source: mirror,
+        cacheHit: runtime.cacheHit,
+      });
+    } catch (error) {
+      self.postMessage({type: "mlip-error", modelId: data.modelId, message: error?.message || String(error)});
+    }
+    return;
+  }
+  if (data.type === "mlip-clear-cache") {
+    try {
+      for (const rt of new Set(mlipRuntimes.values())) rt.destroy();
+      mlipRuntimes.clear();
+      await clearMlipCache();
+      self.postMessage({type: "mlip-cache-cleared"});
+    } catch (error) {
+      self.postMessage({type: "mlip-error", message: error?.message || String(error)});
+    }
+    return;
+  }
   orbitalSource = undefined;
   orbitalSampler?.invalidate();
   const publish = (phase, count = 0, detail) => self.postMessage({type: "job-progress", id: data.id, phase, count, detail});
+  if (isMlipMethod(data.job?.method)) {
+    try {
+      const modelId = data.job.method;
+      let runtime = mlipRuntimes.get(modelId);
+      if (!runtime) {
+        const cfg = data.job.mlipConfig ?? {};
+        publish("mlip-load", 0);
+        const loaded = await loadRemoteMlipWithFallback(
+          modelId,
+          cfg.mirror || "huggingface",
+          cfg.customUrl || "",
+          progressEvent => self.postMessage({type: "mlip-progress", ...progressEvent}),
+        );
+        runtime = loaded.runtime;
+        self.postMessage({
+          type: "mlip-loaded",
+          modelId,
+          manifest: runtime.manifest,
+          source: loaded.mirror,
+          cacheHit: runtime.cacheHit,
+        });
+      }
+      const result = runMlipJob(runtime, data.job, (phase, count) => publish(phase, count));
+      self.postMessage({type: "result", id: data.id, result});
+    } catch (error) {
+      self.postMessage({type: "error", id: data.id, message: error?.message || String(error)});
+    }
+    return;
+  }
   let scratch;
   try {
     let stage2Job = data.job;

@@ -89,6 +89,34 @@ no backend server or Python runtime.
     vectors, and signed translucent Marching-Tetrahedra isosurfaces, with
     automatic fallback and manual toggle to a 2D Canvas viewer.
   - Bilingual Chinese (`zh-CN`) and English (`en`) interface.
+- **Lazy-loaded external-weight MLIPs (DPA4-OMol / OMol25)**:
+  - The workbench lists OMol25-trained DPA4 large atomistic models
+    (`DPA4-Nano`, `DPA4-Mini`, `DPA4-Neo`; H–Og, charge/spin conditioned) compiled
+    through GenerativeQC's Array API → TensorIR + reverse-mode AD → dynamic-extent
+    WASM32 SIMD pipeline (`generativeqc.mlip`).
+  - Zero external network requests occur on page load: selecting an MLIP model
+    reveals mirror controls (**Hugging Face**, **ModelScope**, **Custom URL**, or
+    100% offline **Import Local Bundle**), fetches the compiled operator `.wasm`
+    and external `weights.bin` shards only on demand, verifies every file with
+    SHA-256, and persists verified artifacts in the browser Cache API
+    (`generativeqc-mlip-v1`, content-addressed across mirrors).
+  - Supports single-point energy, compiler-derived conservative analytic forces
+    ($F = -\partial E/\partial R$), L-BFGS geometry optimization, and central-difference
+    harmonic vibrational frequencies & thermochemistry directly in the Web Worker.
+  - Export any compatible DPA4 checkpoint to a self-contained web bundle ready for
+    Hugging Face Hub, ModelScope, or offline local import with:
+
+    ```bash
+    python tools/export_mlip_wasm.py \
+      --checkpoint /path/to/DPA4-Nano.pt \
+      --out-dir ./dpa4-nano-omol25 \
+      --model-id dpa4-nano-omol25 \
+      --weight-dtype float32 \
+      --compile-wasm
+    ```
+
+    Pass `--weight-dtype float16` to halve the downloaded `weights.bin` payload
+    (dequantized to FP32 at load time inside WASM linear memory).
 
 ## Resource and capability boundaries
 

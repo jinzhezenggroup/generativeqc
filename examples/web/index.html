@@ -132,6 +132,26 @@
               <select id="method" disabled><option value="pbe" data-i18n="methodLoading">正在读取 WASM 目录…</option></select>
             </div>
             <p id="method-detail" class="input-detail" aria-live="polite"></p>
+            <div id="mlip-controls" class="mlip-controls" hidden>
+              <div class="mlip-row">
+                <label class="mlip-mirror-label"><span data-i18n="mlipMirrorLabel">模型镜像源</span>
+                  <select id="mlip-mirror">
+                    <option value="huggingface">Hugging Face</option>
+                    <option value="modelscope">ModelScope</option>
+                    <option value="custom" data-i18n="mlipMirrorCustom">自定义 URL</option>
+                  </select>
+                </label>
+                <button type="button" id="mlip-load" class="quiet" data-i18n="mlipLoadButton">下载权重</button>
+              </div>
+              <input id="mlip-custom-url" class="mlip-custom-url" type="url" spellcheck="false" placeholder="https://.../dpa4-nano-omol25（含 manifest.json）" data-i18n-placeholder="mlipCustomUrlPlaceholder" hidden>
+              <div class="mlip-actions">
+                <label for="mlip-files" class="file-link" data-i18n="mlipImportLocal">导入本地模型包 ↗</label>
+                <input id="mlip-files" type="file" multiple accept=".json,.wasm,.mjs,.bin" hidden>
+                <button type="button" id="mlip-clear-cache" class="quiet" data-i18n="mlipClearCache">清除缓存</button>
+              </div>
+              <progress id="mlip-progress" max="100" aria-label="MLIP 模型下载进度" data-i18n-aria="mlipProgressAria" hidden></progress>
+              <p id="mlip-status" class="input-detail mlip-status" aria-live="polite"></p>
+            </div>
             <div class="basis-row">
               <label class="field-basis"><span data-i18n="basisLabel">基组</span><select id="basis" disabled></select></label>
             </div>
@@ -391,7 +411,7 @@
   url = {https://arxiv.org/abs/2611.24744}
 }</pre>
       </details>
-      <p class="citation-meta" data-i18n="citationEcosystem">开源协议：GPL-3.0-or-later · 内置扩展基组来自 Basis Set Exchange (Pritchard et al., JCIM 2019)，DFT 泛函支持包含 LibXC (Lehtola et al., SoftwareX 2018)，2D/3D 分子构象工具基于 OpenChemLib 与 xTBloom，矩阵运算基于 Eigen。</p>
+      <p class="citation-meta" data-i18n="citationEcosystem">开源协议：GPL-3.0-or-later · 内置扩展基组来自 Basis Set Exchange (Pritchard et al., JCIM 2019)，DFT 泛函支持包含 LibXC (Lehtola et al., SoftwareX 2018)，可选按需加载 DPA4-OMol 大原子模型（OMol25，CC-BY-NC-4.0），2D/3D 分子构象工具基于 OpenChemLib 与 xTBloom，矩阵运算基于 Eigen。</p>
     </footer>
   </main>
   </div>

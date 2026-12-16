@@ -89,6 +89,9 @@ if (process.env.GQC_WEB_URL) {
     assert.equal(await checkbox.isChecked(), false);
     assert.equal(await temp.isDisabled(), true);
     await page.locator("#method").selectOption("hf");
+    if (await page.locator('[data-input-tab="xyz"]').count()) {
+      await page.locator('[data-input-tab="xyz"]').click();
+    }
     await page.locator("#xyz").fill("H 0 0 0\nH 1.1 0 0");
     await checkbox.check();
     assert.equal(await temp.inputValue(), "298.15");
@@ -98,12 +101,18 @@ if (process.env.GQC_WEB_URL) {
     await temp.fill("450");
     await page.locator("#run").click();
     await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("已收敛"));
+    if (await page.locator('[data-result-tab="vibrations"]').count()) {
+      await page.locator('[data-result-tab="vibrations"]').click();
+    }
     assert.equal(await page.locator("#vibration-mode option").count(), 1);
     assert.match(await page.locator("#vibration-status").textContent(), /投影曲率/);
     assert.equal(await page.locator("#vibration-thermo").isHidden(), true);
     assert.match(await page.locator("#job-log").textContent(), /Projected curvature[\s\S]*thermochemistry withheld/);
     await page.locator("#optimize").click();
     await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("已收敛"));
+    if (await page.locator('[data-result-tab="vibrations"]').count()) {
+      await page.locator('[data-result-tab="vibrations"]').click();
+    }
     const spectrum = page.locator("#vibration-mode option");
     assert.equal(await spectrum.count(), 1);
     assert.match(await spectrum.first().textContent(), /cm⁻¹/);

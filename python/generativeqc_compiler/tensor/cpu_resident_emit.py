@@ -693,6 +693,7 @@ def emit_cpu_resident_source(
     plan: typing.Any,
     *,
     static_input_names: typing.Iterable[str] = (),
+    weight_storage_dtype: str = "float32",
     prefix: str = "gqc_",
     extra_cpp: str = "",
     address_bits: int = 32,
@@ -707,6 +708,10 @@ def emit_cpu_resident_source(
     static_input_names
         Input tensor names that will be populated once via ``<prefix>model_load_weights``
         from an external binary blob rather than written on every run.
+    weight_storage_dtype
+        Wire storage precision for ``float32`` static weight inputs in ``weights.bin``:
+        ``"float32"`` (exact copy, default) or ``"float16"`` (IEEE-754 binary16 on wire,
+        expanded to ``float32`` in the arena at load time).
     prefix
         Symbol prefix for exported ``extern "C"`` ABI entry points (default ``"gqc_"``).
     extra_cpp
@@ -718,6 +723,8 @@ def emit_cpu_resident_source(
     """
     if not _PREFIX_RE.match(prefix):
         raise ValueError("CPU resident symbol prefix must be empty or a C identifier")
+    if weight_storage_dtype not in ("float32", "float16"):
+        raise ValueError("weight_storage_dtype must be 'float32' or 'float16'")
     if address_bits not in (32, 64):
         raise ValueError("address_bits must be 32 or 64")
     max_size_t = (1 << address_bits) - 1
@@ -781,6 +788,8 @@ def emit_cpu_resident_source(
         shape = list(node.spec.shape)
         nbytes = int(node.spec.size * node.spec.itemsize)
         if name in static_names:
+            use_fp16 = weight_storage_dtype == "float16" and dtype == "float32"
+            blob_nbytes = int(node.spec.size * 2) if use_fp16 else nbytes
             weight_entries.append(
                 {
                     "name": name,
@@ -788,11 +797,13 @@ def emit_cpu_resident_source(
                     "arena_offset": int(step.offset),
                     "blob_offset": blob_cursor,
                     "nbytes": nbytes,
+                    "blob_nbytes": blob_nbytes,
                     "dtype": dtype,
+                    "storage_dtype": "float16" if use_fp16 else dtype,
                     "shape": shape,
                 }
             )
-            blob_cursor += nbytes
+            blob_cursor += blob_nbytes
         else:
             dynamic_inputs[name] = {
                 "slot": slot,
@@ -865,16 +876,25 @@ using I = {index_ctype};
             parts.append(empty_map_fn + "\n")
             emitted_calls.append(f"validate_maps_{i}(p, &err); if (err) return err;")
 
-    all_copies = static_entries + [
+    all_copies = [
         {
             "arena_offset": e["arena_offset"],
             "blob_offset": e["blob_offset"],
-            "nbytes": e["nbytes"],
+            "blob_nbytes": e["nbytes"],
+            "fp16_to_fp32": False,
+        }
+        for e in static_entries
+    ] + [
+        {
+            "arena_offset": e["arena_offset"],
+            "blob_offset": e["blob_offset"],
+            "blob_nbytes": e["blob_nbytes"],
+            "fp16_to_fp32": e["storage_dtype"] == "float16",
         }
         for e in weight_entries
     ]
     copy_rows = ",\n    ".join(
-        f"{{{e['arena_offset']}ULL, {e['blob_offset']}ULL, {e['nbytes']}ULL}}"
+        f"{{{e['arena_offset']}ULL, {e['blob_offset']}ULL, {e['blob_nbytes']}ULL, {'true' if e['fp16_to_fp32'] else 'false'}}}"
         for e in all_copies
     )
     validate_block = "\n    ".join(
@@ -892,8 +912,8 @@ static_assert({blob_cursor}ULL <= static_cast<std::uint64_t>(std::numeric_limits
 static constexpr std::size_t kArenaBytes = static_cast<std::size_t>({plan.arena_bytes}ULL);
 static constexpr std::size_t kWeightsBlobBytes = static_cast<std::size_t>({blob_cursor}ULL);
 static constexpr std::size_t kBlobCopyCount = {len(all_copies)}ULL;
-static const BlobCopy kBlobCopies[{max(1, len(all_copies))}] = {{
-    {copy_rows if copy_rows else "{0ULL, 0ULL, 0ULL}"}
+static const BlobCopyEx kBlobCopies[{max(1, len(all_copies))}] = {{
+    {copy_rows if copy_rows else "{0ULL, 0ULL, 0ULL, false}"}
 }};
 
 static int run_plan(unsigned char* p) noexcept {{
@@ -932,7 +952,7 @@ unsigned char* {prefix}model_arena_ptr(void* ptr) {{
 }}
 
 int {prefix}model_load_weights(void* ptr, const unsigned char* blob, std::size_t nbytes) {{
-    return generativeqc_tensor_cpu_resident::load_blob(
+    return generativeqc_tensor_cpu_resident::load_blob_ex(
         static_cast<generativeqc_tensor_cpu_resident::ResidentContext*>(ptr),
         blob, nbytes, {ns}::kWeightsBlobBytes, {ns}::kBlobCopies, {ns}::kBlobCopyCount);
 }}
@@ -979,6 +999,7 @@ def pack_cpu_resident_bundle(
     plan: typing.Any,
     *,
     weight_feeds: typing.Mapping[str, typing.Any] | None = None,
+    weight_storage_dtype: str = "float32",
     prefix: str = "gqc_",
     extra_cpp: str = "",
     out_dir: str | Path | None = None,
@@ -991,6 +1012,7 @@ def pack_cpu_resident_bundle(
     cpp_source, manifest = emit_cpu_resident_source(
         plan,
         static_input_names=weights.keys(),
+        weight_storage_dtype=weight_storage_dtype,
         prefix=prefix,
         extra_cpp=extra_cpp,
         address_bits=address_bits,
@@ -1001,6 +1023,7 @@ def pack_cpu_resident_bundle(
         name = entry["name"]
         raw_input = weights[name]
         dtype = entry["dtype"]
+        storage_dtype = entry["storage_dtype"]
         raw_arr = np.asarray(raw_input)
         if dtype == "int64" and raw_arr.dtype != np.dtype("int64"):
             raise ValueError(f"weight {name!r} must be an int64 array")
@@ -1011,10 +1034,18 @@ def pack_cpu_resident_bundle(
             )
         if dtype in ("float32", "float64") and not np.all(np.isfinite(arr)):
             raise ValueError(f"weight {name!r} contains non-finite values")
-        raw = arr.tobytes()
-        if len(raw) != entry["nbytes"]:
+        if storage_dtype == "float16":
+            packed = np.asarray(arr, dtype=np.float16)
+            if not np.all(np.isfinite(packed)):
+                raise ValueError(
+                    f"weight {name!r} overflows float16 representation; use weight_storage_dtype='float32'"
+                )
+            raw = packed.tobytes()
+        else:
+            raw = arr.tobytes()
+        if len(raw) != entry["blob_nbytes"]:
             raise ValueError(
-                f"weight {name!r} byte length mismatch: expected {entry['nbytes']}, got {len(raw)}"
+                f"weight {name!r} byte length mismatch: expected {entry['blob_nbytes']}, got {len(raw)}"
             )
         blob_parts.append(raw)
 
