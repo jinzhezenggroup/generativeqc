@@ -1907,29 +1907,51 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
 #endif
     if (!resident_one_electron) {
-      // CPU and bounded CUDA fallback preserve the established exact host
-      // contraction. CUDA only reaches this branch when the optional resident
-      // one-electron consumer cannot be admitted; J/K response ownership is
-      // unaffected.
-      fock_.ensure_one_electron_derivatives();
-      if (one.ncoord != coordinates ||
-          one.hcore_derivative.size() != coordinates * matrix_elements ||
-          one.overlap_derivative.size() != coordinates * matrix_elements) {
-        detail = "density-fitted stationary one-electron derivative shape mismatch";
-        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-      }
-      hcore.assign(coordinates, 0.0);
-      pulay.assign(coordinates, 0.0);
-      for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
-        const auto* dh = one.hcore_derivative.data() + coordinate * matrix_elements;
-        const auto* ds = one.overlap_derivative.data() + coordinate * matrix_elements;
-        for (unsigned spin = 0; spin < spins; ++spin)
+      if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+          (one.hcore_derivative.empty() || one.overlap_derivative.empty())) {
+        // Stream one-electron Hcore/Pulay derivatives directly from total D/W so
+        // large CPU/WASM DF solves never materialize O(N_atom * N_bf^2) tensors.
+        std::vector<double> total_density(matrix_elements, 0.0);
+        std::vector<double> neg_total_weighted(matrix_elements, 0.0);
+        for (unsigned spin = 0; spin < spins; ++spin) {
           for (std::size_t item = 0; item < matrix_elements; ++item) {
-            hcore[coordinate] += density[spin][item] * dh[item];
-            pulay[coordinate] -= weighted_density[spin][item] * ds[item];
+            total_density[item] += density[spin][item];
+            neg_total_weighted[item] -= weighted_density[spin][item];
           }
+        }
+        const std::vector<double> zeros(matrix_elements, 0.0);
+        hcore = integrals::contract_weighted_one_electron_derivative(
+            system_, zeros, total_density, /*include_nuclear_repulsion=*/false,
+            /*include_ecp_residual=*/true);
+        pulay = integrals::contract_weighted_one_electron_derivative(
+            system_, neg_total_weighted, zeros, /*include_nuclear_repulsion=*/false,
+            /*include_ecp_residual=*/false);
+        detail.clear();
+      } else {
+        // CPU and bounded CUDA fallback preserve the established exact host
+        // contraction. CUDA only reaches this branch when the optional resident
+        // one-electron consumer cannot be admitted; J/K response ownership is
+        // unaffected.
+        fock_.ensure_one_electron_derivatives();
+        if (one.ncoord != coordinates ||
+            one.hcore_derivative.size() != coordinates * matrix_elements ||
+            one.overlap_derivative.size() != coordinates * matrix_elements) {
+          detail = "density-fitted stationary one-electron derivative shape mismatch";
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+        hcore.assign(coordinates, 0.0);
+        pulay.assign(coordinates, 0.0);
+        for (std::size_t coordinate = 0; coordinate < coordinates; ++coordinate) {
+          const auto* dh = one.hcore_derivative.data() + coordinate * matrix_elements;
+          const auto* ds = one.overlap_derivative.data() + coordinate * matrix_elements;
+          for (unsigned spin = 0; spin < spins; ++spin)
+            for (std::size_t item = 0; item < matrix_elements; ++item) {
+              hcore[coordinate] += density[spin][item] * dh[item];
+              pulay[coordinate] -= weighted_density[spin][item] * ds[item];
+            }
+        }
+        detail.clear();
       }
-      detail.clear();
     }
 
     const std::vector<double> empty;

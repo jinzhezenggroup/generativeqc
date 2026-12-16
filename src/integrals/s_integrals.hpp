@@ -272,6 +272,46 @@ DensityFittingIntegralData build_density_fitting_integrals(const core::System& o
                                                            double omega = 0.0);
 
 /**
+ * Compact O(N_aux^2 + N_shells^2) state for streamed matrix-free RI-J.
+ *
+ * Stores ONLY the public 2-center metric and exact Cartesian Cauchy-Schwarz
+ * shell bounds so pure-Coulomb DF SCF and analytic forces never allocate an
+ * O(N_bf^2 * N_aux) three-center tensor.
+ */
+struct StreamedCoulombDfData {
+  core::System orbital_system;
+  core::System auxiliary_system;
+  std::size_t nbf{};
+  std::size_t naux{};
+  std::size_t cartesian_nbf{};
+  std::size_t cartesian_naux{};
+  double screening_tolerance{1.0e-14};
+  // Cartesian shell Cauchy-Schwarz bounds:
+  //   |(mu nu | p)| <= orbital_pair_bounds[upper_tri(si, sj)] * auxiliary_shell_bounds[sp].
+  std::vector<double> auxiliary_shell_bounds;
+  double max_auxiliary_shell_bound{};
+  std::vector<double> orbital_pair_bounds;
+  // Public (spherical or Cartesian) two-center Coulomb metric (naux x naux).
+  std::vector<double> metric;
+};
+
+/** Prepare the 2-center metric and exact Cartesian Cauchy-Schwarz shell bounds
+ * for streamed matrix-free pure-Coulomb DF (omega = 0). */
+[[nodiscard]] StreamedCoulombDfData prepare_streamed_coulomb_df(
+    const core::System& orbital_system, const core::System& auxiliary_system,
+    double screening_tolerance = 1.0e-14);
+
+/** Streamed RI-J Pass 1: gamma_pub[P] = sum_{mu,nu} D_pub[mu,nu] * (mu nu | P). */
+[[nodiscard]] std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state,
+                                                            std::span<const double> density_public,
+                                                            double screening_scale = 1.0);
+
+/** Streamed RI-J Pass 2: J_pub[mu,nu] = sum_P (mu nu | P) * coeffs_public[P]. */
+[[nodiscard]] std::vector<double> streamed_df_coulomb_potential(
+    const StreamedCoulombDfData& state, std::span<const double> coeffs_public,
+    double screening_scale = 1.0);
+
+/**
  * Evaluate normalized two- and three-center F12 geminal density-fitting integrals
  * (and optional nuclear derivatives) using the six-Gaussian Slater geminal fit (#3198).
  *

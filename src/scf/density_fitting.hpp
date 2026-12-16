@@ -44,11 +44,31 @@ struct DensityFittingThreeCenter {
   std::vector<double> auxiliary_major_values;
 };
 
+/** Compact O(N_aux^2 + N_shells^2) state for streamed matrix-free pure RI-J. */
+struct StreamedCoulombDfScfState {
+  integrals::StreamedCoulombDfData integrals;
+  DensityFittingMetricFactor metric_factor;
+  // Pseudoinverse M^+ = R * R^T (naux x naux) where R = M^(-1/2).
+  std::vector<double> metric_pseudoinverse;
+  // Incremental Coulomb anchor J[D] = J[D_ref] + J[D - D_ref]:
+  // Once SCF enters the convergence tail (||D - D_ref||_max <= 1e-3),
+  // contracting the small delta density D - D_ref scales FP64 cancellation
+  // noise (amplified by cond(M) on diffuse auxiliary bases) by ||D - D_ref||
+  // (< 1e-15 Ha) so tight energy_tolerance=1e-12 solves converge identically to
+  // dense DF without non-variational Hartree energy jitter.
+  // Safe as an internal evaluation cache because PreparedFockPlan is non-reentrant.
+  mutable std::vector<double> anchor_density;
+  mutable std::vector<double> anchor_coulomb;
+};
+
 /** Immutable integral state shared by all iterations of a DF SCF solve. */
 struct DensityFittingScfData {
   integrals::IntegralData one_electron;
   integrals::DensityFittingIntegralData raw;
   DensityFittingThreeCenter three_center;
+  // Populated instead of raw.three_center / three_center.values when pure-Coulomb
+  // CPU/WASM DF exceeds the resident three-center memory threshold.
+  std::optional<StreamedCoulombDfScfState> streamed_coulomb;
   // The metric cutoff selects the retained Hamiltonian as well as its response.
   // Cached plans must be rebuilt when callers change this numerical control.
   double metric_relative_threshold{};
@@ -195,6 +215,20 @@ struct DensityFittingUhfGradient {
     const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
     double relative_threshold = 1.0e-10, JkCoefficients coefficients = {1.0, -1.0},
     double omega = 0.0, const DensityFittingThreeCenter* precomputed = nullptr);
+
+/** Prepare streamed matrix-free pure-Coulomb DF (O(N_aux^2 + N_shells^2) RAM). */
+[[nodiscard]] StreamedCoulombDfScfState prepare_streamed_coulomb_df_scf(
+    const core::System& orbital_system, const core::System& auxiliary_system,
+    double relative_threshold = 1.0e-10, double screening_tolerance = 1.0e-14);
+
+/** Evaluate streamed matrix-free RI-J potential J[D_tot] in O(N_bf^2 + N_aux^2) RAM. */
+[[nodiscard]] std::vector<double> build_streamed_density_fitting_coulomb(
+    const StreamedCoulombDfScfState& state, const std::vector<double>& total_density);
+
+/** Evaluate streamed matrix-free pure-Coulomb DF nuclear gradient in O(N_bf^2 + N_aux^2) RAM. */
+[[nodiscard]] std::vector<double> build_streamed_pure_coulomb_df_weighted_derivative(
+    const StreamedCoulombDfScfState& state, const std::vector<double>& total_density,
+    double relative_threshold, double coulomb_coefficient);
 
 /**
  * Construct the thresholded Moore--Penrose inverse of a Coulomb metric.
