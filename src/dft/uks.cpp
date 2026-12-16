@@ -380,7 +380,6 @@ ScfResult run_uks_impl(
     double beta_electrons{};
     bool stabilized{};
     bool canonical_density_converged = true;
-    bool used_fp32_xc{};
     double frontier_gap{};
   };
 
@@ -443,7 +442,9 @@ ScfResult run_uks_impl(
               fp32_xc_proposal_active = false;
             }
           }
-          bool canonical_density_converged = true;
+          // Fail-closed: an FP32-proposal XC iteration is never eligible to
+          // declare canonical convergence (exact FP64 polish must follow).
+          bool canonical_density_converged = !use_fp32_now;
           if (!use_fp32_now && ordinary_primary &&
               (evaluate_xc.program || options.certify_ks_export) &&
               std::max(change_a, change_b) < options.density_tolerance &&
@@ -500,7 +501,6 @@ ScfResult run_uks_impl(
                                    dot(state.beta, ints.overlap),
                                    shifted || root_following.active(),
                                    canonical_density_converged,
-                                   use_fp32_now,
                                    frontier_gap};
         },
         [&](UksState& state, UksLoopEvaluation evaluation,
@@ -575,7 +575,7 @@ ScfResult run_uks_impl(
             const UksLoopEvaluation& evaluation) {
           // Keep DIIS active until the CURRENT physical state also meets the
           // maximum-entry gate required by the bounded final closure.
-          return !evaluation.used_fp32_xc && evaluation.canonical_density_converged &&
+          return evaluation.canonical_density_converged &&
                  (strategy.backend != FockBackend::Cpu ||
                   std::max(residual_max_abs(evaluation.alpha_residual),
                            residual_max_abs(evaluation.beta_residual)) <=
