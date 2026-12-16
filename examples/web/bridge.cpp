@@ -13,7 +13,11 @@
 #include <string>
 #include <vector>
 
+#include "api/handles.hpp"
 #include "dft/ao_grid.hpp"
+#include "dft/grid.hpp"
+#include "dft/xc.hpp"
+#include "dft/xc_point.hpp"
 #include "electronic_properties.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "generativeqc/geometry_optimizer.hpp"
@@ -33,6 +37,15 @@ constexpr double bohr_per_angstrom = 1.8897261259077822;
 std::string last_error;
 std::string last_diagnostics;
 std::string last_orbital_basis;
+std::string last_xc_basis;
+
+struct WebXcSession {
+  std::optional<generativeqc::dft::AoBasis> basis;
+  std::optional<generativeqc::dft::MolecularGrid> grid;
+  bool cartesian = false;
+  std::size_t nocc = 0;
+};
+std::optional<WebXcSession> last_xc_session;
 
 struct SolverOverrides {
   unsigned max_scf_iterations = 0;
@@ -1476,6 +1489,303 @@ extern "C" const char* gqc_web_orbital_basis_json() {
     last_orbital_basis = "null";
   }
   return last_orbital_basis.c_str();
+}
+
+/** Prepare a normalized through-f AO basis and Treutler/Lebedev molecular grid
+ * for Resident-VRAM WebGPU DFT/XC evaluation and CPU FP64 parity benchmarking. */
+extern "C" int gqc_web_xc_prepare(const int* numbers, const double* xyz, unsigned count, int charge,
+                                  unsigned multiplicity, const char* method, const char* basis_name,
+                                  unsigned grid_level, const double* basis_data,
+                                  unsigned basis_len) {
+  return guarded(
+      [&] {
+        last_xc_session.reset();
+        last_xc_basis = "null";
+        if (!numbers || !xyz || !count || !method || !basis_name || grid_level > 9)
+          throw std::invalid_argument("Invalid WebGPU XC preparation arguments.");
+        std::vector<generativeqc_atom> local_atoms;
+        local_atoms.reserve(count);
+        long long total_electrons = -static_cast<long long>(charge);
+        for (unsigned i = 0; i < count; ++i) {
+          if (numbers[i] < 1 || numbers[i] > 118) throw std::invalid_argument("Invalid atom.");
+          total_electrons += numbers[i];
+          local_atoms.push_back({numbers[i], xyz[3 * i] * bohr_per_angstrom,
+                                 xyz[3 * i + 1] * bohr_per_angstrom,
+                                 xyz[3 * i + 2] * bohr_per_angstrom});
+        }
+        if (total_electrons < 1) throw std::invalid_argument("Invalid electron count.");
+
+        generativeqc::Context local_context({sizeof(generativeqc_context_descriptor),
+                                             GENERATIVEQC_ABI_VERSION, 0,
+                                             GENERATIVEQC_BACKEND_CPU_REFERENCE});
+        const std::string method_str(method);
+        const std::string basis_str(basis_name);
+        const auto* named = web_ks_method(method_str);
+        auto system = [&] {
+          if (basis_data && basis_len > 0) {
+            ExternalBasis ext({basis_data, basis_len});
+            return generativeqc::System(local_context, local_atoms, ext.descriptor(), charge,
+                                        multiplicity, ext.representation);
+          }
+          if (named && named->bound_basis &&
+              (basis_str.empty() || basis_str == named->basis_name)) {
+            const generativeqc_named_ks_descriptor selection{
+                sizeof(selection), GENERATIVEQC_ABI_VERSION, named->name.data(), nullptr,
+                256ull << 20};
+            return generativeqc::System(local_context, local_atoms, selection, charge,
+                                        multiplicity);
+          }
+          return generativeqc::System(local_context, local_atoms, basis_str, charge, multiplicity);
+        }();
+
+        const auto& sys_data = system.get()->data;
+        if (!std::ranges::all_of(sys_data.shells,
+                                 [](const auto& sh) { return sh.angular_momentum <= 3; }))
+          throw std::invalid_argument("WebGPU XC supports orbital shells through f (l <= 3).");
+
+        auto grid_spec = generativeqc::dft::default_grid_spec();
+        grid_spec.radial_points = grid_level;
+
+        WebXcSession session;
+        session.cartesian = sys_data.basis_representation == GENERATIVEQC_BASIS_CARTESIAN;
+        session.nocc = static_cast<std::size_t>((total_electrons + multiplicity - 1) / 2);
+        session.basis.emplace(sys_data);
+        session.grid.emplace(sys_data, grid_spec);
+        last_xc_session.emplace(std::move(session));
+      },
+      false);
+}
+
+/** Export the prepared XC session's normalized AO basis and grid metadata as JSON. */
+extern "C" const char* gqc_web_xc_basis_json() {
+  try {
+    if (!last_xc_session || !last_xc_session->basis || !last_xc_session->grid) {
+      last_xc_basis = "null";
+      return last_xc_basis.c_str();
+    }
+    const auto& basis = *last_xc_session->basis;
+    const auto& grid = *last_xc_session->grid;
+    const std::size_t nao = basis.nao;
+    const double* centers = basis.packed.data();
+    const double* primitives = centers + 3 * basis.natom;
+    const double* aos = primitives + 2 * basis.nprimitive;
+
+    std::ostringstream out;
+    out << std::setprecision(17);
+    out << "{\"natom\":" << basis.natom << ",\"nprimitive\":" << basis.nprimitive
+        << ",\"nao\":" << nao << ",\"nocc\":" << last_xc_session->nocc
+        << ",\"npts\":" << grid.point_count()
+        << ",\"cartesian\":" << (last_xc_session->cartesian ? "true" : "false") << ",\"centers\":[";
+    for (std::size_t i = 0; i < 3 * basis.natom; ++i) {
+      if (i) out << ',';
+      number(out, centers[i]);
+    }
+    out << "],\"primitives\":[";
+    for (std::size_t i = 0; i < 2 * basis.nprimitive; ++i) {
+      if (i) out << ',';
+      number(out, primitives[i]);
+    }
+    out << "],\"shells\":[";
+    bool first_shell = true;
+    for (std::size_t ao = 0; ao < nao;) {
+      const double* first = aos + 16 * ao;
+      const auto atom = static_cast<std::size_t>(first[0]);
+      const auto prim_begin = static_cast<std::size_t>(first[1]);
+      const auto prim_count = static_cast<std::size_t>(first[2]);
+      const auto angular = static_cast<unsigned>(first[4] + first[5] + first[6]);
+      std::size_t count = 1;
+      while (ao + count < nao) {
+        const double* rec = aos + 16 * (ao + count);
+        if (rec[0] != first[0] || rec[1] != first[1] || rec[2] != first[2]) break;
+        ++count;
+      }
+      if (!first_shell) out << ',';
+      first_shell = false;
+      out << "{\"atom\":" << atom << ",\"angularMomentum\":" << angular
+          << ",\"primitiveBegin\":" << prim_begin << ",\"primitiveCount\":" << prim_count
+          << ",\"aoBegin\":" << ao << ",\"aoCount\":" << count << '}';
+      ao += count;
+    }
+    out << "],\"aos\":[";
+    for (std::size_t ao = 0; ao < nao; ++ao) {
+      if (ao) out << ',';
+      const double* rec = aos + 16 * ao;
+      const auto term_count = static_cast<unsigned>(rec[3]);
+      out << "{\"atom\":" << static_cast<std::size_t>(rec[0])
+          << ",\"primitiveBegin\":" << static_cast<std::size_t>(rec[1])
+          << ",\"primitiveCount\":" << static_cast<std::size_t>(rec[2]) << ",\"terms\":[";
+      for (unsigned t = 0; t < term_count && t < 3; ++t) {
+        if (t) out << ',';
+        out << '[' << static_cast<unsigned>(rec[4 + 4 * t]) << ','
+            << static_cast<unsigned>(rec[5 + 4 * t]) << ',' << static_cast<unsigned>(rec[6 + 4 * t])
+            << ',';
+        number(out, rec[7 + 4 * t]);
+        out << ']';
+      }
+      out << "]}";
+    }
+    out << "]}";
+    last_xc_basis = out.str();
+  } catch (...) {
+    last_xc_basis = "null";
+  }
+  return last_xc_basis.c_str();
+}
+
+extern "C" const double* gqc_web_xc_grid_points_ptr() {
+  if (!last_xc_session || !last_xc_session->grid) return nullptr;
+  return last_xc_session->grid->points().data();
+}
+
+extern "C" const double* gqc_web_xc_grid_weights_ptr() {
+  if (!last_xc_session || !last_xc_session->grid) return nullptr;
+  return last_xc_session->grid->weights().data();
+}
+
+/** Exact FP64 AoBasis::evaluate over a slice of prepared grid points for GPU parity checks. */
+extern "C" int gqc_web_xc_eval_ao_reference(unsigned point_begin, unsigned point_count,
+                                            unsigned order, double* output) {
+  return guarded(
+      [&] {
+        if (!last_xc_session || !last_xc_session->basis || !last_xc_session->grid || !output)
+          throw std::invalid_argument("No prepared XC session.");
+        const auto& basis = *last_xc_session->basis;
+        const auto& grid = *last_xc_session->grid;
+        if (order > 1 || point_begin > grid.point_count() ||
+            point_count > grid.point_count() - point_begin)
+          throw std::invalid_argument("Invalid AO reference point slice.");
+        const std::size_t jets = order == 0 ? 1U : 4U;
+        basis.evaluate(grid.points().data() + 3 * static_cast<std::size_t>(point_begin),
+                       point_count, order, 0, basis.nao, output,
+                       jets * static_cast<std::size_t>(point_count) * basis.nao);
+      },
+      false);
+}
+
+/** Evaluate exact FP64 GenerativeQC point-wise XC functionals in parallel across WASM-MT
+ * threads on GPU-produced features [rho, gx, gy, gz, tau] (f32), emitting weighted
+ * potential coefficients [w*v_rho, w*v_gx, w*v_gy, w*v_gz, w*v_kin] (f32) and FP64
+ * [E_xc, electrons]. Functional IDs: 0=LDA, 1=PBE, 2=B3LYP, 3=r2SCAN, 4=wB97M-V. */
+extern "C" int gqc_web_xc_eval_points(unsigned functional_id, unsigned npts,
+                                      const float* features_f32, const float* weights_f32,
+                                      float* out_xc_weights_f32, double* out_summary_f64) {
+  return guarded(
+      [&] {
+        if (!features_f32 || !weights_f32 || !out_xc_weights_f32 || !out_summary_f64 ||
+            functional_id > 4)
+          throw std::invalid_argument("Invalid XC point evaluation arguments.");
+        constexpr std::size_t chunk = 512;
+        const std::size_t nchunks = (static_cast<std::size_t>(npts) + chunk - 1) / chunk;
+        const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(nchunks);
+        std::vector<double> thread_energy(nthreads, 0.0);
+        std::vector<double> thread_electrons(nthreads, 0.0);
+
+        generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid,
+                                                                       unsigned total_workers) {
+          double local_e = 0.0;
+          double local_n = 0.0;
+          for (std::size_t c = tid; c < nchunks; c += total_workers) {
+            const std::size_t begin = c * chunk;
+            const std::size_t end = std::min<std::size_t>(begin + chunk, npts);
+            for (std::size_t g = begin; g < end; ++g) {
+              const double w = static_cast<double>(weights_f32[g]);
+              const double rho_tot = std::max(0.0, static_cast<double>(features_f32[5 * g + 0]));
+              const double gx = static_cast<double>(features_f32[5 * g + 1]);
+              const double gy = static_cast<double>(features_f32[5 * g + 2]);
+              const double gz = static_cast<double>(features_f32[5 * g + 3]);
+              const double tau_tot = std::max(0.0, static_cast<double>(features_f32[5 * g + 4]));
+              local_n += w * rho_tot;
+
+              double energy = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vk = 0.0;
+              if (rho_tot > 0.0) {
+                const double rho[2]{0.5 * rho_tot, 0.5 * rho_tot};
+                const double grad[2][3]{
+                    {0.5 * gx, 0.5 * gy, 0.5 * gz},
+                    {0.5 * gx, 0.5 * gy, 0.5 * gz},
+                };
+                const double tau[2]{0.5 * tau_tot, 0.5 * tau_tot};
+                if (functional_id == 0 || functional_id == 1) {
+                  const auto v = generativeqc::dft::point::evaluate_with_channels<4, true>(
+                      functional_id == 1, rho, grad, 1.0, 1.0);
+                  if (v.valid) {
+                    energy = v.energy;
+                    vr = 0.5 * (v.rho[0] + v.rho[1]);
+                    vgx = 0.5 * (v.gradient[0][0] + v.gradient[1][0]);
+                    vgy = 0.5 * (v.gradient[0][1] + v.gradient[1][1]);
+                    vgz = 0.5 * (v.gradient[0][2] + v.gradient[1][2]);
+                  }
+                } else if (functional_id == 2) {
+                  const auto v = generativeqc::dft::evaluate_b3lyp_point(rho, grad);
+                  energy = v.energy;
+                  vr = 0.5 * (v.rho[0] + v.rho[1]);
+                  vgx = 0.5 * (v.gradient[0][0] + v.gradient[1][0]);
+                  vgy = 0.5 * (v.gradient[0][1] + v.gradient[1][1]);
+                  vgz = 0.5 * (v.gradient[0][2] + v.gradient[1][2]);
+                } else if (functional_id == 3) {
+                  const auto v = generativeqc::dft::evaluate_r2scan_point(rho, grad, tau);
+                  energy = v.energy;
+                  vr = 0.5 * (v.rho[0] + v.rho[1]);
+                  vgx = 0.5 * (v.gradient[0][0] + v.gradient[1][0]);
+                  vgy = 0.5 * (v.gradient[0][1] + v.gradient[1][1]);
+                  vgz = 0.5 * (v.gradient[0][2] + v.gradient[1][2]);
+                  vk = 0.5 * (v.kinetic[0] + v.kinetic[1]);
+                } else {
+                  const auto v = generativeqc::dft::evaluate_wb97mv_point(rho, grad, tau);
+                  energy = v.energy;
+                  vr = 0.5 * (v.rho[0] + v.rho[1]);
+                  vgx = 0.5 * (v.gradient[0][0] + v.gradient[1][0]);
+                  vgy = 0.5 * (v.gradient[0][1] + v.gradient[1][1]);
+                  vgz = 0.5 * (v.gradient[0][2] + v.gradient[1][2]);
+                  vk = 0.5 * (v.kinetic[0] + v.kinetic[1]);
+                }
+              }
+              local_e += w * energy;
+              out_xc_weights_f32[5 * g + 0] = static_cast<float>(w * vr);
+              out_xc_weights_f32[5 * g + 1] = static_cast<float>(w * vgx);
+              out_xc_weights_f32[5 * g + 2] = static_cast<float>(w * vgy);
+              out_xc_weights_f32[5 * g + 3] = static_cast<float>(w * vgz);
+              out_xc_weights_f32[5 * g + 4] = static_cast<float>(w * vk);
+            }
+          }
+          thread_energy[tid] = local_e;
+          thread_electrons[tid] = local_n;
+        });
+
+        out_summary_f64[0] = std::accumulate(thread_energy.begin(), thread_energy.end(), 0.0);
+        out_summary_f64[1] = std::accumulate(thread_electrons.begin(), thread_electrons.end(), 0.0);
+      },
+      false);
+}
+
+/** Run the native 12-thread WASM-MT CPU FP64 XC integrator on the prepared session
+ * for apples-to-apples timing and numerical parity verification against WebGPU XC. */
+extern "C" int gqc_web_xc_eval_cpu_reference(unsigned functional_id, const double* density_f64,
+                                             double* out_potential_f64, double* out_summary_f64) {
+  return guarded(
+      [&] {
+        if (!last_xc_session || !last_xc_session->basis || !last_xc_session->grid || !density_f64 ||
+            !out_potential_f64 || !out_summary_f64 || functional_id > 4)
+          throw std::invalid_argument("Invalid CPU XC reference arguments.");
+        const auto& basis = *last_xc_session->basis;
+        const auto& grid = *last_xc_session->grid;
+        const std::size_t n2 = basis.nao * basis.nao;
+        std::vector<double> density(density_f64, density_f64 + n2);
+        generativeqc::dft::XcIntegral xc;
+        if (functional_id == 0)
+          xc = generativeqc::dft::integrate_lda_xc_pw_rks(basis, grid, density);
+        else if (functional_id == 1)
+          xc = generativeqc::dft::integrate_pbe_rks_with_tail(basis, grid, density);
+        else if (functional_id == 2)
+          xc = generativeqc::dft::integrate_b3lyp_rks(basis, grid, density);
+        else if (functional_id == 3)
+          xc = generativeqc::dft::integrate_r2scan_rks(basis, grid, density);
+        else
+          xc = generativeqc::dft::integrate_wb97mv_rks(basis, grid, density);
+        std::copy(xc.potential.begin(), xc.potential.end(), out_potential_f64);
+        out_summary_f64[0] = xc.energy;
+        out_summary_f64[1] = xc.electrons;
+      },
+      false);
 }
 
 /** The returned pointer stays valid until the next call into this Worker instance. */
