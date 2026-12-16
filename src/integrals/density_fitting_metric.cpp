@@ -16,10 +16,13 @@ std::size_t index(std::size_t row, std::size_t column, std::size_t n) { return r
 using EigenResult = tensor::CpuSymmetricEigenResult;
 
 EigenResult symmetric_eigen(std::vector<double> matrix, std::size_t n) {
-  // Current endpoint evidence keeps the metric eigensolve on the deterministic
-  // scalar schedule; dense response products below may still use the external provider.
-  const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::scalar,
-                                   tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+  // Keep small metrics (n <= 128) on the deterministic scalar Jacobi schedule
+  // and exact planned workspace contract while letting large auxiliary metrics
+  // (n > 128, e.g. Benzene/30+ atom DF solves) use the platform dense eigensolver
+  // (OpenBLAS dsyevd on native, Eigen SIMD128 on WASM).
+  const auto provider =
+      n > 128 ? tensor::CpuLinalgProvider::automatic : tensor::CpuLinalgProvider::scalar;
+  const tensor::CpuLinalgPlan plan{provider, tensor::CpuLinalgThreadOwnership::task_parallel, 1};
   return tensor::cpu_symmetric_eigen(std::move(matrix), n, plan);
 }
 
@@ -73,12 +76,27 @@ std::vector<double> density_fitting_metric_response(
   const double cutoff = relative_threshold * largest;
   const double resolution = 128 * std::numeric_limits<double>::epsilon() * largest;
   std::vector<std::uint8_t> retained(n);
+  // For large auxiliary metrics (n > 128), compute diag(Q^T * F * Q) via one
+  // GEMM (F * Q) + O(n^2) column dot products instead of an O(n^3) scalar triple
+  // loop; small metrics (n <= 128) keep zero extra workspace and exact GEMM counts.
+  std::vector<double> fq;
+  if (n > 128) {
+    fq.assign(elements, 0.0);
+    const tensor::CpuLinalgPlan gemm_plan{tensor::CpuLinalgProvider::automatic,
+                                          tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+    tensor::cpu_gemm('N', 'N', n, n, n, function_value_matrix.data(), q.data(), fq.data(), 1.0, 0.0,
+                     gemm_plan);
+  }
   for (std::size_t i = 0; i < n; ++i) {
     double projected_value = 0.0;
-    for (std::size_t row = 0; row < n; ++row)
-      for (std::size_t column = 0; column < n; ++column)
-        projected_value +=
-            q[row * n + i] * function_value_matrix[row * n + column] * q[column * n + i];
+    if (n > 128) {
+      for (std::size_t row = 0; row < n; ++row) projected_value += q[row * n + i] * fq[row * n + i];
+    } else {
+      for (std::size_t row = 0; row < n; ++row)
+        for (std::size_t column = 0; column < n; ++column)
+          projected_value +=
+              q[row * n + i] * function_value_matrix[row * n + column] * q[column * n + i];
+    }
     if (function == tensor::SymmetricMatrixFunction::pseudoinverse) {
       retained[i] = eigen.values[i] * projected_value > 0.5;
     } else {
@@ -133,23 +151,55 @@ DensityFittingMetricFactor factor_density_fitting_metric(const std::vector<doubl
   const double resolution = 128 * std::numeric_limits<double>::epsilon() * largest;
   result.inverse_square_root.assign(metric_elements, 0.0);
   double smallest_retained = largest;
+  std::vector<std::size_t> retained_indices;
+  retained_indices.reserve(dimension);
   for (std::size_t item = 0; item < dimension; ++item) {
     const double value = eigen.values[item];
     if (std::abs(value - result.absolute_threshold) <= resolution) result.response_valid = false;
     if (value <= result.absolute_threshold) continue;
     ++result.effective_rank;
     smallest_retained = std::min(smallest_retained, value);
-    const double scale = 1.0 / std::sqrt(value);
-    for (std::size_t row = 0; row < dimension; ++row) {
-      for (std::size_t column = 0; column < dimension; ++column) {
-        result.inverse_square_root[index(row, column, dimension)] +=
-            eigen.vectors[index(row, item, dimension)] * scale *
-            eigen.vectors[index(column, item, dimension)];
-      }
-    }
+    retained_indices.push_back(item);
   }
   if (result.effective_rank == 0) {
     throw std::runtime_error("Coulomb metric threshold removed every auxiliary direction");
+  }
+  if (dimension > 128) {
+    // Form R = V_scaled * V_scaled^T where V_scaled[:, k] = lambda_k^(-1/4) * V[:, k]
+    // via a single dense GEMM (OpenBLAS on native, Eigen SIMD128 on WASM).
+    const std::size_t rank = result.effective_rank;
+    std::vector<double> scaled(dimension * rank, 0.0);
+    for (std::size_t k = 0; k < rank; ++k) {
+      const std::size_t item = retained_indices[k];
+      const double scale = 1.0 / std::sqrt(std::sqrt(eigen.values[item]));
+      for (std::size_t row = 0; row < dimension; ++row) {
+        scaled[row * rank + k] = eigen.vectors[index(row, item, dimension)] * scale;
+      }
+    }
+    const tensor::CpuLinalgPlan gemm_plan{tensor::CpuLinalgProvider::automatic,
+                                          tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+    tensor::cpu_gemm('N', 'T', dimension, dimension, rank, scaled.data(), scaled.data(),
+                     result.inverse_square_root.data(), 1.0, 0.0, gemm_plan);
+    // Enforce exact symmetry after BLAS rounding.
+    for (std::size_t row = 0; row < dimension; ++row) {
+      for (std::size_t col = row + 1; col < dimension; ++col) {
+        const double avg = 0.5 * (result.inverse_square_root[index(row, col, dimension)] +
+                                  result.inverse_square_root[index(col, row, dimension)]);
+        result.inverse_square_root[index(row, col, dimension)] = avg;
+        result.inverse_square_root[index(col, row, dimension)] = avg;
+      }
+    }
+  } else {
+    for (const std::size_t item : retained_indices) {
+      const double scale = 1.0 / std::sqrt(eigen.values[item]);
+      for (std::size_t row = 0; row < dimension; ++row) {
+        for (std::size_t column = 0; column < dimension; ++column) {
+          result.inverse_square_root[index(row, column, dimension)] +=
+              eigen.vectors[index(row, item, dimension)] * scale *
+              eigen.vectors[index(column, item, dimension)];
+        }
+      }
+    }
   }
   result.condition_number = largest / smallest_retained;
   return result;

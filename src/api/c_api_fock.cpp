@@ -358,6 +358,7 @@ extern "C" generativeqc_status generativeqc_fock_plan_diagnostic(
   } else if (const auto* fitted = plan->source->cpu_fitted_data()) {
     out.auxiliary_rank = fitted->three_center.effective_rank;
     out.auxiliary_tile = fitted->raw.naux;
+    out.df_streamed = fitted->streamed_coulomb.has_value() ? 1u : 0u;
   }
   const bool has_exact = (info.strategy.spec.coulomb.present &&
                           info.strategy.spec.coulomb.approximation == FockApproximation::Exact) ||
@@ -374,6 +375,7 @@ extern "C" generativeqc_status generativeqc_fock_plan_diagnostic(
   std::snprintf(out.df_value_mapping, sizeof(out.df_value_mapping), "%s",
                 !out.auxiliary_rank ? "absent"
                 : cuda              ? info.fitted_source.value_mapping
+                : out.df_streamed   ? "streamed-coulomb"
                                     : "dense");
   std::snprintf(out.df_response_mapping, sizeof(out.df_response_mapping), "%s",
                 !out.auxiliary_rank || !info.strategy.spec.derivative_order ? "absent"

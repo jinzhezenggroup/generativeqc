@@ -453,8 +453,14 @@ struct PreparedFockPlan::Impl {
         shell_eri.emplace(system, 1e-12, shell_request->maximum_cache_bytes);
         runtime::df_progress::number("shell_eri_retained_bytes", shell_eri->capacity_bytes());
       }
-      auto ints =
-          integrals::build_integrals(system, derivatives, full_exact && !packed_eri && !shell_eri);
+      // Defer one-electron derivative tensor materialization on CPU DF when only
+      // retained force capability is requested (matching CUDA), avoiding O(N_atom * N_bf^2)
+      // allocations during energy-only solves and letting CPU forces stream 1e derivatives.
+      const bool export_one_electron_derivatives =
+          derivatives && !(has_df && !has_exact && strategy.spec.derivative_order == 0 &&
+                           retained_fitted_derivative_order != 0);
+      auto ints = integrals::build_integrals(system, export_one_electron_derivatives,
+                                             full_exact && !packed_eri && !shell_eri);
       if (range_exact) {
         range_operator = strategy.spec.exchange.op;
         range_omega = strategy.spec.exchange.omega;
@@ -467,22 +473,72 @@ struct PreparedFockPlan::Impl {
         fitted->one_electron = std::move(ints);
         const bool materialize_df_derivatives =
             derivatives && cpu_materialized_df_derivatives_requested();
-        fitted->raw = integrals::build_density_fitting_integrals(
-            system, *auxiliary, materialize_df_derivatives, fitted->range_omega);
-        if (derivatives && !materialize_df_derivatives) {
-          fitted->raw.ncoord = system.atoms.size() * 3U;
-          fitted->df_gradient_orbital = system;
-          fitted->df_gradient_auxiliary = *auxiliary;
+        const bool pure_coulomb_full_range_df =
+            !strategy.spec.exchange.present && strategy.spec.coulomb.present &&
+            strategy.spec.coulomb.approximation == FockApproximation::DensityFitted &&
+            fitted->range_omega == 0.0 && !materialize_df_derivatives;
+        bool use_streamed_coulomb = false;
+        if (pure_coulomb_full_range_df) {
+          const auto resident_3c_exceeds = [](std::size_t nbf, std::size_t naux,
+                                              std::size_t limit_bytes) noexcept {
+            if (nbf == 0 || naux == 0) return false;
+            const std::size_t limit_doubles = limit_bytes / sizeof(double);
+            if (limit_doubles == 0 || nbf > limit_doubles / nbf) return true;
+            const std::size_t pairs = nbf * nbf;
+            return naux > limit_doubles / pairs;
+          };
+#ifdef __EMSCRIPTEN__
+          std::size_t streamed_threshold = 160ULL << 20;
+#else
+          std::size_t streamed_threshold = 512ULL << 20;
+#endif
+          if (budget > 0 && budget < streamed_threshold) streamed_threshold = budget;
+          use_streamed_coulomb = resident_3c_exceeds(
+              molecule::ao_count(system), molecule::ao_count(*auxiliary), streamed_threshold);
+          if (const char* env = std::getenv("GENERATIVEQC_CPU_DF_STREAMED_J")) {
+            if (env[0] == '1' && env[1] == '\0') use_streamed_coulomb = true;
+            if (env[0] == '0' && env[1] == '\0') use_streamed_coulomb = false;
+          }
         }
         fitted->metric_relative_threshold = strategy.metric_relative_threshold;
-        const auto metric = factor_density_fitting_metric(fitted->raw.metric, fitted->raw.naux,
-                                                          strategy.metric_relative_threshold);
-        metric_response_valid = metric.response_valid;
-        fitted->three_center = orthonormalize_density_fitting_three_center(
-            fitted->raw.three_center, fitted->raw.nbf, metric, strategy.spec.exchange.present);
+        if (use_streamed_coulomb) {
+          const double streamed_tol = (strategy.screening_tolerance > 0.0)
+                                          ? std::min(1.0e-14, strategy.screening_tolerance * 1.0e-2)
+                                          : 1.0e-14;
+          fitted->streamed_coulomb = prepare_streamed_coulomb_df_scf(
+              system, *auxiliary, strategy.metric_relative_threshold, streamed_tol);
+          const auto& streamed = *fitted->streamed_coulomb;
+          fitted->raw.nbf = streamed.integrals.nbf;
+          fitted->raw.naux = streamed.integrals.naux;
+          fitted->raw.ncoord = derivatives ? system.atoms.size() * 3U : 0U;
+          fitted->raw.metric = streamed.integrals.metric;
+          fitted->three_center.nbf = streamed.integrals.nbf;
+          fitted->three_center.naux = streamed.integrals.naux;
+          fitted->three_center.effective_rank = streamed.metric_factor.effective_rank;
+          metric_response_valid = streamed.metric_factor.response_valid;
+          if (derivatives) {
+            fitted->df_gradient_orbital = system;
+            fitted->df_gradient_auxiliary = *auxiliary;
+          }
+        } else {
+          fitted->raw = integrals::build_density_fitting_integrals(
+              system, *auxiliary, materialize_df_derivatives, fitted->range_omega);
+          if (derivatives && !materialize_df_derivatives) {
+            fitted->raw.ncoord = system.atoms.size() * 3U;
+            fitted->df_gradient_orbital = system;
+            fitted->df_gradient_auxiliary = *auxiliary;
+          }
+          const auto metric = factor_density_fitting_metric(fitted->raw.metric, fitted->raw.naux,
+                                                            strategy.metric_relative_threshold);
+          metric_response_valid = metric.response_valid;
+          fitted->three_center = orthonormalize_density_fitting_three_center(
+              fitted->raw.three_center, fitted->raw.nbf, metric, strategy.spec.exchange.present);
+        }
       } else
         exact = std::move(ints);
       const auto& data = one_electron();
+      const std::size_t plan_ncoord =
+          (has_df && derivatives) ? system.atoms.size() * 3U : data.ncoord;
       auto provider = [&](const FockTermSpec& term) -> std::optional<CpuFockProviderView> {
         if (!term.present) return {};
         return term.approximation == FockApproximation::Exact
@@ -491,10 +547,10 @@ struct PreparedFockPlan::Impl {
                                          contraction, shell_eri ? &*shell_eri : nullptr)
                    : CpuFockProviderView(*fitted);
       };
-      cpu_view.emplace(strategy, data.nbf, data.ncoord, provider(strategy.spec.coulomb),
+      cpu_view.emplace(strategy, data.nbf, plan_ncoord, provider(strategy.spec.coulomb),
                        provider(strategy.spec.exchange));
       diagnostic.nbf = data.nbf;
-      diagnostic.ncoord = data.ncoord;
+      diagnostic.ncoord = plan_ncoord;
       return;
     }
 
@@ -982,15 +1038,20 @@ void PreparedFockPlan::ensure_one_electron_derivatives() const {
   if (one.ncoord == coordinates && one.hcore_derivative.size() == elements &&
       one.overlap_derivative.size() == elements)
     return;
-  if (impl_->device_id < 0 || !impl_->fitted || !impl_->retained_fitted_derivative_order)
+  if (!impl_->fitted || !impl_->retained_fitted_derivative_order)
     throw std::logic_error("prepared Fock has no deferred one-electron derivative capability");
   runtime::df_progress::Scope export_trace("deferred_one_electron_derivatives");
-  integrals::IntegralData cartesian;
-  std::string detail;
-  checked(build_cuda_one_electron_integrals_bounded_stack(impl_->device_id, impl_->orbital,
-                                                          cartesian, detail, true, true),
-          detail);
-  auto derivatives = integrals::transform_integrals(cartesian, impl_->orbital);
+  integrals::IntegralData derivatives;
+  if (impl_->device_id < 0) {
+    derivatives = integrals::build_integrals(impl_->orbital, true, false);
+  } else {
+    integrals::IntegralData cartesian;
+    std::string detail;
+    checked(build_cuda_one_electron_integrals_bounded_stack(impl_->device_id, impl_->orbital,
+                                                            cartesian, detail, true, true),
+            detail);
+    derivatives = integrals::transform_integrals(cartesian, impl_->orbital);
+  }
   if (derivatives.nbf != one.nbf || derivatives.ncoord != coordinates ||
       derivatives.hcore_derivative.size() != elements ||
       derivatives.overlap_derivative.size() != elements)
@@ -1049,13 +1110,20 @@ std::size_t PreparedFockPlan::cpu_observation_capacity() const noexcept {
                                              impl_->packed_eri ? impl_->packed_eri->capacity_bytes()
                                              : impl_->shell_eri ? impl_->shell_eri->capacity_bytes()
                                                                 : 0);
-  return fitted ? runtime::add_capacity(
-                      orbital,
-                      runtime::vector_capacities(
-                          fitted->raw.metric, fitted->raw.three_center,
-                          fitted->raw.metric_derivative, fitted->raw.three_center_derivative,
-                          fitted->three_center.values, fitted->three_center.auxiliary_major_values))
-                : orbital;
+  if (!fitted) return orbital;
+  auto fitted_bytes = runtime::vector_capacities(
+      fitted->raw.metric, fitted->raw.three_center, fitted->raw.metric_derivative,
+      fitted->raw.three_center_derivative, fitted->three_center.values,
+      fitted->three_center.auxiliary_major_values);
+  if (fitted->streamed_coulomb) {
+    const auto& s = *fitted->streamed_coulomb;
+    fitted_bytes = runtime::add_capacity(
+        fitted_bytes, runtime::vector_capacities(
+                          s.integrals.metric, s.integrals.auxiliary_shell_bounds,
+                          s.integrals.orbital_pair_bounds, s.metric_factor.inverse_square_root,
+                          s.metric_pseudoinverse, s.anchor_density, s.anchor_coulomb));
+  }
+  return runtime::add_capacity(orbital, fitted_bytes);
 }
 const FockPreparationDiagnostic& PreparedFockPlan::diagnostic() const noexcept {
   return impl_->diagnostic;
@@ -1262,6 +1330,9 @@ bool PreparedFockPlan::matches(
     if (strategy.backend == FockBackend::Cuda &&
         (device != impl_->device_id || budget != impl_->requested_budget ||
          variant != impl_->diagnostic.variant))
+      return false;
+    if (strategy.backend == FockBackend::Cpu && impl_->auxiliary &&
+        budget != impl_->requested_budget)
       return false;
   } catch (...) {
     // A malformed selector invalidates replay; fresh preparation reports the

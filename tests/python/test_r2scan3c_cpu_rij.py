@@ -306,3 +306,65 @@ def test_r2scan3c_rij_rejects_out_of_domain_heavy_atoms_and_ecp_auxiliary() -> N
         # or run ECP-bearing auxiliary fits for r2SCAN-3c.
         with pytest.raises((ValueError, RuntimeError, NotImplementedError)):
             ecp_aux_calc.singlepoint(H2O, properties=("energy",))
+
+
+@pytest.mark.parametrize(
+    ("method", "basis", "atoms", "multiplicity", "fd_target"),
+    [
+        ("pbe-rks", "def2-svp", H2O, 1, (0, 1)),
+        ("r2scan-3c-rks", None, H2O, 1, (0, 1)),
+        ("pbe-uks", "def2-svp", OH, 2, (1, 2)),
+        ("r2scan-3c-uks", None, OH, 2, (1, 2)),
+        ("r2scan-3c-rks", None, H2S, 1, (0, 1)),
+        ("r2scan-3c-rks", None, _benzene(), 1, None),
+    ],
+)
+def test_streamed_matrix_free_rij_matches_dense_df_and_fd(
+    method: str,
+    basis: str | None,
+    atoms: list[tuple[str, tuple[float, float, float]]],
+    multiplicity: int,
+    fd_target: tuple[int, int] | None,
+) -> None:
+    """Streamed matrix-free RI-J matches dense DF (<1e-11 Ha E, <1e-10 F) and FD (<1e-6)."""
+    common_kwargs: dict[str, object] = {
+        "method": method,
+        "device": "cpu",
+        "density_fitting": "cpu",
+        "auxiliary_basis": "def2-universal-jfit",
+        "ks_options": KsOptions(grid=MEDIUM_GRID),
+        "energy_tolerance": 1e-12,
+        "density_tolerance": 1e-10,
+    }
+    if basis is not None:
+        common_kwargs["basis"] = basis
+
+    dense = Calculator(
+        **common_kwargs, density_fitting_memory_budget_bytes=0
+    ).singlepoint(atoms, multiplicity=multiplicity, properties=("energy", "forces"))
+    streamed_calc = Calculator(**common_kwargs, density_fitting_memory_budget_bytes=1)
+    streamed = streamed_calc.singlepoint(
+        atoms, multiplicity=multiplicity, properties=("energy", "forces")
+    )
+
+    assert dense.converged and streamed.converged
+    assert dense.forces is not None and streamed.forces is not None
+    assert abs(streamed.energy - dense.energy) < 1e-11
+    np.testing.assert_allclose(streamed.forces, dense.forces, atol=1e-10, rtol=0)
+    np.testing.assert_allclose(streamed.forces.sum(axis=0), 0.0, atol=1e-10, rtol=0)
+
+    if fd_target is not None:
+        atom_idx, axis = fd_target
+        step = 1e-4
+        e_plus = streamed_calc.singlepoint(
+            _shift_atom(atoms, atom_idx, axis, +step),
+            multiplicity=multiplicity,
+            properties=("energy",),
+        ).energy
+        e_minus = streamed_calc.singlepoint(
+            _shift_atom(atoms, atom_idx, axis, -step),
+            multiplicity=multiplicity,
+            properties=("energy",),
+        ).energy
+        fd_force = -(e_plus - e_minus) / (2.0 * step)
+        assert abs(streamed.forces[atom_idx, axis] - fd_force) < 1e-6
