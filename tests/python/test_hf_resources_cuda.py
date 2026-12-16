@@ -6,7 +6,8 @@ import typing
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, ResourceBudget, estimate_hf_resources
+from generativeqc import Calculator, ResourceBudget
+from generativeqc.resources_hf import estimate_hf_resources
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") != "1",

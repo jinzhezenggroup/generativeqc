@@ -798,13 +798,8 @@ def main(benchmark: EndpointSpec = OMOL25, argv: list[str] | None = None) -> Non
         benchmark = replace(benchmark, reference_full_fock=True)
 
     import cupy as cp
-    from generativeqc import (
-        Calculator,
-        KsOptions,
-        PrecisionCalculator,
-        PrecisionPolicy,
-        TargetErrorBudget,
-    )
+    from generativeqc import Calculator, KsOptions, PrecisionCalculator, PrecisionPolicy
+    from generativeqc.force_aware_numerics import TargetErrorBudget
 
     try:
         precision_policy = (

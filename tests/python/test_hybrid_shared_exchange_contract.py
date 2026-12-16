@@ -8,9 +8,11 @@ from itertools import product
 
 import numpy as np
 import pytest
-from generativeqc import assemble_fixed_density_exchange
 from generativeqc.ks import KsOptions, native_ks_options, resolve_ks_options
-from generativeqc.mean_field import compile_fixed_density_method
+from generativeqc.mean_field import (
+    assemble_fixed_density_exchange,
+    compile_fixed_density_method,
+)
 from generativeqc_compiler.dft.grid import GridSpec
 from generativeqc_compiler.method import (
     MethodIR,

@@ -50,6 +50,7 @@ def invocation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
     numerics = types.ModuleType("tools.generativeqc_numerics")
     numerics.scf_effort_geomopt_benchmark = harness
     monkeypatch.setitem(sys.modules, "generativeqc", package)
+    monkeypatch.setitem(sys.modules, "generativeqc.force_aware_scf", package)
     monkeypatch.setitem(sys.modules, "tools.generativeqc_numerics", numerics)
     monkeypatch.setenv("GENERATIVEQC_LIBRARY", str(library))
     calibration = tmp_path / "calibration.json"

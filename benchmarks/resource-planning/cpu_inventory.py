@@ -21,8 +21,10 @@ _BENCHMARKS_DIR = next(
 )
 sys.path.insert(0, str(_BENCHMARKS_DIR))
 from _retention import raw_output_path
-from generativeqc import Atom, Calculator, electron_state, estimate_hf_resources
+from generativeqc import Atom, Calculator
+from generativeqc.elements import electron_state
 from generativeqc.profiles import file_hash
+from generativeqc.resources_hf import estimate_hf_resources
 
 ROOT = Path(__file__).resolve().parents[2]
 H2 = [(1, (0, 0, -0.7)), (1, (0, 0, 0.7))]

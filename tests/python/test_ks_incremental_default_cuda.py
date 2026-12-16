@@ -42,7 +42,8 @@ def test_default_cold_warm_reset_and_explicit_off(
     replays retain their full-density proof.
     """
     import cupy as cp
-    from generativeqc import PrecisionCalculator, PrecisionPolicy, TargetErrorBudget
+    from generativeqc import PrecisionCalculator, PrecisionPolicy
+    from generativeqc.force_aware_numerics import TargetErrorBudget
     from gpu4pyscf.dft import rks
     from pyscf import gto, lib
 

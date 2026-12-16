@@ -32,7 +32,7 @@ except ModuleNotFoundError as error:
 
 def endpoint(case: Any, estimator: dict[str, Any], steps: int) -> dict[str, Any]:
     """Include typed policy construction, preparation, all solves, final audit and closure."""
-    from generativeqc import ForceAwareScfPolicy, ScfForceErrorEstimator
+    from generativeqc.force_aware_scf import ForceAwareScfPolicy, ScfForceErrorEstimator
 
     from tools.generativeqc_numerics import scf_effort_geomopt_benchmark as harness
 
@@ -134,7 +134,8 @@ def _run(
     """Retain completed work and active failure context outside endpoint timing."""
 
     import generativeqc
-    from generativeqc import ScfForceErrorEstimator, force_aware_scf
+    from generativeqc import force_aware_scf
+    from generativeqc.force_aware_scf import ScfForceErrorEstimator
 
     from tools.generativeqc_numerics import scf_effort_geomopt_benchmark as harness
 

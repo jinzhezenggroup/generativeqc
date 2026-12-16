@@ -1,41 +1,27 @@
-"""Thin Python interface to the versioned native GENERATIVEQC ABI."""
+"""Thin Python interface to the versioned native GENERATIVEQC ABI.
+
+Only the core user-facing calculation, basis, batch, precision, CBS, and
+harmonic-vibration interfaces are re-exported at top level. Specialist and
+diagnostic APIs live in their dedicated submodules (for example
+``generativeqc.dispersion``, ``generativeqc.double_hybrid``,
+``generativeqc.wavefunction``, ``generativeqc.solvation``, ``generativeqc.elements``,
+``generativeqc.constants``, ``generativeqc.accuracy``,
+``generativeqc.resources_planning``, ``generativeqc.spin_roots``,
+``generativeqc.orbital_stability``, and ``generativeqc.progressive_controller``).
+"""
 
 from generativeqc_compiler.common.resources import (
     ResourceAllocationError,
     ResourceBudget,
-    ResourceCandidate,
-    ResourceEstimate,
-    ResourceIdentity,
-    ResourcePlan,
-    ResourceRequest,
-    ResourceSession,
 )
 from generativeqc_compiler.dft.grid import GridPolicy, GridProfile, GridSpec
 
 from ._cuda_runtime import install_native_loader as _install_native_loader
 from ._electronic_properties import ElectronicDensity
-from .accuracy import (
-    AccuracyAssessment,
-    ErrorEvidence,
-    EvidenceKind,
-    ObservableTarget,
-    ResolvedModel,
-    TargetAccuracy,
-    compare_observables,
-)
 from .basis import BasisProvenance, BasisSet, BasisShell, ElementBasis, load_basis
 from .basis_capabilities import basis_capability
 from .basis_import import import_bse
-from .batch import (
-    BatchItemResult,
-    BatchResult,
-    DensityFittingMetricDiagnostic,
-    EigensolverDiagnostic,
-    InactiveEigensolverProfileEntry,
-    PppsQueueProfile,
-    PreparedBatch,
-    ShellClassProfileEntry,
-)
+from .batch import BatchItemResult, BatchResult, PreparedBatch
 from .calculator import (
     Atom,
     Calculator,
@@ -47,85 +33,8 @@ from .calculator import (
     method_capabilities,
 )
 from .cbs import CBSBasis, CBSComponent, CBSResult, CCSDTCBSCalculator
-from .constants import codata_2022, constants_provenance
-from .dispersion import (
-    D3CorrectionBatch,
-    D3CorrectionResult,
-    D3RuntimeDiagnostic,
-    D4CorrectionBatch,
-    D4CorrectionResult,
-    D4RuntimeDiagnostic,
-    GCPCorrectionResult,
-    R2SCAN3CCorrectionBatch,
-    R2SCAN3CCorrectionResult,
-    R2SCAN3CRuntimeDiagnostic,
-    evaluate_d3_correction,
-    evaluate_d4_correction,
-    evaluate_r2scan3c_correction,
-    evaluate_r2scan3c_gcp,
-)
-from .double_hybrid import (
-    DoubleHybridResult,
-    available_double_hybrids,
-    evaluate_double_hybrid,
-)
-from .elements import (
-    ElectronState,
-    default_atomic_masses,
-    electron_state,
-    isotope_mass,
-    most_abundant_isotope_mass,
-    standard_atomic_weight,
-)
-from .fock import FockBuildSpec, FockEvaluation, FockPlan, FockScfResult, FockTerm
-from .force_aware_numerics import (
-    AdaptiveNumericsPolicy,
-    AdaptiveNumericsState,
-    ContributionLedger,
-    DiscreteTransition,
-    NumericalContribution,
-    NumericalDecision,
-    NumericalEstimate,
-    NumericalLevel,
-    NumericalTargetModel,
-    ObservableDelta,
-    PairedCalibrationSample,
-    PairedDifferenceEstimator,
-    TargetErrorBudget,
-)
-from .force_aware_scf import (
-    ForceAwareScfPolicy,
-    OptimizationFinalVerification,
-    ScfEffortDecision,
-    ScfEffortLevel,
-    ScfEffortState,
-    ScfEffortTransition,
-    ScfForceCalibrationSample,
-    ScfForceErrorEstimate,
-    ScfForceErrorEstimator,
-)
-from .host_resources import HostResources, HostResourceSnapshot
 from .initial_guess import InitialGuessSpec
 from .ks import FunctionalSpec, KsOptions
-from .ks_diagnostics import (
-    KsDiagnostic,
-    KsEnergyComponents,
-    KsIteration,
-    KsTransportDiagnostic,
-)
-from .mean_field import (
-    FixedDensityExchangeEvaluation,
-    FixedDensityMeanField,
-    MeanFieldEvaluation,
-    assemble_fixed_density_exchange,
-    exchange_operator_key,
-)
-from .orbital_stability import (
-    StabilityChannelResult,
-    StabilityCheckOptions,
-    StabilityReport,
-)
-from .overlap import cross_overlap
 from .precision_policy import (
     PrecisionBudgetError,
     PrecisionCalculator,
@@ -134,88 +43,13 @@ from .precision_policy import (
     PrecisionSolve,
     PrecisionValidation,
 )
-from .progressive import ProgressiveResult, projected_singlepoint
-from .progressive_controller import (
-    AdaptiveHFPlan,
-    AdaptiveHFPolicy,
-    AdaptiveProgressiveHFResult,
-    ArithmeticPolicy,
-    DeterministicHFPlan,
-    FinalVerification,
-    HFConvergence,
-    HFPhysicalResidualAudit,
-    ProgressiveBudget,
-    ProgressiveHFResult,
-    StageExecution,
-    StagePlan,
-    StageRole,
-    TargetProblem,
-    TransferOperation,
-    finalize_hf_verification,
-    make_adaptive_hf_plan,
-    make_deterministic_hf_plan,
-    run_adaptive_progressive_hf,
-    run_progressive_hf,
-)
-from .projection import (
-    OccupiedProjection,
-    ProjectionDiagnostics,
-    ProjectionPolicy,
-    ProjectionRejected,
-    project_density,
-    project_occupied,
-)
 from .r2scan3c import load_r2scan3c_basis
-from .resources_hf import estimate_hf_resources
-from .resources_ks import estimate_ks_resources
-from .resources_planning import plan_resources
-from .solvation import (
-    SolventSpec,
-    available_solvents,
-    cavity_radius_angstrom,
-    cavity_radius_bohr,
-    get_solvent,
-    solvation_provenance,
-)
-from .spin_roots import (
-    SpinRootPolicy,
-    SpinRootReference,
-    SpinRootResult,
-    SpinRootUnqualified,
-)
 from .vibrations import HarmonicAnalysis, analyze_harmonic_modes
-from .wavefunction import (
-    HARTREE_TO_KCAL_MOL,
-    REAL_SPACE_FIELDS,
-    DosAnalysis,
-    EspSurfaceAnalysis,
-    FukuiAnalysis,
-    PopulationAnalysis,
-    RealSpaceFields,
-    analyze_esp_surface,
-    analyze_fukui,
-    analyze_populations,
-    compute_dos,
-    evaluate_esp,
-    evaluate_fukui_fields,
-    evaluate_real_space_fields,
-    write_field_cube,
-    write_molden,
-)
 
 _install_native_loader()
 del _install_native_loader
 
 __all__ = [
-    "HARTREE_TO_KCAL_MOL",
-    "REAL_SPACE_FIELDS",
-    "AccuracyAssessment",
-    "AdaptiveHFPlan",
-    "AdaptiveHFPolicy",
-    "AdaptiveNumericsPolicy",
-    "AdaptiveNumericsState",
-    "AdaptiveProgressiveHFResult",
-    "ArithmeticPolicy",
     "Atom",
     "BasisProvenance",
     "BasisSet",
@@ -227,68 +61,17 @@ __all__ = [
     "CBSResult",
     "CCSDTCBSCalculator",
     "Calculator",
-    "ContributionLedger",
     "CorrelationResult",
-    "D3CorrectionBatch",
-    "D3CorrectionResult",
-    "D3RuntimeDiagnostic",
-    "D4CorrectionBatch",
-    "D4CorrectionResult",
-    "D4RuntimeDiagnostic",
-    "DensityFittingMetricDiagnostic",
-    "DeterministicHFPlan",
-    "DiscreteTransition",
-    "DosAnalysis",
-    "DoubleHybridResult",
-    "EigensolverDiagnostic",
-    "ElectronState",
     "ElectronicDensity",
     "ElementBasis",
-    "ErrorEvidence",
-    "EspSurfaceAnalysis",
-    "EvidenceKind",
-    "FinalVerification",
-    "FixedDensityExchangeEvaluation",
-    "FixedDensityMeanField",
-    "FockBuildSpec",
-    "FockEvaluation",
-    "FockPlan",
-    "FockScfResult",
-    "FockTerm",
-    "ForceAwareScfPolicy",
-    "FukuiAnalysis",
     "FunctionalSpec",
-    "GCPCorrectionResult",
     "GridPolicy",
     "GridProfile",
     "GridSpec",
-    "HFConvergence",
-    "HFPhysicalResidualAudit",
     "HarmonicAnalysis",
-    "HostResourceSnapshot",
-    "HostResources",
-    "InactiveEigensolverProfileEntry",
     "InitialGuessSpec",
-    "KsDiagnostic",
-    "KsEnergyComponents",
-    "KsIteration",
     "KsOptions",
-    "KsTransportDiagnostic",
-    "MeanFieldEvaluation",
     "MethodCapabilities",
-    "NumericalContribution",
-    "NumericalDecision",
-    "NumericalEstimate",
-    "NumericalLevel",
-    "NumericalTargetModel",
-    "ObservableDelta",
-    "ObservableTarget",
-    "OccupiedProjection",
-    "OptimizationFinalVerification",
-    "PairedCalibrationSample",
-    "PairedDifferenceEstimator",
-    "PopulationAnalysis",
-    "PppsQueueProfile",
     "PrecisionBudgetError",
     "PrecisionCalculator",
     "PrecisionError",
@@ -297,98 +80,16 @@ __all__ = [
     "PrecisionValidation",
     "PreparedBatch",
     "Primitive",
-    "ProgressiveBudget",
-    "ProgressiveHFResult",
-    "ProgressiveResult",
-    "ProjectionDiagnostics",
-    "ProjectionPolicy",
-    "ProjectionRejected",
-    "R2SCAN3CCorrectionBatch",
-    "R2SCAN3CCorrectionResult",
-    "R2SCAN3CRuntimeDiagnostic",
-    "RealSpaceFields",
-    "ResolvedModel",
     "ResourceAllocationError",
     "ResourceBudget",
-    "ResourceCandidate",
-    "ResourceEstimate",
-    "ResourceIdentity",
-    "ResourcePlan",
-    "ResourceRequest",
-    "ResourceSession",
     "Result",
-    "ScfEffortDecision",
-    "ScfEffortLevel",
-    "ScfEffortState",
-    "ScfEffortTransition",
-    "ScfForceCalibrationSample",
-    "ScfForceErrorEstimate",
-    "ScfForceErrorEstimator",
     "Shell",
-    "ShellClassProfileEntry",
-    "SolventSpec",
-    "SpinRootPolicy",
-    "SpinRootReference",
-    "SpinRootResult",
-    "SpinRootUnqualified",
-    "StabilityChannelResult",
-    "StabilityCheckOptions",
-    "StabilityReport",
-    "StageExecution",
-    "StagePlan",
-    "StageRole",
-    "TargetAccuracy",
-    "TargetErrorBudget",
-    "TargetProblem",
-    "TransferOperation",
-    "analyze_esp_surface",
-    "analyze_fukui",
     "analyze_harmonic_modes",
-    "analyze_populations",
-    "assemble_fixed_density_exchange",
-    "available_double_hybrids",
-    "available_solvents",
     "basis_capability",
-    "cavity_radius_angstrom",
-    "cavity_radius_bohr",
-    "codata_2022",
-    "compare_observables",
-    "compute_dos",
-    "constants_provenance",
-    "cross_overlap",
-    "default_atomic_masses",
-    "electron_state",
-    "estimate_hf_resources",
-    "estimate_ks_resources",
-    "evaluate_d3_correction",
-    "evaluate_d4_correction",
-    "evaluate_double_hybrid",
-    "evaluate_esp",
-    "evaluate_fukui_fields",
-    "evaluate_r2scan3c_correction",
-    "evaluate_r2scan3c_gcp",
-    "evaluate_real_space_fields",
-    "exchange_operator_key",
-    "finalize_hf_verification",
-    "get_solvent",
     "import_bse",
-    "isotope_mass",
     "load_basis",
     "load_r2scan3c_basis",
-    "make_adaptive_hf_plan",
-    "make_deterministic_hf_plan",
     "method_capabilities",
-    "most_abundant_isotope_mass",
-    "plan_resources",
-    "project_density",
-    "project_occupied",
-    "projected_singlepoint",
-    "run_adaptive_progressive_hf",
-    "run_progressive_hf",
-    "solvation_provenance",
-    "standard_atomic_weight",
-    "write_field_cube",
-    "write_molden",
 ]
 try:
     from importlib.metadata import PackageNotFoundError

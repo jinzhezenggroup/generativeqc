@@ -14,14 +14,13 @@ from generativeqc import (
     GridSpec,
     InitialGuessSpec,
     KsOptions,
-    ObservableTarget,
     PrecisionCalculator,
     PrecisionPolicy,
-    TargetAccuracy,
-    TargetErrorBudget,
     _native,
 )
 from generativeqc import ks as ks_implementation
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 from benchmarks._cases import benchmark_cases
 from benchmarks.pbe0_precision import reference

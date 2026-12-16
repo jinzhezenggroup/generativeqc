@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc import D3CorrectionBatch, evaluate_d3_correction
+from generativeqc.dispersion import D3CorrectionBatch, evaluate_d3_correction
 
 _DATA = json.loads(
     (Path(__file__).resolve().parents[1] / "data" / "d3_bj_reference.json").read_text()

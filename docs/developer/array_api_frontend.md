@@ -16,7 +16,7 @@ cases where NumPy differs. It is an execution dependency, not an independent
 scientific oracle. Upstream qualification is described in the
 [conformance gate](../maintainer/array_api_conformance.md).
 
-The **symbolic compiler is not a conforming namespace**. `VibeArray` deliberately
+The **symbolic compiler is not a conforming namespace**. `SymbolicArray` deliberately
 does not implement `__array_namespace__`, and capture cannot fall through to
 NumPy for unsupported functions, including no-operand creation calls. Generic
 eager conformance must not weaken exact scientific constants, domain identity,
@@ -31,7 +31,7 @@ generativeqc.experimental.array_api
 CPU Array / NumPy       symbolic capture
         |                  |
 array-api-compat            v
-compiler-owned VibeArray / namespace
+compiler-owned SymbolicArray / namespace
         |
         v
 existing TensorIR nodes
@@ -47,7 +47,7 @@ J/K, XC, SCF iteration or eigensolvers into generic array primitives.
 
 ## Preserved scientific semantics
 
-A `VibeArray` wraps an ordinary TensorIR node. Therefore capture preserves:
+A `SymbolicArray` wraps an ordinary TensorIR node. Therefore capture preserves:
 
 - AO / occupied / virtual / auxiliary / batch / spin index-space identity;
 - selected index ranges and ordered gathers;
@@ -151,7 +151,7 @@ or mathematical identity. The restricted conventional and density-fitted MP2
 energy and response expressions use that compiler namespace for slicing and
 contractions. They retain exact ordered sums, canonical outputs and existing
 native method owners; no MP2 solver policy moves into the frontend. Symbolic
-`VibeArray` still does not make a versioned Array API conformance declaration.
+`SymbolicArray` still does not make a versioned Array API conformance declaration.
 
 ## Public experimental example
 
@@ -169,7 +169,7 @@ program = observable.lower(C, occupation, O)
 
 No TensorIR type declarations are needed on this ordinary path. The same
 namespace functions execute eagerly when given NumPy-backed arrays and lower to
-symbolic TensorIR when `compile` supplies `VibeArray` inputs. The concrete
+symbolic TensorIR when `compile` supplies `SymbolicArray` inputs. The concrete
 shape/dtype signature constructs a cached generic TensorIR specialization.
 Creation inside the trace uses context-local capture admission (reset even on a
 failed trace); creation outside a trace stays eager. Uniform symbolic arrays are

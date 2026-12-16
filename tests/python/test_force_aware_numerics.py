@@ -4,8 +4,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc import (
+from generativeqc.accuracy import (
     AccuracyAssessment,
+    ObservableTarget,
+    ResolvedModel,
+    TargetAccuracy,
+)
+from generativeqc.force_aware_numerics import (
     AdaptiveNumericsPolicy,
     ContributionLedger,
     NumericalContribution,
@@ -14,11 +19,8 @@ from generativeqc import (
     ObservableDelta,
     PairedCalibrationSample,
     PairedDifferenceEstimator,
-    ResolvedModel,
-    TargetAccuracy,
     TargetErrorBudget,
 )
-from generativeqc.accuracy import ObservableTarget
 
 
 def delta(energy: float, force: float, *, natom: int = 2) -> ObservableDelta:

@@ -7,16 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Atom,
-    Calculator,
-    GridSpec,
-    HostResources,
-    KsOptions,
-    ResourceBudget,
-)
+from generativeqc import Atom, Calculator, GridSpec, KsOptions, ResourceBudget
 from generativeqc._dft_gradient import StationaryKsState
 from generativeqc._native_cpu_hessian import linked_method
+from generativeqc.host_resources import HostResources
 from generativeqc.response_solver import GMRESOptions
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.grid import MolecularGrid

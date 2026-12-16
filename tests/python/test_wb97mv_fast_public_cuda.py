@@ -11,13 +11,12 @@ from generativeqc import (
     Calculator,
     GridSpec,
     KsOptions,
-    ObservableTarget,
     PrecisionCalculator,
     PrecisionPolicy,
-    TargetAccuracy,
-    TargetErrorBudget,
 )
 from generativeqc import _stationary_cuda as runtime
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 from test_dft_complete_cuda import no_cpu_derivatives
 
 from benchmarks._cases import benchmark_cases

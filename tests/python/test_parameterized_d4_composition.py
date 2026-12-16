@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, GridSpec, KsOptions, Result, evaluate_d4_correction
+from generativeqc import Calculator, GridSpec, KsOptions, Result
+from generativeqc.dispersion import evaluate_d4_correction
 from generativeqc.ks import public_dft_selectors
 from generativeqc_compiler.method import (
     D4Spec,

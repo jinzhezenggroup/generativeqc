@@ -390,7 +390,7 @@ class PythonApiDocumentationTests(unittest.TestCase):
                 ("function", "generativeqc.extensions.xc.named"),
                 ("function", "generativeqc.torch.energy"),
                 ("class", "generativeqc.experimental.array_api.CompiledFunction"),
-                ("class", "generativeqc.experimental.array_api.VibeArray"),
+                ("class", "generativeqc.experimental.array_api.SymbolicArray"),
                 ("function", "generativeqc.experimental.array_api.compile"),
                 ("function", "generativeqc.experimental.array_api.asarray"),
                 ("function", "generativeqc.experimental.array_api.add"),

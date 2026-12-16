@@ -32,8 +32,8 @@ compare numerical choices against a fixed model. Distinct metric thresholds
 remain distinct approximations and cannot be relabeled as identical models.
 
 ```python
-from generativeqc import (
-    Calculator,
+from generativeqc import Calculator
+from generativeqc.accuracy import (
     ObservableTarget,
     TargetAccuracy,
     compare_observables,
@@ -131,7 +131,7 @@ To consume the recorded calibration after producing a matching probe and audit:
 ```python
 import json
 from pathlib import Path
-from generativeqc import AccuracyAssessment
+from generativeqc.accuracy import AccuracyAssessment
 from generativeqc.accuracy_estimator import EmpiricalHFEstimator
 from tools.generativeqc_numerics.audit import error_features
 

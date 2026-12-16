@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.array_api import VibeArray
+    from generativeqc_compiler.array_api import SymbolicArray
 from generativeqc_compiler.array_api.scf import (
     density_program,
     weighted_density_program,
@@ -120,10 +120,10 @@ def test_fixed_native_specialization_rejects_changed_coefficient_layout(
     output = "weighted_density" if weighted else "density"
 
     def equation(
-        coefficients: VibeArray,
-        occupations: VibeArray,
-        orbital_energies: VibeArray | None = None,
-    ) -> dict[str, VibeArray]:
+        coefficients: SymbolicArray,
+        occupations: SymbolicArray,
+        orbital_energies: SymbolicArray | None = None,
+    ) -> dict[str, SymbolicArray]:
         weight = (
             occupations if orbital_energies is None else occupations * orbital_energies
         )

@@ -9,14 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    CBSBasis,
-    CCSDTCBSCalculator,
-    TargetErrorBudget,
-    _native,
-    load_basis,
-)
+from generativeqc import Calculator, CBSBasis, CCSDTCBSCalculator, _native, load_basis
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 REFERENCES = Path(__file__).resolve().parents[1] / "reference_data/cbs"
 BUDGET = TargetErrorBudget(1e-5, 1e-4, 3e-5)

@@ -5,7 +5,8 @@ from time import perf_counter
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, KsOptions, evaluate_d3_correction
+from generativeqc import Calculator, KsOptions
+from generativeqc.dispersion import evaluate_d3_correction
 from generativeqc_compiler.method import DispersionCorrectionPrimitive
 from generativeqc_compiler.method._generated_parameters import d3_parameters
 from generativeqc_compiler.method.dispersion import D3Spec

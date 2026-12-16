@@ -7,8 +7,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc import assemble_fixed_density_exchange
-from generativeqc.mean_field import compile_fixed_density_method
+from generativeqc.mean_field import (
+    assemble_fixed_density_exchange,
+    compile_fixed_density_method,
+)
 from generativeqc.profiles import file_hash
 from generativeqc_compiler.integral.range_separation import (
     CoulombKernel,

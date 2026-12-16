@@ -12,13 +12,12 @@ from generativeqc import (
     Calculator,
     GridSpec,
     KsOptions,
-    ObservableTarget,
     PrecisionCalculator,
     PrecisionPolicy,
-    TargetAccuracy,
-    TargetErrorBudget,
 )
 from generativeqc import _stationary_cuda as runtime
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 from test_df_fast_candidate_cuda import auxiliary_bases as spherical_auxiliary_bases
 
 from benchmarks._cases import benchmark_cases

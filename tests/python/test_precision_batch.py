@@ -762,7 +762,8 @@ def test_prepared_identity_tracks_each_actual_geometry_and_failed_peer(
     fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Frozen provenance must not turn into a stale geometry or result cache."""
-    from generativeqc import Atom, ResolvedModel
+    from generativeqc import Atom
+    from generativeqc.accuracy import ResolvedModel
     from generativeqc.precision_policy import Calculator
     from generativeqc.profiles import canonical_hash
 

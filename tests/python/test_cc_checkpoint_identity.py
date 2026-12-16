@@ -4,7 +4,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from generativeqc import Calculator, ObservableTarget, ResolvedModel, TargetAccuracy
+from generativeqc import Calculator
+from generativeqc.accuracy import ObservableTarget, ResolvedModel, TargetAccuracy
 from generativeqc.checkpoint import CheckpointError
 from generativeqc.projection import ProjectionRejected
 

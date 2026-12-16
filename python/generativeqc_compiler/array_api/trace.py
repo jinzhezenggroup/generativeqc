@@ -10,7 +10,7 @@ from generativeqc_compiler.tensor.ir import input_tensor
 from generativeqc_compiler.tensor.program import Program
 from generativeqc_compiler.tensor.types import TensorSpec
 
-from .array import VibeArray
+from .array import SymbolicArray
 from .capabilities import FRONTEND_VERSION
 
 _CAPTURE_ACTIVE: ContextVar[bool] = ContextVar(
@@ -23,15 +23,15 @@ def active_capture() -> bool:
     return _CAPTURE_ACTIVE.get()
 
 
-def input_array(name: str, spec: TensorSpec) -> VibeArray:
+def input_array(name: str, spec: TensorSpec) -> SymbolicArray:
     """Construct one symbolic input while preserving the complete TensorSpec."""
     if not isinstance(spec, TensorSpec):
         raise TypeError("input_array requires a TensorSpec")
-    return VibeArray(input_tensor(name, spec))
+    return SymbolicArray(input_tensor(name, spec))
 
 
 def _outputs(result: object, *, output_name: str) -> dict[str, typing.Any]:
-    if isinstance(result, VibeArray):
+    if isinstance(result, SymbolicArray):
         if not isinstance(output_name, str) or not output_name.isidentifier():
             raise ValueError("output_name must be an identifier")
         return {output_name: result.node}
@@ -40,13 +40,15 @@ def _outputs(result: object, *, output_name: str) -> dict[str, typing.Any]:
         for name, value in result.items():
             if not isinstance(name, str) or not name.isidentifier():
                 raise ValueError("trace output names must be identifiers")
-            if not isinstance(value, VibeArray):
+            if not isinstance(value, SymbolicArray):
                 raise TypeError("trace output values must be symbolic VibeArrays")
             outputs[name] = value.node
         if not outputs:
             raise ValueError("trace requires at least one output")
         return outputs
-    raise TypeError("traced function must return a VibeArray or mapping of VibeArrays")
+    raise TypeError(
+        "traced function must return a SymbolicArray or mapping of VibeArrays"
+    )
 
 
 def trace(

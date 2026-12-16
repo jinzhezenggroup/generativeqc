@@ -322,5 +322,5 @@ def test_broadcast_shapes_coverage_is_static_in_both_modes() -> None:
     assert {node.op for node in expression.lower(values).nodes} == {"input", "reshape"}
     describe_cpu_compilation(expression.lower(values))
 
-    with pytest.raises(TypeError, match="VibeArray"):
+    with pytest.raises(TypeError, match="SymbolicArray"):
         xp.compile(lambda x: xp.broadcast_shapes(x.shape, (1, 2))).lower(values)

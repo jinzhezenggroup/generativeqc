@@ -9,11 +9,10 @@ from generativeqc import (
     Calculator,
     GridSpec,
     KsOptions,
-    ObservableTarget,
     PrecisionCalculator,
     PrecisionPolicy,
-    TargetAccuracy,
 )
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 from generativeqc.precision_policy import _model_identity
 from generativeqc_compiler.dft.grid import MolecularGrid
 from generativeqc_compiler.method import resolve_method

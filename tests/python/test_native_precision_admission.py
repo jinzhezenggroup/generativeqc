@@ -11,9 +11,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import TargetErrorBudget
 from generativeqc import _precision_native as transport
 from generativeqc import precision_policy as policy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 from tools.generativeqc_validation.native_registry_stub import install_scf_defaults_stub
 

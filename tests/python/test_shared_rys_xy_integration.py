@@ -422,7 +422,7 @@ def test_actual_generated_dispatch_fallback_and_error(
 
 
 def test_cuda_only_exact_prepared_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    from generativeqc import estimate_hf_resources
+    from generativeqc.resources_hf import estimate_hf_resources
     from test_hf_cuda_fleet_resources import H2, layout_library
 
     def identity(backend: str) -> ResourceIdentity:

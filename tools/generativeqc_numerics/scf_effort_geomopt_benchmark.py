@@ -31,14 +31,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc import (
-    Calculator,
+from generativeqc import Calculator
+from generativeqc.force_aware_numerics import ObservableDelta, TargetErrorBudget
+from generativeqc.force_aware_scf import (
     ForceAwareScfPolicy,
-    ObservableDelta,
     ScfEffortLevel,
     ScfForceCalibrationSample,
     ScfForceErrorEstimator,
-    TargetErrorBudget,
 )
 from generativeqc.profiles import canonical_hash
 

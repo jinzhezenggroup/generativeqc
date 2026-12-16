@@ -2,7 +2,7 @@
 
 import typing
 
-from generativeqc_compiler.array_api import VibeArray, input_array
+from generativeqc_compiler.array_api import SymbolicArray, input_array
 from generativeqc_compiler.array_api import namespace as xp
 from generativeqc_compiler.tensor import (
     Index,
@@ -42,7 +42,7 @@ def energy_program(
         )
     )
 
-    def tensor(name: str, indices: tuple[Index, ...]) -> VibeArray:
+    def tensor(name: str, indices: tuple[Index, ...]) -> SymbolicArray:
         return input_array(
             name,
             TensorSpec(
@@ -69,16 +69,16 @@ def energy_program(
 
 
 def _energy_outputs(
-    direct: VibeArray,
-    exchange: VibeArray,
-    spectra: list[VibeArray],
+    direct: SymbolicArray,
+    exchange: SymbolicArray,
+    spectra: list[SymbolicArray],
     axes: tuple[Index, ...],
     *,
     fock_response: bool = False,
 ) -> dict:
     """Capture ordered spatial MP2 without changing the exact signed sums."""
     shape = tuple(axis.extent for axis in axes)
-    denominator = VibeArray(
+    denominator = SymbolicArray(
         add(
             *(
                 xp.broadcast_to(spectrum, shape, indices=axes, axes=(position,)).node
@@ -98,10 +98,10 @@ def _energy_outputs(
         # Fock cotangents preserve rotational stationarity without dividing
         # by occupied/occupied or virtual/virtual gaps, including degeneracy.
         left = (
-            VibeArray(add(direct.node, exchange.node, coefficients=(2, -1)))
+            SymbolicArray(add(direct.node, exchange.node, coefficients=(2, -1)))
             / denominator
         )
-        outputs["bar_foo"] = VibeArray(
+        outputs["bar_foo"] = SymbolicArray(
             add(
                 xp.einsum("ijab,kjab->ik", left, amplitudes).node,
                 xp.einsum("ijab,ikab->jk", left, amplitudes).node,

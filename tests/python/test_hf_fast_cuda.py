@@ -12,9 +12,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, PrecisionCalculator, TargetErrorBudget, _native
+from generativeqc import Calculator, PrecisionCalculator, _native
 from generativeqc._model_resolution import snapshot_basis
 from generativeqc.elements import SYMBOLS
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 from benchmarks._cases import benchmark_cases
 

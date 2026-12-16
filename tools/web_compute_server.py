@@ -30,6 +30,7 @@ from typing import Any
 
 import generativeqc as gqc
 import numpy as np
+from generativeqc.elements import standard_atomic_weight
 
 BOHR_PER_ANGSTROM = 1.8897261259077822
 DEFAULT_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
@@ -693,7 +694,7 @@ class ComputeEngine:
         temperature_k = float(temperature)
 
         masses = np.asarray(
-            [float(gqc.standard_atomic_weight(z)) for z in numbers], dtype=np.float64
+            [float(standard_atomic_weight(z)) for z in numbers], dtype=np.float64
         )
         coords_bohr = coords_ang * BOHR_PER_ANGSTROM
         n_dim = coords_bohr.size

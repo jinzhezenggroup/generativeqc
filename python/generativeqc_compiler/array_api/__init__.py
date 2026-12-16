@@ -6,7 +6,7 @@ subset and lowers every captured value to ordinary TensorIR.
 """
 
 from . import namespace
-from .array import ExactScalar, VibeArray
+from .array import ExactScalar, SymbolicArray
 from .capabilities import FRONTEND_VERSION, SUPPORTED_FUNCTIONS, capabilities
 from .interop import (
     DLPACK_INTEROP_VERSION,
@@ -26,7 +26,7 @@ __all__ = [
     "DLPackImport",
     "DLPackInteropError",
     "ExactScalar",
-    "VibeArray",
+    "SymbolicArray",
     "capabilities",
     "dlpack_device",
     "import_dlpack",

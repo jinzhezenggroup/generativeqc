@@ -15,16 +15,16 @@ import numpy as np
 import pytest
 from generativeqc import (
     Calculator,
-    D4CorrectionBatch,
     GridSpec,
-    HostResources,
     ResourceBudget,
-    ResourcePlan,
     _native,
     dispersion,
     resources_d4,
 )
+from generativeqc.dispersion import D4CorrectionBatch
+from generativeqc.host_resources import HostResources
 from generativeqc.ks import KsOptions, resolve_ks_options
+from generativeqc.resources_planning import ResourcePlan
 from generativeqc_compiler.method import resolve_method
 
 
@@ -831,7 +831,7 @@ def test_resource_budget_constructor_uses_native_d4(
     """Scalar preparation must retain the complete correction budget boundary."""
     from itertools import product
 
-    from generativeqc import ResourcePlan
+    from generativeqc.resources_planning import ResourcePlan
 
     atoms = systems()[0]
     plain = calculator()

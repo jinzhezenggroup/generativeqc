@@ -2,13 +2,8 @@
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    GridSpec,
-    KsOptions,
-    evaluate_r2scan3c_correction,
-    load_r2scan3c_basis,
-)
+from generativeqc import Calculator, GridSpec, KsOptions, load_r2scan3c_basis
+from generativeqc.dispersion import evaluate_r2scan3c_correction
 from generativeqc_compiler.method import resolve_method
 
 

@@ -7,10 +7,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, FockScfResult
+from generativeqc import Calculator
 from generativeqc.fock import (
     FockBuildSpec,
     FockPlan,
+    FockScfResult,
     FockTerm,
     _descriptor,
     _pointer,

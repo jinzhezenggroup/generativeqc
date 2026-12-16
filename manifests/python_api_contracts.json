@@ -2,13 +2,6 @@
   "schema_version": 1,
   "debt": [],
   "exports": {
-    "generativeqc.AccuracyAssessment": "generativeqc/accuracy.py:AccuracyAssessment",
-    "generativeqc.AdaptiveHFPlan": "generativeqc/progressive_controller.py:AdaptiveHFPlan",
-    "generativeqc.AdaptiveHFPolicy": "generativeqc/progressive_controller.py:AdaptiveHFPolicy",
-    "generativeqc.AdaptiveNumericsPolicy": "generativeqc/force_aware_numerics.py:AdaptiveNumericsPolicy",
-    "generativeqc.AdaptiveNumericsState": "generativeqc/force_aware_numerics.py:AdaptiveNumericsState",
-    "generativeqc.AdaptiveProgressiveHFResult": "generativeqc/progressive_controller.py:AdaptiveProgressiveHFResult",
-    "generativeqc.ArithmeticPolicy": "generativeqc/progressive_controller.py:ArithmeticPolicy",
     "generativeqc.Atom": "generativeqc/_api_types.py:Atom",
     "generativeqc.BasisProvenance": "generativeqc/basis.py:BasisProvenance",
     "generativeqc.BasisSet": "generativeqc/basis.py:BasisSet",
@@ -20,69 +13,17 @@
     "generativeqc.CBSResult": "generativeqc/cbs.py:CBSResult",
     "generativeqc.CCSDTCBSCalculator": "generativeqc/cbs.py:CCSDTCBSCalculator",
     "generativeqc.Calculator": "generativeqc/calculator.py:Calculator",
-    "generativeqc.ContributionLedger": "generativeqc/force_aware_numerics.py:ContributionLedger",
     "generativeqc.CorrelationResult": "generativeqc/_api_types.py:CorrelationResult",
-    "generativeqc.D3CorrectionBatch": "generativeqc/dispersion.py:D3CorrectionBatch",
-    "generativeqc.D3CorrectionResult": "generativeqc/dispersion.py:D3CorrectionResult",
-    "generativeqc.D3RuntimeDiagnostic": "generativeqc/dispersion.py:D3RuntimeDiagnostic",
-    "generativeqc.D4CorrectionBatch": "generativeqc/dispersion.py:D4CorrectionBatch",
-    "generativeqc.D4CorrectionResult": "generativeqc/dispersion.py:D4CorrectionResult",
-    "generativeqc.D4RuntimeDiagnostic": "generativeqc/dispersion.py:D4RuntimeDiagnostic",
-    "generativeqc.DensityFittingMetricDiagnostic": "generativeqc/_batch_diagnostics.py:DensityFittingMetricDiagnostic",
-    "generativeqc.DeterministicHFPlan": "generativeqc/progressive_controller.py:DeterministicHFPlan",
-    "generativeqc.DiscreteTransition": "generativeqc/force_aware_numerics.py:DiscreteTransition",
-    "generativeqc.DosAnalysis": "generativeqc/wavefunction.py:DosAnalysis",
-    "generativeqc.DoubleHybridResult": "generativeqc/double_hybrid.py:DoubleHybridResult",
-    "generativeqc.EigensolverDiagnostic": "generativeqc/_batch_diagnostics.py:EigensolverDiagnostic",
-    "generativeqc.ElectronState": "generativeqc/elements.py:ElectronState",
     "generativeqc.ElectronicDensity": "generativeqc/_electronic_properties.py:ElectronicDensity",
     "generativeqc.ElementBasis": "generativeqc/basis.py:ElementBasis",
-    "generativeqc.ErrorEvidence": "generativeqc/accuracy.py:ErrorEvidence",
-    "generativeqc.EspSurfaceAnalysis": "generativeqc/wavefunction.py:EspSurfaceAnalysis",
-    "generativeqc.EvidenceKind": "generativeqc/accuracy.py:EvidenceKind",
-    "generativeqc.FinalVerification": "generativeqc/progressive_controller.py:FinalVerification",
-    "generativeqc.FixedDensityExchangeEvaluation": "generativeqc/mean_field.py:FixedDensityExchangeEvaluation",
-    "generativeqc.FixedDensityMeanField": "generativeqc/mean_field.py:FixedDensityMeanField",
-    "generativeqc.FockBuildSpec": "generativeqc/fock.py:FockBuildSpec",
-    "generativeqc.FockEvaluation": "generativeqc/fock.py:FockEvaluation",
-    "generativeqc.FockPlan": "generativeqc/fock.py:FockPlan",
-    "generativeqc.FockScfResult": "generativeqc/fock.py:FockScfResult",
-    "generativeqc.FockTerm": "generativeqc/fock.py:FockTerm",
-    "generativeqc.ForceAwareScfPolicy": "generativeqc/force_aware_scf.py:ForceAwareScfPolicy",
-    "generativeqc.FukuiAnalysis": "generativeqc/wavefunction.py:FukuiAnalysis",
     "generativeqc.FunctionalSpec": "generativeqc_compiler/xc/spec.py:FunctionalSpec",
-    "generativeqc.GCPCorrectionResult": "generativeqc/dispersion.py:GCPCorrectionResult",
     "generativeqc.GridPolicy": "generativeqc_compiler/dft/grid.py:GridPolicy",
     "generativeqc.GridProfile": "generativeqc_compiler/dft/grid.py:GridProfile",
     "generativeqc.GridSpec": "generativeqc_compiler/dft/grid.py:GridSpec",
-    "generativeqc.HARTREE_TO_KCAL_MOL": "generativeqc/wavefunction.py:HARTREE_TO_KCAL_MOL",
-    "generativeqc.HFConvergence": "generativeqc/progressive_controller.py:HFConvergence",
-    "generativeqc.HFPhysicalResidualAudit": "generativeqc/progressive_controller.py:HFPhysicalResidualAudit",
     "generativeqc.HarmonicAnalysis": "generativeqc/vibrations.py:HarmonicAnalysis",
-    "generativeqc.HostResourceSnapshot": "generativeqc/host_resources.py:HostResourceSnapshot",
-    "generativeqc.HostResources": "generativeqc/host_resources.py:HostResources",
-    "generativeqc.InactiveEigensolverProfileEntry": "generativeqc/_batch_diagnostics.py:InactiveEigensolverProfileEntry",
     "generativeqc.InitialGuessSpec": "generativeqc/initial_guess.py:InitialGuessSpec",
-    "generativeqc.KsDiagnostic": "generativeqc/ks_diagnostics.py:KsDiagnostic",
-    "generativeqc.KsEnergyComponents": "generativeqc/ks_diagnostics.py:KsEnergyComponents",
-    "generativeqc.KsIteration": "generativeqc/ks_diagnostics.py:KsIteration",
     "generativeqc.KsOptions": "generativeqc/ks.py:KsOptions",
-    "generativeqc.KsTransportDiagnostic": "generativeqc/ks_diagnostics.py:KsTransportDiagnostic",
-    "generativeqc.MeanFieldEvaluation": "generativeqc/mean_field.py:MeanFieldEvaluation",
     "generativeqc.MethodCapabilities": "generativeqc/_api_types.py:MethodCapabilities",
-    "generativeqc.NumericalContribution": "generativeqc/force_aware_numerics.py:NumericalContribution",
-    "generativeqc.NumericalDecision": "generativeqc/force_aware_numerics.py:NumericalDecision",
-    "generativeqc.NumericalEstimate": "generativeqc/force_aware_numerics.py:NumericalEstimate",
-    "generativeqc.NumericalLevel": "generativeqc/force_aware_numerics.py:NumericalLevel",
-    "generativeqc.NumericalTargetModel": "generativeqc/force_aware_numerics.py:NumericalTargetModel",
-    "generativeqc.ObservableDelta": "generativeqc/force_aware_numerics.py:ObservableDelta",
-    "generativeqc.ObservableTarget": "generativeqc/accuracy.py:ObservableTarget",
-    "generativeqc.OccupiedProjection": "generativeqc/projection.py:OccupiedProjection",
-    "generativeqc.OptimizationFinalVerification": "generativeqc/force_aware_scf.py:OptimizationFinalVerification",
-    "generativeqc.PairedCalibrationSample": "generativeqc/force_aware_numerics.py:PairedCalibrationSample",
-    "generativeqc.PairedDifferenceEstimator": "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator",
-    "generativeqc.PopulationAnalysis": "generativeqc/wavefunction.py:PopulationAnalysis",
-    "generativeqc.PppsQueueProfile": "generativeqc/_batch_diagnostics.py:PppsQueueProfile",
     "generativeqc.PrecisionBudgetError": "generativeqc/precision_policy.py:PrecisionBudgetError",
     "generativeqc.PrecisionCalculator": "generativeqc/precision_policy.py:PrecisionCalculator",
     "generativeqc.PrecisionError": "generativeqc/precision_policy.py:PrecisionError",
@@ -91,83 +32,16 @@
     "generativeqc.PrecisionValidation": "generativeqc/precision_policy.py:PrecisionValidation",
     "generativeqc.PreparedBatch": "generativeqc/batch.py:PreparedBatch",
     "generativeqc.Primitive": "generativeqc/_api_types.py:Primitive",
-    "generativeqc.ProgressiveBudget": "generativeqc/progressive_controller.py:ProgressiveBudget",
-    "generativeqc.ProgressiveHFResult": "generativeqc/progressive_controller.py:ProgressiveHFResult",
-    "generativeqc.ProgressiveResult": "generativeqc/progressive.py:ProgressiveResult",
-    "generativeqc.ProjectionDiagnostics": "generativeqc/projection.py:ProjectionDiagnostics",
-    "generativeqc.ProjectionPolicy": "generativeqc/projection.py:ProjectionPolicy",
-    "generativeqc.ProjectionRejected": "generativeqc/projection.py:ProjectionRejected",
-    "generativeqc.R2SCAN3CCorrectionBatch": "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch",
-    "generativeqc.R2SCAN3CCorrectionResult": "generativeqc/dispersion.py:R2SCAN3CCorrectionResult",
-    "generativeqc.R2SCAN3CRuntimeDiagnostic": "generativeqc/dispersion.py:R2SCAN3CRuntimeDiagnostic",
-    "generativeqc.REAL_SPACE_FIELDS": "generativeqc/wavefunction.py:REAL_SPACE_FIELDS",
-    "generativeqc.RealSpaceFields": "generativeqc/wavefunction.py:RealSpaceFields",
-    "generativeqc.ResolvedModel": "generativeqc/accuracy.py:ResolvedModel",
     "generativeqc.ResourceAllocationError": "generativeqc_compiler/common/resources.py:ResourceAllocationError",
     "generativeqc.ResourceBudget": "generativeqc_compiler/common/resources.py:ResourceBudget",
-    "generativeqc.ResourceCandidate": "generativeqc_compiler/common/resources.py:ResourceCandidate",
-    "generativeqc.ResourceEstimate": "generativeqc_compiler/common/resources.py:ResourceEstimate",
-    "generativeqc.ResourceIdentity": "generativeqc_compiler/common/resources.py:ResourceIdentity",
-    "generativeqc.ResourcePlan": "generativeqc_compiler/common/resources.py:ResourcePlan",
-    "generativeqc.ResourceRequest": "generativeqc_compiler/common/resources.py:ResourceRequest",
-    "generativeqc.ResourceSession": "generativeqc_compiler/common/resources.py:ResourceSession",
     "generativeqc.Result": "generativeqc/_api_types.py:Result",
-    "generativeqc.ScfEffortDecision": "generativeqc/force_aware_scf.py:ScfEffortDecision",
-    "generativeqc.ScfEffortLevel": "generativeqc/force_aware_scf.py:ScfEffortLevel",
-    "generativeqc.ScfEffortState": "generativeqc/force_aware_scf.py:ScfEffortState",
-    "generativeqc.ScfEffortTransition": "generativeqc/force_aware_scf.py:ScfEffortTransition",
-    "generativeqc.ScfForceCalibrationSample": "generativeqc/force_aware_scf.py:ScfForceCalibrationSample",
-    "generativeqc.ScfForceErrorEstimate": "generativeqc/force_aware_scf.py:ScfForceErrorEstimate",
-    "generativeqc.ScfForceErrorEstimator": "generativeqc/force_aware_scf.py:ScfForceErrorEstimator",
     "generativeqc.Shell": "generativeqc/_api_types.py:Shell",
-    "generativeqc.ShellClassProfileEntry": "generativeqc/_batch_diagnostics.py:ShellClassProfileEntry",
-    "generativeqc.SolventSpec": "generativeqc/solvation.py:SolventSpec",
-    "generativeqc.SpinRootPolicy": "generativeqc/spin_roots.py:SpinRootPolicy",
-    "generativeqc.SpinRootReference": "generativeqc/spin_roots.py:SpinRootReference",
-    "generativeqc.SpinRootResult": "generativeqc/spin_roots.py:SpinRootResult",
-    "generativeqc.SpinRootUnqualified": "generativeqc/spin_roots.py:SpinRootUnqualified",
-    "generativeqc.StabilityChannelResult": "generativeqc/orbital_stability.py:StabilityChannelResult",
-    "generativeqc.StabilityCheckOptions": "generativeqc/orbital_stability.py:StabilityCheckOptions",
-    "generativeqc.StabilityReport": "generativeqc/orbital_stability.py:StabilityReport",
-    "generativeqc.StageExecution": "generativeqc/progressive_controller.py:StageExecution",
-    "generativeqc.StagePlan": "generativeqc/progressive_controller.py:StagePlan",
-    "generativeqc.StageRole": "generativeqc/progressive_controller.py:StageRole",
-    "generativeqc.TargetAccuracy": "generativeqc/accuracy.py:TargetAccuracy",
-    "generativeqc.TargetErrorBudget": "generativeqc/force_aware_numerics.py:TargetErrorBudget",
-    "generativeqc.TargetProblem": "generativeqc/progressive_controller.py:TargetProblem",
-    "generativeqc.TransferOperation": "generativeqc/progressive_controller.py:TransferOperation",
-    "generativeqc.analyze_esp_surface": "generativeqc/wavefunction.py:analyze_esp_surface",
-    "generativeqc.analyze_fukui": "generativeqc/wavefunction.py:analyze_fukui",
     "generativeqc.analyze_harmonic_modes": "generativeqc/vibrations.py:analyze_harmonic_modes",
-    "generativeqc.analyze_populations": "generativeqc/wavefunction.py:analyze_populations",
-    "generativeqc.assemble_fixed_density_exchange": "generativeqc/mean_field.py:assemble_fixed_density_exchange",
-    "generativeqc.available_double_hybrids": "generativeqc/double_hybrid.py:available_double_hybrids",
-    "generativeqc.available_solvents": "generativeqc/solvation.py:available_solvents",
     "generativeqc.basis_capability": "generativeqc/basis_capabilities.py:basis_capability",
-    "generativeqc.cavity_radius_angstrom": "generativeqc/solvation.py:cavity_radius_angstrom",
-    "generativeqc.cavity_radius_bohr": "generativeqc/solvation.py:cavity_radius_bohr",
     "generativeqc.cbs.CBSBasis": "generativeqc/cbs.py:CBSBasis",
     "generativeqc.cbs.CBSComponent": "generativeqc/cbs.py:CBSComponent",
     "generativeqc.cbs.CBSResult": "generativeqc/cbs.py:CBSResult",
     "generativeqc.cbs.CCSDTCBSCalculator": "generativeqc/cbs.py:CCSDTCBSCalculator",
-    "generativeqc.codata_2022": "generativeqc/constants.py:codata_2022",
-    "generativeqc.compare_observables": "generativeqc/accuracy.py:compare_observables",
-    "generativeqc.compute_dos": "generativeqc/wavefunction.py:compute_dos",
-    "generativeqc.constants_provenance": "generativeqc/constants.py:constants_provenance",
-    "generativeqc.cross_overlap": "generativeqc/overlap.py:cross_overlap",
-    "generativeqc.default_atomic_masses": "generativeqc/elements.py:default_atomic_masses",
-    "generativeqc.electron_state": "generativeqc/elements.py:electron_state",
-    "generativeqc.estimate_hf_resources": "generativeqc/resources_hf.py:estimate_hf_resources",
-    "generativeqc.estimate_ks_resources": "generativeqc/resources_ks.py:estimate_ks_resources",
-    "generativeqc.evaluate_d3_correction": "generativeqc/dispersion.py:evaluate_d3_correction",
-    "generativeqc.evaluate_d4_correction": "generativeqc/dispersion.py:evaluate_d4_correction",
-    "generativeqc.evaluate_double_hybrid": "generativeqc/double_hybrid.py:evaluate_double_hybrid",
-    "generativeqc.evaluate_esp": "generativeqc/wavefunction.py:evaluate_esp",
-    "generativeqc.evaluate_fukui_fields": "generativeqc/wavefunction.py:evaluate_fukui_fields",
-    "generativeqc.evaluate_r2scan3c_correction": "generativeqc/dispersion.py:evaluate_r2scan3c_correction",
-    "generativeqc.evaluate_r2scan3c_gcp": "generativeqc/dispersion.py:evaluate_r2scan3c_gcp",
-    "generativeqc.evaluate_real_space_fields": "generativeqc/wavefunction.py:evaluate_real_space_fields",
-    "generativeqc.exchange_operator_key": "generativeqc/mean_field.py:exchange_operator_key",
     "generativeqc.experimental.API_VERSION": "generativeqc/experimental/__init__.py:API_VERSION",
     "generativeqc.experimental.array_api": "generativeqc/experimental/array_api.py:<module>",
     "generativeqc.experimental.array_api.API_VERSION": "generativeqc/experimental/array_api.py:API_VERSION",
@@ -184,8 +58,8 @@
     "generativeqc.experimental.array_api.MolecularModel": "generativeqc/experimental/_array_api_molecular.py:MolecularModel",
     "generativeqc.experimental.array_api.Program": "generativeqc_compiler/tensor/program.py:Program",
     "generativeqc.experimental.array_api.SUPPORTED_FUNCTIONS": "generativeqc_compiler/array_api/capabilities.py:SUPPORTED_FUNCTIONS",
+    "generativeqc.experimental.array_api.SymbolicArray": "generativeqc_compiler/array_api/array.py:SymbolicArray",
     "generativeqc.experimental.array_api.TensorSpec": "generativeqc_compiler/tensor/types.py:TensorSpec",
-    "generativeqc.experimental.array_api.VibeArray": "generativeqc_compiler/array_api/array.py:VibeArray",
     "generativeqc.experimental.array_api.__array_api_version__": "generativeqc/experimental/array_api.py:__array_api_version__",
     "generativeqc.experimental.array_api.__array_namespace_info__": "generativeqc/experimental/array_api.py:__array_namespace_info__",
     "generativeqc.experimental.array_api.abs": "generativeqc/experimental/array_api.py:abs",
@@ -439,26 +313,23 @@
     "generativeqc.extensions.xc.expression_program": "generativeqc/extensions/xc.py:expression_program",
     "generativeqc.extensions.xc.inspect": "generativeqc/extensions/xc.py:inspect",
     "generativeqc.extensions.xc.named": "generativeqc/extensions/xc.py:named",
-    "generativeqc.finalize_hf_verification": "generativeqc/progressive_controller.py:finalize_hf_verification",
-    "generativeqc.get_solvent": "generativeqc/solvation.py:get_solvent",
     "generativeqc.import_bse": "generativeqc/basis_import.py:import_bse",
-    "generativeqc.isotope_mass": "generativeqc/elements.py:isotope_mass",
     "generativeqc.load_basis": "generativeqc/basis.py:load_basis",
     "generativeqc.load_r2scan3c_basis": "generativeqc/r2scan3c.py:load_r2scan3c_basis",
-    "generativeqc.make_adaptive_hf_plan": "generativeqc/progressive_controller.py:make_adaptive_hf_plan",
-    "generativeqc.make_deterministic_hf_plan": "generativeqc/progressive_controller.py:make_deterministic_hf_plan",
     "generativeqc.method_capabilities": "generativeqc/calculator.py:method_capabilities",
-    "generativeqc.most_abundant_isotope_mass": "generativeqc/elements.py:most_abundant_isotope_mass",
     "generativeqc.orbital_stability.StabilityChannelResult": "generativeqc/orbital_stability.py:StabilityChannelResult",
     "generativeqc.orbital_stability.StabilityCheckOptions": "generativeqc/orbital_stability.py:StabilityCheckOptions",
     "generativeqc.orbital_stability.StabilityReport": "generativeqc/orbital_stability.py:StabilityReport",
     "generativeqc.orbital_stability.evaluate_batch_orbital_stability": "generativeqc/orbital_stability.py:evaluate_batch_orbital_stability",
     "generativeqc.orbital_stability.normalize_stability_check": "generativeqc/orbital_stability.py:normalize_stability_check",
     "generativeqc.orbital_stability.solve_orbital_stability_davidson": "generativeqc/orbital_stability.py:solve_orbital_stability_davidson",
-    "generativeqc.plan_resources": "generativeqc/resources_planning.py:plan_resources",
-    "generativeqc.project_density": "generativeqc/projection.py:project_density",
-    "generativeqc.project_occupied": "generativeqc/projection.py:project_occupied",
-    "generativeqc.projected_singlepoint": "generativeqc/progressive.py:projected_singlepoint",
+    "generativeqc.resources_planning.ResourceCandidate": "generativeqc_compiler/common/resources.py:ResourceCandidate",
+    "generativeqc.resources_planning.ResourceEstimate": "generativeqc_compiler/common/resources.py:ResourceEstimate",
+    "generativeqc.resources_planning.ResourceIdentity": "generativeqc_compiler/common/resources.py:ResourceIdentity",
+    "generativeqc.resources_planning.ResourcePlan": "generativeqc_compiler/common/resources.py:ResourcePlan",
+    "generativeqc.resources_planning.ResourceRequest": "generativeqc_compiler/common/resources.py:ResourceRequest",
+    "generativeqc.resources_planning.ResourceSession": "generativeqc_compiler/common/resources.py:ResourceSession",
+    "generativeqc.resources_planning.plan_resources": "generativeqc/resources_planning.py:plan_resources",
     "generativeqc.response_operator.CPKSResponseOperator": "generativeqc/response_operator.py:CPKSResponseOperator",
     "generativeqc.response_operator.DenseMatrixResponseOperator": "generativeqc/response_operator.py:DenseMatrixResponseOperator",
     "generativeqc.response_operator.RHFResponseOperator": "generativeqc/response_operator.py:RHFResponseOperator",
@@ -485,8 +356,6 @@
     "generativeqc.rks_hessian_integrals.rks_integral_topology": "generativeqc/rks_hessian_integrals.py:rks_integral_topology",
     "generativeqc.rks_response.NativeRKSResponse": "generativeqc/rks_response.py:NativeRKSResponse",
     "generativeqc.rks_response.RKSResponseReference": "generativeqc/rks_response.py:RKSResponseReference",
-    "generativeqc.run_adaptive_progressive_hf": "generativeqc/progressive_controller.py:run_adaptive_progressive_hf",
-    "generativeqc.run_progressive_hf": "generativeqc/progressive_controller.py:run_progressive_hf",
     "generativeqc.saddle.MolecularSaddleResult": "generativeqc/saddle.py:MolecularSaddleResult",
     "generativeqc.saddle.RksColdFockDamping": "generativeqc/saddle.py:RksColdFockDamping",
     "generativeqc.saddle.SaddleOptions": "generativeqc/saddle.py:SaddleOptions",
@@ -494,8 +363,6 @@
     "generativeqc.saddle.SaddleResult": "generativeqc/saddle.py:SaddleResult",
     "generativeqc.saddle.correct_saddle": "generativeqc/saddle.py:correct_saddle",
     "generativeqc.saddle.optimize_saddle": "generativeqc/saddle.py:optimize_saddle",
-    "generativeqc.solvation_provenance": "generativeqc/solvation.py:solvation_provenance",
-    "generativeqc.standard_atomic_weight": "generativeqc/elements.py:standard_atomic_weight",
     "generativeqc.stationary_nuclear.StationaryNuclearBatchResponse": "generativeqc/stationary_nuclear.py:StationaryNuclearBatchResponse",
     "generativeqc.stationary_nuclear.StationaryNuclearResponse": "generativeqc/stationary_nuclear.py:StationaryNuclearResponse",
     "generativeqc.stationary_nuclear.build_stationary_nuclear_rhs": "generativeqc/stationary_nuclear.py:build_stationary_nuclear_rhs",
@@ -522,9 +389,7 @@
     "generativeqc.wavefunction.evaluate_fukui_fields": "generativeqc/wavefunction.py:evaluate_fukui_fields",
     "generativeqc.wavefunction.evaluate_real_space_fields": "generativeqc/wavefunction.py:evaluate_real_space_fields",
     "generativeqc.wavefunction.write_field_cube": "generativeqc/wavefunction.py:write_field_cube",
-    "generativeqc.wavefunction.write_molden": "generativeqc/wavefunction.py:write_molden",
-    "generativeqc.write_field_cube": "generativeqc/wavefunction.py:write_field_cube",
-    "generativeqc.write_molden": "generativeqc/wavefunction.py:write_molden"
+    "generativeqc.wavefunction.write_molden": "generativeqc/wavefunction.py:write_molden"
   },
   "declarations": {
     "generativeqc/_api_types.py:Atom": {
@@ -605,107 +470,6 @@
         "behavior": "docstring",
         "ownership": "docs/reference/python_contracts.md#python-basis-ownership",
         "values": "docs/reference/python_contracts.md#python-basis-values"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:DensityFittingMetricDiagnostic": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:DensityFittingMetricDiagnostic.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:EigensolverDiagnostic": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:EigensolverDiagnostic.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:InactiveEigensolverProfileEntry": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:InactiveEigensolverProfileEntry.inactive_fraction": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:InactiveEigensolverProfileEntry.inactive_solver_count": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:InactiveEigensolverProfileEntry.inactive_touches": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:InactiveEigensolverProfileEntry.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:PppsQueueProfile": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:PppsQueueProfile.hole_rate": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:ShellClassProfileEntry": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/_batch_diagnostics.py:ShellClassProfileEntry.label": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
       }
     },
     "generativeqc/_electronic_properties.py:ElectronicDensity": {
@@ -795,202 +559,6 @@
         "behavior": "docstring",
         "ownership": "docs/developer/custom_xc_expressions.md#xc-expression-method",
         "values": "docs/developer/custom_xc_expressions.md#xc-expression-method"
-      }
-    },
-    "generativeqc/accuracy.py:AccuracyAssessment": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:AccuracyAssessment.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:AccuracyAssessment.from_dict": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:AccuracyAssessment.outcomes": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:AccuracyAssessment.status": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:AccuracyAssessment.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:ErrorEvidence": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ErrorEvidence.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ErrorEvidence.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:EvidenceKind": {
-      "kind": "class",
-      "profile": "type",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:ObservableTarget": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ObservableTarget.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ObservableTarget.allowance": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ResolvedModel": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ResolvedModel.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ResolvedModel.from_dict": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:ResolvedModel.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:ResolvedModel.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:TargetAccuracy": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:TargetAccuracy.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:TargetAccuracy.from_dict": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/accuracy.py:TargetAccuracy.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/accuracy.py:compare_observables": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
       }
     },
     "generativeqc/basis.py:BasisProvenance": {
@@ -1774,442 +1342,6 @@
         "errors": "docs/user/ccsdt_cbs.md#python-cbs-errors",
         "ownership": "docs/user/ccsdt_cbs.md#python-cbs-ownership",
         "backends": "docs/user/ccsdt_cbs.md#python-cbs-backends"
-      }
-    },
-    "generativeqc/constants.py:codata_2022": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/constants.py:constants_provenance": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionBatch": {
-      "kind": "class",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionBatch.__enter__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionBatch.__exit__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionBatch.__init__": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionBatch.close": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionBatch.diagnostic": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionBatch.execute": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D3CorrectionResult.ok": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/dispersion.py:D3RuntimeDiagnostic": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionBatch": {
-      "kind": "class",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionBatch.__enter__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionBatch.__exit__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionBatch.__init__": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionBatch.close": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionBatch.diagnostic": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionBatch.execute": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:D4CorrectionResult.ok": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/dispersion.py:D4RuntimeDiagnostic": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:GCPCorrectionResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:GCPCorrectionResult.ok": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch": {
-      "kind": "class",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch.__enter__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch.__exit__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch.__init__": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch.close": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch.diagnostic": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionBatch.execute": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CCorrectionResult.ok": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/dispersion.py:R2SCAN3CRuntimeDiagnostic": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:evaluate_d3_correction": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:evaluate_d4_correction": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:evaluate_r2scan3c_correction": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/dispersion.py:evaluate_r2scan3c_gcp": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/double_hybrid.py:DoubleHybridResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/double_hybrid.py:available_double_hybrids": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/double_hybrid.py:evaluate_double_hybrid": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-correction-backends",
-        "errors": "docs/reference/python_contracts.md#python-correction-errors",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/elements.py:ElectronState": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-basis-ownership",
-        "values": "docs/reference/python_contracts.md#python-basis-values"
-      }
-    },
-    "generativeqc/elements.py:default_atomic_masses": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/elements.py:electron_state": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-basis-errors",
-        "ownership": "docs/reference/python_contracts.md#python-basis-ownership",
-        "values": "docs/reference/python_contracts.md#python-basis-values"
-      }
-    },
-    "generativeqc/elements.py:isotope_mass": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/elements.py:most_abundant_isotope_mass": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/elements.py:standard_atomic_weight": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
       }
     },
     "generativeqc/experimental/__init__.py:API_VERSION": {
@@ -5346,924 +4478,6 @@
         "values": "docs/reference/python_contracts.md#python-method-values"
       }
     },
-    "generativeqc/fock.py:FockBuildSpec": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockBuildSpec.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockBuildSpec.hf": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockBuildSpec.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/fock.py:FockEvaluation": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockEvaluation.energy": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/fock.py:FockPlan": {
-      "kind": "class",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.__del__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.__enter__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.__exit__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.__init__": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.basis": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.close": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.diagnostics": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.evaluate": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.execution_identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.solve": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockPlan.spec": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/fock.py:FockScfResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockTerm": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/fock.py:FockTerm.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:AdaptiveNumericsPolicy": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:AdaptiveNumericsPolicy.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:AdaptiveNumericsPolicy.decide": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:AdaptiveNumericsPolicy.initial_state": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:AdaptiveNumericsPolicy.verify_final": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:AdaptiveNumericsState": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ContributionLedger": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ContributionLedger.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ContributionLedger.block_coverage": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ContributionLedger.estimated_absolute_envelope": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ContributionLedger.estimator_seconds": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:DiscreteTransition": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:DiscreteTransition.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalContribution": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalContribution.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalDecision": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalEstimate": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalEstimate.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalLevel": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalLevel.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalTargetModel": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalTargetModel.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:NumericalTargetModel.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.absolute_sum": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.between": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.force_array": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.force_max_abs": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.force_rms": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.per_atom_l2": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.per_atom_max_abs": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:ObservableDelta.scaled": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedCalibrationSample": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedCalibrationSample.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator.as_error_evidence": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator.evaluate_holdout": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator.fit": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:PairedDifferenceEstimator.predict": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:TargetErrorBudget": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:TargetErrorBudget.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:TargetErrorBudget.accepts": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_numerics.py:TargetErrorBudget.ratios": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ForceAwareScfPolicy": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ForceAwareScfPolicy.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ForceAwareScfPolicy.initial_state": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ForceAwareScfPolicy.propose_next": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ForceAwareScfPolicy.strict_index": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ForceAwareScfPolicy.strict_level": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ForceAwareScfPolicy.verify_final": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:OptimizationFinalVerification": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfEffortDecision": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfEffortLevel": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfEffortLevel.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfEffortLevel.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfEffortState": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfEffortTransition": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfEffortTransition.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceCalibrationSample": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceCalibrationSample.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimate": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimate.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimate.accepted": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimate.ratios": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimator": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimator.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimator.evaluate_holdout": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimator.fit": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimator.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/force_aware_scf.py:ScfForceErrorEstimator.predict": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/host_resources.py:HostResourceSnapshot": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership",
-        "values": "docs/reference/python_contracts.md#python-resources-values"
-      }
-    },
-    "generativeqc/host_resources.py:HostResources": {
-      "kind": "class",
-      "profile": "resource",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership",
-        "values": "docs/reference/python_contracts.md#python-resources-values"
-      }
-    },
-    "generativeqc/host_resources.py:HostResources.__enter__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership"
-      }
-    },
-    "generativeqc/host_resources.py:HostResources.__exit__": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership"
-      }
-    },
-    "generativeqc/host_resources.py:HostResources.__init__": {
-      "kind": "function",
-      "profile": "resource",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership",
-        "values": "docs/reference/python_contracts.md#python-resources-values"
-      }
-    },
-    "generativeqc/host_resources.py:HostResources.close": {
-      "kind": "function",
-      "profile": "lifecycle",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership"
-      }
-    },
-    "generativeqc/host_resources.py:HostResources.snapshot": {
-      "kind": "function",
-      "profile": "resource",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership",
-        "values": "docs/reference/python_contracts.md#python-resources-values"
-      }
-    },
     "generativeqc/initial_guess.py:InitialGuessSpec": {
       "kind": "class",
       "profile": "record",
@@ -6395,152 +4609,6 @@
         "behavior": "docstring"
       }
     },
-    "generativeqc/ks_diagnostics.py:KsDiagnostic": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/ks_diagnostics.py:KsDiagnostic.to_payload": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/ks_diagnostics.py:KsEnergyComponents": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/ks_diagnostics.py:KsEnergyComponents.total": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/ks_diagnostics.py:KsIteration": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/ks_diagnostics.py:KsTransportDiagnostic": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/ks_diagnostics.py:KsTransportDiagnostic.to_payload": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/mean_field.py:FixedDensityExchangeEvaluation": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/mean_field.py:FixedDensityMeanField": {
-      "kind": "class",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/mean_field.py:FixedDensityMeanField.__init__": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/mean_field.py:FixedDensityMeanField.from_method": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/mean_field.py:FixedDensityMeanField.integrate": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-fock-backends",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/mean_field.py:FixedDensityMeanField.method_plan": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/mean_field.py:MeanFieldEvaluation": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/mean_field.py:assemble_fixed_density_exchange": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
-    "generativeqc/mean_field.py:exchange_operator_key": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-fock-errors",
-        "ownership": "docs/reference/python_contracts.md#python-fock-ownership",
-        "values": "docs/reference/python_contracts.md#python-fock-values"
-      }
-    },
     "generativeqc/orbital_stability.py:StabilityChannelResult": {
       "kind": "class",
       "profile": "record",
@@ -6662,17 +4730,6 @@
         "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
         "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
         "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends"
-      }
-    },
-    "generativeqc/overlap.py:cross_overlap": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-projection-backends",
-        "errors": "docs/reference/python_contracts.md#python-projection-errors",
-        "ownership": "docs/reference/python_contracts.md#python-projection-ownership",
-        "values": "docs/reference/python_contracts.md#python-projection-values"
       }
     },
     "generativeqc/precision_policy.py:PrecisionBudgetError": {
@@ -6829,426 +4886,6 @@
         "behavior": "docstring"
       }
     },
-    "generativeqc/progressive.py:ProgressiveResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
-        "values": "docs/reference/python_execution_contracts.md#python-results-values"
-      }
-    },
-    "generativeqc/progressive.py:projected_singlepoint": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-progressive-backends",
-        "errors": "docs/reference/python_contracts.md#python-progressive-errors",
-        "ownership": "docs/reference/python_contracts.md#python-progressive-ownership",
-        "values": "docs/reference/python_contracts.md#python-progressive-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveHFPlan": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveHFPlan.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveHFPlan.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveHFPolicy": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveHFPolicy.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveHFPolicy.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveProgressiveHFResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:AdaptiveProgressiveHFResult.succeeded": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:ArithmeticPolicy": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:ArithmeticPolicy.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:ArithmeticPolicy.is_strict_target": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:DeterministicHFPlan": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:DeterministicHFPlan.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:DeterministicHFPlan.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:FinalVerification": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:FinalVerification.succeeded": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:HFConvergence": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:HFConvergence.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:HFPhysicalResidualAudit": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:HFPhysicalResidualAudit.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:ProgressiveBudget": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:ProgressiveBudget.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:ProgressiveHFResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:ProgressiveHFResult.succeeded": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:StageExecution": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:StagePlan": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:StagePlan.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:StageRole": {
-      "kind": "class",
-      "profile": "type",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:TargetProblem": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:TargetProblem.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:TargetProblem.from_calculator": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:TargetProblem.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:TargetProblem.to_dict": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:TransferOperation": {
-      "kind": "class",
-      "profile": "type",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/progressive_controller.py:finalize_hf_verification": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:make_adaptive_hf_plan": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:make_deterministic_hf_plan": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-accuracy-errors",
-        "ownership": "docs/reference/python_contracts.md#python-accuracy-ownership",
-        "values": "docs/reference/python_contracts.md#python-accuracy-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:run_adaptive_progressive_hf": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-progressive-backends",
-        "errors": "docs/reference/python_contracts.md#python-progressive-errors",
-        "ownership": "docs/reference/python_contracts.md#python-progressive-ownership",
-        "values": "docs/reference/python_contracts.md#python-progressive-values"
-      }
-    },
-    "generativeqc/progressive_controller.py:run_progressive_hf": {
-      "kind": "function",
-      "profile": "execution",
-      "facets": {
-        "behavior": "docstring",
-        "backends": "docs/reference/python_contracts.md#python-progressive-backends",
-        "errors": "docs/reference/python_contracts.md#python-progressive-errors",
-        "ownership": "docs/reference/python_contracts.md#python-progressive-ownership",
-        "values": "docs/reference/python_contracts.md#python-progressive-values"
-      }
-    },
-    "generativeqc/projection.py:OccupiedProjection": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-projection-ownership",
-        "values": "docs/reference/python_contracts.md#python-projection-values"
-      }
-    },
-    "generativeqc/projection.py:ProjectionDiagnostics": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-projection-ownership",
-        "values": "docs/reference/python_contracts.md#python-projection-values"
-      }
-    },
-    "generativeqc/projection.py:ProjectionPolicy": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-projection-ownership",
-        "values": "docs/reference/python_contracts.md#python-projection-values"
-      }
-    },
-    "generativeqc/projection.py:ProjectionPolicy.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-projection-errors",
-        "values": "docs/reference/python_contracts.md#python-projection-values"
-      }
-    },
-    "generativeqc/projection.py:ProjectionRejected": {
-      "kind": "class",
-      "profile": "exception",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/projection.py:project_density": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-projection-errors",
-        "ownership": "docs/reference/python_contracts.md#python-projection-ownership",
-        "values": "docs/reference/python_contracts.md#python-projection-values"
-      }
-    },
-    "generativeqc/projection.py:project_occupied": {
-      "kind": "function",
-      "profile": "transformation",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-projection-errors",
-        "ownership": "docs/reference/python_contracts.md#python-projection-ownership",
-        "values": "docs/reference/python_contracts.md#python-projection-values"
-      }
-    },
     "generativeqc/r2scan3c.py:load_r2scan3c_basis": {
       "kind": "function",
       "profile": "transformation",
@@ -7257,26 +4894,6 @@
         "errors": "docs/reference/python_contracts.md#python-basis-errors",
         "ownership": "docs/reference/python_contracts.md#python-basis-ownership",
         "values": "docs/reference/python_contracts.md#python-basis-values"
-      }
-    },
-    "generativeqc/resources_hf.py:estimate_hf_resources": {
-      "kind": "function",
-      "profile": "resource",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership",
-        "values": "docs/reference/python_contracts.md#python-resources-values"
-      }
-    },
-    "generativeqc/resources_ks.py:estimate_ks_resources": {
-      "kind": "function",
-      "profile": "resource",
-      "facets": {
-        "behavior": "docstring",
-        "errors": "docs/reference/python_contracts.md#python-resources-errors",
-        "ownership": "docs/reference/python_contracts.md#python-resources-ownership",
-        "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
     "generativeqc/resources_planning.py:plan_resources": {
@@ -8155,144 +5772,6 @@
         "backends": "docs/user/geometry_optimization.md#python-saddle-backends"
       }
     },
-    "generativeqc/solvation.py:SolventSpec": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "ownership": "docs/reference/python_contracts.md#python-correction-ownership",
-        "values": "docs/reference/python_contracts.md#python-correction-values"
-      }
-    },
-    "generativeqc/solvation.py:available_solvents": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/solvation.py:cavity_radius_angstrom": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/solvation.py:cavity_radius_bohr": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/solvation.py:get_solvent": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/solvation.py:solvation_provenance": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootPolicy": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "values": "docs/user/spin_roots.md#spin-root-values",
-        "ownership": "docs/user/spin_roots.md#spin-root-ownership"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootPolicy.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "values": "docs/user/spin_roots.md#spin-root-values",
-        "errors": "docs/user/spin_roots.md#spin-root-errors"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootPolicy.identity": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootReference": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "values": "docs/user/spin_roots.md#spin-root-values",
-        "ownership": "docs/user/spin_roots.md#spin-root-ownership"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootReference.__post_init__": {
-      "kind": "function",
-      "profile": "validation",
-      "facets": {
-        "behavior": "docstring",
-        "values": "docs/user/spin_roots.md#spin-root-values",
-        "errors": "docs/user/spin_roots.md#spin-root-errors"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootReference.numeric_bytes": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootReference.occupied": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootResult": {
-      "kind": "class",
-      "profile": "record",
-      "facets": {
-        "behavior": "docstring",
-        "values": "docs/user/spin_roots.md#spin-root-values",
-        "ownership": "docs/user/spin_roots.md#spin-root-ownership"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootResult.diagnostics": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootResult.energy": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootResult.forces": {
-      "kind": "function",
-      "profile": "accessor",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
-    "generativeqc/spin_roots.py:SpinRootUnqualified": {
-      "kind": "class",
-      "profile": "exception",
-      "facets": {
-        "behavior": "docstring"
-      }
-    },
     "generativeqc/stationary_nuclear.py:StationaryNuclearBatchResponse": {
       "kind": "class",
       "profile": "record",
@@ -8594,7 +6073,7 @@
         "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -8603,7 +6082,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.T": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.T": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8613,7 +6092,7 @@
         "ownership": "docs/reference/python_contracts.md#python-array-ownership"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__add__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__add__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8623,7 +6102,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__and__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__and__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8633,7 +6112,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__bool__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__bool__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8643,7 +6122,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__eq__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__eq__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8653,7 +6132,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__ge__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__ge__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8663,7 +6142,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__getitem__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__getitem__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8673,7 +6152,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__gt__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__gt__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8683,7 +6162,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__invert__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__invert__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8693,7 +6172,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__le__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__le__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8703,7 +6182,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__lt__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__lt__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8713,7 +6192,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__matmul__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__matmul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8723,7 +6202,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__mul__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__mul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8733,7 +6212,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__ne__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__ne__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8743,7 +6222,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__neg__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__neg__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8753,7 +6232,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__or__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__or__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8763,7 +6242,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__pos__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__pos__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8773,7 +6252,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__post_init__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -8782,7 +6261,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__pow__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__pow__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8792,7 +6271,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__radd__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__radd__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8802,7 +6281,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__rand__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rand__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8812,7 +6291,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__rmatmul__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rmatmul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8822,7 +6301,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__rmul__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rmul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8832,7 +6311,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__ror__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__ror__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8842,7 +6321,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__rsub__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rsub__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8852,7 +6331,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__rtruediv__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rtruediv__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8862,7 +6341,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__sub__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__sub__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8872,7 +6351,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.__truediv__": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.__truediv__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8882,14 +6361,14 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.dtype": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.dtype": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.mT": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.mT": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8899,21 +6378,21 @@
         "ownership": "docs/reference/python_contracts.md#python-array-ownership"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.ndim": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.ndim": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.shape": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.shape": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/array.py:VibeArray.size": {
+    "generativeqc_compiler/array_api/array.py:SymbolicArray.size": {
       "kind": "function",
       "profile": "accessor",
       "facets": {

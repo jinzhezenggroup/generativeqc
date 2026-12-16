@@ -6,12 +6,8 @@ import os
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    D4CorrectionBatch,
-    ResourceBudget,
-    evaluate_d4_correction,
-)
+from generativeqc import Calculator, ResourceBudget
+from generativeqc.dispersion import D4CorrectionBatch, evaluate_d4_correction
 
 _NUMBERS = np.array([6, 8, 7, 1], dtype=np.int32)
 _POSITIONS = np.array(

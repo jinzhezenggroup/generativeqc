@@ -467,7 +467,7 @@ shapes; array operators and functions return protocol-aware `Array` objects.
 Eager `T` requires rank two, `mT` swaps the last two axes, and Python scalar
 conversions require rank zero. Boolean data is distinct from numeric arithmetic.
 Scientific
-`VibeArray` values retain full TensorSpec index identities and require explicit
+`SymbolicArray` values retain full TensorSpec index identities and require explicit
 compatible operations. `trace`/`input_array` build symbolic graphs; `compile`
 captures a callable for native CPU by default or explicit CUDA/reference
 execution. grad/value_and_grad select arguments with argnums; JVP/VJP generate

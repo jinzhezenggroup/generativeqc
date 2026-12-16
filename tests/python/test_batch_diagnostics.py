@@ -24,12 +24,12 @@ PUBLIC_RECORDS = (
 
 def test_public_record_identity_and_pickle_path_remain_compatible() -> None:
     for name in PUBLIC_RECORDS:
-        public = getattr(generativeqc, name)
-        assert public is getattr(batch_facade, name)
+        assert not hasattr(generativeqc, name)
+        public = getattr(batch_facade, name)
         assert public is getattr(diagnostics, name)
         assert public.__module__ == "generativeqc.batch"
 
-    record = generativeqc.ShellClassProfileEntry(54, (3, 3, 3, 3), 1, 2, 3, 4)
+    record = batch_facade.ShellClassProfileEntry(54, (3, 3, 3, 3), 1, 2, 3, 4)
     assert pickle.loads(pickle.dumps(record)) == record  # noqa: S301
     assert json.loads(json.dumps(record.__dict__)) == {
         "shell_class": 54,

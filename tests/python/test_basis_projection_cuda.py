@@ -5,7 +5,8 @@ import typing
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, projected_singlepoint
+from generativeqc import Calculator
+from generativeqc.progressive import projected_singlepoint
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_PROJECTION_CUDA_TEST") != "1",

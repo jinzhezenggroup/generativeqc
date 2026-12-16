@@ -9,13 +9,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import (
-    GridSpec,
-    KsOptions,
-    PrecisionCalculator,
-    PrecisionPolicy,
-    TargetErrorBudget,
-)
+from generativeqc import GridSpec, KsOptions, PrecisionCalculator, PrecisionPolicy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 from benchmarks._cases import benchmark_cases
 from benchmarks.pbe0_precision import reference
