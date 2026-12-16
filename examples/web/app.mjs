@@ -20,6 +20,11 @@ import {
   formatReferenceName,
 } from "./methods.mjs";
 import {ACCURACY_PRESET_ORDER, resolveAccuracyPreset} from "./presets.mjs";
+import {
+  deduplicateVertices,
+  defaultEspRange,
+  mapEspToVertexColors,
+} from "./properties.mjs";
 import {makeJobLog} from "./job-log.mjs";
 import {PRIMARY_BIBTEX, PRIMARY_CITATION_TEXT, buildCitationMetadata} from "./citation.mjs";
 import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
@@ -79,6 +84,22 @@ const renderModeButton = byId("render-mode");
 const toggleLabelsButton = byId("toggle-labels");
 const energyUnit = byId("energy-unit");
 const engineTag = byId("engine-tag");
+const showEspButton = byId("show-esp-surface");
+const showDensityButton = byId("show-density-surface");
+const showSpinButton = byId("show-spin-surface");
+const toggleDipoleButton = byId("toggle-dipole-arrow");
+const toggleChargeButton = byId("toggle-charge-color");
+const chargeSchemeSelect = byId("charge-scheme");
+const espLegend = byId("esp-legend");
+const espRangeSlider = byId("esp-range");
+const espMinLabel = byId("esp-min-label");
+const espMaxLabel = byId("esp-max-label");
+const espStatus = byId("esp-status");
+const toggleModeArrowsButton = byId("toggle-mode-arrows");
+const irDisplayControls = byId("ir-display-controls");
+const irFwhmSlider = byId("ir-fwhm");
+const irFwhmLabel = byId("ir-fwhm-label");
+const irTransmittanceToggle = byId("ir-transmittance");
 const view = moleculeView(byId("molecule"), editAt, () => Number(element.value));
 const presets = {
   water: "3\nWater · Å\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0\n",
@@ -96,7 +117,10 @@ const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
 const remoteUrlKey = "gqc.web.remoteUrl";
 let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
-let resultJobId, pendingOrbital, cachedWasm, wasmThreads = 1, disableThreads = false, wasmStartupTelemetry = null;
+let resultJobId, pendingOrbital, pendingDensity, pendingEsp, cachedDensityVolume, espVertexData;
+let showDipoleArrow = false, colorByCharge = false, showModeArrows = false;
+let irFwhm = 40, irTransmittance = false;
+let cachedWasm, wasmThreads = 1, disableThreads = false, wasmStartupTelemetry = null;
 let wasmReady = false, wasmCatalogData = null;
 let backendMode = "wasm", remoteReady = false, remoteDevice = "cpu", remoteAbort = null, remoteStatusSpec = null;
 let scfDfUserOverride = null, auxBasisUserOverride = false;
@@ -618,17 +642,43 @@ function syncRenderModeButton() {
   renderModeButton.setAttribute("aria-pressed", String(activeMode === "webgl2"));
 }
 
+function currentOverlays() {
+  const props = result?.properties;
+  const scheme = chargeSchemeSelect?.value === "lowdin" ? "lowdin" : "mulliken";
+  const charges = colorByCharge && props
+    ? (scheme === "lowdin" && props.lowdinCharges?.length ? props.lowdinCharges : props.mullikenCharges)
+    : null;
+  const modes = result?.vibrations?.modes;
+  const modeDisplacements = showModeArrows && modes?.length
+    ? modes[Number(modePicker.value) || 0]?.displacements
+    : null;
+  return {
+    dipoleDebye: showDipoleArrow && props?.dipoleDebye ? props.dipoleDebye : null,
+    charges,
+    colorByCharge: Boolean(charges),
+    modeDisplacements,
+  };
+}
+
 function draw() {
   // Keep the final forces in the report, but leave the optimized geometry uncluttered.
   const forceVectors = result?.optimized ? undefined : result?.forces;
+  const overlays = currentOverlays();
   if (vibrationFrame) {
-    view.set(vibrationFrame, undefined, undefined, [], null);
+    view.set(vibrationFrame, undefined, undefined, [], null, {
+      ...overlays,
+      dipoleDebye: null,
+    });
     byId("view-tag").textContent = tr("viewTagVibration", {mode: modePicker.selectedOptions[0].textContent});
     return;
   }
-  view.set(model, forceVectors, surface, selection, surfaceMesh);
-  byId("view-tag").textContent = cube ? (cube.orbital?.label ?? (cube.example ? tr("viewTagSampleOrbital")
-    : view.renderer() === "webgl2" ? tr("viewTagCube3d") : tr("viewTagCubePoints")))
+  view.set(model, forceVectors, surface, selection, surfaceMesh, overlays);
+  const surfaceTag = cube?.surfaceKind === "esp" ? tr("viewTagEsp")
+    : cube?.surfaceKind === "density" ? tr("viewTagDensity")
+    : cube?.surfaceKind === "spin" ? tr("viewTagSpinDensity")
+    : cube?.orbital?.label ?? (cube?.example ? tr("viewTagSampleOrbital")
+      : view.renderer() === "webgl2" ? tr("viewTagCube3d") : tr("viewTagCubePoints"));
+  byId("view-tag").textContent = cube ? surfaceTag
     : forceVectors ? "BALL & STICK · FORCE VECTORS" : "BALL & STICK";
 }
 
@@ -709,7 +759,7 @@ function renderVibrationLabels() {
   }
 }
 
-/** Render clickable frequency spectrum stick plot inside vibration panel. */
+/** Render clickable vibrational / broadened IR spectrum inside vibration panel. */
 function renderVibrationSpectrum() {
   const container = byId("vibration-spectrum");
   const modes = result?.vibrations?.modes;
@@ -719,13 +769,21 @@ function renderVibrationSpectrum() {
     return;
   }
   const activeIndex = Number(modePicker.value) || 0;
-  container.innerHTML = renderSpectrumSvg(modes, activeIndex, {spectrumAria: tr("spectrumAria")});
+  const hasIr = modes.some(m => Number.isFinite(m.irIntensityKmMol));
+  if (irDisplayControls) irDisplayControls.hidden = !hasIr;
+  container.innerHTML = renderSpectrumSvg(modes, activeIndex, {
+    spectrumAria: tr("spectrumAria"),
+    fwhm: irFwhm,
+    transmittance: irTransmittance,
+    irAxisLabel: tr(irTransmittance ? "irAxisTransmittance" : "irAxisAbsorbance"),
+  });
   container.hidden = false;
   container.querySelectorAll("[data-mode-index]").forEach(node => {
     const pick = () => {
       modePicker.value = node.dataset.modeIndex;
       renderVibrationSpectrum();
       if (!vibrationFrame) playVibration();
+      else draw();
     };
     node.addEventListener("click", pick);
     node.addEventListener("keydown", event => {
@@ -743,8 +801,13 @@ function showVibrations() {
   byId("vibration-thermo").hidden = !vibrations?.thermo;
   modePicker.replaceChildren();
   if (vibrations) {
-    vibrations.modes.forEach(({frequencyCm1}, index) => modePicker.add(new Option(
-      `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹`, index)));
+    vibrations.modes.forEach(({frequencyCm1, irIntensityKmMol}, index) => {
+      const irPart = Number.isFinite(irIntensityKmMol) ? ` (${irIntensityKmMol.toFixed(1)} km/mol)` : "";
+      modePicker.add(new Option(
+        `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹${irPart}`,
+        index,
+      ));
+    });
   }
   renderVibrationSpectrum();
   renderVibrationLabels();
@@ -808,6 +871,7 @@ function showOrbitals() {
 
 function previewOrbital(button, spin, index, label) {
   if (pendingOrbital || !ready || active || !result?.orbitals?.canSample) return;
+  if (cube?.surfaceKind) slider.value = "16";
   pendingOrbital = {id: ++nextId, button, label, spin, index};
   byId("orbital-tables").setAttribute("aria-busy", "true");
   setOrbitalStatus({key: "orbitalSampling", vars: {label}});
@@ -915,15 +979,112 @@ function renderMetrics() {
   ];
   const gap = homoLumoGapEv(result.orbitals);
   if (gap) data.push([tr("metricGap"), gap.gapEv.toFixed(3)]);
+  if (Number.isFinite(result.properties?.dipoleNormDebye)) {
+    data.push([tr("metricDipole"), result.properties.dipoleNormDebye.toFixed(3)]);
+  }
   for (const [label, value] of data) {
     const card = document.createElement("div"), key = document.createElement("small"), number = document.createElement("strong");
     key.textContent = label; number.textContent = value; card.append(key, number); container.append(card);
   }
 }
 
+function syncOverlayBar() {
+  const props = result?.properties;
+  const bar = byId("property-overlay-bar");
+  if (!bar) return;
+  bar.hidden = !props;
+  if (!props) return;
+  const canLocalSample = !result.remoteBackend && ready && !active;
+  showEspButton.hidden = !props.canSampleEsp;
+  showDensityButton.hidden = !props.canSampleDensity;
+  showSpinButton.hidden = !props.canSampleSpinDensity;
+  showEspButton.disabled = !canLocalSample || Boolean(pendingDensity || pendingEsp);
+  showDensityButton.disabled = !canLocalSample || Boolean(pendingDensity || pendingEsp);
+  showSpinButton.disabled = !canLocalSample || Boolean(pendingDensity || pendingEsp);
+  showEspButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "esp"));
+  showDensityButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "density"));
+  showSpinButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "spin"));
+  toggleDipoleButton.setAttribute("aria-pressed", String(showDipoleArrow));
+  toggleChargeButton.setAttribute("aria-pressed", String(colorByCharge));
+  if (toggleModeArrowsButton) toggleModeArrowsButton.setAttribute("aria-pressed", String(showModeArrows));
+}
+
+function renderProperties() {
+  const panel = byId("property-results");
+  const dipoleEl = byId("property-dipole");
+  const tablesEl = byId("property-tables");
+  const props = result?.properties;
+  syncOverlayBar();
+  if (!panel || !props) {
+    if (panel) panel.hidden = true;
+    if (dipoleEl) dipoleEl.textContent = "";
+    if (tablesEl) tablesEl.replaceChildren();
+    return;
+  }
+  panel.hidden = false;
+  const [dx, dy, dz] = props.dipoleDebye ?? [0, 0, 0];
+  const [ax, ay, az] = props.dipoleAu ?? [0, 0, 0];
+  dipoleEl.textContent = tr("dipoleSummary", {
+    norm: (props.dipoleNormDebye ?? 0).toFixed(4),
+    x: dx.toFixed(3), y: dy.toFixed(3), z: dz.toFixed(3),
+    ax: ax.toFixed(4), ay: ay.toFixed(4), az: az.toFixed(4),
+  }) + (props.originDependent ? tr("dipoleOriginNote") : "");
+
+  tablesEl.replaceChildren();
+  const hasSpin = Array.isArray(props.mullikenSpin) && props.mullikenSpin.length === result.numbers.length;
+  const hasLowdin = Array.isArray(props.lowdinCharges) && props.lowdinCharges.length === result.numbers.length;
+  if (Array.isArray(props.mullikenCharges) && props.mullikenCharges.length === result.numbers.length) {
+    const table = document.createElement("table");
+    table.createCaption().textContent = tr("chargeTableCaption");
+    const head = table.createTHead().insertRow();
+    const cols = [tr("chargeColAtom"), tr("chargeColMulliken")];
+    if (hasLowdin) cols.push(tr("chargeColLowdin"));
+    if (hasSpin) cols.push(tr("chargeColSpin"));
+    for (const col of cols) {
+      const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+    }
+    const body = table.createTBody();
+    const formatSigned = val => (Number.isFinite(val) ? `${val >= 0 ? "+" : ""}${val.toFixed(4)}` : "—");
+    for (let i = 0; i < result.numbers.length; ++i) {
+      const row = body.insertRow();
+      row.insertCell().textContent = `${elements[result.numbers[i]]}${i + 1}`;
+      const mCell = row.insertCell();
+      const mq = props.mullikenCharges[i];
+      mCell.textContent = formatSigned(mq);
+      if (mq < -0.05) mCell.className = "charge-neg";
+      else if (mq > 0.05) mCell.className = "charge-pos";
+      if (hasLowdin) {
+        const lCell = row.insertCell();
+        const lq = props.lowdinCharges[i];
+        lCell.textContent = formatSigned(lq);
+        if (lq < -0.05) lCell.className = "charge-neg";
+        else if (lq > 0.05) lCell.className = "charge-pos";
+      }
+      if (hasSpin) row.insertCell().textContent = formatSigned(props.mullikenSpin[i]);
+    }
+    tablesEl.append(table);
+  }
+  if (Array.isArray(props.mayerBondOrders) && props.mayerBondOrders.length) {
+    const table = document.createElement("table");
+    table.createCaption().textContent = tr("bondTableCaption");
+    const head = table.createTHead().insertRow();
+    for (const col of [tr("bondColPair"), tr("bondColOrder")]) {
+      const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+    }
+    const body = table.createTBody();
+    for (const {a, b, order} of props.mayerBondOrders) {
+      const row = body.insertRow();
+      row.insertCell().textContent = `${elements[result.numbers[a]]}${a + 1} – ${elements[result.numbers[b]]}${b + 1}`;
+      row.insertCell().textContent = Number.isFinite(order) ? order.toFixed(3) : "—";
+    }
+    tablesEl.append(table);
+  }
+}
+
 /** Re-render translated result labels on language change without resetting cube or vibration state. */
 function refreshResultLabels() {
   renderMetrics();
+  renderProperties();
   renderConvergence();
   renderVibrationSpectrum();
   renderVibrationLabels();
@@ -939,6 +1100,7 @@ function showResult() {
   showVibrations();
   showOrbitals();
   renderMetrics();
+  renderProperties();
   renderConvergence();
   renderHistory();
   if (result?.forces) byId("forces").textContent = result.numbers.map((number, index) =>
@@ -955,24 +1117,94 @@ function recordLog(job, started, state, result, error) {
   byId("log-results").hidden = false;
 }
 
+function applyEspColorScale() {
+  if (!espVertexData || !surfaceMesh?.positive?.vertexCount || cube?.surfaceKind !== "esp") return;
+  const bound = Number(espRangeSlider.value) / 1000;
+  espMinLabel.textContent = `−${bound.toFixed(3)}`;
+  espMaxLabel.textContent = `+${bound.toFixed(3)}`;
+  const colors = mapEspToVertexColors(espVertexData.uniqueValues, espVertexData.indexOf, -bound, bound);
+  // Create a shallow wrapper object so WebGL detects the changed mesh reference and re-uploads vertex colors.
+  surfaceMesh = {
+    ...surfaceMesh,
+    positive: {...surfaceMesh.positive, colors},
+    positiveColor: [1, 1, 1, 0.78],
+  };
+  draw();
+}
+
+function requestEspOnCurrentMesh() {
+  if (!surfaceMesh?.positive?.vertexCount || !ready || active || resultJobId === undefined) return;
+  const {uniquePositions, indexOf} = deduplicateVertices(surfaceMesh.positive.positions);
+  const count = uniquePositions.length / 3;
+  pendingEsp = {id: ++nextId, indexOf, count};
+  espLegend.hidden = false;
+  espStatus.textContent = tr("espEvaluating", {count});
+  espStatus.dataset.error = "false";
+  syncOverlayBar();
+  worker.postMessage({type: "esp", id: pendingEsp.id, jobId: resultJobId, positions: uniquePositions},
+    [uniquePositions.buffer]);
+}
+
+function requestDensitySurface(surfaceKind) {
+  if (!ready || active || pendingDensity || pendingEsp || resultJobId === undefined || !result?.properties) return;
+  const mode = surfaceKind === "spin" ? 1 : 0;
+  // Toggle off if already displaying this exact surface kind.
+  if (cube?.surfaceKind === surfaceKind) { selectCube(null); return; }
+  // Reuse the cached total-density grid when switching between Density and ESP Surface.
+  if (mode === 0 && cachedDensityVolume?.jobId === resultJobId) {
+    slider.value = "34"; // 0.002 e/Bohr^3 GaussView standard vdW/ESP envelope
+    selectCube({...cachedDensityVolume.volume, surfaceKind});
+    return;
+  }
+  pendingDensity = {id: ++nextId, mode, surfaceKind};
+  espLegend.hidden = surfaceKind !== "esp";
+  if (surfaceKind === "esp") {
+    espStatus.textContent = tr("espSamplingDensity");
+    espStatus.dataset.error = "false";
+  }
+  syncOverlayBar();
+  worker.postMessage({type: "density", id: pendingDensity.id, jobId: resultJobId, mode});
+}
+
 function selectCube(input) {
   if (input) stopVibration();
   clearTimeout(surfaceTimer);
+  pendingEsp = undefined;
+  espVertexData = undefined;
   cube = input; surface = undefined; surfaceMesh = null;
   byId("surface-controls").hidden = !cube;
-  byId("orbital-phase").hidden = byId("download-cube").hidden = !cube?.orbital;
+  byId("orbital-phase").hidden = !(cube?.orbital || cube?.surfaceKind === "spin");
+  byId("download-cube").hidden = !(cube?.orbital || cube?.surfaceKind === "density" || cube?.surfaceKind === "spin" || cube?.surfaceKind === "esp");
+  espLegend.hidden = cube?.surfaceKind !== "esp";
+  if (espLegend.hidden && espStatus) espStatus.textContent = "";
   if (!cube?.orbital) byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+  syncOverlayBar();
   if (cube) refreshSurface();
   else draw();
 }
 
 function refreshSurface() {
   if (!cube) return;
-  const value = Math.max(cube.maximum, -cube.minimum) * (Number(slider.value) / 100) ** 2;
+  let value;
+  if (cube.surfaceKind === "density" || cube.surfaceKind === "esp" || cube.surfaceKind === "spin") {
+    // Logarithmic scale across [0.0002, 0.2] e/Bohr^3 (slider=34 -> 0.002 standard ESP/vdW surface).
+    value = 0.0002 * Math.pow(1000, (Number(slider.value) - 1) / 99);
+  } else {
+    value = Math.max(cube.maximum, -cube.minimum) * (Number(slider.value) / 100) ** 2;
+  }
   byId("iso-label").textContent = `${cube.minimum < 0 ? "±" : ""}${value.toPrecision(3)}`;
   if (view.renderer() === "webgl2") {
     surfaceMesh = extractIsosurface(cube, value);
+    if (cube.surfaceKind === "density") {
+      surfaceMesh = {...surfaceMesh, positiveColor: [0.35, 0.72, 0.62, 0.56]};
+    }
     surface = undefined;
+    if (cube.surfaceKind === "esp") {
+      espVertexData = undefined;
+      draw();
+      requestEspOnCurrentMesh();
+      return;
+    }
   } else {
     surfaceMesh = null;
     surface = surfacePoints(cube, value);
@@ -1429,6 +1661,47 @@ function initialize(reuseCompiled = false) {
       selectCube({...data.volume, backend, orbital: {label, spin, index}});
       return;
     }
+    if (data.type === "density" || data.type === "density-error") {
+      if (data.id !== pendingDensity?.id) return;
+      const {mode, surfaceKind} = pendingDensity;
+      pendingDensity = undefined;
+      syncOverlayBar();
+      if (data.type === "density-error") {
+        espStatus.textContent = data.message;
+        espStatus.dataset.error = "true";
+        message(data.message, true);
+        return;
+      }
+      if (mode === 0) cachedDensityVolume = {jobId: resultJobId, volume: data.volume};
+      slider.value = surfaceKind === "spin" ? "44" : "34";
+      if (surfaceKind !== "esp") {
+        messageKey(surfaceKind === "spin" ? "spinDensityReady" : "densityReady", {
+          grid: data.volume.sizes.join(" × "),
+          ms: (data.elapsedMs ?? 0).toFixed(1),
+        });
+      }
+      selectCube({...data.volume, surfaceKind});
+      return;
+    }
+    if (data.type === "esp" || data.type === "esp-error") {
+      if (data.id !== pendingEsp?.id) return;
+      const {indexOf, count} = pendingEsp;
+      pendingEsp = undefined;
+      syncOverlayBar();
+      if (data.type === "esp-error") {
+        espStatus.textContent = data.message;
+        espStatus.dataset.error = "true";
+        return;
+      }
+      const autoRange = defaultEspRange(data.values);
+      espVertexData = {indexOf, uniqueValues: data.values, ...autoRange};
+      const sliderVal = Math.max(5, Math.min(250, Math.round(autoRange.max * 1000)));
+      espRangeSlider.value = String(sliderVal);
+      espStatus.textContent = tr("espReady", {count, ms: (data.elapsedMs ?? 0).toFixed(1)});
+      espStatus.dataset.error = "false";
+      applyEspColorScale();
+      return;
+    }
     if (!active || data.id !== active.id) return;
     if (data.type === "job-progress") { calculationProgress(data); return; }
     if (data.type !== "result" && data.type !== "error") return;
@@ -1460,6 +1733,10 @@ function initialize(reuseCompiled = false) {
 
 function finalizeJobSuccess(job, started, jobId, payload) {
   resultJobId = jobId;
+  cachedDensityVolume = undefined;
+  pendingDensity = undefined;
+  pendingEsp = undefined;
+  espVertexData = undefined;
   result = {
     ...payload,
     method: job.method,
@@ -2093,7 +2370,10 @@ geomEditor.addEventListener("submit", event => {
   }
 });
 vibrationToggle.addEventListener("change", buttons);
-modePicker.addEventListener("change", renderVibrationSpectrum);
+modePicker.addEventListener("change", () => {
+  renderVibrationSpectrum();
+  draw();
+});
 vibrationPlayer.addEventListener("click", playVibration);
 energyUnit.addEventListener("change", () => {
   selectedUnit = ENERGY_UNITS[energyUnit.value] ? energyUnit.value : "eh";
@@ -2209,8 +2489,46 @@ slider.addEventListener("input", () => {
   clearTimeout(surfaceTimer); surfaceTimer = setTimeout(refreshSurface, 80);
 });
 byId("clear-cube").addEventListener("click", () => selectCube(null));
+showEspButton?.addEventListener("click", () => requestDensitySurface("esp"));
+showDensityButton?.addEventListener("click", () => requestDensitySurface("density"));
+showSpinButton?.addEventListener("click", () => requestDensitySurface("spin"));
+toggleDipoleButton?.addEventListener("click", () => {
+  showDipoleArrow = !showDipoleArrow;
+  syncOverlayBar();
+  draw();
+});
+toggleChargeButton?.addEventListener("click", () => {
+  colorByCharge = !colorByCharge;
+  syncOverlayBar();
+  draw();
+});
+chargeSchemeSelect?.addEventListener("change", () => {
+  if (colorByCharge) draw();
+});
+espRangeSlider?.addEventListener("input", () => applyEspColorScale());
+toggleModeArrowsButton?.addEventListener("click", () => {
+  showModeArrows = !showModeArrows;
+  toggleModeArrowsButton.setAttribute("aria-pressed", String(showModeArrows));
+  draw();
+});
+irFwhmSlider?.addEventListener("input", () => {
+  irFwhm = Number(irFwhmSlider.value) || 40;
+  if (irFwhmLabel) irFwhmLabel.textContent = String(irFwhm);
+  renderVibrationSpectrum();
+});
+irTransmittanceToggle?.addEventListener("change", () => {
+  irTransmittance = irTransmittanceToggle.checked;
+  renderVibrationSpectrum();
+});
 byId("download-cube").addEventListener("click", () => {
-  if (!cube?.orbital || !result) return;
+  if (!cube || !result) return;
+  if (cube.surfaceKind === "density" || cube.surfaceKind === "spin" || cube.surfaceKind === "esp") {
+    const tag = cube.surfaceKind === "spin" ? "spin-density" : "density";
+    download(writeOrbitalCube(cube, `${result.method.toUpperCase()} ${result.basis ?? ""} ${tag}`),
+      `generativeqc-${tag}.cube`, "text/plain");
+    return;
+  }
+  if (!cube.orbital) return;
   const {label, spin, index} = cube.orbital;
   // Interactive previews may use WebGPU FP32; request exact WASM FP64 when exporting .cube.
   if (cube.backend === "webgpu" && ready && !active && !pendingOrbital && resultJobId !== undefined) {

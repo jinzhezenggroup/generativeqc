@@ -1,4 +1,5 @@
 import {createWebGLRenderer} from "./webgl-view.mjs";
+import {chargeColorHex} from "./properties.mjs";
 
 export const elements = ["", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
   "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr",
@@ -102,7 +103,7 @@ export function moleculeView(canvas, onPick, getElement) {
   const context = canvas.getContext("2d");
   const glRenderer = createWebGLRenderer();
   let useWebGL = Boolean(glRenderer);
-  let model, forces, surface, surfaceMesh, yaw = -.23, pitch = -.31, zoom = 1, down;
+  let model, forces, surface, surfaceMesh, overlays = null, yaw = -.23, pitch = -.31, zoom = 1, down;
   let mode = "move", selection = [], hits = [], unproject, preview, frame, retainFrame = false;
   let showAtomIndices = false;
   let backingWidth = 0, backingHeight = 0;
@@ -158,6 +159,18 @@ export function moleculeView(canvas, onPick, getElement) {
     const atomSize = index => Math.min(42, Math.max(6, unit * (numbers[index] === 1 ? .19 : .31) * projected[index][3]));
     hits = projected.map(([x, y, z], index) => ({x, y, z, index, radius: atomSize(index)})).sort((a, b) => b.z - a.z);
     const maxForce = forces && !preview ? xyz.reduce((max, _, index) => Math.max(max, Math.hypot(...forces.slice(3 * index, 3 * index + 3))), 0) : 0;
+    const chargeValues = overlays?.colorByCharge && Array.isArray(overlays.charges) && overlays.charges.length === numbers.length
+      ? overlays.charges : null;
+    const maxChargeAbs = chargeValues ? Math.max(0.15, ...chargeValues.map(q => Math.abs(q) || 0)) : 0.5;
+    const atomColor = index => chargeValues
+      ? chargeColorHex(chargeValues[index], maxChargeAbs)
+      : (colors[numbers[index]] ?? "#b5a5d4");
+    const modeVectors = !preview && Array.isArray(overlays?.modeDisplacements) && overlays.modeDisplacements.length === xyz.length * 3
+      ? overlays.modeDisplacements : null;
+    const maxModeDisp = modeVectors ? xyz.reduce((max, _, index) => Math.max(max, Math.hypot(...modeVectors.slice(3 * index, 3 * index + 3))), 0) : 0;
+    const dipoleVec = !preview && Array.isArray(overlays?.dipoleDebye) && overlays.dipoleDebye.length === 3
+      ? overlays.dipoleDebye : null;
+    const dipoleNorm = dipoleVec ? Math.hypot(...dipoleVec) : 0;
 
     if (useWebGL && glRenderer) {
       const atoms = xyz.map((point, index) => {
@@ -165,7 +178,7 @@ export function moleculeView(canvas, onPick, getElement) {
         return {
           point,
           worldRadius: number === 1 ? 0.19 : 0.31,
-          color: colors[number] ?? "#b5a5d4",
+          color: atomColor(index),
           selected: selection.includes(index) || preview?.index === index,
         };
       });
@@ -179,13 +192,21 @@ export function moleculeView(canvas, onPick, getElement) {
               start: xyz[left],
               end: xyz[right],
               radius: 0.075,
-              colorA: colors[numbers[left]] ?? "#b5a5d4",
-              colorB: colors[numbers[right]] ?? "#b5a5d4",
+              colorA: atomColor(left),
+              colorB: atomColor(right),
             });
           }
         }
       }
       const arrows = [];
+      const pushVectorArrow = (originPt, dir, length, startOffset, radius, color) => {
+        if (length <= startOffset + 0.08) return;
+        const start = originPt.map((v, axis) => v + dir[axis] * startOffset);
+        const end = originPt.map((v, axis) => v + dir[axis] * length);
+        const headLen = Math.min(0.26, (length - startOffset) * 0.34);
+        const shaftEnd = end.map((v, axis) => v - dir[axis] * headLen);
+        arrows.push({start, shaftEnd, end, radius, color});
+      };
       if (maxForce > 1e-7) {
         for (let index = 0; index < xyz.length; ++index) {
           const vector = forces.slice(index * 3, index * 3 + 3);
@@ -193,14 +214,28 @@ export function moleculeView(canvas, onPick, getElement) {
           if (mag <= 1e-7) continue;
           const length = 0.83 * extent * mag / maxForce;
           const worldR = numbers[index] === 1 ? 0.19 : 0.31;
-          if (length <= worldR + 0.08) continue;
-          const dir = vector.map(v => v / mag);
-          const start = xyz[index].map((v, axis) => v + dir[axis] * worldR);
-          const end = xyz[index].map((v, axis) => v + dir[axis] * length);
-          const headLen = Math.min(0.22, (length - worldR) * 0.35);
-          const shaftEnd = end.map((v, axis) => v - dir[axis] * headLen);
-          arrows.push({start, shaftEnd, end, radius: 0.032});
+          pushVectorArrow(xyz[index], vector.map(v => v / mag), length, worldR, 0.032, "#d5f0a8");
         }
+      }
+      if (maxModeDisp > 1e-7) {
+        for (let index = 0; index < xyz.length; ++index) {
+          const vector = modeVectors.slice(index * 3, index * 3 + 3);
+          const mag = Math.hypot(...vector);
+          if (mag <= 1e-7) continue;
+          const length = 0.78 * extent * mag / maxModeDisp;
+          const worldR = numbers[index] === 1 ? 0.19 : 0.31;
+          pushVectorArrow(xyz[index], vector.map(v => v / mag), length, worldR, 0.034, "#38bdf8");
+        }
+      }
+      if (dipoleNorm > 0.01) {
+        // Draw dipole vector centered on molecular centroid (pointing - -> + in IUPAC/physics convention).
+        const dir = dipoleVec.map(v => v / dipoleNorm);
+        const len = Math.max(0.65 * extent, Math.min(1.25 * extent, 0.45 * extent * Math.log1p(dipoleNorm)));
+        const start = center.map((v, axis) => v - 0.5 * len * dir[axis]);
+        const end = center.map((v, axis) => v + 0.5 * len * dir[axis]);
+        const headLen = Math.min(0.32, len * 0.28);
+        const shaftEnd = end.map((v, axis) => v - dir[axis] * headLen);
+        arrows.push({start, shaftEnd, end, radius: 0.052, color: "#f59e0b"});
       }
       const selectionLines = [];
       for (let step = 1; step < selection.length; ++step) {
@@ -212,18 +247,24 @@ export function moleculeView(canvas, onPick, getElement) {
         atoms, bonds, arrows, selectionLines, surfaceMesh,
       });
       context.drawImage(glRenderer.canvas, 0, 0, width, height);
-      // Draw crisp HiDPI element symbols (with optional 1-based atom indices) on top of atoms.
-      if (!surfaceMesh || showAtomIndices) {
+      // Draw crisp HiDPI element symbols (with optional 1-based atom indices or partial charges).
+      if (!surfaceMesh || showAtomIndices || chargeValues) {
         for (let index = 0; index < projected.length; ++index) {
           const [screenX, screenY] = projected[index];
           const radius = atomSize(index);
-          if (showAtomIndices || radius > 10) {
-            const label = showAtomIndices ? `${elements[numbers[index]]}${index + 1}` : elements[numbers[index]];
-            const fontSize = showAtomIndices ? Math.max(9.5, Math.min(13, radius * .44)) : Math.max(10, radius * .5);
+          if (showAtomIndices || chargeValues || radius > 10) {
+            const baseLabel = showAtomIndices ? `${elements[numbers[index]]}${index + 1}` : elements[numbers[index]];
+            const q = chargeValues ? chargeValues[index] : null;
+            const label = chargeValues && Number.isFinite(q)
+              ? `${baseLabel} ${q >= 0 ? "+" : ""}${q.toFixed(2)}`
+              : baseLabel;
+            const fontSize = (showAtomIndices || chargeValues)
+              ? Math.max(9.5, Math.min(12.5, radius * .42))
+              : Math.max(10, radius * .5);
             context.font = `700 ${fontSize}px system-ui`;
             context.textAlign = "center";
             context.textBaseline = "middle";
-            if (showAtomIndices && surfaceMesh) {
+            if ((showAtomIndices || chargeValues) && (surfaceMesh || chargeValues)) {
               context.fillStyle = "#142921d8";
               const w = context.measureText(label).width + 8;
               context.fillRect(screenX - w / 2, screenY - 7.5, w, 15);
@@ -258,15 +299,18 @@ export function moleculeView(canvas, onPick, getElement) {
     }
     projected.forEach(([screenX, screenY, z], index) => {
       const number = numbers[index], radius = atomSize(index);
+      const fillHex = atomColor(index);
       shapes.push({z, draw() {
         const gradient = context.createRadialGradient(screenX - .28 * radius, screenY - .31 * radius, 0, screenX, screenY, radius);
-        gradient.addColorStop(0, "#f7fff6"); gradient.addColorStop(.36, colors[number] ?? "#b5a5d4"); gradient.addColorStop(1, "#263d39");
+        gradient.addColorStop(0, "#f7fff6"); gradient.addColorStop(.36, fillHex); gradient.addColorStop(1, "#263d39");
         context.beginPath(); context.arc(screenX, screenY, radius, 0, 2 * Math.PI);
         context.fillStyle = gradient; context.fill();
         if (selection.includes(index) || preview?.index === index) { context.strokeStyle = "#f2d371"; context.lineWidth = 2; context.stroke(); }
-        if (showAtomIndices || radius > 9) {
-          const label = showAtomIndices ? `${elements[number]}${index + 1}` : elements[number];
-          context.font = `650 ${showAtomIndices ? Math.max(9.5, Math.min(13, radius * .44)) : Math.max(10, radius * .53)}px system-ui`;
+        if (showAtomIndices || chargeValues || radius > 9) {
+          const baseLabel = showAtomIndices ? `${elements[number]}${index + 1}` : elements[number];
+          const q = chargeValues ? chargeValues[index] : null;
+          const label = chargeValues && Number.isFinite(q) ? `${baseLabel} ${q >= 0 ? "+" : ""}${q.toFixed(2)}` : baseLabel;
+          context.font = `650 ${showAtomIndices || chargeValues ? Math.max(9.5, Math.min(12.5, radius * .42)) : Math.max(10, radius * .53)}px system-ui`;
           context.textAlign = "center"; context.textBaseline = "middle";
           context.fillStyle = "#142c26"; context.fillText(label, screenX, screenY);
         }
@@ -281,7 +325,26 @@ export function moleculeView(canvas, onPick, getElement) {
           for (const offset of [-.48, .48]) addLine(end, [end[0] - 7 * Math.cos(angle + offset), end[1] - 7 * Math.sin(angle + offset), end[2]], "#d5f0a8", 2);
         }
       }
+      if (maxModeDisp > 1e-7) {
+        const vector = modeVectors.slice(index * 3, index * 3 + 3);
+        const end = project(xyz[index].map((v, axis) => v + .78 * extent * vector[axis] / maxModeDisp));
+        const angle = Math.atan2(end[1] - screenY, end[0] - screenX);
+        const start = [screenX + radius * Math.cos(angle), screenY + radius * Math.sin(angle), z];
+        if (Math.hypot(end[0] - screenX, end[1] - screenY) > radius + 3) {
+          addLine(start, end, "#38bdf8", 2.2);
+          for (const offset of [-.48, .48]) addLine(end, [end[0] - 7 * Math.cos(angle + offset), end[1] - 7 * Math.sin(angle + offset), end[2]], "#38bdf8", 2.2);
+        }
+      }
     });
+    if (dipoleNorm > 0.01) {
+      const dir = dipoleVec.map(v => v / dipoleNorm);
+      const len = Math.max(0.65 * extent, Math.min(1.25 * extent, 0.45 * extent * Math.log1p(dipoleNorm)));
+      const pStart = project(center.map((v, axis) => v - 0.5 * len * dir[axis]));
+      const pEnd = project(center.map((v, axis) => v + 0.5 * len * dir[axis]));
+      const angle = Math.atan2(pEnd[1] - pStart[1], pEnd[0] - pStart[0]);
+      addLine(pStart, pEnd, "#f59e0b", 3.2);
+      for (const offset of [-.48, .48]) addLine(pEnd, [pEnd[0] - 10 * Math.cos(angle + offset), pEnd[1] - 10 * Math.sin(angle + offset), pEnd[2]], "#f59e0b", 3.2);
+    }
     if (surface) for (let offset = 0; offset < surface.length; offset += 4) {
       const point = project(surface.subarray(offset, offset + 3));
       shapes.push({z: point[2], draw() {
@@ -395,9 +458,9 @@ export function moleculeView(canvas, onPick, getElement) {
   });
   new ResizeObserver(draw).observe(canvas);
   return {
-    set(input, arrows, volume, picked = [], mesh = null) {
+    set(input, arrows, volume, picked = [], mesh = null, nextOverlays = null) {
       if (input !== model && !retainFrame) frame = undefined;
-      retainFrame = false; model = input; forces = arrows; surface = volume; surfaceMesh = mesh; selection = picked; draw();
+      retainFrame = false; model = input; forces = arrows; surface = volume; surfaceMesh = mesh; selection = picked; overlays = nextOverlays; draw();
     },
     holdFit() { retainFrame = true; },
     setMode(next) { mode = next; down = preview = undefined; },

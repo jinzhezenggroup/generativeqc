@@ -62,10 +62,10 @@ export function execute(module, job) {
     if (status) throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
     const [energy, iterations, residual] = module.HEAPF64.slice(summary / 8, summary / 8 + 3);
     const array = (offset = 0) => Array.from(module.HEAPF64.slice(output / 8 + offset, output / 8 + offset + count * 3));
-    const {orbitals, ...diagnostics} = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+    const {orbitals, properties, ...diagnostics} = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
     const result = {energy, iterations, residual, optimized: job.optimize,
       coordinates: job.optimize ? array() : job.coordinates,
-      forces: job.optimize ? array(count * 3) : job.withForces ? array() : null, diagnostics, orbitals};
+      forces: job.optimize ? array(count * 3) : job.withForces ? array() : null, diagnostics, orbitals, properties};
     if (job.vibrationTemperature !== undefined) {
       try {
         module.HEAPF64.set(result.coordinates, xyz / 8);
@@ -130,5 +130,69 @@ export function sampleOrbital(module, {numbers, coordinates}, spin, index,
   } finally {
     if (output) module._free(output);
     module._free(grid);
+  }
+}
+
+/** Sample total electron density (mode=0) or spin density (mode=1) without re-running SCF. */
+export function sampleDensity(module, {numbers, coordinates}, mode = 0,
+    {origin, step, sizes} = orbitalGrid(coordinates)) {
+  const angstromPerBohr = .529177210903;
+  const count = sizes.reduce((product, size) => product * size, 1);
+  if (typeof module._gqc_web_sample_density !== "function") {
+    throw new Error("Density sampling is unavailable in this WASM build.");
+  }
+  if (sizes.length !== 3 || sizes.some(size => !Number.isInteger(size) || size < 2 || size > 64) ||
+      (mode !== 0 && mode !== 1)) {
+    throw new Error("Invalid density mode or grid dimensions.");
+  }
+  const grid = module._malloc(4 * 8);
+  if (!grid) throw new Error("WASM memory limit reached.");
+  let output;
+  try {
+    output = module._malloc(count * 8);
+    if (!output) throw new Error("WASM memory limit reached.");
+    module.HEAPF64.set([...origin, step].map(value => value / angstromPerBohr), grid / 8);
+    if (module._gqc_web_sample_density(mode, ...sizes, grid, output, count)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    const values = module.HEAPF64.slice(output / 8, output / 8 + count);
+    let maximum = 0, minimum = 0;
+    for (const value of values) {
+      if (!Number.isFinite(value)) throw new Error("Invalid sampled density value.");
+      maximum = Math.max(value, maximum); minimum = Math.min(value, minimum);
+    }
+    if (maximum === 0 && minimum === 0) throw new Error("The sampled density is zero on this preview grid.");
+    return {numbers, coordinates, origin, sizes, axes: [[step, 0, 0], [0, step, 0], [0, 0, step]],
+      values, maximum, minimum};
+  } finally {
+    if (output) module._free(output);
+    module._free(grid);
+  }
+}
+
+/** Evaluate exact analytic electrostatic potential V(r) (Hartree/e) at Å coordinates. */
+export function evaluateEspPoints(module, positionsAngstrom) {
+  const angstromPerBohr = .529177210903;
+  if (typeof module._gqc_web_evaluate_esp_points !== "function") {
+    throw new Error("ESP evaluation is unavailable in this WASM build.");
+  }
+  const pointCount = Math.floor(positionsAngstrom.length / 3);
+  if (!pointCount) return new Float64Array(0);
+  const input = module._malloc(pointCount * 3 * 8);
+  if (!input) throw new Error("WASM memory limit reached.");
+  let output;
+  try {
+    output = module._malloc(pointCount * 8);
+    if (!output) throw new Error("WASM memory limit reached.");
+    const bohr = new Float64Array(pointCount * 3);
+    for (let i = 0; i < bohr.length; ++i) bohr[i] = positionsAngstrom[i] / angstromPerBohr;
+    module.HEAPF64.set(bohr, input / 8);
+    if (module._gqc_web_evaluate_esp_points(input, pointCount, output)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    return module.HEAPF64.slice(output / 8, output / 8 + pointCount);
+  } finally {
+    if (output) module._free(output);
+    module._free(input);
   }
 }
