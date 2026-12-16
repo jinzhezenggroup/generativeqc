@@ -102,14 +102,14 @@ export function renderConvergenceSvg(result, labels = {}) {
     for (let i = 0; i < validSec.length; ++i) {
       if (validSec[i] !== null) pts.push(`${xAt(i).toFixed(1)},${yS(validSec[i]).toFixed(1)}`);
     }
-    secPath = `<polyline fill="none" stroke="#c87d2e" stroke-width="1.6" stroke-dasharray="4 3" points="${pts.join(" ")}"/>`;
+    secPath = `<polyline fill="none" stroke="var(--chart-secondary, #c87d2e)" stroke-width="1.6" stroke-dasharray="4 3" points="${pts.join(" ")}"/>`;
     secMinLabel = `1e${Math.round(sMin)}`;
     secMaxLabel = `1e${Math.round(sMax)}`;
   }
 
   const eLine = polylinePoints(energies, xAt, yE);
   const dots = energies.length <= 36
-    ? energies.map((v, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yE(v).toFixed(1)}" r="2.2" fill="#23634f"/>`).join("")
+    ? energies.map((v, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yE(v).toFixed(1)}" r="2.2" fill="var(--chart-primary, #1d5b47)"/>`).join("")
     : "";
   const eTop = eMax.toFixed(4);
   const eBot = eMin.toFixed(4);
@@ -119,18 +119,18 @@ export function renderConvergenceSvg(result, labels = {}) {
 
   return [
     `<svg class="conv-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${energyLegend}">`,
-    `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#c8d3cb" stroke-width="1"/>`,
-    `<line x1="${padL}" y1="${padT + plotH}" x2="${padL + plotW}" y2="${padT + plotH}" stroke="#c8d3cb" stroke-width="1"/>`,
-    `<polyline fill="none" stroke="#23634f" stroke-width="2" stroke-linejoin="round" points="${eLine}"/>`,
+    `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="1"/>`,
+    `<line x1="${padL}" y1="${padT + plotH}" x2="${padL + plotW}" y2="${padT + plotH}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="1"/>`,
+    `<polyline fill="none" stroke="var(--chart-primary, #1d5b47)" stroke-width="2" stroke-linejoin="round" points="${eLine}"/>`,
     dots,
     secPath,
-    `<text x="${padL - 5}" y="${padT + 4}" text-anchor="end" font-size="9.5" fill="#23634f">${escapeXml(eTop)}</text>`,
-    `<text x="${padL - 5}" y="${padT + plotH}" text-anchor="end" font-size="9.5" fill="#23634f">${escapeXml(eBot)}</text>`,
-    secMaxLabel ? `<text x="${padL + plotW + 5}" y="${padT + 4}" text-anchor="start" font-size="9.5" fill="#a8621c">${escapeXml(secMaxLabel)}</text>` : "",
-    secMinLabel ? `<text x="${padL + plotW + 5}" y="${padT + plotH}" text-anchor="start" font-size="9.5" fill="#a8621c">${escapeXml(secMinLabel)}</text>` : "",
-    `<text x="${padL}" y="11" font-size="9.5" font-weight="600" fill="#23634f">— ${energyLegend}</text>`,
-    secPath ? `<text x="${padL + plotW}" y="11" text-anchor="end" font-size="9.5" font-weight="600" fill="#a8621c">┄ ${secLegend} (log₁₀)</text>` : "",
-    `<text x="${padL + plotW / 2}" y="${height - 6}" text-anchor="middle" font-size="9.5" fill="#52645e">${xLegend}</text>`,
+    `<text x="${padL - 5}" y="${padT + 4}" text-anchor="end" font-size="9.5" fill="var(--chart-primary, #1d5b47)">${escapeXml(eTop)}</text>`,
+    `<text x="${padL - 5}" y="${padT + plotH}" text-anchor="end" font-size="9.5" fill="var(--chart-primary, #1d5b47)">${escapeXml(eBot)}</text>`,
+    secMaxLabel ? `<text x="${padL + plotW + 5}" y="${padT + 4}" text-anchor="start" font-size="9.5" fill="var(--chart-secondary, #a8621c)">${escapeXml(secMaxLabel)}</text>` : "",
+    secMinLabel ? `<text x="${padL + plotW + 5}" y="${padT + plotH}" text-anchor="start" font-size="9.5" fill="var(--chart-secondary, #a8621c)">${escapeXml(secMinLabel)}</text>` : "",
+    `<text x="${padL}" y="11" font-size="9.5" font-weight="600" fill="var(--chart-primary, #1d5b47)">— ${energyLegend}</text>`,
+    secPath ? `<text x="${padL + plotW}" y="11" text-anchor="end" font-size="9.5" font-weight="600" fill="var(--chart-secondary, #a8621c)">┄ ${secLegend} (log₁₀)</text>` : "",
+    `<text x="${padL + plotW / 2}" y="${height - 6}" text-anchor="middle" font-size="9.5" fill="var(--chart-muted, #52645e)">${xLegend}</text>`,
     `</svg>`,
   ].join("");
 }
@@ -179,16 +179,16 @@ export function renderSpectrumSvg(modes, activeIndex = 0, labels = {}) {
       const xLast = xAt(curve.xs[curve.xs.length - 1]).toFixed(1);
       const areaPts = `${xFirst},${baseY.toFixed(1)} ${pts.join(" ")} ${xLast},${baseY.toFixed(1)}`;
       curveMarkup =
-        `<polygon fill="#23634f1e" points="${areaPts}"/>` +
-        `<polyline fill="none" stroke="#23634f" stroke-width="1.6" stroke-linejoin="round" points="${pts.join(" ")}"/>`;
+        `<polygon fill="var(--chart-fill, #23634f1e)" points="${areaPts}"/>` +
+        `<polyline fill="none" stroke="var(--chart-primary, #1d5b47)" stroke-width="1.6" stroke-linejoin="round" points="${pts.join(" ")}"/>`;
     }
     const maxLabel = peakScale >= 100 ? Math.round(peakScale) : peakScale.toFixed(1);
     const yTitle = escapeXml(labels.irAxisLabel ?? (inverted ? "T ↓" : "km/mol"));
     yAxisLabels =
-      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#c8d3cb" stroke-width="1"/>` +
-      `<text x="${padL - 5}" y="${inverted ? padT + plotH : padT + 4}" text-anchor="end" font-size="8.5" fill="#52645e">${maxLabel}</text>` +
-      `<text x="${padL - 5}" y="${inverted ? padT + 4 : padT + plotH}" text-anchor="end" font-size="8.5" fill="#52645e">0</text>` +
-      `<text x="${padL}" y="11" font-size="9" font-weight="600" fill="#23634f">${yTitle}</text>`;
+      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="1"/>` +
+      `<text x="${padL - 5}" y="${inverted ? padT + plotH : padT + 4}" text-anchor="end" font-size="8.5" fill="var(--chart-muted, #52645e)">${maxLabel}</text>` +
+      `<text x="${padL - 5}" y="${inverted ? padT + 4 : padT + plotH}" text-anchor="end" font-size="8.5" fill="var(--chart-muted, #52645e)">0</text>` +
+      `<text x="${padL}" y="11" font-size="9" font-weight="600" fill="var(--chart-primary, #1d5b47)">${yTitle}</text>`;
   }
 
   const sticks = modes.map((mode, index) => {
@@ -196,7 +196,7 @@ export function renderSpectrumSvg(modes, activeIndex = 0, labels = {}) {
     const x = xAt(f);
     const active = index === activeIndex;
     const imag = f < 0;
-    const stroke = active ? "#14533e" : imag ? "#b53328" : "#5e796e";
+    const stroke = active ? "var(--chart-primary, #14533e)" : imag ? "var(--chart-imag, #b53328)" : "var(--chart-stick, #5e796e)";
     const sw = active ? 3.0 : 1.8;
     let tipY;
     if (hasIr && !imag && Number.isFinite(mode.irIntensityKmMol)) {
@@ -219,13 +219,13 @@ export function renderSpectrumSvg(modes, activeIndex = 0, labels = {}) {
   const aria = escapeXml(labels.spectrumAria ?? "Vibrational frequency spectrum (cm⁻¹)");
   return [
     `<svg class="spec-svg" viewBox="0 0 ${width} ${height}" role="group" aria-label="${aria}">`,
-    `<line x1="${padL}" y1="${baseY}" x2="${padL + plotW}" y2="${baseY}" stroke="#c8d3cb" stroke-width="1"/>`,
+    `<line x1="${padL}" y1="${baseY}" x2="${padL + plotW}" y2="${baseY}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="1"/>`,
     yAxisLabels,
-    minF < 0 ? `<line x1="${zeroX.toFixed(1)}" y1="${padT}" x2="${zeroX.toFixed(1)}" y2="${padT + plotH}" stroke="#d9a5a0" stroke-dasharray="3 2"/>` : "",
+    minF < 0 ? `<line x1="${zeroX.toFixed(1)}" y1="${padT}" x2="${zeroX.toFixed(1)}" y2="${padT + plotH}" stroke="var(--chart-imag, #d9a5a0)" stroke-dasharray="3 2"/>` : "",
     curveMarkup,
     sticks,
-    `<text x="${padL}" y="${height - 6}" font-size="9" fill="#52645e">${Math.round(minF)} cm⁻¹</text>`,
-    `<text x="${padL + plotW}" y="${height - 6}" text-anchor="end" font-size="9" fill="#52645e">${Math.round(maxF)} cm⁻¹</text>`,
+    `<text x="${padL}" y="${height - 6}" font-size="9" fill="var(--chart-muted, #52645e)">${Math.round(minF)} cm⁻¹</text>`,
+    `<text x="${padL + plotW}" y="${height - 6}" text-anchor="end" font-size="9" fill="var(--chart-muted, #52645e)">${Math.round(maxF)} cm⁻¹</text>`,
     `</svg>`,
   ].join("");
 }

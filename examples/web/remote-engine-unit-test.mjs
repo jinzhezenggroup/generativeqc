@@ -4,6 +4,8 @@ import {
   executeRemoteJob,
   fetchServerCatalog,
   normalizeServerUrl,
+  parseBackendHash,
+  probeLocalEngine,
   serializeRemoteJob,
 } from "./remote-engine.mjs";
 
@@ -206,5 +208,36 @@ await assert.rejects(
   }),
   err => err.name === "AbortError",
 );
+
+// 8. One-click URL hash parsing (#backend=...&token=...) and local server probe.
+assert.deepEqual(
+  parseBackendHash("#backend=http://127.0.0.1:8787&token=tok_abc-123"),
+  {url: "http://127.0.0.1:8787", token: "tok_abc-123"},
+);
+assert.deepEqual(
+  parseBackendHash("#backend=http%3A%2F%2F127.0.0.1%3A9999%2F"),
+  {url: "http://127.0.0.1:9999", token: ""},
+);
+assert.equal(parseBackendHash("#share=eyJ4eXo"), null);
+assert.equal(parseBackendHash("#backend=javascript:alert(1)&token=x"), null);
+assert.equal(parseBackendHash(""), null);
+
+const probeReady = await probeLocalEngine("http://127.0.0.1:8787/", {
+  fetchImpl: async () => new Response(JSON.stringify({ok: true, device: "cuda", threads: 8}), {status: 200}),
+});
+assert.equal(probeReady.status, "ready");
+assert.equal(probeReady.url, "http://127.0.0.1:8787");
+assert.equal(probeReady.health.device, "cuda");
+
+const probeAuth = await probeLocalEngine("http://127.0.0.1:8787", {
+  fetchImpl: async () => new Response(JSON.stringify({error: "Missing token"}), {status: 401}),
+});
+assert.equal(probeAuth.status, "auth-required");
+assert.equal(probeAuth.url, "http://127.0.0.1:8787");
+
+const probeDown = await probeLocalEngine("http://127.0.0.1:8787", {
+  fetchImpl: async () => { throw new TypeError("Failed to fetch"); },
+});
+assert.equal(probeDown.status, "unreachable");
 
 console.log("Remote native engine unit tests passed.");

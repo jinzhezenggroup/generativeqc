@@ -12,6 +12,20 @@ const chromium = pw.chromium ?? pw.default?.chromium;
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH,
   args: ["--disable-gpu"]});
 
+async function fillXyz(page, text) {
+  await page.locator('[data-input-tab="xyz"]').click();
+  await page.locator("#xyz").fill(text);
+}
+
+async function clickPreset(page, preset) {
+  await page.locator('[data-input-tab="presets"]').click();
+  await page.locator(`[data-preset="${preset}"]`).click();
+}
+
+async function openResultTab(page, tab) {
+  await page.locator(`[data-result-tab="${tab}"]`).click();
+}
+
 async function checkStartupRecovery() {
   const page = await browser.newPage({serviceWorkers: "block"});
   try {
@@ -26,7 +40,7 @@ async function checkStartupRecovery() {
     await page.locator("#retry-wasm").click();
     await page.waitForFunction(() => document.querySelector("#job-status").textContent.includes("HTTP 503"));
     assert.match(await page.locator("#job-status").textContent(), /WASM 下载失败/);
-    await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
+    await fillXyz(page, "H 0 0 0\nH 0 0 .74");
     await page.unroute("**/generativeqc_web*.wasm");
     await page.clock.install();
     let release;
@@ -71,7 +85,7 @@ async function checkShardRecovery() {
     await page.waitForSelector('#engine[data-state="error"]');
     assert.match(await page.locator("#job-status").textContent(), /分片 1 校验失败/);
     assert.ok(await page.locator("#run").isDisabled());
-    await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
+    await fillXyz(page, "H 0 0 0\nH 0 0 .74");
     await page.unroute("**/part-00");
     await page.locator("#retry-wasm").click();
     await page.waitForSelector('#engine[data-state="ready"]');
@@ -129,7 +143,7 @@ async function checkPolarizedBasisAndPackedSolve() {
         const angle = index * Math.PI / 3;
         return `${element} ${radius * Math.cos(angle)} ${radius * Math.sin(angle)} 0`;
       }));
-    await page.locator("#xyz").fill(benzene.join("\n"));
+    await fillXyz(page, benzene.join("\n"));
     await page.locator("#basis").selectOption("6-31g-d");
     assert.equal(await page.locator("#use-scf-df").isChecked(), false);
     await page.locator("#with-forces").uncheck();
@@ -266,7 +280,9 @@ try {
   assert.match(await page.locator("#job-status").textContent(), /WASM [\d.]+ 秒 · 总计 [\d.]+ 秒/);
   assert.match(await page.locator("#result-meta").textContent(), /PBE-RKS/);
   assert.ok(await page.locator("#convergence-chart svg").count() === 1, "SCF convergence SVG should render for KS-DFT");
+  await openResultTab(page, "details");
   assert.ok(await page.locator("#history-results").isVisible(), "run comparison table should appear after first run");
+  await openResultTab(page, "overview");
   const energyEh = Number(await energy());
   await page.locator("#energy-unit").selectOption("ev");
   const energyEv = Number(await energy());
@@ -294,6 +310,7 @@ try {
   assert.ok(Math.abs(Number(await energy()) + 75.2255667) < 1e-4);
   assert.match(await page.locator("#forces").textContent(), /1 O/);
   assert.match(await page.locator("#view-tag").textContent(), /FORCE VECTORS/);
+  await openResultTab(page, "details");
   await page.locator("#log-results summary").click();
   assert.match(await page.locator("#job-log").textContent(), /Method: PBE-RKS[\s\S]*Grid points: \d+[\s\S]*Physical KS iterations[\s\S]*Analytic forces/);
   const [logFile] = await Promise.all([page.waitForEvent("download"), page.locator("#download-log").click()]);
@@ -301,6 +318,7 @@ try {
   const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#download").click()]);
   assert.equal(download.suggestedFilename(), "generativeqc-result.json");
   assert.match(await page.locator("#job-log").textContent(), /Canonical molecular orbitals[\s\S]*HOMO[\s\S]*LUMO/);
+  await openResultTab(page, "orbitals");
   const homo = page.getByRole("button", {name: /HOMO/});
   await homo.click();
   await page.waitForSelector('#download-cube:not([hidden])');
@@ -317,7 +335,7 @@ try {
   assert.equal(await homo.getAttribute("aria-pressed"), "false");
   if (process.env.GQC_WEB_SCREENSHOT) await page.screenshot({path: process.env.GQC_WEB_SCREENSHOT});
 
-  await page.locator('[data-preset="oh"]').click();
+  await clickPreset(page, "oh");
   assert.match(await page.locator('#method-detail').textContent(), /PBE-UKS/);
   assert.ok(await page.locator("#download-cube").isHidden());
   await page.locator("#with-forces").uncheck();
@@ -326,7 +344,8 @@ try {
   assert.equal(await page.locator("#orbital-tables table").count(), 2);
   await page.getByRole("button", {name: /^β MO .*LUMO/}).click();
   await page.waitForFunction(() => /β.*LUMO/.test(document.querySelector("#view-tag").textContent));
-  await page.locator('[data-preset="water"]').click();
+  await openResultTab(page, "overview");
+  await clickPreset(page, "water");
   assert.match(await page.locator('#method-detail').textContent(), /PBE-RKS/);
   await page.locator("#method").selectOption("wb97m-v");
   assert.equal(await page.locator("#run").isEnabled(), true);
@@ -340,19 +359,19 @@ try {
     await page.locator("#run").click();
     await converged();
     assert.match(await page.locator("#job-log").textContent(), /CAM-B3LYP-D4.*-RKS[\s\S]*Analytic forces/i);
-    await page.locator('[data-preset="oh"]').click();
+    await clickPreset(page, "oh");
     assert.match(await page.locator('#method-detail').textContent(), /CAM-B3LYP-D4.*-UKS/i);
     assert.equal(await page.locator("#with-forces").isEnabled(), true);
-    await page.locator('[data-preset="water"]').click();
+    await clickPreset(page, "water");
     await page.locator("#with-forces").uncheck();
     await page.locator("#method").selectOption("df-ccsd(t)");
     assert.equal(await page.locator("#auxiliary-basis").isVisible(), true);
-    await page.locator("#xyz").fill("Li 0 0 0\nH 0 0 1.6");
+    await fillXyz(page, "Li 0 0 0\nH 0 0 1.6");
     await page.locator("#with-forces").check();
     await page.locator("#run").click();
     await converged();
     assert.match(await page.locator("#job-log").textContent(), /Correlation fitting basis: def2-svp-rifit[\s\S]*\(T\) correction[\s\S]*Analytic forces/);
-    await page.locator('[data-preset="water"]').click();
+    await clickPreset(page, "water");
     await page.locator("#with-forces").uncheck();
   }
   await page.locator("#method").selectOption("r2scan-3c");
@@ -379,7 +398,7 @@ try {
   assert.match(await page.locator("#job-log").textContent(), /Post-HF diagnostics[\s\S]*Opposite-spin/);
 
   // The UI must use the prepared spin-specific force route, not just display a catalog badge.
-  await page.locator("#xyz").fill("Li 0 0 0\nH 0 0 1.6");
+  await fillXyz(page, "Li 0 0 0\nH 0 0 1.6");
   await page.locator("#charge").fill("1");
   await page.locator("#charge").dispatchEvent("change");
   assert.equal(await page.locator("#multiplicity").inputValue(), "2");
@@ -395,13 +414,15 @@ try {
 
   await page.locator("#charge").fill("0");
   await page.locator("#charge").dispatchEvent("change");
-  await page.locator("#xyz").fill("H 0 0 0\nH 0 0 1.1");
+  await fillXyz(page, "H 0 0 0\nH 0 0 1.1");
   await page.locator("#method").selectOption("hf");
   await page.locator("#optimize").click();
   await converged();
   assert.match(await page.locator("#xyz").inputValue(), /Optimized/);
   assert.equal(await page.locator("#view-tag").textContent(), "BALL & STICK");
+  await openResultTab(page, "details");
   assert.ok(await page.locator("#force-results").isVisible());
+  await openResultTab(page, "overview");
   assert.ok(await page.locator("#download-json").isVisible());
   const [optJsonFile] = await Promise.all([page.waitForEvent("download"), page.locator("#download-json").click()]);
   assert.equal(optJsonFile.suggestedFilename(), "generativeqc-result.json");
@@ -473,7 +494,7 @@ try {
   assert.equal(await page.locator("#citation-bibtex-details").evaluate(el => el.open), true);
   assert.match(await page.locator("#citation-bibtex").textContent(), /@misc\{xu2026generativeqc,/);
 
-  await page.locator("#xyz").fill("H 0 0 0\nH 0 0 .74");
+  await fillXyz(page, "H 0 0 0\nH 0 0 .74");
   await page.locator("#with-forces").uncheck();
   await page.locator("#basis").selectOption("cc-pvdz");
   assert.equal(await page.locator("#use-scf-df").isChecked(), true);
@@ -488,6 +509,7 @@ try {
   await converged();
   assert.match(await page.locator("#job-log").textContent(), /Basis: cc-pVDZ[\s\S]*AO representation: spherical/);
 
+  await page.locator('[data-input-tab="smiles"]').click();
   await page.locator("#smiles").fill("[NH4+]");
   await page.locator("#import-smiles").click();
   await page.waitForFunction(() => document.querySelector("#xyz").value.includes("OpenChemLib"));
@@ -510,11 +532,11 @@ try {
   await page.locator("#sketcher-apply").click();
   await page.waitForFunction(() => document.querySelector("#xyz").value.startsWith("21\n"));
   // Distort water and relax it cleanly with MMFF94 Clean button.
-  await page.locator("#xyz").fill("3\nDistorted\nO 0 0 0\nH 1.35 0 0\nH -0.2 1.35 0\n");
+  await fillXyz(page, "3\nDistorted\nO 0 0 0\nH 1.35 0 0\nH -0.2 1.35 0\n");
   await page.locator("#clean-geometry").click();
   await page.waitForFunction(() => document.querySelector("#xyz").value.includes("MMFF94 Cleaned"));
   // Verify decimal geometry targets in #geom-editor and language-toggle state retention.
-  await page.locator("#xyz").fill("2\nH2\nH -1.0 0 0\nH 1.0 0 0\n");
+  await fillXyz(page, "2\nH2\nH -1.0 0 0\nH 1.0 0 0\n");
   await page.locator("#reset-view").click();
   await page.locator('[data-view-axis="xy"]').click();
   assert.equal(await page.locator("#sub-palette").isHidden(), true);
@@ -544,7 +566,7 @@ try {
   assert.equal(await page.locator('[data-edit-mode="rotate"]').getAttribute("tabindex"), "0");
   assert.equal(await page.locator('[data-edit-mode="move"]').getAttribute("tabindex"), "-1");
   // Attach a methyl fragment in empty space via 3D fragment quick palette.
-  await page.locator('[data-preset="water"]').click();
+  await clickPreset(page, "water");
   await page.locator('[data-edit-mode="fragment"]').click();
   assert.equal(await page.locator("#fragment-control").isVisible(), true);
   await page.locator('[data-fragment="methyl"]').click();
@@ -552,7 +574,7 @@ try {
   assert.match(await page.locator("#xyz").inputValue(), /^8\n/);
   await page.locator("#undo").click();
   assert.match(await page.locator("#xyz").inputValue(), /^3\n/);
-  await page.locator('[data-preset="water"]').click();
+  await clickPreset(page, "water");
   await page.locator('[data-edit-mode="add"]').click();
   assert.equal(await page.locator("#element-control").isVisible(), true);
   await page.locator('[data-element="1"]').click();
@@ -561,7 +583,7 @@ try {
   assert.equal(await page.locator("#multiplicity").inputValue(), "2");
   await page.locator("#undo").click();
   assert.match(await page.locator("#xyz").inputValue(), /^3\n/);
-  await page.locator("#xyz").fill("O 0 0 0");
+  await fillXyz(page, "O 0 0 0");
   const box = await page.locator("#molecule").boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
@@ -570,7 +592,7 @@ try {
   const [, , atom1, atom2] = (await page.locator("#xyz").inputValue()).split("\n");
   assert.match(atom1, /^O /); assert.match(atom2, /^H /);
   assert.ok(Math.abs(Math.hypot(...atom2.trim().split(/\s+/).slice(1).map(Number)) - .97) < 1e-7);
-  await page.locator("#xyz").fill("O 0 0 0");
+  await fillXyz(page, "O 0 0 0");
   await page.locator('[data-edit-mode="move"]').click();
   assert.equal(await page.locator("#sub-palette").isHidden(), true);
   const frame = await page.locator("#molecule").boundingBox();
@@ -587,6 +609,7 @@ try {
   await page.locator("#file").setInputFiles({name: "test.cube", mimeType: "text/plain", buffer: Buffer.from(cube)});
   await page.waitForSelector("#surface-controls:not([hidden])");
   assert.doesNotMatch(await page.locator("#iso-label").textContent(), /^±/);
+  await openResultTab(page, "orbitals");
   const xyzBeforeSample = await page.locator("#xyz").inputValue();
   // Dismissing the confirmation must preserve the currently loaded molecule intact.
   page.once("dialog", dialog => dialog.dismiss());
@@ -597,6 +620,7 @@ try {
   await page.locator("#sample-cube").click();
   assert.match(await page.locator("#iso-label").textContent(), /^±/);
   assert.match(await page.locator("#view-tag").textContent(), /2p_z/);
+  await openResultTab(page, "overview");
   const phases = await page.locator("#molecule").evaluate(canvas => {
     const {data} = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
     let positive = false, negative = false;
@@ -626,7 +650,7 @@ try {
     assert.match(await page.locator("#engine-tag").textContent(), /线程/);
   }
   // Optional SCF density fitting, manual XYZ undo/redo, and basis load retry.
-  await page.locator('[data-preset="water"]').click();
+  await clickPreset(page, "water");
   await page.locator("#method").selectOption("pbe");
   await page.locator("#basis").selectOption("sto-3g");
   await page.locator("#use-scf-df").check();
@@ -634,7 +658,8 @@ try {
   await converged();
   assert.match(await page.locator("#job-log").textContent(), /SCF density fitting auxiliary basis: def2-universal-jfit/);
   assert.match(await page.locator("#result-meta").textContent(), /RI\/DF \(def2-universal-jfit\)/);
-  // Verify P0 electronic properties panel, dipole/charge overlays, and ESP surface controls.
+  // Verify P0 electronic properties tab, dipole/charge overlays, and ESP surface controls.
+  await openResultTab(page, "properties");
   assert.equal(await page.locator("#property-results").isVisible(), true);
   assert.match(await page.locator("#property-dipole").textContent(), /D/);
   assert.match(await page.locator("#property-tables").textContent(), /Mulliken/);
@@ -648,19 +673,22 @@ try {
   await page.locator("#clear-cube").click();
   await page.locator("#toggle-dipole-arrow").click();
   await page.locator("#toggle-charge-color").click();
+  await openResultTab(page, "overview");
   await page.locator("#use-scf-df").uncheck();
   const waterXyz = await page.locator("#xyz").inputValue();
-  await page.locator("#xyz").fill("H 0 0 0\nH 0 0 0.74");
+  await fillXyz(page, "H 0 0 0\nH 0 0 0.74");
   assert.equal(await page.locator("#undo").isEnabled(), true);
   await page.locator("#undo").click();
   assert.equal(await page.locator("#xyz").inputValue(), waterXyz);
   assert.equal(await page.locator("#redo").isEnabled(), true);
   await page.locator("#redo").click();
   assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 0.74");
-  // Transparent accuracy presets update underlying controls and revert to Custom on manual edit.
-  await page.locator('[data-preset="water"]').click();
+  // Transparent accuracy presets collapse method details progressively, expand on click, and revert to Custom on manual edit.
+  await clickPreset(page, "water");
   await page.locator('[data-accuracy-preset="low"]').click();
   assert.equal(await page.locator('[data-accuracy-preset="low"]').getAttribute("aria-checked"), "true");
+  assert.equal(await page.locator("#method-advanced-drawer").isHidden(), true, "named preset should collapse verbose method controls");
+  assert.equal(await page.locator("#preset-config-toggle").isVisible(), true);
   assert.equal(await page.locator("#method").inputValue(), "gfn2-xtb");
   assert.equal(await page.locator("#use-xtb-preopt").isChecked(), false);
   await page.locator('[data-accuracy-preset="medium"]').click();
@@ -668,11 +696,21 @@ try {
   assert.equal(await page.locator("#use-xtb-preopt").isChecked(), true);
   assert.equal(await page.locator("#use-scf-df").isChecked(), true);
   assert.equal(await page.locator("#accuracy-preset-summary").isVisible(), true);
+  await page.locator("#preset-config-toggle").click();
+  assert.equal(await page.locator("#method-advanced-drawer").isVisible(), true);
   await page.locator("#dft-options summary").click();
   await page.locator("#grid").fill("4");
   await page.locator("#grid").dispatchEvent("change");
   assert.equal(await page.locator('[data-accuracy-preset="custom"]').getAttribute("aria-checked"), "true");
   await page.locator("#dft-options summary").click();
+  // Verify Light <-> Dark theme toggle persists cleanly.
+  const initialTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  await page.locator("#theme-toggle").click();
+  const toggledTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  assert.notEqual(toggledTheme, initialTheme, "#theme-toggle must flip light/dark theme");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "desktop must not overflow horizontally");
+  await page.locator("#theme-toggle").click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), initialTheme);
   // Verify PWA manifest (HTTP 200) and Service Worker registration on 127.0.0.1.
   const manifestResp = await page.evaluate(async () => {
     const res = await fetch("./manifest.webmanifest");
@@ -695,8 +733,9 @@ try {
   await page.waitForFunction(() => document.querySelector("#engine-dialog")?.open === true);
   assert.equal(await page.locator("#engine-card-wasm").isVisible(), true);
   assert.equal(await page.locator("#engine-card-remote").isVisible(), true);
-  assert.match(await page.locator("#server-launch-cmd").textContent(), /python tools\/web_compute_server\.py/);
+  assert.match(await page.locator("#server-launch-cmd").textContent(), /generativeqc-serve --open/);
   assert.equal(await page.locator("#copy-server-cmd").isVisible(), true);
+  assert.equal(await page.locator("#detect-local-engine").isVisible(), true);
   assert.equal(await page.locator("#check-updates").isVisible(), true);
   await page.waitForFunction(() => document.querySelector("#offline-cache-status").textContent.trim().length > 0);
   await page.locator("#engine-dialog-close").click();
