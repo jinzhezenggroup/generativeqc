@@ -290,7 +290,14 @@ struct StreamedCoulombDfData {
   //   |(mu nu | p)| <= orbital_pair_bounds[upper_tri(si, sj)] * auxiliary_shell_bounds[sp].
   std::vector<double> auxiliary_shell_bounds;
   double max_auxiliary_shell_bound{};
+  // Exact single-primitive Cauchy-Schwarz bounds for auxiliary shells
+  // (indexed by auxiliary_shell_prim_offsets[sp] + pp) and orbital shell pairs
+  // (indexed by orbital_pair_prim_offsets[pair_idx] + pi * n_prim_j + pj).
+  std::vector<double> auxiliary_primitive_bounds;
+  std::vector<std::size_t> auxiliary_shell_prim_offsets;
   std::vector<double> orbital_pair_bounds;
+  std::vector<double> orbital_primitive_pair_bounds;
+  std::vector<std::size_t> orbital_pair_prim_offsets;
   // Public (spherical or Cartesian) two-center Coulomb metric (naux x naux).
   std::vector<double> metric;
 };
