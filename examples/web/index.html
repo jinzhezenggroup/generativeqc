@@ -4,14 +4,50 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#1e4026">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>GenerativeQC · Browser Workbench</title>
-  <link rel="stylesheet" href="style.css?v=20261215-cite">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css?v=20261216-pwa">
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span class="mark" aria-hidden="true">G</span><strong>GenerativeQC</strong><span class="slash">/</span><span data-i18n="brandSub">工作台</span></div>
-    <div class="top-right"><button type="button" id="open-citation" class="quiet" title="查看论文引用与 BibTeX" data-i18n="citeButton" data-i18n-title="citeButtonTitle">引用</button><button type="button" id="lang-toggle" class="quiet" aria-label="Switch language">EN</button><span class="engine" id="engine" data-state="page-loading">正在加载页面</span></div>
+    <div class="brand-group">
+      <button type="button" id="toggle-history" class="quiet history-toggle" aria-expanded="false" aria-controls="history-sidebar" title="打开计算历史侧边栏" data-i18n-title="historyToggleTitle">
+        <svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+        <span class="btn-label" data-i18n="historyToggleLabel">历史记录</span>
+        <span id="history-count-badge" class="count-badge">0</span>
+      </button>
+      <div class="brand"><span class="mark" aria-hidden="true">G</span><strong>GenerativeQC</strong><span class="slash">/</span><span data-i18n="brandSub">工作台</span></div>
+    </div>
+    <div class="top-right"><button type="button" id="open-citation" class="quiet" title="查看论文引用与 BibTeX" data-i18n="citeButton" data-i18n-title="citeButtonTitle">引用</button><button type="button" id="lang-toggle" class="quiet" aria-label="Switch language">EN</button><button type="button" class="engine engine-trigger" id="engine" data-state="page-loading" aria-haspopup="dialog" aria-controls="engine-dialog" title="切换浏览器 WASM / 本地原生引擎与离线缓存" data-i18n-title="engineTriggerTitle"><span id="engine-label">正在加载页面</span><svg class="engine-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4,6 8,10 12,6"/></svg></button></div>
   </header>
+  <div id="update-banner" class="update-banner" role="status" aria-live="polite" hidden>
+    <span id="update-banner-text" data-i18n="updateBannerReady">发现新版本，计算完成后点击更新</span>
+    <button type="button" id="apply-update" class="primary" data-i18n="applyUpdateButton">立即更新 ↻</button>
+  </div>
+  <div id="history-backdrop" class="history-backdrop" hidden></div>
+  <aside id="history-sidebar" class="history-sidebar" aria-label="计算历史记录" data-i18n-aria="historySidebarAria" hidden>
+    <div class="history-sidebar-head">
+      <h2 id="history-sidebar-title" data-i18n="historySidebarTitle">计算历史</h2>
+      <div class="history-sidebar-head-actions">
+        <button type="button" id="history-new" class="quiet" data-i18n="historyNewButton">新建计算</button>
+        <button type="button" id="history-close" class="quiet icon-btn" aria-label="关闭历史侧边栏" data-i18n-aria="close" data-i18n-title="close" title="关闭"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></button>
+      </div>
+    </div>
+    <div class="history-search-row">
+      <input id="history-search" type="search" spellcheck="false" placeholder="搜索标题、分子式、方法或基组…" data-i18n-placeholder="historySearchPlaceholder" aria-label="搜索计算历史" data-i18n-aria="historySearchAria">
+    </div>
+    <div id="history-list" class="history-list" role="list"></div>
+    <p id="history-empty" class="input-detail history-empty" data-i18n="historyEmpty">暂无保存的计算记录。运行一次计算后会自动保存到本机浏览器。</p>
+    <div class="history-sidebar-foot">
+      <button type="button" id="history-export" class="quiet" data-i18n="historyExportAll">导出 JSON ⤓</button>
+      <button type="button" id="history-clear-all" class="quiet danger" data-i18n="historyClearAll">清空全部</button>
+    </div>
+  </aside>
   <main>
     <div class="intro">
       <div><p class="eyebrow">ON-DEVICE MOLECULAR WORKBENCH</p><h1 data-i18n="title">浏览器量化工作台</h1><p class="subtitle" data-i18n="subtitle">编辑分子、计算能量和优化结构。计算在你的设备上完成，分子不上传。</p></div>
@@ -19,7 +55,7 @@
     </div>
     <div class="workspace" id="workspace">
       <section class="panel setup" aria-labelledby="setup-title">
-        <div class="section"><span>01</span><h2 id="setup-title" data-i18n="setupTitle">分子和方法</h2></div>
+        <div class="section"><span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h4M7 2.5v4.2L3.5 12.6a1.1 1.1 0 0 0 .95 1.65h7.1a1.1 1.1 0 0 0 .95-1.65L9 6.7V2.5"/><line x1="5.2" y1="10.2" x2="10.8" y2="10.2"/></svg></span><h2 id="setup-title" data-i18n="setupTitle">分子与计算</h2></div>
         <div class="presets" aria-label="分子预设" data-i18n-aria="presetsAria">
           <button type="button" data-preset="water" data-i18n="presetWater">水 H₂O</button><button type="button" data-preset="methane" data-i18n="presetMethane">甲烷 CH₄</button><button type="button" data-preset="ammonia" data-i18n="presetAmmonia">氨 NH₃</button><button type="button" data-preset="oh" data-i18n="presetOh">羟基 OH·</button><button type="button" data-preset="ethanol" data-i18n="presetEthanol">乙醇 C₂H₅OH</button><button type="button" data-preset="benzene" data-i18n="presetBenzene">苯 C₆H₆</button>
         </div>
@@ -89,21 +125,7 @@
             <label><span data-i18n="optForceTolLabel">优化力阈值 (Eₕ/Bohr)</span> <input id="opt-force-tol" type="text" spellcheck="false" placeholder="默认 (如 3e-4)" data-i18n-placeholder="placeholderOptForceTol"></label>
           </div>
           <div class="backend-config">
-            <label class="field-inline"><span data-i18n="computeBackendLabel">计算后端</span>
-              <select id="compute-backend">
-                <option value="wasm" data-i18n="backendWasmOption">浏览器 WASM（本地、隐私）</option>
-                <option value="remote" data-i18n="backendRemoteOption">本地 / 远程原生服务器 (HTTP)</option>
-              </select>
-            </label>
-            <div id="remote-server-config" class="remote-config" hidden>
-              <label><span data-i18n="remoteUrlLabel">服务器地址</span> <input id="remote-url" type="url" spellcheck="false" value="http://127.0.0.1:8787" placeholder="http://127.0.0.1:8787"></label>
-              <label><span data-i18n="remoteTokenLabel">Bearer Token（可选）</span> <input id="remote-token" type="password" autocomplete="off" spellcheck="false" placeholder="留空表示无鉴权" data-i18n-placeholder="remoteTokenPlaceholder"></label>
-              <div class="remote-actions">
-                <button type="button" id="remote-connect" class="quiet" data-i18n="remoteConnectButton">连接 / 测试</button>
-                <span id="remote-status" class="input-detail" aria-live="polite"></span>
-              </div>
-              <p class="input-detail" data-i18n="remoteHint">需先在本地或服务器运行 python tools/web_compute_server.py；默认浏览器 WASM 模式零服务器开销且不上传任何分子。</p>
-            </div>
+            <button type="button" id="open-engine-from-solver" class="quiet" data-i18n="openEngineDialogLink">切换计算引擎 / 管理离线缓存…</button>
           </div>
         </details>
         <label class="force-option"><input id="with-forces" type="checkbox"> <span data-i18n="withForcesLabel">额外计算解析力（单点）</span></label>
@@ -122,7 +144,7 @@
       </section>
       <section class="panel inspection" aria-labelledby="view-title">
         <div class="section view-header">
-          <span>02</span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2>
+          <span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><circle cx="3.2" cy="4.4" r="1.5"/><circle cx="12.8" cy="4.4" r="1.5"/><circle cx="8" cy="13.4" r="1.5"/><line x1="6.3" y1="6.7" x2="4.4" y2="5.3"/><line x1="9.7" y1="6.7" x2="11.6" y2="5.3"/><line x1="8" y1="10.1" x2="8" y2="11.9"/></svg></span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2>
           <div class="view-actions">
             <button id="open-sketcher-view" type="button" class="quiet tool-accent" title="打开 2D 化学结构画板" data-i18n-title="openSketcherTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="8,1.75 13.4,4.85 13.4,11.15 8,14.25 2.6,11.15 2.6,4.85"/><line x1="8" y1="3.9" x2="11.4" y2="5.85"/><line x1="11.4" y1="10.15" x2="8" y2="12.1"/><line x1="4.6" y1="5.85" x2="4.6" y2="10.15"/></svg><span class="btn-label" data-i18n="openSketcherShort">2D 绘图</span></button>
             <button id="clean-geometry" type="button" class="quiet tool-accent" title="使用 MMFF94 力场一键规整当前 3D 构型" data-i18n-title="cleanGeometryTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/><path d="M2.5 13.5L7.6 8.4"/><path d="M12.2 9.8l.45 1.25 1.25.45-1.25.45-.45 1.25-.45-1.25-1.25-.45 1.25-.45z"/></svg><span class="btn-label" data-i18n="cleanGeometry">一键规整</span></button>
@@ -130,7 +152,6 @@
             <button id="expand-view" type="button" class="quiet" aria-pressed="false" title="放大画布" data-i18n-title="expandView"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="10,2.5 13.5,2.5 13.5,6"/><polyline points="6,13.5 2.5,13.5 2.5,10"/><line x1="13.5" y1="2.5" x2="9.3" y2="6.7"/><line x1="2.5" y1="13.5" x2="6.7" y2="9.3"/></svg><span class="btn-label" data-i18n="expandView">放大画布</span></button>
             <button id="toggle-labels" type="button" class="quiet" aria-pressed="false" title="显示或隐藏原子序号标签" data-i18n-title="toggleLabelsTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="2.5" x2="4.5" y2="13.5"/><line x1="11.5" y1="2.5" x2="10" y2="13.5"/><line x1="2.5" y1="6" x2="13.5" y2="6"/><line x1="2.5" y1="10" x2="13.5" y2="10"/></svg><span class="btn-label" data-i18n="toggleLabels">原子编号</span></button>
             <button id="render-mode" type="button" class="quiet" title="切换 WebGL2 硬件加速与 2D 视图" data-i18n-title="renderModeTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="8,1.8 13.5,4.9 13.5,11.1 8,14.2 2.5,11.1 2.5,4.9"/><polyline points="2.5,4.9 8,8 13.5,4.9"/><line x1="8" y1="8" x2="8" y2="14.2"/></svg><span class="btn-label">WebGL2</span></button>
-            <button id="sample-cube" type="button" class="quiet" title="加载示例 2p_z 轨道" data-i18n-title="sampleCube"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="1.4"/><ellipse cx="8" cy="8" rx="6.2" ry="2.6" transform="rotate(-35 8 8)"/><ellipse cx="8" cy="8" rx="6.2" ry="2.6" transform="rotate(35 8 8)"/></svg><span class="btn-label" data-i18n="sampleCube">示例轨道</span></button>
             <button id="save-png" type="button" class="quiet icon-btn" title="截图 PNG" aria-label="截图 PNG" data-i18n-title="savePng" data-i18n-aria="savePng"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 5.2h2.2l1.1-1.7h5l1.1 1.7h2.2v7.6H2.2z"/><circle cx="8" cy="9" r="2.2"/></svg></button>
             <button id="reset-view" type="button" class="quiet icon-btn" title="重置视角" aria-label="重置视角" data-i18n-title="resetViewTitle" data-i18n-aria="resetViewTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L2.8 6"/><polyline points="2.8,2.8 2.8,6 6,6"/></svg></button>
           </div>
@@ -226,7 +247,7 @@
           <span id="esp-status" class="input-detail" aria-live="polite"></span>
         </div>
         <div class="output" aria-labelledby="result-title">
-          <div class="section"><span>03</span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
+          <div class="section"><span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="13" x2="13.5" y2="13"/><rect x="3.5" y="8" width="2.2" height="5" rx=".5"/><rect x="6.9" y="5" width="2.2" height="8" rx=".5"/><rect x="10.3" y="2.8" width="2.2" height="10.2" rx=".5"/></svg></span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
           <p id="result-meta" class="input-detail result-meta" hidden></p>
           <div id="metrics" class="metrics"><span class="placeholder" data-i18n="resultsPlaceholder">运行一次计算后，结果在这里显示。</span></div>
           <div id="convergence-chart" class="chart-box" hidden></div>
@@ -253,6 +274,10 @@
           <details id="orbital-results" open hidden><summary data-i18n="orbitalResultsSummary">分子轨道 · 能级与占据</summary>
             <p id="orbital-status" class="input-detail" aria-live="polite"></p><div id="orbital-tables" class="orbital-tables"></div>
           </details>
+          <div class="orbital-cube-bar" aria-label="轨道与 Cube 预览" data-i18n-aria="orbitalCubeBarAria">
+            <label for="file" class="file-link" data-i18n="openCubeFile">打开 .cube 文件 ↗</label>
+            <button type="button" id="sample-cube" class="quiet" data-i18n="sampleCubeOrbital">加载氢 2p_z 示例轨道</button>
+          </div>
           <details id="history-results" hidden><summary id="history-summary">计算历史对比</summary>
             <div class="history-bar"><button id="clear-history" type="button" class="quiet" data-i18n="clearHistory">清空历史</button></div>
             <div id="history-table" class="orbital-tables"></div>
@@ -317,16 +342,83 @@
       </div>
     </div>
   </dialog>
+  <dialog id="engine-dialog" class="engine-dialog" aria-labelledby="engine-dialog-title">
+    <div class="engine-dialog-head">
+      <div>
+        <h2 id="engine-dialog-title" data-i18n="engineDialogTitle">计算引擎与离线缓存</h2>
+        <p class="input-detail" data-i18n="engineDialogSubtitle">默认在浏览器本机 WebAssembly 离线运行；超大体系可一键切换本地/远程原生 CPU/GPU 服务器。</p>
+      </div>
+      <button type="button" id="engine-dialog-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <select id="compute-backend" hidden aria-hidden="true">
+      <option value="wasm" data-i18n="backendWasmOption">浏览器 WASM（本地、隐私）</option>
+      <option value="remote" data-i18n="backendRemoteOption">本地 / 远程原生服务器 (HTTP)</option>
+    </select>
+    <div class="engine-cards">
+      <section id="engine-card-wasm" class="engine-card" data-active="true">
+        <div class="engine-card-head">
+          <div>
+            <h3 data-i18n="engineCardWasmTitle">浏览器 WASM 引擎（默认 · 离线隐私）</h3>
+            <p id="wasm-runtime-summary" class="input-detail"></p>
+          </div>
+          <button type="button" id="select-backend-wasm" class="quiet" data-i18n="engineUseWasm">使用此引擎</button>
+        </div>
+        <div class="offline-box">
+          <div class="offline-row">
+            <strong data-i18n="offlinePackTitle">离线 PWA 缓存</strong>
+            <span id="offline-cache-status" class="offline-badge"></span>
+          </div>
+          <p id="offline-cache-detail" class="input-detail" aria-live="polite"></p>
+          <div class="offline-actions">
+            <button type="button" id="download-offline-pack" class="primary" data-i18n="downloadOfflinePack">下载 / 更新离线包</button>
+            <button type="button" id="check-updates" class="quiet" data-i18n="checkUpdatesButton">检查更新</button>
+            <button type="button" id="install-pwa" class="quiet" hidden data-i18n="installPwaButton">安装到桌面 / 主屏幕</button>
+            <button type="button" id="clear-offline-cache" class="quiet danger" data-i18n="clearOfflineCache">清除离线缓存</button>
+          </div>
+          <p id="offline-action-feedback" class="input-detail" aria-live="polite" hidden></p>
+          <p id="ios-install-tip" class="input-detail ios-tip" data-i18n="iosInstallTip">iOS Safari：点击底部分享按钮 → “添加到主屏幕”即可离线独立打开。</p>
+        </div>
+      </section>
+      <section id="engine-card-remote" class="engine-card" data-active="false">
+        <div class="engine-card-head">
+          <div>
+            <h3 data-i18n="engineCardRemoteTitle">本地 / 远程原生引擎（CPU / GPU · 无 2 GiB 限制）</h3>
+            <p class="input-detail" data-i18n="engineCardRemoteDesc">连接本机或实验室工作站的原生 GenerativeQC 服务，解锁多核 CPU 与 NVIDIA CUDA GPU。</p>
+          </div>
+          <button type="button" id="select-backend-remote" class="quiet" data-i18n="engineUseRemote">切换到原生引擎</button>
+        </div>
+        <ol class="quickstart-steps">
+          <li data-i18n="remoteStep1">在本机或服务器终端启动伴随服务（默认仅监听 127.0.0.1）：</li>
+          <li data-i18n="remoteStep2">确认下方地址（默认 http://127.0.0.1:8787）并按需填写 Bearer Token。</li>
+          <li data-i18n="remoteStep3">点击“连接 / 测试”，状态变绿后即可无缝运行计算。</li>
+        </ol>
+        <div class="cmd-box">
+          <code id="server-launch-cmd">python tools/web_compute_server.py</code>
+          <button type="button" id="copy-server-cmd" class="quiet" data-i18n="copyCmdButton">复制</button>
+        </div>
+        <div id="remote-server-config" class="remote-config">
+          <label><span data-i18n="remoteUrlLabel">服务器地址</span> <input id="remote-url" type="url" spellcheck="false" value="http://127.0.0.1:8787" placeholder="http://127.0.0.1:8787"></label>
+          <label><span data-i18n="remoteTokenLabel">Bearer Token（可选）</span> <input id="remote-token" type="password" autocomplete="off" spellcheck="false" placeholder="留空表示无鉴权" data-i18n-placeholder="remoteTokenPlaceholder"></label>
+          <div class="remote-actions">
+            <button type="button" id="remote-connect" class="primary" data-i18n="remoteConnectButton">连接 / 测试</button>
+            <span id="remote-status" class="input-detail" aria-live="polite"></span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </dialog>
   <script>
     {
       const engine = document.getElementById("engine");
+      const engineLabel = document.getElementById("engine-label");
       const status = document.getElementById("job-status");
       const retry = document.getElementById("retry-wasm");
       // Keep this independent of the module graph, which can itself fail to load.
       const failed = reason => {
         if (engine.dataset.state !== "page-loading") return;
         engine.dataset.state = "error";
-        engine.textContent = "页面加载失败";
+        if (engineLabel) engineLabel.textContent = "页面加载失败";
+        else engine.textContent = "页面加载失败";
         status.dataset.error = "true";
         status.textContent = reason;
         retry.onclick = () => location.reload();

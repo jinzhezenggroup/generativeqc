@@ -95,6 +95,32 @@ def package(site: Path, output: Path, threaded_site: Path | None = None) -> None
             count=1,
         )
         index_path.write_text(updated, encoding="utf-8")
+    sw_path = output / "sw.js"
+    if sw_path.is_file():
+        # Stamp sw.js with a content hash covering the packaged shell + manifest
+        # so every new Pages deployment changes sw.js bytes and triggers PWA upgrade.
+        sw_hasher = hashlib.sha256()
+        stamped_files = [
+            output / "index.html",
+            output / "style.css",
+            output / "manifest.webmanifest",
+            output / "engine-manifest.json",
+            *sorted(output.glob("*.mjs")),
+        ]
+        for file_path in stamped_files:
+            if file_path.is_file():
+                sw_hasher.update(file_path.name.encode("utf-8"))
+                sw_hasher.update(b"\0")
+                sw_hasher.update(file_path.read_bytes())
+        sw_version = sw_hasher.hexdigest()[:12]
+        sw_text = sw_path.read_text(encoding="utf-8")
+        sw_updated = re.sub(
+            r'const SW_BUILD_VERSION = "[^"]*";',
+            f'const SW_BUILD_VERSION = "{sw_version}";',
+            sw_text,
+            count=1,
+        )
+        sw_path.write_text(sw_updated, encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("_headers"), output / "_headers")
 
 

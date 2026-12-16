@@ -6,13 +6,14 @@ import {parseCube} from "./cube.mjs";
 const url = new URL(process.env.GQC_WEB_URL ?? "http://127.0.0.1:8765/");
 const packaged = process.env.GQC_WEB_PACKAGE === "1";
 const fullNativeCatalog = process.env.GQC_WEB_FULL_NATIVE_CATALOG === "1";
-const {chromium} = await import(process.env.PLAYWRIGHT_MODULE
+const pw = await import(process.env.PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.PLAYWRIGHT_MODULE) : "playwright");
+const chromium = pw.chromium ?? pw.default?.chromium;
 const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH,
   args: ["--disable-gpu"]});
 
 async function checkStartupRecovery() {
-  const page = await browser.newPage();
+  const page = await browser.newPage({serviceWorkers: "block"});
   try {
     await page.route("**/orbitals.mjs", route => route.abort());
     await page.goto(url.href);
@@ -58,7 +59,7 @@ async function checkStartupRecovery() {
 }
 
 async function checkShardRecovery() {
-  const page = await browser.newPage();
+  const page = await browser.newPage({serviceWorkers: "block"});
   try {
     await page.route("**/part-00", async route => {
       const response = await route.fetch();
@@ -81,7 +82,7 @@ async function checkShardRecovery() {
 }
 
 async function checkThreadedFallback() {
-  const page = await browser.newPage();
+  const page = await browser.newPage({serviceWorkers: "block"});
   try {
     // Simulate a browser (such as restricted Safari/iOS WebViews) where the
     // threaded glue or nested pthread workers cannot initialize.
@@ -101,7 +102,7 @@ async function checkThreadedFallback() {
 }
 
 async function checkPolarizedBasisAndPackedSolve() {
-  const page = await browser.newPage();
+  const page = await browser.newPage({serviceWorkers: "block"});
   try {
     await page.goto(url.href);
     await page.waitForSelector('#engine[data-state="ready"]');
@@ -156,6 +157,26 @@ async function checkPolarizedBasisAndPackedSolve() {
   }
 }
 
+async function checkBasisRetry() {
+  const page = await browser.newPage({serviceWorkers: "block"});
+  try {
+    await page.goto(url.href);
+    await page.waitForSelector('#engine[data-state="ready"]');
+    let failBasisOnce = true;
+    await page.route("**/basis-data/6-31g-dp.json", route => {
+      if (failBasisOnce) { failBasisOnce = false; return route.fulfill({status: 503}); }
+      return route.continue();
+    });
+    await page.locator("#basis").selectOption("6-31g-dp");
+    await page.waitForSelector("#retry-basis:not([hidden])");
+    await page.locator("#retry-basis").click();
+    await page.waitForFunction(() => document.querySelector("#retry-basis").hidden && !document.querySelector("#run").disabled);
+    await page.unroute("**/basis-data/6-31g-dp.json");
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   if (packaged) {
     await checkShardRecovery();
@@ -163,6 +184,7 @@ try {
   } else {
     await checkStartupRecovery();
   }
+  await checkBasisRetry();
   await checkPolarizedBasisAndPackedSolve();
   const page = await browser.newPage({viewport: {width: 1280, height: 960}});
   const issues = [];
@@ -204,10 +226,12 @@ try {
         viewActions: readButtons(".view-actions button"),
         toolBtns: readButtons(".tool-btn"),
         editorActions: readButtons(".editor-actions button"),
+        sampleCubeInTopToolbar: Boolean(document.querySelector(".view-actions #sample-cube")),
         icons,
       };
     });
-    assert.ok(metrics.icons.length >= 20, `${label}: expected >=20 toolbar icons, got ${metrics.icons.length}`);
+    assert.equal(metrics.sampleCubeInTopToolbar, false, `${label}: #sample-cube must not be in top .view-actions toolbar`);
+    assert.ok(metrics.icons.length >= 19, `${label}: expected >=19 toolbar icons, got ${metrics.icons.length}`);
     for (const icon of metrics.icons) {
       assert.ok(icon.w >= 13 && icon.w <= 16 && icon.h >= 13 && icon.h <= 16, `${label}: bad icon box ${JSON.stringify(icon)}`);
       assert.notEqual(icon.stroke, "none", `${label}: icon stroke must be visible`);
@@ -563,6 +587,13 @@ try {
   await page.locator("#file").setInputFiles({name: "test.cube", mimeType: "text/plain", buffer: Buffer.from(cube)});
   await page.waitForSelector("#surface-controls:not([hidden])");
   assert.doesNotMatch(await page.locator("#iso-label").textContent(), /^±/);
+  const xyzBeforeSample = await page.locator("#xyz").inputValue();
+  // Dismissing the confirmation must preserve the currently loaded molecule intact.
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.locator("#sample-cube").click();
+  assert.equal(await page.locator("#xyz").inputValue(), xyzBeforeSample, "dismissing #sample-cube confirm must keep molecule intact");
+  // Accepting the confirmation loads the H 2p_z analytic orbital demo.
+  page.once("dialog", dialog => dialog.accept());
   await page.locator("#sample-cube").click();
   assert.match(await page.locator("#iso-label").textContent(), /^±/);
   assert.match(await page.locator("#view-tag").textContent(), /2p_z/);
@@ -626,16 +657,6 @@ try {
   assert.equal(await page.locator("#redo").isEnabled(), true);
   await page.locator("#redo").click();
   assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 0.74");
-  let failBasisOnce = true;
-  await page.route("**/basis-data/6-31g-dp.json", route => {
-    if (failBasisOnce) { failBasisOnce = false; return route.fulfill({status: 503}); }
-    return route.continue();
-  });
-  await page.locator("#basis").selectOption("6-31g-dp");
-  await page.waitForSelector("#retry-basis:not([hidden])");
-  await page.locator("#retry-basis").click();
-  await page.waitForFunction(() => document.querySelector("#retry-basis").hidden && !document.querySelector("#run").disabled);
-  await page.unroute("**/basis-data/6-31g-dp.json");
   // Transparent accuracy presets update underlying controls and revert to Custom on manual edit.
   await page.locator('[data-preset="water"]').click();
   await page.locator('[data-accuracy-preset="low"]').click();
@@ -652,11 +673,60 @@ try {
   await page.locator("#grid").dispatchEvent("change");
   assert.equal(await page.locator('[data-accuracy-preset="custom"]').getAttribute("aria-checked"), "true");
   await page.locator("#dft-options summary").click();
+  // Verify PWA manifest (HTTP 200) and Service Worker registration on 127.0.0.1.
+  const manifestResp = await page.evaluate(async () => {
+    const res = await fetch("./manifest.webmanifest");
+    const json = await res.json();
+    return {status: res.status, name: json.name, display: json.display};
+  });
+  assert.equal(manifestResp.status, 200);
+  assert.equal(manifestResp.name, "GenerativeQC Workbench");
+  assert.equal(manifestResp.display, "standalone");
+  const swRegistered = await page.evaluate(async () => {
+    if (!("serviceWorker" in navigator)) return false;
+    const reg = await navigator.serviceWorker.ready.catch(() => null) ||
+      await navigator.serviceWorker.getRegistration();
+    return Boolean(reg);
+  });
+  assert.equal(swRegistered, true, "Service Worker sw.js should register cleanly on 127.0.0.1");
+
+  // Verify Top-Bar Engine Switcher Modal (#engine -> #engine-dialog).
+  await page.locator("#engine").click();
+  await page.waitForFunction(() => document.querySelector("#engine-dialog")?.open === true);
+  assert.equal(await page.locator("#engine-card-wasm").isVisible(), true);
+  assert.equal(await page.locator("#engine-card-remote").isVisible(), true);
+  assert.match(await page.locator("#server-launch-cmd").textContent(), /python tools\/web_compute_server\.py/);
+  assert.equal(await page.locator("#copy-server-cmd").isVisible(), true);
+  assert.equal(await page.locator("#check-updates").isVisible(), true);
+  await page.waitForFunction(() => document.querySelector("#offline-cache-status").textContent.trim().length > 0);
+  await page.locator("#engine-dialog-close").click();
+  await page.waitForFunction(() => document.querySelector("#engine-dialog")?.open === false);
+
+  // Verify persistent IndexedDB history survives a full page reload and restores molecule + energy.
+  await page.waitForFunction(() => Number(document.querySelector("#history-count-badge").textContent) >= 1);
+  await page.reload();
+  await page.waitForSelector('#engine[data-state="ready"]');
+  await page.waitForFunction(() => Number(document.querySelector("#history-count-badge").textContent) >= 1);
+  await page.locator("#toggle-history").click();
+  await page.waitForSelector("#history-sidebar:not([hidden])");
+  assert.ok(await page.locator(".history-card").count() >= 1, "reloaded page must show saved IndexedDB history cards");
+  await page.locator(".history-card-main").first().click();
+  const restoredEnergy = Number(await page.locator("#metrics strong").first().textContent());
+  assert.ok(Number.isFinite(restoredEnergy) && restoredEnergy < -1, `restored history energy should be valid: ${restoredEnergy}`);
+  assert.match(await page.locator("#job-status").textContent(), /已从历史记录恢复|Restored from history/);
+  await page.locator("#history-close").click();
+  await page.waitForSelector("#history-sidebar", {state: "hidden"});
+
   await page.setViewportSize({width: 390, height: 844});
   await assertToolbarIconsAndSizes("mobile");
   const mobileLayout = await page.evaluate(() => {
     const uniqueRows = sel => new Set([...document.querySelectorAll(sel)].map(el => Math.round(el.getBoundingClientRect().y))).size;
     const viewportRect = document.querySelector("#viewport").getBoundingClientRect();
+    const inspectionRect = document.querySelector(".inspection").getBoundingClientRect();
+    const setupRect = document.querySelector(".setup").getBoundingClientRect();
+    const numericSectionBadges = [...document.querySelectorAll(".section > span")]
+      .map(el => el.textContent.trim())
+      .filter(txt => /^\d+$/.test(txt));
     const minInputFont = Math.min(
       ...[...document.querySelectorAll('input:not([type="checkbox"]):not([type="range"]), select, textarea')]
         .filter(el => el.getBoundingClientRect().height > 0)
@@ -668,6 +738,8 @@ try {
       toolRows: uniqueRows(".tool-btn"),
       editorRows: uniqueRows(".editor-actions button"),
       viewportTop: viewportRect.top,
+      inspectionAboveSetup: inspectionRect.top < setupRect.top,
+      numericSectionBadges,
       minInputFont,
     };
   });
@@ -675,8 +747,15 @@ try {
   assert.equal(mobileLayout.viewRows, 1, `mobile view-actions should stay single-row: ${JSON.stringify(mobileLayout)}`);
   assert.equal(mobileLayout.toolRows, 1, `mobile tool-group should stay single-row: ${JSON.stringify(mobileLayout)}`);
   assert.equal(mobileLayout.editorRows, 1, `mobile editor-actions should stay single-row: ${JSON.stringify(mobileLayout)}`);
+  assert.equal(mobileLayout.inspectionAboveSetup, true, `mobile 3D viewport must be above setup panel: ${JSON.stringify(mobileLayout)}`);
+  assert.deepEqual(mobileLayout.numericSectionBadges, [], `mobile/desktop must have zero hardcoded 01/02/03 badges: ${JSON.stringify(mobileLayout)}`);
   assert.ok(mobileLayout.viewportTop < 460, `mobile 3D viewport should stay above the fold: ${JSON.stringify(mobileLayout)}`);
   assert.ok(mobileLayout.minInputFont >= 16, `mobile inputs must be >=16px to prevent iOS auto-zoom: ${JSON.stringify(mobileLayout)}`);
+  // Open & Escape-close history drawer on mobile cleanly with zero overflow.
+  await page.locator("#toggle-history").click();
+  await page.waitForSelector("#history-sidebar:not([hidden])");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#history-sidebar", {state: "hidden"});
   assert.deepEqual(issues, []);
   console.log("Chromium browser test passed (CPU only)");
 } finally {
