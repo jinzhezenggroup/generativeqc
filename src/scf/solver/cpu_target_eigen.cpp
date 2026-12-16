@@ -280,8 +280,12 @@ reference::Matrix cpu_preliminary_density(const reference::Matrix& coefficients,
   reference::Matrix density(n * n, 0.0);
   // D = 2 Cocc Cocc^T. Publish both triangles so the strict seed symmetry
   // gate stays independent of the provider's one-triangle storage contract.
+#ifdef __EMSCRIPTEN__
   tensor::cpu_syrk('L', 'N', n, occupied, coefficients.data(), density.data(), 2.0, 0.0,
                    resolve_scf_dense_plan(n, false));
+#else
+  tensor::cpu_syrk('L', 'N', n, occupied, coefficients.data(), density.data(), 2.0);
+#endif
   for (std::size_t row = 0; row < n; ++row)
     for (std::size_t column = 0; column < row; ++column)
       density[column * n + row] = density[row * n + column];
