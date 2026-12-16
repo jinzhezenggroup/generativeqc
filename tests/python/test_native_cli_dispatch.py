@@ -47,6 +47,7 @@ def test_only_python_entrypoint_is_explicit_tuner() -> None:
     scripts = config["project"]["scripts"]
     assert "generativeqc" not in scripts
     assert scripts["generativeqc-tune"] == "generativeqc.tune_cli:main"
+    assert scripts["generativeqc-serve"] == "generativeqc.web_server:main"
     assert not (ROOT / "python/generativeqc/__main__.py").exists()
     assert not (ROOT / "python/generativeqc/_native_cli.py").exists()
     cli_cmake = (ROOT / "cmake/GenerativeQCCli.cmake").read_text()

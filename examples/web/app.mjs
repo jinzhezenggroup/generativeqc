@@ -34,6 +34,8 @@ import {
   executeRemoteJob,
   fetchServerCatalog,
   normalizeServerUrl,
+  parseBackendHash,
+  probeLocalEngine,
 } from "./remote-engine.mjs";
 import {
   ENERGY_UNITS,
@@ -101,7 +103,8 @@ const accuracyPresetNote = byId("accuracy-preset-note");
 const accuracyPresetWarning = byId("accuracy-preset-warning");
 const computeBackend = byId("compute-backend"), remoteServerConfig = byId("remote-server-config");
 const remoteUrl = byId("remote-url"), remoteToken = byId("remote-token");
-const remoteConnect = byId("remote-connect"), remoteStatus = byId("remote-status");
+const remoteConnect = byId("remote-connect"), detectLocalEngine = byId("detect-local-engine");
+const remoteStatus = byId("remote-status");
 const langToggle = byId("lang-toggle");
 const renderModeButton = byId("render-mode");
 const toggleLabelsButton = byId("toggle-labels");
@@ -276,7 +279,7 @@ function applyLanguage(lang) {
   }
   refreshResultLabels();
   renderHistorySidebar();
-  if (engineDialog?.open) refreshOfflineCacheStatus();
+  refreshOfflineCacheStatus();
   if (offlineFeedbackSpec && offlineActionFeedback) {
     offlineActionFeedback.textContent = tr(offlineFeedbackSpec.key, offlineFeedbackSpec.vars);
   }
@@ -407,9 +410,9 @@ function buttons() {
     elapsed.textContent = "";
   }
   for (const control of [xyz, charge, multiplicity, file, grid, smiles,
-    maxScfIter, maxOptSteps, energyTol, densityTol, optForceTol, computeBackend, remoteUrl, remoteToken, remoteConnect,
+    maxScfIter, maxOptSteps, energyTol, densityTol, optForceTol, computeBackend, remoteUrl, remoteToken, remoteConnect, detectLocalEngine,
     byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
-    ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
+    ...document.querySelectorAll("[data-preset]")]) if (control) control.disabled = busy;
   syncEngineDialogCards();
   for (const btn of accuracyPresetButtons) btn.disabled = busy || !ready;
   methodFilter.disabled = busy || !ready;
@@ -3216,13 +3219,66 @@ checkUpdatesButton?.addEventListener("click", checkForPwaUpdates);
 clearOfflineCacheButton?.addEventListener("click", clearOfflineCache);
 applyUpdateButton?.addEventListener("click", () => location.reload());
 copyServerCmdButton?.addEventListener("click", async () => {
-  const cmd = serverLaunchCmd?.textContent?.trim() || "python tools/web_compute_server.py";
+  const cmd = serverLaunchCmd?.textContent?.trim() || "generativeqc-serve --open";
   try {
     await navigator.clipboard.writeText(cmd);
     setRemoteStatus({key: "copiedCmdFeedback"});
   } catch {
     setRemoteStatus({key: "copyFailed", error: true});
   }
+});
+
+async function probeAndConnectLocalEngine() {
+  if (active) return;
+  const targetUrl = (remoteUrl?.value || "").trim() || "http://127.0.0.1:8787";
+  if (detectLocalEngine) detectLocalEngine.disabled = true;
+  setRemoteStatus({key: "detectingLocalEngine"});
+  try {
+    const probe = await probeLocalEngine(targetUrl);
+    if (probe.status === "ready") {
+      if (remoteUrl) remoteUrl.value = probe.url;
+      if (computeBackend) computeBackend.value = "remote";
+      if (backendMode !== "remote") switchBackend("remote");
+      else connectRemoteServer();
+      return;
+    }
+    if (probe.status === "auth-required") {
+      if (remoteUrl) remoteUrl.value = probe.url;
+      setRemoteStatus({key: "localEngineAuthRequired", vars: {url: probe.url}});
+      remoteToken?.focus();
+      return;
+    }
+    setRemoteStatus({key: "localEngineNotFound", vars: {url: probe.url}, error: true});
+  } catch (error) {
+    setRemoteStatus({key: "localEngineNotFound", vars: {url: targetUrl}, error: true});
+  } finally {
+    if (detectLocalEngine) detectLocalEngine.disabled = Boolean(active);
+  }
+}
+
+detectLocalEngine?.addEventListener("click", probeAndConnectLocalEngine);
+
+function handleBackendHash(rawHash) {
+  const parsed = parseBackendHash(rawHash);
+  if (!parsed) return false;
+  // Strip sensitive #backend=...&token=... immediately so credentials never linger
+  // in browser history, address bars, or bookmarks.
+  try {
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+  } catch {
+    // Ignore restricted history contexts.
+  }
+  if (remoteUrl) remoteUrl.value = parsed.url;
+  if (remoteToken) remoteToken.value = parsed.token;
+  writeStorage(remoteUrlKey, parsed.url);
+  if (computeBackend) computeBackend.value = "remote";
+  if (backendMode !== "remote") switchBackend("remote");
+  else connectRemoteServer();
+  return true;
+}
+
+window.addEventListener("hashchange", () => {
+  handleBackendHash(location.hash);
 });
 
 window.addEventListener("beforeinstallprompt", event => {
@@ -3338,7 +3394,10 @@ if (!restored) xyz.value = presets.water;
 syncAccuracyPresetPills();
 commitGeometrySnapshot();
 syncRenderModeButton();
-updateGeometry(); editorMode(); initialize();
+updateGeometry(); editorMode();
+if (!handleBackendHash(location.hash)) {
+  initialize();
+}
 initHistory();
 registerServiceWorker();
 if (sharedState) messageKey("restoredSharedLink");

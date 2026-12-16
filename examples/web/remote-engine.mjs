@@ -24,6 +24,58 @@ export function normalizeServerUrl(rawUrl) {
   return parsed.href.replace(/\/+$/, "");
 }
 
+/** Parse a one-click connect URL fragment (`#backend=http://127.0.0.1:8787&token=...`).
+ *
+ * Returns `{url, token}` for valid http/https backend URLs, or `null` when the
+ * hash does not carry a `backend` parameter (e.g. molecule `#share=` links).
+ */
+export function parseBackendHash(rawHash) {
+  const cleaned = String(rawHash ?? "").replace(/^#/, "").trim();
+  if (!cleaned || !cleaned.includes("backend=")) return null;
+  const params = new URLSearchParams(cleaned);
+  const rawBackend = params.get("backend");
+  if (!rawBackend) return null;
+  try {
+    const url = normalizeServerUrl(rawBackend);
+    const token = String(params.get("token") ?? "").trim();
+    return {url, token};
+  } catch {
+    return null;
+  }
+}
+
+/** Probe a local native compute server (`GET /health`) without credentials to
+ * distinguish ready (200), token-protected (401), and unreachable states. */
+export async function probeLocalEngine(
+  baseUrl = "http://127.0.0.1:8787",
+  {fetchImpl = globalThis.fetch, signal} = {},
+) {
+  const url = normalizeServerUrl(baseUrl);
+  let response;
+  try {
+    response = await fetchImpl(`${url}/health`, {
+      method: "GET",
+      headers: {Accept: "application/json"},
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    return {status: "unreachable", url, error: error?.message || String(error)};
+  }
+  if (response.status === 401) {
+    return {status: "auth-required", url};
+  }
+  if (response.ok) {
+    try {
+      const health = await response.json();
+      if (health?.ok === true) return {status: "ready", url, health};
+    } catch {
+      // Fall through to unreachable.
+    }
+  }
+  return {status: "unreachable", url, error: `HTTP ${response.status}`};
+}
+
 function buildHeaders(token, hasBody = false) {
   const headers = {Accept: "application/json"};
   if (hasBody) headers["Content-Type"] = "application/json";

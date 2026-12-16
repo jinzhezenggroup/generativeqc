@@ -695,8 +695,9 @@ try {
   await page.waitForFunction(() => document.querySelector("#engine-dialog")?.open === true);
   assert.equal(await page.locator("#engine-card-wasm").isVisible(), true);
   assert.equal(await page.locator("#engine-card-remote").isVisible(), true);
-  assert.match(await page.locator("#server-launch-cmd").textContent(), /python tools\/web_compute_server\.py/);
+  assert.match(await page.locator("#server-launch-cmd").textContent(), /generativeqc-serve --open/);
   assert.equal(await page.locator("#copy-server-cmd").isVisible(), true);
+  assert.equal(await page.locator("#detect-local-engine").isVisible(), true);
   assert.equal(await page.locator("#check-updates").isVisible(), true);
   await page.waitForFunction(() => document.querySelector("#offline-cache-status").textContent.trim().length > 0);
   await page.locator("#engine-dialog-close").click();

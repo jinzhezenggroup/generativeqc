@@ -1,4 +1,4 @@
-"""Tests for tools/web_compute_server.py (optional native backend for Web Workbench)."""
+"""Tests for generativeqc.web_server (`generativeqc-serve`, native Web Workbench backend)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,20 @@ import threading
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
-from tools.web_compute_server import create_server
+import pytest
+from generativeqc.web_server import (
+    DEFAULT_WEB_URL,
+    build_arg_parser,
+    build_connect_url,
+    create_server,
+    is_loopback_origin,
+    main,
+    resolve_cli_token,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
 
 @contextmanager
@@ -241,3 +251,149 @@ def test_auth_cors_validation_and_payload_limits() -> None:
         )
         assert status == 413
         assert err is not None and "error" in err
+
+
+def test_default_cors_and_private_network_access_headers() -> None:
+    """Default CORS allows qcweb, GitHub Pages, and any loopback port with PNA headers."""
+    assert is_loopback_origin("http://127.0.0.1")
+    assert is_loopback_origin("http://127.0.0.1:8765")
+    assert is_loopback_origin("http://localhost:5173")
+    assert is_loopback_origin("http://[::1]:8080")
+    assert not is_loopback_origin("https://evil.example")
+    assert not is_loopback_origin("http://127.0.0.1.evil.example")
+    assert not is_loopback_origin("file://localhost")
+
+    with _running_server() as port:
+        for origin in (
+            DEFAULT_WEB_URL,
+            "https://jinzhezenggroup.github.io",
+            "http://127.0.0.1:8765",
+            "http://localhost:4173",
+            "http://[::1]:9001",
+        ):
+            status, headers, _ = _request(
+                port,
+                "/health",
+                method="OPTIONS",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Private-Network": "true",
+                },
+            )
+            assert status == 204
+            assert headers.get("Access-Control-Allow-Origin") == origin
+            assert headers.get("Access-Control-Allow-Private-Network") == "true"
+
+            status, headers, health = _request(
+                port, "/health", headers={"Origin": origin}
+            )
+            assert status == 200
+            assert health is not None and health["ok"] is True
+            assert headers.get("Access-Control-Allow-Origin") == origin
+            assert headers.get("Access-Control-Allow-Private-Network") == "true"
+
+        for bad_origin in ("https://evil.example", "http://127.0.0.1.evil.example"):
+            status, headers, _ = _request(
+                port,
+                "/health",
+                method="OPTIONS",
+                headers={
+                    "Origin": bad_origin,
+                    "Access-Control-Request-Private-Network": "true",
+                },
+            )
+            assert status == 204
+            assert "Access-Control-Allow-Origin" not in headers
+            assert "Access-Control-Allow-Private-Network" not in headers
+
+
+def test_installed_wheel_missing_basis_dir_resolves_builtin_aux_basis(
+    tmp_path: Path,
+) -> None:
+    """When examples/web/basis-data is absent (wheel install), native basis_pack works."""
+    missing_dir = tmp_path / "no-such-basis-dir"
+    with _running_server(basis_dir=missing_dir) as port:
+        payload = {
+            "numbers": [1, 1],
+            "coordinates": [0.0, 0.0, 0.0, 0.0, 0.0, 0.74],
+            "charge": 0,
+            "multiplicity": 1,
+            "method": "pbe-rks",
+            "basis": "def2-svp",
+            "grid": 3,
+            "auxiliaryBasis": "def2-universal-jfit",
+            "scfDensityFitting": True,
+            "withForces": False,
+        }
+        status, _, result = _request(port, "/run", method="POST", body=payload)
+        assert status == 200
+        assert result is not None
+        assert result["energy"] < -1.15
+
+
+def test_cli_token_connect_url_and_open_flag(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parser = build_arg_parser()
+
+    # Default CLI auto-generates a secure random Bearer token.
+    auto_tok = resolve_cli_token(parser.parse_args([]), parser)
+    assert isinstance(auto_tok, str) and len(auto_tok) >= 16
+
+    # Explicit --token is preserved; --no-auth disables auth.
+    assert resolve_cli_token(parser.parse_args(["--token", "custom-tok"]), parser) == (
+        "custom-tok"
+    )
+    assert resolve_cli_token(parser.parse_args(["--no-auth"]), parser) is None
+
+    # Combining --no-auth and --token fails cleanly.
+    with pytest.raises(SystemExit):
+        resolve_cli_token(parser.parse_args(["--no-auth", "--token", "x"]), parser)
+
+    # Connect URL uses https://qcweb.jinzhezeng.group/#backend=... fragment format.
+    sample_tok = secrets.token_urlsafe(12)
+    url_with_tok = build_connect_url("http://127.0.0.1:8787", token=sample_tok)
+    assert (
+        url_with_tok
+        == f"{DEFAULT_WEB_URL}/#backend=http://127.0.0.1:8787&token={sample_tok}"
+    )
+    url_no_auth = build_connect_url("http://127.0.0.1:8787", token=None)
+    assert url_no_auth == f"{DEFAULT_WEB_URL}/#backend=http://127.0.0.1:8787"
+
+    # main() prints one-click URL and calls webbrowser.open() when --open is passed.
+    opened: list[str] = []
+    monkeypatch.setattr("generativeqc.web_server.webbrowser.open", opened.append)
+
+    class _DummyEngine:
+        device = "cpu"
+
+    class _DummyServer:
+        server_address = ("127.0.0.1", 8787)
+        engine = _DummyEngine()
+
+        def serve_forever(self) -> None:
+            raise KeyboardInterrupt
+
+        def server_close(self) -> None:
+            return None
+
+    created_kwargs: dict[str, Any] = {}
+
+    def _fake_create_server(**kwargs: Any) -> _DummyServer:
+        created_kwargs.update(kwargs)
+        return _DummyServer()
+
+    monkeypatch.setattr("generativeqc.web_server.create_server", _fake_create_server)
+    rc = main(["--open", "--device", "cpu"])
+    assert rc == 0
+    assert created_kwargs["allow_origins"] is None
+    assert (
+        isinstance(created_kwargs["token"], str) and len(created_kwargs["token"]) >= 16
+    )
+    assert len(opened) == 1
+    assert opened[0].startswith(
+        f"{DEFAULT_WEB_URL}/#backend=http://127.0.0.1:8787&token="
+    )
+    stdout = capsys.readouterr().out
+    assert "One-click Web Workbench connect:" in stdout
+    assert opened[0] in stdout

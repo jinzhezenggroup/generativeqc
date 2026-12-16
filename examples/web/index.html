@@ -388,12 +388,12 @@
           <button type="button" id="select-backend-remote" class="quiet" data-i18n="engineUseRemote">切换到原生引擎</button>
         </div>
         <ol class="quickstart-steps">
-          <li data-i18n="remoteStep1">在本机或服务器终端启动伴随服务（默认仅监听 127.0.0.1）：</li>
-          <li data-i18n="remoteStep2">确认下方地址（默认 http://127.0.0.1:8787）并按需填写 Bearer Token。</li>
-          <li data-i18n="remoteStep3">点击“连接 / 测试”，状态变绿后即可无缝运行计算。</li>
+          <li data-i18n="remoteStep1">安装 Python 包（pip install generativeqc）后直接运行下方命令一键启动并打开：</li>
+          <li data-i18n="remoteStep2">若已在终端启动，可点击“检测本地引擎”或直接打开终端打印的一键连接链接。</li>
+          <li data-i18n="remoteStep3">也可手动填写服务器地址与 Bearer Token，点击“连接 / 测试”立即切换。</li>
         </ol>
         <div class="cmd-box">
-          <code id="server-launch-cmd">python tools/web_compute_server.py</code>
+          <code id="server-launch-cmd">generativeqc-serve --open</code>
           <button type="button" id="copy-server-cmd" class="quiet" data-i18n="copyCmdButton">复制</button>
         </div>
         <div id="remote-server-config" class="remote-config">
@@ -401,6 +401,7 @@
           <label><span data-i18n="remoteTokenLabel">Bearer Token（可选）</span> <input id="remote-token" type="password" autocomplete="off" spellcheck="false" placeholder="留空表示无鉴权" data-i18n-placeholder="remoteTokenPlaceholder"></label>
           <div class="remote-actions">
             <button type="button" id="remote-connect" class="primary" data-i18n="remoteConnectButton">连接 / 测试</button>
+            <button type="button" id="detect-local-engine" class="quiet" data-i18n="detectLocalEngineButton">检测本地引擎</button>
             <span id="remote-status" class="input-detail" aria-live="polite"></span>
           </div>
         </div>

@@ -60,21 +60,25 @@ no backend server or Python runtime.
   interrupted (showing a non-blocking update banner instead), and the top-bar
   Engine modal provides one-click **Install**, **Download / Update Offline
   Pack**, **Check for Updates**, and **Clear Offline Cache** controls.
-- **Top-bar engine switcher & optional native compute server**: the workbench
-  defaults to 100% client-side Browser WASM (zero server cost, zero uploads).
-  Click the top-right engine status pill to open the **Compute Engine & Offline
-  Cache** modal and switch between Browser WASM and a local or remote native
-  CPU/GPU server in two clicks, with a copyable launch command:
+- **Top-bar engine switcher & zero-config native compute server (`generativeqc-serve`)**:
+  the workbench defaults to 100% client-side Browser WASM (zero server cost,
+  zero uploads). For larger molecules or NVIDIA CUDA GPU acceleration, install
+  GenerativeQC and launch the packaged native server:
 
   ```bash
-  python tools/web_compute_server.py
+  pip install generativeqc
+  generativeqc-serve --open
   ```
 
-  The companion server binds to `127.0.0.1` by default (`--port 8787`,
-  `--device auto|cpu|cuda`), enforces explicit CORS `--allow-origin` and
-  optional `--token` Bearer authentication, bounds request payload size, and
-  serves `/health`, `/catalog`, `/run`, `/optimize`, and `/vibrations` with the
-  same result schema as the WASM Worker.
+  `generativeqc-serve` binds to `127.0.0.1` by default (`--port 8787`,
+  `--device auto|cpu|cuda`), auto-generates a random Bearer token (or accepts
+  `--token` / `--no-auth`), enables default CORS + Chrome/Edge Private Network
+  Access (`Access-Control-Allow-Private-Network: true`) for
+  `https://qcweb.jinzhezeng.group`, GitHub Pages, and loopback origins, and
+  prints a one-click URL (`https://qcweb.jinzhezeng.group/#backend=...&token=...`)
+  whose hash is stripped immediately on connect via `history.replaceState`.
+  You can also click the top-right engine pill and use **Detect Local Engine**
+  or enter a custom server URL and token manually.
 - **Properties and visualization**:
   - Single-point energies, optional analytic forces, geometry optimization, and
     opt-in finite-difference harmonic vibrational frequencies / thermochemistry
