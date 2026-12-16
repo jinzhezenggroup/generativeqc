@@ -349,3 +349,78 @@ def test_publisher_falls_back_to_bounded_notes_on_body_limit(
     else:
         assert "Release v0.1.0" in notes
         assert "125,000-character body limit" in notes
+
+
+def _named_job(name: str) -> str:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    body = workflow.split(f"\n  {name}:\n", 1)[1]
+    parts = body.split("\n  ", 1)
+    # Stop at the next top-level job definition (2-space indented key ending with ':').
+    lines = body.splitlines()
+    collected: list[str] = []
+    for line in lines:
+        if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+            break
+        collected.append(line)
+    _ = parts
+    return "\n".join(collected)
+
+
+def test_multiarch_native_cli_targets_align_with_cuda_wheel_matrix() -> None:
+    """Tagged CLI builds cover sm_80 (+PTX), sm_90, and sm_120 like the CUDA wheel."""
+    from tools.ci_select_wheel_matrix import FULL_ARCHITECTURES
+
+    multiarch_job = _named_job("native-cli-multiarch-artifact")
+    assert 'cuda_arch: "80"' in multiarch_job
+    assert 'cuda_arch: "90-real"' in multiarch_job
+    assert "artifact_arch: sm80" in multiarch_job
+    assert "artifact_arch: sm90-real" in multiarch_job
+    assert "aot_profile: portable" in multiarch_job
+    # Together with native-cli-artifact (120), the CLI targets cover every
+    # compute capability in the full CUDA wheel matrix.
+    wheel_majors = {arch.split("-", 1)[0] for arch in FULL_ARCHITECTURES.split(";")}
+    assert wheel_majors == {"80", "90", "120"}
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "cuda", "artifact", "expected"),
+    [
+        ("push", "refs/tags/v0.1.0", "success", "success", True),
+        ("push", "refs/heads/master", "success", "success", False),
+        ("workflow_dispatch", "refs/tags/v0.1.0", "success", "success", False),
+        ("pull_request", "refs/pull/1/merge", "success", "success", False),
+        (
+            "merge_group",
+            "refs/heads/gh-readonly-queue/master/pr-1",
+            "success",
+            "success",
+            False,
+        ),
+        ("schedule", "refs/heads/master", "success", "success", False),
+        ("push", "refs/tags/v0.1.0", "failure", "success", False),
+        ("push", "refs/tags/v0.1.0", "success", "failure", False),
+    ],
+)
+def test_multiarch_native_cli_release_admission_matrix(
+    event: str,
+    ref: str,
+    cuda: str,
+    artifact: str,
+    expected: bool,
+) -> None:
+    job = _named_job("native-cli-multiarch-release")
+    assert "needs: [cuda-compile, native-cli-multiarch-artifact]" in job
+    assert "python3 tools/publish_github_release.py" in job
+    assert "--mode draft-release" in job
+    assert "generativeqc-native-cli-cuda12.9-sm80-" in job
+    assert "generativeqc-native-cli-cuda12.9-sm90-real-" in job
+    expression = job.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+    values = {
+        "github.event_name == 'push'": event == "push",
+        "startsWith(github.ref, 'refs/tags/v')": ref.startswith("refs/tags/v"),
+        "needs.cuda-compile.result == 'success'": cuda == "success",
+        "needs.native-cli-multiarch-artifact.result == 'success'": artifact
+        == "success",
+    }
+    admitted = all(values[atom.strip()] for atom in expression.split("&&"))
+    assert admitted is expected

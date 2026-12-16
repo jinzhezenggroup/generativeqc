@@ -2561,6 +2561,7 @@ jobs:
           name: generativeqc-native-cli-cuda12.9-sm120-${{ github.sha }}
           path: |
             dist/*.tar.gz
+            dist/*.tar.gz.sha256
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -2619,10 +2620,14 @@ jobs:
           shopt -s nullglob
           archives=(dist/*.tar.gz)
           [[ "${#archives[@]}" -eq 1 ]]
+          checksum_companion="${archives[0]}.sha256"
+          [[ -f "$checksum_companion" ]]
           python3 tools/publish_github_release.py \
             --mode draft-release \
             --checksum-file dist/SHA256SUMS \
+            --checksum-file "$checksum_companion" \
             --asset "${archives[0]}" \
+            --asset "$checksum_companion" \
             --asset dist/SHA256SUMS
 
   pass:
@@ -2643,3 +2648,275 @@ jobs:
           # intentionally skip both; a selected PR/queue/manual build must pass.
           allowed-skips: ${{ github.event_name == 'schedule' && 'native-cli-artifact,native-cli-qualification' || (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'native-cli-artifact' || 'native-cli-qualification' }}
           jobs: ${{ toJSON(needs) }}
+
+  native-cli-multiarch-artifact:
+    name: Native C++ CUDA CLI package (${{ matrix.label }})
+    # Publish additional CUDA architectures on versioned release tags (and
+    # explicit workflow dispatches) so standalone CLI releases match the GPU
+    # coverage of the multi-architecture CUDA wheel (80;90-real;120-real)
+    # without slowing down PR or merge-queue CI.
+    needs: merge_queue_liveness
+    if: >-
+      needs.merge_queue_liveness.outputs.active != 'false' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: sm_80
+            artifact_arch: sm80
+            cuda_arch: "80"
+            aot_profile: portable
+          - label: sm_90
+            artifact_arch: sm90-real
+            cuda_arch: "90-real"
+            aot_profile: portable
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CUDACXX: /usr/local/cuda-12.9/bin/nvcc
+      LD_LIBRARY_PATH: /usr/local/cuda-12.9/lib64
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESSIONLEVEL: "6"
+      GENERATIVEQC_AOT_SOURCE_CACHE: /tmp/generativeqc-aot-source-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate semantic version tag before building
+        id: cli_version
+        shell: bash
+        run: |
+          version="$(sed -nE 's/^project\(GenerativeQC VERSION ([0-9]+\.[0-9]+\.[0-9]+) LANGUAGES CXX\)$/\1/p' CMakeLists.txt)"
+          if [[ -z "$version" ]]; then
+            echo "::error::Unable to resolve the CMake project version"
+            exit 1
+          fi
+          release=false
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME must exactly match CMake project version v$version"
+              exit 1
+            fi
+            release=true
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - name: Reclaim hosted CUDA build disk space
+        timeout-minutes: 5
+        run: bash tools/ci_cuda_disk_space.sh
+      - name: Add NVIDIA CUDA repository
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --output cuda-keyring.deb \
+            https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring.deb
+          sudo apt-get update -o Acquire::Retries=3
+      - name: Install CUDA 12.9 build dependencies
+        shell: bash
+        run: |
+          sudo apt-get install --yes \
+            cuda-nvcc-12-9 cuda-cuobjdump-12-9 cuda-nvprune-12-9 cuda-cudart-dev-12-9 \
+            cuda-cccl-12-9 libcublas-dev-12-9 libcusolver-dev-12-9 \
+            libcusparse-12-9 libnvjitlink-12-9 \
+            libopenblas-dev libarchive-dev libssl-dev nlohmann-json3-dev \
+            python3-numpy python3-pytest
+          "$CUDACXX" --version
+          /usr/local/cuda-12.9/bin/nvprune --version
+      - name: Install ccache 4.14
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/prepare_ci_tools.py ccache
+      - name: Restore target-specific Linux CUDA CLI ccache
+        id: cli_ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-cuda-cli-release-v1-12.9-${{ matrix.artifact_arch }}-${{ hashFiles('.github/workflows/ci.yml', 'CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'manifests/**', 'data/**', 'upstream/**') }}
+          restore-keys: |
+            ccache-linux-cuda-cli-release-v1-12.9-${{ matrix.artifact_arch }}-
+      - name: Restore stationary AOT semantic sources
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/cache-stationary-sources
+      - name: Restore general AOT source cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/generativeqc-aot-source-cache
+          key: aot-source-cache-v1-${{ hashFiles('python/generativeqc_compiler/**', 'tools/run_codegen.py', 'tools/codegen.py', 'tools/generate_*.py', 'data/parameters/**', 'manifests/**', '!**/__pycache__/**', '!**/*.pyc', '!**/*.pyo') }}
+          restore-keys: |
+            aot-source-cache-v1-
+      - name: Build monolithic C++ CUDA CLI (${{ matrix.label }})
+        id: native_cli_build
+        shell: bash
+        env:
+          CCACHE_NORESHARE: "true"
+        run: |
+          ccache --zero-stats
+          cmake --preset cuda-release-cli \
+            -DGENERATIVEQC_CUDA_COMPILE_ARCHITECTURES="${{ matrix.cuda_arch }}" \
+            -DGENERATIVEQC_AOT_PROFILE="${{ matrix.aot_profile }}" \
+            -DGENERATIVEQC_ENABLE_CXX_PCH=OFF \
+            -DGENERATIVEQC_CUDA_COMPILE_JOBS=2 \
+            -DGENERATIVEQC_AOT_COMPILE_JOBS=2 \
+            -DGENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE="$RUNNER_TEMP/stationary-aot-source-cache" \
+            -DGENERATIVEQC_CUDA_FAST_COMPILE=OFF
+          cmake --build --preset cuda-release-cli --parallel 4
+      - name: Show target CLI compiler cache statistics
+        if: always() && steps.native_cli_build.outcome != '' && steps.native_cli_build.outcome != 'skipped'
+        continue-on-error: true
+        run: ccache --show-stats --verbose
+      - name: Verify full automatic CUDA XC catalog is compiled for distribution
+        shell: bash
+        run: |
+          PYTHONPATH=python python3 - <<'PY'
+          import re
+          from pathlib import Path
+          from generativeqc_compiler.method.host_range_point import points
+          from generativeqc_compiler.xc.automatic_semilocal import automatic_registry_entries
+
+          build = Path("build/cuda-release-cli")
+          cache = (build / "CMakeCache.txt").read_text()
+          assert re.search(
+              r"^GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT:BOOL=ON$",
+              cache, re.MULTILINE,
+          ), "automatic CUDA XC AOT is disabled in the release CLI"
+          assert re.search(
+              r"^GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS:STRING=$",
+              cache, re.MULTILINE,
+          ), "release CLI must package the entire automatic XC catalog"
+          source_dir = build / "generated/libxc_semilocal_cuda"
+          shards = sorted(source_dir.glob("generated_libxc_semilocal_cuda_*.cu"))
+          assert len(shards) == 32, f"expected 32 CUDA shards, got {len(shards)}"
+          present = [
+              int(code, 16)
+              for shard in shards
+              for code in re.findall(r"case 0x([0-9a-f]+)U:", shard.read_text())
+          ]
+          expected = {entry.code for entry in (*automatic_registry_entries(), *points())}
+          assert len(present) == len(expected) and set(present) == expected, (
+              f"automatic CUDA XC package mismatch: "
+              f"{len(present)} cases, {len(expected)} registrations"
+          )
+          print(f"Verified all {len(expected)} automatic CUDA XC registrations")
+          PY
+      - name: Verify compiler-selected CUDA graph programs are linked into the CLI
+        shell: bash
+        run: |
+          python3 tools/check_native_cli_stationary.py \
+            --build-tree build/cuda-release-cli \
+            --cli build/cuda-release-cli/generativeqc
+      - name: Smoke-test release-mode native command
+        shell: bash
+        run: |
+          cli="$PWD/build/cuda-release-cli/generativeqc"
+          test -x "$cli"
+          "$cli" --version | tee build/native-cli-version.txt
+          grep -F "${{ steps.cli_version.outputs.version }}" build/native-cli-version.txt
+          "$cli" methods --json > build/native-cli-methods.json
+          python3 -m json.tool < build/native-cli-methods.json > /dev/null
+          "$cli" basis list --json > build/native-cli-bases.json
+          python3 -m json.tool < build/native-cli-bases.json > /dev/null
+          if readelf -d "$cli" | grep -E 'NEEDED.*libgenerativeqc\.so'; then
+            echo "::error::Monolithic CLI unexpectedly depends on libgenerativeqc.so"
+            exit 1
+          fi
+          ldd "$cli"
+      - name: Save target-specific CUDA CLI ccache
+        if: steps.cli_ccache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.cli_ccache.outputs.cache-primary-key }}
+      - name: Package deterministic native CUDA CLI (${{ matrix.label }})
+        shell: bash
+        env:
+          CLI_RELEASE: ${{ steps.cli_version.outputs.release }}
+          CLI_VERSION: ${{ steps.cli_version.outputs.version }}
+        run: |
+          cmake --install build/cuda-release-cli --prefix "$PWD/build/native-cli-prefix"
+          args=()
+          if [[ "$CLI_RELEASE" == 'true' ]]; then
+            args+=(--release)
+          fi
+          python3 tools/package_native_cli.py \
+            --prefix "$PWD/build/native-cli-prefix" \
+            --output-dir dist \
+            --version "$CLI_VERSION" \
+            --commit "$GITHUB_SHA" \
+            --source-date-epoch "$(git log -1 --format=%ct "$GITHUB_SHA")" \
+            --strip \
+            "${args[@]}"
+          (cd dist && sha256sum --check SHA256SUMS && sha256sum --check *.tar.gz.sha256)
+          test "$(find dist -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
+      - name: Upload native CUDA CLI (${{ matrix.label }}) to GitHub Actions Artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: generativeqc-native-cli-cuda12.9-${{ matrix.artifact_arch }}-${{ github.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+          overwrite: true
+
+  native-cli-multiarch-release:
+    name: Publish multi-arch native CLI (sm_80 / sm_90) to GitHub Releases
+    needs: [cuda-compile, native-cli-multiarch-artifact]
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.cuda-compile.result == 'success' &&
+      needs.native-cli-multiarch-artifact.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download verified sm_80 native CLI artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: generativeqc-native-cli-cuda12.9-sm80-${{ github.sha }}
+          path: dist/sm80
+      - name: Download verified sm_90 native CLI artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: generativeqc-native-cli-cuda12.9-sm90-real-${{ github.sha }}
+          path: dist/sm90-real
+      - name: Publish verified sm_80 and sm_90 CLI assets to Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sm80_archives=(dist/sm80/*.tar.gz)
+          sm90_archives=(dist/sm90-real/*.tar.gz)
+          [[ "${#sm80_archives[@]}" -eq 1 && "${#sm90_archives[@]}" -eq 1 ]]
+          sm80_sha="${sm80_archives[0]}.sha256"
+          sm90_sha="${sm90_archives[0]}.sha256"
+          [[ -f "$sm80_sha" && -f "$sm90_sha" ]]
+          python3 tools/publish_github_release.py \
+            --mode draft-release \
+            --checksum-file "$sm80_sha" \
+            --checksum-file "$sm90_sha" \
+            --asset "${sm80_archives[0]}" \
+            --asset "$sm80_sha" \
+            --asset "${sm90_archives[0]}" \
+            --asset "$sm90_sha"

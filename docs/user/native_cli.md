@@ -33,12 +33,23 @@ GenerativeQC-specific `LD_LIBRARY_PATH`.
 
 ## Precompiled CUDA CLI
 
-Successful `master` CI runs provide a Linux x86_64 CUDA 12.9 / sm_120
-(Blackwell) executable through
+Tagged [GitHub Releases](https://github.com/jinzhezenggroup/generativeqc/releases)
+publish Linux x86_64 CUDA 12.9 standalone CLI archives matching the GPU coverage
+of the CUDA Python wheel (`80;90-real;120-real`):
+
+- `cuda12.9-sm80`: native `sm_80` (Ampere A100, binary-compatible on `sm_86` and
+  Ada `sm_89`) plus forward-compatible `compute_80` PTX.
+- `cuda12.9-sm90-real`: native `sm_90` (Hopper H100/H200).
+- `cuda12.9-sm120`: native `sm_120` (Blackwell RTX 5090, with tuned `sm_120`
+  AOT shell profiles).
+
+Successful `master` CI runs also provide the Linux x86_64 CUDA 12.9 / `sm_120`
+executable through
 [GitHub Actions artifacts](https://github.com/jinzhezenggroup/generativeqc/actions/workflows/ci.yml).
-Download the archive for the desired commit, verify its checksum and run:
+Download the archive matching your GPU, verify its `.sha256` checksum and run:
 
 ```bash
+sha256sum --check generativeqc-v0.1.0-linux-x86_64-cuda12.9-sm120.tar.gz.sha256
 tar -xzf generativeqc-v0.1.0-linux-x86_64-cuda12.9-sm120.tar.gz
 ./generativeqc-v0.1.0-linux-x86_64-cuda12.9-sm120/bin/generativeqc --version
 ```
@@ -47,9 +58,11 @@ The filename is an example; `master` artifacts also contain a commit SHA.
 Package names and `build-metadata.json` reflect the installed build's CUDA
 version and requested architecture images; other builds may list multiple
 architectures and retain CMake's `-real`/`-virtual` image suffixes.
-This package embeds the GenerativeQC core but still needs the appropriate
-NVIDIA driver, CUDA libraries and host dependencies. It targets sm_120 only;
-other GPUs require another build. No Python process is launched by the CLI.
+Each package embeds the GenerativeQC core but still needs the appropriate
+NVIDIA driver, CUDA libraries and host dependencies. Each archive covers only
+the compiled CUDA architectures recorded in its filename and
+`build-metadata.json`; unsupported older GPUs (such as SM 70/75) require a
+source build. No Python process is launched by the CLI.
 
 The monolithic binary does not support replacing its linked core with a
 locally activated binary profile. Use the shared-library SDK to activate
