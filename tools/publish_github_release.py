@@ -29,17 +29,89 @@ if __package__ in {None, ""}:
 else:
     from .wheel_metadata import parse_cmake_version
 
+# GitHub's Releases API rejects release bodies longer than 125,000 characters
+# (HTTP 422). Leave headroom below the hard limit when falling back from
+# ``gh release create --generate-notes`` (e.g. on an initial release covering
+# thousands of PRs).
+GITHUB_RELEASE_BODY_HARD_LIMIT = 125_000
+MAX_RELEASE_NOTES_CHARS = 120_000
+_TRUNCATION_NOTICE = (
+    "\n\n---\n"
+    "*(Release notes truncated to fit GitHub's 125,000-character body limit; "
+    "see git history for the complete changelog.)*"
+)
+
 
 def _run(
     cmd: list[str],
     *,
     check: bool = True,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
         check=check,
         capture_output=True,
         text=True,
+        input=input_text,
+    )
+
+
+def _is_body_too_long_error(error_output: str) -> bool:
+    """Return True when ``gh release create`` failed due to GitHub's body limit."""
+    lowered = error_output.lower()
+    return "body is too long" in lowered or ("125000" in lowered and "body" in lowered)
+
+
+def truncate_release_notes(
+    notes: str,
+    *,
+    max_chars: int = MAX_RELEASE_NOTES_CHARS,
+) -> str:
+    """Truncate release notes cleanly at a line boundary within ``max_chars``."""
+    if len(notes) <= max_chars:
+        return notes
+    budget = max_chars - len(_TRUNCATION_NOTICE)
+    if budget <= 0:
+        return _TRUNCATION_NOTICE.strip()[:max_chars]
+    prefix = notes[:budget]
+    last_newline = prefix.rfind("\n")
+    if last_newline > 0:
+        prefix = prefix[:last_newline]
+    return f"{prefix.rstrip()}{_TRUNCATION_NOTICE}"
+
+
+def _build_bounded_release_notes(*, tag: str, repo: str, sha: str) -> str:
+    """Fetch GitHub-generated release notes and bound them below the 125k limit."""
+    generated = _run(
+        [
+            "gh",
+            "api",
+            f"repos/{repo}/releases/generate-notes",
+            "-X",
+            "POST",
+            "-f",
+            f"tag_name={tag}",
+            "-f",
+            f"target_commitish={sha}",
+        ],
+        check=False,
+    )
+    if generated.returncode == 0 and generated.stdout.strip():
+        try:
+            payload = json.loads(generated.stdout)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            body = payload.get("body")
+            if isinstance(body, str) and body.strip():
+                return truncate_release_notes(body)
+
+    short_sha = sha[:12] if sha else "unknown"
+    return (
+        f"Release {tag} (`{short_sha}`).\n\n"
+        "Auto-generated release notes exceeded GitHub's 125,000-character body "
+        "limit; see git history for the complete changelog."
     )
 
 
@@ -285,11 +357,48 @@ def publish_draft_release(
         # Recover cleanly if a sibling workflow created the Release concurrently.
         existing = _view_release(tag, repo)
         if existing is None:
-            msg = (
-                f"Failed to create draft Release {tag}: "
-                f"{create.stderr.strip() or create.stdout.strip()}"
-            )
-            raise RuntimeError(msg)
+            error_detail = create.stderr.strip() or create.stdout.strip()
+            if _is_body_too_long_error(error_detail):
+                bounded_notes = _build_bounded_release_notes(
+                    tag=tag,
+                    repo=repo,
+                    sha=sha,
+                )
+                create = _run(
+                    [
+                        "gh",
+                        "release",
+                        "create",
+                        tag,
+                        "--repo",
+                        repo,
+                        "--draft",
+                        "--verify-tag",
+                        "--title",
+                        tag,
+                        "--notes-file",
+                        "-",
+                        *[str(asset) for asset in assets],
+                    ],
+                    check=False,
+                    input_text=bounded_notes,
+                )
+                if create.returncode == 0:
+                    names = ", ".join(asset.name for asset in assets)
+                    print(
+                        f"Created draft Release {tag} with bounded release notes "
+                        f"and assets: {names}"
+                    )
+                    return 0
+                # Re-check in case a sibling workflow created the Draft during retry.
+                existing = _view_release(tag, repo)
+                if existing is None:
+                    retry_detail = create.stderr.strip() or create.stdout.strip()
+                    msg = f"Failed to create draft Release {tag}: {retry_detail}"
+                    raise RuntimeError(msg)
+            else:
+                msg = f"Failed to create draft Release {tag}: {error_detail}"
+                raise RuntimeError(msg)
         if not existing.get("isDraft", False):
             print(
                 f"Release {tag} is already published; "

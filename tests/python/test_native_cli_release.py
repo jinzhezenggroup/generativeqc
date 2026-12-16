@@ -216,3 +216,136 @@ def test_publisher_rechecks_tag_and_never_overwrites(
         assert "rev-parse FETCH_HEAD^{commit}" in git_calls.read_text()
         if current_commit != "a" * 40:
             assert "Release tag moved" in result.stdout
+
+
+def test_truncate_release_notes_respects_limit_and_line_boundaries() -> None:
+    from tools.publish_github_release import (
+        GITHUB_RELEASE_BODY_HARD_LIMIT,
+        MAX_RELEASE_NOTES_CHARS,
+        truncate_release_notes,
+    )
+
+    short = "## What's Changed\n* Fix A\n* Fix B\n"
+    assert truncate_release_notes(short) == short
+
+    # Build >125k release notes with distinct lines and verify clean truncation.
+    lines = [f"* PR #{idx}: Improve solver path {idx}" for idx in range(5000)]
+    oversized = "## What's Changed\n" + "\n".join(lines) + "\n"
+    assert len(oversized) > GITHUB_RELEASE_BODY_HARD_LIMIT
+
+    bounded = truncate_release_notes(oversized)
+    assert len(bounded) <= MAX_RELEASE_NOTES_CHARS
+    assert len(bounded) < GITHUB_RELEASE_BODY_HARD_LIMIT
+    assert "truncated to fit GitHub's 125,000-character body limit" in bounded
+    # The kept prefix must end on a complete bullet line rather than mid-line.
+    kept_prefix = bounded.split("\n\n---\n", 1)[0]
+    assert kept_prefix.endswith(tuple(lines))
+
+
+@pytest.mark.parametrize("generate_notes_api_ok", [True, False])
+def test_publisher_falls_back_to_bounded_notes_on_body_limit(
+    tmp_path: Path,
+    generate_notes_api_ok: bool,
+) -> None:
+    """HTTP 422 body-too-long from --generate-notes retries cleanly via --notes-file -."""
+    (tmp_path / "CMakeLists.txt").write_text(
+        "project(GenerativeQC VERSION 0.1.0 LANGUAGES CXX)\n",
+        encoding="utf-8",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = fetch ]; then exit 0; fi\n'
+        'if [ "$1" = merge-base ]; then exit 0; fi\n'
+        'if [ "$1" = rev-parse ]; then printf "%s\\n" "$GITHUB_SHA"; exit 0; fi\n'
+        "exit 90\n",
+        encoding="utf-8",
+    )
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2" = "release view" ]; then exit 1; fi\n'
+        'if [ "$1" = "api" ]; then\n'
+        '  if [ "$GENERATE_NOTES_API_OK" = "1" ]; then\n'
+        '    python3 -c \'import json; print(json.dumps({"body": "\\n".join(f"* PR #{i}: change" for i in range(9000))}))\'\n'
+        "    exit 0\n"
+        "  fi\n"
+        '  echo "HTTP 500: upstream error" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "$1 $2" = "release create" ]; then\n'
+        '  case " $* " in\n'
+        '    *" --generate-notes "*)\n'
+        '      echo "HTTP 422: Validation Failed: body is too long (maximum is 125000 characters)" >&2\n'
+        "      exit 1\n"
+        "      ;;\n"
+        '    *" --notes-file - "*)\n'
+        '      printf "%s\\n" "$*" > "$PUBLISH_CALL"\n'
+        '      cat > "$CAPTURED_NOTES"\n'
+        "      exit 0\n"
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
+        "exit 91\n",
+        encoding="utf-8",
+    )
+    git.chmod(0o755)
+    gh.chmod(0o755)
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    archive = dist / "fixture.tar.gz"
+    archive.write_bytes(b"synthetic distribution fixture")
+    checksum = dist / "SHA256SUMS"
+    checksum.write_text(
+        f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n",
+        encoding="utf-8",
+    )
+    publish_call = tmp_path / "publish.txt"
+    captured_notes = tmp_path / "notes.txt"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GITHUB_REF": "refs/tags/v0.1.0",
+        "GITHUB_REF_NAME": "v0.1.0",
+        "GITHUB_REPOSITORY": "example/fixture",
+        "GITHUB_SHA": "a" * 40,
+        "GENERATE_NOTES_API_OK": str(int(generate_notes_api_ok)),
+        "PUBLISH_CALL": str(publish_call),
+        "CAPTURED_NOTES": str(captured_notes),
+    }
+    result = subprocess.run(
+        [
+            "python3",
+            str(ROOT / "tools/publish_github_release.py"),
+            "--mode",
+            "draft-release",
+            "--checksum-file",
+            str(checksum),
+            "--asset",
+            str(archive),
+            "--asset",
+            str(checksum),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    cmd = publish_call.read_text(encoding="utf-8")
+    assert "--draft" in cmd
+    assert "--verify-tag" in cmd
+    assert "--title v0.1.0" in cmd
+    assert "--notes-file -" in cmd
+    notes = captured_notes.read_text(encoding="utf-8")
+    assert len(notes) <= 120_000
+    if generate_notes_api_ok:
+        assert "* PR #0: change" in notes
+        assert "truncated to fit GitHub's 125,000-character body limit" in notes
+    else:
+        assert "Release v0.1.0" in notes
+        assert "125,000-character body limit" in notes
