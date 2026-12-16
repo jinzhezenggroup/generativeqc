@@ -1,4 +1,4 @@
-import {execute, readCatalog} from "./engine.mjs";
+import {evaluateEspPoints, execute, readCatalog, sampleDensity} from "./engine.mjs";
 import {packBasis, parseBasis} from "./basis.mjs";
 import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
@@ -380,6 +380,43 @@ self.onmessage = async ({data}) => {
       }, [volume.values.buffer]);
     } catch (error) {
       self.postMessage({type: "orbital-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "density") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的电子密度已失效，请重新运行。");
+      const started = performance.now();
+      const volume = sampleDensity(module, orbitalSource, data.mode ?? 0);
+      const elapsedMs = performance.now() - started;
+      self.postMessage({
+        type: "density",
+        id: data.id,
+        mode: data.mode ?? 0,
+        volume,
+        elapsedMs,
+      }, [volume.values.buffer]);
+    } catch (error) {
+      self.postMessage({type: "density-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "esp") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的静电势已失效，请重新运行。");
+      const started = performance.now();
+      const positions = data.positions instanceof Float64Array
+        ? data.positions : new Float64Array(data.positions);
+      const values = evaluateEspPoints(module, positions);
+      const elapsedMs = performance.now() - started;
+      self.postMessage({
+        type: "esp",
+        id: data.id,
+        values,
+        elapsedMs,
+      }, [values.buffer]);
+    } catch (error) {
+      self.postMessage({type: "esp-error", id: data.id, message: error.message});
     }
     return;
   }

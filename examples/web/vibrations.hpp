@@ -9,9 +9,11 @@
 #include <cmath>
 #include <generativeqc/geometry_optimizer.hpp>
 #include <numbers>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "runtime/web_threads.hpp"
@@ -19,6 +21,15 @@
 namespace web_vibrations {
 
 inline constexpr double step_bohr = 0.005;
+
+// CODATA 2022 harmonic IR absorption intensity factor (km/mol per e^2 / amu).
+inline constexpr double ir_intensity_km_mol_per_au2_amu = 974.8801118403106;
+
+/** Force evaluation payload with optional electric dipole moment (e*Bohr) for IR intensities. */
+struct ForceDipole {
+  std::vector<double> forces;
+  std::optional<std::array<double, 3>> dipole_au;
+};
 
 /** Use abridged CIAAW standard atomic weights. Elements without a standard
  * weight have no browser default; do not silently substitute a mass number. */
@@ -212,15 +223,23 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   const Index rigid_count = 3 + rotation_count;
   constexpr double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
   double max_force = 0.;  // Translation invariance makes the isolated atom's force zero.
+  auto eval_displacement = [&](std::span<const double> point) -> ForceDipole {
+    auto raw = force(point);
+    if constexpr (std::is_same_v<std::decay_t<decltype(raw)>, ForceDipole>) {
+      return raw;
+    } else {
+      return ForceDipole{std::move(raw), std::nullopt};
+    }
+  };
   if (dimension != rigid_count) {
     if (precomputed_central_force.size() == size) {
       max_force = generativeqc::geometry::maximum_atomic_norm(precomputed_central_force);
     } else {
       progress(0);
-      const auto central_force = force(xyz);
-      if (central_force.size() != size)
+      const auto central = eval_displacement(xyz);
+      if (central.forces.size() != size)
         throw std::runtime_error("Incomplete force vector for the central geometry.");
-      max_force = generativeqc::geometry::maximum_atomic_norm(central_force);
+      max_force = generativeqc::geometry::maximum_atomic_norm(central.forces);
     }
   }
   const bool stationary = max_force <= force_tolerance;
@@ -245,28 +264,39 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
       Eigen::HouseholderQR<MatrixXd>(rigid).householderQ() *
       MatrixXd::Identity(dimension, dimension).rightCols(dimension - rigid_count);
   MatrixXd hessian(dimension, dimension);
+  Eigen::Matrix<double, 3, Eigen::Dynamic> dipole_grad =
+      Eigen::Matrix<double, 3, Eigen::Dynamic>::Zero(3, dimension);
+  bool has_ir_intensities = true;
   const std::size_t total_displacements = static_cast<std::size_t>(2 * dimension);
   const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(total_displacements);
   if (nthreads <= 1U) {
     std::vector<double> displaced(xyz.begin(), xyz.end());
     for (Index column = 0; column < dimension; ++column) {
       displaced[column] = xyz[column] + step_bohr;
-      const auto plus = force(displaced);
+      const auto plus = eval_displacement(displaced);
       progress(2 * column + 1);
       displaced[column] = xyz[column] - step_bohr;
-      const auto minus = force(displaced);
+      const auto minus = eval_displacement(displaced);
       progress(2 * column + 2);
       displaced[column] = xyz[column];
-      if (plus.size() != size || minus.size() != size)
+      if (plus.forces.size() != size || minus.forces.size() != size)
         throw std::runtime_error("Incomplete force vector for a displaced geometry.");
-      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.data(), dimension) -
-                             Eigen::Map<const VectorXd>(plus.data(), dimension)) /
+      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.forces.data(), dimension) -
+                             Eigen::Map<const VectorXd>(plus.forces.data(), dimension)) /
                             (2 * step_bohr);
+      if (plus.dipole_au && minus.dipole_au) {
+        for (int axis = 0; axis < 3; ++axis) {
+          dipole_grad(axis, column) =
+              ((*plus.dipole_au)[axis] - (*minus.dipole_au)[axis]) / (2 * step_bohr);
+        }
+      } else {
+        has_ir_intensities = false;
+      }
     }
   } else {
     // Evaluate independent +/-step_bohr displaced force vectors in parallel,
     // then assemble the Hessian deterministically in canonical column order.
-    std::vector<std::vector<double>> displaced_forces(total_displacements);
+    std::vector<ForceDipole> displaced_results(total_displacements);
     std::atomic<std::size_t> completed{0};
     generativeqc::runtime::web_threads::run_parallel(
         nthreads, [&](unsigned tid, unsigned total_workers) {
@@ -275,11 +305,11 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
             const Index column = static_cast<Index>(task / 2);
             const double delta = (task % 2 == 0) ? step_bohr : -step_bohr;
             displaced[column] = xyz[column] + delta;
-            auto result = force(displaced);
+            auto result = eval_displacement(displaced);
             displaced[column] = xyz[column];
-            if (result.size() != size)
+            if (result.forces.size() != size)
               throw std::runtime_error("Incomplete force vector for a displaced geometry.");
-            displaced_forces[task] = std::move(result);
+            displaced_results[task] = std::move(result);
             const auto done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
             // Only tid == 0 touches Emscripten's main-worker JS progress hook.
             if (tid == 0U) progress(done);
@@ -287,14 +317,23 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
         });
     progress(total_displacements);
     for (Index column = 0; column < dimension; ++column) {
-      const auto& plus = displaced_forces[2 * column];
-      const auto& minus = displaced_forces[2 * column + 1];
-      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.data(), dimension) -
-                             Eigen::Map<const VectorXd>(plus.data(), dimension)) /
+      const auto& plus = displaced_results[2 * column];
+      const auto& minus = displaced_results[2 * column + 1];
+      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.forces.data(), dimension) -
+                             Eigen::Map<const VectorXd>(plus.forces.data(), dimension)) /
                             (2 * step_bohr);
+      if (plus.dipole_au && minus.dipole_au) {
+        for (int axis = 0; axis < 3; ++axis) {
+          dipole_grad(axis, column) =
+              ((*plus.dipole_au)[axis] - (*minus.dipole_au)[axis]) / (2 * step_bohr);
+        }
+      } else {
+        has_ir_intensities = false;
+      }
     }
   }
   if (!hessian.allFinite()) throw std::runtime_error("Nonfinite finite-difference Hessian.");
+  if (!dipole_grad.allFinite()) has_ir_intensities = false;
   const double asymmetry = (hessian - hessian.transpose()).cwiseAbs().maxCoeff();
   hessian = (0.5 * hessian + 0.5 * hessian.transpose()).eval();
   const VectorXd inverse_masses = root_mass.cwiseInverse();
@@ -309,7 +348,7 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
       (2 * std::numbers::pi * 299792458.0 * 100);
   out << ",\"asymmetry\":";
   write_number(out, asymmetry);
-  out << ",\"modes\":[";
+  out << ",\"hasIrIntensities\":" << (has_ir_intensities ? "true" : "false") << ",\"modes\":[";
   for (Index mode = 0; mode < modes.cols(); ++mode) {
     const double eigenvalue = eigen.eigenvalues()[mode];
     const double frequency = std::copysign(std::sqrt(std::abs(eigenvalue)) * to_cm1, eigenvalue);
@@ -317,6 +356,12 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
     if (mode) out << ',';
     out << "{\"frequencyCm1\":";
     write_number(out, frequency);
+    if (has_ir_intensities) {
+      const Vector3d dmu_dq = dipole_grad * modes.col(mode);
+      const double intensity = ir_intensity_km_mol_per_au2_amu * dmu_dq.squaredNorm();
+      out << ",\"irIntensityKmMol\":";
+      write_number(out, intensity);
+    }
     out << ",\"displacements\":[";
     for (Index row = 0; row < dimension; ++row) {
       if (row) out << ',';

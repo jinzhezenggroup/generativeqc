@@ -55,6 +55,18 @@ assert.match(specSvg, /data-mode-index="1"/);
 assert.match(specSvg, /120\.5i cm⁻¹/);
 assert.equal(renderSpectrumSvg([]), "");
 
+// 4b. Broadened IR spectrum renders Lorentzian envelope, km/mol tooltips, and transmittance view.
+const irSvg = renderSpectrumSvg([
+  {frequencyCm1: 1620.3, irIntensityKmMol: 74.5},
+  {frequencyCm1: 3750.8, irIntensityKmMol: 42.1},
+], 0, {fwhm: 40, transmittance: false});
+assert.match(irSvg, /<polyline /);
+assert.match(irSvg, /74\.5 km\/mol/);
+const irTransSvg = renderSpectrumSvg([
+  {frequencyCm1: 1620.3, irIntensityKmMol: 74.5},
+], 0, {fwhm: 30, transmittance: true});
+assert.match(irTransSvg, /T ↓/);
+
 // 5. Local URL hash share encode/decode roundtrip and size bound.
 const sample = {
   xyz: "3\nWater\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0\n",

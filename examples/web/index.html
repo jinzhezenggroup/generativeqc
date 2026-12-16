@@ -202,8 +202,28 @@
             <button type="submit" id="geom-apply" class="quiet" data-i18n="geomApply">应用</button>
           </form>
         </div>
+        <div id="property-overlay-bar" class="overlay-bar" hidden aria-label="电子性质视图叠加" data-i18n-aria="overlayBarAria">
+          <button type="button" id="show-esp-surface" class="quiet" aria-pressed="false" data-i18n="btnEspSurface">ESP 表面</button>
+          <button type="button" id="show-density-surface" class="quiet" aria-pressed="false" data-i18n="btnDensitySurface">电子密度 ρ</button>
+          <button type="button" id="show-spin-surface" class="quiet" aria-pressed="false" hidden data-i18n="btnSpinSurface">自旋密度</button>
+          <span class="toolbar-sep" aria-hidden="true"></span>
+          <button type="button" id="toggle-dipole-arrow" class="quiet" aria-pressed="false" data-i18n="btnDipoleArrow">偶极矩箭头</button>
+          <button type="button" id="toggle-charge-color" class="quiet" aria-pressed="false" data-i18n="btnChargeColor">电荷着色</button>
+          <select id="charge-scheme" class="unit-select" aria-label="电荷方法" data-i18n-aria="chargeSchemeAria">
+            <option value="mulliken">Mulliken</option>
+            <option value="lowdin">Löwdin</option>
+          </select>
+        </div>
         <div id="surface-controls" class="surface-controls" hidden>
           <label><span data-i18n="isovalueLabel">等值</span> <input id="isovalue" type="range" min="1" max="100" value="16"></label><output id="iso-label"></output><span id="orbital-phase" data-i18n="orbitalPhase" hidden>蓝：正相位 · 红：负相位</span><button type="button" id="download-cube" class="quiet" data-i18n="downloadCube" hidden>下载轨道 Cube ⤓</button><button type="button" id="clear-cube" class="quiet" data-i18n="clearCube">移除 Cube</button>
+        </div>
+        <div id="esp-legend" class="esp-legend" hidden>
+          <span class="esp-caption" data-i18n="espLegendTitle">静电势 V(r) (a.u.)</span>
+          <span id="esp-min-label" class="esp-bound">−0.050</span>
+          <span class="esp-gradient" aria-hidden="true"></span>
+          <span id="esp-max-label" class="esp-bound">+0.050</span>
+          <label class="esp-range-control"><span data-i18n="espRangeLabel">色标 ±</span><input id="esp-range" type="range" min="5" max="250" step="1" value="50"></label>
+          <span id="esp-status" class="input-detail" aria-live="polite"></span>
         </div>
         <div class="output" aria-labelledby="result-title">
           <div class="section"><span>03</span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
@@ -217,9 +237,18 @@
             <div id="vibration-controls" class="surface-controls" hidden>
               <label><span data-i18n="vibrationModeLabel">振动模式</span> <select id="vibration-mode"></select></label>
               <button id="play-vibration" type="button" class="quiet" aria-pressed="false" data-i18n="playVibration">播放</button>
+              <button id="toggle-mode-arrows" type="button" class="quiet" aria-pressed="false" data-i18n="btnModeArrows">位移箭头</button>
               <label><span data-i18n="vibrationAmplitudeLabel">振幅 (Å)</span> <input id="vibration-amplitude" type="range" min="0.05" max="0.5" step="0.01" value="0.20"></label>
+              <span id="ir-display-controls" class="ir-controls" hidden>
+                <label><span data-i18n="irFwhmLabel">展宽 (cm⁻¹)</span> <input id="ir-fwhm" type="range" min="10" max="120" step="2" value="40"><output id="ir-fwhm-label">40</output></label>
+                <label class="ir-invert"><input id="ir-transmittance" type="checkbox"> <span data-i18n="irTransmittanceLabel">透射率 ↓</span></label>
+              </span>
             </div>
             <pre id="vibration-thermo" hidden></pre>
+          </details>
+          <details id="property-results" open hidden><summary data-i18n="propertyResultsSummary">电子性质 · 电荷、偶极矩与键级</summary>
+            <p id="property-dipole" class="input-detail property-dipole"></p>
+            <div id="property-tables" class="property-grid"></div>
           </details>
           <details id="orbital-results" open hidden><summary data-i18n="orbitalResultsSummary">分子轨道 · 能级与占据</summary>
             <p id="orbital-status" class="input-detail" aria-live="polite"></p><div id="orbital-tables" class="orbital-tables"></div>

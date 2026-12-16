@@ -1,6 +1,8 @@
 /** Pure, zero-dependency visualization, unit conversion, and URL-share helpers
  * for the GenerativeQC browser workbench. */
 
+import {convolveIrSpectrum} from "./properties.mjs";
+
 // Exact CODATA 2022 conversion factors from Hartree (E_h).
 export const ENERGY_UNITS = {
   eh: {id: "eh", symbol: "Eₕ", factor: 1, decimals: 9},
@@ -133,38 +135,84 @@ export function renderConvergenceSvg(result, labels = {}) {
   ].join("");
 }
 
-/** Render an interactive stick spectrum of vibrational modes (cm⁻¹).
- * Imaginary modes (< 0) are highlighted in crimson; bars carry data-mode-index. */
+/** Render an interactive vibrational / broadened IR spectrum (cm⁻¹).
+ * When modes carry irIntensityKmMol, plots a Lorentzian-broadened IR curve
+ * (absorbance up or GaussView-style inverted transmittance down) alongside
+ * intensity-scaled clickable sticks. Imaginary modes (< 0) are highlighted in crimson. */
 export function renderSpectrumSvg(modes, activeIndex = 0, labels = {}) {
   if (!Array.isArray(modes) || !modes.length) return "";
+  const hasIr = modes.some(mode => Number.isFinite(mode.irIntensityKmMol));
+  const fwhm = Number.isFinite(labels.fwhm) && labels.fwhm > 0 ? labels.fwhm : 40;
+  const inverted = Boolean(hasIr && labels.transmittance);
   const width = 460;
-  const height = 84;
-  const padL = 26;
+  const height = hasIr ? 128 : 84;
+  const padL = hasIr ? 42 : 26;
   const padR = 16;
-  const padT = 14;
+  const padT = 16;
   const padB = 22;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
   const freqs = modes.map(mode => mode.frequencyCm1);
   const minF = Math.min(0, ...freqs);
-  const maxF = Math.max(400, ...freqs);
+  const maxF = Math.max(400, Math.ceil((Math.max(...freqs) + 120) / 100) * 100);
   const span = Math.max(maxF - minF, 1);
   const xAt = f => padL + ((f - minF) / span) * plotW;
   const zeroX = xAt(0);
-  const baseY = padT + plotH;
+  const baseY = inverted ? padT : padT + plotH;
 
-  const sticks = freqs.map((f, index) => {
+  let curveMarkup = "";
+  let yAxisLabels = "";
+  let peakScale = 1;
+  if (hasIr) {
+    const curve = convolveIrSpectrum(modes, {fwhm, minCm1: Math.max(0, minF), maxCm1: maxF, points: 240});
+    const maxStick = Math.max(0, ...modes.map(m => Number.isFinite(m.irIntensityKmMol) ? m.irIntensityKmMol : 0));
+    peakScale = Math.max(curve?.maxY ?? 0, maxStick, 1e-6);
+    if (curve && curve.maxY > 0) {
+      const pts = [];
+      for (let i = 0; i < curve.xs.length; ++i) {
+        const x = xAt(curve.xs[i]);
+        const norm = curve.ys[i] / peakScale;
+        const y = inverted ? padT + norm * plotH : padT + plotH - norm * plotH;
+        pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+      const xFirst = xAt(curve.xs[0]).toFixed(1);
+      const xLast = xAt(curve.xs[curve.xs.length - 1]).toFixed(1);
+      const areaPts = `${xFirst},${baseY.toFixed(1)} ${pts.join(" ")} ${xLast},${baseY.toFixed(1)}`;
+      curveMarkup =
+        `<polygon fill="#23634f1e" points="${areaPts}"/>` +
+        `<polyline fill="none" stroke="#23634f" stroke-width="1.6" stroke-linejoin="round" points="${pts.join(" ")}"/>`;
+    }
+    const maxLabel = peakScale >= 100 ? Math.round(peakScale) : peakScale.toFixed(1);
+    const yTitle = escapeXml(labels.irAxisLabel ?? (inverted ? "T ↓" : "km/mol"));
+    yAxisLabels =
+      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#c8d3cb" stroke-width="1"/>` +
+      `<text x="${padL - 5}" y="${inverted ? padT + plotH : padT + 4}" text-anchor="end" font-size="8.5" fill="#52645e">${maxLabel}</text>` +
+      `<text x="${padL - 5}" y="${inverted ? padT + 4 : padT + plotH}" text-anchor="end" font-size="8.5" fill="#52645e">0</text>` +
+      `<text x="${padL}" y="11" font-size="9" font-weight="600" fill="#23634f">${yTitle}</text>`;
+  }
+
+  const sticks = modes.map((mode, index) => {
+    const f = mode.frequencyCm1;
     const x = xAt(f);
     const active = index === activeIndex;
     const imag = f < 0;
-    const stroke = active ? "#1b5e47" : imag ? "#b53328" : "#5e796e";
-    const sw = active ? 3.2 : 2;
-    const topY = active ? padT : padT + 8;
-    const tip = `${index + 1}: ${Math.abs(f).toFixed(1)}${imag ? "i" : ""} cm⁻¹`;
+    const stroke = active ? "#14533e" : imag ? "#b53328" : "#5e796e";
+    const sw = active ? 3.0 : 1.8;
+    let tipY;
+    if (hasIr && !imag && Number.isFinite(mode.irIntensityKmMol)) {
+      const frac = Math.max(0.06, mode.irIntensityKmMol / peakScale);
+      tipY = inverted ? padT + frac * plotH : padT + plotH - frac * plotH;
+    } else {
+      tipY = inverted ? padT + (active ? plotH : plotH * 0.78) : (active ? padT : padT + 8);
+    }
+    const irText = hasIr && Number.isFinite(mode.irIntensityKmMol)
+      ? ` · ${mode.irIntensityKmMol.toFixed(1)} km/mol`
+      : "";
+    const tip = `${index + 1}: ${Math.abs(f).toFixed(1)}${imag ? "i" : ""} cm⁻¹${irText}`;
     return `<g class="spec-stick" data-mode-index="${index}" tabindex="0" role="button" aria-label="${escapeXml(tip)}">` +
       `<title>${escapeXml(tip)}</title>` +
-      `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${baseY}" stroke="transparent" stroke-width="10"/>` +
-      `<line x1="${x.toFixed(1)}" y1="${topY}" x2="${x.toFixed(1)}" y2="${baseY}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"/>` +
+      `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="transparent" stroke-width="10"/>` +
+      `<line x1="${x.toFixed(1)}" y1="${tipY.toFixed(1)}" x2="${x.toFixed(1)}" y2="${baseY.toFixed(1)}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"/>` +
       `</g>`;
   }).join("");
 
@@ -172,7 +220,9 @@ export function renderSpectrumSvg(modes, activeIndex = 0, labels = {}) {
   return [
     `<svg class="spec-svg" viewBox="0 0 ${width} ${height}" role="group" aria-label="${aria}">`,
     `<line x1="${padL}" y1="${baseY}" x2="${padL + plotW}" y2="${baseY}" stroke="#c8d3cb" stroke-width="1"/>`,
-    minF < 0 ? `<line x1="${zeroX.toFixed(1)}" y1="${padT}" x2="${zeroX.toFixed(1)}" y2="${baseY}" stroke="#d9a5a0" stroke-dasharray="3 2"/>` : "",
+    yAxisLabels,
+    minF < 0 ? `<line x1="${zeroX.toFixed(1)}" y1="${padT}" x2="${zeroX.toFixed(1)}" y2="${padT + plotH}" stroke="#d9a5a0" stroke-dasharray="3 2"/>` : "",
+    curveMarkup,
     sticks,
     `<text x="${padL}" y="${height - 6}" font-size="9" fill="#52645e">${Math.round(minF)} cm⁻¹</text>`,
     `<text x="${padL + plotW}" y="${height - 6}" text-anchor="end" font-size="9" fill="#52645e">${Math.round(maxF)} cm⁻¹</text>`,

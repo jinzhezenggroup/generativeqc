@@ -603,6 +603,20 @@ try {
   await converged();
   assert.match(await page.locator("#job-log").textContent(), /SCF density fitting auxiliary basis: def2-universal-jfit/);
   assert.match(await page.locator("#result-meta").textContent(), /RI\/DF \(def2-universal-jfit\)/);
+  // Verify P0 electronic properties panel, dipole/charge overlays, and ESP surface controls.
+  assert.equal(await page.locator("#property-results").isVisible(), true);
+  assert.match(await page.locator("#property-dipole").textContent(), /D/);
+  assert.match(await page.locator("#property-tables").textContent(), /Mulliken/);
+  assert.equal(await page.locator("#property-overlay-bar").isVisible(), true);
+  await page.locator("#toggle-dipole-arrow").click();
+  assert.equal(await page.locator("#toggle-dipole-arrow").getAttribute("aria-pressed"), "true");
+  await page.locator("#toggle-charge-color").click();
+  assert.equal(await page.locator("#toggle-charge-color").getAttribute("aria-pressed"), "true");
+  await page.locator("#show-esp-surface").click();
+  await page.waitForFunction(() => document.querySelector("#show-esp-surface").getAttribute("aria-pressed") === "true" && !document.querySelector("#esp-legend").hidden);
+  await page.locator("#clear-cube").click();
+  await page.locator("#toggle-dipole-arrow").click();
+  await page.locator("#toggle-charge-color").click();
   await page.locator("#use-scf-df").uncheck();
   const waterXyz = await page.locator("#xyz").inputValue();
   await page.locator("#xyz").fill("H 0 0 0\nH 0 0 0.74");
