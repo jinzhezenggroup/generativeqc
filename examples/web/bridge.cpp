@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "dft/ao_grid.hpp"
+#include "electronic_properties.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "generativeqc/geometry_optimizer.hpp"
 #include "generativeqc/ks.hpp"
@@ -23,7 +24,6 @@
 #include "runtime/web_job_progress.hpp"
 #include "runtime/web_threads.hpp"
 #include "scf/solver/orbital_preview.hpp"
-#include "electronic_properties.hpp"
 #include "vibrations.hpp"
 
 namespace {
@@ -123,7 +123,8 @@ void capture_vibration_dipole(const generativeqc::core::System& system,
   }
 }
 
-/** Retain only the basis evaluator, canonical orbitals, and electronic properties, not a prepared SCF plan. */
+/** Retain only the basis evaluator, canonical orbitals, and electronic properties, not a prepared
+ * SCF plan. */
 void save_orbitals(const generativeqc::core::System& system, std::span<const std::size_t> occupied,
                    std::span<generativeqc::scf::reference::EigenResult> channels) {
   OrbitalSnapshot snapshot;
@@ -918,8 +919,8 @@ class Model {
                                                      0,
                                                      0};
       if (capture_outputs) last_orbitals.reset();
-      const auto sink =
-          custom_capture ? custom_capture : (capture_outputs && mean_field_ ? save_orbitals : nullptr);
+      const auto sink = custom_capture ? custom_capture
+                                       : (capture_outputs && mean_field_ ? save_orbitals : nullptr);
       orbital_preview::Capture capture(sink);
       if (capture_outputs) job_progress::report(job_progress::Phase::Electronic);
       const auto exec_status = generativeqc_batch_execute(batch_, &input, 1, &item, 1);
@@ -1338,8 +1339,8 @@ extern "C" int gqc_web_sample_density(unsigned mode, unsigned nx, unsigned ny, u
             grid[3] <= 0)
           throw std::invalid_argument("Invalid density grid.");
         web_properties::sample_density_grid(*last_orbitals->basis, last_orbitals->occupied,
-                                            last_orbitals->channels, mode, nx, ny, nz, grid,
-                                            output, capacity);
+                                            last_orbitals->channels, mode, nx, ny, nz, grid, output,
+                                            capacity);
       },
       false);
 }

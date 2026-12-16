@@ -76,9 +76,8 @@ inline std::vector<std::size_t> ao_atom_map(const generativeqc::core::System& sy
   std::vector<std::size_t> owners;
   for (const auto& shell : system.shells) {
     const unsigned l = shell.angular_momentum;
-    const std::size_t count =
-        cartesian ? static_cast<std::size_t>((l + 1) * (l + 2) / 2)
-                  : static_cast<std::size_t>(2 * l + 1);
+    const std::size_t count = cartesian ? static_cast<std::size_t>((l + 1) * (l + 2) / 2)
+                                        : static_cast<std::size_t>(2 * l + 1);
     owners.insert(owners.end(), count, shell.atom_index);
   }
   return owners;
@@ -87,9 +86,8 @@ inline std::vector<std::size_t> ao_atom_map(const generativeqc::core::System& sy
 /** Build spin-resolved density matrices P_alpha, P_beta, P_total, and P_spin from canonical MOs. */
 inline void build_density_matrices(
     std::span<const std::size_t> occupied,
-    std::span<const generativeqc::scf::reference::EigenResult> channels,
-    Eigen::MatrixXd& p_alpha, Eigen::MatrixXd& p_beta, Eigen::MatrixXd& p_total,
-    Eigen::MatrixXd& p_spin) {
+    std::span<const generativeqc::scf::reference::EigenResult> channels, Eigen::MatrixXd& p_alpha,
+    Eigen::MatrixXd& p_beta, Eigen::MatrixXd& p_total, Eigen::MatrixXd& p_spin) {
   if (channels.empty() || occupied.size() != channels.size())
     throw std::invalid_argument("Invalid orbital channels for density assembly.");
   const auto nao = static_cast<Eigen::Index>(channels[0].values.size());
@@ -116,7 +114,8 @@ inline void build_density_matrices(
   }
 }
 
-/** Compute exact molecular electric dipole moment (e*Bohr) from P_total and AO position integrals. */
+/** Compute exact molecular electric dipole moment (e*Bohr) from P_total and AO position integrals.
+ */
 inline std::array<double, 3> compute_dipole_au(const generativeqc::core::System& system,
                                                const Eigen::MatrixXd& p_total) {
   const auto nao = static_cast<std::size_t>(p_total.rows());
@@ -195,14 +194,13 @@ inline std::optional<ElectronicProperties> compute_electronic_properties(
   const Eigen::MatrixXd ps_beta = p_beta * s_mat;
   const Eigen::MatrixXd ps_total = ps_alpha + ps_beta;
   for (std::size_t mu = 0; mu < nao; ++mu)
-    props.mulliken_charges[owners[mu]] -= ps_total(static_cast<Eigen::Index>(mu),
-                                                   static_cast<Eigen::Index>(mu));
+    props.mulliken_charges[owners[mu]] -=
+        ps_total(static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(mu));
   if (channels.size() == 2) {
     std::vector<double> spin_pop(natom, 0.0);
     const Eigen::MatrixXd ps_spin = ps_alpha - ps_beta;
     for (std::size_t mu = 0; mu < nao; ++mu)
-      spin_pop[owners[mu]] +=
-          ps_spin(static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(mu));
+      spin_pop[owners[mu]] += ps_spin(static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(mu));
     props.mulliken_spin = std::move(spin_pop);
   }
 
@@ -218,14 +216,15 @@ inline std::optional<ElectronicProperties> compute_electronic_properties(
     for (std::size_t a = 0; a < natom; ++a)
       props.lowdin_charges[a] = static_cast<double>(system.atoms[a].ionic_charge());
     for (std::size_t mu = 0; mu < nao; ++mu)
-      props.lowdin_charges[owners[mu]] -= p_lowdin(static_cast<Eigen::Index>(mu),
-                                                   static_cast<Eigen::Index>(mu));
+      props.lowdin_charges[owners[mu]] -=
+          p_lowdin(static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(mu));
   }
 
-  // Mayer bond orders: B_AB = 2 * sum_{mu in A, nu in B} [(P_a S)_mn (P_a S)_nm + (P_b S)_mn (P_b S)_nm].
-  // For closed-shell P_a = P_b = P/2, this identically equals sum (P S)_mn (P S)_nm.
+  // Mayer bond orders: B_AB = 2 * sum_{mu in A, nu in B} [(P_a S)_mn (P_a S)_nm + (P_b S)_mn (P_b
+  // S)_nm]. For closed-shell P_a = P_b = P/2, this identically equals sum (P S)_mn (P S)_nm.
   std::vector<std::vector<Eigen::Index>> atom_aos(natom);
-  for (std::size_t mu = 0; mu < nao; ++mu) atom_aos[owners[mu]].push_back(static_cast<Eigen::Index>(mu));
+  for (std::size_t mu = 0; mu < nao; ++mu)
+    atom_aos[owners[mu]].push_back(static_cast<Eigen::Index>(mu));
   for (std::size_t a = 0; a < natom; ++a) {
     for (std::size_t b = a + 1; b < natom; ++b) {
       double bo = 0.0;
@@ -237,10 +236,11 @@ inline std::optional<ElectronicProperties> compute_electronic_properties(
       if (std::isfinite(bo) && bo >= 0.05) props.mayer_bond_orders.push_back({a, b, bo});
     }
   }
-  std::ranges::sort(props.mayer_bond_orders, [](const BondOrderEntry& lhs, const BondOrderEntry& rhs) {
-    if (lhs.order != rhs.order) return lhs.order > rhs.order;
-    return std::tie(lhs.a, lhs.b) < std::tie(rhs.a, rhs.b);
-  });
+  std::ranges::sort(props.mayer_bond_orders,
+                    [](const BondOrderEntry& lhs, const BondOrderEntry& rhs) {
+                      if (lhs.order != rhs.order) return lhs.order > rhs.order;
+                      return std::tie(lhs.a, lhs.b) < std::tie(rhs.a, rhs.b);
+                    });
   return props;
 }
 
@@ -295,8 +295,8 @@ inline void append_electronic_properties(std::ostream& out, const ElectronicProp
 }
 
 /** 1D McMurchie-Davidson Hermite expansion table E[i][j][t] for i, j <= 3. */
-inline void build_md_e_table(unsigned max_i, unsigned max_j, double alpha, double beta,
-                             double ax, double bx, double e[4][4][7]) {
+inline void build_md_e_table(unsigned max_i, unsigned max_j, double alpha, double beta, double ax,
+                             double bx, double e[4][4][7]) {
   const double p = alpha + beta;
   const double inv_2p = 0.5 / p;
   const double mu = alpha * beta / p;
@@ -358,8 +358,8 @@ inline std::vector<HermitePair> build_hermite_esp_pairs(const generativeqc::dft:
     auto update_l = [&](const double* rec) {
       const auto nterms = static_cast<unsigned>(rec[3]);
       for (unsigned t = 0; t < nterms && t < 3; ++t) {
-        max_l = std::max(max_l, static_cast<unsigned>(rec[4 + 4 * t] + rec[5 + 4 * t] +
-                                                      rec[6 + 4 * t]));
+        max_l = std::max(max_l,
+                         static_cast<unsigned>(rec[4 + 4 * t] + rec[5 + 4 * t] + rec[6 + 4 * t]));
         max_weight = std::max(max_weight, std::abs(rec[7 + 4 * t]));
       }
     };
@@ -393,9 +393,8 @@ inline std::vector<HermitePair> build_hermite_esp_pairs(const generativeqc::dft:
       double max_p = 0.0;
       for (std::size_t i = 0; i < ga.ao_count; ++i) {
         for (std::size_t j = 0; j < gb.ao_count; ++j) {
-          max_p = std::max(
-              max_p, std::abs(p_total(static_cast<Eigen::Index>(ga.ao_begin + i),
-                                      static_cast<Eigen::Index>(gb.ao_begin + j))));
+          max_p = std::max(max_p, std::abs(p_total(static_cast<Eigen::Index>(ga.ao_begin + i),
+                                                   static_cast<Eigen::Index>(gb.ao_begin + j))));
         }
       }
       if (max_p < kPairScreenTol) continue;
@@ -432,9 +431,8 @@ inline std::vector<HermitePair> build_hermite_esp_pairs(const generativeqc::dft:
             const double* rec_a = aos + 16 * (ga.ao_begin + i);
             const auto na_terms = static_cast<unsigned>(rec_a[3]);
             for (std::size_t j = 0; j < gb.ao_count; ++j) {
-              const double p_ij =
-                  p_total(static_cast<Eigen::Index>(ga.ao_begin + i),
-                          static_cast<Eigen::Index>(gb.ao_begin + j));
+              const double p_ij = p_total(static_cast<Eigen::Index>(ga.ao_begin + i),
+                                          static_cast<Eigen::Index>(gb.ao_begin + j));
               if (std::abs(p_ij) < kPairScreenTol) continue;
               const double* rec_b = aos + 16 * (gb.ao_begin + j);
               const auto nb_terms = static_cast<unsigned>(rec_b[3]);
@@ -583,10 +581,12 @@ inline void evaluate_esp_points(const generativeqc::core::System& system,
                   if (n > 0) {
                     for (unsigned t = 0; t <= rem; ++t)
                       for (unsigned u = 0; u <= rem - t; ++u)
-                        for (unsigned v = 0; v <= rem - t - u; ++v) r_next[t][u][v] = r_cur[t][u][v];
+                        for (unsigned v = 0; v <= rem - t - u; ++v)
+                          r_next[t][u][v] = r_cur[t][u][v];
                   }
                 }
-                for (const auto& term : pair.terms) v_el += term.coeff * r_cur[term.t][term.u][term.v];
+                for (const auto& term : pair.terms)
+                  v_el += term.coeff * r_cur[term.t][term.u][term.v];
               }
               output[p_idx] = v_nuc - v_el;
             }
@@ -595,7 +595,8 @@ inline void evaluate_esp_points(const generativeqc::core::System& system,
     return;
   }
 
-  // Fallback for higher-angular-momentum bases (g+): exact AO ESP integral contraction in small tiles.
+  // Fallback for higher-angular-momentum bases (g+): exact AO ESP integral contraction in small
+  // tiles.
   constexpr std::size_t tile = 8;
   const std::size_t nao = static_cast<std::size_t>(p_total.rows());
   const Eigen::Index n = p_total.rows();
@@ -623,11 +624,11 @@ inline void evaluate_esp_points(const generativeqc::core::System& system,
 
 /** Sample total electron density rho(r) (mode=0) or spin density rho_a(r) - rho_b(r) (mode=1)
  * on a z-fastest orthogonal grid in Bohr, parallelized across WASM threads. */
-inline void sample_density_grid(
-    const generativeqc::dft::AoBasis& basis, std::span<const std::size_t> occupied,
-    std::span<const generativeqc::scf::reference::EigenResult> channels, unsigned mode,
-    unsigned nx, unsigned ny, unsigned nz, const double* grid, double* output,
-    unsigned capacity) {
+inline void sample_density_grid(const generativeqc::dft::AoBasis& basis,
+                                std::span<const std::size_t> occupied,
+                                std::span<const generativeqc::scf::reference::EigenResult> channels,
+                                unsigned mode, unsigned nx, unsigned ny, unsigned nz,
+                                const double* grid, double* output, unsigned capacity) {
   if (mode > 1) throw std::invalid_argument("Unsupported density sampling mode.");
   if (mode == 1 && channels.size() < 2)
     throw std::invalid_argument("Spin density requires an unrestricted (open-shell) calculation.");
@@ -639,7 +640,8 @@ inline void sample_density_grid(
   // Pack occupied MO columns contiguous as [nocc, nao] for cache-friendly inner products.
   std::vector<double> c_a(nocc_a * nao);
   for (std::size_t mo = 0; mo < nocc_a; ++mo)
-    for (std::size_t ao = 0; ao < nao; ++ao) c_a[mo * nao + ao] = channels[0].vectors[ao * nao + mo];
+    for (std::size_t ao = 0; ao < nao; ++ao)
+      c_a[mo * nao + ao] = channels[0].vectors[ao * nao + mo];
   std::vector<double> c_b(nocc_b * nao);
   if (!restricted) {
     for (std::size_t mo = 0; mo < nocc_b; ++mo)
@@ -668,8 +670,8 @@ inline void sample_density_grid(
             const double* phi = aos.data() + point * nao;
             double rho_a = 0.0;
             for (std::size_t mo = 0; mo < nocc_a; ++mo) {
-              const double psi = std::inner_product(c_a.data() + mo * nao,
-                                                    c_a.data() + (mo + 1) * nao, phi, 0.0);
+              const double psi =
+                  std::inner_product(c_a.data() + mo * nao, c_a.data() + (mo + 1) * nao, phi, 0.0);
               rho_a += psi * psi;
             }
             if (restricted) {
