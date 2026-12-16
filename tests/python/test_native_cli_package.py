@@ -83,11 +83,13 @@ class NativeCliPackageTests(unittest.TestCase):
             self.assertFalse(metadata["generativeqc_shared_core_required"])
             self.assertFalse(metadata["separately_packaged_aot_plugins"])
 
-        checksum = (archive.parent / "SHA256SUMS").read_text()
-        self.assertEqual(
-            checksum,
-            f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n",
+        expected_checksum = (
+            f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
         )
+        checksum = (archive.parent / "SHA256SUMS").read_text()
+        self.assertEqual(checksum, expected_checksum)
+        companion = (archive.parent / f"{archive.name}.sha256").read_text()
+        self.assertEqual(companion, expected_checksum)
 
     def test_cuda_release_cli_packages_entire_automatic_xc_catalog(self) -> None:
         """Release artifacts must not silently omit automatic CUDA XC programs."""

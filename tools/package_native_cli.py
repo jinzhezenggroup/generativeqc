@@ -240,8 +240,13 @@ def package_native_cli(
         for chunk in iter(lambda: archive_stream.read(1024 * 1024), b""):
             checksum.update(chunk)
     digest = checksum.hexdigest()
-    (output_dir / "SHA256SUMS").write_text(
-        f"{digest}  {archive_path.name}\n", encoding="utf-8"
+    checksum_line = f"{digest}  {archive_path.name}\n"
+    (output_dir / "SHA256SUMS").write_text(checksum_line, encoding="utf-8")
+    # Write a per-archive checksum companion alongside SHA256SUMS so multiple
+    # architecture-specific CLI tarballs can be attached to one GitHub Release
+    # without colliding on a single SHA256SUMS filename.
+    (output_dir / f"{archive_path.name}.sha256").write_text(
+        checksum_line, encoding="utf-8"
     )
     shutil.rmtree(staging)
     return archive_path
@@ -274,7 +279,10 @@ def main() -> None:
         source_date_epoch=args.source_date_epoch,
         strip=args.strip,
     )
-    print(f"Prepared {output} and {output.parent / 'SHA256SUMS'}")
+    print(
+        f"Prepared {output}, {output.parent / f'{output.name}.sha256'}, "
+        f"and {output.parent / 'SHA256SUMS'}"
+    )
 
 
 if __name__ == "__main__":
