@@ -15,8 +15,12 @@ from dataclasses import replace
 from generativeqc_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,
+    ResourceCandidate,
+    ResourceEstimate,
+    ResourceIdentity,
     ResourcePlan,
     ResourceRequest,
+    ResourceSession,
     checked_bytes,
 )
 from generativeqc_compiler.common.resources import (
@@ -508,3 +512,14 @@ def revalidate_resource_plan(
         status="infeasible",
         diagnostic=plan.diagnostic or "selected resource capacities exceed budget",
     )
+
+
+__all__ = [
+    "ResourceCandidate",
+    "ResourceEstimate",
+    "ResourceIdentity",
+    "ResourcePlan",
+    "ResourceRequest",
+    "ResourceSession",
+    "plan_resources",
+]

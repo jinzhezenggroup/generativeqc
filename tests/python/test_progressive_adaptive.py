@@ -6,16 +6,17 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import (
-    AdaptiveHFPlan,
-    AdaptiveHFPolicy,
-    Calculator,
+from generativeqc import Calculator
+from generativeqc.accuracy import (
     ErrorEvidence,
     EvidenceKind,
     ObservableTarget,
-    ProgressiveBudget,
-    ProjectionPolicy,
     TargetAccuracy,
+)
+from generativeqc.progressive_controller import (
+    AdaptiveHFPlan,
+    AdaptiveHFPolicy,
+    ProgressiveBudget,
     TargetProblem,
     make_adaptive_hf_plan,
     make_deterministic_hf_plan,
@@ -23,6 +24,7 @@ from generativeqc import (
     run_progressive_hf,
 )
 from generativeqc.progressive_ledger import audit_runtime_ledger
+from generativeqc.projection import ProjectionPolicy
 
 H2_ATOMS = (("H", (0.0, 0.0, -0.7)), ("H", (0.1, 0.0, 0.7)))
 H2O_ATOMS = (

@@ -16,9 +16,9 @@ from generativeqc import (
     GridSpec,
     KsOptions,
     PrecisionCalculator,
-    TargetErrorBudget,
     load_r2scan3c_basis,
 )
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 from benchmarks._cases import benchmark_cases
 from benchmarks.pbe0_precision import reference

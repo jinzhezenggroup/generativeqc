@@ -13,12 +13,13 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import ObservableTarget, TargetAccuracy, _native
+from generativeqc import _native
 from generativeqc._observable_comparison import (
     _Comparison,
     _Context,
     measure_observables,
 )
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 
 ROOT = Path(__file__).resolve().parents[2]
 POINTER = ctypes.POINTER(ctypes.c_double)

@@ -15,9 +15,9 @@ from generativeqc import (
     GridSpec,
     KsOptions,
     ResourceBudget,
-    estimate_ks_resources,
 )
 from generativeqc.ks import native_ks_options, resolve_ks_options
+from generativeqc.resources_ks import estimate_ks_resources
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.grid import (
     GRID_POLICY_RADII_SOURCE,

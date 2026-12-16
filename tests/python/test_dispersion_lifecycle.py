@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc import D3CorrectionBatch, D4CorrectionBatch, _native
+from generativeqc import _native
+from generativeqc.dispersion import D3CorrectionBatch, D4CorrectionBatch
 from generativeqc_compiler.method import (
     DispersionCorrectionPrimitive,
     resolve_method,

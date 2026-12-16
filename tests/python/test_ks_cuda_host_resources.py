@@ -6,13 +6,8 @@ import typing
 from types import SimpleNamespace
 
 import pytest
-from generativeqc import (
-    KsOptions,
-    ResourceBudget,
-    _native,
-    estimate_ks_resources,
-    resources_ks,
-)
+from generativeqc import KsOptions, ResourceBudget, _native, resources_ks
+from generativeqc.resources_ks import estimate_ks_resources
 
 
 @pytest.fixture(scope="module")

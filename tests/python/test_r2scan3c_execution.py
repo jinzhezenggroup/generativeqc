@@ -7,14 +7,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    GridSpec,
-    KsOptions,
+from generativeqc import Calculator, GridSpec, KsOptions, load_r2scan3c_basis
+from generativeqc.dispersion import (
     R2SCAN3CCorrectionBatch,
     evaluate_r2scan3c_correction,
     evaluate_r2scan3c_gcp,
-    load_r2scan3c_basis,
 )
 from generativeqc_compiler.method import UnsupportedMethod, resolve_method
 

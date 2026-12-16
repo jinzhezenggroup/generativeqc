@@ -9,12 +9,14 @@ import pytest
 from generativeqc import (
     Atom,
     Calculator,
-    DoubleHybridResult,
-    available_double_hybrids,
-    evaluate_double_hybrid,
     method_capabilities,
 )
 from generativeqc.dispersion import evaluate_d3_correction, evaluate_d4_correction
+from generativeqc.double_hybrid import (
+    DoubleHybridResult,
+    available_double_hybrids,
+    evaluate_double_hybrid,
+)
 from generativeqc_compiler.method import (
     METHOD_CATALOG,
     MethodIR,

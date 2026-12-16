@@ -6,13 +6,8 @@ import typing
 from types import SimpleNamespace
 
 import pytest
-from generativeqc import (
-    Calculator,
-    ResourceBudget,
-    _native,
-    estimate_hf_resources,
-    resources_hf,
-)
+from generativeqc import Calculator, ResourceBudget, _native, resources_hf
+from generativeqc.resources_hf import estimate_hf_resources
 
 
 @pytest.fixture(scope="module")

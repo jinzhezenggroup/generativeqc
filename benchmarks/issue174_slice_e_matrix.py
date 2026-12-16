@@ -347,7 +347,7 @@ def _strict_reference(
 def _accuracy_target(arguments: typing.Any, tolerance: float) -> typing.Any:
     """Build the observable requirements for the requested properties."""
 
-    from generativeqc import ObservableTarget, TargetAccuracy
+    from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 
     observables = [ObservableTarget("energy", "absolute", "Eh", absolute=tolerance)]
     if "forces" in arguments.properties:
@@ -377,7 +377,7 @@ def _evidence(
 
     if target is None or not converged:
         return None
-    from generativeqc import compare_observables
+    from generativeqc.accuracy import compare_observables
 
     assessment = compare_observables(
         model,

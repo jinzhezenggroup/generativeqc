@@ -17,11 +17,11 @@ from generativeqc import (
     Atom,
     Calculator,
     Primitive,
-    ResolvedModel,
     Shell,
     _native,
     method_capabilities,
 )
+from generativeqc.accuracy import ResolvedModel
 from generativeqc_compiler.dft import NativeAO
 
 

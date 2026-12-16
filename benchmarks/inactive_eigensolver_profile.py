@@ -25,10 +25,12 @@ from _support import (
     raw_output_path,
     write_result,
 )
-from generativeqc import BatchResult, Calculator, InactiveEigensolverProfileEntry
+from generativeqc import BatchResult, Calculator
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from generativeqc.batch import InactiveEigensolverProfileEntry
 
 
 def _csv_choices(value: str, allowed: set[str]) -> tuple[str, ...]:

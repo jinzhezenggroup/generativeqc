@@ -7,7 +7,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc import Atom, Calculator, GridSpec, HostResources, KsOptions
+from generativeqc import Atom, Calculator, GridSpec, KsOptions
+from generativeqc.host_resources import HostResources
 
 WATER = [
     ("O", (0.0, 0.0, 0.0)),

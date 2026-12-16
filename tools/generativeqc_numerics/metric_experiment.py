@@ -9,7 +9,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
-from generativeqc import Calculator, compare_observables
+from generativeqc import Calculator
+from generativeqc.accuracy import compare_observables
 
 from tools.generativeqc_numerics.audit import ProbeControls, StrictHFAudit, probe_hf
 from tools.generativeqc_posthf.sources import NativeSource

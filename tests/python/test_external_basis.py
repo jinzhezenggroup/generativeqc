@@ -16,12 +16,11 @@ from generativeqc import (
     Primitive,
     Shell,
     basis_capability,
-    electron_state,
     import_bse,
     load_basis,
 )
 from generativeqc.basis import NORMALIZATION, decimal_text, read_local_json
-from generativeqc.elements import SYMBOLS
+from generativeqc.elements import SYMBOLS, electron_state
 from generativeqc.profiles import canonical_hash, file_hash
 from generativeqc_compiler.common.evidence import block_error
 from generativeqc_compiler.dft import GridSpec, MolecularGrid, NativeAO

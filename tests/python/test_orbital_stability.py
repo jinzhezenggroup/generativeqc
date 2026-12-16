@@ -7,16 +7,11 @@ import math
 
 import numpy as np
 import pytest
-from generativeqc import (
-    Calculator,
-    GridSpec,
-    KsOptions,
+from generativeqc import Calculator, GridSpec, KsOptions, _native
+from generativeqc.orbital_stability import (
     StabilityChannelResult,
     StabilityCheckOptions,
     StabilityReport,
-    _native,
-)
-from generativeqc.orbital_stability import (
     normalize_stability_check,
     solve_orbital_stability_davidson,
 )

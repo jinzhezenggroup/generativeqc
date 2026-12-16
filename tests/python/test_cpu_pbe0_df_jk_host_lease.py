@@ -19,9 +19,9 @@ from generativeqc import (
     Calculator,
     ElementBasis,
     GridSpec,
-    HostResources,
     KsOptions,
 )
+from generativeqc.host_resources import HostResources
 from test_dft_df_public import pyscf_energy
 
 H2 = (Atom(1, (0.0, 0.0, -0.7)), Atom(1, (0.0, 0.0, 0.7)))

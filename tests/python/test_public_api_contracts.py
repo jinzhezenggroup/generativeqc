@@ -597,7 +597,7 @@ class PublicContractTests(unittest.TestCase):
         ):
             self.assertEqual(policy["declarations"][key]["profile"], "execution")
         for name in ("T", "mT"):
-            key = f"generativeqc_compiler/array_api/array.py:VibeArray.{name}"
+            key = f"generativeqc_compiler/array_api/array.py:SymbolicArray.{name}"
             self.assertEqual(policy["declarations"][key]["profile"], "transformation")
         for name in ("dispersion_diagnostic", "ks_transport_diagnostics"):
             key = f"generativeqc/batch.py:PreparedBatch.{name}"

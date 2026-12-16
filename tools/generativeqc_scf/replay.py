@@ -15,7 +15,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
-from generativeqc import Atom, Primitive, ResolvedModel, Shell
+from generativeqc import Atom, Primitive, Shell
+from generativeqc.accuracy import ResolvedModel
 from generativeqc.profiles import canonical_hash, file_hash
 
 from tools.generativeqc_numerics.audit import StrictHFAudit, _validate_source_model

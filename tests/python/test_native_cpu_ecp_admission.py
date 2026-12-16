@@ -8,8 +8,9 @@ from typing import Any
 import numpy as np
 import pytest
 import test_global_hybrid_ecp_basis as canonical_basis
-from generativeqc import Calculator, GridSpec, HostResources, KsOptions
+from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc._native_cpu_hessian import linked_method
+from generativeqc.host_resources import HostResources
 from generativeqc.saddle import RksColdFockDamping, SaddleOptions, optimize_saddle
 from generativeqc_compiler.method import resolve_method
 from test_integral_autodiff_second import require_native_library  # noqa: F401

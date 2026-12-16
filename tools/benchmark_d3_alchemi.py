@@ -134,7 +134,7 @@ def benchmark_generativeqc(
     warmup: int,
     repeats: int,
 ) -> dict[str, Any]:
-    from generativeqc import D3CorrectionBatch
+    from generativeqc.dispersion import D3CorrectionBatch
 
     numbers, positions = make_system(workload.atoms_per_system)
     systems = [(numbers, positions) for _ in range(workload.batch_size)]

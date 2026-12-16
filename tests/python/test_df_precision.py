@@ -6,13 +6,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import GridSpec, TargetErrorBudget, _native
+from generativeqc import GridSpec, _native
 from generativeqc._df_precision import (
     fitted_gradient_admission,
     fitted_gradient_precision,
     fitted_scf_budget_admitted,
 )
 from generativeqc._ks_snapshot import NativeKsSnapshot
+from generativeqc.force_aware_numerics import TargetErrorBudget
 from generativeqc_compiler.method import ExactExchangePrimitive, resolve_method
 
 

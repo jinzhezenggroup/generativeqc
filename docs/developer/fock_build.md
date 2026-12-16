@@ -130,7 +130,7 @@ see [CUDA Fock execution policies](fock_cuda_execution.md#bounded-indexed-force-
 Create a new plan when those inputs or mathematical coefficients change:
 
 ```python
-from generativeqc import FockBuildSpec, FockPlan
+from generativeqc.fock import FockBuildSpec, FockPlan
 from generativeqc_compiler.dft import NativeAO
 
 atoms = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]  # Bohr
@@ -227,7 +227,8 @@ process-memory or endpoint-wide no-retry guarantee.
 with the existing `FixedDensityXC` integrator:
 
 ```python
-from generativeqc import FixedDensityMeanField, FockBuildSpec, FockTerm
+from generativeqc.fock import FockBuildSpec, FockTerm
+from generativeqc.mean_field import FixedDensityMeanField
 from generativeqc_compiler.xc import FixedDensityXC, functional
 
 spec = FockBuildSpec(

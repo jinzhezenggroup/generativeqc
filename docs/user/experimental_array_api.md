@@ -11,7 +11,7 @@ dtypes, IEEE non-finite values, data-dependent shapes, and the `linalg` and `fft
 extensions. Storage and eager execution are explicitly NumPy-backed CPU work,
 using `array-api-compat`; no GPU/native-compiler conformance is implied.
 
-`VibeArray` and `compile` remain a bounded scientific TensorIR frontend. Symbolic
+`SymbolicArray` and `compile` remain a bounded scientific TensorIR frontend. Symbolic
 arrays deliberately do not advertise `__array_namespace__`: eager capabilities
 must not be mistaken for qualified compiler/native operations. See
 [the developer boundary](../developer/array_api_frontend.md) and

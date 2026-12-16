@@ -493,7 +493,7 @@ def test_rhf_convergence_is_part_of_cuda_resource_identity(
 ) -> None:
     import json
 
-    from generativeqc import estimate_hf_resources
+    from generativeqc.resources_hf import estimate_hf_resources
     from test_hf_cuda_fleet_resources import H2, layout_library
 
     def identity(backend: str) -> Any:

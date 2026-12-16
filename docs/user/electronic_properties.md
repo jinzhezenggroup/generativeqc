@@ -126,7 +126,7 @@ Result arrays follow the usual
 
 ## Wavefunction post-analysis
 
-`generativeqc.wavefunction` (re-exported from `generativeqc`) builds directly on
+`generativeqc.wavefunction` builds directly on
 a detached `ElectronicDensity` without running a second SCF or depending on
 PySCF:
 

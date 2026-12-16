@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from generativeqc_compiler.array_api import VibeArray, input_array
+from generativeqc_compiler.array_api import SymbolicArray, input_array
 from generativeqc_compiler.array_api import namespace as symbolic
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.tensor import Program, TensorSpec
@@ -426,7 +426,7 @@ class MolecularModel:
             raise ValueError(
                 "continuous basis inputs require differentiation='integral-ad'"
             )
-        if isinstance(coordinates, VibeArray):
+        if isinstance(coordinates, SymbolicArray):
             capture = _CAPTURE.get()
             if capture is None:
                 raise NotImplementedError(
@@ -616,9 +616,9 @@ class _MolecularCapture:
     def bind(
         self,
         operator: MolecularModel,
-        coordinates: VibeArray,
+        coordinates: SymbolicArray,
         parameters: dict[str, Any] | None = None,
-    ) -> VibeArray:
+    ) -> SymbolicArray:
         parameters = parameters or {}
         if operator._backend != self.backend or operator._device != self.device:
             raise ValueError(
@@ -647,7 +647,7 @@ class _MolecularCapture:
                 )
         for name, value in parameters.items():
             if (
-                not isinstance(value, VibeArray)
+                not isinstance(value, SymbolicArray)
                 or value.dtype != "float64"
                 or len(value.shape) != 1
                 or not symbolic._is_generic_array(value)

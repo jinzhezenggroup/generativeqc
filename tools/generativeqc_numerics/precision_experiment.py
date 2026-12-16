@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
-from generativeqc import Calculator, ResolvedModel, TargetAccuracy, compare_observables
+from generativeqc import Calculator
+from generativeqc.accuracy import ResolvedModel, TargetAccuracy, compare_observables
 from generativeqc.profiles import canonical_hash, file_hash
 
 from tools.generativeqc_numerics.audit import ProbeControls, StrictHFAudit, probe_hf

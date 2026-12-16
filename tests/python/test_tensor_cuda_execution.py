@@ -136,12 +136,8 @@ def test_actual_cuda_allocation_failure_is_typed_and_exhausted_plan_is_recorded(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
     """An impossible native allocation tests rollback without filling GPU RAM."""
-    from generativeqc import (
-        ResourceAllocationError,
-        ResourceBudget,
-        ResourceSession,
-        plan_resources,
-    )
+    from generativeqc import ResourceAllocationError, ResourceBudget
+    from generativeqc.resources_planning import ResourceSession, plan_resources
     from generativeqc_compiler.tensor.resources import tensor_resource_choices
 
     program = Program({"scalar": constant(3)})
@@ -174,7 +170,8 @@ def test_actual_cuda_allocation_failure_is_typed_and_exhausted_plan_is_recorded(
 def test_direct_hf_and_tensor_share_one_executable_resource_plan(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
-    from generativeqc import Calculator, ResourceBudget, ResourceSession, plan_resources
+    from generativeqc import Calculator, ResourceBudget
+    from generativeqc.resources_planning import ResourceSession, plan_resources
     from generativeqc_compiler.tensor.resources import tensor_resource_choices
 
     atoms = [(1, (0, 0, -0.7)), (1, (0, 0, 0.7))]

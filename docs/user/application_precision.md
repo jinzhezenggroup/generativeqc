@@ -415,9 +415,8 @@ strict FP64 preparation and resource admission; `initial_guess=None` keeps Hcore
 admission. No reference density or extra reference SCF prepares Fast's seed.
 
 ```python
-from generativeqc import (
-    GridSpec, KsOptions, PrecisionCalculator, PrecisionPolicy, TargetErrorBudget,
-)
+from generativeqc import GridSpec, KsOptions, PrecisionCalculator, PrecisionPolicy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 calculator = PrecisionCalculator(
     method="pbe0-rks", basis="def2-svp", device="cuda",
@@ -633,9 +632,8 @@ calculator = PrecisionCalculator(
 ```
 
 ```python
-from generativeqc import (
-    ObservableTarget, PrecisionCalculator, PrecisionPolicy, TargetAccuracy,
-)
+from generativeqc import PrecisionCalculator, PrecisionPolicy
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 
 policy = PrecisionPolicy(
     "balanced",

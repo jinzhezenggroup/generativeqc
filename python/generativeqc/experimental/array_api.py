@@ -23,7 +23,7 @@ from generativeqc_compiler.array_api import (
     DLPackImport,
     DLPackInteropError,
     ExactScalar,
-    VibeArray,
+    SymbolicArray,
     dlpack_device,
     import_dlpack,
     input_array,
@@ -96,7 +96,7 @@ def _contains_symbolic(values: object) -> builtins.bool:
         inspected += 1
         if inspected > 1_000_000:
             raise ValueError("host container inspection exceeds 1000000 items")
-        if isinstance(value, VibeArray):
+        if isinstance(value, SymbolicArray):
             return True
         if isinstance(value, (list, tuple)) and id(value) not in seen:
             if depth >= 64:
@@ -1142,7 +1142,7 @@ class CompiledFunction:
         key_rows = []
         for name, value in bound.arguments.items():
             array = _symbolic_backend.asarray(value)
-            if isinstance(array, VibeArray):
+            if isinstance(array, SymbolicArray):
                 raise TypeError("compiled runtime arguments must be concrete arrays")
             assert isinstance(array, np.ndarray)
             if array.dtype.name not in ("bool", "int64", "float32", "float64"):
@@ -1636,8 +1636,8 @@ __all__ = [
     "IndexSpace",
     "MolecularModel",
     "Program",
+    "SymbolicArray",
     "TensorSpec",
-    "VibeArray",
     "__array_api_version__",
     "__array_namespace_info__",
     "abs",

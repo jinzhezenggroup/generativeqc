@@ -8,16 +8,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import (
-    Atom,
-    Calculator,
-    ResourceBudget,
-    _native,
-    estimate_hf_resources,
-    estimate_ks_resources,
-)
+from generativeqc import Atom, Calculator, ResourceBudget, _native
 from generativeqc import resources_basis as shapes
-from generativeqc.resources_hf import _basis_record
+from generativeqc.resources_hf import _basis_record, estimate_hf_resources
+from generativeqc.resources_ks import estimate_ks_resources
 
 WATER = (Atom(8, (0.0, 0.0, 0.0)), Atom(1, (0.0, 1.4, 1.1)), Atom(1, (0.0, -1.4, 1.1)))
 

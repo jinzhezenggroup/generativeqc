@@ -6,7 +6,8 @@ UHF/UKS stationary root before returning an energy or analytic force. Ordinary
 `generativeqc[stability]` for the bounded CPU linear algebra.
 
 ```python
-from generativeqc import Calculator, SpinRootPolicy
+from generativeqc import Calculator
+from generativeqc.spin_roots import SpinRootPolicy
 
 calc = Calculator("uhf", basis="sto-3g", max_iterations=200,
                   energy_tolerance=1e-12, density_tolerance=1e-11,

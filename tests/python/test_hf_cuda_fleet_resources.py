@@ -5,7 +5,8 @@ import typing
 from types import SimpleNamespace
 
 import pytest
-from generativeqc import ResourceBudget, _native, estimate_hf_resources, resources_hf
+from generativeqc import ResourceBudget, _native, resources_hf
+from generativeqc.resources_hf import estimate_hf_resources
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 WATER = [(8, (0.0, 0.0, 0.0)), (1, (1.43, 0.0, 1.11)), (1, (-1.43, 0.0, 1.11))]

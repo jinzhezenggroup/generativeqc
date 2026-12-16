@@ -1,11 +1,11 @@
 """Empirical status does not permit relabeling the evaluated scientific model."""
 
 import pytest
-from generativeqc import (
+from generativeqc.accuracy import ResolvedModel
+from generativeqc.force_aware_numerics import (
     ObservableDelta,
     PairedCalibrationSample,
     PairedDifferenceEstimator,
-    ResolvedModel,
 )
 
 

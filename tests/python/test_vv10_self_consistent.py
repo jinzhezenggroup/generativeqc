@@ -13,12 +13,12 @@ from generativeqc import (
     ElementBasis,
     GridSpec,
     KsOptions,
-    estimate_ks_resources,
 )
 from generativeqc._dft_gradient import StationaryKsState
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc.fock import FockPlan
 from generativeqc.mean_field import FixedDensityMeanField, compile_fixed_density_method
+from generativeqc.resources_ks import estimate_ks_resources
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.method import (
     MethodIR,

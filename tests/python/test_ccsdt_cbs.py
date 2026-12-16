@@ -1246,7 +1246,8 @@ def test_explicit_tight_budget_retains_strict_controls(
     fake_native: list[dict],
     profile: str,
 ) -> None:
-    from generativeqc import PrecisionPolicy, TargetErrorBudget
+    from generativeqc import PrecisionPolicy
+    from generativeqc.force_aware_numerics import TargetErrorBudget
 
     policy = PrecisionPolicy(profile, budget=TargetErrorBudget(1e-12, 1e-11))
     result = CCSDTCBSCalculator(bases, policy=policy).singlepoint(ATOMS)

@@ -12,10 +12,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import KsOptions, TargetErrorBudget, _native
+from generativeqc import KsOptions, _native
 from generativeqc import _precision_facade as facade
 from generativeqc import _precision_native as transport
 from generativeqc import precision_policy as policy
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 ROOT = Path(__file__).resolve().parents[2]
 NAMES = ("energy_tolerance", "density_tolerance", "screening_tolerance")

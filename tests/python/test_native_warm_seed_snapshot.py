@@ -13,15 +13,14 @@ from generativeqc import (
     Calculator,
     GridSpec,
     KsOptions,
-    ObservableTarget,
     PrecisionCalculator,
     PrecisionPolicy,
     ResourceBudget,
-    TargetAccuracy,
     _native,
 )
 from generativeqc import _warm_seed_native as native
 from generativeqc._precision_batch import _SeedHistory
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 
 SYSTEMS = [
     [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))],

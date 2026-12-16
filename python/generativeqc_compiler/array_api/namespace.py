@@ -19,15 +19,15 @@ from generativeqc_compiler.tensor.types import (
     checked_shape,
 )
 
-from .array import ExactScalar, VibeArray
+from .array import ExactScalar, SymbolicArray
 
 _GENERIC_SPACE_PREFIX = "_array_extent_"
 _MAX_STATIC_GATHER_POSITIONS = 65_536
 
 
-def _array(value: object, name: str = "operand") -> VibeArray:
-    if not isinstance(value, VibeArray):
-        raise TypeError(f"{name} must be a symbolic VibeArray")
+def _array(value: object, name: str = "operand") -> SymbolicArray:
+    if not isinstance(value, SymbolicArray):
+        raise TypeError(f"{name} must be a symbolic SymbolicArray")
     return value
 
 
@@ -42,7 +42,7 @@ def _exact(value: object, name: str = "scalar") -> Fraction:
 
 def _binary_arrays(
     left: object, right: object, name: str
-) -> tuple[VibeArray, VibeArray]:
+) -> tuple[SymbolicArray, SymbolicArray]:
     return _array(left, f"{name} left operand"), _array(right, f"{name} right operand")
 
 
@@ -110,7 +110,7 @@ def _creation_shape(value: object) -> tuple[int, ...]:
 
 def full(
     shape: int | tuple[int, ...], fill_value: object, *, dtype: str = "float64"
-) -> VibeArray:
+) -> SymbolicArray:
     """Construct a symbolic uniform array without expanding its literal payload."""
     target = _creation_shape(shape)
     if dtype not in ("float32", "float64", "bool"):
@@ -123,19 +123,21 @@ def full(
         factor = _generic_scalar(fill_value, "full fill value")
     scalar = tensor_ir.constant(factor, TensorSpec(dtype=dtype, role="constant"))
     if not target:
-        return VibeArray(scalar)
-    return VibeArray(tensor_ir.broadcast(scalar, _generic_indices(target), ()))
+        return SymbolicArray(scalar)
+    return SymbolicArray(tensor_ir.broadcast(scalar, _generic_indices(target), ()))
 
 
-def zeros(shape: int | tuple[int, ...], *, dtype: str = "float64") -> VibeArray:
+def zeros(shape: int | tuple[int, ...], *, dtype: str = "float64") -> SymbolicArray:
     return full(shape, False if dtype == "bool" else 0, dtype=dtype)
 
 
-def ones(shape: int | tuple[int, ...], *, dtype: str = "float64") -> VibeArray:
+def ones(shape: int | tuple[int, ...], *, dtype: str = "float64") -> SymbolicArray:
     return full(shape, True if dtype == "bool" else 1, dtype=dtype)
 
 
-def full_like(x: object, fill_value: object, *, dtype: str | None = None) -> VibeArray:
+def full_like(
+    x: object, fill_value: object, *, dtype: str | None = None
+) -> SymbolicArray:
     """Create a generic constant with the same shape/dtype, not a QC relabeling."""
     value = _array(x)
     if not _is_generic_array(value):
@@ -146,13 +148,13 @@ def full_like(x: object, fill_value: object, *, dtype: str | None = None) -> Vib
     return full(value.shape, fill_value, dtype=value.dtype if dtype is None else dtype)
 
 
-def zeros_like(x: object, *, dtype: str | None = None) -> VibeArray:
+def zeros_like(x: object, *, dtype: str | None = None) -> SymbolicArray:
     value = _array(x)
     target = value.dtype if dtype is None else dtype
     return full_like(value, False if target == "bool" else 0, dtype=target)
 
 
-def ones_like(x: object, *, dtype: str | None = None) -> VibeArray:
+def ones_like(x: object, *, dtype: str | None = None) -> SymbolicArray:
     value = _array(x)
     target = value.dtype if dtype is None else dtype
     return full_like(value, True if target == "bool" else 1, dtype=target)
@@ -164,7 +166,7 @@ def arange(
     step: object = 1,
     *,
     dtype: str = "float64",
-) -> VibeArray:
+) -> SymbolicArray:
     """Construct a bounded symbolic floating-point range constant."""
     if dtype not in ("float32", "float64"):
         raise TypeError("symbolic arange supports float32 or float64")
@@ -181,7 +183,7 @@ def arange(
         raise ValueError("symbolic arange exceeds the static element budget")
     values = tuple(f_start + index * f_step for index in range(count))
     spec = TensorSpec(_generic_indices((count,)), dtype=dtype, role="constant")
-    return VibeArray(tensor_ir.constant(values, spec))
+    return SymbolicArray(tensor_ir.constant(values, spec))
 
 
 def eye(
@@ -190,7 +192,7 @@ def eye(
     *,
     k: int = 0,
     dtype: str = "float64",
-) -> VibeArray:
+) -> SymbolicArray:
     """Construct a bounded symbolic 2-D identity-like constant."""
     if dtype not in ("float32", "float64", "bool"):
         raise TypeError("symbolic eye supports bool, float32 or float64")
@@ -212,10 +214,10 @@ def eye(
             1 if (col - row == k) else 0 for row in range(n_rows) for col in range(cols)
         )
     spec = TensorSpec(_generic_indices((n_rows, cols)), dtype=dtype, role="constant")
-    return VibeArray(tensor_ir.constant(values, spec))
+    return SymbolicArray(tensor_ir.constant(values, spec))
 
 
-def _is_generic_array(value: VibeArray) -> bool:
+def _is_generic_array(value: SymbolicArray) -> bool:
     return all(
         index.space.kind == "matrix"
         and index.space.name == f"{_GENERIC_SPACE_PREFIX}{index.space.size}"
@@ -223,7 +225,7 @@ def _is_generic_array(value: VibeArray) -> bool:
     )
 
 
-def _canonical_generic(value: VibeArray) -> VibeArray:
+def _canonical_generic(value: SymbolicArray) -> SymbolicArray:
     if not _is_generic_array(value):
         return value
     indices = _generic_indices(value.shape)
@@ -231,7 +233,7 @@ def _canonical_generic(value: VibeArray) -> VibeArray:
         index.domain for index in indices
     ):
         return value
-    return VibeArray(tensor_ir.reshape(value.node, indices))
+    return SymbolicArray(tensor_ir.reshape(value.node, indices))
 
 
 def _broadcast_shape(left: tuple[int, ...], right: tuple[int, ...]) -> tuple[int, ...]:
@@ -261,7 +263,7 @@ def broadcast_shapes(*shapes: tuple[int, ...]) -> tuple[int, ...]:
     return result
 
 
-def broadcast_arrays(*arrays: object) -> tuple[VibeArray, ...]:
+def broadcast_arrays(*arrays: object) -> tuple[SymbolicArray, ...]:
     """Broadcast each generic symbolic input explicitly, keeping its own dtype."""
     values = tuple(_array(item, "broadcast_arrays operand") for item in arrays)
     if any(not _is_generic_array(item) for item in values):
@@ -273,7 +275,9 @@ def broadcast_arrays(*arrays: object) -> tuple[VibeArray, ...]:
     return tuple(_broadcast_generic(value, target) for value in values)
 
 
-def _broadcast_generic(value: VibeArray, target_shape: tuple[int, ...]) -> VibeArray:
+def _broadcast_generic(
+    value: SymbolicArray, target_shape: tuple[int, ...]
+) -> SymbolicArray:
     value = _canonical_generic(value)
     if len(value.shape) > len(target_shape):
         raise ValueError("cannot broadcast to fewer dimensions")
@@ -304,11 +308,11 @@ def _broadcast_generic(value: VibeArray, target_shape: tuple[int, ...]) -> VibeA
     if tuple(index.domain for index in node.spec.indices) == tuple(
         target_indices[axis].domain for axis in kept_axes
     ) and len(kept_axes) == len(target_shape):
-        return VibeArray(node)
-    return VibeArray(tensor_ir.broadcast(node, target_indices, tuple(kept_axes)))
+        return SymbolicArray(node)
+    return SymbolicArray(tensor_ir.broadcast(node, target_indices, tuple(kept_axes)))
 
 
-def astype(x: object, dtype: str, *, copy: bool = True) -> VibeArray:
+def astype(x: object, dtype: str, *, copy: bool = True) -> SymbolicArray:
     """Lower an explicit real-valued cast, preserving scientific index spaces."""
     value = _array(x)
     if dtype not in ("float32", "float64"):
@@ -317,10 +321,10 @@ def astype(x: object, dtype: str, *, copy: bool = True) -> VibeArray:
         raise TypeError("astype copy must be a bool")
     if not copy and value.dtype == dtype:
         return value
-    return VibeArray(tensor_ir.cast(value.node, dtype))
+    return SymbolicArray(tensor_ir.cast(value.node, dtype))
 
 
-def _promote_generic_arrays(*values: VibeArray) -> tuple[VibeArray, ...]:
+def _promote_generic_arrays(*values: SymbolicArray) -> tuple[SymbolicArray, ...]:
     """Promote supported generic floats by inserting explicit TensorIR casts."""
     if any(not _is_generic_array(value) for value in values):
         raise TypeError("promotion requires generic arrays")
@@ -333,8 +337,8 @@ def _promote_generic_arrays(*values: VibeArray) -> tuple[VibeArray, ...]:
 
 
 def _generic_binary(
-    left: VibeArray, right: VibeArray
-) -> tuple[VibeArray, VibeArray] | None:
+    left: SymbolicArray, right: SymbolicArray
+) -> tuple[SymbolicArray, SymbolicArray] | None:
     if not (_is_generic_array(left) and _is_generic_array(right)):
         return None
     left, right = _promote_generic_arrays(left, right)
@@ -342,29 +346,31 @@ def _generic_binary(
     return _broadcast_generic(left, shape), _broadcast_generic(right, shape)
 
 
-def _comparison(op: str, x1: object, x2: object) -> VibeArray:
-    if isinstance(x1, VibeArray) and isinstance(x2, VibeArray):
+def _comparison(op: str, x1: object, x2: object) -> SymbolicArray:
+    if isinstance(x1, SymbolicArray) and isinstance(x2, SymbolicArray):
         left, right = x1, x2
         operands = _generic_binary(left, right)
         if operands is not None:
             left, right = operands
-    elif isinstance(x1, VibeArray):
+    elif isinstance(x1, SymbolicArray):
         left, right = _generic_array_and_scalar(x1, x2, name=op)
-    elif isinstance(x2, VibeArray):
+    elif isinstance(x2, SymbolicArray):
         right, left = _generic_array_and_scalar(x2, x1, name=op)
     else:
-        raise TypeError(f"{op} requires at least one symbolic VibeArray")
-    return _canonical_generic(VibeArray(tensor_ir.compare(op, left.node, right.node)))
+        raise TypeError(f"{op} requires at least one symbolic SymbolicArray")
+    return _canonical_generic(
+        SymbolicArray(tensor_ir.compare(op, left.node, right.node))
+    )
 
 
-def where(condition: object, x1: object, x2: object) -> VibeArray:
+def where(condition: object, x1: object, x2: object) -> SymbolicArray:
     """Capture finite generic real selection; condition and branches broadcast separately."""
     if type(condition) is bool:
         condition = full((), condition, dtype="bool")
     predicate = _array(condition, "where condition")
     if predicate.dtype != "bool":
         raise TypeError("where condition must be bool data")
-    arrays = tuple(value for value in (x1, x2) if isinstance(value, VibeArray))
+    arrays = tuple(value for value in (x1, x2) if isinstance(value, SymbolicArray))
     if any(
         not _is_generic_array(value)
         or value.node.spec.representation != "general"
@@ -382,19 +388,19 @@ def where(condition: object, x1: object, x2: object) -> VibeArray:
     )
     branches = tuple(
         value
-        if isinstance(value, VibeArray)
+        if isinstance(value, SymbolicArray)
         else _generic_exact_scalar(value, dtype=dtype, name="where branch scalar")
         for value in (x1, x2)
     )
     left, right = _promote_generic_arrays(*branches)
     predicate, left, right = broadcast_arrays(predicate, left, right)
-    return VibeArray(tensor_ir.where(predicate.node, left.node, right.node))
+    return SymbolicArray(tensor_ir.where(predicate.node, left.node, right.node))
 
 
-def _extremum(x1: object, x2: object, *, name: str) -> VibeArray:
-    arrays = tuple(value for value in (x1, x2) if isinstance(value, VibeArray))
+def _extremum(x1: object, x2: object, *, name: str) -> SymbolicArray:
+    arrays = tuple(value for value in (x1, x2) if isinstance(value, SymbolicArray))
     if not arrays:
-        raise TypeError(f"{name} requires at least one symbolic VibeArray")
+        raise TypeError(f"{name} requires at least one symbolic SymbolicArray")
     for value in arrays:
         if value.dtype not in ("float32", "float64"):
             raise TypeError(f"{name} requires real float32 or float64 arrays")
@@ -412,7 +418,7 @@ def _extremum(x1: object, x2: object, *, name: str) -> VibeArray:
     )
     operands = []
     for value in (x1, x2):
-        if isinstance(value, VibeArray):
+        if isinstance(value, SymbolicArray):
             operands.append(value)
         else:
             factor = _generic_scalar(value, f"{name} scalar")
@@ -435,7 +441,7 @@ def _extremum(x1: object, x2: object, *, name: str) -> VibeArray:
     return where(predicate, right, left)
 
 
-def minimum(x1: object, x2: object) -> VibeArray:
+def minimum(x1: object, x2: object) -> SymbolicArray:
     """Select the finite generic minimum; equality retains the first operand.
 
     Signed-zero order is implementation-defined by Array API 2025.12. The
@@ -445,12 +451,12 @@ def minimum(x1: object, x2: object) -> VibeArray:
     return _extremum(x1, x2, name="minimum")
 
 
-def maximum(x1: object, x2: object) -> VibeArray:
+def maximum(x1: object, x2: object) -> SymbolicArray:
     """Select the finite generic maximum with the same tie policy as minimum."""
     return _extremum(x1, x2, name="maximum")
 
 
-def clip(x: object, /, min: object = None, max: object = None) -> VibeArray:
+def clip(x: object, /, min: object = None, max: object = None) -> SymbolicArray:
     """Clamp finite generic real arrays using existing comparisons and selection.
 
     Array bounds must have x's dtype. Apply the lower bound before the upper
@@ -464,7 +470,7 @@ def clip(x: object, /, min: object = None, max: object = None) -> VibeArray:
     for name, bound in (("min", min), ("max", max)):
         if bound is None:
             bounds.append(None)
-        elif isinstance(bound, VibeArray):
+        elif isinstance(bound, SymbolicArray):
             if bound.dtype != value.dtype:
                 raise TypeError("clip array bounds must have the same dtype as x")
             bounds.append(bound)
@@ -481,7 +487,7 @@ def clip(x: object, /, min: object = None, max: object = None) -> VibeArray:
             if not isfinite(rounded):
                 raise ValueError(f"clip {name} must be finite in {value.dtype}")
             bounds.append(
-                VibeArray(
+                SymbolicArray(
                     tensor_ir.constant(
                         factor, TensorSpec(dtype=value.dtype, role="constant")
                     )
@@ -515,31 +521,31 @@ def clip(x: object, /, min: object = None, max: object = None) -> VibeArray:
     return value
 
 
-def equal(x1: object, x2: object) -> VibeArray:
+def equal(x1: object, x2: object) -> SymbolicArray:
     return _comparison("equal", x1, x2)
 
 
-def not_equal(x1: object, x2: object) -> VibeArray:
+def not_equal(x1: object, x2: object) -> SymbolicArray:
     return _comparison("not_equal", x1, x2)
 
 
-def greater(x1: object, x2: object) -> VibeArray:
+def greater(x1: object, x2: object) -> SymbolicArray:
     return _comparison("greater", x1, x2)
 
 
-def greater_equal(x1: object, x2: object) -> VibeArray:
+def greater_equal(x1: object, x2: object) -> SymbolicArray:
     return _comparison("greater_equal", x1, x2)
 
 
-def less(x1: object, x2: object) -> VibeArray:
+def less(x1: object, x2: object) -> SymbolicArray:
     return _comparison("less", x1, x2)
 
 
-def less_equal(x1: object, x2: object) -> VibeArray:
+def less_equal(x1: object, x2: object) -> SymbolicArray:
     return _comparison("less_equal", x1, x2)
 
 
-def _logical_binary(op: str, x1: object, x2: object) -> VibeArray:
+def _logical_binary(op: str, x1: object, x2: object) -> SymbolicArray:
     if type(x1) is bool:
         x1 = full((), x1, dtype="bool")
     if type(x2) is bool:
@@ -550,25 +556,25 @@ def _logical_binary(op: str, x1: object, x2: object) -> VibeArray:
     if _is_generic_array(left) and _is_generic_array(right):
         left, right = broadcast_arrays(left, right)
     fn = tensor_ir.logical_and if op == "logical_and" else tensor_ir.logical_or
-    return _canonical_generic(VibeArray(fn(left.node, right.node)))
+    return _canonical_generic(SymbolicArray(fn(left.node, right.node)))
 
 
-def logical_and(x1: object, x2: object) -> VibeArray:
+def logical_and(x1: object, x2: object) -> SymbolicArray:
     """Elementwise Boolean conjunction with broadcasting for generic bool arrays."""
     return _logical_binary("logical_and", x1, x2)
 
 
-def logical_or(x1: object, x2: object) -> VibeArray:
+def logical_or(x1: object, x2: object) -> SymbolicArray:
     """Elementwise Boolean disjunction with broadcasting for generic bool arrays."""
     return _logical_binary("logical_or", x1, x2)
 
 
-def logical_not(x: object) -> VibeArray:
+def logical_not(x: object) -> SymbolicArray:
     """Elementwise Boolean negation on a symbolic bool array."""
     value = _array(x, "logical_not operand")
     if value.dtype != "bool":
         raise TypeError("logical_not requires bool data")
-    return _canonical_generic(VibeArray(tensor_ir.logical_not(value.node)))
+    return _canonical_generic(SymbolicArray(tensor_ir.logical_not(value.node)))
 
 
 def _generic_scalar(value: object, name: str) -> Fraction:
@@ -581,15 +587,15 @@ def _generic_scalar(value: object, name: str) -> Fraction:
     return _exact(value, name)
 
 
-def _generic_exact_scalar(value: object, *, dtype: str, name: str) -> VibeArray:
+def _generic_exact_scalar(value: object, *, dtype: str, name: str) -> SymbolicArray:
     factor = _generic_scalar(value, name)
     spec = TensorSpec(dtype=dtype, role="constant")
-    return VibeArray(tensor_ir.constant(factor, spec))
+    return SymbolicArray(tensor_ir.constant(factor, spec))
 
 
 def _generic_array_and_scalar(
-    array: VibeArray, scalar: object, *, name: str
-) -> tuple[VibeArray, VibeArray]:
+    array: SymbolicArray, scalar: object, *, name: str
+) -> tuple[SymbolicArray, SymbolicArray]:
     if not _is_generic_array(array):
         raise TypeError(f"{name} requires two symbolic arrays for scientific domains")
     scalar_array = _generic_exact_scalar(
@@ -598,90 +604,96 @@ def _generic_array_and_scalar(
     return array, _broadcast_generic(scalar_array, array.shape)
 
 
-def add(x1: object, x2: object) -> VibeArray:
+def add(x1: object, x2: object) -> SymbolicArray:
     """Elementwise add with standard broadcasting for generic public arrays."""
-    if isinstance(x1, VibeArray) and isinstance(x2, VibeArray):
+    if isinstance(x1, SymbolicArray) and isinstance(x2, SymbolicArray):
         left, right = x1, x2
         operands = _generic_binary(left, right)
         if operands is not None:
             left, right = operands
-    elif isinstance(x1, VibeArray):
+    elif isinstance(x1, SymbolicArray):
         left, right = _generic_array_and_scalar(x1, x2, name="add")
-    elif isinstance(x2, VibeArray):
+    elif isinstance(x2, SymbolicArray):
         right, left = _generic_array_and_scalar(x2, x1, name="add")
     else:
-        raise TypeError("add requires at least one symbolic VibeArray")
-    return _canonical_generic(VibeArray(tensor_ir.add(left.node, right.node)))
+        raise TypeError("add requires at least one symbolic SymbolicArray")
+    return _canonical_generic(SymbolicArray(tensor_ir.add(left.node, right.node)))
 
 
-def subtract(x1: object, x2: object) -> VibeArray:
+def subtract(x1: object, x2: object) -> SymbolicArray:
     """Elementwise subtraction with standard broadcasting for generic arrays."""
-    if isinstance(x1, VibeArray) and isinstance(x2, VibeArray):
+    if isinstance(x1, SymbolicArray) and isinstance(x2, SymbolicArray):
         left, right = x1, x2
         operands = _generic_binary(left, right)
         if operands is not None:
             left, right = operands
-    elif isinstance(x1, VibeArray):
+    elif isinstance(x1, SymbolicArray):
         left, right = _generic_array_and_scalar(x1, x2, name="subtract")
-    elif isinstance(x2, VibeArray):
+    elif isinstance(x2, SymbolicArray):
         right, left = _generic_array_and_scalar(x2, x1, name="subtract")
     else:
-        raise TypeError("subtract requires at least one symbolic VibeArray")
+        raise TypeError("subtract requires at least one symbolic SymbolicArray")
     return _canonical_generic(
-        VibeArray(tensor_ir.add(left.node, right.node, coefficients=(1, -1)))
+        SymbolicArray(tensor_ir.add(left.node, right.node, coefficients=(1, -1)))
     )
 
 
-def multiply(x1: object, x2: object) -> VibeArray:
+def multiply(x1: object, x2: object) -> SymbolicArray:
     """Multiply arrays elementwise or scale one array by an exact scalar."""
-    if isinstance(x1, VibeArray) and isinstance(x2, VibeArray):
+    if isinstance(x1, SymbolicArray) and isinstance(x2, SymbolicArray):
         operands = _generic_binary(x1, x2)
         left, right = operands if operands is not None else (x1, x2)
-        return _canonical_generic(VibeArray(tensor_ir.multiply(left.node, right.node)))
-    if isinstance(x1, VibeArray):
+        return _canonical_generic(
+            SymbolicArray(tensor_ir.multiply(left.node, right.node))
+        )
+    if isinstance(x1, SymbolicArray):
         if _is_generic_array(x1):
             left, right = _generic_array_and_scalar(x1, x2, name="multiply")
             return _canonical_generic(
-                VibeArray(tensor_ir.multiply(left.node, right.node))
+                SymbolicArray(tensor_ir.multiply(left.node, right.node))
             )
         factor = _exact(x2)
-        return VibeArray(tensor_ir.add(x1.node, coefficients=(factor,)))
-    if isinstance(x2, VibeArray):
+        return SymbolicArray(tensor_ir.add(x1.node, coefficients=(factor,)))
+    if isinstance(x2, SymbolicArray):
         if _is_generic_array(x2):
             right, left = _generic_array_and_scalar(x2, x1, name="multiply")
             return _canonical_generic(
-                VibeArray(tensor_ir.multiply(left.node, right.node))
+                SymbolicArray(tensor_ir.multiply(left.node, right.node))
             )
         factor = _exact(x1)
-        return VibeArray(tensor_ir.add(x2.node, coefficients=(factor,)))
-    raise TypeError("multiply requires at least one symbolic VibeArray")
+        return SymbolicArray(tensor_ir.add(x2.node, coefficients=(factor,)))
+    raise TypeError("multiply requires at least one symbolic SymbolicArray")
 
 
-def divide(x1: object, x2: object) -> VibeArray:
+def divide(x1: object, x2: object) -> SymbolicArray:
     """Divide arrays elementwise or divide one array by an exact scalar."""
-    if isinstance(x1, VibeArray) and isinstance(x2, VibeArray):
+    if isinstance(x1, SymbolicArray) and isinstance(x2, SymbolicArray):
         operands = _generic_binary(x1, x2)
         left, right = operands if operands is not None else (x1, x2)
-        return _canonical_generic(VibeArray(tensor_ir.divide(left.node, right.node)))
-    if isinstance(x1, VibeArray):
+        return _canonical_generic(
+            SymbolicArray(tensor_ir.divide(left.node, right.node))
+        )
+    if isinstance(x1, SymbolicArray):
         if _is_generic_array(x1):
             left, right = _generic_array_and_scalar(x1, x2, name="divide")
             return _canonical_generic(
-                VibeArray(tensor_ir.divide(left.node, right.node))
+                SymbolicArray(tensor_ir.divide(left.node, right.node))
             )
         denominator = _exact(x2, "divisor")
         if denominator == 0:
             raise ZeroDivisionError("exact scalar divisor cannot be zero")
-        return VibeArray(
+        return SymbolicArray(
             tensor_ir.add(x1.node, coefficients=(Fraction(1, 1) / denominator,))
         )
-    if isinstance(x2, VibeArray):
+    if isinstance(x2, SymbolicArray):
         right, left = _generic_array_and_scalar(x2, x1, name="divide")
-        return _canonical_generic(VibeArray(tensor_ir.divide(left.node, right.node)))
-    raise TypeError("divide requires at least one symbolic VibeArray")
+        return _canonical_generic(
+            SymbolicArray(tensor_ir.divide(left.node, right.node))
+        )
+    raise TypeError("divide requires at least one symbolic SymbolicArray")
 
 
-def positive(x: object) -> VibeArray:
+def positive(x: object) -> SymbolicArray:
     """Preserve a real symbolic array and its scientific index metadata."""
     value = _array(x)
     if value.dtype not in ("float32", "float64"):
@@ -689,69 +701,69 @@ def positive(x: object) -> VibeArray:
     return value
 
 
-def negative(x: object) -> VibeArray:
+def negative(x: object) -> SymbolicArray:
     value = _array(x)
-    return VibeArray(tensor_ir.add(value.node, coefficients=(-1,)))
+    return SymbolicArray(tensor_ir.add(value.node, coefficients=(-1,)))
 
 
-def pow(x: object, exponent: object) -> VibeArray:
+def pow(x: object, exponent: object) -> SymbolicArray:
     value = _array(x)
     factor = (
         _generic_scalar(exponent, "exponent")
         if _is_generic_array(value)
         else _exact(exponent, "exponent")
     )
-    return VibeArray(tensor_ir.power(value.node, factor))
+    return SymbolicArray(tensor_ir.power(value.node, factor))
 
 
-def exp(x: object) -> VibeArray:
-    return VibeArray(tensor_ir.exp(_array(x).node))
+def exp(x: object) -> SymbolicArray:
+    return SymbolicArray(tensor_ir.exp(_array(x).node))
 
 
-def log(x: object) -> VibeArray:
-    return VibeArray(tensor_ir.log(_array(x).node))
+def log(x: object) -> SymbolicArray:
+    return SymbolicArray(tensor_ir.log(_array(x).node))
 
 
-def sqrt(x: object) -> VibeArray:
-    return VibeArray(tensor_ir.sqrt(_array(x).node))
+def sqrt(x: object) -> SymbolicArray:
+    return SymbolicArray(tensor_ir.sqrt(_array(x).node))
 
 
-def sin(x: object) -> VibeArray:
+def sin(x: object) -> SymbolicArray:
     """Elementwise sine lowered directly to TensorIR."""
-    return VibeArray(tensor_ir.sin(_array(x).node))
+    return SymbolicArray(tensor_ir.sin(_array(x).node))
 
 
-def cos(x: object) -> VibeArray:
+def cos(x: object) -> SymbolicArray:
     """Elementwise cosine lowered directly to TensorIR."""
-    return VibeArray(tensor_ir.cos(_array(x).node))
+    return SymbolicArray(tensor_ir.cos(_array(x).node))
 
 
-def tanh(x: object) -> VibeArray:
+def tanh(x: object) -> SymbolicArray:
     """Elementwise hyperbolic tangent lowered directly to TensorIR."""
-    return VibeArray(tensor_ir.tanh(_array(x).node))
+    return SymbolicArray(tensor_ir.tanh(_array(x).node))
 
 
-def atan2(x1: object, x2: object) -> VibeArray:
+def atan2(x1: object, x2: object) -> SymbolicArray:
     """Elementwise two-argument arctangent with generic broadcasting and promotion."""
-    if isinstance(x1, VibeArray) and isinstance(x2, VibeArray):
+    if isinstance(x1, SymbolicArray) and isinstance(x2, SymbolicArray):
         operands = _generic_binary(x1, x2)
         left, right = operands if operands is not None else (x1, x2)
-    elif isinstance(x1, VibeArray):
+    elif isinstance(x1, SymbolicArray):
         left, right = _generic_array_and_scalar(x1, x2, name="atan2")
-    elif isinstance(x2, VibeArray):
+    elif isinstance(x2, SymbolicArray):
         right, left = _generic_array_and_scalar(x2, x1, name="atan2")
     else:
-        raise TypeError("atan2 requires at least one symbolic VibeArray")
-    return _canonical_generic(VibeArray(tensor_ir.atan2(left.node, right.node)))
+        raise TypeError("atan2 requires at least one symbolic SymbolicArray")
+    return _canonical_generic(SymbolicArray(tensor_ir.atan2(left.node, right.node)))
 
 
-def square(x: object) -> VibeArray:
+def square(x: object) -> SymbolicArray:
     """Square without imposing the strictly positive domain of generic power."""
     value = _array(x)
-    return _canonical_generic(VibeArray(tensor_ir.multiply(value.node, value.node)))
+    return _canonical_generic(SymbolicArray(tensor_ir.multiply(value.node, value.node)))
 
 
-def reciprocal(x: object) -> VibeArray:
+def reciprocal(x: object) -> SymbolicArray:
     """Elementwise reciprocal; generic arrays admit exact scalar broadcasting."""
     value = _array(x)
     if not _is_generic_array(value):
@@ -788,7 +800,7 @@ def _expand_shape(shape: tuple[int, ...], axis: object) -> tuple[int, ...]:
     )
 
 
-def expand_dims(x: object, axis: int | tuple[int, ...]) -> VibeArray:
+def expand_dims(x: object, axis: int | tuple[int, ...]) -> SymbolicArray:
     value = _array(x)
     if not _is_generic_array(value):
         raise ValueError(
@@ -797,7 +809,7 @@ def expand_dims(x: object, axis: int | tuple[int, ...]) -> VibeArray:
     return reshape(value, _expand_shape(value.shape, axis))
 
 
-def _join_operands(arrays: object, operation: str) -> tuple[VibeArray, ...]:
+def _join_operands(arrays: object, operation: str) -> tuple[SymbolicArray, ...]:
     if not isinstance(arrays, (tuple, list)):
         raise TypeError(f"{operation} requires a static tuple or list of arrays")
     if not 1 <= len(arrays) <= tensor_ir.MAX_CONCAT_INPUTS:
@@ -810,7 +822,7 @@ def _join_operands(arrays: object, operation: str) -> tuple[VibeArray, ...]:
     return values
 
 
-def _concat(values: tuple[VibeArray, ...], axis: int) -> VibeArray:
+def _concat(values: tuple[SymbolicArray, ...], axis: int) -> SymbolicArray:
     shape = values[0].shape
     if any(
         value.ndim != len(shape)
@@ -824,10 +836,10 @@ def _concat(values: tuple[VibeArray, ...], axis: int) -> VibeArray:
     extent = builtins.sum(value.shape[axis] for value in values)
     operands = tuple(_canonical_generic(value).node for value in values)
     index = Index(operands[0].spec.indices[axis].name, _generic_space(extent))
-    return VibeArray(tensor_ir.concat(operands, axis, index))
+    return SymbolicArray(tensor_ir.concat(operands, axis, index))
 
 
-def concat(arrays: object, /, *, axis: int | None = 0) -> VibeArray:
+def concat(arrays: object, /, *, axis: int | None = 0) -> SymbolicArray:
     """Join a bounded static sequence along a signed axis, or flatten in C order."""
     values = _join_operands(arrays, "concat")
     if axis is None:
@@ -836,7 +848,7 @@ def concat(arrays: object, /, *, axis: int | None = 0) -> VibeArray:
     return _concat(values, _axis(axis, values[0].ndim, "concat"))
 
 
-def stack(arrays: object, /, *, axis: int = 0) -> VibeArray:
+def stack(arrays: object, /, *, axis: int = 0) -> SymbolicArray:
     """Insert an axis and join a bounded static sequence of equal-shaped arrays."""
     values = _join_operands(arrays, "stack")
     if any(value.shape != values[0].shape for value in values):
@@ -856,7 +868,7 @@ def _squeezed_shape(
     )
 
 
-def squeeze(x: object, axis: int | tuple[int, ...]) -> VibeArray:
+def squeeze(x: object, axis: int | tuple[int, ...]) -> SymbolicArray:
     value = _array(x)
     if not _is_generic_array(value):
         raise ValueError("squeeze scientific arrays require explicit TensorIR indices")
@@ -878,12 +890,12 @@ def _moveaxis_order(
 
 def moveaxis(
     x: object, source: int | tuple[int, ...], destination: int | tuple[int, ...]
-) -> VibeArray:
+) -> SymbolicArray:
     value = _array(x)
     return permute_dims(value, _moveaxis_order(value.ndim, source, destination))
 
 
-def flip(x: object, *, axis: int | tuple[int, ...] | None = None) -> VibeArray:
+def flip(x: object, *, axis: int | tuple[int, ...] | None = None) -> SymbolicArray:
     """Flip generic arrays using bounded, explicit TensorIR gather maps."""
     value = _array(x)
     if not _is_generic_array(value):
@@ -900,7 +912,7 @@ def flip(x: object, *, axis: int | tuple[int, ...] | None = None) -> VibeArray:
         node = tensor_ir.gather(
             node, position, range(value.shape[position] - 1, -1, -1)
         )
-    return _canonical_generic(VibeArray(node))
+    return _canonical_generic(SymbolicArray(node))
 
 
 def roll(
@@ -908,7 +920,7 @@ def roll(
     shift: int | tuple[int, ...],
     *,
     axis: int | tuple[int, ...] | None = None,
-) -> VibeArray:
+) -> SymbolicArray:
     """Roll generic arrays with a bounded total of static gather positions."""
     value = _array(x)
     if not _is_generic_array(value):
@@ -960,7 +972,7 @@ def roll(
     return result
 
 
-def repeat(x: object, repeats: int, *, axis: int | None = None) -> VibeArray:
+def repeat(x: object, repeats: int, *, axis: int | None = None) -> SymbolicArray:
     """Repeat generic elements with static reshape/broadcast metadata."""
     value = _array(x)
     if not _is_generic_array(value):
@@ -990,7 +1002,7 @@ def repeat(x: object, repeats: int, *, axis: int | None = None) -> VibeArray:
     return reshape(broadcast_to(reshape(value, expanded), repeated), output)
 
 
-def tile(x: object, repetitions: tuple[int, ...]) -> VibeArray:
+def tile(x: object, repetitions: tuple[int, ...]) -> SymbolicArray:
     """Tile generic arrays with static block repeats, without explicit index maps."""
     value = _array(x)
     if not _is_generic_array(value):
@@ -1033,7 +1045,7 @@ def reshape(
     shape: tuple[int, ...],
     *,
     indices: tuple[Index, ...] | None = None,
-) -> VibeArray:
+) -> SymbolicArray:
     """Reshape generic arrays by shape; scientific arrays require explicit indices."""
     value = _array(x)
     if indices is None:
@@ -1043,9 +1055,11 @@ def reshape(
                 "scientifically annotated arrays"
             )
         target_shape = _reshape_shape(shape, value.size)
-        return VibeArray(tensor_ir.reshape(value.node, _generic_indices(target_shape)))
+        return SymbolicArray(
+            tensor_ir.reshape(value.node, _generic_indices(target_shape))
+        )
     target = _target_indices(shape, indices, "reshape")
-    return VibeArray(tensor_ir.reshape(value.node, target))
+    return SymbolicArray(tensor_ir.reshape(value.node, target))
 
 
 def broadcast_to(
@@ -1054,7 +1068,7 @@ def broadcast_to(
     *,
     indices: tuple[Index, ...] | None = None,
     axes: tuple[int, ...] | None = None,
-) -> VibeArray:
+) -> SymbolicArray:
     """Broadcast generic arrays by shape or use explicit scientific axis semantics."""
     value = _array(x)
     if indices is None and axes is None:
@@ -1071,10 +1085,10 @@ def broadcast_to(
     target = _target_indices(shape, indices, "broadcast_to")
     if not isinstance(axes, tuple) or any(type(axis) is not int for axis in axes):
         raise TypeError("broadcast_to axes must be a tuple of integers")
-    return VibeArray(tensor_ir.broadcast(value.node, target, axes))
+    return SymbolicArray(tensor_ir.broadcast(value.node, target, axes))
 
 
-def slice(x: object, ranges: tuple[tuple[int, int], ...]) -> VibeArray:
+def slice(x: object, ranges: tuple[tuple[int, int], ...]) -> SymbolicArray:
     """Static unit-step half-open slicing."""
     value = _array(x)
     if not isinstance(ranges, tuple) or any(
@@ -1084,7 +1098,7 @@ def slice(x: object, ranges: tuple[tuple[int, int], ...]) -> VibeArray:
         for bounds in ranges
     ):
         raise TypeError("slice ranges must be a static tuple of (start, stop) pairs")
-    result = VibeArray(tensor_ir.slice_tensor(value.node, ranges))
+    result = SymbolicArray(tensor_ir.slice_tensor(value.node, ranges))
     return _canonical_generic(result)
 
 
@@ -1111,14 +1125,14 @@ def take(
     indices: object,
     *,
     axis: int | None = None,
-) -> VibeArray:
+) -> SymbolicArray:
     """Static gather or runtime int64 indexed gather along one axis."""
     value = _array(x)
     position = _take_axis(axis, value.ndim)
-    if isinstance(indices, VibeArray):
+    if isinstance(indices, SymbolicArray):
         if indices.dtype != "int64" or indices.ndim != 1:
             raise TypeError(
-                "runtime take indices must be a one-dimensional int64 VibeArray"
+                "runtime take indices must be a one-dimensional int64 SymbolicArray"
             )
         if not (_is_generic_array(value) and _is_generic_array(indices)):
             raise TypeError("runtime take requires generic arrays")
@@ -1126,7 +1140,7 @@ def take(
             raise TypeError("runtime take requires float32 or float64 source data")
         value = _canonical_generic(value)
         indices = _canonical_generic(indices)
-        selected = VibeArray(
+        selected = SymbolicArray(
             tensor_ir.runtime_indexed_select(
                 value.node,
                 ((position, indices.node),),
@@ -1136,7 +1150,7 @@ def take(
         result = moveaxis(selected, 0, position) if position != 0 else selected
         return _canonical_generic(result)
     positions = _take_indices(indices, value.shape[position])
-    result = VibeArray(tensor_ir.gather(value.node, position, positions))
+    result = SymbolicArray(tensor_ir.gather(value.node, position, positions))
     return _canonical_generic(result)
 
 
@@ -1147,12 +1161,12 @@ def _prepare_runtime_scatter(
     *,
     axis: int,
     name: str,
-) -> tuple[VibeArray, VibeArray, VibeArray, int]:
+) -> tuple[SymbolicArray, SymbolicArray, SymbolicArray, int]:
     dst = _array(target, f"{name} target")
     idx = _array(indices, f"{name} indices")
     src = _array(updates, f"{name} updates")
     if idx.dtype != "int64" or idx.ndim != 1:
-        raise TypeError(f"{name} indices must be a one-dimensional int64 VibeArray")
+        raise TypeError(f"{name} indices must be a one-dimensional int64 SymbolicArray")
     if not (
         _is_generic_array(dst) and _is_generic_array(idx) and _is_generic_array(src)
     ):
@@ -1176,12 +1190,12 @@ def scatter_add(
     updates: object,
     *,
     axis: int = 0,
-) -> VibeArray:
+) -> SymbolicArray:
     """Accumulate updates into target along one axis at runtime int64 positions."""
     dst, idx, moved, pos = _prepare_runtime_scatter(
         target, indices, updates, axis=axis, name="scatter_add"
     )
-    scattered = VibeArray(
+    scattered = SymbolicArray(
         tensor_ir.runtime_indexed_scatter_add(
             moved.node,
             ((pos, idx.node),),
@@ -1197,13 +1211,13 @@ def scatter_max(
     updates: object,
     *,
     axis: int = 0,
-) -> VibeArray:
+) -> SymbolicArray:
     """Elementwise maximum of updates scattered into target at runtime int64 positions."""
     dst, idx, moved, pos = _prepare_runtime_scatter(
         target, indices, updates, axis=axis, name="scatter_max"
     )
     return _canonical_generic(
-        VibeArray(
+        SymbolicArray(
             tensor_ir.runtime_indexed_max(
                 dst.node,
                 moved.node,
@@ -1213,10 +1227,10 @@ def scatter_max(
     )
 
 
-def stop_gradient(x: object) -> VibeArray:
+def stop_gradient(x: object) -> SymbolicArray:
     """Return x unchanged while blocking automatic differentiation through it."""
     value = _array(x, "stop_gradient operand")
-    return _canonical_generic(VibeArray(tensor_ir.stop_gradient(value.node)))
+    return _canonical_generic(SymbolicArray(tensor_ir.stop_gradient(value.node)))
 
 
 def _reduction_axes(
@@ -1235,7 +1249,7 @@ def _reduction_axes(
     return tuple(sorted(axes))
 
 
-def _reduction_dtype(value: VibeArray, dtype: object, name: str) -> str:
+def _reduction_dtype(value: SymbolicArray, dtype: object, name: str) -> str:
     """Validate explicit reduction precision before any metadata-preserving cast."""
     if (
         not _is_generic_array(value)
@@ -1261,7 +1275,7 @@ def sum(
     axis: int | tuple[int, ...] | None = None,
     dtype: object = None,
     keepdims: bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Reduce selected axes; generic arrays may retain singleton reduced axes."""
     value = _array(x)
     target = value.dtype if dtype is None else _reduction_dtype(value, dtype, "sum")
@@ -1283,7 +1297,7 @@ def sum(
         if (value.size + 2 * output_size) * itemsize > 256 * 1024 * 1024:
             raise ValueError("sum exceeds the static reduction graph budget")
         value = astype(value, target, copy=False)
-    result = VibeArray(tensor_ir.reduce_sum(value.node, axes=axes))
+    result = SymbolicArray(tensor_ir.reduce_sum(value.node, axes=axes))
     if keepdims:
         shape = tuple(
             1 if position in axes else extent
@@ -1349,7 +1363,7 @@ def prod(
     axis: int | tuple[int, ...] | None = None,
     dtype: object = None,
     keepdims: bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Bounded finite generic product using zero-safe polynomial multiplication."""
     value = _array(x, "prod")
     if value.dtype not in ("float32", "float64"):
@@ -1404,7 +1418,7 @@ def prod(
 
 def _reduce_extremum(
     x: object, *, axis: int | tuple[int, ...] | None, keepdims: bool, name: str
-) -> VibeArray:
+) -> SymbolicArray:
     value = _array(x, name)
     # Validate metadata even for identities and empty outputs.
     if value.dtype not in ("float32", "float64"):
@@ -1475,14 +1489,14 @@ def _reduce_extremum(
 
 def max(
     x: object, /, *, axis: int | tuple[int, ...] | None = None, keepdims: bool = False
-) -> VibeArray:
+) -> SymbolicArray:
     """Bounded finite generic maximum; ties retain the earliest C-order value."""
     return _reduce_extremum(x, axis=axis, keepdims=keepdims, name="max")
 
 
 def min(
     x: object, /, *, axis: int | tuple[int, ...] | None = None, keepdims: bool = False
-) -> VibeArray:
+) -> SymbolicArray:
     """Bounded finite generic minimum with the same tie convention as max."""
     return _reduce_extremum(x, axis=axis, keepdims=keepdims, name="min")
 
@@ -1492,7 +1506,7 @@ def mean(
     *,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Arithmetic mean with an exact static reduction count."""
     value = _array(x)
     axes = _reduction_axes(axis, value.ndim, "mean")
@@ -1505,7 +1519,7 @@ def mean(
     if count == 1:
         return result
     return _canonical_generic(
-        VibeArray(tensor_ir.add(result.node, coefficients=(Fraction(1, count),)))
+        SymbolicArray(tensor_ir.add(result.node, coefficients=(Fraction(1, count),)))
     )
 
 
@@ -1537,7 +1551,7 @@ def var(
     axis: int | tuple[int, ...] | None = None,
     correction: float = 0.0,
     keepdims: bool = False,
-) -> VibeArray:
+) -> SymbolicArray:
     """Finite generic variance via centered squares and existing first-order AD.
 
     Empty reductions and nonpositive divisors are outside this finite capture
@@ -1582,7 +1596,7 @@ def var(
     squares = multiply(center, center)
     total = sum(squares, axis=axes, keepdims=keepdims)
     return _canonical_generic(
-        VibeArray(tensor_ir.add(total.node, coefficients=(factor,)))
+        SymbolicArray(tensor_ir.add(total.node, coefficients=(factor,)))
     )
 
 
@@ -1595,13 +1609,15 @@ def _permutation(axes: object, rank: int) -> tuple[int, ...]:
     return normalized
 
 
-def permute_dims(x: object, axes: tuple[int, ...]) -> VibeArray:
+def permute_dims(x: object, axes: tuple[int, ...]) -> SymbolicArray:
     value = _array(x)
-    result = VibeArray(tensor_ir.transpose(value.node, _permutation(axes, value.ndim)))
+    result = SymbolicArray(
+        tensor_ir.transpose(value.node, _permutation(axes, value.ndim))
+    )
     return _canonical_generic(result)
 
 
-def matrix_transpose(x: object) -> VibeArray:
+def matrix_transpose(x: object) -> SymbolicArray:
     """Transpose the final two dimensions, preserving leading batch axes."""
     value = _array(x)
     if value.ndim < 2:
@@ -1613,7 +1629,7 @@ def matrix_transpose(x: object) -> VibeArray:
     return permute_dims(value, tuple(axes))
 
 
-def _matmul_generic(left: VibeArray, right: VibeArray) -> VibeArray:
+def _matmul_generic(left: SymbolicArray, right: SymbolicArray) -> SymbolicArray:
     if left.ndim == 0 or right.ndim == 0:
         raise ValueError("matmul requires arrays with at least one dimension")
     left_vector = left.ndim == 1
@@ -1634,7 +1650,7 @@ def _matmul_generic(left: VibeArray, right: VibeArray) -> VibeArray:
     batch_labels = "".join(next(labels) for _ in range(batch_rank))
     m, k, n = next(labels), next(labels), next(labels)
     equation = f"{batch_labels}{m}{k},{batch_labels}{k}{n}->{batch_labels}{m}{n}"
-    result = VibeArray(tensor_ir.einsum(equation, left_work.node, right_work.node))
+    result = SymbolicArray(tensor_ir.einsum(equation, left_work.node, right_work.node))
     if left_vector and right_vector:
         final_shape: tuple[int, ...] = batch
     elif left_vector:
@@ -1648,7 +1664,7 @@ def _matmul_generic(left: VibeArray, right: VibeArray) -> VibeArray:
     return _canonical_generic(result)
 
 
-def matmul(x1: object, x2: object) -> VibeArray:
+def matmul(x1: object, x2: object) -> SymbolicArray:
     """Array-API-style matmul for generic arrays; strict rank-2 for scientific IR."""
     left, right = _binary_arrays(x1, x2, "matmul")
     if _is_generic_array(left) and _is_generic_array(right):
@@ -1658,12 +1674,12 @@ def matmul(x1: object, x2: object) -> VibeArray:
         raise ValueError(
             "scientifically annotated matmul currently supports rank-2 arrays only"
         )
-    return VibeArray(tensor_ir.einsum("ik,kj->ij", left.node, right.node))
+    return SymbolicArray(tensor_ir.einsum("ik,kj->ij", left.node, right.node))
 
 
 def _contraction_arrays(
     x1: object, x2: object, operation: str
-) -> tuple[VibeArray, VibeArray]:
+) -> tuple[SymbolicArray, SymbolicArray]:
     left, right = _binary_arrays(x1, x2, operation)
     if not (_is_generic_array(left) and _is_generic_array(right)):
         raise TypeError(
@@ -1695,7 +1711,7 @@ def _contraction_axes(
     return normalized[0], normalized[1]
 
 
-def tensordot(x1: object, x2: object, /, *, axes: object = 2) -> VibeArray:
+def tensordot(x1: object, x2: object, /, *, axes: object = 2) -> SymbolicArray:
     """Contract static generic real axes, keeping left then right free axes."""
     left, right = _contraction_arrays(x1, x2, "tensordot")
     left_axes, right_axes = _contraction_axes(axes, left.ndim, right.ndim)
@@ -1725,7 +1741,7 @@ def tensordot(x1: object, x2: object, /, *, axes: object = 2) -> VibeArray:
     )
 
 
-def vecdot(x1: object, x2: object, /, *, axis: object = -1) -> VibeArray:
+def vecdot(x1: object, x2: object, /, *, axis: object = -1) -> SymbolicArray:
     """Contract equal vector extents while broadcasting the remaining axes."""
     left, right = _contraction_arrays(x1, x2, "vecdot")
     left_axis = _axis(axis, left.ndim, "vecdot")
@@ -1743,7 +1759,7 @@ def vecdot(x1: object, x2: object, /, *, axis: object = -1) -> VibeArray:
     return einsum(f"{labels},{labels}->{labels[:-1]}", left, right)
 
 
-def outer(x1: object, x2: object) -> VibeArray:
+def outer(x1: object, x2: object) -> SymbolicArray:
     """Form the outer product of two rank-one finite real arrays."""
     left, right = _binary_arrays(x1, x2, "outer")
     if left.ndim != 1 or right.ndim != 1:
@@ -1757,7 +1773,7 @@ def outer(x1: object, x2: object) -> VibeArray:
         second = replace(second, name=f"{second.name}_right")
     indices = (first, second)
     # This is multiplication, not an accumulation starting from +0.0.
-    result = VibeArray(
+    result = SymbolicArray(
         tensor_ir.multiply(
             tensor_ir.broadcast(left.node, indices, (0,)),
             tensor_ir.broadcast(right.node, indices, (1,)),
@@ -1766,7 +1782,7 @@ def outer(x1: object, x2: object) -> VibeArray:
     return _canonical_generic(result) if generic else result
 
 
-def _diagonal_span(value: VibeArray, offset: int) -> tuple[bool, int, int, int]:
+def _diagonal_span(value: SymbolicArray, offset: int) -> tuple[bool, int, int, int]:
     """Return generic admission and the bounded starts/length of the diagonal."""
     if value.ndim < 2 or value.ndim > len(ascii_letters):
         raise ValueError("linalg diagonal and trace require rank 2 through 52")
@@ -1792,7 +1808,7 @@ def _diagonal_span(value: VibeArray, offset: int) -> tuple[bool, int, int, int]:
     )
 
 
-def diagonal(x: object, *, offset: int = 0) -> VibeArray:
+def diagonal(x: object, *, offset: int = 0) -> SymbolicArray:
     """Extract the signed-offset diagonal of each innermost matrix."""
     value = _array(x)
     generic, row_start, column_start, size = _diagonal_span(value, offset)
@@ -1805,7 +1821,7 @@ def diagonal(x: object, *, offset: int = 0) -> VibeArray:
     flat = Index(indices[-2].name, _generic_space(rows * columns))
     output_axis = Index(flat.name, _generic_space(size)) if generic else indices[-2]
     base = row_start * columns + column_start
-    result = VibeArray(
+    result = SymbolicArray(
         tensor_ir.indexed_gather(
             tensor_ir.reshape(value.node, (*indices[:-2], flat)),
             value.ndim - 2,
@@ -1816,7 +1832,7 @@ def diagonal(x: object, *, offset: int = 0) -> VibeArray:
     return _canonical_generic(result) if generic else result
 
 
-def matrix_trace(x: object, *, offset: int = 0, dtype: object = None) -> VibeArray:
+def matrix_trace(x: object, *, offset: int = 0, dtype: object = None) -> SymbolicArray:
     """Sum matrix diagonals, using an explicit generic real cast if requested."""
     value = _array(x)
     generic, _, _, _ = _diagonal_span(value, offset)
@@ -1828,7 +1844,7 @@ def matrix_trace(x: object, *, offset: int = 0, dtype: object = None) -> VibeArr
         raise ValueError("trace dtype requests require generic arrays")
     # Keep the canonical repeated-label contraction for typed zero-offset traces.
     labels = ascii_letters[: value.ndim - 1]
-    return VibeArray(
+    return SymbolicArray(
         tensor_ir.einsum(f"{labels}{labels[-1]}->{labels[:-1]}", value.node)
     )
 
@@ -1837,12 +1853,12 @@ def einsum(
     equation: str,
     *operands: object,
     coefficient: ExactScalar = 1,
-) -> VibeArray:
+) -> SymbolicArray:
     """GenerativeQC extension for general contractions absent from the core subset."""
     arrays = tuple(_array(value, "einsum operand") for value in operands)
     if arrays and all(_is_generic_array(value) for value in arrays):
         arrays = _promote_generic_arrays(*arrays)
-    result = VibeArray(
+    result = SymbolicArray(
         tensor_ir.einsum(
             equation,
             *(value.node for value in arrays),
@@ -1868,7 +1884,7 @@ def _expand_index_key(key: object, rank: int) -> tuple[object, ...]:
         raise IndexError("an index can contain at most one ellipsis")
     consumed = builtins.sum(item is not None and item is not Ellipsis for item in items)
     if consumed > rank:
-        raise IndexError("too many indices for symbolic VibeArray")
+        raise IndexError("too many indices for symbolic SymbolicArray")
     fill = rank - consumed
     if ellipses:
         position = ellipses[0]
@@ -1878,8 +1894,8 @@ def _expand_index_key(key: object, rank: int) -> tuple[object, ...]:
     return tuple(items)
 
 
-def _getitem_generic(value: VibeArray, key: object) -> VibeArray:
-    if isinstance(key, VibeArray) and key.dtype == "int64" and key.ndim == 1:
+def _getitem_generic(value: SymbolicArray, key: object) -> SymbolicArray:
+    if isinstance(key, SymbolicArray) and key.dtype == "int64" and key.ndim == 1:
         return take(value, key, axis=0)
     items = _expand_index_key(key, value.ndim)
     node = value.node
@@ -1893,7 +1909,7 @@ def _getitem_generic(value: VibeArray, key: object) -> VibeArray:
         if type(item) is int:
             position = item + extent if item < 0 else item
             if not 0 <= position < extent:
-                raise IndexError("symbolic VibeArray index is out of range")
+                raise IndexError("symbolic SymbolicArray index is out of range")
             node = tensor_ir.gather(node, source_axis, (position,))
             source_axis += 1
             continue
@@ -1925,17 +1941,17 @@ def _getitem_generic(value: VibeArray, key: object) -> VibeArray:
             node = tensor_ir.gather(node, source_axis, positions)
         output_shape.append(selected_count)
         source_axis += 1
-    return VibeArray(tensor_ir.reshape(node, _generic_indices(tuple(output_shape))))
+    return SymbolicArray(tensor_ir.reshape(node, _generic_indices(tuple(output_shape))))
 
 
-def _getitem(x: object, key: object) -> VibeArray:
+def _getitem(x: object, key: object) -> SymbolicArray:
     """Index generic arrays naturally while preserving strict scientific slices."""
     value = _array(x)
     if _is_generic_array(value):
         return _getitem_generic(value, key)
     items = key if isinstance(key, tuple) else (key,)
     if len(items) > value.ndim:
-        raise IndexError("too many indices for symbolic VibeArray")
+        raise IndexError("too many indices for symbolic SymbolicArray")
     items = (*items, *(builtins.slice(None) for _ in range(value.ndim - len(items))))
     ranges: list[tuple[int, int]] = []
     for item, extent in zip(items, value.shape, strict=True):
@@ -1945,12 +1961,16 @@ def _getitem(x: object, key: object) -> VibeArray:
                 "rank-preserving slices only"
             )
         if item.step is not None and (type(item.step) is not int or item.step != 1):
-            raise ValueError("scientific symbolic VibeArray slices require unit step")
+            raise ValueError(
+                "scientific symbolic SymbolicArray slices require unit step"
+            )
         start = 0 if item.start is None else item.start
         stop = extent if item.stop is None else item.stop
         if type(start) is not int or type(stop) is not int:
-            raise TypeError("symbolic VibeArray slice bounds must be integers or None")
+            raise TypeError(
+                "symbolic SymbolicArray slice bounds must be integers or None"
+            )
         if start < 0 or stop < 0:
             raise ValueError("scientific symbolic slice bounds must be nonnegative")
         ranges.append((start, stop))
-    return VibeArray(tensor_ir.slice_tensor(value.node, tuple(ranges)))
+    return SymbolicArray(tensor_ir.slice_tensor(value.node, tuple(ranges)))

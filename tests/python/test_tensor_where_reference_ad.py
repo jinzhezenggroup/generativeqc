@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from generativeqc.experimental import array_api as xp
 from generativeqc_compiler.array_api import namespace as ns
-from generativeqc_compiler.array_api.array import VibeArray
+from generativeqc_compiler.array_api.array import SymbolicArray
 from generativeqc_compiler.tensor import Program, dot_test, execute, ir, jvp, vjp
 from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
 from generativeqc_compiler.tensor.autodiff import AD_PRIMITIVES, capabilities
@@ -161,10 +161,10 @@ def test_mask_view_chain_and_real_scatter_adjoint() -> None:
     def function(mask: Any, x: Any, y: Any) -> Any:
         m = ns.permute_dims(mask, (1, 0))
         m = ns.reshape(m, (4,))
-        m = VibeArray(ir.slice_tensor(m.node, ((1, 4),)))
-        m = VibeArray(ir.gather(m.node, 0, (2, 0, 2)))
+        m = SymbolicArray(ir.slice_tensor(m.node, ((1, 4),)))
+        m = SymbolicArray(ir.gather(m.node, 0, (2, 0, 2)))
         m = ns.broadcast_to(m, (2, 3))
-        gathered = VibeArray(ir.gather(x.node, 0, (2, 0, 2)))
+        gathered = SymbolicArray(ir.gather(x.node, 0, (2, 0, 2)))
         return ns.where(m, gathered * gathered, y)
 
     program = capture(function, feeds)

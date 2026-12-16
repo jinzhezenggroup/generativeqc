@@ -7,13 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import cuda_force_limits_query
-from generativeqc import (
-    Calculator,
-    ResourceBudget,
-    _native,
-    estimate_ks_resources,
-    resources_ks,
-)
+from generativeqc import Calculator, ResourceBudget, _native, resources_ks
+from generativeqc.resources_ks import estimate_ks_resources
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 SELECTORS = (

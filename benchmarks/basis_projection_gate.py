@@ -18,9 +18,9 @@ try:
     from benchmarks._retention import raw_output_path
 except ModuleNotFoundError:
     from _retention import raw_output_path
-from generativeqc import Calculator, projected_singlepoint
+from generativeqc import Calculator
 from generativeqc.autotune import source_identity
-from generativeqc.progressive import _retained_density
+from generativeqc.progressive import _retained_density, projected_singlepoint
 from generativeqc_compiler.common.evidence import canonical_hash, file_hash
 from generativeqc_compiler.common.performance import (
     assess_comparison,

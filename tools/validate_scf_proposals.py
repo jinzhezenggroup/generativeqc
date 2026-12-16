@@ -24,13 +24,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
-from generativeqc import (
-    Calculator,
-    ObservableTarget,
-    TargetAccuracy,
-    _native,
-    compare_observables,
-)
+from generativeqc import Calculator, _native
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy, compare_observables
 from generativeqc.profiles import canonical_hash, file_hash
 
 from tools.generativeqc_numerics.audit import ProbeControls, StrictHFAudit, probe_hf

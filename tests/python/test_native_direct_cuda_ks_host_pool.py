@@ -4,7 +4,8 @@ import os
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, HostResources
+from generativeqc import Calculator
+from generativeqc.host_resources import HostResources
 from generativeqc_compiler.common.resources import ResourceBudget
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]

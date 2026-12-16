@@ -11,14 +11,13 @@ import numpy as np
 import pytest
 from generativeqc import (
     Calculator,
-    ObservableTarget,
     Primitive,
     ResourceBudget,
     Shell,
-    TargetAccuracy,
     _native,
     method_capabilities,
 )
+from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 
 from tools.generativeqc_posthf.fixtures import load_fixture, source_arguments
 

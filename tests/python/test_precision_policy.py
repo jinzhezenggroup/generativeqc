@@ -14,18 +14,16 @@ from generativeqc import (
     GridSpec,
     KsOptions,
     MethodCapabilities,
-    ObservableTarget,
     PrecisionBudgetError,
     PrecisionCalculator,
     PrecisionPolicy,
-    ResolvedModel,
     Result,
-    TargetAccuracy,
-    TargetErrorBudget,
     _native,
 )
 from generativeqc import precision_policy as implementation
+from generativeqc.accuracy import ObservableTarget, ResolvedModel, TargetAccuracy
 from generativeqc.batch import BatchItemResult
+from generativeqc.force_aware_numerics import TargetErrorBudget
 
 from tools.generativeqc_validation.native_registry_stub import (
     install_registry_stub,
