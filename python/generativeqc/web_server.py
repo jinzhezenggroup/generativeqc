@@ -1,11 +1,29 @@
-"""Optional local/remote native HTTP compute server for the GenerativeQC Web Workbench.
+"""Packaged zero-config local/remote native HTTP compute server (`generativeqc-serve`).
 
-By default the browser workbench runs 100% client-side in WebAssembly with zero
-server cost and zero uploads. Users who want native multi-core CPU or CUDA GPU
-execution for larger molecules can start this companion server locally (bound to
-127.0.0.1 by default) and point the workbench's Compute Backend setting to it.
+By default the GenerativeQC Web Workbench (`https://qcweb.jinzhezeng.group`)
+runs 100% client-side in WebAssembly with zero server cost and zero uploads.
+Users who want native multi-core CPU or NVIDIA CUDA GPU execution for larger
+molecules can run:
 
-Endpoints (JSON over HTTP, matching the examples/web/worker.mjs result schema):
+    pip install generativeqc
+    generativeqc-serve --open
+
+Security & Browser Compatibility Design:
+  - Binds to `127.0.0.1` loopback by default.
+  - Default CORS allows the deployed Web Workbench (`https://qcweb.jinzhezeng.group`),
+    GitHub Pages mirror (`https://jinzhezenggroup.github.io`), and any loopback
+    origin (`127.0.0.1`, `localhost`, `[::1]` on any port), while rejecting all
+    other origins unless explicitly configured via `--allow-origin`.
+  - Emits `Access-Control-Allow-Private-Network: true` on allowed CORS responses
+    and `OPTIONS` preflights so Chrome/Edge Private Network Access (PNA) permits
+    `https://qcweb.jinzhezeng.group` -> `http://127.0.0.1:<port>`.
+  - The CLI generates a random Bearer token by default (unless `--no-auth` or an
+    explicit `--token` is passed) and prints a one-click connect link carrying
+    the credentials in the URL fragment (`#backend=...&token=...`), which is
+    never sent to any HTTP server and is stripped immediately by the workbench
+    via `history.replaceState`.
+
+Endpoints (JSON over HTTP, matching `examples/web/worker.mjs` result schema):
   GET  /health      -> server status, active device (cpu/cuda), thread count
   GET  /catalog     -> runnable method and orbital basis catalog
   POST /run         -> single-point energy (+ optional analytic forces)
@@ -17,27 +35,34 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import ipaddress
 import json
 import math
 import os
+import secrets
 import tempfile
 import threading
 import time
+import urllib.parse
+import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import generativeqc as gqc
 import numpy as np
+
+import generativeqc as gqc
 from generativeqc.elements import standard_atomic_weight
 
 BOHR_PER_ANGSTROM = 1.8897261259077822
 DEFAULT_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
-DEFAULT_ALLOW_ORIGINS = ("http://127.0.0.1:8765", "http://localhost:8765")
-DEFAULT_BASIS_DIR = (
-    Path(__file__).resolve().parents[1] / "examples" / "web" / "basis-data"
+DEFAULT_WEB_URL = "https://qcweb.jinzhezeng.group"
+DEFAULT_ALLOW_ORIGINS: tuple[str, ...] = (
+    DEFAULT_WEB_URL,
+    "https://jinzhezenggroup.github.io",
 )
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Map web UI preset slugs / display names to native basis_pack selectors.
 WEB_BASIS_ALIASES = {
@@ -115,6 +140,70 @@ _CATALOG_BASES: tuple[str, ...] = (
     "cc-pvtz",
     "aug-cc-pvdz",
 )
+
+
+def _default_basis_dir() -> Path | None:
+    """Locate examples/web/basis-data in a source checkout; return None in wheels."""
+    try:
+        candidate = (
+            Path(__file__).resolve().parents[2] / "examples" / "web" / "basis-data"
+        )
+        return candidate if candidate.is_dir() else None
+    except IndexError:
+        return None
+
+
+def is_loopback_origin(origin: str) -> bool:
+    """Return True if *origin* is an HTTP(S) loopback origin on any port."""
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+        _ = parsed.port  # Validates numeric port range when present.
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path or parsed.query or parsed.fragment:
+        return False
+    return (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+
+
+def resolve_cors_origin(
+    origin: str | None, allow_origins: tuple[str, ...] | None
+) -> str | None:
+    """Return the CORS `Access-Control-Allow-Origin` header value, or None."""
+    if not origin:
+        return None
+    if allow_origins is None:
+        if origin in DEFAULT_ALLOW_ORIGINS or is_loopback_origin(origin):
+            return origin
+        return None
+    if "*" in allow_origins:
+        return "*"
+    if origin in allow_origins:
+        return origin
+    return None
+
+
+def build_connect_url(
+    backend_url: str,
+    *,
+    token: str | None = None,
+    web_url: str = DEFAULT_WEB_URL,
+) -> str:
+    """Build a one-click workbench URL passing backend & optional token in the hash.
+
+    Credentials are placed exclusively in the URL fragment (`#...`), never in
+    the query string, so HTTP servers and CDNs never receive the Bearer token.
+    """
+    base = web_url.strip().rstrip("/") or DEFAULT_WEB_URL
+    encoded_backend = urllib.parse.quote(backend_url.strip(), safe=":/")
+    fragment = f"backend={encoded_backend}"
+    if token:
+        encoded_token = urllib.parse.quote(token, safe="-_.~")
+        fragment += f"&token={encoded_token}"
+    return f"{base}/#{fragment}"
 
 
 class RequestError(ValueError):
@@ -371,10 +460,14 @@ class ComputeEngine:
         self,
         *,
         device: str = "auto",
-        basis_dir: Path = DEFAULT_BASIS_DIR,
+        basis_dir: Path | None = None,
     ) -> None:
         self.device = _resolve_device(device)
-        self.basis_dir = Path(basis_dir)
+        if basis_dir is not None:
+            resolved = Path(basis_dir)
+            self.basis_dir: Path | None = resolved if resolved.is_dir() else None
+        else:
+            self.basis_dir = _default_basis_dir()
         self._lock = threading.Lock()
         self._aux_cache: dict[str, gqc.BasisSet] = {}
         self._catalog = _build_catalog(self.device)
@@ -448,16 +541,18 @@ class ComputeEngine:
             raise RequestError("Invalid auxiliary basis name.")
         if clean in self._aux_cache:
             return self._aux_cache[clean]
-        candidate = self.basis_dir / f"{clean}.json"
-        if candidate.is_file():
-            loaded = gqc.import_bse(
-                candidate,
-                source="examples/web/basis-data",
-                source_version="1",
-                license="BSD-3-Clause",
-            )
-            self._aux_cache[clean] = loaded
-            return loaded
+        if self.basis_dir is not None:
+            candidate = self.basis_dir / f"{clean}.json"
+            if candidate.is_file():
+                loaded = gqc.import_bse(
+                    candidate,
+                    source="examples/web/basis-data",
+                    source_version="1",
+                    license="BSD-3-Clause",
+                )
+                self._aux_cache[clean] = loaded
+                return loaded
+        # Wheel-safe fallback: pass selector string directly to native basis_pack.json.
         return clean
 
     def _build_calculator(self, payload: dict[str, Any]) -> tuple[gqc.Calculator, int]:
@@ -539,7 +634,7 @@ class ComputeEngine:
         props = ("energy", "forces") if with_forces else ("energy",)
         coords_bohr = coords_ang * BOHR_PER_ANGSTROM
         atoms = [
-            gqc.Atom(z, tuple(float(c) for c in xyz))
+            gqc.Atom(z, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
             for z, xyz in zip(numbers, coords_bohr, strict=True)
         ]
         started = time.perf_counter()
@@ -592,7 +687,7 @@ class ComputeEngine:
             def evaluate(vec_bohr: np.ndarray) -> tuple[float, np.ndarray, gqc.Result]:
                 pts = vec_bohr.reshape(-1, 3)
                 atoms = [
-                    gqc.Atom(z, tuple(float(c) for c in xyz))
+                    gqc.Atom(z, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
                     for z, xyz in zip(numbers, pts, strict=True)
                 ]
                 res = calc.singlepoint(
@@ -707,7 +802,7 @@ class ComputeEngine:
             def forces_at(vec_bohr: np.ndarray) -> np.ndarray:
                 pts = vec_bohr.reshape(-1, 3)
                 atoms = [
-                    gqc.Atom(z, tuple(float(c) for c in xyz))
+                    gqc.Atom(z, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
                     for z, xyz in zip(numbers, pts, strict=True)
                 ]
                 res = calc.singlepoint(
@@ -794,7 +889,7 @@ class WebComputeHTTPServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         *,
         engine: ComputeEngine,
-        allow_origins: tuple[str, ...],
+        allow_origins: tuple[str, ...] | None,
         token: str | None,
         max_payload_bytes: int,
     ) -> None:
@@ -814,20 +909,18 @@ class WebComputeHandler(BaseHTTPRequestHandler):
         return
 
     def _cors_origin(self) -> str | None:
-        origin = self.headers.get("Origin")
-        if not origin:
-            return None
-        if "*" in self.server.allow_origins:
-            return "*"
-        if origin in self.server.allow_origins:
-            return origin
-        return None
+        return resolve_cors_origin(
+            self.headers.get("Origin"), self.server.allow_origins
+        )
 
     def _send_cors_headers(self) -> None:
         allowed = self._cors_origin()
         if allowed is not None:
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
+            # Required by Chrome/Edge Private Network Access (PNA) so HTTPS sites
+            # (e.g. https://qcweb.jinzhezeng.group) can reach 127.0.0.1 cleanly.
+            self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
@@ -934,12 +1027,16 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8787,
     device: str = "auto",
-    allow_origins: tuple[str, ...] = DEFAULT_ALLOW_ORIGINS,
+    allow_origins: tuple[str, ...] | None = None,
     token: str | None = None,
     max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
-    basis_dir: Path = DEFAULT_BASIS_DIR,
+    basis_dir: Path | None = None,
 ) -> WebComputeHTTPServer:
-    """Create a configured WebComputeHTTPServer instance (used by CLI and tests)."""
+    """Create a configured WebComputeHTTPServer instance (used by CLI and tests).
+
+    When *allow_origins* is None, defaults to `DEFAULT_ALLOW_ORIGINS` plus any
+    loopback origin (`127.0.0.1`, `localhost`, `[::1]`).
+    """
     engine = ComputeEngine(device=device, basis_dir=basis_dir)
     return WebComputeHTTPServer(
         (host, port),
@@ -950,21 +1047,25 @@ def create_server(
     )
 
 
-def _parse_origins(values: list[str] | None) -> tuple[str, ...]:
+def _parse_origins(values: list[str] | None) -> tuple[str, ...] | None:
     if not values:
-        return DEFAULT_ALLOW_ORIGINS
+        return None
     origins: list[str] = []
     for item in values:
         for piece in item.split(","):
             cleaned = piece.strip()
             if cleaned:
                 origins.append(cleaned)
-    return tuple(origins) or DEFAULT_ALLOW_ORIGINS
+    return tuple(origins) or None
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Optional local/remote native compute server for GenerativeQC Web Workbench."
+        prog="generativeqc-serve",
+        description=(
+            "Zero-config local/remote native compute server for the "
+            "GenerativeQC Web Workbench (https://qcweb.jinzhezeng.group)."
+        ),
     )
     parser.add_argument(
         "--host",
@@ -983,12 +1084,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-origin",
         action="append",
-        help="Allowed CORS Origin(s) (repeatable or comma-separated; pass '*' explicitly to allow all).",
+        help=(
+            "Override allowed CORS Origin(s) (repeatable or comma-separated; "
+            "defaults to https://qcweb.jinzhezeng.group, GitHub Pages, and "
+            "loopback origins; pass '*' explicitly to allow all)."
+        ),
     )
     parser.add_argument(
         "--token",
         default=None,
-        help="Optional Bearer token required on all HTTP requests.",
+        help="Explicit Bearer token (default: auto-generated secure random token).",
+    )
+    parser.add_argument(
+        "--no-auth",
+        action="store_true",
+        help="Disable Bearer token authentication (for trusted local workflows only).",
+    )
+    parser.add_argument(
+        "--open",
+        action="store_true",
+        help="Open the Web Workbench one-click connect link in your browser on startup.",
+    )
+    parser.add_argument(
+        "--web-url",
+        default=DEFAULT_WEB_URL,
+        help=f"Web Workbench base URL for one-click connect (default: {DEFAULT_WEB_URL}).",
     )
     parser.add_argument(
         "--max-payload-bytes",
@@ -999,25 +1119,65 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--basis-dir",
         type=Path,
-        default=DEFAULT_BASIS_DIR,
-        help="Directory of bundled web BSE JSON auxiliary bases.",
+        default=None,
+        help="Optional directory of extra BSE JSON auxiliary bases.",
     )
+    return parser
+
+
+def resolve_cli_token(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> str | None:
+    """Resolve the effective Bearer token for `generativeqc-serve`."""
+    if args.no_auth and args.token:
+        parser.error("--no-auth cannot be combined with --token.")
+    if args.no_auth:
+        return None
+    if args.token:
+        return str(args.token)
+    return secrets.token_urlsafe(18)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
+    effective_token = resolve_cli_token(args, parser)
     server = create_server(
         host=args.host,
         port=args.port,
         device=args.device,
         allow_origins=_parse_origins(args.allow_origin),
-        token=args.token,
+        token=effective_token,
         max_payload_bytes=args.max_payload_bytes,
         basis_dir=args.basis_dir,
     )
-    bound_host, bound_port = server.server_address[:2]
+    bound_host_raw, bound_port = server.server_address[:2]
+    bound_host = (
+        bound_host_raw.decode("ascii")
+        if isinstance(bound_host_raw, (bytes, bytearray))
+        else str(bound_host_raw)
+    )
+    try:
+        is_unspecified = ipaddress.ip_address(bound_host).is_unspecified
+    except ValueError:
+        is_unspecified = not bound_host
+    client_host = "127.0.0.1" if is_unspecified else bound_host
+    backend_url = f"http://{client_host}:{bound_port}"
+    connect_url = build_connect_url(
+        backend_url, token=effective_token, web_url=args.web_url
+    )
+    threads = os.cpu_count() or 1
     print(
-        f"GenerativeQC Web Compute Server listening on http://{bound_host}:{bound_port} "
-        f"(device={server.engine.device}, auth={'on' if args.token else 'off'})",
+        f"GenerativeQC Native Compute Server listening on http://{bound_host}:{bound_port} "
+        f"(device={server.engine.device}, threads={threads}, "
+        f"auth={'on' if effective_token else 'off'})",
         flush=True,
     )
+    if effective_token:
+        print(f"Bearer token: {effective_token}", flush=True)
+    print(f"One-click Web Workbench connect: {connect_url}", flush=True)
+    if args.open:
+        webbrowser.open(connect_url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -56,9 +56,10 @@ autotune = ["pyscf>=2.8"]
 cuda-hessian = ["cupy-cuda12x>=13.6,<14"]
 
 # The public `generativeqc` program is installed as a native wheel/SDK binary.
-# Only explicit compiler/autotune tooling uses a Python console entry point.
+# Only explicit compiler/autotune and web-server tooling uses Python console entry points.
 [project.scripts]
 generativeqc-tune = "generativeqc.tune_cli:main"
+generativeqc-serve = "generativeqc.web_server:main"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
