@@ -18,6 +18,8 @@
 #include "dft/xc.hpp"
 #include "dft/xc_point.hpp"
 #include "molecule/basis.hpp"
+#include "scf/fock_prepared.hpp"
+#include "scf/mean_field.hpp"
 #include "xc_cpu_generated.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
@@ -445,6 +447,248 @@ void tiled_mgga_and_stationary_panels() {
     }
   }
 }
+void active_ao_and_fp32_panel_parity() {
+  // Verify default FP32 proposal state is false and RAII nesting restores cleanly.
+  require(!generativeqc::dft::xc_fp32_proposal_enabled(), "FP32 XC proposal must default to false");
+  {
+    generativeqc::dft::ScopedXcFp32Proposal outer(true);
+    require(generativeqc::dft::xc_fp32_proposal_enabled(),
+            "ScopedXcFp32Proposal(true) failed to enable");
+    {
+      generativeqc::dft::ScopedXcFp32Proposal inner(false);
+      require(!generativeqc::dft::xc_fp32_proposal_enabled(),
+              "nested ScopedXcFp32Proposal(false) failed to disable");
+    }
+    require(generativeqc::dft::xc_fp32_proposal_enabled(),
+            "nested ScopedXcFp32Proposal failed to restore outer true state");
+  }
+  require(!generativeqc::dft::xc_fp32_proposal_enabled(),
+          "ScopedXcFp32Proposal failed to restore default false state");
+
+  // Spatially extended 12-atom H2 chain (nao = 60, spanning ~34 Bohr) so
+  // spatially localized grid tiles trigger both AABB pre-screening and
+  // post-eval active-AO compression (m << nao).
+  generativeqc::core::System chain;
+  chain.charge = 0;
+  chain.multiplicity = 1;
+  chain.electron_count = 12;
+  for (std::size_t pair = 0; pair < 6; ++pair) {
+    const double base_x = static_cast<double>(pair) * 6.5;
+    for (std::size_t local = 0; local < 2; ++local) {
+      const auto atom = static_cast<std::uint32_t>(2 * pair + local);
+      chain.atoms.push_back(
+          {1, {base_x + (local == 0 ? 0.0 : 1.45), 0.15 * static_cast<double>(local), 0.0}});
+      chain.shells.push_back({atom, 0, {{13.01, 0.019685}, {1.962, 0.137977}, {0.4446, 0.478148}}});
+      chain.shells.push_back({atom, 0, {{0.1220, 1.0}}});
+      chain.shells.push_back({atom, 1, {{0.727, 1.0}}});
+    }
+  }
+  std::string detail;
+  require(
+      generativeqc::molecule::validate_and_normalize(chain, detail) == GENERATIVEQC_STATUS_SUCCESS,
+      "invalid extended chain fixture");
+
+  const generativeqc::dft::AoBasis basis(chain);
+  require(basis.nao == 60, "expected nao == 60 for extended H2 chain");
+  const generativeqc::dft::MolecularGrid grid(chain, {1, 14, 6, 12, 3, 1e-12});
+
+  // Positive-definite symmetric RKS/UKS densities with realistic local + off-diagonal structure.
+  const std::size_t n = basis.nao;
+  std::vector<double> alpha(n * n, 0.0), beta(n * n, 0.0), rks_density(n * n, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    alpha[i * n + i] = 0.28 + 0.01 * static_cast<double>(i % 5);
+    beta[i * n + i] = 0.21 + 0.01 * static_cast<double>((i + 2) % 5);
+    for (std::size_t j = i + 1; j < std::min(n, i + 6); ++j) {
+      const double off_a = 0.018 / static_cast<double>(j - i);
+      const double off_b = -0.011 / static_cast<double>(j - i);
+      alpha[i * n + j] = alpha[j * n + i] = off_a;
+      beta[i * n + j] = beta[j * n + i] = off_b;
+    }
+  }
+  for (std::size_t idx = 0; idx < n * n; ++idx) rks_density[idx] = alpha[idx] + beta[idx];
+
+  // Perturbing (0,1) by +1e-14 and (1,0) by -1e-14 preserves D_uv + D_vu
+  // identically while disabling gga_projection_norm, forcing the uncompressed
+  // exact FP64 scalar reference path.
+  auto make_scalar_oracle_density = [&](const std::vector<double>& d) {
+    auto out = d;
+    out[1] += 1.0e-14;
+    out[n] -= 1.0e-14;
+    return out;
+  };
+  const auto rks_ref_d = make_scalar_oracle_density(rks_density);
+  const auto beta_ref_d = make_scalar_oracle_density(beta);
+
+  // 1) Active-AO compressed FP64 vs uncompressed exact FP64 reference (< 1e-12).
+  // 2) FP32-proposal XC vs exact FP64 XC (< 5e-6 relative).
+  const auto check_rks = [&](const char* label, const auto& fn) {
+    const auto exact_scalar = fn(basis, grid, rks_ref_d, 64, {});
+    const auto active_fp64 = fn(basis, grid, rks_density, 64, {});
+    require(std::abs(active_fp64.energy - exact_scalar.energy) < 1.0e-12 &&
+                std::abs(active_fp64.electrons - exact_scalar.electrons) < 1.0e-12,
+            label);
+    double max_v = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      for (std::size_t j = 0; j < n; ++j) {
+        const double v = active_fp64.potential[i * n + j];
+        max_v = std::max(max_v, std::abs(v));
+        require(std::abs(v - exact_scalar.potential[i * n + j]) < 1.0e-12 &&
+                    std::abs(v - active_fp64.potential[j * n + i]) < 1.0e-12,
+                label);
+      }
+    }
+    generativeqc::dft::XcIntegral fp32_val;
+    {
+      generativeqc::dft::ScopedXcFp32Proposal fp32_scope(true);
+      fp32_val = fn(basis, grid, rks_density, 64, {});
+    }
+    const double e_tol = 5.0e-6 * (1.0 + std::abs(active_fp64.energy));
+    const double v_tol = 5.0e-6 * (1.0 + max_v);
+    require(std::abs(fp32_val.energy - active_fp64.energy) < e_tol &&
+                std::abs(fp32_val.electrons - active_fp64.electrons) <
+                    5.0e-6 * (1.0 + std::abs(active_fp64.electrons)),
+            "FP32-proposal RKS energy/electron parity exceeded 5e-6");
+    for (std::size_t i = 0; i < n; ++i) {
+      for (std::size_t j = 0; j < n; ++j) {
+        const double v = fp32_val.potential[i * n + j];
+        require(std::abs(v - active_fp64.potential[i * n + j]) < v_tol &&
+                    std::abs(v - fp32_val.potential[j * n + i]) < 1.0e-12,
+                "FP32-proposal RKS potential parity or symmetry failed");
+      }
+    }
+  };
+  check_rks("Active-AO PBE RKS FP64 parity failed", generativeqc::dft::integrate_pbe_rks_with_tail);
+  check_rks("Active-AO r2SCAN RKS FP64 parity failed", generativeqc::dft::integrate_r2scan_rks);
+
+  // Verify cached RKS AO path also matches Active-AO FP64 (< 1e-12) and FP32 (< 5e-6).
+  {
+    const auto ao_cache = generativeqc::dft::prepare_rks_ao_cache(basis, grid, 1);
+    const auto uncached =
+        generativeqc::dft::integrate_pbe_rks_with_tail(basis, grid, rks_density, 64, {});
+    const auto cached_fp64 = generativeqc::dft::integrate_pbe_rks_with_tail_scaled_cached(
+        basis, grid, rks_density, 64, {}, 1.0, 1.0, ao_cache);
+    require(std::abs(cached_fp64.energy - uncached.energy) < 1.0e-12,
+            "cached Active-AO PBE RKS energy parity failed");
+    for (std::size_t idx = 0; idx < n * n; ++idx)
+      require(std::abs(cached_fp64.potential[idx] - uncached.potential[idx]) < 1.0e-12,
+              "cached Active-AO PBE RKS potential parity failed");
+    generativeqc::dft::XcIntegral cached_fp32;
+    {
+      generativeqc::dft::ScopedXcFp32Proposal fp32_scope(true);
+      cached_fp32 = generativeqc::dft::integrate_pbe_rks_with_tail_scaled_cached(
+          basis, grid, rks_density, 64, {}, 1.0, 1.0, ao_cache);
+    }
+    require(std::abs(cached_fp32.energy - cached_fp64.energy) <
+                5.0e-6 * (1.0 + std::abs(cached_fp64.energy)),
+            "cached FP32-proposal PBE RKS energy parity failed");
+  }
+
+  // UKS Active-AO FP64 (< 1e-12) and FP32-proposal (< 5e-6) parity on PBE and r2SCAN.
+  const auto check_uks = [&](const char* label, const auto& fn) {
+    const auto exact_scalar = fn(basis, grid, alpha, beta_ref_d, 64);
+    const auto active_fp64 = fn(basis, grid, alpha, beta, 64);
+    require(std::abs(active_fp64.energy - exact_scalar.energy) < 1.0e-12, label);
+    double max_v = 0.0;
+    for (unsigned spin = 0; spin < 2; ++spin) {
+      require(std::abs(active_fp64.electrons[spin] - exact_scalar.electrons[spin]) < 1.0e-12,
+              label);
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+          const double v = active_fp64.potential[spin][i * n + j];
+          max_v = std::max(max_v, std::abs(v));
+          require(std::abs(v - exact_scalar.potential[spin][i * n + j]) < 1.0e-12 &&
+                      std::abs(v - active_fp64.potential[spin][j * n + i]) < 1.0e-12,
+                  label);
+        }
+    }
+    generativeqc::dft::SpinXcIntegral fp32_val;
+    {
+      generativeqc::dft::ScopedXcFp32Proposal fp32_scope(true);
+      fp32_val = fn(basis, grid, alpha, beta, 64);
+    }
+    const double e_tol = 5.0e-6 * (1.0 + std::abs(active_fp64.energy));
+    const double v_tol = 5.0e-6 * (1.0 + max_v);
+    require(std::abs(fp32_val.energy - active_fp64.energy) < e_tol,
+            "FP32-proposal UKS energy parity exceeded 5e-6");
+    for (unsigned spin = 0; spin < 2; ++spin)
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+          const double v = fp32_val.potential[spin][i * n + j];
+          require(std::abs(v - active_fp64.potential[spin][i * n + j]) < v_tol &&
+                      std::abs(v - fp32_val.potential[spin][j * n + i]) < 1.0e-12,
+                  "FP32-proposal UKS potential parity or symmetry failed");
+        }
+  };
+  check_uks("Active-AO PBE UKS FP64 parity failed", generativeqc::dft::integrate_pbe_uks_with_tail);
+  check_uks("Active-AO r2SCAN UKS FP64 parity failed", generativeqc::dft::integrate_r2scan_uks);
+
+#if !defined(_WIN32)
+  // 3) End-to-end SCF FP32-proposal -> Exact-FP64-polish vs pure FP64 SCF (< 1e-10 Ha).
+  // Use a compact 8-atom H2-cluster (nao = 40 >= 32 forced via env toggle).
+  generativeqc::core::System scf_sys;
+  scf_sys.charge = 0;
+  scf_sys.multiplicity = 1;
+  scf_sys.electron_count = 8;
+  for (std::size_t pair = 0; pair < 4; ++pair) {
+    const double base_x = static_cast<double>(pair) * 5.0;
+    for (std::size_t local = 0; local < 2; ++local) {
+      const auto atom = static_cast<std::uint32_t>(2 * pair + local);
+      scf_sys.atoms.push_back(
+          {1, {base_x + (local == 0 ? 0.0 : 1.4), 0.1 * static_cast<double>(pair), 0.0}});
+      scf_sys.shells.push_back(
+          {atom, 0, {{13.01, 0.019685}, {1.962, 0.137977}, {0.4446, 0.478148}}});
+      scf_sys.shells.push_back({atom, 0, {{0.1220, 1.0}}});
+      scf_sys.shells.push_back({atom, 1, {{0.727, 1.0}}});
+    }
+  }
+  require(generativeqc::molecule::validate_and_normalize(scf_sys, detail) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "invalid SCF FP32 polish fixture");
+  generativeqc::scf::FockBuildSpec spec;
+  spec.spin = generativeqc::scf::FockSpin::Restricted;
+  spec.exchange.present = false;
+  spec.derivative_order = 0;
+  const auto strategy =
+      generativeqc::scf::resolve_fock_build(spec, generativeqc::scf::FockBackend::Cpu);
+  const generativeqc::scf::PreparedFockPlan plan(scf_sys, nullptr, strategy);
+  const generativeqc::dft::AoBasis scf_basis(scf_sys);
+  const generativeqc::dft::MolecularGrid scf_grid(scf_sys, {1, 14, 6, 12, 3, 1e-12});
+  generativeqc::scf::ScfOptions scf_opts;
+  scf_opts.compute_forces = false;
+  scf_opts.max_iterations = 80;
+  scf_opts.energy_tolerance = 1.0e-11;
+  scf_opts.density_tolerance = 1.0e-9;
+
+  const char* prev_env = std::getenv("GENERATIVEQC_CPU_XC_FP32_PROPOSAL");
+  const std::string saved_env = prev_env ? std::string(prev_env) : std::string();
+  const bool had_env = prev_env != nullptr;
+  auto restore_env = [&] {
+    if (had_env)
+      setenv("GENERATIVEQC_CPU_XC_FP32_PROPOSAL", saved_env.c_str(), 1);
+    else
+      unsetenv("GENERATIVEQC_CPU_XC_FP32_PROPOSAL");
+  };
+  try {
+    setenv("GENERATIVEQC_CPU_XC_FP32_PROPOSAL", "0", 1);
+    const auto pbe_fp64 = generativeqc::scf::run_pbe_rks(plan, scf_basis, scf_grid, scf_opts);
+    const auto r2s_fp64 = generativeqc::scf::run_r2scan_rks(plan, scf_basis, scf_grid, scf_opts);
+    setenv("GENERATIVEQC_CPU_XC_FP32_PROPOSAL", "1", 1);
+    const auto pbe_mixed = generativeqc::scf::run_pbe_rks(plan, scf_basis, scf_grid, scf_opts);
+    const auto r2s_mixed = generativeqc::scf::run_r2scan_rks(plan, scf_basis, scf_grid, scf_opts);
+    restore_env();
+    require(pbe_fp64.converged && pbe_mixed.converged &&
+                std::abs(pbe_mixed.energy - pbe_fp64.energy) < 1.0e-10,
+            "FP32-proposal -> FP64-polish PBE RKS SCF energy parity exceeded 1e-10 Ha");
+    require(r2s_fp64.converged && r2s_mixed.converged &&
+                std::abs(r2s_mixed.energy - r2s_fp64.energy) < 1.0e-10,
+            "FP32-proposal -> FP64-polish r2SCAN RKS SCF energy parity exceeded 1e-10 Ha");
+  } catch (...) {
+    restore_env();
+    throw;
+  }
+#endif
+}
+
 /** B3LYP reuses the exact GGA geometry pullback with its generated
  * B88/LYP point derivatives, never the PBE XC scientific expression. */
 void stationary_b3lyp_xc_nuclear_finite_difference() {
@@ -1298,6 +1542,7 @@ int main() {
     stationary_b3lyp_xc_nuclear_finite_difference();
     tiled_b3lyp_potential();
     tiled_mgga_and_stationary_panels();
+    active_ao_and_fp32_panel_parity();
     host_vv10_tau_transition();
     std::cout << "DFT GridSpec v1 and generated LDA fixed-density gates passed\n";
     return EXIT_SUCCESS;

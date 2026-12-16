@@ -353,6 +353,26 @@ bool has_stationary_curated_xc_derivative(SemilocalFamily family) noexcept;
 std::size_t stationary_xc_component_capacity(std::size_t aos, std::size_t atoms, std::size_t points,
                                              std::size_t tile_points);
 
+/** Opt-in scoped control enabling FP32-panel GEMM proposals during early SCF
+ * iterations (default false everywhere). Only the AO-density projection and
+ * potential-assembly panel GEMMs use FP32; point functional evaluation, energy
+ * accumulation, roundoff-guarded fallback points, and all non-proposal, final,
+ * and derivative evaluations remain exact FP64.
+ */
+class ScopedXcFp32Proposal {
+ public:
+  explicit ScopedXcFp32Proposal(bool enabled) noexcept;
+  ~ScopedXcFp32Proposal();
+  ScopedXcFp32Proposal(const ScopedXcFp32Proposal&) = delete;
+  ScopedXcFp32Proposal& operator=(const ScopedXcFp32Proposal&) = delete;
+
+ private:
+  bool previous_;
+};
+
+/** Query whether FP32-panel XC proposals are active on the calling thread. */
+[[nodiscard]] bool xc_fp32_proposal_enabled() noexcept;
+
 }  // namespace generativeqc::dft
 
 #endif

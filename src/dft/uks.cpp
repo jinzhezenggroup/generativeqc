@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -35,6 +37,18 @@
 namespace generativeqc::scf {
 namespace {
 using namespace reference;
+
+bool resolve_fp32_xc_proposal_allowed_uks(std::size_t n, const ScfOptions& options) {
+  if (options.strict_initial_density || runtime::cpu_resource_observation.active) return false;
+  if (!std::isfinite(options.density_tolerance) || !std::isfinite(options.energy_tolerance) ||
+      options.density_tolerance > 1.0e-5 || options.energy_tolerance > 1.0e-5)
+    return false;
+  if (const char* env = std::getenv("GENERATIVEQC_CPU_XC_FP32_PROPOSAL")) {
+    if (std::strcmp(env, "0") == 0) return false;
+    if (std::strcmp(env, "1") == 0) return n >= 32;
+  }
+  return n >= 48;
+}
 
 struct SpinEvaluation {
   FockMatrices fock;
@@ -330,6 +344,11 @@ ScfResult run_uks_impl(
   diagnostic.ao_order = evaluate_xc.ao_order();
   diagnostic.scf_domain_version = evaluate_xc.domain_version();
   const double residual_gate = std::min(1.0e-9, options.density_tolerance);
+  constexpr double kFp32XcPolishSwitchThreshold = 5.0e-5;
+  const bool fp32_xc_allowed = resolve_fp32_xc_proposal_allowed_uks(n, options);
+  bool fp32_xc_latched_off = !fp32_xc_allowed;
+  bool fp32_xc_proposal_active = fp32_xc_allowed && (initial_density == nullptr);
+  bool fp32_warm_probe_pending = fp32_xc_allowed && (initial_density != nullptr);
   bool stabilize_occupations = false;
   solver::OpenShellRootFollowing root_following;
   const auto root_orbitals = [&](const Matrix& fock, const Matrix& density, std::size_t occupied) {
@@ -374,9 +393,12 @@ ScfResult run_uks_impl(
         UksState{std::move(alpha), std::move(beta)}, policy,
         [&](const UksState& state, unsigned) {
           const bool shifted = stabilize_occupations;
-          auto physical =
-              evaluate(plan, long_range_correction, basis, grid, state.alpha, state.beta,
-                       evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
+          const bool use_fp32_now = fp32_xc_proposal_active && !fp32_xc_latched_off;
+          auto physical = [&] {
+            dft::ScopedXcFp32Proposal fp32_xc_scope(use_fp32_now);
+            return evaluate(plan, long_range_correction, basis, grid, state.alpha, state.beta,
+                            evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
+          }();
           ++result.fock_builds;
           diagnostic.coulomb_exchange_work.add(physical.coulomb_exchange_work);
           Matrix ra = compute_residual(physical.fock.alpha, state.alpha);
@@ -399,8 +421,32 @@ ScfResult run_uks_impl(
           Matrix next_b = density_from_orbitals(cb.vectors, n, nb, 1.0);
           const double change_a = density_rms(next_a, state.alpha);
           const double change_b = density_rms(next_b, state.beta);
-          bool canonical_density_converged = true;
-          if (ordinary_primary && (evaluate_xc.program || options.certify_ks_export) &&
+          if (!fp32_xc_latched_off) {
+            const double max_res = std::max(residual_a, residual_b);
+            const double max_chg = std::max(change_a, change_b);
+            if (fp32_warm_probe_pending) {
+              fp32_warm_probe_pending = false;
+              if (!std::isfinite(max_res) || !std::isfinite(max_chg) ||
+                  max_res <= kFp32XcPolishSwitchThreshold ||
+                  max_chg <= kFp32XcPolishSwitchThreshold) {
+                fp32_xc_latched_off = true;
+                fp32_xc_proposal_active = false;
+              } else {
+                fp32_xc_proposal_active = true;
+              }
+            } else if (use_fp32_now && (!std::isfinite(max_res) || !std::isfinite(max_chg) ||
+                                        max_res <= kFp32XcPolishSwitchThreshold ||
+                                        (max_chg <= kFp32XcPolishSwitchThreshold &&
+                                         max_res <= 5.0 * kFp32XcPolishSwitchThreshold))) {
+              fp32_xc_latched_off = true;
+              fp32_xc_proposal_active = false;
+            }
+          }
+          // Fail-closed: an FP32-proposal XC iteration is never eligible to
+          // declare canonical convergence (exact FP64 polish must follow).
+          bool canonical_density_converged = !use_fp32_now;
+          if (!use_fp32_now && ordinary_primary &&
+              (evaluate_xc.program || options.certify_ks_export) &&
               std::max(change_a, change_b) < options.density_tolerance &&
               std::max(residual_a, residual_b) < residual_gate) {
             // Certify the current DIIS state before leaving its stable iteration.
