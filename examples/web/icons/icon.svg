@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#1c3e32"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#3c6e59" stroke-width="10"/>
+  <g fill="none" stroke="#a9d99a" stroke-width="16" opacity="0.65">
+    <ellipse cx="256" cy="256" rx="188" ry="74" transform="rotate(-32 256 256)"/>
+    <ellipse cx="256" cy="256" rx="188" ry="74" transform="rotate(32 256 256)"/>
+  </g>
+  <circle cx="256" cy="256" r="108" fill="#163228" stroke="#e6f9c9" stroke-width="12"/>
+  <path d="M294 214 A54 54 0 1 0 306 268 H260 V244 H328 V264 A76 76 0 1 1 308 196 Z" fill="#e6f9c9"/>
+  <circle cx="408" cy="176" r="16" fill="#d5f0a8"/>
+  <circle cx="104" cy="336" r="16" fill="#d5f0a8"/>
+</svg>

@@ -41,27 +41,40 @@ no backend server or Python runtime.
   and correlation fitting (`DF-CCSD(T)`). Minimal bases (`STO-3G`, `3-21G`)
   remain on exact Direct 4-center integrals by default, and any manual toggle
   of the RI/DF checkbox is respected across subsequent method/basis changes.
-- **Persistent Cache API startup**: packaged sharded WASM deployments verify
-  each gzipped shard by SHA-256 on first visit and persist verified shards in
-  the browser Cache API (`generativeqc-wasm-v1`) keyed by immutable
-  `engine/<version>/part-XX` URLs. Repeat reloads serve shards directly from
-  Cache API, automatically prune superseded versions, and record startup
-  telemetry (`download`, `compile`, `instantiate`, cache hit, threads) in the
-  job log.
-- **Optional local / remote native compute server**: the workbench defaults to
-  100% client-side Browser WASM (zero server cost, zero uploads). For larger
-  molecules or GPU acceleration, open **Solver Options → Compute backend**,
-  switch to **Local / Remote Native Server (HTTP)**, and run the companion
-  server locally:
+- **Persistent calculation history sidebar**: every completed calculation
+  (single-point, optimization, vibrations, electronic properties) is saved
+  automatically to browser IndexedDB (`generativeqc-history-v1`, keeping the
+  latest 100 entries with bulky 3D volumetric grids stripped). Click **History**
+  in the top bar to open the collapsible sidebar (or full-height drawer on
+  mobile), search by title, formula, method, or basis, rename or delete entries,
+  export all history as JSON, or click any record to restore its 3D geometry,
+  settings, energies, charts, IR spectrum, charges/bond orders, and job log.
+- **Installable offline-ready PWA & automatic updates**: ships a standard web
+  app manifest (`manifest.webmanifest`), bundled app icons, and a
+  build-stamped Service Worker (`sw.js`, registered with `updateViaCache: "none"`)
+  that uses network-first revalidation for entry HTML/manifests, coordinates
+  with SHA-256-verified WASM shards (`generativeqc-wasm-v1`), prunes superseded
+  shell/WASM caches automatically on activation, and preserves `COOP`/`COEP`
+  headers so installed desktop PWAs retain multithreaded WASM-MT offline. Idle
+  tabs upgrade cleanly without reload loops, active calculations are never
+  interrupted (showing a non-blocking update banner instead), and the top-bar
+  Engine modal provides one-click **Install**, **Download / Update Offline
+  Pack**, **Check for Updates**, and **Clear Offline Cache** controls.
+- **Top-bar engine switcher & optional native compute server**: the workbench
+  defaults to 100% client-side Browser WASM (zero server cost, zero uploads).
+  Click the top-right engine status pill to open the **Compute Engine & Offline
+  Cache** modal and switch between Browser WASM and a local or remote native
+  CPU/GPU server in two clicks, with a copyable launch command:
 
   ```bash
-  python tools/web_compute_server.py --device auto --port 8787
+  python tools/web_compute_server.py
   ```
 
-  The server binds to `127.0.0.1` by default, enforces explicit CORS
-  `--allow-origin` and optional `--token` Bearer authentication, bounds request
-  payload size, and serves `/health`, `/catalog`, `/run`, `/optimize`, and
-  `/vibrations` with the same result schema as the WASM Worker.
+  The companion server binds to `127.0.0.1` by default (`--port 8787`,
+  `--device auto|cpu|cuda`), enforces explicit CORS `--allow-origin` and
+  optional `--token` Bearer authentication, bounds request payload size, and
+  serves `/health`, `/catalog`, `/run`, `/optimize`, and `/vibrations` with the
+  same result schema as the WASM Worker.
 - **Properties and visualization**:
   - Single-point energies, optional analytic forces, geometry optimization, and
     opt-in finite-difference harmonic vibrational frequencies / thermochemistry

@@ -99,10 +99,26 @@ endforeach()
 # Node and browser both import the upstream .js as a standard ES module.
 file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"type\":\"module\"}\n")
 
-foreach(asset index.html style.css app.mjs builder.mjs charts.mjs citation.mjs i18n.mjs molecule.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
-    smiles.mjs smiles-worker.mjs methods.mjs presets.mjs properties.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs remote-engine.mjs
+set(GENERATIVEQC_WEB_SHELL_ASSETS
+    index.html style.css manifest.webmanifest app.mjs builder.mjs charts.mjs citation.mjs history-store.mjs i18n.mjs molecule.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
+    smiles.mjs smiles-worker.mjs methods.mjs presets.mjs properties.mjs pwa-update.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs remote-engine.mjs
     webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs orbital-sampler.mjs)
+set(_gqc_sw_digest_input "")
+foreach(asset ${GENERATIVEQC_WEB_SHELL_ASSETS})
   configure_file("${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/${asset}" COPYONLY)
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${asset}" _asset_hash)
+  string(APPEND _gqc_sw_digest_input "${asset}:${_asset_hash}\n")
+endforeach()
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/sw.js" _sw_hash)
+string(APPEND _gqc_sw_digest_input "sw.js:${_sw_hash}\n")
+string(SHA256 _gqc_sw_full_hash "${_gqc_sw_digest_input}")
+string(SUBSTRING "${_gqc_sw_full_hash}" 0 12 _gqc_sw_version)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/sw.js" _gqc_sw_content)
+string(REPLACE "__GQC_SW_VERSION__" "${_gqc_sw_version}" _gqc_sw_content "${_gqc_sw_content}")
+file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/sw.js" "${_gqc_sw_content}")
+
+foreach(asset icon.svg icon-192.png icon-512.png)
+  configure_file("icons/${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/icons/${asset}" COPYONLY)
 endforeach()
 
 foreach(asset 6-31g 6-31g-d 6-31g-dp cc-pvdz cc-pvtz aug-cc-pvdz def2-tzvpp
