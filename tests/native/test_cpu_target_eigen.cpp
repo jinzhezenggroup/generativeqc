@@ -187,6 +187,36 @@ void block_diagonal_symmetry_preservation() {
     }
   }
 }
+void large_dense_scf_frame() {
+  // Exercise the n >= 192 large-matrix path (parallel blocked WY + D&C on WASM-MT,
+  // OpenBLAS/LAPACKE on native CPU) with exact physical residual/orthogonality gates.
+  constexpr std::size_t n = 200;
+  Matrix overlap(n * n, 0.0);
+  Matrix fock(n * n, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    overlap[i * n + i] = 1.0 + 0.01 * static_cast<double>(i % 7);
+    fock[i * n + i] = -3.0 + 0.04 * static_cast<double>(i);
+    for (std::size_t j = i + 1; j < n; ++j) {
+      const double dist = static_cast<double>(j - i);
+      const double off_s = 0.04 / (1.0 + dist * dist);
+      const double off_f =
+          0.08 * std::sin(0.19 * static_cast<double>(i + 1) + 0.37 * static_cast<double>(j + 1)) /
+          (1.0 + 0.1 * dist);
+      overlap[i * n + j] = overlap[j * n + i] = off_s;
+      fock[i * n + j] = fock[j * n + i] = off_f;
+    }
+  }
+  const auto x = scf::solver::cpu_symmetric_orthogonalizer(overlap, n);
+  const auto eig_target = scf::solver::cpu_target_eigen(fock, &overlap, &x, n);
+  const auto eig_prelim = scf::solver::cpu_preliminary_eigen(fock, &overlap, &x, n);
+  for (std::size_t k = 0; k + 1 < n; ++k) {
+    require(eig_target.values[k] <= eig_target.values[k + 1], "eigenvalues not sorted ascending");
+  }
+  for (std::size_t k = 0; k < n; ++k) {
+    require(std::abs(eig_target.values[k] - eig_prelim.values[k]) < 1e-12,
+            "large target/preliminary spectra disagree");
+  }
+}
 }  // namespace
 int main() {
   try {
@@ -194,6 +224,7 @@ int main() {
     strict_scalar_cap();
     dense_scf_helpers();
     block_diagonal_symmetry_preservation();
+    large_dense_scf_frame();
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

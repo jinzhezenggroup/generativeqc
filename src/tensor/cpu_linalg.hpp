@@ -53,6 +53,17 @@ void cpu_gemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::siz
               const double* a, const double* b, double* c, double alpha = 1.0, double beta = 0.0,
               const CpuLinalgPlan& plan = {});
 
+/** Single-precision row-major matrix multiplication:
+ * C := alpha * op(A) * op(B) + beta * C.
+ * Dispatches to OpenBLAS cblas_sgemm on native CPU, or a cache-blocked WASM
+ * SIMD128 f32x4 kernel (multi-threaded on WASM-MT when outside a parallel
+ * region and thread ownership is not task_parallel) on Emscripten, with a
+ * portable cache-blocked scalar fallback.
+ */
+void cpu_sgemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::size_t k,
+               const float* a, const float* b, float* c, float alpha = 1.0f, float beta = 0.0f,
+               const CpuLinalgPlan& plan = {});
+
 /** Square rank-2 congruence transform with row-major storage.
  * `coefficient_transpose == 'T'` computes result := C^T * A * C.
  * `coefficient_transpose == 'N'` computes result := C * A * C^T.
