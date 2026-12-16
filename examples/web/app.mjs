@@ -44,14 +44,20 @@ import {
   renderConvergenceSvg,
   renderSpectrumSvg,
 } from "./charts.mjs";
+import {createHistoryStore} from "./history-store.mjs";
+import {decideSwUpdateAction, readReloadGuard, writeReloadGuard} from "./pwa-update.mjs";
+import {WASM_CACHE_NAME, pruneStaleWasmCache} from "./wasm-package.mjs";
 import {translations, t} from "./i18n.mjs";
 
+const SHELL_CACHE_PREFIX = "generativeqc-shell-";
+const DEFAULT_SHELL_CACHE_NAME = "generativeqc-shell-dev";
 const byId = id => document.getElementById(id);
 const xyz = byId("xyz"), method = byId("method"), basis = byId("basis"), charge = byId("charge");
 const multiplicity = byId("multiplicity"), checkbox = byId("with-forces"), status = byId("job-status");
 const vibrationToggle = byId("with-vibrations"), temperature = byId("vibration-temperature");
 const modePicker = byId("vibration-mode"), vibrationPlayer = byId("play-vibration");
-const engine = byId("engine"), run = byId("run"), optimize = byId("optimize"), cancel = byId("cancel");
+const engine = byId("engine"), engineLabel = byId("engine-label");
+const run = byId("run"), optimize = byId("optimize"), cancel = byId("cancel");
 const retryWasm = byId("retry-wasm"), wasmProgress = byId("wasm-progress");
 const activity = byId("calculation-activity"), elapsed = byId("calculation-elapsed");
 const file = byId("file"), viewport = byId("viewport"), slider = byId("isovalue"), grid = byId("grid");
@@ -66,6 +72,23 @@ const geomEditor = byId("geom-editor"), geomLabel = byId("geom-label");
 const geomValue = byId("geom-value"), geomUnit = byId("geom-unit");
 const sketcherDialog = byId("sketcher-dialog"), sketcherHost = byId("sketcher-host");
 const sketcherSmiles = byId("sketcher-smiles");
+const engineDialog = byId("engine-dialog"), engineDialogClose = byId("engine-dialog-close");
+const openEngineFromSolver = byId("open-engine-from-solver");
+const engineCardWasm = byId("engine-card-wasm"), engineCardRemote = byId("engine-card-remote");
+const selectBackendWasm = byId("select-backend-wasm"), selectBackendRemote = byId("select-backend-remote");
+const wasmRuntimeSummary = byId("wasm-runtime-summary");
+const offlineCacheStatus = byId("offline-cache-status"), offlineCacheDetail = byId("offline-cache-detail");
+const downloadOfflinePackButton = byId("download-offline-pack"), installPwaButton = byId("install-pwa");
+const checkUpdatesButton = byId("check-updates");
+const clearOfflineCacheButton = byId("clear-offline-cache"), offlineActionFeedback = byId("offline-action-feedback");
+const updateBanner = byId("update-banner"), applyUpdateButton = byId("apply-update");
+const copyServerCmdButton = byId("copy-server-cmd"), serverLaunchCmd = byId("server-launch-cmd");
+const toggleHistoryButton = byId("toggle-history"), historyCountBadge = byId("history-count-badge");
+const historySidebar = byId("history-sidebar"), historyBackdrop = byId("history-backdrop");
+const historyCloseButton = byId("history-close"), historyNewButton = byId("history-new");
+const historySearchInput = byId("history-search"), historyListEl = byId("history-list");
+const historyEmptyEl = byId("history-empty"), historyExportButton = byId("history-export");
+const historyClearAllButton = byId("history-clear-all");
 const basisFile = byId("basis-file"), basisRepresentation = byId("basis-representation");
 const auxiliaryBasis = byId("auxiliary-basis"), useScfDf = byId("use-scf-df");
 const methodFilter = byId("method-filter"), methodFilterCount = byId("method-filter-count"), retryBasis = byId("retry-basis");
@@ -133,6 +156,9 @@ const parsedPresets = new Map();
 const presetRawTexts = new Map();
 const loadingPresets = new Set();
 const undo = [], redo = [], runHistory = [];
+const historyStore = createHistoryStore();
+let savedHistory = [], activeHistoryId = null, historySidebarOpen = false, historyRenderSeq = 0;
+let deferredInstallPrompt = null, offlineFeedbackSpec = null, swRegistration = null, lastSwUpdateCheckAt = 0;
 let selectedUnit = "eh";
 let lastCommittedSnapshot, xyzUndoTimer;
 let surfaceTimer;
@@ -149,8 +175,35 @@ function writeStorage(key, value) {
   try { globalThis.localStorage?.setItem(key, value); } catch { /* Private browsing or quota. */ }
 }
 
+function setEngineLabel(text) {
+  if (engineLabel) engineLabel.textContent = text;
+  else engine.textContent = text;
+}
+
+function syncEngineDialogCards() {
+  if (!engineCardWasm || !engineCardRemote) return;
+  const isRemote = backendMode === "remote";
+  engineCardWasm.dataset.active = String(!isRemote);
+  engineCardRemote.dataset.active = String(isRemote);
+  if (selectBackendWasm) {
+    selectBackendWasm.textContent = tr(!isRemote ? "engineActiveBadge" : "engineUseWasm");
+    selectBackendWasm.disabled = Boolean(active) || !isRemote;
+  }
+  if (selectBackendRemote) {
+    selectBackendRemote.textContent = tr(isRemote ? "engineActiveBadge" : "engineUseRemote");
+    selectBackendRemote.disabled = Boolean(active) || isRemote;
+  }
+  if (wasmRuntimeSummary) {
+    const hasWebGpu = typeof navigator !== "undefined" && Boolean(navigator.gpu);
+    const webgpu = tr(hasWebGpu ? "webgpuAvailableLabel" : "webgpuFallbackLabel");
+    wasmRuntimeSummary.textContent = wasmThreads > 1
+      ? tr("wasmRuntimeSummary", {threads: wasmThreads, webgpu})
+      : tr("wasmRuntimeSingle", {webgpu});
+  }
+}
+
 function updateEngineBadge() {
-  engine.textContent = tr(lastEngineSpec.key, lastEngineSpec.vars);
+  setEngineLabel(tr(lastEngineSpec.key, lastEngineSpec.vars));
   if (lastEngineSpec.state) engine.dataset.state = lastEngineSpec.state;
   if (backendMode === "remote") {
     engineTag.textContent = tr("remoteEngineTag", {device: remoteDevice.toUpperCase()});
@@ -159,6 +212,7 @@ function updateEngineBadge() {
       ? tr("engineTagThreads", {threads: wasmThreads})
       : tr("engineTagSingle");
   }
+  syncEngineDialogCards();
 }
 
 function setRemoteStatus(spec) {
@@ -221,6 +275,11 @@ function applyLanguage(lang) {
     buttons();
   }
   refreshResultLabels();
+  renderHistorySidebar();
+  if (engineDialog?.open) refreshOfflineCacheStatus();
+  if (offlineFeedbackSpec && offlineActionFeedback) {
+    offlineActionFeedback.textContent = tr(offlineFeedbackSpec.key, offlineFeedbackSpec.vars);
+  }
   if (vibrationFrame) {
     byId("view-help").textContent = tr("viewHelpVibration");
     vibrationPlayer.textContent = tr("stopVibration");
@@ -351,6 +410,7 @@ function buttons() {
     maxScfIter, maxOptSteps, energyTol, densityTol, optForceTol, computeBackend, remoteUrl, remoteToken, remoteConnect,
     byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
     ...document.querySelectorAll("[data-preset]")]) control.disabled = busy;
+  syncEngineDialogCards();
   for (const btn of accuracyPresetButtons) btn.disabled = busy || !ready;
   methodFilter.disabled = busy || !ready;
   method.disabled = busy || !ready || !method.value;
@@ -994,7 +1054,7 @@ function syncOverlayBar() {
   if (!bar) return;
   bar.hidden = !props;
   if (!props) return;
-  const canLocalSample = !result.remoteBackend && ready && !active;
+  const canLocalSample = !result.remoteBackend && ready && !active && resultJobId !== undefined;
   showEspButton.hidden = !props.canSampleEsp;
   showDensityButton.hidden = !props.canSampleDensity;
   showSpinButton.hidden = !props.canSampleSpinDensity;
@@ -1586,7 +1646,7 @@ function initialize(reuseCompiled = false) {
         }
       }
       lastEngineSpec = {state: "loading", key: currentStageKey};
-      engine.textContent = tr(currentStageKey);
+      setEngineLabel(tr(currentStageKey));
       messageRender(() => {
         let detail = "";
         if (downloading) {
@@ -1770,6 +1830,7 @@ function finalizeJobSuccess(job, started, jobId, payload) {
   }
   recordLog(job, started, "Converged", result);
   showResult();
+  persistCompletedCalculation(job, result, logText);
   if (result.remoteBackend) {
     messageKey("remoteConvergedStatus", {
       server: result.wasmSeconds.toFixed(2),
@@ -1839,9 +1900,13 @@ async function connectRemoteServer() {
 
 function switchBackend(nextMode) {
   const mode = nextMode === "remote" ? "remote" : "wasm";
-  if (mode === backendMode) return;
+  if (computeBackend) computeBackend.value = mode;
+  if (mode === backendMode) {
+    syncEngineDialogCards();
+    return;
+  }
   backendMode = mode;
-  remoteServerConfig.hidden = mode !== "remote";
+  syncEngineDialogCards();
   if (mode === "remote") {
     connectRemoteServer();
     return;
@@ -2290,7 +2355,13 @@ for (const btn of fragmentQuickButtons) {
 wireRadioGroupKeyboard(fragmentQuickButtons, selectFragmentChip);
 const modeShortcuts = ["move", "rotate", "add", "fragment", "replace", "delete", "measure"];
 document.addEventListener("keydown", event => {
-  if (event.ctrlKey || event.metaKey || event.altKey || active || importing || vibrationFrame || sketcherDialog.open) return;
+  if (event.key === "Escape" && historySidebarOpen && !sketcherDialog.open && !engineDialog?.open) {
+    event.preventDefault();
+    setHistorySidebarOpen(false);
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey || active || importing || vibrationFrame ||
+      sketcherDialog.open || engineDialog?.open) return;
   if (event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
   const idx = Number(event.key) - 1;
   if (Number.isInteger(idx) && idx >= 0 && idx < modeShortcuts.length) {
@@ -2379,6 +2450,7 @@ energyUnit.addEventListener("change", () => {
   selectedUnit = ENERGY_UNITS[energyUnit.value] ? energyUnit.value : "eh";
   renderMetrics();
   renderHistory();
+  renderHistorySidebar();
 });
 byId("clear-history").addEventListener("click", () => {
   runHistory.length = 0;
@@ -2477,6 +2549,10 @@ renderModeButton.addEventListener("click", () => {
   else draw();
 });
 byId("sample-cube").addEventListener("click", () => {
+  // Confirm before overwriting a user's active molecule with the single-atom H demo.
+  if (model?.numbers?.length && !cube?.example) {
+    if (!window.confirm(tr("sampleCubeConfirm"))) return;
+  }
   rememberGeometry();
   const volume = {...exampleOrbital(), example: true};
   xyz.value = formatXYZ(volume.numbers, volume.coordinates, "Analytic H 2p_z example · Å");
@@ -2604,6 +2680,627 @@ byId("download").addEventListener("click", () => {
   download(data, result.optimized ? "optimized.xyz" : "generativeqc-result.json", result.optimized ? "text/plain" : "application/json");
 });
 
+/* ---- Persistent Calculation History Sidebar (IndexedDB) ---- */
+
+function setHistorySidebarOpen(open) {
+  historySidebarOpen = Boolean(open);
+  if (historySidebar) historySidebar.hidden = !historySidebarOpen;
+  if (historyBackdrop) historyBackdrop.hidden = !historySidebarOpen;
+  if (toggleHistoryButton) toggleHistoryButton.setAttribute("aria-expanded", String(historySidebarOpen));
+  document.body.dataset.historyOpen = String(historySidebarOpen);
+}
+
+function formatRelativeTime(timestamp) {
+  const deltaSec = Math.max(0, Math.floor((Date.now() - Number(timestamp || 0)) / 1000));
+  if (deltaSec < 60) return tr("historyTimeJustNow");
+  const minutes = Math.floor(deltaSec / 60);
+  if (minutes < 60) return tr("historyTimeMinutes", {n: minutes});
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return tr("historyTimeHours", {n: hours});
+  return tr("historyTimeDays", {n: Math.floor(hours / 24)});
+}
+
+function findCatalogGroupId(methodName) {
+  const raw = String(methodName ?? "").trim().toLowerCase();
+  if (!raw) return "";
+  if (catalog.has(raw)) return raw;
+  for (const [groupId, group] of catalog) {
+    if (group.restricted?.name?.toLowerCase() === raw || group.unrestricted?.name?.toLowerCase() === raw) {
+      return groupId;
+    }
+  }
+  return raw.replace(/^[ru](?=[a-z0-9])/, "");
+}
+
+function renderHistorySidebar() {
+  if (!historyListEl) return;
+  if (historyCountBadge) historyCountBadge.textContent = String(savedHistory.length);
+  if (historyExportButton) historyExportButton.disabled = !savedHistory.length;
+  if (historyClearAllButton) historyClearAllButton.disabled = !savedHistory.length;
+  const seq = ++historyRenderSeq;
+  const query = historySearchInput?.value ?? "";
+  historyStore.search(query, savedHistory).then(filtered => {
+    if (seq !== historyRenderSeq) return;
+    historyListEl.replaceChildren();
+    if (historyEmptyEl) {
+      historyEmptyEl.hidden = filtered.length > 0;
+      historyEmptyEl.textContent = tr(savedHistory.length ? "historyNoMatches" : "historyEmpty");
+    }
+    const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
+    for (const record of filtered) {
+      const card = document.createElement("div");
+      card.className = "history-card";
+      card.setAttribute("role", "listitem");
+      card.dataset.recordId = record.id;
+      card.dataset.active = String(record.id === activeHistoryId);
+
+      const mainBtn = document.createElement("button");
+      mainBtn.type = "button";
+      mainBtn.className = "history-card-main";
+      mainBtn.addEventListener("click", () => restoreHistoryRecord(record));
+
+      const titleEl = document.createElement("span");
+      titleEl.className = "history-card-title";
+      titleEl.textContent = record.title;
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "history-card-meta";
+      const basisPart = record.basis ? ` / ${record.basis}` : "";
+      metaEl.textContent = `${formatReferenceName(record.method)}${basisPart} · ${formatRelativeTime(record.createdAt)}`;
+
+      mainBtn.append(titleEl, metaEl);
+      if (Number.isFinite(record.energy)) {
+        const energyEl = document.createElement("span");
+        energyEl.className = "history-card-energy";
+        energyEl.textContent = `${formatEnergy(record.energy, selectedUnit)} ${unitSpec.symbol}`;
+        mainBtn.append(energyEl);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "history-card-actions";
+
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "quiet icon-btn history-action-btn";
+      renameBtn.title = tr("historyRenameTitle");
+      renameBtn.setAttribute("aria-label", tr("historyRenameTitle"));
+      renameBtn.innerHTML = '<svg class="ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L5 13H3v-2z"/></svg>';
+      renameBtn.addEventListener("click", async event => {
+        event.stopPropagation();
+        const nextTitle = window.prompt(tr("historyRenamePrompt"), record.title);
+        if (!nextTitle || !nextTitle.trim()) return;
+        await historyStore.rename(record.id, nextTitle.trim());
+        savedHistory = await historyStore.list();
+        renderHistorySidebar();
+      });
+
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "quiet icon-btn history-action-btn";
+      deleteBtn.title = tr("historyDeleteTitle");
+      deleteBtn.setAttribute("aria-label", tr("historyDeleteTitle"));
+      deleteBtn.innerHTML = '<svg class="ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3,4.5 13,4.5"/><path d="M5.5 4.5V3h5v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/></svg>';
+      deleteBtn.addEventListener("click", async event => {
+        event.stopPropagation();
+        await historyStore.remove(record.id);
+        if (activeHistoryId === record.id) activeHistoryId = null;
+        savedHistory = await historyStore.list();
+        renderHistorySidebar();
+      });
+
+      actions.append(renameBtn, deleteBtn);
+      card.append(mainBtn, actions);
+      historyListEl.append(card);
+    }
+  });
+}
+
+async function persistCompletedCalculation(job, completedResult, jobLogEntry) {
+  try {
+    const gap = homoLumoGapEv(completedResult.orbitals);
+    const task = completedResult.optimized ? "optimize"
+      : completedResult.vibrations ? "vibrations" : "singlepoint";
+    const saved = await historyStore.save({
+      numbers: completedResult.numbers,
+      xyz: formatXYZ(completedResult.numbers, completedResult.coordinates, `${completedResult.method} · Å`),
+      method: completedResult.method,
+      basis: completedResult.basis,
+      auxiliaryBasis: completedResult.auxiliaryBasis,
+      scfDensityFitting: completedResult.scfDensityFitting,
+      presetId: job.accuracyPreset ?? activeAccuracyPreset,
+      charge: completedResult.charge,
+      multiplicity: completedResult.multiplicity,
+      grid: completedResult.grid ?? null,
+      task,
+      energy: completedResult.energy,
+      homoLumoGap: gap ? gap.gapEv : null,
+      elapsedSeconds: completedResult.wasmSeconds,
+      resultSnapshot: completedResult,
+      jobLogEntry: jobLogEntry || "",
+    });
+    activeHistoryId = saved.id;
+    savedHistory = await historyStore.list();
+    renderHistorySidebar();
+  } catch {
+    // IndexedDB quota or private mode failures must never disrupt calculation UX.
+  }
+}
+
+function restoreHistoryRecord(record) {
+  if (active || importing || !record) return;
+  stopVibration();
+  rememberGeometry();
+  clearSelection();
+  selectCube(null);
+  xyz.value = record.xyz || presets.water;
+  charge.value = String(record.charge ?? 0);
+  multiplicity.value = String(record.multiplicity ?? 1);
+  if (record.grid !== null && record.grid !== undefined) grid.value = String(record.grid);
+  const groupId = findCatalogGroupId(record.method);
+  if (groupId) preferredMethod = groupId;
+  if (record.basis) defaultBasis = record.basis;
+  scfDfUserOverride = typeof record.scfDensityFitting === "boolean" ? record.scfDensityFitting : null;
+  auxBasisUserOverride = Boolean(record.auxiliaryBasis);
+  activeAccuracyPreset = ACCURACY_PRESET_ORDER.includes(record.presetId) ? record.presetId : "custom";
+  syncAccuracyPresetPills();
+  renderAccuracyPresetMessages(null);
+  commitGeometrySnapshot();
+
+  const detail = byId("input-detail");
+  try {
+    model = parseXYZ(xyz.value);
+    atomCharges = null;
+    geometryErrorSpec = undefined;
+    detail.textContent = tr("atomCount", {count: model.numbers.length});
+    detail.dataset.error = "false";
+  } catch (error) {
+    model = undefined;
+    atomCharges = null;
+    detail.textContent = formatLocalizedError(error);
+    detail.dataset.error = "true";
+  }
+
+  lastMenuKey = undefined;
+  syncMethod();
+  if (record.auxiliaryBasis && auxiliaryBasis.querySelector(`option[value="${CSS.escape(record.auxiliaryBasis)}"]`)) {
+    auxiliaryBasis.value = record.auxiliaryBasis;
+  }
+
+  resultJobId = undefined;
+  cachedDensityVolume = undefined;
+  pendingDensity = undefined;
+  pendingEsp = undefined;
+  espVertexData = undefined;
+  result = record.resultSnapshot ? structuredClone(record.resultSnapshot) : null;
+  logText = record.jobLogEntry || "";
+  byId("job-log").textContent = logText;
+  byId("log-results").hidden = !logText;
+  activeHistoryId = record.id;
+  showResult();
+  renderHistorySidebar();
+  persistSession();
+  if (window.innerWidth <= 820) setHistorySidebarOpen(false);
+  messageKey("historyRestoredStatus", {title: record.title});
+}
+
+async function initHistory() {
+  try {
+    savedHistory = await historyStore.list();
+    if (!runHistory.length && savedHistory.length) {
+      for (const rec of savedHistory.slice(0, 20)) {
+        if (!Number.isFinite(rec.energy)) continue;
+        runHistory.push({
+          method: rec.method,
+          basis: rec.basis,
+          charge: rec.charge,
+          multiplicity: rec.multiplicity,
+          energy: rec.energy,
+          gapEv: Number.isFinite(rec.homoLumoGap) ? rec.homoLumoGap : null,
+          wasmSeconds: Number.isFinite(rec.elapsedSeconds) ? rec.elapsedSeconds : 0,
+        });
+      }
+      renderHistory();
+    }
+    renderHistorySidebar();
+  } catch {
+    renderHistorySidebar();
+  }
+}
+
+toggleHistoryButton?.addEventListener("click", () => setHistorySidebarOpen(!historySidebarOpen));
+historyCloseButton?.addEventListener("click", () => setHistorySidebarOpen(false));
+historyBackdrop?.addEventListener("click", () => setHistorySidebarOpen(false));
+historySearchInput?.addEventListener("input", () => renderHistorySidebar());
+historyNewButton?.addEventListener("click", () => {
+  if (active || importing) return;
+  stopVibration();
+  rememberGeometry();
+  activeHistoryId = null;
+  result = null;
+  resultJobId = undefined;
+  logText = undefined;
+  byId("job-log").textContent = "";
+  byId("log-results").hidden = true;
+  xyz.value = presets.water;
+  charge.value = "0";
+  multiplicity.value = "1";
+  commitGeometrySnapshot();
+  updateGeometry();
+  persistSession();
+  renderHistorySidebar();
+  if (window.innerWidth <= 820) setHistorySidebarOpen(false);
+  messageKey("historyStartedNew");
+});
+historyExportButton?.addEventListener("click", async () => {
+  const json = await historyStore.exportAllJson();
+  download(json, "generativeqc-history.json", "application/json");
+});
+historyClearAllButton?.addEventListener("click", async () => {
+  if (!savedHistory.length) return;
+  if (!window.confirm(tr("historyClearConfirm"))) return;
+  await historyStore.clear();
+  savedHistory = [];
+  activeHistoryId = null;
+  runHistory.length = 0;
+  renderHistorySidebar();
+  renderHistory();
+});
+
+/* ---- Top-Bar Engine Switcher Modal & Offline PWA Cache ---- */
+
+function setOfflineFeedback(spec) {
+  offlineFeedbackSpec = spec;
+  if (!offlineActionFeedback) return;
+  if (!spec) {
+    offlineActionFeedback.hidden = true;
+    offlineActionFeedback.textContent = "";
+    offlineActionFeedback.dataset.error = "false";
+    return;
+  }
+  offlineActionFeedback.hidden = false;
+  offlineActionFeedback.dataset.error = String(Boolean(spec.error));
+  offlineActionFeedback.textContent = tr(spec.key, spec.vars);
+}
+
+async function estimateCacheBytes(cache, requests) {
+  let bytes = 0;
+  for (const request of requests) {
+    try {
+      const resp = await cache.match(request);
+      if (!resp) continue;
+      const headerLen = Number(resp.headers.get("content-length"));
+      if (Number.isFinite(headerLen) && headerLen > 0) {
+        bytes += headerLen;
+      } else {
+        const blob = await resp.blob();
+        bytes += blob.size;
+      }
+    } catch {
+      // Ignore individual unreadable cache entries.
+    }
+  }
+  return bytes;
+}
+
+async function querySwInfo(sw) {
+  if (!sw || typeof MessageChannel !== "function") return null;
+  return new Promise(resolve => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(null), 1000);
+    channel.port1.onmessage = event => {
+      clearTimeout(timer);
+      resolve(event.data ?? null);
+    };
+    try {
+      sw.postMessage({type: "GET_VERSION"}, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
+async function listShellCacheNames() {
+  if (typeof globalThis.caches?.keys !== "function") return [];
+  const names = await caches.keys();
+  return names.filter(name => name.startsWith(SHELL_CACHE_PREFIX));
+}
+
+async function resolveActiveShellCacheName() {
+  const swInfo = await querySwInfo(navigator.serviceWorker?.controller ?? swRegistration?.active);
+  if (swInfo?.cacheName) return swInfo.cacheName;
+  const existing = await listShellCacheNames();
+  return existing[0] ?? DEFAULT_SHELL_CACHE_NAME;
+}
+
+async function refreshOfflineCacheStatus() {
+  if (!offlineCacheStatus || !offlineCacheDetail) return;
+  if (typeof globalThis.caches?.open !== "function") {
+    offlineCacheStatus.textContent = tr("offlineUnsupportedBadge");
+    offlineCacheStatus.dataset.ready = "false";
+    offlineCacheDetail.textContent = "";
+    if (downloadOfflinePackButton) downloadOfflinePackButton.disabled = true;
+    if (clearOfflineCacheButton) clearOfflineCacheButton.disabled = true;
+    return;
+  }
+  try {
+    const shellNames = await listShellCacheNames();
+    const shellCaches = await Promise.all(shellNames.map(name => caches.open(name)));
+    const wasmCache = await caches.open(WASM_CACHE_NAME);
+    const shellKeyGroups = await Promise.all(shellCaches.map(cache => cache.keys()));
+    const wasmKeys = await wasmCache.keys();
+    const shellKeysCount = shellKeyGroups.reduce((sum, keys) => sum + keys.length, 0);
+    const allUrls = [...shellKeyGroups.flat(), ...wasmKeys].map(req => req.url);
+    const hasWasm = allUrls.some(url =>
+      /\/engine\/[a-f0-9]{64}\/part-\d+$/.test(url) || /generativeqc_web(?:_mt)?\.wasm(?:$|[?#])/.test(url));
+    const hasShell = shellKeysCount >= 4;
+    const isReady = hasWasm && hasShell;
+    const totalCount = shellKeysCount + wasmKeys.length;
+    let totalBytes = await estimateCacheBytes(wasmCache, wasmKeys);
+    for (let i = 0; i < shellCaches.length; ++i) {
+      totalBytes += await estimateCacheBytes(shellCaches[i], shellKeyGroups[i]);
+    }
+    offlineCacheStatus.textContent = tr(isReady ? "offlineReadyBadge" : "offlinePartialBadge");
+    offlineCacheStatus.dataset.ready = String(isReady);
+    offlineCacheDetail.textContent = tr("offlineCacheDetail", {
+      count: totalCount,
+      mb: (totalBytes / 1048576).toFixed(1),
+      wasm: tr(hasWasm ? "offlineYes" : "offlineNo"),
+    });
+    if (clearOfflineCacheButton) clearOfflineCacheButton.disabled = totalCount === 0;
+  } catch {
+    offlineCacheStatus.textContent = tr("offlinePartialBadge");
+    offlineCacheStatus.dataset.ready = "false";
+  }
+}
+
+async function cacheShardedManifest(shellCache, wasmCache) {
+  const manifestResp = await fetch("./engine-manifest.json", {cache: "no-cache"});
+  if (!manifestResp.ok) return {found: false, updated: false};
+  const manifestClone = manifestResp.clone();
+  const manifest = await manifestResp.json();
+  await shellCache.put("./engine-manifest.json", manifestClone);
+  const chosen = (self.crossOriginIsolated && manifest?.threaded) ? manifest.threaded : manifest;
+  if (!chosen?.version || !Array.isArray(chosen.parts)) return {found: false, updated: false};
+  let updated = false;
+  if (chosen.glue) {
+    const glueUrl = new URL(`./${chosen.glue}`, location.href).href;
+    if (!(await wasmCache.match(glueUrl))) {
+      const glueResp = await fetch(glueUrl);
+      if (glueResp.ok) { await wasmCache.put(glueUrl, glueResp); updated = true; }
+    }
+  }
+  for (let i = 0; i < chosen.parts.length; ++i) {
+    const name = `part-${String(i).padStart(2, "0")}`;
+    const partUrl = new URL(`./engine/${chosen.version}/${name}`, location.href).href;
+    if (!(await wasmCache.match(partUrl))) {
+      const partResp = await fetch(partUrl);
+      if (partResp.ok) { await wasmCache.put(partUrl, partResp); updated = true; }
+    }
+  }
+  const pruned = await pruneStaleWasmCache(wasmCache, chosen.version);
+  return {found: true, updated: updated || pruned > 0, version: chosen.version};
+}
+
+async function downloadOfflinePack() {
+  if (typeof globalThis.caches?.open !== "function") return;
+  if (downloadOfflinePackButton) downloadOfflinePackButton.disabled = true;
+  setOfflineFeedback({key: "downloadingOfflinePack"});
+  try {
+    const shellCacheName = await resolveActiveShellCacheName();
+    const [shellCache, wasmCache] = await Promise.all([
+      caches.open(shellCacheName),
+      caches.open(WASM_CACHE_NAME),
+    ]);
+    const shellTargets = [
+      "./", "./index.html", "./style.css", "./manifest.webmanifest",
+      "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
+      "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
+      "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
+      "./i18n.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
+      "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs", "./presets.mjs",
+      "./properties.mjs", "./pwa-update.mjs", "./remote-engine.mjs", "./smiles.mjs",
+      "./smiles-worker.mjs", "./wasm-package.mjs", "./webgl-view.mjs", "./webgpu.mjs",
+      "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./worker.mjs",
+      "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",
+      "./basis-data/cc-pvdz.json", "./basis-data/cc-pvtz.json", "./basis-data/aug-cc-pvdz.json",
+      "./basis-data/def2-tzvpp.json", "./basis-data/cc-pvdz-rifit.json",
+      "./basis-data/def2-svp-rifit.json", "./basis-data/def2-tzvp-rifit.json",
+      "./basis-data/def2-universal-jfit.json", "./basis-data/def2-universal-jkfit.json",
+    ];
+    await Promise.allSettled(shellTargets.map(async asset => {
+      const resp = await fetch(asset, {cache: "no-cache"});
+      if (resp.ok) await shellCache.put(asset, resp);
+    }));
+
+    // Cache sharded release engine parts if engine-manifest.json is present;
+    // otherwise cache direct dev-server WASM + glue binaries.
+    let cachedSharded = false;
+    try {
+      const sharded = await cacheShardedManifest(shellCache, wasmCache);
+      cachedSharded = sharded.found;
+    } catch {
+      // Fall through to direct WASM binaries.
+    }
+    if (!cachedSharded) {
+      const isMt = cachedWasm?.glueUrl
+        ? /generativeqc_web_mt\.mjs(?:$|[?#])/.test(cachedWasm.glueUrl)
+        : wasmThreads > 1;
+      const directAssets = isMt
+        ? ["./generativeqc_web_mt.wasm", "./generativeqc_web_mt.mjs"]
+        : ["./generativeqc_web.wasm", "./generativeqc_web.mjs"];
+      await Promise.allSettled(directAssets.map(async asset => {
+        const resp = await fetch(asset);
+        if (resp.ok) await wasmCache.put(new URL(asset, location.href).href, resp);
+      }));
+    }
+    await refreshOfflineCacheStatus();
+    setOfflineFeedback({key: "offlinePackDone"});
+  } catch (error) {
+    setOfflineFeedback({key: "offlinePackFailed", vars: {message: error.message}, error: true});
+  } finally {
+    if (downloadOfflinePackButton) downloadOfflinePackButton.disabled = false;
+  }
+}
+
+async function checkForPwaUpdates() {
+  if (checkUpdatesButton) checkUpdatesButton.disabled = true;
+  setOfflineFeedback({key: "checkingUpdatesFeedback"});
+  try {
+    let foundUpdate = false;
+    if (swRegistration) {
+      await swRegistration.update();
+      if (swRegistration.installing || swRegistration.waiting) {
+        foundUpdate = true;
+        if (swRegistration.waiting) {
+          if (!active && !importing) {
+            swRegistration.waiting.postMessage({type: "SKIP_WAITING"});
+          } else if (updateBanner) {
+            updateBanner.hidden = false;
+          }
+        }
+      }
+    }
+    // If the user has an offline WASM cache populated, check engine-manifest.json
+    // for a newer WASM hash, download new shards, and prune old hashes cleanly.
+    if (typeof globalThis.caches?.open === "function") {
+      const wasmCache = await caches.open(WASM_CACHE_NAME);
+      const wasmKeys = await wasmCache.keys();
+      if (wasmKeys.length > 0) {
+        const shellCache = await caches.open(await resolveActiveShellCacheName());
+        try {
+          const sharded = await cacheShardedManifest(shellCache, wasmCache);
+          if (sharded.updated) foundUpdate = true;
+        } catch {
+          // Ignore missing manifest in unsharded dev-server layouts.
+        }
+      }
+    }
+    await refreshOfflineCacheStatus();
+    setOfflineFeedback({key: foundUpdate ? "updateFoundFeedback" : "upToDateFeedback"});
+  } catch (error) {
+    setOfflineFeedback({key: "updateCheckFailedFeedback", vars: {message: error.message}, error: true});
+  } finally {
+    if (checkUpdatesButton) checkUpdatesButton.disabled = false;
+  }
+}
+
+async function clearOfflineCache() {
+  if (typeof globalThis.caches?.delete !== "function") return;
+  const shellNames = await listShellCacheNames();
+  await Promise.all([
+    ...shellNames.map(name => caches.delete(name)),
+    caches.delete(WASM_CACHE_NAME),
+  ]);
+  await refreshOfflineCacheStatus();
+  setOfflineFeedback({key: "offlineCacheCleared"});
+}
+
+function openEngineDialog() {
+  if (!engineDialog) return;
+  syncEngineDialogCards();
+  refreshOfflineCacheStatus();
+  if (!engineDialog.open) engineDialog.showModal();
+}
+
+engine?.addEventListener("click", openEngineDialog);
+openEngineFromSolver?.addEventListener("click", openEngineDialog);
+engineDialogClose?.addEventListener("click", () => engineDialog?.close());
+engineDialog?.addEventListener("click", event => {
+  if (event.target === engineDialog) engineDialog.close();
+});
+selectBackendWasm?.addEventListener("click", () => switchBackend("wasm"));
+selectBackendRemote?.addEventListener("click", () => switchBackend("remote"));
+downloadOfflinePackButton?.addEventListener("click", downloadOfflinePack);
+checkUpdatesButton?.addEventListener("click", checkForPwaUpdates);
+clearOfflineCacheButton?.addEventListener("click", clearOfflineCache);
+applyUpdateButton?.addEventListener("click", () => location.reload());
+copyServerCmdButton?.addEventListener("click", async () => {
+  const cmd = serverLaunchCmd?.textContent?.trim() || "python tools/web_compute_server.py";
+  try {
+    await navigator.clipboard.writeText(cmd);
+    setRemoteStatus({key: "copiedCmdFeedback"});
+  } catch {
+    setRemoteStatus({key: "copyFailed", error: true});
+  }
+});
+
+window.addEventListener("beforeinstallprompt", event => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  if (installPwaButton) installPwaButton.hidden = false;
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  if (installPwaButton) installPwaButton.hidden = true;
+});
+installPwaButton?.addEventListener("click", async () => {
+  if (!deferredInstallPrompt) return;
+  try {
+    await deferredInstallPrompt.prompt();
+    setOfflineFeedback({key: "pwaInstalledFeedback"});
+  } finally {
+    deferredInstallPrompt = null;
+    installPwaButton.hidden = true;
+  }
+});
+
+function registerServiceWorker() {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  const secureLocal = location.protocol === "https:" ||
+    location.hostname === "localhost" || location.hostname === "127.0.0.1";
+  if (!secureLocal) return;
+  // Ignore controllerchange fired during the very first Service Worker install;
+  // only auto-reload or show the update banner when replacing an older controller.
+  const hadInitialController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", async () => {
+    const swInfo = await querySwInfo(navigator.serviceWorker.controller);
+    const nextVersion = swInfo?.version ?? "";
+    const action = decideSwUpdateAction({
+      hadInitialController,
+      isBusy: Boolean(active || importing),
+      nextVersion,
+      lastReloadRecord: readReloadGuard(globalThis.sessionStorage),
+      nowMs: Date.now(),
+    });
+    if (action === "reload") {
+      writeReloadGuard(globalThis.sessionStorage, nextVersion, Date.now());
+      location.reload();
+    } else if (action === "banner" && updateBanner) {
+      updateBanner.hidden = false;
+    }
+  });
+  navigator.serviceWorker.register("./sw.js", {updateViaCache: "none"}).then(reg => {
+    swRegistration = reg;
+    lastSwUpdateCheckAt = Date.now();
+    reg.update().catch(() => {});
+    if (reg.waiting && hadInitialController && updateBanner) {
+      updateBanner.hidden = false;
+    }
+    reg.addEventListener("updatefound", () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener("statechange", () => {
+        if (installing.state === "installed" && navigator.serviceWorker.controller) {
+          if (!active && !importing) {
+            installing.postMessage({type: "SKIP_WAITING"});
+          } else if (updateBanner) {
+            updateBanner.hidden = false;
+          }
+        }
+      });
+    });
+  }).catch(() => {
+    // Service Worker registration is an optional progressive enhancement.
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !navigator.onLine || !swRegistration) return;
+    if (Date.now() - lastSwUpdateCheckAt < 60_000) return;
+    lastSwUpdateCheckAt = Date.now();
+    swRegistration.update().catch(() => {});
+  });
+}
+
 const savedLang = readStorage(langKey);
 if (savedLang) applyLanguage(savedLang);
 const savedRemoteUrl = readStorage(remoteUrlKey);
@@ -2642,4 +3339,6 @@ syncAccuracyPresetPills();
 commitGeometrySnapshot();
 syncRenderModeButton();
 updateGeometry(); editorMode(); initialize();
+initHistory();
+registerServiceWorker();
 if (sharedState) messageKey("restoredSharedLink");
