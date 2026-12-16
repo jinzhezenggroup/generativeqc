@@ -4,12 +4,21 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+#include <dlfcn.h>
+#endif
 
 #include "dft/gga_panel_workspace.hpp"
 #include "dft/host_force_resources.hpp"
@@ -586,6 +595,418 @@ class RksGgaGemm {
 #endif
 };
 
+thread_local bool g_xc_fp32_proposal_enabled = false;
+
+/** Self-contained L1-blocked 4x8 row-major FP32 GEMM (`C = beta * C + op(A) * B`).
+ * Uses `<wasm_simd128.h>` `f32x4` vector ops on WASM SIMD128 (2x FLOP/s and 2x
+ * lower bandwidth than FP64) and an auto-vectorized 4x8 microkernel as portable
+ * fallback. Keeps stack usage tiny (~2 KiB) so Emscripten pthread workers never
+ * risk stack overflow.
+ */
+void simd_blocked_sgemm(char transpose_left, std::size_t rows, std::size_t columns,
+                        std::size_t inner, const float* left, const float* right, float* result,
+                        float beta) noexcept {
+  if (rows == 0 || columns == 0) return;
+  const std::size_t total = rows * columns;
+  if (beta == 0.0f) {
+    std::fill_n(result, total, 0.0f);
+  } else if (beta != 1.0f) {
+    for (std::size_t idx = 0; idx < total; ++idx) result[idx] *= beta;
+  }
+  if (inner == 0) return;
+
+  const bool trans_a = (transpose_left == 'T' || transpose_left == 't');
+  constexpr std::size_t kKc = 64;
+  alignas(16) float b_panel[kKc * 8];
+
+  for (std::size_t p0 = 0; p0 < inner; p0 += kKc) {
+    const std::size_t kc = std::min(kKc, inner - p0);
+    std::size_t j = 0;
+    for (; j + 8 <= columns; j += 8) {
+      for (std::size_t p = 0; p < kc; ++p)
+        std::memcpy(b_panel + p * 8, right + (p0 + p) * columns + j, 8 * sizeof(float));
+
+      std::size_t i = 0;
+      for (; i + 4 <= rows; i += 4) {
+#if defined(__wasm_simd128__)
+        v128_t c00 = wasm_v128_load(result + (i + 0) * columns + j);
+        v128_t c01 = wasm_v128_load(result + (i + 0) * columns + j + 4);
+        v128_t c10 = wasm_v128_load(result + (i + 1) * columns + j);
+        v128_t c11 = wasm_v128_load(result + (i + 1) * columns + j + 4);
+        v128_t c20 = wasm_v128_load(result + (i + 2) * columns + j);
+        v128_t c21 = wasm_v128_load(result + (i + 2) * columns + j + 4);
+        v128_t c30 = wasm_v128_load(result + (i + 3) * columns + j);
+        v128_t c31 = wasm_v128_load(result + (i + 3) * columns + j + 4);
+        if (!trans_a) {
+          const float* a0 = left + (i + 0) * inner + p0;
+          const float* a1 = left + (i + 1) * inner + p0;
+          const float* a2 = left + (i + 2) * inner + p0;
+          const float* a3 = left + (i + 3) * inner + p0;
+          for (std::size_t p = 0; p < kc; ++p) {
+            const v128_t b0 = wasm_v128_load(b_panel + p * 8);
+            const v128_t b1 = wasm_v128_load(b_panel + p * 8 + 4);
+            const v128_t va0 = wasm_f32x4_splat(a0[p]);
+            const v128_t va1 = wasm_f32x4_splat(a1[p]);
+            const v128_t va2 = wasm_f32x4_splat(a2[p]);
+            const v128_t va3 = wasm_f32x4_splat(a3[p]);
+            c00 = wasm_f32x4_add(c00, wasm_f32x4_mul(va0, b0));
+            c01 = wasm_f32x4_add(c01, wasm_f32x4_mul(va0, b1));
+            c10 = wasm_f32x4_add(c10, wasm_f32x4_mul(va1, b0));
+            c11 = wasm_f32x4_add(c11, wasm_f32x4_mul(va1, b1));
+            c20 = wasm_f32x4_add(c20, wasm_f32x4_mul(va2, b0));
+            c21 = wasm_f32x4_add(c21, wasm_f32x4_mul(va2, b1));
+            c30 = wasm_f32x4_add(c30, wasm_f32x4_mul(va3, b0));
+            c31 = wasm_f32x4_add(c31, wasm_f32x4_mul(va3, b1));
+          }
+        } else {
+          for (std::size_t p = 0; p < kc; ++p) {
+            const v128_t b0 = wasm_v128_load(b_panel + p * 8);
+            const v128_t b1 = wasm_v128_load(b_panel + p * 8 + 4);
+            const v128_t va = wasm_v128_load(left + (p0 + p) * rows + i);
+            const v128_t va0 = wasm_i32x4_shuffle(va, va, 0, 0, 0, 0);
+            const v128_t va1 = wasm_i32x4_shuffle(va, va, 1, 1, 1, 1);
+            const v128_t va2 = wasm_i32x4_shuffle(va, va, 2, 2, 2, 2);
+            const v128_t va3 = wasm_i32x4_shuffle(va, va, 3, 3, 3, 3);
+            c00 = wasm_f32x4_add(c00, wasm_f32x4_mul(va0, b0));
+            c01 = wasm_f32x4_add(c01, wasm_f32x4_mul(va0, b1));
+            c10 = wasm_f32x4_add(c10, wasm_f32x4_mul(va1, b0));
+            c11 = wasm_f32x4_add(c11, wasm_f32x4_mul(va1, b1));
+            c20 = wasm_f32x4_add(c20, wasm_f32x4_mul(va2, b0));
+            c21 = wasm_f32x4_add(c21, wasm_f32x4_mul(va2, b1));
+            c30 = wasm_f32x4_add(c30, wasm_f32x4_mul(va3, b0));
+            c31 = wasm_f32x4_add(c31, wasm_f32x4_mul(va3, b1));
+          }
+        }
+        wasm_v128_store(result + (i + 0) * columns + j, c00);
+        wasm_v128_store(result + (i + 0) * columns + j + 4, c01);
+        wasm_v128_store(result + (i + 1) * columns + j, c10);
+        wasm_v128_store(result + (i + 1) * columns + j + 4, c11);
+        wasm_v128_store(result + (i + 2) * columns + j, c20);
+        wasm_v128_store(result + (i + 2) * columns + j + 4, c21);
+        wasm_v128_store(result + (i + 3) * columns + j, c30);
+        wasm_v128_store(result + (i + 3) * columns + j + 4, c31);
+#else
+        float acc[4][8];
+        for (std::size_t r = 0; r < 4; ++r)
+          std::memcpy(acc[r], result + (i + r) * columns + j, 8 * sizeof(float));
+        for (std::size_t p = 0; p < kc; ++p) {
+          const float* bp = b_panel + p * 8;
+          const float a0 =
+              trans_a ? left[(p0 + p) * rows + (i + 0)] : left[(i + 0) * inner + p0 + p];
+          const float a1 =
+              trans_a ? left[(p0 + p) * rows + (i + 1)] : left[(i + 1) * inner + p0 + p];
+          const float a2 =
+              trans_a ? left[(p0 + p) * rows + (i + 2)] : left[(i + 2) * inner + p0 + p];
+          const float a3 =
+              trans_a ? left[(p0 + p) * rows + (i + 3)] : left[(i + 3) * inner + p0 + p];
+          for (std::size_t c = 0; c < 8; ++c) {
+            const float bv = bp[c];
+            acc[0][c] += a0 * bv;
+            acc[1][c] += a1 * bv;
+            acc[2][c] += a2 * bv;
+            acc[3][c] += a3 * bv;
+          }
+        }
+        for (std::size_t r = 0; r < 4; ++r)
+          std::memcpy(result + (i + r) * columns + j, acc[r], 8 * sizeof(float));
+#endif
+      }
+      for (; i < rows; ++i) {
+#if defined(__wasm_simd128__)
+        v128_t c0 = wasm_v128_load(result + i * columns + j);
+        v128_t c1 = wasm_v128_load(result + i * columns + j + 4);
+        for (std::size_t p = 0; p < kc; ++p) {
+          const float av = trans_a ? left[(p0 + p) * rows + i] : left[i * inner + p0 + p];
+          const v128_t va = wasm_f32x4_splat(av);
+          c0 = wasm_f32x4_add(c0, wasm_f32x4_mul(va, wasm_v128_load(b_panel + p * 8)));
+          c1 = wasm_f32x4_add(c1, wasm_f32x4_mul(va, wasm_v128_load(b_panel + p * 8 + 4)));
+        }
+        wasm_v128_store(result + i * columns + j, c0);
+        wasm_v128_store(result + i * columns + j + 4, c1);
+#else
+        float acc[8];
+        std::memcpy(acc, result + i * columns + j, 8 * sizeof(float));
+        for (std::size_t p = 0; p < kc; ++p) {
+          const float av = trans_a ? left[(p0 + p) * rows + i] : left[i * inner + p0 + p];
+          const float* bp = b_panel + p * 8;
+          for (std::size_t c = 0; c < 8; ++c) acc[c] += av * bp[c];
+        }
+        std::memcpy(result + i * columns + j, acc, 8 * sizeof(float));
+#endif
+      }
+    }
+    if (j < columns) {
+      const std::size_t rem = columns - j;
+      for (std::size_t p = 0; p < kc; ++p) {
+        std::memcpy(b_panel + p * 8, right + (p0 + p) * columns + j, rem * sizeof(float));
+        for (std::size_t c = rem; c < 8; ++c) b_panel[p * 8 + c] = 0.0f;
+      }
+      for (std::size_t i = 0; i < rows; ++i) {
+        float acc[8]{};
+        std::memcpy(acc, result + i * columns + j, rem * sizeof(float));
+#if defined(__wasm_simd128__)
+        v128_t c0 = wasm_v128_load(acc);
+        v128_t c1 = wasm_v128_load(acc + 4);
+        for (std::size_t p = 0; p < kc; ++p) {
+          const float av = trans_a ? left[(p0 + p) * rows + i] : left[i * inner + p0 + p];
+          const v128_t va = wasm_f32x4_splat(av);
+          c0 = wasm_f32x4_add(c0, wasm_f32x4_mul(va, wasm_v128_load(b_panel + p * 8)));
+          c1 = wasm_f32x4_add(c1, wasm_f32x4_mul(va, wasm_v128_load(b_panel + p * 8 + 4)));
+        }
+        wasm_v128_store(acc, c0);
+        wasm_v128_store(acc + 4, c1);
+#else
+        for (std::size_t p = 0; p < kc; ++p) {
+          const float av = trans_a ? left[(p0 + p) * rows + i] : left[i * inner + p0 + p];
+          const float* bp = b_panel + p * 8;
+          for (std::size_t c = 0; c < rem; ++c) acc[c] += av * bp[c];
+        }
+#endif
+        std::memcpy(result + i * columns + j, acc, rem * sizeof(float));
+      }
+    }
+  }
+}
+
+/** Lightweight FP32 GEMM wrapper local to `xc.cpp`.
+ * On native POSIX hosts with OpenBLAS local thread control, resolves
+ * `cblas_sgemm` (or `scipy_cblas_sgemm`) via `dlsym` so multi-threaded XC
+ * workers invoke single-threaded OpenBLAS SGEMM without modifying `cpu_linalg`.
+ * On WASM SIMD128 (or if OpenBLAS SGEMM is unavailable), uses `simd_blocked_sgemm`.
+ */
+class RksGgaSgemm {
+ public:
+  void prepare() noexcept {
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+    if (tensor::cpu_openblas_built() && tensor::cpu_openblas_local_thread_control_built() &&
+        tensor::resolve_cpu_linalg_provider({}) == tensor::CpuLinalgProvider::openblas) {
+      const auto resolve_sym = [](const char* name) noexcept -> void* {
+        if (void* p = dlsym(RTLD_DEFAULT, name)) return p;
+        // When libgenerativeqc.so is loaded with RTLD_LOCAL (e.g. Python ctypes.CDLL),
+        // symbols from its DT_NEEDED OpenBLAS library are not in RTLD_DEFAULT;
+        // RTLD_NOLOAD searches this DSO's own dependency closure without reloading.
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<const void*>(&xc_fp32_proposal_enabled), &info) &&
+            info.dli_fname) {
+          if (void* handle = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD)) {
+            void* p = dlsym(handle, name);
+            dlclose(handle);
+            if (p) return p;
+          }
+        }
+        return nullptr;
+      };
+      sgemm_ = reinterpret_cast<SgemmFn>(resolve_sym("cblas_sgemm"));
+      if (!sgemm_) sgemm_ = reinterpret_cast<SgemmFn>(resolve_sym("scipy_cblas_sgemm"));
+      set_local_threads_ =
+          reinterpret_cast<SetLocalThreadsFn>(resolve_sym("openblas_set_num_threads_local"));
+      if (!set_local_threads_)
+        set_local_threads_ = reinterpret_cast<SetLocalThreadsFn>(
+            resolve_sym("scipy_openblas_set_num_threads_local"));
+      if (!sgemm_ || !set_local_threads_) {
+        sgemm_ = nullptr;
+        set_local_threads_ = nullptr;
+      }
+    }
+#endif
+  }
+
+  bool uses_blas() const noexcept {
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+    return sgemm_ != nullptr && set_local_threads_ != nullptr;
+#else
+    return false;
+#endif
+  }
+
+  void operator()(char transpose_left, std::size_t rows, std::size_t columns, std::size_t inner,
+                  const float* left, const float* right, float* result, float beta) const {
+    if (rows == 0 || columns == 0) return;
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+    constexpr auto kIntMax = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    if (sgemm_ && set_local_threads_ && rows <= kIntMax && columns <= kIntMax && inner <= kIntMax) {
+      struct LocalThreadsGuard {
+        SetLocalThreadsFn fn;
+        int previous;
+        LocalThreadsGuard(SetLocalThreadsFn f) : fn(f), previous(f(1)) {}
+        ~LocalThreadsGuard() { (void)fn(previous); }
+      } guard(set_local_threads_);
+      constexpr int row_major = 101, no_transpose = 111, transpose = 112;
+      const bool transposed = (transpose_left == 'T' || transpose_left == 't');
+      sgemm_(row_major, transposed ? transpose : no_transpose, no_transpose, static_cast<int>(rows),
+             static_cast<int>(columns), static_cast<int>(inner), 1.0f, left,
+             static_cast<int>(transposed ? rows : inner), right, static_cast<int>(columns), beta,
+             result, static_cast<int>(columns));
+      return;
+    }
+#endif
+    simd_blocked_sgemm(transpose_left, rows, columns, inner, left, right, result, beta);
+  }
+
+ private:
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+  using SgemmFn = void (*)(int, int, int, int, int, int, float, const float*, int, const float*,
+                           int, float, float*, int);
+  using SetLocalThreadsFn = int (*)(int);
+  SgemmFn sgemm_{nullptr};
+  SetLocalThreadsFn set_local_threads_{nullptr};
+#endif
+};
+
+/** Pre-evaluation spatial AABB screener over `AoBasis::packed` records.
+ * Computes exact per-AO squared-distance cutoffs once per XC call so spatially
+ * localized grid tiles skip distant shells entirely via `AoBasis::evaluate`'s
+ * native `ao_ids` selector.
+ */
+double ao_primitive_r2_cutoff(double alpha, double coeff, double max_weight, unsigned order,
+                              double target_exp) {
+  if (coeff == 0.0 || max_weight == 0.0) return -1.0;
+  if (!(alpha > 0.0)) return std::numeric_limits<double>::infinity();
+  double alpha_scale = 1.0;
+  const double factor = 1.0 + 2.0 * alpha;
+  for (unsigned d = 0; d < order; ++d) alpha_scale *= factor;
+  const double pre = std::abs(coeff) * max_weight * alpha_scale;
+  const double log_pre = pre > 1.0 ? std::log(pre) : 0.0;
+  const double base = std::max(4.0, target_exp + log_pre);
+  double u = base / alpha;
+  u = std::max(4.0, base + 3.0 * std::log(1.0 + u)) / alpha;
+  u = std::max(4.0, base + 3.0 * std::log(1.0 + u)) / alpha;
+  return u;
+}
+
+class AoTileScreener {
+ public:
+  bool init(const AoBasis& basis, unsigned order, double target_exp) {
+    const std::size_t expected_packed = 3 * basis.natom + 2 * basis.nprimitive + 16 * basis.nao;
+    if (basis.natom == 0 || basis.nao == 0 || basis.packed.size() != expected_packed) return false;
+    centers_ = basis.packed.data();
+    natom_ = basis.natom;
+    nao_ = basis.nao;
+    const double* primitives = centers_ + 3 * basis.natom;
+    const double* aos = primitives + 2 * basis.nprimitive;
+    ao_atom_.resize(nao_);
+    ao_r2_cut_.resize(nao_);
+    for (std::size_t mu = 0; mu < nao_; ++mu) {
+      const double* rec = aos + 16 * mu;
+      const auto atom = static_cast<std::size_t>(rec[0]);
+      const auto prim_begin = static_cast<std::size_t>(rec[1]);
+      const auto prim_count = static_cast<std::size_t>(rec[2]);
+      const auto term_count = static_cast<unsigned>(rec[3]);
+      if (atom >= natom_ || prim_begin + prim_count > basis.nprimitive || term_count > 3U) {
+        valid_ = false;
+        return false;
+      }
+      double max_weight = 0.0;
+      for (unsigned t = 0; t < term_count; ++t)
+        max_weight = std::max(max_weight, std::abs(rec[7 + 4 * t]));
+      double r2_cut = -1.0;
+      for (std::size_t p = prim_begin; p < prim_begin + prim_count; ++p) {
+        const double cut = ao_primitive_r2_cutoff(primitives[2 * p], primitives[2 * p + 1],
+                                                  max_weight, order, target_exp);
+        if (cut > r2_cut) r2_cut = cut;
+      }
+      ao_atom_[mu] = static_cast<std::uint32_t>(atom);
+      ao_r2_cut_[mu] = r2_cut;
+    }
+    valid_ = true;
+    return true;
+  }
+
+  bool valid() const noexcept { return valid_; }
+
+  void screen_tile(const double* points, std::size_t count, std::vector<double>& atom_min_r2,
+                   std::vector<std::size_t>& active_ids) const {
+    active_ids.clear();
+    if (!valid_ || count == 0) return;
+    double min_x = points[0], max_x = points[0];
+    double min_y = points[1], max_y = points[1];
+    double min_z = points[2], max_z = points[2];
+    for (std::size_t p = 1; p < count; ++p) {
+      const double x = points[3 * p + 0];
+      const double y = points[3 * p + 1];
+      const double z = points[3 * p + 2];
+      if (x < min_x) min_x = x;
+      if (x > max_x) max_x = x;
+      if (y < min_y) min_y = y;
+      if (y > max_y) max_y = y;
+      if (z < min_z) min_z = z;
+      if (z > max_z) max_z = z;
+    }
+    atom_min_r2.resize(natom_);
+    for (std::size_t a = 0; a < natom_; ++a) {
+      const double cx = centers_[3 * a + 0];
+      const double cy = centers_[3 * a + 1];
+      const double cz = centers_[3 * a + 2];
+      const double dx = cx < min_x ? (min_x - cx) : (cx > max_x ? (cx - max_x) : 0.0);
+      const double dy = cy < min_y ? (min_y - cy) : (cy > max_y ? (cy - max_y) : 0.0);
+      const double dz = cz < min_z ? (min_z - cz) : (cz > max_z ? (cz - max_z) : 0.0);
+      atom_min_r2[a] = dx * dx + dy * dy + dz * dz;
+    }
+    for (std::size_t mu = 0; mu < nao_; ++mu) {
+      if (atom_min_r2[ao_atom_[mu]] < ao_r2_cut_[mu]) active_ids.push_back(mu);
+    }
+  }
+
+ private:
+  const double* centers_{nullptr};
+  std::size_t natom_{};
+  std::size_t nao_{};
+  std::vector<std::uint32_t> ao_atom_;
+  std::vector<double> ao_r2_cut_;
+  bool valid_{false};
+};
+
+/** Exact FP64 pair-sum feature evaluation on a compressed active-AO subset.
+ * When a contiguous symmetric `m x m` density submatrix `d_sub` is already
+ * available, reads it directly without indirect indexing; otherwise indexes
+ * `full_density` via `ids`. Skips identically-zero basis functions on sparse
+ * tail points.
+ */
+std::array<double, 5> rks_features_indexed(
+    const double* phi, const std::array<const double*, 3>& derivatives, const std::size_t* ids,
+    const double* d_sub, std::size_t m, const std::vector<double>& full_density, std::size_t full_n,
+    const scf::OccupiedDensityFactor* factor, unsigned ingredient_mask) {
+  if (!ids) return rks_features(phi, derivatives, m, full_density, factor, ingredient_mask);
+  std::array<double, 5> features{};
+  const bool need_first = (ingredient_mask & 14U) != 0;
+  const bool need_tau = (ingredient_mask & 8U) != 0;
+  for (std::size_t a = 0; a < m; ++a) {
+    const double phi_a = phi[a];
+    const double dx_a = need_first ? derivatives[0][a] : 0.0;
+    const double dy_a = need_first ? derivatives[1][a] : 0.0;
+    const double dz_a = need_first ? derivatives[2][a] : 0.0;
+    if (phi_a == 0.0 && dx_a == 0.0 && dy_a == 0.0 && dz_a == 0.0) continue;
+    const double* d_row = d_sub ? (d_sub + a * m) : nullptr;
+    const std::size_t ga = d_sub ? 0 : ids[a];
+    const double* full_row_a = d_sub ? nullptr : (full_density.data() + ga * full_n);
+    const double diag = d_sub ? d_row[a] : full_row_a[ga];
+    features[0] += phi_a * diag * phi_a;
+    if (need_first) {
+      const double two_phi_diag = 2.0 * phi_a * diag;
+      features[1] += dx_a * two_phi_diag;
+      features[2] += dy_a * two_phi_diag;
+      features[3] += dz_a * two_phi_diag;
+    }
+    if (need_tau) features[4] += 0.5 * (dx_a * dx_a + dy_a * dy_a + dz_a * dz_a) * diag;
+    for (std::size_t b = a + 1; b < m; ++b) {
+      const double phi_b = phi[b];
+      const double pair_density =
+          d_sub ? (2.0 * d_row[b]) : (full_row_a[ids[b]] + full_density[ids[b] * full_n + ga]);
+      features[0] += phi_a * pair_density * phi_b;
+      if (need_first) {
+        const double dx_b = derivatives[0][b];
+        const double dy_b = derivatives[1][b];
+        const double dz_b = derivatives[2][b];
+        features[1] += (dx_a * phi_b + phi_a * dx_b) * pair_density;
+        features[2] += (dy_a * phi_b + phi_a * dy_b) * pair_density;
+        features[3] += (dz_a * phi_b + phi_a * dz_b) * pair_density;
+        if (need_tau) features[4] += 0.5 * (dx_a * dx_b + dy_a * dy_b + dz_a * dz_b) * pair_density;
+      }
+    }
+  }
+  return features;
+}
+
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
 constexpr std::size_t kHostXcParallelMinWork = 4096;
 
@@ -606,19 +1027,19 @@ constexpr std::size_t host_xc_parallel_scratch_budget() noexcept {
  *   grad_k(r) = 2 * sum_mu (d_k phi_mu)(r) (Phi D)_{r, mu}
  *   tau(r)    = 0.5 * sum_{k=0}^2 sum_mu (d_k phi_mu)(r) (d_k Phi D)_{r, mu}
  *
- * Points where floating-point cancellation could compromise sign/vacuum decisions
- * (rho or tau below max(1e-100, roundoff)) clear `projected_ok[p]` so the caller
- * falls back to exact scalar pair sums (`rks_features`) for those points only.
+ * `projected_ok[p]` codes:
+ *   0 = roundoff-guarded fallback required (caller runs scalar FP64 `rks_features`)
+ *   1 = valid nonzero projected features
+ *   2 = exact zero AO point (`phi == 0` and `dphi == 0`), avoiding O(N^2) fallback
  */
 void project_semilocal_tile_features(const RksGgaGemm& gemm, const double* phi_tile,
                                      const std::array<const double*, 3>& jet_tiles,
-                                     std::size_t count, std::size_t n,
-                                     const std::vector<double>& density, double density_norm,
-                                     bool need_first, bool need_tau, double* panel,
-                                     double* features_out, std::uint8_t* projected_ok,
-                                     double* dphi_norm2) {
+                                     std::size_t count, std::size_t n, const double* density_ptr,
+                                     double density_norm, bool need_first, bool need_tau,
+                                     double* panel, double* features_out,
+                                     std::uint8_t* projected_ok, double* dphi_norm2) {
   constexpr double eps = std::numeric_limits<double>::epsilon();
-  gemm('N', count, n, n, phi_tile, density.data(), panel, 0.0);
+  gemm('N', count, n, n, phi_tile, density_ptr, panel, 0.0);
   bool any_ok = false;
   for (std::size_t p = 0; p < count; ++p) {
     const double* phi = phi_tile + p * n;
@@ -628,6 +1049,26 @@ void project_semilocal_tile_features(const RksGgaGemm& gemm, const double* phi_t
     for (std::size_t mu = 0; mu < n; ++mu) {
       rho += phi[mu] * proj[mu];
       phi_norm_sq += phi[mu] * phi[mu];
+    }
+    if (phi_norm_sq == 0.0) {
+      bool zero_dphi = true;
+      if (need_first) {
+        const double* dx = jet_tiles[0] + p * n;
+        const double* dy = jet_tiles[1] + p * n;
+        const double* dz = jet_tiles[2] + p * n;
+        for (std::size_t mu = 0; mu < n; ++mu) {
+          if (dx[mu] != 0.0 || dy[mu] != 0.0 || dz[mu] != 0.0) {
+            zero_dphi = false;
+            break;
+          }
+        }
+      }
+      if (zero_dphi) {
+        projected_ok[p] = 2;
+        double* feat = features_out + 5 * p;
+        feat[0] = feat[1] = feat[2] = feat[3] = feat[4] = 0.0;
+        continue;
+      }
     }
     const double roundoff = 64.0 * eps * static_cast<double>(n) * density_norm * phi_norm_sq;
     if (!std::isfinite(roundoff) || !std::isfinite(rho) || rho <= std::max(1.0e-100, roundoff)) {
@@ -664,9 +1105,9 @@ void project_semilocal_tile_features(const RksGgaGemm& gemm, const double* phi_t
   std::fill_n(dphi_norm2, count, 0.0);
   for (unsigned axis = 0; axis < 3; ++axis) {
     const double* dk_tile = jet_tiles[axis];
-    gemm('N', count, n, n, dk_tile, density.data(), panel, 0.0);
+    gemm('N', count, n, n, dk_tile, density_ptr, panel, 0.0);
     for (std::size_t p = 0; p < count; ++p) {
-      if (!projected_ok[p]) continue;
+      if (projected_ok[p] != 1) continue;
       const double* dk = dk_tile + p * n;
       const double* pk = panel + p * n;
       double dot_k = 0.0;
@@ -680,12 +1121,121 @@ void project_semilocal_tile_features(const RksGgaGemm& gemm, const double* phi_t
     }
   }
   for (std::size_t p = 0; p < count; ++p) {
-    if (!projected_ok[p]) continue;
+    if (projected_ok[p] != 1) continue;
     const double tau = features_out[5 * p + 4];
     // tau carries a 1/2 factor relative to sum_k dphi_k^T D dphi_k.
     const double tau_roundoff = 32.0 * eps * static_cast<double>(n) * density_norm * dphi_norm2[p];
     if (!std::isfinite(tau_roundoff) || !std::isfinite(tau) ||
         tau <= std::max(1.0e-100, tau_roundoff))
+      projected_ok[p] = 0;
+  }
+}
+
+/** FP32-proposal variant of `project_semilocal_tile_features`.
+ * Runs the `count x n` x `n x n` matrix products in FP32 (`sgemm`), accumulates
+ * dot products and density features in FP64, and enforces strict FP32 roundoff
+ * and Weizsacker (`tau >= tau_W`) guards so any cancellation-prone point falls
+ * back individually to exact FP64 `rks_features_indexed`.
+ */
+void project_semilocal_tile_features_fp32(const RksGgaSgemm& sgemm, const float* phi_f32,
+                                          const std::array<const float*, 3>& jet_f32,
+                                          const std::uint8_t* point_exact_zero, std::size_t count,
+                                          std::size_t n, const float* density_f32,
+                                          double density_norm, bool need_first, bool need_tau,
+                                          float* panel_f32, double* features_out,
+                                          std::uint8_t* projected_ok, double* dphi_norm2) {
+  constexpr double flt_eps = static_cast<double>(std::numeric_limits<float>::epsilon());
+  sgemm('N', count, n, n, phi_f32, density_f32, panel_f32, 0.0f);
+  bool any_ok = false;
+  for (std::size_t p = 0; p < count; ++p) {
+    if (point_exact_zero[p]) {
+      projected_ok[p] = 2;
+      double* feat = features_out + 5 * p;
+      feat[0] = feat[1] = feat[2] = feat[3] = feat[4] = 0.0;
+      continue;
+    }
+    const float* phi = phi_f32 + p * n;
+    const float* proj = panel_f32 + p * n;
+    double rho = 0.0;
+    double phi_norm_sq = 0.0;
+    for (std::size_t mu = 0; mu < n; ++mu) {
+      const double ph = static_cast<double>(phi[mu]);
+      rho += ph * static_cast<double>(proj[mu]);
+      phi_norm_sq += ph * ph;
+    }
+    // For early-SCF FP32 proposals, extreme vacuum tails with ||phi||^2 <= 1e-30
+    // have rho <= ||D|| * 1e-30 (far below every XC functional's density cutoff);
+    // treat them as zero directly instead of running O(m^2) scalar pair sums.
+    if (phi_norm_sq <= 1.0e-30) {
+      projected_ok[p] = 2;
+      double* feat = features_out + 5 * p;
+      feat[0] = feat[1] = feat[2] = feat[3] = feat[4] = 0.0;
+      continue;
+    }
+    const double roundoff =
+        4.0 * flt_eps * std::sqrt(static_cast<double>(n)) * density_norm * phi_norm_sq;
+    if (!std::isfinite(roundoff) || !std::isfinite(rho) || rho <= std::max(1.0e-24, roundoff)) {
+      projected_ok[p] = 0;
+      continue;
+    }
+    projected_ok[p] = 1;
+    any_ok = true;
+    double* feat = features_out + 5 * p;
+    feat[0] = rho;
+    if (need_first) {
+      const float* dx = jet_f32[0] + p * n;
+      const float* dy = jet_f32[1] + p * n;
+      const float* dz = jet_f32[2] + p * n;
+      double gx = 0.0;
+      double gy = 0.0;
+      double gz = 0.0;
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        const double pr = static_cast<double>(proj[mu]);
+        gx += static_cast<double>(dx[mu]) * pr;
+        gy += static_cast<double>(dy[mu]) * pr;
+        gz += static_cast<double>(dz[mu]) * pr;
+      }
+      feat[1] = 2.0 * gx;
+      feat[2] = 2.0 * gy;
+      feat[3] = 2.0 * gz;
+    } else {
+      feat[1] = feat[2] = feat[3] = 0.0;
+    }
+    feat[4] = 0.0;
+  }
+  if (!need_tau || !any_ok) return;
+
+  std::fill_n(dphi_norm2, count, 0.0);
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    const float* dk_tile = jet_f32[axis];
+    sgemm('N', count, n, n, dk_tile, density_f32, panel_f32, 0.0f);
+    for (std::size_t p = 0; p < count; ++p) {
+      if (projected_ok[p] != 1) continue;
+      const float* dk = dk_tile + p * n;
+      const float* pk = panel_f32 + p * n;
+      double dot_k = 0.0;
+      double norm2_k = 0.0;
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        const double dv = static_cast<double>(dk[mu]);
+        dot_k += dv * static_cast<double>(pk[mu]);
+        norm2_k += dv * dv;
+      }
+      features_out[5 * p + 4] += 0.5 * dot_k;
+      dphi_norm2[p] += norm2_k;
+    }
+  }
+  for (std::size_t p = 0; p < count; ++p) {
+    if (projected_ok[p] != 1) continue;
+    const double* feat = features_out + 5 * p;
+    const double tau = feat[4];
+    const double tau_roundoff =
+        4.0 * flt_eps * std::sqrt(static_cast<double>(n)) * density_norm * dphi_norm2[p];
+    const double g2 = feat[1] * feat[1] + feat[2] * feat[2] + feat[3] * feat[3];
+    const double tau_w = g2 / (8.0 * feat[0]);
+    // Fall back to exact FP64 if tau is near cancellation or dips below the
+    // physical Weizsacker lower bound (preventing false meta-GGA domain errors).
+    if (!std::isfinite(tau_roundoff) || !std::isfinite(tau) || !std::isfinite(tau_w) ||
+        tau <= std::max(1.0e-24, tau_roundoff) || tau < tau_w)
       projected_ok[p] = 0;
   }
 }
@@ -704,7 +1254,8 @@ void assemble_semilocal_tile_potential(const RksGgaGemm& gemm, const double* phi
                                        std::size_t count, std::size_t n, bool need_first,
                                        bool need_tau, const double* w_rho, const double* w_grad,
                                        const double* w_kin, bool any_rho_grad, bool any_kin,
-                                       double* panel, double* potential) {
+                                       double* panel, double* potential, double beta_init = 1.0) {
+  bool first_write = (beta_init == 0.0);
   if (any_rho_grad) {
     for (std::size_t p = 0; p < count; ++p) {
       const double* phi = phi_tile + p * n;
@@ -723,7 +1274,8 @@ void assemble_semilocal_tile_potential(const RksGgaGemm& gemm, const double* phi
         for (std::size_t mu = 0; mu < n; ++mu) row[mu] = half_rho * phi[mu];
       }
     }
-    gemm('T', n, n, count, phi_tile, panel, potential, 1.0);
+    gemm('T', n, n, count, phi_tile, panel, potential, first_write ? 0.0 : 1.0);
+    first_write = false;
   }
   if (need_tau && any_kin) {
     for (unsigned axis = 0; axis < 3; ++axis) {
@@ -738,10 +1290,358 @@ void assemble_semilocal_tile_potential(const RksGgaGemm& gemm, const double* phi
           for (std::size_t mu = 0; mu < n; ++mu) row[mu] = half_kin * dk[mu];
         }
       }
-      gemm('T', n, n, count, dk_tile, panel, potential, 1.0);
+      gemm('T', n, n, count, dk_tile, panel, potential, first_write ? 0.0 : 1.0);
+      first_write = false;
     }
   }
+  if (first_write) std::fill_n(potential, n * n, 0.0);
 }
+
+/** FP32-proposal variant of `assemble_semilocal_tile_potential`.
+ * Returns `false` (leaving `acc_potential` untouched) if any weight exceeds
+ * safe FP32 range (`1e15`), signaling the caller to run exact FP64 assembly.
+ */
+bool assemble_semilocal_tile_potential_fp32(
+    const RksGgaSgemm& sgemm, const float* phi_f32, const std::array<const float*, 3>& jet_f32,
+    std::size_t count, std::size_t m, bool need_first, bool need_tau, const double* w_rho,
+    const double* w_grad, const double* w_kin, bool any_rho_grad, bool any_kin, float* panel_f32,
+    float* v_f32, const std::size_t* active_ids, std::size_t full_n, double* acc_potential) {
+  if (!any_rho_grad && !(need_tau && any_kin)) return true;
+  constexpr double kMaxSafeWeight = 1.0e15;
+  for (std::size_t p = 0; p < count; ++p) {
+    if (!std::isfinite(w_rho[p]) || std::abs(w_rho[p]) > kMaxSafeWeight) return false;
+    if (need_first) {
+      for (unsigned k = 0; k < 3; ++k)
+        if (!std::isfinite(w_grad[3 * p + k]) || std::abs(w_grad[3 * p + k]) > kMaxSafeWeight)
+          return false;
+    }
+    if (need_tau && (!std::isfinite(w_kin[p]) || std::abs(w_kin[p]) > kMaxSafeWeight)) return false;
+  }
+  bool first_write = true;
+  if (any_rho_grad) {
+    for (std::size_t p = 0; p < count; ++p) {
+      const float* phi = phi_f32 + p * m;
+      float* row = panel_f32 + p * m;
+      const float half_rho = static_cast<float>(0.5 * w_rho[p]);
+      if (need_first) {
+        const float gx = static_cast<float>(w_grad[3 * p + 0]);
+        const float gy = static_cast<float>(w_grad[3 * p + 1]);
+        const float gz = static_cast<float>(w_grad[3 * p + 2]);
+        const float* dx = jet_f32[0] + p * m;
+        const float* dy = jet_f32[1] + p * m;
+        const float* dz = jet_f32[2] + p * m;
+        for (std::size_t mu = 0; mu < m; ++mu)
+          row[mu] = half_rho * phi[mu] + gx * dx[mu] + gy * dy[mu] + gz * dz[mu];
+      } else {
+        for (std::size_t mu = 0; mu < m; ++mu) row[mu] = half_rho * phi[mu];
+      }
+    }
+    sgemm('T', m, m, count, phi_f32, panel_f32, v_f32, first_write ? 0.0f : 1.0f);
+    first_write = false;
+  }
+  if (need_tau && any_kin) {
+    for (unsigned axis = 0; axis < 3; ++axis) {
+      const float* dk_tile = jet_f32[axis];
+      for (std::size_t p = 0; p < count; ++p) {
+        const float half_kin = static_cast<float>(0.5 * w_kin[p]);
+        const float* dk = dk_tile + p * m;
+        float* row = panel_f32 + p * m;
+        if (half_kin == 0.0f) {
+          std::fill_n(row, m, 0.0f);
+        } else {
+          for (std::size_t mu = 0; mu < m; ++mu) row[mu] = half_kin * dk[mu];
+        }
+      }
+      sgemm('T', m, m, count, dk_tile, panel_f32, v_f32, first_write ? 0.0f : 1.0f);
+      first_write = false;
+    }
+  }
+  if (first_write) return true;
+  if (active_ids) {
+    for (std::size_t a = 0; a < m; ++a) {
+      double* dst_row = acc_potential + active_ids[a] * full_n;
+      const float* src_row = v_f32 + a * m;
+      for (std::size_t b = 0; b < m; ++b) dst_row[active_ids[b]] += static_cast<double>(src_row[b]);
+    }
+  } else {
+    const std::size_t nn = m * m;
+    for (std::size_t idx = 0; idx < nn; ++idx)
+      acc_potential[idx] += static_cast<double>(v_f32[idx]);
+  }
+  return true;
+}
+
+/** Scatter an `m x m` compressed-AO potential submatrix back into `full_n x full_n`. */
+void scatter_active_potential(const double* v_sub, const std::size_t* active_ids, std::size_t m,
+                              std::size_t full_n, double* acc_potential) noexcept {
+  for (std::size_t a = 0; a < m; ++a) {
+    double* dst_row = acc_potential + active_ids[a] * full_n;
+    const double* src_row = v_sub + a * m;
+    for (std::size_t b = 0; b < m; ++b) dst_row[active_ids[b]] += src_row[b];
+  }
+}
+
+/** Gather an `m x m` symmetric density submatrix in FP64 or FP32. */
+template <typename Real>
+void gather_active_density(const std::vector<double>& full_density, std::size_t full_n,
+                           const std::size_t* active_ids, std::size_t m, std::vector<Real>& d_sub) {
+  d_sub.resize(m * m);
+  for (std::size_t a = 0; a < m; ++a) {
+    const double* src_row = full_density.data() + active_ids[a] * full_n;
+    Real* dst_row = d_sub.data() + a * m;
+    for (std::size_t b = 0; b < m; ++b) dst_row[b] = static_cast<Real>(src_row[active_ids[b]]);
+  }
+}
+
+/** Convert an FP64 `(n_jets x count x m)` AO tile to FP32 and mark exact-zero
+ * points. Returns `false` if any entry is nonfinite or exceeds `1e18` (safe
+ * FP32 squaring limit), signaling an exact FP64 fallback for the tile.
+ */
+bool pack_tile_ao_f32(const double* phi_tile, const std::array<const double*, 3>& jet_tiles,
+                      std::size_t count, std::size_t m, bool need_first, std::vector<float>& ao_f32,
+                      std::vector<std::uint8_t>& point_exact_zero) {
+  constexpr double kMaxSafeAo = 1.0e18;
+  const std::size_t n_jets = need_first ? 4U : 1U;
+  ao_f32.resize(n_jets * count * m);
+  point_exact_zero.assign(count, 1U);
+  for (std::size_t p = 0; p < count; ++p) {
+    const double* src = phi_tile + p * m;
+    float* dst = ao_f32.data() + p * m;
+    double row_sum_abs = 0.0;
+    for (std::size_t mu = 0; mu < m; ++mu) {
+      const double v = src[mu];
+      row_sum_abs += std::abs(v);
+      dst[mu] = static_cast<float>(v);
+    }
+    if (!(row_sum_abs <= kMaxSafeAo * static_cast<double>(m))) return false;
+    if (row_sum_abs != 0.0) point_exact_zero[p] = 0U;
+  }
+  if (need_first) {
+    for (unsigned k = 0; k < 3; ++k) {
+      float* jet_dst_base = ao_f32.data() + (k + 1) * count * m;
+      for (std::size_t p = 0; p < count; ++p) {
+        const double* src = jet_tiles[k] + p * m;
+        float* dst = jet_dst_base + p * m;
+        double row_sum_abs = 0.0;
+        for (std::size_t mu = 0; mu < m; ++mu) {
+          const double v = src[mu];
+          row_sum_abs += std::abs(v);
+          dst[mu] = static_cast<float>(v);
+        }
+        if (!(row_sum_abs <= kMaxSafeAo * static_cast<double>(m))) return false;
+        if (row_sum_abs != 0.0) point_exact_zero[p] = 0U;
+      }
+    }
+  }
+  return true;
+}
+
+/** Select active AO columns for a tile and pack compact `(count x m)` jets
+ * when compression is beneficial (`n_eval < full_n || m < 3/4 * full_n`).
+ * Returns `m` (0 means exact-zero tile). If uncompressed, `out_active_ids` is
+ * set to `nullptr` and `out_phi`/`out_jets` alias the input tile directly.
+ */
+std::size_t prepare_active_ao_tile(
+    const double* eval_phi, const std::array<const double*, 3>& eval_jets, std::size_t count,
+    std::size_t n_eval, std::size_t full_n, const std::size_t* eval_ids, bool need_first,
+    bool need_tau, bool fp32_tol, std::vector<double>& col_max,
+    std::vector<std::size_t>& local_keep, std::vector<std::size_t>& active_ids,
+    std::vector<double>& ao_compact, const double*& out_phi, std::array<const double*, 3>& out_jets,
+    const std::size_t*& out_active_ids) {
+  col_max.assign(n_eval, 0.0);
+  double global_max = 0.0;
+  for (std::size_t p = 0; p < count; ++p) {
+    const double* phi = eval_phi + p * n_eval;
+    for (std::size_t c = 0; c < n_eval; ++c) {
+      const double a = std::abs(phi[c]);
+      if (a > col_max[c]) col_max[c] = a;
+    }
+    if (need_first) {
+      for (unsigned k = 0; k < 3; ++k) {
+        const double* dk = eval_jets[k] + p * n_eval;
+        for (std::size_t c = 0; c < n_eval; ++c) {
+          const double a = std::abs(dk[c]);
+          if (a > col_max[c]) col_max[c] = a;
+        }
+      }
+    }
+  }
+  for (std::size_t c = 0; c < n_eval; ++c)
+    if (col_max[c] > global_max) global_max = col_max[c];
+
+  if (global_max == 0.0) {
+    active_ids.clear();
+    out_phi = nullptr;
+    out_jets = {};
+    out_active_ids = nullptr;
+    return 0;
+  }
+
+  const double base_tol = fp32_tol ? 1.0e-7 : 1.0e-14;
+  const double col_tol = std::min(base_tol, base_tol * global_max);
+  local_keep.clear();
+  active_ids.clear();
+  for (std::size_t c = 0; c < n_eval; ++c) {
+    if (col_max[c] > col_tol) {
+      local_keep.push_back(c);
+      active_ids.push_back(eval_ids ? eval_ids[c] : c);
+    }
+  }
+  const std::size_t m = active_ids.size();
+  if (m == 0) {
+    out_phi = nullptr;
+    out_jets = {};
+    out_active_ids = nullptr;
+    return 0;
+  }
+
+  // If pre-screening already evaluated the tile, only repack when the dropped
+  // columns save enough GEMM FLOPs to beat the repack copy (8 GEMMs/tile for
+  // meta-GGA vs 2 GEMMs/tile for GGA/LDA).
+  const std::size_t eval_keep_threshold = need_tau ? (7 * n_eval) / 8 : (3 * n_eval) / 4;
+  if (eval_ids && m >= eval_keep_threshold) {
+    out_phi = eval_phi;
+    out_jets = eval_jets;
+    out_active_ids = eval_ids;
+    return n_eval;
+  }
+
+  // If no pre-screening happened and >= 75% of AOs remain active, skip packing
+  // and run directly on the full contiguous `count x full_n` tile.
+  if (!eval_ids && m >= (3 * full_n) / 4) {
+    out_phi = eval_phi;
+    out_jets = eval_jets;
+    out_active_ids = nullptr;
+    return full_n;
+  }
+
+  // Pack surviving columns into contiguous `(n_jets x count x m)`.
+  const std::size_t n_jets = need_first ? 4U : 1U;
+  ao_compact.resize(n_jets * count * m);
+  for (std::size_t p = 0; p < count; ++p) {
+    const double* src = eval_phi + p * n_eval;
+    double* dst = ao_compact.data() + p * m;
+    for (std::size_t j = 0; j < m; ++j) dst[j] = src[local_keep[j]];
+  }
+  out_phi = ao_compact.data();
+  if (need_first) {
+    for (unsigned k = 0; k < 3; ++k) {
+      double* dst_base = ao_compact.data() + (k + 1) * count * m;
+      for (std::size_t p = 0; p < count; ++p) {
+        const double* src = eval_jets[k] + p * n_eval;
+        double* dst = dst_base + p * m;
+        for (std::size_t j = 0; j < m; ++j) dst[j] = src[local_keep[j]];
+      }
+      out_jets[k] = dst_base;
+    }
+  } else {
+    out_jets = {};
+  }
+  out_active_ids = active_ids.data();
+  return m;
+}
+
+bool convert_density_to_f32(const std::vector<double>& density, std::vector<float>& out) {
+  constexpr double kMaxSafeDensity = 1.0e18;
+  out.resize(density.size());
+  for (std::size_t i = 0; i < density.size(); ++i) {
+    const double v = density[i];
+    if (!std::isfinite(v) || std::abs(v) > kMaxSafeDensity) return false;
+    out[i] = static_cast<float>(v);
+  }
+  return true;
+}
+
+struct RksTileScratch {
+  std::vector<double> ao;
+  std::vector<double> panel;
+  std::vector<double> features;
+  std::vector<std::uint8_t> projected;
+  std::vector<double> dphi_norm2;
+  std::vector<double> w_rho;
+  std::vector<double> w_grad;
+  std::vector<double> w_kin;
+  // Active-AO screening / compression scratch (only used when !cpu_resource_observation.active).
+  std::vector<double> atom_min_r2;
+  std::vector<std::size_t> pre_active;
+  std::vector<double> col_max;
+  std::vector<std::size_t> local_keep;
+  std::vector<std::size_t> active_ids;
+  std::vector<double> ao_compact;
+  std::vector<double> d_sub;
+  std::vector<double> v_sub;
+  // FP32 proposal scratch (only used when use_fp32 == true).
+  std::vector<float> ao_f32;
+  std::vector<float> panel_f32;
+  std::vector<float> d_sub_f32;
+  std::vector<float> v_f32;
+  std::vector<std::uint8_t> point_exact_zero;
+
+  void prepare(std::size_t max_points, std::size_t panel_elems, bool use_panel, bool has_projection,
+               bool need_first, bool need_tau, bool use_fp32) {
+    if (!use_panel) return;
+    if (use_fp32) {
+      panel_f32.resize(panel_elems);
+    } else {
+      panel.resize(panel_elems);
+    }
+    w_rho.resize(max_points);
+    if (need_first) w_grad.resize(3 * max_points);
+    if (need_tau) w_kin.resize(max_points);
+    if (has_projection) {
+      features.resize(5 * max_points);
+      projected.resize(max_points);
+      if (need_tau) dphi_norm2.resize(max_points);
+    }
+  }
+};
+
+struct UksTileScratch {
+  std::vector<double> ao;
+  std::vector<double> panel;
+  std::array<std::vector<double>, 2> features;
+  std::array<std::vector<std::uint8_t>, 2> projected;
+  std::vector<double> dphi_norm2;
+  std::array<std::vector<double>, 2> w_rho;
+  std::array<std::vector<double>, 2> w_grad;
+  std::array<std::vector<double>, 2> w_kin;
+  // Active-AO screening / compression scratch.
+  std::vector<double> atom_min_r2;
+  std::vector<std::size_t> pre_active;
+  std::vector<double> col_max;
+  std::vector<std::size_t> local_keep;
+  std::vector<std::size_t> active_ids;
+  std::vector<double> ao_compact;
+  std::array<std::vector<double>, 2> d_sub;
+  std::vector<double> v_sub;
+  // FP32 proposal scratch.
+  std::vector<float> ao_f32;
+  std::vector<float> panel_f32;
+  std::array<std::vector<float>, 2> d_sub_f32;
+  std::vector<float> v_f32;
+  std::vector<std::uint8_t> point_exact_zero;
+
+  void prepare(std::size_t max_points, std::size_t panel_elems, bool use_panel,
+               const std::array<std::optional<double>, 2>& projection_norm, bool need_first,
+               bool need_tau, bool use_fp32) {
+    if (!use_panel) return;
+    if (use_fp32) {
+      panel_f32.resize(panel_elems);
+    } else {
+      panel.resize(panel_elems);
+    }
+    if (need_tau && (projection_norm[0] || projection_norm[1])) dphi_norm2.resize(max_points);
+    for (unsigned spin = 0; spin < 2; ++spin) {
+      w_rho[spin].resize(max_points);
+      if (need_first) w_grad[spin].resize(3 * max_points);
+      if (need_tau) w_kin[spin].resize(max_points);
+      if (projection_norm[spin]) {
+        features[spin].resize(5 * max_points);
+        projected[spin].resize(max_points);
+      }
+    }
+  }
+};
 
 template <class Evaluator>
 XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& grid,
@@ -784,57 +1684,180 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   const bool use_panel = allow_panel && panel_bytes && gemm.prepare();
   if (use_panel && !factor) projection_norm = gga_projection_norm(density, n);
 
+  const bool fp32_requested = xc_fp32_proposal_enabled();
+  bool use_fp32 = fp32_requested && use_panel && projection_norm.has_value() && !factor &&
+                  n >= 32 && !runtime::cpu_resource_observation.active && !retained_features;
+  RksGgaSgemm sgemm;
+  std::vector<float> full_density_f32;
+  if (use_fp32) {
+    sgemm.prepare();
+    if (!convert_density_to_f32(density, full_density_f32)) use_fp32 = false;
+  }
+
+  const bool use_active_ao = use_panel && projection_norm.has_value() && !factor && n >= 24 &&
+                             !runtime::cpu_resource_observation.active;
+  AoTileScreener screener;
+  if (use_active_ao) {
+    // Rigorous AABB pre-eval cutoff: exp(-56) ~ 4.8e-25 (FP64), exp(-34) ~ 1.7e-15 (FP32).
+    screener.init(basis, need_first ? 1U : 0U, use_fp32 ? 34.0 : 56.0);
+  }
+
   runtime::df_progress::Scope trace("cpu_rks_semilocal_xc");
   std::size_t field_points = 0;
+  std::size_t active_ao_point_sum = 0;
 
-  const auto run_tile = [&](std::size_t begin, std::size_t count, std::vector<double>& tile_ao,
-                            std::vector<double>& tile_panel, std::vector<double>& tile_features,
-                            std::vector<std::uint8_t>& tile_projected,
-                            std::vector<double>& tile_dphi_norm2, std::vector<double>& tile_w_rho,
-                            std::vector<double>& tile_w_grad, std::vector<double>& tile_w_kin,
+  const auto run_tile = [&](std::size_t begin, std::size_t count, RksTileScratch& s,
                             double& acc_energy, double& acc_electrons, std::size_t& acc_field_pts,
-                            std::vector<double>& acc_potential, bool sample_record) {
-    const double* phi_tile = nullptr;
+                            std::size_t& acc_active_ao_pts, std::vector<double>& acc_potential,
+                            bool sample_record) {
+    const double* eval_phi = nullptr;
+    std::array<const double*, 3> eval_jets{};
+    std::size_t n_eval = n;
+    const std::size_t* eval_ids = nullptr;
+    bool zero_tile = false;
+
+    bool skip_col_scan = false;
     if (cache) {
-      phi_tile = cache->jets.data() + begin * n;
+      eval_phi = cache->jets.data() + begin * n;
+      if (need_first)
+        for (unsigned k = 0; k < 3; ++k)
+          eval_jets[k] = cache->jets.data() + ((k + 1) * cache->points + begin) * n;
+      if (use_active_ao && screener.valid()) {
+        screener.screen_tile(grid.points().data() + 3 * begin, count, s.atom_min_r2, s.pre_active);
+        if (s.pre_active.empty()) {
+          zero_tile = true;
+          n_eval = 0;
+        } else if (s.pre_active.size() >= (3 * n) / 4 && n < 192) {
+          skip_col_scan = true;
+        }
+      }
+    } else if (use_active_ao && screener.valid()) {
+      screener.screen_tile(grid.points().data() + 3 * begin, count, s.atom_min_r2, s.pre_active);
+      if (s.pre_active.empty()) {
+        zero_tile = true;
+        n_eval = 0;
+      } else if (s.pre_active.size() < (7 * n) / 8) {
+        n_eval = s.pre_active.size();
+        eval_ids = s.pre_active.data();
+        s.ao.resize(host_xc_ao_tile_elements(n_eval, count, need_first ? 1U : 0U));
+        if (sample_record) sample_xc_capacity(result, s.ao, count);
+        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n_eval,
+                       s.ao.data(), s.ao.size(), eval_ids);
+        eval_phi = s.ao.data();
+        if (need_first)
+          for (unsigned k = 0; k < 3; ++k) eval_jets[k] = s.ao.data() + ((k + 1) * count) * n_eval;
+      } else {
+        s.ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+        if (sample_record) sample_xc_capacity(result, s.ao, count);
+        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
+                       s.ao.data(), s.ao.size());
+        eval_phi = s.ao.data();
+        if (need_first)
+          for (unsigned k = 0; k < 3; ++k) eval_jets[k] = s.ao.data() + ((k + 1) * count) * n;
+      }
     } else {
-      tile_ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
-      if (sample_record) sample_xc_capacity(result, tile_ao, count);
-      basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
-                     tile_ao.data(), tile_ao.size());
-      phi_tile = tile_ao.data();
+      s.ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+      if (sample_record) sample_xc_capacity(result, s.ao, count);
+      basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n, s.ao.data(),
+                     s.ao.size());
+      eval_phi = s.ao.data();
+      if (need_first)
+        for (unsigned k = 0; k < 3; ++k) eval_jets[k] = s.ao.data() + ((k + 1) * count) * n;
     }
-    if (sample_record && !tile_panel.empty())
-      record.owned_numeric_bytes =
-          std::max(record.owned_numeric_bytes,
-                   runtime::vector_capacities(tile_ao, tile_panel, acc_potential));
 
-    std::array<const double*, 3> jet_tiles{};
-    if (need_first)
-      for (unsigned k = 0; k < 3; ++k)
-        jet_tiles[k] = cache ? cache->jets.data() + ((k + 1) * cache->points + begin) * n
-                             : tile_ao.data() + ((k + 1) * count) * n;
+    if (sample_record && !s.panel.empty())
+      record.owned_numeric_bytes = std::max(
+          record.owned_numeric_bytes, runtime::vector_capacities(s.ao, s.panel, acc_potential));
 
-    if (projection_norm && !tile_panel.empty()) {
-      project_semilocal_tile_features(
-          gemm, phi_tile, jet_tiles, count, n, density, *projection_norm, need_first, need_tau,
-          tile_panel.data(), tile_features.data(), tile_projected.data(), tile_dphi_norm2.data());
+    // Active-AO column compression (value-based on top of AABB pre-screening).
+    // When AABB pre-screening already determined >= 7/8 of AOs are spatially
+    // within cutoff on a compact basis (n < 192), skip the O(count * n) col_max
+    // scan to avoid wasted memory bandwidth on small/dense molecules.
+    const double* phi_tile = eval_phi;
+    std::array<const double*, 3> jet_tiles = eval_jets;
+    std::size_t m = n_eval;
+    const std::size_t* active_ids = eval_ids;
+    if (zero_tile) {
+      m = 0;
+      active_ids = nullptr;
+    } else if (use_active_ao && !skip_col_scan &&
+               (eval_ids != nullptr || cache != nullptr || n >= 192)) {
+      m = prepare_active_ao_tile(eval_phi, eval_jets, count, n_eval, n, eval_ids, need_first,
+                                 need_tau, use_fp32, s.col_max, s.local_keep, s.active_ids,
+                                 s.ao_compact, phi_tile, jet_tiles, active_ids);
+      if (m == 0) zero_tile = true;
+    }
+    acc_active_ao_pts += count * m;
+
+    // Fast path for exact-zero tiles (all AOs screened to 0): skip all GEMMs and assembly.
+    if (zero_tile) {
+      if (sample_record) record.max_tile_points = std::max(record.max_tile_points, count);
+      const double zero_grad[3]{0.0, 0.0, 0.0};
+      const double zero_rho2[2]{0.0, 0.0};
+      const double zero_grad2[2][3]{};
+      const double zero_tau2[2]{0.0, 0.0};
+      for (std::size_t point = 0; point < count; ++point) {
+        if (retained_features)
+          std::fill_n(retained_features->values.begin() + 4 * (begin + point), 4, 0.0);
+        const double energy = restricted ? restricted(0.0, zero_grad, 0.0).energy
+                                         : evaluate(zero_rho2, zero_grad2, zero_tau2).energy;
+        acc_energy += grid.weights()[begin + point] * energy;
+      }
+      acc_field_pts += count;
+      return;
+    }
+
+    bool tile_fp32 = false;
+    std::array<const float*, 3> jet_f32{};
+    if (use_fp32) {
+      if (pack_tile_ao_f32(phi_tile, jet_tiles, count, m, need_first, s.ao_f32,
+                           s.point_exact_zero)) {
+        tile_fp32 = true;
+        if (need_first)
+          for (unsigned k = 0; k < 3; ++k) jet_f32[k] = s.ao_f32.data() + (k + 1) * count * m;
+      }
+    }
+
+    if (projection_norm && use_panel) {
+      if (tile_fp32) {
+        const float* d_ptr = full_density_f32.data();
+        if (active_ids) {
+          gather_active_density(density, n, active_ids, m, s.d_sub_f32);
+          d_ptr = s.d_sub_f32.data();
+        }
+        project_semilocal_tile_features_fp32(
+            sgemm, s.ao_f32.data(), jet_f32, s.point_exact_zero.data(), count, m, d_ptr,
+            *projection_norm, need_first, need_tau, s.panel_f32.data(), s.features.data(),
+            s.projected.data(), s.dphi_norm2.data());
+      } else {
+        if (s.panel.size() < count * m) s.panel.resize(count * m);
+        const double* d_ptr = density.data();
+        if (active_ids) {
+          gather_active_density(density, n, active_ids, m, s.d_sub);
+          d_ptr = s.d_sub.data();
+        }
+        project_semilocal_tile_features(gemm, phi_tile, jet_tiles, count, m, d_ptr,
+                                        *projection_norm, need_first, need_tau, s.panel.data(),
+                                        s.features.data(), s.projected.data(), s.dphi_norm2.data());
+      }
     }
 
     bool any_rho_grad = false;
     bool any_kin = false;
     for (std::size_t point = 0; point < count; ++point) {
-      const double* phi = phi_tile + point * n;
+      const double* phi = phi_tile + point * m;
       std::array<const double*, 3> jets{};
       if (need_first)
-        for (unsigned k = 0; k < 3; ++k) jets[k] = jet_tiles[k] + point * n;
+        for (unsigned k = 0; k < 3; ++k) jets[k] = jet_tiles[k] + point * m;
 
       std::array<double, 5> total{};
-      if (projection_norm && !tile_panel.empty() && tile_projected[point]) {
-        std::copy_n(tile_features.data() + 5 * point, 5, total.begin());
+      if (projection_norm && use_panel && s.projected[point] != 0) {
+        std::copy_n(s.features.data() + 5 * point, 5, total.begin());
         ++acc_field_pts;
       } else {
-        total = rks_features(phi, jets, n, density, factor, ingredient_mask);
+        const double* d_sub_ptr = (!tile_fp32 && active_ids) ? s.d_sub.data() : nullptr;
+        total = rks_features_indexed(phi, jets, active_ids, d_sub_ptr, m, density, n, factor,
+                                     ingredient_mask);
       }
       if (retained_features) {
         std::copy_n(total.begin(), 4, retained_features->values.begin() + 4 * (begin + point));
@@ -872,20 +1895,20 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
       const double weight = grid.weights()[begin + point];
       acc_energy += weight * energy;
       acc_electrons += weight * total[0];
-      if (!tile_panel.empty()) {
+      if (use_panel) {
         const double wr = weight * rho_coefficient;
-        tile_w_rho[point] = wr;
+        s.w_rho[point] = wr;
         if (wr != 0.0) any_rho_grad = true;
         if (need_first) {
           for (unsigned k = 0; k < 3; ++k) {
             const double wg = weight * gradient_coefficient[k];
-            tile_w_grad[3 * point + k] = wg;
+            s.w_grad[3 * point + k] = wg;
             if (wg != 0.0) any_rho_grad = true;
           }
         }
         if (need_tau) {
           const double wk = weight * kinetic_coefficient;
-          tile_w_kin[point] = wk;
+          s.w_kin[point] = wk;
           if (wk != 0.0) any_kin = true;
         }
         continue;
@@ -901,11 +1924,31 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
           acc_potential[mu * n + nu] += weight * value;
         }
     }
-    if (!tile_panel.empty()) {
-      assemble_semilocal_tile_potential(gemm, phi_tile, jet_tiles, count, n, need_first, need_tau,
-                                        tile_w_rho.data(), tile_w_grad.data(), tile_w_kin.data(),
-                                        any_rho_grad, any_kin, tile_panel.data(),
-                                        acc_potential.data());
+    if (use_panel && (any_rho_grad || (need_tau && any_kin))) {
+      bool assembled = false;
+      if (tile_fp32) {
+        s.v_f32.resize(m * m);
+        assembled = assemble_semilocal_tile_potential_fp32(
+            sgemm, s.ao_f32.data(), jet_f32, count, m, need_first, need_tau, s.w_rho.data(),
+            s.w_grad.data(), s.w_kin.data(), any_rho_grad, any_kin, s.panel_f32.data(),
+            s.v_f32.data(), active_ids, n, acc_potential.data());
+      }
+      if (!assembled) {
+        if (s.panel.size() < count * m) s.panel.resize(count * m);
+        if (active_ids) {
+          s.v_sub.resize(m * m);
+          assemble_semilocal_tile_potential(gemm, phi_tile, jet_tiles, count, m, need_first,
+                                            need_tau, s.w_rho.data(), s.w_grad.data(),
+                                            s.w_kin.data(), any_rho_grad, any_kin, s.panel.data(),
+                                            s.v_sub.data(), 0.0);
+          scatter_active_potential(s.v_sub.data(), active_ids, m, n, acc_potential.data());
+        } else {
+          assemble_semilocal_tile_potential(gemm, phi_tile, jet_tiles, count, n, need_first,
+                                            need_tau, s.w_rho.data(), s.w_grad.data(),
+                                            s.w_kin.data(), any_rho_grad, any_kin, s.panel.data(),
+                                            acc_potential.data(), 1.0);
+        }
+      }
     }
   };
 
@@ -913,8 +1956,8 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   const std::size_t tile_count = (result.points + tile_points - 1) / tile_points;
   const std::size_t tile_ao_bytes =
       cache ? 0 : host_xc_ao_tile_elements(n, max_points, need_first ? 1U : 0U) * sizeof(double);
-  const std::size_t per_thread_bytes =
-      tile_ao_bytes + (use_panel ? panel_bytes : 0) + n * n * sizeof(double);
+  const std::size_t active_panel_bytes = use_panel ? (use_fp32 ? panel_bytes / 2 : panel_bytes) : 0;
+  const std::size_t per_thread_bytes = tile_ao_bytes + active_panel_bytes + n * n * sizeof(double);
   const unsigned mem_cap = per_thread_bytes > 0
                                ? static_cast<unsigned>(std::max<std::size_t>(
                                      1, host_xc_parallel_scratch_budget() / per_thread_bytes))
@@ -928,90 +1971,63 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
       double energy{};
       double electrons{};
       std::size_t field_points{};
+      std::size_t active_ao_point_sum{};
       std::vector<double> potential;
     };
     std::vector<LocalAccum> locals(nthreads);
     for (auto& local : locals) local.potential.assign(n * n, 0.0);
     runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned total_workers) {
-      std::vector<double> local_ao;
-      std::vector<double> local_panel;
-      std::vector<double> local_features;
-      std::vector<std::uint8_t> local_projected;
-      std::vector<double> local_dphi_norm2;
-      std::vector<double> local_w_rho;
-      std::vector<double> local_w_grad;
-      std::vector<double> local_w_kin;
-      if (use_panel) {
-        local_panel.resize(panel_bytes / sizeof(double));
-        local_w_rho.resize(max_points);
-        if (need_first) local_w_grad.resize(3 * max_points);
-        if (need_tau) local_w_kin.resize(max_points);
-        if (projection_norm) {
-          local_features.resize(5 * max_points);
-          local_projected.resize(max_points);
-          if (need_tau) local_dphi_norm2.resize(max_points);
-        }
-      }
+      RksTileScratch scratch;
+      scratch.prepare(max_points, panel_bytes / sizeof(double), use_panel,
+                      projection_norm.has_value(), need_first, need_tau, use_fp32);
       auto& acc = locals[tid];
       for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
         const std::size_t begin = tile_idx * tile_points;
         const std::size_t count = std::min(tile_points, result.points - begin);
-        run_tile(begin, count, local_ao, local_panel, local_features, local_projected,
-                 local_dphi_norm2, local_w_rho, local_w_grad, local_w_kin, acc.energy,
-                 acc.electrons, acc.field_points, acc.potential, false);
+        run_tile(begin, count, scratch, acc.energy, acc.electrons, acc.field_points,
+                 acc.active_ao_point_sum, acc.potential, false);
       }
     });
     for (unsigned tid = 0; tid < nthreads; ++tid) {
       result.energy += locals[tid].energy;
       result.electrons += locals[tid].electrons;
       field_points += locals[tid].field_points;
+      active_ao_point_sum += locals[tid].active_ao_point_sum;
       for (std::size_t idx = 0; idx < n * n; ++idx)
         result.potential[idx] += locals[tid].potential[idx];
     }
     record.max_tile_points = std::max(record.max_tile_points, max_points);
     record.owned_numeric_bytes = std::max(
         record.owned_numeric_bytes,
-        runtime::add_capacity(tile_ao_bytes,
-                              runtime::add_capacity(use_panel ? panel_bytes : 0,
-                                                    runtime::vector_bytes(result.potential))));
+        runtime::add_capacity(
+            tile_ao_bytes,
+            runtime::add_capacity(active_panel_bytes, runtime::vector_bytes(result.potential))));
     if (use_panel) finish_gga_potential(result.potential, n);
     trace.number("grid_points", result.points);
     trace.number("potential_panel_points", use_panel ? result.points : 0);
     trace.number("field_panel_points", field_points);
+    trace.number("fp32_panel", use_fp32 ? 1U : 0U);
+    if (use_fp32) trace.number("fp32_blas", sgemm.uses_blas() ? 1U : 0U);
+    if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
     if (!std::isfinite(result.energy))
       throw std::runtime_error(std::string("nonfinite ") + method + " RKS semilocal energy");
     return result;
   }
 #endif
-  std::vector<double> ao;
-  std::vector<double> panel;
-  std::vector<double> tile_features;
-  std::vector<std::uint8_t> tile_projected;
-  std::vector<double> tile_dphi_norm2;
-  std::vector<double> tile_w_rho;
-  std::vector<double> tile_w_grad;
-  std::vector<double> tile_w_kin;
-  if (use_panel) {
-    panel.resize(panel_bytes / sizeof(double));
-    tile_w_rho.resize(max_points);
-    if (need_first) tile_w_grad.resize(3 * max_points);
-    if (need_tau) tile_w_kin.resize(max_points);
-    if (projection_norm) {
-      tile_features.resize(5 * max_points);
-      tile_projected.resize(max_points);
-      if (need_tau) tile_dphi_norm2.resize(max_points);
-    }
-  }
+  RksTileScratch scratch;
+  scratch.prepare(max_points, panel_bytes / sizeof(double), use_panel, projection_norm.has_value(),
+                  need_first, need_tau, use_fp32);
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
-    run_tile(begin, count, ao, panel, tile_features, tile_projected, tile_dphi_norm2, tile_w_rho,
-             tile_w_grad, tile_w_kin, result.energy, result.electrons, field_points,
-             result.potential, true);
+    run_tile(begin, count, scratch, result.energy, result.electrons, field_points,
+             active_ao_point_sum, result.potential, true);
   }
   if (use_panel) finish_gga_potential(result.potential, n);
   trace.number("grid_points", result.points);
   trace.number("potential_panel_points", use_panel ? result.points : 0);
   trace.number("field_panel_points", field_points);
+  trace.number("fp32_panel", use_fp32 ? 1U : 0U);
+  if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
   if (!std::isfinite(result.energy))
     throw std::runtime_error(std::string("nonfinite ") + method + " RKS semilocal energy");
   return result;
@@ -1054,108 +2070,236 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
     for (unsigned spin = 0; spin < 2; ++spin)
       projection_norm[spin] = gga_projection_norm(*densities[spin], n);
 
-  const auto run_uks_tile =
-      [&](std::size_t begin, std::size_t count, std::vector<double>& tile_ao,
-          std::vector<double>& tile_panel, std::array<std::vector<double>, 2>& tile_features,
-          std::array<std::vector<std::uint8_t>, 2>& tile_projected,
-          std::vector<double>& tile_dphi_norm2, std::array<std::vector<double>, 2>& tile_w_rho,
-          std::array<std::vector<double>, 2>& tile_w_grad,
-          std::array<std::vector<double>, 2>& tile_w_kin, double& acc_energy,
-          std::array<double, 2>& acc_electrons, std::array<std::vector<double>, 2>& acc_potential,
-          bool sample_capacity) {
-        tile_ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
-        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
-                       tile_ao.data(), tile_ao.size());
-        const double* phi_tile = tile_ao.data();
-        std::array<const double*, 3> jet_tiles{};
+  const bool both_projected = projection_norm[0].has_value() && projection_norm[1].has_value();
+  const bool fp32_requested = xc_fp32_proposal_enabled();
+  bool use_fp32 = fp32_requested && use_panel && both_projected && n >= 32 &&
+                  !runtime::cpu_resource_observation.active;
+  RksGgaSgemm sgemm;
+  std::array<std::vector<float>, 2> full_density_f32;
+  if (use_fp32) {
+    sgemm.prepare();
+    if (!convert_density_to_f32(alpha_density, full_density_f32[0]) ||
+        !convert_density_to_f32(beta_density, full_density_f32[1]))
+      use_fp32 = false;
+  }
+
+  const bool use_active_ao =
+      use_panel && both_projected && n >= 24 && !runtime::cpu_resource_observation.active;
+  AoTileScreener screener;
+  if (use_active_ao) {
+    screener.init(basis, need_first ? 1U : 0U, use_fp32 ? 34.0 : 56.0);
+  }
+
+  runtime::df_progress::Scope trace("cpu_uks_semilocal_xc");
+  std::size_t active_ao_point_sum = 0;
+
+  const auto run_uks_tile = [&](std::size_t begin, std::size_t count, UksTileScratch& s,
+                                double& acc_energy, std::array<double, 2>& acc_electrons,
+                                std::size_t& acc_active_ao_pts,
+                                std::array<std::vector<double>, 2>& acc_potential,
+                                bool sample_capacity) {
+    const double* eval_phi = nullptr;
+    std::array<const double*, 3> eval_jets{};
+    std::size_t n_eval = n;
+    const std::size_t* eval_ids = nullptr;
+    bool zero_tile = false;
+
+    if (use_active_ao && screener.valid()) {
+      screener.screen_tile(grid.points().data() + 3 * begin, count, s.atom_min_r2, s.pre_active);
+      if (s.pre_active.empty()) {
+        zero_tile = true;
+        n_eval = 0;
+      } else if (s.pre_active.size() < (7 * n) / 8) {
+        n_eval = s.pre_active.size();
+        eval_ids = s.pre_active.data();
+        s.ao.resize(host_xc_ao_tile_elements(n_eval, count, need_first ? 1U : 0U));
+        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n_eval,
+                       s.ao.data(), s.ao.size(), eval_ids);
+        eval_phi = s.ao.data();
         if (need_first)
-          for (unsigned k = 0; k < 3; ++k) jet_tiles[k] = tile_ao.data() + ((k + 1) * count) * n;
+          for (unsigned k = 0; k < 3; ++k) eval_jets[k] = s.ao.data() + ((k + 1) * count) * n_eval;
+      } else {
+        s.ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+        basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n,
+                       s.ao.data(), s.ao.size());
+        eval_phi = s.ao.data();
+        if (need_first)
+          for (unsigned k = 0; k < 3; ++k) eval_jets[k] = s.ao.data() + ((k + 1) * count) * n;
+      }
+    } else {
+      s.ao.resize(host_xc_ao_tile_elements(n, count, need_first ? 1U : 0U));
+      basis.evaluate(grid.points().data() + 3 * begin, count, need_first ? 1 : 0, 0, n, s.ao.data(),
+                     s.ao.size());
+      eval_phi = s.ao.data();
+      if (need_first)
+        for (unsigned k = 0; k < 3; ++k) eval_jets[k] = s.ao.data() + ((k + 1) * count) * n;
+    }
 
-        if (!tile_panel.empty()) {
-          for (unsigned spin = 0; spin < 2; ++spin) {
-            if (projection_norm[spin]) {
-              project_semilocal_tile_features(gemm, phi_tile, jet_tiles, count, n, *densities[spin],
-                                              *projection_norm[spin], need_first, need_tau,
-                                              tile_panel.data(), tile_features[spin].data(),
-                                              tile_projected[spin].data(), tile_dphi_norm2.data());
+    const double* phi_tile = eval_phi;
+    std::array<const double*, 3> jet_tiles = eval_jets;
+    std::size_t m = n_eval;
+    const std::size_t* active_ids = eval_ids;
+    if (zero_tile) {
+      m = 0;
+      active_ids = nullptr;
+    } else if (use_active_ao && (eval_ids != nullptr || n >= 192)) {
+      m = prepare_active_ao_tile(eval_phi, eval_jets, count, n_eval, n, eval_ids, need_first,
+                                 need_tau, use_fp32, s.col_max, s.local_keep, s.active_ids,
+                                 s.ao_compact, phi_tile, jet_tiles, active_ids);
+      if (m == 0) zero_tile = true;
+    }
+    acc_active_ao_pts += count * m;
+
+    if (zero_tile) {
+      const double zero_rho[2]{0.0, 0.0};
+      const double zero_grad[2][3]{};
+      const double zero_tau[2]{0.0, 0.0};
+      for (std::size_t point = 0; point < count; ++point)
+        acc_energy +=
+            grid.weights()[begin + point] * evaluate(zero_rho, zero_grad, zero_tau).energy;
+      if (sample_capacity)
+        runtime::sample_cpu_capacity(
+            runtime::vector_capacities(s.ao, s.panel, acc_potential[0], acc_potential[1]));
+      return;
+    }
+
+    bool tile_fp32 = false;
+    std::array<const float*, 3> jet_f32{};
+    if (use_fp32) {
+      if (pack_tile_ao_f32(phi_tile, jet_tiles, count, m, need_first, s.ao_f32,
+                           s.point_exact_zero)) {
+        tile_fp32 = true;
+        if (need_first)
+          for (unsigned k = 0; k < 3; ++k) jet_f32[k] = s.ao_f32.data() + (k + 1) * count * m;
+      }
+    }
+
+    if (use_panel) {
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        if (!projection_norm[spin]) continue;
+        if (tile_fp32) {
+          const float* d_ptr = full_density_f32[spin].data();
+          if (active_ids) {
+            gather_active_density(*densities[spin], n, active_ids, m, s.d_sub_f32[spin]);
+            d_ptr = s.d_sub_f32[spin].data();
+          }
+          project_semilocal_tile_features_fp32(
+              sgemm, s.ao_f32.data(), jet_f32, s.point_exact_zero.data(), count, m, d_ptr,
+              *projection_norm[spin], need_first, need_tau, s.panel_f32.data(),
+              s.features[spin].data(), s.projected[spin].data(), s.dphi_norm2.data());
+        } else {
+          if (s.panel.size() < count * m) s.panel.resize(count * m);
+          const double* d_ptr = densities[spin]->data();
+          if (active_ids) {
+            gather_active_density(*densities[spin], n, active_ids, m, s.d_sub[spin]);
+            d_ptr = s.d_sub[spin].data();
+          }
+          project_semilocal_tile_features(gemm, phi_tile, jet_tiles, count, m, d_ptr,
+                                          *projection_norm[spin], need_first, need_tau,
+                                          s.panel.data(), s.features[spin].data(),
+                                          s.projected[spin].data(), s.dphi_norm2.data());
+        }
+      }
+    }
+
+    std::array<bool, 2> any_rho_grad{false, false};
+    std::array<bool, 2> any_kin{false, false};
+    for (std::size_t point = 0; point < count; ++point) {
+      const double* phi = phi_tile + point * m;
+      std::array<const double*, 3> jets{};
+      if (need_first)
+        for (unsigned k = 0; k < 3; ++k) jets[k] = jet_tiles[k] + point * m;
+      double rho[2]{}, gradient[2][3]{}, tau[2]{};
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        std::array<double, 5> features{};
+        if (use_panel && projection_norm[spin] && s.projected[spin][point] != 0) {
+          std::copy_n(s.features[spin].data() + 5 * point, 5, features.begin());
+        } else {
+          const double* d_sub_ptr = (!tile_fp32 && active_ids) ? s.d_sub[spin].data() : nullptr;
+          features = rks_features_indexed(phi, jets, active_ids, d_sub_ptr, m, *densities[spin], n,
+                                          nullptr, ingredient_mask);
+        }
+        rho[spin] = features[0];
+        if (need_first)
+          for (unsigned k = 0; k < 3; ++k) gradient[spin][k] = features[k + 1];
+        if (need_tau) tau[spin] = features[4];
+      }
+      const auto xc = evaluate(rho, gradient, tau);
+      const double weight = grid.weights()[begin + point];
+      acc_energy += weight * xc.energy;
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        acc_electrons[spin] += weight * rho[spin];
+        if (use_panel) {
+          const double wr = weight * xc.rho[spin];
+          s.w_rho[spin][point] = wr;
+          if (wr != 0.0) any_rho_grad[spin] = true;
+          if (need_first) {
+            for (unsigned k = 0; k < 3; ++k) {
+              const double wg = weight * xc.gradient[spin][k];
+              s.w_grad[spin][3 * point + k] = wg;
+              if (wg != 0.0) any_rho_grad[spin] = true;
             }
           }
+          if (need_tau) {
+            const double wk = weight * xc.kinetic[spin];
+            s.w_kin[spin][point] = wk;
+            if (wk != 0.0) any_kin[spin] = true;
+          }
+          continue;
         }
-
-        std::array<bool, 2> any_rho_grad{false, false};
-        std::array<bool, 2> any_kin{false, false};
-        for (std::size_t point = 0; point < count; ++point) {
-          const double* phi = phi_tile + point * n;
-          std::array<const double*, 3> jets{};
-          if (need_first)
-            for (unsigned k = 0; k < 3; ++k) jets[k] = jet_tiles[k] + point * n;
-          double rho[2]{}, gradient[2][3]{}, tau[2]{};
-          for (unsigned spin = 0; spin < 2; ++spin) {
-            std::array<double, 5> features{};
-            if (!tile_panel.empty() && projection_norm[spin] && tile_projected[spin][point]) {
-              std::copy_n(tile_features[spin].data() + 5 * point, 5, features.begin());
-            } else {
-              features = rks_features(phi, jets, n, *densities[spin], nullptr, ingredient_mask);
-            }
-            rho[spin] = features[0];
+        for (std::size_t mu = 0; mu < n; ++mu)
+          for (std::size_t nu = 0; nu < n; ++nu) {
+            double value = xc.rho[spin] * phi[mu] * phi[nu];
             if (need_first)
-              for (unsigned k = 0; k < 3; ++k) gradient[spin][k] = features[k + 1];
-            if (need_tau) tau[spin] = features[4];
+              for (unsigned k = 0; k < 3; ++k) {
+                value += xc.gradient[spin][k] * (jets[k][mu] * phi[nu] + phi[mu] * jets[k][nu]);
+                if (need_tau) value += xc.kinetic[spin] * jets[k][mu] * jets[k][nu];
+              }
+            acc_potential[spin][mu * n + nu] += weight * value;
           }
-          const auto xc = evaluate(rho, gradient, tau);
-          const double weight = grid.weights()[begin + point];
-          acc_energy += weight * xc.energy;
-          for (unsigned spin = 0; spin < 2; ++spin) {
-            acc_electrons[spin] += weight * rho[spin];
-            if (!tile_panel.empty()) {
-              const double wr = weight * xc.rho[spin];
-              tile_w_rho[spin][point] = wr;
-              if (wr != 0.0) any_rho_grad[spin] = true;
-              if (need_first) {
-                for (unsigned k = 0; k < 3; ++k) {
-                  const double wg = weight * xc.gradient[spin][k];
-                  tile_w_grad[spin][3 * point + k] = wg;
-                  if (wg != 0.0) any_rho_grad[spin] = true;
-                }
-              }
-              if (need_tau) {
-                const double wk = weight * xc.kinetic[spin];
-                tile_w_kin[spin][point] = wk;
-                if (wk != 0.0) any_kin[spin] = true;
-              }
-              continue;
-            }
-            for (std::size_t mu = 0; mu < n; ++mu)
-              for (std::size_t nu = 0; nu < n; ++nu) {
-                double value = xc.rho[spin] * phi[mu] * phi[nu];
-                if (need_first)
-                  for (unsigned k = 0; k < 3; ++k) {
-                    value += xc.gradient[spin][k] * (jets[k][mu] * phi[nu] + phi[mu] * jets[k][nu]);
-                    if (need_tau) value += xc.kinetic[spin] * jets[k][mu] * jets[k][nu];
-                  }
-                acc_potential[spin][mu * n + nu] += weight * value;
-              }
-          }
+      }
+    }
+    if (use_panel) {
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        if (!any_rho_grad[spin] && !(need_tau && any_kin[spin])) continue;
+        bool assembled = false;
+        if (tile_fp32) {
+          s.v_f32.resize(m * m);
+          assembled = assemble_semilocal_tile_potential_fp32(
+              sgemm, s.ao_f32.data(), jet_f32, count, m, need_first, need_tau, s.w_rho[spin].data(),
+              s.w_grad[spin].data(), s.w_kin[spin].data(), any_rho_grad[spin], any_kin[spin],
+              s.panel_f32.data(), s.v_f32.data(), active_ids, n, acc_potential[spin].data());
         }
-        if (!tile_panel.empty()) {
-          for (unsigned spin = 0; spin < 2; ++spin) {
+        if (!assembled) {
+          if (s.panel.size() < count * m) s.panel.resize(count * m);
+          if (active_ids) {
+            s.v_sub.resize(m * m);
+            assemble_semilocal_tile_potential(gemm, phi_tile, jet_tiles, count, m, need_first,
+                                              need_tau, s.w_rho[spin].data(), s.w_grad[spin].data(),
+                                              s.w_kin[spin].data(), any_rho_grad[spin],
+                                              any_kin[spin], s.panel.data(), s.v_sub.data(), 0.0);
+            scatter_active_potential(s.v_sub.data(), active_ids, m, n, acc_potential[spin].data());
+          } else {
             assemble_semilocal_tile_potential(
-                gemm, phi_tile, jet_tiles, count, n, need_first, need_tau, tile_w_rho[spin].data(),
-                tile_w_grad[spin].data(), tile_w_kin[spin].data(), any_rho_grad[spin],
-                any_kin[spin], tile_panel.data(), acc_potential[spin].data());
+                gemm, phi_tile, jet_tiles, count, n, need_first, need_tau, s.w_rho[spin].data(),
+                s.w_grad[spin].data(), s.w_kin[spin].data(), any_rho_grad[spin], any_kin[spin],
+                s.panel.data(), acc_potential[spin].data(), 1.0);
           }
         }
-        if (sample_capacity)
-          runtime::sample_cpu_capacity(
-              runtime::vector_capacities(tile_ao, tile_panel, acc_potential[0], acc_potential[1]));
-      };
+      }
+    }
+    if (sample_capacity)
+      runtime::sample_cpu_capacity(
+          runtime::vector_capacities(s.ao, s.panel, acc_potential[0], acc_potential[1]));
+  };
 
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const std::size_t uks_tile_count = (result.points + tile_points - 1) / tile_points;
   const std::size_t uks_ao_bytes =
       host_xc_ao_tile_elements(n, max_points, need_first ? 1U : 0U) * sizeof(double);
+  const std::size_t active_panel_bytes = use_panel ? (use_fp32 ? panel_bytes / 2 : panel_bytes) : 0;
   const std::size_t uks_thread_bytes =
-      uks_ao_bytes + (use_panel ? panel_bytes : 0) + 2 * n * n * sizeof(double);
+      uks_ao_bytes + active_panel_bytes + 2 * n * n * sizeof(double);
   const unsigned uks_cap = uks_thread_bytes > 0
                                ? static_cast<unsigned>(std::max<std::size_t>(
                                      1, host_xc_parallel_scratch_budget() / uks_thread_bytes))
@@ -1168,45 +2312,27 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
     struct LocalUks {
       double energy{};
       std::array<double, 2> electrons{};
+      std::size_t active_ao_point_sum{};
       std::array<std::vector<double>, 2> potential;
     };
     std::vector<LocalUks> locals(uks_threads);
     for (auto& local : locals)
       for (auto& pot : local.potential) pot.assign(n * n, 0.0);
     runtime::web_threads::run_parallel(uks_threads, [&](unsigned tid, unsigned total_workers) {
-      std::vector<double> local_ao;
-      std::vector<double> local_panel;
-      std::array<std::vector<double>, 2> local_features;
-      std::array<std::vector<std::uint8_t>, 2> local_projected;
-      std::vector<double> local_dphi_norm2;
-      std::array<std::vector<double>, 2> local_w_rho;
-      std::array<std::vector<double>, 2> local_w_grad;
-      std::array<std::vector<double>, 2> local_w_kin;
-      if (use_panel) {
-        local_panel.resize(panel_bytes / sizeof(double));
-        if (need_tau && (projection_norm[0] || projection_norm[1]))
-          local_dphi_norm2.resize(max_points);
-        for (unsigned spin = 0; spin < 2; ++spin) {
-          local_w_rho[spin].resize(max_points);
-          if (need_first) local_w_grad[spin].resize(3 * max_points);
-          if (need_tau) local_w_kin[spin].resize(max_points);
-          if (projection_norm[spin]) {
-            local_features[spin].resize(5 * max_points);
-            local_projected[spin].resize(max_points);
-          }
-        }
-      }
+      UksTileScratch scratch;
+      scratch.prepare(max_points, panel_bytes / sizeof(double), use_panel, projection_norm,
+                      need_first, need_tau, use_fp32);
       auto& acc = locals[tid];
       for (std::size_t tile_idx = tid; tile_idx < uks_tile_count; tile_idx += total_workers) {
         const std::size_t begin = tile_idx * tile_points;
         const std::size_t count = std::min(tile_points, result.points - begin);
-        run_uks_tile(begin, count, local_ao, local_panel, local_features, local_projected,
-                     local_dphi_norm2, local_w_rho, local_w_grad, local_w_kin, acc.energy,
-                     acc.electrons, acc.potential, false);
+        run_uks_tile(begin, count, scratch, acc.energy, acc.electrons, acc.active_ao_point_sum,
+                     acc.potential, false);
       }
     });
     for (unsigned tid = 0; tid < uks_threads; ++tid) {
       result.energy += locals[tid].energy;
+      active_ao_point_sum += locals[tid].active_ao_point_sum;
       for (unsigned spin = 0; spin < 2; ++spin) {
         result.electrons[spin] += locals[tid].electrons[spin];
         for (std::size_t idx = 0; idx < n * n; ++idx)
@@ -1216,43 +2342,31 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
     if (use_panel)
       for (auto& potential : result.potential) finish_gga_potential(potential, n);
     runtime::sample_cpu_capacity(runtime::add_capacity(
-        uks_ao_bytes, runtime::add_capacity(
-                          use_panel ? panel_bytes : 0,
-                          runtime::vector_capacities(result.potential[0], result.potential[1]))));
+        uks_ao_bytes,
+        runtime::add_capacity(active_panel_bytes, runtime::vector_capacities(
+                                                      result.potential[0], result.potential[1]))));
+    trace.number("grid_points", result.points);
+    trace.number("fp32_panel", use_fp32 ? 1U : 0U);
+    if (use_fp32) trace.number("fp32_blas", sgemm.uses_blas() ? 1U : 0U);
+    if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
     if (!std::isfinite(result.energy))
       throw std::runtime_error(std::string("nonfinite ") + method + " UKS semilocal energy");
     return result;
   }
 #endif
-  std::vector<double> ao;
-  std::vector<double> panel;
-  std::array<std::vector<double>, 2> tile_features;
-  std::array<std::vector<std::uint8_t>, 2> tile_projected;
-  std::vector<double> tile_dphi_norm2;
-  std::array<std::vector<double>, 2> tile_w_rho;
-  std::array<std::vector<double>, 2> tile_w_grad;
-  std::array<std::vector<double>, 2> tile_w_kin;
-  if (use_panel) {
-    panel.resize(panel_bytes / sizeof(double));
-    if (need_tau && (projection_norm[0] || projection_norm[1])) tile_dphi_norm2.resize(max_points);
-    for (unsigned spin = 0; spin < 2; ++spin) {
-      tile_w_rho[spin].resize(max_points);
-      if (need_first) tile_w_grad[spin].resize(3 * max_points);
-      if (need_tau) tile_w_kin[spin].resize(max_points);
-      if (projection_norm[spin]) {
-        tile_features[spin].resize(5 * max_points);
-        tile_projected[spin].resize(max_points);
-      }
-    }
-  }
+  UksTileScratch scratch;
+  scratch.prepare(max_points, panel_bytes / sizeof(double), use_panel, projection_norm, need_first,
+                  need_tau, use_fp32);
   for (std::size_t begin = 0; begin < result.points; begin += tile_points) {
     const std::size_t count = std::min(tile_points, result.points - begin);
-    run_uks_tile(begin, count, ao, panel, tile_features, tile_projected, tile_dphi_norm2,
-                 tile_w_rho, tile_w_grad, tile_w_kin, result.energy, result.electrons,
+    run_uks_tile(begin, count, scratch, result.energy, result.electrons, active_ao_point_sum,
                  result.potential, true);
   }
   if (use_panel)
     for (auto& potential : result.potential) finish_gga_potential(potential, n);
+  trace.number("grid_points", result.points);
+  trace.number("fp32_panel", use_fp32 ? 1U : 0U);
+  if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
   if (!std::isfinite(result.energy))
     throw std::runtime_error(std::string("nonfinite ") + method + " UKS semilocal energy");
   return result;
@@ -1263,6 +2377,15 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
 }
 
 }  // namespace
+
+ScopedXcFp32Proposal::ScopedXcFp32Proposal(bool enabled) noexcept
+    : previous_(g_xc_fp32_proposal_enabled) {
+  g_xc_fp32_proposal_enabled = enabled;
+}
+
+ScopedXcFp32Proposal::~ScopedXcFp32Proposal() { g_xc_fp32_proposal_enabled = previous_; }
+
+bool xc_fp32_proposal_enabled() noexcept { return g_xc_fp32_proposal_enabled; }
 
 void validate_semilocal_point_program(const SemilocalPointProgram& program) {
   if (!program.identifier || !*program.identifier || !program.expression_identity ||
