@@ -41,8 +41,8 @@ target_link_options(generativeqc_web PRIVATE
   --no-entry -O3 -fwasm-exceptions -msimd128
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
   -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_orbital_basis_json']"
-  "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF64']")
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_orbital_basis_json','_gqc_web_xc_prepare','_gqc_web_xc_basis_json','_gqc_web_xc_grid_points_ptr','_gqc_web_xc_grid_weights_ptr','_gqc_web_xc_eval_ao_reference','_gqc_web_xc_eval_points','_gqc_web_xc_eval_cpu_reference']"
+  "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF32','HEAPF64']")
 if(GENERATIVEQC_WEB_THREADS)
   # Multithreaded builds use mimalloc (lock-free per-thread heaps) so concurrent
   # integral/gradient AD allocations do not contend on dlmalloc's global lock.
@@ -102,7 +102,7 @@ file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"ty
 set(GENERATIVEQC_WEB_SHELL_ASSETS
     index.html style.css manifest.webmanifest app.mjs builder.mjs charts.mjs citation.mjs history-store.mjs i18n.mjs molecule.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
     smiles.mjs smiles-worker.mjs methods.mjs presets.mjs properties.mjs pwa-update.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs wasm-package.mjs remote-engine.mjs
-    webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs orbital-sampler.mjs)
+    webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs webgpu-xc.mjs orbital-sampler.mjs)
 set(_gqc_sw_digest_input "")
 foreach(asset ${GENERATIVEQC_WEB_SHELL_ASSETS})
   configure_file("${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/${asset}" COPYONLY)

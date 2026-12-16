@@ -58,6 +58,20 @@ import {
   WebGpuComputeEngine,
 } from "./webgpu-compute.mjs";
 import {createOrbitalSampler} from "./orbital-sampler.mjs";
+import {
+  AO_EVAL_TILE_WGSL,
+  evaluateAoGradTileFp32Reference,
+  GEMM_64X64_F32_WGSL,
+  packXcGridForGpu,
+  XC_EVAL_LDA_PBE_WGSL,
+  XC_FEATURES_DENSITY_WGSL,
+  XC_FEATURES_FACTOR_WGSL,
+  XC_FEATURES_TAU_AXIS_WGSL,
+  XC_REDUCE_SCALARS_WGSL,
+  XC_SYMMETRIZE_VXC_WGSL,
+  XC_WEIGHT_GGA_WGSL,
+  XC_WEIGHT_TAU_WGSL,
+} from "./webgpu-xc.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. WGSL Structural & Syntax Validation
@@ -112,6 +126,16 @@ validateWgslShader("AO_GRID_ROW_DOT_F32_WGSL", AO_GRID_ROW_DOT_F32_WGSL, {entryP
 validateWgslShader("AO_GRID_ROW_DOT_DS_WGSL", AO_GRID_ROW_DOT_DS_WGSL, {entryPoint: "ao_grid_row_dot_ds", expectedBindings: 4});
 validateWgslShader("AO_GRID_WEIGHT_ROWS_F32_WGSL", AO_GRID_WEIGHT_ROWS_F32_WGSL, {entryPoint: "ao_grid_weight_rows_f32", expectedBindings: 4});
 validateWgslShader("AO_GRID_WEIGHT_ROWS_DS_WGSL", AO_GRID_WEIGHT_ROWS_DS_WGSL, {entryPoint: "ao_grid_weight_rows_ds", expectedBindings: 4});
+validateWgslShader("AO_EVAL_TILE_WGSL", AO_EVAL_TILE_WGSL, {entryPoint: "ao_eval_tile", expectedBindings: 7});
+validateWgslShader("GEMM_64X64_F32_WGSL", GEMM_64X64_F32_WGSL, {entryPoint: "gemm_64x64_f32", expectedBindings: 4, expectBarrier: true});
+validateWgslShader("XC_FEATURES_DENSITY_WGSL", XC_FEATURES_DENSITY_WGSL, {entryPoint: "xc_features_density", expectedBindings: 4});
+validateWgslShader("XC_FEATURES_TAU_AXIS_WGSL", XC_FEATURES_TAU_AXIS_WGSL, {entryPoint: "xc_features_tau_axis", expectedBindings: 4});
+validateWgslShader("XC_FEATURES_FACTOR_WGSL", XC_FEATURES_FACTOR_WGSL, {entryPoint: "xc_features_factor", expectedBindings: 6});
+validateWgslShader("XC_WEIGHT_GGA_WGSL", XC_WEIGHT_GGA_WGSL, {entryPoint: "xc_weight_gga", expectedBindings: 4});
+validateWgslShader("XC_WEIGHT_TAU_WGSL", XC_WEIGHT_TAU_WGSL, {entryPoint: "xc_weight_tau", expectedBindings: 4});
+validateWgslShader("XC_SYMMETRIZE_VXC_WGSL", XC_SYMMETRIZE_VXC_WGSL, {entryPoint: "xc_symmetrize_vxc", expectedBindings: 4});
+validateWgslShader("XC_EVAL_LDA_PBE_WGSL", XC_EVAL_LDA_PBE_WGSL, {entryPoint: "xc_eval_lda_pbe", expectedBindings: 5});
+validateWgslShader("XC_REDUCE_SCALARS_WGSL", XC_REDUCE_SCALARS_WGSL, {entryPoint: "xc_reduce_scalars", expectedBindings: 3, expectBarrier: true});
 
 // Verify CCA Cartesian index bijection for l <= 3.
 for (let l = 0; l <= 3; l++) {
@@ -124,7 +148,7 @@ for (let l = 0; l <= 3; l++) {
   }
   assert.equal(seen.size, cartesianCount(l), `Cartesian index bijection failed for l=${l}`);
 }
-console.log("  OK: 7 WGSL kernels and l<=3 CCA index tables validated.");
+console.log("  OK: 17 WGSL kernels (7 compute/orbital + 10 resident-XC) and l<=3 CCA index tables validated.");
 
 // ---------------------------------------------------------------------------
 // 2. WebGPU Capability Probing, Device Acquisition & Graceful Fallback Tests
@@ -954,6 +978,62 @@ console.log("[6/6] Testing hybrid orbital-sampler.mjs (mock GPU cache reuse + de
       `    ${label}: grid=${grid.sizes.join("x")} (${npts} pts), nao=${bJson.nao}, shells=${bJson.shells.length}, prims=${bJson.nprimitive}, ` +
       `WASM CPU sample=${wasmMs.toFixed(1)} ms, basisExport=${exportMs.toFixed(2)} ms, MO upload=${coeffsF32.byteLength} B (${contractMs.toFixed(2)} ms)`,
     );
+  }
+  // Verify Resident-VRAM WebGPU XC AO+gradient evaluator mirror vs live WASM FP64 (including f-shells!).
+  if (typeof wasm._gqc_web_xc_prepare === "function") {
+    const enc = new TextEncoder();
+    const allocStr = s => {
+      const b = enc.encode(s + "\0");
+      const p = wasm._malloc(b.length);
+      wasm.HEAPU8.set(b, p);
+      return p;
+    };
+    const ccpvtzPacked = packBasis(basisCcPvtz, water.numbers).data;
+    const nPtr = wasm._malloc(water.numbers.length * 4);
+    const xPtr = wasm._malloc(water.coordinates.length * 8);
+    const mPtr = allocStr("pbe-rks");
+    const bPtr = allocStr("cc-pVTZ");
+    const tPtr = wasm._malloc(ccpvtzPacked.byteLength);
+    let aoOutPtr = 0;
+    try {
+      wasm.HEAP32.set(water.numbers, nPtr / 4);
+      wasm.HEAPF64.set(water.coordinates, xPtr / 8);
+      wasm.HEAPF64.set(ccpvtzPacked, tPtr / 8);
+      assert.equal(wasm._gqc_web_xc_prepare(nPtr, xPtr, water.numbers.length, 0, 1, mPtr, bPtr, 1, tPtr, ccpvtzPacked.length), 0);
+      const xcBasis = JSON.parse(wasm.UTF8ToString(wasm._gqc_web_xc_basis_json()));
+      const ptsPtr = wasm._gqc_web_xc_grid_points_ptr();
+      const wPtr = wasm._gqc_web_xc_grid_weights_ptr();
+      const pts = wasm.HEAPF64.slice(ptsPtr / 8, ptsPtr / 8 + xcBasis.npts * 3);
+      const wts = wasm.HEAPF64.slice(wPtr / 8, wPtr / 8 + xcBasis.npts);
+      const gridF32 = packXcGridForGpu(pts, wts, xcBasis.npts);
+      const checkPts = Math.min(128, xcBasis.npts);
+      const jsAo = evaluateAoGradTileFp32Reference(xcBasis, gridF32, 0, checkPts, true);
+      aoOutPtr = wasm._malloc(4 * checkPts * xcBasis.nao * 8);
+      assert.equal(wasm._gqc_web_xc_eval_ao_reference(0, checkPts, 1, aoOutPtr), 0);
+      const total = checkPts * xcBasis.nao;
+      const base = aoOutPtr / 8;
+      let maxPhiErr = 0, maxGradErr = 0, maxPhi = 0, maxGrad = 0;
+      for (let i = 0; i < total; i++) {
+        const pRef = wasm.HEAPF64[base + i];
+        const gxRef = wasm.HEAPF64[base + total + i];
+        const gyRef = wasm.HEAPF64[base + 2 * total + i];
+        const gzRef = wasm.HEAPF64[base + 3 * total + i];
+        maxPhiErr = Math.max(maxPhiErr, Math.abs(jsAo.phi[i] - pRef));
+        maxPhi = Math.max(maxPhi, Math.abs(pRef));
+        maxGradErr = Math.max(maxGradErr, Math.abs(jsAo.dphiX[i] - gxRef), Math.abs(jsAo.dphiY[i] - gyRef), Math.abs(jsAo.dphiZ[i] - gzRef));
+        maxGrad = Math.max(maxGrad, Math.abs(gxRef), Math.abs(gyRef), Math.abs(gzRef));
+      }
+      assert.ok(maxPhiErr / maxPhi < 1e-5, `XC AO Phi relErr=${maxPhiErr / maxPhi}`);
+      assert.ok(maxGradErr / maxGrad < 1e-5, `XC AO grad relErr=${maxGradErr / maxGrad}`);
+      console.log(`  OK Resident-XC AO+grad mirror (H2O/cc-pVTZ f-shells, ${checkPts} pts): Phi relErr=${(maxPhiErr / maxPhi).toExponential(2)}, grad relErr=${(maxGradErr / maxGrad).toExponential(2)}`);
+    } finally {
+      if (aoOutPtr) wasm._free(aoOutPtr);
+      wasm._free(tPtr);
+      wasm._free(bPtr);
+      wasm._free(mPtr);
+      wasm._free(xPtr);
+      wasm._free(nPtr);
+    }
   }
 }
 
