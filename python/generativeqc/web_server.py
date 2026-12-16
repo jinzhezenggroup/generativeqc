@@ -634,7 +634,7 @@ class ComputeEngine:
         props = ("energy", "forces") if with_forces else ("energy",)
         coords_bohr = coords_ang * BOHR_PER_ANGSTROM
         atoms = [
-            gqc.Atom(z, tuple(float(c) for c in xyz))
+            gqc.Atom(z, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
             for z, xyz in zip(numbers, coords_bohr, strict=True)
         ]
         started = time.perf_counter()
@@ -687,7 +687,7 @@ class ComputeEngine:
             def evaluate(vec_bohr: np.ndarray) -> tuple[float, np.ndarray, gqc.Result]:
                 pts = vec_bohr.reshape(-1, 3)
                 atoms = [
-                    gqc.Atom(z, tuple(float(c) for c in xyz))
+                    gqc.Atom(z, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
                     for z, xyz in zip(numbers, pts, strict=True)
                 ]
                 res = calc.singlepoint(
@@ -802,7 +802,7 @@ class ComputeEngine:
             def forces_at(vec_bohr: np.ndarray) -> np.ndarray:
                 pts = vec_bohr.reshape(-1, 3)
                 atoms = [
-                    gqc.Atom(z, tuple(float(c) for c in xyz))
+                    gqc.Atom(z, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
                     for z, xyz in zip(numbers, pts, strict=True)
                 ]
                 res = calc.singlepoint(
@@ -1151,7 +1151,12 @@ def main(argv: list[str] | None = None) -> int:
         max_payload_bytes=args.max_payload_bytes,
         basis_dir=args.basis_dir,
     )
-    bound_host, bound_port = server.server_address[:2]
+    bound_host_raw, bound_port = server.server_address[:2]
+    bound_host = (
+        bound_host_raw.decode("ascii")
+        if isinstance(bound_host_raw, (bytes, bytearray))
+        else str(bound_host_raw)
+    )
     try:
         is_unspecified = ipaddress.ip_address(bound_host).is_unspecified
     except ValueError:
