@@ -1118,10 +1118,10 @@ std::size_t PreparedFockPlan::cpu_observation_capacity() const noexcept {
   if (fitted->streamed_coulomb) {
     const auto& s = *fitted->streamed_coulomb;
     fitted_bytes = runtime::add_capacity(
-        fitted_bytes,
-        runtime::vector_capacities(s.integrals.metric, s.integrals.auxiliary_shell_bounds,
-                                   s.integrals.orbital_pair_bounds,
-                                   s.metric_factor.inverse_square_root, s.metric_pseudoinverse));
+        fitted_bytes, runtime::vector_capacities(
+                          s.integrals.metric, s.integrals.auxiliary_shell_bounds,
+                          s.integrals.orbital_pair_bounds, s.metric_factor.inverse_square_root,
+                          s.metric_pseudoinverse, s.anchor_density, s.anchor_coulomb));
   }
   return runtime::add_capacity(orbital, fitted_bytes);
 }
@@ -1331,7 +1331,8 @@ bool PreparedFockPlan::matches(
         (device != impl_->device_id || budget != impl_->requested_budget ||
          variant != impl_->diagnostic.variant))
       return false;
-    if (strategy.backend == FockBackend::Cpu && impl_->fitted && budget != impl_->requested_budget)
+    if (strategy.backend == FockBackend::Cpu && impl_->auxiliary &&
+        budget != impl_->requested_budget)
       return false;
   } catch (...) {
     // A malformed selector invalidates replay; fresh preparation reports the

@@ -303,11 +303,13 @@ struct StreamedCoulombDfData {
 
 /** Streamed RI-J Pass 1: gamma_pub[P] = sum_{mu,nu} D_pub[mu,nu] * (mu nu | P). */
 [[nodiscard]] std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state,
-                                                            std::span<const double> density_public);
+                                                            std::span<const double> density_public,
+                                                            double screening_scale = 1.0);
 
 /** Streamed RI-J Pass 2: J_pub[mu,nu] = sum_P (mu nu | P) * coeffs_public[P]. */
 [[nodiscard]] std::vector<double> streamed_df_coulomb_potential(
-    const StreamedCoulombDfData& state, std::span<const double> coeffs_public);
+    const StreamedCoulombDfData& state, std::span<const double> coeffs_public,
+    double screening_scale = 1.0);
 
 /**
  * Evaluate normalized two- and three-center F12 geminal density-fitting integrals

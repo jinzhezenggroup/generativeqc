@@ -1434,35 +1434,63 @@ std::vector<double> build_streamed_density_fitting_coulomb(
     throw std::invalid_argument("streamed DF metric factor is inconsistent");
   }
 
-  // Pass 1: gamma = A^T * D_tot in O(N_aux) RAM.
-  const std::vector<double> raw_charge =
-      integrals::streamed_df_coulomb_gamma(state.integrals, total_density);
+  const auto eval_direct = [&](const std::vector<double>& density, double screening_scale) {
+    // Pass 1: gamma = A^T * D in O(N_aux) RAM.
+    const std::vector<double> raw_charge =
+        integrals::streamed_df_coulomb_gamma(state.integrals, density, screening_scale);
 
-  // Apply M^+ = R * R^T in factored form (q = R^T * gamma, c = R * q) so
-  // conditioning matches orthonormalized dense DF (sqrt(kappa(M)) instead of kappa(M)).
-  const auto& root = state.metric_factor.inverse_square_root;
-  std::vector<double> charge(naux, 0.0);
-  std::vector<double> coeffs(naux, 0.0);
-  if (naux >= 16 && tensor::cpu_dense_provider_available()) {
-    const auto plan = df_dense_plan(false);
-    tensor::cpu_gemv('T', naux, naux, root.data(), raw_charge.data(), charge.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemv('N', naux, naux, root.data(), charge.data(), coeffs.data(), 1.0, 0.0, plan);
-  } else {
-    for (std::size_t q = 0; q < naux; ++q) {
-      double s = 0.0;
-      for (std::size_t p = 0; p < naux; ++p) s += root[index(p, q, naux)] * raw_charge[p];
-      charge[q] = s;
+    // Apply M^+ = R * R^T in factored form (q = R^T * gamma, c = R * q) so
+    // conditioning matches orthonormalized dense DF (sqrt(kappa(M)) instead of kappa(M)).
+    const auto& root = state.metric_factor.inverse_square_root;
+    std::vector<double> charge(naux, 0.0);
+    std::vector<double> coeffs(naux, 0.0);
+    if (naux >= 16 && tensor::cpu_dense_provider_available()) {
+      const auto plan = df_dense_plan(false);
+      tensor::cpu_gemv('T', naux, naux, root.data(), raw_charge.data(), charge.data(), 1.0, 0.0,
+                       plan);
+      tensor::cpu_gemv('N', naux, naux, root.data(), charge.data(), coeffs.data(), 1.0, 0.0, plan);
+    } else {
+      for (std::size_t q = 0; q < naux; ++q) {
+        double s = 0.0;
+        for (std::size_t p = 0; p < naux; ++p) s += root[index(p, q, naux)] * raw_charge[p];
+        charge[q] = s;
+      }
+      for (std::size_t p = 0; p < naux; ++p) {
+        double s = 0.0;
+        for (std::size_t q = 0; q < naux; ++q) s += root[index(p, q, naux)] * charge[q];
+        coeffs[p] = s;
+      }
     }
-    for (std::size_t p = 0; p < naux; ++p) {
-      double s = 0.0;
-      for (std::size_t q = 0; q < naux; ++q) s += root[index(p, q, naux)] * charge[q];
-      coeffs[p] = s;
+
+    // Pass 2: J = A * c in O(N_bf^2) RAM.
+    return integrals::streamed_df_coulomb_potential(state.integrals, coeffs, screening_scale);
+  };
+
+  constexpr double kAnchorMaxDelta = 1.0e-3;
+  if (state.anchor_density.size() == matrix_elements &&
+      state.anchor_coulomb.size() == matrix_elements) {
+    double max_delta = 0.0;
+    for (std::size_t i = 0; i < matrix_elements; ++i) {
+      max_delta = std::max(max_delta, std::abs(total_density[i] - state.anchor_density[i]));
+    }
+    if (max_delta == 0.0) return state.anchor_coulomb;
+    if (max_delta <= kAnchorMaxDelta) {
+      std::vector<double> delta_density(matrix_elements);
+      for (std::size_t i = 0; i < matrix_elements; ++i) {
+        delta_density[i] = total_density[i] - state.anchor_density[i];
+      }
+      std::vector<double> result = eval_direct(delta_density, max_delta);
+      for (std::size_t i = 0; i < matrix_elements; ++i) {
+        result[i] += state.anchor_coulomb[i];
+      }
+      return result;
     }
   }
 
-  // Pass 2: J = A * c in O(N_bf^2) RAM.
-  return integrals::streamed_df_coulomb_potential(state.integrals, coeffs);
+  std::vector<double> result = eval_direct(total_density, 1.0);
+  state.anchor_density = total_density;
+  state.anchor_coulomb = result;
+  return result;
 }
 
 std::vector<double> build_streamed_pure_coulomb_df_weighted_derivative(

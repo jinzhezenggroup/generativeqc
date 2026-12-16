@@ -16,11 +16,12 @@ std::size_t index(std::size_t row, std::size_t column, std::size_t n) { return r
 using EigenResult = tensor::CpuSymmetricEigenResult;
 
 EigenResult symmetric_eigen(std::vector<double> matrix, std::size_t n) {
-  // Keep small metrics on the deterministic scalar Jacobi schedule while
-  // letting large auxiliary metrics (n >= 128, e.g. 30+ atom DF solves) use
-  // the platform dense eigensolver (OpenBLAS dsyevd on native, Eigen SIMD128 on WASM).
+  // Keep small metrics (n <= 128) on the deterministic scalar Jacobi schedule
+  // and exact planned workspace contract while letting large auxiliary metrics
+  // (n > 128, e.g. Benzene/30+ atom DF solves) use the platform dense eigensolver
+  // (OpenBLAS dsyevd on native, Eigen SIMD128 on WASM).
   const auto provider =
-      n >= 128 ? tensor::CpuLinalgProvider::automatic : tensor::CpuLinalgProvider::scalar;
+      n > 128 ? tensor::CpuLinalgProvider::automatic : tensor::CpuLinalgProvider::scalar;
   const tensor::CpuLinalgPlan plan{provider, tensor::CpuLinalgThreadOwnership::task_parallel, 1};
   return tensor::cpu_symmetric_eigen(std::move(matrix), n, plan);
 }
@@ -75,10 +76,12 @@ std::vector<double> density_fitting_metric_response(
   const double cutoff = relative_threshold * largest;
   const double resolution = 128 * std::numeric_limits<double>::epsilon() * largest;
   std::vector<std::uint8_t> retained(n);
-  // Compute diag(Q^T * F * Q) via one GEMM (F * Q) + O(n^2) column dot products
-  // instead of an O(n^3) scalar triple loop.
-  std::vector<double> fq(elements, 0.0);
-  if (n >= 16) {
+  // For large auxiliary metrics (n > 128), compute diag(Q^T * F * Q) via one
+  // GEMM (F * Q) + O(n^2) column dot products instead of an O(n^3) scalar triple
+  // loop; small metrics (n <= 128) keep zero extra workspace and exact GEMM counts.
+  std::vector<double> fq;
+  if (n > 128) {
+    fq.assign(elements, 0.0);
     const tensor::CpuLinalgPlan gemm_plan{tensor::CpuLinalgProvider::automatic,
                                           tensor::CpuLinalgThreadOwnership::task_parallel, 1};
     tensor::cpu_gemm('N', 'N', n, n, n, function_value_matrix.data(), q.data(), fq.data(), 1.0, 0.0,
@@ -86,7 +89,7 @@ std::vector<double> density_fitting_metric_response(
   }
   for (std::size_t i = 0; i < n; ++i) {
     double projected_value = 0.0;
-    if (n >= 16) {
+    if (n > 128) {
       for (std::size_t row = 0; row < n; ++row) projected_value += q[row * n + i] * fq[row * n + i];
     } else {
       for (std::size_t row = 0; row < n; ++row)
@@ -161,7 +164,7 @@ DensityFittingMetricFactor factor_density_fitting_metric(const std::vector<doubl
   if (result.effective_rank == 0) {
     throw std::runtime_error("Coulomb metric threshold removed every auxiliary direction");
   }
-  if (dimension >= 16) {
+  if (dimension > 128) {
     // Form R = V_scaled * V_scaled^T where V_scaled[:, k] = lambda_k^(-1/4) * V[:, k]
     // via a single dense GEMM (OpenBLAS on native, Eigen SIMD128 on WASM).
     const std::size_t rank = result.effective_rank;

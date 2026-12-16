@@ -2726,10 +2726,13 @@ StreamedCoulombDfData prepare_streamed_coulomb_df(const core::System& orbital_sy
 }
 
 std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state,
-                                              std::span<const double> density_public) {
+                                              std::span<const double> density_public,
+                                              double screening_scale) {
   const std::size_t pub_matrix = checked_product(state.nbf, state.nbf);
   if (density_public.size() != pub_matrix)
     throw std::invalid_argument("streamed DF gamma density shape mismatch");
+  if (!std::isfinite(screening_scale) || screening_scale < 0.0)
+    throw std::invalid_argument("streamed DF screening scale must be finite and nonnegative");
 
   const std::vector<GlobalAoExpansion> public_orbital_aos =
       public_ao_expansions(state.orbital_system);
@@ -2783,7 +2786,7 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
 
   const unsigned nthreads = df_host_worker_count(shell_pairs.size());
   std::vector<std::vector<double>> partials(nthreads, std::vector<double>(total_aux_h, 0.0));
-  const double tol = state.screening_tolerance;
+  const double tol = state.screening_tolerance * std::min(1.0, screening_scale);
   const double max_aux_bound = state.max_auxiliary_shell_bound;
 
   run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
@@ -3008,9 +3011,12 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
 }
 
 std::vector<double> streamed_df_coulomb_potential(const StreamedCoulombDfData& state,
-                                                  std::span<const double> coeffs_public) {
+                                                  std::span<const double> coeffs_public,
+                                                  double screening_scale) {
   if (coeffs_public.size() != state.naux)
     throw std::invalid_argument("streamed DF potential coefficient shape mismatch");
+  if (!std::isfinite(screening_scale) || screening_scale < 0.0)
+    throw std::invalid_argument("streamed DF screening scale must be finite and nonnegative");
 
   const std::vector<GlobalAoExpansion> public_orbital_aos =
       public_ao_expansions(state.orbital_system);
@@ -3100,7 +3106,7 @@ std::vector<double> streamed_df_coulomb_potential(const StreamedCoulombDfData& s
     for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
   }
 
-  const double tol = state.screening_tolerance;
+  const double tol = state.screening_tolerance * std::min(1.0, screening_scale);
   // Disjoint (si, sj) blocks write directly into j_cart with zero locks or thread-local nbf^2
   // buffers.
   run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned active) {

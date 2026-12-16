@@ -50,6 +50,15 @@ struct StreamedCoulombDfScfState {
   DensityFittingMetricFactor metric_factor;
   // Pseudoinverse M^+ = R * R^T (naux x naux) where R = M^(-1/2).
   std::vector<double> metric_pseudoinverse;
+  // Incremental Coulomb anchor J[D] = J[D_ref] + J[D - D_ref]:
+  // Once SCF enters the convergence tail (||D - D_ref||_max <= 1e-3),
+  // contracting the small delta density D - D_ref scales FP64 cancellation
+  // noise (amplified by cond(M) on diffuse auxiliary bases) by ||D - D_ref||
+  // (< 1e-15 Ha) so tight energy_tolerance=1e-12 solves converge identically to
+  // dense DF without non-variational Hartree energy jitter.
+  // Safe as an internal evaluation cache because PreparedFockPlan is non-reentrant.
+  mutable std::vector<double> anchor_density;
+  mutable std::vector<double> anchor_coulomb;
 };
 
 /** Immutable integral state shared by all iterations of a DF SCF solve. */
