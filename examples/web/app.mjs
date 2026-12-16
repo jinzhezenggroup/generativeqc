@@ -106,6 +106,16 @@ const remoteUrl = byId("remote-url"), remoteToken = byId("remote-token");
 const remoteConnect = byId("remote-connect"), detectLocalEngine = byId("detect-local-engine");
 const remoteStatus = byId("remote-status");
 const langToggle = byId("lang-toggle");
+const themeToggle = byId("theme-toggle");
+const inputTabButtons = [...document.querySelectorAll("[data-input-tab]")];
+const inputTabPanels = [...document.querySelectorAll("[data-input-panel]")];
+const presetConfigToggle = byId("preset-config-toggle");
+const methodAdvancedDrawer = byId("method-advanced-drawer");
+const resultTabButtons = [...document.querySelectorAll("[data-result-tab]")];
+const resultTabPanels = [...document.querySelectorAll("[data-result-panel]")];
+const propertyEmptyEl = byId("property-empty");
+const vibrationEmptyEl = byId("vibration-empty");
+const detailsEmptyEl = byId("details-empty");
 const renderModeButton = byId("render-mode");
 const toggleLabelsButton = byId("toggle-labels");
 const energyUnit = byId("energy-unit");
@@ -141,7 +151,11 @@ const presets = {
 };
 const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
+const themeKey = "gqc.theme";
 const remoteUrlKey = "gqc.web.remoteUrl";
+let methodDrawerExpanded = true;
+let activeInputTab = "presets";
+let activeResultTab = "overview";
 let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
 let resultJobId, pendingOrbital, pendingDensity, pendingEsp, cachedDensityVolume, espVertexData;
 let showDipoleArrow = false, colorByCharge = false, showModeArrows = false;
@@ -280,6 +294,7 @@ function applyLanguage(lang) {
   refreshResultLabels();
   renderHistorySidebar();
   refreshOfflineCacheStatus();
+  syncMethodDrawer();
   if (offlineFeedbackSpec && offlineActionFeedback) {
     offlineActionFeedback.textContent = tr(offlineFeedbackSpec.key, offlineFeedbackSpec.vars);
   }
@@ -615,19 +630,34 @@ function renderAccuracyPresetMessages(resolved) {
   accuracyPresetWarning.textContent = resolved?.sizeWarning ?? "";
 }
 
+function syncMethodDrawer() {
+  if (!methodAdvancedDrawer || !presetConfigToggle) return;
+  const isCustom = activeAccuracyPreset === "custom";
+  presetConfigToggle.hidden = isCustom;
+  const showDrawer = isCustom || methodDrawerExpanded;
+  methodAdvancedDrawer.hidden = !showDrawer;
+  presetConfigToggle.setAttribute("aria-expanded", String(showDrawer));
+  presetConfigToggle.textContent = tr(showDrawer ? "presetConfigCollapse" : "presetConfigExpand");
+}
+
 function setCustomAccuracyPreset() {
   if (applyingAccuracyPreset || activeAccuracyPreset === "custom") return;
   activeAccuracyPreset = "custom";
+  methodDrawerExpanded = true;
   syncAccuracyPresetPills();
   renderAccuracyPresetMessages(null);
+  syncMethodDrawer();
 }
 
 /** Apply a transparent accuracy preset tier without hiding underlying controls.
  * Re-evaluates automatically when molecule, charge, spin, or backend changes. */
-function applyAccuracyPreset(presetId, {persist = false} = {}) {
+function applyAccuracyPreset(presetId, {persist = false, collapseDrawer = false} = {}) {
   const normalized = ACCURACY_PRESET_ORDER.includes(presetId) ? presetId : "custom";
   activeAccuracyPreset = normalized;
+  if (normalized === "custom") methodDrawerExpanded = true;
+  else if (collapseDrawer) methodDrawerExpanded = false;
   syncAccuracyPresetPills();
+  syncMethodDrawer();
   if (normalized === "custom") {
     renderAccuracyPresetMessages(null);
     if (persist) persistSession();
@@ -965,6 +995,7 @@ function renderHistory() {
   byId("history-summary").textContent = tr("historySummary", {count: runHistory.length});
   panel.hidden = !runHistory.length;
   container.replaceChildren();
+  syncResultTabBadges();
   if (!runHistory.length) return;
   const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
   const minEnergy = Math.min(...runHistory.map(row => row.energy));
@@ -1156,6 +1187,57 @@ function refreshResultLabels() {
   draw();
 }
 
+function syncResultTabBadges() {
+  const hasProps = Boolean(result?.properties);
+  const hasVib = Boolean(result?.vibrations || result?.vibrationError);
+  const hasDetails = Boolean(result?.forces || logText || runHistory.length);
+  const availability = {
+    overview: Boolean(result),
+    orbitals: Boolean(result?.orbitals),
+    properties: hasProps,
+    vibrations: hasVib,
+    details: hasDetails,
+  };
+  for (const btn of resultTabButtons) {
+    const key = btn.dataset.resultTab;
+    btn.dataset.hasData = String(Boolean(availability[key]));
+  }
+  if (propertyEmptyEl) propertyEmptyEl.hidden = hasProps;
+  if (vibrationEmptyEl) vibrationEmptyEl.hidden = hasVib;
+  if (detailsEmptyEl) detailsEmptyEl.hidden = hasDetails;
+}
+
+function selectResultTab(tabId) {
+  if (!tabId) return;
+  activeResultTab = tabId;
+  for (const btn of resultTabButtons) {
+    btn.setAttribute("aria-selected", String(btn.dataset.resultTab === tabId));
+  }
+  for (const panel of resultTabPanels) {
+    panel.hidden = panel.dataset.resultPanel !== tabId;
+  }
+}
+
+function selectInputTab(tabId) {
+  if (!tabId) return;
+  activeInputTab = tabId;
+  for (const btn of inputTabButtons) {
+    btn.setAttribute("aria-selected", String(btn.dataset.inputTab === tabId));
+  }
+  for (const panel of inputTabPanels) {
+    panel.hidden = panel.dataset.inputPanel !== tabId;
+  }
+}
+
+function applyTheme(nextTheme, {persist = false} = {}) {
+  const theme = nextTheme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "dark" ? "#0d1411" : "#eef2ec");
+  if (themeToggle) themeToggle.setAttribute("aria-pressed", String(theme === "dark"));
+  if (persist) writeStorage(themeKey, theme);
+}
+
 function showResult() {
   byId("download").disabled = !result;
   byId("download-json").hidden = !result?.optimized;
@@ -1169,6 +1251,7 @@ function showResult() {
   if (result?.forces) byId("forces").textContent = result.numbers.map((number, index) =>
     `${String(index + 1).padStart(2)} ${elements[number].padEnd(2)}  ${result.forces.slice(3 * index, 3 * index + 3).map(value => value.toExponential(7).padStart(14)).join(" ")}`
   ).join("\n");
+  syncResultTabBadges();
   draw();
 }
 
@@ -1178,6 +1261,7 @@ function recordLog(job, started, state, result, error) {
   logText = makeJobLog(job, {result, duration: (performance.now() - started) / 1000, state, error});
   byId("job-log").textContent = logText;
   byId("log-results").hidden = false;
+  syncResultTabBadges();
 }
 
 function applyEspColorScale() {
@@ -2210,12 +2294,26 @@ for (const btn of accuracyPresetButtons) {
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
     result = null; showResult();
-    applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true});
+    applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true, collapseDrawer: true});
   });
 }
 wireRadioGroupKeyboard(accuracyPresetButtons, btn => {
   result = null; showResult();
-  applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true});
+  applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true, collapseDrawer: true});
+});
+presetConfigToggle?.addEventListener("click", () => {
+  methodDrawerExpanded = !methodDrawerExpanded;
+  syncMethodDrawer();
+});
+for (const btn of inputTabButtons) {
+  btn.addEventListener("click", () => selectInputTab(btn.dataset.inputTab));
+}
+for (const btn of resultTabButtons) {
+  btn.addEventListener("click", () => selectResultTab(btn.dataset.resultTab));
+}
+themeToggle?.addEventListener("click", () => {
+  const current = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  applyTheme(current === "dark" ? "light" : "dark", {persist: true});
 });
 computeBackend.addEventListener("change", () => switchBackend(computeBackend.value));
 remoteConnect.addEventListener("click", () => {
@@ -2691,6 +2789,9 @@ function setHistorySidebarOpen(open) {
   if (historyBackdrop) historyBackdrop.hidden = !historySidebarOpen;
   if (toggleHistoryButton) toggleHistoryButton.setAttribute("aria-expanded", String(historySidebarOpen));
   document.body.dataset.historyOpen = String(historySidebarOpen);
+  if (window.innerWidth >= 1180) {
+    setTimeout(() => draw(), 220);
+  }
 }
 
 function formatRelativeTime(timestamp) {
@@ -2846,6 +2947,7 @@ function restoreHistoryRecord(record) {
   auxBasisUserOverride = Boolean(record.auxiliaryBasis);
   activeAccuracyPreset = ACCURACY_PRESET_ORDER.includes(record.presetId) ? record.presetId : "custom";
   syncAccuracyPresetPills();
+  syncMethodDrawer();
   renderAccuracyPresetMessages(null);
   commitGeometrySnapshot();
 
@@ -3391,7 +3493,11 @@ if (sharedState) {
   } catch { /* Ignore corrupted local storage. */ }
 }
 if (!restored) xyz.value = presets.water;
+applyTheme(document.documentElement.dataset.theme || "light");
 syncAccuracyPresetPills();
+syncMethodDrawer();
+selectInputTab(activeInputTab);
+selectResultTab(activeResultTab);
 commitGeometrySnapshot();
 syncRenderModeButton();
 updateGeometry(); editorMode();
