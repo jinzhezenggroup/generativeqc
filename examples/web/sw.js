@@ -18,7 +18,8 @@ const CACHE_VERSION = SW_BUILD_VERSION.startsWith("__") ? "dev" : SW_BUILD_VERSI
 const SHELL_CACHE_PREFIX = "generativeqc-shell-";
 const SHELL_CACHE_NAME = `${SHELL_CACHE_PREFIX}${CACHE_VERSION}`;
 const WASM_CACHE_NAME = "generativeqc-wasm-v1";
-const PRESERVED_CACHES = new Set([SHELL_CACHE_NAME, WASM_CACHE_NAME]);
+const MLIP_CACHE_NAME = "generativeqc-mlip-v1";
+const PRESERVED_CACHES = new Set([SHELL_CACHE_NAME, WASM_CACHE_NAME, MLIP_CACHE_NAME]);
 
 const SHELL_ASSETS = [
   "./",
@@ -41,6 +42,7 @@ const SHELL_ASSETS = [
   "./job-log.mjs",
   "./marching-cubes.mjs",
   "./methods.mjs",
+  "./mlip-loader.mjs",
   "./molecule.mjs",
   "./orbital-sampler.mjs",
   "./orbitals.mjs",

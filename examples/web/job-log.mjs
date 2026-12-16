@@ -81,7 +81,12 @@ export function makeJobLog(job, {result, duration, state, error}) {
     } else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
       "Harmonic vibrational thermochemistry withheld: central forces exceed the stationarity threshold.");
   }
-  const {ks, correlation, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch, xtbPreOpt} = result.diagnostics;
+  const {ks, correlation, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch, xtbPreOpt, mlip} = result.diagnostics;
+  if (mlip) {
+    lines.push(
+      `MLIP WASM bundle: ${mlip.displayName || mlip.modelId} (${mlip.architecture || "mlip"}, weights: ${mlip.weightDtype || "float32"}, source: ${mlip.source || "local"}, cache hit: ${mlip.cacheHit ? "yes" : "no"})`,
+    );
+  }
   if (xtbPreOpt) {
     if (xtbPreOpt.status === "completed") {
       lines.push(

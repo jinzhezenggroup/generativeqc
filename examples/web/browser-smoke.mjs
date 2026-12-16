@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
+import {readdir, readFile} from "node:fs/promises";
+import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {parseCube} from "./cube.mjs";
 
@@ -756,6 +757,32 @@ try {
   await page.locator("#history-close").click();
   await page.waitForSelector("#history-sidebar", {state: "hidden"});
 
+  // Lazy MLIP controls: hidden for DFT, visible for DPA4-OMol25, zero external fetches on selection, bilingual parity.
+  assert.equal(await page.locator("#mlip-controls").isHidden(), true);
+  await page.locator("#method").selectOption("dpa4-nano-omol25");
+  assert.equal(await page.locator("#mlip-controls").isVisible(), true);
+  assert.equal(await page.locator("#basis").isDisabled(), true);
+  assert.match(await page.locator("#mlip-status").textContent(), /OMol25/);
+  await page.locator("#lang-toggle").click();
+  assert.doesNotMatch(await page.locator("#mlip-status").textContent(), /[\u4e00-\u9fff]/);
+  await page.locator("#lang-toggle").click();
+  if (process.env.GQC_MLIP_BUNDLE_DIR) {
+    const bundleDir = process.env.GQC_MLIP_BUNDLE_DIR;
+    const bundleFiles = (await readdir(bundleDir))
+      .filter(name => /\.(json|wasm|mjs|bin)$/.test(name))
+      .map(name => path.join(bundleDir, name));
+    await page.locator("#mlip-files").setInputFiles(bundleFiles);
+    await page.waitForFunction(() => document.querySelector("#mlip-status").textContent.includes("已就绪"));
+    await page.locator("#with-forces").check();
+    await page.locator("#run").click();
+    await converged();
+    assert.match(await page.locator("#result-meta").textContent(), /DPA4-Nano/);
+    assert.match(await page.locator("#forces").textContent(), /1 O/);
+    assert.match(await page.locator("#job-log").textContent(), /MLIP WASM bundle:/);
+    assert.match(await page.locator("#job-log").textContent(), /OMol25/);
+  }
+  await page.locator("#method").selectOption("pbe");
+  assert.equal(await page.locator("#mlip-controls").isHidden(), true);
   await page.setViewportSize({width: 390, height: 844});
   await assertToolbarIconsAndSizes("mobile");
   const mobileLayout = await page.evaluate(() => {
