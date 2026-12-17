@@ -396,9 +396,7 @@ def main() -> None:
             parser.error(f"argument --output: {error}")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("timeout must be positive and finite")
-    if not (
-        os.environ.get("SLURM_JOB_ID") or os.environ.get("BATCH_JOB_NAME")
-    ) or not (
+    if not (os.environ.get("SLURM_JOB_ID") or os.environ.get("BATCH_JOB_NAME")) or not (
         os.environ.get("CUDA_VISIBLE_DEVICES")
         or os.environ.get("NVIDIA_VISIBLE_DEVICES")
     ):

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import {chooseMethod, groupMethods, supportsScfDf} from "./methods.mjs";
+import {buildMlipCatalogEntries} from "./mlip-loader.mjs";
 import {ACCURACY_PRESET_ORDER, ACCURACY_PRESETS, resolveAccuracyPreset} from "./presets.mjs";
 
-// Representative catalog mirroring the compiled web native_method_catalog.hpp.
+// Representative catalog mirroring the compiled web native_method_catalog.hpp + MLIP entries.
 const fullCatalog = groupMethods([
   {name: "gfn2-xtb", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
   {name: "gfn1-xtb", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: ""},
@@ -19,6 +20,7 @@ const fullCatalog = groupMethods([
   {name: "wb97m-v-uks", cpu: true, cuda: true, dft: true, forces: true, basis: "", reason: ""},
   {name: "pbe0-rks", cpu: true, cuda: true, dft: true, forces: true, basis: "", reason: ""},
   {name: "rhf", cpu: true, cuda: true, dft: false, forces: true, basis: "", reason: ""},
+  ...buildMlipCatalogEntries(),
 ]);
 const fullBases = [
   "sto-3g", "3-21g", "6-31g", "6-31g*", "6-31g**",
@@ -33,7 +35,11 @@ assert.equal(
   "r2SCAN-3c should support native RI-J density fitting",
 );
 
-assert.deepEqual(ACCURACY_PRESET_ORDER, ["low", "medium", "high", "xhigh", "custom"]);
+assert.deepEqual(ACCURACY_PRESET_ORDER, ["mlip", "low", "medium", "high", "xhigh", "custom"]);
+assert.equal(ACCURACY_PRESETS.mlip.labelZh, "AI 快算");
+assert.equal(ACCURACY_PRESETS.mlip.labelEn, "AI Fast");
+assert.equal(ACCURACY_PRESETS.mlip.defaultMlipId, "dpa4-neo-omol25");
+assert.equal(ACCURACY_PRESETS.mlip.useXtbPreOpt, false);
 assert.equal(ACCURACY_PRESETS.low.useXtbPreOpt, false);
 assert.equal(ACCURACY_PRESETS.medium.useXtbPreOpt, true);
 
@@ -175,8 +181,128 @@ const custom = resolveAccuracyPreset({
 assert.equal(custom.presetId, "custom");
 assert.equal(custom.method, null);
 assert.equal(custom.basis, null);
+assert.equal(custom.preOptEngine, null);
+assert.equal(custom.preOptMethod, null);
 assert.equal(custom.summaryText, "");
 assert.equal(custom.domainNote, "");
 assert.equal(custom.sizeWarning, "");
+
+// 6. AI Fast (mlip) tier: DPA4-Neo (OMol25), bilingual summary/domainNote, catalog fallback, remote advisory.
+for (const mol of [water, feco5, ch3br]) {
+  const mlipZh = resolveAccuracyPreset({
+    presetId: "mlip", numbers: mol, charge: 0, multiplicity: 2,
+    task: "optimize", computeBackend: "wasm", catalog: fullCatalog, bases: fullBases, lang: "zh",
+  });
+  assert.equal(mlipZh.presetId, "mlip");
+  assert.equal(mlipZh.method, "dpa4-neo-omol25");
+  assert.equal(mlipZh.basis, "");
+  assert.equal(mlipZh.dfMode, "none");
+  assert.equal(mlipZh.auxBasis, null);
+  assert.equal(mlipZh.grid, 1);
+  assert.equal(mlipZh.optForceTol, 3e-4);
+  assert.equal(mlipZh.useXtbPreOpt, false);
+  assert.equal(mlipZh.preOptEngine, "none");
+  assert.equal(mlipZh.preOptMethod, null);
+  assert.match(mlipZh.summaryText, /DPA4-Neo/);
+  assert.match(mlipZh.summaryText, /5\.8 MB 按需缓存/);
+  assert.match(mlipZh.summaryText, /3e-4/);
+  assert.match(mlipZh.domainNote, /CC-BY-NC-4\.0/);
+  assert.match(mlipZh.domainNote, /不输出波函数/);
+  assert.ok(chooseMethod(fullCatalog.get(mlipZh.method), 2)?.cpu);
+
+  const mlipEn = resolveAccuracyPreset({
+    presetId: "mlip", numbers: mol, charge: 0, multiplicity: 1,
+    task: "optimize", computeBackend: "wasm", catalog: fullCatalog, bases: fullBases, lang: "en",
+  });
+  assert.equal(mlipEn.method, "dpa4-neo-omol25");
+  assert.match(mlipEn.summaryText, /DPA4-Neo/);
+  assert.match(mlipEn.summaryText, /5\.8 MB on-demand cache/);
+  assert.match(mlipEn.domainNote, /wavefunctions, orbitals, or ESP/i);
+  assert.doesNotMatch(mlipEn.summaryText, /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(mlipEn.domainNote, /[\u4e00-\u9fff]/);
+}
+
+// Cached tag on AI Fast summary when dpa4-neo-omol25 is already cached locally.
+const mlipCachedEn = resolveAccuracyPreset({
+  presetId: "mlip", numbers: benzene, charge: 0, multiplicity: 1,
+  computeBackend: "wasm", catalog: fullCatalog, bases: fullBases, lang: "en",
+  cachedMlipId: "dpa4-neo-omol25",
+});
+assert.match(mlipCachedEn.summaryText, /5\.8 MB cached/);
+assert.doesNotMatch(mlipCachedEn.summaryText, /on-demand/);
+
+// Remote backend advisory for AI Fast (MLIP executes locally in browser WASM).
+const mlipRemoteZh = resolveAccuracyPreset({
+  presetId: "mlip", numbers: benzene, computeBackend: "remote",
+  catalog: fullCatalog, bases: fullBases, lang: "zh",
+});
+assert.match(mlipRemoteZh.domainNote, /浏览器 WASM/);
+
+const mlipRemoteEn = resolveAccuracyPreset({
+  presetId: "mlip", numbers: benzene, computeBackend: "remote",
+  catalog: fullCatalog, bases: fullBases, lang: "en",
+});
+assert.match(mlipRemoteEn.domainNote, /browser WASM/i);
+assert.doesNotMatch(mlipRemoteEn.domainNote, /[\u4e00-\u9fff]/);
+
+// Catalog override fallback: if catalog only exposes dpa4-mini-omol25, pick it cleanly.
+const miniOnlyCatalog = groupMethods(
+  buildMlipCatalogEntries().filter(e => e.name === "dpa4-mini-omol25"),
+);
+const mlipMini = resolveAccuracyPreset({
+  presetId: "mlip", numbers: water, computeBackend: "wasm",
+  catalog: miniOnlyCatalog, bases: fullBases, lang: "en",
+});
+assert.equal(mlipMini.method, "dpa4-mini-omol25");
+assert.match(mlipMini.summaryText, /DPA4-Mini/);
+assert.match(mlipMini.summaryText, /3\.6 MB/);
+
+// 7. Cached-DPA4 pre-optimization integration on DFT tiers vs uncached GFN2-xTB fallback.
+for (const tier of ["medium", "high", "xhigh"]) {
+  const uncached = resolveAccuracyPreset({
+    presetId: tier, numbers: benzene, task: "optimize", computeBackend: "wasm",
+    catalog: fullCatalog, bases: fullBases, lang: "en",
+  });
+  assert.equal(uncached.preOptEngine, "xtb");
+  assert.equal(uncached.preOptMethod, "gfn2-xtb");
+  assert.match(uncached.summaryText, /GFN2-xTB pre-opt/);
+
+  const cachedAutoEn = resolveAccuracyPreset({
+    presetId: tier, numbers: benzene, task: "optimize", computeBackend: "wasm",
+    catalog: fullCatalog, bases: fullBases, lang: "en",
+    cachedMlipId: "dpa4-neo-omol25", preOptEngine: "auto",
+  });
+  assert.equal(cachedAutoEn.preOptEngine, "mlip");
+  assert.equal(cachedAutoEn.preOptMethod, "dpa4-neo-omol25");
+  assert.match(cachedAutoEn.summaryText, /DPA4-Neo \(cached\) pre-opt/);
+  assert.doesNotMatch(cachedAutoEn.summaryText, /[\u4e00-\u9fff]/);
+
+  const cachedAutoZh = resolveAccuracyPreset({
+    presetId: tier, numbers: benzene, task: "optimize", computeBackend: "wasm",
+    catalog: fullCatalog, bases: fullBases, lang: "zh",
+    cachedMlipId: "dpa4-neo-omol25", preOptEngine: "auto",
+  });
+  assert.equal(cachedAutoZh.preOptEngine, "mlip");
+  assert.match(cachedAutoZh.summaryText, /DPA4-Neo（已缓存）预优化/);
+
+  // Explicit opt-out via preOptEngine: "xtb" forces GFN2-xTB even when DPA4 is cached.
+  const optOutXtb = resolveAccuracyPreset({
+    presetId: tier, numbers: benzene, task: "optimize", computeBackend: "wasm",
+    catalog: fullCatalog, bases: fullBases, lang: "en",
+    cachedMlipId: "dpa4-neo-omol25", preOptEngine: "xtb",
+  });
+  assert.equal(optOutXtb.preOptEngine, "xtb");
+  assert.equal(optOutXtb.preOptMethod, "gfn2-xtb");
+  assert.match(optOutXtb.summaryText, /GFN2-xTB pre-opt/);
+
+  // Remote backend never uses browser-cached MLIP pre-opt.
+  const remotePreOpt = resolveAccuracyPreset({
+    presetId: tier, numbers: benzene, task: "optimize", computeBackend: "remote",
+    catalog: fullCatalog, bases: fullBases, lang: "en",
+    cachedMlipId: "dpa4-neo-omol25", preOptEngine: "auto",
+  });
+  assert.equal(remotePreOpt.preOptEngine, "xtb");
+  assert.equal(remotePreOpt.preOptMethod, "gfn2-xtb");
+}
 
 console.log("Web accuracy preset tier unit tests passed.");

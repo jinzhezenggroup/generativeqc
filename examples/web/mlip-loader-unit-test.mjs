@@ -6,9 +6,11 @@ import {
   MLIP_REGISTRY,
   buildMlipCatalogEntries,
   clearMlipCache,
+  findCachedMlipModelId,
   getMlipPreset,
   instantiateMlipRuntime,
   isMlipMethod,
+  loadCachedMlipBundle,
   loadMlipBundleFromFiles,
   loadMlipBundleFromMirrors,
   loadMlipBundleFromUrl,
@@ -153,6 +155,7 @@ const mockFetch = async url => {
 };
 
 const progressStages = [];
+assert.equal(await findCachedMlipModelId({caches: mockCaches}), null, "empty cache must return null");
 const firstLoad = await loadMlipBundleFromUrl("https://models.example/dpa4-nano", {
   fetch: mockFetch,
   caches: mockCaches,
@@ -162,6 +165,53 @@ assert.equal(firstLoad.cacheHit, false);
 assert.equal(networkFetches, 5, "first load fetches manifest + wasm + glue + 2 shards");
 assert.deepEqual(firstLoad.weightsBytes, fullWeights);
 assert.ok(progressStages.includes("manifest") && progressStages.includes("download") && progressStages.includes("verify"));
+
+// Offline cache inspection and zero-network bundle loading after initial fetch.
+assert.equal(await findCachedMlipModelId({caches: mockCaches}), "dpa4-nano-omol25");
+const offlineCachedBundle = await loadCachedMlipBundle("dpa4-nano-omol25", {caches: mockCaches});
+assert.ok(offlineCachedBundle, "cached bundle must load offline with zero network requests");
+assert.equal(offlineCachedBundle.cacheHit, true);
+assert.equal(offlineCachedBundle.sourceUrl, "cache");
+assert.deepEqual(offlineCachedBundle.weightsBytes, fullWeights);
+
+// Priority order: if dpa4-neo-omol25 is also cached, findCachedMlipModelId prefers Neo over Nano.
+const neoManifest = {
+  ...validManifest,
+  model_id: "dpa4-neo-omol25",
+  display_name: "DPA4-Neo (OMol25)",
+};
+const neoMockFiles = new Map([
+  ...mockFiles,
+  ["manifest.json", enc.encode(JSON.stringify(neoManifest))],
+]);
+await loadMlipBundleFromUrl("https://models.example/dpa4-neo", {
+  fetch: async url => new Response(neoMockFiles.get(url.split("/").pop()), {status: 200}),
+  caches: mockCaches,
+});
+assert.equal(await findCachedMlipModelId({caches: mockCaches}), "dpa4-neo-omol25");
+
+// Job log formatting for cached DPA4 pre-optimization vs GFN2-xTB fallback.
+const cachedPreOptLog = makeJobLog(
+  {method: "r2scan-3c-rks", basis: "def2-mtzvpp", charge: 0, multiplicity: 1, numbers: [8, 1, 1], coordinates: [0, 0, 0, 0, 0, 1, 0, 1, 0], optimize: true},
+  {
+    result: {
+      energy: -76.4,
+      iterations: 3,
+      residual: 1e-4,
+      optimized: true,
+      coordinates: [0, 0, 0, 0, 0, 0.96, 0, 0.96, 0],
+      wasmSeconds: 0.42,
+      diagnostics: {
+        electronicIterations: 9,
+        geometryEvaluations: [[-76.4, 1e-4]],
+        xtbPreOpt: {status: "completed", engine: "mlip", modelId: "dpa4-neo-omol25", label: "DPA4-Neo (cached)", steps: 6, maxForce: 2.1e-4, seconds: 0.08},
+      },
+    },
+    duration: 0.45,
+    state: "Converged",
+  },
+);
+assert.match(cachedPreOptLog, /Stage 1 DPA4-Neo \(cached\) pre-optimization: completed in 6 steps/);
 
 // Second load should only fetch manifest.json; every verified binary artifact hits Cache API!
 networkFetches = 0;
@@ -174,6 +224,8 @@ assert.equal(networkFetches, 1, "only manifest.json should be fetched on cache h
 
 // Clearing cache removes stored artifacts.
 assert.equal(await clearMlipCache(mockCaches), true);
+assert.equal(await findCachedMlipModelId({caches: mockCaches}), null);
+assert.equal(await loadCachedMlipBundle("dpa4-nano-omol25", {caches: mockCaches}), null);
 
 // Tampered shard must be rejected by SHA-256 verification.
 const tamperedFiles = new Map(mockFiles);

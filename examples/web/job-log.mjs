@@ -88,13 +88,17 @@ export function makeJobLog(job, {result, duration, state, error}) {
     );
   }
   if (xtbPreOpt) {
+    const preOptLabel = xtbPreOpt.label || "GFN2-xTB";
     if (xtbPreOpt.status === "completed") {
       lines.push(
-        `Stage 1 GFN2-xTB pre-optimization: completed in ${xtbPreOpt.steps} steps ` +
+        `Stage 1 ${preOptLabel} pre-optimization: completed in ${xtbPreOpt.steps} steps ` +
         `(max force ${sci(xtbPreOpt.maxForce)} Eh/Bohr, ${fixed(xtbPreOpt.seconds)} s)`,
       );
+      if (xtbPreOpt.mlipFallbackReason) {
+        lines.push(`  (fell back from cached MLIP pre-optimization: ${xtbPreOpt.mlipFallbackReason})`);
+      }
     } else {
-      lines.push(`Stage 1 GFN2-xTB pre-optimization: skipped (${xtbPreOpt.reason || "fallback to direct optimization"})`);
+      lines.push(`Stage 1 ${preOptLabel} pre-optimization: skipped (${xtbPreOpt.reason || "fallback to direct optimization"})`);
     }
   }
   if (integralScratch) {

@@ -8,6 +8,11 @@
  */
 
 export const MLIP_CACHE_NAME = "generativeqc-mlip-v1";
+export const MLIP_PREOPT_PRIORITY = Object.freeze([
+  "dpa4-neo-omol25",
+  "dpa4-mini-omol25",
+  "dpa4-nano-omol25",
+]);
 export const EV_PER_HARTREE = 27.211386245988;
 export const ANGSTROM_PER_BOHR = 0.529177210903;
 export const HARTREE_PER_EV = 1 / EV_PER_HARTREE;
@@ -193,6 +198,14 @@ export function resolveMlipMirrorUrl(preset, mirror = "huggingface", customUrl =
   return normalized;
 }
 
+function mlipArtifactCacheKey(modelId, expectedSha256, filename) {
+  return `https://gqc-mlip-cache.local/${modelId}/${expectedSha256}/${filename}`;
+}
+
+function mlipManifestCacheKey(modelId) {
+  return `https://gqc-mlip-cache.local/${modelId}/manifest.json`;
+}
+
 async function openMlipCache(cacheStorage, cacheName) {
   if (!cacheStorage || typeof cacheStorage.open !== "function") return null;
   try {
@@ -208,6 +221,117 @@ export async function clearMlipCache(cacheStorage = globalThis.caches, cacheName
     return await cacheStorage.delete(cacheName);
   } catch {
     return false;
+  }
+}
+
+/** Check Cache API (strictly offline, zero network fetches) for the highest-priority
+ * completely cached MLIP model id, or null if none is cached locally. */
+export async function findCachedMlipModelId(options = {}) {
+  const cacheStorage = options.caches === undefined ? globalThis.caches : options.caches;
+  const cacheName = options.cacheName ?? MLIP_CACHE_NAME;
+  const preferredIds = Array.isArray(options.preferredIds) && options.preferredIds.length
+    ? options.preferredIds
+    : MLIP_PREOPT_PRIORITY;
+  const cache = await openMlipCache(cacheStorage, cacheName);
+  if (!cache || typeof cache.match !== "function") return null;
+
+  for (const modelId of preferredIds) {
+    try {
+      const manifestResp = await cache.match(mlipManifestCacheKey(modelId));
+      if (!manifestResp) continue;
+      const manifest = validateMlipManifest(await manifestResp.json());
+      if (manifest.model_id !== modelId || !manifest.wasm.js_sha256) continue;
+      const requiredKeys = [
+        mlipArtifactCacheKey(modelId, manifest.wasm.sha256, manifest.wasm.file),
+        mlipArtifactCacheKey(modelId, manifest.wasm.js_sha256, manifest.wasm.js_glue),
+        ...manifest.weights.shards.map(shard =>
+          mlipArtifactCacheKey(modelId, shard.sha256, shard.file),
+        ),
+      ];
+      let complete = true;
+      for (const key of requiredKeys) {
+        if (!(await cache.match(key))) {
+          complete = false;
+          break;
+        }
+      }
+      if (complete) return modelId;
+    } catch {
+      // Ignore malformed cache entries and check lower-priority cached models.
+    }
+  }
+  return null;
+}
+
+/** Load and SHA-256 verify a complete MLIP bundle strictly from Cache API without
+ * touching the network. Returns null if the model is not completely cached or fails
+ * integrity verification. */
+export async function loadCachedMlipBundle(modelId, options = {}) {
+  const cacheStorage = options.caches === undefined ? globalThis.caches : options.caches;
+  const cacheName = options.cacheName ?? MLIP_CACHE_NAME;
+  const subtle = options.subtle ?? globalThis.crypto?.subtle;
+  const cache = await openMlipCache(cacheStorage, cacheName);
+  if (!cache || typeof cache.match !== "function") return null;
+
+  const manifestKey = mlipManifestCacheKey(modelId);
+  let manifest;
+  try {
+    const manifestResp = await cache.match(manifestKey);
+    if (!manifestResp) return null;
+    manifest = validateMlipManifest(await manifestResp.json());
+    if (manifest.model_id !== modelId || !manifest.wasm.js_sha256) return null;
+  } catch {
+    await cache.delete?.(manifestKey).catch?.(() => {});
+    return null;
+  }
+
+  async function readVerifiedArtifact(filename, expectedBytes, expectedSha256) {
+    const key = mlipArtifactCacheKey(modelId, expectedSha256, filename);
+    const resp = await cache.match(key);
+    if (!resp) return null;
+    const data = new Uint8Array(await resp.arrayBuffer());
+    if (expectedBytes > 0 && data.byteLength !== expectedBytes) {
+      await cache.delete?.(key).catch?.(() => {});
+      return null;
+    }
+    if ((await sha256Hex(data, subtle)) !== expectedSha256) {
+      await cache.delete?.(key).catch?.(() => {});
+      return null;
+    }
+    return data;
+  }
+
+  try {
+    const wasmBytes = await readVerifiedArtifact(
+      manifest.wasm.file, manifest.wasm.bytes, manifest.wasm.sha256,
+    );
+    const glueBytes = await readVerifiedArtifact(
+      manifest.wasm.js_glue, manifest.wasm.js_bytes ?? 0, manifest.wasm.js_sha256,
+    );
+    if (!wasmBytes || !glueBytes) return null;
+
+    const weightsBytes = new Uint8Array(manifest.weights.total_bytes);
+    let offset = 0;
+    for (const shard of manifest.weights.shards) {
+      const chunk = await readVerifiedArtifact(shard.file, shard.bytes, shard.sha256);
+      if (!chunk) return null;
+      weightsBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if ((await sha256Hex(weightsBytes, subtle)) !== manifest.weights.sha256) {
+      await cache.delete?.(manifestKey).catch?.(() => {});
+      return null;
+    }
+    return {
+      manifest,
+      wasmBytes,
+      glueSource: new TextDecoder("utf-8").decode(glueBytes),
+      weightsBytes,
+      cacheHit: true,
+      sourceUrl: "cache",
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -272,6 +396,7 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   }
 
   const cache = await openMlipCache(cacheStorage, cacheName);
+  const cacheWrites = [];
   const totalBytes = manifest.wasm.bytes + (manifest.wasm.js_bytes ?? 0) + manifest.weights.total_bytes;
   let loadedBytes = 0;
   let cacheHits = 0;
@@ -280,7 +405,7 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
 
   async function fetchVerifiedArtifact(filename, expectedBytes, expectedSha256) {
     // Content-addressed cache key so Hugging Face and ModelScope share cached weights!
-    const cacheKey = `https://gqc-mlip-cache.local/${manifest.model_id}/${expectedSha256}/${filename}`;
+    const cacheKey = mlipArtifactCacheKey(manifest.model_id, expectedSha256, filename);
     if (cache && typeof cache.match === "function") {
       try {
         const cached = await cache.match(cacheKey);
@@ -320,12 +445,14 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
       }
     }
     if (cache && typeof cache.put === "function" && expectedSha256) {
-      Promise.resolve(cache.put(cacheKey, new Response(data, {
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "Content-Length": String(data.byteLength),
-        },
-      }))).catch(() => {});
+      cacheWrites.push(
+        Promise.resolve(cache.put(cacheKey, new Response(data, {
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(data.byteLength),
+          },
+        }))).catch(() => {}),
+      );
     }
     return data;
   }
@@ -347,6 +474,12 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   const fullWeightsSha = await sha256Hex(weightsBytes, subtle);
   if (fullWeightsSha !== manifest.weights.sha256) {
     throw new Error("Reassembled weights.bin SHA-256 verification failed.");
+  }
+  if (cache && typeof cache.put === "function" && manifest.wasm.js_sha256) {
+    await Promise.allSettled(cacheWrites);
+    await Promise.resolve(cache.put(mlipManifestCacheKey(manifest.model_id), new Response(JSON.stringify(manifest), {
+      headers: {"Content-Type": "application/json"},
+    }))).catch(() => {});
   }
 
   return {

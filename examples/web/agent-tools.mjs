@@ -7,6 +7,7 @@
  */
 
 import {elements} from "./molecule.mjs";
+import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
 
 export const EV_PER_HARTREE = 27.211386245988;
 export const KCAL_PER_HARTREE = 627.5094740631;
@@ -354,8 +355,8 @@ export function createWorkbenchTools(controller) {
         properties: {
           accuracy_preset: {
             type: "string",
-            enum: ["low", "medium", "high", "xhigh", "custom"],
-            description: "Optional named accuracy preset.",
+            enum: ["mlip", "low", "medium", "high", "xhigh", "custom"],
+            description: "Optional named accuracy preset (mlip = AI Fast DPA4-OMol25, low = GFN2-xTB, medium = r2SCAN-3c, high = B3LYP-D3/def2-TZVP, xhigh = wB97M-V/def2-TZVPP, custom).",
           },
           method: {
             type: "string",
@@ -495,14 +496,14 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "export_report",
-      description: "Generate a structured summary report (Markdown, XYZ coordinates, or BibTeX citation) for the active molecule and latest calculation result.",
+      description: "Generate a structured summary report (Markdown, XYZ coordinates, BibTeX citation, .gqc.json project archive, or compressed #share= URL) for the active molecule and latest calculation result.",
       parameters: {
         type: "object",
         properties: {
           format: {
             type: "string",
-            enum: ["markdown", "xyz", "bibtex"],
-            description: "Output report format.",
+            enum: ["markdown", "xyz", "bibtex", "gqc_json", "share_url"],
+            description: "Output report or archive format.",
           },
         },
         required: ["format"],
@@ -510,6 +511,91 @@ export function createWorkbenchTools(controller) {
       },
       async execute(args = {}) {
         return await controller.exportReport(args.format || "markdown");
+      },
+    },
+    {
+      name: "list_qc_skills",
+      description: "List available on-demand computational chemistry workflow skills (both built-in GenerativeQC SOPs and user custom skills). Call load_qc_skill on a relevant skill ID to read full actionable instructions.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Optional filter keyword (e.g. 'ts', 'solvation', 'scf', 'basis', 'nci', 'tddft').",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.listQcSkills === "function") {
+          return await controller.listQcSkills(args);
+        }
+        return listQcSkillsIndex({lang: controller.getLang?.() ?? "zh", query: args.query ?? ""});
+      },
+    },
+    {
+      name: "load_qc_skill",
+      description: "Load full step-by-step computational chemistry instructions for one enabled skill ID returned by list_qc_skills or listed in the system prompt.",
+      parameters: {
+        type: "object",
+        properties: {
+          skill_id: {
+            type: "string",
+            description: "Skill ID to load (e.g. 'method-basis-selection', 'ts-neb-irc-workflow', 'wavefunction-analysis', 'thermo-solvation', 'spectra-excited', 'troubleshooting', or a custom skill ID).",
+          },
+        },
+        required: ["skill_id"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.loadQcSkill === "function") {
+          return await controller.loadQcSkill(args.skill_id);
+        }
+        return loadQcSkillContent(args.skill_id, {lang: controller.getLang?.() ?? "zh"});
+      },
+    },
+    {
+      name: "edit_geometry_and_symmetry",
+      description: "Detect or enforce molecular point-group symmetry, automatically add/remove hydrogens, clean 3D geometry with MMFF94, run Seeger-Pople wavefunction stability check, or open Studio dialogs (1D PES scan, conformer search, offline 2D/3D/Complex builder, Reaction Diagram & SI studio).",
+      parameters: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: [
+              "detect_symmetry",
+              "symmetrize",
+              "add_hydrogens",
+              "remove_hydrogens",
+              "clean_geometry",
+              "open_scan_dialog",
+              "open_conformers",
+              "open_builder_studio",
+              "open_diagram_si",
+              "check_stability",
+            ],
+            description: "Geometry, symmetry, stability, or studio dialog operation to execute.",
+          },
+          tab: {
+            type: "string",
+            enum: ["sketch2d", "geom3d", "complex", "diagram", "si"],
+            description: "Optional sub-tab when action is 'open_builder_studio' or 'open_diagram_si'.",
+          },
+          tolerance_angstrom: {
+            type: "number",
+            minimum: 0.001,
+            maximum: 0.5,
+            description: "Optional symmetry tolerance in Angstroms for detect_symmetry/symmetrize (default 0.08).",
+          },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.editGeometryAndSymmetry !== "function") {
+          throw new Error("Geometry & symmetry editing is not available in this controller.");
+        }
+        return await controller.editGeometryAndSymmetry(args);
       },
     },
   ];
