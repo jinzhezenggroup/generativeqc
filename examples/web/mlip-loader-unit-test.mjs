@@ -10,11 +10,13 @@ import {
   instantiateMlipRuntime,
   isMlipMethod,
   loadMlipBundleFromFiles,
+  loadMlipBundleFromMirrors,
   loadMlipBundleFromUrl,
   resolveMlipMirrorUrl,
   runLbfgsOptimization,
   runMlipJob,
   runNumericalVibrations,
+  selectFastestMlipMirror,
   sha256Hex,
   validateMlipManifest,
 } from "./mlip-loader.mjs";
@@ -60,8 +62,9 @@ assert.ok(buildCitationLogLines({method: "dpa4-nano-omol25"}).some(line => line.
 
 // 2. Mirror URL validation (HTTPS anywhere, HTTP only on loopback).
 const nanoPreset = getMlipPreset("dpa4-nano-omol25");
-assert.ok(resolveMlipMirrorUrl(nanoPreset, "huggingface").startsWith("https://huggingface.co/"));
-assert.ok(resolveMlipMirrorUrl(nanoPreset, "modelscope").startsWith("https://modelscope.cn/"));
+assert.ok(resolveMlipMirrorUrl(nanoPreset, "huggingface").startsWith("https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/"));
+assert.ok(resolveMlipMirrorUrl(nanoPreset, "modelscope").startsWith("https://modelscope.cn/models/jzzeng/DPA4-OMol-WASM/"));
+assert.ok(resolveMlipMirrorUrl(nanoPreset, "hf-mirror").startsWith("https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/"));
 assert.equal(resolveMlipMirrorUrl(nanoPreset, "custom", "http://127.0.0.1:8080/bundle/"), "http://127.0.0.1:8080/bundle");
 assert.throws(() => resolveMlipMirrorUrl(nanoPreset, "custom", "http://evil.example/bundle"), /HTTPS/);
 assert.throws(() => resolveMlipMirrorUrl(nanoPreset, "custom", ""), /empty/);
@@ -283,6 +286,63 @@ if (process.env.GQC_MLIP_BUNDLE_DIR) {
   } finally {
     runtime.destroy();
   }
+}
+
+// 7. Auto fastest-mirror probing: fastest valid mirror wins, losers are aborted, mid-transfer falls back.
+{
+  const abortedUrls = [];
+  const delay = (ms, signal) => new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(t);
+      reject(new DOMException("Aborted", "AbortError"));
+    }, {once: true});
+  });
+  const raceFetch = async (url, init = {}) => {
+    if (url.includes("huggingface.co")) {
+      init.signal?.addEventListener("abort", () => abortedUrls.push(url), {once: true});
+      await delay(150, init.signal);
+    } else if (url.includes("hf-mirror.com")) {
+      return new Response("gateway error", {status: 502});
+    } else if (url.includes("modelscope.cn")) {
+      await delay(5, init.signal);
+    }
+    const name = url.split("/").pop();
+    const bytes = mockFiles.get(name);
+    if (!bytes) return new Response("not found", {status: 404});
+    return new Response(bytes, {status: 200});
+  };
+  const winner = await selectFastestMlipMirror(nanoPreset, {fetch: raceFetch, timeoutMs: 2000});
+  assert.equal(winner.mirror, "modelscope", "Fastest valid mirror must win over slow and 502 mirrors");
+  assert.ok(abortedUrls.some(u => u.includes("huggingface.co")), "Losing slow probe must be aborted immediately");
+
+  // Full auto load: fails on winner's weights shard -> seamlessly falls back to huggingface.
+  const fetchedMirrors = [];
+  const fallbackFetch = async (url, init = {}) => {
+    const isMs = url.includes("modelscope.cn");
+    const isHf = url.includes("huggingface.co");
+    if (isHf && url.endsWith("/manifest.json")) {
+      await delay(30, init.signal);
+    } else if (url.includes("hf-mirror.com")) {
+      return new Response("unavailable", {status: 503});
+    }
+    if (isMs && url.endsWith("weights-000.bin")) {
+      fetchedMirrors.push("modelscope-fail");
+      return new Response("truncated", {status: 500});
+    }
+    const name = url.split("/").pop();
+    if (name === "weights-000.bin") fetchedMirrors.push(isHf ? "huggingface-ok" : "other");
+    const bytes = mockFiles.get(name);
+    if (!bytes) return new Response("not found", {status: 404});
+    return new Response(bytes, {status: 200});
+  };
+  const autoRes = await loadMlipBundleFromMirrors(nanoPreset, {
+    mirror: "auto",
+    fetch: fallbackFetch,
+    caches: null,
+  });
+  assert.equal(autoRes.mirror, "huggingface");
+  assert.deepEqual(fetchedMirrors, ["modelscope-fail", "huggingface-ok"]);
 }
 
 console.log("mlip-loader-unit-test passed");

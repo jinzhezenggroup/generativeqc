@@ -175,7 +175,11 @@ class ArrayApiTracer:
         cached = self._weight_cache.get(key)
         if cached is not None:
             return cached
-        concrete = np.ascontiguousarray(arr, dtype=np.dtype(dtype))
+        concrete = (
+            np.asarray(arr, dtype=np.dtype(dtype))
+            if arr.ndim == 0
+            else np.ascontiguousarray(arr, dtype=np.dtype(dtype))
+        )
         name = f"w_{self._weight_counter}"
         self._weight_counter += 1
         self.weights[name] = concrete
@@ -258,21 +262,25 @@ class ArrayApiTracer:
                 target = "float32"
             else:
                 target = "float64"
-        concrete = np.ascontiguousarray(arr, dtype=np.dtype(target))
+        concrete = (
+            np.asarray(arr, dtype=np.dtype(target))
+            if arr.ndim == 0
+            else np.ascontiguousarray(arr, dtype=np.dtype(target))
+        )
         if target == "int64":
             va = self._externalize_weight(concrete, "int64")
             self._const_int_arrays[id(va.node)] = concrete
             return va
-        if (
-            target in ("float32", "float64")
-            and concrete.size >= self.weight_min_elements
-        ):
-            return self._externalize_weight(concrete, target)
         if concrete.ndim == 0:
             val = _to_exact_scalar(concrete.item(), target)
             return SymbolicArray(
                 tensor_ir.constant(val, TensorSpec(dtype=target, role="constant"))
             )
+        if (
+            target in ("float32", "float64")
+            and concrete.size >= self.weight_min_elements
+        ):
+            return self._externalize_weight(concrete, target)
         vals = tuple(_to_exact_scalar(v, target) for v in concrete.ravel().tolist())
         spec = TensorSpec(
             ns._generic_indices(tuple(int(d) for d in concrete.shape)),
@@ -637,19 +645,45 @@ class ArrayApiTracer:
         return ns.reshape(val, target)
 
     def permute_dims(self, x: object, /, axes: typing.Sequence[int]) -> SymbolicArray:
-        return ns.permute_dims(self._as_vibe(x), tuple(int(a) for a in axes))
+        perm = tuple(int(a) for a in axes)
+        val = self._as_vibe(x)
+        if val.dtype == "int64" and id(val.node) in self._const_int_arrays:
+            return self.asarray(
+                np.transpose(self._const_int_arrays[id(val.node)], perm),
+                dtype="int64",
+            )
+        return ns.permute_dims(val, perm)
 
     def matrix_transpose(self, x: object, /) -> SymbolicArray:
         return ns.matrix_transpose(self._as_vibe(x))
 
     def broadcast_to(self, x: object, /, shape: tuple[int, ...]) -> SymbolicArray:
-        return ns.broadcast_to(self._as_vibe(x), tuple(int(d) for d in shape))
+        target = tuple(int(d) for d in shape)
+        val = self._as_vibe(x)
+        if val.dtype == "int64" and id(val.node) in self._const_int_arrays:
+            return self.asarray(
+                np.broadcast_to(self._const_int_arrays[id(val.node)], target),
+                dtype="int64",
+            )
+        return ns.broadcast_to(val, target)
 
     def expand_dims(self, x: object, /, *, axis: int = 0) -> SymbolicArray:
-        return ns.expand_dims(self._as_vibe(x), axis=axis)
+        val = self._as_vibe(x)
+        if val.dtype == "int64" and id(val.node) in self._const_int_arrays:
+            return self.asarray(
+                np.expand_dims(self._const_int_arrays[id(val.node)], axis=axis),
+                dtype="int64",
+            )
+        return ns.expand_dims(val, axis=axis)
 
     def squeeze(self, x: object, /, axis: int | tuple[int, ...]) -> SymbolicArray:
-        return ns.squeeze(self._as_vibe(x), axis=axis)
+        val = self._as_vibe(x)
+        if val.dtype == "int64" and id(val.node) in self._const_int_arrays:
+            return self.asarray(
+                np.squeeze(self._const_int_arrays[id(val.node)], axis=axis),
+                dtype="int64",
+            )
+        return ns.squeeze(val, axis=axis)
 
     def concat(
         self, arrays: typing.Sequence[object], /, *, axis: int | None = 0
@@ -794,6 +828,27 @@ class ArrayApiTracer:
             raise NotImplementedError(
                 "dynamic runtime take_along_axis is not supported; use take() along a 1D index"
             )
+        if idx_np.ndim != val.ndim:
+            raise ValueError(
+                f"take_along_axis rank mismatch: arr.ndim={val.ndim}, indices.ndim={idx_np.ndim}"
+            )
+        # Validate and apply NumPy/Array-API broadcasting across non-target axes
+        # so size-1 extents on ``arr`` expand to match ``indices`` before gathering.
+        val_bcast_shape: list[int] = []
+        for ax in range(val.ndim):
+            if ax == pos:
+                val_bcast_shape.append(int(val.shape[ax]))
+            else:
+                d_val = int(val.shape[ax])
+                d_idx = int(idx_np.shape[ax])
+                if d_val != d_idx and d_val != 1 and d_idx != 1:
+                    raise ValueError(
+                        f"take_along_axis non-target dim {ax} mismatch: arr={val.shape}, indices={idx_np.shape}"
+                    )
+                val_bcast_shape.append(max(d_val, d_idx))
+        target_val_shape = tuple(val_bcast_shape)
+        if target_val_shape != tuple(int(d) for d in val.shape):
+            val = ns.broadcast_to(val, target_val_shape)
         # Check if idx_np is constant across all non-target axes (e.g. wignerd power selection).
         reduced_axes = tuple(ax for ax in range(idx_np.ndim) if ax != pos)
         if reduced_axes:
@@ -806,6 +861,29 @@ class ArrayApiTracer:
                 idx_np, np.broadcast_to(first.reshape(bcast_shape), idx_np.shape)
             ):
                 return ns.take(val, tuple(int(v) for v in first.tolist()), axis=pos)
+            # Handle static index tables that vary along one leading/static axis while
+            # remaining constant across dynamic axes (e.g. Wigner-D l>=3 monomial tables).
+            vary_axes = [
+                ax
+                for ax in reduced_axes
+                if not np.all(idx_np == np.take(idx_np, [0], axis=ax))
+            ]
+            if len(vary_axes) == 1:
+                vax = vary_axes[0]
+                v_len = int(idx_np.shape[vax])
+                sub_pos = pos - 1 if vax < pos else pos
+                slices: list[SymbolicArray] = []
+                for k in range(v_len):
+                    idx_k = np.take(idx_np, k, axis=vax)
+                    sl_k = tuple(
+                        slice(None) if ax == sub_pos else 0 for ax in range(idx_k.ndim)
+                    )
+                    vec_k = tuple(int(v) for v in idx_k[sl_k].tolist())
+                    val_sl = tuple(
+                        k if ax == vax else slice(None) for ax in range(val.ndim)
+                    )
+                    slices.append(ns.take(val[val_sl], vec_k, axis=sub_pos))
+                return ns.stack(tuple(slices), axis=vax)
         # General static index map when all non-axis dims are static: gather along flattened array.
         if val.shape == idx_np.shape or all(
             idx_np.shape[ax] == val.shape[ax] or idx_np.shape[ax] == 1
@@ -864,9 +942,23 @@ class ArrayApiTracer:
             del api_version
             return self
 
+        orig_getitem = SymbolicArray.__getitem__
+
+        def _getitem(arr_self: SymbolicArray, key: object) -> SymbolicArray:
+            if (
+                arr_self.dtype == "int64"
+                and id(arr_self.node) in self._const_int_arrays
+            ):
+                sub = self._const_int_arrays[id(arr_self.node)][
+                    typing.cast("typing.Any", key)
+                ]
+                return self.asarray(np.asarray(sub, dtype=np.int64), dtype="int64")
+            return orig_getitem(arr_self, typing.cast("typing.Any", key))
+
         patches: tuple[tuple[str, object], ...] = (
             ("__array_namespace__", _array_namespace),
             ("device", "cpu"),
+            ("__getitem__", _getitem),
         )
         previous = {name: getattr(SymbolicArray, name, None) for name, _ in patches}
         for name, value in patches:
