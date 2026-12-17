@@ -1,11 +1,31 @@
 import {parseXYZ, formatXYZ, elements, moleculeView, bondPosition} from "./molecule.mjs";
 import {
   attachFragment,
+  inferAdjacency,
   measureSelection,
   setBondAngle,
   setBondLength,
   setDihedralAngle,
 } from "./builder.mjs";
+import {
+  addHydrogens,
+  detectPointGroup,
+  removeHydrogens,
+  symmetrizeGeometry,
+} from "./symmetry.mjs";
+import {
+  buildScanCoordinateValues,
+  buildScanGeometry,
+  deduplicateConformers,
+  detectRotatableBonds,
+  exportConformersXyz,
+  exportScanCsv,
+  exportScanXyz,
+  generateInitialConformers,
+  parseAtomIndices,
+  renderPesScanSvg,
+  summarizeScan,
+} from "./scan-conformers.mjs";
 import {geometryToOpenChemLibMolecule} from "./smiles.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
 import {extractIsosurface} from "./marching-cubes.mjs";
@@ -71,6 +91,39 @@ const elementQuickButtons = [...document.querySelectorAll("[data-element]")];
 const fragmentQuickButtons = [...document.querySelectorAll("[data-fragment]")];
 const subPalette = byId("sub-palette");
 const expandViewButton = byId("expand-view"), cleanGeometryButton = byId("clean-geometry");
+const pointGroupBadge = byId("point-group-badge");
+const symmetrizeButton = byId("symmetrize-geometry");
+const addHydrogensButton = byId("add-hydrogens");
+const removeHydrogensButton = byId("remove-hydrogens");
+const openScanDialogButton = byId("open-scan-dialog");
+const scanDialog = byId("scan-conformer-dialog");
+const scanDialogClose = byId("scan-dialog-close");
+const scanTabButtons = [...document.querySelectorAll("[data-scan-tab]")];
+const scanTabPanels = [...document.querySelectorAll("[data-scan-panel]")];
+const scanAtomsInput = byId("scan-atoms");
+const scanStartInput = byId("scan-start");
+const scanEndInput = byId("scan-end");
+const scanStepsInput = byId("scan-steps");
+const scanUnitSelect = byId("scan-unit");
+const scanCoordHint = byId("scan-coord-hint");
+const scanRunButton = byId("scan-run");
+const scanStopButton = byId("scan-stop");
+const scanExportXyzButton = byId("scan-export-xyz");
+const scanExportCsvButton = byId("scan-export-csv");
+const scanProgressBar = byId("scan-progress");
+const scanStatusEl = byId("scan-status");
+const scanChartBox = byId("scan-chart-box");
+const scanSummaryEl = byId("scan-summary");
+const confBondsInfo = byId("conf-bonds-info");
+const confMethodSelect = byId("conf-method");
+const confCountInput = byId("conf-count");
+const confTempInput = byId("conf-temp");
+const confRunButton = byId("conf-run");
+const confStopButton = byId("conf-stop");
+const confExportXyzButton = byId("conf-export-xyz");
+const confProgressBar = byId("conf-progress");
+const confStatusEl = byId("conf-status");
+const confTableBox = byId("conf-table-box");
 let activeEditMode = "move", activeFragment = "methyl";
 const geomEditor = byId("geom-editor"), geomLabel = byId("geom-label");
 const geomValue = byId("geom-value"), geomUnit = byId("geom-unit");
@@ -190,6 +243,10 @@ let surfaceTimer;
 let elapsedTimer;
 let vibrationFrame, vibrationRequest;
 let currentLang = "zh";
+let batchTask = null;
+let activeScanTab = "pes";
+let scanState = {atoms: [], points: [], activeIndex: -1, unit: "kcal", numbers: []};
+let conformerState = {results: [], activeRank: -1, numbers: [], temperatureK: 298.15};
 let lastStatusSpec, lastEngineSpec = {state: "page-loading", key: "enginePageLoading"};
 const tr = (key, vars) => t(currentLang, key, vars);
 
@@ -320,6 +377,7 @@ function applyLanguage(lang) {
   }
   syncGeomEditor();
   renderMlipControls();
+  refreshScanDialogLabels();
   if (active) updateElapsed();
 }
 
@@ -421,19 +479,20 @@ function calculationProgress({phase, count}) {
 }
 
 function buttons() {
-  const busy = Boolean(active || importing);
+  const busy = Boolean(active || importing || batchTask);
+  const mainActive = Boolean(active && !active.isBatchStep);
   const spin = Number(multiplicity.value);
   const validSpin = Number.isInteger(spin) && spin >= 1;
   const group = catalog.get(method.value);
   const selected = validSpin ? chooseMethod(group, spin) : undefined;
   run.disabled = !model || !ready || busy || !selected?.cpu || (usesExternalBasis() && !pickedBasis());
   optimize.disabled = run.disabled || !selected?.forces;
-  cancel.hidden = !active;
-  activity.hidden = !active;
-  if (active && elapsedTimer === undefined) {
+  cancel.hidden = !mainActive;
+  activity.hidden = !mainActive;
+  if (mainActive && elapsedTimer === undefined) {
     updateElapsed();
     elapsedTimer = setInterval(updateElapsed, 1000);
-  } else if (!active && elapsedTimer !== undefined) {
+  } else if (!mainActive && elapsedTimer !== undefined) {
     clearInterval(elapsedTimer); elapsedTimer = undefined;
     elapsed.textContent = "";
   }
@@ -468,6 +527,11 @@ function buttons() {
   const fragmentDisabled = editDisabled || activeEditMode !== "fragment";
   for (const btn of fragmentQuickButtons) btn.disabled = fragmentDisabled;
   cleanGeometryButton.disabled = busy || !model || model.numbers.length < 2;
+  if (symmetrizeButton) symmetrizeButton.disabled = busy || !model || model.numbers.length < 2;
+  if (addHydrogensButton) addHydrogensButton.disabled = busy || !model;
+  if (removeHydrogensButton) removeHydrogensButton.disabled = busy || !model || !model.numbers.includes(1);
+  if (openScanDialogButton) openScanDialogButton.disabled = busy || !model || model.numbers.length < 2;
+  syncScanDialogButtons();
   byId("undo").disabled = busy || !undo.length;
   byId("redo").disabled = busy || !redo.length;
   byId("save-xyz").disabled = !model;
@@ -1469,6 +1533,7 @@ function updateGeometry(clearCube = true, nextAtomCharges = null) {
     detail.dataset.error = "true";
   }
   if (clearCube) selectCube(null);
+  updatePointGroupBadge();
   showResult();
   if (activeAccuracyPreset !== "custom" && catalog.size) applyAccuracyPreset(activeAccuracyPreset);
   else syncMethod();
@@ -1770,8 +1835,14 @@ function initialize(reuseCompiled = false) {
     if (canReuse) cachedWasm = undefined;
     const reasonText = typeof reason === "function" ? reason() : reason;
     if (active && !active.job?.remoteBackend) {
-      recordLog(active.job, active.started, "Failed", undefined, reasonText);
-      active = undefined;
+      if (active.isBatchStep) {
+        const rejectStep = active.reject;
+        active = undefined;
+        rejectStep?.(new Error(reasonText));
+      } else {
+        recordLog(active.job, active.started, "Failed", undefined, reasonText);
+        active = undefined;
+      }
     }
     if (pendingOrbital) {
       pendingOrbital = undefined; byId("orbital-tables").removeAttribute("aria-busy");
@@ -1979,8 +2050,18 @@ function initialize(reuseCompiled = false) {
       return;
     }
     if (!active || data.id !== active.id) return;
-    if (data.type === "job-progress") { calculationProgress(data); return; }
+    if (data.type === "job-progress") {
+      if (!active.isBatchStep) calculationProgress(data);
+      return;
+    }
     if (data.type !== "result" && data.type !== "error") return;
+    if (active.isBatchStep) {
+      const {resolve: resolveStep, reject: rejectStep} = active;
+      active = undefined;
+      if (data.type === "error") rejectStep(new Error(data.message));
+      else resolveStep(data.result);
+      return;
+    }
     const {job, started} = active;
     active = undefined; previousResult = undefined; buttons();
     if (data.type === "error") {
@@ -2588,13 +2669,13 @@ for (const btn of fragmentQuickButtons) {
 wireRadioGroupKeyboard(fragmentQuickButtons, selectFragmentChip);
 const modeShortcuts = ["move", "rotate", "add", "fragment", "replace", "delete", "measure"];
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && historySidebarOpen && !sketcherDialog.open && !engineDialog?.open) {
+  if (event.key === "Escape" && historySidebarOpen && !sketcherDialog.open && !engineDialog?.open && !scanDialog?.open) {
     event.preventDefault();
     setHistorySidebarOpen(false);
     return;
   }
-  if (event.ctrlKey || event.metaKey || event.altKey || active || importing || vibrationFrame ||
-      sketcherDialog.open || engineDialog?.open) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || active || importing || batchTask || vibrationFrame ||
+      sketcherDialog.open || engineDialog?.open || scanDialog?.open) return;
   if (event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
   const idx = Number(event.key) - 1;
   if (Number.isInteger(idx) && idx >= 0 && idx < modeShortcuts.length) {
@@ -3637,6 +3718,618 @@ function registerServiceWorker() {
     swRegistration.update().catch(() => {});
   });
 }
+
+/* ---- Point-Group Symmetry, Quick Add/Remove H, 1D PES Scan & Conformer Search ---- */
+
+function updatePointGroupBadge() {
+  if (!pointGroupBadge) return;
+  if (!model?.numbers?.length) {
+    pointGroupBadge.textContent = "—";
+    return;
+  }
+  try {
+    const det = detectPointGroup(model.numbers, model.coordinates, 0.08);
+    pointGroupBadge.textContent = det.pointGroup;
+  } catch {
+    pointGroupBadge.textContent = "C1";
+  }
+}
+
+symmetrizeButton?.addEventListener("click", () => {
+  if (!model || model.numbers.length < 2 || active || importing || batchTask) return;
+  const sym = symmetrizeGeometry(model.numbers, model.coordinates, 0.15);
+  if (sym.pointGroup === "C1") {
+    messageKey("symmetrizedC1");
+    return;
+  }
+  const savedCharges = atomCharges ? atomCharges.slice() : null;
+  rememberGeometry(true);
+  view.holdFit();
+  xyz.value = formatXYZ(sym.numbers, sym.coordinates, `Symmetrized (${sym.pointGroup}) · Å`);
+  updateGeometry(true, savedCharges);
+  commitGeometrySnapshot();
+  repairSpin();
+  persistSession();
+  messageKey("symmetrizedDone", {pg: sym.pointGroup, shift: sym.rmsShift.toFixed(4)});
+});
+
+addHydrogensButton?.addEventListener("click", () => {
+  if (!model || active || importing || batchTask) return;
+  const next = addHydrogens(model);
+  if (!next.added) {
+    messageKey("addedHydrogensNone");
+    return;
+  }
+  rememberGeometry(true);
+  view.holdFit();
+  xyz.value = formatXYZ(next.numbers, next.coordinates, "Hydrogens Added · Å");
+  updateGeometry(true, null);
+  commitGeometrySnapshot();
+  repairSpin();
+  persistSession();
+  messageKey("addedHydrogensDone", {count: next.added});
+});
+
+removeHydrogensButton?.addEventListener("click", () => {
+  if (!model || active || importing || batchTask) return;
+  try {
+    const next = removeHydrogens(model);
+    if (!next.removed) {
+      messageKey("removedHydrogensNone");
+      return;
+    }
+    rememberGeometry(true);
+    view.holdFit();
+    xyz.value = formatXYZ(next.numbers, next.coordinates, "Hydrogens Removed · Å");
+    updateGeometry(true, null);
+    commitGeometrySnapshot();
+    repairSpin();
+    persistSession();
+    messageKey("removedHydrogensDone", {count: next.removed});
+  } catch {
+    messageKey("removedHydrogensAllError", undefined, true);
+  }
+});
+
+function selectScanTab(tabId) {
+  if (!tabId) return;
+  activeScanTab = tabId;
+  for (const btn of scanTabButtons) {
+    btn.setAttribute("aria-selected", String(btn.dataset.scanTab === tabId));
+  }
+  for (const panel of scanTabPanels) {
+    panel.hidden = panel.dataset.scanPanel !== tabId;
+  }
+}
+
+for (const btn of scanTabButtons) {
+  btn.addEventListener("click", () => selectScanTab(btn.dataset.scanTab));
+}
+
+function syncScanDialogButtons() {
+  if (!scanDialog) return;
+  const running = Boolean(batchTask);
+  const runningScan = batchTask?.kind === "scan";
+  const runningConf = batchTask?.kind === "conformers";
+  const canLaunch = Boolean(model && model.numbers.length >= 2 && ready && !active && !importing && !running);
+  if (scanRunButton) scanRunButton.disabled = !canLaunch;
+  if (scanStopButton) scanStopButton.hidden = !runningScan;
+  if (scanExportXyzButton) scanExportXyzButton.disabled = !scanState.points.some(p => Number.isFinite(p?.energy));
+  if (scanExportCsvButton) scanExportCsvButton.disabled = !scanState.points.some(p => Number.isFinite(p?.energy));
+  if (confRunButton) confRunButton.disabled = !canLaunch;
+  if (confStopButton) confStopButton.hidden = !runningConf;
+  if (confExportXyzButton) confExportXyzButton.disabled = !conformerState.results.length;
+}
+
+function updateScanCoordHint({applyDefaults = false} = {}) {
+  if (!scanCoordHint || !scanAtomsInput) return;
+  if (!model?.numbers?.length) {
+    scanCoordHint.textContent = "";
+    return;
+  }
+  const atoms = parseAtomIndices(scanAtomsInput.value, model.numbers.length);
+  if (!atoms) {
+    scanCoordHint.textContent = tr("scanCoordInvalid");
+    scanCoordHint.dataset.error = "true";
+    return;
+  }
+  const measured = measureSelection(model, atoms);
+  if (!measured) {
+    scanCoordHint.textContent = tr("scanCoordInvalid");
+    scanCoordHint.dataset.error = "true";
+    return;
+  }
+  scanCoordHint.dataset.error = "false";
+  if (measured.kind === "distance") {
+    scanCoordHint.textContent = tr("scanCoordDistance", {value: measured.value.toFixed(3)});
+    if (applyDefaults) {
+      scanStartInput.value = Math.max(0.5, measured.value - 0.25).toFixed(2);
+      scanEndInput.value = (measured.value + 0.75).toFixed(2);
+      scanStepsInput.value = "11";
+    }
+  } else if (measured.kind === "angle") {
+    scanCoordHint.textContent = tr("scanCoordAngle", {value: measured.value.toFixed(1)});
+    if (applyDefaults) {
+      scanStartInput.value = Math.max(45, measured.value - 25).toFixed(1);
+      scanEndInput.value = Math.min(175, measured.value + 25).toFixed(1);
+      scanStepsInput.value = "11";
+    }
+  } else {
+    scanCoordHint.textContent = tr("scanCoordDihedral", {value: measured.value.toFixed(1)});
+    if (applyDefaults) {
+      scanStartInput.value = "0";
+      scanEndInput.value = "360";
+      scanStepsInput.value = "13";
+    }
+  }
+}
+
+function populateConformerMethodOptions() {
+  if (!confMethodSelect) return;
+  const previous = confMethodSelect.value;
+  const spin = Math.max(1, Number(multiplicity.value) || 1);
+  const choices = [];
+  const tryAdd = (groupId, labelOverride) => {
+    const grp = catalog.get(groupId);
+    const sel = chooseMethod(grp, spin);
+    if (sel?.cpu && sel?.forces && !choices.some(c => c.value === groupId)) {
+      choices.push({value: groupId, label: labelOverride || grp.label});
+    }
+  };
+  tryAdd("gfn2-xtb", "GFN2-xTB");
+  tryAdd("gfn1-xtb", "GFN1-xTB");
+  if (method.value && !choices.some(c => c.value === method.value)) {
+    const grp = catalog.get(method.value);
+    const sel = chooseMethod(grp, spin);
+    if (sel?.cpu && sel?.forces) {
+      choices.push({value: method.value, label: tr("confMethodActive", {method: grp.label})});
+    }
+  }
+  if (!choices.length && method.value) {
+    choices.push({value: method.value, label: method.value.toUpperCase()});
+  }
+  confMethodSelect.replaceChildren(...choices.map(c => new Option(c.label, c.value)));
+  if (previous && choices.some(c => c.value === previous)) {
+    confMethodSelect.value = previous;
+  } else if (choices.length) {
+    confMethodSelect.value = choices[0].value;
+  }
+}
+
+function refreshConformerBondsInfo() {
+  if (!confBondsInfo || !model?.numbers?.length) return;
+  const bonds = detectRotatableBonds(model.numbers, model.coordinates);
+  if (bonds.length) {
+    confBondsInfo.textContent = tr("confBondsDetected", {
+      count: bonds.length,
+      bonds: bonds.map(b => b.label).join(", "),
+    });
+  } else {
+    confBondsInfo.textContent = tr("confBondsNone");
+  }
+}
+
+function renderScanChart() {
+  if (!scanChartBox || !scanSummaryEl) return;
+  const unit = scanUnitSelect?.value || "kcal";
+  scanState.unit = unit;
+  const summary = summarizeScan(scanState.points, unit);
+  if (!summary) {
+    scanChartBox.hidden = true;
+    scanChartBox.innerHTML = "";
+    scanSummaryEl.hidden = true;
+    return;
+  }
+  const nAtoms = scanState.atoms.length;
+  const xLabel = nAtoms === 2 ? tr("scanXAxisDistance")
+    : nAtoms === 3 ? tr("scanXAxisAngle") : tr("scanXAxisDihedral");
+  scanChartBox.innerHTML = renderPesScanSvg(scanState.points, scanState.activeIndex, {
+    unit,
+    xLabel,
+    ariaLabel: tr("scanChartAria"),
+  });
+  scanChartBox.hidden = false;
+  const minPt = scanState.points[summary.minIndex];
+  scanSummaryEl.textContent = tr("scanSummaryText", {
+    minStep: summary.minIndex + 1,
+    minCoord: minPt ? `${minPt.coordinate.toFixed(nAtoms === 2 ? 3 : 1)}${nAtoms === 2 ? " Å" : "°"}` : "—",
+    barrier: summary.barrier.toFixed(2),
+    unit: summary.symbol,
+  });
+  scanSummaryEl.hidden = false;
+  scanChartBox.querySelectorAll("[data-scan-index]").forEach(node => {
+    const loadPoint = () => {
+      const idx = Number(node.dataset.scanIndex);
+      const pt = scanState.points[idx];
+      if (!pt?.coordinates) return;
+      scanState.activeIndex = idx;
+      rememberGeometry(true);
+      view.holdFit();
+      xyz.value = formatXYZ(scanState.numbers, pt.coordinates, `Scan step ${idx + 1} (${pt.coordinate.toFixed(2)}) · Å`);
+      updateGeometry(true, null);
+      commitGeometrySnapshot();
+      persistSession();
+      renderScanChart();
+      messageKey("scanStepLoaded", {
+        step: idx + 1,
+        coord: `${pt.coordinate.toFixed(nAtoms === 2 ? 3 : 1)}${nAtoms === 2 ? " Å" : "°"}`,
+      });
+    };
+    node.addEventListener("click", loadPoint);
+    node.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); loadPoint(); }
+    });
+  });
+}
+
+function renderConformerTable() {
+  if (!confTableBox) return;
+  const list = conformerState.results;
+  if (!list.length) {
+    confTableBox.hidden = true;
+    confTableBox.replaceChildren();
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "conf-table";
+  const head = table.createTHead().insertRow();
+  for (const key of ["confColRank", "confColDelta", "confColPop", "confColRmsd", "confColEnergy"]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = tr(key);
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const conf of list) {
+    const row = body.insertRow();
+    row.dataset.confRank = String(conf.rank);
+    row.dataset.active = String(conf.rank === conformerState.activeRank);
+    row.tabIndex = 0;
+    row.insertCell().textContent = `#${conf.rank}`;
+    row.insertCell().textContent = conf.deltaKcal.toFixed(2);
+    row.insertCell().textContent = `${conf.boltzmannPercent.toFixed(1)}%`;
+    row.insertCell().textContent = conf.rmsdVsMin.toFixed(3);
+    row.insertCell().textContent = conf.energy.toFixed(6);
+    const loadConf = () => {
+      conformerState.activeRank = conf.rank;
+      rememberGeometry(true);
+      view.holdFit();
+      xyz.value = formatXYZ(
+        conformerState.numbers,
+        conf.coordinates,
+        `Conformer #${conf.rank} (dE=${conf.deltaKcal.toFixed(2)} kcal/mol, Pop=${conf.boltzmannPercent.toFixed(1)}%) · Å`,
+      );
+      updateGeometry(true, null);
+      commitGeometrySnapshot();
+      persistSession();
+      renderConformerTable();
+      messageKey("confLoadedStatus", {
+        rank: conf.rank,
+        delta: conf.deltaKcal.toFixed(2),
+        pop: conf.boltzmannPercent.toFixed(1),
+      });
+    };
+    row.addEventListener("click", loadConf);
+    row.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); loadConf(); }
+    });
+  }
+  confTableBox.replaceChildren(table);
+  confTableBox.hidden = false;
+}
+
+function refreshScanDialogLabels() {
+  if (!scanDialog) return;
+  updateScanCoordHint({applyDefaults: false});
+  refreshConformerBondsInfo();
+  populateConformerMethodOptions();
+  if (scanState.points.length) renderScanChart();
+  if (conformerState.results.length) renderConformerTable();
+}
+
+function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} = {}) {
+  const chargeVal = Number(charge.value) || 0;
+  const spinVal = Number(multiplicity.value) || 1;
+  const targetGroupId = methodGroupId || method.value;
+  const group = catalog.get(targetGroupId);
+  const selected = chooseMethod(group, spinVal);
+  if (!selected?.cpu) throw new Error(`Method ${targetGroupId} is not available for spin ${spinVal}.`);
+  const isRemote = backendMode === "remote";
+  const useActiveBasis = !methodGroupId || methodGroupId === method.value;
+  const canScfDf = supportsScfDf(group, selected);
+  const job = {
+    numbers: geom.numbers,
+    coordinates: geom.coordinates,
+    method: selected.name,
+    basis: isBuiltinBasisMethod(targetGroupId) ? "" : (selected.basis || basis.value),
+    charge: chargeVal,
+    multiplicity: spinVal,
+    withForces: Boolean(optimizeStep),
+    optimize: Boolean(optimizeStep),
+    wasmThreads,
+    scfDensityFittingAvailable: canScfDf,
+    remoteBackend: isRemote,
+    serverDevice: isRemote ? remoteDevice : undefined,
+    ...(isMlipMethod(selected.name) ? {
+      mlipConfig: {mirror: mlipMirror?.value || "huggingface", customUrl: mlipCustomUrl?.value.trim() || ""},
+    } : {}),
+    ...(group?.dft ? {grid: Number(grid.value)} : {}),
+  };
+  if (selected.auxiliary) {
+    job.auxiliaryBasis = auxiliaryBasis.value;
+    job.scfDensityFitting = false;
+  } else if (canScfDf && (useActiveBasis ? useScfDf.checked : true)) {
+    job.auxiliaryBasis = auxiliaryBasis.value || recommendedAuxiliaryBasis(selected.name) || "def2-universal-jkfit";
+    job.scfDensityFitting = true;
+  }
+  if (useActiveBasis && !isBuiltinBasisMethod(targetGroupId) && !selected.basis && usesExternalBasis()) {
+    const data = pickedBasis();
+    if (!data) throw new Error("Basis set data is still loading.");
+    const packed = packBasis(data, geom.numbers, basisRepresentation.value);
+    job.basis = extraBases.get(basis.value) ?? data.name;
+    job.basisId = basis.value;
+    job.basisData = packed.data;
+    job.basisRepresentation = packed.representation;
+    job.basisVersion = data.version;
+    if (isRemote) {
+      job.basisJson = basis.value === "local-bse" ? customBasisRawText : presetRawTexts.get(basis.value);
+    }
+  }
+  return job;
+}
+
+function executeBatchStep(stepJob, task) {
+  const jobId = ++nextId;
+  if (stepJob.remoteBackend) {
+    const controller = new AbortController();
+    task.abortController = controller;
+    active = {job: stepJob, id: jobId, started: performance.now(), isBatchStep: true};
+    return executeRemoteJob(remoteUrl.value, stepJob, {
+      token: remoteToken.value,
+      signal: controller.signal,
+    }).finally(() => {
+      if (active?.id === jobId) active = undefined;
+      if (task.abortController === controller) task.abortController = null;
+    });
+  }
+  return new Promise((resolve, reject) => {
+    active = {job: stepJob, id: jobId, started: performance.now(), isBatchStep: true, resolve, reject};
+    worker.postMessage({job: stepJob, id: jobId});
+  });
+}
+
+function stopBatchTask() {
+  if (!batchTask) return;
+  batchTask.cancelled = true;
+  if (batchTask.abortController) {
+    batchTask.abortController.abort();
+    batchTask.abortController = null;
+  }
+  if (active?.isBatchStep) {
+    const rejectStep = active.reject;
+    active = undefined;
+    rejectStep?.(new Error("Cancelled"));
+    if (backendMode !== "remote" && worker) {
+      worker.terminate();
+      initialize(true);
+    }
+  }
+}
+
+async function runPesScan() {
+  if (!model || !ready || active || importing || batchTask) {
+    if (scanStatusEl) {
+      scanStatusEl.textContent = tr(!ready ? "scanNoEngineError" : "scanBusyError");
+      scanStatusEl.dataset.error = "true";
+    }
+    return;
+  }
+  const atoms = parseAtomIndices(scanAtomsInput.value, model.numbers.length);
+  if (!atoms) {
+    scanStatusEl.textContent = tr("scanCoordInvalid");
+    scanStatusEl.dataset.error = "true";
+    return;
+  }
+  let coordValues;
+  try {
+    coordValues = buildScanCoordinateValues(scanStartInput.value, scanEndInput.value, scanStepsInput.value);
+  } catch (error) {
+    scanStatusEl.textContent = error.message;
+    scanStatusEl.dataset.error = "true";
+    return;
+  }
+
+  const baseModel = {numbers: model.numbers.slice(), coordinates: model.coordinates.slice()};
+  const methodLabel = (catalog.get(method.value)?.label || method.value || "").toUpperCase();
+  scanState = {
+    atoms,
+    points: coordValues.map(coordinate => ({coordinate, energy: null, coordinates: null})),
+    activeIndex: -1,
+    unit: scanUnitSelect?.value || "kcal",
+    numbers: baseModel.numbers.slice(),
+  };
+
+  const task = {kind: "scan", cancelled: false, abortController: null};
+  batchTask = task;
+  scanProgressBar.hidden = false;
+  scanProgressBar.max = coordValues.length;
+  scanProgressBar.value = 0;
+  scanStatusEl.dataset.error = "false";
+  buttons();
+
+  let completed = 0;
+  try {
+    for (let i = 0; i < coordValues.length; ++i) {
+      if (task.cancelled) break;
+      const coordVal = coordValues[i];
+      scanStatusEl.textContent = tr("scanRunningStep", {
+        step: i + 1,
+        total: coordValues.length,
+        coord: `${coordVal.toFixed(atoms.length === 2 ? 3 : 1)}${atoms.length === 2 ? " Å" : "°"}`,
+        method: methodLabel,
+      });
+      const stepGeom = buildScanGeometry(baseModel, atoms, coordVal);
+      const stepJob = buildStepJobPayload(stepGeom, {optimizeStep: false});
+      const res = await executeBatchStep(stepJob, task);
+      if (task.cancelled) break;
+      scanState.points[i] = {coordinate: coordVal, energy: res.energy, coordinates: stepGeom.coordinates};
+      completed += 1;
+      scanProgressBar.value = completed;
+      renderScanChart();
+      syncScanDialogButtons();
+    }
+    const summary = summarizeScan(scanState.points, scanState.unit);
+    if (task.cancelled) {
+      scanStatusEl.textContent = tr("scanStoppedStatus", {count: completed, total: coordValues.length});
+    } else if (summary) {
+      scanStatusEl.textContent = tr("scanDoneStatus", {
+        count: completed,
+        barrier: summary.barrier.toFixed(2),
+        unit: summary.symbol,
+      });
+    }
+  } catch (error) {
+    if (task.cancelled) {
+      scanStatusEl.textContent = tr("scanStoppedStatus", {count: completed, total: coordValues.length});
+    } else {
+      scanStatusEl.textContent = error.message;
+      scanStatusEl.dataset.error = "true";
+    }
+  } finally {
+    batchTask = null;
+    scanProgressBar.hidden = true;
+    buttons();
+  }
+}
+
+async function runConformerSearch() {
+  if (!model || !ready || active || importing || batchTask) {
+    if (confStatusEl) {
+      confStatusEl.textContent = tr(!ready ? "scanNoEngineError" : "scanBusyError");
+      confStatusEl.dataset.error = "true";
+    }
+    return;
+  }
+  const baseModel = {numbers: model.numbers.slice(), coordinates: model.coordinates.slice()};
+  const targetCount = Math.max(2, Math.min(36, Math.round(Number(confCountInput.value) || 12)));
+  const tempK = Number(confTempInput.value) || 298.15;
+  const chosenMethodId = confMethodSelect?.value || method.value;
+  const methodLabel = (catalog.get(chosenMethodId)?.label || chosenMethodId || "").toUpperCase();
+  const bonds = detectRotatableBonds(baseModel.numbers, baseModel.coordinates);
+  const initialConfs = generateInitialConformers(baseModel, bonds, targetCount);
+
+  conformerState = {results: [], activeRank: -1, numbers: baseModel.numbers.slice(), temperatureK: tempK};
+  const task = {kind: "conformers", cancelled: false, abortController: null};
+  batchTask = task;
+  confProgressBar.hidden = false;
+  confProgressBar.max = initialConfs.length;
+  confProgressBar.value = 0;
+  confStatusEl.dataset.error = "false";
+  buttons();
+
+  const convergedRaw = [];
+  try {
+    for (let i = 0; i < initialConfs.length; ++i) {
+      if (task.cancelled) break;
+      confStatusEl.textContent = tr("confRunningStep", {
+        step: i + 1,
+        total: initialConfs.length,
+        method: methodLabel,
+      });
+      const stepJob = buildStepJobPayload(initialConfs[i], {methodGroupId: chosenMethodId, optimizeStep: true});
+      const res = await executeBatchStep(stepJob, task);
+      if (task.cancelled) break;
+      convergedRaw.push({energy: res.energy, coordinates: res.coordinates});
+      confProgressBar.value = i + 1;
+      conformerState.results = deduplicateConformers(convergedRaw, {
+        energyTolKcal: 0.05,
+        rmsdTol: 0.25,
+        temperatureK: tempK,
+      });
+      renderConformerTable();
+      syncScanDialogButtons();
+    }
+    if (task.cancelled) {
+      confStatusEl.textContent = tr("confStoppedStatus", {
+        count: convergedRaw.length,
+        unique: conformerState.results.length,
+      });
+    } else {
+      confStatusEl.textContent = tr("confDoneStatus", {
+        raw: initialConfs.length,
+        unique: conformerState.results.length,
+        temp: tempK.toFixed(2),
+      });
+    }
+  } catch (error) {
+    if (task.cancelled) {
+      confStatusEl.textContent = tr("confStoppedStatus", {
+        count: convergedRaw.length,
+        unique: conformerState.results.length,
+      });
+    } else {
+      confStatusEl.textContent = error.message;
+      confStatusEl.dataset.error = "true";
+    }
+  } finally {
+    batchTask = null;
+    confProgressBar.hidden = true;
+    buttons();
+  }
+}
+
+function openScanDialog() {
+  if (!scanDialog || !model || model.numbers.length < 2 || active || importing) return;
+  if (selection.length >= 2 && selection.length <= 4) {
+    scanAtomsInput.value = selection.map(idx => idx + 1).join(" ");
+  } else {
+    const bonds = detectRotatableBonds(model.numbers, model.coordinates);
+    if (bonds.length) {
+      scanAtomsInput.value = bonds[0].atoms.map(idx => idx + 1).join(" ");
+    } else {
+      const adj = inferAdjacency(model.numbers, model.coordinates);
+      let fallback = [0, 1];
+      for (let i = 0; i < adj.length; ++i) {
+        if (adj[i].length) { fallback = [i, adj[i][0]]; break; }
+      }
+      scanAtomsInput.value = fallback.map(idx => idx + 1).join(" ");
+    }
+  }
+  updateScanCoordHint({applyDefaults: true});
+  refreshConformerBondsInfo();
+  populateConformerMethodOptions();
+  syncScanDialogButtons();
+  if (!scanDialog.open) scanDialog.showModal();
+}
+
+openScanDialogButton?.addEventListener("click", openScanDialog);
+scanDialogClose?.addEventListener("click", () => {
+  if (batchTask) stopBatchTask();
+  scanDialog.close();
+});
+scanDialog?.addEventListener("cancel", () => {
+  if (batchTask) stopBatchTask();
+});
+scanAtomsInput?.addEventListener("input", () => updateScanCoordHint({applyDefaults: true}));
+scanUnitSelect?.addEventListener("change", () => {
+  if (scanState.points.length) renderScanChart();
+});
+scanRunButton?.addEventListener("click", runPesScan);
+scanStopButton?.addEventListener("click", stopBatchTask);
+scanExportXyzButton?.addEventListener("click", () => {
+  if (!scanState.points.length) return;
+  download(exportScanXyz(scanState.points, scanState.numbers), "generativeqc-pes-scan.xyz", "text/plain");
+});
+scanExportCsvButton?.addEventListener("click", () => {
+  if (!scanState.points.length) return;
+  download(exportScanCsv(scanState.points), "generativeqc-pes-scan.csv", "text/csv;charset=utf-8");
+});
+confRunButton?.addEventListener("click", runConformerSearch);
+confStopButton?.addEventListener("click", stopBatchTask);
+confExportXyzButton?.addEventListener("click", () => {
+  if (!conformerState.results.length) return;
+  download(exportConformersXyz(conformerState.results, conformerState.numbers), "generativeqc-conformers.xyz", "text/plain");
+});
 
 const savedLang = readStorage(langKey);
 if (savedLang) applyLanguage(savedLang);

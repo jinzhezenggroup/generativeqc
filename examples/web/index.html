@@ -231,6 +231,13 @@
           </div>
         </div>
         <div class="editor-bar editor-strip" aria-label="分子编辑器" data-i18n-aria="editorBarAria">
+          <div class="symmetry-cluster" aria-label="对称性与快速加删氢" data-i18n-aria="symmetryBarAria">
+            <span id="point-group-badge" class="pg-badge" title="当前检测到的分子点群（容差 0.08 Å）" data-i18n-title="pointGroupTitle">C2v</span>
+            <button type="button" id="symmetrize-geometry" class="quiet sym-btn" title="将近对称分子规整到精确点群（可撤销）" data-i18n-title="symmetrizeTitle" data-i18n="symmetrizeButton">对称化</button>
+            <button type="button" id="add-hydrogens" class="quiet sym-btn" title="按共价价态自动补全缺失氢原子（可撤销）" data-i18n-title="addHydrogensTitle" data-i18n="addHydrogensButton">加H</button>
+            <button type="button" id="remove-hydrogens" class="quiet sym-btn" title="移除全部氢原子（可撤销）" data-i18n-title="removeHydrogensTitle" data-i18n="removeHydrogensButton">删H</button>
+            <button type="button" id="open-scan-dialog" class="quiet sym-btn tool-accent" title="打开 1D 势能面扫描与构象搜索工作台" data-i18n-title="openScanDialogTitle" data-i18n="openScanDialogButton">扫描 / 构象</button>
+          </div>
           <div class="editor-actions">
             <span class="action-cluster">
               <button type="button" id="undo" class="quiet icon-btn" title="撤销" aria-label="撤销" data-i18n-title="undo" data-i18n-aria="undo" disabled><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5.5,4 2.5,7 5.5,10"/><path d="M2.5 7h6.8a3.2 3.2 0 1 1 0 6.4H7.5"/></svg></button>
@@ -503,6 +510,83 @@
           </div>
         </div>
       </section>
+    </div>
+  </dialog>
+  <dialog id="scan-conformer-dialog" class="scan-dialog" aria-labelledby="scan-dialog-title">
+    <div class="engine-dialog-head">
+      <div>
+        <h2 id="scan-dialog-title" data-i18n="scanDialogTitle">1D 势能面扫描与构象搜索</h2>
+        <p class="input-detail" data-i18n="scanDialogSubtitle">使用当前计算引擎在本地执行坐标扫描，或通过 GFN2-xTB 自动搜索并按玻尔兹曼分布排序构象。</p>
+      </div>
+      <button type="button" id="scan-dialog-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div class="result-tabs scan-tabs" role="tablist" aria-label="扫描与构象模式" data-i18n-aria="scanTabsAria">
+      <button type="button" role="tab" aria-selected="true" data-scan-tab="pes" data-i18n="scanTabPes">1D 势能面扫描</button>
+      <button type="button" role="tab" aria-selected="false" data-scan-tab="conformers" data-i18n="scanTabConformers">构象搜索 (Molclus)</button>
+    </div>
+    <div id="scan-panel-pes" class="scan-panel" data-scan-panel="pes">
+      <div class="scan-form-grid">
+        <label class="scan-atoms-field">
+          <span data-i18n="scanAtomsLabel">原子序号（2=键长 / 3=键角 / 4=二面角）</span>
+          <input id="scan-atoms" type="text" spellcheck="false" placeholder="例如 1 2 3 4（1-based）" data-i18n-placeholder="scanAtomsPlaceholder">
+        </label>
+        <label>
+          <span data-i18n="scanStartLabel">起始值</span>
+          <input id="scan-start" type="number" step="any" value="0">
+        </label>
+        <label>
+          <span data-i18n="scanEndLabel">终止值</span>
+          <input id="scan-end" type="number" step="any" value="360">
+        </label>
+        <label>
+          <span data-i18n="scanStepsLabel">步数</span>
+          <input id="scan-steps" type="number" min="2" max="61" step="1" value="13">
+        </label>
+        <label>
+          <span data-i18n="scanUnitLabel">能量单位</span>
+          <select id="scan-unit">
+            <option value="kcal" selected>kcal/mol</option>
+            <option value="kj">kJ/mol</option>
+            <option value="ev">eV</option>
+          </select>
+        </label>
+      </div>
+      <p id="scan-coord-hint" class="input-detail scan-hint"></p>
+      <div class="scan-actions">
+        <button type="button" id="scan-run" class="primary" data-i18n="scanRunButton">开始扫描</button>
+        <button type="button" id="scan-stop" class="quiet danger" hidden data-i18n="scanStopButton">停止</button>
+        <button type="button" id="scan-export-xyz" class="quiet" disabled data-i18n="scanExportXyz">导出扫描轨迹 .xyz</button>
+        <button type="button" id="scan-export-csv" class="quiet" disabled data-i18n="scanExportCsv">导出 CSV</button>
+      </div>
+      <progress id="scan-progress" class="scan-progress" hidden></progress>
+      <p id="scan-status" class="input-detail scan-status" aria-live="polite"></p>
+      <div id="scan-chart-box" class="chart-box" hidden></div>
+      <p id="scan-summary" class="input-detail scan-summary" hidden></p>
+    </div>
+    <div id="scan-panel-conformers" class="scan-panel" data-scan-panel="conformers" hidden>
+      <p id="conf-bonds-info" class="input-detail scan-hint"></p>
+      <div class="scan-form-grid conf-form-grid">
+        <label>
+          <span data-i18n="confMethodLabel">筛选与优化方法</span>
+          <select id="conf-method"></select>
+        </label>
+        <label>
+          <span data-i18n="confCountLabel">生成构象数</span>
+          <input id="conf-count" type="number" min="2" max="36" step="1" value="12">
+        </label>
+        <label>
+          <span data-i18n="confTempLabel">玻尔兹曼温度 (K)</span>
+          <input id="conf-temp" type="number" min="1" max="5000" step="0.05" value="298.15">
+        </label>
+      </div>
+      <div class="scan-actions">
+        <button type="button" id="conf-run" class="primary" data-i18n="confRunButton">开始构象搜索</button>
+        <button type="button" id="conf-stop" class="quiet danger" hidden data-i18n="confStopButton">停止</button>
+        <button type="button" id="conf-export-xyz" class="quiet" disabled data-i18n="confExportXyz">导出全部构象 .xyz</button>
+      </div>
+      <progress id="conf-progress" class="scan-progress" hidden></progress>
+      <p id="conf-status" class="input-detail scan-status" aria-live="polite"></p>
+      <div id="conf-table-box" class="conf-table-box" hidden></div>
     </div>
   </dialog>
   <script>

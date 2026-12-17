@@ -675,10 +675,54 @@ details summary { cursor: pointer; color: var(--accent-ink); font-weight: 650; u
 .editor-strip {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 0.4rem;
   flex-wrap: wrap;
   margin-bottom: 0.48rem;
+}
+.symmetry-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.pg-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 2.3rem;
+  padding: 0 0.48rem;
+  border-radius: 7px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.symmetry-cluster .sym-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 0.5rem;
+  font-size: 0.74rem;
+  line-height: 1;
+  white-space: nowrap;
+  border-radius: 7px;
+}
+.symmetry-cluster .tool-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.symmetry-cluster .tool-accent:enabled:hover {
+  background: var(--accent-solid);
+  color: #fff;
 }
 .editor-actions { display: inline-flex; align-items: center; gap: 0.28rem; flex-wrap: wrap; }
 .action-cluster { display: inline-flex; align-items: center; gap: 0.2rem; }
@@ -1053,17 +1097,81 @@ pre {
   overflow-wrap: anywhere;
 }
 
-/* ---- Dialogs (2D Sketcher & Engine Switcher) ---- */
-.sketcher-dialog, .engine-dialog {
+/* ---- Dialogs (2D Sketcher, Engine Switcher, Scan & Conformers) ---- */
+.sketcher-dialog, .engine-dialog, .scan-dialog {
   border: 1px solid var(--edge);
   border-radius: 16px;
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-lg);
 }
-.sketcher-dialog::backdrop, .engine-dialog::backdrop {
+.sketcher-dialog::backdrop, .engine-dialog::backdrop, .scan-dialog::backdrop {
   background: var(--backdrop);
   backdrop-filter: blur(3px);
+}
+.scan-dialog {
+  width: min(94vw, 760px);
+  max-width: none;
+  max-height: 92dvh;
+  overflow-y: auto;
+  padding: 1.05rem 1.15rem;
+}
+.scan-tabs { margin-bottom: 0.75rem; }
+.scan-panel { display: grid; gap: 0.55rem; }
+.scan-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.5rem;
+}
+.scan-form-grid .scan-atoms-field { grid-column: span 2; }
+.conf-form-grid { grid-template-columns: minmax(170px, 1.4fr) repeat(2, minmax(110px, 1fr)); }
+.scan-form-grid label {
+  display: grid;
+  gap: 0.22rem;
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+.scan-form-grid input, .scan-form-grid select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.38rem 0.48rem;
+  font-size: 0.8rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.scan-hint, .scan-status, .scan-summary { margin: 0; min-height: 0; font-size: 0.76rem; }
+.scan-summary { font-family: ui-monospace, monospace; color: var(--accent-ink); }
+.scan-actions { display: flex; align-items: center; gap: 0.42rem; flex-wrap: wrap; }
+.scan-actions button { font-size: 0.79rem; padding: 0.42rem 0.72rem; }
+.scan-progress { width: 100%; height: 0.48rem; accent-color: var(--accent-solid); }
+.pes-point { cursor: pointer; }
+.pes-point:focus-visible circle:last-child { stroke-width: 3; }
+.conf-table-box {
+  max-height: 18rem;
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.conf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.79rem;
+  font-variant-numeric: tabular-nums;
+}
+.conf-table th, .conf-table td {
+  padding: 0.36rem 0.55rem;
+  border-bottom: 1px solid var(--edge);
+  text-align: right;
+  white-space: nowrap;
+}
+.conf-table th:first-child, .conf-table td:first-child { text-align: center; }
+.conf-table tbody tr { cursor: pointer; transition: background 0.1s ease; }
+.conf-table tbody tr:hover { background: var(--surface-3); }
+.conf-table tbody tr[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 650;
 }
 .sketcher-dialog { width: min(94vw, 920px); max-width: none; padding: 1rem; }
 .sketcher-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
@@ -1191,7 +1299,20 @@ pre {
   .view-actions .quiet:not(.tool-accent), .view-actions .icon-btn, .editor-actions .icon-btn { width: 34px; height: 34px; padding: 0; }
   .view-actions .tool-accent { padding: 0 0.56rem; }
   .view-actions .tool-accent .btn-label { display: inline; }
-  .editor-strip { justify-content: stretch; margin-bottom: 0.4rem; }
+  .editor-strip { justify-content: stretch; margin-bottom: 0.4rem; gap: 0.3rem; }
+  .symmetry-cluster {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 1px 0;
+  }
+  .symmetry-cluster::-webkit-scrollbar { display: none; }
+  .symmetry-cluster .pg-badge, .symmetry-cluster .sym-btn { flex-shrink: 0; height: 30px; }
+  .scan-dialog { width: calc(100vw - 12px); padding: 0.78rem; border-radius: 14px; }
+  .scan-form-grid, .conf-form-grid { grid-template-columns: 1fr 1fr; }
+  .scan-form-grid .scan-atoms-field { grid-column: 1 / -1; }
+  .scan-form-grid input, .scan-form-grid select { font-size: 16px; }
   .editor-actions {
     width: 100%;
     flex-wrap: nowrap;
