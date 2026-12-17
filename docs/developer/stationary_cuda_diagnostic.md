@@ -405,7 +405,7 @@ plans retain the general point evaluator; the v1 task-view ABI is unchanged.
 
 Clean-source qualification at `99ebd196d`, aligned to master `4444d0376`, is
 retained in
-`pbe0-restricted-point-default-20261010` (archived).
+`pbe0-restricted-point-default-20261010`.
 It covers same-binary off versus unset/default complete warm and moved-warm
 energy-plus-force endpoints, with actual route/work counts and independent
 accuracy gates. It does not qualify cold/reconvergence, later master changes,

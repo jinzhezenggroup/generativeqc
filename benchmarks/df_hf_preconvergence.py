@@ -50,7 +50,10 @@ def prepare_case(case: str, destination: Path, *, qm7: Path | None = None) -> No
     """Export qualification geometry/raw basis metadata; never compute a guess or energy."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     if case in {"moved", "budget8"}:
-        source = Path(__file__).resolve().parent / "inputs/df_orbital.input"
+        source = (
+            Path(__file__).resolve().parent
+            / "results/df-lambda-gemm-20261004/ethane230.input"
+        )
         lines = source.read_text().splitlines()
         if case == "moved":
             coordinates = lines[2].split()
@@ -136,7 +139,10 @@ def prepare_case(case: str, destination: Path, *, qm7: Path | None = None) -> No
         ]
         orbital_basis, auxiliary_basis = "cc-pvdz", "cc-pvdz-ri"
     elif case in {"ethane58", "ethane144"}:
-        source = Path(__file__).resolve().parent / "inputs/df_orbital.input"
+        source = (
+            Path(__file__).resolve().parent
+            / "results/df-lambda-gemm-20261004/ethane230.input"
+        )
         original = read_molecule(source)
         atoms = list(
             zip(

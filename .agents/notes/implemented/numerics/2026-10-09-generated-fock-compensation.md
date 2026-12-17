@@ -78,7 +78,7 @@ source-handoff cases pass on n2 in Slurm job 2768.
 Qualification uses a detached worktree at
 `4385f72751b829883407c01106186917c344317b` and a separate source mirror on n2.
 Reproduction and raw evidence live in
-`/home/jzzeng/codes/qc-branch-audit-20260922/evidence-generated-fock-20261009/`.
+`/home/user/codes/qc-branch-audit-20260922/evidence-generated-fock-20261009/`.
 Full CUDA compilation uses verified ccache; GPU execution uses finite Slurm
 `main` allocations with `gpu:pro6000:1`, preserving assigned device visibility.
 The complete ethane endpoint retains the old input, strict tolerances, force

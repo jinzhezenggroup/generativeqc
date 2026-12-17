@@ -65,7 +65,7 @@ before the final scope-normalization/retargeting hardening; the final 192-test
 run includes that hardening. An earlier broader run failed its CMake dependency
 probe because this shell did not expose the installed OpenSSL/LibArchive
 development prefix. Setting `OPENSSL_ROOT_DIR` and `CMAKE_PREFIX_PATH` to the
-existing `/home/jzzeng/miniconda3` prefix fixes that environmental prerequisite;
+existing `/home/user/miniconda3` prefix fixes that environmental prerequisite;
 no project dependency check is bypassed and no system package is modified.
 
 ## Current-manifest resource requalification

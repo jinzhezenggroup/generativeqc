@@ -515,8 +515,7 @@
       "blocker": null,
       "domain": "canonical-rhf-resident-occupied-virtual",
       "evidence": [
-        "tests/python/test_response_block_resident_cuda.py",
-        "benchmarks/results/response-contract/2026-10-11/qualification.json"
+        "tests/python/test_response_block_resident_cuda.py"
       ],
       "evidence_levels": {
         "compiled-cpu": {
@@ -538,7 +537,7 @@
         },
         "device-executed": {
           "evidence": [
-            "benchmarks/results/response-contract/2026-10-11/qualification.json"
+            "tests/python/test_response_block_resident_cuda.py"
           ],
           "reason": null,
           "state": "present"
@@ -591,8 +590,7 @@
       "domain": "canonical-rccsd-packed-lambda",
       "evidence": [
         "tests/native/test_cc_lambda_preconditioner.cpp",
-        "tests/python/test_rccsd_native_lambda_owner.py",
-        "benchmarks/results/response-contract/2026-10-11/qualification.json"
+        "tests/python/test_rccsd_native_lambda_owner.py"
       ],
       "evidence_levels": {
         "compiled-cpu": {
@@ -667,9 +665,6 @@
         "tests/native/test_cc_resident_endpoint.cpp",
         "tests/python/test_df_lambda_resident_cuda.py",
         "tests/python/test_df_resident_force_cuda.py",
-        "benchmarks/results/response-contract/2026-10-11/qualification-resident-lambda.json.xz",
-        "benchmarks/results/response-contract/2026-10-11/qualification-resident-integration.json.xz",
-        "benchmarks/results/response-contract/2026-10-11/qualification-resident-df.json.xz",
         "tests/python/test_rccsd_native_lambda_owner.py"
       ],
       "evidence_levels": {
@@ -692,7 +687,7 @@
         },
         "device-executed": {
           "evidence": [
-            "benchmarks/results/response-contract/2026-10-11/qualification.json"
+            "tests/native/test_cc_lambda_preconditioner.cpp"
           ],
           "reason": null,
           "state": "present"
@@ -744,8 +739,7 @@
       "blocker": null,
       "domain": "canonical-rhf-frame-z-screened-exact",
       "evidence": [
-        "tests/python/test_rhf_frame_response_cuda.py",
-        "benchmarks/results/response-contract/2026-10-11/qualification.json"
+        "tests/python/test_rhf_frame_response_cuda.py"
       ],
       "evidence_levels": {
         "compiled-cpu": {
@@ -767,7 +761,7 @@
         },
         "device-executed": {
           "evidence": [
-            "benchmarks/results/response-contract/2026-10-11/qualification.json"
+            "tests/python/test_rhf_frame_response_cuda.py"
           ],
           "reason": null,
           "state": "present"
@@ -820,8 +814,7 @@
       "evidence": [
         "tests/python/test_response_native_cuda.py",
         "tests/python/test_resident_cpks_cuda.py",
-        "tests/python/test_scaled_xc_point_response.py",
-        "benchmarks/results/response-contract/2026-10-11/qualification.json"
+        "tests/python/test_scaled_xc_point_response.py"
       ],
       "evidence_levels": {
         "compiled-cpu": {
@@ -843,7 +836,7 @@
         },
         "device-executed": {
           "evidence": [
-            "benchmarks/results/response-contract/2026-10-11/qualification.json"
+            "tests/python/test_response_native_cuda.py"
           ],
           "reason": null,
           "state": "present"
@@ -1331,8 +1324,7 @@
       "blocker": null,
       "domain": "lda-pbe-uks-fixed-grid",
       "evidence": [
-        "tests/python/test_response_native_cuda.py",
-        "benchmarks/results/response-contract/2026-10-11/qualification.json"
+        "tests/python/test_response_native_cuda.py"
       ],
       "evidence_levels": {
         "compiled-cpu": {
@@ -1354,7 +1346,7 @@
         },
         "device-executed": {
           "evidence": [
-            "benchmarks/results/response-contract/2026-10-11/qualification.json"
+            "tests/python/test_response_native_cuda.py"
           ],
           "reason": null,
           "state": "present"

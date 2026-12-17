@@ -129,7 +129,7 @@ unchanged observable budgets and explicit unsupported-owner fallbacks.
 ## Reproducibility
 
 Local evidence:
-`/home/jzzeng/codes/qc-branch-audit-20260922/evidence-delta-d-warm-20261022`.
+`/home/user/codes/qc-branch-audit-20260922/evidence-delta-d-warm-20261022`.
 Remote root on n1: `/data/jzzeng/delta-d-warm-20261022`.
 
 All 5,920 relevant baseline build/runtime/test files were byte-verified against

@@ -65,7 +65,7 @@ def test_cuda_b97m_geometry_matches_independent_energy_differences(
 
         case = scaling_cases()["water-96"]
         native_basis, reference_basis = load_comparison_basis(
-            Path(__file__).parents[2] / "benchmarks/inputs/force_basis.json",
+            Path(__file__).parents[2] / "tests/data/basis/def2-tzvpd-ho.json",
             case,
             role="orbital",
             compute_forces=True,

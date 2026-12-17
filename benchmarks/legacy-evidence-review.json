@@ -1,7 +1,6 @@
 {
   "schema": "generativeqc.legacy-large-evidence-review.v1",
   "threshold_bytes": 131072,
-  "scope": "No large benchmark result files are retained in this snapshot.",
   "families": {},
   "files": []
 }

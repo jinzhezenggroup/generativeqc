@@ -46,7 +46,7 @@ Build: CUDA 12.9.1, Release sm120/auto, eight AOT shards, fast compile off,
 direct device link, verified sccache 0.16.0. These measurements precede the
 separate cooperative materialized-Fock experiment; do not pool its timings.
 
-Node4 RTX 5090, UUID `GPU-5430ba2e-194a-b6d1-f12c-6b99f6d34efd`, driver
+Node4 RTX 5090, UUID `GPU-00000000-0000-0000-0000-000000000004`, driver
 580.178.04, 575 W, finite Slurm job 818. The pinned QM7 index 5604 input has
 23 atoms, 58 electrons, 434 spherical/485 Cartesian cc-pVTZ AOs, 1047 correlation
 auxiliaries and input SHA-256

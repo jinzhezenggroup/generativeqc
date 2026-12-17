@@ -96,6 +96,28 @@ repo-wide unless a nested `AGENTS.md` adds more specific constraints.
 - A recovery link, checksum, CI result, prior instruction to continue work or
   permission to open a PR is not authorization to publish a Release.
 
+## Repository hygiene and environment neutrality
+
+- Keep all tracked source files, tests, documentation, Agent Notes, manifests,
+  benchmark records, and commit/PR messages free of site-, institution-,
+  datacenter-, or cluster-specific operational provenance.
+- Never commit private or cluster-specific filesystem mount paths, user or
+  account identifiers, internal project or workspace names, compute-group or
+  machine-room labels, private CLI wrappers, or raw batch/Kubernetes pod
+  scheduling and cluster-topology logs.
+- Never commit machine-local home or scratch directory paths (for example
+  `/home/<user>/`, `/Users/<user>/`, `C:\Users\<user>\`, or `/data/<user>/`)
+  or raw hardware device identifiers (such as raw NVIDIA GPU UUIDs). When a
+  unit test requires UUID syntax, use a synthetic zero-prefix placeholder
+  (`GPU-00000000-0000-0000-0000-...`).
+- Describe hardware and software environments only in generic, reproducible
+  technical terms (such as GPU architecture/model class, driver/toolkit
+  versions, solver settings, numeric observables, tolerances, and semantic
+  work counts).
+- Before committing any retained benchmark summary, log excerpt, or compressed
+  archive, audit both plain-text and decompressed payloads to confirm no local
+  paths, account IDs, raw device UUIDs, or cluster metadata leaked in.
+
 ## Scoped instructions
 
 Read the closest applicable nested instructions before editing:

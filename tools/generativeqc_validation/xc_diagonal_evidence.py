@@ -22,20 +22,13 @@ ROOT = (
     Path(__file__).resolve().parents[2]
     / "benchmarks/results/xc-diagonal-potential-20261016"
 )
-REFERENCE_SCRIPT = ROOT.parent / "md-j-sparse-support-20261016/summarize.py"
-
-
-def _load_member(member: str) -> dict[str, Any]:
-    """Load a reference only for consumers that actually replay a member."""
-    return runpy.run_path(str(REFERENCE_SCRIPT))["load"](member)
-
-
-REFERENCE = {"load": _load_member}
+REFERENCE = runpy.run_path(
+    str(ROOT.parent / "md-j-sparse-support-20261016/summarize.py")
+)
 
 
 def summarize() -> dict[str, Any]:
     """Recompute every E/F gate, preserve all samples and separate profile clocks."""
-    helpers = runpy.run_path(str(REFERENCE_SCRIPT))
     with lzma.open(ROOT / "evidence.json.xz", "rt") as stream:
         data = json.load(stream)
     with np.load(ROOT / "forces.npz", allow_pickle=False) as archive:
@@ -78,8 +71,8 @@ def summarize() -> dict[str, Any]:
         )
         native = dict(stored)
         case = native.pop("protocol_key")
-        oracle = helpers["load"](f"raw/reference-{case}.json.xz")
-        shared = helpers["load"](f"raw/candidate-{case}.json.xz")
+        oracle = REFERENCE["load"](f"raw/reference-{case}.json.xz")
+        shared = REFERENCE["load"](f"raw/candidate-{case}.json.xz")
         anchors = {
             row["geometry"]: row
             for row in shared["records"]
@@ -118,8 +111,8 @@ def summarize() -> dict[str, Any]:
     for key, stored in data["populations"].items():
         campaign, arm, case = key.split("/")
         native = reconstruct(stored, source_key(campaign, arm))
-        oracle = helpers["load"](f"raw/reference-{case}.json.xz")
-        result = helpers["qualify"](native, oracle)
+        oracle = REFERENCE["load"](f"raw/reference-{case}.json.xz")
+        result = REFERENCE["qualify"](native, oracle)
         result["raw_json_sha256"] = stored["original_json_sha256"]
         output["populations"][key] = result
     for key, candidate in output["populations"].items():
@@ -143,7 +136,7 @@ def summarize() -> dict[str, Any]:
     for key, profile in data["profiles"].items():
         campaign, arm = key.split("/")
         native = reconstruct(profile["scientific_records"], source_key(campaign, arm))
-        oracle = helpers["load"]("raw/reference-r2scan-3c-96.json.xz")
+        oracle = REFERENCE["load"]("raw/reference-r2scan-3c-96.json.xz")
         assert native["status"] == "diagnostic_completed"
         assert [row["phase"] for row in native["records"]] == ["cold", "warm"]
         reference = oracle["records"][0]
@@ -158,7 +151,7 @@ def summarize() -> dict[str, Any]:
             assert abs(energy_error - row["energy_error"]) <= 1e-15
             assert abs(force_error - row["force_error"]) <= 1e-15
         output["profiles"][key] = {
-            "force_work": helpers["force_work"](profile["census"])
+            "force_work": REFERENCE["force_work"](profile["census"])
         }
         for phase in ("cold", "warm"):
             row = profile[phase]
@@ -210,7 +203,7 @@ def summarize() -> dict[str, Any]:
             == expected["input_merkle_sha256"]
         )
         assert control["exit_status"].strip() == "0"
-        oracle = helpers["load"](f"raw/reference-{case}.json.xz")
+        oracle = REFERENCE["load"](f"raw/reference-{case}.json.xz")
         references = {
             row["geometry"]: row
             for row in oracle["records"]
@@ -219,7 +212,7 @@ def summarize() -> dict[str, Any]:
         receipt = control["independent_validation_receipt"]
         assert scalar["native_build"]["library_sha256"] == receipt["library_sha256"]
         assert len(receipt["calls"]) == 12
-        assert [row["phase"] for row in receipt["calls"]] == helpers["PHASES"]
+        assert [row["phase"] for row in receipt["calls"]] == REFERENCE["PHASES"]
         for row, actual in zip(receipt["calls"], scalar["records"], strict=True):
             assert all(value == actual[field] for field, value in row.items())
             energy_error = abs(actual["energy"] - references[row["geometry"]]["energy"])
@@ -233,7 +226,7 @@ def summarize() -> dict[str, Any]:
                 for row in scalar["records"]
                 if row["phase"] == phase
             )
-            for phase in dict.fromkeys(helpers["PHASES"])
+            for phase in dict.fromkeys(REFERENCE["PHASES"])
         }
         if arm == "candidate":
             baseline = data["observational_controls"][f"{campaign}/baseline/{case}"][

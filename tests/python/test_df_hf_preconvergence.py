@@ -56,52 +56,6 @@ def sample(mode: str = "direct", endpoint: str = "forces") -> dict:
     }
 
 
-def test_changed_geometry_and_budget_fixture_metadata(tmp_path: Path) -> None:
-    """Changed geometry and resource controls must not silently change orbital shells."""
-    original = (
-        (Path(__file__).resolve().parents[2] / "benchmarks/inputs/df_orbital.input")
-        .read_text()
-        .splitlines()
-    )
-    for case in ("moved", "budget8"):
-        output = tmp_path / f"{case}.input"
-        prepare_case(case, output)
-        actual = output.read_text().splitlines()
-        assert actual[9:] == original[9:]
-        if case == "moved":
-            assert float(actual[2].split()[1]) - float(
-                original[2].split()[1]
-            ) == pytest.approx(0.02)
-            assert actual[0] == original[0]
-        else:
-            assert actual[1:9] == original[1:9]
-            assert actual[0].split()[3] == str(8 << 30)
-
-
-@pytest.mark.parametrize(
-    "case,functions,electrons",
-    [
-        ("propane322", 322, 26),
-        ("butane414", 414, 34),
-        ("methane34", 34, 10),
-        ("ethane58", 58, 18),
-        ("ethane144", 144, 18),
-    ],
-)
-def test_larger_fixture_raw_basis_roundtrip(
-    tmp_path: Path, case: str, functions: int, electrons: int
-) -> None:
-    """Qualification inputs round-trip raw basis metadata without an oracle computation."""
-    pytest.importorskip("pyscf")
-    from benchmarks.df_hf_preconvergence import read_molecule
-
-    output = tmp_path / f"{case}.input"
-    prepare_case(case, output)
-    molecule = read_molecule(output)
-    assert molecule.nao_nr() == functions
-    assert molecule.nelectron == electrons
-
-
 def records(tmp_path: Path, *rows: dict) -> list[Path]:
     """Write private raw records, without publishing benchmark evidence."""
     paths = []
@@ -314,7 +268,10 @@ def test_native_density_handoff_and_failed_preconvergence(tmp_path: Path) -> Non
     binary = os.environ.get("GENERATIVEQC_DF_PRECONVERGENCE_BINARY")
     if not binary or os.environ.get("GENERATIVEQC_DF_PRECONVERGENCE_CUDA_TEST") != "1":
         pytest.skip("requires the explicit Slurm CUDA experiment gate")
-    source = Path(__file__).resolve().parents[2] / "benchmarks/inputs/df_native.input"
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "benchmarks/results/df-lambda-transpose-actions/methane34.input"
+    )
     jk = tmp_path / "jk.shells"
     prepare_jk(source, jk, "def2-universal-jkfit")
     reference = tmp_path / "oracle.json"

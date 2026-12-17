@@ -213,7 +213,7 @@ and lowering diagnostics are retained in tuning evidence.
 The retained H200 FP64
 comparison passed numerical and execution gates but did not show a significant
 complete-endpoint improvement, so lower CUB register use did not trigger a
-promotion. See the reviewed evidence (archived)
+promotion. See the reviewed evidence
 and [qualification decision](../../.agents/notes/implemented/performance/2026-09-22-cub-block-reduce-qualification.md).
 
 `plan.batch_schedule` exposes a backend-neutral `BatchScheduleIR` with batch
@@ -228,7 +228,7 @@ degree-bucketed warp/CTA queues or runtime-varying topology.
 Generated JVP/VJP programs are ordinary TensorIR programs and use
 the same planning, compilation and execution path. The fixed CC-like RTX 5090
 numerical/resource evidence is recorded in
-`benchmarks/results/tensor-ad-151` (archived).
+`benchmarks/results/tensor-ad-151`.
 
 ### Opt-in producer/consumer layouts
 

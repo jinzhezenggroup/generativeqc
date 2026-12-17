@@ -583,7 +583,7 @@ srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
   'export LD_PRELOAD=/group/software/cuda-12.9.1/targets/x86_64-linux/lib/libcublasLt.so.12:/group/software/cuda-12.9.1/targets/x86_64-linux/lib/libcublas.so.12; \
    GENERATIVEQC_LIBRARY=$PWD/build/cuda-release-sm120/libgenerativeqc.so \
    PYTHONPATH=$PWD/python:$PWD/benchmarks:$PWD \
-   /home/jzzeng/codes/qc/build/gpu4pyscf-venv/bin/python \
+   /home/user/codes/qc/build/gpu4pyscf-venv/bin/python \
    benchmarks/compare_gpu4pyscf_batch.py \
    --case water-32mer-4s4-def2-svp-spherical --batch 1 --repeats 3 \
    --max-iterations 100 --energy-tolerance 1e-12 \

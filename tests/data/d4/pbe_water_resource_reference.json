@@ -69,27 +69,27 @@
   "generator_sha256": "20eadb71e7653dfba758dcbcfee89784017abe81c20f6c90972a086ecd98cea5",
   "oracle_binaries": [
     {
-      "path": "/home/jzzeng/codes/qc-2227-precision-policy-20261029/artifacts/reference-python-v2/dftd4/_libdftd4.cpython-313-x86_64-linux-gnu.so",
+      "path": "reference-python-v2/dftd4/_libdftd4.cpython-313-x86_64-linux-gnu.so",
       "sha256": "357d6d6268840a9ccbab8996d22d204be835eabc18fcf30f9fb577f52e41c987"
     },
     {
-      "path": "/home/jzzeng/codes/qc-2227-precision-policy-20261029/artifacts/reference-python-v2/dftd4.libs/libblas-86127935.so.3.8.0",
+      "path": "reference-python-v2/dftd4.libs/libblas-86127935.so.3.8.0",
       "sha256": "bdd4c248f6d49c392589c3e39a5288014f0d172a385241317315558e24797040"
     },
     {
-      "path": "/home/jzzeng/codes/qc-2227-precision-policy-20261029/artifacts/reference-python-v2/dftd4.libs/libgfortran-e2a3c254.so.5.0.0",
+      "path": "reference-python-v2/dftd4.libs/libgfortran-e2a3c254.so.5.0.0",
       "sha256": "49aa50442c02fc39943630b283a4eb1072fc167a8b0412934a69d41fc0d386e9"
     },
     {
-      "path": "/home/jzzeng/codes/qc-2227-precision-policy-20261029/artifacts/reference-python-v2/dftd4.libs/libgomp-6a29c32d.so.1.0.0",
+      "path": "reference-python-v2/dftd4.libs/libgomp-6a29c32d.so.1.0.0",
       "sha256": "2aa037784caec5079de4f23a7d526a62bcc03a3fb98ac94031345daabe21c465"
     },
     {
-      "path": "/home/jzzeng/codes/qc-2227-precision-policy-20261029/artifacts/reference-python-v2/dftd4.libs/liblapack-f8948d82.so.3.8.0",
+      "path": "reference-python-v2/dftd4.libs/liblapack-f8948d82.so.3.8.0",
       "sha256": "d8efb2837249e2c6ed6cf8854a9ad3d2bf16e77dced426b7d34716d8344a6db6"
     },
     {
-      "path": "/home/jzzeng/codes/qc-2227-precision-policy-20261029/artifacts/reference-python-v2/dftd4.libs/libquadmath-80a2a415.so.0.0.0",
+      "path": "reference-python-v2/dftd4.libs/libquadmath-80a2a415.so.0.0.0",
       "sha256": "8a70d17e6117e1b732a9e77b7f433867b6a2093472c71b6680cb60c59cf866da"
     }
   ]

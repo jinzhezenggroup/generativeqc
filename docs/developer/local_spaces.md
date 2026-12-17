@@ -261,5 +261,5 @@ exact auxiliary metric identity. No conventional/DF substitution is implicit.
 
 Localization/domain response and PNO-rank derivatives are **unsupported**.
 Even away from rank crossings, a force cannot omit that response. The
-benchmark report (archived) gives
+benchmark report gives
 independent references, full-space recovery, truncation errors and measured costs.

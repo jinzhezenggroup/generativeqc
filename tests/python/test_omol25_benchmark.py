@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import gzip
 import hashlib
 import json
 import sys
@@ -542,14 +541,11 @@ def test_preflight_rejects_energy_only_and_allows_qualified_f_shells(
     )
 
 
-def test_retained_omol25_basis_preserves_f_and_diffuse_shells(tmp_path: Path) -> None:
-    root = Path(__file__).parents[2] / "benchmarks/inputs"
-    basis = load_basis(root / "force_basis.json")
-    # The importer binds the source bytes, including the original final byte.
-    source = tmp_path / "force_basis.bse.json"
-    source.write_bytes(gzip.decompress((root / "force_basis.bse.json.gz").read_bytes()))
+def test_retained_omol25_basis_preserves_f_and_diffuse_shells() -> None:
+    root = Path(__file__).parents[2] / "tests/data/basis"
+    basis = load_basis(root / "def2-tzvpd-ho.json")
     restored = import_bse(
-        source,
+        root / "def2-tzvpd-ho.bse.json",
         source=basis.provenance.source,
         source_version=basis.provenance.version.partition("; basis-data=")[0],
         license=basis.provenance.license,

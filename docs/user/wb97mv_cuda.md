@@ -14,8 +14,8 @@ Numerical acceptance covers restricted H2, unrestricted H3, spherical def2-SVP
 and def2-TZVP water, water with the full local spherical def2-TZVPD snapshot,
 and unrestricted NH₂/def2-TZVP,
 including independent GPU4PySCF forces and reconverged energy finite differences.
-The retained SVP qualification (archived)
-and OMol25-level benchmark (archived)
+The retained SVP qualification
+and OMol25-level benchmark
 record completed endpoints and incomplete attempts separately; acceptance on a
 small molecule does not qualify scaling at every HF water-cluster size.
 
@@ -68,7 +68,7 @@ diffuse basis rather than substituting the bundled def2-TZVP name:
 ```python
 from generativeqc import Calculator, load_basis
 
-basis = load_basis("benchmarks/results/omol25-wb97mv-20261001/def2-tzvpd-ho.json")
+basis = load_basis("tests/data/basis/def2-tzvpd-ho.json")
 calculator = Calculator(method="wb97m-v", basis=basis, device="cuda")
 result = calculator.singlepoint(water, properties=("energy", "forces"))
 ```
@@ -212,7 +212,7 @@ weight derivative. On H100 water-96 they are about 9% of the points with
 native density policy in its protocol and records the comparator's separate
 weight screening. Historical receipts retain their original density policy;
 the `1e-8 Eh` / `1e-7 Eh/Bohr` acceptance gates are unchanged. See the
-OMol25 protocol (archived).
+OMol25 protocol.
 
 Finite memory bounds do not imply scalable endpoint work: the retained
 generic exchange/derivative provider and quadratic VV10 pairs remain material

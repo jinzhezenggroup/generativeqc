@@ -96,7 +96,7 @@ Ruff, clang-format and whitespace checks pass.
 
 Slurm job 2713 on node2, `main`, `gpu:pro6000:1`, finite 30-minute allocation;
 Slurm device visibility remains `1`. GPU:
-`GPU-4b4be14f-ec84-6736-a7d8-968d62900c72`, RTX PRO 6000 Blackwell, 600 W.
+`GPU-00000000-0000-0000-0000-000000000006`, RTX PRO 6000 Blackwell, 600 W.
 Each mode starts a fresh process with the same executable and GPU. Input:
 spherical ethane230, aug-cc-pVTZ / aug-cc-pVTZ-RI, 230 AOs, 488 auxiliaries,
 9 occupied / 221 virtual orbitals, 64 GiB complete correlation budget. Input

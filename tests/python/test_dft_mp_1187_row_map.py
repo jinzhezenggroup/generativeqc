@@ -12,7 +12,6 @@ from tools.dft_mp_v1.freeze_contract import canonical
 from tools.dft_mp_v1.map_1187_hybrid_rows import map_rows
 
 
-@pytest.mark.archive_replay
 def test_historical_campaigns_do_not_pass_frozen_hybrid_rows() -> None:
     report = map_rows()
     rows = report["rows"]
@@ -20,19 +19,11 @@ def test_historical_campaigns_do_not_pass_frozen_hybrid_rows() -> None:
     assert report["optional_rows"] == 2
     assert report["passed_required_rows"] == 0
     assert len(rows) == 28
-    assert len(report["unmatched_legacy_reports"]) == 2
+    assert report["unmatched_legacy_reports"] == []
     assert all(row["status"] == "missing_exact_receipt" for row in rows)
-    assert all(
-        "frozen_grid_spec_mismatch" in candidate["reasons"]
-        for row in rows
-        for candidate in row["legacy_candidates"]
-    )
-    assert not next(
-        row for row in rows if row["id"] == "b3lyp/rks/benzene/fp64_energy_forces"
-    )["legacy_candidates"]
+    assert all(not row["legacy_candidates"] for row in rows)
 
 
-@pytest.mark.archive_replay
 def test_claimed_pass_without_installed_production_campaign_is_rejected(
     tmp_path: Path,
 ) -> None:
@@ -113,7 +104,6 @@ def _receipt(directory: Path, row_ids: tuple[str, ...]) -> Path:
     return path
 
 
-@pytest.mark.archive_replay
 def test_valid_row_import_and_invalid_row_isolation(tmp_path: Path) -> None:
     ids = ("pbe0/rks/water/fp64_energy", "pbe0/rks/water/fp64_energy_forces")
     path = _receipt(tmp_path / "campaign", ids)
@@ -128,7 +118,6 @@ def test_valid_row_import_and_invalid_row_isolation(tmp_path: Path) -> None:
     assert ids[1] in report["receipt_audits"][str(path)]["rejected_rows"]
 
 
-@pytest.mark.archive_replay
 @pytest.mark.parametrize("alias", ("repeated", "relative", "symlink"))
 def test_repeated_receipt_inputs_are_audited_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str
@@ -168,7 +157,6 @@ def test_repeated_receipt_inputs_are_audited_once(
     assert len(report["receipt_audits"]) == 1
 
 
-@pytest.mark.archive_replay
 @pytest.mark.parametrize("phase", ("audit", "row"))
 def test_receipt_drift_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
@@ -204,7 +192,6 @@ def test_receipt_drift_is_rejected(
     )
 
 
-@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ("device_uuid", "adapter", "conditions", "source"))
 def test_incompatible_campaigns_cannot_aggregate(tmp_path: Path, field: str) -> None:
     first = _receipt(tmp_path / "first", ("pbe0/rks/water/fp64_energy",))

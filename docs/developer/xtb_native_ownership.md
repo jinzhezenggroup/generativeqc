@@ -46,7 +46,7 @@ and `density_rms` are NaN, and `physical_residual_rms` is absent for this method
 these are unavailable measurements, not zero residuals. A caller must choose
 a finite iteration budget and mixer history appropriate to its system; cache
 reuse never changes those controls or retries with a different solver policy.
-See the qualification driver and receipts (archived)
+See the qualification driver and receipts
 for the exact independently tested combinations and resource-counter limits,
 and the [oracle model contract](../maintainer/gfn2_mixer_endpoint_qualification.md)
 before regenerating a tblite reference.

@@ -212,7 +212,7 @@ same exact CUDA Hamiltonian with host/resident vector storage and checks every
 sample against an independent committed-integral matrix. See the
 [resident multi-RHS decision](../../.agents/notes/implemented/numerics/2026-09-20-resident-multirhs-response.md)
 for numerical, lifecycle and consumer evidence. The
-matched exact-CUDA endpoint record (archived)
+matched exact-CUDA endpoint record
 includes every measured sample, native binary/source identity, transfers,
 synchronizations, resource bounds and complete HVP costs.
 

@@ -1,8 +1,7 @@
 {
   "current_default": "Generated S/T/V values on shared shell-warp AO-pair schedule; thread schedule remains diagnostic",
   "evidence": [
-    "tests/python/test_one_electron_values.py",
-    "tests/python/test_one_electron_values_cuda.py"
+    "docs/developer/one_electron_codegen.md"
   ],
   "generated_capability": "IntegralIR S/T/V all Cartesian s/p/d/f pairs with public spherical contraction",
   "missing_capability": "None for value replacement; independent derivative/force exceptions remain separately owned",

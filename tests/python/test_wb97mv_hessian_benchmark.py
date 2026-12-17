@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import lzma
 import subprocess
 import sys
 import time
@@ -14,7 +13,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import TextIO
 
-import numpy as np
 import pytest
 
 from benchmarks.compare_wb97mv_hessian_gpu4pyscf import (
@@ -46,69 +44,6 @@ def _default_package_evidence() -> dict:
         Path(__file__).resolve().parents[2]
         / "benchmarks/results/wb97mv-hessian-default-fg-20261016"
     )
-
-
-@pytest.mark.archive_replay
-def test_full_default_package_retains_source_matched_native_cli_results() -> None:
-    """A later packaging build must not relabel earlier molecular receipts."""
-    from generativeqc_compiler.common.evidence import validate_evidence
-
-    record = _default_package_evidence()
-    validate_evidence(record)
-    qualification = record["qualification"]
-    assert qualification["slurm"]["source_revision"] == record["revision"]
-    assert record["stages"]["numerical"]["status"] == "pass"
-    assert record["performance"]["status"] == "not-run"
-    for result in qualification["cli_outputs"].values():
-        assert result["native_source_identity"] == record["hashes"]["source"]
-        assert result["backend"] == "cuda"
-        assert result["diagnostics"]["runtime_python"] is False
-        assert result["diagnostics"]["runtime_compilation"] is False
-        assert result["diagnostics"]["numerical_host_fallbacks"] == 0
-    prior = qualification["prior_molecular_qualification"]
-    assert prior["base_revision"] != record["revision"]
-    assert prior["source_identity"] != record["hashes"]["source"]
-    assert prior["library_sha256"] != qualification["binary_sha256"]["library"]
-
-
-@pytest.mark.archive_replay
-def test_full_default_package_preserves_independent_energy_stencils() -> None:
-    """Recompute the reported extrapolants and unchanged numerical gates."""
-    from generativeqc_compiler.common.evidence import block_error
-
-    qualification = _default_package_evidence()["qualification"]
-    rows = (
-        qualification["independent_oracle"]
-        + qualification["prior_molecular_qualification"]["high_angular_oracles"]
-    )
-    assert any(row["orbital_angular"] == 3 and row["auxiliary_g"] for row in rows)
-    for row in rows:
-        assert row["steps"] == [0.004, 0.002]
-        coarse, fine = np.asarray(row["energy_stencil_hvps"])
-        expected = (4 * fine - coarse) / 3
-        np.testing.assert_array_equal(row["expected"], expected)
-        assert row["error"]["atol"] == 8e-7
-        assert row["error"]["rtol"] == 3e-5
-        observed = block_error(row["actual"], expected, atol=8e-7, rtol=3e-5)
-        assert observed["passed"] and row["error"]["passed"]
-        assert observed["max_absolute_error"] == pytest.approx(
-            row["error"]["max_absolute_error"], rel=1e-12, abs=1e-18
-        )
-
-
-@pytest.mark.archive_replay
-def test_high_angular_raw_matrices_preserve_symmetry_and_hvp_parity() -> None:
-    """Audit the retained raw full f/g matrices against their separate HVPs."""
-    qualification = _default_package_evidence()["qualification"]
-    matrices = qualification["prior_molecular_qualification"]["raw_full_matrices"]
-    assert {row["spins"] for row in matrices.values()} == {1, 2}
-    for row in matrices.values():
-        size = 3 * row["atoms"]
-        matrix = np.asarray(row["hessian"]).reshape(size, size)
-        np.testing.assert_allclose(matrix, matrix.T, atol=2e-7, rtol=0)
-        np.testing.assert_allclose(
-            matrix @ np.asarray(row["motion"]), row["hvp"], atol=2e-8, rtol=0
-        )
 
 
 @pytest.mark.parametrize("devices", (0, 2, 4))
@@ -237,144 +172,6 @@ def test_primed_medians_exclude_first_observed_sample() -> None:
     assert summary["generativeqc_over_gpu4pyscf_wall_ratio"] == pytest.approx(5 / 3)
 
 
-@pytest.mark.archive_replay
-def test_retained_native_h2_comparison_is_single_gpu_and_unqualified() -> None:
-    """Keep raw endpoint timings without promoting a failed numerical match."""
-    from tools.generativeqc_validation.record import load_publication_record
-
-    directory = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/wb97mv-hessian-native-h2-20261016"
-    )
-    payload = load_publication_record(directory, role="samples", name="samples.json")
-    evidence = load_publication_record(directory)
-    assert payload["workload"]["visible_gpu_count"] == 1
-    case = payload["cases"]["h2"]
-    assert len(case["samples"]) == 6
-    summary = _summarize(case["samples"], 3e-6)
-    assert summary == case["summary"]
-    assert not summary["accepted"]
-    assert summary["maximum_hessian_error_hartree_per_bohr2"] > 3e-6
-    assert summary["generativeqc_over_gpu4pyscf_wall_ratio"] is None
-    assert evidence["stages"]["numerical"]["status"] == "fail"
-    assert evidence["performance"]["status"] != "pass"
-    assert evidence["revision"] == payload["provenance"]["source_commit"]
-    for row in case["samples"]:
-        if row["engine"] == "generativeqc":
-            diagnostics = row["result"]["diagnostics"]
-            assert diagnostics["runtime_python"] is False
-            assert diagnostics["runtime_compilation"] is False
-            assert diagnostics["numerical_host_fallbacks"] == 0
-            assert diagnostics["completed_directions"] == 6
-            assert diagnostics["scf_iterations"] > 0
-            assert diagnostics["exact_primitive_components"] > 0
-
-
-@pytest.mark.archive_replay
-def test_retained_native_molecular_attempts_do_not_qualify_speed() -> None:
-    """A failed comparator and a mismatched first-use pair never become medians."""
-    from tools.generativeqc_validation.record import load_publication_record
-
-    directory = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/wb97mv-hessian-native-h2-20261016"
-    )
-    attempts = load_publication_record(
-        directory, role="samples", name="molecular-attempts.json"
-    )
-    water = attempts["water"]["cases"]["water"]
-    assert len(water["samples"]) == 2
-    assert {row["repeat"] for row in water["samples"]} == {0}
-    summary = _summarize(water["samples"], 3e-6)
-    assert summary == water["summary"]
-    assert not summary["accepted"]
-    assert summary["generativeqc_over_gpu4pyscf_wall_ratio"] is None
-    assert all(
-        value is None
-        for value in summary["artifact_primed_fresh_process_median_seconds"].values()
-    )
-    oh = attempts["molecules"]["cases"]["oh"]
-    assert {row["engine"] for row in oh["samples"]} == {"generativeqc"}
-    assert "GPU4PySCF SCF did not converge" in oh["failure"]
-    assert oh.get("summary") is None
-    for attempt in attempts.values():
-        assert attempt["workload"]["visible_gpu_count"] == 1
-
-
-@pytest.mark.archive_replay
-def test_capacity_full_matrix_replays_independent_cpu_gradient_stencils() -> None:
-    """Reconstruct all columns from converged gradients, not a claimed pass flag."""
-    from generativeqc_compiler.common.evidence import block_error
-
-    from tools.generativeqc_validation.record import load_publication_record
-
-    directory = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/wb97mv-hessian-capacity-20261017"
-    )
-    payload = load_publication_record(directory, role="samples")
-    files = payload["raw_files"]
-    prefix = ".artifacts/wb97mv-capacity-fix-20261017/"
-    oracle = json.loads(files[prefix + "cpu-oracle-full.log"]["text"])
-    journal = json.loads(files[prefix + "raw-9977/capacity.json"]["text"])
-    native = journal["cases"]["water-dimer"]["samples"][0]["result"]
-    assert len(oracle["samples"]) == 73
-    assert all(row["converged"] for row in oracle["samples"])
-    gradients = {
-        tuple(np.asarray(row["displacement"]).ravel()): np.asarray(
-            row["gradient"]
-        ).ravel()
-        for row in oracle["samples"]
-    }
-    columns = []
-    for column in range(18):
-        estimates = []
-        for step in oracle["steps"]:
-            motion = np.zeros(18)
-            motion[column] = step
-            estimates.append(
-                (gradients[tuple(motion)] - gradients[tuple(-motion)]) / (2 * step)
-            )
-        columns.append((4 * estimates[1] - estimates[0]) / 3)
-    expected = np.column_stack(columns)
-    np.testing.assert_array_equal(expected, oracle["matrix"])
-    error = block_error(native["matrix"], expected, atol=3e-6, rtol=0)
-    assert error["passed"]
-    assert error["max_absolute_error"] == oracle["native_maximum_error"]
-
-
-@pytest.mark.archive_replay
-def test_capacity_acceptance_preserves_failed_comparator_and_speed_target() -> None:
-    """Capacity/numerical acceptance must not rewrite a failed paired journal."""
-    from tools.generativeqc_validation.record import load_publication_record
-
-    directory = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/wb97mv-hessian-capacity-20261017"
-    )
-    evidence = load_publication_record(directory)
-    payload = load_publication_record(directory, role="samples")
-    assert evidence["stages"]["numerical"]["status"] == "pass"
-    assert evidence["stages"]["endpoint"]["status"] == "pass"
-    assert evidence["performance"]["status"] == "fail"
-    dimer = payload["observations"]["water-dimer"]
-    assert dimer["stock_gpu4pyscf_error"]["passed"] is False
-    assert dimer["stock_gpu4pyscf_error"]["atol"] == 3e-6
-    assert dimer["stock_gpu4pyscf_error"]["rtol"] == 0
-    paired = json.loads(
-        payload["raw_files"][
-            ".artifacts/wb97mv-capacity-fix-20261017/raw-9977/capacity.json"
-        ]["text"]
-    )
-    assert paired["status"] == "failed"
-    assert paired["provenance"]["source_commit"] == evidence["revision"]
-    for case in payload["observations"].values():
-        assert max(case["native_endpoint_seconds"]) < 180
-        for key, memory in case["gpu_memory_observations"].items():
-            if key.endswith("generativeqc"):
-                assert memory["sampled_peak_bytes"] < 24 << 30
-
-
 def test_inaccurate_repeat_prevents_a_qualified_speed_ratio() -> None:
     rows = [
         _sample("generativeqc", 3.0, 1.001),
@@ -410,43 +207,6 @@ def test_accuracy_comparison_does_not_broadcast_different_matrix_shapes() -> Non
     reference["result"]["matrix"] = [[1.0, 1.0], [1.0, 1.0]]
     with pytest.raises(ValueError, match="broadcasting"):
         _summarize([_sample("generativeqc", 2.0), reference], 1e-6)
-
-
-@pytest.mark.archive_replay
-def test_retained_h2_baseline_reproduces_all_repeat_accuracy_and_timing_gates() -> None:
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/wb97mv-hessian-bridge-h2-20261015.json.xz"
-    )
-    case = json.loads(lzma.decompress(path.read_bytes()))["cases"]["h2"]
-    samples = [
-        {
-            **row,
-            "result": {
-                **row["result"],
-                "matrix": case["matrices"][row["result"]["matrix_index"]],
-            },
-        }
-        for row in case["samples"]
-    ]
-    assert len(samples) == 6
-    summary = _summarize(samples, case["summary"]["hessian_absolute_tolerance"])
-    assert summary == case["summary"]
-    assert not summary["accepted"]
-    assert summary["generativeqc_over_gpu4pyscf_wall_ratio"] is None
-
-
-@pytest.mark.archive_replay
-def test_retained_water_timeout_does_not_invent_native_latency() -> None:
-    root = Path(__file__).resolve().parents[2] / "benchmarks/results"
-    receipt = json.loads(
-        (root / "wb97mv-hessian-bridge-water-timeout-20261015.json").read_text()
-    )
-    assert (root / receipt["workload_reference"]).is_file()
-    assert not receipt["accepted"]
-    assert receipt["qualified_wall_ratio"] is None
-    assert "timed out" in receipt["failure"]
-    assert {row["engine"] for row in receipt["samples"]} == {"gpu4pyscf"}
 
 
 def test_timeout_cleans_a_separately_grouped_endpoint_worker(

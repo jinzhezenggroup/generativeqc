@@ -419,7 +419,7 @@ Supply cold/cache-hit measurements and complete endpoint evidence separately;
 archive bytes do not describe installed library size. Its capability output uses
 the existing Lane-F `compiled-cuda` envelope and cannot grant molecular forces
 or unsupported derivative, spin, angular, exchange or precision capabilities.
-The shared AOT qualification (archived)
+The shared AOT qualification
 contains the bounded/full package comparison and an explicit offline verifier.
 
 ### Curated execution

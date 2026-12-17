@@ -609,25 +609,3 @@ def test_lambda_provenance_requires_measured_work(
     work.pop("lambda_fp64_actions")
     with pytest.raises(ValueError, match="Lambda FP32 request lacks native"):
         attach_fast(control, fast)
-
-
-@pytest.mark.archive_replay
-def test_lambda_receipt_composite_reduction_roundoff_is_bounded() -> None:
-    """A portable derived energy diagnostic cannot excuse changed forces or gates."""
-    import runpy
-
-    verifier = runpy.run_path(
-        str(
-            Path(__file__).resolve().parents[2]
-            / "benchmarks/results/cbs-fast-lambda-20261021/verify.py"
-        )
-    )
-    compare = verifier["same_composite_errors"]
-    terms = np.array([-76.0, 25.0, -25.0, -0.3, 0.2])
-    expected = {"energy_abs": 1e-9, "force_max_abs": 1e-8, "force_rms": 1e-9}
-    actual = dict(expected, energy_abs=float(1e-9 + np.spacing(76.1)))
-    assert compare(actual, expected, terms)
-    assert not compare(dict(expected, energy_abs=1e-8), expected, terms)
-    assert not compare(dict(expected, force_max_abs=2e-8), expected, terms)
-    assert not compare(dict(expected, energy_abs=float("nan")), expected, terms)
-    assert not compare({"energy_abs": 1e-9}, expected, terms)

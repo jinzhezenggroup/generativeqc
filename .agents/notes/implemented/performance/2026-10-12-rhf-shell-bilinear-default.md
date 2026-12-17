@@ -54,7 +54,7 @@ default-policy RHF cases cover spherical/Cartesian and through-f sources.
 
 [The source-matched publication](../../../../benchmarks/results/rhf-shell-bilinear-default-20261012/README.md)
 retains four fresh complete endpoints from Slurm job 778 on node4, physical GPU
-`GPU-5430ba2e-194a-b6d1-f12c-6b99f6d34efd`. Mean native E+F is
+`GPU-00000000-0000-0000-0000-000000000004`. Mean native E+F is
 `250.408748 -> 227.374415 s` (9.199% less time); the nuclear two-electron phase
 is `46.119834 -> 22.998365 s`. Two shell passes become one and generic passes
 remain zero. CCSD 19 iterations, Lambda 21 iterations/22 solver actions,

@@ -335,7 +335,7 @@ solver iterations. `tools/tensor_ad_examples.py` compiles and executes a
 fixed, unconverged CC-like scalar-energy fragment on CUDA and compares JVP/VJP
 against the CPU interpreter and directional finite differences. The recorded
 RTX 5090 evidence in
-`benchmarks/results/tensor-ad-151` (archived)
+`benchmarks/results/tensor-ad-151`
 passes both directions with a dot relative error of `3.97e-16`; it is not a
 complete CCSD/MP2 method and makes no production-promotion claim.
 
@@ -544,7 +544,7 @@ The archived CG08 CPU records report a
 maximum absolute loop-reference error of `3.469446951953614e-18` and identical
 equation/input hashes across two generations from the clean implementation
 commit. The derivative-program CUDA records in
-`benchmarks/results/tensor-ad-151` (archived)
+`benchmarks/results/tensor-ad-151`
 record JVP/VJP numerical, dot-test, recomputation, plan and device-delta
 evidence; they explicitly leave production promotion `not-run`.
 

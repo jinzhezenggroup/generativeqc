@@ -78,7 +78,7 @@ Python tests and the CPU-preliminary/native-GPU contract executables.
 
 Raw records, densities, harnesses and source/binary identities are retained in
 `/data/jzzeng/qc-2068-minao-profit-20261007` on n1, mirrored in
-`/home/jzzeng/codes/qc-branch-audit-20260922/evidence-2068`. These finite-domain
+`/home/user/codes/qc-branch-audit-20260922/evidence-2068`. These finite-domain
 samples do not qualify blanket CPU/HF/UKS/DF defaults or whole-process peak
 resources. No default changes or molecule/GPU-name selection are introduced.
 Raw JSON records and the frozen patch are also published in the

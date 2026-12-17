@@ -129,7 +129,7 @@ range/nonlocal, strict-control and unscreened owners retain their original
 predicates. Automatic admission is limited to 64–768 AOs and 2–96 atoms.
 `GENERATIVEQC_KS_MIXED_SOURCE_COARSE_SCREENING=0` restores the original source;
 `1` permits other sizes without bypassing the remaining guards. Other values
-are errors. Set the control before preparation. The qualification receipt (archived)
+are errors. Set the control before preparation. The qualification receipt
 records the complete-endpoint evidence and its limits.
 
 Positive controls currently require a restricted CUDA KS owner. UKS rejects

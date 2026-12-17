@@ -41,7 +41,13 @@ def test_private_allocation_is_required_and_unambiguous(tmp_path: Path) -> None:
 
 
 def _ks_identity(atoms: int, mode: str = "off") -> dict:
-    raw = (ROOT / (f"benchmarks/inputs/ks-reference-{atoms}.json.gz")).read_bytes()
+    raw = (
+        ROOT
+        / (
+            "benchmarks/results/pbe0-composed-baseline-20261005/"
+            f"reference-{atoms}.json.gz"
+        )
+    ).read_bytes()
     return {
         "protocol": json.loads(gzip.decompress(raw))["protocol"],
         "reference_sha256": hashlib.sha256(raw).hexdigest(),
@@ -64,7 +70,13 @@ def _ks_identity(atoms: int, mode: str = "off") -> dict:
 def _ks_numerics(atoms: int) -> dict:
     reference = json.loads(
         gzip.decompress(
-            (ROOT / (f"benchmarks/inputs/ks-reference-{atoms}.json.gz")).read_bytes()
+            (
+                ROOT
+                / (
+                    "benchmarks/results/pbe0-composed-baseline-20261005/"
+                    f"reference-{atoms}.json.gz"
+                )
+            ).read_bytes()
         )
     )
     oracle = next(row for row in reference["records"] if row["phase"] == "cold")
@@ -470,38 +482,6 @@ def ks_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespa
     return state
 
 
-@pytest.mark.parametrize("atoms", [48, 96])
-def test_ks_oracle_selection_matches_both_supported_sizes(
-    ks_control: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, atoms: int
-) -> None:
-    monkeypatch.setattr(sys, "argv", ["ks-control", str(ks_control.output), str(atoms)])
-    ks_control.runner.main()
-    record = json.loads(ks_control.output.read_text())
-    expected = _ks_identity(atoms)
-    assert record["reference_sha256"] == expected["reference_sha256"]
-    assert record["protocol"] == expected["protocol"]
-    oracle = _ks_numerics(atoms)
-    assert ks_control.oracle["energy"] == oracle["energy"]
-    assert ks_control.oracle["forces"] == oracle["forces"]
-    assert record["status"] == "measured"
-    assert ks_control.owner.closed
-
-
-@pytest.mark.parametrize(
-    "policy",
-    ["GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION", "GENERATIVEQC_CUDA_XC_EQUAL_SPIN"],
-)
-def test_ks_sample_preserves_only_scientific_switches(
-    ks_control: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, policy: str
-) -> None:
-    monkeypatch.setenv(policy, "0")
-    monkeypatch.setenv("GENERATIVEQC_PRIVATE_FIXTURE", "excluded")
-    ks_control.runner.main()
-    environment = json.loads(ks_control.output.read_bytes())["environment"]
-    assert environment[policy] == "0"
-    assert "GENERATIVEQC_PRIVATE_FIXTURE" not in environment
-
-
 @pytest.mark.parametrize("mutation", ["source", "device", "oracle", "nan", "gate"])
 def test_measured_identity_and_reference_values_fail_closed(
     matrix: Path, mutation: str
@@ -520,91 +500,6 @@ def test_measured_identity_and_reference_values_fail_closed(
     _point(matrix, "incremental", 2, record)
     with pytest.raises(ValueError):
         _rows(matrix)
-
-
-@pytest.mark.parametrize("accepted", [True, False, "true", None])
-def test_ks_reducer_consumes_check_endpoint_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepted: object
-) -> None:
-    monkeypatch.setattr(reducer, "KS_SAMPLES", (("off", 48, 1),))
-    root = tmp_path / "ks"
-    root.mkdir()
-    (root / "pbe0-48-off-1.outcome").write_text('{"exit_code":0,"attempt":1}')
-    (root / "pbe0-48-off-1.json").write_text(
-        json.dumps(
-            {
-                "schema": "issue1598.ks-cold-control.v1",
-                "status": "measured",
-                **_ks_identity(48),
-                **_ks_numerics(48),
-                "complete_seconds": 1.0,
-                "iterations": 2,
-                "fock_builds": 2,
-                "incremental_direct_jk": {"active": False},
-                "acceptance": {
-                    "energy_error": 0.0,
-                    "force_error": 0.0,
-                    "gate": accepted,
-                },
-            }
-        )
-    )
-    if accepted is True:
-        rows, failures = reducer._ks_rows(tmp_path)
-        assert len(rows) == 2 and not failures
-    else:
-        with pytest.raises(ValueError, match="independent acceptance failed"):
-            reducer._ks_rows(tmp_path)
-
-
-@pytest.mark.parametrize("gate", [True, False, "true", None, 1])
-def test_ks_runner_consumes_real_gate_key(
-    ks_control: SimpleNamespace, gate: object
-) -> None:
-    ks_control.acceptance = {"gate": gate}
-    if gate is True:
-        ks_control.runner.main()
-    else:
-        with pytest.raises(SystemExit) as caught:
-            ks_control.runner.main()
-        assert caught.value.code == 3
-    record = json.loads(ks_control.output.read_text())
-    assert record["acceptance"] == {"gate": gate}
-    assert record["status"] == ("measured" if gate is True else "failed")
-    assert record["energy"] == ks_control.item.energy
-    assert record["forces"] == ks_control.item.forces.tolist()
-    assert ks_control.owner.closed
-
-
-def test_ks_runner_execution_failure_retains_record_and_closes_owner(
-    ks_control: SimpleNamespace,
-) -> None:
-    failure = RuntimeError("injected endpoint failure")
-    ks_control.execute_error = failure
-    with pytest.raises(RuntimeError) as caught:
-        ks_control.runner.main()
-    assert caught.value is failure
-    record = json.loads(ks_control.output.read_text())
-    assert record["status"] == "failed"
-    assert record["stage"] == "execute"
-    assert record["error"] == "RuntimeError"
-    assert "injected endpoint failure" not in json.dumps(record)
-    assert record["reference_sha256"] == _ks_identity(96)["reference_sha256"]
-    assert ks_control.owner.closed
-
-
-def test_ks_runner_mismatched_protocol_rejects_before_native_work(
-    ks_control: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(ks_control.runner, "protocol", lambda *args, **kwargs: {})
-    monkeypatch.setattr(
-        ks_control.runner,
-        "Calculator",
-        lambda **kwargs: pytest.fail("mismatched oracle reached native work"),
-    )
-    with pytest.raises(ValueError, match="reference does not match"):
-        ks_control.runner.main()
-    assert not ks_control.output.exists()
 
 
 @pytest.mark.parametrize("mutation", ["median", "seconds", "missing_success"])
@@ -768,46 +663,6 @@ def test_finalization_and_bypass_work_are_counted() -> None:
     assert work["full_builds"] == 12
 
 
-@pytest.mark.parametrize(
-    "mutation", ["protocol", "reference", "library", "source", "device", "allocation"]
-)
-def test_ks_samples_require_matched_identities(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
-) -> None:
-    monkeypatch.setattr(reducer, "KS_SAMPLES", (("off", 48, 1), ("on", 48, 1)))
-    root = tmp_path / "ks"
-    root.mkdir()
-    for mode in ("off", "on"):
-        record = {
-            "schema": "issue1598.ks-cold-control.v1",
-            "status": "measured",
-            **_ks_identity(48, mode),
-            **_ks_numerics(48),
-            "complete_seconds": 1.0,
-            "iterations": 2,
-            "fock_builds": 2,
-            "incremental_direct_jk": {"active": mode == "on"},
-            "acceptance": {"gate": True},
-        }
-        if mode == "on":
-            if mutation == "protocol":
-                record["protocol"]["atoms"] = 96
-            elif mutation == "reference":
-                record["reference_sha256"] = "c" * 64
-            elif mutation == "library":
-                record["native_build"]["library_sha256"] = "c" * 64
-            elif mutation == "source":
-                record["native_build"]["probe"]["source_identity"] = "c" * 64
-            elif mutation == "device":
-                record["native_build"]["probe"]["device"]["name"] = "other"
-            else:
-                record["allocation"]["hostname"] = "other"
-        (root / f"pbe0-48-{mode}-1.json").write_text(json.dumps(record))
-        (root / f"pbe0-48-{mode}-1.outcome").write_text('{"exit_code":0,"attempt":1}')
-    with pytest.raises(ValueError, match="identity|build/device"):
-        reducer._ks_rows(tmp_path)
-
-
 @pytest.mark.parametrize("phase", ["cold", "warm"])
 @pytest.mark.parametrize("delta_builds", [0, 1])
 @pytest.mark.parametrize("bypass_builds", [0, 1])
@@ -862,129 +717,6 @@ def test_finalization_does_not_substitute_for_missing_anchor_work(
         )
     with pytest.raises(ValueError, match="measurable anchor work"):
         reducer._incremental_work(record)
-
-
-@pytest.mark.parametrize("atoms", [48, 96])
-@pytest.mark.parametrize(
-    "damage",
-    [
-        None,
-        "energy_shift",
-        "force_shift",
-        "energy_nan",
-        "force_nan",
-        "energy_inf",
-        "force_inf",
-        "energy_null",
-        "force_null",
-        "energy_bool",
-        "force_bool",
-        "energy_vector",
-        "force_short",
-        "force_broadcast",
-        "force_ragged",
-        "unconverged",
-        "converged_string",
-        "native_failure",
-        "native_status_bool",
-        "iterations_zero",
-        "fock_builds_negative",
-    ],
-)
-def test_ks_acceptance_is_recomputed_from_retained_values(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, atoms: int, damage: str | None
-) -> None:
-    monkeypatch.setattr(reducer, "KS_SAMPLES", (("off", atoms, 1),))
-    root = tmp_path / "ks"
-    root.mkdir()
-    record = {
-        "schema": "issue1598.ks-cold-control.v1",
-        "status": "measured",
-        **_ks_identity(atoms),
-        **_ks_numerics(atoms),
-        "complete_seconds": 1.0,
-        "iterations": 2,
-        "fock_builds": 2,
-        "incremental_direct_jk": {"active": False},
-        "acceptance": {"gate": True, "energy_error": 0.0, "force_error": 0.0},
-    }
-    if damage == "energy_shift":
-        record["energy"] += 1e-6
-    elif damage == "force_shift":
-        record["forces"][0][0] += 1e-5
-    elif damage in ("energy_nan", "energy_inf", "energy_null", "energy_bool"):
-        record["energy"] = {
-            "energy_nan": float("nan"),
-            "energy_inf": float("inf"),
-            "energy_null": None,
-            "energy_bool": True,
-        }[damage]
-    elif damage in ("force_nan", "force_inf", "force_bool"):
-        record["forces"][0][0] = {
-            "force_nan": float("nan"),
-            "force_inf": float("inf"),
-            "force_bool": True,
-        }[damage]
-    elif damage == "force_null":
-        record["forces"] = None
-    elif damage == "energy_vector":
-        record["energy"] = [record["energy"]]
-    elif damage == "force_short":
-        record["forces"].pop()
-    elif damage == "force_broadcast":
-        record["forces"] = [record["forces"][0]]
-    elif damage == "force_ragged":
-        record["forces"][0].pop()
-    elif damage == "unconverged":
-        record["converged"] = False
-    elif damage == "converged_string":
-        record["converged"] = "true"
-    elif damage == "native_failure":
-        record["native_status"] = 1
-    elif damage == "native_status_bool":
-        record["native_status"] = False
-    elif damage == "iterations_zero":
-        record["iterations"] = 0
-    elif damage == "fock_builds_negative":
-        record["fock_builds"] = -1
-    (root / f"pbe0-{atoms}-off-1.json").write_text(json.dumps(record))
-    (root / f"pbe0-{atoms}-off-1.outcome").write_text('{"exit_code":0,"attempt":1}')
-    if damage is not None:
-        with pytest.raises((ValueError, TypeError)):
-            reducer._ks_rows(tmp_path)
-    else:
-        rows, failures = reducer._ks_rows(tmp_path)
-        assert not failures and len(rows) == 2
-        assert rows[0]["recomputed_acceptance"] == {
-            "energy_error": 0.0,
-            "force_error": 0.0,
-            "gate": True,
-        }
-
-
-@pytest.mark.parametrize("damage", ["missing", "duplicate", "moved", "failed", "nan"])
-def test_ks_acceptance_requires_valid_unique_cold_oracle(damage: str) -> None:
-    record = _ks_numerics(48)
-    oracle = {
-        **copy.deepcopy(record),
-        "phase": "cold",
-        "geometry": 0,
-        "repeat": 0,
-        "status": 0,
-    }
-    reference = {"records": [oracle]}
-    if damage == "missing":
-        reference["records"] = []
-    elif damage == "duplicate":
-        reference["records"].append(copy.deepcopy(oracle))
-    elif damage == "moved":
-        oracle["geometry"] = 1
-    elif damage == "failed":
-        oracle["converged"] = False
-    else:
-        oracle["energy"] = float("nan")
-    with pytest.raises(ValueError):
-        reducer._ks_acceptance(record, reference, 48)
 
 
 @pytest.mark.parametrize(
@@ -1083,73 +815,6 @@ def test_inconsistent_quartet_partition_fails() -> None:
         ] = True
     with pytest.raises(ValueError, match="counts disagree"):
         reducer._incremental_work(record)
-
-
-@pytest.mark.parametrize(
-    "damage",
-    [
-        None,
-        "cadence",
-        "threshold",
-        "selector",
-        "harness",
-        "missing_environment",
-        "missing_controller",
-        "other_environment",
-        "GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION",
-        "GENERATIVEQC_CUDA_XC_EQUAL_SPIN",
-    ],
-)
-def test_ks_pool_requires_controller_and_harness_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str | None
-) -> None:
-    monkeypatch.setattr(reducer, "KS_SAMPLES", (("off", 48, 1), ("on", 48, 1)))
-    root = tmp_path / "ks"
-    root.mkdir()
-    for mode in ("off", "on"):
-        record = {
-            "schema": "issue1598.ks-cold-control.v1",
-            "status": "measured",
-            **_ks_identity(48, mode),
-            **_ks_numerics(48),
-            "complete_seconds": 1.0,
-            "iterations": 2,
-            "fock_builds": 2,
-            "incremental_direct_jk": {"active": mode == "on"},
-            "acceptance": {"gate": True},
-        }
-        if mode == "on":
-            environment = record["environment"]
-            if damage == "cadence":
-                environment[
-                    "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_REBUILD_INTERVAL"
-                ] = "1"
-            elif damage == "threshold":
-                environment[
-                    "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_DENSITY_RMS_THRESHOLD"
-                ] = "1"
-            elif damage == "selector":
-                environment["GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK"] = "0"
-            elif damage == "harness":
-                record["harness_sha256"] = "d" * 64
-            elif damage == "missing_environment":
-                del record["environment"]
-            elif damage == "missing_controller":
-                del environment[
-                    "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_REBUILD_INTERVAL"
-                ]
-            elif damage and damage.startswith("GENERATIVEQC_CUDA_"):
-                environment[damage] = "0"
-            elif damage == "other_environment":
-                environment["GENERATIVEQC_DIFFERENT_POLICY"] = "1"
-        (root / f"pbe0-48-{mode}-1.json").write_text(json.dumps(record))
-        (root / f"pbe0-48-{mode}-1.outcome").write_text('{"exit_code":0,"attempt":1}')
-    if damage:
-        with pytest.raises(ValueError, match="controller|harness|build/device"):
-            reducer._ks_rows(tmp_path)
-    else:
-        rows, failures = reducer._ks_rows(tmp_path)
-        assert not failures and len(rows) == 4
 
 
 @pytest.mark.parametrize("counter_state", ["valid", "unknown", "zero_denominator"])

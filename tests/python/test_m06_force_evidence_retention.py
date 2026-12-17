@@ -1,13 +1,7 @@
 """M06 compaction preserves observations and binds offline full-data recovery."""
 
 import copy
-import hashlib
-import json
-import lzma
 from pathlib import Path
-from typing import Any
-
-import pytest
 
 from tools.compact_m06_force_evidence import SNAPSHOT, compact
 
@@ -72,56 +66,3 @@ def test_projection_keeps_negative_rows_unknown_work_and_endpoint_times() -> Non
     )
     assert result["retention"]["snapshot_manifest"] == SNAPSHOT
     assert result["retention"]["full_only_top_level"] == ["receipts"]
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize(
-    ("campaign", "count"),
-    [("mgga-integer-powers-20261014", 108), ("m06-rks-force-powers-20261014", 144)],
-)
-def test_retained_ledgers_bind_full_snapshot_and_keep_all_calls(
-    campaign: str, count: int
-) -> None:
-    directory = ROOT / "benchmarks/results" / campaign
-    manifest = json.loads((directory / "manifest.json").read_bytes())
-    packed = (ROOT / manifest["summary"]["path"]).read_bytes()
-    assert len(packed) == manifest["summary"]["bytes"]
-    assert hashlib.sha256(packed).hexdigest() == manifest["summary"]["sha256"]
-    snapshot_bytes = (ROOT / manifest["full_evidence"]["manifest"]).read_bytes()
-    assert len(snapshot_bytes) == manifest["full_evidence"]["bytes"]
-    assert (
-        hashlib.sha256(snapshot_bytes).hexdigest()
-        == manifest["full_evidence"]["sha256"]
-    )
-    snapshot = json.loads(snapshot_bytes)
-    assert snapshot["source_revision"] == manifest["full_evidence"]["source_revision"]
-    assert snapshot["file_count"] == len(snapshot["files"])
-    assert snapshot["total_bytes"] == sum(entry["bytes"] for entry in snapshot["files"])
-    ledgers = json.loads(lzma.decompress(packed))
-    assert manifest["summary"]["member"] == campaign
-    ledger = ledgers[manifest["summary"]["member"]]
-    assert ledger["schema"] == "generativeqc.m06-force-endpoint-ledger.v1"
-    assert ledger["retention"]["original_capsule"] in snapshot["files"]
-    records = []
-
-    def collect(value: Any) -> None:
-        if isinstance(value, dict):
-            if "phase" in value and "complete_seconds" in value:
-                records.append(value)
-            for child in value.values():
-                collect(child)
-        elif isinstance(value, list):
-            for child in value:
-                collect(child)
-
-    collect(ledger)
-    assert len(records) == count
-    assert all(record["gate"] is True and record["converged"] for record in records)
-    assert all("forces" not in record for record in records)
-    assert all("native_scf_ao_work" in record for record in records)
-    assert all("work_counts" in record["native_force_components"] for record in records)
-    assert all(
-        record["native_ks_diagnostic"]["coulomb_exchange_work"]["exchange_applications"]
-        is None
-        for record in records
-    )

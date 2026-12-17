@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import typing
 
-import pytest
-
 from tools.check_electronic_production_paths import DEFAULT_LEDGER, load_and_validate
 
 
@@ -18,7 +16,6 @@ def _mp2_row() -> dict[str, object]:
     return matches[0]
 
 
-@pytest.mark.archive_replay
 def test_cpu_conventional_mp2_actual_path_anchors_are_explicit() -> None:
     row = _mp2_row()
     assert row["method_family"] == "mp2"
@@ -34,7 +31,6 @@ def test_cpu_conventional_mp2_actual_path_anchors_are_explicit() -> None:
     assert row["resource_owner"] == "src/posthf/mp2_energy.cpp"
 
 
-@pytest.mark.archive_replay
 def test_cpu_conventional_mp2_evidence_does_not_promote_cuda_or_force() -> None:
     row = _mp2_row()
     levels = typing.cast("dict[str, dict[str, object]]", row["evidence_levels"])

@@ -1,11 +1,6 @@
 """Response/HVP path anchors must not imply an unqualified resident cutover."""
 
-import pytest
-
 from tools.check_electronic_production_paths import DEFAULT_LEDGER, load_and_validate
-
-# Every row is read through the original evidence-backed ledger.
-pytestmark = pytest.mark.archive_replay
 
 
 def _rows() -> dict:

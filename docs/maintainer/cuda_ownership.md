@@ -104,7 +104,7 @@ retained duplicate reason: oracle | fallback | performance_exception | none
 The historical one-electron/DF ownership campaign used a **2% per-workload
 median non-regression gate** with independent energy/force tolerances.
 That historical gate is documented in the
-retained comparison protocol (archived).
+retained comparison protocol.
 Do not elevate it into an unqualified universal speedup claim, and do not
 apply old acceptance values to different scientific domains without checking
 their own current rules.
@@ -117,7 +117,7 @@ python tools/benchmark_cuda_ownership.py compare --help
 
 Its historical runs covered cold, repeated, changed and restored geometry,
 numerical outputs, resource observations and five-or-more ABBA-order samples.
-The related DF comparison evidence (archived)
+The related DF comparison evidence
 retains the actual source, gate decisions and measurement record.
 
 ## Current-state interpretation and decisions

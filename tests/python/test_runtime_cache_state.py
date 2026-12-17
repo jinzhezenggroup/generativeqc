@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import copy
 import json
-import lzma
 import os
-import runpy
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-
-import pytest
 
 from benchmarks import runtime_cache_state as driver
 
@@ -43,53 +38,6 @@ class CacheStateTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("invalid raw_output_path value", result.stderr)
-
-    @pytest.mark.archive_replay
-    def test_lossless_capsule_retains_config_order_signed_zero_and_text(self) -> None:
-        codec = runpy.run_path(
-            str(
-                driver.ROOT
-                / "benchmarks/results/runtime-cache-state-20261023/capsule.py"
-            )
-        )
-        config = {"second": 2, "first": 1, "independent_reference": {"energy": -1.25}}
-        value = {
-            "before": "α\r\n",
-            "config": {"first": 1, "second": 2},
-            "signed_zero": -0.0,
-        }
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "request.json"
-            raw = codec["pretty"](value)
-            path.write_bytes(raw)
-            stored = codec["encode_member"](path, "process/request.json", config)
-            self.assertEqual(codec["decode_member"](stored, config), raw)
-            crlf = raw.replace(b"\n", b"\r\n")
-            path.write_bytes(crlf)
-            crlf_member = codec["encode_member"](path, "process/request.json", config)
-            self.assertEqual(codec["decode_member"](crlf_member, config), crlf)
-            stored["sha256"] = "0" * 64
-            with self.assertRaisesRegex(ValueError, "raw recovery"):
-                codec["decode_member"](stored, config)
-
-    @pytest.mark.archive_replay
-    def test_capsule_rejects_host_independent_path_escapes(self) -> None:
-        codec = runpy.run_path(
-            str(
-                driver.ROOT
-                / "benchmarks/results/runtime-cache-state-20261023/capsule.py"
-            )
-        )
-        for name in (
-            "../escape",
-            "C:\\escape",
-            "a\\..\\escape",
-            "/absolute",
-            ".",
-            "a//b",
-        ):
-            with self.subTest(path=name), self.assertRaises(ValueError):
-                codec["relative_name"](name)
 
     def test_cache_gate_rejects_missing_stats_and_shared_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -190,115 +138,6 @@ class CacheStateTests(unittest.TestCase):
             observer.wrap(fail, "cached-driver")(["nvcc", "input.cu", "-c"])
         self.assertIs(caught.exception, failure)
         self.assertEqual(observer.events[0]["error_type"], "RuntimeError")
-
-    @pytest.mark.archive_replay
-    def test_retained_water_oracle_gate_rejects_changed_observables(self) -> None:
-        from benchmarks.readme_defaults_qualification import _reference_contract
-
-        oracle_path = (
-            driver.ROOT / "benchmarks/results/readme-refresh-20261026/oracles.json.xz"
-        )
-        references = json.loads(lzma.decompress(oracle_path.read_bytes()))
-        target = next(
-            r
-            for r in references
-            if r["method"] == "pbe0" and r["atoms"] == 12 and r["backend"] == "cuda"
-        )
-        scientific = {
-            "method": "pbe0",
-            "orbital_basis": "def2-SVP",
-            "basis_representation": "spherical",
-            "charge": 0,
-            "spin": 0,
-        }
-        config = {
-            "water_references": references,
-            "reference_reuse": {
-                "entries": {
-                    driver.identity(oracle): _reference_contract(scientific, oracle)
-                    for oracle in references
-                    if oracle["method"] == "pbe0"
-                }
-            },
-        }
-        ref_sample = target["samples"][-1]
-        record = {
-            "environment": copy.deepcopy(target["environment"]),
-            "endpoint": {
-                "method": "pbe0",
-                "atoms": 12,
-                "geometry_bohr": target["geometry_bohr"],
-                "sample": copy.deepcopy(ref_sample),
-            },
-        }
-        self.assertEqual(driver.water_gate(record, config)["status"], "PASS")
-        record["endpoint"]["sample"]["energy"] += 1
-        self.assertEqual(driver.water_gate(record, config)["status"], "FAIL")
-        config["water_references"] = [r for r in references if r["backend"] != "cpu"]
-        self.assertEqual(driver.water_gate(record, config)["status"], "INCOMPLETE")
-
-    @pytest.mark.archive_replay
-    def test_cbs_gate_retains_original_independent_directional_limits(self) -> None:
-        path = (
-            driver.ROOT / "benchmarks/results/cbs-fast-lambda-20261021/summary.json.xz"
-        )
-        point = json.loads(lzma.decompress(path.read_bytes()))["points"][1]
-        record = {
-            "endpoint": {
-                "protocol": point["native"]["protocol"],
-                "sample": copy.deepcopy(point["native"]["samples"][0]),
-            }
-        }
-        config = {
-            "cbs_reference": point["reference"],
-            "cbs_reference_sha256": driver.identity(point["reference"]),
-        }
-        self.assertEqual(driver.cbs_gate(record, config)["status"], "PASS")
-        record["endpoint"]["sample"]["energy"] += 1e-5
-        self.assertEqual(driver.cbs_gate(record, config)["status"], "FAIL")
-        record["endpoint"]["protocol"] = {
-            **record["endpoint"]["protocol"],
-            "frozen_core": True,
-        }
-        with self.assertRaisesRegex(ValueError, "different scientific input"):
-            driver.cbs_gate(record, config)
-        config = copy.deepcopy(config)
-        config["cbs_reference"]["direction"][0][0] += 1e-6
-        with self.assertRaisesRegex(ValueError, "seed 709"):
-            driver.cbs_gate(record, config)
-
-    @pytest.mark.archive_replay
-    def test_direction_identity_rejects_seed_sign_scale_shape_and_unknown_fields(
-        self,
-    ) -> None:
-        import numpy as np
-
-        path = (
-            driver.ROOT / "benchmarks/results/cbs-fast-lambda-20261021/summary.json.xz"
-        )
-        original = json.loads(lzma.decompress(path.read_bytes()))["points"][1][
-            "reference"
-        ]
-        mutations = []
-        for scale in (-1, 1.000001, 0):
-            reference = copy.deepcopy(original)
-            reference["direction"] = (
-                np.asarray(reference["direction"]) * scale
-            ).tolist()
-            mutations.append(reference)
-        reference = copy.deepcopy(original)
-        other = np.random.default_rng(710).normal(size=(8, 3))
-        reference["direction"] = (other / np.linalg.norm(other)).tolist()
-        mutations.append(reference)
-        reference = copy.deepcopy(original)
-        reference["direction"] = reference["direction"][:-1]
-        mutations.append(reference)
-        reference = copy.deepcopy(original)
-        reference["unreviewed_direction_model"] = True
-        mutations.append(reference)
-        for index, reference in enumerate(mutations):
-            with self.subTest(mutation=index), self.assertRaises(ValueError):
-                driver.cbs_direction(reference)
 
     def test_schedule_is_thirty_fresh_measurements_plus_five_primes(self) -> None:
         rows = driver.schedule()

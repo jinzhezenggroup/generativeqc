@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
-import lzma
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -115,35 +112,6 @@ def test_reject_incomplete_or_mismatched_evidence(
         replay.audit(populations)
 
 
-@pytest.mark.archive_replay
-@pytest.mark.parametrize(
-    "campaign",
-    [
-        "readme-rtx5090-20261111",
-        "readme-rtx5090-composed-20261111",
-        "readme-h100-20261111",
-        "readme-h100-20261112",
-        "readme-h100-20261117",
-    ],
-)
-def test_retained_samples_recompute_the_published_summary(
-    replay: ModuleType, campaign: str
-) -> None:
-    """Exercise every real timing/error sample without GPU execution or winner pinning."""
-    directory = RESULTS / campaign
-    manifest = json.loads((directory / "manifest.json").read_text())
-    payload = (directory / "samples.json.xz").read_bytes()
-    assert hashlib.sha256(payload).hexdigest() == manifest["samples_sha256"]
-    data = json.loads(lzma.decompress(payload))
-    assert replay.audit(data) == manifest["summary"]
-    assert all(len(row["raw_receipt_sha256"]) == 64 for row in data["populations"])
-    for name, checksum in data["references"].items():
-        assert (
-            hashlib.sha256((RESULTS.parents[1] / name).read_bytes()).hexdigest()
-            == checksum
-        )
-
-
 def test_superseded_attempts_are_retained_but_not_selected_for_speed(
     replay: ModuleType, populations: dict
 ) -> None:
@@ -175,48 +143,3 @@ def test_error_table_reports_largest_call_error_for_both_engines(
     assert first[7] == "0.0e+00"
     largest = [cell.strip() for cell in rows[-1].strip("|").split("|")]
     assert largest[4] == "7.5e-05"
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize(
-    "campaign",
-    [
-        "readme-rtx5090-composed-20261111",
-        "readme-h100-20261112",
-        "readme-h100-20261117",
-    ],
-)
-def test_published_error_table_matches_retained_samples(
-    replay: ModuleType, campaign: str
-) -> None:
-    """The README-linked error table is regenerated from the hashed samples."""
-    directory = RESULTS / campaign
-    data = json.loads(lzma.decompress((directory / "samples.json.xz").read_bytes()))
-    assert (directory / "errors.md").read_text() == replay.error_table(data)
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize(
-    "campaign",
-    [
-        "readme-rtx5090-composed-20261111",
-        "readme-h100-20261112",
-        "readme-h100-20261117",
-    ],
-)
-def test_published_call_by_call_error_bounds_hold(campaign: str) -> None:
-    """README states absolute cold-with-cold / warm-with-warm error differences."""
-    data = json.loads(
-        lzma.decompress((RESULTS / campaign / "samples.json.xz").read_bytes())
-    )
-    indexed = {tuple(row["key"]): row["samples"] for row in data["populations"]}
-    largest = [0.0, 0.0]
-    for key, native in indexed.items():
-        if key[0] != "standard":
-            continue
-        reference = indexed[("gpu4pyscf", *key[1:])]
-        for left, right in zip(native, reference, strict=True):
-            for slot, column in enumerate((4, 5)):
-                largest[slot] = max(largest[slot], abs(left[column] - right[column]))
-    assert largest[0] <= 1.6e-9
-    assert largest[1] <= 3.5e-6

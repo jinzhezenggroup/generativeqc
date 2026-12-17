@@ -65,37 +65,14 @@ def main() -> int:
         action="store_true",
         help="Opt-in reproduction of historical compile inputs; never a required refactor fingerprint",
     )
-    parser.add_argument(
-        "--replay-archive",
-        action="store_true",
-        help="Require the original diagnostic bundles and verify every declared digest",
-    )
     args = parser.parse_args()
     try:
         source_identity = _source_identity(
             ROOT, _inventory(ROOT, ROOT / "cmake/GenerativeQCSourceIdentity.json")
         )
-        # The default decisions and their pinned baselines are public inputs.
-        # Archived diagnostics cannot qualify a default. Require all three
-        # bundles for replay, even if the local archive is incomplete.
-        if args.replay_archive or args.verify_compile_inputs:
-            if not (ROOT / EVIDENCE).is_file():
-                raise ValueError("missing archive declaration")
-            report = _audit_report(
-                ROOT, source_identity, verify_compile_inputs=args.verify_compile_inputs
-            )
-            if (
-                not {
-                    "compile_evidence",
-                    "endpoint_smoke_evidence",
-                    "same_binary_card_comparison",
-                }
-                <= report.keys()
-            ):
-                raise ValueError("incomplete archive declaration")
-        else:
-            report = capability_audit(ROOT / MANIFEST)
-            print("Historical diagnostic replay not requested")
+        report = _audit_report(
+            ROOT, source_identity, verify_compile_inputs=args.verify_compile_inputs
+        )
         result = check_defaults(
             ROOT, json.loads(DECISIONS.read_text()), source_identity=source_identity
         )

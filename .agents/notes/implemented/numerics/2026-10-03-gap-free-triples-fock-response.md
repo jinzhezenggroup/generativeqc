@@ -75,7 +75,7 @@ Do not silently make v the memory budget.
 ## Private evidence and reproduction
 
 Experiments are in the isolated worktree
-`/home/jzzeng/codes/qc-cc-degenerate-resolvent-20261003`, under ignored
+`/home/user/codes/qc-cc-degenerate-resolvent-20261003`, under ignored
 `.artifacts/cc-degenerate-resolvent/`:
 
 - `dense_probe.py`: independent dense Kronecker-sum inverse versus canonical

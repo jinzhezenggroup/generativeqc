@@ -2018,7 +2018,6 @@ def test_qualification_insertion_preserves_existing_core_owners(
         owners = {
             "test_aot_policy_dimensions.py": "core-a",
             "test_cuda_aot_compile_evidence.py": "core-b",
-            "test_cuda_aot_endpoint_evidence.py": "core-c",
             "test_cuda_aot_global_promotion.py": "core-a",
         }
     owners = {f"tests/python/{name}": shard for name, shard in owners.items()}

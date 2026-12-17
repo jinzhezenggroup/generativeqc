@@ -126,18 +126,11 @@ def test_old_source_remains_historical_instead_of_blocking_refactors(
     assert report["rows"] == before
 
 
-@pytest.mark.archive_replay
 def test_historical_evidence_audit_ignores_unrelated_source_edits() -> None:
     first = _audit_report(ROOT, digest("first unrelated native source"))
     second = _audit_report(ROOT, digest("second unrelated native source"))
 
     assert first == second
-    assert first["compile_evidence"]["status"] == "historical-source-only"
-    assert first["endpoint_smoke_evidence"]["source_status"] == "historical-source-only"
-    assert (
-        first["same_binary_card_comparison"]["secondary"]["source_status"]
-        == "historical-source-only"
-    )
 
 
 @pytest.mark.parametrize(

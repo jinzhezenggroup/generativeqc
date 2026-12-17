@@ -137,7 +137,7 @@ native DF-CCSD(T) energy-plus-force endpoints in total. Both cohorts use the
 same library, ethane230 input, strict FP64, automatic primal Q32, Lambda Q32,
 DIIS history 8, cadence 30 and unchanged independent acceptance gates. The
 assigned physical RTX 5090 is
-`GPU-5430ba2e-194a-b6d1-f12c-6b99f6d34efd`, driver 580.178.04. The controller
+`GPU-00000000-0000-0000-0000-000000000004`, driver 580.178.04. The controller
 reports `COMPLETED`, exit `0:0`, with runtime 33:02 inside the finite 75-minute
 allocation. Neither visibility nor GPU clocks are overridden.
 

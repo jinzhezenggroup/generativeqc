@@ -197,7 +197,7 @@ The compiler resolves these schedules separately and the native source freezes
 both mappings at creation. The bulk compatibility builder retains its own
 one-thread-per-output schedule. The original transformed-source
 promotion evidence is in
-`benchmarks/results/generated-df-values-142` (archived).
+`benchmarks/results/generated-df-values-142`.
 `GENERATIVEQC_DF_VALUES` is retired. Reproducing that historical Hermite evaluator
 requires its recorded checkout. The separate [DF tuning](df_tuning.md) harness
 offers newly generated specialized polynomial/Rys candidates; these remain
@@ -220,7 +220,7 @@ their independently generated four-lane schedule. The mappings share scientific
 definitions and rank-generic traversal; no parallel handwritten DF recurrence
 or separate four-center tuning pipeline is duplicated. The final source and
 energy-only gates are retained in the
-DF retirement bundle (archived).
+DF retirement bundle.
 
 ### Cancellation-sensitive post-HF source
 

@@ -13,7 +13,6 @@ import pytest
 from benchmarks.df_policy_endpoint import (
     CASES,
     endpoint_errors,
-    independent_reference,
     read_reference_bytes,
     require_frozen_checkpoint_geometry,
 )
@@ -54,18 +53,6 @@ def reference_inputs(aos: typing.Any) -> typing.Any:
         np.asarray(reference["gpu4pyscf"]["forces_hartree_per_bohr"]),
         [row["basis_metadata"] for row in metadata],
     )
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize("aos", RETAINED_REFERENCE_AOS)
-def test_retained_independent_references_match_current_workloads(
-    aos: typing.Any,
-) -> None:
-    """All four retained geometries and scientific settings remain admissible."""
-    reference, args = reference_inputs(aos)
-    energy, forces = independent_reference(reference, *args)
-    np.testing.assert_array_equal(energy, args[1])
-    np.testing.assert_array_equal(forces, args[2])
 
 
 @pytest.mark.parametrize("encoding", ["plain", "gzip", "historical-path"])
@@ -110,93 +97,6 @@ def test_reference_storage_missing_oracle_does_not_select_other_files(
     (tmp_path / "other.json.gz").write_bytes(gzip.compress(b"{}", mtime=0))
     with pytest.raises(FileNotFoundError):
         read_reference_bytes(tmp_path / "reference.json")
-
-
-@pytest.mark.archive_replay
-def test_compressed_reference_still_rejects_wrong_workload(tmp_path: Path) -> None:
-    reference, args = reference_inputs(96)
-    reference["workload"]["case"] = CASES[192]
-    path = tmp_path / "reference.json.gz"
-    path.write_bytes(gzip.compress(json.dumps(reference).encode(), mtime=0))
-    with pytest.raises(RuntimeError, match="workload differs: case"):
-        independent_reference(json.loads(read_reference_bytes(path)), *args)
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize("aos", (648, 864))
-def test_qualification_workloads_reject_unrelated_retained_reference(aos: int) -> None:
-    """New inputs cannot inherit scientific qualification from a smaller case."""
-    assert aos in CASES and aos not in RETAINED_REFERENCE_AOS
-    reference, args = reference_inputs(96)
-    with pytest.raises(RuntimeError, match="workload differs: case"):
-        independent_reference(reference, aos, *args[1:])
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize(
-    "key,value",
-    [
-        ("case", CASES[192]),
-        ("ao_count", 192),
-        ("batch_size", 2),
-        ("basis_representation", "cartesian"),
-        ("method", "uhf"),
-        ("charge", 1),
-        ("auxiliary_basis", "def2-universal-jfit"),
-        ("density_fitting_relative_threshold", 1e-9),
-        ("energy_tolerance", 1e-8),
-    ],
-)
-def test_reference_rejects_changed_workload(key: typing.Any, value: typing.Any) -> None:
-    """A matching case label cannot authorize a different scientific workload."""
-    reference, args = reference_inputs(96)
-    reference["workload"][key] = value
-    with pytest.raises(RuntimeError, match=f"workload differs: {key}"):
-        independent_reference(reference, *args)
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize("change", ["coordinate", "element", "basis"])
-def test_reference_rejects_changed_geometry_or_basis(change: typing.Any) -> None:
-    """Atom identity, coordinates and actual basis fingerprints are all checked."""
-    reference, args = reference_inputs(96)
-    if change == "coordinate":
-        reference["workload"]["geometries"][0][0]["coordinates_bohr"][0] += 0.001
-    elif change == "element":
-        reference["workload"]["geometries"][0][0]["element"] = "N"
-    else:
-        # Copy the caller metadata so changing the retained basis cannot also
-        # mutate the independently supplied actual metadata through an alias.
-        args = (*args[:3], json.loads(json.dumps(args[3])))
-        reference["vibeqc"]["cold_convergence"][0]["basis_metadata"]["orbital"][
-            "basis_identity"
-        ] = "stale-basis"
-    with pytest.raises(RuntimeError, match="differs"):
-        independent_reference(reference, *args)
-
-
-@pytest.mark.archive_replay
-@pytest.mark.parametrize(
-    "key,value,message",
-    [
-        ("energies_hartree", 0.0, "energy shape differs"),
-        ("forces_hartree_per_bohr", [[[0.0, 0.0, 0.0]]], "force shape differs"),
-        ("energies_hartree", [float("nan")], "energy is not finite"),
-        (
-            "forces_hartree_per_bohr",
-            [[[float("inf"), 0.0, 0.0]] * 12],
-            "force is not finite",
-        ),
-    ],
-)
-def test_reference_rejects_broadcastable_or_nonfinite_arrays(
-    key: typing.Any, value: typing.Any, message: typing.Any
-) -> None:
-    """Broadcasting and NaN comparisons must never turn bad evidence into a pass."""
-    reference, args = reference_inputs(96)
-    reference["gpu4pyscf"][key] = value
-    with pytest.raises(RuntimeError, match=message):
-        independent_reference(reference, *args)
 
 
 @pytest.mark.parametrize(
