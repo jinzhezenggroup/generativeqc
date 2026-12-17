@@ -3559,10 +3559,26 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
   }
 
   const unsigned nthreads = df_host_worker_count(active_pairs.size());
+  // Use Neumaier compensated summation on the Hermite/far-field accumulators so
+  // summing O(10^4) opposite-sign primitive contributions preserves ~106-bit
+  // precision before the Coulomb metric inverse M^+ (kappa ~ 10^5) amplifies it,
+  // and pair with static cyclic striding over `active_pairs` (already sorted by
+  // descending `lab`) for bit-for-bit deterministic multi-threaded reduction.
+  const auto neumaier_add = [](double& sum, double& comp, double val) noexcept {
+    const double t = sum + val;
+    if (std::abs(sum) >= std::abs(val))
+      comp += (sum - t) + val;
+    else
+      comp += (val - t) + sum;
+    sum = t;
+  };
   std::vector<std::vector<double>> partials(nthreads, std::vector<double>(total_aux_h, 0.0));
+  std::vector<std::vector<double>> partials_comp(nthreads, std::vector<double>(total_aux_h, 0.0));
   std::vector<std::vector<double>> partials_ff;
+  std::vector<std::vector<double>> partials_ff_comp;
   if (use_marij && total_ff_slots > 0) {
     partials_ff.assign(nthreads, std::vector<double>(total_ff_slots, 0.0));
+    partials_ff_comp.assign(nthreads, std::vector<double>(total_ff_slots, 0.0));
   }
   std::vector<std::vector<double>> partials_m;
   std::vector<std::vector<std::uint8_t>> partials_bin_used;
@@ -3579,22 +3595,20 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
     double val_p{};
   };
 
-  std::atomic<std::size_t> next_pair{0};
-  run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned /*active*/) {
+  run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
     auto& local_aux = partials[tid];
+    auto& local_aux_comp = partials_comp[tid];
     double* local_ff = (use_marij && total_ff_slots > 0) ? partials_ff[tid].data() : nullptr;
+    double* local_ff_comp =
+        (use_marij && total_ff_slots > 0) ? partials_ff_comp[tid].data() : nullptr;
     double* local_m = (total_m_doubles > 0) ? partials_m[tid].data() : nullptr;
     std::uint8_t* local_used = (total_m_doubles > 0) ? partials_bin_used[tid].data() : nullptr;
     std::vector<double> d_h, r_cur, r_prev;
     std::vector<NonzeroDh> nz_dh;
     std::vector<std::size_t> d_offs;
     std::array<ScalarHermite, 3> h_ab;
-    constexpr std::size_t kChunk = 16;
-    for (;;) {
-      const std::size_t chunk_begin = next_pair.fetch_add(kChunk, std::memory_order_relaxed);
-      if (chunk_begin >= active_pairs.size()) break;
-      const std::size_t chunk_end = std::min(chunk_begin + kChunk, active_pairs.size());
-      for (std::size_t work_idx = chunk_begin; work_idx < chunk_end; ++work_idx) {
+    for (std::size_t work_idx = tid; work_idx < active_pairs.size(); work_idx += active) {
+      {
         const auto& work = active_pairs[work_idx];
         const std::size_t idx = work.pair_idx;
         const std::size_t si = work.si;
@@ -3767,20 +3781,22 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                   const std::size_t ntri_ff = aux_table.deg_end[lmax_sub];
                   const unsigned dim_r = lab + lmax_sub + 1U;
                   fill_point_coulomb_scalar(lab + lmax_sub, dx, dy, dz, r2, r_cur, r_prev);
-                  double* dst_add =
-                      local_ff + atom.ff_slot_offset + (ff_count - 1U) * atom.ntriples;
-                  double* dst_sub =
-                      (m2l_count > 0)
-                          ? (local_ff + atom.ff_slot_offset + (m2l_count - 1U) * atom.ntriples)
-                          : nullptr;
+                  const std::size_t add_off = atom.ff_slot_offset + (ff_count - 1U) * atom.ntriples;
+                  const std::size_t sub_off =
+                      (m2l_count > 0) ? (atom.ff_slot_offset + (m2l_count - 1U) * atom.ntriples)
+                                      : 0;
+                  double* dst_add = local_ff + add_off;
+                  double* dst_add_c = local_ff_comp + add_off;
+                  double* dst_sub = (m2l_count > 0) ? (local_ff + sub_off) : nullptr;
+                  double* dst_sub_c = (m2l_count > 0) ? (local_ff_comp + sub_off) : nullptr;
                   const std::size_t r_stride = static_cast<std::size_t>(dim_r) * dim_r;
                   if (lab == 0) {
                     const double d0p = p_scale * d_h[0];
                     for (std::size_t ti = 0; ti < ntri_ff; ++ti) {
                       const auto& tr = aux_table.triples[ti];
                       const double v = d0p * r_cur[tr.tau * r_stride + tr.nu * dim_r + tr.phi];
-                      dst_add[ti] += v;
-                      if (dst_sub != nullptr) dst_sub[ti] -= v;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], v);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -v);
                     }
                   } else if (lab == 1) {
                     const double d000 = p_scale * d_h[0], d001 = p_scale * d_h[1];
@@ -3790,8 +3806,8 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                       const double* r0 = r_cur.data() + tr.tau * r_stride + tr.nu * dim_r + tr.phi;
                       const double v =
                           d000 * r0[0] + d001 * r0[1] + d010 * r0[dim_r] + d100 * r0[r_stride];
-                      dst_add[ti] += v;
-                      if (dst_sub != nullptr) dst_sub[ti] -= v;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], v);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -v);
                     }
                   } else if (lab == 2) {
                     const double d000 = p_scale * d_h[0], d001 = p_scale * d_h[1],
@@ -3809,8 +3825,8 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                                        d010 * r0[dim_r] + d011 * r0[dim_r + 1] + d020 * r0[r_2d] +
                                        d100 * r0[r_stride] + d101 * r0[r_stride + 1] +
                                        d110 * r0[r_stride + dim_r] + d200 * r0[r_2s];
-                      dst_add[ti] += v;
-                      if (dst_sub != nullptr) dst_sub[ti] -= v;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], v);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -v);
                     }
                   } else {
                     for (std::size_t k = 0; k < n_nz; ++k) {
@@ -3823,8 +3839,8 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                       double acc = 0.0;
                       for (std::size_t k = 0; k < n_nz; ++k)
                         acc += nz_dh[k].val_p * r_base[d_offs[k]];
-                      dst_add[ti] += acc;
-                      if (dst_sub != nullptr) dst_sub[ti] -= acc;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], acc);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -acc);
                     }
                   }
                 }
@@ -3846,13 +3862,16 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                 fill_coulomb_scalar<true>(lab + lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
 
                 double* aux_dst = local_aux.data() + ap.aux_h_offset;
+                double* aux_dst_c = local_aux_comp.data() + ap.aux_h_offset;
                 if (lab == 0) {
                   const double scale = prefactor * d_h[0];
                   for (std::size_t ti = 0; ti < aux_table.deg_end[lc]; ++ti) {
                     const auto& tr = aux_table.triples[ti];
                     if (tr.parity != lc_parity) continue;
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        scale * r_cur[tr.tau * r_stride + tr.nu * dim_r + tr.phi];
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i],
+                                 scale * r_cur[tr.tau * r_stride + tr.nu * dim_r + tr.phi]);
                   }
                 } else if (lab == 1) {
                   const double d000 = d_h[0], d001 = d_h[1], d010 = d_h[2], d100 = d_h[4];
@@ -3862,8 +3881,9 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                     const double* r0 = r_cur.data() + tr.tau * r_stride + tr.nu * dim_r + tr.phi;
                     const double acc =
                         d000 * r0[0] + d001 * r0[1] + d010 * r0[dim_r] + d100 * r0[r_stride];
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        prefactor * acc;
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i], prefactor * acc);
                   }
                 } else if (lab == 2) {
                   const double d000 = d_h[0], d001 = d_h[1], d002 = d_h[2];
@@ -3879,8 +3899,9 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                                        d010 * r0[dim_r] + d011 * r0[dim_r + 1] + d020 * r0[r_2d] +
                                        d100 * r0[r_stride] + d101 * r0[r_stride + 1] +
                                        d110 * r0[r_stride + dim_r] + d200 * r0[r_2s];
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        prefactor * acc;
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i], prefactor * acc);
                   }
                 } else {
                   for (std::size_t k = 0; k < n_nz; ++k) {
@@ -3893,8 +3914,9 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                         r_cur.data() + tr.tau * r_stride + tr.nu * dim_r + tr.phi;
                     double acc = 0.0;
                     for (std::size_t k = 0; k < n_nz; ++k) acc += nz_dh[k].val * r_base[d_offs[k]];
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        prefactor * acc;
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i], prefactor * acc);
                   }
                 }
               }
@@ -3905,19 +3927,31 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
     }
   });
 
-  // Deterministic reduction across threads, Atom-Centered M2L, far-field reverse
-  // suffix scatter, then transform Hermite -> Cartesian -> public.
+  // Deterministic compensated reduction across threads, Atom-Centered M2L,
+  // far-field reverse suffix scatter, then transform Hermite -> Cartesian -> public.
   std::vector<double> aux_h(total_aux_h, 0.0);
+  std::vector<double> aux_h_comp(total_aux_h, 0.0);
   for (unsigned tid = 0; tid < nthreads; ++tid) {
     const auto& local = partials[tid];
-    for (std::size_t k = 0; k < total_aux_h; ++k) aux_h[k] += local[k];
+    const auto& local_c = partials_comp[tid];
+    for (std::size_t k = 0; k < total_aux_h; ++k) {
+      neumaier_add(aux_h[k], aux_h_comp[k], local[k]);
+      neumaier_add(aux_h[k], aux_h_comp[k], local_c[k]);
+    }
   }
+  for (std::size_t k = 0; k < total_aux_h; ++k) aux_h[k] += aux_h_comp[k];
   if (use_marij && total_ff_slots > 0) {
     std::vector<double> ff_total(total_ff_slots, 0.0);
+    std::vector<double> ff_total_comp(total_ff_slots, 0.0);
     for (unsigned tid = 0; tid < nthreads; ++tid) {
       const auto& local = partials_ff[tid];
-      for (std::size_t k = 0; k < total_ff_slots; ++k) ff_total[k] += local[k];
+      const auto& local_c = partials_ff_comp[tid];
+      for (std::size_t k = 0; k < total_ff_slots; ++k) {
+        neumaier_add(ff_total[k], ff_total_comp[k], local[k]);
+        neumaier_add(ff_total[k], ff_total_comp[k], local_c[k]);
+      }
     }
+    for (std::size_t k = 0; k < total_ff_slots; ++k) ff_total[k] += ff_total_comp[k];
 
     if (total_m_doubles > 0) {
       std::vector<double> total_m(total_m_doubles, 0.0);
@@ -5197,5 +5231,446 @@ std::vector<double> contract_weighted_f12_density_fitting_derivative(
 
   return result;
 }
+
+#ifdef __EMSCRIPTEN__
+ScreenedDfPairList collect_screened_df_pairs(const StreamedCoulombDfData& state,
+                                             double pair_tolerance) {
+  ScreenedDfPairList out;
+  if (state.nbf == 0 || state.nbf > 65535 || state.naux == 0) return out;
+  const auto orb_pb = build_shell_pullbacks(state.orbital_system);
+  const std::size_t nsh = orb_pb.size();
+  const double max_aux = state.max_auxiliary_shell_bound;
+  const double tol = std::max(0.0, pair_tolerance);
+
+  std::size_t pidx = 0;
+  std::size_t offset = 0;
+  for (std::size_t si = 0; si < nsh; ++si) {
+    const auto& pb_i = orb_pb[si];
+    for (std::size_t sj = si; sj < nsh; ++sj, ++pidx) {
+      if (pidx >= state.orbital_pair_bounds.size()) continue;
+      if (state.orbital_pair_bounds[pidx] * max_aux < tol) continue;
+      const auto& pb_j = orb_pb[sj];
+      const bool same_shell = (si == sj);
+      const std::size_t count = same_shell ? (pb_i.pub_count * (pb_i.pub_count + 1)) / 2
+                                           : (pb_i.pub_count * pb_j.pub_count);
+      out.shell_pairs.push_back({si, sj, pidx, offset, count});
+      for (std::size_t pi = 0; pi < pb_i.pub_count; ++pi) {
+        const std::uint32_t mu = static_cast<std::uint32_t>(pb_i.pub_begin + pi);
+        for (std::size_t pj = same_shell ? pi : 0; pj < pb_j.pub_count; ++pj) {
+          const std::uint32_t nu = static_cast<std::uint32_t>(pb_j.pub_begin + pj);
+          const std::uint32_t lo = std::min(mu, nu);
+          const std::uint32_t hi = std::max(mu, nu);
+          out.packed_ao_pairs.push_back((lo << 16) | hi);
+        }
+      }
+      offset += count;
+    }
+  }
+  return out;
+}
+
+bool stream_screened_df_three_center_ds(const StreamedCoulombDfData& state,
+                                        const ScreenedDfPairList& pairs,
+                                        std::size_t max_chunk_floats, ScreenedDfChunkSink sink,
+                                        void* sink_ctx, double triple_tolerance) {
+  if (!sink || pairs.packed_ao_pairs.empty() || state.naux == 0) return false;
+  const std::size_t naux = state.naux;
+  const std::size_t max_chunk_pairs = max_chunk_floats / (2 * naux);
+  if (max_chunk_pairs == 0) return false;
+
+  const std::vector<AoView> orbital_aos = expand_cartesian_aos(state.orbital_system);
+  const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(state.auxiliary_system);
+  const auto orb_spans = group_cartesian_shells(state.orbital_system);
+  const auto aux_spans = group_cartesian_shells(state.auxiliary_system);
+  const auto orb_pb = build_shell_pullbacks(state.orbital_system);
+  const auto aux_pb = build_shell_pullbacks(state.auxiliary_system);
+  const auto aux_hermite = precompute_aux_shell_hermite(state.auxiliary_system);
+  const bool has_orb_prim_bounds =
+      state.orbital_pair_prim_offsets.size() == state.orbital_pair_bounds.size() + 1 &&
+      state.orbital_primitive_pair_bounds.size() == state.orbital_pair_prim_offsets.back();
+  const bool has_aux_prim_bounds =
+      state.auxiliary_shell_prim_offsets.size() == aux_spans.size() + 1 &&
+      state.auxiliary_primitive_bounds.size() == state.auxiliary_shell_prim_offsets.back();
+
+  // Group auxiliary shells by atom so every orbital primitive pair shares a single
+  // fill_point_coulomb_scalar() evaluation across all well-separated shells on that atom.
+  struct AtomAuxShell {
+    std::size_t sp{};
+    std::size_t cart_offset{};
+    std::size_t cp{};
+    unsigned lc{};
+    double shell_bound{};
+    double max_q_exp{};
+  };
+  struct AtomAuxGroup {
+    std::array<double, 3> pos{};
+    unsigned max_lc{};
+    std::size_t total_cart_ao{};
+    double max_bound{};
+    double max_q_exp{};
+    std::vector<AtomAuxShell> shells;
+  };
+  const std::size_t natoms = state.orbital_system.atoms.size();
+  std::vector<AtomAuxGroup> aux_atoms(natoms);
+  for (std::size_t a = 0; a < natoms; ++a) {
+    aux_atoms[a].pos = state.orbital_system.atoms[a].position;
+  }
+  for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+    const core::Shell& shell_p = state.auxiliary_system.shells[sp];
+    auto& ag = aux_atoms[shell_p.atom_index];
+    const unsigned lc = aux_spans[sp].angular_momentum;
+    const std::size_t cp = aux_spans[sp].ao_count;
+    double max_q = 0.0;
+    for (const auto& prim : shell_p.primitives) max_q = std::max(max_q, prim.exponent);
+    const double sb =
+        sp < state.auxiliary_shell_bounds.size() ? state.auxiliary_shell_bounds[sp] : 1.0;
+    ag.shells.push_back({sp, ag.total_cart_ao, cp, lc, sb, max_q});
+    ag.total_cart_ao += cp;
+    ag.max_lc = std::max(ag.max_lc, lc);
+    ag.max_bound = std::max(ag.max_bound, sb);
+    ag.max_q_exp = std::max(ag.max_q_exp, max_q);
+  }
+  std::vector<std::size_t> active_atoms;
+  active_atoms.reserve(natoms);
+  for (std::size_t a = 0; a < natoms; ++a) {
+    if (!aux_atoms[a].shells.empty() && aux_atoms[a].max_bound > 0.0) active_atoms.push_back(a);
+  }
+
+  // Partition shell pairs into streaming chunks whose total AO pairs <= max_chunk_pairs.
+  struct ChunkRange {
+    std::size_t sp_begin{};
+    std::size_t sp_end{};
+    std::size_t pair_offset{};
+    std::size_t pair_count{};
+  };
+  std::vector<ChunkRange> chunks;
+  {
+    std::size_t sp_idx = 0;
+    while (sp_idx < pairs.shell_pairs.size()) {
+      const std::size_t beg = sp_idx;
+      const std::size_t p_off = pairs.shell_pairs[beg].pair_offset;
+      std::size_t p_cnt = 0;
+      while (sp_idx < pairs.shell_pairs.size()) {
+        const std::size_t next_cnt = pairs.shell_pairs[sp_idx].pair_count;
+        if (p_cnt > 0 && p_cnt + next_cnt > max_chunk_pairs) break;
+        if (next_cnt > max_chunk_pairs) return false;
+        p_cnt += next_cnt;
+        ++sp_idx;
+      }
+      chunks.push_back({beg, sp_idx, p_off, p_cnt});
+    }
+  }
+
+  struct PrimPairVal {
+    double p_exp{};
+    double p_scale{};
+    double cij{};
+    double q_prim{};
+    std::array<double, 3> center{};
+    std::array<ScalarHermite, 3> h;
+  };
+
+  constexpr double kPointCoulombT = 36.0;
+  std::vector<float> chunk_buf;
+
+  for (const auto& ch : chunks) {
+    chunk_buf.assign(ch.pair_count * naux * 2, 0.0f);
+    const std::size_t chunk_sp_count = ch.sp_end - ch.sp_begin;
+    const unsigned nthreads = df_host_worker_count(chunk_sp_count);
+    std::atomic<std::size_t> next_sp{0};
+
+    run_df_host_parallel_workers(nthreads, [&](unsigned /*tid*/, unsigned /*active*/) {
+      std::vector<PrimPairVal> pp_list;
+      std::vector<double> r_pt_cur, r_pt_prev, r_cur, r_prev, g_val, blk_atom, t1, t2, blk_pub;
+      constexpr std::size_t kStep = 4;
+      for (;;) {
+        const std::size_t loc_beg = next_sp.fetch_add(kStep, std::memory_order_relaxed);
+        if (loc_beg >= chunk_sp_count) break;
+        const std::size_t loc_end = std::min(loc_beg + kStep, chunk_sp_count);
+        for (std::size_t loc = loc_beg; loc < loc_end; ++loc) {
+          const auto& entry_sp = pairs.shell_pairs[ch.sp_begin + loc];
+          const std::size_t si = entry_sp.si;
+          const std::size_t sj = entry_sp.sj;
+          const std::size_t pidx = entry_sp.pair_idx;
+          const double q_ab = state.orbital_pair_bounds[pidx];
+          const auto& span_i = orb_spans[si];
+          const auto& span_j = orb_spans[sj];
+          const auto& pb_i = orb_pb[si];
+          const auto& pb_j = orb_pb[sj];
+          const core::Shell& shell_i = state.orbital_system.shells[si];
+          const core::Shell& shell_j = state.orbital_system.shells[sj];
+          const auto& pos_a = state.orbital_system.atoms[shell_i.atom_index].position;
+          const auto& pos_b = state.orbital_system.atoms[shell_j.atom_index].position;
+          const double rab2 = (pos_a[0] - pos_b[0]) * (pos_a[0] - pos_b[0]) +
+                              (pos_a[1] - pos_b[1]) * (pos_a[1] - pos_b[1]) +
+                              (pos_a[2] - pos_b[2]) * (pos_a[2] - pos_b[2]);
+          const unsigned la = span_i.angular_momentum;
+          const unsigned lb = span_j.angular_momentum;
+          const unsigned lab = la + lb;
+          const unsigned dim_ab = lab + 1;
+          const std::size_t g_stride = static_cast<std::size_t>(dim_ab) * dim_ab * dim_ab;
+          if (g_val.size() < g_stride) g_val.resize(g_stride);
+
+          const std::size_t nj_prim = shell_j.primitives.size();
+          const std::size_t prim_base =
+              has_orb_prim_bounds ? state.orbital_pair_prim_offsets[pidx] : 0;
+          pp_list.clear();
+          for (std::size_t pi_i = 0; pi_i < shell_i.primitives.size(); ++pi_i) {
+            const auto& pi = shell_i.primitives[pi_i];
+            for (std::size_t pj_i = 0; pj_i < nj_prim; ++pj_i) {
+              const auto& pj = shell_j.primitives[pj_i];
+              const double p_exp = pi.exponent + pj.exponent;
+              const double mu = pi.exponent * pj.exponent / p_exp;
+              if (mu * rab2 > kPrimitiveOverlapCutoff) continue;
+              const double q_prim =
+                  has_orb_prim_bounds
+                      ? state.orbital_primitive_pair_bounds[prim_base + pi_i * nj_prim + pj_i]
+                      : q_ab;
+              if (q_prim * state.max_auxiliary_shell_bound < triple_tolerance) continue;
+              PrimPairVal pp;
+              pp.p_exp = p_exp;
+              const double pi_over_p = std::numbers::pi / p_exp;
+              pp.p_scale = pi_over_p * std::sqrt(pi_over_p);
+              pp.cij = pi.coefficient * pj.coefficient;
+              pp.q_prim = q_prim;
+              for (std::size_t axis = 0; axis < 3; ++axis) {
+                pp.center[axis] = (pi.exponent * pos_a[axis] + pj.exponent * pos_b[axis]) / p_exp;
+                fill_hermite_scalar(la, lb, pp.center[axis], pos_a[axis], pos_b[axis], pi.exponent,
+                                    pj.exponent, pp.h[axis]);
+              }
+              pp_list.push_back(std::move(pp));
+            }
+          }
+          if (pp_list.empty()) continue;
+
+          const bool same_shell = (si == sj);
+          const std::size_t ci = span_i.ao_count;
+          const std::size_t cj = span_j.ao_count;
+          const std::size_t pi_n = pb_i.pub_count;
+          const std::size_t pj_n = pb_j.pub_count;
+          const std::size_t local_pair_base = entry_sp.pair_offset - ch.pair_offset;
+
+          for (const std::size_t a_atom : active_atoms) {
+            const auto& ag = aux_atoms[a_atom];
+            if (q_ab * ag.max_bound < triple_tolerance) continue;
+            const std::size_t atom_blk_size = ci * cj * ag.total_cart_ao;
+            if (blk_atom.size() < atom_blk_size) blk_atom.resize(atom_blk_size);
+            std::fill_n(blk_atom.data(), atom_blk_size, 0.0);
+
+            for (const auto& pp : pp_list) {
+              if (pp.q_prim * ag.max_bound < triple_tolerance) continue;
+              const double dx = pp.center[0] - ag.pos[0];
+              const double dy = pp.center[1] - ag.pos[1];
+              const double dz = pp.center[2] - ag.pos[2];
+              const double r2 = dx * dx + dy * dy + dz * dz;
+              const double pr2 = pp.p_exp * r2;
+              const bool can_point = pr2 > kPointCoulombT;
+              const double q_crit = can_point ? (kPointCoulombT * pp.p_exp) / (pr2 - kPointCoulombT)
+                                              : std::numeric_limits<double>::infinity();
+              const bool use_point_any = can_point && (ag.max_q_exp >= q_crit);
+              const unsigned dim_pt = lab + ag.max_lc + 1U;
+              if (use_point_any) {
+                fill_point_coulomb_scalar(lab + ag.max_lc, dx, dy, dz, r2, r_pt_cur, r_pt_prev);
+              }
+
+              for (const auto& as : ag.shells) {
+                if (pp.q_prim * as.shell_bound < triple_tolerance) continue;
+                const std::size_t sp = as.sp;
+                const auto& span_p = aux_spans[sp];
+                const core::Shell& shell_p = state.auxiliary_system.shells[sp];
+                const unsigned lc = as.lc;
+                const std::size_t cp = as.cp;
+                double* blk_cart = blk_atom.data() + ci * cj * as.cart_offset;
+                const std::size_t aux_prim_base =
+                    has_aux_prim_bounds ? state.auxiliary_shell_prim_offsets[sp] : 0;
+
+                for (std::size_t ip = 0; ip < shell_p.primitives.size(); ++ip) {
+                  const double aux_pbound =
+                      has_aux_prim_bounds ? state.auxiliary_primitive_bounds[aux_prim_base + ip]
+                                          : as.shell_bound;
+                  if (pp.q_prim * aux_pbound < triple_tolerance) continue;
+                  const auto& prim_p = shell_p.primitives[ip];
+                  const auto& hp = aux_hermite[sp].prim_hermite[ip];
+                  const double q_exp = prim_p.exponent;
+                  const bool is_point = use_point_any && (q_exp >= q_crit);
+                  const double* r_src = nullptr;
+                  unsigned dim_r = 0;
+                  double prim_w = 0.0;
+                  if (is_point) {
+                    const double pi_over_q = std::numbers::pi / q_exp;
+                    const double q_scale = pi_over_q * std::sqrt(pi_over_q);
+                    prim_w = pp.p_scale * q_scale * pp.cij * prim_p.coefficient;
+                    r_src = r_pt_cur.data();
+                    dim_r = dim_pt;
+                  } else {
+                    const double rho = pp.p_exp * q_exp / (pp.p_exp + q_exp);
+                    const double prefactor =
+                        kTwoPiFiveHalves / (pp.p_exp * q_exp * std::sqrt(pp.p_exp + q_exp));
+                    prim_w = prefactor * pp.cij * prim_p.coefficient;
+                    fill_coulomb_scalar<true>(lab + lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
+                    r_src = r_cur.data();
+                    dim_r = lab + lc + 1U;
+                  }
+
+                  const std::size_t r_stride = static_cast<std::size_t>(dim_r) * dim_r;
+                  for (std::size_t lp = 0; lp < cp; ++lp) {
+                    const AoView& aux_ao = auxiliary_aos[span_p.ao_begin + lp];
+                    const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1],
+                                   cz = aux_ao.angular[2];
+                    const double w_p = prim_w * aux_ao.component_normalization;
+                    for (unsigned t = 0; t <= lab; ++t) {
+                      for (unsigned u = 0; u + t <= lab; ++u) {
+                        for (unsigned v = 0; v + u + t <= lab; ++v) {
+                          double acc = 0.0;
+                          for (unsigned tau = 0; tau <= cx; ++tau) {
+                            const double ex = hp.at(cx, 0, tau);
+                            if (ex == 0.0) continue;
+                            const std::size_t t_off = static_cast<std::size_t>(t + tau) * r_stride;
+                            for (unsigned nu = 0; nu <= cy; ++nu) {
+                              const double ey = ex * hp.at(cy, 0, nu);
+                              if (ey == 0.0) continue;
+                              const double* r_row =
+                                  r_src + t_off + static_cast<std::size_t>(u + nu) * dim_r + v;
+                              for (unsigned phi = 0; phi <= cz; ++phi) {
+                                const double ez = hp.at(cz, 0, phi);
+                                if (ez == 0.0) continue;
+                                const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                                acc += sign * ey * ez * r_row[phi];
+                              }
+                            }
+                          }
+                          g_val[(static_cast<std::size_t>(t) * dim_ab + u) * dim_ab + v] = acc;
+                        }
+                      }
+                    }
+                    for (std::size_t li = 0; li < ci; ++li) {
+                      const AoView& ao_i = orbital_aos[span_i.ao_begin + li];
+                      const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1],
+                                     az = ao_i.angular[2];
+                      const double w_ip = w_p * ao_i.component_normalization;
+                      for (std::size_t lj = same_shell ? li : 0; lj < cj; ++lj) {
+                        const AoView& ao_j = orbital_aos[span_j.ao_begin + lj];
+                        const unsigned bx = ao_j.angular[0], by = ao_j.angular[1],
+                                       bz = ao_j.angular[2];
+                        double sum = 0.0;
+                        for (unsigned t = 0; t <= ax + bx; ++t) {
+                          const double ex = pp.h[0].at(ax, bx, t);
+                          if (ex == 0.0) continue;
+                          for (unsigned u = 0; u <= ay + by; ++u) {
+                            const double ey = ex * pp.h[1].at(ay, by, u);
+                            if (ey == 0.0) continue;
+                            const double* g_row =
+                                g_val.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                            for (unsigned v = 0; v <= az + bz; ++v) {
+                              const double ez = pp.h[2].at(az, bz, v);
+                              if (ez != 0.0) sum += ey * ez * g_row[v];
+                            }
+                          }
+                        }
+                        blk_cart[(li * cj + lj) * cp + lp] +=
+                            w_ip * ao_j.component_normalization * sum;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // Transform each auxiliary shell block on this atom to public spherical & pack f32.
+            for (const auto& as : ag.shells) {
+              if (q_ab * as.shell_bound < triple_tolerance) continue;
+              const std::size_t sp = as.sp;
+              const auto& pb_p = aux_pb[sp];
+              const std::size_t cp = as.cp;
+              const std::size_t pp_n = pb_p.pub_count;
+              double* blk_cart = blk_atom.data() + ci * cj * as.cart_offset;
+              if (same_shell) {
+                for (std::size_t li = 0; li < ci; ++li) {
+                  for (std::size_t lj = li + 1; lj < ci; ++lj) {
+                    std::copy_n(blk_cart + (li * ci + lj) * cp, cp, blk_cart + (lj * ci + li) * cp);
+                  }
+                }
+              }
+              const double* s1 = blk_cart;
+              if (!pb_p.is_identity) {
+                const std::size_t t1_size = ci * cj * pp_n;
+                if (t1.size() < t1_size) t1.resize(t1_size);
+                for (std::size_t pair = 0; pair < ci * cj; ++pair) {
+                  const double* src = blk_cart + pair * cp;
+                  double* dst = t1.data() + pair * pp_n;
+                  for (std::size_t p_out = 0; p_out < pp_n; ++p_out) {
+                    const double* c_row = pb_p.coeff.data() + p_out * cp;
+                    double acc = 0.0;
+                    for (std::size_t lp = 0; lp < cp; ++lp) acc += c_row[lp] * src[lp];
+                    dst[p_out] = acc;
+                  }
+                }
+                s1 = t1.data();
+              }
+              const double* s2 = s1;
+              if (!pb_j.is_identity) {
+                const std::size_t t2_size = ci * pj_n * pp_n;
+                if (t2.size() < t2_size) t2.resize(t2_size);
+                for (std::size_t li = 0; li < ci; ++li) {
+                  for (std::size_t pj = 0; pj < pj_n; ++pj) {
+                    const double* c_row = pb_j.coeff.data() + pj * cj;
+                    double* dst = t2.data() + (li * pj_n + pj) * pp_n;
+                    std::fill_n(dst, pp_n, 0.0);
+                    for (std::size_t lj = 0; lj < cj; ++lj) {
+                      const double c = c_row[lj];
+                      if (c == 0.0) continue;
+                      const double* src = s1 + (li * cj + lj) * pp_n;
+                      for (std::size_t p_out = 0; p_out < pp_n; ++p_out)
+                        dst[p_out] += c * src[p_out];
+                    }
+                  }
+                }
+                s2 = t2.data();
+              }
+              const double* s3 = s2;
+              if (!pb_i.is_identity) {
+                const std::size_t pub_size = pi_n * pj_n * pp_n;
+                if (blk_pub.size() < pub_size) blk_pub.resize(pub_size);
+                const std::size_t slice = pj_n * pp_n;
+                for (std::size_t pi = 0; pi < pi_n; ++pi) {
+                  const double* c_row = pb_i.coeff.data() + pi * ci;
+                  double* dst = blk_pub.data() + pi * slice;
+                  std::fill_n(dst, slice, 0.0);
+                  for (std::size_t li = 0; li < ci; ++li) {
+                    const double c = c_row[li];
+                    if (c == 0.0) continue;
+                    const double* src = s2 + li * slice;
+                    for (std::size_t k = 0; k < slice; ++k) dst[k] += c * src[k];
+                  }
+                }
+                s3 = blk_pub.data();
+              }
+
+              std::size_t local_p = 0;
+              for (std::size_t pi = 0; pi < pi_n; ++pi) {
+                for (std::size_t pj = same_shell ? pi : 0; pj < pj_n; ++pj, ++local_p) {
+                  const double* src = s3 + (pi * pj_n + pj) * pp_n;
+                  float* dst =
+                      chunk_buf.data() + 2 * ((local_pair_base + local_p) * naux + pb_p.pub_begin);
+                  for (std::size_t p_out = 0; p_out < pp_n; ++p_out) {
+                    const double val = src[p_out];
+                    const float hi = static_cast<float>(val);
+                    const float lo = static_cast<float>(val - static_cast<double>(hi));
+                    dst[2 * p_out] = hi;
+                    dst[2 * p_out + 1] = lo;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+
+    if (!sink(sink_ctx, ch.pair_offset, ch.pair_count, chunk_buf.data())) return false;
+  }
+  return true;
+}
+#endif
 
 }  // namespace generativeqc::integrals

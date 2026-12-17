@@ -38,6 +38,10 @@ const MIME = {
 
 const cliArgs = process.argv.slice(2);
 const swiftshaderMode = cliArgs.includes("--swiftshader");
+const e2eScfMode = cliArgs.includes("--e2e-scf");
+const dsBenchMode = cliArgs.includes("--ds-bench");
+const e2eGpuOnly = cliArgs.includes("--e2e-gpu-only");
+const e2eFilterArg = cliArgs.find(a => a.startsWith("--e2e-filter="))?.slice("--e2e-filter=".length) ?? "";
 const siteArg = cliArgs.find(a => !a.startsWith("--")) ?? "build-web-mt/examples/web/site";
 const siteDir = resolve(siteArg);
 
@@ -168,6 +172,7 @@ async function launchChromiumCdp(chromePath, startUrl) {
     } else if (msg.method === "Runtime.consoleAPICalled") {
       const text = (msg.params?.args ?? []).map(a => a.value ?? a.description ?? "").join(" ");
       consoleLogs.push(`[${msg.params.type}] ${text}`);
+      if (e2eScfMode && text.startsWith("[E2E]")) process.stdout.write(text + "\n");
     }
   });
 
@@ -205,10 +210,632 @@ async function launchChromiumCdp(chromePath, startUrl) {
 
 const chromePath = findChromium();
 const {server, origin} = await startStaticServer(siteDir);
-const cdp = await launchChromiumCdp(chromePath, `${origin}/__xc_bench__.html`);
+const startPageUrl = e2eScfMode ? `${origin}/index.html` : `${origin}/__xc_bench__.html`;
+const cdp = await launchChromiumCdp(chromePath, startPageUrl);
 
 try {
   await new Promise(r => setTimeout(r, 400));
+
+  if (e2eScfMode) {
+    const e2eReport = await cdp.evaluate(`(async () => {
+      // 1. Verify live index.html UI boots with real hardware WebGPU enabled.
+      const waitUntil = async (fn, ms = 30000) => {
+        const deadline = performance.now() + ms;
+        while (performance.now() < deadline) {
+          const val = fn();
+          if (val) return val;
+          await new Promise(r => setTimeout(r, 100));
+        }
+        throw new Error("Timeout waiting for live workbench UI");
+      };
+      try {
+        await waitUntil(() => {
+          const statusEl = document.getElementById("webgpu-status");
+          const engineEl = document.getElementById("engine");
+          return statusEl && statusEl.dataset.ready === "true" && engineEl && engineEl.dataset.state === "ready";
+        }, 25000);
+      } catch (err) {
+        const diag = {
+          engineState: document.getElementById("engine")?.dataset?.state,
+          engineText: document.getElementById("engine")?.textContent,
+          jobStatus: document.getElementById("job-status")?.textContent,
+          webgpuReady: document.getElementById("webgpu-status")?.dataset?.ready,
+          webgpuStatus: document.getElementById("webgpu-status")?.textContent,
+          webgpuDetail: document.getElementById("webgpu-detail")?.textContent,
+          crossOriginIsolated: self.crossOriginIsolated,
+          hasNavigatorGpu: Boolean(navigator.gpu),
+        };
+        throw new Error(err.message + " diag=" + JSON.stringify(diag));
+      }
+      const uiCheck = {
+        engineTagOn: document.getElementById("engine-tag")?.textContent ?? "",
+        webgpuStatusOn: document.getElementById("webgpu-status")?.textContent ?? "",
+        webgpuDetailOn: document.getElementById("webgpu-detail")?.textContent ?? "",
+        toggleChecked: Boolean(document.getElementById("webgpu-accel-toggle")?.checked),
+      };
+      // Briefly toggle OFF and back ON to confirm UI state updates cleanly.
+      const toggle = document.getElementById("webgpu-accel-toggle");
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event("change"));
+      uiCheck.engineTagOff = document.getElementById("engine-tag")?.textContent ?? "";
+      uiCheck.webgpuStatusOff = document.getElementById("webgpu-status")?.textContent ?? "";
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event("change"));
+
+      // 2. Run real worker.mjs + sibling webgpu-xc-worker.mjs + SharedArrayBuffer end-to-end SCF!
+      const {parseXYZ} = await import("./molecule.mjs");
+      const {smilesToGeometry} = await import("./smiles.mjs");
+      const {WEBGPU_XC_CTRL_BYTES} = await import("./webgpu-xc-worker.mjs");
+      const openChemLib = await import("./openchemlib-9.21.0/openchemlib.js");
+      openChemLib.Resources.register(await (await fetch("./openchemlib-9.21.0/resources.json")).json());
+
+      const gpuWorker = new Worker(new URL("./webgpu-xc-worker.mjs", location.href), {type: "module"});
+      const gpuReady = await new Promise((resolve, reject) => {
+        gpuWorker.onmessage = ({data}) => { if (data?.type === "webgpu-xc-ready") resolve(data); };
+        gpuWorker.onerror = err => reject(new Error(err.message || "gpuWorker error"));
+        gpuWorker.postMessage({type: "init", allowFallbackAdapter: ${swiftshaderMode ? "true" : "false"}});
+      });
+      if (!gpuReady.available) throw new Error("webgpu-xc-worker unavailable: " + JSON.stringify(gpuReady));
+
+      const calcWorker = new Worker(new URL("./worker.mjs", location.href), {type: "module"});
+      const calcReady = await new Promise((resolve, reject) => {
+        calcWorker.onmessage = ({data}) => {
+          if (data?.type === "ready") resolve(data);
+          else if (data?.type === "startup-error") reject(new Error(data.message));
+        };
+        calcWorker.onerror = err => reject(new Error(err.message || "calcWorker error"));
+      });
+
+      const ctrlSab = new SharedArrayBuffer(WEBGPU_XC_CTRL_BYTES);
+      const dataSab = new SharedArrayBuffer(gpuReady.profile?.sharedBufferBytes ?? 16 * 1024 * 1024);
+      const ch = new MessageChannel();
+      gpuWorker.postMessage({type: "attach-port", ctrlSab, dataSab}, [ch.port1]);
+      calcWorker.postMessage({
+        type: "webgpu-xc-channel",
+        ctrlSab,
+        dataSab,
+        enabled: true,
+        adapterLabel: gpuReady.adapterLabel,
+      }, [ch.port2]);
+
+      let nextJobId = 1;
+      const runJob = job => new Promise((resolve, reject) => {
+        const id = nextJobId++;
+        const t0 = performance.now();
+        const handler = ({data}) => {
+          if (data?.id !== id) return;
+          if (data.type === "result") {
+            calcWorker.removeEventListener("message", handler);
+            resolve({...data.result, wallMs: performance.now() - t0});
+          } else if (data.type === "error") {
+            calcWorker.removeEventListener("message", handler);
+            reject(new Error(data.message));
+          }
+        };
+        calcWorker.addEventListener("message", handler);
+        calcWorker.postMessage({id, job});
+      });
+
+      const benzeneLines = ["12", "Benzene"];
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI / 3;
+        benzeneLines.push(\`C \${(1.397 * Math.cos(a)).toFixed(6)} \${(1.397 * Math.sin(a)).toFixed(6)} 0\`);
+        benzeneLines.push(\`H \${(2.479 * Math.cos(a)).toFixed(6)} \${(2.479 * Math.sin(a)).toFixed(6)} 0\`);
+      }
+      const benzene = parseXYZ(benzeneLines.join("\\n"));
+      const ibuprofen = smilesToGeometry(openChemLib, "CC(C)Cc1ccc(C(C)C(=O)O)cc1");
+      const alkaneLines = ["56", "C18H38"];
+      const cc = 1.53, chLen = 1.09, halfAng = (109.47 * Math.PI / 180) / 2;
+      const dxStep = cc * Math.sin(halfAng), dyStep = cc * Math.cos(halfAng);
+      const chY = chLen * Math.cos(halfAng), chZ = chLen * Math.sin(halfAng);
+      for (let i = 0; i < 18; i++) {
+        const x = i * dxStep;
+        const sign = i % 2 === 0 ? 1 : -1;
+        const y = sign * 0.5 * dyStep;
+        alkaneLines.push(\`C \${x.toFixed(5)} \${y.toFixed(5)} 0.00000\`);
+        alkaneLines.push(\`H \${x.toFixed(5)} \${(y + sign * chY * 0.7).toFixed(5)} \${(chZ * 0.9).toFixed(5)}\`);
+        alkaneLines.push(\`H \${x.toFixed(5)} \${(y + sign * chY * 0.7).toFixed(5)} \${(-chZ * 0.9).toFixed(5)}\`);
+        if (i === 0) alkaneLines.push(\`H \${(x - chLen * 0.85).toFixed(5)} \${(y - sign * chLen * 0.5).toFixed(5)} 0.00000\`);
+        if (i === 17) alkaneLines.push(\`H \${(x + chLen * 0.85).toFixed(5)} \${(y - sign * chLen * 0.5).toFixed(5)} 0.00000\`);
+      }
+      const octadecane = parseXYZ(alkaneLines.join("\\n"));
+
+      const benchmarks = [
+        {
+          label: "C6H6 / PBE / def2-svp (grid 3, E, 1-RT GPU PBE)",
+          job: {...benzene, method: "pbe-rks", basis: "def2-svp", charge: 0, multiplicity: 1, grid: 3, withForces: false, optimize: false},
+        },
+        {
+          label: "C6H6 / r2SCAN-3c (grid 3, E, Hybrid)",
+          job: {...benzene, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 3, withForces: false, optimize: false},
+        },
+        {
+          label: "Ibuprofen (33a) / r2SCAN-3c (grid 1, E, Hybrid)",
+          job: {...ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 1, withForces: false, optimize: false},
+        },
+        {
+          label: "Ibuprofen (33a) / r2SCAN-3c (grid 1, E+F, Hybrid)",
+          job: {...ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 1, withForces: true, optimize: false},
+        },
+        {
+          label: "C18H38 (56a) / r2SCAN-3c (grid 1, E, Hybrid)",
+          job: {
+            ...octadecane,
+            method: "r2scan-3c-rks",
+            basis: "def2-mTZVPP",
+            charge: 0,
+            multiplicity: 1,
+            grid: 1,
+            withForces: false,
+            optimize: false,
+          },
+          parityTolHa: 1e-10,
+        },
+      ];
+      const filterSubstr = ${JSON.stringify(e2eFilterArg)};
+      const activeBenchmarks = filterSubstr
+        ? benchmarks.filter(b => b.label.includes(filterSubstr))
+        : benchmarks;
+
+      // Warmup WebGPU pipelines on a tiny C6H6 run before timing.
+      console.log("[E2E] Starting warmup C6H6/PBE grid 1...");
+      const warm = await runJob({...benzene, method: "pbe-rks", basis: "def2-svp", charge: 0, multiplicity: 1, grid: 1, withForces: false, optimize: false, webgpuXcEnabled: true});
+      console.log("[E2E] Warmup done in " + warm.wallMs.toFixed(0) + " ms (webgpuXcCalls=" + (warm.diagnostics?.webgpuXcCalls ?? 0) + ", mode=" + (warm.diagnostics?.webgpuXcMode ?? "none") + ")");
+
+      const gpuOnlyMode = ${e2eGpuOnly ? "true" : "false"};
+      const results = [];
+      for (const tc of activeBenchmarks) {
+        let cpu = null;
+        if (!gpuOnlyMode) {
+          console.log("[E2E] Running CPU: " + tc.label + " ...");
+          cpu = await runJob({...tc.job, webgpuXcEnabled: false});
+          console.log("[E2E]   CPU done: " + cpu.wallMs.toFixed(1) + " ms, iters=" + cpu.iterations + ", E=" + cpu.energy.toFixed(10));
+        }
+        console.log("[E2E] Running GPU: " + tc.label + " ...");
+        const gpu = await runJob({...tc.job, webgpuXcEnabled: true});
+        const dE = cpu ? Math.abs(gpu.energy - cpu.energy) : null;
+        console.log("[E2E]   GPU done: " + gpu.wallMs.toFixed(1) + " ms, iters=" + gpu.iterations + ", calls=" + (gpu.diagnostics?.webgpuXcCalls ?? 0) + " (prop=" + (gpu.diagnostics?.webgpuXcProposalCalls ?? 0) + ", ds=" + (gpu.diagnostics?.webgpuXcDsAnchorCalls ?? 0) + ", delta=" + (gpu.diagnostics?.webgpuXcDeltaPolishCalls ?? 0) + ", cpuFb=" + (gpu.diagnostics?.webgpuXcCpuFallbackCalls ?? 0) + "), gpuXcMs=" + ((gpu.diagnostics?.webgpuXcSeconds ?? 0) * 1000).toFixed(1) + ", E=" + gpu.energy.toFixed(10) + (dE !== null ? ", |dE|=" + dE.toExponential(2) : ""));
+        let sumF = null, maxDf = null;
+        if (tc.job.withForces && Array.isArray(gpu.forces)) {
+          let sx = 0, sy = 0, sz = 0;
+          for (let i = 0; i < gpu.forces.length; i += 3) {
+            sx += gpu.forces[i];
+            sy += gpu.forces[i + 1];
+            sz += gpu.forces[i + 2];
+          }
+          sumF = Math.hypot(sx, sy, sz);
+          if (cpu && Array.isArray(cpu.forces)) {
+            let df = 0;
+            for (let i = 0; i < gpu.forces.length; i++) df = Math.max(df, Math.abs(gpu.forces[i] - cpu.forces[i]));
+            maxDf = df;
+          }
+        }
+        results.push({
+          label: tc.label,
+          atoms: tc.job.numbers.length,
+          cpuWallMs: cpu ? +cpu.wallMs.toFixed(1) : null,
+          gpuWallMs: +gpu.wallMs.toFixed(1),
+          speedup: cpu ? +(cpu.wallMs / gpu.wallMs).toFixed(2) : null,
+          cpuIters: cpu ? cpu.iterations : null,
+          gpuIters: gpu.iterations,
+          webgpuXcCalls: gpu.diagnostics?.webgpuXcCalls ?? 0,
+          proposalCalls: gpu.diagnostics?.webgpuXcProposalCalls ?? 0,
+          dsAnchorCalls: gpu.diagnostics?.webgpuXcDsAnchorCalls ?? 0,
+          deltaPolishCalls: gpu.diagnostics?.webgpuXcDeltaPolishCalls ?? 0,
+          cpuFallbackCalls: gpu.diagnostics?.webgpuXcCpuFallbackCalls ?? 0,
+          webgpuXcMs: +((gpu.diagnostics?.webgpuXcSeconds ?? 0) * 1000).toFixed(1),
+          webgpuXcMode: gpu.diagnostics?.webgpuXcMode ?? null,
+          webgpuAdapter: gpu.diagnostics?.webgpuAdapter ?? null,
+          phaseProfile: gpu.diagnostics?.phaseProfile ?? null,
+          energyCpuHa: cpu ? +cpu.energy.toFixed(11) : null,
+          energyGpuHa: +gpu.energy.toFixed(11),
+          absDeltaEHa: dE !== null ? +dE.toExponential(2) : null,
+          parityTolHa: tc.parityTolHa ?? 1e-10,
+          sumFNorm: sumF !== null ? +sumF.toExponential(2) : null,
+          maxForceDiff: maxDf !== null ? +maxDf.toExponential(2) : null,
+        });
+      }
+
+      calcWorker.terminate();
+      gpuWorker.terminate();
+      return {
+        threads: calcReady.threads,
+        adapterLabel: gpuReady.adapterLabel,
+        adapterInfo: gpuReady.info,
+        profile: gpuReady.profile,
+        uiCheck,
+        results,
+      };
+    })()`, 480000);
+
+    console.log("=== REAL RTX 5090 END-TO-END CONVERGED BROWSER SCF BENCHMARK ===");
+    console.log(JSON.stringify(e2eReport, null, 2));
+    assert.ok(e2eReport.uiCheck.toggleChecked, "WebGPU toggle should default ON on hardware WebGPU");
+    assert.match(e2eReport.uiCheck.engineTagOn, /WebGPU/, "engine-tag should show WebGPU when active");
+    assert.doesNotMatch(e2eReport.uiCheck.engineTagOff, /WebGPU/, "engine-tag should hide WebGPU when toggled off");
+    for (const r of e2eReport.results) {
+      assert.ok(r.webgpuXcCalls > 0, `${r.label}: expected webgpuXcCalls > 0, got ${r.webgpuXcCalls}`);
+      assert.equal(r.cpuFallbackCalls, 0, `${r.label}: expected cpuFallbackCalls == 0, got ${r.cpuFallbackCalls}`);
+      assert.ok(r.dsAnchorCalls >= 1, `${r.label}: expected dsAnchorCalls >= 1, got ${r.dsAnchorCalls}`);
+      if (r.absDeltaEHa !== null) {
+        assert.ok(r.absDeltaEHa < (r.parityTolHa ?? 1e-10), `${r.label}: |dE|=${r.absDeltaEHa} >= ${r.parityTolHa ?? 1e-10} Ha`);
+      }
+      if (r.sumFNorm !== null) {
+        assert.ok(r.sumFNorm < 1e-12, `${r.label}: |sumF|=${r.sumFNorm} >= 1e-12`);
+      }
+      if (r.maxForceDiff !== null) {
+        assert.ok(r.maxForceDiff < 5e-10, `${r.label}: max|dF|=${r.maxForceDiff} >= 5e-10`);
+      }
+    }
+    console.log("\nALL REAL RTX 5090 END-TO-END CONVERGED BROWSER SCF PARITY & SPEEDUP CHECKS PASSED.");
+    process.exitCode = 0;
+  } else if (dsBenchMode) {
+    const dsReport = await cdp.evaluate(`(async () => {
+      const {acquireWebGpuDevice} = await import("./webgpu.mjs");
+      const {WebGpuResidentXcEngine, XC_FUNCTIONAL} = await import("./webgpu-xc.mjs");
+      const {parseXYZ} = await import("./molecule.mjs");
+      const {smilesToGeometry} = await import("./smiles.mjs");
+      const openChemLib = await import("./openchemlib-9.21.0/openchemlib.js");
+      openChemLib.Resources.register(await (await fetch("./openchemlib-9.21.0/resources.json")).json());
+
+      let glueUrl = "./generativeqc_web_mt.mjs";
+      if (!(await fetch(glueUrl, {method: "HEAD"})).ok) glueUrl = "./generativeqc_web.mjs";
+      const {default: loadWasm} = await import(glueUrl);
+      const wasm = await loadWasm();
+      const threads = typeof wasm._gqc_web_thread_count === "function" ? wasm._gqc_web_thread_count() : 1;
+
+      const handle = await acquireWebGpuDevice({
+        requiredLimits: {
+          maxStorageBufferBindingSize: 256 * 1024 * 1024,
+          maxBufferSize: 512 * 1024 * 1024,
+        },
+      });
+      if (!handle) throw new Error("WebGPU device unavailable");
+      const device = handle.device;
+      device.pushErrorScope("validation");
+
+      const encoder = new TextEncoder();
+      function allocString(str) {
+        const bytes = encoder.encode(str + "\\0");
+        const ptr = wasm._malloc(bytes.length);
+        wasm.HEAPU8.set(bytes, ptr);
+        return ptr;
+      }
+
+      function prepareWasmXc(geom, method, basis, gridLevel) {
+        const count = geom.numbers.length;
+        const numPtr = wasm._malloc(count * 4);
+        const xyzPtr = wasm._malloc(count * 3 * 8);
+        const methPtr = allocString(method);
+        const basPtr = allocString(basis);
+        try {
+          wasm.HEAP32.set(geom.numbers, numPtr / 4);
+          wasm.HEAPF64.set(geom.coordinates, xyzPtr / 8);
+          const rc = wasm._gqc_web_xc_prepare(numPtr, xyzPtr, count, 0, 1, methPtr, basPtr, gridLevel, 0, 0);
+          if (rc) throw new Error(wasm.UTF8ToString(wasm._gqc_web_last_error()));
+          const basisJson = JSON.parse(wasm.UTF8ToString(wasm._gqc_web_xc_basis_json()));
+          const ptsPtr = wasm._gqc_web_xc_grid_points_ptr();
+          const wPtr = wasm._gqc_web_xc_grid_weights_ptr();
+          const points = wasm.HEAPF64.slice(ptsPtr / 8, ptsPtr / 8 + basisJson.npts * 3);
+          const weights = wasm.HEAPF64.slice(wPtr / 8, wPtr / 8 + basisJson.npts);
+          return {basisJson, points, weights};
+        } finally {
+          wasm._free(basPtr);
+          wasm._free(methPtr);
+          wasm._free(xyzPtr);
+          wasm._free(numPtr);
+        }
+      }
+
+      function evalWasmAoRef(pointOffset, count, nao) {
+        const outPtr = wasm._malloc(4 * count * nao * 8);
+        try {
+          const rc = wasm._gqc_web_xc_eval_ao_reference(pointOffset, count, 1, outPtr);
+          if (rc) throw new Error(wasm.UTF8ToString(wasm._gqc_web_last_error()));
+          const total = count * nao;
+          const base = outPtr / 8;
+          return {
+            phi: wasm.HEAPF64.slice(base, base + total),
+            dphiX: wasm.HEAPF64.slice(base + total, base + 2 * total),
+            dphiY: wasm.HEAPF64.slice(base + 2 * total, base + 3 * total),
+            dphiZ: wasm.HEAPF64.slice(base + 3 * total, base + 4 * total),
+          };
+        } finally {
+          wasm._free(outPtr);
+        }
+      }
+
+      function evalWasmCpuXcRef(functionalId, densityF64, nao) {
+        const n2 = nao * nao;
+        const dPtr = wasm._malloc(n2 * 8);
+        const vPtr = wasm._malloc(n2 * 8);
+        const sPtr = wasm._malloc(2 * 8);
+        try {
+          wasm.HEAPF64.set(densityF64, dPtr / 8);
+          const t0 = performance.now();
+          const rc = wasm._gqc_web_xc_eval_cpu_reference(functionalId, dPtr, vPtr, sPtr);
+          const cpuMs = performance.now() - t0;
+          if (rc) throw new Error(wasm.UTF8ToString(wasm._gqc_web_last_error()));
+          const potential = wasm.HEAPF64.slice(vPtr / 8, vPtr / 8 + n2);
+          const [energy, electrons] = wasm.HEAPF64.slice(sPtr / 8, sPtr / 8 + 2);
+          return {energy, electrons, potential, cpuMs};
+        } finally {
+          wasm._free(sPtr);
+          wasm._free(vPtr);
+          wasm._free(dPtr);
+        }
+      }
+
+      function createWasmPointXcF64(functionalId, gridWeightsF64) {
+        const npts = gridWeightsF64.length;
+        const featPtr = wasm._malloc(5 * npts * 8);
+        const gridWPtr = wasm._malloc(npts * 8);
+        const wtPtr = wasm._malloc(5 * npts * 8);
+        const scPtr = wasm._malloc(2 * 8);
+        wasm.HEAPF64.set(gridWeightsF64, gridWPtr / 8);
+        return {
+          evaluate(featuresF64, count) {
+            wasm.HEAPF64.set(featuresF64.subarray(0, 5 * count), featPtr / 8);
+            const rc = wasm._gqc_web_xc_eval_points_f64(functionalId, count, featPtr, gridWPtr, wtPtr, scPtr);
+            if (rc) throw new Error(wasm.UTF8ToString(wasm._gqc_web_last_error()));
+            const xcWeightsF64 = wasm.HEAPF64.slice(wtPtr / 8, wtPtr / 8 + 5 * count);
+            return {xcWeightsF64, energy: wasm.HEAPF64[scPtr / 8], electrons: wasm.HEAPF64[scPtr / 8 + 1]};
+          },
+          destroy() {
+            wasm._free(scPtr);
+            wasm._free(wtPtr);
+            wasm._free(gridWPtr);
+            wasm._free(featPtr);
+          },
+        };
+      }
+
+      function makePhysicalDensity(basisJson, seedInit = 20261217) {
+        const {nao, nocc} = basisJson;
+        const factorB = new Float64Array(nao * nocc);
+        let seed = seedInit >>> 0;
+        const nextRand = () => {
+          seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+          return (seed / 0x100000000) * 2 - 1;
+        };
+        for (let mo = 0; mo < nocc; mo++) {
+          let norm2 = 0;
+          const centerAo = Math.floor((mo * nao) / nocc);
+          for (let ao = 0; ao < nao; ao++) {
+            const dist = Math.abs(ao - centerAo);
+            const v = dist < 12 ? (dist === 0 ? 1.0 : 0.25 * nextRand() / (1 + 0.3 * dist)) : 0.0;
+            factorB[ao * nocc + mo] = v;
+            norm2 += v * v;
+          }
+          const scale = Math.SQRT2 / Math.sqrt(norm2 || 1);
+          for (let ao = 0; ao < nao; ao++) factorB[ao * nocc + mo] *= scale;
+        }
+        const density = new Float64Array(nao * nao);
+        for (let i = 0; i < nao; i++) {
+          for (let j = i; j < nao; j++) {
+            let sum = 0;
+            for (let k = 0; k < nocc; k++) sum += factorB[i * nocc + k] * factorB[j * nocc + k];
+            density[i * nao + j] = sum;
+            density[j * nao + i] = sum;
+          }
+        }
+        return {density, factorB, nocc};
+      }
+
+      const water = parseXYZ("3\\nWater\\nO 0 0.1173 0\\nH -0.7572 -0.4692 0\\nH 0.7572 -0.4692 0");
+      const benzeneLines = ["12", "Benzene"];
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI / 3;
+        benzeneLines.push(\`C \${(1.397 * Math.cos(a)).toFixed(6)} \${(1.397 * Math.sin(a)).toFixed(6)} 0\`);
+        benzeneLines.push(\`H \${(2.479 * Math.cos(a)).toFixed(6)} \${(2.479 * Math.sin(a)).toFixed(6)} 0\`);
+      }
+      const benzene = parseXYZ(benzeneLines.join("\\n"));
+      const ibuprofen = smilesToGeometry(openChemLib, "CC(C)Cc1ccc(C(C)C(=O)O)cc1");
+      const alkaneLines = ["56", "C18H38"];
+      const cc = 1.53, ch = 1.09, halfAng = (109.47 * Math.PI / 180) / 2;
+      const dxStep = cc * Math.sin(halfAng), dyStep = cc * Math.cos(halfAng);
+      const chY = ch * Math.cos(halfAng), chZ = ch * Math.sin(halfAng);
+      for (let i = 0; i < 18; i++) {
+        const x = i * dxStep;
+        const sign = i % 2 === 0 ? 1 : -1;
+        const y = sign * 0.5 * dyStep;
+        alkaneLines.push(\`C \${x.toFixed(5)} \${y.toFixed(5)} 0.00000\`);
+        alkaneLines.push(\`H \${x.toFixed(5)} \${(y + sign * chY * 0.7).toFixed(5)} \${(chZ * 0.9).toFixed(5)}\`);
+        alkaneLines.push(\`H \${x.toFixed(5)} \${(y + sign * chY * 0.7).toFixed(5)} \${(-chZ * 0.9).toFixed(5)}\`);
+        if (i === 0) alkaneLines.push(\`H \${(x - ch * 0.85).toFixed(5)} \${(y - sign * ch * 0.5).toFixed(5)} 0.00000\`);
+        if (i === 17) alkaneLines.push(\`H \${(x + ch * 0.85).toFixed(5)} \${(y - sign * ch * 0.5).toFixed(5)} 0.00000\`);
+      }
+      const octadecane = parseXYZ(alkaneLines.join("\\n"));
+
+      const xcEngine = new WebGpuResidentXcEngine(handle, {
+        tilePoints: 2048,
+        dsTilePoints: 1024,
+        maxVramCacheBytes: 192 * 1024 * 1024,
+      });
+
+      const cases = [
+        {label: "H2O / r2SCAN-3c (grid 2)", geom: water, method: "r2scan-3c-rks", basis: "def2-mTZVPP", gridLevel: 2},
+        {label: "C6H6 / r2SCAN-3c (grid 3)", geom: benzene, method: "r2scan-3c-rks", basis: "def2-mTZVPP", gridLevel: 3},
+        {label: "Ibuprofen (33a) / r2SCAN-3c (grid 1)", geom: ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", gridLevel: 1},
+        {label: "C18H38 (56a) / r2SCAN-3c (grid 1)", geom: octadecane, method: "r2scan-3c-rks", basis: "def2-mTZVPP", gridLevel: 1},
+      ];
+
+      const results = [];
+      for (const tc of cases) {
+        const {basisJson, points, weights} = prepareWasmXc(tc.geom, tc.method, tc.basis, tc.gridLevel);
+        const {density, factorB, nocc} = makePhysicalDensity(basisJson, 20261217);
+        xcEngine.prepareGeometry(basisJson, points, weights, basisJson.npts, {needGrad: true, tilePoints: 2048});
+
+        // 1. Dekker DS AO+grad parity on first 256 grid points.
+        const verifyN = Math.min(256, basisJson.npts);
+        const gpuAoDs = await xcEngine.evaluateAoSliceDsForVerification(0, verifyN);
+        const cpuAo = evalWasmAoRef(0, verifyN, basisJson.nao);
+        let maxPhiErr = 0, maxGradErr = 0, maxPhiVal = 0, maxGradVal = 0;
+        for (let i = 0; i < verifyN * basisJson.nao; i++) {
+          maxPhiErr = Math.max(maxPhiErr, Math.abs(gpuAoDs.phi[i] - cpuAo.phi[i]));
+          maxPhiVal = Math.max(maxPhiVal, Math.abs(cpuAo.phi[i]));
+          maxGradErr = Math.max(
+            maxGradErr,
+            Math.abs(gpuAoDs.dphiX[i] - cpuAo.dphiX[i]),
+            Math.abs(gpuAoDs.dphiY[i] - cpuAo.dphiY[i]),
+            Math.abs(gpuAoDs.dphiZ[i] - cpuAo.dphiZ[i]),
+          );
+          maxGradVal = Math.max(maxGradVal, Math.abs(cpuAo.dphiX[i]), Math.abs(cpuAo.dphiY[i]), Math.abs(cpuAo.dphiZ[i]));
+        }
+
+        // 2. Native 12T CPU FP64 XC reference.
+        const cpuRef = evalWasmCpuXcRef(XC_FUNCTIONAL.R2SCAN, density, basisJson.nao);
+
+        // 3. Single-call Dekker DS WebGPU Hybrid XC (with exact FP64 point evaluator).
+        const ptEval64 = createWasmPointXcF64(XC_FUNCTIONAL.R2SCAN, weights);
+        // Warmup pipelines on first case
+        if (results.length === 0) {
+          await xcEngine.evaluateHybridDs(density, (f, n) => ptEval64.evaluate(f, n), {
+            needGrad: true, needTau: true, factorBF64: factorB, nocc,
+          });
+        }
+        const dsRes = await xcEngine.evaluateHybridDs(density, (f, n) => ptEval64.evaluate(f, n), {
+          needGrad: true, needTau: true, factorBF64: factorB, nocc,
+        });
+        let dsVxcErr = 0, vxcNorm = 0;
+        for (let i = 0; i < cpuRef.potential.length; i++) {
+          dsVxcErr = Math.max(dsVxcErr, Math.abs(dsRes.potential[i] - cpuRef.potential[i]));
+          vxcNorm = Math.max(vxcNorm, Math.abs(cpuRef.potential[i]));
+        }
+
+        // 4. Single-call Delta-FP32 Iterative Polish from DS anchor at ||ΔD|| = 1e-3 and 1e-5.
+        const {density: dAlt} = makePhysicalDensity(basisJson, 9912345);
+        const rawPert = new Float64Array(density.length);
+        let maxPert = 0;
+        for (let i = 0; i < density.length; i++) {
+          const diff = dAlt[i] - density[i];
+          rawPert[i] = diff;
+          maxPert = Math.max(maxPert, Math.abs(diff));
+        }
+        const deltaTests = [];
+        const featuresRef = dsRes.featuresF64;
+        const weightsRef = dsRes.xcWeightsF64;
+        const vxcRef = dsRes.potential;
+        for (const eps of [1e-3, 1e-5]) {
+          const dPert = new Float64Array(density.length);
+          const dScaled = new Float32Array(density.length);
+          const scale = eps / (maxPert || 1);
+          let sD = 0;
+          for (let i = 0; i < density.length; i++) {
+            const dd = rawPert[i] * scale;
+            dPert[i] = density[i] + dd;
+            sD = Math.max(sD, Math.abs(dd));
+          }
+          for (let i = 0; i < density.length; i++) dScaled[i] = (dPert[i] - density[i]) / sD;
+
+          const cpuPert = evalWasmCpuXcRef(XC_FUNCTIONAL.R2SCAN, dPert, basisJson.nao);
+
+          const t0 = performance.now();
+          const passA = await xcEngine.evaluateHybridPassA(dScaled, {needGrad: true, needTau: true});
+          const fNew = new Float64Array(5 * basisJson.npts);
+          for (let g = 0; g < basisJson.npts; g++) {
+            const base = 5 * g;
+            const rho = Math.max(0, featuresRef[base] + sD * passA.featuresF32[base]);
+            const gx = featuresRef[base + 1] + sD * passA.featuresF32[base + 1];
+            const gy = featuresRef[base + 2] + sD * passA.featuresF32[base + 2];
+            const gz = featuresRef[base + 3] + sD * passA.featuresF32[base + 3];
+            const minTau = rho > 0 ? (gx * gx + gy * gy + gz * gz) / (8 * rho) : 0;
+            const tau = Math.max(minTau, featuresRef[base + 4] + sD * passA.featuresF32[base + 4]);
+            fNew[base] = rho;
+            fNew[base + 1] = gx;
+            fNew[base + 2] = gy;
+            fNew[base + 3] = gz;
+            fNew[base + 4] = tau;
+          }
+          const sc = ptEval64.evaluate(fNew, basisJson.npts);
+          const wNew = sc.xcWeightsF64;
+          let sGga = 0, sTau = 0;
+          for (let g = 0; g < basisJson.npts; g++) {
+            const base = 5 * g;
+            for (let c = 0; c < 4; c++) sGga = Math.max(sGga, Math.abs(wNew[base + c] - weightsRef[base + c]));
+            sTau = Math.max(sTau, Math.abs(wNew[base + 4] - weightsRef[base + 4]));
+          }
+          const sGgaSafe = Math.max(sGga, 1e-30);
+          const sTauSafe = Math.max(sTau, 1e-30);
+          const sMax = Math.max(sGgaSafe, sTauSafe);
+          const dwF32 = new Float32Array(5 * basisJson.npts);
+          for (let g = 0; g < basisJson.npts; g++) {
+            const base = 5 * g;
+            for (let c = 0; c < 4; c++) dwF32[base + c] = (wNew[base + c] - weightsRef[base + c]) / sGgaSafe;
+            dwF32[base + 4] = (wNew[base + 4] - weightsRef[base + 4]) / sTauSafe;
+          }
+          const passB = await xcEngine.evaluateHybridPassB(dwF32, {
+            needGrad: true,
+            needTau: true,
+            scaleGga: sGgaSafe / sMax,
+            scaleTau: sTauSafe / sMax,
+          });
+          const vDelta = new Float64Array(density.length);
+          let maxDeltaVxcErr = 0, maxPertVxc = 0;
+          for (let i = 0; i < density.length; i++) {
+            vDelta[i] = vxcRef[i] + sMax * passB.potential[i];
+            maxDeltaVxcErr = Math.max(maxDeltaVxcErr, Math.abs(vDelta[i] - cpuPert.potential[i]));
+            maxPertVxc = Math.max(maxPertVxc, Math.abs(cpuPert.potential[i]));
+          }
+          const deltaMs = performance.now() - t0;
+          deltaTests.push({
+            eps,
+            deltaMs: +deltaMs.toFixed(1),
+            speedupVsCpu: +(cpuPert.cpuMs / deltaMs).toFixed(1),
+            energyErrHa: +Math.abs(sc.energy - cpuPert.energy).toExponential(2),
+            vxcRelErr: +(maxDeltaVxcErr / (maxPertVxc || 1)).toExponential(2),
+          });
+        }
+
+        ptEval64.destroy();
+        results.push({
+          label: tc.label,
+          nao: basisJson.nao,
+          npts: basisJson.npts,
+          aoDsParity: {
+            phiRelErr: +(maxPhiErr / (maxPhiVal || 1)).toExponential(2),
+            gradRelErr: +(maxGradErr / (maxGradVal || 1)).toExponential(2),
+          },
+          cpuMs: +cpuRef.cpuMs.toFixed(1),
+          dsAnchorMs: +dsRes.elapsedMs.toFixed(1),
+          dsSpeedupVsCpu: +(cpuRef.cpuMs / dsRes.elapsedMs).toFixed(1),
+          dsBreakdown: {
+            passAMs: +dsRes.breakdown.passAMs.toFixed(1),
+            pointXcMs: +dsRes.breakdown.pointXcMs.toFixed(1),
+            passBMs: +dsRes.breakdown.passBMs.toFixed(1),
+          },
+          dsEnergyErrHa: +Math.abs(dsRes.energy - cpuRef.energy).toExponential(2),
+          dsElectronErr: +Math.abs(dsRes.electrons - cpuRef.electrons).toExponential(2),
+          dsVxcRelErr: +(dsVxcErr / (vxcNorm || 1)).toExponential(2),
+          deltaTests,
+        });
+      }
+
+      const valErr = await device.popErrorScope();
+      const adapterInfo = handle.info;
+      xcEngine.destroy();
+      handle.destroy();
+      return {glueUrl, threads, adapterInfo, validationError: valErr?.message ?? null, results};
+    })()`, 300000);
+
+    console.log("=== REAL RTX 5090 DEKKER-DS ANCHOR + DELTA-FP32 BENCHMARK & PARITY ===");
+    console.log(JSON.stringify(dsReport, null, 2));
+    assert.equal(dsReport.validationError, null, `WebGPU validation error: ${dsReport.validationError}`);
+    for (const r of dsReport.results) {
+      assert.ok(r.aoDsParity.phiRelErr < 1e-11, `${r.label}: DS Phi relErr=${r.aoDsParity.phiRelErr} >= 1e-11`);
+      assert.ok(r.aoDsParity.gradRelErr < 1e-11, `${r.label}: DS gradPhi relErr=${r.aoDsParity.gradRelErr} >= 1e-11`);
+      assert.ok(r.dsEnergyErrHa < 1e-11, `${r.label}: DS |dE_xc|=${r.dsEnergyErrHa} >= 1e-11 Ha`);
+      assert.ok(r.dsVxcRelErr < 1e-11, `${r.label}: DS V_xc relErr=${r.dsVxcRelErr} >= 1e-11`);
+      for (const dt of r.deltaTests) {
+        const energyTol = dt.eps <= 1e-4 ? 1e-11 : 2e-9;
+        const vxcTol = dt.eps <= 1e-4 ? 1e-10 : 2e-8;
+        assert.ok(dt.energyErrHa < energyTol, `${r.label} eps=${dt.eps}: Delta |dE_xc|=${dt.energyErrHa} >= ${energyTol} Ha`);
+        assert.ok(dt.vxcRelErr < vxcTol, `${r.label} eps=${dt.eps}: Delta V_xc relErr=${dt.vxcRelErr} >= ${vxcTol}`);
+      }
+    }
+    console.log("\nALL REAL RTX 5090 DEKKER-DS ANCHOR & DELTA-FP32 PARITY CHECKS PASSED.");
+    process.exitCode = 0;
+  } else {
 
   const report = await cdp.evaluate(`(async () => {
     const {acquireWebGpuDevice} = await import("./webgpu.mjs");
@@ -626,6 +1253,7 @@ try {
     }
   }
   console.log("\nALL REAL RTX 5090 RESIDENT-VRAM WEBGPU XC PARITY & BENCHMARK CHECKS PASSED.");
+  }
 } finally {
   if (cdp.consoleLogs.length) {
     console.log("\n--- Browser Console ---");

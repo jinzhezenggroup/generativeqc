@@ -5,6 +5,7 @@ import {openEriScratch} from "./eri-scratch.mjs";
 import {loadWasmPackage} from "./wasm-package.mjs";
 import {createOrbitalSampler} from "./orbital-sampler.mjs";
 import {readOrbitalBasis} from "./webgpu-orbitals.mjs";
+import {createWebGpuXcSyncClient} from "./webgpu-xc-worker.mjs";
 import {
   buildMlipCatalogEntries,
   clearMlipCache,
@@ -285,6 +286,19 @@ function publishReady(instance, compiled, glueUrl, startup) {
 }
 
 let module;
+let webgpuAccelEnabled = true;
+let webgpuXcClient = null;
+let webgpuXcAdapterLabel = "";
+
+function syncWebGpuXcModuleState() {
+  if (!module) return;
+  const active = Boolean(webgpuAccelEnabled && webgpuXcClient);
+  module.__gqcWebGpuXcBridge = active ? webgpuXcClient : null;
+  if (typeof module._gqc_web_set_webgpu_xc_enabled === "function") {
+    module._gqc_web_set_webgpu_xc_enabled(active ? 1 : 0);
+  }
+}
+
 const workerParams = new URL(import.meta.url).searchParams;
 const waitForInit = workerParams.get("reuse") === "1";
 const allowThreadsDefault = canUseThreads && workerParams.get("threads") !== "0";
@@ -302,6 +316,7 @@ async function bootFresh() {
     });
     const instStart = performance.now();
     module = await instantiate(compiled, glueUrl, {threaded});
+    syncWebGpuXcModuleState();
     const instantiateMs = Math.max(0, performance.now() - instStart);
     const startup = {
       downloadMs: Math.round(timing?.downloadMs ?? 0),
@@ -359,7 +374,30 @@ function getOrbitalSampler() {
   return orbitalSampler;
 }
 
-self.onmessage = async ({data}) => {
+self.onmessage = async event => {
+  const {data} = event;
+  if (data.type === "webgpu-xc-channel") {
+    webgpuXcClient?.close();
+    webgpuXcClient = null;
+    webgpuXcAdapterLabel = "";
+    if (typeof data.enabled === "boolean") webgpuAccelEnabled = data.enabled;
+    const port = event.ports?.[0];
+    if (port && data.ctrlSab && data.dataSab) {
+      webgpuXcAdapterLabel = String(data.adapterLabel ?? "");
+      webgpuXcClient = createWebGpuXcSyncClient(port, data.ctrlSab, data.dataSab, {
+        getWasmModule: () => module,
+        isEnabled: () => webgpuAccelEnabled,
+        onFatalError: reason => self.postMessage({type: "webgpu-xc-fallback", reason}),
+      });
+    }
+    syncWebGpuXcModuleState();
+    return;
+  }
+  if (data.type === "webgpu-config") {
+    webgpuAccelEnabled = Boolean(data.enabled);
+    syncWebGpuXcModuleState();
+    return;
+  }
   if (data.type === "init") {
     if (typeof WebAssembly !== "undefined" && data.compiledModule instanceof WebAssembly.Module &&
         typeof data.glueUrl === "string") {
@@ -369,6 +407,7 @@ self.onmessage = async ({data}) => {
         try {
           const instStart = performance.now();
           module = await instantiate(data.compiledModule, data.glueUrl, {threaded});
+          syncWebGpuXcModuleState();
           const instantiateMs = Math.max(0, performance.now() - instStart);
           publishReady(module, data.compiledModule, data.glueUrl, {
             downloadMs: 0,
@@ -399,7 +438,7 @@ self.onmessage = async ({data}) => {
       const exactFp64 = Boolean(data.exactFp64);
       const volume = await getOrbitalSampler().sample(orbitalSource, data.spin, data.index, undefined, {
         jobId: data.jobId,
-        exactFp64,
+        exactFp64: exactFp64 || !webgpuAccelEnabled,
       });
       self.postMessage({
         type: "orbital",
@@ -671,7 +710,17 @@ self.onmessage = async ({data}) => {
       lastPhase = phase;
       publish(phase, count);
     };
+    if (typeof module._gqc_web_set_webgpu_xc_enabled === "function") {
+      const jobWantsWebGpu = stage2Job.webgpuXcEnabled !== false;
+      const enableForJob = Boolean(webgpuAccelEnabled && webgpuXcClient && jobWantsWebGpu);
+      module.__gqcWebGpuXcBridge = enableForJob ? webgpuXcClient : null;
+      module._gqc_web_set_webgpu_xc_enabled(enableForJob ? 1 : 0);
+    }
     const result = execute(module, stage2Job);
+    syncWebGpuXcModuleState();
+    if (result.diagnostics?.webgpuXcCalls > 0 && webgpuXcAdapterLabel) {
+      result.diagnostics.webgpuAdapter = webgpuXcAdapterLabel;
+    }
     if (xtbPreOptMeta) {
       result.diagnostics.xtbPreOpt = xtbPreOptMeta;
       if (xtbPreOptMeta.status === "completed" && Number.isFinite(xtbPreOptMeta.seconds)) {

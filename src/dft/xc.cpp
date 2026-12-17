@@ -27,10 +27,14 @@
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
+#include "runtime/web_phase_profile.hpp"
 #include "runtime/web_threads.hpp"
 #include "tensor/cpu_linalg.hpp"
 #include "xc_cpu_generated.hpp"
 #ifdef __EMSCRIPTEN__
+#include <atomic>
+#include <numeric>
+
 #include "tensor/cpu/lp64_provider.hpp"
 #endif
 
@@ -324,7 +328,12 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
                                    Evaluator&& evaluate, const char* method,
                                    RestrictedSemilocalPointEvaluator restricted = nullptr,
                                    bool allow_panel = true, const RksAoCache* cache = nullptr,
-                                   RksGgaFeatureCache* retained_features = nullptr);
+                                   RksGgaFeatureCache* retained_features = nullptr
+#ifdef __EMSCRIPTEN__
+                                   ,
+                                   int in_gpu_functional_id = -1
+#endif
+);
 
 template <class Evaluator>
 SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid& grid,
@@ -352,7 +361,12 @@ XcIntegral integrate_lda_xc_pw_rks(const AoBasis& basis, const MolecularGrid& gr
     return value;
   };
   return integrate_semilocal_rks(basis, grid, density, tile_points, source, 1U, evaluate, "LDA",
-                                 nullptr, true, nullptr, nullptr);
+                                 nullptr, true, nullptr, nullptr
+#ifdef __EMSCRIPTEN__
+                                 ,
+                                 0
+#endif
+  );
 }
 
 namespace {
@@ -596,6 +610,9 @@ class RksGgaGemm {
 };
 
 thread_local bool g_xc_fp32_proposal_enabled = false;
+#ifdef __EMSCRIPTEN__
+ExternalFp32RksXcCallback g_external_fp32_rks_xc_callback = nullptr;
+#endif
 
 /** Self-contained L1-blocked 4x8 row-major FP32 GEMM (`C = beta * C + op(A) * B`).
  * Uses `<wasm_simd128.h>` `f32x4` vector ops on WASM SIMD128 (2x FLOP/s and 2x
@@ -1643,14 +1660,121 @@ struct UksTileScratch {
   }
 };
 
+#ifdef __EMSCRIPTEN__
+template <class EvalType, class InScalar, class OutScalar>
+bool run_external_rks_point_xc(const EvalType& eval,
+                               RestrictedSemilocalPointEvaluator restricted_fn, bool need_first,
+                               bool need_tau, std::size_t npts, const InScalar* features,
+                               const double* grid_weights, OutScalar* out_xc_weights,
+                               double& out_energy, double& out_electrons) noexcept {
+  try {
+    constexpr std::size_t kChunk = 512;
+    const std::size_t nchunks = (npts + kChunk - 1) / kChunk;
+    const unsigned nthreads = runtime::web_threads::worker_count(nchunks);
+    std::vector<double> thread_e(nthreads, 0.0);
+    std::vector<double> thread_n(nthreads, 0.0);
+    std::atomic<bool> failed{false};
+    const auto worker_body = [&](unsigned tid, unsigned total_workers) {
+      try {
+        double local_e = 0.0;
+        double local_n = 0.0;
+        for (std::size_t c = tid; c < nchunks; c += total_workers) {
+          if (failed.load(std::memory_order_relaxed)) return;
+          const std::size_t begin = c * kChunk;
+          const std::size_t end = std::min(begin + kChunk, npts);
+          for (std::size_t g = begin; g < end; ++g) {
+            const double w = grid_weights[g];
+            const double raw_rho = static_cast<double>(features[5 * g + 0]);
+            const double rho_tot = (std::isfinite(raw_rho) && raw_rho > 0.0) ? raw_rho : 0.0;
+            const double gx = need_first ? static_cast<double>(features[5 * g + 1]) : 0.0;
+            const double gy = need_first ? static_cast<double>(features[5 * g + 2]) : 0.0;
+            const double gz = need_first ? static_cast<double>(features[5 * g + 3]) : 0.0;
+            const double raw_tau = need_tau ? static_cast<double>(features[5 * g + 4]) : 0.0;
+            const double tau_tot = (std::isfinite(raw_tau) && raw_tau > 0.0) ? raw_tau : 0.0;
+            local_n += w * rho_tot;
+
+            double e = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vk = 0.0;
+            if (rho_tot > 0.0) {
+              if (restricted_fn) {
+                const double grad[3]{gx, gy, gz};
+                const auto xc = restricted_fn(rho_tot, grad, tau_tot);
+                e = xc.energy;
+                vr = xc.rho;
+                if (need_first) {
+                  vgx = xc.gradient[0];
+                  vgy = xc.gradient[1];
+                  vgz = xc.gradient[2];
+                }
+                if (need_tau) vk = xc.kinetic;
+              } else {
+                const double rho[2]{0.5 * rho_tot, 0.5 * rho_tot};
+                const double grad[2][3]{
+                    {0.5 * gx, 0.5 * gy, 0.5 * gz},
+                    {0.5 * gx, 0.5 * gy, 0.5 * gz},
+                };
+                const double tau[2]{0.5 * tau_tot, 0.5 * tau_tot};
+                const auto xc = eval(rho, grad, tau);
+                e = xc.energy;
+                vr = 0.5 * (xc.rho[0] + xc.rho[1]);
+                if (need_first) {
+                  vgx = 0.5 * (xc.gradient[0][0] + xc.gradient[1][0]);
+                  vgy = 0.5 * (xc.gradient[0][1] + xc.gradient[1][1]);
+                  vgz = 0.5 * (xc.gradient[0][2] + xc.gradient[1][2]);
+                }
+                if (need_tau) vk = 0.5 * (xc.kinetic[0] + xc.kinetic[1]);
+              }
+            }
+            if (!std::isfinite(e) || !std::isfinite(vr) || !std::isfinite(vgx) ||
+                !std::isfinite(vgy) || !std::isfinite(vgz) || !std::isfinite(vk)) {
+              failed.store(true, std::memory_order_relaxed);
+              return;
+            }
+            local_e += w * e;
+            out_xc_weights[5 * g + 0] = static_cast<OutScalar>(w * vr);
+            out_xc_weights[5 * g + 1] = static_cast<OutScalar>(w * vgx);
+            out_xc_weights[5 * g + 2] = static_cast<OutScalar>(w * vgy);
+            out_xc_weights[5 * g + 3] = static_cast<OutScalar>(w * vgz);
+            out_xc_weights[5 * g + 4] = static_cast<OutScalar>(w * vk);
+          }
+        }
+        thread_e[tid] = local_e;
+        thread_n[tid] = local_n;
+      } catch (...) {
+        failed.store(true, std::memory_order_relaxed);
+      }
+    };
+    if (nthreads > 1U) {
+      runtime::web_threads::run_parallel(nthreads, worker_body);
+    } else {
+      worker_body(0U, 1U);
+    }
+    if (failed.load(std::memory_order_relaxed)) return false;
+    out_energy = std::accumulate(thread_e.begin(), thread_e.end(), 0.0);
+    out_electrons = std::accumulate(thread_n.begin(), thread_n.end(), 0.0);
+    return std::isfinite(out_energy) && std::isfinite(out_electrons);
+  } catch (...) {
+    return false;
+  }
+}
+#endif
+
 template <class Evaluator>
 XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& grid,
                                    const std::vector<double>& density, std::size_t tile_points,
                                    XcDensitySource source, unsigned ingredient_mask,
                                    Evaluator&& evaluate, const char* method,
                                    RestrictedSemilocalPointEvaluator restricted, bool allow_panel,
-                                   const RksAoCache* cache,
-                                   RksGgaFeatureCache* retained_features) try {
+                                   const RksAoCache* cache, RksGgaFeatureCache* retained_features
+#ifdef __EMSCRIPTEN__
+                                   ,
+                                   int in_gpu_functional_id
+#endif
+                                   ) try {
+#ifdef __EMSCRIPTEN__
+  auto& xc_prof = runtime::web_phase_profile::active();
+  ++xc_prof.xc_calls;
+  runtime::web_phase_profile::ScopedTimer xc_timer(xc_prof.xc_total_seconds);
+#endif
   const std::size_t n = basis.nao;
   validate_density_matrix(basis, grid, density, tile_points);
   const bool need_first = (ingredient_mask & 14U) != 0;
@@ -1671,6 +1795,79 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   record.npoint = result.points;
   record.ingredient_mask = ingredient_mask;
   const auto* factor = resolve_density_source(n, density, source, record);
+
+#ifdef __EMSCRIPTEN__
+  // Optional Resident-VRAM WebGPU offload for both early FP32 proposals
+  // (`high_precision == false`) and mid/late polish + final closure
+  // (`high_precision == true`, handled via Dekker Double-Single WebGPU anchor +
+  // exact-by-linearity Delta-FP32 polish). Fails closed to WASM CPU on any error.
+  if (allow_panel && !runtime::cpu_resource_observation.active && !retained_features &&
+      g_external_fp32_rks_xc_callback != nullptr && n >= 64 && result.points >= 8192 &&
+      (ingredient_mask == 1U || ingredient_mask == 7U || ingredient_mask == 15U)) {
+    const std::size_t expected_packed = 3 * basis.natom + 2 * basis.nprimitive + 16 * n;
+    bool basis_ok =
+        (basis.natom > 0 && basis.nprimitive > 0 && basis.packed.size() == expected_packed);
+    if (basis_ok) {
+      const double* aos = basis.packed.data() + 3 * basis.natom + 2 * basis.nprimitive;
+      for (std::size_t mu = 0; mu < n && basis_ok; ++mu) {
+        const double* rec = aos + 16 * mu;
+        const auto term_count = static_cast<unsigned>(rec[3]);
+        if (term_count > 3U) {
+          basis_ok = false;
+          break;
+        }
+        for (unsigned t = 0; t < term_count; ++t) {
+          const unsigned lx = static_cast<unsigned>(rec[4 + 4 * t]);
+          const unsigned ly = static_cast<unsigned>(rec[5 + 4 * t]);
+          const unsigned lz = static_cast<unsigned>(rec[6 + 4 * t]);
+          if (lx + ly + lz > 3U) {
+            basis_ok = false;
+            break;
+          }
+        }
+      }
+    }
+    if (basis_ok) {
+      struct PointCtx {
+        const std::remove_reference_t<Evaluator>& eval;
+        RestrictedSemilocalPointEvaluator restricted_fn;
+        bool need_first;
+        bool need_tau;
+      } point_ctx{evaluate, restricted, need_first, need_tau};
+      const ExternalRksPointXcEval point_eval{
+          [](const void* raw_ctx, std::size_t npts, const float* features_f32,
+             const double* grid_weights, float* out_xc_weights_f32, double& out_energy,
+             double& out_electrons) noexcept -> bool {
+            const auto* ctx = static_cast<const PointCtx*>(raw_ctx);
+            return run_external_rks_point_xc(ctx->eval, ctx->restricted_fn, ctx->need_first,
+                                             ctx->need_tau, npts, features_f32, grid_weights,
+                                             out_xc_weights_f32, out_energy, out_electrons);
+          },
+          [](const void* raw_ctx, std::size_t npts, const double* features_f64,
+             const double* grid_weights, double* out_xc_weights_f64, double& out_energy,
+             double& out_electrons) noexcept -> bool {
+            const auto* ctx = static_cast<const PointCtx*>(raw_ctx);
+            return run_external_rks_point_xc(ctx->eval, ctx->restricted_fn, ctx->need_first,
+                                             ctx->need_tau, npts, features_f64, grid_weights,
+                                             out_xc_weights_f64, out_energy, out_electrons);
+          },
+          &point_ctx};
+
+      const bool high_precision = !xc_fp32_proposal_enabled();
+      if (g_external_fp32_rks_xc_callback(basis, grid, density, factor, ingredient_mask,
+                                          in_gpu_functional_id, high_precision, point_eval,
+                                          result)) {
+        if (std::isfinite(result.energy) && std::isfinite(result.electrons) &&
+            result.potential.size() == n * n) {
+          return result;
+        }
+        result.energy = 0.0;
+        result.electrons = 0.0;
+        result.potential.assign(n * n, 0.0);
+      }
+    }
+  }
+#endif
   const std::size_t max_points = std::min(tile_points, result.points);
   RksGgaGemm gemm;
   std::optional<double> projection_norm;
@@ -2387,6 +2584,15 @@ ScopedXcFp32Proposal::~ScopedXcFp32Proposal() { g_xc_fp32_proposal_enabled = pre
 
 bool xc_fp32_proposal_enabled() noexcept { return g_xc_fp32_proposal_enabled; }
 
+#ifdef __EMSCRIPTEN__
+ExternalFp32RksXcCallback set_external_fp32_rks_xc_callback(
+    ExternalFp32RksXcCallback callback) noexcept {
+  auto previous = g_external_fp32_rks_xc_callback;
+  g_external_fp32_rks_xc_callback = callback;
+  return previous;
+}
+#endif
+
 void validate_semilocal_point_program(const SemilocalPointProgram& program) {
   if (!program.identifier || !*program.identifier || !program.expression_identity ||
       !*program.expression_identity || !program.evaluate)
@@ -2712,8 +2918,14 @@ XcIntegral integrate_pbe_rks_impl(const AoBasis& basis, const MolecularGrid& gri
     }
     return value;
   };
-  auto result = integrate_semilocal_rks(basis, grid, density, tile_points, source, 7U, evaluate,
-                                        "PBE", nullptr, true, cache, retained_features);
+  auto result = integrate_semilocal_rks(
+      basis, grid, density, tile_points, source, 7U, evaluate, "PBE", nullptr, true, cache,
+      retained_features
+#ifdef __EMSCRIPTEN__
+      ,
+      (allow_tail && exchange_scale == 1.0 && correlation_scale == 1.0) ? 1 : -1
+#endif
+  );
   result.density_diagnostic.ingredient_mask = 3U;
   return result;
 }

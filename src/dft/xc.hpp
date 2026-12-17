@@ -373,6 +373,59 @@ class ScopedXcFp32Proposal {
 /** Query whether FP32-panel XC proposals are active on the calling thread. */
 [[nodiscard]] bool xc_fp32_proposal_enabled() noexcept;
 
+#ifdef __EMSCRIPTEN__
+/** Exact FP64 point-wise XC evaluator passed to an Emscripten external WebGPU
+ * XC bridge during Hybrid FP32 proposal (`fn`), Dekker Double-Single anchor,
+ * and Delta-FP32 polish (`fn_f64`) evaluation.
+ *
+ * `fn` receives `features_f32[5 * npts]` and writes `out_xc_weights_f32[5 * npts]`.
+ * `fn_f64` receives exact FP64 `features_f64[5 * npts]` and writes exact FP64
+ * `out_xc_weights_f64[5 * npts]` (preventing FP32 quantization noise in DS
+ * anchors and Delta-FP32 weight differences `w_new - w_ref`). Both return false
+ * on any nonfinite/domain error so the caller fails closed to WASM CPU.
+ */
+struct ExternalRksPointXcEval {
+  bool (*fn)(const void* ctx, std::size_t npts, const float* features_f32,
+             const double* grid_weights, float* out_xc_weights_f32, double& out_energy,
+             double& out_electrons) noexcept;
+  bool (*fn_f64)(const void* ctx, std::size_t npts, const double* features_f64,
+                 const double* grid_weights, double* out_xc_weights_f64, double& out_energy,
+                 double& out_electrons) noexcept;
+  const void* ctx;
+};
+
+/** Optional Emscripten-only callback for offloading RKS semilocal XC builds to
+ * a Resident-VRAM WebGPU engine.
+ *
+ * `high_precision`:
+ *   - `false`: early SCF FP32 proposal (`xc_fp32_proposal_enabled() == true`),
+ *     eligible for fast single-precision WebGPU 1-RT LDA/PBE or Hybrid FP32.
+ *   - `true`: mid/late polish & final closure (`xc_fp32_proposal_enabled() == false`),
+ *     requiring full ~12-14 digit precision via Dekker Double-Single (`vec2<f32>`)
+ *     WebGPU anchor + exact-by-linearity Delta-FP32 iterative polish.
+ *
+ * `in_gpu_functional_id`:
+ *   - `0`: canonical unscaled LDA_XC_PW (eligible for 1-RT in-GPU shader in proposal mode)
+ *   - `1`: canonical unscaled PBE with tail (eligible for 1-RT in-GPU shader in proposal mode)
+ *   - `-1`: any other functional (Hybrid GPU + live exact-FP64 `point_eval`)
+ *
+ * Returns `true` iff `out_integral` was fully populated with finite energy,
+ * electrons, and symmetric `nao x nao` potential; returns `false` to fall back
+ * seamlessly to the standard WASM CPU FP32/FP64 path.
+ */
+using ExternalFp32RksXcCallback = bool (*)(const AoBasis& basis, const MolecularGrid& grid,
+                                           const std::vector<double>& density,
+                                           const scf::OccupiedDensityFactor* factor,
+                                           unsigned ingredient_mask, int in_gpu_functional_id,
+                                           bool high_precision, ExternalRksPointXcEval point_eval,
+                                           XcIntegral& out_integral) noexcept;
+
+/** Register (or clear with nullptr) the Emscripten external RKS XC hook.
+ * Returns the previous callback for RAII scoping. */
+ExternalFp32RksXcCallback set_external_fp32_rks_xc_callback(
+    ExternalFp32RksXcCallback callback) noexcept;
+#endif
+
 }  // namespace generativeqc::dft
 
 #endif

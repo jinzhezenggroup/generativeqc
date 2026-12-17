@@ -19,6 +19,7 @@
 #include "runtime/web_threads.hpp"
 #endif
 
+#include "runtime/web_phase_profile.hpp"
 #include "tensor/cpu/lp64_provider.hpp"
 #else
 #include <system_error>
@@ -2609,7 +2610,18 @@ void cpu_gemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::siz
   if (plan.provider != CpuLinalgProvider::scalar && fits_emscripten_lp64(m, n, k) &&
       static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k) >= 256.0) {
     if (const auto* backend = emscripten_lp64_backend()) {
+      const bool track_top_gemm =
+          plan.thread_ownership != CpuLinalgThreadOwnership::task_parallel &&
+          (m >= 64 && n >= 64 && k >= 64);
+      const auto t0 = track_top_gemm ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
       emscripten_gemm(*backend, ta, tb, m, n, k, a, b, c, alpha, beta, plan);
+      if (track_top_gemm) {
+        auto& prof = runtime::web_phase_profile::active();
+        ++prof.gemm_calls;
+        prof.gemm_seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      }
       return;
     }
   }
@@ -3067,6 +3079,9 @@ CpuSymmetricEigenResult cpu_symmetric_eigen(std::vector<double> matrix, std::siz
   // solver with bounded fallback to single-threaded Eigen dsyevd.
   if (absolute_off_diagonal_tolerance == 0.0) {
     if (const auto* backend = emscripten_lp64_backend()) {
+      auto& prof = runtime::web_phase_profile::active();
+      ++prof.eig_calls;
+      runtime::web_phase_profile::ScopedTimer eig_timer(prof.eig_seconds);
       CpuSymmetricEigenResult eigen_result;
 #ifdef __EMSCRIPTEN_PTHREADS__
       if (try_emscripten_parallel_symmetric_eigen(*backend, matrix, n, eigen_result))
