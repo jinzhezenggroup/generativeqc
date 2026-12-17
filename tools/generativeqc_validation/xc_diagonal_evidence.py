@@ -22,13 +22,12 @@ ROOT = (
     Path(__file__).resolve().parents[2]
     / "benchmarks/results/xc-diagonal-potential-20261016"
 )
+REFERENCE_SCRIPT = ROOT.parent / "md-j-sparse-support-20261016/summarize.py"
 
 
 def summarize() -> dict[str, Any]:
     """Recompute every E/F gate, preserve all samples and separate profile clocks."""
-    helpers = runpy.run_path(
-        str(ROOT.parent / "md-j-sparse-support-20261016/summarize.py")
-    )
+    helpers = runpy.run_path(str(REFERENCE_SCRIPT))
     with lzma.open(ROOT / "evidence.json.xz", "rt") as stream:
         data = json.load(stream)
     with np.load(ROOT / "forces.npz", allow_pickle=False) as archive:
