@@ -92,14 +92,32 @@ export async function createWebGpuXcResponder({
     });
     if (!deviceHandle) return false;
     adapterLabel = formatWebGpuAdapterLabel(deviceHandle.info ?? probe.info);
-    profile = detectWebGpuXcProfile(deviceHandle);
+    const baseProfile = detectWebGpuXcProfile(deviceHandle);
     engine = new WebGpuResidentXcEngine(deviceHandle, {
-      tilePoints: profile.tilePoints,
-      dsTilePoints: profile.dsTilePoints,
-      maxVramCacheBytes: profile.maxVramCacheBytes,
-      maxMemoryBytes: profile.maxMemoryBytes,
-      maxTilesPerSubmit: profile.maxTilesPerSubmit,
-      dsMaxTilesPerSubmit: profile.dsMaxTilesPerSubmit,
+      tilePoints: baseProfile.tilePoints,
+      dsTilePoints: baseProfile.dsTilePoints,
+      maxVramCacheBytes: baseProfile.maxVramCacheBytes,
+      maxMemoryBytes: baseProfile.maxMemoryBytes,
+      maxTilesPerSubmit: baseProfile.maxTilesPerSubmit,
+      dsMaxTilesPerSubmit: baseProfile.dsMaxTilesPerSubmit,
+    });
+    let dsAllowed = !baseProfile.preferCpuDsFallback;
+    let dsProbeGflops = null;
+    try {
+      const cal = await engine.calibrateDsThroughput();
+      if (cal?.supported && Number.isFinite(cal.gflops)) {
+        dsProbeGflops = cal.gflops;
+        const minGflops = baseProfile.preferCpuDsFallback ? 3.0 : 0.8;
+        dsAllowed = cal.gflops >= minGflops;
+      }
+    } catch {
+      dsAllowed = !baseProfile.preferCpuDsFallback;
+    }
+    profile = Object.freeze({
+      ...baseProfile,
+      dsEnabled: dsAllowed,
+      dsProbeGflops,
+      maxRijVramBytes: dsAllowed ? baseProfile.maxRijVramBytes : 0,
     });
     rijEngine = new WebGpuResidentRijEngine(deviceHandle, {
       maxVramBytes: profile.maxRijVramBytes,
@@ -202,6 +220,17 @@ export async function createWebGpuXcResponder({
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
             return;
           }
+          // Skip tiny grids where GPU submit/mapAsync latency exceeds multi-core CPU SIMD128.
+          if (profile?.minWorkScore > 0) {
+            try {
+              const parsedBasis = typeof basisJson === "string" ? JSON.parse(basisJson) : basisJson;
+              const nao = Number(parsedBasis?.nao ?? 0);
+              if (nao > 0 && npts * nao < profile.minWorkScore) {
+                finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+                return;
+              }
+            } catch { /* Let prepareGeometry validate malformed JSON. */ }
+          }
           const points = pointsF64 ? dataF64.subarray(0, 3 * npts) : dataF32.subarray(0, 3 * npts);
           const weights = pointsF64 ? dataF32.subarray(6 * npts, 7 * npts) : dataF32.subarray(3 * npts, 4 * npts);
           const info = engine.prepareGeometry(basisJson, points, weights, npts, {needGrad: Boolean(needGrad)});
@@ -285,6 +314,10 @@ export async function createWebGpuXcResponder({
         }
 
         if (op === "passADs") {
+          if (profile && profile.dsEnabled === false) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
           const {nao, nocc, needGrad, needTau, npts} = msg;
           const useFactor = Number.isInteger(nocc) && nocc > 0;
           const inCount = useFactor ? nao * nocc : nao * nao;
@@ -310,6 +343,10 @@ export async function createWebGpuXcResponder({
         }
 
         if (op === "passBDs") {
+          if (profile && profile.dsEnabled === false) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
           const {npts, nao, needGrad, needTau} = msg;
           const inCount = 5 * npts;
           const outCount = nao * nao;

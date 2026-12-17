@@ -1782,6 +1782,9 @@ export function detectWebGpuXcProfile(deviceHandle, {
   if (isMobile) {
     return Object.freeze({
       isMobile: true,
+      isIntegrated: false,
+      preferCpuDsFallback: true,
+      minWorkScore: 500_000,
       tilePoints: 2048,
       dsTilePoints: 512,
       maxVramCacheBytes: 48 * 1024 * 1024,
@@ -1792,12 +1795,47 @@ export function detectWebGpuXcProfile(deviceHandle, {
       sharedBufferBytes: 8 * 1024 * 1024,
     });
   }
+  const info = deviceHandle?.info ?? {};
+  const vendor = String(info.vendor ?? "");
+  const desc = [info.description, info.device, info.architecture].filter(Boolean).join(" ");
+  const isIntelDiscrete = /\b(?:arc(?:\(tm\))?\s*[ab]\d{3}\b|arc(?:\(tm\))?\s*pro\b|data\s*center|flex\b|max\b)/i.test(desc);
+  const isIntelIntegrated =
+    (/intel/i.test(vendor) || /\bintel\b|\barc(?:\(tm\))?\s*\d{3}[tv]\b|\biris\b|\buhd\b/i.test(desc)) &&
+    !isIntelDiscrete;
+  const isAmdIntegrated =
+    /amd/i.test(vendor) &&
+    /\bradeon(?:\(tm\))?\s*graphics\b|\b\d{3}m\b|\bvega\b/i.test(desc) &&
+    !/\brx\s*\d{3,4}\b/i.test(desc);
+  const isIntegrated = isIntelIntegrated || isAmdIntegrated;
   const maxBuf =
     typeof rawAdapterMaxBuffer === "number" && Number.isFinite(rawAdapterMaxBuffer) && rawAdapterMaxBuffer > 0
       ? rawAdapterMaxBuffer
       : 512 * 1024 * 1024;
+  if (isIntegrated) {
+    // Integrated laptop/desktop GPUs (e.g. Intel Arc 140T / Iris / AMD 780M/890M):
+    // Pure FP32 XC is fast, while 120-inst/FMA emulated Dekker DS GEMMs stall on
+    // shared display/compute queues and run slower than 12-16 native FP64 CPU cores.
+    // Chunk submits cleanly and gate Dekker DS / DS RI-J on real probe throughput.
+    return Object.freeze({
+      isMobile: false,
+      isIntegrated: true,
+      preferCpuDsFallback: true,
+      minWorkScore: 500_000,
+      tilePoints: 2048,
+      dsTilePoints: 512,
+      maxVramCacheBytes: 192 * 1024 * 1024,
+      maxMemoryBytes: 384 * 1024 * 1024,
+      maxRijVramBytes: Math.min(256 * 1024 * 1024, Math.floor(maxBuf * 0.25)),
+      maxTilesPerSubmit: 6,
+      dsMaxTilesPerSubmit: 2,
+      sharedBufferBytes: 16 * 1024 * 1024,
+    });
+  }
   return Object.freeze({
     isMobile: false,
+    isIntegrated: false,
+    preferCpuDsFallback: false,
+    minWorkScore: 150_000,
     tilePoints: 2048,
     dsTilePoints: 2048,
     maxVramCacheBytes: 192 * 1024 * 1024,
@@ -2898,6 +2936,47 @@ export class WebGpuResidentXcEngine {
     pass.dispatchWorkgroups(Math.ceil(n / 32), Math.ceil(m / 32), 1);
     pass.end();
     this.statsCounters.gemmDispatches++;
+  }
+
+  /**
+   * Measure real-hardware Dekker Double-Single (vec2<f32>) GEMM throughput via a
+   * compact 192x192x128 calibration dispatch (~9.44M DS FMAs). Integrated GPUs
+   * whose emulated DS throughput trails multi-core native FP64 CPU SIMD128 use
+   * fast FP32 GPU proposal + CPU-MT FP64 closure instead of stalling on DS shaders.
+   */
+  async calibrateDsThroughput({m = 192, n = 192, k = 128} = {}) {
+    this._checkActive();
+    if (typeof this.device.queue?.onSubmittedWorkDone !== "function") {
+      return {supported: false, elapsedMs: 0, gflops: 0};
+    }
+    const u = globalThis.GPUBufferUsage ?? BUFFER_USAGE;
+    const storageRw = u.STORAGE | u.COPY_DST;
+    const bufA = this._createBuffer(m * k * 8, storageRw, "xc-ds-cal-a");
+    const bufB = this._createBuffer(k * n * 8, storageRw, "xc-ds-cal-b");
+    const bufC = this._createBuffer(m * n * 8, storageRw, "xc-ds-cal-c");
+    const tempUniforms = [];
+    try {
+      // Warmup dispatch compiles pipeline & ramps GPU clock.
+      let enc = this.device.createCommandEncoder({label: "xc-ds-cal-warmup"});
+      this._encodeGemmDs(enc, bufA, bufB, bufC, m, n, k, {}, tempUniforms);
+      this.device.queue.submit([enc.finish()]);
+      await this.device.queue.onSubmittedWorkDone();
+
+      const t0 = performance.now();
+      enc = this.device.createCommandEncoder({label: "xc-ds-cal-bench"});
+      this._encodeGemmDs(enc, bufA, bufB, bufC, m, n, k, {}, tempUniforms);
+      this.device.queue.submit([enc.finish()]);
+      await this.device.queue.onSubmittedWorkDone();
+      const elapsedMs = Math.max(0.05, performance.now() - t0);
+      const flops = 2 * m * n * k;
+      const gflops = flops / (elapsedMs * 1e6);
+      return {supported: true, elapsedMs, gflops};
+    } finally {
+      for (const ub of tempUniforms) ub?.destroy?.();
+      bufA?.destroy?.();
+      bufB?.destroy?.();
+      bufC?.destroy?.();
+    }
   }
 
   /**

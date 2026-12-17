@@ -387,7 +387,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
         }
       }
     }
-    scrollMessagesToBottom();
+    scrollMessagesToBottom({force: true});
     syncHeaderAndBanner();
   }
 
@@ -691,8 +691,23 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     }
   }
 
-  function scrollMessagesToBottom() {
-    if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+  let autoScrollPinned = true;
+
+  function isNearScrollBottom(el, threshold = 48) {
+    if (!el) return true;
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) <= threshold;
+  }
+
+  messagesEl?.addEventListener("scroll", () => {
+    autoScrollPinned = isNearScrollBottom(messagesEl, 48);
+  }, {passive: true});
+
+  function scrollMessagesToBottom({force = false} = {}) {
+    if (!messagesEl) return;
+    if (force) autoScrollPinned = true;
+    if (force || autoScrollPinned) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
   }
 
   function appendUserBubble(text, {scroll = true} = {}) {
@@ -703,7 +718,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     body.textContent = text;
     bubble.append(body);
     messagesEl.append(bubble);
-    if (scroll) scrollMessagesToBottom();
+    if (scroll) scrollMessagesToBottom({force: true});
     return bubble;
   }
 
@@ -772,8 +787,9 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
         }
       },
       setText(nextText) {
+        const stick = isNearScrollBottom(body, 36);
         body.textContent = nextText;
-        body.scrollTop = body.scrollHeight;
+        if (stick) body.scrollTop = body.scrollHeight;
       },
       finish(secStr) {
         details.dataset.done = "true";
@@ -867,7 +883,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
       actions.append(approveBtn, declineBtn);
       card.append(title, detail, actions);
       messagesEl.append(card);
-      scrollMessagesToBottom();
+      scrollMessagesToBottom({force: true});
     });
   }
 
