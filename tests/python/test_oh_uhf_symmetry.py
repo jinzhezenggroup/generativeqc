@@ -156,6 +156,7 @@ def test_exact_ao_order_and_spd_overlap_required() -> None:
         certify_oh(**f)
 
 
+@pytest.mark.archive_replay
 def test_retained_historical_failures_are_not_promoted() -> None:
     root = Path(__file__).resolve().parents[2]
     capsule = root / "benchmarks/results/cpu-bounded-scalar-hf-20261003/capsule.json.xz"
@@ -173,6 +174,7 @@ def test_retained_historical_failures_are_not_promoted() -> None:
         assert row["metrics"]["metric_projector_error"] > 1e-7
 
 
+@pytest.mark.archive_replay
 def test_recorded_molecular_cpu_states() -> None:
     path = Path(__file__).parents[1] / "data/oh_uhf_symmetry_1791.json"
     evidence = json.loads(path.read_text())

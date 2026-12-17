@@ -52,15 +52,13 @@ def main() -> None:
     if atoms not in (48, 96):
         raise ValueError("KS control requires 48 or 96 atoms")
     case = scaling_cases()[f"water-{atoms}"]
-    basis_path = Path("benchmarks/results/pbe0-def2-svp-20261001/def2-svp-ho.json")
+    basis_path = Path("benchmarks/inputs/control_basis.json")
     basis, _ = load_comparison_basis(
         basis_path, case, role="orbital", compute_forces=True
     )
     grid = GridSpec(radial_points=48, angular_polar=16, angular_azimuth=32)
     scientific = protocol(atoms, basis, grid, 5, benchmark=PBE0)
-    reference_path = Path(
-        f"benchmarks/results/pbe0-composed-baseline-20261005/reference-{atoms}.json.gz"
-    )
+    reference_path = Path(f"benchmarks/inputs/ks-reference-{atoms}.json.gz")
     reference = json.loads(gzip.decompress(reference_path.read_bytes()))
     if reference["status"] != "measured" or reference["protocol"] != scientific:
         raise ValueError("KS reference does not match the measured protocol")

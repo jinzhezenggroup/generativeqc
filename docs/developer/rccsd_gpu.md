@@ -369,7 +369,7 @@ cross-geometry orbital/amplitude transport remain future optimizations rather th
 requirements for the currently declared capability.
 
 The end-point qualification matrix and exact reproduction commands are recorded
-in [`benchmarks/results/rccsd-149-c`](../../benchmarks/results/rccsd-149-c/README.md).
+in `benchmarks/results/rccsd-149-c` (archived).
 The committed CPU and RTX 5090 records cover `(nocc,nvir)=(1,1)` and `(5,2)` at
 64/128/256 MiB with the same source identity; the 64 MiB CUDA rows are explicit
 pre-allocation budget rejections while the two larger budgets converge.

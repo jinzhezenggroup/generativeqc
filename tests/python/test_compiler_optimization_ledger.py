@@ -157,7 +157,7 @@ def test_benchmark_qualified_requires_retained_evidence() -> None:
 def test_benchmark_qualified_requires_positive_regression_budget() -> None:
     payload = _payload()
     row = _qualify_one_cell(payload)
-    row["evidence"] = ["benchmarks/results/cuda-ownership/df/README.md"]
+    row["evidence"] = ["manifests/maintenance/compiler_evidence/cpu.json"]
     row["max_regression_percent"] = 0.0
     with pytest.raises(ledger.LedgerError, match="max_regression_percent"):
         ledger.validate(payload)
@@ -167,7 +167,7 @@ def test_benchmark_qualified_cells_are_counted() -> None:
     payload = _payload()
     baseline = ledger.validate(payload)["benchmark_qualified"]
     row = _qualify_one_cell(payload)
-    row["evidence"] = ["benchmarks/results/cuda-ownership/df/README.md"]
+    row["evidence"] = ["manifests/maintenance/compiler_evidence/cpu.json"]
     row["max_regression_percent"] = 2.0
     assert ledger.validate(payload)["benchmark_qualified"] == baseline + 1
 

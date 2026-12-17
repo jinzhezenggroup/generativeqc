@@ -56,6 +56,7 @@ def reference_inputs(aos: typing.Any) -> typing.Any:
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("aos", RETAINED_REFERENCE_AOS)
 def test_retained_independent_references_match_current_workloads(
     aos: typing.Any,
@@ -111,6 +112,7 @@ def test_reference_storage_missing_oracle_does_not_select_other_files(
         read_reference_bytes(tmp_path / "reference.json")
 
 
+@pytest.mark.archive_replay
 def test_compressed_reference_still_rejects_wrong_workload(tmp_path: Path) -> None:
     reference, args = reference_inputs(96)
     reference["workload"]["case"] = CASES[192]
@@ -120,6 +122,7 @@ def test_compressed_reference_still_rejects_wrong_workload(tmp_path: Path) -> No
         independent_reference(json.loads(read_reference_bytes(path)), *args)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("aos", (648, 864))
 def test_qualification_workloads_reject_unrelated_retained_reference(aos: int) -> None:
     """New inputs cannot inherit scientific qualification from a smaller case."""
@@ -129,6 +132,7 @@ def test_qualification_workloads_reject_unrelated_retained_reference(aos: int) -
         independent_reference(reference, aos, *args[1:])
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "key,value",
     [
@@ -151,6 +155,7 @@ def test_reference_rejects_changed_workload(key: typing.Any, value: typing.Any) 
         independent_reference(reference, *args)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("change", ["coordinate", "element", "basis"])
 def test_reference_rejects_changed_geometry_or_basis(change: typing.Any) -> None:
     """Atom identity, coordinates and actual basis fingerprints are all checked."""
@@ -170,6 +175,7 @@ def test_reference_rejects_changed_geometry_or_basis(change: typing.Any) -> None
         independent_reference(reference, *args)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "key,value,message",
     [

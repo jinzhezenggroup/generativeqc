@@ -26,6 +26,7 @@ def publication(request: typing.Any) -> typing.Any:
     return request.param, decode_record(files[filename], files), files
 
 
+@pytest.mark.archive_replay
 def test_retained_summary_reconstructs_and_has_complete_matrix(
     publication: typing.Any,
 ) -> None:
@@ -76,6 +77,7 @@ def test_retained_summary_reconstructs_and_has_complete_matrix(
                 assert item["statistics"]["source"]["source_kind"] == route
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "identity", "nonpositive"])
 def test_summary_rejects_incomparable_or_incomplete_pairs(
     publication: typing.Any, fault: typing.Any
@@ -94,6 +96,7 @@ def test_summary_rejects_incomparable_or_incomplete_pairs(
         summarize(report)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("rename", [False, True])
 def test_matrix_gate_inventory_rejects_missing_or_reused_keys(
     rename: typing.Any,

@@ -37,6 +37,7 @@ def promotion_record() -> dict:
     return record
 
 
+@pytest.mark.archive_replay
 def test_default_scope_keeps_exact_source_and_formal_qualification_boundaries(
     promotion_record: dict,
 ) -> None:
@@ -67,6 +68,7 @@ def test_default_scope_keeps_exact_source_and_formal_qualification_boundaries(
     }
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("atoms", ["48", "96"])
 def test_actual_unset_samples_keep_numerics_work_timing_and_lease_gates(
     promotion_record: dict,
@@ -174,6 +176,7 @@ def test_actual_unset_samples_keep_numerics_work_timing_and_lease_gates(
         )
 
 
+@pytest.mark.archive_replay
 def test_failed_admission_and_timeout_receipts_remain_lossless(
     promotion_record: dict,
 ) -> None:

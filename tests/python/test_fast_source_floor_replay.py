@@ -15,6 +15,7 @@ DIRECTORY = (
 )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("damage", ("population", "binary", "force", "time"))
 @pytest.mark.parametrize("cohort", ("qualification.json.xz", "integration.json.xz"))
 def test_floor_replay_rejects_damaged_evidence(damage: str, cohort: str) -> None:
@@ -36,6 +37,7 @@ def test_floor_replay_rejects_damaged_evidence(damage: str, cohort: str) -> None
         replay(payload)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("cohort", ("qualification.json.xz", "integration.json.xz"))
 def test_floor_replay_optimized_numerical_gate(cohort: str) -> None:
     """Optimized Python must still reject an independently recomputed error."""

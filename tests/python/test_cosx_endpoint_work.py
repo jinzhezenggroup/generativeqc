@@ -307,6 +307,7 @@ RECEIPTS = (
 )
 
 
+@pytest.mark.archive_replay
 def test_retained_endpoint_receipts_still_verify() -> None:
     result = subprocess.run(
         [sys.executable, str(RECEIPTS / "verify.py")],
@@ -318,6 +319,7 @@ def test_retained_endpoint_receipts_still_verify() -> None:
     assert "Verified 32 records / 192 endpoint samples" in result.stdout
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("effective", [None, 144, 256, 0, -1, 144.5, True])
 def test_receipt_verifier_handles_effective_tile(
     tmp_path: Path, effective: float | None

@@ -74,6 +74,7 @@ def test_projection_keeps_negative_rows_unknown_work_and_endpoint_times() -> Non
     assert result["retention"]["full_only_top_level"] == ["receipts"]
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     ("campaign", "count"),
     [("mgga-integer-powers-20261014", 108), ("m06-rks-force-powers-20261014", 144)],

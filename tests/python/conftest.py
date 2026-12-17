@@ -18,6 +18,44 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Select the historical suite explicitly in a checkout with the original inputs."""
+    parser.addoption(
+        "--archive-replay",
+        action="store_true",
+        help="Run only tests that replay retained benchmark records",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "archive_replay: requires the original benchmark results and their replay tools",
+    )
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Keep independent tests in normal CI and report the separate replay population."""
+    replay = config.getoption("--archive-replay")
+    if (
+        replay
+        and not (
+            Path(__file__).resolve().parents[2] / "benchmarks" / "results"
+        ).is_dir()
+    ):
+        raise pytest.UsageError(
+            "Archive replay requires the original benchmark results"
+        )
+    selected, deselected = [], []
+    for item in items:
+        historical = item.get_closest_marker("archive_replay") is not None
+        (selected if historical == replay else deselected).append(item)
+    items[:] = selected
+    config.hook.pytest_deselected(items=deselected)
+
+
 @pytest.fixture(scope="session")
 def compiled_probe(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory

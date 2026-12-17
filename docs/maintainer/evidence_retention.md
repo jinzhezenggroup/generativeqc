@@ -17,6 +17,20 @@ solver trajectories in NPZ files differ from temporary restart checkpoints.
 Fixture location and explicit justification take precedence over suffixes.
 Audited Libxc source snapshots remain versioned and unchanged.
 
+## Public checks and historical replay
+
+Public CI runs independent tests against versioned scientific inputs,
+compiler baselines, and test fixtures. It reports archived cases as
+deselected. A reference to an archived report describes historical evidence
+that is no longer distributed with the source tree.
+
+In a restricted checkout containing the original results, run
+`python -m pytest tests/python --archive-replay` to select only the
+historical cases. Missing inputs and invalid digests are errors in that
+suite. Keep original records and replay output in the restricted checkout.
+Generated test identities exercise validation logic only and cannot qualify
+an implementation or reproduce a performance measurement.
+
 ## Retain information according to its consumer
 
 An old report is not a permanent scientific fixture merely because a test hashes
@@ -100,7 +114,7 @@ acceptance checks; do not make normal CI fetch history just to pass a storage te
 
 Repeated source-file censuses may share a complete path table and base/delta
 maps while retaining all original JSON fragments. The
-[source-census reader](../../benchmarks/results/shared-source-censuses-20261108/README.md)
+source-census reader (archived)
 checks exact original JSON bytes and can reconstruct and hash-check original XZ
 transports for compressed-identity consumers. Member descriptors, physical storage
 bindings and current consumers must move together; this adds no Git-history or
@@ -392,7 +406,7 @@ review threshold is intentionally below the separate hard 1 MiB file cap and the
 2 MiB incoming-change budget: it makes legacy retained volume auditable without
 turning every small JSON measurement into permanent policy metadata.
 
-The [final-flow retention snapshot](../../benchmarks/results/retention-488/README.md) moves
+The final-flow retention snapshot (archived) moves
 progress/journal execution streams and four unreferenced root-level legacy dumps
 out of the checkout while preserving their exact bytes in existing ancestor Git
 objects. Clean samples, numerical/resource gates, independent inputs, summaries
@@ -413,7 +427,7 @@ Rationale and scope: [incoming-evidence admission decision](../../.agents/notes/
 
 ## Restoring historical oversized archives
 
-The [size-limit migration](../../benchmarks/results/retention-size-limit/migration.json)
+The size-limit migration (archived)
 records the path, original revision, bytes and SHA-256 of removed archives. The
 current tree is smaller; existing Git history has **not** been rewritten and a
 full clone still contains those historical objects. Restoring one for inspection
@@ -434,10 +448,10 @@ is not a new scientific qualification.
 
 ## Historical report snapshots
 
-The [checkout snapshot](../../benchmarks/results/retention-checkout/README.md),
-the [2026-12-14 checkout slimming snapshot](../../benchmarks/results/retention-checkout-20261214/README.md),
-the [tombstone consolidation snapshot](../../benchmarks/results/retention-tombstones-20261214/README.md),
-and the [Phase 3 convergence snapshot](../../benchmarks/results/retention-checkout-20261214-phase3/README.md)
+The checkout snapshot (archived),
+the 2026-12-14 checkout slimming snapshot (archived),
+the tombstone consolidation snapshot (archived),
+and the Phase 3 convergence snapshot (archived)
 use **existing ancestor Git objects**, not a Release or external archive.
 Its `generativeqc.git-snapshot.v1` manifest pins the original full commit SHA and
 inventories every original path, size and SHA-256, plus total files and bytes.
@@ -485,7 +499,7 @@ identity. Availability of debugging archives is distinct from numerical truth.
 
 One prior cleanup moved transient profiling debris out of the baseline tree and
 replaced it with a compact audit. That audit
-([`retention-238/migration.json.gz`](../../benchmarks/results/retention-238/migration.json.gz))
+(`retention-238/migration.json.gz` (archived))
 records original hashes and byte counts, extracted JSON measurements, compiler
 resource diagnostics, test totals, and retained profiler CSV exports for every
 removed path.

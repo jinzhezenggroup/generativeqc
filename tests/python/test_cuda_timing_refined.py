@@ -188,6 +188,7 @@ def _assert_replayed(actual: object, expected: object) -> None:
         assert actual == expected
 
 
+@pytest.mark.archive_replay
 def test_retained_refined_gpu_bundle_replays_every_profile_and_score(
     tmp_path: Path,
 ) -> None:

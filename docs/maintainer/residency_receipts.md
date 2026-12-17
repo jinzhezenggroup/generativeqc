@@ -468,7 +468,7 @@ raw journals and original exception rather than treating an observer-fence
 failure as acceptance. CPU-only
 `tests/python/test_cupti_qualified_production_replay.py` recomputes the retained
 real scientific lineage and named resident-boundary checks. See the
-[qualification evidence](../../benchmarks/results/residency-qualified-n4-20261106/README.md)
+qualification evidence (archived)
 for source/build/allocation identities and unsupported captured workloads.
 
 **Successful collection still exits 2 (`INCOMPLETE`)**, never `PASS` for the strict

@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 from benchmarks import runtime_cache_state as driver
 
 
@@ -42,6 +44,7 @@ class CacheStateTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("invalid raw_output_path value", result.stderr)
 
+    @pytest.mark.archive_replay
     def test_lossless_capsule_retains_config_order_signed_zero_and_text(self) -> None:
         codec = runpy.run_path(
             str(
@@ -69,6 +72,7 @@ class CacheStateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "raw recovery"):
                 codec["decode_member"](stored, config)
 
+    @pytest.mark.archive_replay
     def test_capsule_rejects_host_independent_path_escapes(self) -> None:
         codec = runpy.run_path(
             str(
@@ -187,6 +191,7 @@ class CacheStateTests(unittest.TestCase):
         self.assertIs(caught.exception, failure)
         self.assertEqual(observer.events[0]["error_type"], "RuntimeError")
 
+    @pytest.mark.archive_replay
     def test_retained_water_oracle_gate_rejects_changed_observables(self) -> None:
         from benchmarks.readme_defaults_qualification import _reference_contract
 
@@ -232,6 +237,7 @@ class CacheStateTests(unittest.TestCase):
         config["water_references"] = [r for r in references if r["backend"] != "cpu"]
         self.assertEqual(driver.water_gate(record, config)["status"], "INCOMPLETE")
 
+    @pytest.mark.archive_replay
     def test_cbs_gate_retains_original_independent_directional_limits(self) -> None:
         path = (
             driver.ROOT / "benchmarks/results/cbs-fast-lambda-20261021/summary.json.xz"
@@ -261,6 +267,7 @@ class CacheStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "seed 709"):
             driver.cbs_gate(record, config)
 
+    @pytest.mark.archive_replay
     def test_direction_identity_rejects_seed_sign_scale_shape_and_unknown_fields(
         self,
     ) -> None:

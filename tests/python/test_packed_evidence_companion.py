@@ -176,6 +176,7 @@ def test_different_scf_branch_is_retained_and_labeled(
     ] == {"dense": False, "packed": True}
 
 
+@pytest.mark.archive_replay
 def test_storage_dataflow_restores_its_hash_bound_original() -> None:
     root = Path(__file__).resolve().parents[2]
     directory = root / "benchmarks/results/issue409-packed-values"

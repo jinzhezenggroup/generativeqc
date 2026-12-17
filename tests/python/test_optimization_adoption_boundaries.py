@@ -16,7 +16,7 @@ def _contract() -> dict[str, Any]:
             "backends": ["cpu", "cuda"],
             "statuses": statuses,
             "status_semantics": dict.fromkeys(statuses, "test-only declaration"),
-            "benchmark_evidence_root": "benchmarks/results",
+            "benchmark_evidence_root": "manifests/maintenance/compiler_evidence",
         }
     }
 
@@ -48,19 +48,20 @@ def _link(path: Path, target: Path, *, directory: bool = False) -> None:
         pytest.skip(f"symlinks unavailable: {error}")
 
 
-@pytest.mark.parametrize("component", ["benchmarks", "results"])
+@pytest.mark.parametrize("component", ["manifests/maintenance", "compiler_evidence"])
 def test_evidence_root_cannot_escape_repository(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, component: str
 ) -> None:
     root, outside = tmp_path / "repo", tmp_path / "outside"
     root.mkdir()
     outside.mkdir()
-    if component == "benchmarks":
-        (outside / "results").mkdir()
-        _link(root / "benchmarks", outside, directory=True)
+    if component == "manifests/maintenance":
+        (outside / "compiler_evidence").mkdir(parents=True)
+        (root / "manifests").mkdir()
+        _link(root / "manifests/maintenance", outside, directory=True)
     else:
-        (root / "benchmarks").mkdir()
-        _link(root / "benchmarks/results", outside, directory=True)
+        (root / "manifests/maintenance").mkdir(parents=True)
+        _link(root / "manifests/maintenance/compiler_evidence", outside, directory=True)
     monkeypatch.setattr(ledger, "ROOT", root)
     with pytest.raises(ledger.LedgerError, match="evidence root"):
         ledger._validate_contract(_contract())
@@ -71,18 +72,22 @@ def test_symlink_cycle_is_a_ledger_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
     monkeypatch.setattr(ledger, "ROOT", tmp_path)
-    (tmp_path / "benchmarks").mkdir()
+    (tmp_path / "manifests/maintenance").mkdir(parents=True)
     if where == "root":
-        _link(tmp_path / "benchmarks/results", Path("results"), directory=True)
+        _link(
+            tmp_path / "manifests/maintenance/compiler_evidence",
+            Path("compiler_evidence"),
+            directory=True,
+        )
         with pytest.raises(ledger.LedgerError, match="evidence root"):
             ledger._validate_contract(_contract())
     else:
-        evidence = tmp_path / "benchmarks/results"
+        evidence = tmp_path / "manifests/maintenance/compiler_evidence"
         evidence.mkdir()
         _link(evidence / "loop", Path("loop"))
         with pytest.raises(ledger.LedgerError, match="evidence"):
             ledger._validate_evidence_paths(
-                ["benchmarks/results/loop"], "evidence", evidence
+                ["manifests/maintenance/compiler_evidence/loop"], "evidence", evidence
             )
 
 
@@ -115,12 +120,14 @@ def test_invalid_budget_raises_ledger_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: Any
 ) -> None:
     monkeypatch.setattr(ledger, "ROOT", tmp_path)
-    evidence = tmp_path / "benchmarks/results"
+    evidence = tmp_path / "manifests/maintenance/compiler_evidence"
     evidence.mkdir(parents=True)
     (evidence / "receipt.txt").write_text("fixture only\n")
     with pytest.raises(ledger.LedgerError, match="max_regression_percent"):
         ledger._validate_adoption(
-            _group(budget, "benchmarks/results/receipt.txt"), "group", evidence
+            _group(budget, "manifests/maintenance/compiler_evidence/receipt.txt"),
+            "group",
+            evidence,
         )
 
 
@@ -129,14 +136,16 @@ def test_valid_budget_and_internal_symlink_preserve_cell_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: float
 ) -> None:
     monkeypatch.setattr(ledger, "ROOT", tmp_path)
-    evidence = tmp_path / "benchmarks/results"
+    evidence = tmp_path / "manifests/maintenance/compiler_evidence"
     evidence.mkdir(parents=True)
     (evidence / "receipt.txt").write_text("fixture only\n")
     _link(evidence / "alias.txt", Path("receipt.txt"))
     resolved = ledger._validate_contract(_contract())
     assert resolved == evidence
     assert ledger._validate_adoption(
-        _group(budget, "benchmarks/results/alias.txt"), "group", resolved
+        _group(budget, "manifests/maintenance/compiler_evidence/alias.txt"),
+        "group",
+        resolved,
     ) == (8, 1)
 
 
@@ -144,12 +153,14 @@ def test_leaf_symlink_cannot_escape_evidence_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ledger, "ROOT", tmp_path)
-    evidence = tmp_path / "benchmarks/results"
+    evidence = tmp_path / "manifests/maintenance/compiler_evidence"
     evidence.mkdir(parents=True)
     outside = tmp_path / "unretained.txt"
     outside.write_text("not retained evidence\n")
     _link(evidence / "alias.txt", outside)
-    with pytest.raises(ledger.LedgerError, match="benchmarks/results"):
+    with pytest.raises(
+        ledger.LedgerError, match="manifests/maintenance/compiler_evidence"
+    ):
         ledger._validate_evidence_paths(
-            ["benchmarks/results/alias.txt"], "evidence", evidence
+            ["manifests/maintenance/compiler_evidence/alias.txt"], "evidence", evidence
         )

@@ -141,7 +141,7 @@ changed-geometry, ragged-batch and dispatch-overhead endpoints under matched
 final accuracy. Retention, source identity and publication rules follow
 [evidence retention](../maintainer/evidence_retention.md); the archived
 source-matched non-regression study is
-[benchmarks/results/fock-strategies](../../benchmarks/results/fock-strategies/README.md)
+benchmarks/results/fock-strategies (archived)
 with its rationale in the
 [strategy-comparison note](../../.agents/notes/implemented/performance/2026-10-09-fock-strategy-comparison.md).
 

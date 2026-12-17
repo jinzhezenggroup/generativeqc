@@ -27,6 +27,7 @@ def published() -> tuple[dict, dict]:
     return capsule, json.loads(oracle_bytes)
 
 
+@pytest.mark.archive_replay
 def test_summary_recomputes_scalar_contract_but_cannot_promote_missing_raw() -> None:
     capsule, oracle = published()
     result = verify_summary(capsule, oracle)
@@ -38,6 +39,7 @@ def test_summary_recomputes_scalar_contract_but_cannot_promote_missing_raw() -> 
     assert "late" in result["execution_supervision_limitation"].lower()
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "corruption",
     [
@@ -85,6 +87,7 @@ def test_derived_summary_corruption_refuses(corruption: str) -> None:
         verify_summary(capsule, oracle)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("rebinding", ["library", "scalar"])
 def test_full_replay_rejects_self_consistent_capsule_rebinding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rebinding: str
@@ -135,6 +138,7 @@ def test_full_replay_rejects_self_consistent_capsule_rebinding(
     assert not output.exists()
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("source_available", [False, True])
 def test_full_evidence_requires_both_original_raw_and_tooling_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_available: bool
@@ -182,6 +186,7 @@ def test_full_evidence_requires_both_original_raw_and_tooling_recovery(
     )
 
 
+@pytest.mark.archive_replay
 def test_unavailable_source_stops_full_replay_without_claiming_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

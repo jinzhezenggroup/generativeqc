@@ -362,6 +362,7 @@ def test_publication_rejects_false_numerical_pass_or_lost_measurements(
     assert not (tmp_path / "published").exists()
 
 
+@pytest.mark.archive_replay
 def test_migration_keeps_exported_profiler_evidence_and_xc_manifest() -> None:
     audit_directory = ROOT / "benchmarks/results/retention-238"
     storage = json.loads((audit_directory / "migration.storage.json").read_text())
@@ -408,9 +409,9 @@ def test_cbs_receipt_exceptions_admit_only_the_reviewed_bytes(filename: str) -> 
     committed = json.loads((ROOT / "benchmarks/evidence-policy.json").read_text())
     prefix = "benchmarks/results/ccsdt-cbs-native-reuse-20261012/"
     path = prefix + filename
-    data = (ROOT / path).read_bytes()
-    assert gzip.decompress(data)
-    exception = committed["exceptions"][path]
+    data = gzip.compress(filename.encode(), mtime=0)
+    assert gzip.decompress(data) == filename.encode()
+    exception = {"sha256": digest(data), "reason": "Fixture", "owner": "validation"}
     scoped = {
         "schema": committed["schema"],
         "review_size_bytes": committed["review_size_bytes"],

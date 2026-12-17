@@ -122,6 +122,7 @@ def small_publication() -> tuple[dict, dict, np.ndarray]:
     return summary, data, byteplanes
 
 
+@pytest.mark.archive_replay
 def test_small_cases_replay_every_returned_force(
     small_publication: tuple[dict, dict, np.ndarray],
 ) -> None:
@@ -137,6 +138,7 @@ def test_small_cases_replay_every_returned_force(
             assert row["force_error"] <= 1e-7
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("failure", ["force-bit", "energy", "protocol", "build"])
 def test_small_replay_rejects_corruption_and_false_accuracy_receipts(
     small_publication: tuple[dict, dict, np.ndarray], failure: str

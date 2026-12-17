@@ -188,8 +188,8 @@
             "#3472"
           ],
           "evidence": [
-            "benchmarks/results/compiler-closed-loop-20261214/README.md",
-            "benchmarks/results/compiler-closed-loop-20261214/evidence.json.xz"
+            "manifests/maintenance/compiler_evidence/cpu.json",
+            "manifests/maintenance/compiler_evidence/cuda.json"
           ],
           "max_regression_percent": 5.0,
           "note": "tensor.optimize runs demand-driven GEMM-preserving contraction_canonicalization (eliminating 59 duplicate contractions across canonical RCCSD, Lambda, DF-Lambda, and UCCSD TensorIRs and 1,142 generated C++ lines in generated_rccsd_cpu.hpp) plus post-reassociation exact value numbering, and tools/generate_rccsd_native.py invokes tensor.materialization.plan_materializations to eliminate single-consumer O(V^4) W_abef materialization. Matched CPU complete-endpoint benchmarks (3 interleaved forward/reverse repetitions vs origin/master 8ef145b367 across RCCSD H2O/cc-pVDZ E+F, DF-CCSD(T) H2O/cc-pVDZ/def2-svp E+F, and UCCSD OH/cc-pVDZ E) stay within the 5.0% regression budget (-0.27%, +3.38%, +0.21%) with energy diff 0.0 and force max diff <= 1.07e-14."
@@ -210,8 +210,8 @@
             "#3472"
           ],
           "evidence": [
-            "benchmarks/results/compiler-closed-loop-20261214/README.md",
-            "benchmarks/results/compiler-closed-loop-20261214/evidence.json.xz"
+            "manifests/maintenance/compiler_evidence/cpu.json",
+            "manifests/maintenance/compiler_evidence/cuda.json"
           ],
           "max_regression_percent": 5.0,
           "note": "tensor.optimize runs demand-driven GEMM-preserving contraction_canonicalization (eliminating 59 duplicate contractions across canonical CC/Lambda/DF-Lambda/UCCSD TensorIRs and 205 generated CUDA kernel launches across generated_rccsd_cuda.cu, generated_df_lambda_cuda.cu, and generated_uccsd_cuda.cu) plus post-reassociation exact value numbering and W_abef materialization elimination. Matched RTX 5090 (sm_120, SLURM_JOB_ID=13798) complete-endpoint benchmarks vs origin/master 8ef145b367 show -19.30% (RCCSD), -11.34% (DF-CCSD(T)), and -4.83% (UCCSD) CC iteration_seconds reductions and complete-endpoint deltas of -0.37%, +0.09%, and -0.05% (within the 5.0% regression budget) with energy diff <= 1.42e-14 and force max diff <= 6.63e-15."
@@ -625,6 +625,6 @@
       "production": "The mechanism is eligible on a production path with method-level correctness evidence; benchmark non-regression is not implied.",
       "benchmark-qualified": "The production path has retained complete-endpoint non-regression evidence with an explicit regression budget."
     },
-    "benchmark_evidence_root": "benchmarks/results"
+    "benchmark_evidence_root": "manifests/maintenance/compiler_evidence"
   }
 }

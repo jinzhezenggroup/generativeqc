@@ -23,6 +23,7 @@ def worker(backend: typing.Any) -> typing.Any:
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])
 def test_published_inventory_resource_plans_and_summary(
     backend: typing.Any,
@@ -56,6 +57,7 @@ def test_published_inventory_resource_plans_and_summary(
         validate_publication(manifest, files)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "damage, message",
     [
@@ -115,6 +117,7 @@ def test_worker_corruption_is_rejected(damage: typing.Any, message: typing.Any) 
         validate_run(run)
 
 
+@pytest.mark.archive_replay
 def test_missing_execution_request_has_a_publication_diagnostic() -> None:
     run = worker("cuda")
     row = run["cases"][2]
@@ -125,6 +128,7 @@ def test_missing_execution_request_has_a_publication_diagnostic() -> None:
         validate_run(run)
 
 
+@pytest.mark.archive_replay
 def test_empty_execution_candidates_are_rejected_as_invalid_data() -> None:
     run = worker("cuda")
     plan = run["cases"][2]["resource_plan"]
@@ -148,6 +152,7 @@ def restore_dense(directory: typing.Any) -> typing.Any:
     return retained
 
 
+@pytest.mark.archive_replay
 def test_historical_dense_statistics_are_reproducible(
     tmp_path: typing.Any,
 ) -> None:
@@ -158,6 +163,7 @@ def test_historical_dense_statistics_are_reproducible(
     assert rows == summary["historical_dense_comparison"]
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ["revision", "library_sha256", "inputs"])
 def test_dense_comparison_rejects_changed_source_or_problem(
     tmp_path: typing.Any, field: typing.Any

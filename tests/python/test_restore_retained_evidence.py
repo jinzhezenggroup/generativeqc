@@ -373,6 +373,7 @@ def test_snapshot_cli_requires_exactly_one_selection(
     assert target.is_dir()
 
 
+@pytest.mark.archive_replay
 def test_checked_in_snapshot_has_only_git_identity() -> None:
     manifest = (
         module.ROOT / "benchmarks/results/retention-checkout/snapshot.manifest.json"
@@ -389,6 +390,7 @@ def test_checked_in_snapshot_has_only_git_identity() -> None:
     assert audit["history_rewritten"] is False
 
 
+@pytest.mark.archive_replay
 def test_2026_09_21_trim_manifest_tracks_only_removed_git_objects() -> None:
     manifest = module.ROOT / "benchmarks/results/retention-2026-09-21/migration.json"
     audit = json.loads(manifest.read_text())

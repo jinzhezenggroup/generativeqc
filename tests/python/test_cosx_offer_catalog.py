@@ -33,7 +33,7 @@ if typing.TYPE_CHECKING:
     )
 
 ROOT = Path(__file__).resolve().parents[2]
-RECEIPTS = ROOT / "benchmarks/results/cosx-contractions-1884"
+RECEIPTS = Path(__file__).parent / "fixtures" / "cosx_catalog"
 
 
 def generated_catalogs() -> list[list[dict[str, str]]]:
@@ -167,6 +167,74 @@ int main() {
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _catalog_records(verifier: dict) -> list[dict]:
+    """Build the four routing masks, exercising both full and tail work."""
+    records = []
+    for mask in range(4):
+        sites = []
+        for slot, extent in enumerate((3, 3, 2, 2)):
+            family = slot % 2
+            library = bool(mask & (1 << family))
+            selected = 0 if library else 1
+            offers = [
+                {
+                    "provider": provider,
+                    "identity": verifier["OFFER_IDENTITIES"][family][index],
+                    "rejection": "unavailable"
+                    if index == 2 or (index == 0 and not library)
+                    else "",
+                }
+                for index, provider in enumerate(verifier["PROVIDERS"][:3])
+            ]
+            m, n, k = (extent, 4, 4) if family == 0 else (4, 4, extent)
+            sites.append(
+                {
+                    "provider": offers[selected]["provider"],
+                    "selected": selected,
+                    "offers": offers,
+                    "candidate": offers[selected]["identity"],
+                    "scientific": "a" * 64,
+                    "semantic": "b" * 64,
+                    "precision": "c" * 64,
+                    "calls": 6,
+                    "summands": 6 * extent * 4 * 4,
+                    "m": m,
+                    "n": n,
+                    "k": k,
+                }
+            )
+        allowance = (96 << 20) if mask else 0
+        records.append(
+            {
+                "schema": "cosx-endpoint-v1",
+                "nao": 4,
+                "atoms": 1,
+                "grid": [5, 1, 1],
+                "points": 5,
+                "tile": 3,
+                "mask": mask,
+                "geometry": 0,
+                "device_bytes": 128 + allowance,
+                "provider_allowance": allowance,
+                "retained_provider_bytes": 0,
+                "host_reservation": 128 << 10,
+                "runtime_version": "fixture",
+                "provider_version": "fixture",
+                "compute_capability": "12.0",
+                "geometry_prepare_s": 0.0,
+                "prepare_s": 0.0,
+                "provider_prepare_s": 0.0,
+                "oracle_errors": [0.0] * 3,
+                "samples": [
+                    {"seconds": 1.0, "energy": -1.0, "errors": [0.0] * 3}
+                    for _ in range(6)
+                ],
+                "sites": sites,
+            }
+        )
+    return records
+
+
 @pytest.mark.parametrize("count", [3, 4, 5])
 @pytest.mark.parametrize(
     "mutation",
@@ -187,7 +255,7 @@ int main() {
 def test_receipt_catalog_integrity(
     tmp_path: Path, count: int, mutation: str | None
 ) -> None:
-    records = json.loads(gzip.decompress((RECEIPTS / "endpoints.json.gz").read_bytes()))
+    records = _catalog_records(runpy.run_path(str(RECEIPTS / "verify.py")))
     catalogs = generated_catalogs()
     verifier = runpy.run_path(str(RECEIPTS / "verify.py"))
     for record in records:
@@ -228,7 +296,11 @@ def test_receipt_catalog_integrity(
         offers[0]["rejection"] = ""
     data = gzip.compress(json.dumps(records).encode(), mtime=0)
     (tmp_path / "endpoints.json.gz").write_bytes(data)
-    provenance = json.loads((RECEIPTS / "provenance.json").read_text())
+    provenance = {
+        "provider_version": "fixture",
+        "runtime_version": "fixture",
+        "records": len(records),
+    }
     provenance["data_sha256"] = {"endpoints.json.gz": hashlib.sha256(data).hexdigest()}
     (tmp_path / "provenance.json").write_text(json.dumps(provenance))
     shutil.copyfile(RECEIPTS / "verify.py", tmp_path / "verify.py")

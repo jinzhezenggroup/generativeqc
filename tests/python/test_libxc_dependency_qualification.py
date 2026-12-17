@@ -41,6 +41,7 @@ def replay(inputs: dict, monkeypatch: pytest.MonkeyPatch, changes: dict) -> dict
         return catalog.ingest(bundle, ROOT, measured_inputs=inputs)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "path",
     [
@@ -68,6 +69,7 @@ def test_unrelated_changes_retain_all_measured_contexts(
     assert len(report["endpoints"]) == 88
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "path",
     [
@@ -87,6 +89,7 @@ def test_cuda_kernel_retains_cpu_qualification(
     assert {row["backend"] for row in report["revalidation_plan"]} == {"cuda"}
 
 
+@pytest.mark.archive_replay
 def test_cuda_force_change_retains_cuda_energy(
     inputs: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -100,6 +103,7 @@ def test_cuda_force_change_retains_cuda_energy(
     assert all(row["products"] == ["forces"] for row in report["revalidation_plan"])
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "path",
     [
@@ -127,6 +131,7 @@ def test_shared_endpoint_abi_and_unknown_changes_remain_fail_closed(
     assert report["summary"]["qualified_counts"]["production-domain"] == 11
 
 
+@pytest.mark.archive_replay
 def test_graph_contract_change_is_registration_local(inputs: dict) -> None:
     from generativeqc_compiler.xc import libxc_bulk_capabilities as capabilities
 
@@ -160,6 +165,7 @@ def test_graph_contract_change_is_registration_local(inputs: dict) -> None:
     assert {row["name"] for row in report["revalidation_plan"]} == {NAME}
 
 
+@pytest.mark.archive_replay
 def test_aggregate_subject_drift_requires_exact_emitted_and_method_contracts(
     inputs: dict,
 ) -> None:
@@ -195,6 +201,7 @@ def test_dependency_census_includes_additions_removals_and_edits(
     assert not changed_inputs(before, after, backend="cpu", product="energy")
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ["sources", "native_sources"])
 def test_dependency_sidecar_cannot_relabel_measured_sources(
     inputs: dict, field: str
@@ -206,6 +213,7 @@ def test_dependency_sidecar_cannot_relabel_measured_sources(
             authenticated_inputs(bundle, changed)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corruption", ["missing", "revision"])
 def test_native_generator_provenance_is_required(inputs: dict, corruption: str) -> None:
     with recorded_contract() as bundle:
@@ -218,6 +226,7 @@ def test_native_generator_provenance_is_required(inputs: dict, corruption: str) 
             authenticated_inputs(bundle, changed)
 
 
+@pytest.mark.archive_replay
 def test_recorded_emission_and_cpu_method_contracts_replay_historical_provenance() -> (
     None
 ):
@@ -266,6 +275,7 @@ def test_checker_ignores_only_unrelated_whole_tree_provenance() -> None:
     assert acceptance_view(before) != acceptance_view(after)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corruption", ["bytes", "library"])
 def test_checker_resource_receipt_rejects_rebinding(
     monkeypatch: pytest.MonkeyPatch, corruption: str
@@ -297,6 +307,7 @@ def test_checker_resource_receipt_rejects_rebinding(
         checker.check(checker.MANIFEST)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("mutation", ["cpu_only", "different_cuda_library"])
 def test_retained_resource_receipt_cannot_borrow_cpu_only_ownership(
     retained: tuple[dict, list[dict]], mutation: str
@@ -333,6 +344,7 @@ def test_documentation_edits_do_not_enter_the_execution_census(tmp_path: Path) -
     assert catalog.source_inventory(tmp_path) == before
 
 
+@pytest.mark.archive_replay
 def test_incremental_campaigns_supplement_other_backends_and_deduplicate_counts(
     inputs: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,6 +423,7 @@ def test_retained_qualification_page_does_not_report_selector_availability() -> 
         assert "Qualified spin layouts" not in rendered
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ["spin", "grid", "coordinates", "product"])
 def test_incremental_refresh_does_not_cover_other_exact_contexts(
     inputs: dict, monkeypatch: pytest.MonkeyPatch, field: str
@@ -435,6 +448,7 @@ def test_incremental_refresh_does_not_cover_other_exact_contexts(
     assert not merged["superseded_revalidation"]
 
 
+@pytest.mark.archive_replay
 def test_scf_changes_do_not_erase_scalar_compilation_proofs(
     inputs: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -445,6 +459,7 @@ def test_scf_changes_do_not_erase_scalar_compilation_proofs(
     assert report["summary"]["qualified_counts"]["production-domain"] == 11
 
 
+@pytest.mark.archive_replay
 def test_new_campaign_embeds_its_own_authenticated_dependency_census(
     inputs: dict,
 ) -> None:
@@ -461,6 +476,7 @@ def test_new_campaign_embeds_its_own_authenticated_dependency_census(
     assert len(report["endpoints"]) == 88
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corruption", ["method", "plan", "functional", "forces"])
 def test_provenance_equivalence_never_waives_scientific_or_numerical_contracts(
     corruption: str,

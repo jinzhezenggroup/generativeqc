@@ -271,7 +271,7 @@ RHF convergence does not guarantee the lowest or a stable electronic state.
 Different initial guesses can reach different stationary branches, especially
 at stretched bonds. Compare numerical tolerances on the same branch and check
 reference stability separately; tighter CCSD convergence cannot resolve a
-different HF state. The [retained qualification](../../benchmarks/results/cbs-routine-standard-20261025/README.md)
+different HF state. The retained qualification (archived)
 includes an independently matched stretched-N2 branch and its original
 default-reference mismatch.
 

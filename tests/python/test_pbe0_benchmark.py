@@ -98,6 +98,7 @@ def test_pbe0_evidence_uses_own_schema_and_exact_oracle(tmp_path: Path) -> None:
     assert "medians" not in point["engines"]["native"]
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("atoms", (3, 6, 12))
 def test_retained_pbe0_journals_recheck_every_endpoint_and_hash(atoms: int) -> None:
     """Public medians stay bound to raw host forces, including moved repeats."""
@@ -126,6 +127,7 @@ def test_retained_pbe0_journals_recheck_every_endpoint_and_hash(atoms: int) -> N
     assert point["protocol"]["aos"] == atoms * 8
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("atoms", (24, 48, 96))
 def test_retained_pbe0_larger_failures_are_not_timings(atoms: int) -> None:
     """Missing complete oracles cannot qualify native timings or curve bounds."""
@@ -140,6 +142,7 @@ def test_retained_pbe0_larger_failures_are_not_timings(atoms: int) -> None:
         assert "medians" not in entry
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("atoms", (3, 6, 12, 24, 48, 96))
 def test_grid_reuse_campaign_rechecks_every_endpoint(
     atoms: int, tmp_path: Path
@@ -183,6 +186,7 @@ def test_grid_reuse_campaign_rechecks_every_endpoint(
             assert not record["warm_start_fallback"]
 
 
+@pytest.mark.archive_replay
 def test_pbe0_plot_has_its_own_method_label(tmp_path: Path) -> None:
     """Rendering alone needs matplotlib; timeout/evidence validation always runs."""
     pytest.importorskip("matplotlib")

@@ -16,6 +16,7 @@ from tools.restore_retained_evidence import _records, read_stored_json_bytes
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.archive_replay
 def test_every_original_byte_remains_available_offline() -> None:
     """Transport compaction preserves observations, failures and input hashes.
 

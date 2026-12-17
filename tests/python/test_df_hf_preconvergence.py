@@ -59,10 +59,7 @@ def sample(mode: str = "direct", endpoint: str = "forces") -> dict:
 def test_changed_geometry_and_budget_fixture_metadata(tmp_path: Path) -> None:
     """Changed geometry and resource controls must not silently change orbital shells."""
     original = (
-        (
-            Path(__file__).resolve().parents[2]
-            / "benchmarks/results/df-lambda-gemm-20261004/ethane230.input"
-        )
+        (Path(__file__).resolve().parents[2] / "benchmarks/inputs/df_orbital.input")
         .read_text()
         .splitlines()
     )
@@ -317,10 +314,7 @@ def test_native_density_handoff_and_failed_preconvergence(tmp_path: Path) -> Non
     binary = os.environ.get("GENERATIVEQC_DF_PRECONVERGENCE_BINARY")
     if not binary or os.environ.get("GENERATIVEQC_DF_PRECONVERGENCE_CUDA_TEST") != "1":
         pytest.skip("requires the explicit Slurm CUDA experiment gate")
-    source = (
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/df-lambda-transpose-actions/methane34.input"
-    )
+    source = Path(__file__).resolve().parents[2] / "benchmarks/inputs/df_native.input"
     jk = tmp_path / "jk.shells"
     prepare_jk(source, jk, "def2-universal-jkfit")
     reference = tmp_path / "oracle.json"

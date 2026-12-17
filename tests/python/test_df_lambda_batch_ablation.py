@@ -61,8 +61,7 @@ def mock_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MockSweep:
     args = argparse.Namespace(
         endpoint=endpoint,
         library=library,
-        input=Path(sweep.__file__).parent
-        / "results/rccsd-diis-ring-1900/ethane230.input",
+        input=Path(sweep.__file__).parent / "inputs/df_orbital.input",
         oracle=tmp_path / "oracle.json",
         finite_differences=tmp_path / "fd.json",
         output=tmp_path / "observations",

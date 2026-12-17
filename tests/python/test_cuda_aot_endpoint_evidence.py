@@ -1,4 +1,4 @@
-"""Replay real positive and negative smoke receipts without promoting defaults."""
+"""Check positive and negative endpoint vectors without qualifying a device."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import copy
 import hashlib
 import json
 import lzma
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
@@ -14,25 +14,89 @@ from tools.generativeqc_validation.cuda_aot_evidence import (
     apply_card_comparison_evidence,
     apply_endpoint_evidence,
 )
-from tools.generativeqc_validation.cuda_aot_policy import ROOT
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 @pytest.fixture
 def endpoint_bundle() -> dict:
-    """Use the retained raw oracle/run records, not precomputed passed flags."""
-    declaration = json.loads(
-        (ROOT / "manifests/maintenance/cuda_aot_capability_evidence.json").read_text()
-    )["endpoint_smoke"]
-    bundle = json.loads(lzma.decompress((ROOT / declaration["path"]).read_bytes()))
-    bundle["control"] = {
-        name: bundle["control"][name] for name in ("scontrol.txt", "library-sha256.txt")
+    """Replay published numerical vectors with synthetic process and build metadata."""
+    vectors = json.loads(
+        (Path(__file__).parent / "fixtures" / "aot_endpoint_vectors.json").read_bytes()
+    )
+    source = "a" * 64
+    commit = "b" * 40
+    binaries = {
+        arm: hashlib.sha256(arm.encode()).hexdigest() for arm in ("auto", "portable")
     }
-    bundle.pop("build_receipts")
-    bundle.pop("nondefault_diagnostic_not_acceptance")
-    return bundle
+    campaigns = {}
+    pid = 0
+    for basis, case in vectors.items():
+        reference = json.dumps(case["reference"])
+        files = {"reference.json": reference}
+        rows = []
+        for run in case["runs"]:
+            pid += 1
+            arm = run["arm"]
+            sample = {
+                "pid": pid,
+                "arm": arm,
+                "basis": basis,
+                "probe": {
+                    "source_identity": source,
+                    "device": {
+                        "name": "fixture",
+                        "major": 12,
+                        "minor": 0,
+                        "release_build": 1,
+                        "fast_compile": 0,
+                        "registry_status": "matched",
+                        "official_profile": "sm_120"
+                        if arm == "auto"
+                        else "portable_cuda",
+                    },
+                },
+                "device_uuid": "fixture-primary",
+                "slurm": {"SLURM_JOB_ID": "fixture", "CUDA_VISIBLE_DEVICES": "0"},
+                "phases": run["phases"],
+                "nondefault_controls": {},
+            }
+            name = f"sample-{pid}.json"
+            files[name] = json.dumps(sample)
+            rows.append(
+                {
+                    "file": name,
+                    "arm": arm,
+                    "returncode": 0,
+                    "library_sha256": binaries[arm],
+                    "validation": {
+                        phase: {"passed": passed}
+                        for phase, passed in run["passed"].items()
+                    },
+                    "artifact_sha256": hashlib.sha256(files[name].encode()).hexdigest(),
+                }
+            )
+        files["index.json"] = json.dumps(
+            {
+                "native_source_identity": source,
+                "source_commit": commit,
+                "reference_sha256": hashlib.sha256(reference.encode()).hexdigest(),
+                "rows": rows,
+            }
+        )
+        campaigns[basis] = files
+    return {
+        "schema": "generativeqc.cuda-aot-retained-endpoint-smoke/v1",
+        "native_source_identity": source,
+        "source_commit": commit,
+        "slurm_job_id": "fixture",
+        "control": {
+            "scontrol.txt": "JobId=fixture TimeLimit=00:01:00",
+            "library-sha256.txt": "\n".join(
+                f"{digest}  libgenerativeqc-{arm}.so"
+                for arm, digest in binaries.items()
+            ),
+        },
+        "campaigns": campaigns,
+    }
 
 
 def replay(bundle: dict, root: Path, source_identity: str | None = None) -> dict:
@@ -153,7 +217,7 @@ def test_endpoint_integrity_and_negative_qualification_boundaries(
     elif mutation == "library":
         row["library_sha256"] = "0" * 64
     elif mutation == "unlimited":
-        bundle["control"]["scontrol.txt"] = "JobId=17464 TimeLimit=UNLIMITED"
+        bundle["control"]["scontrol.txt"] = "JobId=fixture TimeLimit=UNLIMITED"
     elif mutation == "missing-process":
         index["rows"].pop()
     elif mutation == "commit":

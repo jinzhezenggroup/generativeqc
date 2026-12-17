@@ -208,6 +208,7 @@ def fixture_record() -> tuple[dict[str, Any], dict[str, Any]]:
     return record, reference
 
 
+@pytest.mark.archive_replay
 def test_feasibility_does_not_satisfy_full_cold_gate() -> None:
     record, reference = fixture_record()
     verify_pairs(record, reference, allow_feasibility=True)
@@ -219,6 +220,7 @@ def test_feasibility_does_not_satisfy_full_cold_gate() -> None:
         )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation",
     (
@@ -299,6 +301,7 @@ def test_invalid_cold_observations_fail_closed(mutation: str) -> None:
         verify_observation(row, reference, record["manifest"])
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("work", ("jk", "non-becke", "tensor", "route"))
 def test_unequal_semantic_work_is_rejected(work: str) -> None:
     record, reference = fixture_record()
@@ -319,6 +322,7 @@ def test_unequal_semantic_work_is_rejected(work: str) -> None:
         verify_pairs(record, reference, allow_feasibility=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ("device", "allocation"))
 def test_all_pairs_share_one_frozen_build_and_allocation(field: str) -> None:
     record, reference = fixture_record()
@@ -443,6 +447,7 @@ def host_allocation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "host-fixture")
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "alias",
     ("existing", "basis", "reference", "library", "symlink", "dangling", "hardlink"),
@@ -483,6 +488,7 @@ def test_output_reservation_preserves_existing_inputs(
     assert not (tmp_path / "missing").exists()
 
 
+@pytest.mark.archive_replay
 def test_separate_collector_results_tree_is_protected(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -505,6 +511,7 @@ def test_separate_collector_results_tree_is_protected(
     assert not output.exists()
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("root_kind", ("collector", "sdk"))
 @pytest.mark.parametrize("alias", ("direct", "symlink", "traversal"))
 @pytest.mark.parametrize("output_first", (False, True))
@@ -559,6 +566,7 @@ def test_both_results_roots_are_rejected_before_allocation_or_imports(
     assert original.read_text(encoding="utf-8") == "retained evidence"
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("root_kind", ("collector", "sdk"))
 def test_direct_script_rejects_results_without_scientific_packages(
     tmp_path: Path,
@@ -630,6 +638,7 @@ def test_optimized_python_cannot_collect_or_validate(
     assert "requires Python without -O/-OO" in result.stderr
 
 
+@pytest.mark.archive_replay
 def test_consumer_exception_retains_observation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -663,6 +672,7 @@ def test_consumer_exception_retains_observation(
     assert retained["observations"][0]["exit_code"] == 1
 
 
+@pytest.mark.archive_replay
 def test_close_error_does_not_replace_collection_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -687,6 +697,7 @@ def test_close_error_does_not_replace_collection_failure(
     assert isinstance(captured.value.__cause__, OSError)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation",
     (
@@ -785,6 +796,7 @@ def test_cold_precision_and_history_receipts_fail_closed(mutation: str) -> None:
         verify_observation(row, reference, record["manifest"])
 
 
+@pytest.mark.archive_replay
 def test_equal_precision_work_ignores_only_process_owned_state() -> None:
     record, reference = fixture_record()
     verify_pairs(record, reference, allow_feasibility=True)
@@ -793,6 +805,7 @@ def test_equal_precision_work_ignores_only_process_owned_state() -> None:
         verify_pairs(record, reference, allow_feasibility=True)
 
 
+@pytest.mark.archive_replay
 def test_finalization_work_is_retained_without_inventing_an_scf_stage() -> None:
     record, reference = fixture_record()
     for row in record["observations"]:
@@ -818,6 +831,7 @@ def test_finalization_work_is_retained_without_inventing_an_scf_stage() -> None:
     verify_pairs(record, reference, allow_feasibility=True)
 
 
+@pytest.mark.archive_replay
 def test_worker_retains_actual_precision_and_closes_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -932,6 +946,7 @@ def test_worker_retains_actual_precision_and_closes_owner(
     assert owner.closed is True
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("kind", ("minao", "huckel"))
 def test_fresh_native_guess_is_admitted_and_its_work_is_compared(kind: str) -> None:
     record, reference = fixture_record()
@@ -956,6 +971,7 @@ def test_fresh_native_guess_is_admitted_and_its_work_is_compared(kind: str) -> N
         verify_pairs(record, reference, allow_feasibility=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation", ("origin", "retained", "retry", "incomplete", "attempts", "discarded")
 )
@@ -1005,6 +1021,7 @@ def test_nonfinite_worker_json_retains_serializable_failure(token: str) -> None:
     json.dumps(row, allow_nan=False)
 
 
+@pytest.mark.archive_replay
 def test_journal_failure_does_not_replace_consumer_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1052,6 +1069,7 @@ def test_journal_failure_does_not_replace_consumer_error(
     assert isinstance(captured.value.__cause__, OSError)
 
 
+@pytest.mark.archive_replay
 def test_full_synthetic_pairs_require_complete_profitable_cold_windows() -> None:
     record, reference = fixture_record()
     originals = record["observations"]

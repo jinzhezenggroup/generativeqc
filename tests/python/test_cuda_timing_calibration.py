@@ -186,6 +186,7 @@ def test_cpu_replay_cli_preserves_samples_and_reports_failed_gate(
     assert report["qualified"] is not fail_holdout
 
 
+@pytest.mark.archive_replay
 def test_retained_rtx5090_measurements_reproduce_profile_and_qualification() -> None:
     """The published calibration must remain bound to its complete raw samples."""
     bundle = (

@@ -48,6 +48,7 @@ def _default_package_evidence() -> dict:
     )
 
 
+@pytest.mark.archive_replay
 def test_full_default_package_retains_source_matched_native_cli_results() -> None:
     """A later packaging build must not relabel earlier molecular receipts."""
     from generativeqc_compiler.common.evidence import validate_evidence
@@ -70,6 +71,7 @@ def test_full_default_package_retains_source_matched_native_cli_results() -> Non
     assert prior["library_sha256"] != qualification["binary_sha256"]["library"]
 
 
+@pytest.mark.archive_replay
 def test_full_default_package_preserves_independent_energy_stencils() -> None:
     """Recompute the reported extrapolants and unchanged numerical gates."""
     from generativeqc_compiler.common.evidence import block_error
@@ -94,6 +96,7 @@ def test_full_default_package_preserves_independent_energy_stencils() -> None:
         )
 
 
+@pytest.mark.archive_replay
 def test_high_angular_raw_matrices_preserve_symmetry_and_hvp_parity() -> None:
     """Audit the retained raw full f/g matrices against their separate HVPs."""
     qualification = _default_package_evidence()["qualification"]
@@ -234,6 +237,7 @@ def test_primed_medians_exclude_first_observed_sample() -> None:
     assert summary["generativeqc_over_gpu4pyscf_wall_ratio"] == pytest.approx(5 / 3)
 
 
+@pytest.mark.archive_replay
 def test_retained_native_h2_comparison_is_single_gpu_and_unqualified() -> None:
     """Keep raw endpoint timings without promoting a failed numerical match."""
     from tools.generativeqc_validation.record import load_publication_record
@@ -266,6 +270,7 @@ def test_retained_native_h2_comparison_is_single_gpu_and_unqualified() -> None:
             assert diagnostics["exact_primitive_components"] > 0
 
 
+@pytest.mark.archive_replay
 def test_retained_native_molecular_attempts_do_not_qualify_speed() -> None:
     """A failed comparator and a mismatched first-use pair never become medians."""
     from tools.generativeqc_validation.record import load_publication_record
@@ -296,6 +301,7 @@ def test_retained_native_molecular_attempts_do_not_qualify_speed() -> None:
         assert attempt["workload"]["visible_gpu_count"] == 1
 
 
+@pytest.mark.archive_replay
 def test_capacity_full_matrix_replays_independent_cpu_gradient_stencils() -> None:
     """Reconstruct all columns from converged gradients, not a claimed pass flag."""
     from generativeqc_compiler.common.evidence import block_error
@@ -337,6 +343,7 @@ def test_capacity_full_matrix_replays_independent_cpu_gradient_stencils() -> Non
     assert error["max_absolute_error"] == oracle["native_maximum_error"]
 
 
+@pytest.mark.archive_replay
 def test_capacity_acceptance_preserves_failed_comparator_and_speed_target() -> None:
     """Capacity/numerical acceptance must not rewrite a failed paired journal."""
     from tools.generativeqc_validation.record import load_publication_record
@@ -405,6 +412,7 @@ def test_accuracy_comparison_does_not_broadcast_different_matrix_shapes() -> Non
         _summarize([_sample("generativeqc", 2.0), reference], 1e-6)
 
 
+@pytest.mark.archive_replay
 def test_retained_h2_baseline_reproduces_all_repeat_accuracy_and_timing_gates() -> None:
     path = (
         Path(__file__).resolve().parents[2]
@@ -428,6 +436,7 @@ def test_retained_h2_baseline_reproduces_all_repeat_accuracy_and_timing_gates() 
     assert summary["generativeqc_over_gpu4pyscf_wall_ratio"] is None
 
 
+@pytest.mark.archive_replay
 def test_retained_water_timeout_does_not_invent_native_latency() -> None:
     root = Path(__file__).resolve().parents[2] / "benchmarks/results"
     receipt = json.loads(

@@ -138,6 +138,7 @@ def report(bundle: dict) -> dict:
     return replay_recorded_source(bundle)
 
 
+@pytest.mark.archive_replay
 def test_legacy_census_missing_fails_closed(bundle: dict) -> None:
     """Changed-source inheritance needs the separately authenticated census."""
     live = catalog.ingest(bundle, ROOT)
@@ -151,6 +152,7 @@ def test_legacy_census_missing_fails_closed(bundle: dict) -> None:
         assert live["summary"]["qualified_counts"]["forces"] == 11
 
 
+@pytest.mark.archive_replay
 def test_current_acceptance_uses_representative_admitted_contexts(report: dict) -> None:
     from tools.check_libxc_native_catalog import require_current_acceptance
 
@@ -163,6 +165,7 @@ def test_current_acceptance_uses_representative_admitted_contexts(report: dict) 
     require_current_acceptance(current)
 
 
+@pytest.mark.archive_replay
 def test_current_acceptance_does_not_veto_complete_unaffected_contexts(
     report: dict,
 ) -> None:
@@ -172,6 +175,7 @@ def test_current_acceptance_does_not_veto_complete_unaffected_contexts(
     require_current_acceptance(partially_stale)
 
 
+@pytest.mark.archive_replay
 def test_current_acceptance_requires_shared_registration_across_backends(
     report: dict,
 ) -> None:
@@ -189,6 +193,7 @@ def test_current_acceptance_requires_shared_registration_across_backends(
         require_current_acceptance(current)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("missing", ["family", "backend", "spin", "product", "all"])
 def test_current_acceptance_rejects_missing_admitted_coverage(
     report: dict, missing: str
@@ -208,6 +213,7 @@ def test_current_acceptance_rejects_missing_admitted_coverage(
         require_current_acceptance(current)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "field", ["receipt_identity", "name", "coordinates", "library"]
 )
@@ -224,6 +230,7 @@ def test_current_acceptance_does_not_pair_different_contexts(
         require_current_acceptance(current)
 
 
+@pytest.mark.archive_replay
 def test_boundary_coordinates_replay_recorded_inputs(bundle: dict) -> None:
     from generativeqc_compiler.xc.libxc_bulk_capabilities import functional_capability
 
@@ -272,6 +279,7 @@ def test_fixture_rounding_allowance_does_not_relax_domain(corruption: str) -> No
     assert not same_fixture_inputs(changed, expected)
 
 
+@pytest.mark.archive_replay
 def test_real_receipts_reach_multifamily_dag_without_whitelisting(
     historical_contract: None, report: dict
 ) -> None:
@@ -299,6 +307,7 @@ def test_real_receipts_reach_multifamily_dag_without_whitelisting(
     assert resolve_bulk_ks("GGA_X_APBE", backend="cuda").method is not None
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "owner",
     [
@@ -319,6 +328,7 @@ def test_actual_loaded_callback_mismatch_is_rejected(
         )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "corruption",
     [
@@ -374,6 +384,7 @@ def test_cuda_replays_raw_gates_instead_of_trusting_pass_labels(
         )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corruption", ["library", "lifecycle", "energy", "work"])
 def test_cpu_real_full_vector_receipt_is_revalidated(
     historical_contract: None, bundle: dict, corruption: str
@@ -397,6 +408,7 @@ def test_cpu_real_full_vector_receipt_is_revalidated(
         catalog.validate_cpu(NAME, record, bundle["build"]["library"])
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "field",
     [
@@ -435,6 +447,7 @@ def test_native_domain_rejects_stale_contract_or_numerical_evidence(
             native_domain_stage(NAME, domain)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "change",
     ["precision", "integrals", "ecp", "basis_max_l", "product", "grid", "coordinates"],
@@ -479,6 +492,7 @@ def test_unmeasured_execution_context_cannot_borrow_a_stage(
         catalog.resolve_context(report, NAME, **arguments)
 
 
+@pytest.mark.archive_replay
 def test_missing_domain_demotes_both_backends_and_exact_ack_is_required(
     bundle: dict, report: dict
 ) -> None:
@@ -505,6 +519,7 @@ def test_missing_domain_demotes_both_backends_and_exact_ack_is_required(
         )
 
 
+@pytest.mark.archive_replay
 def test_changed_native_inputs_never_relabel_historical_results(
     bundle: dict, report: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -524,6 +539,7 @@ def test_changed_native_inputs_never_relabel_historical_results(
     require_acknowledged_capability_regressions(before, current, acknowledged=tokens)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ["pyscf", "libxc", "gpu", "slurm_job_id"])
 def test_execution_provenance_is_required(bundle: dict, field: str) -> None:
     changed = deepcopy(bundle)
@@ -532,6 +548,7 @@ def test_execution_provenance_is_required(bundle: dict, field: str) -> None:
         catalog.ingest(changed, ROOT)
 
 
+@pytest.mark.archive_replay
 def test_cuda_cannot_borrow_another_job_environment(bundle: dict) -> None:
     changed = deepcopy(bundle)
     changed["functionals"][NAME]["cuda"][0]["slurm_job_id"] = "unknown-job"
@@ -539,6 +556,7 @@ def test_cuda_cannot_borrow_another_job_environment(bundle: dict) -> None:
         replay_recorded_source(changed)
 
 
+@pytest.mark.archive_replay
 def test_embedded_native_source_must_match_build_inputs(bundle: dict) -> None:
     changed = deepcopy(bundle)
     changed["native_build_verification"]["source_identity"] = "0" * 64
@@ -546,6 +564,7 @@ def test_embedded_native_source_must_match_build_inputs(bundle: dict) -> None:
         catalog.ingest(changed, ROOT)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("missing", ["cuda", "polarized", "forces"])
 def test_other_backend_spin_or_product_cannot_fill_missing_coverage(
     historical_contract: None, report: dict, missing: str
@@ -571,6 +590,7 @@ def test_other_backend_spin_or_product_cannot_fill_missing_coverage(
         )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("product", ["response", "hessian", "hvp"])
 def test_first_force_scope_never_grants_second_order(
     report: dict, product: str
@@ -578,6 +598,7 @@ def test_first_force_scope_never_grants_second_order(
     assert not any(row["product"] == product for row in report["endpoints"])
 
 
+@pytest.mark.archive_replay
 def test_checker_rejects_changed_toolchain_and_old_update_baseline(
     bundle: dict, report: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -628,6 +649,7 @@ def test_checker_rejects_changed_toolchain_and_old_update_baseline(
         checker.check(manifest_path, write=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "field", ["source", "subject", "worker", "resolution", "functional"]
 )

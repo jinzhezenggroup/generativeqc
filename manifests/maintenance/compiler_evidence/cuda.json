@@ -1,0 +1,366 @@
+{
+  "schema": "compiler-endpoint-comparison/v1",
+  "backend": "cuda",
+  "baseline_commit": "8ef145b367",
+  "repetitions": 2,
+  "cases": [
+    {
+      "baseline_median_seconds": 89.99729,
+      "basis": "cc-pvdz",
+      "candidate_median_seconds": 89.664974,
+      "delta_percent": -0.369,
+      "energy_abs_diff": 0.0,
+      "force_max_abs_diff": 6.626643678231403e-15,
+      "id": "rccsd_h2o_ccpvdz_ef",
+      "method": "rccsd",
+      "properties": [
+        "energy",
+        "forces"
+      ],
+      "samples": {
+        "baseline": [
+          {
+            "ccsd_correlation_energy": -0.21651218431927352,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 90.07284219935536,
+            "energy": -76.24365124507825,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                -0.0,
+                -1.8819418679677513e-14,
+                -0.01273399699365762
+              ],
+              [
+                -0.0,
+                0.002304744857224168,
+                0.006366998496844036
+              ],
+              [
+                -0.0,
+                -0.002304744857194463,
+                0.006366998496825354
+              ]
+            ],
+            "iteration_graph_calls": 30,
+            "iteration_seconds": 1.343887706621338,
+            "repetition": 0,
+            "replay_seconds": 0.123114203,
+            "solver_seconds": 1.474408124
+          },
+          {
+            "ccsd_correlation_energy": -0.21651218431927352,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 89.92173777520657,
+            "energy": -76.24365124507825,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                -0.0,
+                -2.3495474229390245e-14,
+                -0.012733996993655537
+              ],
+              [
+                -0.0,
+                0.0023047448572244052,
+                0.006366998496844427
+              ],
+              [
+                -0.0,
+                -0.002304744857196869,
+                0.006366998496825383
+              ]
+            ],
+            "iteration_graph_calls": 30,
+            "iteration_seconds": 1.3430992994411624,
+            "repetition": 1,
+            "replay_seconds": 0.12295912,
+            "solver_seconds": 1.473406468
+          }
+        ],
+        "candidate": [
+          {
+            "ccsd_correlation_energy": -0.21651218431927347,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 89.59145441837609,
+            "energy": -76.24365124507825,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                -0.0,
+                -2.0345107976799115e-14,
+                -0.012733996993664247
+              ],
+              [
+                -0.0,
+                0.002304744857225841,
+                0.006366998496844316
+              ],
+              [
+                -0.0,
+                -0.002304744857191913,
+                0.006366998496823132
+              ]
+            ],
+            "iteration_graph_calls": 30,
+            "iteration_seconds": 1.0839103162995607,
+            "repetition": 0,
+            "replay_seconds": 0.122843084,
+            "solver_seconds": 1.214098291
+          },
+          {
+            "ccsd_correlation_energy": -0.21651218431927347,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 89.7384942099452,
+            "energy": -76.24365124507825,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                -0.0,
+                -2.002244941026743e-14,
+                -0.012733996993665687
+              ],
+              [
+                -0.0,
+                0.002304744857225973,
+                0.00636699849684472
+              ],
+              [
+                -0.0,
+                -0.002304744857193846,
+                0.006366998496823071
+              ]
+            ],
+            "iteration_graph_calls": 30,
+            "iteration_seconds": 1.0843661447011719,
+            "repetition": 1,
+            "replay_seconds": 0.122844126,
+            "solver_seconds": 1.214605669
+          }
+        ]
+      },
+      "speedup": 1.0037
+    },
+    {
+      "baseline_median_seconds": 127.488926,
+      "basis": "cc-pvdz",
+      "candidate_median_seconds": 127.59723,
+      "delta_percent": 0.085,
+      "energy_abs_diff": 0.0,
+      "force_max_abs_diff": 6.217248937900877e-15,
+      "id": "df_ccsdt_h2o_ccpvdz_ef",
+      "method": "df-ccsd(t)",
+      "properties": [
+        "energy",
+        "forces"
+      ],
+      "samples": {
+        "baseline": [
+          {
+            "ccsd_correlation_energy": -0.22323422088000128,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": -0.0036034817105695185,
+            "elapsed_seconds": 127.49418319575489,
+            "energy": -76.25397676334956,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                2.076770443886296e-17,
+                2.6645352591003757e-15,
+                -0.011082047098922576
+              ],
+              [
+                9.722098108333112e-18,
+                0.001935605571476831,
+                0.005541023549457291
+              ],
+              [
+                -3.048980254719172e-17,
+                -0.0019356055714790515,
+                0.005541023549461066
+              ]
+            ],
+            "iteration_graph_calls": 16,
+            "iteration_seconds": 0.212769992,
+            "repetition": 0,
+            "replay_seconds": 0.14122641,
+            "solver_seconds": 0.362570968
+          },
+          {
+            "ccsd_correlation_energy": -0.22323422088000128,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": -0.0036034817105695185,
+            "elapsed_seconds": 127.48366871662438,
+            "energy": -76.25397676334956,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                2.0767704438861258e-17,
+                1.5543122344752192e-15,
+                -0.011082047098924352
+              ],
+              [
+                9.72209810833305e-18,
+                0.001935605571486157,
+                0.005541023549456847
+              ],
+              [
+                -3.048980254719157e-17,
+                -0.0019356055714821602,
+                0.005541023549460178
+              ]
+            ],
+            "iteration_graph_calls": 16,
+            "iteration_seconds": 0.21981754600000003,
+            "repetition": 1,
+            "replay_seconds": 0.141286152,
+            "solver_seconds": 0.369982069
+          }
+        ],
+        "candidate": [
+          {
+            "ccsd_correlation_energy": -0.22323422088000122,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": -0.0036034817105695164,
+            "elapsed_seconds": 127.66096219792962,
+            "energy": -76.25397676334956,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                2.076770443886673e-17,
+                -1.7763568394002505e-15,
+                -0.011082047098922132
+              ],
+              [
+                9.72209810833268e-18,
+                0.0019356055714830483,
+                0.005541023549455737
+              ],
+              [
+                -3.0489802547196404e-17,
+                -0.0019356055714803838,
+                0.005541023549461954
+              ]
+            ],
+            "iteration_graph_calls": 16,
+            "iteration_seconds": 0.18858245300000004,
+            "repetition": 0,
+            "replay_seconds": 0.141209467,
+            "solver_seconds": 0.338210487
+          },
+          {
+            "ccsd_correlation_energy": -0.22323422088000122,
+            "ccsd_iterations": 16,
+            "ccsd_t_triples_energy": -0.0036034817105695164,
+            "elapsed_seconds": 127.53349792771041,
+            "energy": -76.25397676334956,
+            "equation_hash": "23e78659f0c425843a0fb9d82d39a0ddfb0181659f190e83253263c00a3dbd44",
+            "forces": [
+              [
+                2.0767704438867174e-17,
+                -2.6645352591003757e-15,
+                -0.011082047098924797
+              ],
+              [
+                9.722098108332434e-18,
+                0.001935605571480828,
+                0.005541023549455737
+              ],
+              [
+                -3.048980254719712e-17,
+                -0.0019356055714826043,
+                0.005541023549461066
+              ]
+            ],
+            "iteration_graph_calls": 16,
+            "iteration_seconds": 0.194968527,
+            "repetition": 1,
+            "replay_seconds": 0.141344038,
+            "solver_seconds": 0.345151878
+          }
+        ]
+      },
+      "speedup": 0.9992
+    },
+    {
+      "baseline_median_seconds": 11.126884,
+      "basis": "sto-3g",
+      "candidate_median_seconds": 11.121857,
+      "delta_percent": -0.045,
+      "energy_abs_diff": 1.4210854715202004e-14,
+      "force_max_abs_diff": null,
+      "id": "uccsd_oh_sto3g_e",
+      "method": "uccsd",
+      "properties": [
+        "energy"
+      ],
+      "samples": {
+        "baseline": [
+          {
+            "ccsd_correlation_energy": -0.024493817713204184,
+            "ccsd_iterations": 17,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 11.131531972438097,
+            "energy": -74.38712757996329,
+            "equation_hash": "6a3dd48d1eea74b8e3536d5beb956dbed7d1158ac3e24d42a25bd7e771d96d59",
+            "forces": null,
+            "iteration_graph_calls": 33,
+            "iteration_seconds": 0.300395694,
+            "repetition": 0,
+            "replay_seconds": 0.00786555,
+            "solver_seconds": 0.308450806
+          },
+          {
+            "ccsd_correlation_energy": -0.02449381771320415,
+            "ccsd_iterations": 17,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 11.122235244140029,
+            "energy": -74.38712757996329,
+            "equation_hash": "6a3dd48d1eea74b8e3536d5beb956dbed7d1158ac3e24d42a25bd7e771d96d59",
+            "forces": null,
+            "iteration_graph_calls": 33,
+            "iteration_seconds": 0.29073535200000006,
+            "repetition": 1,
+            "replay_seconds": 0.007872772,
+            "solver_seconds": 0.298799253
+          }
+        ],
+        "candidate": [
+          {
+            "ccsd_correlation_energy": -0.024493817713204163,
+            "ccsd_iterations": 17,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 11.118436360731721,
+            "energy": -74.38712757996328,
+            "equation_hash": "6a3dd48d1eea74b8e3536d5beb956dbed7d1158ac3e24d42a25bd7e771d96d59",
+            "forces": null,
+            "iteration_graph_calls": 33,
+            "iteration_seconds": 0.278786585,
+            "repetition": 0,
+            "replay_seconds": 0.007729348,
+            "solver_seconds": 0.286703202
+          },
+          {
+            "ccsd_correlation_energy": -0.02449381771320423,
+            "ccsd_iterations": 17,
+            "ccsd_t_triples_energy": 0.0,
+            "elapsed_seconds": 11.125278303399682,
+            "energy": -74.38712757996329,
+            "equation_hash": "6a3dd48d1eea74b8e3536d5beb956dbed7d1158ac3e24d42a25bd7e771d96d59",
+            "forces": null,
+            "iteration_graph_calls": 33,
+            "iteration_seconds": 0.28379945300000003,
+            "repetition": 1,
+            "replay_seconds": 0.007743014,
+            "solver_seconds": 0.291730086
+          }
+        ]
+      },
+      "speedup": 1.0005
+    }
+  ]
+}

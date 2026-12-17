@@ -33,6 +33,7 @@ def member(name: str) -> dict:
     return json.loads(raw_receipts()["members"][name]["text"])
 
 
+@pytest.mark.archive_replay
 def test_publication_keeps_measured_dirty_source_and_scoped_decision() -> None:
     """A later commit must not replace the measured base or inflate formal scope."""
     manifest = json.loads((BUNDLE / "publication.json").read_text())
@@ -62,6 +63,7 @@ def test_publication_keeps_measured_dirty_source_and_scoped_decision() -> None:
         )
 
 
+@pytest.mark.archive_replay
 def test_raw_members_preserve_bytes_and_do_not_fabricate_npz_reconstruction() -> None:
     """Checkpoint digests authenticate local checks but cannot recreate blobs."""
     payload = raw_receipts()
@@ -73,6 +75,7 @@ def test_raw_members_preserve_bytes_and_do_not_fabricate_npz_reconstruction() ->
     assert sum(name.endswith(".npz") for name in payload["omitted"]) == 16
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("atoms", [48, 96])
 def test_all_complete_calls_and_five_pair_assessments(atoms: int) -> None:
     """Recompute every E/F gate and retain original order, outliers and work."""
@@ -131,6 +134,7 @@ def test_all_complete_calls_and_five_pair_assessments(atoms: int) -> None:
         assert assessment["status"] == "pass"
 
 
+@pytest.mark.archive_replay
 def test_safety_covers_both_layouts_without_relabeling_failed_wrappers() -> None:
     """Two non-vacuous probes cover four variants; whole-run failures remain."""
     receipts = raw_receipts()["members"]
@@ -167,6 +171,7 @@ def compacted_reference_bytes(path: Path) -> bytes:
     return records[name] + b"\n"
 
 
+@pytest.mark.archive_replay
 def test_storage_compaction_preserves_canonical_measurements() -> None:
     """Storage savings cannot alter old measurements or discard failed records."""
     metadata = json.loads((BUNDLE / "storage-compaction.json").read_text())
@@ -181,6 +186,7 @@ def test_storage_compaction_preserves_canonical_measurements() -> None:
         assert row["original_bytes"] > row["stored_bytes"]
 
 
+@pytest.mark.archive_replay
 def test_storage_compaction_rejects_changed_expanded_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -199,6 +205,7 @@ def test_storage_compaction_rejects_changed_expanded_evidence(
         test_storage_compaction_preserves_canonical_measurements()
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corrupt", [False, True])
 def test_storage_compaction_authenticates_rehashed_collection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrupt: bool

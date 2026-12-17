@@ -17,6 +17,7 @@ DIRECTORY = (
 )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("optimized", [False, True])
 @pytest.mark.parametrize(
     "corruption",

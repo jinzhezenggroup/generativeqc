@@ -6,6 +6,7 @@ import json
 import statistics
 from pathlib import Path
 
+import pytest
 from generativeqc_compiler.common.evidence import block_error
 
 from tools.generativeqc_validation.publication import validate_publication
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = ROOT / "benchmarks/results/rhf-phase-values-auto-20261010"
 
 
+@pytest.mark.archive_replay
 def test_rhf_auto_publication_keeps_measured_source_and_scoped_comparison() -> None:
     """The default heuristic must not become a universal or formal speedup claim."""
     publication = json.loads((BUNDLE / "publication.json").read_text())
@@ -60,6 +62,7 @@ def test_rhf_auto_publication_keeps_measured_source_and_scoped_comparison() -> N
     )
 
 
+@pytest.mark.archive_replay
 def test_rhf_auto_retains_actual_numerical_outputs_and_phase_lifetime_proof() -> None:
     """Recompute gates from all outputs, keeping retained and fresh oracles distinct."""
     evidence = load_publication_record(BUNDLE)

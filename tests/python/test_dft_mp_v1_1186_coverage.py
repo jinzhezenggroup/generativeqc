@@ -29,6 +29,7 @@ def test_frozen_semilocal_fp64_inventory_starts_missing() -> None:
     assert all(row["input_sha256"] and row["grid_identity"] for row in result["rows"])
 
 
+@pytest.mark.archive_replay
 def test_retained_missing_map_reproduces_exactly() -> None:
     report = (
         REPO

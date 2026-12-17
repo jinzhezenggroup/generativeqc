@@ -131,9 +131,9 @@ def _validate_contract(payload: dict[str, Any]) -> Path:
         contract.get("benchmark_evidence_root"),
         "adoption_contract.benchmark_evidence_root",
     )
-    if evidence_root_text != "benchmarks/results":
+    if evidence_root_text != "manifests/maintenance/compiler_evidence":
         raise LedgerError(
-            "adoption_contract.benchmark_evidence_root must be 'benchmarks/results'"
+            "adoption_contract.benchmark_evidence_root must be 'manifests/maintenance/compiler_evidence'"
         )
     # The root itself may be a symlink; checking only leaf containment would
     # admit files retained outside the checkout when the whole root escapes.
@@ -164,7 +164,7 @@ def _validate_evidence_paths(value: Any, label: str, evidence_root: Path) -> Non
             candidate.relative_to(evidence_root)
         except ValueError as exc:
             raise LedgerError(
-                f"{label} must stay under benchmarks/results: {raw!r}"
+                f"{label} must stay under manifests/maintenance/compiler_evidence: {raw!r}"
             ) from exc
         if not candidate.is_file():
             raise LedgerError(f"{label} references missing evidence file {raw!r}")

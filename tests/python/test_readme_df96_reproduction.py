@@ -90,6 +90,7 @@ def invoke(replay: dict) -> subprocess.CompletedProcess:
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("kind", ["directory", "symlink", "dangling_symlink"])
 def test_replay_refuses_existing_output_without_touching_evidence(
     replay: dict, kind: str
@@ -119,6 +120,7 @@ def test_replay_refuses_existing_output_without_touching_evidence(
     assert not (target / "source").exists()
 
 
+@pytest.mark.archive_replay
 def test_relative_paths_keep_all_receipts_in_the_reserved_output(replay: dict) -> None:
     replay["env"].update(
         README_REFRESH_ROOT="frozen", README_DF96_OUTPUT="nested/output"
@@ -149,6 +151,7 @@ def test_relative_paths_keep_all_receipts_in_the_reserved_output(replay: dict) -
     } == before
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("identity", ["archive", "expanded"])
 def test_replay_rejects_corrupt_consumer_before_measurement(
     replay: dict, identity: str
@@ -166,6 +169,7 @@ def test_replay_rejects_corrupt_consumer_before_measurement(
     assert not Path(replay["env"]["README_TEST_CALL"]).exists()
 
 
+@pytest.mark.archive_replay
 def test_reducer_retains_expanded_archive_identity(tmp_path: Path) -> None:
     receipt = runpy.run_path(str(REDUCER))["receipt"]
     payload = b"preserve exact historical consumer and evidence bytes\n"

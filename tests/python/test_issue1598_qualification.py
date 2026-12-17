@@ -41,13 +41,7 @@ def test_private_allocation_is_required_and_unambiguous(tmp_path: Path) -> None:
 
 
 def _ks_identity(atoms: int, mode: str = "off") -> dict:
-    raw = (
-        ROOT
-        / (
-            "benchmarks/results/pbe0-composed-baseline-20261005/"
-            f"reference-{atoms}.json.gz"
-        )
-    ).read_bytes()
+    raw = (ROOT / (f"benchmarks/inputs/ks-reference-{atoms}.json.gz")).read_bytes()
     return {
         "protocol": json.loads(gzip.decompress(raw))["protocol"],
         "reference_sha256": hashlib.sha256(raw).hexdigest(),
@@ -70,13 +64,7 @@ def _ks_identity(atoms: int, mode: str = "off") -> dict:
 def _ks_numerics(atoms: int) -> dict:
     reference = json.loads(
         gzip.decompress(
-            (
-                ROOT
-                / (
-                    "benchmarks/results/pbe0-composed-baseline-20261005/"
-                    f"reference-{atoms}.json.gz"
-                )
-            ).read_bytes()
+            (ROOT / (f"benchmarks/inputs/ks-reference-{atoms}.json.gz")).read_bytes()
         )
     )
     oracle = next(row for row in reference["records"] if row["phase"] == "cold")
@@ -584,7 +572,8 @@ def test_ks_runner_execution_failure_retains_record_and_closes_owner(
     record = json.loads(ks_control.output.read_text())
     assert record["status"] == "failed"
     assert record["stage"] == "execute"
-    assert record["error"] == "RuntimeError: injected endpoint failure"
+    assert record["error"] == "RuntimeError"
+    assert "injected endpoint failure" not in json.dumps(record)
     assert record["reference_sha256"] == _ks_identity(96)["reference_sha256"]
     assert ks_control.owner.closed
 

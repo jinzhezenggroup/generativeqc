@@ -12,6 +12,7 @@ import pytest
 from tools.generativeqc_validation import xc_diagonal_evidence
 
 
+@pytest.mark.archive_replay
 def test_complete_qualification_rechecks_prescribed_populations() -> None:
     result = xc_diagonal_evidence.summarize()
     assert result["qualified_calls"] + result["observational_calls"] == 192
@@ -22,6 +23,7 @@ def test_complete_qualification_rechecks_prescribed_populations() -> None:
         assert population["maximum_force_error"] <= 1e-7
 
 
+@pytest.mark.archive_replay
 def test_changed_force_bit_cannot_pass_projection_integrity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -44,6 +46,7 @@ def test_changed_force_bit_cannot_pass_projection_integrity(
         xc_diagonal_evidence.summarize()
 
 
+@pytest.mark.archive_replay
 def test_archived_qualification_is_lossless() -> None:
     decoded = lzma.decompress(
         (xc_diagonal_evidence.ROOT / "qualification.md.xz").read_bytes()
@@ -54,6 +57,7 @@ def test_archived_qualification_is_lossless() -> None:
     )
 
 
+@pytest.mark.archive_replay
 def test_current_manifest_covers_each_retained_member() -> None:
     root = xc_diagonal_evidence.ROOT
     entries = {}
@@ -72,6 +76,7 @@ def test_current_manifest_covers_each_retained_member() -> None:
     assert set(entries) == actual
 
 
+@pytest.mark.archive_replay
 def test_evidence_recompression_preserves_exact_json() -> None:
     decoded = lzma.decompress(
         (xc_diagonal_evidence.ROOT / "evidence.json.xz").read_bytes()
@@ -89,6 +94,7 @@ def test_evidence_recompression_preserves_exact_json() -> None:
     )
 
 
+@pytest.mark.archive_replay
 def test_shared_historical_response_archive_is_lossless() -> None:
     path = (
         xc_diagonal_evidence.ROOT.parent / "response-179-resident" / "evidence.json.xz"

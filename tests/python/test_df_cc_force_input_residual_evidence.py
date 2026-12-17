@@ -11,6 +11,8 @@ import statistics
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tools.generativeqc_validation.publication import validate_publication
 from tools.generativeqc_validation.record import load_publication_record
 
@@ -18,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = ROOT / "benchmarks/results/df-cc-force-input-residual-20261011"
 
 
+@pytest.mark.archive_replay
 def test_force_input_residual_publication_preserves_scope_and_raw_bytes() -> None:
     """Fresh force qualification must not reinterpret the energy predecessor."""
     manifest = json.loads((BUNDLE / "publication.json").read_text())
@@ -43,6 +46,7 @@ def test_force_input_residual_publication_preserves_scope_and_raw_bytes() -> Non
     assert any("validation-pilot" in name for name in raw)
 
 
+@pytest.mark.archive_replay
 def test_force_input_residual_samples_preserve_numerics_and_actual_work() -> None:
     """Recompute complete medians and graph-derived counters from raw samples."""
     evidence = load_publication_record(BUNDLE)
@@ -97,6 +101,7 @@ def test_force_input_residual_samples_preserve_numerics_and_actual_work() -> Non
     assert medians["candidate"] < medians["baseline"]
 
 
+@pytest.mark.archive_replay
 def test_force_input_residual_historical_source_reconstruction(tmp_path: Path) -> None:
     """Bind the compiled snapshot without freezing unrelated future owner edits."""
     evidence = load_publication_record(BUNDLE)

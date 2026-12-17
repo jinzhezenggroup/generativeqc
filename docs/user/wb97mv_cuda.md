@@ -14,8 +14,8 @@ Numerical acceptance covers restricted H2, unrestricted H3, spherical def2-SVP
 and def2-TZVP water, water with the full local spherical def2-TZVPD snapshot,
 and unrestricted NH₂/def2-TZVP,
 including independent GPU4PySCF forces and reconverged energy finite differences.
-The retained [SVP qualification](../../benchmarks/results/wb97mv-cuda-20260926/README.md)
-and [OMol25-level benchmark](../../benchmarks/results/omol25-wb97mv-20261001/README.md)
+The retained SVP qualification (archived)
+and OMol25-level benchmark (archived)
 record completed endpoints and incomplete attempts separately; acceptance on a
 small molecule does not qualify scaling at every HF water-cluster size.
 
@@ -212,7 +212,7 @@ weight derivative. On H100 water-96 they are about 9% of the points with
 native density policy in its protocol and records the comparator's separate
 weight screening. Historical receipts retain their original density policy;
 the `1e-8 Eh` / `1e-7 Eh/Bohr` acceptance gates are unchanged. See the
-[OMol25 protocol](../../benchmarks/results/omol25-wb97mv-20261001/README.md).
+OMol25 protocol (archived).
 
 Finite memory bounds do not imply scalable endpoint work: the retained
 generic exchange/derivative provider and quadratic VV10 pairs remain material

@@ -18,6 +18,7 @@ from tools.generativeqc_validation.record import (
 from tools.generativeqc_validation.retention import digest
 
 
+@pytest.mark.archive_replay
 def test_df_warm_reference_storage_and_shared_reader() -> None:
     """Retained independent references remain complete and hash-bound offline."""
     root = Path(__file__).resolve().parents[2]
@@ -51,6 +52,7 @@ def test_df_warm_reference_storage_and_shared_reader() -> None:
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("reader", [load_json, load_record])
 def test_weighted_eri_gzip_preserves_original_endpoint_bytes(
     reader: typing.Any,
@@ -71,6 +73,7 @@ def test_weighted_eri_gzip_preserves_original_endpoint_bytes(
     assert reader(path) == json.loads(raw)
 
 
+@pytest.mark.archive_replay
 def test_migrated_records_match_original_scientific_values() -> None:
     """Compare all reconstructed values with hashes taken before migration."""
     root = Path(__file__).resolve().parents[2]

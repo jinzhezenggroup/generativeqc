@@ -25,6 +25,7 @@ def evidence() -> dict:
     return load_publication_record(BUNDLE)
 
 
+@pytest.mark.archive_replay
 def test_historical_validation_storage_preserves_exact_decoded_bytes() -> None:
     """Storage compaction must retain the complete frozen numerical receipt."""
     publication = json.loads((BUNDLE / "publication.json").read_text())
@@ -38,6 +39,7 @@ def test_historical_validation_storage_preserves_exact_decoded_bytes() -> None:
     )
 
 
+@pytest.mark.archive_replay
 def test_original_publication_keeps_its_exact_source_and_numerical_scope() -> None:
     """A later policy edit must not relabel source-frozen historical evidence."""
     publication = json.loads((BUNDLE / "publication.json").read_text())
@@ -67,6 +69,7 @@ def test_original_publication_keeps_its_exact_source_and_numerical_scope() -> No
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("cohort", ["prototype", "submission"])
 @pytest.mark.parametrize("atoms", ["48", "96"])
 def test_all_raw_samples_keep_numerical_work_and_timing_gates(
@@ -163,6 +166,7 @@ def test_all_raw_samples_keep_numerical_work_and_timing_gates(
         )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("cohort", ["prototype", "submission"])
 @pytest.mark.parametrize("atoms", ["48", "96"])
 def test_checkpoint_receipts_and_published_weight_lease_fallback(
@@ -209,6 +213,7 @@ def test_checkpoint_receipts_and_published_weight_lease_fallback(
         )
 
 
+@pytest.mark.archive_replay
 def test_raw_receipts_keep_failures_sanitizers_and_original_recipes() -> None:
     """Authenticate each uncompressed receipt as well as its storage envelope."""
     record = evidence()

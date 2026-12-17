@@ -19,6 +19,7 @@ def run() -> typing.Any:
     return load_publication_record(ROOT, role="samples", name="samples.json")
 
 
+@pytest.mark.archive_replay
 def test_retained_xc_publication_is_complete_and_reconstructs(
     run: typing.Any,
 ) -> None:
@@ -37,6 +38,7 @@ def test_retained_xc_publication_is_complete_and_reconstructs(
     assert sum(len(r["samples"]) for r in run["cases"]) == 640
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "fault",
     [

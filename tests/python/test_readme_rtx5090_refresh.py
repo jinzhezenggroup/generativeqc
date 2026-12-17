@@ -115,6 +115,7 @@ def test_reject_incomplete_or_mismatched_evidence(
         replay.audit(populations)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "campaign",
     [
@@ -176,6 +177,7 @@ def test_error_table_reports_largest_call_error_for_both_engines(
     assert largest[4] == "7.5e-05"
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "campaign",
     [
@@ -193,6 +195,7 @@ def test_published_error_table_matches_retained_samples(
     assert (directory / "errors.md").read_text() == replay.error_table(data)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "campaign",
     [

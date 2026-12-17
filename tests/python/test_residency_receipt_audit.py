@@ -84,6 +84,7 @@ def receipt(expected: dict, events: list[dict]) -> dict:
     }
 
 
+@pytest.mark.archive_replay
 def test_oracle_totals_roles_payload_and_replay_sync_ratchet() -> None:
     expected = contract()
     events = [
@@ -129,6 +130,7 @@ def test_oracle_totals_roles_payload_and_replay_sync_ratchet() -> None:
     assert audit(expected, receipt(expected, events))["status"] == "PASS"
 
 
+@pytest.mark.archive_replay
 def test_unrelated_directions_do_not_make_a_round_trip() -> None:
     expected = contract()
     events = [
@@ -144,6 +146,7 @@ def test_unrelated_directions_do_not_make_a_round_trip() -> None:
     assert audit(expected, receipt(expected, events))["status"] == "INCOMPLETE"
 
 
+@pytest.mark.archive_replay
 def test_repeated_payload_round_trips_pair_by_exact_sequence() -> None:
     expected = contract()
     expected["regions"][0]["ratchet"].update(
@@ -169,6 +172,7 @@ def test_repeated_payload_round_trips_pair_by_exact_sequence() -> None:
     assert audit(expected, receipt(expected, events))["status"] == "INCOMPLETE"
 
 
+@pytest.mark.archive_replay
 def test_identity_role_owner_and_event_stream_tampering_is_incomplete() -> None:
     expected = contract()
     base = receipt(
@@ -202,6 +206,7 @@ def test_identity_role_owner_and_event_stream_tampering_is_incomplete() -> None:
         assert audit(expected, candidate)["status"] == "INCOMPLETE"
 
 
+@pytest.mark.archive_replay
 def test_overflow_setup_hot_capture_and_missing_coverage() -> None:
     expected = contract()
     publication = receipt(
@@ -275,6 +280,7 @@ def test_overflow_setup_hot_capture_and_missing_coverage() -> None:
         assert audit(expected, candidate)["status"] == "INCOMPLETE"
 
 
+@pytest.mark.archive_replay
 def test_oracle_and_compatibility_are_visible_without_hot_exemption() -> None:
     expected = contract()
     for role in ("oracle", "compatibility"):
@@ -314,6 +320,7 @@ def test_oracle_and_compatibility_are_visible_without_hot_exemption() -> None:
     assert result["totals"]["by_role"]["compatibility"]["h2d_bytes"] == 23
 
 
+@pytest.mark.archive_replay
 def test_historical_production_trace_is_source_matched_but_incomplete() -> None:
     historical = json.loads((EVIDENCE / "historical-oh-df-contract.json").read_text())
     manifest = json.loads((OLD / "manifest.json").read_text())
@@ -346,6 +353,7 @@ def test_historical_production_trace_is_source_matched_but_incomplete() -> None:
     assert audit_df_trace(historical, trace, manifest)["status"] == "INCOMPLETE"
 
 
+@pytest.mark.archive_replay
 def test_historical_trace_sha_tampering_and_empty_stream_are_incomplete(
     tmp_path: Path,
 ) -> None:
@@ -403,6 +411,7 @@ def test_historical_trace_sha_tampering_and_empty_stream_are_incomplete(
     assert audit_df_trace(missing_contract, missing, altered)["status"] == "INCOMPLETE"
 
 
+@pytest.mark.archive_replay
 def test_cli_bad_json_reports_incomplete(tmp_path: Path) -> None:
     expected = tmp_path / "contract.json"
     observed = tmp_path / "receipt.json"
@@ -462,6 +471,7 @@ def test_cli_bad_json_reports_incomplete(tmp_path: Path) -> None:
     assert "Exceeds the limit" in payload["reason"]
 
 
+@pytest.mark.archive_replay
 def test_cli_rejects_duplicate_members_before_a_false_pass(tmp_path: Path) -> None:
     expected = tmp_path / "contract.json"
     observed = tmp_path / "receipt.json"
@@ -491,6 +501,7 @@ def test_cli_rejects_duplicate_members_before_a_false_pass(tmp_path: Path) -> No
     }
 
 
+@pytest.mark.archive_replay
 def test_strict_json_decoder_rejects_nonfinite_and_deep_inputs(tmp_path: Path) -> None:
     for source in (
         '{"outer": {"value": 1, "value": 2}}',
@@ -530,6 +541,7 @@ def test_strict_json_decoder_rejects_nonfinite_and_deep_inputs(tmp_path: Path) -
     }
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("version", [True, False, 1.0, "1", None, [], {}, 2])
 @pytest.mark.parametrize("document", ["contract", "receipt"])
 def test_receipt_schema_versions_require_integers(
@@ -545,6 +557,7 @@ def test_receipt_schema_versions_require_integers(
     }
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("version", [True, 1.0, "1"])
 def test_historical_trace_rejects_malformed_version_before_trace_validation(
     version: object,
@@ -559,6 +572,7 @@ def test_historical_trace_rejects_malformed_version_before_trace_validation(
     }
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("version", [True, 1.0])
 @pytest.mark.parametrize("document", ["contract", "receipt"])
 def test_cli_rejects_coercible_versions_with_machine_readable_incomplete(

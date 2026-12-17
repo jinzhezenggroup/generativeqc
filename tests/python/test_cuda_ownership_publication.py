@@ -59,6 +59,7 @@ def restore_workers(
     return compact
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "bundle,cases,error_blocks",
     [(BUNDLE, 20, 8), (BUNDLE.parent / "df", 18, 9)],
@@ -79,6 +80,7 @@ def test_retained_workers_round_trip_and_recompute_all_gates(
     assert all(e["passed"] for e in errors.values())
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "corruption, match",
     [
@@ -124,6 +126,7 @@ def test_accepted_summary_cannot_hide_corrupted_worker(
         compact_comparison(tmp_path)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("bundle", [BUNDLE, BUNDLE.parent / "df"])
 def test_published_checksums_and_decision(bundle: typing.Any) -> None:
     manifest = json.loads((bundle / "publication.json").read_text())
@@ -142,6 +145,7 @@ def test_published_checksums_and_decision(bundle: typing.Any) -> None:
         validate_publication(manifest, files)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "field", ["revision", "native_source_identity", "library_sha256", "build_settings"]
 )
@@ -175,6 +179,7 @@ def test_resources_must_match_the_measured_workers(
         )
 
 
+@pytest.mark.archive_replay
 def test_final_df_validation_is_bound_to_the_endpoint_library() -> None:
     """Recheck retained integration/oracle evidence independently of its archiver."""
     bundle = BUNDLE.parent / "df"
@@ -239,6 +244,7 @@ def test_final_df_validation_is_bound_to_the_endpoint_library() -> None:
         assert validation["sanitizers"][name]["tests_passed"] == 3
 
 
+@pytest.mark.archive_replay
 def test_rejected_inventory_run_is_lossless_and_still_fails_raw_gates(
     tmp_path: typing.Any,
 ) -> None:
@@ -291,6 +297,7 @@ def test_rejected_inventory_run_is_lossless_and_still_fails_raw_gates(
         compact_comparison(tmp_path)
 
 
+@pytest.mark.archive_replay
 def test_final_df_archive_reconstructs_all_original_case_process_bytes(
     tmp_path: typing.Any,
 ) -> None:
@@ -321,6 +328,7 @@ def test_final_df_archive_reconstructs_all_original_case_process_bytes(
         assert hashlib.sha256(data).hexdigest() == row["sha256"]
 
 
+@pytest.mark.archive_replay
 def test_checkpoint_diagnosis_retains_failed_trials_and_exact_assertions() -> None:
     """The deterministic test setup must preserve the original bitwise gates."""
     bundle = BUNDLE.parent / "df"
@@ -401,6 +409,7 @@ def synthetic_df_workers(directory: typing.Any) -> None:
             write(path, run)
 
 
+@pytest.mark.archive_replay
 def test_df_publication_retains_and_gates_energy_only_calls(
     tmp_path: typing.Any,
 ) -> None:
@@ -419,6 +428,7 @@ def test_df_publication_retains_and_gates_energy_only_calls(
         )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "corruption,match",
     [
@@ -456,6 +466,7 @@ def test_df_summary_cannot_hide_energy_only_failure(
         compact_comparison(tmp_path)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corruption", ["process_scope", "benchmark_driver_sha256"])
 def test_paired_publication_retains_and_checks_measurement_contract(
     tmp_path: typing.Any, corruption: typing.Any

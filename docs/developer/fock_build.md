@@ -516,7 +516,7 @@ physical commutator residual.
 failure, identity, source lifetime, SCF/replay/force consistency and semilocal XC
 composition. `generativeqc_fock_api_tests` exercises the public C lifecycle after
 context/system destruction and is also run with CUDA under the scheduler.
-The [source-matched Fock strategy comparison](../../benchmarks/results/fock-strategies/README.md)
+The source-matched Fock strategy comparison (archived)
 retains its numerical gates, original per-case samples and build provenance.
 For the historical commands and non-regression ratios, use the
 [dated decision record](../../.agents/notes/implemented/performance/2026-10-09-fock-strategy-comparison.md).

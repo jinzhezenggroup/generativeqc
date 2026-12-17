@@ -3,7 +3,7 @@
 Compare the time to obtain an energy and analytic forces in three public modes:
 GPU4PySCF defaults, GenerativeQC Standard, and GenerativeQC Fast. The runner
 accepts receipts for its default-grid protocol; use the
-[benchmark archive](../../benchmarks/results/README.md) for matched-grid runs.
+benchmark archive for matched-grid runs.
 
 The only scientific inputs shared between all three arms are the molecule,
 charge/spin, functional, exact orbital basis and direct/non-DF calculation.

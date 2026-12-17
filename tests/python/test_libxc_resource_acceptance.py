@@ -41,12 +41,14 @@ def retained() -> tuple[dict, list[dict]]:
     return resource, reports
 
 
+@pytest.mark.archive_replay
 def test_retained_scheduled_safety_acceptance(
     retained: tuple[dict, list[dict]],
 ) -> None:
     checker.validate_resource_acceptance(*retained, require_current=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("mode", ["empty", "missing_spin", "duplicate", "wrong_case"])
 def test_failed_or_incomplete_safety_cases_are_rejected(
     retained: tuple[dict, list[dict]], mode: str
@@ -64,6 +66,7 @@ def test_failed_or_incomplete_safety_cases_are_rejected(
         checker.validate_resource_acceptance(resource, reports, require_current=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -88,6 +91,7 @@ def test_nonconvergence_failures_and_invalid_controls_are_rejected(
         checker.validate_resource_acceptance(resource, reports, require_current=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ["slurm_job_id", "cuda_visible_devices", "host"])
 def test_conflicting_resource_execution_fields_are_rejected(
     retained: tuple[dict, list[dict]], field: str
@@ -98,6 +102,7 @@ def test_conflicting_resource_execution_fields_are_rejected(
         checker.validate_resource_acceptance(resource, reports, require_current=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mode", ["job", "visibility", "gpu", "library", "name", "spin", "product"]
 )
@@ -133,6 +138,7 @@ def test_safety_cannot_borrow_another_execution_or_force_context(
         checker.validate_resource_acceptance(resource, reports, require_current=True)
 
 
+@pytest.mark.archive_replay
 def test_checker_rejects_new_hash_valid_failed_safety_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -163,6 +169,7 @@ def test_checker_rejects_new_hash_valid_failed_safety_receipt(
         checker.check(checker.MANIFEST, require_current=True)
 
 
+@pytest.mark.archive_replay
 def test_archival_safety_does_not_promote_or_veto_pending_contexts(
     retained: tuple[dict, list[dict]],
 ) -> None:

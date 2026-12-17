@@ -5,12 +5,15 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from tools.summarize_df_promotion import summarize
 
 ROOT = Path(__file__).resolve().parents[2]
 CAMPAIGN = ROOT / "benchmarks/results/generated-df-values-142"
 
 
+@pytest.mark.archive_replay
 def test_lossless_records_keep_stored_and_original_identities() -> None:
     """Authenticate both transport and decoded bytes, not only parsed flags."""
     storage = json.loads((CAMPAIGN / "storage.json").read_text())
@@ -29,6 +32,7 @@ def test_lossless_records_keep_stored_and_original_identities() -> None:
             assert entry["original_sha256"] == promotion["input_hashes"][name]
 
 
+@pytest.mark.archive_replay
 def test_complete_promotion_is_identical_for_plain_and_gzip(tmp_path: Path) -> None:
     """Recompute all original gates on both representations without any GPU."""
     for name in ("isolated", "source", "endpoints", "automatic"):

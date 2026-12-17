@@ -48,7 +48,11 @@ def test_import_migration_receipts_bind_exact_current_sources() -> None:
             hashlib.sha256(shape.encode()).hexdigest()
             == record["non_import_ast_sha256"]
         )
-        if record.get("migration_kind") == "basis-pack-path-only":
+        if record.get("migration_kind") == "module-docstring-only":
+            assert not record["removed_imports"] and not record["added_imports"]
+            assert record["historical_sha256"] != record["current_sha256"]
+            assert ast.get_docstring(ast.parse(data))
+        elif record.get("migration_kind") == "basis-pack-path-only":
             assert not record["removed_imports"] and not record["added_imports"]
             assert len(record["source_base_commit"]) == 40
         else:

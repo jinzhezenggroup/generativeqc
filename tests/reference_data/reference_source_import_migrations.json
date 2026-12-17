@@ -1,7 +1,7 @@
 {
   "schema": "generativeqc.reference-source-import-migrations.v1",
   "source_base_commit": "09820aade255ab42c5d4a17fe90d080621f8e93b",
-  "scope": "Exact reviewed import and GenerativeQC identifier/path/schema migrations, including the bundled basis pack path in fresh exporter metadata; no new reference execution, numerical values or historical archive identity. Unlisted source changes remain rejected.",
+  "scope": "Exact reviewed import, module docstring and GenerativeQC identifier/path/schema migrations, including the bundled basis pack path in fresh exporter metadata; no new reference execution, numerical values or historical archive identity. Unlisted source changes remain rejected.",
   "normalization": "Current non-import AST is fingerprinted exactly, including renamed literals and paths; remove only Import/ImportFrom nodes and empty Python-version-specific type_params fields.",
   "sources": [
     {
@@ -31,8 +31,8 @@
     {
       "path": "tools/generate_cc_triples_references.py",
       "historical_sha256": "90c51308796b765d8a8f3a2345d397e1aae205c7f62b300d9d9122cd0d94f3aa",
-      "current_sha256": "b336391c22a4a1cd6a7cc552baee2f9293e529d0e13e02b6fab83013f357214c",
-      "non_import_ast_sha256": "71d9ab30536ba7dff01ffd1937fffd218002db7d32afef12c5973e333fd52bcb",
+      "current_sha256": "2ad3a3165cfbeca4ed7ed5731cbf1aa5b9e1c7e702c1328d913c4428719d4626",
+      "non_import_ast_sha256": "bca7b80d61893692208c7067484d5ee4178d31c7bd65ea30c93bfb17a0e6d7cf",
       "removed_imports": [
         "from tools.generativeqc_validation.schema import canonical_hash, file_hash",
         "from tools.generativeqc_cc.triples import triples_energy"
@@ -99,8 +99,8 @@
     {
       "path": "tools/generate_cc_triples_references.py",
       "historical_sha256": "0fe807bdb468fef05a733dc59f4f4d8f70ed4d63adfbfd5e2055b982d69dcb90",
-      "current_sha256": "b336391c22a4a1cd6a7cc552baee2f9293e529d0e13e02b6fab83013f357214c",
-      "non_import_ast_sha256": "71d9ab30536ba7dff01ffd1937fffd218002db7d32afef12c5973e333fd52bcb",
+      "current_sha256": "2ad3a3165cfbeca4ed7ed5731cbf1aa5b9e1c7e702c1328d913c4428719d4626",
+      "non_import_ast_sha256": "bca7b80d61893692208c7067484d5ee4178d31c7bd65ea30c93bfb17a0e6d7cf",
       "removed_imports": [
         "from tools.generativeqc_cc.triples import triples_energy"
       ],
@@ -138,6 +138,15 @@
       "added_imports": [],
       "source_base_commit": "630b8e4662818b502bb08cbaf8306433606c16e0",
       "migration_kind": "basis-pack-path-only"
+    },
+    {
+      "path": "tools/generate_cc_triples_references.py",
+      "historical_sha256": "b336391c22a4a1cd6a7cc552baee2f9293e529d0e13e02b6fab83013f357214c",
+      "current_sha256": "2ad3a3165cfbeca4ed7ed5731cbf1aa5b9e1c7e702c1328d913c4428719d4626",
+      "non_import_ast_sha256": "bca7b80d61893692208c7067484d5ee4178d31c7bd65ea30c93bfb17a0e6d7cf",
+      "migration_kind": "module-docstring-only",
+      "removed_imports": [],
+      "added_imports": []
     }
   ]
 }

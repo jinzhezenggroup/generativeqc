@@ -434,7 +434,7 @@ The internal native CPU RKS candidates described above use the same loop and
 are measured separately from the GPU-feature/fixed-density XC registration.
 
 The larger reference matrix and reproduction commands are in
-[the candidate evidence directory](../../benchmarks/results/density-candidates/README.md).
+the candidate evidence directory (archived).
 It retains actual independent RKS/UKS orbital states, compact larger bases,
 extended water-like systems, explicit diffuse shells, and both single-system
 latency and serial four-state throughput. All fixed-grid E/V measurements

@@ -1507,13 +1507,11 @@ def test_results_summary_selects_latest_clean_five_repeat_artifacts(
     with pytest.raises(ValueError, match="stale"):
         summary.update_readme(readme, section + "\nchanged", check=True)
 
-    # Exercise the CLI next to a copy of the published benchmark index, which
-    # must remain untouched even when all inputs for a fresh table are present.
+    # A pre-existing index must remain untouched when a new table is rendered.
     results = tmp_path / "results"
     results.mkdir()
     index = results / "README.md"
-    published_index = REPOSITORY_ROOT / "benchmarks" / "results" / "README.md"
-    original = published_index.read_bytes()
+    original = b"# Frozen index\n\nExisting content.\n"
     index.write_bytes(original)
     script = tmp_path / Path(summary.__file__).name
     script.write_bytes(Path(summary.__file__).read_bytes())

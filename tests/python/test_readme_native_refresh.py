@@ -125,6 +125,7 @@ def retain(publication: dict) -> None:
     (root / "manifest.json").write_text(json.dumps(manifest))
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -234,6 +235,7 @@ def test_budgeted_df96_remains_unchecked_and_resource_bound(
             module["verify"]()
 
 
+@pytest.mark.archive_replay
 def test_refresh_preserves_reference_and_original_baseline(publication: dict) -> None:
     """An overlay changes only native observations, never reference timing/arrays."""
     before = copy.deepcopy(publication["baselines"])
@@ -249,6 +251,7 @@ def test_refresh_preserves_reference_and_original_baseline(publication: dict) ->
     assert publication["baselines"] == before
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "failure",
     [
@@ -289,6 +292,7 @@ def test_refresh_rejects_invalid_qualification(publication: dict, failure: str) 
         publication["module"]["verify"]()
 
 
+@pytest.mark.archive_replay
 def test_refresh_does_not_invent_missing_accuracy(publication: dict) -> None:
     """Completed native work can remain visible without becoming an accuracy pass."""
     point = publication["campaign"]["populations"]["cuda"]["hf"][-1]
@@ -304,6 +308,7 @@ def test_refresh_does_not_invent_missing_accuracy(publication: dict) -> None:
     assert counts["unchecked_calls"] == 12
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "field", ["source_commit", "native_source_identity", "native_library_sha256"]
 )
@@ -320,6 +325,7 @@ def test_refresh_rejects_relabeling_the_frozen_build(
         publication["module"]["verify"]()
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corrupt_expanded_identity", [False, True])
 def test_refresh_checks_losslessly_archived_figure_identity(
     publication: dict, corrupt_expanded_identity: bool

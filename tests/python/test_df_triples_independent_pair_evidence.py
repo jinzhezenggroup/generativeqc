@@ -247,6 +247,7 @@ def repaired_source_hashes(
     return result
 
 
+@pytest.mark.archive_replay
 def test_publication_binds_measured_sources_and_reviewed_deltas_not_prototype_timing(
     retained: tuple,
     repaired_source_hashes: dict[str, str],
@@ -337,6 +338,7 @@ def test_publication_binds_measured_sources_and_reviewed_deltas_not_prototype_ti
         assert hashlib.sha256(restored[receipt]).hexdigest() == expected
 
 
+@pytest.mark.archive_replay
 def test_all_api_owner_sanitizer_and_failure_observations_are_retained(
     retained: tuple,
 ) -> None:
@@ -366,6 +368,7 @@ def test_all_api_owner_sanitizer_and_failure_observations_are_retained(
     assert all(row["passed"] for row in evidence["block_errors"].values())
 
 
+@pytest.mark.archive_replay
 def test_separate_endpoint_retains_original_gates_work_and_energy_bits(
     retained: tuple,
 ) -> None:
@@ -392,6 +395,7 @@ def test_separate_endpoint_retains_original_gates_work_and_energy_bits(
     assert summary["ccsd_capacity_delta"] == 0
 
 
+@pytest.mark.archive_replay
 def test_dirty_patch_restores_exact_measured_scientific_sources(
     retained: tuple, tmp_path: Path
 ) -> None:
@@ -453,6 +457,7 @@ def test_dirty_patch_restores_exact_measured_scientific_sources(
         )
 
 
+@pytest.mark.archive_replay
 def test_historical_report_compaction_preserves_every_original_byte() -> None:
     """Space for this evidence comes from storage only, not discarded old gates."""
     raw = gzip.decompress(
@@ -465,6 +470,7 @@ def test_historical_report_compaction_preserves_every_original_byte() -> None:
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "drift",
     (

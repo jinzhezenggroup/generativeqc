@@ -611,6 +611,7 @@ def test_lambda_provenance_requires_measured_work(
         attach_fast(control, fast)
 
 
+@pytest.mark.archive_replay
 def test_lambda_receipt_composite_reduction_roundoff_is_bounded() -> None:
     """A portable derived energy diagnostic cannot excuse changed forces or gates."""
     import runpy

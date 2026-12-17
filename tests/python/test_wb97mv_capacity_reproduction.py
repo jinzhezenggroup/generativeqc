@@ -162,6 +162,7 @@ def _run(
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("invocation", ["repository", "publication", "unrelated"])
 def test_capacity_replay_is_cwd_independent_and_binds_native_artifacts(
     replay: tuple[Path, dict[str, str], dict[str, str]], invocation: str
@@ -223,6 +224,7 @@ def test_capacity_replay_is_cwd_independent_and_binds_native_artifacts(
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "bad_input", ["cli", "library", "missing_library", "unrelated_binaries"]
 )
@@ -244,6 +246,7 @@ def test_capacity_replay_refuses_unbound_binaries_before_slurm(
     assert not Path(env["ARCHIVE_LOG"]).exists()
 
 
+@pytest.mark.archive_replay
 def test_capacity_replay_preserves_failed_comparator_status(
     replay: tuple[Path, dict[str, str], dict[str, str]],
 ) -> None:

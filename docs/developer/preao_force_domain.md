@@ -56,7 +56,7 @@ SCF/Fock counts, complete E/F timing and actual AO work. Run with
 `GENERATIVEQC_DFT_CUDA_TEST=1` in a finite Slurm allocation and a matching native
 build/reference environment. These tests establish native execution and
 numerical/resource behavior, not universal profitability or a new crossover.
-The source/build-bound [retained qualification](../../benchmarks/results/native-force-ao-20261117/README.md)
+The source/build-bound retained qualification (archived)
 provides raw independent arrays, semantic work and complete endpoint replay.
 
 For fresh-process comparisons without importing an oracle, use

@@ -170,7 +170,7 @@ normalize by iteration count or subtract a Direct endpoint from a DF endpoint.
 Record a negative performance result if measured; missing GPU evidence is not
 a measured negative result and does not qualify default enablement.
 
-The retained [source-matched qualification](../../benchmarks/results/ks-df-warm-factor-20261015/README.md)
+The retained source-matched qualification (archived)
 contains complete cold/frozen-warm/moved populations, a separate first-K matrix
 audit, additive diagnostic ledgers and additional same-owner ABBA measurements.
 It distinguishes a removed dense K contraction from changed physical convergence

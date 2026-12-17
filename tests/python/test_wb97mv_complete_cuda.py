@@ -75,8 +75,7 @@ def test_wb97mv_cuda_local_force_basis_admits_f_but_not_g() -> None:
     from generativeqc.ks import cuda_nonlocal_force_basis_eligible
 
     basis = load_basis(
-        Path(__file__).resolve().parents[2]
-        / "benchmarks/results/omol25-wb97mv-20261001/def2-tzvpd-ho.json"
+        Path(__file__).resolve().parents[2] / "benchmarks/inputs/force_basis.json"
     )
     assert cuda_nonlocal_force_basis_eligible(basis)
     higher = replace(
@@ -428,8 +427,7 @@ def test_complete_cuda_force_matches_independent_engine(
         from benchmarks.compare_gpu4pyscf_batch import load_comparison_basis
 
         native_basis, reference_basis = load_comparison_basis(
-            Path(__file__).resolve().parents[2]
-            / "benchmarks/results/omol25-wb97mv-20261001/def2-tzvpd-ho.json",
+            Path(__file__).resolve().parents[2] / "benchmarks/inputs/force_basis.json",
             SimpleNamespace(atoms=atoms, basis_representation="spherical"),
             role="orbital",
             compute_forces=True,

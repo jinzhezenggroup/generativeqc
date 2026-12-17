@@ -11,8 +11,7 @@ from typing import Any
 import pytest
 
 replay = runpy.run_path(
-    Path(__file__).resolve().parents[2]
-    / "benchmarks/results/native-force-ao-20261117/replay.py"
+    str(Path(__file__).parent / "fixtures" / "native_force_validation.py")
 )
 validate = replay["validate"]
 validate_endpoints = replay["validate_endpoints"]

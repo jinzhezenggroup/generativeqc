@@ -195,9 +195,7 @@ def main() -> None:
             "matched qualification requires repeated, bounded observations"
         )
     args.output.mkdir(parents=True, exist_ok=False)
-    retained_input = (
-        Path(__file__).resolve().parent / "results/rccsd-diis-ring-1900/ethane230.input"
-    )
+    retained_input = Path(__file__).resolve().parent / "inputs/df_orbital.input"
     if checksum(args.input) != checksum(retained_input):
         raise ValueError(
             "this retained-oracle qualification requires the exact 230-AO input"

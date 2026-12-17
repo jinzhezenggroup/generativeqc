@@ -34,6 +34,7 @@ def retained() -> tuple[ModuleType, dict]:
     return module, module.load_capsules()["endpoints"]
 
 
+@pytest.mark.archive_replay
 def test_retained_family_population_and_admission(
     retained: tuple[ModuleType, dict],
 ) -> None:
@@ -58,6 +59,7 @@ def test_retained_family_population_and_admission(
         assert any(diagnostic["frames"][0])
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -113,6 +115,7 @@ def test_retained_family_corruption_is_rejected(
         module.replay(capsule)
 
 
+@pytest.mark.archive_replay
 def test_integrated_image_is_qualified_separately(
     retained: tuple[ModuleType, dict],
 ) -> None:
@@ -136,6 +139,7 @@ def test_integrated_image_is_qualified_separately(
         )
 
 
+@pytest.mark.archive_replay
 def test_integrated_image_corruption_is_rejected(
     retained: tuple[ModuleType, dict],
 ) -> None:
@@ -143,6 +147,7 @@ def test_integrated_image_corruption_is_rejected(
     module.integration_corruption_probes(module.load_capsules()["integration"], capsule)
 
 
+@pytest.mark.archive_replay
 def test_original_transports_recover_without_repository_history(
     retained: tuple[ModuleType, dict], tmp_path: Path
 ) -> None:
@@ -161,6 +166,7 @@ def test_original_transports_recover_without_repository_history(
     assert json.loads(lzma.decompress(originals["endpoints.json.xz"])) == capsule
 
 
+@pytest.mark.archive_replay
 def test_original_export_refuses_an_existing_destination(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,6 +181,7 @@ def test_original_export_refuses_an_existing_destination(
     assert not (tmp_path / "integration.json.xz").exists()
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ["bytes", "sha256", "git_blob_sha1", "text_sha256"])
 def test_original_transport_identity_corruption_is_rejected(
     retained: tuple[ModuleType, dict], tmp_path: Path, field: str
@@ -190,6 +197,7 @@ def test_original_transport_identity_corruption_is_rejected(
         module.recover_originals(tmp_path)
 
 
+@pytest.mark.archive_replay
 def test_integration_binds_the_complete_reconstructed_baseline(
     retained: tuple[ModuleType, dict],
 ) -> None:
@@ -200,6 +208,7 @@ def test_integration_binds_the_complete_reconstructed_baseline(
         module.replay_integration(supplement, altered)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("optimize", [False, True])
 def test_rehashed_fp64_corruption_cannot_change_original_text(
     tmp_path: Path, optimize: bool
@@ -241,6 +250,7 @@ def test_rehashed_fp64_corruption_cannot_change_original_text(
     assert "ValueError: endpoints.json" in process.stderr
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("optimize", [False, True])
 def test_retained_family_gates_survive_optimized_python(optimize: bool) -> None:
     command = [sys.executable, *(["-O"] if optimize else []), str(SCRIPT)]

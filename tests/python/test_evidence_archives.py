@@ -207,6 +207,7 @@ def test_unsafe_paths_are_rejected(tmp_path: Path, name: str) -> None:
     assert not (tmp_path / "restored").exists()
 
 
+@pytest.mark.archive_replay
 def test_migrated_unpack_recipes_name_the_recovered_archive() -> None:
     """Every retained recipe must use the ignored ZIP rather than a retired path."""
     results = Path(__file__).resolve().parents[2] / "benchmarks/results"
@@ -228,6 +229,7 @@ def test_migrated_unpack_recipes_name_the_recovered_archive() -> None:
         assert all("--archive .artifacts/" in line for line in unpack)
 
 
+@pytest.mark.archive_replay
 def test_20261024_trimmed_archives_are_hash_bound() -> None:
     """Archived ZIPs are optional Git history, with local metadata intact."""
     root = Path(__file__).resolve().parents[2]

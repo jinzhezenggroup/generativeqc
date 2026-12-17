@@ -16,6 +16,7 @@ DIRECTORY = (
 )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("optimized", [False, True])
 def test_all_readme_a100_endpoints_replay(optimized: bool) -> None:
     """Offline qualification must not depend on assert statements or a GPU."""
@@ -38,6 +39,7 @@ def test_all_readme_a100_endpoints_replay(optimized: bool) -> None:
     assert report["totals"]["warm"]["paired"] == 64
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("corruption", ["checksum", "allocation", "scientific_gates"])
 def test_reject_relabelled_readme_a100_receipts(corruption: str) -> None:
     """Recomputed identities alone cannot legitimize altered scientific inputs."""
@@ -77,6 +79,7 @@ def test_reject_relabelled_readme_a100_receipts(corruption: str) -> None:
         module["replay"](evidence=evidence)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("order", [["standard", "standard"], ["gpu4pyscf"], []])
 def test_reject_incomplete_case_arm_order(order: list[str]) -> None:
     """Balanced first arms cannot replace one execution of each engine."""

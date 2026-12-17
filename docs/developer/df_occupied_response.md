@@ -137,7 +137,7 @@ their actual dense and packed materialization rather than implying a saving.
 
 The [derivation and lifetime note](../../.agents/notes/implemented/performance/2026-09-15-occupied-df-response.md)
 records RHF/UHF coefficients, metric response and rejected schedules.
-The [qualification evidence](../../benchmarks/results/issue377-379-df/README.md)
+The qualification evidence (archived)
 retains frozen-density policy comparisons, independent strict force gates,
 component/work counters, reservation and priming costs. These are historical
 validation points for the shared work policy, not runtime admission branches.
@@ -148,4 +148,4 @@ their existing endpoint restrictions do not restrict occupied SCF admission.
 
 The [packed derivative note](../../.agents/notes/implemented/performance/2026-09-15-packed-df-derivative-pairs.md)
 documents symmetry, diagonal-shell treatment, the block-size tradeoff and
-[current qualification](../../benchmarks/results/issue382-packed-df/README.md).
+current qualification (archived).

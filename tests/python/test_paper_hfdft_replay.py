@@ -158,6 +158,7 @@ def test_git_archive_source_refuses_patch_rules(tmp_path: Path, field: str) -> N
     assert not (tmp_path / "source").exists()
 
 
+@pytest.mark.archive_replay
 def test_cohort_without_device_publication_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -247,6 +248,7 @@ def test_only_explicit_svg_byte_representations_are_accepted() -> None:
             replay.bound_figure_bytes(unexpected, binding)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("line_endings", ["LF", "CRLF"])
 def test_actual_cohorts_replay_with_published_svg_serialization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line_endings: str
@@ -280,6 +282,7 @@ def test_actual_cohorts_replay_with_published_svg_serialization(
         assert cohort["plot_replay"]["range_endpoints_checked"] == 512
 
 
+@pytest.mark.archive_replay
 def test_fresh_autocrlf_checkout_preserves_real_publications(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -320,6 +323,7 @@ def test_fresh_autocrlf_checkout_preserves_real_publications(
     assert len(result["h100"]["records"]) == 384
 
 
+@pytest.mark.archive_replay
 def test_master_h100_cohort_replays_single_device(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

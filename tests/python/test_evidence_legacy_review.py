@@ -160,6 +160,7 @@ def test_checked_in_large_review_covers_every_large_result() -> None:
     ]
 
 
+@pytest.mark.archive_replay
 def test_retention_488_snapshot_binds_removed_checkout_bytes() -> None:
     manifest = (
         REPOSITORY_ROOT / "benchmarks/results/retention-488/snapshot.manifest.json"
@@ -179,6 +180,7 @@ def test_retention_488_snapshot_binds_removed_checkout_bytes() -> None:
     assert all(not (REPOSITORY_ROOT / record["path"]).exists() for record in records)
 
 
+@pytest.mark.archive_replay
 def test_retention_checkout_20261214_snapshot_binds_removed_checkout_bytes() -> None:
     manifest = (
         REPOSITORY_ROOT

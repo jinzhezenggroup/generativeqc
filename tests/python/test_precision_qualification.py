@@ -102,6 +102,7 @@ def replay(
         return json.load(stream)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("bundle", BUNDLES)
 @pytest.mark.parametrize(
     "field,value,role",
@@ -136,6 +137,7 @@ def test_invalid_observations_fail_closed(
         replay(bundle, monkeypatch, tmp_path, samples)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("field", ("correction_energy", "correction_gradient"))
 def test_d3_correction_values_fail_closed(
     field: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -147,6 +149,7 @@ def test_d3_correction_values_fail_closed(
         replay(BUNDLES[1], monkeypatch, tmp_path, samples)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("bundle", BUNDLES)
 def test_valid_population_and_strict_json(
     bundle: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -159,6 +162,7 @@ def test_valid_population_and_strict_json(
         )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("bundle", BUNDLES)
 @pytest.mark.parametrize(
     "code,error",

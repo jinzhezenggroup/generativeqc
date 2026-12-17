@@ -6,6 +6,8 @@ import copy
 import json
 import typing
 
+import pytest
+
 from tools.check_electronic_production_paths import (
     DEFAULT_LEDGER,
     EVIDENCE_LEVELS,
@@ -107,6 +109,7 @@ def _write_fixture_files(root: Path) -> None:
         (root / path).write_text("// fixture\n", encoding="utf-8")
 
 
+@pytest.mark.archive_replay
 def test_repository_production_path_ledger_is_valid() -> None:
     payload, errors = load_and_validate(DEFAULT_LEDGER)
     assert payload["coverage"] == "pilot"

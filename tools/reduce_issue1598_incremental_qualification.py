@@ -608,8 +608,7 @@ def _ks_rows(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         ):
             raise ValueError("KS control route does not match requested mode")
         reference_path = Path(__file__).resolve().parents[1] / (
-            "benchmarks/results/pbe0-composed-baseline-20261005/"
-            f"reference-{atoms}.json.gz"
+            f"benchmarks/inputs/ks-reference-{atoms}.json.gz"
         )
         reference_raw = reference_path.read_bytes()
         reference = json.loads(gzip.decompress(reference_raw))

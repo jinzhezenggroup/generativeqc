@@ -66,7 +66,7 @@ closed before code emission.
   independent PySCF) and the opt-in bounded CUDA scalar component emitter
   (S/T/V, DF, and four-center g components). Detailed qualification snapshots
   are archived in
-  [`benchmarks/results/high-angular-170-four-center/`](../../benchmarks/results/high-angular-170-four-center/README.md),
+  `benchmarks/results/high-angular-170-four-center/` (archived),
   and the catalog-retention rationale is recorded in the
   [architecture note](../../.agents/notes/implemented/architecture/2026-09-22-generic-high-l-four-center.md).
   These gates verify numerical correctness and bounded resource usage for the

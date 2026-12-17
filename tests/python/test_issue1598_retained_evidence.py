@@ -377,6 +377,7 @@ def test_history_recovery_rejects_tampered_objects(
         restore(tmp_path)
 
 
+@pytest.mark.archive_replay
 def test_current_history_entrypoint(historical_capsule: Path) -> None:
     result = subprocess.run(
         [sys.executable, str(CAPSULE / "verify.py")],

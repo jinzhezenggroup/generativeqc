@@ -74,9 +74,7 @@ def run_sweep(args: argparse.Namespace) -> dict:
         getattr(args, "replay_candidates", False) or set(limits) != {8, 32}
     ):
         raise ValueError("default comparison requires only batches eight/thirty-two")
-    retained_input = (
-        Path(__file__).resolve().parent / "results/rccsd-diis-ring-1900/ethane230.input"
-    )
+    retained_input = Path(__file__).resolve().parent / "inputs/df_orbital.input"
     if checksum(args.input) != checksum(retained_input):
         raise ValueError("requires the exact independently qualified 230-AO input")
     args.output.mkdir(parents=True, exist_ok=False)

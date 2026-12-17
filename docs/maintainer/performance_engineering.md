@@ -20,8 +20,9 @@ and device identities. Existing provisional selections are retained, not
 retroactively certified.
 
 Run `PYTHONPATH=python:. python tools/check_cuda_aot_policy.py` in the source
-checkout. CI runs the same evidence and default-policy checks without writing a
-report. To inspect the report, use `--write-audit` to write
+checkout. CI checks capability coverage and pinned default decisions without
+replaying archived diagnostics. In a restricted checkout, add `--replay-archive`
+to require the compile, endpoint and comparison bundles with their original digests. To inspect the report, use `--write-audit` to write
 `build/reports/cuda_aot_capability_audit.json`, or `--write-audit PATH` to choose
 another destination. Generating it neither acquires new measurements nor
 qualifies a default. The optional
@@ -807,7 +808,7 @@ uses occupied support rather than zero-filled dense dimensions. These are
 measured retention decisions, not automatic fusion claims or permanent source
 fingerprint requirements. The [six-site decision](../../.agents/notes/implemented/performance/2026-11-06-mp2-six-site-dispositions.md)
 records rejected recomputation/view alternatives and conditions for revisiting
-them; [raw qualification](../../benchmarks/results/mp2-six-site-20261106/README.md)
+them; raw qualification (archived)
 retains independent physical derivative/full-endpoint gates, work counts and
 simultaneous storage.
 

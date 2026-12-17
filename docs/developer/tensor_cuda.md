@@ -213,7 +213,7 @@ and lowering diagnostics are retained in tuning evidence.
 The retained H200 FP64
 comparison passed numerical and execution gates but did not show a significant
 complete-endpoint improvement, so lower CUB register use did not trigger a
-promotion. See the [reviewed evidence](../../benchmarks/results/issue971-cub-block-reduce-h200/publication.json)
+promotion. See the reviewed evidence (archived)
 and [qualification decision](../../.agents/notes/implemented/performance/2026-09-22-cub-block-reduce-qualification.md).
 
 `plan.batch_schedule` exposes a backend-neutral `BatchScheduleIR` with batch
@@ -228,7 +228,7 @@ degree-bucketed warp/CTA queues or runtime-varying topology.
 Generated JVP/VJP programs are ordinary TensorIR programs and use
 the same planning, compilation and execution path. The fixed CC-like RTX 5090
 numerical/resource evidence is recorded in
-[`benchmarks/results/tensor-ad-151`](../../benchmarks/results/tensor-ad-151/README.md).
+`benchmarks/results/tensor-ad-151` (archived).
 
 ### Opt-in producer/consumer layouts
 
@@ -561,7 +561,7 @@ dimensions, empty domains, error recovery, architecture mismatches, independent
 contexts, shape buckets and detached outputs. Real-device tests skip in CPU CI
 unless explicitly enabled by the caller's GPU allocation.
 
-The [archived CG09 records](../../benchmarks/results/tensor-cuda-146/README.md)
+The archived CG09 records
 retain the provider-allocation audit and measured selection/fallback results for
 six shape buckets. The complete candidate tuning ledgers and raw samples are
 hash-pinned in existing Git history and can be restored through the checked-in

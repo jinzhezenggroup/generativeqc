@@ -426,6 +426,7 @@ def test_native_force_route_cannot_reuse_a_previous_force_receipt(
         )
 
 
+@pytest.mark.archive_replay
 def test_retained_publication_and_complete_pairs() -> None:
     """Authenticate selected bytes and independently audit all four comparisons."""
     manifest = load_json(BUNDLE / "publication.json")
@@ -444,6 +445,7 @@ def test_retained_publication_and_complete_pairs() -> None:
         verify_pairs(record, reference)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation", ["forces", "iterations", "force-tile", "force-work", "scf-work"]
 )
@@ -504,6 +506,7 @@ def synthetic_point_family_evidence(candidate_seconds: float) -> tuple[dict, dic
     return record, reference
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("candidate_seconds", [9.9, 10.0, 11.0])
 @pytest.mark.parametrize("legacy", [False, True])
 def test_point_family_negative_results_are_valid_but_cannot_promote(
@@ -522,6 +525,7 @@ def test_point_family_negative_results_are_valid_but_cannot_promote(
         verify_point_family_pairs(record, reference, require_improvement=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("mutation", ["forces", "scf-work", "timing"])
 def test_negative_point_family_results_still_reject_invalid_evidence(
     mutation: str,
@@ -541,6 +545,7 @@ def test_negative_point_family_results_still_reject_invalid_evidence(
         verify_point_family_pairs(record, reference)
 
 
+@pytest.mark.archive_replay
 def test_point_family_improvement_requires_valid_complete_evidence() -> None:
     record, reference = explicit_equal_spin_evidence("0", 9.0)
     verify_point_family_pairs(record, reference, require_improvement=True)
@@ -549,6 +554,7 @@ def test_point_family_improvement_requires_valid_complete_evidence() -> None:
         verify_point_family_pairs(record, reference, require_improvement=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("candidate_seconds", [9.0, 11.0])
 def test_point_family_work_ignores_independent_discovery_timing(
     candidate_seconds: float,
@@ -562,6 +568,7 @@ def test_point_family_work_ignores_independent_discovery_timing(
     )
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "counter", ["discovery_ao_jet_values", "point_ao_visits", "future_work_counter"]
 )
@@ -674,6 +681,7 @@ def test_constructor_prepare_first_and_move_costs_are_measured_separately(
             assert life["continuous"] is True
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -722,6 +730,7 @@ def test_lifecycle_edits_cannot_create_current_promotion(mutation: str) -> None:
         verify_point_family_pairs(record, reference, require_improvement=True)
 
 
+@pytest.mark.archive_replay
 def test_legacy_v2_remains_auditable_without_new_lifecycle_credit() -> None:
     record, reference = explicit_equal_spin_evidence("0")
     record["schema"] = "generativeqc.pbe0-xc-point-family-pairs.v2"
@@ -731,6 +740,7 @@ def test_legacy_v2_remains_auditable_without_new_lifecycle_credit() -> None:
         verify_point_family_pairs(record, reference, require_improvement=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "mutation", ["arm-policy", "row-policy", "effect", "missing", "spin-layout"]
 )
@@ -751,6 +761,7 @@ def test_point_family_equal_spin_policy_must_match_all_phases(mutation: str) -> 
         verify_point_family_pairs(record, reference, require_improvement=True)
 
 
+@pytest.mark.archive_replay
 def test_shared_equal_spin_consumer_cannot_establish_family_promotion() -> None:
     record, reference = explicit_equal_spin_evidence("1")
     verify_point_family_pairs(record, reference)
@@ -758,6 +769,7 @@ def test_shared_equal_spin_consumer_cannot_establish_family_promotion() -> None:
         verify_point_family_pairs(record, reference, require_improvement=True)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("remove_policy_fields", [False, True])
 def test_schema_downgrade_cannot_gain_current_promotion(
     remove_policy_fields: bool,
@@ -779,6 +791,7 @@ def test_schema_downgrade_cannot_gain_current_promotion(
         verify_point_family_pairs(record, reference, require_improvement=True)
 
 
+@pytest.mark.archive_replay
 def test_legacy_positive_evidence_remains_auditable_without_promotion_credit() -> None:
     record, reference = synthetic_point_family_evidence(9.0)
     verify_point_family_pairs(record, reference)

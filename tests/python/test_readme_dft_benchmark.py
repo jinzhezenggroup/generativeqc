@@ -160,6 +160,7 @@ def test_df_workspace_hint_rejects_invalid_capacity(budget: Any) -> None:
         )
 
 
+@pytest.mark.archive_replay
 def test_native_df96_extension_preserves_historical_references(
     monkeypatch: Any,
 ) -> None:
@@ -835,6 +836,7 @@ def test_readme_chart_identifies_only_missing_warm_phase() -> None:
     ]
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("priming_fails", [False, True])
 def test_cache_priming_precedes_fresh_measurements(
     tmp_path: Path, priming_fails: bool
@@ -884,6 +886,7 @@ def test_cache_priming_precedes_fresh_measurements(
     ]
 
 
+@pytest.mark.archive_replay
 def test_svg_compaction_preserves_geometry_and_text_whitespace() -> None:
     """Presentation reuse must not alter path coordinates or text spacing."""
     import runpy
@@ -911,6 +914,7 @@ def test_svg_compaction_preserves_geometry_and_text_whitespace() -> None:
     assert text is not None and "".join(text.itertext()) == "cold 3 atoms"
 
 
+@pytest.mark.archive_replay
 def test_small_cold_audit_rejects_a_reused_measurement_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

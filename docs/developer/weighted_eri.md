@@ -63,7 +63,7 @@ The allocated-GPU regression suite is
 PySCF/libcint energies and analytic forces. See the
 [bounded coverage rationale](../../.agents/notes/implemented/compatibility/2026-09-22-bounded-high-l-fock.md).
 
-The existing [component ledger](../../benchmarks/results/rtx5090-0b6a573-issue-41-current-head-component-ledger.json)
+The existing component ledger (archived)
 measured psss as the largest exact force class, 137.054 ms per replay, on its
 384-AO workload. That measurement motivated the bounded high-`l` schedule; its
 timings are historical and are not claimed as current candidate results.
@@ -255,7 +255,7 @@ primitive quartet. The archived timing ratios therefore remain historical eviden
 not qualification of this revised candidate; promotion still requires a fresh
 matched endpoint/resource run.
 
-The final [RTX 5090 evidence](../../benchmarks/results/weighted-eri-144/README.md)
+The final RTX 5090 evidence (archived)
 includes native libcint agreement, memory-sanitizer results, resource records,
 and 72 complete RHF/UHF endpoint runs. The new candidate remains opt-in because
 its endpoint time ratios cross one.

@@ -19,6 +19,7 @@ PROFILES = sorted(
 ]
 
 
+@pytest.mark.archive_replay
 def test_profile_inventory_is_complete() -> None:
     assert len(PROFILES) == 8
     snapshot = _manifest(MANIFEST)
@@ -29,6 +30,7 @@ def test_profile_inventory_is_complete() -> None:
     assert snapshot["compacted_files"] == len(compacted)
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("path", PROFILES, ids=lambda path: str(path.relative_to(ROOT)))
 def test_retained_aggregates_and_recovery_identity(path: typing.Any) -> None:
     # This validates the checkout without fetching any historical Git objects.
@@ -56,6 +58,7 @@ def test_retained_aggregates_and_recovery_identity(path: typing.Any) -> None:
     assert hashlib.sha256(canonical).hexdigest() == entry["retained_fields_sha256"]
 
 
+@pytest.mark.archive_replay
 def test_snapshot_moved_totals_and_compacted_savings() -> None:
     snapshot = _manifest(MANIFEST)
     records = _records(MANIFEST)

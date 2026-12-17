@@ -319,6 +319,7 @@ def test_launcher_preserves_existing_scheduler_receipt(
     assert not (root / "missing").exists()
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize("exit_code", [0, 42])
 def test_launcher_records_exact_benchmark_exit(tmp_path: Path, exit_code: int) -> None:
     root = _campaign_root(tmp_path)
@@ -334,6 +335,7 @@ def test_launcher_records_exact_benchmark_exit(tmp_path: Path, exit_code: int) -
     assert (directory / "reference.json").is_file()
 
 
+@pytest.mark.archive_replay
 def test_concurrent_launchers_have_one_population_owner(tmp_path: Path) -> None:
     root = _campaign_root(tmp_path)
     processes = [_launcher(root), _launcher(root)]
@@ -343,6 +345,7 @@ def test_concurrent_launchers_have_one_population_owner(tmp_path: Path) -> None:
     assert (root / "calls").read_text().splitlines() == ["called"]
 
 
+@pytest.mark.archive_replay
 @pytest.mark.parametrize(
     "fault",
     [
