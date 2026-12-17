@@ -81,6 +81,31 @@ import {
 import {computeHillFormula, createHistoryStore} from "./history-store.mjs";
 import {decideSwUpdateAction, readReloadGuard, writeReloadGuard} from "./pwa-update.mjs";
 import {WASM_CACHE_NAME, pruneStaleWasmCache} from "./wasm-package.mjs";
+import {
+  KJ_PER_EH,
+  KCAL_PER_KJ,
+  computeTemperatureSweep,
+  computeThermochemistry,
+  formatThermoSweepCsv,
+  parseTemperatureList,
+  scaleVibrationalModes,
+} from "./thermo.mjs";
+import {
+  KCAL_PER_EH,
+  analyzeEspSurface,
+  computeDosCurves,
+  computeMoComposition,
+  renderDosSvg,
+} from "./wavefunction-analysis.mjs";
+import {
+  formatGjfInput,
+  formatMolden,
+  formatOrcaInput,
+  parseFchk,
+  parseGjfInput,
+  parseMolden,
+  parseOrcaInput,
+} from "./interop-formats.mjs";
 import {translations, t} from "./i18n.mjs";
 import {
   createWorkbenchTools,
@@ -247,6 +272,25 @@ const irDisplayControls = byId("ir-display-controls");
 const irFwhmSlider = byId("ir-fwhm");
 const irFwhmLabel = byId("ir-fwhm-label");
 const irTransmittanceToggle = byId("ir-transmittance");
+const exportGjfButton = byId("export-gjf");
+const exportInpButton = byId("export-inp");
+const exportMoldenButton = byId("export-molden");
+const toggleEspExtremaButton = byId("toggle-esp-extrema");
+const espAnalysisBox = byId("esp-analysis");
+const moCompositionBox = byId("mo-composition");
+const dosBox = byId("dos-box");
+const dosChart = byId("dos-chart");
+const dosShapeSelect = byId("dos-shape");
+const dosFwhmSlider = byId("dos-fwhm");
+const dosFwhmLabel = byId("dos-fwhm-label");
+const thermoControlsBox = byId("thermo-controls");
+const thermoModeSelect = byId("thermo-mode");
+const thermoCutoffInput = byId("thermo-cutoff");
+const thermoScaleInput = byId("thermo-scale");
+const thermoStdStateSelect = byId("thermo-std-state");
+const thermoTempsInput = byId("thermo-temps");
+const thermoExportCsvButton = byId("thermo-export-csv");
+const thermoSweepTable = byId("thermo-sweep-table");
 const view = moleculeView(byId("molecule"), editAt, () => Number(element.value));
 const presets = {
   water: "3\nWater · Å\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0\n",
@@ -270,8 +314,17 @@ let activeResultTab = "overview";
 let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
 let resultJobId, pendingOrbital, pendingDensity, pendingEsp, cachedDensityVolume, espVertexData;
 let pendingPlane, pendingNci, cachedPlaneResult, cachedNciResult, realspacePopulatedJobId;
-let showDipoleArrow = false, colorByCharge = false, showModeArrows = false;
-let irFwhm = 40, irTransmittance = false;
+let pendingOrbitalBasis, cachedOrbitalBasis = null, selectedMoForComp = null, espAnalysis = null, espStatusSpec = null;
+let showDipoleArrow = false, colorByCharge = false, showModeArrows = false, showEspExtrema = true;
+let irFwhm = 40, irTransmittance = false, dosShape = "gaussian", dosFwhm = 0.5;
+let lastThermoSweepRows = [];
+const thermoConfig = {
+  mode: "rrho",
+  cutoffCm1: 100,
+  scaleFactor: 1.0,
+  standardState: "gas1atm",
+  tempsText: "298.15, 323.15, 373.15, 473.15",
+};
 let cachedWasm, wasmThreads = 1, disableThreads = false, wasmStartupTelemetry = null;
 let wasmReady = false, wasmCatalogData = null;
 let backendMode = "wasm", remoteReady = false, remoteDevice = "cpu", remoteAbort = null, remoteStatusSpec = null;
@@ -965,6 +1018,30 @@ function syncRenderModeButton() {
   renderModeButton.setAttribute("aria-pressed", String(activeMode === "webgl2"));
 }
 
+function buildEspOverlayMarkers() {
+  if (!showEspExtrema || cube?.surfaceKind !== "esp" || !espAnalysis) return null;
+  const markers = [];
+  const topMin = espAnalysis.minima.slice(0, 6);
+  const topMax = espAnalysis.maxima.slice(0, 6);
+  topMin.forEach((m, idx) => {
+    markers.push({
+      position: m.position,
+      kind: "min",
+      global: idx === 0,
+      label: idx < 2 ? `${m.valueKcal.toFixed(1)}` : "",
+    });
+  });
+  topMax.forEach((m, idx) => {
+    markers.push({
+      position: m.position,
+      kind: "max",
+      global: idx === 0,
+      label: idx < 2 ? `+${m.valueKcal.toFixed(1)}` : "",
+    });
+  });
+  return markers.length ? markers : null;
+}
+
 function currentOverlays() {
   const props = result?.properties;
   const scheme = chargeSchemeSelect?.value === "lowdin" ? "lowdin" : "mulliken";
@@ -980,6 +1057,7 @@ function currentOverlays() {
     charges,
     colorByCharge: Boolean(charges),
     modeDisplacements,
+    espMarkers: buildEspOverlayMarkers(),
   };
 }
 
@@ -1116,39 +1194,158 @@ function playVibration() {
   vibrationRequest = requestAnimationFrame(animate);
 }
 
+function readThermoOptions(defaultTempK) {
+  const mode = ["rrho", "grimme", "truhlar"].includes(thermoConfig.mode) ? thermoConfig.mode : "rrho";
+  const cutoffCm1 = Number.isFinite(thermoConfig.cutoffCm1) && thermoConfig.cutoffCm1 > 0
+    ? Math.min(1000, Math.max(1, thermoConfig.cutoffCm1)) : 100;
+  const scaleFactor = Number.isFinite(thermoConfig.scaleFactor) && thermoConfig.scaleFactor > 0
+    ? Math.min(1.5, Math.max(0.5, thermoConfig.scaleFactor)) : 1.0;
+  const standardState = thermoConfig.standardState === "sol1M" ? "sol1M" : "gas1atm";
+  const temperatureK = Number.isFinite(defaultTempK) && defaultTempK > 0 ? defaultTempK : 298.15;
+  return {mode, cutoffCm1, scaleFactor, standardState, temperatureK};
+}
+
+function thermoInputFromResult() {
+  const vibrations = result?.vibrations;
+  if (!vibrations?.modes?.length || !result?.numbers?.length || !result?.coordinates?.length) return null;
+  return {
+    frequenciesCm1: vibrations.modes.map(m => m.frequencyCm1),
+    numbers: result.numbers,
+    coordinates: result.coordinates,
+    multiplicity: result.multiplicity ?? 1,
+    energyEh: result.energy,
+    symmetryNumber: vibrations.thermo?.symmetryNumber ?? 1,
+  };
+}
+
+function refreshVibrationModePickerLabels() {
+  const modes = result?.vibrations?.modes;
+  if (!modes?.length || modePicker.options.length !== modes.length) return;
+  const scale = readThermoOptions().scaleFactor;
+  const scaled = scaleVibrationalModes(modes, scale);
+  scaled.forEach(({frequencyCm1, irIntensityKmMol}, index) => {
+    const irPart = Number.isFinite(irIntensityKmMol) ? ` (${irIntensityKmMol.toFixed(1)} km/mol)` : "";
+    modePicker.options[index].textContent =
+      `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹${irPart}`;
+  });
+}
+
+function renderThermoSweepTable(input, opts) {
+  if (!thermoSweepTable) return;
+  lastThermoSweepRows = [];
+  if (!input) {
+    thermoSweepTable.hidden = true;
+    thermoSweepTable.replaceChildren();
+    return;
+  }
+  const temps = parseTemperatureList(thermoConfig.tempsText);
+  if (!temps.includes(opts.temperatureK)) temps.unshift(opts.temperatureK);
+  const uniqueTemps = [...new Set(temps)].sort((a, b) => a - b);
+  const rows = computeTemperatureSweep(input, uniqueTemps, opts);
+  lastThermoSweepRows = rows;
+  if (!rows.length) {
+    thermoSweepTable.hidden = true;
+    thermoSweepTable.replaceChildren();
+    return;
+  }
+  const table = document.createElement("table");
+  table.createCaption().textContent = tr("thermoSweepCaption");
+  const head = table.createTHead().insertRow();
+  for (const label of [
+    tr("thermoColT"),
+    tr("thermoColZpe"),
+    tr("thermoColHcorr"),
+    tr("thermoColGcorr"),
+    tr("thermoColS"),
+    tr("thermoColCv"),
+    tr("thermoColH"),
+    tr("thermoColG"),
+  ]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = label;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const r of rows) {
+    const trEl = body.insertRow();
+    const cells = [
+      r.temperatureK.toFixed(2),
+      r.zpeKJMol.toFixed(3),
+      r.enthalpyCorrectionKJMol.toFixed(3),
+      r.gibbsCorrectionKJMol.toFixed(3),
+      r.totalEntropyJMolK.toFixed(3),
+      r.totalCvJMolK.toFixed(3),
+      Number.isFinite(r.enthalpyEh) ? r.enthalpyEh.toFixed(6) : "—",
+      Number.isFinite(r.gibbsEh) ? r.gibbsEh.toFixed(6) : "—",
+    ];
+    for (const c of cells) trEl.insertCell().textContent = c;
+  }
+  thermoSweepTable.replaceChildren(table);
+  thermoSweepTable.hidden = false;
+}
+
 /** Update translated vibration summary, thermochemistry, and button text without resetting playback or selection. */
 function renderVibrationLabels() {
   const vibrations = result?.vibrations, error = result?.vibrationError;
   const hint = byId("vibration-status"), thermoOutput = byId("vibration-thermo");
   vibrationPlayer.textContent = tr(vibrationFrame ? "stopVibration" : "playVibration");
   hint.dataset.error = Boolean(error);
-  if (!vibrations) { hint.textContent = error ? tr("vibFailed", {error}) : ""; return; }
+  if (!vibrations) {
+    hint.textContent = error ? tr("vibFailed", {error}) : "";
+    if (thermoControlsBox) thermoControlsBox.hidden = true;
+    if (thermoSweepTable) { thermoSweepTable.hidden = true; thermoSweepTable.replaceChildren(); }
+    return;
+  }
   const {modes, thermo, temperatureK, asymmetry, stationary, maxForceEhBohr, forceToleranceEhBohr} = vibrations;
   hint.textContent = tr("vibSummary", {modes: modes.length, temp: temperatureK, asym: asymmetry.toExponential(1)}) +
     (!stationary ? tr("vibNonStationary", {maxForce: maxForceEhBohr.toExponential(2), tol: forceToleranceEhBohr.toExponential(2)}) :
       thermo ? "" : tr("vibNoThermo")) +
     (modes.length ? tr("vibDisplayNote") : "");
-  if (thermo) {
-    const thermoLines = [
-      tr("thermoVibHeader"),
-      `${tr("thermoZpe")} ${thermo.zpeKJMol.toFixed(5)} kJ/mol`,
-      `${tr("thermoUvib")}${thermo.internalKJMol.toFixed(5)} kJ/mol`,
-      `${tr("thermoAvib")}${thermo.helmholtzKJMol.toFixed(5)} kJ/mol`,
-      `${tr("thermoSvib")}${thermo.entropyJMolK.toFixed(5)} J/(mol·K)`,
-      `${tr("thermoCvvib")}${thermo.cvJMolK.toFixed(5)} J/(mol·K)`,
-    ];
-    if (Number.isFinite(thermo.enthalpyCorrectionKJMol) && Number.isFinite(thermo.gibbsCorrectionKJMol)) {
-      const kjPerEh = 2625.4996394798254;
-      thermoLines.push(
+  const input = thermoInputFromResult();
+  const canComputeThermo = Boolean(input && (thermo || stationary));
+  if (thermoControlsBox) thermoControlsBox.hidden = !canComputeThermo;
+  if (thermoCutoffInput) thermoCutoffInput.disabled = thermoConfig.mode === "rrho";
+  if (canComputeThermo) {
+    const opts = readThermoOptions(temperatureK);
+    const computed = computeThermochemistry(input, opts);
+    if (computed) {
+      const modelLabel = opts.mode === "grimme" ? tr("thermoModeGrimme")
+        : opts.mode === "truhlar" ? tr("thermoModeTruhlar") : tr("thermoModeRrho");
+      const stateLabel = opts.standardState === "sol1M" ? tr("thermoStdSol") : tr("thermoStdGas");
+      const thermoLines = [
+        tr("thermoVibHeader"),
+        `${tr("thermoZpe")} ${computed.zpeKJMol.toFixed(5)} kJ/mol`,
+        `${tr("thermoUvib")}${computed.internalKJMol.toFixed(5)} kJ/mol`,
+        `${tr("thermoAvib")}${computed.helmholtzKJMol.toFixed(5)} kJ/mol`,
+        `${tr("thermoSvib")}${computed.entropyJMolK.toFixed(5)} J/(mol·K)`,
+        `${tr("thermoCvvib")}${computed.cvJMolK.toFixed(5)} J/(mol·K)`,
         "",
-        tr("thermoRrhoHeader", {temp: temperatureK, sigma: thermo.symmetryNumber}),
-        `${tr("thermoStotal")}${thermo.totalEntropyJMolK.toFixed(5)} J/(mol·K)`,
-        `${tr("thermoHcorr")}${thermo.enthalpyCorrectionKJMol.toFixed(5)} kJ/mol   H = ${(result.energy + thermo.enthalpyCorrectionKJMol / kjPerEh).toFixed(8)} Eₕ`,
-        `${tr("thermoGcorr")}${thermo.gibbsCorrectionKJMol.toFixed(5)} kJ/mol   G = ${(result.energy + thermo.gibbsCorrectionKJMol / kjPerEh).toFixed(8)} Eₕ`,
-      );
+        tr("thermoCustomHeader", {
+          model: modelLabel,
+          temp: opts.temperatureK.toFixed(2),
+          state: stateLabel,
+          scale: opts.scaleFactor.toFixed(3),
+          cutoff: opts.cutoffCm1.toFixed(0),
+          sigma: computed.symmetryNumber,
+        }),
+        `${tr("thermoStotal")}${computed.totalEntropyJMolK.toFixed(5)} J/(mol·K)`,
+        `${tr("thermoHcorr")}${computed.enthalpyCorrectionKJMol.toFixed(5)} kJ/mol   H = ${(result.energy + computed.enthalpyCorrectionKJMol / KJ_PER_EH).toFixed(8)} Eₕ`,
+        `${tr("thermoGcorr")}${computed.gibbsCorrectionKJMol.toFixed(5)} kJ/mol   G = ${(result.energy + computed.gibbsCorrectionKJMol / KJ_PER_EH).toFixed(8)} Eₕ`,
+      ];
+      if (computed.concGibbsShiftKJMol > 0) {
+        thermoLines.push(tr("thermoStdStateDelta", {
+          delta: (computed.concGibbsShiftKJMol * KCAL_PER_KJ).toFixed(3),
+        }));
+      }
+      thermoOutput.textContent = thermoLines.join("\n");
+      thermoOutput.hidden = false;
+      renderThermoSweepTable(input, opts);
+      return;
     }
-    thermoOutput.textContent = thermoLines.join("\n");
   }
+  thermoOutput.hidden = !thermo;
+  renderThermoSweepTable(null, {});
 }
 
 /** Render clickable vibrational / broadened IR spectrum inside vibration panel. */
@@ -1160,10 +1357,11 @@ function renderVibrationSpectrum() {
     container.innerHTML = "";
     return;
   }
+  const scaledModes = scaleVibrationalModes(modes, readThermoOptions().scaleFactor);
   const activeIndex = Number(modePicker.value) || 0;
-  const hasIr = modes.some(m => Number.isFinite(m.irIntensityKmMol));
+  const hasIr = scaledModes.some(m => Number.isFinite(m.irIntensityKmMol));
   if (irDisplayControls) irDisplayControls.hidden = !hasIr;
-  container.innerHTML = renderSpectrumSvg(modes, activeIndex, {
+  container.innerHTML = renderSpectrumSvg(scaledModes, activeIndex, {
     spectrumAria: tr("spectrumAria"),
     fwhm: irFwhm,
     transmittance: irTransmittance,
@@ -1193,7 +1391,8 @@ function showVibrations() {
   byId("vibration-thermo").hidden = !vibrations?.thermo;
   modePicker.replaceChildren();
   if (vibrations) {
-    vibrations.modes.forEach(({frequencyCm1, irIntensityKmMol}, index) => {
+    const scaled = scaleVibrationalModes(vibrations.modes, readThermoOptions().scaleFactor);
+    scaled.forEach(({frequencyCm1, irIntensityKmMol}, index) => {
       const irPart = Number.isFinite(irIntensityKmMol) ? ` (${irIntensityKmMol.toFixed(1)} km/mol)` : "";
       modePicker.add(new Option(
         `${index + 1} · ${Math.abs(frequencyCm1).toFixed(2)}${frequencyCm1 < 0 ? "i" : ""} cm⁻¹${irPart}`,
@@ -1222,13 +1421,147 @@ function refreshOrbitalLabels() {
   });
 }
 
+function defaultMoSelection() {
+  const spectrum = result?.orbitals;
+  if (!spectrum?.channels?.length) return null;
+  const ch = spectrum.channels[0];
+  const homo = Math.max(0, Math.min((ch.occupied || 1) - 1, (ch.energies?.length || 1) - 1));
+  const spinLabel = spectrum.channels.length === 1 ? "" : "α · ";
+  const suffix = ch.occupied > 0 && homo === ch.occupied - 1 ? " · HOMO" : "";
+  return {spin: 0, index: homo, label: `${spinLabel}MO ${homo + 1}${suffix}`};
+}
+
+function activeOrbitalBasis() {
+  return cachedOrbitalBasis && resultJobId !== undefined && cachedOrbitalBasis.jobId === resultJobId
+    ? cachedOrbitalBasis.basis
+    : null;
+}
+
+function renderMoComposition() {
+  if (!moCompositionBox) return;
+  const basis = activeOrbitalBasis();
+  if (!basis || !result?.numbers?.length) {
+    moCompositionBox.hidden = true;
+    moCompositionBox.replaceChildren();
+    return;
+  }
+  const sel = selectedMoForComp ?? defaultMoSelection();
+  if (!sel) {
+    moCompositionBox.hidden = true;
+    moCompositionBox.replaceChildren();
+    return;
+  }
+  const comp = computeMoComposition(basis, result.numbers, {spin: sel.spin, moIndex: sel.index});
+  if (!comp) {
+    moCompositionBox.hidden = true;
+    moCompositionBox.replaceChildren();
+    return;
+  }
+  const head = document.createElement("div");
+  head.className = "mo-comp-head";
+  const title = document.createElement("span");
+  title.className = "mo-comp-title";
+  title.textContent = tr("moCompTitle", {label: sel.label});
+  const note = document.createElement("span");
+  note.className = "mo-comp-note";
+  note.textContent = tr("moCompMethodNote");
+  head.append(title, note);
+
+  const shells = document.createElement("div");
+  shells.className = "mo-shell-chips";
+  const shellCaption = document.createElement("span");
+  shellCaption.className = "mo-comp-note";
+  shellCaption.textContent = `${tr("moCompShellLabel")}:`;
+  shells.append(shellCaption);
+  for (const shellName of ["s", "p", "d", "f"]) {
+    const pct = comp.byShell?.[shellName] ?? 0;
+    if (pct < 0.05) continue;
+    const chip = document.createElement("span");
+    chip.className = "mo-shell-chip";
+    chip.textContent = `${shellName} ${pct.toFixed(1)}%`;
+    shells.append(chip);
+  }
+
+  const bars = document.createElement("div");
+  bars.className = "mo-atom-bars";
+  for (const atom of comp.byAtom.slice(0, 8)) {
+    if (atom.percent < 0.1) continue;
+    const row = document.createElement("div");
+    row.className = "mo-atom-row";
+    const lbl = document.createElement("span");
+    lbl.textContent = `${atom.symbol}${atom.atomIndex + 1}`;
+    const track = document.createElement("div");
+    track.className = "mo-atom-track";
+    const fill = document.createElement("div");
+    fill.className = "mo-atom-fill";
+    fill.style.width = `${Math.min(100, Math.max(0, atom.percent)).toFixed(1)}%`;
+    track.append(fill);
+    const pct = document.createElement("span");
+    pct.style.textAlign = "right";
+    pct.textContent = `${atom.percent.toFixed(1)}%`;
+    row.append(lbl, track, pct);
+    bars.append(row);
+  }
+  moCompositionBox.replaceChildren(head, shells, bars);
+  moCompositionBox.hidden = false;
+}
+
+function renderDosSpectrum() {
+  if (!dosBox || !dosChart) return;
+  const spectrum = result?.orbitals;
+  if (!spectrum?.channels?.length) {
+    dosBox.hidden = true;
+    dosChart.innerHTML = "";
+    return;
+  }
+  const basis = activeOrbitalBasis();
+  const dos = computeDosCurves(basis ?? spectrum, result?.numbers, {
+    fwhmEv: dosFwhm,
+    lineShape: dosShape,
+  });
+  if (!dos) {
+    dosBox.hidden = true;
+    dosChart.innerHTML = "";
+    return;
+  }
+  dosChart.innerHTML = renderDosSvg(dos, {
+    dosAria: tr("dosAria"),
+    xAxisLabel: tr("dosAxisEnergy"),
+    tdosLabel: tr("dosTotalLabel"),
+    gapPrefix: tr("dosGapLabel"),
+  });
+  dosBox.hidden = false;
+}
+
+function syncMoldenExportButton() {
+  if (!exportMoldenButton) return;
+  const hasBasis = Boolean(activeOrbitalBasis() && result?.numbers?.length);
+  exportMoldenButton.hidden = !hasBasis;
+}
+
+function requestOrbitalBasisForCurrentJob() {
+  if (!ready || active || !result?.orbitals?.canSample || result?.remoteBackend || resultJobId === undefined) return;
+  if (activeOrbitalBasis()) {
+    syncMoldenExportButton();
+    renderMoComposition();
+    renderDosSpectrum();
+    return;
+  }
+  pendingOrbitalBasis = {id: ++nextId, jobId: resultJobId};
+  worker.postMessage({type: "orbital-basis", id: pendingOrbitalBasis.id, jobId: resultJobId});
+}
+
 function showOrbitals() {
   pendingOrbital = undefined;
+  selectedMoForComp = null;
   if (cube?.orbital) selectCube(null);
   const spectrum = result?.orbitals, tables = byId("orbital-tables");
   tables.replaceChildren(); tables.removeAttribute("aria-busy");
   byId("orbital-results").hidden = !result;
   setOrbitalStatus({key: !spectrum ? "orbitalNone" : spectrum.canSample ? "orbitalClickHint" : "orbitalNoSample"});
+  syncMoldenExportButton();
+  renderMoComposition();
+  renderDosSpectrum();
   if (!spectrum) return;
   const evPerHartree = 27.211386245988;
   spectrum.channels.forEach((channel, spin) => {
@@ -1262,6 +1595,8 @@ function showOrbitals() {
 }
 
 function previewOrbital(button, spin, index, label) {
+  selectedMoForComp = {spin, index, label};
+  renderMoComposition();
   if (pendingOrbital || !ready || active || !result?.orbitals?.canSample) return;
   if (cube?.surfaceKind) slider.value = "16";
   pendingOrbital = {id: ++nextId, button, label, spin, index};
@@ -1365,7 +1700,7 @@ function renderMetrics() {
       wasm: result.wasmSeconds.toFixed(2),
     });
   meta.hidden = false;
-  const data = [
+  const data = result.importedWavefunction ? [] : [
     [tr("metricEnergyUnit", {unit: unitSpec.symbol}), formatEnergy(result.energy, selectedUnit)],
     [tr(result.optimized ? "metricOptSteps" : "metricIterations"), result.iterations],
     [tr(result.optimized ? "metricMaxForce" : "metricResidual"), result.residual.toExponential(2)],
@@ -1629,6 +1964,7 @@ function renderProperties() {
     if (panel) panel.hidden = true;
     if (dipoleEl) dipoleEl.textContent = "";
     if (tablesEl) tablesEl.replaceChildren();
+    renderEspAnalysis();
     return;
   }
   panel.hidden = false;
@@ -1691,14 +2027,94 @@ function renderProperties() {
   }
 }
 
+function renderEspAnalysis() {
+  if (!espAnalysisBox) return;
+  if (!espAnalysis) {
+    espAnalysisBox.hidden = true;
+    espAnalysisBox.replaceChildren();
+    return;
+  }
+  const s = espAnalysis.stats;
+  const heading = document.createElement("h3");
+  heading.className = "esp-analysis-title";
+  heading.textContent = tr("espAnalysisTitle");
+
+  const gridEl = document.createElement("div");
+  gridEl.className = "esp-stats-grid";
+  const cards = [
+    [tr("espStatAreaTotal"), `${s.totalAreaAng2.toFixed(2)}`],
+    [tr("espStatAreaPosNeg"), `${s.positiveAreaAng2.toFixed(2)} / ${s.negativeAreaAng2.toFixed(2)}`],
+    [tr("espStatVmin"), `${s.minKcal.toFixed(2)} (${s.minAu.toFixed(4)} a.u.)`],
+    [tr("espStatVmax"), `+${s.maxKcal.toFixed(2)} (${s.maxAu.toFixed(4)} a.u.)`],
+    [tr("espStatMeanPosNeg"), `+${s.meanPosKcal.toFixed(2)} / ${s.meanNegKcal.toFixed(2)}`],
+    [tr("espStatPi"), `${s.piKcal.toFixed(2)}`],
+    [tr("espStatSigmaTot"), `${s.sigmaTotSqKcal2.toFixed(1)}`],
+    [tr("espStatNu"), `${s.nu.toFixed(4)}`],
+  ];
+  for (const [label, val] of cards) {
+    const card = document.createElement("div");
+    card.className = "esp-stat-card";
+    const small = document.createElement("small");
+    small.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = val;
+    card.append(small, strong);
+    gridEl.append(card);
+  }
+
+  const nodes = [heading, gridEl];
+  const combinedExtrema = [
+    ...espAnalysis.minima.slice(0, 5),
+    ...espAnalysis.maxima.slice(0, 5),
+  ];
+  if (combinedExtrema.length) {
+    const wrap = document.createElement("div");
+    wrap.className = "esp-extrema-wrap";
+    const table = document.createElement("table");
+    table.createCaption().textContent = tr("espExtremaTableCaption");
+    const head = table.createTHead().insertRow();
+    for (const col of [tr("espColKind"), tr("espColKcal"), tr("espColAu"), tr("espColCoord")]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = col;
+      head.append(th);
+    }
+    const body = table.createTBody();
+    for (const pt of combinedExtrema) {
+      const row = body.insertRow();
+      const kindCell = row.insertCell();
+      kindCell.className = pt.kind === "min" ? "esp-min-badge" : "esp-max-badge";
+      kindCell.textContent = tr(pt.kind === "min" ? "espKindMin" : "espKindMax");
+      row.insertCell().textContent = `${pt.valueKcal >= 0 ? "+" : ""}${pt.valueKcal.toFixed(2)}`;
+      row.insertCell().textContent = `${pt.valueAu >= 0 ? "+" : ""}${pt.valueAu.toFixed(5)}`;
+      row.insertCell().textContent = pt.position.map(v => v.toFixed(3)).join(", ");
+    }
+    wrap.append(table);
+    nodes.push(wrap);
+  }
+  espAnalysisBox.replaceChildren(...nodes);
+  espAnalysisBox.hidden = false;
+}
+
+function setEspStatus(spec) {
+  espStatusSpec = spec;
+  if (!espStatus) return;
+  espStatus.dataset.error = String(Boolean(spec?.error));
+  espStatus.textContent = !spec ? "" : spec.key ? tr(spec.key, spec.vars) : spec.raw;
+}
+
 /** Re-render translated result labels on language change without resetting cube or vibration state. */
 function refreshResultLabels() {
   renderMetrics();
   renderProperties();
+  renderEspAnalysis();
+  if (espStatusSpec) setEspStatus(espStatusSpec);
   renderConvergence();
   renderVibrationSpectrum();
   renderVibrationLabels();
   refreshOrbitalLabels();
+  renderMoComposition();
+  renderDosSpectrum();
   renderHistory();
   draw();
 }
@@ -1799,11 +2215,18 @@ function applyEspColorScale() {
 function requestEspOnCurrentMesh() {
   if (!surfaceMesh?.positive?.vertexCount || !ready || active || resultJobId === undefined) return;
   const {uniquePositions, indexOf} = deduplicateVertices(surfaceMesh.positive.positions);
+  // Keep a copy because uniquePositions.buffer is transferred to the worker below.
+  const uniquePositionsCopy = new Float64Array(uniquePositions);
   const count = uniquePositions.length / 3;
-  pendingEsp = {id: ++nextId, indexOf, count};
+  pendingEsp = {
+    id: ++nextId,
+    indexOf,
+    uniquePositions: uniquePositionsCopy,
+    positions: surfaceMesh.positive.positions,
+    count,
+  };
   espLegend.hidden = false;
-  espStatus.textContent = tr("espEvaluating", {count});
-  espStatus.dataset.error = "false";
+  setEspStatus({key: "espEvaluating", vars: {count}});
   syncOverlayBar();
   worker.postMessage({type: "esp", id: pendingEsp.id, jobId: resultJobId, positions: uniquePositions},
     [uniquePositions.buffer]);
@@ -1823,8 +2246,7 @@ function requestDensitySurface(surfaceKind) {
   pendingDensity = {id: ++nextId, mode, surfaceKind};
   espLegend.hidden = surfaceKind !== "esp";
   if (surfaceKind === "esp") {
-    espStatus.textContent = tr("espSamplingDensity");
-    espStatus.dataset.error = "false";
+    setEspStatus({key: "espSamplingDensity"});
   }
   syncOverlayBar();
   worker.postMessage({type: "density", id: pendingDensity.id, jobId: resultJobId, mode});
@@ -1835,12 +2257,16 @@ function selectCube(input) {
   clearTimeout(surfaceTimer);
   pendingEsp = undefined;
   espVertexData = undefined;
+  if (!input || input.surfaceKind !== "esp") {
+    espAnalysis = null;
+    renderEspAnalysis();
+  }
   cube = input; surface = undefined; surfaceMesh = null;
   byId("surface-controls").hidden = !cube;
   byId("orbital-phase").hidden = !(cube?.orbital || cube?.surfaceKind === "spin");
   byId("download-cube").hidden = !(cube?.orbital || cube?.surfaceKind === "density" || cube?.surfaceKind === "spin" || cube?.surfaceKind === "esp");
   espLegend.hidden = cube?.surfaceKind !== "esp";
-  if (espLegend.hidden && espStatus) espStatus.textContent = "";
+  if (espLegend.hidden) setEspStatus(null);
   if (!cube?.orbital) byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
   syncOverlayBar();
   if (cube) refreshSurface();
@@ -1881,6 +2307,10 @@ function updateGeometry(clearCube = true, nextAtomCharges = null) {
   const prevCount = model?.numbers?.length ?? 0;
   result = null;
   if (!suppressTrajectoryClear) clearTrajectory();
+  cachedOrbitalBasis = null;
+  pendingOrbitalBasis = undefined;
+  selectedMoForComp = null;
+  espAnalysis = null;
   clearSelection();
   try {
     model = parseXYZ(xyz.value);
@@ -2347,8 +2777,7 @@ function initialize(reuseCompiled = false) {
       pendingDensity = undefined;
       syncOverlayBar();
       if (data.type === "density-error") {
-        espStatus.textContent = data.message;
-        espStatus.dataset.error = "true";
+        setEspStatus({raw: data.message, error: true});
         message(data.message, true);
         return;
       }
@@ -2365,20 +2794,25 @@ function initialize(reuseCompiled = false) {
     }
     if (data.type === "esp" || data.type === "esp-error") {
       if (data.id !== pendingEsp?.id) return;
-      const {indexOf, count} = pendingEsp;
+      const {indexOf, uniquePositions, positions, count} = pendingEsp;
       pendingEsp = undefined;
       syncOverlayBar();
       if (data.type === "esp-error") {
-        espStatus.textContent = data.message;
-        espStatus.dataset.error = "true";
+        setEspStatus({raw: data.message, error: true});
         return;
       }
       const autoRange = defaultEspRange(data.values);
       espVertexData = {indexOf, uniqueValues: data.values, ...autoRange};
+      espAnalysis = analyzeEspSurface({
+        positions,
+        uniquePositions,
+        indexOf,
+        uniqueValues: data.values,
+      });
+      renderEspAnalysis();
       const sliderVal = Math.max(5, Math.min(250, Math.round(autoRange.max * 1000)));
       espRangeSlider.value = String(sliderVal);
-      espStatus.textContent = tr("espReady", {count, ms: (data.elapsedMs ?? 0).toFixed(1)});
-      espStatus.dataset.error = "false";
+      setEspStatus({key: "espReady", vars: {count, ms: (data.elapsedMs ?? 0).toFixed(1)}});
       applyEspColorScale();
       return;
     }
@@ -2428,6 +2862,18 @@ function initialize(reuseCompiled = false) {
       }
       cachedNciResult = {jobId: resultJobId, nciData: data.nciData, elapsedMs: data.elapsedMs ?? 0};
       applyCachedNciSurface(data.elapsedMs ?? 0);
+      return;
+    }
+    if (data.type === "orbital-basis" || data.type === "orbital-basis-error") {
+      if (data.id !== pendingOrbitalBasis?.id) return;
+      const {jobId} = pendingOrbitalBasis;
+      pendingOrbitalBasis = undefined;
+      if (data.type === "orbital-basis" && jobId === resultJobId) {
+        cachedOrbitalBasis = {jobId, basis: data.basis};
+        syncMoldenExportButton();
+        renderMoComposition();
+        renderDosSpectrum();
+      }
       return;
     }
     if (data.type === "mlip-progress") {
@@ -2511,10 +2957,14 @@ function initialize(reuseCompiled = false) {
 function finalizeJobSuccess(job, started, jobId, payload) {
   resultJobId = jobId;
   cachedDensityVolume = undefined;
+  cachedOrbitalBasis = null;
+  pendingOrbitalBasis = undefined;
+  selectedMoForComp = null;
   pendingDensity = undefined;
   pendingEsp = undefined;
   espVertexData = undefined;
   resetRealspaceUi();
+  espAnalysis = null;
   result = {
     ...payload,
     method: job.method,
@@ -2555,6 +3005,7 @@ function finalizeJobSuccess(job, started, jobId, payload) {
   }
   recordLog(job, started, "Converged", result);
   showResult();
+  requestOrbitalBasisForCurrentJob();
   persistCompletedCalculation(job, result, logText);
   if (result.remoteBackend) {
     messageKey("remoteConvergedStatus", {
@@ -2790,6 +3241,78 @@ function submit(geometry) {
   worker.postMessage({job, id: active.id});
 }
 
+function applyInteropHints(parsed) {
+  if (parsed.methodHint && catalog.size) {
+    const key = parsed.methodHint.toLowerCase();
+    for (const [groupKey] of catalog) {
+      if (groupKey.toLowerCase() === key) {
+        preferredMethod = groupKey;
+        setCustomAccuracyPreset();
+        break;
+      }
+    }
+  }
+  if (parsed.basisHint) {
+    const norm = parsed.basisHint.toLowerCase();
+    const match = [...basis.options].find(opt => opt.value.toLowerCase() === norm || opt.textContent.toLowerCase() === norm);
+    if (match) {
+      basis.value = match.value;
+      defaultBasis = match.value;
+      setCustomAccuracyPreset();
+    }
+  }
+}
+
+function applyImportedWavefunctionPreview(parsed, formatLabel, fileName) {
+  rememberGeometry();
+  xyz.value = formatXYZ(parsed.numbers, parsed.coordinates, `${parsed.title || fileName} · Å`);
+  if (Number.isInteger(parsed.charge)) charge.value = String(parsed.charge);
+  if (Number.isInteger(parsed.multiplicity) && parsed.multiplicity >= 1) {
+    multiplicity.value = String(parsed.multiplicity);
+  }
+  commitGeometrySnapshot();
+  updateGeometry();
+  if (!Number.isInteger(parsed.multiplicity)) repairSpin();
+  applyInteropHints(parsed);
+  syncMethod();
+  if (parsed.orbitals?.channels?.length) {
+    resultJobId = undefined;
+    cachedOrbitalBasis = null;
+    result = {
+      energy: 0,
+      iterations: 0,
+      residual: 0,
+      wasmSeconds: 0,
+      method: parsed.methodHint || formatLabel.toLowerCase(),
+      basis: parsed.basisHint || formatLabel,
+      numbers: parsed.numbers,
+      coordinates: parsed.coordinates,
+      charge: Number(charge.value),
+      multiplicity: Number(multiplicity.value),
+      orbitals: parsed.orbitals,
+      importedWavefunction: true,
+    };
+    showResult();
+    selectResultTab("orbitals");
+    const totalMos = parsed.orbitals.channels.reduce((sum, ch) => sum + ch.energies.length, 0);
+    messageKey("importedInteropOrbitals", {
+      name: fileName,
+      format: formatLabel,
+      atoms: parsed.numbers.length,
+      mos: totalMos,
+    });
+  } else {
+    messageKey("importedInterop", {
+      name: fileName,
+      format: formatLabel,
+      atoms: parsed.numbers.length,
+      charge: charge.value,
+      mult: multiplicity.value,
+    });
+  }
+  persistSession();
+}
+
 async function open(input) {
   if (!input || active || importing) return;
   try {
@@ -2800,6 +3323,22 @@ async function open(input) {
     }
     if (/\.(mol|sdf)$/i.test(input.name)) {
       importMolfile(text, {filename: input.name}); return;
+    }
+    if (/\.molden$/i.test(input.name)) {
+      applyImportedWavefunctionPreview(parseMolden(text), "Molden", input.name);
+      return;
+    }
+    if (/\.fchk$/i.test(input.name)) {
+      applyImportedWavefunctionPreview(parseFchk(text), "FCHK", input.name);
+      return;
+    }
+    if (/\.(gjf|com)$/i.test(input.name)) {
+      applyImportedWavefunctionPreview(parseGjfInput(text), "GJF", input.name);
+      return;
+    }
+    if (/\.inp$/i.test(input.name)) {
+      applyImportedWavefunctionPreview(parseOrcaInput(text), "INP", input.name);
+      return;
     }
     if (/\.cub(e)?$/i.test(input.name)) {
       const volume = parseCube(text);
@@ -3429,6 +3968,81 @@ chargeSchemeSelect?.addEventListener("change", () => {
   if (colorByCharge) draw();
 });
 espRangeSlider?.addEventListener("input", () => applyEspColorScale());
+toggleEspExtremaButton?.addEventListener("click", () => {
+  showEspExtrema = !showEspExtrema;
+  toggleEspExtremaButton.setAttribute("aria-pressed", String(showEspExtrema));
+  draw();
+});
+dosShapeSelect?.addEventListener("change", () => {
+  dosShape = dosShapeSelect.value === "lorentzian" ? "lorentzian" : "gaussian";
+  renderDosSpectrum();
+});
+dosFwhmSlider?.addEventListener("input", () => {
+  dosFwhm = Number(dosFwhmSlider.value) || 0.5;
+  if (dosFwhmLabel) dosFwhmLabel.textContent = dosFwhm.toFixed(2);
+  renderDosSpectrum();
+});
+const onThermoControlChange = () => {
+  if (thermoModeSelect) thermoConfig.mode = thermoModeSelect.value;
+  if (thermoCutoffInput) {
+    const val = Number(thermoCutoffInput.value);
+    if (Number.isFinite(val) && val > 0) thermoConfig.cutoffCm1 = val;
+  }
+  if (thermoScaleInput) {
+    const val = Number(thermoScaleInput.value);
+    if (Number.isFinite(val) && val > 0) thermoConfig.scaleFactor = val;
+  }
+  if (thermoStdStateSelect) thermoConfig.standardState = thermoStdStateSelect.value;
+  if (thermoTempsInput) thermoConfig.tempsText = thermoTempsInput.value;
+  refreshVibrationModePickerLabels();
+  renderVibrationSpectrum();
+  renderVibrationLabels();
+};
+for (const el of [thermoModeSelect, thermoStdStateSelect]) {
+  el?.addEventListener("change", onThermoControlChange);
+}
+for (const el of [thermoCutoffInput, thermoScaleInput, thermoTempsInput]) {
+  el?.addEventListener("input", onThermoControlChange);
+}
+thermoExportCsvButton?.addEventListener("click", () => {
+  if (!lastThermoSweepRows.length) return;
+  download(formatThermoSweepCsv(lastThermoSweepRows), "generativeqc-thermo.csv", "text/csv");
+  messageKey("thermoCsvExported");
+});
+exportGjfButton?.addEventListener("click", () => {
+  if (!model?.numbers?.length) return;
+  const text = formatGjfInput({
+    numbers: model.numbers,
+    coordinates: model.coordinates,
+    charge: Number(charge.value) || 0,
+    multiplicity: Number(multiplicity.value) || 1,
+    method: method.value || preferredMethod || "pbe",
+    basis: basis.value || defaultBasis || "def2-SVP",
+  });
+  download(text, "generativeqc.gjf", "text/plain");
+  messageKey("exportedGjf", {name: "generativeqc.gjf"});
+});
+exportInpButton?.addEventListener("click", () => {
+  if (!model?.numbers?.length) return;
+  const text = formatOrcaInput({
+    numbers: model.numbers,
+    coordinates: model.coordinates,
+    charge: Number(charge.value) || 0,
+    multiplicity: Number(multiplicity.value) || 1,
+    method: method.value || preferredMethod || "pbe",
+    basis: basis.value || defaultBasis || "def2-SVP",
+  });
+  download(text, "generativeqc.inp", "text/plain");
+  messageKey("exportedInp", {name: "generativeqc.inp"});
+});
+exportMoldenButton?.addEventListener("click", () => {
+  if (!cachedOrbitalBasis?.basis || !result?.numbers?.length) return;
+  const text = formatMolden(cachedOrbitalBasis.basis, result.numbers, {
+    title: `${formatReferenceName(result.method)} / ${result.basis ?? "builtin"}`,
+  });
+  download(text, "generativeqc.molden", "text/plain");
+  messageKey("exportedMolden", {name: "generativeqc.molden"});
+});
 toggleModeArrowsButton?.addEventListener("click", () => {
   showModeArrows = !showModeArrows;
   toggleModeArrowsButton.setAttribute("aria-pressed", String(showModeArrows));
@@ -3766,10 +4380,14 @@ function restoreHistoryRecord(record) {
 
   resultJobId = undefined;
   cachedDensityVolume = undefined;
+  cachedOrbitalBasis = null;
+  pendingOrbitalBasis = undefined;
+  selectedMoForComp = null;
   pendingDensity = undefined;
   pendingEsp = undefined;
   espVertexData = undefined;
   resetRealspaceUi();
+  espAnalysis = null;
   result = record.resultSnapshot ? structuredClone(record.resultSnapshot) : null;
   logText = record.jobLogEntry || "";
   byId("job-log").textContent = logText;
@@ -4004,13 +4622,13 @@ async function downloadOfflinePack() {
       "./agent.mjs", "./agent-tools.mjs", "./agent-ui.mjs",
       "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
       "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
-      "./i18n.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
+      "./i18n.mjs", "./interop-formats.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
       "./mlip-loader.mjs", "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
       "./presets.mjs", "./properties.mjs", "./pub-view.mjs", "./pwa-update.mjs", "./realspace.mjs",
       "./remote-engine.mjs", "./scan-conformers.mjs", "./smiles.mjs",
-      "./smiles-worker.mjs", "./symmetry.mjs", "./trajectory.mjs", "./wasm-package.mjs", "./webgl-view.mjs",
-      "./webgpu.mjs", "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-xc.mjs",
-      "./worker.mjs",
+      "./smiles-worker.mjs", "./symmetry.mjs", "./thermo.mjs", "./trajectory.mjs", "./wasm-package.mjs",
+      "./wavefunction-analysis.mjs", "./webgl-view.mjs", "./webgpu.mjs",
+      "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-xc.mjs", "./worker.mjs",
       "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",
       "./basis-data/cc-pvdz.json", "./basis-data/cc-pvtz.json", "./basis-data/aug-cc-pvdz.json",
       "./basis-data/def2-tzvpp.json", "./basis-data/cc-pvdz-rifit.json",

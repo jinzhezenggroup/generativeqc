@@ -184,6 +184,8 @@ export function moleculeView(canvas, onPick, getElement) {
       ? overlays.dipoleDebye : null;
     const dipoleNorm = dipoleVec ? Math.hypot(...dipoleVec) : 0;
     const showBonds = viewStyle !== "cpk";
+    const espMarkers = !preview && Array.isArray(overlays?.espMarkers) && overlays.espMarkers.length
+      ? overlays.espMarkers : null;
 
     if (useWebGL && glRenderer) {
       const atoms = xyz.map((point, index) => ({
@@ -192,6 +194,17 @@ export function moleculeView(canvas, onPick, getElement) {
         color: atomColor(index),
         selected: selection.includes(index) || preview?.index === index,
       }));
+      if (espMarkers) {
+        for (const marker of espMarkers) {
+          if (!Array.isArray(marker?.position) || marker.position.length < 3) continue;
+          atoms.push({
+            point: marker.position,
+            worldRadius: marker.global ? 0.125 : 0.095,
+            color: marker.kind === "min" ? "#2563eb" : "#ea580c",
+            selected: Boolean(marker.global),
+          });
+        }
+      }
       const bonds = [];
       if (showBonds) {
         for (let right = 0; right < xyz.length; ++right) {
@@ -292,6 +305,20 @@ export function moleculeView(canvas, onPick, getElement) {
         }
       }
       drawAnnotations2D(targetCtx, projected, model, pinnedAnnotations, selection, palette);
+      if (espMarkers) {
+        targetCtx.font = "700 10px ui-monospace, monospace";
+        targetCtx.textAlign = "center";
+        targetCtx.textBaseline = "middle";
+        for (const marker of espMarkers) {
+          if (!marker?.label || !Array.isArray(marker.position)) continue;
+          const [sx, sy] = project(marker.position);
+          const w = targetCtx.measureText(marker.label).width + 8;
+          targetCtx.fillStyle = marker.kind === "min" ? "rgba(30, 64, 175, 0.88)" : "rgba(194, 65, 12, 0.88)";
+          targetCtx.fillRect(sx - w / 2, sy - 18, w, 14);
+          targetCtx.fillStyle = "#ffffff";
+          targetCtx.fillText(marker.label, sx, sy - 11);
+        }
+      }
       return;
     }
 
@@ -386,6 +413,32 @@ export function moleculeView(canvas, onPick, getElement) {
         targetCtx.fillStyle = surface[offset + 3] < 0 ? "#ff8c83ac" : "#74c9ffa6";
         targetCtx.fillRect(point[0], point[1], 2.4, 2.4);
       }});
+    }
+    if (espMarkers) {
+      for (const marker of espMarkers) {
+        if (!Array.isArray(marker?.position)) continue;
+        const [sx, sy, sz] = project(marker.position);
+        const r = marker.global ? 5.5 : 4.2;
+        shapes.push({z: sz + 0.05, draw() {
+          targetCtx.beginPath();
+          targetCtx.arc(sx, sy, r, 0, 2 * Math.PI);
+          targetCtx.fillStyle = marker.kind === "min" ? "#2563eb" : "#ea580c";
+          targetCtx.fill();
+          targetCtx.strokeStyle = "#ffffff";
+          targetCtx.lineWidth = 1.4;
+          targetCtx.stroke();
+          if (marker.label) {
+            targetCtx.font = "700 10px ui-monospace, monospace";
+            targetCtx.textAlign = "center";
+            targetCtx.textBaseline = "middle";
+            const w = targetCtx.measureText(marker.label).width + 8;
+            targetCtx.fillStyle = marker.kind === "min" ? "rgba(30, 64, 175, 0.88)" : "rgba(194, 65, 12, 0.88)";
+            targetCtx.fillRect(sx - w / 2, sy - 18, w, 14);
+            targetCtx.fillStyle = "#ffffff";
+            targetCtx.fillText(marker.label, sx, sy - 11);
+          }
+        }});
+      }
     }
     shapes.sort((left, right) => left.z - right.z).forEach(shape => shape.draw());
     drawAnnotations2D(targetCtx, projected, model, pinnedAnnotations, selection, palette);

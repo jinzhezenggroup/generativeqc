@@ -4,6 +4,7 @@ import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
 import {loadWasmPackage} from "./wasm-package.mjs";
 import {createOrbitalSampler} from "./orbital-sampler.mjs";
+import {readOrbitalBasis} from "./webgpu-orbitals.mjs";
 import {
   buildMlipCatalogEntries,
   clearMlipCache,
@@ -484,6 +485,17 @@ self.onmessage = async ({data}) => {
       }, [nciData.rdg.buffer, nciData.signLambda2Rho.buffer]);
     } catch (error) {
       self.postMessage({type: "nci-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "orbital-basis") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数基组已失效，请重新运行。");
+      const basis = readOrbitalBasis(module);
+      if (!basis) throw new Error("当前计算未提供可导出的轨道基组与 MO 系数。");
+      self.postMessage({type: "orbital-basis", id: data.id, jobId: data.jobId, basis});
+    } catch (error) {
+      self.postMessage({type: "orbital-basis-error", id: data.id, jobId: data.jobId, message: error.message});
     }
     return;
   }

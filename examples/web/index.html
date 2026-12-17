@@ -122,7 +122,7 @@
             <span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h4M7 2.5v4.2L3.5 12.6a1.1 1.1 0 0 0 .95 1.65h7.1a1.1 1.1 0 0 0 .95-1.65L9 6.7V2.5"/><line x1="5.2" y1="10.2" x2="10.8" y2="10.2"/></svg></span>
             <h2 id="setup-title" data-i18n="setupTitle">分子与计算</h2>
             <label for="file" class="file-link setup-file-link" data-i18n="openFile">打开文件 ↗</label>
-            <input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles" hidden>
+            <input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles,.molden,.gjf,.com,.inp,.fchk" hidden>
           </div>
           <div class="mol-input-card">
             <div id="mol-input-tabs" class="seg-tabs" role="tablist" aria-label="分子输入方式" data-i18n-aria="molInputTabsAria">
@@ -147,6 +147,11 @@
               <textarea id="xyz" rows="6" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标" data-i18n-placeholder="xyzPlaceholder"></textarea>
             </div>
             <p class="input-detail mol-meta" id="input-detail" aria-live="polite"></p>
+            <div class="interop-bar" aria-label="生态文件导出" data-i18n-aria="interopExportAria">
+              <span class="interop-label" data-i18n="interopExportLabel">导出输入</span>
+              <button type="button" id="export-gjf" class="quiet" data-i18n="exportGjf">导出 .gjf ⤓</button>
+              <button type="button" id="export-inp" class="quiet" data-i18n="exportInp">导出 .inp ⤓</button>
+            </div>
           </div>
           <div class="accuracy-presets">
             <div class="label-row"><span data-i18n="accuracyPresetLabel">精度档位</span></div>
@@ -403,6 +408,7 @@
           <span class="esp-gradient" aria-hidden="true"></span>
           <span id="esp-max-label" class="esp-bound">+0.050</span>
           <label class="esp-range-control"><span data-i18n="espRangeLabel">色标 ±</span><input id="esp-range" type="range" min="5" max="250" step="1" value="50"></label>
+          <button type="button" id="toggle-esp-extrema" class="quiet" aria-pressed="true" data-i18n="espExtremaToggle">极值点</button>
           <span id="esp-status" class="input-detail" aria-live="polite"></span>
         </div>
         <div class="output" aria-labelledby="result-title">
@@ -421,10 +427,29 @@
           </div>
           <div class="result-tab-panel" data-result-panel="orbitals" hidden>
             <details id="orbital-results" open hidden><summary data-i18n="orbitalResultsSummary">分子轨道 · 能级与占据</summary>
-              <p id="orbital-status" class="input-detail" aria-live="polite"></p><div id="orbital-tables" class="orbital-tables"></div>
+              <p id="orbital-status" class="input-detail" aria-live="polite"></p>
+              <div id="orbital-tables" class="orbital-tables"></div>
+              <div id="mo-composition" class="mo-comp-box" hidden></div>
+              <div id="dos-box" class="chart-box" hidden>
+                <div class="dos-controls">
+                  <span class="dos-title" data-i18n="dosSectionTitle">态密度谱 · TDOS / PDOS</span>
+                  <label><span data-i18n="dosShapeLabel">线型</span>
+                    <select id="dos-shape" class="unit-select">
+                      <option value="gaussian" data-i18n="dosShapeGaussian">Gaussian</option>
+                      <option value="lorentzian" data-i18n="dosShapeLorentzian">Lorentzian</option>
+                    </select>
+                  </label>
+                  <label><span data-i18n="dosFwhmLabel">展宽 (eV)</span>
+                    <input id="dos-fwhm" type="range" min="0.1" max="2.0" step="0.05" value="0.50">
+                    <output id="dos-fwhm-label">0.50</output>
+                  </label>
+                </div>
+                <div id="dos-chart"></div>
+              </div>
             </details>
             <div class="orbital-cube-bar" aria-label="轨道与 Cube 预览" data-i18n-aria="orbitalCubeBarAria">
               <label for="file" class="file-link" data-i18n="openCubeFile">打开 .cube 文件 ↗</label>
+              <button type="button" id="export-molden" class="quiet" hidden data-i18n="exportMolden">导出 .molden ⤓</button>
               <button type="button" id="sample-cube" class="quiet" data-i18n="sampleCubeOrbital">加载氢 2p_z 示例轨道</button>
             </div>
           </div>
@@ -433,6 +458,7 @@
             <details id="property-results" open hidden><summary data-i18n="propertyResultsSummary">电子性质 · 电荷、偶极矩与键级</summary>
               <p id="property-dipole" class="input-detail property-dipole"></p>
               <div id="property-tables" class="property-grid"></div>
+              <div id="esp-analysis" class="esp-analysis-box" hidden></div>
             </details>
             <details id="realspace-results" open hidden><summary data-i18n="realspaceResultsSummary">实空间 / 弱相互作用 (2D 切面 · ELF · NCI)</summary>
               <div class="realspace-grid">
@@ -509,7 +535,38 @@
                   <label class="ir-invert"><input id="ir-transmittance" type="checkbox"> <span data-i18n="irTransmittanceLabel">透射率 ↓</span></label>
                 </span>
               </div>
+              <div id="thermo-controls" class="thermo-panel" hidden>
+                <div class="thermo-head">
+                  <span class="thermo-title" data-i18n="thermoPanelTitle">热力学校正 · RRHO / qRRHO</span>
+                  <button type="button" id="thermo-export-csv" class="quiet" data-i18n="thermoExportCsv">导出 CSV ⤓</button>
+                </div>
+                <div class="thermo-grid">
+                  <label><span data-i18n="thermoModeLabel">热力学模型</span>
+                    <select id="thermo-mode">
+                      <option value="rrho" data-i18n="thermoModeRrho">标准 RRHO</option>
+                      <option value="grimme" data-i18n="thermoModeGrimme">Grimme (2012) qRRHO</option>
+                      <option value="truhlar" data-i18n="thermoModeTruhlar">Truhlar (2011) 截断</option>
+                    </select>
+                  </label>
+                  <label><span data-i18n="thermoCutoffLabel">低频阈值 ω₀ (cm⁻¹)</span>
+                    <input id="thermo-cutoff" type="number" min="1" max="1000" step="5" value="100">
+                  </label>
+                  <label><span data-i18n="thermoScaleLabel">频率缩放因子</span>
+                    <input id="thermo-scale" type="number" min="0.500" max="1.500" step="0.005" value="1.000">
+                  </label>
+                  <label><span data-i18n="thermoStdStateLabel">标准态</span>
+                    <select id="thermo-std-state">
+                      <option value="gas1atm" data-i18n="thermoStdGas">气相 1 atm</option>
+                      <option value="sol1M" data-i18n="thermoStdSol">溶液 1 mol/L (+RT ln V)</option>
+                    </select>
+                  </label>
+                  <label class="thermo-temps-field"><span data-i18n="thermoTempsLabel">多温度扫描 (K)</span>
+                    <input id="thermo-temps" type="text" spellcheck="false" value="298.15, 323.15, 373.15, 473.15">
+                  </label>
+                </div>
+              </div>
               <pre id="vibration-thermo" hidden></pre>
+              <div id="thermo-sweep-table" class="thermo-sweep-table" hidden></div>
             </details>
           </div>
           <div class="result-tab-panel" data-result-panel="details" hidden>
