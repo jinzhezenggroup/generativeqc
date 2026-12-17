@@ -1059,15 +1059,44 @@ for (const tc of parityCases) {
   assert.equal(respRejected.reason, "fallback-adapter");
 
   const desktopProf = detectWebGpuXcProfile(
-    {adapter: {limits: {maxBufferSize: 2 * 1024 * 1024 * 1024}}},
+    {
+      adapter: {limits: {maxBufferSize: 2 * 1024 * 1024 * 1024}},
+      info: {vendor: "nvidia", description: "NVIDIA GeForce RTX 5090"},
+    },
     {userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/151.0.0.0"},
   );
   assert.equal(desktopProf.isMobile, false);
+  assert.equal(desktopProf.isIntegrated, false);
+  assert.equal(desktopProf.preferCpuDsFallback, false);
   assert.equal(desktopProf.maxVramCacheBytes, 192 * 1024 * 1024);
   assert.equal(desktopProf.maxRijVramBytes, 512 * 1024 * 1024);
   assert.equal(desktopProf.maxTilesPerSubmit, 0);
   assert.equal(desktopProf.dsTilePoints, 2048);
   assert.equal(desktopProf.dsMaxTilesPerSubmit, 0);
+
+  const arc140tProf = detectWebGpuXcProfile(
+    {
+      adapter: {limits: {maxBufferSize: 4 * 1024 * 1024 * 1024}},
+      info: {vendor: "intel", description: "Intel(R) Arc(TM) 140T GPU (16GB)"},
+    },
+    {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/145.0.0.0"},
+  );
+  assert.equal(arc140tProf.isMobile, false);
+  assert.equal(arc140tProf.isIntegrated, true);
+  assert.equal(arc140tProf.preferCpuDsFallback, true);
+  assert.equal(arc140tProf.maxTilesPerSubmit, 6);
+  assert.equal(arc140tProf.dsMaxTilesPerSubmit, 2);
+  assert.equal(arc140tProf.minWorkScore, 500_000);
+
+  const arcB580Prof = detectWebGpuXcProfile(
+    {
+      adapter: {limits: {maxBufferSize: 4 * 1024 * 1024 * 1024}},
+      info: {vendor: "intel", description: "Intel(R) Arc(TM) B580 Graphics"},
+    },
+    {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/145.0.0.0"},
+  );
+  assert.equal(arcB580Prof.isIntegrated, false);
+  assert.equal(arcB580Prof.preferCpuDsFallback, false);
 
   const iphoneProf = detectWebGpuXcProfile(
     {adapter: {limits: {maxBufferSize: 1024 * 1024 * 1024}}},
