@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
-cd <worktree>/qc-dft-cosx-crossover-1884
-export PATH=<worktree>/qc-provider-1886-tools/cmake/bin:<worktree>/qc-provider-1886-tools/cuda-12.9/bin:<worktree>/qc-provider-1886-tools/bin:<worktree>/qc-provider-1886-tools/venv-rhf/bin:$PATH
-export CCACHE_DIR=<worktree>/ccache CCACHE_BASEDIR=$PWD TMPDIR=<worktree>/qc-provider-1886-tools/tmp
+cd /worktree/qc-dft-cosx-crossover-1884
+export PATH=/worktree/qc-provider-1886-tools/cmake/bin:/worktree/qc-provider-1886-tools/cuda-12.9/bin:/worktree/qc-provider-1886-tools/bin:/worktree/qc-provider-1886-tools/venv-rhf/bin:$PATH
+export CCACHE_DIR=/worktree/ccache CCACHE_BASEDIR=$PWD TMPDIR=/worktree/qc-provider-1886-tools/tmp
 export PYTHONPATH=python:.:tests/python PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 out=$PWD/.artifacts/1884-cosx-crossover
 ccache --version > "$out/cache-version.txt"

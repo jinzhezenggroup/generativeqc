@@ -1,10 +1,10 @@
 {
   "archive": {
-    "bytes": 31605,
+    "bytes": 31590,
     "path": "checkpoint-validation-diagnostics.json.gz",
-    "sha256": "78dd5b80af4ff1f9c2210c8655755b992cde8c76b135e048f901e4cd3044fe5c",
-    "uncompressed_bytes": 246121,
-    "uncompressed_sha256": "739347bb785c6df2b2896be6a1e8874d5a91f2a5659bc53ee2587ed1a876f284"
+    "sha256": "de343ec4db6ffd4c20c77be8a7e272850a4b96a72d99ea43c09919098142a5e0",
+    "uncompressed_bytes": 246093,
+    "uncompressed_sha256": "6f1745fee753eb14391ffa791a70755cdbfaf4fd0041e35177cdb72aa95c24b7"
   },
   "diagnostic_modes": {
     "9236": "default response; original bitwise assertion and H2 input",
@@ -50,12 +50,12 @@
   },
   "original_files": {
     "check-checkpoint-roundoff.sh": {
-      "bytes": 1836,
-      "sha256": "aa08044729a7d0ce5efa13aa05e09236d30d82018e4543f8df3ab60a43e2cea5"
+      "bytes": 1830,
+      "sha256": "2da143947097fa46c154066d573f2ffd2f0f5c550d3ff0bf578e980214b73472"
     },
     "check-checkpoint-serial.sh": {
-      "bytes": 234,
-      "sha256": "111ad1a025b687a7fd5204d8a2b6f488da6f31c7a4358bb4af5f24ac845326f3"
+      "bytes": 233,
+      "sha256": "fe46f7e54ad935fabbc10f7b25ac4c689d1ca23e25f9429c2b3ccea26887e057"
     },
     "checkpoint-oom-9235/checkpoint-isolated-exit.json": {
       "bytes": 17,
@@ -82,12 +82,12 @@
       "sha256": "4b4745e6e14de303c885035fd0339dbc6de82ffef1d5878f0002248e6f12871a"
     },
     "checkpoint-oom-9235/combined-reproducer.log": {
-      "bytes": 8278,
-      "sha256": "35f457ca3b0fbb412e29489c5f23b614ef67c590a9476448487d2cf7c9845dd5"
+      "bytes": 8274,
+      "sha256": "4a28c7189db7e5de5803674c5bad78bfed4f9c161165a07189bfbe85035328a2"
     },
     "checkpoint-oom-9235/combined-reproducer.xml": {
-      "bytes": 24210,
-      "sha256": "adbf7ec10b74f529e04068451d084f87b42d02004fbb6a23b22790b235c588d8"
+      "bytes": 24207,
+      "sha256": "630b7a61b6b6e707b82b58a30d093a48040962de75d78cf78366d4173c845c3a"
     },
     "checkpoint-roundoff-9236/baseline-0.txt": {
       "bytes": 98,
@@ -418,24 +418,24 @@
       "sha256": "566be75819e3a5f62c61cbf68946854fa270a4d3573cbc8bdfc5ce8923acace3"
     },
     "diagnose-checkpoint-oom.sh": {
-      "bytes": 2151,
-      "sha256": "1010a86ee869da4e8866b0396a71fb9d8091544835c2636d57ab5b40de0af838"
+      "bytes": 2146,
+      "sha256": "10d9e746f9c5d509ec09adf9bb6861aa83d81a2d3c3acbce6dfcf133a0fcecfd"
     },
     "original-checkpoint-test.py": {
       "bytes": 22088,
       "sha256": "67c3591e38a3e04fc13613213292a74f326b914d3353e8a6d281f9c8247e733c"
     },
     "retirement-paired-validation-9234/gpu.log": {
-      "bytes": 8278,
-      "sha256": "34ce82cbe233ac9e49964a0fe758b98d71f95122d1557b38ec780c010e434db6"
+      "bytes": 8274,
+      "sha256": "06163e11589a0737f2d6bea3fd5d4c48801b806922bc7ae6e55157d5f6b34411"
     },
     "retirement-paired-validation-9234/gpu.xml": {
-      "bytes": 24210,
-      "sha256": "35da49198908647c082f442c9fc95769ed34d25488332443820bd33cfc8386bf"
+      "bytes": 24207,
+      "sha256": "1c85f4c3429bb0bbd65ed7ed310bb1d8037384ea779c780141b6ba6a18f1a66e"
     },
     "retirement-paired-validation-9234/provenance.json": {
-      "bytes": 516,
-      "sha256": "8cd4d15896b9712d53d858ec09b1ed0b4c6ab48f6ec9952ee876d981a2d04f6b"
+      "bytes": 515,
+      "sha256": "b651b426ead95dea05ca402e678ee54aa6fc18b89fae28c5cda1799868529094"
     },
     "validated-checkpoint-test.py": {
       "bytes": 22666,

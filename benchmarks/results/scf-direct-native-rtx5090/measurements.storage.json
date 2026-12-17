@@ -4,7 +4,7 @@
   "storage": {
     "path": "measurements.json.xz",
     "bytes": 19664,
-    "sha256": "0a83b0d1062c41de93d6f7d935b7ad5806f52c75b58972715c754835c476eee0"
+    "sha256": "c2ef9d35a84343b6509b3aee9e7519fb5dcfe1fe1f49ff3da5c4d7816ec03ddd"
   },
   "recovery_manifest": "benchmarks/results/retention-granularity-20261024/snapshot.manifest.json",
   "source_revision": "8e74c66de97e2bfacd655976888c0e0abb252ace",

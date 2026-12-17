@@ -31,8 +31,8 @@
     {
       "path": "tools/generate_cc_triples_references.py",
       "historical_sha256": "90c51308796b765d8a8f3a2345d397e1aae205c7f62b300d9d9122cd0d94f3aa",
-      "current_sha256": "b336391c22a4a1cd6a7cc552baee2f9293e529d0e13e02b6fab83013f357214c",
-      "non_import_ast_sha256": "71d9ab30536ba7dff01ffd1937fffd218002db7d32afef12c5973e333fd52bcb",
+      "current_sha256": "3c14c6ff130c144267772c77211b11549570ced2bb37d592ecf646f5695941a0",
+      "non_import_ast_sha256": "ac419557e2b8adea40b2cfa2ee42d52c6238d0f183a4076b8ba752b545e0031b",
       "removed_imports": [
         "from tools.generativeqc_validation.schema import canonical_hash, file_hash",
         "from tools.generativeqc_cc.triples import triples_energy"
@@ -99,8 +99,8 @@
     {
       "path": "tools/generate_cc_triples_references.py",
       "historical_sha256": "0fe807bdb468fef05a733dc59f4f4d8f70ed4d63adfbfd5e2055b982d69dcb90",
-      "current_sha256": "b336391c22a4a1cd6a7cc552baee2f9293e529d0e13e02b6fab83013f357214c",
-      "non_import_ast_sha256": "71d9ab30536ba7dff01ffd1937fffd218002db7d32afef12c5973e333fd52bcb",
+      "current_sha256": "3c14c6ff130c144267772c77211b11549570ced2bb37d592ecf646f5695941a0",
+      "non_import_ast_sha256": "ac419557e2b8adea40b2cfa2ee42d52c6238d0f183a4076b8ba752b545e0031b",
       "removed_imports": [
         "from tools.generativeqc_cc.triples import triples_energy"
       ],

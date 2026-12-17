@@ -3,8 +3,8 @@
   "record_count": 9,
   "storage": {
     "path": "measurements.json.xz",
-    "bytes": 49652,
-    "sha256": "53e60e3e04faf348a243bbf9ba51ad68e6904821816d4b696f2cb990b0dd5628"
+    "bytes": 49648,
+    "sha256": "7da7e0c630008c8766fadddc3fffe6e3a89a17ef0899123674242f7a3b417f4e"
   },
   "recovery_manifest": "benchmarks/results/retention-granularity-20261024/snapshot.manifest.json",
   "source_revision": "8e74c66de97e2bfacd655976888c0e0abb252ace",

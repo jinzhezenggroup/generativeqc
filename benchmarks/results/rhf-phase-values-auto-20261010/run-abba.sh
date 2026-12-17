@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=<worktree>/qc-ccsdt-profile-master-20261010-37227b53
-deps=<worktree>/issue1972-20261005/deps
-export PATH="$deps/bin:/group/software/cuda-12.9.1/bin:/usr/bin:<workspace>/miniconda3/bin:$PATH"
+root=/worktree/qc-ccsdt-profile-master-20261010-37227b53
+deps=/worktree/issue1972-20261005/deps
+export PATH="$deps/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/workspace/miniconda3/bin:$PATH"
 export LD_LIBRARY_PATH="$deps/lib:/group/software/cuda-12.9.1/lib64:${LD_LIBRARY_PATH:-}"
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 cd "$root/source"

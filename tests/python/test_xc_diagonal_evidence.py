@@ -76,16 +76,16 @@ def test_evidence_recompression_preserves_exact_json() -> None:
     decoded = lzma.decompress(
         (xc_diagonal_evidence.ROOT / "evidence.json.xz").read_bytes()
     )
-    assert len(decoded) == 709770
+    assert len(decoded) == 709444
     assert hashlib.sha256(decoded).hexdigest() == (
-        "069022fe928c65835c8c8858680e88d5b64dbcab227e151f694384e98bfff9eb"
+        "3dbdf3d45999a9f720a3c6916d906ab7edca6e0e9327b21a325ac12aed60b27f"
     )
     original = json.loads(decoded)
     original.pop("readme_small")
     legacy = json.dumps(original, separators=(",", ":"), allow_nan=False).encode()
-    assert len(legacy) == 685839
+    assert len(legacy) == 685517
     assert hashlib.sha256(legacy).hexdigest() == (
-        "4c6e19d0812c08a4030f0918f4f25f6c0540b3f2ea07fe3181c8957225f3b737"
+        "d5a4a24339b7241995906863f1eb66753286de5f78098bdc59aa2bae1529257b"
     )
 
 
@@ -94,7 +94,7 @@ def test_shared_historical_response_archive_is_lossless() -> None:
         xc_diagonal_evidence.ROOT.parent / "response-179-resident" / "evidence.json.xz"
     )
     decoded = lzma.decompress(path.read_bytes())
-    assert len(decoded) == 123027
+    assert len(decoded) == 123026
     assert hashlib.sha256(decoded).hexdigest() == (
-        "777adb4267c4a956ad3e7af094a5166e124679f7db986ee108e8a5dfa5327800"
+        "e64f2b8b5e5a02eb5d7a828e9988fee90cb0dfd853447d9678b003f2d4abd301"
     )

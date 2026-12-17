@@ -5,7 +5,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 safety="$script_dir/output_safety.py"
 : "${SLURM_JOB_ID:?finite allocation required}"
 : "${CUDA_VISIBLE_DEVICES:?preserve scheduler visibility}"
-root=${GQC_MD_REPRO_ROOT:-<worktree>/gqc-direct-md-20261016}
+root=${GQC_MD_REPRO_ROOT:-/worktree/gqc-direct-md-20261016}
 if [[ "$root" != /* ]]; then
     echo "GQC_MD_REPRO_ROOT must be an absolute path" >&2
     exit 2

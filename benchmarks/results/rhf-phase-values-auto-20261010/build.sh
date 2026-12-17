@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=<worktree>/qc-ccsdt-profile-master-20261010-37227b53
-deps=<worktree>/issue1972-20261005/deps
-export PATH="$deps/bin:/group/software/cuda-12.9.1/bin:/usr/bin:<workspace>/miniconda3/bin:$PATH"
+root=/worktree/qc-ccsdt-profile-master-20261010-37227b53
+deps=/worktree/issue1972-20261005/deps
+export PATH="$deps/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/workspace/miniconda3/bin:$PATH"
 export LD_LIBRARY_PATH="$deps/lib:/group/software/cuda-12.9.1/lib64:${LD_LIBRARY_PATH:-}"
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 cd "$root/source"
@@ -14,7 +14,7 @@ ccache --show-stats > "$out/ccache-before.txt"
 trap 'ccache --show-stats > "$out/ccache-after.txt"' EXIT
 cmake -S . -B build-cuda -GNinja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER=/usr/bin/g++ -DCMAKE_C_COMPILER=/usr/bin/gcc \
-  -DPython3_EXECUTABLE=<workspace>/miniconda3/bin/python \
+  -DPython3_EXECUTABLE=/workspace/miniconda3/bin/python \
   -DGENERATIVEQC_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 \
   -DGENERATIVEQC_BUILD_TESTS=OFF -DGENERATIVEQC_BUILD_CLI=OFF \
   -DGENERATIVEQC_ENABLE_AOT_SHELLS=ON -DGENERATIVEQC_AOT_PROFILE=portable_cuda \

@@ -2,6 +2,30 @@
   "benchmark_results_max_bytes": 20604647,
   "change_review_max_bytes": 2097152,
   "exceptions": {
+    "benchmarks/results/README.md": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "298f83d97b976e2a3ae0f6b4c87cfff82680caec98d57e7563a3638c07327e58",
+      "review_change": true
+    },
+    "benchmarks/results/automatic-native-cuda-20261027/manifest.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "9a35c449a9064028888b1bdb7335ad7d045511b56826ff85d57283684e5b8efe",
+      "review_change": true
+    },
+    "benchmarks/results/cbs-fast-lambda-20261021/qualification.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0ad7ceaf374c2b97df0d5589ee71f0ea50235f920ee517905e4fd238f98a8ef8",
+      "review_change": true
+    },
+    "benchmarks/results/cbs-fast-lambda-20261021/summary.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "dfe0e081e95d50c490d88ad46c138dee9abebfb4210fe46a303b8e9b9740d769",
+      "review_change": true
+    },
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-cbs-smoke.log.gz": {
       "owner": "ccsdt-cbs-native-reuse-20261012",
       "reason": "Exact compact integration receipt for tree 933cd35d94e13b3549139d4c27ef0e08eb4aca20: preserves the CPU water-algebra oracle/reuse 2-pass outcome and native/public API checker results. This is host integration evidence, not a fresh integrated-head CUDA qualification.",
@@ -15,7 +39,8 @@
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-host-smoke.log.gz": {
       "owner": "ccsdt-cbs-native-reuse-20261012",
       "reason": "Lossless 24122-byte compressed build/native-test receipt for the explicit integration tree: retains ccache 4.5.1, compiler warnings, library/native-gradient links and the original gradient-executable completion. It distinguishes an actually rebuilt host library from the earlier pinned GPU binary. This exact frozen receipt is admitted; compiler objects, binaries and future build logs are not.",
-      "sha256": "1a9602d3b39eeebb36f1aa3b8cdd98cf156ccd04fb846baf2e04c43ba6aadc0e"
+      "sha256": "1a9602d3b39eeebb36f1aa3b8cdd98cf156ccd04fb846baf2e04c43ba6aadc0e",
+      "review_change": true
     },
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-live-capacity-native.log.gz": {
       "owner": "ccsdt-cbs-native-reuse-20261012",
@@ -47,10 +72,598 @@
       "reason": "Exact compact tight-budget CUDA receipt preserving GPU/toolkit identity and 1 passed, 44 deselected. The matching retained journal establishes resource-only source fallback with zero optional MO cache; this receipt is not evidence for every cache-construction allocation-refusal scenario.",
       "sha256": "f0998e0f26376125f96dae8ea470bc240386eb062e2d4bc6b226c1b3d19469b5"
     },
+    "benchmarks/results/cuda-aot-policy-20261115/sm120-endpoint-smoke.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "e2e3265d4ffb9a7955cf71b9ffe2c962a38010c89f7a488517447a76cf3a4ad9",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-aot-policy-20261115/sm80-sm90-compile.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "7d0f1c5486ab64531576ac2962b9bed65213f78cf60d9464da74cd2e5ba76a35",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-ownership/df/checkpoint-validation-diagnostics.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "de343ec4db6ffd4c20c77be8a7e272850a4b96a72d99ea43c09919098142a5e0",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-ownership/df/evidence.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0fbb07f88bee48b87534570f39386cb6f5d2f62adbe358e02e5b9658b732fdb0",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-ownership/df/process-files.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "78406aa73fe38903eb9d014abebd1fed1ed6e9dadc4bf20137a56f6c0fb3ec44",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-ownership/df/rejected-inventory-run.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "f6e5dd5bc17db1f98416e64644520107738a2b917f8bc2602bf0a5ebd9126243",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-ownership/df/samples.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "2ac319172d3aea5b9d2e27b55c37e6fdf26e3d4a48d90ad0e0583e64b94cddc5",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-ownership/one-electron/evidence.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "9a11b79e86f83539c0a018db347ba43c7446c8b8a910f91393e76de26ff5c0da",
+      "review_change": true
+    },
+    "benchmarks/results/cuda-ownership/one-electron/samples.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "e432dbca58f94e1357216fd5c84a3559cf41a808f30f8ff45e145ec765df79bf",
+      "review_change": true
+    },
+    "benchmarks/results/density-candidates/gpu/evidence.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "740be7461640c0da60fc64d54b1a559d4f2cef514d499b44515601007f18619f",
+      "review_change": true
+    },
+    "benchmarks/results/df-cc-batched-replay-20261010/hf-integration-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "512d6b6aca4be18446f5fc0ab452e503e78294dd7e3e48bb26872d526125dbe0",
+      "review_change": true
+    },
+    "benchmarks/results/df-cc-batched-replay-20261010/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "789168706302ff681f060d70454914de2b0cb5cb9aa779aea37fe9bd8bd82b36",
+      "review_change": true
+    },
+    "benchmarks/results/df-cc-force-batched-replay-20261012/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "bc36fe9dbbd36a4df050829d7b897e6188ffaf773c3c4013ee62088202dbfe64",
+      "review_change": true
+    },
+    "benchmarks/results/df-cc-force-input-residual-20261011/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "216b31772a96be27e799c14877af8188fa07d88ede01ff724674ab511baca03f",
+      "review_change": true
+    },
+    "benchmarks/results/df-cc-input-residual-20261010/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "bee6b81b8b97a601f56bf760e6200b77152afd51ce7d48e52889c5177fe2f043",
+      "review_change": true
+    },
+    "benchmarks/results/df-one-step-warm-20260926/references.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "dd3cca033dbdf766696d0502f4e769130c349c8af246f22ea5bab7dbc794de2c",
+      "review_change": true
+    },
+    "benchmarks/results/df-one-step-warm-20260926/summary.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "b5343e9410eedc151732b95052f2939dd8a4259a1559131c302b6bfe78725a0a",
+      "review_change": true
+    },
+    "benchmarks/results/df-triples-distinct-moments-20261011/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "340150680d1d031e443c8970336994380415f1033215c425b7e673bbcd6caba4",
+      "review_change": true
+    },
+    "benchmarks/results/df-triples-force-distinct-moments-20261012/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "ce5fed72083dce7b280515b1d0f8e13db9aeab55d2cfb7ced15ea98070decd35",
+      "review_change": true
+    },
+    "benchmarks/results/df-triples-independent-pair-20261011/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "15132a5c1801ce68ae577595b39db2b4ca9be8a0b7677c40622558cb8c274eed",
+      "review_change": true
+    },
+    "benchmarks/results/df-triples-independent-pair-20261011/validation.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "05c31fad4943343fd17b93ef23a8186d4c656685194befd9ccc49494afa13d51",
+      "review_change": true
+    },
+    "benchmarks/results/df-triples-panel-traversal-20261011/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "b9a4cea850be4d86d1f66ac54814b2436fbf87fe9e684f5afc1d21bd45dba419",
+      "review_change": true
+    },
+    "benchmarks/results/ecnu-portable-df-20261031/observations.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "2f2f203a1ff41b00970085a47b52d4a68c2f65b7a8b2abadfe389e511820307c",
+      "review_change": true
+    },
+    "benchmarks/results/fast-source-floor-20261024/integration.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "d06c04ce2393472bca54bb002e706b2ef6ff43e051d17f33d95294e50560a9bd",
+      "review_change": true
+    },
+    "benchmarks/results/generated-df-values-142/endpoints.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "5e97635ce07a01c406e78df1a09a0f065e4e5a4982fe856f3c9af17461e1d77f",
+      "review_change": true
+    },
+    "benchmarks/results/hf-cold-defaults-20261107/accepted-a100.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0f8f8163a6a7cfc7b465f0ace54a5e1a8c072f56e706f8d1aa38a0d886128734",
+      "review_change": true
+    },
+    "benchmarks/results/hf-cold-defaults-20261107/accepted-rtx5090.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "fadecea66a1c613057c07ec534fa1e49d51bb1d90351faca5c8050632b6bbaa4",
+      "review_change": true
+    },
+    "benchmarks/results/hf-cold-defaults-20261107/history-a100.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "98cc8506bdf4ed8e33bf766a09cc81860f26338a3254029dc0c52ca63b1fb73f",
+      "review_change": true
+    },
+    "benchmarks/results/hf-cold-defaults-20261107/rejected-a100.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "213819a9514869ed25c92b14d58a0d667c948530f6af55c26009cbe35e200b25",
+      "review_change": true
+    },
+    "benchmarks/results/hf-cold-defaults-20261107/rejected-rtx5090.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0d7be76b0661a2da6e280b215a7cd407331b0468186446df5b959f1163a5bc3b",
+      "review_change": true
+    },
+    "benchmarks/results/issue206-metric-gemv/summary.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "35022c1edd56bc5a534d72e9f9525a053760893d4ef7d04db191f20997a472e2",
+      "review_change": true
+    },
+    "benchmarks/results/issue308-768ao-response/measurements.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "7da7e0c630008c8766fadddc3fffe6e3a89a17ef0899123674242f7a3b417f4e",
+      "review_change": true
+    },
+    "benchmarks/results/issue377-379-df/gpu4pyscf/water-32mer-4s4-def2-svp-spherical.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "1a0b6dc5defc5639e404e41db0471f3704bdbcf94b61a808898973d3703e7b4f",
+      "review_change": true
+    },
+    "benchmarks/results/issue404-407-df/768-404.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "8bcd85b7f6177be5d37a2ff47bc4bcaa412b482893a2709ada2db2d9f98f8d5a",
+      "review_change": true
+    },
+    "benchmarks/results/issue404-407-df/derivative-batch.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "8665c9fdf378da9c2b4c6c23eee516cf2d7d05ffe635aee0023bed4bc87eb6e1",
+      "review_change": true
+    },
+    "benchmarks/results/ks-resident-final-validation-20261010/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "1b7fd5541aa7c2d5a565516a85aa8d4260209e6a75f78805ce1df54bda17905f",
+      "review_change": true
+    },
+    "benchmarks/results/ks-resident-final-validation-20261010/validation.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "265cfe53f566a49fbe3d38a12b30b002094cdc899c2bb43cbe95545807e2e8a3",
+      "review_change": true
+    },
+    "benchmarks/results/ks-resident-final-validation-default-20261011/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "4a868dc48bc32d6a3fe6472697cfab6c4836a66e7ffb1e18007437a14c82a64c",
+      "review_change": true
+    },
+    "benchmarks/results/libxc-native-catalog-20261028/campaign.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "8ec4e1147fa46c930194efdca97148e0c4345348b150d5516e56b8739287ab7b",
+      "review_change": true
+    },
+    "benchmarks/results/libxc-native-catalog-20261109/campaign.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "08f4ae2383b542bb9f5e6a17d8306ef0316b67f84334893562ed1619422d02d2",
+      "review_change": true
+    },
+    "benchmarks/results/libxc-scoped-qualification-20261114/completion-campaign.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "b2cc5b23d092188d751b5c32f23009376b1b5128aa2a58fd89c940d766a25d0b",
+      "review_change": true
+    },
+    "benchmarks/results/libxc-scoped-qualification-20261114/primary-campaign.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "6014b506c7c12ce87a3ec4d8462c5038a6fb6a05885920377b54e9f8e8563600",
+      "review_change": true
+    },
+    "benchmarks/results/m06-rks-force-powers-20261014/summary.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "1c7a148286a4bdcec970144c31a5d537b926bc06eb8623ccb9aa491cb63f0241",
+      "review_change": true
+    },
+    "benchmarks/results/md-j-sparse-support-20261016/evidence.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "f0a738100147005019b2310f70aca1d298ba9547e8079e82aad855b560a3f568",
+      "review_change": true
+    },
+    "benchmarks/results/native-force-ao-20261117/acceptance.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "e68686e41cb0e1152d85b8d0b8201f7d06c47e61645603667f9dce95341f8c20",
+      "review_change": true
+    },
+    "benchmarks/results/native-force-ao-20261117/diagnosis.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "bd2d91161a07eab47c2a6b58e37ab4a242692cd8dfbcfbd15a62efab58f908b2",
+      "review_change": true
+    },
+    "benchmarks/results/native-memory-arena-20261011/evidence.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "6af21a402cdd74f8a04a74df00a04934f1cdd7f542f58d5af1777b44331d136d",
+      "review_change": true
+    },
+    "benchmarks/results/occupied-xc-default-proposals-20261105/qualification.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "e6e184c1481095761084e078e1a8d2f362a062c3df3f3e7ad3c35b580f641112",
+      "review_change": true
+    },
+    "benchmarks/results/occupied-xc-families-20261105/receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "3ef56224ac82ccb0952f1743c6cbd2eb5ce57131418c605dc0684d69f706c1fa",
+      "review_change": true
+    },
+    "benchmarks/results/paper-hfdft-cold3-20261115/rtx5090/samples.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "65a087bde1bf3f21c9c5fd1a1026e4d3f1e83c75b5aa40a845e9fbe1c789063d",
+      "review_change": true
+    },
     "benchmarks/results/paper-hfdft-cold3-20261115/rtx5090/timings.csv": {
       "owner": "paper-hfdft-cold3-20261115",
       "reason": "Exact human-readable original process timing table for the approved PR3093 figure. Complete original scientific records are separately retained without filtering. This paired publication needs both reviewable CSV tables and machine-verifiable raw records; this exception applies only to the incoming review-byte budget, never to the hard file cap, aggregate guard or scientific gates.",
       "sha256": "4815e7d17bfe0472b97b15b6d61f8c232539b144f60746952f3d1ee7a942e0fe",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-composed-baseline-20261005/composed-48.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "3fa5de7b5de982ccaa270055c4010e9ebf126d9e14c0aef25cf133fc51ba9798",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-composed-baseline-20261005/composed-96.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "bef586183db18a07b933da238d944e17520a86fb47db3a09afe2aaf947f3dc77",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-composed-baseline-20261005/reference-96.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "1e05f3bb6b2a6306d24f7543b9ddb95efa007f1b57c5e0cf90d563cb9dfa1a38",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-def2-svp-20261001/water12.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "a40dd70fa65e6abdb151769c864d0292fc013836f90f3519b2f44bff4ad53784",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-def2-svp-20261001/water3.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "6225bf095b1704a0659bac554fa31835cfebd5f2f5a3af52112cb7e0ec12ed20",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-def2-svp-20261001/water6.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "00a2671aeccfd0587e52b6fb017ff56f904c52ac62af6198d5e704641bd1ede4",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-def2-svp-20261001/water96.json": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "512b48bb9cf593ae2935fcd8210c89df7d925e36f9932f5603f0f0deea30f56b",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-grid-reuse-20261003/summary.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "dd2e061f1065a1746f9b24d115ded8945ac3ccf81649389d1f68d8357364ff9d",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-grid-reuse-20261003/water96-native.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "9e144dfbef2b39a62d3418f8af4eecd6774e023e82021d2369ab86f3c8998dde",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-grid-reuse-20261003/water96-reference.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "8e61aa53d63a9447cb6dd782010ce3359700a1561c66cc1d114caa89f3d8bee3",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-spd-spatial-reuse-20261011/prototype-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "92a2088f626ec136aa09a2024b7ca609557492afbc55f252633ad148cb797218",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-spd-spatial-reuse-20261011/raw-receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "5bbc0e5b95909376841fd912b9839382172341862b6950742a83249438bd0214",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-xc-tiles-20261006/pairs-48.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "16ebdc8ddb29b213fba0be2e2128ca374276f2acd7298a15297b9977c7b5cd62",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-xc-tiles-20261006/pairs-48.samples-moved-warm.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "8241427c62fe34442512fe95407b5f3da34344f122c161087a28df99624ecb27",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-xc-tiles-20261006/pairs-48.samples-warm.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "da97ce1bf1563b2c9b2db37cc2990ad4493d8d46356ddf6f714bd63f3ef6672a",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-xc-tiles-20261006/pairs-96.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "64fd4ea2c55072979fe0ed5f66d1be92d523067e226b550697c024d2e9ec562e",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-xc-tiles-20261006/pairs-96.samples-moved-warm.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "4b6eda8213f41bb4ffc994c3c998c954d342a983add0b205928231fb12f6a198",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-xc-tiles-20261006/pairs-96.samples-warm.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "66b0d08612121606a9569047e023112280deacd9b5f69ffcb6021ee6d0ab2276",
+      "review_change": true
+    },
+    "benchmarks/results/pbe0-xc-tiles-20261006/reference-96.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "8257919a3d973260b005d75139888f599fc7398e22a84a7811a631f7226ea6c3",
+      "review_change": true
+    },
+    "benchmarks/results/r1-native-dft-forces-20261115/catalog-campaign.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0cfc0babba12af544a9623c06b5c4599e50d41bff511d2fb43aa49551a480a14",
+      "review_change": true
+    },
+    "benchmarks/results/readme-a100-20261108/receipts.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "30adefc8c30949670c2c042710b87326c110c801d41380b212f721f001363e3d",
+      "review_change": true
+    },
+    "benchmarks/results/readme-dft-20261013/df-summary.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "3db2030150db4a75ca2ad3001c2641774a0c901f235e53389179f82d5b225aba",
+      "review_change": true
+    },
+    "benchmarks/results/readme-dft-20261013/summary.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0416f3e23fe19d22e779f0ab104bb1533abb7e8b49c65d71d68483cd3bddfa46",
+      "review_change": true
+    },
+    "benchmarks/results/readme-final-20261022/oracles.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "28b44a105ba2e03111d57a194da127b6ae28d5747afed10f11498fec872de250",
+      "review_change": true
+    },
+    "benchmarks/results/readme-gpu4pyscf96-20261018/df-reference.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "73761495e9c1595dbc8d6d026c1058a5e0ef3705012dbd3f6df29a2f14b275fb",
+      "review_change": true
+    },
+    "benchmarks/results/readme-gpu4pyscf96-20261018/direct-reference.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "b71b5a9db277d5b1695b8ea862f84db286923db8c8afcedfd3a84cfa6bb332a0",
+      "review_change": true
+    },
+    "benchmarks/results/readme-refresh-20261015/native-summary.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "6a4f2b43f7606f4fec5840b2631f57a749abdb666af42e1b5cf69683b651852b",
+      "review_change": true
+    },
+    "benchmarks/results/readme-refresh-20261026/gpu4pyscf.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "d277e86bc9b385d5d058e012bf38ebf45057268acdba7fd6a3303acc2a2759f6",
+      "review_change": true
+    },
+    "benchmarks/results/readme-refresh-20261026/oracles.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "28b44a105ba2e03111d57a194da127b6ae28d5747afed10f11498fec872de250",
+      "review_change": true
+    },
+    "benchmarks/results/readme-refresh-20261026/standard.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "e263b472180518add438e3692a0d43c1ddd7a0e694a2c7c90e67735a9aa9cf3c",
+      "review_change": true
+    },
+    "benchmarks/results/readme-repaired-20261021/oracles.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "28b44a105ba2e03111d57a194da127b6ae28d5747afed10f11498fec872de250",
+      "review_change": true
+    },
+    "benchmarks/results/readme-rtx5090-20261111/samples.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "271019553aace57063d0744dd71849ff24368633b5e59a4495b81fa26f4e130a",
+      "review_change": true
+    },
+    "benchmarks/results/readme-rtx5090-composed-20261111/samples.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0f75a8310d4b1a8bae51a9d8f4622c45eea0833ae5a1b4e05409660cdba26c0f",
+      "review_change": true
+    },
+    "benchmarks/results/readme-wb97mv-20261014/df-summary.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "0dba9fdef35be5ab4232a8364f0ef984fa75dc5676f5f1e0fab7a6efa2f6533e",
+      "review_change": true
+    },
+    "benchmarks/results/readme-wb97mv-20261014/summary.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "9349a84f5cbe09f7c9a43dbd74ea819b3966e5ed802372b1123101fa336c16b0",
+      "review_change": true
+    },
+    "benchmarks/results/retention-238/migration.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "a5e0f0e9719f56a7b9d9c76bbea4184e074b3b2841adac2480e7b4c46b9fa789",
+      "review_change": true
+    },
+    "benchmarks/results/retention-checkout-20261214/snapshot.manifest.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "4b9ee3a4c54b6ccf40b6827f9795417cb48c38252d77b03187f095dca3d8946c",
+      "review_change": true
+    },
+    "benchmarks/results/retention-checkout/snapshot.manifest.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "63beedd7dc22033b86b5c34e0e4d6c018f3d4bcddfd18c0ca9e281ac0984554c",
+      "review_change": true
+    },
+    "benchmarks/results/shared-source-censuses-20261108/r2scan3c-20261015.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "c8a71a8c3c1ae7804260a06e663e3f62e118f217ec27726eedff03e554dbf2d0",
+      "review_change": true
+    },
+    "benchmarks/results/shared-source-censuses-20261108/schedule-campaigns-20261023-24.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "707d40a21b1ed737c2b8415103556f090487256c50b7c7126397b3fb2c33da5c",
+      "review_change": true
+    },
+    "benchmarks/results/shared-source-censuses-20261108/source-maps.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "724f0d864720592819ef162e2efd3af0d6fd2e365b0fbb92692dc2139130e641",
+      "review_change": true
+    },
+    "benchmarks/results/spatial-density-sources/evidence.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "9ff695915107b54b008bee51975673490d2eaa71514b20b51bef5f53361fdb23",
+      "review_change": true
+    },
+    "benchmarks/results/spatial-tasks/cuda/dense-comparison-samples.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "41d38f645e1e5beb16ff01a4ee82171dc175fbd5148236db5d71f73e574abba3",
+      "review_change": true
+    },
+    "benchmarks/results/spatial-tasks/cuda/samples.json.gz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "eff2788528bd832891ae1ad9079e2777d71dc648e9248b51bf0663253e8e5ef2",
+      "review_change": true
+    },
+    "benchmarks/results/wb97mv-hessian-capacity-20261017/provenance.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "c66071c5c5726231df062ad2aa6d48eec8fe0f956541d5b8bea6cdc5f5b127d6",
+      "review_change": true
+    },
+    "benchmarks/results/wb97mv-hessian-capacity-20261017/samples.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "919e5c466e54d63c824cc6b153da04f8da3b5f438fa127e2a3d5a3f533029784",
+      "review_change": true
+    },
+    "benchmarks/results/xc-diagonal-potential-20261016/evidence.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "4015ceac9f5197b22a9602386c4cc02eadaec0f46f46ac837b3202af32c8e6f1",
+      "review_change": true
+    },
+    "benchmarks/results/xc-expressions-161/records.json.xz": {
+      "owner": "repo-portability-hygiene",
+      "reason": "Existing retained benchmark archive normalized to remove machine-local paths and raw hardware device UUIDs without altering measured scientific observations; waives only the incoming PR change-review budget, never per-file or aggregate checkout limits.",
+      "sha256": "b5555c2204bad034f3a0cda93b23397cc95d3afb6e75d870dd5845ebf98f0d08",
       "review_change": true
     }
   },

@@ -13,12 +13,12 @@
       "sha256": "0fbb07f88bee48b87534570f39386cb6f5d2f62adbe358e02e5b9658b732fdb0"
     },
     {
-      "bytes": 39596,
+      "bytes": 39396,
       "path": "samples.json.xz",
       "role": "samples",
-      "sha256": "ed14afbb82fce4ffbb3f98f583ac673dc091776369708a0edb4d30d61a28a966",
-      "decoded_bytes": 866324,
-      "decoded_sha256": "2936b59346c82f0c9805bbc143485b57c9c8298251ae6c190a9eed67501b086c"
+      "sha256": "2ac319172d3aea5b9d2e27b55c37e6fdf26e3d4a48d90ad0e0583e64b94cddc5",
+      "decoded_bytes": 866323,
+      "decoded_sha256": "f386d2ccbc2f608e306052b0ab661138cd47483126f3e31c6d0e81d1d523b0bb"
     },
     {
       "bytes": 13700,

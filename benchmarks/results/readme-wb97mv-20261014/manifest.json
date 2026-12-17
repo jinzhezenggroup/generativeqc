@@ -207,12 +207,12 @@
   },
   "baseline_files": {
     "summary.json.xz": {
-      "bytes": 428796,
-      "sha256": "effa9342d7b19e882e5563444eac50db334136e9b58681fcbb3e69714e1a0c06"
+      "bytes": 503468,
+      "sha256": "0416f3e23fe19d22e779f0ab104bb1533abb7e8b49c65d71d68483cd3bddfa46"
     },
     "df-summary.json.xz": {
-      "bytes": 298072,
-      "sha256": "20c746c545fb69d6f7af1d260d3decd26f035e060ee9dd0a33dfc82d28a84952"
+      "bytes": 329948,
+      "sha256": "3db2030150db4a75ca2ad3001c2641774a0c901f235e53389179f82d5b225aba"
     }
   },
   "files": {
@@ -221,8 +221,8 @@
       "sha256": "8a45c19dffc9871dc2f48931950c15a527a5af8d4d65ad5a96a9a46ac0948e54"
     },
     "df-summary.json.xz": {
-      "bytes": 33832,
-      "sha256": "6c76eafcf806045aa5c1fa198c8c20b775bb5f854c681f3ba209074acf2cb29c"
+      "bytes": 33852,
+      "sha256": "0dba9fdef35be5ab4232a8364f0ef984fa75dc5676f5f1e0fab7a6efa2f6533e"
     },
     "df-timings.md": {
       "bytes": 4689,
@@ -233,16 +233,16 @@
       "sha256": "d20d68416674b2a7716702c7c4f74dde21687e43c4ca0d13c1fa33f1cee963a0"
     },
     "df96-default-force-probe.json.xz": {
-      "bytes": 10320,
-      "sha256": "5b526ec615e9c74cbb10e2441447bc2eee9ffd7ae064fe48afdb4e37500ed985"
+      "bytes": 10324,
+      "sha256": "0cb1b1e32ab6521bea408dbaa44c6e1732d0b5c7096cf8c6cefe91f5ee92e6fe"
     },
     "df96-device4-host2-probe.json.xz": {
-      "bytes": 10356,
-      "sha256": "30f85c24096b7ed59fe861771668ecd5c1b18e4afd25d86ba0e13dd5c89414ed"
+      "bytes": 10360,
+      "sha256": "90f906af418264e2d83067bd487e3d9f8e29356f70310359239f4b5ac9b1146a"
     },
     "df96-device4-host4-probe.json.xz": {
-      "bytes": 10316,
-      "sha256": "8f8778b0390de0080d47be53cf5a25d7f47cf036c59371e4c1f9e89006db7254"
+      "bytes": 10320,
+      "sha256": "3308f1ae0ce136e35314e3e0c5ef08f702f41d4ff1c961165f5fcee2319ddc24"
     },
     "refresh.py": {
       "bytes": 13383,
@@ -253,16 +253,16 @@
       "sha256": "015df22aca2cd6f591ed3e152374d12b7ed9c266810ba02346d80710acbd552a"
     },
     "summary.json.xz": {
-      "bytes": 50616,
-      "sha256": "bc25a49be54429892af21521d1cf09f0b677d28bfe6d6fff7dc0f8f865b5c519"
+      "bytes": 50620,
+      "sha256": "9349a84f5cbe09f7c9a43dbd74ea819b3966e5ed802372b1123101fa336c16b0"
     },
     "timings.md": {
       "bytes": 4763,
       "sha256": "4a23f19e35cf8d236e144ece8560abcb609bdf11d34714dd50353c73b8bdecda"
     },
     "unprimed-small-points.json.xz": {
-      "bytes": 20812,
-      "sha256": "d81eb1d05011fe7241688fc59482466d8cdf16e351d36fdc9cf8bbc4c7296936"
+      "bytes": 20816,
+      "sha256": "c13a39e72c5068b5c2f5ff9d6bb1fabe84283c1b02bd783c1341408f0a2890a0"
     },
     "dft-cold-warm.svg.xz": {
       "bytes": 8400,

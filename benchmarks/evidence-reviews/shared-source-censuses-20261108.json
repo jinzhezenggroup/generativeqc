@@ -7,24 +7,24 @@
   "files": [
     {
       "path": "benchmarks/results/shared-source-censuses-20261108/source-maps.json.xz",
-      "bytes": 271480,
-      "sha256": "ad08828bfc8098d9a0df12127505a41eabf8a89758e30f4a757082c498920235",
+      "bytes": 272056,
+      "sha256": "724f0d864720592819ef162e2efd3af0d6fd2e365b0fbb92692dc2139130e641",
       "family": "shared-source-censuses-20261108",
       "classification": "required-compact-accepted-evidence",
       "role": "Exact shared source-census maps"
     },
     {
       "path": "benchmarks/results/shared-source-censuses-20261108/schedule-campaigns-20261023-24.json.xz",
-      "bytes": 986656,
-      "sha256": "ba07115f59c52b8eacb6468e137240e82170aa1851ba428f11fab9fe218fe8d2",
+      "bytes": 982440,
+      "sha256": "707d40a21b1ed737c2b8415103556f090487256c50b7c7126397b3fb2c33da5c",
       "family": "shared-source-censuses-20261108",
       "classification": "required-compact-accepted-evidence",
       "role": "Complete original campaign JSON fragments, including all numerical records and source bindings"
     },
     {
       "path": "benchmarks/results/shared-source-censuses-20261108/r2scan3c-20261015.json.xz",
-      "bytes": 207436,
-      "sha256": "35e2a66ae036e349bd175308e0105aed07f08789797a5551ac589dcb32f22bab",
+      "bytes": 207316,
+      "sha256": "c8a71a8c3c1ae7804260a06e663e3f62e118f217ec27726eedff03e554dbf2d0",
       "family": "shared-source-censuses-20261108",
       "classification": "required-compact-accepted-evidence",
       "role": "Complete original campaign JSON fragments, including all numerical records and source bindings"

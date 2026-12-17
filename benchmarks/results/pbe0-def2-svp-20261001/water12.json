@@ -114,7 +114,7 @@
         "python/generativeqc_compiler/integral/direct_source_contraction_cuda.py": "7f1d13832d37804123429bf9c3ca679190559248696b2d01068cb3bbc1565b0f"
       },
       "native_schedule_policy": "automatic-generated-SPD",
-      "raw_sha256": "8f90838a37bded22c137f57214201391d0c05108eee195fd46a1cc5b77385f70",
+      "raw_sha256": "615ed5ee99140387785d47f062e7bf435699760a17d85d99cbde590f19af0a80",
       "records": [
         {
           "phase": "cold",
@@ -598,7 +598,7 @@
         "python/generativeqc_compiler/integral/direct_source_contraction_cuda.py": "7f1d13832d37804123429bf9c3ca679190559248696b2d01068cb3bbc1565b0f"
       },
       "native_schedule_policy": "automatic-generated-SPD",
-      "raw_sha256": "369e71f9c55ff08f6dbefb962b579d0063b530a59e243e576c7126ad4b02905c",
+      "raw_sha256": "0ddd1f1240fffea4f65860e495cbf4cc4b903b26e856b3f4da9372e47fa48160",
       "records": [
         {
           "phase": "cold",

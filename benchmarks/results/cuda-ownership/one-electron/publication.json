@@ -13,10 +13,10 @@
       "sha256": "9a11b79e86f83539c0a018db347ba43c7446c8b8a910f91393e76de26ff5c0da"
     },
     {
-      "bytes": 40804,
+      "bytes": 40500,
       "path": "samples.json.xz",
       "role": "samples",
-      "sha256": "dc641b39bb81cda754ed1aef8c8155a43f6eece0068032e4b04b95d7bb778113"
+      "sha256": "e432dbca58f94e1357216fd5c84a3559cf41a808f30f8ff45e145ec765df79bf"
     },
     {
       "bytes": 11984,

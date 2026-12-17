@@ -128,7 +128,7 @@
         }
       ],
       "reconstructed_value_equal": true,
-      "canonical_sha256": "249b6f2ec64ae720065a2f4cc24e8c5335c75846f9029534048c4b75c860bd34"
+      "canonical_sha256": "ff0f0d2dee466dc3c4d7f99aee902c2a173fc654d09ec591a9a71c2046941074"
     },
     {
       "path": "benchmarks/results/spatial-density-sources/evidence.json",
@@ -158,7 +158,7 @@
         }
       ],
       "reconstructed_value_equal": true,
-      "canonical_sha256": "35a1cff847ca45d6147cba94630fdac5f2d3392ac5e255c078c8c1a09dcb339e"
+      "canonical_sha256": "9801a25b683287a67567a80064de409471a53af6d4ca0dfdcd568cc452d8a8a0"
     },
     {
       "path": "benchmarks/results/xc-contractions/samples.json",

@@ -5,7 +5,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 safety="$script_dir/output_safety.py"
 : "${SLURM_JOB_ID:?finite allocation required}"
 : "${CUDA_VISIBLE_DEVICES:?preserve visibility}"
-root=${GQC_MD_REPRO_ROOT:-<worktree>/gqc-direct-md-20261016}
+root=${GQC_MD_REPRO_ROOT:-/worktree/gqc-direct-md-20261016}
 if [[ "$root" != /* ]]; then
     echo "GQC_MD_REPRO_ROOT must be an absolute path" >&2
     exit 2
@@ -25,12 +25,12 @@ trap finish EXIT
 export GQC_MD_ORACLE_OUTPUT="$directory/selected-j-oracle.json"
 cd "$root/candidate-current/source"
 export SOURCE="$PWD"
-export PATH=<worktree>/module-fast-fock-20261015/tools:<workspace>/.local/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin
+export PATH=/worktree/module-fast-fock-20261015/tools:/workspace/.local/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin
 export CUDA_PATH=/group/software/cuda-12.9.1
 export GENERATIVEQC_LIBRARY="$root/candidate-current/runtime/libgenerativeqc.so"
-export LD_LIBRARY_PATH="$root/candidate-current/runtime:<worktree>/module-fast-fock-20261015/tools:/group/software/cuda-12.9.1/lib64"
+export LD_LIBRARY_PATH="$root/candidate-current/runtime:/worktree/module-fast-fock-20261015/tools:/group/software/cuda-12.9.1/lib64"
 export PYTHONPATH=.:python:tests/python
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 MKL_NUM_THREADS=8
 scontrol show job "$SLURM_JOB_ID" -o
 sha256sum "$script_dir/selected-j-oracle.py" "$GENERATIVEQC_LIBRARY"
-timeout --kill-after=10 840 <worktree>/qc-r2scan-force-branches-20261015/python.sh "$script_dir/selected-j-oracle.py"
+timeout --kill-after=10 840 /worktree/qc-r2scan-force-branches-20261015/python.sh "$script_dir/selected-j-oracle.py"

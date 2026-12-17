@@ -38,7 +38,7 @@
     ]
   ],
   "model": "roofline-calibrated-overlap.v2",
-  "provenance": "measurement.json sha256:ab78f6b3461fb3d02bfbe56588cd33d65bd0c5d4ae963aa241765825c8936fea; tools/calibrate_cuda_time.py; training-only refined fit",
+  "provenance": "measurement.json sha256:7695bf0e93088374591abe4000818ff1c3f72e4c5fd984a323fdcaa577f7a90d; tools/calibrate_cuda_time.py; training-only refined fit",
   "saturation_occupancy": 0.16666666666666666,
   "schema": "generativeqc.compiler.cuda-timing-calibration.v2",
   "sm_count": 170,

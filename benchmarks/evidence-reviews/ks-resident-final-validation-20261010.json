@@ -6,20 +6,20 @@
   "review_document": "benchmarks/results/ks-resident-final-validation-20261010/README.md",
   "files": [
     {
-      "bytes": 227752,
+      "bytes": 228420,
       "classification": "required-compact-accepted-evidence",
       "family": "ks-resident-final-validation-20261010",
       "path": "benchmarks/results/ks-resident-final-validation-20261010/raw-receipts.json.xz",
       "role": "decision-or-audit-record",
-      "sha256": "058f1aee87bed52f324cdebbaa7d4cdce73441b4084cec4d0f4a0c19e9b4f437"
+      "sha256": "1b7fd5541aa7c2d5a565516a85aa8d4260209e6a75f78805ce1df54bda17905f"
     },
     {
-      "bytes": 231424,
+      "bytes": 192032,
       "classification": "required-compact-accepted-evidence",
       "family": "ks-resident-final-validation-20261010",
       "path": "benchmarks/results/ks-resident-final-validation-20261010/validation.json.xz",
       "role": "endpoint-or-numerical-samples",
-      "sha256": "350b1f6a7c7b7f15bec6b5ac8b13740497b239c756e88d30dfca7f3bf7d4667d"
+      "sha256": "265cfe53f566a49fbe3d38a12b30b002094cdc899c2bb43cbe95545807e2e8a3"
     }
   ]
 }

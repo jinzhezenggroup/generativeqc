@@ -8,7 +8,7 @@ root="${README_GPU4PYSCF96_ROOT:?Select the retained campaign directory}"
 mode="${1:?Select none (Direct) or cuda (DF)}"
 case "$mode" in none|cuda) ;; *) exit 2 ;; esac
 cd "$root/source"
-export PATH=<workspace>/codes/wb97m-20261002/gpu-env/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin
+export PATH=/workspace/codes/wb97m-20261002/gpu-env/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin
 export CUDA_PATH=/group/software/cuda-12.9.1
 export LD_LIBRARY_PATH="$CUDA_PATH/lib64"
 export LD_PRELOAD="$CUDA_PATH/lib64/libcudart.so.12:$CUDA_PATH/lib64/libcublas.so.12:$CUDA_PATH/lib64/libcusolver.so.11"

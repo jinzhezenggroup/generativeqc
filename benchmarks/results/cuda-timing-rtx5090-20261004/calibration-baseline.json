@@ -4,7 +4,7 @@
   "effective_compute_ops_per_second": 1577700795435.659,
   "effective_memory_bytes_per_second": 1504096582313.9165,
   "launch_seconds": 2.898876953125e-06,
-  "provenance": "measurement.json sha256:ab78f6b3461fb3d02bfbe56588cd33d65bd0c5d4ae963aa241765825c8936fea; tools/calibrate_cuda_time.py; CUDA runtime 12090",
+  "provenance": "measurement.json sha256:7695bf0e93088374591abe4000818ff1c3f72e4c5fd984a323fdcaa577f7a90d; tools/calibrate_cuda_time.py; CUDA runtime 12090",
   "saturation_occupancy": 0.15,
   "schema": "generativeqc.compiler.cuda-timing-calibration.v1",
   "sm_count": 170,

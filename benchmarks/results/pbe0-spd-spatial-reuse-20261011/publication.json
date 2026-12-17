@@ -13,16 +13,16 @@
       "sha256": "40898add9f432f5b7cfd00dff91b66b3137b9590dc884c9ae9b44470310fda56"
     },
     {
-      "bytes": 401932,
+      "bytes": 345760,
       "path": "raw-receipts.json.xz",
       "role": "reproduction",
-      "sha256": "639ee7fe5aa8c5924a3842f19c2ab59bb1df8df6a2daa35b31647d7a37306b36"
+      "sha256": "5bbc0e5b95909376841fd912b9839382172341862b6950742a83249438bd0214"
     },
     {
-      "bytes": 218104,
+      "bytes": 218056,
       "path": "prototype-receipts.json.xz",
       "role": "reproduction",
-      "sha256": "aec7273f6dc5e554fbad3d60b9f3a966fb81cdce5ede9af9cf1d237571b02399"
+      "sha256": "92a2088f626ec136aa09a2024b7ca609557492afbc55f252633ad148cb797218"
     },
     {
       "bytes": 10460,
@@ -46,13 +46,13 @@
       "bytes": 3408,
       "path": "storage-compaction.json",
       "role": "reproduction",
-      "sha256": "986481fd776604477ed9c94b485fd03a637958d04fcb88de099dad4fbb30a941"
+      "sha256": "97523cbe8afa871b5c37d7d4cc48c14bbd68b02360dcda3f80366beaa9fa9191"
     },
     {
-      "bytes": 7224,
+      "bytes": 6419,
       "path": "validation.json.gz",
       "role": "evidence",
-      "sha256": "e5d9ac972a85ed17683dc1b31b601cb0d7737637f47f46282f54fbc6a4619a09"
+      "sha256": "4d951fb1163f22aaf71a4b1a80ca7e71c3f393ba43a15eb40bdffae22a515f77"
     }
   ],
   "reproduction": {

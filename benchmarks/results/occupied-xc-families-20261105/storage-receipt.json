@@ -11,20 +11,20 @@
     {
       "path": "endpoints.json.xz",
       "bytes": 650544,
-      "sha256": "5b9edbbdbc6a389faefc7c1591c49df28773f730a9bf750d11a8fda3de9dd79d",
-      "git_blob_sha1": "0855403a06328e4c074dfc1eb8bb611fc3765fc2",
+      "sha256": "e7c266c13ab85509187422ec525406efe3cdb3afb542a2d90bdace6a4c38666e",
+      "git_blob_sha1": "b4b4a292ec7472ad0763de531f1982fdd3c13042",
       "text_path": "endpoints.json",
-      "text_bytes": 16859428,
-      "text_sha256": "6a14ca7cf383033070c70c13a75652e6ad83e069526db2a59f17475aea95c89d"
+      "text_bytes": 16859408,
+      "text_sha256": "767f633e6db0f9d287840f7ca06f3d4a8868ec2ac899acd6a8d6e34f775ac13d"
     },
     {
       "path": "integration.json.xz",
-      "bytes": 50176,
-      "sha256": "10059a7e7250332300c9153211ace2fb44b8d96263d11ef02a4036febbbce40f",
-      "git_blob_sha1": "a75f7368486ade5258b4e0ca097fcddb74e32bc1",
+      "bytes": 50264,
+      "sha256": "c582b697fda0af38a1fe8561167aafc1eb627b4ab211dc18231bd3935ae8b724",
+      "git_blob_sha1": "28506f4e547d42ccb0d5823cce47d8a83ef23010",
       "text_path": "integration.json",
-      "text_bytes": 706849,
-      "text_sha256": "b89451ca3690892c2ff6d1ad37630bbc0f612aa855656532d48dc0c3883ec9b6"
+      "text_bytes": 706826,
+      "text_sha256": "ebe2f6f025210f5d5429c4981b5d811ed45c40bd8cc52a2792b84296d9fd9403"
     }
   ],
   "stored_streams": [
@@ -35,18 +35,18 @@
     },
     {
       "path": "receipts.json.xz",
-      "bytes": 20284,
-      "sha256": "99c6400f0382a1c284d938f0529891d93495043f18a3e544b42cb8946f4086a5"
+      "bytes": 24804,
+      "sha256": "3ef56224ac82ccb0952f1743c6cbd2eb5ce57131418c605dc0684d69f706c1fa"
     },
     {
       "path": "sha256.txt",
       "bytes": 157,
-      "sha256": "e521a3d5ff74cea4cacbbf8b96ccc6a1f5345ef26166721b52367161607027b5"
+      "sha256": "b8a3a9030db581d686b5755c0604fea09aa847d63587bd35530e198600e10b87"
     }
   ],
-  "original_stream_bytes": 700720,
-  "stored_bundle_bytes": 425265,
+  "original_stream_bytes": 700808,
+  "stored_bundle_bytes": 429785,
   "float_count": 418921,
   "verification": "Every original JSON text byte, field type, list order and FP64 word is unchanged. The original XZ streams and Git blob identities are reconstructed and authenticated offline; source_revision is additional provenance, not the sole recovery source.",
-  "payload_bytes_saved": 275455
+  "payload_bytes_saved": 271023
 }

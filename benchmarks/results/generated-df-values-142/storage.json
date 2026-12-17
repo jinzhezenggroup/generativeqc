@@ -5,11 +5,11 @@
   "files": [
     {
       "original_path": "benchmarks/results/generated-df-values-142/endpoints.json",
-      "original_bytes": 391121,
-      "original_sha256": "544255203a137fa646e65b0304ccecf820ba8b56ac1511c8b8a8c651007a4e05",
+      "original_bytes": 391120,
+      "original_sha256": "08aff699c904fba7e1aeb6d6a6a47bfdf5e0b8d0628b1745f42fbcdb1242d7d9",
       "stored_path": "benchmarks/results/generated-df-values-142/endpoints.json.gz",
-      "stored_bytes": 36223,
-      "stored_sha256": "bac806c56e0912ea4fd7d9eb3e40c4a3d3c4a790ee9656beeaddb4a895d6374b"
+      "stored_bytes": 36217,
+      "stored_sha256": "5e97635ce07a01c406e78df1a09a0f065e4e5a4982fe856f3c9af17461e1d77f"
     },
     {
       "original_path": "benchmarks/results/generated-df-values-142/isolated.json",
@@ -21,11 +21,11 @@
     },
     {
       "original_path": "benchmarks/results/generated-df-values-142/promotion.json",
-      "original_bytes": 162452,
-      "original_sha256": "5b9d20f364e6a02d3eb80b6aef4fd2f04b16a95754b9f3463b5155074acc1745",
+      "original_bytes": 234547,
+      "original_sha256": "b91d42f86003c1ce878389f6afbf54240d98ce96ae39400b56b1dbd59aac6ece",
       "stored_path": "benchmarks/results/generated-df-values-142/promotion.json.gz",
-      "stored_bytes": 11426,
-      "stored_sha256": "452752f34c53794c9278a594a816cdde8087747c988c836af9de5e62cbc7656d",
+      "stored_bytes": 12215,
+      "stored_sha256": "77f05f9bfe73492b6d72f55f20e6838776a4a14476983423bd2a42de55c35e9b",
       "storage_source_revision": "ed7a8e90b1cd702382aa7779fc148d34239a3c90"
     }
   ]

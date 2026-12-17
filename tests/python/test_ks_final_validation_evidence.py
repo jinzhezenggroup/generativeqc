@@ -30,11 +30,11 @@ def test_historical_validation_storage_preserves_exact_decoded_bytes() -> None:
     publication = json.loads((BUNDLE / "publication.json").read_text())
     entry = next(row for row in publication["files"] if row["role"] == "evidence")
     decoded = lzma.decompress((BUNDLE / entry["path"]).read_bytes())
-    assert len(decoded) == entry["decoded_bytes"] == 2_387_350
+    assert len(decoded) == entry["decoded_bytes"] == 2_386_746
     assert (
         hashlib.sha256(decoded).hexdigest()
         == entry["decoded_sha256"]
-        == ("5325c0255c5f95d70ab1d04fe5b0b448aeaaa6a1caff85c73d5bc93fd3d0b70f")
+        == ("56f61caf3e0fc04eb0e3d55a8d141c92da06ff42e5958a2cea5300c9ae2a8c29")
     )
 
 

@@ -3,7 +3,7 @@
 set -euo pipefail
 : "${SLURM_JOB_ID:?Run through srun with an explicit finite --time}"
 : "${CUDA_VISIBLE_DEVICES:?Preserve scheduler-assigned device visibility}"
-root="${README_REFRESH_ROOT:-<worktree>/gqc-readme-2531-2532-20261015-1593d3b2f}"
+root="${README_REFRESH_ROOT:-/worktree/gqc-readme-2531-2532-20261015-1593d3b2f}"
 output="${README_DF96_OUTPUT:?Select a fresh supplement output directory}"
 consumer="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/df96-benchmark-consumer.py.xz"
 # Resolve input paths before changing directory and atomically reserve the output.
@@ -32,9 +32,9 @@ if len(expanded) != identity["bytes"] or hashlib.sha256(expanded).hexdigest() !=
 Path(sys.argv[2]).write_bytes(expanded)
 PY
 cd "$output/source"
-export PATH="<worktree>/qc-provider-1886-tools/bin:<workspace>/codes/wb97m-20261002/ccache/usr/bin:<workspace>/.local/bin:<workspace>/codes/wb97m-20261002/gpu-env/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin"
+export PATH="/worktree/qc-provider-1886-tools/bin:/workspace/codes/wb97m-20261002/ccache/usr/bin:/workspace/.local/bin:/workspace/codes/wb97m-20261002/gpu-env/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/bin"
 export CUDA_PATH=/group/software/cuda-12.9.1
-export LD_LIBRARY_PATH="$root/runtime:<workspace>/codes/wb97m-20261002/ccache/usr/lib/x86_64-linux-gnu:$CUDA_PATH/lib64"
+export LD_LIBRARY_PATH="$root/runtime:/workspace/codes/wb97m-20261002/ccache/usr/lib/x86_64-linux-gnu:$CUDA_PATH/lib64"
 export LD_PRELOAD="$CUDA_PATH/lib64/libcudart.so.12:$CUDA_PATH/lib64/libcublas.so.12:$CUDA_PATH/lib64/libcusolver.so.11"
 export GENERATIVEQC_LIBRARY="$root/runtime/libgenerativeqc.so"
 export GENERATIVEQC_STATIONARY_CACHE="$root/stationary-cache"

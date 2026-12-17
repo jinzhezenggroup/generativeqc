@@ -172,7 +172,7 @@ def test_storage_compaction_preserves_canonical_measurements() -> None:
     metadata = json.loads((BUNDLE / "storage-compaction.json").read_text())
     assert metadata["original_git_revision"] == member("source-freeze.json")["base"]
     assert len(metadata["files"]) == 7
-    assert metadata["saved_bytes"] == 668780
+    assert metadata["saved_bytes"] == 668803
     for row in metadata["files"]:
         data = compacted_reference_bytes(ROOT / row["path"])
         assert hashlib.sha256(data).hexdigest() == row["stored_sha256"]

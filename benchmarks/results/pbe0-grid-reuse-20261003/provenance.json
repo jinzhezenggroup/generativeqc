@@ -19,52 +19,52 @@
   "source_identity": "0d25cdc922c0849699403213cb99740f1fa6546f5e5c70e9a9a5fe2661a6d812",
   "raw_files": {
     "water3-native.json.gz": {
-      "raw_sha256": "f59421fc43603b18880d1183437626fc899b9ac9b7b9c3d4be71b842753a32b5",
-      "raw_bytes": 85580
+      "raw_bytes": 85577,
+      "raw_sha256": "d1fb66df087d30f0e6905d1698ee4d155d8517f654faff154f229a4e04ff1d55"
     },
     "water3-reference.json.gz": {
-      "raw_sha256": "2bfc61255079fb8b6006672daf444e49a04620584ca972099668243e694799e7",
-      "raw_bytes": 20476
+      "raw_bytes": 20474,
+      "raw_sha256": "d56e27b7d18165d70100f176cb513436e14afdbffccef2164d40ea98706dc0bc"
     },
     "water6-native.json.gz": {
-      "raw_sha256": "db1a93dcbaafe602491e5660ce5dec862e4f4031e02894dae52e57cc8d51c943",
-      "raw_bytes": 90956
+      "raw_bytes": 90953,
+      "raw_sha256": "4c74ccd3b7d8ec9e8122898a2ec4d687f2b44b9a30e07ab2383a4cc76560c41d"
     },
     "water6-reference.json.gz": {
-      "raw_sha256": "064668f5f254426a5d1074e201bfc6d8a80c066ab6333ca0358b818fca0b9a91",
-      "raw_bytes": 25764
+      "raw_bytes": 25762,
+      "raw_sha256": "c575479c69fe1b6f987b3f2c58c87c0b4e1a3964aa78272029929926af298840"
     },
     "water12-native.json.gz": {
-      "raw_sha256": "c2660ad88ec344038ace52a9d66647c2983aa57338a130b9451f19e4e478e5ca",
-      "raw_bytes": 101599
+      "raw_bytes": 101596,
+      "raw_sha256": "15b6457d7227781a8f377ad1630e8571a68b416982bc7d4216de29f53a0ca25e"
     },
     "water12-reference.json.gz": {
-      "raw_sha256": "8e74969f3ef7f2e518ab3946fb0d9d8fb356c53cf952a6e9fdaa6edf6e4ce6b1",
-      "raw_bytes": 36170
+      "raw_bytes": 36168,
+      "raw_sha256": "f63d6c825c7e7eef4eb4ecd0a19cf7c0e118faf1a16f3c820a4771315cec2c17"
     },
     "water24-native.json.gz": {
-      "raw_sha256": "a5b20734befddd696df42ba3e4361330d4b922e9535d1e639551d3564771aab6",
-      "raw_bytes": 122651
+      "raw_bytes": 122648,
+      "raw_sha256": "3875e552ea89ebf47506855a4a4c8e3aa2f0561d3e999ffd04cc55ce99f2f272"
     },
     "water24-reference.json.gz": {
-      "raw_sha256": "c4efa8d932d0284dc0899648cfea9858d4b2e67bc16934f8dcb8324c47560a0f",
-      "raw_bytes": 57148
+      "raw_bytes": 57146,
+      "raw_sha256": "18d57a0c41a9da1179bb57d9ecdb3db4941920cf577ec9834993eca206978086"
     },
     "water48-native.json.gz": {
-      "raw_sha256": "dc71d0610c67c418211798b5bbff9147c378d8abf360c87c3eb8da30b415e37b",
-      "raw_bytes": 164687
+      "raw_bytes": 164684,
+      "raw_sha256": "1b68230acbfdf1b0e554d34d1d3e02556c5097304dee1e68120a05662e48d158"
     },
     "water48-reference.json.gz": {
-      "raw_sha256": "09bcfbb6d7781b301327789d6894936e205d71380f71822217b649f9a182daf7",
-      "raw_bytes": 98843
+      "raw_bytes": 98841,
+      "raw_sha256": "703c5d689c6d3f0939685f63d28d44e8b5d859bc68ad583a95cb3380af70ad2c"
     },
     "water96-native.json.gz": {
-      "raw_sha256": "97728addf62906bf0a81944424985cf80e971eb5533550c0907e5177b193944c",
-      "raw_bytes": 248102
+      "raw_bytes": 248099,
+      "raw_sha256": "43902009df1192956400ac2f4155ad4f11bde724c6259de8b15daca10abc4ff7"
     },
     "water96-reference.json.gz": {
-      "raw_sha256": "6e0f2e0f66fbc8ad86e1ac98133948f45fa7f88a93fb0f33e8f5a5d89f256d42",
-      "raw_bytes": 182380
+      "raw_bytes": 182378,
+      "raw_sha256": "ed864b3c8a81d47ede33c2adb498d07c7980bc5053f4f5d75b6bd3594b7bc54e"
     }
   },
   "local_artifact_root": "<workspace>/codes/qc-pbe0-performance-20261003/.artifacts/pbe0-final-master",

@@ -38,14 +38,14 @@
     {
       "path": "raw-receipts.json.xz",
       "role": "samples",
-      "bytes": 101764,
-      "sha256": "0c31376b703de9226af7999a7c45ea60cb47a818f42d559ca7679298baf7840a"
+      "bytes": 101796,
+      "sha256": "15132a5c1801ce68ae577595b39db2b4ca9be8a0b7677c40622558cb8c274eed"
     },
     {
       "path": "validation.json.gz",
       "role": "evidence",
-      "bytes": 33566,
-      "sha256": "ca5c1d975613f08ad4a4432706e046136a3ceb8077291deaa6a243ede43f5595"
+      "bytes": 32928,
+      "sha256": "05c31fad4943343fd17b93ef23a8186d4c656685194befd9ccc49494afa13d51"
     },
     {
       "path": "post-qualification-allocation-repair.patch",

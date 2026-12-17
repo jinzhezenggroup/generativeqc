@@ -1,10 +1,10 @@
 {
   "archive": {
-    "bytes": 51340,
+    "bytes": 56028,
     "path": "rejected-inventory-run.json.xz",
-    "sha256": "26bdeb2241e6a5a490ce76f91c5e41d9abb1dce1c0f2557104ff52c0f8bb9ee6",
-    "uncompressed_bytes": 3795930,
-    "uncompressed_sha256": "1a16bcff14eb926db9936c9df80925f2fad70ffb9a780014bfef1e5b30fe40a2"
+    "sha256": "f6e5dd5bc17db1f98416e64644520107738a2b917f8bc2602bf0a5ebd9126243",
+    "uncompressed_bytes": 3795929,
+    "uncompressed_sha256": "a886d9424cbfad81d3f43cadfcd947b86a400cfe2b68ed6ce8f30f1c99f47175"
   },
   "cases": 18,
   "decision": "rejected",
@@ -23,43 +23,43 @@
   "original_files": {
     "baseline-0.json": {
       "bytes": 336988,
-      "sha256": "c532a18904e7bc7c6c8972daa9c8f958cbad75c2c9325bb11b513254579f4b30"
+      "sha256": "467d9cd5fb16a608531963daf64a6e8c14956d0a0ce768c61faefba86ae8a585"
     },
     "baseline-1.json": {
       "bytes": 336980,
-      "sha256": "a2e91125df234996f4676b5dd2435bb7eb5724771510539ac6759d146b963f6a"
+      "sha256": "fd4e56f294452c1acc6758e8afb3e7fffa8a4de8f4b1a10dc3b69b6ab84c8453"
     },
     "baseline-2.json": {
       "bytes": 336980,
-      "sha256": "ae083585a0b56356c9349b7a6aa9238298bce7c4e1219dd3cf9b659a21836733"
+      "sha256": "fedda6aa5bb00850b3e072e460e1f920716f4a23702fd271848c70748c2e8337"
     },
     "baseline-3.json": {
       "bytes": 336976,
-      "sha256": "f4f74e298891a49d0d3ec23ca99551d21f2197170c91b401e6c031c0410ea187"
+      "sha256": "4666c8d799938fb7b6cf6dccf7d8c2c2296c111449285d903729944b2be2e4ab"
     },
     "baseline-4.json": {
       "bytes": 336987,
-      "sha256": "ab9e31c6e25489463307223fe61f274797e33d10792702024819d18061ff9f33"
+      "sha256": "59f88e117e84c91444d9bf90f11a1bd2bfb6a60a7200ee67fb77fe20e3065463"
     },
     "candidate-0.json": {
       "bytes": 336289,
-      "sha256": "07c0d745cbd335444ace8b858226a1264aad26da90d9c66713ea790a3a94b63c"
+      "sha256": "048f044d7a35ca2d50d565592d2f802b65c6b5c85489e24909079bdb5a75041f"
     },
     "candidate-1.json": {
       "bytes": 336265,
-      "sha256": "c137df6d0919638811ac6f8a9916bf6df90102bfd4a4dc5a5b2c9720bbd23b4b"
+      "sha256": "bc2a13e1e36a5f0c92975eddaa78e0cdf966e6a346bf59464aa9536d7a0e9e8b"
     },
     "candidate-2.json": {
       "bytes": 336299,
-      "sha256": "fb053cf70344d6598c17475fc8a1feb2a7b68518263dedb231746b8f6f9df7d2"
+      "sha256": "af1b6f9a7419c93205b496dc2bedb6bc5910fc86bc3bfa1fd2f65e94ac31f19a"
     },
     "candidate-3.json": {
       "bytes": 336290,
-      "sha256": "25e049eeb0bd243c4f3208c105b05cabbe29a5ab246ab6a886a1e28a4cab7afe"
+      "sha256": "b4f00bfce63ad2ce4a64bd72b3e5f372df308ede0861788410b4bb7d9a5b2685"
     },
     "candidate-4.json": {
       "bytes": 336286,
-      "sha256": "fa1318502f48c4e5387824fb285a957e09dbccc874c2005666a879d45af38e96"
+      "sha256": "fca74fc9ffd9003ae7517689df57a948a72d65b7cc7b50d2ef7283f90cdd2588"
     },
     "comparison.json": {
       "bytes": 120662,
