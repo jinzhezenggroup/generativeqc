@@ -1675,9 +1675,9 @@ using namespace generativeqc_tensor_cpu_resident;
             f"    unsigned char* dst_arena = {arena_expr};\n"
             f"    const std::size_t dst_off = {off_expr};\n"
             f"    const std::int64_t total = {size_expr};\n"
-            "    for (std::int64_t z = 0; z < total; ++z) {\n"
-            f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), eval_{i}(ctx, z, error));\n"
-            "    }\n"
+            "    run_indexed_loop(total, error, [&](std::int64_t z, int* local_err) {\n"
+            f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), eval_{i}(ctx, z, local_err));\n"
+            "    });\n"
             "}\n"
         )
         emitted_steps.append(i)

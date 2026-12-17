@@ -33,6 +33,7 @@ from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
     pack_cpu_resident_dynamic_bundle,
 )
 from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generativeqc_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
 
 from .array_api_trace import (
     ArrayApiTracer,
@@ -183,7 +184,7 @@ class LoadedDpa4Model:
 
 @dataclass(frozen=True)
 class Dpa4WasmArtifact:
-    """Exported dynamic C++17 / WASM MLIP bundle on disk."""
+    """Exported dynamic C++17 / WASM / WebGPU MLIP bundle on disk."""
 
     out_dir: Path
     manifest_path: Path
@@ -192,6 +193,10 @@ class Dpa4WasmArtifact:
     js_glue_path: Path | None
     weight_shard_paths: tuple[Path, ...]
     manifest: dict[str, typing.Any]
+    wasm_mt_path: Path | None = None
+    js_mt_glue_path: Path | None = None
+    webgpu_plan_path: Path | None = None
+    webgpu_wgsl_path: Path | None = None
 
 
 def load_dpa4_dpmodel(
@@ -583,6 +588,10 @@ int mlip_supports_atomic_number(int atomic_number) {{
     return gqc_mlip_bridge::kZToType[atomic_number] >= 0 ? 1 : 0;
 }}
 
+int mlip_thread_count() {{
+    return static_cast<int>(generativeqc_tensor_cpu_resident::resident_thread_count());
+}}
+
 int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
               const int* atomic_numbers, double charge, double multiplicity,
               double* out_energy_ev, double* out_forces_ev_per_ang) {{
@@ -730,12 +739,21 @@ def compile_dpa4_wasm_bundle(
     tensor_include_dir: Path,
     eigen_include_dir: Path | None = None,
     emxx: str = "em++",
-    compiler_cache: str | None = "sccache",
+    compiler_cache: str | None = "ccache",
     opt_level: str = "-O3",
+    threaded: bool = False,
+    pthread_pool_size: int = 4,
 ) -> tuple[Path, Path]:
-    """Compile generated dynamic MLIP C++17 source into an ES-module WASM32 SIMD bundle."""
-    js_path = out_dir / f"{model_id}.mjs"
-    wasm_path = out_dir / f"{model_id}.wasm"
+    """Compile generated dynamic MLIP C++17 source into an ES-module WASM32 SIMD bundle.
+
+    When ``threaded=True``, emits ``<model_id>_mt.mjs`` + ``<model_id>_mt.wasm``
+    with Emscripten pthreads (``-pthread -sUSE_PTHREADS=1 -sSHARED_MEMORY=1``)
+    and ``GENERATIVEQC_CPU_RESIDENT_THREADS`` enabled so Eigen GEMMs and large
+    materialized TensorIR loops execute across the persistent worker thread pool.
+    """
+    stem = f"{model_id}_mt" if threaded else model_id
+    js_path = out_dir / f"{stem}.mjs"
+    wasm_path = out_dir / f"{stem}.wasm"
 
     exported_fns = json.dumps(
         [
@@ -747,6 +765,7 @@ def compile_dpa4_wasm_bundle(
             "_mlip_load_weights",
             "_mlip_rcut_angstrom",
             "_mlip_supports_atomic_number",
+            "_mlip_thread_count",
             "_mlip_eval",
         ]
     )
@@ -764,6 +783,13 @@ def compile_dpa4_wasm_bundle(
             str(tensor_include_dir),
         ]
     )
+    if threaded:
+        cmd.extend(
+            [
+                "-pthread",
+                "-DGENERATIVEQC_CPU_RESIDENT_THREADS",
+            ]
+        )
     if eigen_include_dir is not None:
         cmd.extend(
             [
@@ -776,6 +802,7 @@ def compile_dpa4_wasm_bundle(
                 str(eigen_include_dir),
             ]
         )
+    initial_mem = 67108864 if threaded else 33554432
     cmd.extend(
         [
             str(cpp_path),
@@ -784,7 +811,7 @@ def compile_dpa4_wasm_bundle(
             "-sMODULARIZE=1",
             "-sEXPORT_ES6=1",
             "-sALLOW_MEMORY_GROWTH=1",
-            "-sINITIAL_MEMORY=33554432",
+            f"-sINITIAL_MEMORY={initial_mem}",
             "-sMAXIMUM_MEMORY=1073741824",
             "-sSTACK_SIZE=1048576",
             "-sENVIRONMENT=web,worker,node",
@@ -792,6 +819,15 @@ def compile_dpa4_wasm_bundle(
             '-sEXPORTED_RUNTIME_METHODS=["HEAPU8","HEAP32","HEAPF64"]',
         ]
     )
+    if threaded:
+        pool_n = max(1, min(16, int(pthread_pool_size)))
+        cmd.extend(
+            [
+                "-sUSE_PTHREADS=1",
+                "-sSHARED_MEMORY=1",
+                f"-sPTHREAD_POOL_SIZE={pool_n}",
+            ]
+        )
     env = dict(os.environ)
     subprocess.run(cmd, check=True, env=env)
     if not wasm_path.is_file():
@@ -799,8 +835,9 @@ def compile_dpa4_wasm_bundle(
     return wasm_path, js_path
 
 
-def export_dpa4_checkpoint(
-    checkpoint_path: str | Path,
+def export_traced_mlip_bundle(
+    traced: TracedMlipProgram,
+    loaded: LoadedDpa4Model,
     out_dir: str | Path,
     *,
     model_id: str,
@@ -808,27 +845,28 @@ def export_dpa4_checkpoint(
     weight_storage_dtype: str = "float32",
     shard_mb: int = 16,
     compile_wasm: bool = False,
+    compile_wasm_mt: bool = False,
+    pthread_pool_size: int = 4,
+    export_webgpu: bool = False,
     tensor_include_dir: Path | None = None,
     eigen_include_dir: Path | None = None,
     emxx: str = "em++",
+    compiler_cache: str | None = "ccache",
     huggingface_base_url: str | None = None,
     modelscope_base_url: str | None = None,
     source_repo: str = "deepmodelingcommunity/DPA4-OMol",
     license_id: str = "CC-BY-NC-4.0",
 ) -> Dpa4WasmArtifact:
-    """End-to-end export of a DPA4 OMol25 checkpoint to dynamic C++17 + weights + WASM."""
+    """Export any traced Array-API MLIP program to dynamic C++17, WASM (ST/MT), and WebGPU WGSL."""
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    loaded = load_dpa4_dpmodel(checkpoint_path)
-    traced = trace_dpa4_model(loaded)
     plan = plan_cuda(
         traced.program,
         cuda_target_info("sm_80"),
         schedule=_DEFAULT_SCHEDULE,
     )
 
-    # First emit core dynamic C++17 + manifest to obtain slot IDs for the C ABI bridge.
     core_bundle = pack_cpu_resident_dynamic_bundle(
         plan,
         dynamic_axes=traced.dynamic_axes,
@@ -850,19 +888,25 @@ def export_dpa4_checkpoint(
         shard_bytes=int(shard_mb) * 1024 * 1024 if shard_mb > 0 else 0,
     )
 
+    resolved_tensor_inc = (
+        tensor_include_dir
+        if tensor_include_dir is not None
+        else Path(__file__).resolve().parents[3] / "src" / "tensor"
+    )
+
     wasm_path: Path | None = None
     js_glue_path: Path | None = None
     wasm_meta: dict[str, typing.Any] | None = None
     if compile_wasm:
-        if tensor_include_dir is None:
-            tensor_include_dir = Path(__file__).resolve().parents[3] / "src" / "tensor"
         wasm_path, js_glue_path = compile_dpa4_wasm_bundle(
             cpp_path,
             target_dir,
             model_id=model_id,
-            tensor_include_dir=tensor_include_dir,
+            tensor_include_dir=resolved_tensor_inc,
             eigen_include_dir=eigen_include_dir,
             emxx=emxx,
+            compiler_cache=compiler_cache,
+            threaded=False,
         )
         wasm_bytes = wasm_path.read_bytes()
         js_bytes = js_glue_path.read_bytes()
@@ -875,13 +919,71 @@ def export_dpa4_checkpoint(
             "js_sha256": hashlib.sha256(js_bytes).hexdigest(),
         }
 
+    wasm_mt_path: Path | None = None
+    js_mt_glue_path: Path | None = None
+    wasm_mt_meta: dict[str, typing.Any] | None = None
+    if compile_wasm_mt:
+        wasm_mt_path, js_mt_glue_path = compile_dpa4_wasm_bundle(
+            cpp_path,
+            target_dir,
+            model_id=model_id,
+            tensor_include_dir=resolved_tensor_inc,
+            eigen_include_dir=eigen_include_dir,
+            emxx=emxx,
+            compiler_cache=compiler_cache,
+            threaded=True,
+            pthread_pool_size=pthread_pool_size,
+        )
+        mt_bytes = wasm_mt_path.read_bytes()
+        mt_js_bytes = js_mt_glue_path.read_bytes()
+        wasm_mt_meta = {
+            "file": wasm_mt_path.name,
+            "bytes": len(mt_bytes),
+            "sha256": hashlib.sha256(mt_bytes).hexdigest(),
+            "js_glue": js_mt_glue_path.name,
+            "js_bytes": len(mt_js_bytes),
+            "js_sha256": hashlib.sha256(mt_js_bytes).hexdigest(),
+            "max_threads": max(1, min(16, int(pthread_pool_size))),
+        }
+
+    webgpu_plan_path: Path | None = None
+    webgpu_wgsl_path: Path | None = None
+    webgpu_meta: dict[str, typing.Any] | None = None
+    if export_webgpu:
+        gpu_bundle = pack_webgpu_dynamic_bundle(
+            plan,
+            dynamic_axes=traced.dynamic_axes,
+            symbol_order=traced.symbol_order,
+            weight_feeds=traced.weight_feeds,
+            weight_storage_dtype=weight_storage_dtype,
+            out_dir=target_dir,
+        )
+        webgpu_plan_path = target_dir / "webgpu_plan.json"
+        webgpu_wgsl_path = target_dir / "kernels.wgsl"
+        plan_bytes = webgpu_plan_path.read_bytes()
+        wgsl_bytes = webgpu_wgsl_path.read_bytes()
+        webgpu_meta = {
+            "format": gpu_bundle.plan_json["format"],
+            "plan_file": webgpu_plan_path.name,
+            "plan_bytes": len(plan_bytes),
+            "plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
+            "wgsl_file": webgpu_wgsl_path.name,
+            "wgsl_bytes": len(wgsl_bytes),
+            "wgsl_sha256": hashlib.sha256(wgsl_bytes).hexdigest(),
+            "shader_count": int(gpu_bundle.plan_json["shader_count"]),
+            "gemm_dispatches": int(gpu_bundle.plan_json["gemm_dispatches"]),
+            "scatter_dispatches": int(gpu_bundle.plan_json["scatter_dispatches"]),
+            "max_storage_buffers": int(gpu_bundle.plan_json["max_storage_buffers"]),
+            "max_workgroup_bytes": int(gpu_bundle.plan_json["max_workgroup_bytes"]),
+        }
+
     mirrors: dict[str, str] = {}
     if huggingface_base_url:
         mirrors["huggingface"] = huggingface_base_url.rstrip("/")
     if modelscope_base_url:
         mirrors["modelscope"] = modelscope_base_url.rstrip("/")
 
-    manifest = {
+    manifest: dict[str, typing.Any] = {
         "format": "gqc-mlip-wasm-v1",
         "model_id": model_id,
         "display_name": display_name or model_id,
@@ -907,6 +1009,11 @@ def export_dpa4_checkpoint(
         "wasm": wasm_meta,
         "mirrors": mirrors,
     }
+    if wasm_mt_meta is not None:
+        manifest["wasm_mt"] = wasm_mt_meta
+    if webgpu_meta is not None:
+        manifest["webgpu"] = webgpu_meta
+
     manifest_path = target_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -918,4 +1025,55 @@ def export_dpa4_checkpoint(
         js_glue_path=js_glue_path,
         weight_shard_paths=tuple(shard_paths),
         manifest=manifest,
+        wasm_mt_path=wasm_mt_path,
+        js_mt_glue_path=js_mt_glue_path,
+        webgpu_plan_path=webgpu_plan_path,
+        webgpu_wgsl_path=webgpu_wgsl_path,
+    )
+
+
+def export_dpa4_checkpoint(
+    checkpoint_path: str | Path,
+    out_dir: str | Path,
+    *,
+    model_id: str,
+    display_name: str | None = None,
+    weight_storage_dtype: str = "float32",
+    shard_mb: int = 16,
+    compile_wasm: bool = False,
+    compile_wasm_mt: bool = False,
+    pthread_pool_size: int = 4,
+    export_webgpu: bool = False,
+    tensor_include_dir: Path | None = None,
+    eigen_include_dir: Path | None = None,
+    emxx: str = "em++",
+    compiler_cache: str | None = "ccache",
+    huggingface_base_url: str | None = None,
+    modelscope_base_url: str | None = None,
+    source_repo: str = "deepmodelingcommunity/DPA4-OMol",
+    license_id: str = "CC-BY-NC-4.0",
+) -> Dpa4WasmArtifact:
+    """End-to-end export of a DPA4 OMol25 checkpoint to dynamic C++17 + weights + WASM/WebGPU."""
+    loaded = load_dpa4_dpmodel(checkpoint_path)
+    traced = trace_dpa4_model(loaded)
+    return export_traced_mlip_bundle(
+        traced,
+        loaded,
+        out_dir,
+        model_id=model_id,
+        display_name=display_name,
+        weight_storage_dtype=weight_storage_dtype,
+        shard_mb=shard_mb,
+        compile_wasm=compile_wasm,
+        compile_wasm_mt=compile_wasm_mt,
+        pthread_pool_size=pthread_pool_size,
+        export_webgpu=export_webgpu,
+        tensor_include_dir=tensor_include_dir,
+        eigen_include_dir=eigen_include_dir,
+        emxx=emxx,
+        compiler_cache=compiler_cache,
+        huggingface_base_url=huggingface_base_url,
+        modelscope_base_url=modelscope_base_url,
+        source_repo=source_repo,
+        license_id=license_id,
     )

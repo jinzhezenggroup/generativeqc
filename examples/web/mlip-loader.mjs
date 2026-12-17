@@ -1,11 +1,15 @@
-/** Lazy-loaded external-weight WASM MLIP loader, SHA-256 verifier, Cache API
- * manager, and L-BFGS / harmonic-frequency runtime for browser Web Workers.
+/** Lazy-loaded external-weight WASM / WASM-MT / WebGPU MLIP loader, SHA-256
+ * verifier, Cache API manager, and L-BFGS / harmonic-frequency runtime for
+ * browser Web Workers.
  *
  * Keeps the core GenerativeQC static site lightweight by fetching compiled
- * Array-API -> TensorIR -> WASM32 SIMD operator modules and external
- * ``weights.bin`` shards on demand from Hugging Face Hub, ModelScope, a custom
- * HTTPS host, or a user-selected local exported bundle (100% offline).
+ * Array-API -> TensorIR -> WASM32 SIMD / WASM-MT / WebGPU WGSL operator
+ * modules and external ``weights.bin`` shards on demand from Hugging Face Hub,
+ * ModelScope, a custom HTTPS host, or a user-selected local exported bundle
+ * (100% offline).
  */
+
+import {createWebGpuMlipRuntime} from "./mlip-webgpu.mjs";
 
 export const MLIP_CACHE_NAME = "generativeqc-mlip-v1";
 export const EV_PER_HARTREE = 27.211386245988;
@@ -118,6 +122,14 @@ export async function sha256Hex(bytes, subtle = globalThis.crypto?.subtle) {
   return hex;
 }
 
+/** Return true when this environment supports SharedArrayBuffer + pthreads for WASM-MT MLIPs. */
+export function canUseMlipWasmMt() {
+  if (typeof SharedArrayBuffer !== "function") return false;
+  const isNode = typeof process !== "undefined" && Boolean(process.versions?.node);
+  if (isNode) return true;
+  return Boolean(globalThis.crossOriginIsolated && typeof Worker === "function");
+}
+
 /** Strictly validate a ``gqc-mlip-wasm-v1`` manifest before fetching or executing bytes. */
 export function validateMlipManifest(manifest) {
   if (!manifest || typeof manifest !== "object") {
@@ -139,6 +151,34 @@ export function validateMlipManifest(manifest) {
     (wasm.js_sha256 !== undefined && !sha256Re.test(String(wasm.js_sha256)))
   ) {
     throw new Error("Invalid MLIP manifest wasm section.");
+  }
+  if (manifest.wasm_mt !== undefined) {
+    const wmt = manifest.wasm_mt;
+    if (
+      !wmt || typeof wmt !== "object" ||
+      typeof wmt.file !== "string" || !safeFileRe.test(wmt.file) ||
+      typeof wmt.js_glue !== "string" || !safeFileRe.test(wmt.js_glue) ||
+      !Number.isSafeInteger(wmt.bytes) || wmt.bytes <= 0 ||
+      !sha256Re.test(String(wmt.sha256 ?? "")) ||
+      (wmt.js_sha256 !== undefined && !sha256Re.test(String(wmt.js_sha256))) ||
+      (wmt.max_threads !== undefined && (!Number.isSafeInteger(wmt.max_threads) || wmt.max_threads <= 0))
+    ) {
+      throw new Error("Invalid MLIP manifest wasm_mt section.");
+    }
+  }
+  if (manifest.webgpu !== undefined) {
+    const wgpu = manifest.webgpu;
+    if (
+      !wgpu || typeof wgpu !== "object" ||
+      typeof wgpu.plan_file !== "string" || !safeFileRe.test(wgpu.plan_file) ||
+      !Number.isSafeInteger(wgpu.plan_bytes) || wgpu.plan_bytes <= 0 ||
+      !sha256Re.test(String(wgpu.plan_sha256 ?? "")) ||
+      typeof wgpu.wgsl_file !== "string" || !safeFileRe.test(wgpu.wgsl_file) ||
+      !Number.isSafeInteger(wgpu.wgsl_bytes) || wgpu.wgsl_bytes <= 0 ||
+      !sha256Re.test(String(wgpu.wgsl_sha256 ?? ""))
+    ) {
+      throw new Error("Invalid MLIP manifest webgpu section.");
+    }
   }
   const weights = manifest.weights;
   if (
@@ -272,10 +312,24 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   }
 
   const cache = await openMlipCache(cacheStorage, cacheName);
-  const totalBytes = manifest.wasm.bytes + (manifest.wasm.js_bytes ?? 0) + manifest.weights.total_bytes;
+  const shouldFetchWasmMt = Boolean(
+    manifest.wasm_mt && (options.preferThreads ?? canUseMlipWasmMt()),
+  );
+  const shouldFetchWebGpu = Boolean(
+    manifest.webgpu &&
+    options.preferWebGpu !== false &&
+    (options.forceFetchWebGpu || options.device || options.gpu || globalThis.navigator?.gpu),
+  );
+  const totalBytes =
+    manifest.wasm.bytes + (manifest.wasm.js_bytes ?? 0) + manifest.weights.total_bytes +
+    (shouldFetchWasmMt ? manifest.wasm_mt.bytes + (manifest.wasm_mt.js_bytes ?? 0) : 0) +
+    (shouldFetchWebGpu ? manifest.webgpu.plan_bytes + manifest.webgpu.wgsl_bytes : 0);
   let loadedBytes = 0;
   let cacheHits = 0;
-  let totalItems = 2 + manifest.weights.shards.length;
+  let totalItems =
+    2 + manifest.weights.shards.length +
+    (shouldFetchWasmMt ? 2 : 0) +
+    (shouldFetchWebGpu ? 2 : 0);
   onProgress({stage: "download", loaded: 0, total: totalBytes, cacheHit: false});
 
   async function fetchVerifiedArtifact(filename, expectedBytes, expectedSha256) {
@@ -336,6 +390,39 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   const glueBytes = await fetchVerifiedArtifact(
     manifest.wasm.js_glue, manifest.wasm.js_bytes ?? 0, manifest.wasm.js_sha256 ?? "",
   );
+  let wasmMtBytes = null;
+  let glueMtSource = null;
+  if (shouldFetchWasmMt) {
+    try {
+      const mtBin = await fetchVerifiedArtifact(
+        manifest.wasm_mt.file, manifest.wasm_mt.bytes, manifest.wasm_mt.sha256,
+      );
+      const mtGlue = await fetchVerifiedArtifact(
+        manifest.wasm_mt.js_glue, manifest.wasm_mt.js_bytes ?? 0, manifest.wasm_mt.js_sha256 ?? "",
+      );
+      wasmMtBytes = mtBin;
+      glueMtSource = new TextDecoder("utf-8").decode(mtGlue);
+    } catch (err) {
+      // SHA-256 verification failures always abort; missing optional MT files fail closed to ST.
+      if (String(err?.message ?? "").includes("SHA-256")) throw err;
+    }
+  }
+  let webgpuPlan = null;
+  let webgpuWgsl = null;
+  if (shouldFetchWebGpu) {
+    try {
+      const planBytes = await fetchVerifiedArtifact(
+        manifest.webgpu.plan_file, manifest.webgpu.plan_bytes, manifest.webgpu.plan_sha256,
+      );
+      const wgslBytes = await fetchVerifiedArtifact(
+        manifest.webgpu.wgsl_file, manifest.webgpu.wgsl_bytes, manifest.webgpu.wgsl_sha256,
+      );
+      webgpuPlan = JSON.parse(new TextDecoder("utf-8").decode(planBytes));
+      webgpuWgsl = new TextDecoder("utf-8").decode(wgslBytes);
+    } catch (err) {
+      if (String(err?.message ?? "").includes("SHA-256")) throw err;
+    }
+  }
   const weightsBytes = new Uint8Array(manifest.weights.total_bytes);
   let wOffset = 0;
   for (const shard of manifest.weights.shards) {
@@ -353,6 +440,8 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
     manifest,
     wasmBytes,
     glueSource: new TextDecoder("utf-8").decode(glueBytes),
+    ...(wasmMtBytes && glueMtSource ? {wasmMtBytes, glueMtSource} : {}),
+    ...(webgpuPlan && webgpuWgsl ? {webgpuPlan, webgpuWgsl} : {}),
     weightsBytes,
     cacheHit: cacheHits === totalItems,
     sourceUrl: root,
@@ -502,6 +591,49 @@ export async function loadMlipBundleFromFiles(fileMap, options = {}) {
     throw new Error(`SHA-256 verification failed for ${manifest.wasm.js_glue}.`);
   }
 
+  let wasmMtBytes = null;
+  let glueMtSource = null;
+  if (manifest.wasm_mt) {
+    const mtBin = lookup.get(manifest.wasm_mt.file);
+    const mtGlue = lookup.get(manifest.wasm_mt.js_glue);
+    if (mtBin && mtGlue) {
+      if (mtBin.byteLength !== manifest.wasm_mt.bytes) {
+        throw new Error(`${manifest.wasm_mt.file} size mismatch.`);
+      }
+      if ((await sha256Hex(mtBin, subtle)) !== manifest.wasm_mt.sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.wasm_mt.file}.`);
+      }
+      if (manifest.wasm_mt.js_sha256 && (await sha256Hex(mtGlue, subtle)) !== manifest.wasm_mt.js_sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.wasm_mt.js_glue}.`);
+      }
+      wasmMtBytes = mtBin;
+      glueMtSource = new TextDecoder("utf-8").decode(mtGlue);
+    }
+  }
+
+  let webgpuPlan = null;
+  let webgpuWgsl = null;
+  if (manifest.webgpu) {
+    const planBytes = lookup.get(manifest.webgpu.plan_file);
+    const wgslBytes = lookup.get(manifest.webgpu.wgsl_file);
+    if (planBytes && wgslBytes) {
+      if (planBytes.byteLength !== manifest.webgpu.plan_bytes) {
+        throw new Error(`${manifest.webgpu.plan_file} size mismatch.`);
+      }
+      if ((await sha256Hex(planBytes, subtle)) !== manifest.webgpu.plan_sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.webgpu.plan_file}.`);
+      }
+      if (wgslBytes.byteLength !== manifest.webgpu.wgsl_bytes) {
+        throw new Error(`${manifest.webgpu.wgsl_file} size mismatch.`);
+      }
+      if ((await sha256Hex(wgslBytes, subtle)) !== manifest.webgpu.wgsl_sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.webgpu.wgsl_file}.`);
+      }
+      webgpuPlan = JSON.parse(new TextDecoder("utf-8").decode(planBytes));
+      webgpuWgsl = new TextDecoder("utf-8").decode(wgslBytes);
+    }
+  }
+
   const weightsBytes = new Uint8Array(manifest.weights.total_bytes);
   let offset = 0;
   for (const shard of manifest.weights.shards) {
@@ -522,6 +654,8 @@ export async function loadMlipBundleFromFiles(fileMap, options = {}) {
     manifest,
     wasmBytes,
     glueSource: new TextDecoder("utf-8").decode(glueBytes),
+    ...(wasmMtBytes && glueMtSource ? {wasmMtBytes, glueMtSource} : {}),
+    ...(webgpuPlan && webgpuWgsl ? {webgpuPlan, webgpuWgsl} : {}),
     weightsBytes,
     cacheHit: false,
     sourceUrl: "local",
@@ -688,6 +822,162 @@ export function runLbfgsOptimization(initialCoordsBohr, evaluateFn, options = {}
   };
 }
 
+/** Async L-BFGS geometry optimizer supporting WebGPU / async evaluators (and sync evaluators). */
+export async function runLbfgsOptimizationAsync(initialCoordsBohr, evaluateFn, options = {}) {
+  const maxSteps = Math.max(1, Math.min(500, Number(options.maxOptSteps) || 60));
+  const forceTol = Number.isFinite(options.optForceTol) && options.optForceTol > 0 ? options.optForceTol : 3e-4;
+  const historyLimit = 8;
+  const maxStepBohr = 0.25;
+  const n = initialCoordsBohr.length;
+  let x = Float64Array.from(initialCoordsBohr);
+
+  let evalCount = 0;
+  const evaluationsList = [];
+  const maxAbs = arr => {
+    let m = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const a = Math.abs(arr[i]);
+      if (a > m) m = a;
+    }
+    return m;
+  };
+  const evalAt = async pos => {
+    evalCount += 1;
+    const ev = await evaluateFn(pos);
+    evaluationsList.push([ev.energy, maxAbs(ev.forces)]);
+    return ev;
+  };
+
+  let cur = await evalAt(x);
+  const rms = arr => {
+    let s = 0;
+    for (let i = 0; i < arr.length; i++) s += arr[i] * arr[i];
+    return Math.sqrt(s / Math.max(1, arr.length));
+  };
+  const dot = (a, b) => {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  };
+
+  let g = new Float64Array(n);
+  for (let i = 0; i < n; i++) g[i] = -cur.forces[i];
+  let maxForce = maxAbs(cur.forces);
+  const steps = [{
+    step: 0,
+    energy: cur.energy,
+    maxForce,
+    rmsForce: rms(cur.forces),
+    coordinates: Array.from(x),
+  }];
+  options.onStep?.(0, cur.energy, maxForce);
+
+  const sHist = [];
+  const yHist = [];
+  const rhoHist = [];
+  let converged = maxForce <= forceTol;
+
+  for (let iter = 1; iter <= maxSteps && !converged; iter++) {
+    const q = Float64Array.from(g);
+    const m = sHist.length;
+    const alpha = new Float64Array(m);
+    for (let k = m - 1; k >= 0; k--) {
+      alpha[k] = rhoHist[k] * dot(sHist[k], q);
+      for (let i = 0; i < n; i++) q[i] -= alpha[k] * yHist[k][i];
+    }
+    let gamma = 1.0;
+    if (m > 0) {
+      const yy = dot(yHist[m - 1], yHist[m - 1]);
+      if (yy > 1e-24) gamma = dot(sHist[m - 1], yHist[m - 1]) / yy;
+    }
+    const r = new Float64Array(n);
+    for (let i = 0; i < n; i++) r[i] = gamma * q[i];
+    for (let k = 0; k < m; k++) {
+      const beta = rhoHist[k] * dot(yHist[k], r);
+      const diff = alpha[k] - beta;
+      for (let i = 0; i < n; i++) r[i] += sHist[k][i] * diff;
+    }
+    const d = new Float64Array(n);
+    for (let i = 0; i < n; i++) d[i] = -r[i];
+
+    let slope = dot(g, d);
+    if (!Number.isFinite(slope) || slope >= 0) {
+      for (let i = 0; i < n; i++) d[i] = -g[i];
+      slope = dot(g, d);
+      sHist.length = yHist.length = rhoHist.length = 0;
+    }
+    const dMax = maxAbs(d);
+    let stepScale = dMax > maxStepBohr ? maxStepBohr / dMax : 1.0;
+
+    let nextX = null;
+    let nextEval = null;
+    for (let ls = 0; ls < 12; ls++) {
+      const cand = new Float64Array(n);
+      for (let i = 0; i < n; i++) cand[i] = x[i] + stepScale * d[i];
+      const ev = await evalAt(cand);
+      if (Number.isFinite(ev.energy) && ev.energy <= cur.energy + 1e-4 * stepScale * slope) {
+        nextX = cand;
+        nextEval = ev;
+        break;
+      }
+      stepScale *= 0.5;
+    }
+    if (!nextEval) {
+      const cand = new Float64Array(n);
+      const scale = Math.min(0.01, maxStepBohr / Math.max(1e-12, maxAbs(g)));
+      for (let i = 0; i < n; i++) cand[i] = x[i] - scale * g[i];
+      const ev = await evalAt(cand);
+      if (!Number.isFinite(ev.energy) || ev.energy >= cur.energy) break;
+      nextX = cand;
+      nextEval = ev;
+    }
+
+    const nextG = new Float64Array(n);
+    for (let i = 0; i < n; i++) nextG[i] = -nextEval.forces[i];
+    const s = new Float64Array(n);
+    const y = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      s[i] = nextX[i] - x[i];
+      y[i] = nextG[i] - g[i];
+    }
+    const sy = dot(s, y);
+    if (sy > 1e-14) {
+      if (sHist.length >= historyLimit) {
+        sHist.shift(); yHist.shift(); rhoHist.shift();
+      }
+      sHist.push(s);
+      yHist.push(y);
+      rhoHist.push(1.0 / sy);
+    }
+
+    x = nextX;
+    cur = nextEval;
+    g = nextG;
+    maxForce = maxAbs(cur.forces);
+    steps.push({
+      step: iter,
+      energy: cur.energy,
+      maxForce,
+      rmsForce: rms(cur.forces),
+      coordinates: Array.from(x),
+    });
+    options.onStep?.(iter, cur.energy, maxForce);
+    if (maxForce <= forceTol) converged = true;
+  }
+
+  return {
+    coordinates: Array.from(x),
+    energy: cur.energy,
+    forces: cur.forces,
+    converged,
+    iterations: steps.length - 1,
+    evaluations: evalCount,
+    evaluationsList,
+    residual: maxForce,
+    steps,
+  };
+}
+
 /** Symmetric Jacobi eigensolver for small dense N x N matrices (harmonic Hessian). */
 function symmetricEigen(matrix, n) {
   const a = Float64Array.from(matrix);
@@ -728,39 +1018,16 @@ function symmetricEigen(matrix, n) {
   return {values, vectors};
 }
 
-/** Compute harmonic vibrational frequencies via central-difference Hessian of analytic forces. */
-export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options = {}) {
+function finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBohr, options = {}) {
   const nAtoms = numbers.length;
   const dof = nAtoms * 3;
-  const stepBohr = 0.01; // ~0.0053 A (optimal for float32 MLIP analytic forces)
+  const stepBohr = 0.01;
   const temperatureK = Number(options.temperatureK) || 298.15;
   const forceToleranceEhBohr = Number.isFinite(options.forceToleranceEhBohr) && options.forceToleranceEhBohr > 0
     ? options.forceToleranceEhBohr : 5e-3;
   const masses = numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
   const invSqrtM = masses.map(m => 1 / Math.sqrt(m));
 
-  const centerForces = options.centerForces ?? evaluateFn(coordsBohr).forces;
-  let maxForceEhBohr = 0;
-  for (let i = 0; i < centerForces.length; i++) {
-    const a = Math.abs(centerForces[i]);
-    if (a > maxForceEhBohr) maxForceEhBohr = a;
-  }
-
-  const hessian = new Float64Array(dof * dof);
-  const pos = Float64Array.from(coordsBohr);
-  for (let j = 0; j < dof; j++) {
-    const base = pos[j];
-    pos[j] = base + stepBohr;
-    const fp = evaluateFn(pos).forces;
-    pos[j] = base - stepBohr;
-    const fm = evaluateFn(pos).forces;
-    pos[j] = base;
-    for (let i = 0; i < dof; i++) {
-      // H_ij = d^2E / (dx_i dx_j) = -dF_i / dx_j
-      hessian[i * dof + j] = -(fp[i] - fm[i]) / (2 * stepBohr);
-    }
-    options.onProgress?.(j + 1, dof);
-  }
   // Symmetrize, measure asymmetry, and mass-weight (Eh / (Bohr^2 * amu)).
   const mw = new Float64Array(dof * dof);
   let asymmetry = 0;
@@ -936,9 +1203,63 @@ export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options 
   };
 }
 
-/** Instantiate a verified MLIP WASM bundle and return a reusable evaluation handle. */
-export async function instantiateMlipRuntime(bundle) {
-  const {manifest, wasmBytes, glueSource, weightsBytes} = bundle;
+/** Compute harmonic vibrational frequencies via central-difference Hessian of analytic forces. */
+export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options = {}) {
+  const dof = numbers.length * 3;
+  const stepBohr = 0.01; // ~0.0053 A (optimal for float32 MLIP analytic forces)
+  const centerForces = options.centerForces ?? evaluateFn(coordsBohr).forces;
+  let maxForceEhBohr = 0;
+  for (let i = 0; i < centerForces.length; i++) {
+    const a = Math.abs(centerForces[i]);
+    if (a > maxForceEhBohr) maxForceEhBohr = a;
+  }
+  const hessian = new Float64Array(dof * dof);
+  const pos = Float64Array.from(coordsBohr);
+  for (let j = 0; j < dof; j++) {
+    const base = pos[j];
+    pos[j] = base + stepBohr;
+    const fp = evaluateFn(pos).forces;
+    pos[j] = base - stepBohr;
+    const fm = evaluateFn(pos).forces;
+    pos[j] = base;
+    for (let i = 0; i < dof; i++) {
+      // H_ij = d^2E / (dx_i dx_j) = -dF_i / dx_j
+      hessian[i * dof + j] = -(fp[i] - fm[i]) / (2 * stepBohr);
+    }
+    options.onProgress?.(j + 1, dof);
+  }
+  return finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBohr, options);
+}
+
+/** Async central-difference harmonic vibrational analysis for WebGPU / async evaluators. */
+export async function runNumericalVibrationsAsync(numbers, coordsBohr, evaluateFn, options = {}) {
+  const dof = numbers.length * 3;
+  const stepBohr = 0.01;
+  const centerForces = options.centerForces ?? (await evaluateFn(coordsBohr)).forces;
+  let maxForceEhBohr = 0;
+  for (let i = 0; i < centerForces.length; i++) {
+    const a = Math.abs(centerForces[i]);
+    if (a > maxForceEhBohr) maxForceEhBohr = a;
+  }
+  const hessian = new Float64Array(dof * dof);
+  const pos = Float64Array.from(coordsBohr);
+  for (let j = 0; j < dof; j++) {
+    const base = pos[j];
+    pos[j] = base + stepBohr;
+    const fp = (await evaluateFn(pos)).forces;
+    pos[j] = base - stepBohr;
+    const fm = (await evaluateFn(pos)).forces;
+    pos[j] = base;
+    for (let i = 0; i < dof; i++) {
+      hessian[i * dof + j] = -(fp[i] - fm[i]) / (2 * stepBohr);
+    }
+    options.onProgress?.(j + 1, dof);
+  }
+  return finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBohr, options);
+}
+
+async function instantiateWasmMlipRuntime(manifest, wasmBytes, glueSource, weightsBytes, meta = {}) {
+  const threaded = Boolean(meta.threaded);
   let glueUrl;
   let revokeUrl = false;
   let tempGluePath = null;
@@ -948,11 +1269,15 @@ export async function instantiateMlipRuntime(bundle) {
     revokeUrl = true;
   } else if (isNode) {
     // Emscripten's Node branch calls createRequire(import.meta.url), which requires a file:// URL.
-    const {writeFile, unlink} = await import("node:fs/promises");
+    const {writeFile} = await import("node:fs/promises");
     const {tmpdir} = await import("node:os");
     const {join} = await import("node:path");
     const {pathToFileURL} = await import("node:url");
-    tempGluePath = join(tmpdir(), `gqc-mlip-${manifest.model_id}-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
+    const suffix = threaded ? "-mt" : "";
+    tempGluePath = join(
+      tmpdir(),
+      `gqc-mlip-${manifest.model_id}${suffix}-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`,
+    );
     await writeFile(tempGluePath, glueSource, "utf8");
     glueUrl = pathToFileURL(tempGluePath).href;
   } else {
@@ -960,35 +1285,60 @@ export async function instantiateMlipRuntime(bundle) {
     glueUrl = `data:text/javascript;base64,${b64}`;
   }
 
+  const cleanupGlue = () => {
+    if (revokeUrl && glueUrl) {
+      URL.revokeObjectURL(glueUrl);
+      revokeUrl = false;
+    }
+    if (tempGluePath) {
+      const target = tempGluePath;
+      tempGluePath = null;
+      import("node:fs/promises").then(({unlink}) => unlink(target).catch(() => {})).catch(() => {});
+    }
+  };
+
   let mod;
   try {
     const compiled = await WebAssembly.compile(wasmBytes);
     const {default: createModule} = await import(/* @vite-ignore */ glueUrl);
-    mod = await createModule({
+    const moduleConfig = {
       instantiateWasm(imports, receiveInstance) {
         const instance = new WebAssembly.Instance(compiled, imports);
         receiveInstance(instance, compiled);
         return instance.exports;
       },
-    });
-  } finally {
-    if (revokeUrl && glueUrl) URL.revokeObjectURL(glueUrl);
-    if (tempGluePath) {
-      const {unlink} = await import("node:fs/promises");
-      await unlink(tempGluePath).catch(() => {});
+    };
+    if (threaded) {
+      // Emscripten pthread sub-workers import mainScriptUrlOrBlob; keep the URL alive until destroy().
+      moduleConfig.mainScriptUrlOrBlob = glueUrl;
     }
+    mod = await createModule(moduleConfig);
+  } catch (err) {
+    cleanupGlue();
+    throw err;
+  } finally {
+    // Single-threaded modules never spawn sub-workers, so release temp glue immediately.
+    if (!threaded) cleanupGlue();
   }
 
   const ctx = mod._mlip_create();
-  if (!ctx) throw new Error("Failed to allocate MLIP WASM context.");
+  if (!ctx) {
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
+    throw new Error("Failed to allocate MLIP WASM context.");
+  }
   const expectedWeights = Number(mod._mlip_weights_bytes());
   if (expectedWeights !== weightsBytes.byteLength) {
     mod._mlip_destroy(ctx);
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
     throw new Error(`MLIP weights byte mismatch: WASM expects ${expectedWeights}, got ${weightsBytes.byteLength}.`);
   }
   const wPtr = mod._malloc(weightsBytes.byteLength);
   if (!wPtr) {
     mod._mlip_destroy(ctx);
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
     throw new Error("Failed to allocate WASM heap buffer for MLIP weights.");
   }
   try {
@@ -996,6 +1346,8 @@ export async function instantiateMlipRuntime(bundle) {
     const rc = mod._mlip_load_weights(ctx, wPtr, weightsBytes.byteLength);
     if (rc !== 0) {
       mod._mlip_destroy(ctx);
+      mod.PThread?.terminateAllThreads?.();
+      cleanupGlue();
       throw new Error(`mlip_load_weights failed with status ${rc}.`);
     }
   } finally {
@@ -1003,6 +1355,9 @@ export async function instantiateMlipRuntime(bundle) {
   }
 
   let destroyed = false;
+  const threadCount = typeof mod._mlip_thread_count === "function"
+    ? Math.max(1, Number(mod._mlip_thread_count()))
+    : 1;
 
   function evaluateBohr(numbers, coordsBohr, charge = 0, multiplicity = 1) {
     if (destroyed) throw new Error("MLIP runtime has been destroyed.");
@@ -1058,8 +1413,12 @@ export async function instantiateMlipRuntime(bundle) {
 
   return {
     manifest,
-    cacheHit: Boolean(bundle.cacheHit),
-    sourceUrl: bundle.sourceUrl,
+    backend: threaded ? "wasm-mt" : "wasm-st",
+    threads: threadCount,
+    adapterLabel: "",
+    isAsync: false,
+    cacheHit: Boolean(meta.cacheHit),
+    sourceUrl: meta.sourceUrl,
     evaluate: evaluateBohr,
     optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
       return runLbfgsOptimization(
@@ -1080,15 +1439,89 @@ export async function instantiateMlipRuntime(bundle) {
       if (!destroyed) {
         destroyed = true;
         mod._mlip_destroy(ctx);
+        mod.PThread?.terminateAllThreads?.();
+        cleanupGlue();
       }
     },
   };
 }
 
+/** Instantiate a verified MLIP bundle with automatic fail-closed priority:
+ *  WebGPU WGSL -> WASM-MT (pthreads) -> WASM-ST (SIMD128). */
+export async function instantiateMlipRuntime(bundle, options = {}) {
+  const forceBackend = options.forceBackend ?? null;
+  const allowWebGpu =
+    forceBackend === "webgpu" ||
+    (forceBackend === null && options.preferWebGpu !== false);
+
+  if (allowWebGpu && bundle.webgpuPlan && bundle.webgpuWgsl) {
+    try {
+      const gpuRt = await createWebGpuMlipRuntime(bundle, options);
+      if (gpuRt) {
+        return {
+          ...gpuRt,
+          threads: 0,
+          optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+            return runLbfgsOptimizationAsync(
+              coordsBohr,
+              pos => gpuRt.evaluate(numbers, pos, charge, multiplicity),
+              opts,
+            );
+          },
+          vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+            return runNumericalVibrationsAsync(
+              numbers,
+              coordsBohr,
+              pos => gpuRt.evaluate(numbers, pos, charge, multiplicity),
+              opts,
+            );
+          },
+        };
+      }
+      if (forceBackend === "webgpu") {
+        throw new Error("WebGPU MLIP runtime unavailable (no hardware WebGPU adapter).");
+      }
+    } catch (err) {
+      if (forceBackend === "webgpu") throw err;
+      // Fail closed to WASM-MT / WASM-ST on any WebGPU init or shader error.
+    }
+  } else if (forceBackend === "webgpu") {
+    throw new Error("MLIP bundle does not include WebGPU WGSL artifacts.");
+  }
+
+  const allowMt =
+    forceBackend === "wasm-mt" ||
+    (forceBackend === null && (options.preferThreads ?? canUseMlipWasmMt()));
+  if (allowMt && bundle.wasmMtBytes && bundle.glueMtSource) {
+    try {
+      return await instantiateWasmMlipRuntime(
+        bundle.manifest,
+        bundle.wasmMtBytes,
+        bundle.glueMtSource,
+        bundle.weightsBytes,
+        {threaded: true, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
+      );
+    } catch (err) {
+      if (forceBackend === "wasm-mt") throw err;
+      // Fail closed to single-threaded WASM if pthread spawn fails.
+    }
+  } else if (forceBackend === "wasm-mt") {
+    throw new Error("MLIP bundle does not include WASM-MT artifacts.");
+  }
+
+  return instantiateWasmMlipRuntime(
+    bundle.manifest,
+    bundle.wasmBytes,
+    bundle.glueSource,
+    bundle.weightsBytes,
+    {threaded: false, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
+  );
+}
+
 /** Execute a full workbench job (single point, forces, optimization, vibrations) on an MLIP runtime.
  * Expects ``job.coordinates`` in Angstroms (matching ``engine.mjs``) and returns coordinates in
  * Angstroms, energy in Hartree, and forces in Hartree/Bohr. */
-export function runMlipJob(runtime, job, onProgress = () => {}) {
+export async function runMlipJob(runtime, job, onProgress = () => {}) {
   const started = performance.now();
   const coordsBohr = job.coordinates.map(v => v / ANGSTROM_PER_BOHR);
   const solver = job.solverOptions ?? {};
@@ -1097,6 +1530,9 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
     displayName: runtime.manifest.display_name,
     architecture: runtime.manifest.architecture,
     weightDtype: runtime.manifest.weight_storage_dtype ?? runtime.manifest.weights?.dtype ?? "float32",
+    backend: runtime.backend ?? "wasm-st",
+    threads: runtime.threads ?? 1,
+    ...(runtime.adapterLabel ? {adapter: runtime.adapterLabel} : {}),
     source: runtime.sourceUrl || "local",
     cacheHit: Boolean(runtime.cacheHit),
   };
@@ -1111,7 +1547,7 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
 
   if (job.optimize) {
     onProgress("geometry", 0);
-    const opt = runtime.optimize(job.numbers, coordsBohr, job.charge, job.multiplicity, {
+    const opt = await runtime.optimize(job.numbers, coordsBohr, job.charge, job.multiplicity, {
       maxOptSteps: solver.maxOptSteps,
       optForceTol: solver.optForceTolerance,
       onStep: step => onProgress("geometry", step + 1),
@@ -1130,7 +1566,7 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
     }));
   } else {
     onProgress("forces", 0);
-    const ev = runtime.evaluate(job.numbers, coordsBohr, job.charge, job.multiplicity);
+    const ev = await runtime.evaluate(job.numbers, coordsBohr, job.charge, job.multiplicity);
     energy = ev.energy;
     iterations = 1;
     residual = 0;
@@ -1159,7 +1595,7 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
   if (job.vibrationTemperature !== undefined) {
     try {
       onProgress("vibrations", 0);
-      result.vibrations = runtime.vibrations(
+      result.vibrations = await runtime.vibrations(
         job.numbers,
         finalCoordsBohr,
         job.charge,

@@ -5,6 +5,7 @@ import {
   ANGSTROM_PER_BOHR,
   MLIP_REGISTRY,
   buildMlipCatalogEntries,
+  canUseMlipWasmMt,
   clearMlipCache,
   getMlipPreset,
   instantiateMlipRuntime,
@@ -14,12 +15,21 @@ import {
   loadMlipBundleFromUrl,
   resolveMlipMirrorUrl,
   runLbfgsOptimization,
+  runLbfgsOptimizationAsync,
   runMlipJob,
   runNumericalVibrations,
+  runNumericalVibrationsAsync,
   selectFastestMlipMirror,
   sha256Hex,
   validateMlipManifest,
 } from "./mlip-loader.mjs";
+import {
+  createWebGpuMlipRuntime,
+  fp16BitsToF32,
+  packWorkArenaSlots,
+  splitMlipWgslModules,
+  unpackWeightsToGpuWords,
+} from "./mlip-webgpu.mjs";
 import {
   chooseMethod,
   formatMethodLabel,
@@ -261,7 +271,7 @@ if (process.env.GQC_MLIP_BUNDLE_DIR) {
       vibrationTemperature: 298.15,
       solverOptions: {maxOptSteps: 30, optForceTolerance: 5e-4},
     };
-    const res = runMlipJob(runtime, job);
+    const res = await runMlipJob(runtime, job);
     assert.equal(res.optimized, true);
     assert.ok(Number.isFinite(res.energy) && res.energy < -70, `Unexpected H2O energy: ${res.energy}`);
     assert.ok(res.residual < 5e-4, `DPA4 H2O opt residual ${res.residual} did not converge`);
@@ -343,6 +353,170 @@ if (process.env.GQC_MLIP_BUNDLE_DIR) {
   });
   assert.equal(autoRes.mirror, "huggingface");
   assert.deepEqual(fetchedMirrors, ["modelscope-fail", "huggingface-ok"]);
+}
+
+// 8. Optional wasm_mt + webgpu manifest validation, loading, async optimizers, and WebGPU helpers.
+{
+  const mtWasmBytes = enc.encode("fake-wasm-mt-binary-v1");
+  const mtGlueBytes = enc.encode("export default async function () { return {}; }\n");
+  const gpuPlanObj = {
+    format: "gqc-webgpu-tensorir-v1",
+    symbols: ["N", "E"],
+    weights_arena_words: 8,
+    weights_blob_bytes: 20,
+    weights_copies: [],
+    work_slots: [],
+    inputs: {},
+    outputs: {},
+    dispatches: [],
+  };
+  const gpuPlanBytes = enc.encode(JSON.stringify(gpuPlanObj));
+  const gpuWgslBytes = enc.encode(
+    "// === GQC_WGSL_MODULE: main ===\n@compute @workgroup_size(64,1,1) fn main() {}\n" +
+    "// === GQC_WGSL_MODULE: atomic ===\n@compute @workgroup_size(64,1,1) fn scatter() {}\n",
+  );
+  const extManifest = {
+    ...validManifest,
+    wasm_mt: {
+      file: "dpa4-nano-omol25_mt.wasm",
+      bytes: mtWasmBytes.byteLength,
+      sha256: await sha256Hex(mtWasmBytes),
+      js_glue: "dpa4-nano-omol25_mt.mjs",
+      js_bytes: mtGlueBytes.byteLength,
+      js_sha256: await sha256Hex(mtGlueBytes),
+      max_threads: 4,
+    },
+    webgpu: {
+      plan_file: "webgpu_plan.json",
+      plan_bytes: gpuPlanBytes.byteLength,
+      plan_sha256: await sha256Hex(gpuPlanBytes),
+      wgsl_file: "kernels.wgsl",
+      wgsl_bytes: gpuWgslBytes.byteLength,
+      wgsl_sha256: await sha256Hex(gpuWgslBytes),
+    },
+  };
+  assert.equal(validateMlipManifest(extManifest).wasm_mt.max_threads, 4);
+  assert.throws(
+    () => validateMlipManifest({...extManifest, wasm_mt: {...extManifest.wasm_mt, max_threads: 0}}),
+    /wasm_mt/,
+  );
+  assert.throws(
+    () => validateMlipManifest({...extManifest, webgpu: {...extManifest.webgpu, wgsl_file: "../bad.wgsl"}}),
+    /webgpu/,
+  );
+  assert.equal(typeof canUseMlipWasmMt(), "boolean");
+
+  const extFiles = new Map([
+    ...mockFiles,
+    ["manifest.json", enc.encode(JSON.stringify(extManifest))],
+    ["dpa4-nano-omol25_mt.wasm", mtWasmBytes],
+    ["dpa4-nano-omol25_mt.mjs", mtGlueBytes],
+    ["webgpu_plan.json", gpuPlanBytes],
+    ["kernels.wgsl", gpuWgslBytes],
+  ]);
+  const loadedExt = await loadMlipBundleFromUrl("https://models.example/dpa4-ext", {
+    fetch: async url => {
+      const payload = extFiles.get(url.split("/").pop());
+      return payload ? new Response(payload, {status: 200}) : new Response("not found", {status: 404});
+    },
+    caches: null,
+    preferThreads: true,
+    forceFetchWebGpu: true,
+  });
+  assert.deepEqual(loadedExt.wasmMtBytes, mtWasmBytes);
+  assert.equal(loadedExt.webgpuPlan.format, "gqc-webgpu-tensorir-v1");
+  assert.ok(loadedExt.webgpuWgsl.includes("GQC_WGSL_MODULE: atomic"));
+
+  const localExt = await loadMlipBundleFromFiles(Object.fromEntries(extFiles));
+  assert.deepEqual(localExt.wasmMtBytes, mtWasmBytes);
+  assert.equal(localExt.webgpuPlan.format, "gqc-webgpu-tensorir-v1");
+
+  // fp16 -> f32 exact IEEE-754 parity.
+  assert.equal(fp16BitsToF32(0x0000), 0);
+  assert.ok(Object.is(fp16BitsToF32(0x8000), -0));
+  assert.equal(fp16BitsToF32(0x3c00), 1.0);
+  assert.equal(fp16BitsToF32(0xbe00), -1.5);
+  assert.equal(fp16BitsToF32(0x7bff), 65504);
+  assert.ok(Math.abs(fp16BitsToF32(0x0001) - 5.960464477539063e-8) < 1e-14);
+
+  // WGSL module splitting.
+  const mods = splitMlipWgslModules(new TextDecoder().decode(gpuWgslBytes));
+  assert.ok(mods.main.includes("fn main()"));
+  assert.ok(mods.atomic.includes("fn scatter()"));
+
+  // Weight unpacking: float32, float16 -> f32, and float64 -> Dekker DS vec2<f32>.
+  const wBlob = new ArrayBuffer(20);
+  const wDv = new DataView(wBlob);
+  wDv.setFloat32(0, 3.25, true);
+  wDv.setUint16(4, 0xbe00, true); // -1.5 in fp16
+  wDv.setUint16(6, 0x3c00, true); // +1.0 in fp16
+  wDv.setFloat64(8, -1029.6123456789012, true);
+  const unpacked = unpackWeightsToGpuWords(
+    {
+      weights_arena_words: 8,
+      weights_blob_bytes: 16,
+      weights_copies: [
+        {blob_byte_offset: 0, src_dtype: "float32", dst_dtype: "f32", arena_word_offset: 0, count: 1},
+        {blob_byte_offset: 4, src_dtype: "float16", dst_dtype: "f32", arena_word_offset: 1, count: 2},
+        {blob_byte_offset: 8, src_dtype: "float64", dst_dtype: "ds_f32", arena_word_offset: 4, count: 1},
+      ],
+    },
+    new Uint8Array(wBlob, 0, 16),
+  );
+  const unpackedF32 = new Float32Array(unpacked.buffer);
+  assert.equal(unpackedF32[0], 3.25);
+  assert.equal(unpackedF32[1], -1.5);
+  assert.equal(unpackedF32[2], 1.0);
+  assert.ok(Math.abs((unpackedF32[4] + unpackedF32[5]) - (-1029.6123456789012)) < 1e-11);
+
+  // Lifetime-reused work arena slot packer (16-byte aligned, non-overlapping lifetimes share offset).
+  const packed = packWorkArenaSlots(
+    {
+      work_slots: [
+        {slot: 0, sym_id: 0, words_per_unit: 3, first_step: 0, last_step: 2},
+        {slot: 1, sym_id: 0, words_per_unit: 3, first_step: 1, last_step: 4},
+        {slot: 2, sym_id: 0, words_per_unit: 3, first_step: 3, last_step: 5},
+      ],
+    },
+    [10, 20],
+  );
+  assert.equal(packed.offsets[0] % 4, 0);
+  assert.equal(packed.offsets[2], packed.offsets[0], "slot 2 should reuse freed slot 0 offset");
+
+  // WebGPU runtime must fail closed cleanly when navigator.gpu is absent or adapter is fallback.
+  assert.equal(await createWebGpuMlipRuntime(loadedExt, {gpu: undefined}), null);
+  assert.equal(
+    await createWebGpuMlipRuntime(loadedExt, {
+      gpu: {
+        async requestAdapter() {
+          return {
+            info: {vendor: "google", description: "SwiftShader", isFallbackAdapter: true},
+            limits: {maxStorageBufferBindingSize: 128 * 1024 * 1024, maxBufferSize: 128 * 1024 * 1024},
+            features: new Set(),
+            async requestDevice() { throw new Error("should not request device on fallback adapter"); },
+          };
+        },
+      },
+    }),
+    null,
+  );
+
+  // Async L-BFGS & harmonic vibration oracles match sync results.
+  const optAsync = await runLbfgsOptimizationAsync(
+    [0, 0, 0, 0, 0, 1.9],
+    async pos => harmonicEval(pos),
+    {maxOptSteps: 50, optForceTol: 1e-8},
+  );
+  assert.equal(optAsync.converged, true);
+  assert.ok(Math.abs(optAsync.energy - opt.energy) < 1e-12);
+  const vibAsync = await runNumericalVibrationsAsync(
+    [1, 1],
+    optAsync.coordinates,
+    async pos => harmonicEval(pos),
+    {temperatureK: 298.15},
+  );
+  assert.equal(vibAsync.modeCount, 1);
+  assert.ok(Math.abs(vibAsync.modes[0].frequencyCm1 - vib.modes[0].frequencyCm1) < 1e-6);
 }
 
 console.log("mlip-loader-unit-test passed");

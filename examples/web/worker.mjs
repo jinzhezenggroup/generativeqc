@@ -356,10 +356,11 @@ async function loadRemoteMlipWithFallback(modelId, mirror = "auto", customUrl = 
   const {bundle, mirror: resolvedMirror} = await loadMlipBundleFromMirrors(preset, {
     mirror,
     customUrl,
+    preferWebGpu: webgpuAccelEnabled,
     onProgress: evt => onProgress({...evt, modelId}),
   });
   onProgress({stage: "instantiate", loaded: 1, total: 1, cacheHit: bundle.cacheHit, mirror: resolvedMirror, modelId});
-  const runtime = await instantiateMlipRuntime(bundle);
+  const runtime = await instantiateMlipRuntime(bundle, {preferWebGpu: webgpuAccelEnabled});
   mlipRuntimes.get(modelId)?.destroy();
   mlipRuntimes.set(modelId, runtime);
   return {runtime, mirror: resolvedMirror};
@@ -394,7 +395,13 @@ self.onmessage = async event => {
     return;
   }
   if (data.type === "webgpu-config") {
-    webgpuAccelEnabled = Boolean(data.enabled);
+    const nextEnabled = Boolean(data.enabled);
+    if (nextEnabled !== webgpuAccelEnabled) {
+      webgpuAccelEnabled = nextEnabled;
+      // Release cached MLIP runtimes so the next job honours the updated WebGPU toggle.
+      for (const rt of new Set(mlipRuntimes.values())) rt.destroy();
+      mlipRuntimes.clear();
+    }
     syncWebGpuXcModuleState();
     return;
   }
@@ -541,7 +548,7 @@ self.onmessage = async event => {
   if (data.type === "mlip-load-local") {
     try {
       const bundle = await loadMlipBundleFromFiles(data.files);
-      const runtime = await instantiateMlipRuntime(bundle);
+      const runtime = await instantiateMlipRuntime(bundle, {preferWebGpu: webgpuAccelEnabled});
       const targetId = data.modelId || bundle.manifest.model_id;
       mlipRuntimes.get(targetId)?.destroy();
       mlipRuntimes.set(targetId, runtime);
@@ -553,6 +560,9 @@ self.onmessage = async event => {
         type: "mlip-loaded",
         modelId: targetId,
         manifest: bundle.manifest,
+        backend: runtime.backend,
+        threads: runtime.threads,
+        adapter: runtime.adapterLabel,
         source: "local",
         cacheHit: false,
       });
@@ -573,6 +583,9 @@ self.onmessage = async event => {
         type: "mlip-loaded",
         modelId: data.modelId,
         manifest: runtime.manifest,
+        backend: runtime.backend,
+        threads: runtime.threads,
+        adapter: runtime.adapterLabel,
         source: mirror,
         cacheHit: runtime.cacheHit,
       });
@@ -613,11 +626,14 @@ self.onmessage = async event => {
           type: "mlip-loaded",
           modelId,
           manifest: runtime.manifest,
+          backend: runtime.backend,
+          threads: runtime.threads,
+          adapter: runtime.adapterLabel,
           source: loaded.mirror,
           cacheHit: runtime.cacheHit,
         });
       }
-      const result = runMlipJob(runtime, data.job, (phase, count) => publish(phase, count));
+      const result = await runMlipJob(runtime, data.job, (phase, count) => publish(phase, count));
       self.postMessage({type: "result", id: data.id, result});
     } catch (error) {
       self.postMessage({type: "error", id: data.id, message: error?.message || String(error)});
