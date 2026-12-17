@@ -4848,7 +4848,7 @@ async function downloadOfflinePack() {
       "./remote-engine.mjs", "./scan-conformers.mjs", "./smiles.mjs",
       "./smiles-worker.mjs", "./symmetry.mjs", "./thermo.mjs", "./trajectory.mjs", "./wasm-package.mjs",
       "./wavefunction-analysis.mjs", "./webgl-view.mjs", "./webgpu.mjs",
-      "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-xc.mjs",
+      "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-rij.mjs", "./webgpu-xc.mjs",
       "./webgpu-xc-worker.mjs", "./worker.mjs",
       "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",
       "./basis-data/cc-pvdz.json", "./basis-data/cc-pvtz.json", "./basis-data/aug-cc-pvdz.json",

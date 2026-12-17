@@ -3559,10 +3559,26 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
   }
 
   const unsigned nthreads = df_host_worker_count(active_pairs.size());
+  // Use Neumaier compensated summation on the Hermite/far-field accumulators so
+  // summing O(10^4) opposite-sign primitive contributions preserves ~106-bit
+  // precision before the Coulomb metric inverse M^+ (kappa ~ 10^5) amplifies it,
+  // and pair with static cyclic striding over `active_pairs` (already sorted by
+  // descending `lab`) for bit-for-bit deterministic multi-threaded reduction.
+  const auto neumaier_add = [](double& sum, double& comp, double val) noexcept {
+    const double t = sum + val;
+    if (std::abs(sum) >= std::abs(val))
+      comp += (sum - t) + val;
+    else
+      comp += (val - t) + sum;
+    sum = t;
+  };
   std::vector<std::vector<double>> partials(nthreads, std::vector<double>(total_aux_h, 0.0));
+  std::vector<std::vector<double>> partials_comp(nthreads, std::vector<double>(total_aux_h, 0.0));
   std::vector<std::vector<double>> partials_ff;
+  std::vector<std::vector<double>> partials_ff_comp;
   if (use_marij && total_ff_slots > 0) {
     partials_ff.assign(nthreads, std::vector<double>(total_ff_slots, 0.0));
+    partials_ff_comp.assign(nthreads, std::vector<double>(total_ff_slots, 0.0));
   }
   std::vector<std::vector<double>> partials_m;
   std::vector<std::vector<std::uint8_t>> partials_bin_used;
@@ -3579,22 +3595,20 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
     double val_p{};
   };
 
-  std::atomic<std::size_t> next_pair{0};
-  run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned /*active*/) {
+  run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
     auto& local_aux = partials[tid];
+    auto& local_aux_comp = partials_comp[tid];
     double* local_ff = (use_marij && total_ff_slots > 0) ? partials_ff[tid].data() : nullptr;
+    double* local_ff_comp =
+        (use_marij && total_ff_slots > 0) ? partials_ff_comp[tid].data() : nullptr;
     double* local_m = (total_m_doubles > 0) ? partials_m[tid].data() : nullptr;
     std::uint8_t* local_used = (total_m_doubles > 0) ? partials_bin_used[tid].data() : nullptr;
     std::vector<double> d_h, r_cur, r_prev;
     std::vector<NonzeroDh> nz_dh;
     std::vector<std::size_t> d_offs;
     std::array<ScalarHermite, 3> h_ab;
-    constexpr std::size_t kChunk = 16;
-    for (;;) {
-      const std::size_t chunk_begin = next_pair.fetch_add(kChunk, std::memory_order_relaxed);
-      if (chunk_begin >= active_pairs.size()) break;
-      const std::size_t chunk_end = std::min(chunk_begin + kChunk, active_pairs.size());
-      for (std::size_t work_idx = chunk_begin; work_idx < chunk_end; ++work_idx) {
+    for (std::size_t work_idx = tid; work_idx < active_pairs.size(); work_idx += active) {
+      {
         const auto& work = active_pairs[work_idx];
         const std::size_t idx = work.pair_idx;
         const std::size_t si = work.si;
@@ -3767,20 +3781,22 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                   const std::size_t ntri_ff = aux_table.deg_end[lmax_sub];
                   const unsigned dim_r = lab + lmax_sub + 1U;
                   fill_point_coulomb_scalar(lab + lmax_sub, dx, dy, dz, r2, r_cur, r_prev);
-                  double* dst_add =
-                      local_ff + atom.ff_slot_offset + (ff_count - 1U) * atom.ntriples;
-                  double* dst_sub =
-                      (m2l_count > 0)
-                          ? (local_ff + atom.ff_slot_offset + (m2l_count - 1U) * atom.ntriples)
-                          : nullptr;
+                  const std::size_t add_off = atom.ff_slot_offset + (ff_count - 1U) * atom.ntriples;
+                  const std::size_t sub_off =
+                      (m2l_count > 0) ? (atom.ff_slot_offset + (m2l_count - 1U) * atom.ntriples)
+                                      : 0;
+                  double* dst_add = local_ff + add_off;
+                  double* dst_add_c = local_ff_comp + add_off;
+                  double* dst_sub = (m2l_count > 0) ? (local_ff + sub_off) : nullptr;
+                  double* dst_sub_c = (m2l_count > 0) ? (local_ff_comp + sub_off) : nullptr;
                   const std::size_t r_stride = static_cast<std::size_t>(dim_r) * dim_r;
                   if (lab == 0) {
                     const double d0p = p_scale * d_h[0];
                     for (std::size_t ti = 0; ti < ntri_ff; ++ti) {
                       const auto& tr = aux_table.triples[ti];
                       const double v = d0p * r_cur[tr.tau * r_stride + tr.nu * dim_r + tr.phi];
-                      dst_add[ti] += v;
-                      if (dst_sub != nullptr) dst_sub[ti] -= v;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], v);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -v);
                     }
                   } else if (lab == 1) {
                     const double d000 = p_scale * d_h[0], d001 = p_scale * d_h[1];
@@ -3790,8 +3806,8 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                       const double* r0 = r_cur.data() + tr.tau * r_stride + tr.nu * dim_r + tr.phi;
                       const double v =
                           d000 * r0[0] + d001 * r0[1] + d010 * r0[dim_r] + d100 * r0[r_stride];
-                      dst_add[ti] += v;
-                      if (dst_sub != nullptr) dst_sub[ti] -= v;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], v);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -v);
                     }
                   } else if (lab == 2) {
                     const double d000 = p_scale * d_h[0], d001 = p_scale * d_h[1],
@@ -3809,8 +3825,8 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                                        d010 * r0[dim_r] + d011 * r0[dim_r + 1] + d020 * r0[r_2d] +
                                        d100 * r0[r_stride] + d101 * r0[r_stride + 1] +
                                        d110 * r0[r_stride + dim_r] + d200 * r0[r_2s];
-                      dst_add[ti] += v;
-                      if (dst_sub != nullptr) dst_sub[ti] -= v;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], v);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -v);
                     }
                   } else {
                     for (std::size_t k = 0; k < n_nz; ++k) {
@@ -3823,8 +3839,8 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                       double acc = 0.0;
                       for (std::size_t k = 0; k < n_nz; ++k)
                         acc += nz_dh[k].val_p * r_base[d_offs[k]];
-                      dst_add[ti] += acc;
-                      if (dst_sub != nullptr) dst_sub[ti] -= acc;
+                      neumaier_add(dst_add[ti], dst_add_c[ti], acc);
+                      if (dst_sub != nullptr) neumaier_add(dst_sub[ti], dst_sub_c[ti], -acc);
                     }
                   }
                 }
@@ -3846,13 +3862,16 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                 fill_coulomb_scalar<true>(lab + lc, rho, dx, dy, dz, 0.0, r_cur, r_prev);
 
                 double* aux_dst = local_aux.data() + ap.aux_h_offset;
+                double* aux_dst_c = local_aux_comp.data() + ap.aux_h_offset;
                 if (lab == 0) {
                   const double scale = prefactor * d_h[0];
                   for (std::size_t ti = 0; ti < aux_table.deg_end[lc]; ++ti) {
                     const auto& tr = aux_table.triples[ti];
                     if (tr.parity != lc_parity) continue;
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        scale * r_cur[tr.tau * r_stride + tr.nu * dim_r + tr.phi];
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i],
+                                 scale * r_cur[tr.tau * r_stride + tr.nu * dim_r + tr.phi]);
                   }
                 } else if (lab == 1) {
                   const double d000 = d_h[0], d001 = d_h[1], d010 = d_h[2], d100 = d_h[4];
@@ -3862,8 +3881,9 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                     const double* r0 = r_cur.data() + tr.tau * r_stride + tr.nu * dim_r + tr.phi;
                     const double acc =
                         d000 * r0[0] + d001 * r0[1] + d010 * r0[dim_r] + d100 * r0[r_stride];
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        prefactor * acc;
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i], prefactor * acc);
                   }
                 } else if (lab == 2) {
                   const double d000 = d_h[0], d001 = d_h[1], d002 = d_h[2];
@@ -3879,8 +3899,9 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                                        d010 * r0[dim_r] + d011 * r0[dim_r + 1] + d020 * r0[r_2d] +
                                        d100 * r0[r_stride] + d101 * r0[r_stride + 1] +
                                        d110 * r0[r_stride + dim_r] + d200 * r0[r_2s];
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        prefactor * acc;
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i], prefactor * acc);
                   }
                 } else {
                   for (std::size_t k = 0; k < n_nz; ++k) {
@@ -3893,8 +3914,9 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
                         r_cur.data() + tr.tau * r_stride + tr.nu * dim_r + tr.phi;
                     double acc = 0.0;
                     for (std::size_t k = 0; k < n_nz; ++k) acc += nz_dh[k].val * r_base[d_offs[k]];
-                    aux_dst[(static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi] +=
-                        prefactor * acc;
+                    const std::size_t dst_i =
+                        (static_cast<std::size_t>(tr.tau) * dim_c + tr.nu) * dim_c + tr.phi;
+                    neumaier_add(aux_dst[dst_i], aux_dst_c[dst_i], prefactor * acc);
                   }
                 }
               }
@@ -3905,19 +3927,31 @@ std::vector<double> streamed_df_coulomb_gamma(const StreamedCoulombDfData& state
     }
   });
 
-  // Deterministic reduction across threads, Atom-Centered M2L, far-field reverse
-  // suffix scatter, then transform Hermite -> Cartesian -> public.
+  // Deterministic compensated reduction across threads, Atom-Centered M2L,
+  // far-field reverse suffix scatter, then transform Hermite -> Cartesian -> public.
   std::vector<double> aux_h(total_aux_h, 0.0);
+  std::vector<double> aux_h_comp(total_aux_h, 0.0);
   for (unsigned tid = 0; tid < nthreads; ++tid) {
     const auto& local = partials[tid];
-    for (std::size_t k = 0; k < total_aux_h; ++k) aux_h[k] += local[k];
+    const auto& local_c = partials_comp[tid];
+    for (std::size_t k = 0; k < total_aux_h; ++k) {
+      neumaier_add(aux_h[k], aux_h_comp[k], local[k]);
+      neumaier_add(aux_h[k], aux_h_comp[k], local_c[k]);
+    }
   }
+  for (std::size_t k = 0; k < total_aux_h; ++k) aux_h[k] += aux_h_comp[k];
   if (use_marij && total_ff_slots > 0) {
     std::vector<double> ff_total(total_ff_slots, 0.0);
+    std::vector<double> ff_total_comp(total_ff_slots, 0.0);
     for (unsigned tid = 0; tid < nthreads; ++tid) {
       const auto& local = partials_ff[tid];
-      for (std::size_t k = 0; k < total_ff_slots; ++k) ff_total[k] += local[k];
+      const auto& local_c = partials_ff_comp[tid];
+      for (std::size_t k = 0; k < total_ff_slots; ++k) {
+        neumaier_add(ff_total[k], ff_total_comp[k], local[k]);
+        neumaier_add(ff_total[k], ff_total_comp[k], local_c[k]);
+      }
     }
+    for (std::size_t k = 0; k < total_ff_slots; ++k) ff_total[k] += ff_total_comp[k];
 
     if (total_m_doubles > 0) {
       std::vector<double> total_m(total_m_doubles, 0.0);

@@ -1609,7 +1609,10 @@ std::vector<double> build_streamed_density_fitting_coulomb(
       for (std::size_t i = 0; i < matrix_elements; ++i) {
         delta_density[i] = total_density[i] - state.anchor_density[i];
       }
-      std::vector<double> result = eval_direct(delta_density, max_delta, "tail-inc", max_delta);
+      // Tighten tail-inc screening by 100x over raw max_delta so Coulomb-metric
+      // conditioning kappa(M) never pushes streamed-vs-dense energy drift near 1e-11 Ha.
+      const double tail_scale = std::min(1.0, max_delta * 100.0);
+      std::vector<double> result = eval_direct(delta_density, tail_scale, "tail-inc", max_delta);
       for (std::size_t i = 0; i < matrix_elements; ++i) {
         result[i] += state.anchor_coulomb[i];
       }
