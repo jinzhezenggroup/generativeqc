@@ -74,7 +74,12 @@ def test_no_complete_summary_for_a_partial_or_mixed_campaign(change: str) -> Non
 def test_qz_never_fabricates_slurm_and_rejects_unbound_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in ("SLURM_JOB_ID", "LSB_JOBID", "GQC_BATCH_JOB_NAME", "GQC_BATCH_PROJECT"):
+    for name in (
+        "SLURM_JOB_ID",
+        "LSB_JOBID",
+        "GQC_BATCH_JOB_NAME",
+        "GQC_BATCH_PROJECT",
+    ):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError, match="real GPU work"):
         allocation_metadata("test-job")
