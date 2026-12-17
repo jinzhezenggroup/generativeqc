@@ -33,6 +33,7 @@ import concurrent.futures
 import ctypes
 import fcntl
 import hashlib
+import importlib
 import importlib.metadata
 import json
 import os
@@ -1057,7 +1058,7 @@ def _extract_archive_safely(archive_path: Path, staging_dir: Path) -> None:
         # Use Python 3.14+ tarfile zstd support when available, else zstandard or zstd CLI.
         tar_path = staging_root.parent / f"{archive_path.stem}.decompressed.tar"
         try:
-            import zstandard
+            zstandard = importlib.import_module("zstandard")
 
             dctx = zstandard.ZstdDecompressor()
             with archive_path.open("rb") as src, tar_path.open("wb") as dst:
