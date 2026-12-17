@@ -369,3 +369,38 @@ def test_const_int64_wigner_monomial_take_along_axis() -> None:
             m[i, j] -= h
             ref_f[i, j] = -(_ref_energy(p) - _ref_energy(m)) / (2.0 * h)
     np.testing.assert_allclose(out["forces"], ref_f, rtol=1e-4, atol=1e-5)
+
+
+def test_const_int64_rank0_and_take_along_axis_broadcast() -> None:
+    """Verify rank-0 constant int64 shapes and non-target broadcasting in take_along_axis."""
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    arr = tracer.register_input("arr", (3, 4, 1), dtype="float32", differentiable=False)
+
+    with tracer.activate():
+        # Rank-0 preservation across squeeze and scalar integer indexing.
+        one_el = tracer.asarray([2], dtype="int64")
+        sq = tracer.squeeze(one_el, axis=0)
+        assert sq.shape == ()
+        assert tracer.expand_dims(sq, axis=0).shape == (1,)
+        indexed = one_el[0]
+        assert indexed.shape == ()
+        assert tracer.expand_dims(indexed, axis=0).shape == (1,)
+
+        # Non-target broadcast: arr (3, 4, 1) with indices (3, 2, 5) along axis=1 -> (3, 2, 5).
+        idx_base = np.array([[0, 1], [1, 2], [2, 3]], dtype=np.int64)
+        idx_np = np.broadcast_to(idx_base[:, :, None], (3, 2, 5))
+        gathered = tracer.take_along_axis(
+            arr, tracer.asarray(idx_np, dtype="int64"), axis=1
+        )
+        assert gathered.shape == (3, 2, 5)
+        total = tracer.sum(tracer.astype(gathered, "float64"))
+
+    from generativeqc_compiler.tensor import Program
+
+    prog = Program({"total": total.node})
+    arr_np = np.arange(12, dtype=np.float32).reshape(3, 4, 1)
+    out = execute(prog, {"arr": arr_np, **tracer.weights}).outputs["total"]
+    expected = float(
+        np.sum(np.take_along_axis(arr_np, idx_np, axis=1).astype(np.float64))
+    )
+    assert float(out) == pytest.approx(expected, rel=1e-6, abs=1e-6)

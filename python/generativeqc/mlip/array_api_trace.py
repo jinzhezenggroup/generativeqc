@@ -175,7 +175,11 @@ class ArrayApiTracer:
         cached = self._weight_cache.get(key)
         if cached is not None:
             return cached
-        concrete = np.ascontiguousarray(arr, dtype=np.dtype(dtype))
+        concrete = (
+            np.asarray(arr, dtype=np.dtype(dtype))
+            if arr.ndim == 0
+            else np.ascontiguousarray(arr, dtype=np.dtype(dtype))
+        )
         name = f"w_{self._weight_counter}"
         self._weight_counter += 1
         self.weights[name] = concrete
@@ -258,21 +262,25 @@ class ArrayApiTracer:
                 target = "float32"
             else:
                 target = "float64"
-        concrete = np.ascontiguousarray(arr, dtype=np.dtype(target))
+        concrete = (
+            np.asarray(arr, dtype=np.dtype(target))
+            if arr.ndim == 0
+            else np.ascontiguousarray(arr, dtype=np.dtype(target))
+        )
         if target == "int64":
             va = self._externalize_weight(concrete, "int64")
             self._const_int_arrays[id(va.node)] = concrete
             return va
-        if (
-            target in ("float32", "float64")
-            and concrete.size >= self.weight_min_elements
-        ):
-            return self._externalize_weight(concrete, target)
         if concrete.ndim == 0:
             val = _to_exact_scalar(concrete.item(), target)
             return SymbolicArray(
                 tensor_ir.constant(val, TensorSpec(dtype=target, role="constant"))
             )
+        if (
+            target in ("float32", "float64")
+            and concrete.size >= self.weight_min_elements
+        ):
+            return self._externalize_weight(concrete, target)
         vals = tuple(_to_exact_scalar(v, target) for v in concrete.ravel().tolist())
         spec = TensorSpec(
             ns._generic_indices(tuple(int(d) for d in concrete.shape)),
@@ -820,6 +828,27 @@ class ArrayApiTracer:
             raise NotImplementedError(
                 "dynamic runtime take_along_axis is not supported; use take() along a 1D index"
             )
+        if idx_np.ndim != val.ndim:
+            raise ValueError(
+                f"take_along_axis rank mismatch: arr.ndim={val.ndim}, indices.ndim={idx_np.ndim}"
+            )
+        # Validate and apply NumPy/Array-API broadcasting across non-target axes
+        # so size-1 extents on ``arr`` expand to match ``indices`` before gathering.
+        val_bcast_shape: list[int] = []
+        for ax in range(val.ndim):
+            if ax == pos:
+                val_bcast_shape.append(int(val.shape[ax]))
+            else:
+                d_val = int(val.shape[ax])
+                d_idx = int(idx_np.shape[ax])
+                if d_val != d_idx and d_val != 1 and d_idx != 1:
+                    raise ValueError(
+                        f"take_along_axis non-target dim {ax} mismatch: arr={val.shape}, indices={idx_np.shape}"
+                    )
+                val_bcast_shape.append(max(d_val, d_idx))
+        target_val_shape = tuple(val_bcast_shape)
+        if target_val_shape != tuple(int(d) for d in val.shape):
+            val = ns.broadcast_to(val, target_val_shape)
         # Check if idx_np is constant across all non-target axes (e.g. wignerd power selection).
         reduced_axes = tuple(ax for ax in range(idx_np.ndim) if ax != pos)
         if reduced_axes:
