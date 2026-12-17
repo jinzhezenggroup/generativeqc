@@ -72,6 +72,7 @@ const SHELL_ASSETS = [
   "./smiles-worker.mjs",
   "./solvation.mjs",
   "./spectra-excited.mjs",
+  "./structure-gen.mjs",
   "./symmetry.mjs",
   "./thermo.mjs",
   "./trajectory.mjs",

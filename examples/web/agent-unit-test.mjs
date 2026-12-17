@@ -298,6 +298,14 @@ assert.match(mdReport, /6\.4500 eV/);
     getHistoryRecords: async () => [],
     exportReport: async fmt => ({format: fmt, content: "report"}),
     editGeometryAndSymmetry: async args => ({ok: true, action: args.action, pointGroup: "C2v"}),
+    buildMolecule: async args => ({
+      ok: true,
+      source: args.template || args.name === "C60" ? "builtin_3d" : "pubchem_3d",
+      formula: args.template === "c60" || args.name === "C60" ? "C60" : "C8H10N4O2",
+      atomCount: args.template === "c60" || args.name === "C60" ? 60 : 24,
+      pointGroup: args.template === "c60" || args.name === "C60" ? "Ih" : "Cs",
+    }),
+    modifyMolecule: async args => ({ok: true, op: args.op, formula: "C7H8", atomCount: 15}),
     runExcitedStates: async args => ({ok: true, model: args.method === "tda" ? "TDA" : "TD-DFT (RPA)", states: [{state: 1, energyEv: 7.42, oscillatorStrength: 0.041}]}),
     runSpectroscopyProperties: async args => ({ok: true, property: args.property, isotropicBohr3: 9.75}),
     runMultiwfnAnalysis: async args => ({ok: true, analysis: args.analysis, pairs: [{atoms: [1, 2], mayer: 0.96}]}),
@@ -319,9 +327,11 @@ assert.match(mdReport, /6\.4500 eV/);
   };
   const bridge = registerExternalAgentBridge(tools, controller, fakeGlobal);
   assert.equal(fakeGlobal.gqcAgent, bridge);
-  assert.equal(bridge.listTools().length, 17);
-  assert.equal(webMcpRegistered.length, 17);
+  assert.equal(bridge.listTools().length, 19);
+  assert.equal(webMcpRegistered.length, 19);
   assert.ok(webMcpRegistered.includes("generativeqc_run_calculation"));
+  assert.ok(webMcpRegistered.includes("generativeqc_build_molecule"));
+  assert.ok(webMcpRegistered.includes("generativeqc_modify_molecule"));
   assert.ok(webMcpRegistered.includes("generativeqc_list_qc_skills"));
   assert.ok(webMcpRegistered.includes("generativeqc_load_qc_skill"));
   assert.ok(webMcpRegistered.includes("generativeqc_edit_geometry_and_symmetry"));
@@ -329,6 +339,16 @@ assert.match(mdReport, /6\.4500 eV/);
   assert.ok(webMcpRegistered.includes("generativeqc_run_spectroscopy_properties"));
   assert.ok(webMcpRegistered.includes("generativeqc_run_multiwfn_analysis"));
   assert.ok(webMcpRegistered.includes("generativeqc_run_reaction_path"));
+  const buildSchema = bridge.listTools().find(t => t.name === "build_molecule")?.parameters?.properties ?? {};
+  assert.ok(buildSchema.template?.enum?.includes("c60") && buildSchema.template?.enum?.includes("peg") && buildSchema.template?.enum?.includes("ferrocene"));
+  const modSchema = bridge.listTools().find(t => t.name === "modify_molecule")?.parameters?.properties ?? {};
+  assert.ok(modSchema.op?.enum?.includes("graft_fragment") && modSchema.op?.enum?.includes("assemble_complex"));
+  const builtC60 = await bridge.callTool("build_molecule", {template: "c60"});
+  assert.equal(builtC60.formula, "C60");
+  assert.equal(builtC60.pointGroup, "Ih");
+  const modRes = await bridge.callTool("modify_molecule", {op: "graft_fragment", atom_index: 2, fragment: "phenyl"});
+  assert.equal(modRes.ok, true);
+  assert.equal(modRes.op, "graft_fragment");
   const directMeasure = await bridge.callTool("measure_geometry", {atom_indices: [1, 2]});
   assert.equal(directMeasure.kind, "distance");
   const directSkillList = await bridge.callTool("list_qc_skills", {});

@@ -182,6 +182,12 @@ import {
 } from "./agent-tools.mjs";
 import {initAgentUi} from "./agent-ui.mjs";
 import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
+import {
+  STRUCTURE_TEMPLATE_IDS,
+  generateStructure,
+  lookupPubChem3d,
+  resolveBuiltinStructureQuery,
+} from "./structure-gen.mjs";
 import {initCommandPalette} from "./command-palette.mjs";
 
 const SHELL_CACHE_PREFIX = "generativeqc-shell-";
@@ -4060,7 +4066,7 @@ function importSmiles(text) {
   runChemWorker({action: "smiles", text: cleanSmiles}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed}) => {
     rememberGeometry();
     markMoleculeMeta({source: "smiles", smiles: cleanSmiles});
-    xyz.value = formatXYZ(numbers, coordinates, `SMILES: ${cleanSmiles} · Å`);
+    xyz.value = formatXYZ(numbers, coordinates, `OpenChemLib 3D (SMILES: ${cleanSmiles}) · Å`);
     charge.value = formalCharge; multiplicity.value = "1";
     updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
     messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
@@ -7150,7 +7156,7 @@ async function downloadOfflinePack() {
       "./mlip-loader.mjs", "./mlip-opt.mjs", "./mlip-webgpu.mjs", "./molecule.mjs", "./multiwfn-kit.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
       "./presets.mjs", "./properties.mjs", "./pub-view.mjs", "./pwa-update.mjs", "./qc-diagnostics.mjs",
       "./reaction-diagram.mjs", "./reaction-path.mjs", "./realspace.mjs", "./remote-engine.mjs", "./scan-conformers.mjs",
-      "./si-export.mjs", "./sketcher2d.mjs", "./smiles.mjs", "./smiles-worker.mjs", "./solvation.mjs", "./spectra-excited.mjs",
+      "./si-export.mjs", "./sketcher2d.mjs", "./smiles.mjs", "./smiles-worker.mjs", "./solvation.mjs", "./spectra-excited.mjs", "./structure-gen.mjs",
       "./symmetry.mjs", "./thermo.mjs", "./trajectory.mjs", "./wasm-package.mjs",
       "./wavefunction-analysis.mjs", "./webgl-view.mjs", "./webgpu.mjs",
       "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-rij.mjs", "./webgpu-xc.mjs",
@@ -9373,7 +9379,7 @@ function importSmilesForAgent(text, {source = "agent_smiles"} = {}) {
       rememberGeometry();
       if (smiles) smiles.value = cleanSmiles;
       markMoleculeMeta({source, smiles: cleanSmiles});
-      xyz.value = formatXYZ(numbers, coordinates, `SMILES: ${cleanSmiles} · Å`);
+      xyz.value = formatXYZ(numbers, coordinates, `OpenChemLib 3D (SMILES: ${cleanSmiles}) · Å`);
       charge.value = formalCharge;
       multiplicity.value = "1";
       updateGeometry(true, importedCharges);
@@ -9410,7 +9416,8 @@ const agentController = {
     let pointGroup = null;
     if (model?.numbers?.length) {
       try {
-        pointGroup = detectPointGroup(model.numbers, model.coordinates)?.symbol ?? null;
+        const det = detectPointGroup(model.numbers, model.coordinates);
+        pointGroup = det?.pointGroup ?? det?.symbol ?? null;
       } catch {
         pointGroup = null;
       }
@@ -9570,6 +9577,8 @@ const agentController = {
         tddftExcitedStates: true,
         polarizabilityRamanNmr: true,
         multiwfnKit: true,
+        offlineStructureTemplates: STRUCTURE_TEMPLATE_IDS.length,
+        pubChem3dLookup: true,
         qcSkillsCount: listQcSkillsIndex({lang: currentLang}).count,
       },
     };
@@ -9661,7 +9670,7 @@ const agentController = {
     const tol = Number.isFinite(tolerance_angstrom) ? Math.max(0.001, Math.min(0.5, tolerance_angstrom)) : 0.08;
     if (action === "detect_symmetry") {
       const det = detectPointGroup(model.numbers, model.coordinates, tol);
-      return {ok: true, action, pointGroup: det?.symbol || "C1", toleranceAngstrom: tol};
+      return {ok: true, action, pointGroup: det?.pointGroup || det?.symbol || "C1", toleranceAngstrom: tol};
     }
     if (active || importing || batchTask) {
       throw new Error("Cannot modify geometry while a calculation or batch task is running.");
@@ -9773,7 +9782,10 @@ const agentController = {
     persistSession();
     let pointGroup = null;
     if (model?.numbers?.length) {
-      try { pointGroup = detectPointGroup(model.numbers, model.coordinates)?.symbol ?? null; } catch { pointGroup = null; }
+      try {
+        const det = detectPointGroup(model.numbers, model.coordinates);
+        pointGroup = det?.pointGroup ?? det?.symbol ?? null;
+      } catch { pointGroup = null; }
     }
     const structure = model?.numbers?.length
       ? summarizeMoleculeStructure(model.numbers, model.coordinates, {
@@ -9793,6 +9805,269 @@ const agentController = {
       pointGroup,
       ...(structure ? {structure} : {}),
     };
+  },
+
+  async buildMolecule(args = {}, signal) {
+    if (active || importing) throw new Error("Cannot build a molecule while a calculation is running.");
+    const applyLoaded3d = (built, sourceLabel) => {
+      rememberGeometry();
+      const titleText = built.title || computeHillFormula(built.numbers);
+      markMoleculeMeta({source: sourceLabel, smiles: built.smiles || "", title: titleText});
+      xyz.value = formatXYZ(built.numbers, built.coordinates, `${built.title || "Generated 3D"} · Å`);
+      charge.value = String(Number.isInteger(args.charge) ? args.charge : (built.charge ?? 0));
+      multiplicity.value = String(
+        Number.isInteger(args.multiplicity) && args.multiplicity >= 1
+          ? args.multiplicity
+          : (built.multiplicity ?? 1),
+      );
+      updateGeometry(true, built.atomCharges ?? null);
+      commitGeometrySnapshot();
+      repairSpin();
+      view.reset();
+      persistSession();
+      let pg = null;
+      try {
+        const det = detectPointGroup(model.numbers, model.coordinates);
+        pg = det?.pointGroup ?? det?.symbol ?? null;
+      } catch {
+        pg = null;
+      }
+      const structure = model?.numbers?.length
+        ? summarizeMoleculeStructure(model.numbers, model.coordinates, {
+          atomCharges,
+          title: activeMoleculeMeta.title,
+          smiles: activeMoleculeMeta.smiles,
+          source: activeMoleculeMeta.source,
+          revision: activeMoleculeMeta.revision,
+        })
+        : null;
+      return {
+        ok: true,
+        source: sourceLabel,
+        title: built.title || computeHillFormula(model.numbers),
+        formula: model ? computeHillFormula(model.numbers) : "",
+        atomCount: model?.numbers?.length ?? 0,
+        charge: Number(charge.value),
+        multiplicity: Number(multiplicity.value),
+        pointGroup: pg,
+        ...(structure ? {structure} : {}),
+      };
+    };
+
+    const rawTemplate = typeof args.template === "string" && args.template.trim() ? args.template.trim() : "";
+    const rawName = typeof args.name === "string" && args.name.trim() ? args.name.trim() : "";
+    if (!rawTemplate && !rawName) {
+      throw new Error(
+        `Provide 'template' or 'name'. Offline templates: ${STRUCTURE_TEMPLATE_IDS.join(", ")}.`,
+      );
+    }
+
+    // Priority 1: Explicit offline template or matched offline ZH/EN alias (< 2 ms exact 3D).
+    let resolvedTemplate = rawTemplate;
+    let mergedParams = {
+      repeatUnits: args.repeat_units,
+      n: args.n,
+      m: args.m,
+      length: args.length,
+      rings: args.rings,
+      conformation: args.conformation,
+      capH: args.cap_h,
+    };
+    if (!resolvedTemplate && rawName) {
+      const alias = resolveBuiltinStructureQuery(rawName);
+      if (alias) {
+        resolvedTemplate = alias.template;
+        mergedParams = {...alias.params};
+        if (args.repeat_units !== undefined) mergedParams.repeatUnits = args.repeat_units;
+        if (args.n !== undefined) mergedParams.n = args.n;
+        if (args.m !== undefined) mergedParams.m = args.m;
+        if (args.length !== undefined) mergedParams.length = args.length;
+        if (args.rings !== undefined) mergedParams.rings = args.rings;
+        if (args.conformation !== undefined) mergedParams.conformation = args.conformation;
+        if (args.cap_h !== undefined) mergedParams.capH = args.cap_h;
+      }
+    }
+    if (resolvedTemplate) {
+      const built = generateStructure(resolvedTemplate, mergedParams);
+      return applyLoaded3d(built, "builtin_3d");
+    }
+
+    // Priority 2: Built-in small presets (water, ethanol, benzene, etc.) if matched directly.
+    const presetKey = rawName.toLowerCase();
+    if (presets[presetKey]) {
+      return await this.setMolecule({preset: presetKey, charge: args.charge, multiplicity: args.multiplicity});
+    }
+
+    // Priority 3: Online PubChem 3D SDF lookup (with automatic CanonicalSMILES -> OpenChemLib fallback).
+    if (args.allow_online_lookup === false) {
+      throw new Error(
+        `'${rawName}' is not in the offline structure library and allow_online_lookup=false. Available offline templates: ${STRUCTURE_TEMPLATE_IDS.join(", ")}.`,
+      );
+    }
+    const pubchem = await lookupPubChem3d(rawName, {signal});
+    if (pubchem.source === "pubchem_3d") {
+      return applyLoaded3d(pubchem, "pubchem_3d");
+    }
+    // PubChem returned CanonicalSMILES -> convert to 3D via OpenChemLib worker.
+    await importSmilesForAgent(pubchem.smiles);
+    markMoleculeMeta({source: "pubchem_smiles", smiles: pubchem.smiles, title: pubchem.title || rawName});
+    if (Number.isInteger(args.charge)) charge.value = String(args.charge);
+    if (Number.isInteger(args.multiplicity) && args.multiplicity >= 1) multiplicity.value = String(args.multiplicity);
+    repairSpin();
+    persistSession();
+    const smiStructure = model?.numbers?.length
+      ? summarizeMoleculeStructure(model.numbers, model.coordinates, {
+        atomCharges,
+        title: activeMoleculeMeta.title,
+        smiles: activeMoleculeMeta.smiles,
+        source: activeMoleculeMeta.source,
+        revision: activeMoleculeMeta.revision,
+      })
+      : null;
+    return {
+      ok: true,
+      source: "pubchem_smiles",
+      title: pubchem.title || rawName,
+      smiles: pubchem.smiles,
+      formula: model ? computeHillFormula(model.numbers) : "",
+      atomCount: model?.numbers?.length ?? 0,
+      charge: Number(charge.value),
+      multiplicity: Number(multiplicity.value),
+      ...(smiStructure ? {structure: smiStructure} : {}),
+    };
+  },
+
+  async modifyMolecule(args = {}) {
+    if (active || importing || batchTask) {
+      throw new Error("Cannot modify molecule while a calculation or batch task is running.");
+    }
+    if (!model?.numbers?.length) throw new Error("No valid molecule is currently loaded.");
+    const op = String(args.op ?? "").trim();
+    const nAtoms = model.numbers.length;
+    const toZeroBased = idx => {
+      const v = Number(idx);
+      if (!Number.isInteger(v) || v < 1 || v > nAtoms) {
+        throw new Error(`Atom index ${idx} is out of range (1..${nAtoms}).`);
+      }
+      return v - 1;
+    };
+    const commitModified = (nextModel, comment, nextCharge = null) => {
+      rememberGeometry(true);
+      view.holdFit();
+      markMoleculeMeta({source: `agent_${op}`, smiles: "", title: comment});
+      xyz.value = formatXYZ(nextModel.numbers, nextModel.coordinates, `${comment} · Å`);
+      if (Number.isInteger(nextCharge)) charge.value = String(nextCharge);
+      updateGeometry(true, null);
+      commitGeometrySnapshot();
+      repairSpin();
+      persistSession();
+      let pg = null;
+      try {
+        const det = detectPointGroup(model.numbers, model.coordinates);
+        pg = det?.pointGroup ?? det?.symbol ?? null;
+      } catch {
+        pg = null;
+      }
+      const structure = model?.numbers?.length
+        ? summarizeMoleculeStructure(model.numbers, model.coordinates, {
+          atomCharges,
+          title: activeMoleculeMeta.title,
+          smiles: activeMoleculeMeta.smiles,
+          source: activeMoleculeMeta.source,
+          revision: activeMoleculeMeta.revision,
+        })
+        : null;
+      return {
+        ok: true,
+        op,
+        formula: computeHillFormula(model.numbers),
+        atomCount: model.numbers.length,
+        charge: Number(charge.value),
+        multiplicity: Number(multiplicity.value),
+        pointGroup: pg,
+        ...(structure ? {structure} : {}),
+      };
+    };
+
+    if (op === "replace_element") {
+      const idx = toZeroBased(args.atom_index);
+      let z = Number(args.element);
+      if (!Number.isInteger(z) || z < 1 || z >= elements.length) {
+        const sym = String(args.element ?? "").trim();
+        z = elements.findIndex(e => e && e.toLowerCase() === sym.toLowerCase());
+      }
+      if (!Number.isInteger(z) || z < 1 || z >= elements.length) {
+        throw new Error(`Invalid element '${args.element}'. Provide an element symbol (e.g. 'N', 'F') or atomic number 1..118.`);
+      }
+      const next = replaceElement(model, idx, z);
+      return commitModified(next, `Replaced atom ${idx + 1} with ${elements[z]}`);
+    }
+
+    if (op === "graft_fragment") {
+      const idx = toZeroBased(args.atom_index);
+      const fragId = String(args.fragment ?? "").trim();
+      if (!FRAGMENTS[fragId]) {
+        throw new Error(`Unknown fragment '${fragId}'. Available fragments: ${Object.keys(FRAGMENTS).join(", ")}.`);
+      }
+      const next = attachFragment(model, fragId, idx);
+      return commitModified(next, `Grafted ${FRAGMENTS[fragId].label} at atom ${idx + 1}`);
+    }
+
+    if (op === "set_bond_length" || op === "set_bond_angle" || op === "set_dihedral") {
+      const expectedLen = op === "set_bond_length" ? 2 : op === "set_bond_angle" ? 3 : 4;
+      if (!Array.isArray(args.atom_indices) || args.atom_indices.length !== expectedLen) {
+        throw new Error(`${op} requires exactly ${expectedLen} 1-based atom_indices.`);
+      }
+      const idxs = args.atom_indices.map(toZeroBased);
+      const targetVal = Number(args.value);
+      let next;
+      if (op === "set_bond_length") next = setBondLength(model, idxs[0], idxs[1], targetVal);
+      else if (op === "set_bond_angle") next = setBondAngle(model, idxs[0], idxs[1], idxs[2], targetVal);
+      else next = setDihedralAngle(model, idxs[0], idxs[1], idxs[2], idxs[3], targetVal);
+      const measured = measureSelection(next, idxs);
+      return {
+        ...commitModified(next, `Adjusted ${op} to ${targetVal}`),
+        measured,
+      };
+    }
+
+    if (op === "assemble_complex") {
+      let guest;
+      let guestChg = 0;
+      if (args.guest_preset) {
+        guest = getComplexPreset(String(args.guest_preset).trim());
+        guestChg = guest.charge ?? 0;
+      } else if (typeof args.guest_xyz === "string" && args.guest_xyz.trim()) {
+        const parsed = parseXYZ(args.guest_xyz);
+        if (!parsed?.numbers?.length) throw new Error("Failed to parse guest_xyz.");
+        guest = parsed;
+        guestChg = Number.isInteger(args.guest_charge) ? args.guest_charge : 0;
+      } else {
+        throw new Error("assemble_complex requires either guest_preset or guest_xyz.");
+      }
+      const hasExplicitShift = args.dx !== undefined || args.dy !== undefined || args.dz !== undefined;
+      const defaultPose = suggestComplexOffset(model, guest);
+      const pose = {
+        dx: hasExplicitShift ? Number(args.dx ?? 0) : defaultPose.dx,
+        dy: hasExplicitShift ? Number(args.dy ?? 0) : defaultPose.dy,
+        dz: hasExplicitShift ? Number(args.dz ?? 0) : defaultPose.dz,
+        rx: Number(args.rx ?? 0),
+        ry: Number(args.ry ?? 0),
+        rz: Number(args.rz ?? 0),
+      };
+      const merged = assembleComplex(model, guest, pose, {
+        hostCharge: Number(charge.value) || 0,
+        guestCharge: Number.isInteger(args.guest_charge) ? args.guest_charge : guestChg,
+      });
+      return {
+        ...commitModified(merged, "Assembled 2-molecule complex", merged.charge),
+        hostAtomCount: merged.hostCount,
+        guestAtomCount: merged.guestCount,
+        minIntermolecularDistanceAngstrom: Number(merged.minIntermolecularDistance.toFixed(4)),
+      };
+    }
+
+    throw new Error(`Unsupported modify_molecule op: ${op}`);
   },
 
   async listMethods({query = "", category = "all", limit = null} = {}) {

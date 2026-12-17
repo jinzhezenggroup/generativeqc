@@ -9,6 +9,8 @@
 import {elements} from "./molecule.mjs";
 import {inferBondsWithOrders} from "./smiles.mjs";
 import {computeHillFormula} from "./history-store.mjs";
+import {COMPLEX_PRESET_IDS, FRAGMENT_IDS} from "./builder.mjs";
+import {STRUCTURE_TEMPLATE_IDS} from "./structure-gen.mjs";
 import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
 
 export const EV_PER_HARTREE = 27.211386245988;
@@ -390,7 +392,7 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "set_molecule",
-      description: "Load a molecule into the 3D workbench from a built-in preset name (water, methane, ammonia, oh, ethanol, benzene), a SMILES string (converted to 3D via OpenChemLib), or an XYZ coordinate block.",
+      description: "Load a molecule into the 3D workbench from a small built-in preset name (water, methane, ammonia, oh, ethanol, benzene), a SMILES string (converted to 3D via OpenChemLib), or an XYZ coordinate block. For cages (C60/C70/C20), nanostructures (CNT/graphene), polymers (PEG/alkane), organometallics/macrocycles, or named compounds (e.g. caffeine, aspirin, paclitaxel), prefer build_molecule instead.",
       parameters: {
         type: "object",
         properties: {
@@ -420,6 +422,149 @@ export function createWorkbenchTools(controller) {
       },
       async execute(args = {}) {
         return await controller.setMolecule(args);
+      },
+    },
+    {
+      name: "build_molecule",
+      description: "Build an exact 3D molecular structure using the offline parametric generator (fullerenes C60/C70/C20, graphene/coronene/pyrene, armchair/zigzag SWCNTs, PEG/alkane/polyacetylene chains, adamantane, cubane, ferrocene, porphine, 18-crown-6, coordination complexes) OR look up any named compound (Chinese or English, e.g. '咖啡因', 'aspirin', 'cholesterol', 'paclitaxel') via PubChem 3D SDF / CanonicalSMILES.",
+      parameters: {
+        type: "object",
+        properties: {
+          template: {
+            type: "string",
+            enum: [...STRUCTURE_TEMPLATE_IDS],
+            description: "Optional offline parametric/curated 3D structure template ID (e.g. 'c60', 'c70', 'c20', 'graphene', 'coronene', 'pyrene', 'cnt', 'peg', 'alkane', 'polyacetylene', 'adamantane', 'cubane', 'ferrocene', 'porphine', 'crown18', 'cisplatin', 'fe_cn6', 'cu_h2o6', 'ni_co4').",
+          },
+          name: {
+            type: "string",
+            description: "Chemical name, alias, or formula in English or Chinese (e.g. 'C60', '富勒烯', 'PEG-12', '(5,5) CNT', '二茂铁', '咖啡因', 'aspirin', 'paclitaxel'). Checked offline first, then PubChem 3D if allow_online_lookup is true.",
+          },
+          repeat_units: {
+            type: "integer",
+            minimum: 1,
+            maximum: 50,
+            description: "Repeat unit count for parametric chains: peg (1-40), alkane (1-50), polyacetylene (1-30).",
+          },
+          n: {
+            type: "integer",
+            minimum: 3,
+            maximum: 14,
+            description: "Chiral index n for SWCNT template (armchair (n,n) with n=3..10 or zigzag (n,0) with n=5..14).",
+          },
+          m: {
+            type: "integer",
+            minimum: 0,
+            maximum: 10,
+            description: "Chiral index m for SWCNT template (set m=n for armchair or m=0 for zigzag).",
+          },
+          length: {
+            type: "integer",
+            minimum: 1,
+            maximum: 6,
+            description: "Unit-cell length for SWCNT template (1-6, default 2).",
+          },
+          rings: {
+            type: "integer",
+            minimum: 1,
+            maximum: 4,
+            description: "Concentric aromatic ring count for graphene flake (1=benzene, 2=coronene, 3=circumcoronene, 4=C96H24).",
+          },
+          conformation: {
+            type: "string",
+            enum: ["staggered", "eclipsed"],
+            description: "Ring conformation for ferrocene ('staggered' D5d default or 'eclipsed' D5h).",
+          },
+          cap_h: {
+            type: "boolean",
+            description: "Hydrogen-passivate dangling ends of SWCNT (default true).",
+          },
+          charge: {
+            type: "integer",
+            description: "Optional net molecular charge override.",
+          },
+          multiplicity: {
+            type: "integer",
+            minimum: 1,
+            description: "Optional spin multiplicity override.",
+          },
+          allow_online_lookup: {
+            type: "boolean",
+            description: "Allow querying PubChem 3D SDF / CanonicalSMILES when name does not match an offline template (default true).",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}, ctx = {}) {
+        if (typeof controller.buildMolecule !== "function") {
+          throw new Error("Parametric 3D structure builder is not available in this controller.");
+        }
+        return await controller.buildMolecule(args, ctx.signal);
+      },
+    },
+    {
+      name: "modify_molecule",
+      description: "Programmatically edit the currently loaded 3D molecule: replace an atom's element, graft a 3D functional-group fragment onto an atom (e.g. replace an H with -Ph/-COOH/-NO2/-CF3), set an exact bond length/angle/dihedral (moving only the downstream fragment), or assemble a 2-molecule non-covalent complex / reaction guess with 6-DOF pose.",
+      parameters: {
+        type: "object",
+        properties: {
+          op: {
+            type: "string",
+            enum: ["replace_element", "graft_fragment", "set_bond_length", "set_bond_angle", "set_dihedral", "assemble_complex"],
+            description: "3D molecular modification operation.",
+          },
+          atom_index: {
+            type: "integer",
+            minimum: 1,
+            description: "1-based target atom index for replace_element or graft_fragment.",
+          },
+          element: {
+            type: ["string", "integer"],
+            description: "When op='replace_element': target element symbol (e.g. 'N', 'O', 'F', 'Cl') or atomic number (1-118).",
+          },
+          fragment: {
+            type: "string",
+            enum: [...FRAGMENT_IDS],
+            description: "When op='graft_fragment': 3D fragment ID (methyl, hydroxyl, amino, carboxyl, formyl, nitro, trifluoromethyl, cyano, methoxy, ethynyl, tert_butyl, phenyl, cyclohexyl).",
+          },
+          atom_indices: {
+            type: "array",
+            items: {type: "integer", minimum: 1},
+            minItems: 2,
+            maxItems: 4,
+            description: "1-based atom indices: [i,j] for set_bond_length, [i,j,k] for set_bond_angle, [i,j,k,l] for set_dihedral.",
+          },
+          value: {
+            type: "number",
+            description: "Target internal coordinate value: Å for set_bond_length, degrees for set_bond_angle (1..180) or set_dihedral (-180..180).",
+          },
+          guest_preset: {
+            type: "string",
+            enum: [...COMPLEX_PRESET_IDS],
+            description: "When op='assemble_complex': built-in guest preset (water, ammonia, fluoride, chloride, hf, methane, fluoromethane, benzene, ethene, butadiene, co2).",
+          },
+          guest_xyz: {
+            type: "string",
+            description: "When op='assemble_complex': optional custom guest XYZ block in Angstroms.",
+          },
+          guest_charge: {
+            type: "integer",
+            description: "When op='assemble_complex': optional formal charge for custom guest_xyz.",
+          },
+          dx: {type: "number", description: "Guest X translation offset in Å (auto-suggested non-overlapping gap if dx/dy/dz omitted)."},
+          dy: {type: "number", description: "Guest Y translation offset in Å."},
+          dz: {type: "number", description: "Guest Z translation offset in Å."},
+          rx: {type: "number", description: "Guest X Euler rotation in degrees."},
+          ry: {type: "number", description: "Guest Y Euler rotation in degrees."},
+          rz: {type: "number", description: "Guest Z Euler rotation in degrees."},
+        },
+        required: ["op"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.modifyMolecule !== "function") {
+          throw new Error("Programmatic 3D molecule modification is not available in this controller.");
+        }
+        return await controller.modifyMolecule(args);
       },
     },
     {
