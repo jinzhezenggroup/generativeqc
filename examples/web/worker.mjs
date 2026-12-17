@@ -1,4 +1,4 @@
-import {evaluateEspPoints, execute, readCatalog, sampleDensity} from "./engine.mjs";
+import {evaluateEspPoints, execute, readCatalog, sampleDensity, sampleNciGrid, samplePlane} from "./engine.mjs";
 import {packBasis, parseBasis} from "./basis.mjs";
 import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
@@ -447,6 +447,43 @@ self.onmessage = async ({data}) => {
       }, [values.buffer]);
     } catch (error) {
       self.postMessage({type: "esp-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "sample-plane") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const values = samplePlane(module, data.planeSpec, data.fieldKind ?? 1, data.orbitalIndex ?? 0);
+      const elapsedMs = performance.now() - started;
+      self.postMessage({
+        type: "plane",
+        id: data.id,
+        fieldKind: data.fieldKind ?? 1,
+        orbitalIndex: data.orbitalIndex ?? 0,
+        planeSpec: data.planeSpec,
+        values,
+        elapsedMs,
+      }, [values.buffer]);
+    } catch (error) {
+      self.postMessage({type: "plane-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "sample-nci") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const nciData = sampleNciGrid(module, data.gridSpec);
+      const elapsedMs = performance.now() - started;
+      self.postMessage({
+        type: "nci",
+        id: data.id,
+        nciData,
+        elapsedMs,
+      }, [nciData.rdg.buffer, nciData.signLambda2Rho.buffer]);
+    } catch (error) {
+      self.postMessage({type: "nci-error", id: data.id, message: error.message});
     }
     return;
   }

@@ -196,3 +196,85 @@ export function evaluateEspPoints(module, positionsAngstrom) {
     module._free(input);
   }
 }
+
+/** Sample a 2D real-space plane slice r(i, j) = origin + i*uStep + j*vStep (Å)
+ * for fieldKind: 0=rho, 1=ELF, 2=LOL, 3=ESP, 4=MO(orbitalIndex). Returns Float64Array(nx * ny). */
+export function samplePlane(module, {origin, uStep, vStep, nx, ny}, fieldKind = 1, orbitalIndex = 0) {
+  const angstromPerBohr = .529177210903;
+  if (typeof module._gqc_web_sample_plane !== "function") {
+    throw new Error("2D real-space plane sampling is unavailable in this WASM build.");
+  }
+  if (!Number.isInteger(nx) || !Number.isInteger(ny) || nx < 2 || ny < 2 || nx > 512 || ny > 512 ||
+      !Number.isInteger(fieldKind) || fieldKind < 0 || fieldKind > 4) {
+    throw new Error("Invalid 2D plane dimensions or field kind.");
+  }
+  const count = nx * ny;
+  const originPtr = module._malloc(3 * 8);
+  const uPtr = module._malloc(3 * 8);
+  const vPtr = module._malloc(3 * 8);
+  const outPtr = module._malloc(count * 8);
+  if (!originPtr || !uPtr || !vPtr || !outPtr) {
+    if (outPtr) module._free(outPtr);
+    if (vPtr) module._free(vPtr);
+    if (uPtr) module._free(uPtr);
+    if (originPtr) module._free(originPtr);
+    throw new Error("WASM memory limit reached.");
+  }
+  try {
+    module.HEAPF64.set(origin.map(val => val / angstromPerBohr), originPtr / 8);
+    module.HEAPF64.set(uStep.map(val => val / angstromPerBohr), uPtr / 8);
+    module.HEAPF64.set(vStep.map(val => val / angstromPerBohr), vPtr / 8);
+    if (module._gqc_web_sample_plane(originPtr, uPtr, vPtr, nx, ny, fieldKind, orbitalIndex >>> 0, outPtr)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    return module.HEAPF64.slice(outPtr / 8, outPtr / 8 + count);
+  } finally {
+    module._free(outPtr);
+    module._free(vPtr);
+    module._free(uPtr);
+    module._free(originPtr);
+  }
+}
+
+/** Sample 3D RDG and exact analytical Hessian sign(lambda_2)*rho on a z-fastest Å grid. */
+export function sampleNciGrid(module, {origin, step, sizes}) {
+  const angstromPerBohr = .529177210903;
+  if (typeof module._gqc_web_sample_nci_grid !== "function") {
+    throw new Error("3D NCI/RDG sampling is unavailable in this WASM build.");
+  }
+  const [nx, ny, nz] = sizes;
+  const count = nx * ny * nz;
+  if (sizes.length !== 3 || Math.min(nx, ny, nz) < 2 || Math.max(nx, ny, nz) > 96 || count > 512000) {
+    throw new Error("Invalid NCI grid dimensions.");
+  }
+  const originPtr = module._malloc(3 * 8);
+  const stepPtr = module._malloc(3 * 8);
+  const rdgPtr = module._malloc(count * 8);
+  const signPtr = module._malloc(count * 8);
+  if (!originPtr || !stepPtr || !rdgPtr || !signPtr) {
+    if (signPtr) module._free(signPtr);
+    if (rdgPtr) module._free(rdgPtr);
+    if (stepPtr) module._free(stepPtr);
+    if (originPtr) module._free(originPtr);
+    throw new Error("WASM memory limit reached.");
+  }
+  try {
+    module.HEAPF64.set(origin.map(val => val / angstromPerBohr), originPtr / 8);
+    module.HEAPF64.set(step.map(val => val / angstromPerBohr), stepPtr / 8);
+    if (module._gqc_web_sample_nci_grid(originPtr, stepPtr, nx, ny, nz, rdgPtr, signPtr)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    return {
+      origin,
+      step,
+      sizes,
+      rdg: module.HEAPF64.slice(rdgPtr / 8, rdgPtr / 8 + count),
+      signLambda2Rho: module.HEAPF64.slice(signPtr / 8, signPtr / 8 + count),
+    };
+  } finally {
+    module._free(signPtr);
+    module._free(rdgPtr);
+    module._free(stepPtr);
+    module._free(originPtr);
+  }
+}

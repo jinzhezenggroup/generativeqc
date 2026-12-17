@@ -47,6 +47,14 @@ import {
   defaultEspRange,
   mapEspToVertexColors,
 } from "./properties.mjs";
+import {
+  buildPlaneSpec,
+  exportCanvasPng,
+  extractNciSurface,
+  nciGridSpec,
+  renderNciScatterCanvas,
+  renderPlaneCanvas,
+} from "./realspace.mjs";
 import {makeJobLog} from "./job-log.mjs";
 import {PRIMARY_BIBTEX, PRIMARY_CITATION_TEXT, buildCitationMetadata} from "./citation.mjs";
 import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
@@ -181,6 +189,30 @@ const engineTag = byId("engine-tag");
 const showEspButton = byId("show-esp-surface");
 const showDensityButton = byId("show-density-surface");
 const showSpinButton = byId("show-spin-surface");
+const showNciButton = byId("show-nci-surface");
+const realspaceResults = byId("realspace-results");
+const realspaceFieldSelect = byId("realspace-field");
+const realspaceMoWrap = byId("realspace-mo-wrap");
+const realspaceMoSelect = byId("realspace-mo");
+const realspacePlaneSelect = byId("realspace-plane");
+const realspaceAtomRow = byId("realspace-atom-row");
+const realspaceAtomSelects = [byId("realspace-a0"), byId("realspace-a1"), byId("realspace-a2")];
+const realspaceResSelect = byId("realspace-res");
+const realspaceOffsetSlider = byId("realspace-offset");
+const realspaceOffsetLabel = byId("realspace-offset-label");
+const realspaceContoursToggle = byId("realspace-contours");
+const runRealspacePlaneButton = byId("run-realspace-plane");
+const exportRealspacePngButton = byId("export-realspace-png");
+const realspacePlaneStatus = byId("realspace-plane-status");
+const realspacePlaneCanvas = byId("realspace-plane-canvas");
+const runRealspaceNciButton = byId("run-realspace-nci");
+const nciIsoSlider = byId("nci-iso");
+const nciIsoLabel = byId("nci-iso-label");
+const nciRhoCutSlider = byId("nci-rho-cut");
+const nciRhoLabel = byId("nci-rho-label");
+const exportNciPngButton = byId("export-nci-png");
+const realspaceNciStatus = byId("realspace-nci-status");
+const realspaceNciCanvas = byId("realspace-nci-canvas");
 const toggleDipoleButton = byId("toggle-dipole-arrow");
 const toggleChargeButton = byId("toggle-charge-color");
 const chargeSchemeSelect = byId("charge-scheme");
@@ -216,6 +248,7 @@ let activeInputTab = "presets";
 let activeResultTab = "overview";
 let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
 let resultJobId, pendingOrbital, pendingDensity, pendingEsp, cachedDensityVolume, espVertexData;
+let pendingPlane, pendingNci, cachedPlaneResult, cachedNciResult, realspacePopulatedJobId;
 let showDipoleArrow = false, colorByCharge = false, showModeArrows = false;
 let irFwhm = 40, irTransmittance = false;
 let cachedWasm, wasmThreads = 1, disableThreads = false, wasmStartupTelemetry = null;
@@ -357,6 +390,7 @@ function applyLanguage(lang) {
     buttons();
   }
   refreshResultLabels();
+  redrawRealspaceCanvases();
   renderHistorySidebar();
   refreshOfflineCacheStatus();
   syncMethodDrawer();
@@ -929,6 +963,7 @@ function draw() {
   const surfaceTag = cube?.surfaceKind === "esp" ? tr("viewTagEsp")
     : cube?.surfaceKind === "density" ? tr("viewTagDensity")
     : cube?.surfaceKind === "spin" ? tr("viewTagSpinDensity")
+    : cube?.surfaceKind === "nci" ? tr("viewTagNci")
     : cube?.orbital?.label ?? (cube?.example ? tr("viewTagSampleOrbital")
       : view.renderer() === "webgl2" ? tr("viewTagCube3d") : tr("viewTagCubePoints"));
   byId("view-tag").textContent = cube ? surfaceTag
@@ -1252,6 +1287,11 @@ function syncOverlayBar() {
   showEspButton.hidden = !props.canSampleEsp;
   showDensityButton.hidden = !props.canSampleDensity;
   showSpinButton.hidden = !props.canSampleSpinDensity;
+  if (showNciButton) {
+    showNciButton.hidden = !props.canSampleDensity;
+    showNciButton.disabled = !canLocalSample || Boolean(pendingNci);
+    showNciButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "nci"));
+  }
   showEspButton.disabled = !canLocalSample || Boolean(pendingDensity || pendingEsp);
   showDensityButton.disabled = !canLocalSample || Boolean(pendingDensity || pendingEsp);
   showSpinButton.disabled = !canLocalSample || Boolean(pendingDensity || pendingEsp);
@@ -1261,6 +1301,218 @@ function syncOverlayBar() {
   toggleDipoleButton.setAttribute("aria-pressed", String(showDipoleArrow));
   toggleChargeButton.setAttribute("aria-pressed", String(colorByCharge));
   if (toggleModeArrowsButton) toggleModeArrowsButton.setAttribute("aria-pressed", String(showModeArrows));
+  syncRealspacePanel();
+}
+
+function resetRealspaceUi() {
+  pendingPlane = undefined;
+  pendingNci = undefined;
+  cachedPlaneResult = undefined;
+  cachedNciResult = undefined;
+  realspacePopulatedJobId = undefined;
+  if (realspacePlaneCanvas) realspacePlaneCanvas.hidden = true;
+  if (realspaceNciCanvas) realspaceNciCanvas.hidden = true;
+  if (exportRealspacePngButton) exportRealspacePngButton.disabled = true;
+  if (exportNciPngButton) exportNciPngButton.disabled = true;
+  if (realspacePlaneStatus) realspacePlaneStatus.textContent = "";
+  if (realspaceNciStatus) realspaceNciStatus.textContent = "";
+}
+
+function realspaceFieldTitle(fieldKind) {
+  if (fieldKind === 0) return tr("rsFieldRho");
+  if (fieldKind === 1) return tr("rsFieldElf");
+  if (fieldKind === 2) return tr("rsFieldLol");
+  if (fieldKind === 3) return tr("rsFieldEsp");
+  return tr("rsFieldMo");
+}
+
+function redrawRealspaceCanvases() {
+  const darkTheme = document.documentElement.dataset.theme === "dark";
+  if (cachedPlaneResult && realspacePlaneCanvas && !realspacePlaneCanvas.hidden) {
+    renderPlaneCanvas(
+      realspacePlaneCanvas,
+      cachedPlaneResult.planeSpec,
+      cachedPlaneResult.values,
+      cachedPlaneResult.fieldKind,
+      {
+        showContours: Boolean(realspaceContoursToggle?.checked ?? true),
+        darkTheme,
+      },
+    );
+    if (realspacePlaneStatus && realspacePlaneStatus.dataset.error !== "true") {
+      realspacePlaneStatus.textContent = tr("realspacePlaneReady", {
+        field: realspaceFieldTitle(cachedPlaneResult.fieldKind),
+        grid: `${cachedPlaneResult.planeSpec.nx}×${cachedPlaneResult.planeSpec.ny}`,
+        ms: (cachedPlaneResult.elapsedMs ?? 0).toFixed(1),
+        min: cachedPlaneResult.minStr ?? "—",
+        max: cachedPlaneResult.maxStr ?? "—",
+      });
+    }
+  }
+  if (cachedNciResult && realspaceNciCanvas && !realspaceNciCanvas.hidden) {
+    const rdgIso = Number(nciIsoSlider?.value ?? 0.5);
+    renderNciScatterCanvas(
+      realspaceNciCanvas,
+      cachedNciResult.nciData.rdg,
+      cachedNciResult.nciData.signLambda2Rho,
+      {
+        rdgIso,
+        darkTheme,
+        labels: {
+          xAxis: "sign(λ₂)ρ (a.u.)",
+          yAxis: "RDG",
+          attract: tr("nciLegendAttract"),
+          vdw: tr("nciLegendVdw"),
+          steric: tr("nciLegendSteric"),
+        },
+      },
+    );
+    if (realspaceNciStatus && realspaceNciStatus.dataset.error !== "true") {
+      const verts = cachedNciResult.lastVertexCount ?? 0;
+      const ms = (cachedNciResult.elapsedMs ?? 0).toFixed(1);
+      realspaceNciStatus.textContent = verts > 0
+        ? tr("nciReady", {grid: cachedNciResult.nciData.sizes.join("×"), verts, ms})
+        : tr("nciEmptyLobe", {ms});
+    }
+  }
+}
+
+function syncRealspacePanel() {
+  if (!realspaceResults) return;
+  const props = result?.properties;
+  const available = Boolean(props?.canSampleDensity && !result?.remoteBackend && resultJobId !== undefined);
+  realspaceResults.hidden = !available;
+  if (!available) return;
+
+  if (realspacePopulatedJobId !== resultJobId) {
+    realspacePopulatedJobId = resultJobId;
+    const nums = result.numbers ?? [];
+    for (let s = 0; s < realspaceAtomSelects.length; ++s) {
+      const sel = realspaceAtomSelects[s];
+      if (!sel) continue;
+      sel.replaceChildren();
+      nums.forEach((z, idx) => {
+        const opt = document.createElement("option");
+        opt.value = String(idx);
+        const sym = elements[z] || String(z);
+        opt.textContent = `${idx + 1}: ${sym}`;
+        sel.appendChild(opt);
+      });
+      if (nums.length > s) sel.value = String(s);
+    }
+    if (realspaceMoSelect) {
+      realspaceMoSelect.replaceChildren();
+      const ch = result.orbitals?.channels?.[0];
+      if (ch?.energies?.length) {
+        const occ = ch.occupied ?? 0;
+        ch.energies.forEach((e, idx) => {
+          const opt = document.createElement("option");
+          opt.value = String(idx);
+          const tag = idx === occ - 1 ? " (HOMO)" : idx === occ ? " (LUMO)" : "";
+          opt.textContent = `#${idx + 1}${tag} · ${(e * 27.211386245988).toFixed(2)} eV`;
+          realspaceMoSelect.appendChild(opt);
+        });
+        realspaceMoSelect.value = String(Math.max(0, occ - 1));
+      }
+    }
+  }
+
+  const canLocalSample = ready && !active && resultJobId !== undefined;
+  const fieldKind = Number(realspaceFieldSelect?.value ?? 1);
+  if (realspaceMoWrap) realspaceMoWrap.hidden = fieldKind !== 4;
+  if (realspaceAtomRow) realspaceAtomRow.hidden = (realspacePlaneSelect?.value !== "3atom");
+  if (runRealspacePlaneButton) runRealspacePlaneButton.disabled = !canLocalSample || Boolean(pendingPlane);
+  if (runRealspaceNciButton) {
+    runRealspaceNciButton.disabled = !canLocalSample || Boolean(pendingNci);
+    runRealspaceNciButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "nci"));
+  }
+}
+
+function requestRealspacePlane() {
+  if (!ready || active || pendingPlane || resultJobId === undefined || !result?.coordinates) return;
+  const fieldKind = Number(realspaceFieldSelect?.value ?? 1);
+  const orbitalIndex = Number(realspaceMoSelect?.value ?? 0);
+  const preset = realspacePlaneSelect?.value ?? "xy";
+  const res = Number(realspaceResSelect?.value ?? 80);
+  const offsetAngstrom = Number(realspaceOffsetSlider?.value ?? 0);
+  const atomIndices = realspaceAtomSelects.map((sel, i) => Number(sel?.value ?? i));
+  const planeSpec = buildPlaneSpec(result.numbers, result.coordinates, {
+    preset,
+    atomIndices,
+    offsetAngstrom,
+    nx: res,
+    ny: res,
+  });
+  pendingPlane = {id: ++nextId, fieldKind, orbitalIndex, planeSpec};
+  if (realspacePlaneStatus) {
+    realspacePlaneStatus.textContent = tr("realspacePlaneSampling", {
+      field: realspaceFieldTitle(fieldKind),
+      grid: `${res}×${res}`,
+    });
+    realspacePlaneStatus.dataset.error = "false";
+  }
+  syncRealspacePanel();
+  worker.postMessage({
+    type: "sample-plane",
+    id: pendingPlane.id,
+    jobId: resultJobId,
+    planeSpec,
+    fieldKind,
+    orbitalIndex,
+  });
+}
+
+function applyCachedNciSurface(elapsedMs = cachedNciResult?.elapsedMs ?? 0) {
+  if (!cachedNciResult) return;
+  const rdgIso = Number(nciIsoSlider?.value ?? 0.5);
+  const rhoCutoff = Number(nciRhoCutSlider?.value ?? 0.05);
+  if (nciIsoLabel) nciIsoLabel.textContent = rdgIso.toFixed(2);
+  if (nciRhoLabel) nciRhoLabel.textContent = rhoCutoff.toFixed(2);
+  const {nciData} = cachedNciResult;
+  const mesh = extractNciSurface(nciData, {rdgIso, rhoCutoff, colorRange: 0.035});
+  stopVibration();
+  clearTimeout(surfaceTimer);
+  pendingEsp = undefined;
+  espVertexData = undefined;
+  cube = {surfaceKind: "nci", sizes: nciData.sizes, origin: nciData.origin, minimum: 0, maximum: 1};
+  surface = undefined;
+  surfaceMesh = mesh;
+  byId("surface-controls").hidden = true;
+  espLegend.hidden = true;
+  cachedNciResult.lastVertexCount = mesh.vertexCount;
+  if (realspaceNciStatus) realspaceNciStatus.dataset.error = "false";
+  if (realspaceNciCanvas) {
+    realspaceNciCanvas.hidden = false;
+    redrawRealspaceCanvases();
+  }
+  if (exportNciPngButton) exportNciPngButton.disabled = false;
+  syncOverlayBar();
+  draw();
+}
+
+function requestRealspaceNci({toggleOff = false} = {}) {
+  if (!ready || active || pendingNci || resultJobId === undefined || !result?.coordinates) return;
+  if (toggleOff && cube?.surfaceKind === "nci") {
+    selectCube(null);
+    return;
+  }
+  if (cachedNciResult?.jobId === resultJobId) {
+    applyCachedNciSurface();
+    return;
+  }
+  const gridSpec = nciGridSpec(result.coordinates, 48);
+  pendingNci = {id: ++nextId, gridSpec};
+  if (realspaceNciStatus) {
+    realspaceNciStatus.dataset.error = "false";
+    realspaceNciStatus.textContent = tr("nciSampling", {grid: gridSpec.sizes.join("×")});
+  }
+  syncOverlayBar();
+  worker.postMessage({
+    type: "sample-nci",
+    id: pendingNci.id,
+    jobId: resultJobId,
+    gridSpec,
+  });
 }
 
 function renderProperties() {
@@ -1396,6 +1648,7 @@ function applyTheme(nextTheme, {persist = false} = {}) {
   if (meta) meta.setAttribute("content", theme === "dark" ? "#0d1411" : "#eef2ec");
   if (themeToggle) themeToggle.setAttribute("aria-pressed", String(theme === "dark"));
   if (persist) writeStorage(themeKey, theme);
+  redrawRealspaceCanvases();
 }
 
 function showResult() {
@@ -2019,6 +2272,54 @@ function initialize(reuseCompiled = false) {
       applyEspColorScale();
       return;
     }
+    if (data.type === "plane" || data.type === "plane-error") {
+      if (data.id !== pendingPlane?.id) return;
+      const {fieldKind, planeSpec} = pendingPlane;
+      pendingPlane = undefined;
+      syncRealspacePanel();
+      if (data.type === "plane-error") {
+        if (realspacePlaneStatus) {
+          realspacePlaneStatus.textContent = data.message;
+          realspacePlaneStatus.dataset.error = "true";
+        }
+        return;
+      }
+      let vMin = Infinity, vMax = -Infinity;
+      for (const v of data.values) {
+        if (!Number.isFinite(v)) continue;
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+      }
+      cachedPlaneResult = {
+        jobId: resultJobId,
+        fieldKind,
+        planeSpec,
+        values: data.values,
+        elapsedMs: data.elapsedMs ?? 0,
+        minStr: Number.isFinite(vMin) ? vMin.toPrecision(3) : "—",
+        maxStr: Number.isFinite(vMax) ? vMax.toPrecision(3) : "—",
+      };
+      if (realspacePlaneStatus) realspacePlaneStatus.dataset.error = "false";
+      if (realspacePlaneCanvas) realspacePlaneCanvas.hidden = false;
+      if (exportRealspacePngButton) exportRealspacePngButton.disabled = false;
+      redrawRealspaceCanvases();
+      return;
+    }
+    if (data.type === "nci" || data.type === "nci-error") {
+      if (data.id !== pendingNci?.id) return;
+      pendingNci = undefined;
+      syncOverlayBar();
+      if (data.type === "nci-error") {
+        if (realspaceNciStatus) {
+          realspaceNciStatus.textContent = data.message;
+          realspaceNciStatus.dataset.error = "true";
+        }
+        return;
+      }
+      cachedNciResult = {jobId: resultJobId, nciData: data.nciData, elapsedMs: data.elapsedMs ?? 0};
+      applyCachedNciSurface(data.elapsedMs ?? 0);
+      return;
+    }
     if (data.type === "mlip-progress") {
       mlipStatusSpec = {modelId: data.modelId, progress: data};
       if (mlipProgress) {
@@ -2102,6 +2403,7 @@ function finalizeJobSuccess(job, started, jobId, payload) {
   pendingDensity = undefined;
   pendingEsp = undefined;
   espVertexData = undefined;
+  resetRealspaceUi();
   result = {
     ...payload,
     method: job.method,
@@ -2890,6 +3192,31 @@ byId("clear-cube").addEventListener("click", () => selectCube(null));
 showEspButton?.addEventListener("click", () => requestDensitySurface("esp"));
 showDensityButton?.addEventListener("click", () => requestDensitySurface("density"));
 showSpinButton?.addEventListener("click", () => requestDensitySurface("spin"));
+showNciButton?.addEventListener("click", () => requestRealspaceNci({toggleOff: true}));
+realspaceFieldSelect?.addEventListener("change", () => syncRealspacePanel());
+realspacePlaneSelect?.addEventListener("change", () => syncRealspacePanel());
+realspaceOffsetSlider?.addEventListener("input", () => {
+  if (realspaceOffsetLabel) realspaceOffsetLabel.textContent = `${Number(realspaceOffsetSlider.value).toFixed(1)} Å`;
+});
+realspaceContoursToggle?.addEventListener("change", () => redrawRealspaceCanvases());
+runRealspacePlaneButton?.addEventListener("click", () => requestRealspacePlane());
+exportRealspacePngButton?.addEventListener("click", () => {
+  const names = ["density", "elf", "lol", "esp", "mo"];
+  const tag = names[cachedPlaneResult?.fieldKind ?? 1] ?? "realspace";
+  exportCanvasPng(realspacePlaneCanvas, `generativeqc-${tag}-slice.png`);
+});
+runRealspaceNciButton?.addEventListener("click", () => requestRealspaceNci({toggleOff: false}));
+nciIsoSlider?.addEventListener("input", () => {
+  if (nciIsoLabel) nciIsoLabel.textContent = Number(nciIsoSlider.value).toFixed(2);
+  if (cachedNciResult?.jobId === resultJobId) applyCachedNciSurface();
+});
+nciRhoCutSlider?.addEventListener("input", () => {
+  if (nciRhoLabel) nciRhoLabel.textContent = Number(nciRhoCutSlider.value).toFixed(2);
+  if (cachedNciResult?.jobId === resultJobId) applyCachedNciSurface();
+});
+exportNciPngButton?.addEventListener("click", () => {
+  exportCanvasPng(realspaceNciCanvas, "generativeqc-nci-scatter.png");
+});
 toggleDipoleButton?.addEventListener("click", () => {
   showDipoleArrow = !showDipoleArrow;
   syncOverlayBar();
@@ -3244,6 +3571,7 @@ function restoreHistoryRecord(record) {
   pendingDensity = undefined;
   pendingEsp = undefined;
   espVertexData = undefined;
+  resetRealspaceUi();
   result = record.resultSnapshot ? structuredClone(record.resultSnapshot) : null;
   logText = record.jobLogEntry || "";
   byId("job-log").textContent = logText;
@@ -3471,10 +3799,12 @@ async function downloadOfflinePack() {
       "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
       "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
       "./i18n.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
-      "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs", "./presets.mjs",
-      "./properties.mjs", "./pwa-update.mjs", "./remote-engine.mjs", "./smiles.mjs",
-      "./smiles-worker.mjs", "./wasm-package.mjs", "./webgl-view.mjs", "./webgpu.mjs",
-      "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./worker.mjs",
+      "./mlip-loader.mjs", "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
+      "./presets.mjs", "./properties.mjs", "./pwa-update.mjs", "./realspace.mjs",
+      "./remote-engine.mjs", "./scan-conformers.mjs", "./smiles.mjs",
+      "./smiles-worker.mjs", "./symmetry.mjs", "./wasm-package.mjs", "./webgl-view.mjs",
+      "./webgpu.mjs", "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-xc.mjs",
+      "./worker.mjs",
       "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",
       "./basis-data/cc-pvdz.json", "./basis-data/cc-pvtz.json", "./basis-data/aug-cc-pvdz.json",
       "./basis-data/def2-tzvpp.json", "./basis-data/cc-pvdz-rifit.json",
