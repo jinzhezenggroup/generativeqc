@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {
+  AGENT_DEFAULT_MAX_STEPS,
+  AGENT_MAX_STEPS_CEILING,
   AGENT_PROVIDER_PRESETS,
   buildAgentSystemPrompt,
   clearAgentApiKey,
@@ -126,6 +128,15 @@ assert.equal(localStore.getItem("gqc.web.agent.apiKey.v1"), null);
 
 clearAgentApiKey(localStore, sessionStore);
 assert.equal(loadAgentConfig(localStore, sessionStore).apiKey, "");
+
+// Legacy v1 default maxSteps=8 migrates cleanly to the new default (25); explicit v2 values stay preserved.
+assert.equal(AGENT_DEFAULT_MAX_STEPS, 25);
+assert.equal(AGENT_MAX_STEPS_CEILING, 100);
+const legacyStore = makeMemoryStorage();
+legacyStore.setItem("gqc.web.agent.config.v1", JSON.stringify({provider: "deepseek", maxSteps: 8}));
+assert.equal(loadAgentConfig(legacyStore, makeMemoryStorage()).maxSteps, 25);
+saveAgentConfig({...defaultAgentConfig(), maxSteps: 60}, legacyStore, makeMemoryStorage());
+assert.equal(loadAgentConfig(legacyStore, makeMemoryStorage()).maxSteps, 60);
 
 // 2. Exact geometry math (distance, bond angle, IUPAC dihedral).
 const h2oNumbers = [8, 1, 1];
