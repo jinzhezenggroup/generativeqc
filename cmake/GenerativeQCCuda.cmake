@@ -1,4 +1,6 @@
 include_guard(GLOBAL)
+
+include("${CMAKE_CURRENT_LIST_DIR}/GenerativeQCCudaCompression.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/GenerativeQCCudaArchive.cmake")
 
 function(generativeqc_group_cuda_architectures output_prefix)

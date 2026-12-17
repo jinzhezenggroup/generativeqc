@@ -266,6 +266,7 @@ def test_wheels_preserve_scoped_pr_and_periodic_qualification() -> None:
         ".github/actions/restore-wheel-ccache/**",
         "tools/ci_cpu_ccache_snapshot.py",
         "tools/ci_select_wheel_matrix.py",
+        "tools/generate_pep503_index.py",
         "tools/publish_github_release.py",
         "tools/verify_wheel_payload.py",
         "tools/wheel_metadata.py",
