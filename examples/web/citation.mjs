@@ -38,7 +38,7 @@ export const PRIMARY_BIBTEX = `@misc{xu2026generativeqc,
 export const ECOSYSTEM_CITATIONS = Object.freeze({
   bse: "Pritchard, B. P.; Altarawy, D.; Didier, B.; Gibson, T. D.; Windus, T. L. New Basis Set Exchange: An Open, Up-to-Date Resource for the Molecular Sciences Community. J. Chem. Inf. Model. 2019, 59 (11), 4814-4820.",
   libxc: "Lehtola, S.; Steigemann, C.; Oliveira, M. J. T.; Marques, M. A. L. Recent developments in libxc - A comprehensive library of functionals for density functional theory. SoftwareX 2018, 7, 1-5.",
-  dpa4Omol: "DeepModeling DPA4-OMol (deepmodelingcommunity/DPA4-OMol, CC-BY-NC-4.0) & Meta FAIR Open Molecules 2025 (OMol25): Levine, D. S. et al. The Open Molecules 2025 (OMol25) Dataset, Evaluations, and Models. arXiv 2025, 2505.08762.",
+  dpa4Omol: "Li, T.; Li, W.; Peng, A.; Xue, J.; Zhang, L.; Zhang, D.; Wang, H. DPA4: Pushing the Accuracy-Cost Frontier of Interatomic Potentials with EMFA SO(2) Convolution. arXiv 2026, 2606.02419 (deepmodelingcommunity/DPA4-OMol, CC-BY-NC-4.0); Levine, D. S. et al. The Open Molecules 2025 (OMol25) Dataset, Evaluations, and Models. arXiv 2025, 2505.08762.",
 });
 
 /** Return true when the job selected a lazy-loaded DPA4-OMol MLIP model. */

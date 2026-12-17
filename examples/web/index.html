@@ -136,8 +136,10 @@
               <div class="mlip-row">
                 <label class="mlip-mirror-label"><span data-i18n="mlipMirrorLabel">模型镜像源</span>
                   <select id="mlip-mirror">
-                    <option value="huggingface">Hugging Face</option>
-                    <option value="modelscope">ModelScope</option>
+                    <option value="auto" data-i18n="mlipMirrorAuto">自动选最快镜像</option>
+                    <option value="huggingface">Hugging Face (huggingface.co)</option>
+                    <option value="modelscope" data-i18n="mlipMirrorModelScope">ModelScope 魔搭 (modelscope.cn)</option>
+                    <option value="hf-mirror" data-i18n="mlipMirrorHfCn">HF 国内镜像 (hf-mirror.com)</option>
                     <option value="custom" data-i18n="mlipMirrorCustom">自定义 URL</option>
                   </select>
                 </label>

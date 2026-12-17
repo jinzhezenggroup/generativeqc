@@ -19,6 +19,7 @@ from generativeqc.mlip.dpa4_wasm import (
     _write_weight_shards,
 )
 from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generativeqc_compiler.tensor import execute
 from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
     pack_cpu_resident_dynamic_bundle,
 )
@@ -282,3 +283,124 @@ def test_weight_sharding_preserves_bytes_and_sha256(tmp_path: Path) -> None:
         data = path.read_bytes()
         assert len(data) == meta["bytes"]
         assert hashlib.sha256(data).hexdigest() == meta["sha256"]
+
+
+def test_const_int64_wigner_monomial_take_along_axis() -> None:
+    """Verify constant int64 shape/indexing ops and 1-varying-axis take_along_axis (Wigner-D l>=3)."""
+    from generativeqc_compiler.array_api import SymbolicArray
+
+    e_tr = 5
+    # Exponents table mimicking Wigner-D l=3 monomials: shape (M=4, 4) with powers in {0, 1, 2, 3}.
+    exponents_np = np.array(
+        [
+            [3, 0, 0, 0],
+            [2, 1, 0, 0],
+            [1, 0, 2, 0],
+            [0, 1, 1, 1],
+        ],
+        dtype=np.int64,
+    )
+    coeffs_np = np.array([0.7, -0.4, 0.25, 0.9], dtype=np.float32)
+
+    orig_getitem = SymbolicArray.__getitem__
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    coords = tracer.register_input(
+        "coords", (e_tr, 4), dtype="float32", differentiable=True
+    )
+
+    with tracer.activate():
+        exp_t = tracer.asarray(exponents_np, dtype="int64")
+        # Exercise constant int64 permute_dims, __getitem__ with None, expand_dims, squeeze, broadcast_to.
+        exp_t = tracer.permute_dims(exp_t, (1, 0))  # (4, M)
+        exp_t = tracer.squeeze(tracer.expand_dims(exp_t, axis=0), axis=0)  # (4, M)
+        gather_idx = tracer.broadcast_to(exp_t[:, :, None], (4, 4, e_tr))
+
+        # Powers tensor (4, 4, E): [1, x, x^2, x^3] along axis=1 for each of the 4 components.
+        x = tracer.permute_dims(coords, (1, 0))  # (4, E)
+        ones = tracer.ones((4, e_tr), dtype="float32")
+        x2 = tracer.multiply(x, x)
+        x3 = tracer.multiply(x2, x)
+        powers = tracer.stack((ones, x, x2, x3), axis=1)  # (4, 4, E)
+
+        picked = tracer.take_along_axis(powers, gather_idx, axis=1)  # (4, M, E)
+        monomials = tracer.multiply(
+            tracer.multiply(picked[0], picked[1]),
+            tracer.multiply(picked[2], picked[3]),
+        )  # (M, E)
+        coeffs = tracer.reshape(tracer.asarray(coeffs_np, dtype="float32"), (4, 1))
+        energy = tracer.sum(
+            tracer.astype(tracer.multiply(monomials, coeffs), "float64")
+        )
+
+    assert SymbolicArray.__getitem__ is orig_getitem
+
+    traced = build_energy_and_forces_program(
+        energy,
+        coords_name="coords",
+        weight_feeds=tracer.weights,
+        dynamic_axes={"coords": {0: "E"}},
+        symbol_order=("E",),
+    )
+
+    rng = np.random.default_rng(2026)
+    coords_np = rng.uniform(-0.8, 0.8, size=(e_tr, 4)).astype(np.float32)
+    feeds: dict[str, np.ndarray] = {"coords": coords_np, **traced.weight_feeds}
+    out = execute(traced.program, feeds).outputs
+
+    def _ref_energy(c: np.ndarray) -> float:
+        x_np = c.T.astype(np.float64)
+        p_np = np.stack([np.ones_like(x_np), x_np, x_np**2, x_np**3], axis=1)
+        idx_np = np.broadcast_to(exponents_np.T[:, :, None], (4, 4, e_tr))
+        picked_np = np.take_along_axis(p_np, idx_np, axis=1)
+        mono_np = np.prod(picked_np, axis=0)
+        return float(np.sum(mono_np * coeffs_np[:, None].astype(np.float64)))
+
+    ref_e = _ref_energy(coords_np)
+    assert float(out["energy"]) == pytest.approx(ref_e, rel=1e-5, abs=1e-6)
+
+    # Verify analytic conservative forces F = -dE/dR against central finite differences.
+    h = 1e-4
+    ref_f = np.zeros_like(coords_np, dtype=np.float64)
+    for i in range(e_tr):
+        for j in range(4):
+            p = coords_np.astype(np.float64)
+            m = coords_np.astype(np.float64)
+            p[i, j] += h
+            m[i, j] -= h
+            ref_f[i, j] = -(_ref_energy(p) - _ref_energy(m)) / (2.0 * h)
+    np.testing.assert_allclose(out["forces"], ref_f, rtol=1e-4, atol=1e-5)
+
+
+def test_const_int64_rank0_and_take_along_axis_broadcast() -> None:
+    """Verify rank-0 constant int64 shapes and non-target broadcasting in take_along_axis."""
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    arr = tracer.register_input("arr", (3, 4, 1), dtype="float32", differentiable=False)
+
+    with tracer.activate():
+        # Rank-0 preservation across squeeze and scalar integer indexing.
+        one_el = tracer.asarray([2], dtype="int64")
+        sq = tracer.squeeze(one_el, axis=0)
+        assert sq.shape == ()
+        assert tracer.expand_dims(sq, axis=0).shape == (1,)
+        indexed = one_el[0]
+        assert indexed.shape == ()
+        assert tracer.expand_dims(indexed, axis=0).shape == (1,)
+
+        # Non-target broadcast: arr (3, 4, 1) with indices (3, 2, 5) along axis=1 -> (3, 2, 5).
+        idx_base = np.array([[0, 1], [1, 2], [2, 3]], dtype=np.int64)
+        idx_np = np.broadcast_to(idx_base[:, :, None], (3, 2, 5))
+        gathered = tracer.take_along_axis(
+            arr, tracer.asarray(idx_np, dtype="int64"), axis=1
+        )
+        assert gathered.shape == (3, 2, 5)
+        total = tracer.sum(tracer.astype(gathered, "float64"))
+
+    from generativeqc_compiler.tensor import Program
+
+    prog = Program({"total": total.node})
+    arr_np = np.arange(12, dtype=np.float32).reshape(3, 4, 1)
+    out = execute(prog, {"arr": arr_np, **tracer.weights}).outputs["total"]
+    expected = float(
+        np.sum(np.take_along_axis(arr_np, idx_np, axis=1).astype(np.float64))
+    )
+    assert float(out) == pytest.approx(expected, rel=1e-6, abs=1e-6)
