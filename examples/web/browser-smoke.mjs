@@ -783,6 +783,44 @@ try {
   }
   await page.locator("#method").selectOption("pbe");
   assert.equal(await page.locator("#mlip-controls").isHidden(), true);
+
+  // Verify point-group symmetry badge, symmetrization, quick Add/Remove H, and 1D PES Scan + Conformer Search dialog.
+  await clickPreset(page, "benzene");
+  assert.equal(await page.locator("#point-group-badge").textContent(), "D6h");
+  await page.locator("#remove-hydrogens").click();
+  assert.match(await page.locator("#xyz").inputValue(), /^6\n/);
+  await page.locator("#add-hydrogens").click();
+  assert.match(await page.locator("#xyz").inputValue(), /^12\n/);
+  assert.equal(await page.locator("#point-group-badge").textContent(), "D6h");
+  await page.locator("#undo").click();
+  assert.match(await page.locator("#xyz").inputValue(), /^6\n/);
+  // Distort water slightly and symmetrize back to C2v.
+  await fillXyz(page, "3\nNoisy water\nO 0 0.12 0.02\nH -0.76 -0.45 -0.02\nH 0.74 -0.48 0.01\n");
+  await page.locator("#symmetrize-geometry").click();
+  assert.equal(await page.locator("#point-group-badge").textContent(), "C2v");
+  assert.match(await page.locator("#xyz").inputValue(), /Symmetrized \(C2v\)/);
+  // Open Scan & Conformer dialog on ethanol and run a live fast GFN2-xTB 1D PES scan + conformer search.
+  await clickPreset(page, "ethanol");
+  await page.locator("#method").selectOption("gfn2-xtb");
+  await page.locator("#open-scan-dialog").click();
+  await page.waitForFunction(() => document.querySelector("#scan-conformer-dialog")?.open === true);
+  await page.locator("#scan-steps").fill("4");
+  await page.locator("#scan-run").click();
+  await page.waitForSelector("#scan-chart-box svg [data-scan-index='3']", {timeout: 30_000});
+  assert.equal(await page.locator("#scan-export-xyz").isEnabled(), true);
+  assert.equal(await page.locator("#scan-export-csv").isEnabled(), true);
+  await page.locator("#scan-chart-box [data-scan-index='0']").click();
+  await page.locator('[data-scan-tab="conformers"]').click();
+  await page.locator("#conf-count").fill("3");
+  await page.locator("#conf-run").click();
+  await page.waitForSelector("#conf-table-box .conf-table tbody tr", {timeout: 30_000});
+  await page.waitForFunction(() => !document.querySelector("#conf-run").disabled, undefined, {timeout: 30_000});
+  assert.equal(await page.locator("#conf-export-xyz").isEnabled(), true);
+  await page.locator("#conf-table-box .conf-table tbody tr").first().click();
+  await page.locator("#scan-dialog-close").click();
+  await page.waitForFunction(() => document.querySelector("#scan-conformer-dialog")?.open === false);
+  await clickPreset(page, "water");
+  await page.locator("#method").selectOption("pbe");
   await page.setViewportSize({width: 390, height: 844});
   await assertToolbarIconsAndSizes("mobile");
   const mobileLayout = await page.evaluate(() => {
