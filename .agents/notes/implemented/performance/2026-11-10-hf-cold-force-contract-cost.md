@@ -36,7 +36,7 @@ the README common gate, or claim their faster times qualify today's force owner.
 ## Fresh same-card checks
 
 Slurm17059 uses one RTX5090 on n1, finite25min,4CPUs/24GiB and assigned visibility0.
-GPU UUID: `GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d`.
+GPU UUID: `GPU-REDACTED`.
 The untouched source/ELF are exactly the Nov10 homepage image:
 
 - source identity `a305bde4a845e554e5f04ca4ab593b26166b7e31902635dcd5a900194532aea3`;
@@ -99,7 +99,7 @@ new bug fixes and should not simply be repeated.
 All drivers, original vectors/receipts/logs, reviewed references, SHA bindings,
 full-vector re-subtraction and ordinary/default results are retained in ignored
 `.artifacts/hf-cold-diagnosis-20261110/`. Raw acquisition also remains at
-`n1:/data/jzzeng/readme-rtx5090-20261110-805de425a/.artifacts/benchmarks/hf-cold-diagnosis-20261110/`.
+`n1:<local-worktree>`.
 The local `evidence.tar.xz` SHA256 is
 `e3d61a6e6eafe37f4e909d917e522822d4d07aeee65cd19ee5ab83ae2a490261`.
 This is local evidence, not an externally published artifact or full-matrix rerun.

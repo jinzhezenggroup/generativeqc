@@ -125,7 +125,7 @@ the alignment-only change; the paired host probe proves bit-identical matrix
 products across the change.
 
 Artifacts, including unsuccessful attempts, are retained locally under
-`.artifacts/` and at `n1:/data/jzzeng/df-integral-generation-20261022/`.
+`.artifacts/` and at `n1:<local-worktree>`.
 The source-matched build, native images/AOT manifests, launch scripts, raw
 inputs/outputs, traces, test XML and checksums are retained separately from
 this durable rationale.

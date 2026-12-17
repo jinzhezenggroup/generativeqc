@@ -73,7 +73,7 @@ Candidate main library:
 Evidence/code: `.artifacts/pr2609/fma/` (including `candidate/`, original
 failures, high-precision diagnosis, actual build/cache commands and corrected
 Slurm receipts), `.artifacts/pr2609/audit/n4/{1181,1182}`. Immutable candidate
-source/runtime snapshots remain at `/data/jzzeng/qc-pr2609-fma-20261019` on n2/n4.
+source/runtime snapshots remain at `<local-worktree>` on n2/n4.
 
 ## Revisit
 

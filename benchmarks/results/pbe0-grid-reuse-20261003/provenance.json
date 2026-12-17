@@ -67,8 +67,8 @@
       "raw_bytes": 182380
     }
   },
-  "local_artifact_root": "/home/jzzeng/codes/qc-pbe0-performance-20261003/.artifacts/pbe0-final-master",
-  "remote_root": "n1:/home/jzzeng/codes/qc-pbe0-final-master-20261003",
+  "local_artifact_root": "<workspace>/codes/qc-pbe0-performance-20261003/.artifacts/pbe0-final-master",
+  "remote_root": "n1:<workspace>/codes/qc-pbe0-final-master-20261003",
   "local_receipt_sha256": {
     "build.log": "1f73b9892dd471c55e82be61a997d81a80a69deae419412f1014d24be797018d",
     "ccache-before-build.txt": "b2a8386a164bdf8b65726b999b692604784f1156e9a5e4690035f6c92dce7d39",

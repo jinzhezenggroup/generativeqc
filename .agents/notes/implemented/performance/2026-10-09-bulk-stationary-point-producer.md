@@ -194,7 +194,7 @@ remain in the v7 evidence directory.
 
 Ignored local evidence lives under `.artifacts/next-hotspot/`; frozen source,
 libraries and complete raw records are also under node1
-`/data/jzzeng/qc-next-hotspot-20261009-125a4e33f`.
+`<local-worktree>`.
 
 - `evidence/ordered-run-v2/`: rejected reduction-only complete campaigns.
 - `evidence/bulk-point-v3/` and `bulk-point-v4/`: rejected build populations.

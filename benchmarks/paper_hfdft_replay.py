@@ -409,14 +409,14 @@ def verify(directory: Path = DEFAULT) -> dict:
     oracle = ROOT / "benchmarks/results/readme-refresh-20261026/oracles.json.xz"
     if (
         digest(oracle.read_bytes())
-        != "d61a3e8ba0a8f8a8c08ee4c4b30c8e3e397e67863b8d75e7ba974e90cf0f85a4"
+        != "28b44a105ba2e03111d57a194da127b6ae28d5747afed10f11498fec872de250"
     ):
         raise ValueError("independent reference changed")
     references = read_xz(oracle.read_bytes())
     result = {}
     # A cohort directory holds one or both GPU publications; each present
     # device is authenticated completely and an empty cohort is refused.
-    devices = [d for d in ("h100", "rtx5090") if (directory / d).is_dir()]
+    devices = [d for d in ("rtx5090",) if (directory / d).is_dir()]
     if not devices:
         raise ValueError("cohort directory has no device publication")
     for device in devices:
@@ -789,7 +789,7 @@ def main() -> None:
             )
             render(
                 data["populations"],
-                "H100" if device == "h100" else "RTX 5090",
+                "RTX 5090" if device == "rtx5090" else device.upper(),
                 folder / "results-hfdft",
             )
     if args.reconstruct_source:

@@ -5,7 +5,7 @@ Date: 2026-12-12
 
 ## Problem
 Repository growth auditing on `origin/master` (`5aac23e225` / `b98d5c491d`, #3636) identified two large non-code corpora:
-- `benchmarks/results/`: **4,901 files / 108.81 MB** across 412 campaigns (including 1,345 `.xz` files = 75.1 MB and 689 `.gz` files = 9.2 MB; top two campaigns `t1x-wb97x-h100-20261208` at 16.53 MB and `t1x-wb97mv-h100-20261203` at 12.39 MB represent 26.6% of the corpus).
+- `benchmarks/results/`: **4,901 files / 108.81 MB** across 412 campaigns (including 1,345 `.xz` files = 75.1 MB and 689 `.gz` files = 9.2 MB; top two campaigns `t1x-wb97x-SM90-20261208` at 16.53 MB and `t1x-wb97mv-SM90-20261203` at 12.39 MB represent 26.6% of the corpus).
 - `.agents/notes/`: **2,642 Markdown files / 13.83 MB** (`2026-09`: 535, `2026-10`: 1,182, `2026-11`: 769, `2026-12`: 155, plus `AGENTS.md`).
 
 We evaluated whether to externalize `benchmarks/results/` (e.g., to GitHub Releases, a separate evidence repository, or Git LFS) and/or bulk-archive `.agents/notes/`.

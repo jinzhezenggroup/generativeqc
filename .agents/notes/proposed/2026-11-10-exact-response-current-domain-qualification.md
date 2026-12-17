@@ -79,7 +79,7 @@ The scientific-domain boundary
 is executable in `tests/python/test_readme_dft_benchmark.py`.
 
 The source-matched Release build is staged separately on n1 under
-`/data/jzzeng/ks-response-reuse-20261110-d35ca77a4`. Its frozen source archive
+`<local-worktree>`. Its frozen source archive
 SHA256 is `6def5b62702113c10dc84b283c0c32b900fcc16271de2d021ffbd78f11574471`.
 Compilation uses verified sccache 0.16.0 without clearing the cache or stopping
 the shared server. Build logs, commands and before/after cache statistics are

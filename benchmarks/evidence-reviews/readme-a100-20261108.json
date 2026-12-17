@@ -16,8 +16,8 @@
     {
       "path": "benchmarks/results/readme-a100-20261108/receipts.json.xz",
       "family": "readme-a100-20261108",
-      "bytes": 166724,
-      "sha256": "17d7f7ffd8f0d1f5dccbcd53e9959941765dae2d7dbf0916deb9a9dbb7b14786",
+      "bytes": 192376,
+      "sha256": "2d254bfcb38560b7604d2891d5a386a56962b2db1c41b9d49e7050e16e73fc71",
       "classification": "required-compact-accepted-evidence",
       "role": "Lossless original text recipes, checksums and complete source-bound acquisition/scientific receipts."
     }

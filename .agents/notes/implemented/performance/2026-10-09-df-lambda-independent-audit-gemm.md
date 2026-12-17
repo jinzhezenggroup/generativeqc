@@ -76,7 +76,7 @@ removable complete-endpoint parent time rather than microkernel throughput.
 - Issue #2136 and dependency #2128.
 - [Immutable core retention](2026-10-09-df-lambda-core-invariant-reuse.md).
 - `docs/developer/df_ccsdt_gradient.md` describes current controls and fallbacks.
-- Raw final evidence: `n2:/data/jzzeng/qc-2136-lambda-master-20261009/` and local
+- Raw final evidence: `n2:<local-worktree>` and local
   ignored `.artifacts/issue2136/`; old core-only evidence remains in its separate
   `qc-2136-lambda-20261009` remote root.
 

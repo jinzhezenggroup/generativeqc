@@ -112,7 +112,7 @@ def test_decoder_never_certifies_missing_work(
 
 
 def require_allocated_cuda() -> None:
-    allocated = os.environ.get("SLURM_JOB_ID") or os.environ.get("INSPIRE_JOB_NAME")
+    allocated = os.environ.get("SLURM_JOB_ID") or os.environ.get("BATCH_JOB_NAME")
     visible = os.environ.get("CUDA_VISIBLE_DEVICES") or os.environ.get(
         "NVIDIA_VISIBLE_DEVICES"
     )

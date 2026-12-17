@@ -102,7 +102,7 @@ qualification does not waive the separate dense-reference fitting failures.
 
 All raw ablation, independent reference, build and validation receipts are in
 ignored `.artifacts/df-hf-aligned-20261111/` and the matching
-`n1:/data/jzzeng/df-hf-aligned-20261111/` tree. The complete README cohort is a
+`n1:<local-worktree>` tree. The complete README cohort is a
 separate predeclared acquisition; ablation observations never substitute for
 its timing points.
 

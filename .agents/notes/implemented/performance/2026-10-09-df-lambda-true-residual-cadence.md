@@ -96,7 +96,7 @@ Ruff, clang-format and whitespace checks pass.
 
 Slurm job 2713 on node2, `main`, `gpu:pro6000:1`, finite 30-minute allocation;
 Slurm device visibility remains `1`. GPU:
-`GPU-4b4be14f-ec84-6736-a7d8-968d62900c72`, RTX PRO 6000 Blackwell, 600 W.
+`GPU-REDACTED`, RTX PRO 6000 Blackwell, 600 W.
 Each mode starts a fresh process with the same executable and GPU. Input:
 spherical ethane230, aug-cc-pVTZ / aug-cc-pVTZ-RI, 230 AOs, 488 auxiliaries,
 9 occupied / 221 virtual orbitals, 64 GiB complete correlation budget. Input
@@ -137,7 +137,7 @@ stationarity 7.673e-12. All unchanged gates pass with margin.
 Ignored local evidence: `.artifacts/lambda-cadence-qualification/`, including
 scripts, summaries, raw JSON/timings/traces, accuracy records, compiler-cache
 statistics, source/binary identities and sanitizer output. Remote compute root:
-`n2:/data/jzzeng/qc-ccsdt-lambda-cadence-20261009-4385f727`.
+`n2:<local-worktree>`.
 
 ## Consequences and revisit conditions
 

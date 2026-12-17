@@ -347,7 +347,7 @@ def worker(args: argparse.Namespace) -> dict[str, Any]:
             "native_force_components": normalize_force_work(raw),
             "allocation": {
                 "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-                "inspire_job_name": os.environ.get("INSPIRE_JOB_NAME"),
+                "batch_job_name": os.environ.get("BATCH_JOB_NAME"),
                 "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
                 "nvidia_visible_devices": os.environ.get("NVIDIA_VISIBLE_DEVICES"),
             },
@@ -396,9 +396,7 @@ def main() -> None:
             parser.error(f"argument --output: {error}")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("timeout must be positive and finite")
-    if not (
-        os.environ.get("SLURM_JOB_ID") or os.environ.get("INSPIRE_JOB_NAME")
-    ) or not (
+    if not (os.environ.get("SLURM_JOB_ID") or os.environ.get("BATCH_JOB_NAME")) or not (
         os.environ.get("CUDA_VISIBLE_DEVICES")
         or os.environ.get("NVIDIA_VISIBLE_DEVICES")
     ):

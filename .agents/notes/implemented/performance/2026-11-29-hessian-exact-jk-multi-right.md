@@ -7,7 +7,7 @@ Date: 2026-11-29
 
 C2 removed repeated owner scans and improved the local AO fold. The dense
 frozen sweep still rebuilt the same primitive Cartesian ERI jet once per
-incident non-anchor atom-axis. In the H100 B3LYP/6-31G* spherical audit, this
+incident non-anchor atom-axis. In the SM90 B3LYP/6-31G* spherical audit, this
 averaged 6.18 visits on HORM 946 and 6.85 visits on 24151. The corresponding
 directional primitive counts were 442,070,949 and 950,687,505.
 
@@ -65,7 +65,7 @@ If every multisite window is admitted, the audit census estimates 71,553,511
 and 138,732,315 primitive Cartesian visits for 946 and 24151, about 84% and 85%
 below C2. Each admitted window submits one descriptor bind and one producer.
 The fallback windows still pay their per-column primitive work. These are work
-estimates. Neither the proportion admitted nor the H100 endpoint gain has
+estimates. Neither the proportion admitted nor the SM90 endpoint gain has
 been measured.
 
 `exact_primitive_components` continues to count primitive-component visits.
@@ -100,9 +100,9 @@ estimates, with runtime admission determined by the charged arena.
   change the C2 reduction partition and upload cadence. This implementation
   keeps their boundaries and falls back if a complete window cannot fit.
 
-## H100 evidence
+## SM90 evidence
 
-All runs used one H100 80GB with B3LYP/6-31G* spherical, Direct FP64, Treutler
+All runs used one SM90 80GB with B3LYP/6-31G* spherical, Direct FP64, Treutler
 level 3 and the explicit wide lease, at master `bf0b29d30`. Master refuses the
 16 HORM molecules, so the endpoint measurements stack this change on the
 wide-lease admission (#3362), the large-grid Becke routing change and the local

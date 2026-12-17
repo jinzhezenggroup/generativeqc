@@ -88,7 +88,7 @@ confirmatory E+F measurements or used to claim a uniquely optimal threshold.
 Complete E+F Slurm 2759 fixes `1e-4` after the independent screening gate and
 runs cold Direct/seeded/seeded/Direct in one allocation. Slurm visibility is
 `2`, identifying PRO 6000 UUID
-`GPU-cacd0aaf-c80f-41eb-d7a2-4c3a5970f282`. No visibility override is used.
+`GPU-REDACTED`. No visibility override is used.
 Both methods share the frozen library
 `81ca1958f9230ae6ab8090c2762edbf43d53fd77d51409a865dd97648a43c05f`
 and executable
@@ -147,7 +147,7 @@ a different binary/allocation and is deliberately not pooled into the timing
 table. Numerical agreement is tolerance-based, not a claim of bitwise identity.
 
 Raw source/binary/input identities, logs, arrays and summaries live on
-`n2:/data/jzzeng/qc-df-preconverge-experiment-20261009/`, mirrored locally under
+`n2:<local-worktree>`, mirrored locally under
 ignored `.artifacts/df-hf-preconvergence/`. `source/` and `build/probe` preserve
 the frozen timing prototype; `final-source/` and `final-build/probe` validate
 the final diagnostic/fallback fixes. Do not pool binaries' timing samples.

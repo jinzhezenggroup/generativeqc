@@ -10,7 +10,7 @@ times for 8 atoms and 76 AOs, and 12,162 times for 15 atoms and 90 AOs. A warp
 searched its CSR for the current projection interval, traversed entries for
 inactive right atoms, and gathered strided public AO fields for every live
 incidence. Inactive entries accounted for an estimated 65% and 81% of scans.
-The profiled reducer phases took 15.0 and 37.3 seconds on H100.
+The profiled reducer phases took 15.0 and 37.3 seconds on SM90.
 
 ## Decision
 
@@ -44,7 +44,7 @@ chooses the integral producer and radial dispatch before reserving these lists.
   reassociate the old CSR sum. Qualify all raw Fock and HVP columns at the
   neighbouring `3e-12 * (1 + abs(reference))` tolerance both against the generic
   sweep and against the private column replay. Verify repeatability, translation
-  sums, and the endpoint's existing independent Hessian gates on H100.
+  sums, and the endpoint's existing independent Hessian gates on SM90.
 - Keep the checkout's frozen table transaction and live-owner gates. Failed
   submissions and sticky numerical failures leave the private table ineligible
   for publication.
@@ -59,9 +59,9 @@ trace reports frozen field values, local partials, active segments and separate
 fold launches. Profile the projection and separate fold kernels individually,
 then compare complete untraced SCF + Hessian wall time and peak memory.
 
-## H100 evidence
+## SM90 evidence
 
-All runs used one H100 80GB with B3LYP/6-31G* spherical, Direct FP64, Treutler
+All runs used one SM90 80GB with B3LYP/6-31G* spherical, Direct FP64, Treutler
 level 3 and the explicit wide lease. The 16 molecules have 8–15 atoms and 72–96
 AOs. Master refuses them, so the endpoint measurements stack this change on the
 wide-lease admission (#3362) and the large-grid Becke routing change, at master
@@ -99,7 +99,7 @@ Tests on `bf0b29d30`, with a factorized s/p/d full-range Hessian AOT inventory a
 - The four new C2 cases and the #3303 indexed cases with shell centers 0, 255,
   256 and 511 pass.
 
-The first H100 run found a probe lifecycle bug, not a production bug. The probe
+The first SM90 run found a probe lifecycle bug, not a production bug. The probe
 revoked the lease on the final authentication of one sweep, then reused the
 prepared response for the next sweep. Authentication correctly clears the ready
 flag on revocation. The probe now tests the sticky density audit with a live
@@ -137,7 +137,7 @@ C2 at `1af953ff6` with identical inputs and build settings.
 
 ## Revisit when
 
-Revisit after H100 profiling if list construction or upload fences delay the
+Revisit after SM90 profiling if list construction or upload fences delay the
 endpoint, large windows frequently fall back, or the global field and HVP fold
 dominate the recovered reducer time. Measure per-window admission, DRAM/L2
 traffic, registers, spills and occupancy before choosing a different tile.

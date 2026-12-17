@@ -94,14 +94,10 @@ class CuptiCapture:
         *,
         capacity: int = 1 << 18,
         native_library: Path | None = None,
-        qz_receipt: Path | None = None,
-        qz_receipt_sha256: str | None = None,
     ) -> None:
         require_cupti_allocation(
             path,
             native_library=native_library,
-            qz_receipt=qz_receipt,
-            qz_receipt_sha256=qz_receipt_sha256,
         )
         _require(
             type(capacity) is int and 1 <= capacity <= 1 << 20,

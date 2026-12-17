@@ -63,7 +63,7 @@ timing comparison across node1 RTX 5090 and node2 PRO 6000.
 
 Source patches/archive, build/ccache receipts and raw reports are retained in
 ignored `.artifacts/wb97m-vv10-mask/` and the authorized remote task directory
-`/home/jzzeng/codes/wb97m-20261002/`. Molecular active-pair counts are not yet
+`<local-worktree>`. Molecular active-pair counts are not yet
 exported; grid-square capacities must not be mislabeled as measured work.
 
 ## Larger-case resource and environment diagnosis

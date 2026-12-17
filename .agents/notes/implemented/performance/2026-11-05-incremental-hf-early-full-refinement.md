@@ -137,7 +137,7 @@ Local ignored evidence root: `.artifacts/delta-jk-20261105/`:
 - `cold-intermediate/` and `cold-pre-doc-final/`: successful jobs `15968` and
   `15971` before final comment/format cleanup; not substituted for final timing.
 
-The isolated remote trial is `/data/jzzeng/qc888-delta-jk-20261105/` on `n1`.
+The isolated remote trial is `<local-worktree>` on `n1`.
 `benchmark.py`, `run-cold-final-n1.sh`, and all failed/earlier evidence remain
 available; the final run uses `--no-baseline` because the baseline replay is
 already preserved. It never bypasses Slurm GPU visibility.

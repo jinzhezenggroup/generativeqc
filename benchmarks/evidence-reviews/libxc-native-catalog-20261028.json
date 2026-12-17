@@ -10,8 +10,8 @@
       "family": "libxc-native-catalog-20261028",
       "classification": "required-compact-accepted-evidence",
       "role": "independent-native-endpoint-acceptance-inputs",
-      "bytes": 227880,
-      "sha256": "ff85346595cbd70df34e247c37de5c90c2e943af61b6cb305d49533c6786887d"
+      "bytes": 241092,
+      "sha256": "8ec4e1147fa46c930194efdca97148e0c4345348b150d5516e56b8739287ab7b"
     }
   ]
 }

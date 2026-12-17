@@ -50,7 +50,7 @@ Before compilation, the runner matched the archive's PAX Git revision and
 verified 6,250 extracted files totaling 130,781,880 bytes against the current
 execution tree. It also cross-checked the `nvidia-smi` UUID against the CUDA
 runtime probe.
-The finite qz Job ran on one NVIDIA H200 (`sm_90`, driver 570.124.06, CUDA
+The finite batch GPU job ran on one SM90 GPU (`sm_90`, CUDA driver, CUDA
 runtime/toolkit 12.8) using two deterministic `65 x 4097` FP64 fixtures, one
 contiguous and one strided, with eight ABBA samples per implementation and
 fixture.
@@ -70,7 +70,7 @@ fixture.
   the shared noise gate.
 
 The reviewed record is retained under
-`benchmarks/results/issue971-cub-block-reduce-h200/`. The candidate is rejected
+`benchmarks/results/issue971-cub-block-reduce-SM90/`. The candidate is rejected
 for performance promotion, not for numerical or execution correctness.
 
 ## Consequences
@@ -92,4 +92,4 @@ requalification.
 - #971
 - #980
 - `benchmarks/tensor_cub_qualification.py`
-- `benchmarks/results/issue971-cub-block-reduce-h200/publication.json`
+- `benchmarks/results/issue971-cub-block-reduce-SM90/publication.json`

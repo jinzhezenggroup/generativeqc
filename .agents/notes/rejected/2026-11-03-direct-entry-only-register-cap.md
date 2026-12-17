@@ -24,7 +24,7 @@ The original orbit source `13f12658...` builds successfully in LSF 224937 after
 pinning CMake to Python 3.12; its original launch bounds are restored.
 
 The complete compiler diagnostic and cache receipts are retained locally under
-`/home/jzzeng/codes/qc-gencode/.artifacts/a100-direct-20261103/build-224944/`;
+`<local-worktree>`;
 archive SHA256 is
 `0ad784e0b123812a9f411f282d6f8949ff13c948e71f0cebe187790e5bc3755e`.
 

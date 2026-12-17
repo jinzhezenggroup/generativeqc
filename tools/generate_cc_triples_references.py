@@ -1,7 +1,6 @@
 """Generate the committed (T) reference JSON from the pinned PySCF 2.14.0.
 
-This generator runs ONLY in an environment with PySCF 2.14.0 (the qz Python
-3.11 setup described in ``docs/qz-development.md``).  It reads committed
+This generator runs ONLY in an environment with PySCF 2.14.0 (Python 3.11+).  It reads committed
 ``tests/reference_data/cc/endpoints/*.npz`` (all-MO ``S,h,F,C,eps,occ,g,ao,t1,
 t2``), reconstructs the ``(T)`` inputs, computes the energy two independent
 ways, and writes ``tests/reference_data/cc/rccsd-t.json``:
@@ -14,9 +13,9 @@ ways, and writes ``tests/reference_data/cc/rccsd-t.json``:
 The two must agree to |dE| <= 1e-9 and produce the issue's ground-truth table.
 Re-run with ``--compare`` to assert two-generation byte-for-byte stability.
 
-Correct invocation (from the repository root, on qz):
+Correct invocation (from the repository root):
 
-    cd /inspire/.../generativeqc
+    cd /path/to/generativeqc
     source .venv/bin/activate
     export PYTHONPATH=.:python
     export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1

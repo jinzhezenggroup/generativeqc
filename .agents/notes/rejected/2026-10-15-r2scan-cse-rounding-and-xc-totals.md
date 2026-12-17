@@ -92,7 +92,7 @@ contract, but not a universal bitwise or full-molecule guarantee. No production
 FMA flag or stopping tolerance is changed by this investigation.
 
 Raw inputs, outputs, source, libraries, compiler/cache receipts and comparisons
-are retained under `/data/jzzeng/qc-r2scan-cse-20261015/point-probes` and
+are retained under `<local-worktree>` and
 `point-probes-no-fma` on n1. An initial missing-NVRTC environment failure is
 retained separately; setting the CUDA library search path fixes the harness.
 `production-point-compile-policy.json` retains both actual protected production
@@ -263,7 +263,7 @@ core libraries, SPD manifests/DSOs and every returned array/history are retained
 Final source-bound reduction runs only after all GPU populations finish.
 
 These are the separately owned immutable sources/libraries under
-`/data/jzzeng/qc-r2scan-force-branches-20261015/{control,candidate}`. No sources,
+`<local-worktree>`. No sources,
 libraries or existing qualification outputs in that campaign are modified.
 Own outputs and optional runtime caches live under this investigation's n1 root.
 Core library SHA256 values are:
@@ -347,12 +347,12 @@ diagnosis without promoting either rejected numerical trial in this note.
 - `.agents/notes/implemented/performance/2026-10-14-xc-shared-branch-regions.md`.
 - `.artifacts/r2scan-semilo-cse-20261015` in the reused PR worktree.
 - Immutable experiment trees, build receipts and raw outputs on n1:
-  `/data/jzzeng/qc-r2scan-cse-20261015`.
+  `<local-worktree>`.
 - Final independent #2507 evidence SHA256:
   `7457b3372d4c8d56023679ef8a2a2414ede360f36dc2079c272303a77fdbbf1f`.
 - Independent reconvergence driver: `benchmarks/experiments/issue2507_semilocal_cse`
   in the separate #2507 task; evidence on n1 under
-  `/data/jzzeng/qc-2507-reconvergence-20261015`.
+  `<local-worktree>`.
 
 ## Conditional follow-up (2026-10-15)
 

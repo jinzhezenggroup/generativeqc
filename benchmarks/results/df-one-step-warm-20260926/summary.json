@@ -886,7 +886,7 @@
   "maximum_force_error": 1.405107141749795e-10,
   "native_identity": {
     "native_build": {
-      "library_path": "/home/jzzeng/codes/qc-df-endpoint-20260926/build/cuda-release-sm120/libvibeqc.so.0.1.0",
+      "library_path": "<workspace>/codes/qc-df-endpoint-20260926/build/cuda-release-sm120/libvibeqc.so.0.1.0",
       "library_sha256": "7ed5127ad22e919dbdc3e055ec8b2efd0c0725c4ebd620e80d546b8065483c3e",
       "probe": {
         "source_identity": "f3c7de90e835ab4103b874b7465f1ef44fb2f9005a34d61540406111554585b5",

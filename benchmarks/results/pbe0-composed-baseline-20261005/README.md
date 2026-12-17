@@ -83,7 +83,7 @@ The measured library SHA-256 is
 git worktree add --detach /tmp/pbe0-composed-source 1de139fa59401802e07aa20730ec7e842195f4f4
 git -C /tmp/pbe0-composed-source apply /absolute/path/to/composed-source.patch
 cd /tmp/pbe0-composed-source
-export CCACHE_DIR=/data/jzzeng/ccache CCACHE_BASEDIR="$PWD"
+export CCACHE_DIR=<worktree>/ccache CCACHE_BASEDIR="$PWD"
 ccache --version
 cmake --preset cuda-release-sm120 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
 cmake --build build/cuda-release-sm120 --target generativeqc --parallel 6

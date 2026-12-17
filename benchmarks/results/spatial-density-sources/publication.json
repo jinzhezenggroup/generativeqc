@@ -7,10 +7,10 @@
   },
   "files": [
     {
-      "bytes": 107034,
+      "bytes": 107019,
       "path": "evidence.json.gz",
       "role": "evidence",
-      "sha256": "c7c6cb27f2d0895069c413460558bb8da67c8b2e6893dad378af2218e2297052"
+      "sha256": "9ff695915107b54b008bee51975673490d2eaa71514b20b51bef5f53361fdb23"
     },
     {
       "bytes": 24421,
@@ -61,7 +61,7 @@
       "OMP_NUM_THREADS=1",
       "OPENBLAS_NUM_THREADS=1",
       "VIBEQC_NVCC=/group/software/cuda-12.9.1/bin/nvcc",
-      "/home/jzzeng/codes/vibeqc-issue-235-local-density/.venv/bin/python",
+      "<workspace>/codes/vibeqc-issue-235-local-density/.venv/bin/python",
       "tools/benchmark_density_sources.py",
       "--spatial",
       "--library",

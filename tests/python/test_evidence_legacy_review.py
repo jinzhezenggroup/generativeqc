@@ -188,12 +188,12 @@ def test_retention_checkout_20261214_snapshot_binds_removed_checkout_bytes() -> 
     records = _records(manifest)
     assert audit["schema"] == "generativeqc.git-snapshot.v1"
     assert audit["history_rewritten"] is False
-    assert len(records) == audit["file_count"] == audit["moved_files"] == 3_411
+    assert len(records) == audit["file_count"] == audit["moved_files"] == 2_671
     assert (
         sum(record["bytes"] for record in records)
         == audit["total_bytes"]
         == audit["moved_bytes"]
-        == 78_573_402
+        == 42_190_712
     )
     assert all(record["checkout"] == "git-history" for record in records)
     assert all(not (REPOSITORY_ROOT / record["path"]).exists() for record in records)

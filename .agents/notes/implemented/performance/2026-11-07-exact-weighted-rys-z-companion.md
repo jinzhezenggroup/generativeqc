@@ -41,7 +41,7 @@ from compiler/host checks.
 
 ## References
 
-- Local source contract: `h100-cold-all30-20261106/DESIGN-HF-EXACT-WEIGHTED-Z-IMPLEMENTATION-v1.md`.
+- Local source contract: `SM90-cold-all30-20261106/DESIGN-HF-EXACT-WEIGHTED-Z-IMPLEMENTATION-v1.md`.
 - Corrected CPU inventory manifest SHA256:
   `228297e33bb1dcdd63010a32af468eac6c5f40859d92b4cbd2e21eacedac6b27`.
 - Revisit only after strict device numerical, resource and fixed paired timing

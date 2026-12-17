@@ -84,7 +84,7 @@ remain separate. Missing scientific work is unknown, not normalized to zero.
 
 Raw source/build receipts, protocols, successful and failed diagnostics and full
 JSON reports are under `.artifacts/xc-point-warp-20261015/` locally and
-`/data/jzzeng/qc-xc-point-warp-20261015/` on the participating nodes. These
+`<local-worktree>` on the participating nodes. These
 ignored diagnostics are not a promoted benchmark campaign or README update.
 
 ## Complete endpoint rejection

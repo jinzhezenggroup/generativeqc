@@ -131,7 +131,7 @@ This is **not complete SCF E+F evidence**, and does not authorize promotion.
 
 Raw evidence is retained in ignored local
 `build/xc-compact-qualification/gpu-job-6635/` and remote
-`/data/jzzeng/qc-compact-xc-20261008-e162/results/job-6635/`, including individual
+`<local-worktree>`, including individual
 source/input hashes, build commands, cache statistics and sanitizer/endpoint logs.
 Authentication anchors:
 

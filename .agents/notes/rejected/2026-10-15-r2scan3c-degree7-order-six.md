@@ -112,7 +112,7 @@ resident final-state validation path rather than weakening publication gates.
 
 Ignored raw build/test data and source freeze are under
 `.artifacts/r2scan3c-degree7/`; remote real-device data are under
-`/data/jzzeng/gqc-r2scan3c-degree7-20261015` on n5. The retained earlier rejection
+`<local-worktree>` on n5. The retained earlier rejection
 is a separate frozen campaign and must not be overwritten or relabeled.
 
 ## Revisit

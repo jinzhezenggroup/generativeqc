@@ -6,7 +6,7 @@ Read the pilot manifest and a measure stream bundle: the pilot's v2 streams by d
 or another bundle that measured the same 50 ordered IDs per molecule with the pilot
 runner, such as an optimized source. For each molecule m, the manifest gives
 N_m unique configurations and 50 IDs sampled uniformly without replacement. Project
-one H100 process per molecule:
+one GPU process per molecule:
 
     T = sum_m (N_m * steady_mean_m + overhead_m),
 

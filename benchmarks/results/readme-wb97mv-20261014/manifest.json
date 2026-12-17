@@ -169,20 +169,20 @@
         "none": "n5",
         "cuda": "n1"
       },
-      "path": "/data/jzzeng/gqc-readme-wb97mv-master-20261014/attempts/cache-primed-small-20261015",
+      "path": "<worktree>/gqc-readme-wb97mv-master-20261014/attempts/cache-primed-small-20261015",
       "priming_subdirectory": "compiler-cache-priming"
     },
     "direct": {
       "host": "n5",
-      "path": "/data/jzzeng/gqc-readme-wb97mv-master-20261014/measurements/none"
+      "path": "<worktree>/gqc-readme-wb97mv-master-20261014/measurements/none"
     },
     "df": {
       "host": "n1",
-      "path": "/data/jzzeng/gqc-readme-wb97mv-master-20261014/measurements/cuda"
+      "path": "<worktree>/gqc-readme-wb97mv-master-20261014/measurements/cuda"
     },
     "cancelled_df96": {
       "host": "n4",
-      "path": "/data/jzzeng/gqc-readme-wb97mv-master-20261014/measurements/cuda/wb97m-v/96"
+      "path": "<worktree>/gqc-readme-wb97mv-master-20261014/measurements/cuda/wb97m-v/96"
     },
     "attempts": "Setup-only failures and interrupted initial 96-atom work are quarantined under attempts/ on the same hosts; no observations from them are pooled."
   },

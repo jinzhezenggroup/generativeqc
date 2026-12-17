@@ -73,7 +73,7 @@ Gates remain 2.5e-6 Eh/atom, 2.5e-5 maximum and 7.5e-6 RMS Eh/Bohr. These are
 sampled default-grid solver gates, not quadrature-convergence claims.
 
 Qualification receipts and source/build identity are retained under
-`n1:/data/jzzeng/pr2696-fast-df-20261023/` and the qualification worktree's ignored
+`n1:<local-worktree>` and the qualification worktree's ignored
 `.artifacts/` directory. All real-device execution uses finite Slurm allocations.
 
 The [compact qualification](../../../../benchmarks/results/ks-incremental-default-20261023/README.md)

@@ -280,7 +280,7 @@ def test_default_profile_does_not_whitelist_benchmark_shapes(
     [
         ("sm_80", "NVIDIA A100"),
         ("sm_86", "NVIDIA GeForce RTX 3090"),
-        ("sm_90", "NVIDIA H100"),
+        ("sm_90", "NVIDIA Hopper"),
         ("sm_120", "NVIDIA RTX PRO 6000 Blackwell"),
         ("sm_120", "NVIDIA GeForce RTX 5090"),
         ("sm_120", None),

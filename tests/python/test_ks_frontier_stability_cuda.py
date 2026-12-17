@@ -161,7 +161,7 @@ def test_stable_state_is_unchanged_by_the_probe(
 
     Energy and forces are final before the probe runs. Separate cold solves of
     the same input differ at the solver's run-to-run reproducibility: over 666
-    Transition1x configurations on H100, two probe-off solves differed by up to
+    Transition1x configurations on sm_90, two probe-off solves differed by up to
     5.1e-13 Eh and 2.6e-10 Eh/Bohr, and probe-on vs probe-off by up to 4.5e-13 Eh
     and 7.0e-10 Eh/Bohr with the same median. The comparison allows ten times that.
     """

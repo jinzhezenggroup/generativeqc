@@ -118,8 +118,8 @@ r2SCAN-3c method defaults, so those pilot rows cannot qualify production grids.
 
 Source reconstruction, generated headers, native compilation diagnostics and
 subsequent probes are staged under ignored `.artifacts/equal-spin-xc/` and
-`/data/jzzeng/gqc-equal-spin-20261011/` on node4. All GPU work uses `srun`; the
-compilation uses verified ccache 4.5.1 and the existing `/data/jzzeng/ccache`.
+`<local-worktree>` on node4. All GPU work uses `srun`; the
+compilation uses verified ccache 4.5.1 and the existing `<local-worktree>`.
 
 ## Consequences and remaining work
 

@@ -107,7 +107,7 @@ PySCF 2.14.0, GPU4PySCF 1.8.1, CuPy 13.6.0 and Libxc 7.0.0 are frozen.
 GPU4PySCF used the CuPy contraction engine (cutensor unavailable).
 
 Native 14 timed endpoints are from Slurm 13615; GPU4PySCF 14 are from 13673.
-Both used physical RTX5090 `GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d`, PCI
+Both used physical RTX5090 `GPU-00000000-0000-0000-0000-000000000003`, PCI
 `00000000:01:00.0`, SM120, driver 580.95.05, 32607 MiB. These are separate
 allocations. Original Native CPU affinity is **UNAVAILABLE**; actual later
 GPU4PySCF affinity observations and enclosing process times are retained.

@@ -77,7 +77,7 @@ that it disappear because metadata used to be the last allocation stage.
 
 Source snapshots, build recipes, compiler-cache statistics, profile logs,
 independent reference journals and qualification results are retained under
-`/data/jzzeng/wb97m-canonical-orders-20261010-7f342546d` and the ignored local
+`<local-worktree>` and the ignored local
 `.artifacts/canonical-orders-20261010` bundle. Rejected prototype profiles remain
 separate from qualification of the selected default.
 

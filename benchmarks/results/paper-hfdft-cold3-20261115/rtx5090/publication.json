@@ -22,8 +22,8 @@
     {
       "path": "samples.json.xz",
       "role": "samples",
-      "bytes": 989968,
-      "sha256": "081ed34128c6822768e59cef278cc84736dd59507dba89983717608dab99e9f5"
+      "bytes": 1040256,
+      "sha256": "65a087bde1bf3f21c9c5fd1a1026e4d3f1e83c75b5aa40a845e9fbe1c789063d"
     },
     {
       "path": "timings.csv",
@@ -46,20 +46,20 @@
     {
       "path": "provenance.json.xz",
       "role": "reproduction",
-      "bytes": 7232,
-      "sha256": "a38de5df668c82479a4ab1a73f2af784d5c8d1a89d065900675ecc04c34aeca1"
+      "bytes": 7200,
+      "sha256": "70afe661af19c6e202e2c34cddba76b01106e61120f1e0bb797f4c180454d503"
     },
     {
       "path": "measured-source.json.xz",
       "role": "source-patch",
-      "bytes": 14904,
-      "sha256": "44936b8acdaa5680141136d15b594ab94acca747c95b09f50a419b36c407ae18"
+      "bytes": 14912,
+      "sha256": "d8426ad46d1d63130ca3df2971901eb6e4e37d8c0d9d464c35b8813adb8ecfbe"
     },
     {
       "path": "evidence.json",
       "role": "evidence",
       "bytes": 4710,
-      "sha256": "2837ee0167421842e1f8af5ca7066bc85899d965b01df7fc2bfd2af719da3ce4"
+      "sha256": "2968a6f6787b7ebdd75185c51dd6892f69559f4666413ed915d6816c1e932c71"
     }
   ]
 }

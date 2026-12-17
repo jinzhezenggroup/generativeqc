@@ -79,7 +79,7 @@ def main() -> None:
         else ("0" if args.point_specialization else None)
     )
     allocation = os.environ.get("SLURM_JOB_ID") or (
-        os.environ.get("INSPIRE_JOB_NAME") if args.point_specialization else None
+        os.environ.get("BATCH_JOB_NAME") if args.point_specialization else None
     )
     if not allocation or not (
         os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -221,8 +221,8 @@ def main() -> None:
         "reference_sha256": hashlib.sha256(args.reference.read_bytes()).hexdigest(),
         "environment": environment_metadata(accelerator=cuda_accelerator_metadata(cp)),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-        "inspire_job_name": (
-            os.environ.get("INSPIRE_JOB_NAME") if args.point_specialization else None
+        "batch_job_name": (
+            os.environ.get("BATCH_JOB_NAME") if args.point_specialization else None
         ),
         "feasibility": args.feasibility,
         "lifecycle_timing": {

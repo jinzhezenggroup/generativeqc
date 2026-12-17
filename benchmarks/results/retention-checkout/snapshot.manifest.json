@@ -1,7 +1,7 @@
 {
   "schema": "generativeqc.compressed-manifest.v1",
   "payload": "snapshot.manifest.json.xz",
-  "payload_sha256": "a876ffb22556a5dc4bfea3c4e255aa5298392ca98edbb790c8e3f55d06a3a158",
-  "decoded_bytes": 194601,
-  "decoded_sha256": "60b92ecb4c209f7af9e463f783f263d45e3b0bbc170c909e4b75d95928bf6a58"
+  "payload_sha256": "63beedd7dc22033b86b5c34e0e4d6c018f3d4bcddfd18c0ca9e281ac0984554c",
+  "decoded_bytes": 230258,
+  "decoded_sha256": "95cff44d7584783520266bb35ac7dc4b7d1f013a8aabca1b256ee430f2d29a73"
 }

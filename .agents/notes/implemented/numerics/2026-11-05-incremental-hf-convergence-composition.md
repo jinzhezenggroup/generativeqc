@@ -107,7 +107,7 @@ binary is preserved separately before rebuilding.
 
 Raw receipts and the unchanged matched-endpoint harness are retained under
 ignored `.artifacts/delta-jk-20261105/` and the owned n1 directory
-`/data/jzzeng/qc888-delta-jk-20261105/`. The failed first GPU test attempt is
+`<local-worktree>`. The failed first GPU test attempt is
 retained: its numerical checks pass, but the new test incorrectly assumed a
 two-AO source bypassed the hard 64-AO resident admission floor. Correct the
 test to require bounded fallback; do not weaken production resource admission.

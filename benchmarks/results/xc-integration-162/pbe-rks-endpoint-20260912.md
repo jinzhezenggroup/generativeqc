@@ -14,9 +14,7 @@ not acceptance of complete DFT support.
 - Local source commit: `7530b9c185793f1cac0711642a39bf7151091dd3`
 - Local source state: dirty worktree containing the uncommitted Issue #162 changes
 - Remote source commit used by the endpoint: `1e93c3cfa10afdf99ee26c70312bcfe533114331`
-- Remote provider: qz CPU Notebook `general`
-- Workspace: `CPU资源空间`
-- Remote project path: `/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-issue-162`
+- Remote host: isolated Linux CPU container
 
 The remote endpoint used the remote checkout's `tools/vibeqc_dft` layout. The
 remote source identity is recorded separately because that checkout predates

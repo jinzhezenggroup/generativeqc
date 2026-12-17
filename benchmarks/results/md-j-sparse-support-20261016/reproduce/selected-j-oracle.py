@@ -11,7 +11,7 @@ from output_safety import json_output
 
 
 def main():
-    root = Path(os.environ.get("GQC_MD_REPRO_ROOT", "/data/jzzeng/gqc-direct-md-20261016"))
+    root = Path(os.environ.get("GQC_MD_REPRO_ROOT", "<worktree>/gqc-direct-md-20261016"))
     destination = Path(os.environ.get("GQC_MD_ORACLE_OUTPUT", str(root / "results/selected-j-oracle.json")))
     with json_output(destination) as publish:
         import numpy as np

@@ -55,10 +55,10 @@ stats include concurrent activity; the original full-build before snapshot was
 overwritten by the relink retry, so no whole-build cache-hit rate is claimed.
 
 Raw forces, resolved settings, failures, logs, source snapshot and runner scripts
-remain at `n1:/data/jzzeng/pr2696-fast-df-20261023/` and in the qualification
+remain at `n1:<worktree>/pr2696-fast-df-20261023/` and in the qualification
 worktree's ignored `.artifacts/remote/`. Timing job 13152 preserved Slurm's
 `CUDA_VISIBLE_DEVICES=2`. Native receipts are also retained at
-`n4:/data/jzzeng/pr2696-native-20261023/` and `.artifacts/n4/`. n4 ran the same
+`n4:<worktree>/pr2696-native-20261023/` and `.artifacts/n4/`. n4 ran the same
 core with a private copy of the build host's userspace loader/libraries for its
 newer GLIBC ABI, using n4's GPU driver. Every GPU run used finite Slurm `srun`.
 Slurm accounting is disabled; the raw endpoint records retain job identity.

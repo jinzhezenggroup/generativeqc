@@ -83,7 +83,7 @@ validated separately after rebuilding the promoted source.
 Raw source/binary/input identities, full vectors, solver histories, resource
 diagnostics, profiler launch census and assessments remain in ignored local
 `build/xc-compact-qualification/scf-campaign-6641/` and remote
-`/data/jzzeng/qc-compact-xc-20261008-e162/results/scf-campaign-6641/`.
+`<local-worktree>`.
 Full-build provenance is retained under corresponding `scf-build-6638/` paths.
 Retained file SHA256 authentication anchors:
 

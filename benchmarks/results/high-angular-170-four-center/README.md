@@ -9,7 +9,7 @@ Measured implementation commit: `1c551ddb46bdf377fcae573eb5e9ca746af0d081`
 Final synchronized PR candidate: `af5313627c178ab4a1cd791093dff8dc6e5f6c92`.
 
 The final candidate was not re-executed on a GPU. A restart of the dedicated
-CUDA-12.4 4090 notebook and fresh CUDA-13.2 4090/H200 notebook requests were all
+CUDA-12.4 4090 and fresh CUDA-13.2 GPU allocation requests were all
 left unschedulable by the platform under the available node-memory/priority
 constraints, and all pending requests were stopped. The existing RTX4090
 measurements below remain directly applicable to the scientific change because
@@ -46,9 +46,9 @@ translation invariance and three arbitrary signed derivative weights.
 
 ## Allocated CUDA gate
 
-The existing Inspire notebook `issue-0170-higher-l-4090` on node
+The existing GPU job `issue-0170-higher-l-4090` on node
 `qb-prod-4090-gpu117` supplied one NVIDIA GeForce RTX 4090 (48 GB), UUID
-`GPU-21fdb213-4048-e5f6-3bb2-ea28f46230c5`, compute capability 8.9 and driver
+`GPU-00000000-0000-0000-0000-000000000002`, compute capability 8.9 and driver
 550.163.01. The compiler was CUDA 12.9.86 targeting `sm_89`; Python was 3.11.16
 and PySCF was 2.14.0. The notebook was stopped after qualification.
 

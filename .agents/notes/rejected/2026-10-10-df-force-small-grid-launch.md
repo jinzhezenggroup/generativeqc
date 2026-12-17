@@ -49,7 +49,7 @@ of silently relying on a descriptor that promises only 128 threads.
 
 The source delta, configure/build/cache logs and complete probe receipt remain
 under local `.artifacts/pbe0-parity/` and n1's
-`/data/jzzeng/qc-pbe0-df-cold-20261009-4e20f7a7b/results/`; the trial checkout is
+`<local-worktree>`; the trial checkout is
 `parity-point-trial` under that root. Do not bind its timing to the qualified
 policy-only main source or silently install its wrapper in a published build.
 

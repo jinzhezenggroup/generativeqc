@@ -91,7 +91,7 @@ the timing gates. Optimized Python cannot disable these checks. The archive
 contains full raw endpoint records, independent references, provenance, failed
 setup logs and finite-Slurm runners. Large binaries, full compile logs and raw
 progress streams remain in ignored `.artifacts/` and
-`n1,n4:/data/jzzeng/fast-source-next-20261024/`.
+`n1,n4:<worktree>/fast-source-next-20261024/`.
 
 ## Storage prerequisite
 

@@ -1,12 +1,10 @@
-# Original data for the two three-process HF/DFT figures
+# Original data for the three-process HF/DFT figure
 
-This dataset supplies the original measurements underlying the two SVG assets
-merged in PR #3093. It contains the approved H100 acquisition and the final
-RTX 5090 acquisition, without adding the earlier configuration experiments.
+This dataset supplies the original measurements underlying the RTX 5090 SVG asset
+merged in PR #3093, without adding the earlier configuration experiments.
 
 | GPU | Original timing table | Plot summary | Formal processes | E+F calls | Cold / warm median wins |
 |---|---|---|---:|---:|---|
-| H100 | [timings.csv](h100/timings.csv) | [summary.csv](h100/summary.csv) | 384 | 1536 | 63/64, 62/64 |
 | RTX 5090 | [timings.csv](rtx5090/timings.csv) | [summary.csv](rtx5090/summary.csv) | 384 | 1536 | 64/64, 64/64 |
 
 Each timing-table row is one fresh process: engine, method, Direct/DF mode,
@@ -97,7 +95,6 @@ never normalized by this figure-view handling.
 
 | Cohort | Measured revision | Native source identity |
 |---|---|---|
-| H100 | `efeaa3c7107a759e95c088d366e990d66c551c27` plus measured recorder overlay | `20d337f7ffdb1c75eb89a3ba6b0c307518e21388a4d4fda7df6b54248b4337e7` |
 | RTX 5090 | experimental `4b8b103a57fbd4fd794e17dab405b6940b3adcea` plus measured recorder overlay | `e7335217cc4d94a4b450e1455d5164330441a02b1a6da98b822fe5c78e0726f9` |
 
 Recover the measured native and recorder **bytes** without compiling or running
@@ -119,7 +116,7 @@ install or promote the experimental implementation in the current source tree.
 For a fresh GPU acquisition, use those reconstructed sources, the exact compiler,
 provider/package versions and CMake flags in each provenance record, verified
 compiler-cache launchers, and a real finite scheduler allocation. RTX uses
-automatic SM120 AOT selection; H100 uses its recorded portable schedule.
+automatic SM120 AOT selection.
 Adapt filesystem paths to that allocated environment without changing scientific
 controls. Feed the retained acquisition configuration to the reconstructed
 `benchmarks.readme_cold_repeats` producer: it uses separate prewarms and three
@@ -133,7 +130,7 @@ Cold center/range is the median/min/max of three independent process cold calls.
 Warm center/range is computed from three within-process warm medians; the nine
 warm calls are not nine independent process replicates. There is no smoothing,
 timing/accuracy filtering, sample replacement or inferential confidence claim.
-H100 and RTX use their own measured sources; this is not a same-commit hardware
+RTX 5090 uses its own measured source; this is not a cross-GPU hardware
 comparison or a universal speedup guarantee.
 
 The unchanged independent reference archive is

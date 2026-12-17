@@ -115,7 +115,7 @@ checks, not matched-work cold speed claims. Separate sanitizers/diagnostics do
 not enter the clean timing population.
 
 Raw evidence lives in ignored `.artifacts/shell-nucleus-stage/` and n1
-`/data/jzzeng/qc-next-hotspot-20261009-125a4e33f/evidence/shell-nucleus-v{1,2}/`.
+`<local-worktree>`.
 The review branch starts at current master `e8ce9f17e`; the emitted primitive
 and changed native source comparison, rather than a whole-master timing label,
 must establish the port boundary. Monitor master increments by affected paths;

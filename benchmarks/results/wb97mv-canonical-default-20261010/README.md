@@ -99,7 +99,7 @@ must not be presented as a 96-atom endpoint speedup.
 
 Frozen source inputs, original diagnostic `cold.py`, build/qualification recipes
 and raw outputs are retained on node1 under
-`/data/jzzeng/wb97m-canonical-default-20261010-15e052d80/` and locally under
+`<worktree>/wb97m-canonical-default-20261010-15e052d80/` and locally under
 `.artifacts/wb97m-canonical-default-20261010/`. The scripts preserve assigned
 device visibility and finite scheduler limits. Cache statistics are shared-cache
 snapshots, not per-task hit counters.

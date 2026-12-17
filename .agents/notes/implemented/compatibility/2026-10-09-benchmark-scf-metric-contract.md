@@ -68,7 +68,7 @@ separate deterministic transfer-latency regression test.
 
 Raw validation/experimental evidence is retained under
 `.cache/benchmark-scf-fix-20261009/` locally and
-`/data/jzzeng/benchmark-scf-fix-20261009/runs/2745` on n2. Native optimization
+`<local-worktree>` on n2. Native optimization
 experiments there use the independently identified supported CUDA source
 `4385f72751b829883407c01106186917c344317b`, not this older dirty worktree.
 

@@ -144,10 +144,10 @@ only the allowed nodes):
 
 | Domains | Host / Slurm job | Device UUID | Driver |
 | --- | --- | --- | --- |
-| RTX5090 WB97M-V/DF | node1 / 17731 | `GPU-d79031c2-173e-535f-3563-5520bab0293b` | 580.95.05 |
-| RTX5090 r2SCAN/DF, WB97M-V/Direct | node1 / 17734 | `GPU-57db1e6a-5ff9-570d-67b0-6965fb3a77e6` | 580.95.05 |
-| PRO6000 WB97M-V/DF | node2 / 5373 | `GPU-cacd0aaf-c80f-41eb-d7a2-4c3a5970f282` | 595.99.02 |
-| PRO6000 r2SCAN/DF, WB97M-V/Direct | node2 / 5374 | `GPU-54595246-dbdc-a633-dc38-7bd8eea3831a` | 595.99.02 |
+| RTX5090 WB97M-V/DF | node1 / 17731 | `GPU-00000000-0000-0000-0000-000000000019` | 580.95.05 |
+| RTX5090 r2SCAN/DF, WB97M-V/Direct | node1 / 17734 | `GPU-00000000-0000-0000-0000-000000000008` | 580.95.05 |
+| PRO6000 WB97M-V/DF | node2 / 5373 | `GPU-00000000-0000-0000-0000-000000000016` | 595.99.02 |
+| PRO6000 r2SCAN/DF, WB97M-V/Direct | node2 / 5374 | `GPU-00000000-0000-0000-0000-000000000007` | 595.99.02 |
 
 Each pair stays on its allocation's same device and scientific SCF/Fock branch.
 Matrix acquisitions use additional allocated UUIDs retained in the provenance.

@@ -33,7 +33,7 @@
   ],
   "production_promoted": false,
   "execution": {
-    "command": ["srun", "--partition=main", "--gres=gpu:5090:1", "--nodes=1", "--ntasks=1", "--time=00:30:00", "/home/jzzeng/codes/vibeqc-404-407/.artifacts/df404/final-batch/benchmark", "/home/jzzeng/codes/vibeqc-404-407/.artifacts/df404/final-batch/workload.txt"],
+    "command": ["srun", "--partition=main", "--gres=gpu:5090:1", "--nodes=1", "--ntasks=1", "--time=00:30:00", "<workspace>/codes/vibeqc-404-407/.artifacts/df404/final-batch/benchmark", "<workspace>/codes/vibeqc-404-407/.artifacts/df404/final-batch/workload.txt"],
     "returncode": 0
   },
   "device": {"kind": "device", "architecture": "sm_120", "driver_version": 13000, "runtime_version": 12090},

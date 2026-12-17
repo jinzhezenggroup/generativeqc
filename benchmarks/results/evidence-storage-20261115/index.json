@@ -3,42 +3,6 @@
   "scope": "Existing lossless compressed-manifest-v1 and gzip transports only. Every original byte, scientific value, source identity, failed population and frozen receiver is unchanged. No history or network access is required to recover observations.",
   "files": [
     {
-      "path": "benchmarks/results/h100-sm90-cd2b-guards-20261102/audit/EXPERIMENT_AUDIT.json",
-      "storage": "compressed-manifest-v1",
-      "original_bytes": 115632,
-      "original_sha256": "12af37b4dc29f38a64558a32e81f8d1fbb613ed872a88278c79fe036df54b4fb",
-      "stored_bytes": 23534,
-      "payload": "benchmarks/results/h100-sm90-cd2b-guards-20261102/audit/EXPERIMENT_AUDIT.json.xz",
-      "payload_sha256": "1430aefea58231de99fdb0a3c2ab3931245707cd62bf08be2aa60cf8968b9211"
-    },
-    {
-      "path": "benchmarks/results/h100-sm90-cd2b-public-guards-20261103/facade-correction-result-audit-sol-v1/audit-report.json",
-      "storage": "compressed-manifest-v1",
-      "original_bytes": 105375,
-      "original_sha256": "051a370c0ece1ab8b1ebc743adbfa7ab6a77276cb43e0c3164f2688315908798",
-      "stored_bytes": 14426,
-      "payload": "benchmarks/results/h100-sm90-cd2b-public-guards-20261103/facade-correction-result-audit-sol-v1/audit-report.json.xz",
-      "payload_sha256": "3792a2e207fe1a86171606a9ece528e463027b3fd62f7dfd7852eb848c99fdaf"
-    },
-    {
-      "path": "benchmarks/results/h100-sm90-cd2b-20261102/df-molecular-v1-download-manifest.json",
-      "storage": "compressed-manifest-v1",
-      "original_bytes": 66852,
-      "original_sha256": "e7dd2525e82bc484c0ca69056e3553be70f66811620091f224abb99d70169844",
-      "stored_bytes": 15138,
-      "payload": "benchmarks/results/h100-sm90-cd2b-20261102/df-molecular-v1-download-manifest.json.xz",
-      "payload_sha256": "4a6167ee9a33df05a30dbe2e38bdeb4dd7d74c4effc7f65eb8348c69708903b3"
-    },
-    {
-      "path": "benchmarks/results/h100-sm90-cd2b-20261102/screening-v1-download-manifest.json",
-      "storage": "compressed-manifest-v1",
-      "original_bytes": 62841,
-      "original_sha256": "79ed7c0b10a5fde05e7bdaf7875c0791e0695167d863434b991600c1b97c8a82",
-      "stored_bytes": 13603,
-      "payload": "benchmarks/results/h100-sm90-cd2b-20261102/screening-v1-download-manifest.json.xz",
-      "payload_sha256": "94284290492addec97861c52643ffd21ee7518c6ad1fdfb10992b51400878b6e"
-    },
-    {
       "path": "benchmarks/results/issue311-force-state/manifest.json",
       "storage": "compressed-manifest-v1",
       "original_bytes": 65794,
@@ -190,15 +154,6 @@
       "stored_bytes": 9965,
       "payload": "benchmarks/results/shared-automatic-aot-20261027/manifest.json.xz",
       "payload_sha256": "4a970f1f92bf750b2e19dd04f00e6f59607bc848bc0fb3256f6971be03bf1b66"
-    },
-    {
-      "path": "benchmarks/results/h100-cold-force-fixed30-20261105/review/audit-report.json",
-      "storage": "compressed-manifest-v1",
-      "original_bytes": 52655,
-      "original_sha256": "78252e26bc512d53221d6048eea1622e94255a65dd28c537b68df19432b019db",
-      "stored_bytes": 11741,
-      "payload": "benchmarks/results/h100-cold-force-fixed30-20261105/review/audit-report.json.xz",
-      "payload_sha256": "94f7f0e48447738bebb450824185efa1dc098ea4f458b88efb8b43d8d17e4195"
     },
     {
       "path": "benchmarks/results/cuda-ownership/one-electron/summary.json",

@@ -111,14 +111,10 @@ class SourceInventory:
         node_limit: int = 4096,
         depth_limit: int = 16,
         native_library: Path | None = None,
-        qz_receipt: Path | None = None,
-        qz_receipt_sha256: str | None = None,
     ) -> None:
         require_cupti_allocation(
             path,
             native_library=native_library,
-            qz_receipt=qz_receipt,
-            qz_receipt_sha256=qz_receipt_sha256,
             native=native,
         )
         _require(
@@ -157,8 +153,6 @@ class SourceInventory:
             depth_limit=depth_limit,
             callback_name="generativeqc_cupti_residency_observe_v1",
             native_library=native_library,
-            qz_receipt=qz_receipt,
-            qz_receipt_sha256=qz_receipt_sha256,
         )
         self.stopped = False
 

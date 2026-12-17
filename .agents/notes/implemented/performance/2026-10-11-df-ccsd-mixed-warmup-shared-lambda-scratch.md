@@ -87,7 +87,7 @@ mixed history, or projecting an external asymmetric initial state.
 ### Final complete-endpoint qualification
 
 Slurm job 7502 ran five paired cold ethane energy-and-force evaluations on one
-RTX 5090 (`GPU-57db1e6a-5ff9-570d-67b0-6965fb3a77e6`), node1, driver 580.95.05.
+RTX 5090 (`GPU-REDACTED`), node1, driver 580.95.05.
 The finite allocation used `main`, `gpu:5090:1`, four CPUs, and a one-hour limit;
 device visibility was preserved. The case has 230 AO, 488 RI, nine occupied and
 221 virtual orbitals, aug-cc-pVTZ / aug-cc-pVTZ-RI. Both modes use exact

@@ -67,7 +67,7 @@ the same error audit. Correction improves accuracy, not bitwise SCF determinism.
 ## Component evidence
 
 The private parallel image is
-`/data/jzzeng/qc-r2scan-jxc-parallel-20261015` on n1. Build receipts reuse the
+`<local-worktree>` on n1. Build receipts reuse the
 read-only XC-control CUDA/host objects and rebuild only the grid translation
 unit containing the changed emitted reducer. The two Direct-J host replacements
 are reused from the separately source-bound J+serial-XC image. Native integration

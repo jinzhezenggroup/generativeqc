@@ -201,7 +201,7 @@ read-only operation. New controls omit that historical comparison entirely.
 
 Ignored raw inputs, frozen packages, commands, source-specific receipts and
 auditors are under `.artifacts/direct-bottleneck-20261103/` in the existing
-`/data/jzzeng/direct-autotune-20261102` worktree. A100 GPU execution uses finite
+`<local-worktree>` worktree. A100 GPU execution uses finite
 LSF allocations on gpu22; RTX 5090 execution uses finite Slurm `srun` on node1,
 preserving scheduler-assigned visibility. No GPU work runs on maintenance node3.
 

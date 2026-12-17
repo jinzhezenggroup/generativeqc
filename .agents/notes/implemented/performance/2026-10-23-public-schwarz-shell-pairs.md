@@ -100,7 +100,7 @@ increase its threshold or claim bitwise equivalence for Fast.
 The [benchmark report](../../../../benchmarks/results/public-schwarz-cold-20261023/README.md)
 retains compact endpoint qualifications, input-manifest hashes and reproduction
 scripts. Full raw arrays, source manifests, logs and Nsight reports are at
-`n1:/data/jzzeng/direct-dft-cold-fix-20261023/` and the worktree's `.artifacts/`.
+`n1:<local-worktree>` and the worktree's `.artifacts/`.
 
 ## Rejected alternatives and revisit conditions
 

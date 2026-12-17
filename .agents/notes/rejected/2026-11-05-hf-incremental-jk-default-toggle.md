@@ -113,7 +113,7 @@ among them; do not claim that any one boundary causes the whole regression.
 Full samples, forces, fixtures, harnesses, failed readiness/compile attempts and
 compiler-cache statistics are in ignored local
 `.artifacts/delta-jk-20261105/` and the owned n1 directory
-`/data/jzzeng/qc888-delta-jk-20261105/`. These are local diagnostic artifacts,
+`<local-worktree>`. These are local diagnostic artifacts,
 not a new permanent benchmark publication or external backup.
 
 Ancillary live CPU audits retain their failures: the initial `1e-13` energy

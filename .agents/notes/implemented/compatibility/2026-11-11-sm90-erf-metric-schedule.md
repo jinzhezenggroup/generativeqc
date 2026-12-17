@@ -5,7 +5,7 @@ Date: 2026-11-11
 
 ## Problem
 
-On H100/SM90, density-fitted ωB97M-V failed every independent gate in the
+On SM90/SM90, density-fitted ωB97M-V failed every independent gate in the
 README 64-pair cohort on source `5a1ae34ad`. The native energy was about 4e-4
 Eh/atom from the dense oracle at water 3/12/48/96. GPU4PySCF on the same GPU
 qualified. The same source qualified on RTX 5090 (SM120) and earlier on A100 (SM80).
@@ -52,7 +52,7 @@ metric. It is not a resource-dependent route or a race.
 
 #2929 (2026-11-02) moved the two-center metric from the transformed consumer's
 mapping (automatic: primitive) to the raw consumer's mapping (automatic:
-auxiliary). It was qualified on A100 and Blackwell only. H100 cohorts after it
+auxiliary). It was qualified on A100 and Blackwell only. SM90 cohorts after it
 pre-excluded WB97M-V DF, so the regression was not observed.
 
 ## Decision
@@ -81,7 +81,7 @@ Three-center values, derivatives and every other consumer are unchanged.
 
 ## Evidence
 
-H100 80GB, driver 595.58.03, CUDA 12.9 build of `5a1ae34ad`, with only the patched
+SM90 80GB, CUDA driver, CUDA 12.9 build of `5a1ae34ad`, with only the patched
 `df_source_setup.cpp` object relinked:
 
 - The erf metric probe under automatic mapping is exact to 4e-13.
@@ -110,4 +110,4 @@ H100 80GB, driver 595.58.03, CUDA 12.9 build of `5a1ae34ad`, with only the patch
 ## References
 
 - #2929 (metric schedule change), #2973 (fitted LR default).
-- H100 README64 cohort on `5a1ae34ad` (PR #3067 source).
+- SM90 README64 cohort on `5a1ae34ad` (PR #3067 source).

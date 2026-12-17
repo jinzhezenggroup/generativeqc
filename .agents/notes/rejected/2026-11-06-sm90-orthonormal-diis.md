@@ -1,11 +1,11 @@
-# Decision: reject the H100 restricted orthonormal-DIIS cold candidate
+# Decision: reject the SM90 restricted orthonormal-DIIS cold candidate
 
 Status: rejected
 Date: 2026-11-06
 
 ## Problem
 
-The H100 complete cold E/F backlog in #3004 still includes HF96 Direct and the
+The SM90 complete cold E/F backlog in #3004 still includes HF96 Direct and the
 remaining WB97M-V Direct reference gap. A metric change was proposed to form
 `X.T @ (FDS-SDF) @ X` for restricted FP64 DIIS history while preserving physical
 AO convergence, canonical checks, operators, grids and analytic-force semantics.
@@ -14,7 +14,7 @@ scratch ownership and explicit selector 0/1 control.
 
 ## Decision
 
-Do not promote this candidate. One bounded H100 pilot completed WB96 Direct and
+Do not promote this candidate. One bounded SM90 pilot completed WB96 Direct and
 HF96 Direct, each with baseline/candidate/reference fresh owners and cold plus
 three own-cold-density warm E/F calls. All 24 outputs independently qualify and
 both warm guards pass, but cold work remains 18 iterations/Focks for WB and 11
@@ -25,7 +25,7 @@ were not reached; the 30/30 goal remains unmet.
 
 The candidate patch is retained as historical evidence and reconstructs the
 exact unmerged tree. No experimental production code or default is added to
-main. This H100 result adds its own source/image/device scope alongside the
+main. This SM90 result adds its own source/image/device scope alongside the
 related A100/5090 rejection in #3019, without rewriting that owner's evidence.
 
 ## Numerical and provenance boundaries
@@ -54,8 +54,8 @@ two attempts and supplies neither performance nor independent accuracy votes.
   `32b4942de70ff4ac6ec4701063f4b537daf096a9`.
 - Native identity `4b7a246cb162b8dfbd72a43a82a1f4788e85eea0f6eafb82dd85601a0c8d0a5f`;
   core SHA256 `2610999fc1d6d714e58af533a546b5cd7534ad2523322dd172d00a9878796cbf`.
-- H100 UUID `GPU-d36c3a44-fb07-cfa1-bf66-7872e07d3366`, MIG disabled.
-- [Complete retained pilot and offline reader](../../../benchmarks/results/h100-orthonormal-diis-rejection-20261106/README.md).
+- SM90 UUID `GPU-REDACTED`, MIG disabled.
+- [Complete retained pilot and offline reader](../../../benchmarks/results/SM90-orthonormal-diis-rejection-20261106/README.md).
 - [Related A100/5090 rejected rationale](2026-11-06-wb97mv-minao-orthogonal-diis.md).
 
 ## Revisit when

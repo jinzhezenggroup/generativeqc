@@ -11,7 +11,7 @@ retired from the default `benchmarks/results/` checkout during Phase 3 of the
   and `issue206-practical-auxiliary/`);
 - Superseded October–November 2026 historical campaign static payloads and
   per-campaign verifier scripts replaced by current authoritative baselines
-  (`paper-hfdft-cold3-*`, `readme-rtx5090-*`, `readme-a100-*`, `readme-h100-*`,
+  (`paper-hfdft-cold3-*`, `readme-rtx5090-*`, `readme-a100-*`,
   `cuda-ownership`, `compiler-closed-loop-20261214`, `libxc-*`).
 
 Every retired file remains recoverable offline from Git history without

@@ -64,7 +64,7 @@ CPU arrays, compact summaries of 17 other exploratory receipts, selected trace
 events, complete scope-name inventories, raw file hashes, original scripts,
 test logs and source patches. All final receipts retain full numerical arrays,
 settings, work, device and environment metadata. Large raw artifacts remain in
-ignored `.artifacts/` and `/data/jzzeng/direct-cold-resident-20261023` on n1.
+ignored `.artifacts/` and `<worktree>/direct-cold-resident-20261023` on n1.
 
 The measured source is **base `4a783a27e104e9392a7227b7efca79abcfba60ae` plus
 archived `default.patch`**, SHA256

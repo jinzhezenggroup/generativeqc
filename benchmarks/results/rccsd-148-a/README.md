@@ -40,11 +40,8 @@ Restoration proves storage integrity, not a fresh scientific acceptance run.
 
 - Baseline/default branch: `origin/master`,
   `1e93c3cfa10afdf99ee26c70312bcfe533114331` (checked after fetch).
-- Local worktree: `C:/Users/Lenovo/.codex/worktrees/b0dc/vibeqc`;
-  branch `codex/148-rccsd-a`.
-- Remote worktree:
-  `/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-148-a`.
-  Independent `.venv` and `build/cpu`; remote master business code unchanged.
+- Local worktree: branch `codex/148-rccsd-a`.
+- Remote worktree: isolated project directory with independent `.venv` and `build/cpu`; remote master business code unchanged.
 - `source-snapshot.json` fixes the 16 implementation/test/document/reference
   files tested on that baseline. `source-verification.log` confirms all their
   raw SHA-256 values after upload. Source archive SHA-256:
@@ -54,8 +51,7 @@ Restoration proves storage integrity, not a fresh scientific acceptance run.
   JSON change from CRLF to LF in Git; their normalized contents were checked
   byte-for-byte against the reviewed/tested files. Executable sources match
   without normalization changes.
-- Remote: qz account, project 原子级化学反应基座模型2.0,
-  CPU资源空间 / general, live configuration 4 CPU / 16 GiB, priority 9 HIGH.
+- Remote: Linux CPU container, live configuration 4 CPU / 16 GiB.
   One build job and one BLAS/OpenMP thread; no GPU allocated or stopped.
 - Runtime: Linux 5.15.0-119-generic x86_64, Python 3.11.16, NumPy 2.2.6,
   PySCF 2.14.0, CMake 3.31.10, GCC 11.4.0, Ruff 0.16.2.
@@ -66,8 +62,7 @@ Restoration proves storage integrity, not a fresh scientific acceptance run.
 
 ## Executed gates
 
-The historical validation used the author's isolated checkout through
-`inspire --no-env-file --account qz notebook exec general --workspace CPU资源空间`
+The historical validation used an isolated Linux CPU checkout
 with an explicit remote working directory and one BLAS/OpenMP thread.
 The machine-specific scratch runner and routine tool logs have been removed;
 their measured outcomes are preserved below. Source hashes and scientific
@@ -76,7 +71,7 @@ are in [the C reproduction section](../rccsd-148-c/README.md#reproduction).
 
 | Check | Observed result |
 | --- | --- |
-| New CC equations, references, provenance | Included all 30 tests; no native-provider skips on qz |
+| New CC equations, references, provenance | Included all 30 tests; no native-provider skips on Linux CPU |
 | CC + TensorIR + post-HF + validation Python regression | **204 passed**, 57.70 s, no skips/failures |
 | Native CPU CTest, including RHF/UHF/integrals | **10/10 passed**, 15.75 s |
 | Ruff check and format | Passed; 10 Python files |
@@ -118,7 +113,7 @@ Other replay artifacts remain in the remote `build/cc-validation/equations/`.
 
 ## Prior interrupted implementation
 
-The user identified `D:/Users/Lenovo/Desktop/My_ViveQC/wt-cc` after this task
+The user identified an earlier local worktree (`wt-cc`) after this task
 had begun. It was inspected read-only and was never resumed or modified.
 All 35 coefficients/contractions/operands agree exactly. Its separately
 implemented interleaved-spin determinant polynomial oracle agrees groupwise

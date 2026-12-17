@@ -707,7 +707,7 @@
     "loaded_threadpools": [
       {
         "architecture": "Haswell",
-        "filepath": "/home/jzzeng/miniconda3/lib/python3.13/site-packages/numpy.libs/libscipy_openblas64_-017048f4.so",
+        "filepath": "<workspace>/miniconda3/lib/python3.13/site-packages/numpy.libs/libscipy_openblas64_-017048f4.so",
         "internal_api": "openblas",
         "num_threads": 1,
         "prefix": "libscipy_openblas",
@@ -735,7 +735,7 @@
       },
       {
         "architecture": "Haswell",
-        "filepath": "/home/jzzeng/miniconda3/lib/python3.13/site-packages/scipy.libs/libscipy_openblas-5f890258.so",
+        "filepath": "<workspace>/miniconda3/lib/python3.13/site-packages/scipy.libs/libscipy_openblas-5f890258.so",
         "internal_api": "openblas",
         "num_threads": 1,
         "prefix": "libscipy_openblas",

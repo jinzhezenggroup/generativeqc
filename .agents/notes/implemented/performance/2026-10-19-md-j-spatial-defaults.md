@@ -46,7 +46,7 @@ resource/failure probes, independent raw-J and captured changed-density GPU
 tests, retained exact-mask tests, strict/fast RHF/UHF/PBE0 energy+force endpoints,
 and clean complete 96-atom r2SCAN-3c/PBE0 E/F with both enabling selectors absent.
 Source-matched receipts are retained under `.artifacts/pr2609/defaults/` and
-the isolated `/data/jzzeng/qc-pr2609-defaults-20261019` remote snapshots.
+the isolated `<local-worktree>` remote snapshots.
 
 The promoted source identity is
 `63aa902bfba5163c8f0745dc099b6e3b9f135f51f7a9f20ffc4f650941ac7f35`;

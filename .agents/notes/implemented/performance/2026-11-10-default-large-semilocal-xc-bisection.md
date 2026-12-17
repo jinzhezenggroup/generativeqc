@@ -114,7 +114,7 @@ dense-grid convergence certificates or GPU4PySCF timing-ranking claims.
 Complete full-precision exports, allocations, diagnostics, the recomputing
 `summarize.py`, source patch and build/test receipts remain in
 `.artifacts/df-r2scan3c-default-20261110/` and
-`n1:/data/jzzeng/df-r2scan3c-default-20261110/`. These are local qualification
+`n1:<local-worktree>`. These are local qualification
 artifacts, not a new externally published archive. The tracked benchmark budget
 has only6,472 bytes free, so this task neither raises that cap nor removes
 unrelated scientific evidence to add another archive. The preceding proposal's

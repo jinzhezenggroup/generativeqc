@@ -145,7 +145,7 @@ already-delivered checkpoint action-count reduction.
 ## Reproduction
 
 Ignored evidence is under `.artifacts/issue1972/`; n2 retains jobs and inputs
-under `/data/jzzeng/issue1972-20261005/`. It includes input/native binary hashes,
+under `<local-worktree>`. It includes input/native binary hashes,
 source patches, traces, phase/counter JSON, JUnit, memcheck, Nsight and ccache
 before/after receipts. Configure explicit CXX/CUDA ccache launchers with
 checkout-root `CCACHE_BASEDIR`, then rebuild both native probes and

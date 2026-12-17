@@ -146,7 +146,7 @@ production sources matched the measured archive. Later integration changes
 are described above; the archived source identity is not relabeled.
 
 Full build output, source archives and binaries remain in ignored artifacts
-at `n1:/data/jzzeng/cold-opt-20261025/`. No external release asset is required.
+at `n1:<worktree>/cold-opt-20261025/`. No external release asset is required.
 The tracked compressed original receipts support host-only replay:
 
 ```bash

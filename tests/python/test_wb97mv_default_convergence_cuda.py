@@ -27,8 +27,8 @@ def test_small_nonlocal_automatic_tile_matches_explicit_256(
     """Exercise automatic SCF selection and compare complete FP64 endpoints."""
     import cupy as cp
 
-    if "H100" not in cp.cuda.runtime.getDeviceProperties(0)["name"].decode():
-        pytest.skip("the enlarged automatic tile is checked on H100")
+    if cp.cuda.runtime.getDeviceProperties(0)["major"] != 9:
+        pytest.skip("the enlarged automatic tile is checked on sm_90")
 
     atoms = [("O", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.8)), ("H", (1.7, 0.0, -0.6))]
     options = KsOptions(grid=GridSpec.treutler(4), nonlocal_grid=GridSpec.treutler(3))

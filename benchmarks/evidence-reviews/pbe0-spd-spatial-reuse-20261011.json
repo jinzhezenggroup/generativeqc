@@ -6,20 +6,20 @@
   "review_document": "benchmarks/results/pbe0-spd-spatial-reuse-20261011/README.md",
   "files": [
     {
-      "bytes": 218108,
+      "bytes": 218104,
       "classification": "required-compact-accepted-evidence",
       "family": "pbe0-spd-spatial-reuse-20261011",
       "path": "benchmarks/results/pbe0-spd-spatial-reuse-20261011/prototype-receipts.json.xz",
       "role": "decision-or-audit-record",
-      "sha256": "15ab5b8c856e6179dcba32cdca99c780e0325b41ce9123d86d8c585a782b4293"
+      "sha256": "aec7273f6dc5e554fbad3d60b9f3a966fb81cdce5ede9af9cf1d237571b02399"
     },
     {
-      "bytes": 338108,
+      "bytes": 401932,
       "classification": "required-compact-accepted-evidence",
       "family": "pbe0-spd-spatial-reuse-20261011",
       "path": "benchmarks/results/pbe0-spd-spatial-reuse-20261011/raw-receipts.json.xz",
       "role": "decision-or-audit-record",
-      "sha256": "bffd5f177fba91244a583e9f975a5d70fe482dba6c65178676328208719f76f9"
+      "sha256": "639ee7fe5aa8c5924a3842f19c2ab59bb1df8df6a2daa35b31647d7a37306b36"
     }
   ]
 }

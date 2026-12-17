@@ -15,7 +15,7 @@ original bytes. The common `tools.generativeqc_validation.record.load_json`
 reader also authenticates this local transport before returning the original
 document. Historical automatic-force verifiers and their bound documentation
 remain byte for byte unchanged. The reader authenticates both stored and decoded size/digest,
-rejects linked payloads and bounds decompression. H100 delivery wrappers decode
+rejects linked payloads and bounds decompression. Delivery wrappers decode
 before checking the historical attachment digest or invoking a frozen receiver.
 The post418 frozen receiver already supports the retained `.json.gz` fallback;
 its source and numerical gates are unchanged.
@@ -24,7 +24,7 @@ Run `pytest -q tests/python/test_lossless_json_storage.py` to authenticate every
 original byte and exercise collection-member failure controls. This check does
 not need Git history, a compiler, a GPU or a network fetch.
 
-`source-snapshot.json` separately binds four build/source-only provenance files
-(507,403 original bytes) to an already published Git ancestor. Restore explicitly
+`source-snapshot.json` separately binds three build/source-only provenance files
+(199,575 original bytes) to an already published Git ancestor. Restore explicitly
 with `tools/restore_retained_evidence.py --all --manifest` and a new output
 directory. This provenance inventory contains no numerical observation packet.

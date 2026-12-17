@@ -16,7 +16,7 @@ user worktree untouched.
 
 Slurm 2749 on n2/node2 uses `main`, `gpu:pro6000:1`, assigned visibility, and a
 finite four-hour limit. GPU: PRO 6000
-`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`, driver 595.91.07, 600 W.
+`GPU-00000000-0000-0000-0000-000000000007`, driver 595.91.07, 600 W.
 Build: CUDA 12.9.1, Release/sm120/portable-CUDA AOT, fast compile off, verified
 ccache 4.5.1. Independent reference: PySCF 2.14.0.
 
@@ -121,7 +121,7 @@ new audit batching needs separate resource/lifetime and scientific qualification
 
 `publication.json` selects this compact local review bundle. Logs, retries,
 compiler products, source archive and profiler databases stay ignored at
-`n2:/data/jzzeng/qc-2136-lambda-master-20261009/` and `.artifacts/issue2136/`.
+`n2:<worktree>/qc-2136-lambda-master-20261009/` and `.artifacts/issue2136/`.
 No Release, release tag/asset or external recovery host is created.
 
 `summary.json` binds binary/input/oracle/FD SHA-256 identities. Reconstruction

@@ -12,7 +12,7 @@ kernels:
 - **Convergence walk:** the residual/RMS/copy walk also runs on 32 threads.
 
 At 768 AOs they cost 89 ms and 179 ms of a cold README Direct HF96 call on
-H100. The opt-in 256-thread walk (#3042, proposal
+SM90. The opt-in 256-thread walk (#3042, proposal
 `../../proposed/2026-11-07-rhf-block-convergence.md`) was qualified as a
 default-off component and left awaiting complete endpoint and control evidence.
 
@@ -32,7 +32,7 @@ default-off component and left awaiting complete endpoint and control evidence.
 
 ## Evidence
 
-`benchmarks/results/h100-direct-rhf-block-reductions-20261119/`.
+`benchmarks/results/SM90-direct-rhf-block-reductions-20261119/`.
 - **Timings:** README Direct HF96 cold 6.65-6.66 → 6.42-6.44 s and warm
   1.400 → 1.372-1.378 s. HF48 cold 4.23-4.29 → 4.18-4.20 s.
 - **Correctness:** iteration and Fock counts are identical, every arm

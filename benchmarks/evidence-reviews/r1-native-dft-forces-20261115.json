@@ -7,8 +7,8 @@
   "files": [
     {
       "path": "benchmarks/results/r1-native-dft-forces-20261115/catalog-campaign.json.xz",
-      "bytes": 206924,
-      "sha256": "3588f7252effd18b01cf1df310ded190d20a017447174829748aa0b578a62133",
+      "bytes": 206960,
+      "sha256": "0cfc0babba12af544a9623c06b5c4599e50d41bff511d2fb43aa49551a480a14",
       "family": "r1-native-dft-forces-20261115",
       "classification": "required-compact-accepted-evidence",
       "role": "Source/ELF/Slurm-bound independent qualification or executable validation receipt, with explicit failed setup and historical limitations. Publication does not qualify another source, backend or property."

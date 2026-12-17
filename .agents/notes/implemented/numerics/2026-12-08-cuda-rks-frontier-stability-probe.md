@@ -81,7 +81,7 @@ and the DIIS policy are unchanged.
 
 ## Evidence
 
-H100 80GB HBM3, CUDA 12.9, g++-12, Release, `sm_90`, wB97X/6-31G(d),
+SM90 80GB HBM3, CUDA 12.9, g++-12, Release, `sm_90`, wB97X/6-31G(d),
 `def2-universal-JKFIT`, default cold start; probe on vs
 `GENERATIVEQC_CUDA_KS_FRONTIER_PROBE=0` on the same build:
 

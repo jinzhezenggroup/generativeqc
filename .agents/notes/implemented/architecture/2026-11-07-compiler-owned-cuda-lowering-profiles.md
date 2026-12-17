@@ -165,7 +165,7 @@ on each device. Both use library SHA-256
 and native XC driver SHA-256
 `748a312142113f14dfaca91cd07cc77f586d815ff7a624648667dee912e47d7f`.
 Raw build, cache, Slurm and qualification receipts are retained under
-`/data/jzzeng/compiler-lowering-20261107/` on the corresponding nodes, with
+`<local-worktree>` on the corresponding nodes, with
 `stacked-` prefixes for the final qualification and separate earlier attempts.
 Older master-based trials and the pre-format source-35 receipts are retained
 separately, not relabeled as this source. Keep the

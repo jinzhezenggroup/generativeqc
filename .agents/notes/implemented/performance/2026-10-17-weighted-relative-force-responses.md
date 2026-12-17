@@ -116,7 +116,7 @@ All 1889 frozen production inputs are authenticated independently of later
 test, benchmark, documentation and dependency-audit changes.
 
 Slurm9957 uses node1's assigned RTX 5090,
-`GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d`, with a finite 02:30:00 allocation.
+`GPU-REDACTED`, with a finite 02:30:00 allocation.
 The earlier generated-root microprobe uses a different assigned card; do not
 combine its kernel times with endpoint timings. Canonical spherical def2-mTZVPP,
 moving unpruned Becke 48 x 16 x 32, strict FP64, original screening/convergence
@@ -256,7 +256,7 @@ tracked archive, storage budget, release or tag is introduced.
 
 Slurm 9957 also completed the unchanged twelve-call GPU4PySCF 1.8.1 population
 on the same assigned RTX 5090, UUID
-`GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d`. All twelve peer endpoints pass the
+`GPU-REDACTED`. All twelve peer endpoints pass the
 independent full-array gates, with maximum energy/force errors of
 1.819e-12 Eh and 5.445e-12 Eh/Bohr. The finite allocation and every native/peer
 population completed; no population timeout is omitted.

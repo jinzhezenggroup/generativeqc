@@ -243,7 +243,7 @@ uses H `(0,0,-1.4)`, `(0.15,0.1,0)`, `(0,0,1.4)` and multiplicity two.
 
 Raw scripts, source patches/build/cache receipts and successful/failed diagnostics
 remain in `.artifacts/xc-point-warp-20261015/` and
-`/data/jzzeng/qc-xc-point-warp-20261015/`. The rejected launch experiment and
+`<local-worktree>`. The rejected launch experiment and
 setup/time-limit failures remain separately identified. The initially missing
 profile basis path and an invalid package-audit profile spelling are setup
 failures, not failed physics or successful qualification. No release, tag or

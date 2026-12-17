@@ -50,7 +50,7 @@ CBS component execution and composition are unchanged.
   covers custom/JSON inputs and the older catalog metadata path.
 - Construction, basis-contract, auxiliary-contract, and budget-refusal checks:
   **26 passed** in
-  `/data/jzzeng/gqc-2227-f-cbs-native-identity.20261201-evidence/cbs-construction.log`.
+  `<local-worktree>`.
 - The same selected product's prior native basis/SDK/CLI and resource-identity
   combination passed **175 tests** with **23 device-only skips**; see the
   `r5-catalog-failure-control` receipts.

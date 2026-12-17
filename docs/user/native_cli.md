@@ -39,7 +39,7 @@ of the CUDA Python wheel (`80;90-real;120-real`):
 
 - `cuda12.9-sm80`: native `sm_80` (Ampere A100, binary-compatible on `sm_86` and
   Ada `sm_89`) plus forward-compatible `compute_80` PTX.
-- `cuda12.9-sm90-real`: native `sm_90` (Hopper H100/H200).
+- `cuda12.9-sm90-real`: native `sm_90` (Hopper).
 - `cuda12.9-sm120`: native `sm_120` (Blackwell RTX 5090, with tuned `sm_120`
   AOT shell profiles).
 

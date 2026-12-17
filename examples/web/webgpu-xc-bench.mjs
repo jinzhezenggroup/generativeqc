@@ -42,10 +42,11 @@ const siteArg = cliArgs.find(a => !a.startsWith("--")) ?? "build-web-mt/examples
 const siteDir = resolve(siteArg);
 
 function findChromium() {
+  const home = process.env.HOME || "";
   const candidates = [
     process.env.CHROMIUM_PATH,
-    "/home/jzzeng/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome",
-    "/home/jzzeng/.cache/ms-playwright/chromium-1187/chrome-linux/chrome",
+    home && `${home}/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome`,
+    home && `${home}/.cache/ms-playwright/chromium-1187/chrome-linux/chrome`,
   ].filter(Boolean);
   for (const p of candidates) {
     if (existsSync(p)) return p;

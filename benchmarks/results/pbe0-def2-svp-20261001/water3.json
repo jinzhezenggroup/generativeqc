@@ -23,7 +23,7 @@
         },
         "python": {
           "version": "3.13.9",
-          "executable": "/home/jzzeng/codes/qc-readme-omol25-20261001/.artifacts/gpu-env/bin/python"
+          "executable": "<workspace>/codes/qc-readme-omol25-20261001/.artifacts/gpu-env/bin/python"
         },
         "packages": {
           "pyscf": "2.14.0",
@@ -33,7 +33,7 @@
           "numpy": "2.4.6"
         },
         "runtime": {
-          "generativeqc_library": "/home/jzzeng/codes/qc-readme-omol25-20261001/build/cuda-release-sm120/libgenerativeqc.so",
+          "generativeqc_library": "<workspace>/codes/qc-readme-omol25-20261001/build/cuda-release-sm120/libgenerativeqc.so",
           "cuda_visible_devices": "0"
         },
         "toolchain": {
@@ -350,7 +350,7 @@
         },
         "python": {
           "version": "3.13.9",
-          "executable": "/home/jzzeng/codes/qc-readme-omol25-20261001/.artifacts/gpu-env/bin/python"
+          "executable": "<workspace>/codes/qc-readme-omol25-20261001/.artifacts/gpu-env/bin/python"
         },
         "packages": {
           "pyscf": "2.14.0",
@@ -360,7 +360,7 @@
           "numpy": "2.4.6"
         },
         "runtime": {
-          "generativeqc_library": "/home/jzzeng/codes/qc-readme-omol25-20261001/build/cuda-release-sm120/libgenerativeqc.so",
+          "generativeqc_library": "<workspace>/codes/qc-readme-omol25-20261001/build/cuda-release-sm120/libgenerativeqc.so",
           "cuda_visible_devices": "0"
         },
         "toolchain": {
@@ -406,7 +406,7 @@
         }
       },
       "native_build": {
-        "library_path": "/home/jzzeng/codes/qc-readme-omol25-20261001/build/cuda-release-sm120/libgenerativeqc.so.0.1.0",
+        "library_path": "<workspace>/codes/qc-readme-omol25-20261001/build/cuda-release-sm120/libgenerativeqc.so.0.1.0",
         "library_sha256": "798e781c5ab13b501a76d81b4e79c3ebd1c0fbb4a856b0435708fc73245bed9a",
         "probe": {
           "source_identity": "c3cfe436444a349d7de1ff3f4b06788232ee6f38c360e787b80e2023054b5f02",

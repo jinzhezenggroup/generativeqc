@@ -1,17 +1,10 @@
 {
   "schema": "generativeqc.git-snapshot.v1",
   "source_revision": "17f9317a2495c142941d7390d465fcf79887d643",
-  "file_count": 4,
-  "total_bytes": 507403,
+  "file_count": 3,
+  "total_bytes": 199575,
   "purpose": "Only frozen build metadata and source-checksum streams. Dirty measured-source patches, independent scientific inputs, full observations, failures and numerical gates remain in the checkout. Exact provenance bytes recover from an already published ancestor without a network fetch.",
   "files": [
-    {
-      "path": "benchmarks/results/h100-sm90-db36-safety-20261103/production-build-v1-metadata.tar.xz",
-      "bytes": 307828,
-      "sha256": "03f63b636e01219168f0826849a6cf1e341335a13df1cc2ceeb8752f3764b8d2",
-      "git_blob_sha1": "8dd4cee4ac3cc619d33c0915a2faa31889667392",
-      "git_mode": "100644"
-    },
     {
       "path": "benchmarks/results/becke-native-phases-20261006/source-files.sha256",
       "bytes": 67754,

@@ -7,10 +7,10 @@
   },
   "files": [
     {
-      "bytes": 51460,
+      "bytes": 51434,
       "path": "evidence.json.gz",
       "role": "evidence",
-      "sha256": "4fe248822afaa2d8117e343e0338f86f8fa3702a13f34f4d0e44204e49286af4"
+      "sha256": "740be7461640c0da60fc64d54b1a559d4f2cef514d499b44515601007f18619f"
     },
     {
       "bytes": 35209,
@@ -73,7 +73,7 @@
       "OMP_NUM_THREADS=1",
       "OPENBLAS_NUM_THREADS=1",
       "VIBEQC_NVCC=/group/software/cuda-12.9.1/bin/nvcc",
-      "/home/jzzeng/codes/vibeqc-issue-235-candidates/.venv/bin/python",
+      "<workspace>/codes/vibeqc-issue-235-candidates/.venv/bin/python",
       "tools/benchmark_density_sources.py",
       "--workload-matrix",
       "benchmarks/results/density-candidates/inputs",

@@ -70,7 +70,7 @@ exactly once. The adjacent angular composition checks retain their semantics.
 
 Raw diagnostic evidence is retained under local
 `.artifacts/shell-nucleus-stage/evidence/{profile,angular}/` and n1
-`/data/jzzeng/qc-next-hotspot-20261009-125a4e33f/evidence/shell-nucleus-v3/`.
+`<local-worktree>`.
 The matched profile's exact class census agrees arm-by-arm: 48-atom totals
 23,220,006 shell / 320,981,006 AO / 1,511,432,246 primitive-AO quartets; 96-atom
 totals 92,233,228 / 1,263,186,780 / 5,944,643,268. The angular controls also

@@ -6,12 +6,12 @@
   "review_document": "benchmarks/results/ks-resident-final-validation-default-20261011/README.md",
   "files": [
     {
-      "bytes": 197796,
+      "bytes": 197576,
       "classification": "required-compact-accepted-evidence",
       "family": "ks-resident-final-validation-default-20261011",
       "path": "benchmarks/results/ks-resident-final-validation-default-20261011/raw-receipts.json.xz",
       "role": "decision-or-audit-record",
-      "sha256": "621564ea80107ef7010f88ae3fb5956ef37b8553c07e9c5438b389f98c94c6cd"
+      "sha256": "13155275028e3dcdb8b887041f72927dae11372c93d30949a5e8338bc6bbcae1"
     }
   ]
 }

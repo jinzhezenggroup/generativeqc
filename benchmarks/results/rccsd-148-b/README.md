@@ -4,7 +4,7 @@ Parent: A commit 5059736e3644f273cdd2347803f4a9adccaed7de. Refs #148.
 Complete opposite-spin physical R2, shared intermediate inventory and
 expanded/shared/optimized equivalence are implemented. C remains separate.
 
-- qz independent worktree `projects/vibeqc-148-a`, Python 3.11.16/NumPy 2.2.6,
+- Isolated Linux CPU worktree `projects/vibeqc-148-a`, Python 3.11.16/NumPy 2.2.6,
   PySCF 2.14.0, CPU only, single BLAS/OpenMP thread; existing A native build.
 - `python -m pytest tests/python/test_cc_equations.py
   tests/python/test_cc_references.py tests/python/test_cc_provenance.py
@@ -22,8 +22,8 @@ expanded/shared/optimized equivalence are implemented. C remains separate.
   `e036dbe8acd1e94399733542192ba66692ae9e8dd54256640cee8289cde7059e`.
 - Final uploaded eight-file source tar SHA-256:
   `fd2c598be044424907b5c57f22e21b5c03f2fe0cdf4a7424fde4d3e0dceb84b0`;
-  independently read back before extraction/execution. All Inspire commands
-  used `--no-env-file --account qz` and explicit remote worktree.
+  independently read back before extraction/execution. All remote commands
+  used an isolated Linux CPU worktree.
 
 ## Archived raw records
 

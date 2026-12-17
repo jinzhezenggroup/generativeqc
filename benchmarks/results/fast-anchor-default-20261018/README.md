@@ -99,7 +99,7 @@ or `xz -dc qualification.json.xz` to recover its exact historical JSON bytes.
 
 Full arrays, raw receipts, test logs, executable source archive and build harness
 remain in ignored `.artifacts/fast-anchor-default-20261018/` in the PR worktree
-and `/data/jzzeng/fast-anchor-default-20261018/` on n1/n4 as applicable.
+and `<worktree>/fast-anchor-default-20261018/` on n1/n4 as applicable.
 
 The retained [endpoint driver](../../fast_anchor_default/endpoint.py),
 [Slurm wrapper](../../fast_anchor_default/run-endpoint.sh) and

@@ -104,7 +104,7 @@ Exact binary/force-library identities, all endpoint rows, fixed-J samples,
 per-class register/shared/local storage, work counts and tests are retained in
 [the qualification record](../../../../benchmarks/results/md-j-threshold-residency-20261020/qualification.json.xz).
 Raw local artifacts and scripts are under `.artifacts/j-followup-20261020/`;
-immutable remote roots are `/data/jzzeng/qc-j-next-*-20261020`.
+immutable remote roots are `<local-worktree>`.
 
 The protocol is 96 atoms, direct/noDF, spherical FP64, r2SCAN-3c/def2-mTZVPP
 (1088 AO) or PBE0/def2-SVP (768 AO), 48×16×32 unpruned moving grid

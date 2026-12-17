@@ -5,7 +5,7 @@ Date: 2026-12-01
 
 ## Problem
 
-On an H100 80 GB at `74545034a`, the HORM 24151 B3LYP/6-31G* spherical
+On an SM90 80 GB at `74545034a`, the HORM 24151 B3LYP/6-31G* spherical
 Direct FP64 sweep spent 4.37 s in the multi-right producer and 3.45 s in
 projection, local folding and segment reduction. The producer used 255
 registers, a 3,264-byte stack frame and 16,512 bytes of reported shared
@@ -45,9 +45,9 @@ continues to own table and anchor writes in interval order.
   publication. Semantically counted fields, partials and segments include work
   that is now CTA-local. The separate-fold launch counter remains available.
 
-## H100 evidence
+## SM90 evidence
 
-One H100 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
+One SM90 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
 wide lease, warm SCF + Hessian, paired fresh processes in alternating order:
 
 | base | 946 (8 atoms) | 24151 (15 atoms) |

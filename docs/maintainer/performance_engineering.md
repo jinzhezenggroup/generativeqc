@@ -11,7 +11,7 @@ rules for CUDA, generated integrals, response, DFT, and post-HF execution.
 `AOT_PROFILE=auto` resolves already declared production choices; it does not
 run an autotuner. The generated
 CUDA AOT capability audit separates shared force mathematics, changed Fock mappings, extra consumers,
-precision contracts and optional route packaging for SM80/A100, SM90/H100 and
+precision contracts and optional route packaging for SM80, SM90 and
 SM120/RTX5090. A static target-plan acceptance is not an NVCC resource result,
 independent GPU numerical acceptance, or cold/warm/moved endpoint measurement.
 An unmeasured target remains explicit experimental or fallback-only; the audit

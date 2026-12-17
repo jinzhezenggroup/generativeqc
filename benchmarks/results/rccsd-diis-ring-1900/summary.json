@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "slurm_job": 2280,
-  "device_uuid": "GPU-4b4be14f-ec84-6736-a7d8-968d62900c72",
+  "device_uuid": "GPU-00000000-0000-0000-0000-000000000004",
   "device": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
   "driver": "595.91.07",
   "cuda": "12.9.1",

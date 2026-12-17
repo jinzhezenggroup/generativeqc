@@ -210,11 +210,11 @@ install precomputed shared bindings; all other plan fields must remain unchanged
 The CUB qualification runner uses this hook and retains the existing numerical,
 compiled-resource and complete-endpoint gates. Concrete prepared plan identities
 and lowering diagnostics are retained in tuning evidence.
-The retained H200 FP64
+The retained `sm_90` FP64
 comparison passed numerical and execution gates but did not show a significant
 complete-endpoint improvement, so lower CUB register use did not trigger a
-promotion. See the [reviewed evidence](../../benchmarks/results/issue971-cub-block-reduce-h200/publication.json)
-and [qualification decision](../../.agents/notes/implemented/performance/2026-09-22-cub-block-reduce-qualification.md).
+promotion. See the
+[qualification decision](../../.agents/notes/implemented/performance/2026-09-22-cub-block-reduce-qualification.md).
 
 `plan.batch_schedule` exposes a backend-neutral `BatchScheduleIR` with batch
 domains, degree histograms, and baseline-versus-scheduled ragged work. Static
@@ -548,7 +548,7 @@ srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 --time=00:15:00 \
 PYTHONPATH=python python benchmarks/tensor_cub_qualification.py \
   --nvcc /path/to/nvcc --architecture sm_90 --allocation-id <finite-job-id> \
   --source-revision <full-commit-sha> --source-archive <verified-archive> \
-  --source-archive-sha256 <sha256> --output .artifacts/benchmarks/cub-h200
+  --source-archive-sha256 <sha256> --output .artifacts/benchmarks/cub-cuda
 ```
 
 The runner exports equations, seeds, shape/scale identities, shared CG01

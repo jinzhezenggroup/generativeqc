@@ -160,7 +160,7 @@ CN-response work and a deterministic system-local energy reduction; smaller
 systems retain the one-thread reference path to avoid launch overhead. ATM is
 accumulated after the qualified two-body stage, and every path preserves
 per-system failure isolation and exactly-once publication. A global unique-pair
-atomic prototype was measured on the same H100 endpoint but was not promoted
+atomic prototype was measured on the same `sm_90` endpoint but was not promoted
 because it did not materially improve the cooperative implementation.
 
 ## Data provenance and validation
@@ -328,7 +328,7 @@ PYTHONPATH=python:. GENERATIVEQC_LIBRARY=/path/to/cuda/libgenerativeqc.so \
 
 For retained performance evidence, pin the exact `nvalchemi-toolkit-ops` wheel,
 PyTorch/CUDA versions, GPU, GenerativeQC commit/library, cutoff, workload, and timing
-samples. Do not compare published H100 numbers directly with a local RTX 5090 run;
+samples. Do not compare published numbers from one GPU directly with a local RTX 5090 run;
 run both implementations on the same allocated device.
 
 ## Native second-order composition

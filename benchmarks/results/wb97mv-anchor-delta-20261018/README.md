@@ -119,7 +119,7 @@ work counters or acceptance gates were removed.
 `experiment.patch` is the isolated source change. Raw results, forces,
 densities, build/cache/authentication receipts and executable harnesses remain
 in ignored `.artifacts/scf-delta96-20261018/` locally and
-`/data/jzzeng/scf-delta96-20261018/` on n4. The authenticated build and full
+`<worktree>/scf-delta96-20261018/` on n4. The authenticated build and full
 source archive also remain at that path on n1. Native source identity is
 `106787c62dc43ca7a1ec11d4b4491063f7e38c69a1e8b33a997bd052a590189f`;
 library SHA256 is

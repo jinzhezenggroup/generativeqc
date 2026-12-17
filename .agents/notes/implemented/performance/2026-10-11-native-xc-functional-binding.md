@@ -94,7 +94,7 @@ does not establish their optimum schedule.
 
 Raw source-matched compilation and native coefficient probe inputs live under
 ignored `.artifacts/equal-spin-xc/` and remote
-`/data/jzzeng/gqc-equal-spin-20261011/native-bound/`. The probe exercises the
+`<local-worktree>`. The probe exercises the
 actual native resolvers, coefficients and weighted totals in both layouts with
 131,079 points, including a seven-point final partial tile. Its independent
 Libxc projection and sanitizer jobs remain distinct from scalar-only evidence.

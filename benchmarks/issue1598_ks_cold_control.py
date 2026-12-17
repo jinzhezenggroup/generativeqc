@@ -36,7 +36,7 @@ from benchmarks.readme_pbe0 import PBE0
 def _allocation_identity() -> dict:
     return {
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-        "inspire_notebook": os.environ.get("ISSUE1598_ALLOCATION"),
+        "batch_allocation": os.environ.get("ISSUE1598_ALLOCATION"),
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "hostname": os.environ.get("ISSUE1598_HOSTNAME"),
     }

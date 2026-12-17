@@ -30,7 +30,7 @@ def _records() -> tuple[list[dict], list[dict], list[dict]]:
         "df_memory_budget_bytes": 1 << 30,
     }
     source = {"revision": "a" * 40, "dirty": False}
-    job_identity = {"scheduler": "inspire_job", "id": "i2054-test"}
+    job_identity = {"scheduler": "batch_job", "id": "i2054-test"}
     library = {"sha256": "b" * 64}
     attempts = []
     for phase in ("cold", "warm-0", "changed-geometry", "moved-warm"):
@@ -145,7 +145,7 @@ def test_finite_job_identity_is_explicit(monkeypatch: pytest.MonkeyPatch) -> Non
     with pytest.raises(RuntimeError, match="one finite"):
         finite_job_identity()
     monkeypatch.setenv("GENERATIVEQC_2054_FINITE_JOB", "i2054-smoke")
-    assert finite_job_identity() == {"scheduler": "inspire_job", "id": "i2054-smoke"}
+    assert finite_job_identity() == {"scheduler": "batch_job", "id": "i2054-smoke"}
     monkeypatch.setenv("SLURM_JOB_ID", "123")
     with pytest.raises(RuntimeError, match="one finite"):
         finite_job_identity()

@@ -6,16 +6,16 @@
   "binaries": {
     "cpu": {
       "A": {
-        "source": "/home/jzzeng/codes/qc-2227-non-r3-baseline-c413cde9f",
-        "library": "/home/jzzeng/codes/qc-2227-non-r3-20261028/artifacts/baseline-cpu.so",
+        "source": "<workspace>/codes/qc-2227-non-r3-baseline-c413cde9f",
+        "library": "<workspace>/codes/qc-2227-non-r3-20261028/artifacts/baseline-cpu.so",
         "library_sha256": "76e8f9b73a1b386a3c75b6d7063d46f0e895725a88f925cea75452a7dda87c65",
         "backend": "cpu",
         "slurm_job_id": "14827",
         "cuda_visible_devices": null
       },
       "B": {
-        "source": "/home/jzzeng/codes/qc-2227-non-r3-20261028",
-        "library": "/home/jzzeng/codes/qc-2227-non-r3-20261028/artifacts/integrated-cpu.so",
+        "source": "<workspace>/codes/qc-2227-non-r3-20261028",
+        "library": "<workspace>/codes/qc-2227-non-r3-20261028/artifacts/integrated-cpu.so",
         "library_sha256": "4b64274f969c5ebbfd7906ff5296dbb449c62241fe80c1e9b0e2529bdb5a9e31",
         "backend": "cpu",
         "slurm_job_id": "14827",
@@ -24,16 +24,16 @@
     },
     "cuda": {
       "A": {
-        "source": "/home/jzzeng/codes/qc-2227-non-r3-baseline-c413cde9f",
-        "library": "/home/jzzeng/codes/qc-2227-non-r3-20261028/artifacts/baseline-cuda.so",
+        "source": "<workspace>/codes/qc-2227-non-r3-baseline-c413cde9f",
+        "library": "<workspace>/codes/qc-2227-non-r3-20261028/artifacts/baseline-cuda.so",
         "library_sha256": "bdb1dfc06ddd4611daabbde47fb527d1683d661e61b524ce65b2fea1bf774aa4",
         "backend": "cuda",
         "slurm_job_id": "14828",
         "cuda_visible_devices": "0"
       },
       "B": {
-        "source": "/home/jzzeng/codes/qc-2227-non-r3-20261028",
-        "library": "/home/jzzeng/codes/qc-2227-non-r3-20261028/artifacts/integrated/libgenerativeqc.so.0",
+        "source": "<workspace>/codes/qc-2227-non-r3-20261028",
+        "library": "<workspace>/codes/qc-2227-non-r3-20261028/artifacts/integrated/libgenerativeqc.so.0",
         "library_sha256": "6d899cebe4ca3a5cc799fe93961bd5ac2c82b5d3b9d4620d4f90c4cc9dd316b1",
         "backend": "cuda",
         "slurm_job_id": "14828",

@@ -75,7 +75,7 @@ speedup without a complete endpoint measurement.
 ## Retention and revisit conditions
 
 Local evidence: `.cache/benchmark-scf-fix-20261009/2745/`.
-Remote evidence: `/data/jzzeng/benchmark-scf-fix-20261009/runs/2745` on n2.
+Remote evidence: `<local-worktree>` on n2.
 Original JSONs, operator counters, scripts, source/binary hashes, finite job
 receipt, subprocess outcomes and a strict `summary.json` are retained.
 

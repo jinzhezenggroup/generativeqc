@@ -57,7 +57,7 @@ repairs; their base is `0721ef3f6`, not the repaired head qualified below.
 Jobs use finite Slurm allocations on n4, with assigned GPU visibility preserved.
 Clean samples exclude counters and profiling; separate calls collect semantic
 work. Local data and immutable snapshots are under
-`.artifacts/j-optimization-20261020/` and `/data/jzzeng/qc-j-opt-*-20261020`.
+`.artifacts/j-optimization-20261020/` and `<local-worktree>`.
 
 | Experiment | Job | r2 J (s) | PBE0 J (s) | Decision |
 | --- | ---: | ---: | ---: | --- |

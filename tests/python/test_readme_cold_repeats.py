@@ -71,15 +71,20 @@ def test_no_complete_summary_for_a_partial_or_mixed_campaign(change: str) -> Non
         aggregate(records)
 
 
-def test_qz_never_fabricates_slurm_and_rejects_unbound_hosts(
+def test_batch_never_fabricates_slurm_and_rejects_unbound_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in ("SLURM_JOB_ID", "LSB_JOBID", "GQC_QZ_JOB_NAME", "GQC_QZ_PROJECT"):
+    for name in (
+        "SLURM_JOB_ID",
+        "LSB_JOBID",
+        "GQC_BATCH_JOB_NAME",
+        "GQC_BATCH_PROJECT",
+    ):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError, match="real GPU work"):
         allocation_metadata("test-job")
-    monkeypatch.setenv("GQC_QZ_JOB_NAME", "test-job")
-    monkeypatch.setenv("GQC_QZ_PROJECT", "project")
+    monkeypatch.setenv("GQC_BATCH_JOB_NAME", "test-job")
+    monkeypatch.setenv("GQC_BATCH_PROJECT", "project")
     monkeypatch.setattr("socket.gethostname", lambda: "other-job--pod")
     with pytest.raises(ValueError):
         allocation_metadata("test-job")
@@ -87,7 +92,7 @@ def test_qz_never_fabricates_slurm_and_rejects_unbound_hosts(
         "socket.gethostname",
         lambda: "job-12345678-1234-1234-1234-123456789abc-worker-0",
     )
-    assert allocation_metadata("test-job")["kind"] == "qz"
+    assert allocation_metadata("test-job")["kind"] == "batch"
     monkeypatch.setenv("SLURM_JOB_ID", "42")
     assert allocation_metadata() == {"kind": "slurm"}
     with pytest.raises(ValueError, match="combine"):
@@ -102,22 +107,22 @@ def test_each_round_balances_first_engine_order() -> None:
         assert len(set(order)) == 128
 
 
-def test_both_recorded_qz_host_conventions_are_supported(
+def test_both_recorded_batch_host_conventions_are_supported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     monkeypatch.delenv("LSB_JOBID", raising=False)
-    monkeypatch.setenv("GQC_QZ_JOB_NAME", "bound-job")
-    monkeypatch.setenv("GQC_QZ_PROJECT", "project")
+    monkeypatch.setenv("GQC_BATCH_JOB_NAME", "bound-job")
+    monkeypatch.setenv("GQC_BATCH_PROJECT", "project")
     for hostname in (
         "job-12345678-1234-1234-1234-123456789abc-worker-0",
-        "bound-job--notebook",
+        "bound-job--worker",
     ):
         monkeypatch.setattr("socket.gethostname", lambda hostname=hostname: hostname)
         assert allocation_metadata("bound-job")["platform_receipt_required"] is True
 
 
-@pytest.mark.parametrize("device", ["h100", "rtx5090"])
+@pytest.mark.parametrize("device", ["rtx5090"])
 def test_original_v1_cohorts_keep_every_aggregate_value(device: str) -> None:
     from benchmarks.paper_hfdft_replay import DEFAULT, populations, read_xz
 

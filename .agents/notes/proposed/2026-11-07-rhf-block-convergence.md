@@ -69,9 +69,9 @@ References: issue #3004; `src/scf/cuda/scf_convergence_policy.cuh`;
 
 ## Measured component evidence
 
-The [retained three-pair evidence](../../../benchmarks/results/h100-rhf-block-convergence-20261107/README.md)
+The [retained three-pair evidence](../../../benchmarks/results/SM90-rhf-block-convergence-20261107/README.md)
 compares32/256 threads in fixed off/on, on/off, off/on execution order on the same
-H100/core. All24 original independent E/F gates,12 strict full-force comparisons
+SM90/core. All24 original independent E/F gates,12 strict full-force comparisons
 and nine individual warm guards pass. Every cold executes15 molecular Focks
 (8 proposal+7 strict target), and every warm executes one. No work equality was
 required to admit a changed reduction trajectory.
@@ -103,12 +103,12 @@ The combined native input identity is
 `2c113229e644417e47abaf2d30a75a579a2f8096fe08e04a3ca66831cb4d80cc`.
 This is not the measured `013884` image. Focused host integration checks and
 offline replay do not freshly qualify the combined GPU source or relabel the
-original three H100 pairs. The control remains default-off, and normal remote
+original three SM90 pairs. The control remains default-off, and normal remote
 CI and merge-queue checks remain required.
 
 ## 2026-11-19 promotion
 
-H100 README Direct HF96/48 endpoints, the native 32/256 and cached-policy
+SM90 README Direct HF96/48 endpoints, the native 32/256 and cached-policy
 controls, and memcheck now cover the default-off candidate. It became the
 default in the same domain, together with a full-CTA RHF energy reduction. See
 `../implemented/performance/2026-11-19-direct-rhf-block-reductions.md`.

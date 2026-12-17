@@ -91,7 +91,7 @@ gates rather than weakening them to chase a timing observation.
 ## Source and evidence boundaries
 
 Experiments remain under ignored `.artifacts/df-cc-q-invariant-packing-20261010/`
-and `/data/jzzeng/qc-cc-q-invariant-packing-20261010/`. The reconstruction uses
+and `<local-worktree>`. The reconstruction uses
 the already measured frozen parent and its baseline overlays, not a different
 SCF/CLI tree. Observed master 15bc69700 has no delta in the relevant CC/compiler
 files; unrelated DFT/MP2/CI commits do not justify rerunning this campaign or

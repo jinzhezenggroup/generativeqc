@@ -27,14 +27,14 @@ its ordinary warm proof and imported seeds use their external admission.
 
 ## Evidence
 
-The lower-overhead H100 progress journal on `22f72d069` records 4.04 s of
+The lower-overhead SM90 progress journal on `22f72d069` records 4.04 s of
 J/K and 2.24 s of XC across eight Focks on PBE0 Direct's first moved step.
 Full tracing activates a census that bypasses MD-J and measures 13.53 s
 for that J/K region. Keep those profiles separate. Pure-Coulomb PBE spends
 0.32 s in J across the same number of Focks, so this change scopes moved
 delta admission to hybrids.
 
-On one H100 80 GB with driver 595.58.03, the same-image explicit-controller
+On one SM90 80 GB with CUDA driver, the same-image explicit-controller
 precheck reduced the ten PBE0 Direct moved calls from 88.83 s to 78.47 s.
 Each moved call used three delta builds. Both arms passed the independent
 #3176 reference gates at steps 1, 5 and 10 with exact geometry identity.

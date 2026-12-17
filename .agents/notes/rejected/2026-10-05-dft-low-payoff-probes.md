@@ -26,7 +26,7 @@ The independent long-double/mask/Graph harness passed 152 cases. The full KS
 suite failed its J/XC operator census; no baseline comparison establishes the
 cause. The attempted endpoint rejected a generic native build before execution.
 These failures are not numerical or endpoint qualification. Preserve them in
-`/data/jzzeng/qc-ks-prepared-products-1873/.artifacts/1873-ks-matrix/`.
+`<local-worktree>`.
 
 The other experiment skipped `log(1)` and stopped an atom's log-product traversal
 after its second exact zero. Zero, one-zero and multiple-zero adjoints remain
@@ -45,7 +45,7 @@ Both have zero maximum absolute gradient difference from the cooperative route.
 91 host tests and 21 CUDA tests passed; 28 CUDA parameterizations skipped because
 the probe specializes iteration 3. Evidence, emitted sources and cached compiler
 receipts remain in
-`/data/jzzeng/qc-becke-zero-logs-1894/.artifacts/1894-zero-logs/`.
+`<local-worktree>`.
 
 ## Revisit when
 

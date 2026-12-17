@@ -151,7 +151,7 @@ so no production numerical patch or performance promotion follows from it.
 ## Evidence
 
 Full private evidence and raw binary snapshots are retained on n1 at
-`/data/jzzeng/qc-r2scan-root-20261015`:
+`<local-worktree>`:
 
 - `evidence/incremental-probe-build.json`, `incremental-control-build.json`:
   actual diagnostic build provenance and object reuse receipts.

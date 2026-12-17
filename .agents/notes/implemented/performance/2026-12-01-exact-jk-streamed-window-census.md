@@ -6,7 +6,7 @@ Date: 2026-12-01
 ## Problem
 
 E2's stable host ordering costs about 0.66 s for the 813,450-source HORM
-24151 shape on a Mac. The H100 host is about 3.8 times slower per thread.
+24151 shape on a Mac. The SM90 host is about 3.8 times slower per thread.
 The eager inventory and bind occur before submitting the frozen sweep.
 Ordinary and certified attempts precede the wide unscreened retry.
 
@@ -102,10 +102,10 @@ the supplied host ratio gives roughly 0.10–0.13 s before the first
 window for the 946 proxies and 0.09 s for 24151. These figures exclude
 GPU binding and gaps between windows. Measure the actual exposed idle
 time with a CUDA timeline, including the first window and any later
-gaps. The H100 goal is under about 0.3 s of total exposed host time for
+gaps. The SM90 goal is under about 0.3 s of total exposed host time for
 24151.
 
-## H100 qualification
+## SM90 qualification
 
 Use matched Release SM90 builds of master 079cca768, E2, and E2b.
 Enable CUDA, native stationary CUDA, Hessian AOT leaves, and the native
@@ -119,7 +119,7 @@ across arms. Use the verified compiler cache and retain its statistics.
     "$B/generativeqc_ks_wb97mv_hessian_probe" factored-admission
     ctest --test-dir "$B" -R '^cuda_wb97mv_jk_host_closure$' --output-on-failure
 
-Within a finite H100 allocation, export `PYTHONPATH=python:tests/python:.`,
+Within a finite SM90 allocation, export `PYTHONPATH=python:tests/python:.`,
 `GENERATIVEQC_LIBRARY="$B/libgenerativeqc.so"`,
 `GENERATIVEQC_CUDA_WB97MV_NUCLEAR_JK_PROBE="$B/generativeqc_cuda_wb97mv_nuclear_jk_probe"`,
 `GENERATIVEQC_KS_WB97MV_GRID_PROBE="$B/generativeqc_ks_wb97mv_grid_probe"`,

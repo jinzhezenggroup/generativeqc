@@ -8,8 +8,8 @@
     {
       "path": "benchmarks/results/readme-refresh-20261015/native-summary.json.xz",
       "family": "readme-refresh-20261015",
-      "bytes": 176084,
-      "sha256": "bb5664205e76bf1017e60671986e409fcaac42bf5a76d584d18e20b6371aec48",
+      "bytes": 185912,
+      "sha256": "6a4f2b43f7606f4fec5840b2631f57a749abdb666af42e1b5cf69683b651852b",
       "classification": "required-compact-accepted-evidence",
       "role": "Original complete native E+F populations plus ordered partial DF/96 endpoints, work/gates and source/binary/raw/Slurm/primer receipts; incomplete warm sets and unchecked accuracy remain explicit"
     }

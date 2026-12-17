@@ -10,8 +10,8 @@
       "family": "fast-source-floor-20261024",
       "classification": "required-compact-accepted-evidence",
       "role": "integrated-source-endpoints-with-authenticated-reference-reuse",
-      "bytes": 145788,
-      "sha256": "003b9fbf7fe750c6585b90349bd40c02a2b2a40da40e310e5a5ff35c7101b081"
+      "bytes": 145744,
+      "sha256": "e3025e067b78f949a197b0a3d9c03481eee73b3f057b949fe4e0fa7e4891c732"
     }
   ]
 }

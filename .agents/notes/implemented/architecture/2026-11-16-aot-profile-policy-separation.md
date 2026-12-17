@@ -93,7 +93,7 @@ and failed scientific observations remain unchanged.
 ## Evidence
 
 Validation artifacts are local under
-`/data/jzzeng/sm120-decoupling-validation-20261116/`, based on master source
+`<local-worktree>`, based on master source
 `da9b2871a149133e34a7c97246b24833d7c59255`:
 
 - Before/after production bundles compare stock SM80, SM90 and SM120 auto
@@ -151,7 +151,7 @@ The executed native source identity is
 `a67ea8dccf1deedc4a29af606e265cc1b4956e8643f456974af5c24fe0881c49`;
 the CLI SHA-256 is
 `fa708dd0882ed80be82c322ac75aee1bc321e64ae6f07c3f4da4661794aa3695`.
-Raw receipts are under `/data/jzzeng/pr3106-ready-20261117/cli-job-17647/`.
+Raw receipts are under `<local-worktree>`.
 Separate supplemental native-test-target builds exhaust bounded 60-minute
 and 20-minute allocations (jobs 17615/17616, exit 143). They produce no
 completed native GPU CTest or sanitizer qualification and are not passed.

@@ -33,11 +33,7 @@ from tools.residency_allocation import allocation_identity
 def capture_case(name: str, output: Path) -> None:
     """Capture real calls, preserve journals, then compare source and fixture work."""
     library = Path(os.environ["GENERATIVEQC_LIBRARY"]).resolve(strict=True)
-    receipt = os.environ.get("GENERATIVEQC_QZ_ALLOCATION_RECEIPT")
-    receipt_hash = os.environ.get("GENERATIVEQC_QZ_ALLOCATION_SHA256")
-    _, allocation = allocation_identity(
-        library, Path(receipt) if receipt else None, receipt_hash
-    )
+    _, allocation = allocation_identity(library)
     collector = Path(os.environ["GENERATIVEQC_CUPTI_COLLECTOR"]).resolve(strict=True)
     library_hash = file_hash(library)
     collector_hash = file_hash(collector)
@@ -46,17 +42,8 @@ def capture_case(name: str, output: Path) -> None:
     runtime.cudaDeviceSynchronize.restype = ctypes.c_int
     runtime.cudaDeviceSynchronize.argtypes = []
     assert runtime.cudaDeviceSynchronize() == 0
-    allocation_options = (
-        {
-            "native_library": library,
-            "qz_receipt": Path(receipt),
-            "qz_receipt_sha256": receipt_hash,
-        }
-        if receipt
-        else {}
-    )
-    profiler = CuptiCapture(collector, **allocation_options)
-    inventory = SourceInventory(collector, native, **allocation_options)
+    profiler = CuptiCapture(collector)
+    inventory = SourceInventory(collector, native)
     regions = {
         1: {"name": "source-prepare", "role": "prepare"},
         2: {"name": "host-df-mp2", "role": "replay"},
@@ -124,12 +111,7 @@ def capture_case(name: str, output: Path) -> None:
     )
     assert file_hash(library) == library_hash
     assert file_hash(collector) == collector_hash
-    assert (
-        allocation_identity(library, Path(receipt) if receipt else None, receipt_hash)[
-            1
-        ]
-        == allocation
-    )
+    assert allocation_identity(library)[1] == allocation
     assert diagnostics["source_annotations_intact"], diagnostics["issues"]
     counts = diagnostics["by_role"]["compatibility"]
     assert counts["source_transfer_calls"] == metrics["host_staged_tiles"] > 0

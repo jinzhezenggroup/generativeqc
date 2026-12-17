@@ -129,7 +129,7 @@ packed owner's reserved projection and still failed its response allocation.
 ## Evidence and next gates
 
 Local ignored `.artifacts/{packed-v1,raw-coulomb-v1,schwarz-v1,df-memory-v1,df-memory-v2}`
-and matching `n1:/data/jzzeng/scf-performance-20261021/` directories retain
+and matching `n1:<local-worktree>` directories retain
 scripts, source receipts, actual library hashes, traces and failed attempts.
 All GPU execution uses finite Slurm allocations and compiler builds use verified
 sccache 0.16.0. Immutable libraries are separate from the mutable build tree.

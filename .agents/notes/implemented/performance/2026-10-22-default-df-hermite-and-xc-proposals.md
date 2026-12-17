@@ -39,7 +39,7 @@ default-grid gradients, final-state-aware stopping and angular mapping at
 manifests and patches; core SHA-256 is
 `1f9269ace2024ae4ee13f536394d9f96a3c4e221403bac157e13705d4ba811e7`.
 Matching copies are retained under
-`n1:/data/jzzeng/scf-performance-20261021/`.
+`n1:<local-worktree>`.
 
 All 24 PBE/r2SCAN/r2SCAN-3c × 3/12/48/96-atom × Standard/Fast populations pass
 independent README gates for cold and each of three frozen warm calls: energy

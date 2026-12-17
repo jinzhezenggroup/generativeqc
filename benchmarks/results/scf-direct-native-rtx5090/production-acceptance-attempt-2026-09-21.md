@@ -12,7 +12,7 @@ This note preserves production-build and incremental-rebuild evidence gathered w
 - GCC 11.4.0; CUDA 12.9 (`Build cuda_12.9.r12.9/compiler.36037853_0`)
 - Release, `sm_120`, `VIBEQC_CUDA_FAST_COMPILE=OFF`, `VIBEQC_COMPILER_CACHE=off`
 - `VIBEQC_CUDA_COMPILE_JOBS=2`, total Ninja parallelism 4
-- code-generation Python: `/home/jzzeng/codes/vibeqc-torch-boundaries/.venv/bin/python`, NumPy 2.4.6
+- code-generation Python: `<workspace>/codes/vibeqc-torch-boundaries/.venv/bin/python`, NumPy 2.4.6
 
 The first empty-build attempt let CMake select `~/.local/bin/python3.11`; generated-grid code generation failed immediately because that interpreter did not have NumPy. The successful run below explicitly pinned the known-good interpreter.
 
@@ -33,7 +33,7 @@ cmake -S <source> -B <empty-build> -G Ninja \
   -DVIBEQC_CUDA_FAST_COMPILE=OFF \
   -DVIBEQC_COMPILER_CACHE=off \
   -DVIBEQC_CUDA_COMPILE_JOBS=2 \
-  -DPython3_EXECUTABLE=/home/jzzeng/codes/vibeqc-torch-boundaries/.venv/bin/python
+  -DPython3_EXECUTABLE=<workspace>/codes/vibeqc-torch-boundaries/.venv/bin/python
 
 cmake --build <empty-build> --parallel 4 -v
 ```

@@ -28,7 +28,7 @@ accuracy receipts separately.
 
 A separate node4 Slurm job (826, finite 01:02:00 allocation) replays C5 with
 the same library and `GENERATIVEQC_DF_PROGRESS_TRACE` enabled. Its output is
-isolated at `/data/jzzeng/readme-cbs-20261013/diagnostic-c5/`, mirrored under
+isolated at `<local-worktree>`, mirrored under
 the task worktree's ignored `.artifacts/cbs-readme/diagnostic-c5/`. No debugger
 or profiler was attached to the uninstrumented primary jobs. The diagnostic
 is not an additional primary benchmark sample.

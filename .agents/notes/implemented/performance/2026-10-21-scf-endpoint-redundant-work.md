@@ -132,7 +132,7 @@ no approximation is admitted.
 
 Ignored local `.artifacts/{convergence,convergence-fast,candidate,candidate-v3,
 candidate-v4,candidate-v5,candidate-v6,build-evidence}` and corresponding
-`n1:/data/jzzeng/scf-performance-20261021/` directories retain attempts,
+`n1:<local-worktree>` directories retain attempts,
 scripts, qualifications and compiler-cache statistics. Baseline source/binary
 remained immutable. Candidate v2 lacked separately packaged stationary-force
 artifacts for several methods; v3 also encountered a relink while running.

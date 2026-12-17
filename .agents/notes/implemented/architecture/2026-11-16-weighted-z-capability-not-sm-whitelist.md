@@ -7,7 +7,7 @@ Date: 2026-11-16
 
 The same scalar-FP64 DPPP/PPPP weighted-Z implementation was restricted to SM90
 twice: production companion enumeration returned no other targets, and CUDA IR
-validation rejected them. This encoded the original H100 qualification scope as
+validation rejected them. This encoded the original SM90 qualification scope as
 an algorithm limitation. A stock portable manifest could declare the capability
 on another target but never generate it.
 
@@ -64,7 +64,7 @@ could not find `cc1plus`; that failure is retained, not relabelled as a pass.
 On both tested SM120 cards, XY and weighted-Z each use 166 registers; weighted
 DPPP/PPPP retain 96/72B local storage and use 1664/1152B static shared storage.
 This is fixture evidence, not a complete HF energy/force or cold/warm/moved
-performance qualification, and not A100/H100 execution evidence.
+performance qualification, and not A100/SM90 execution evidence.
 
 The existing stock default checker correctly refuses the expanded compiled
 masks (`sm_100: fresh global-default promotion campaign required`, with other
@@ -75,7 +75,7 @@ packaging as accepted until the required complete-endpoint campaign passes.
 
 Raw commands, independent arrays, target receipts, compiler/cache logs, Slurm
 visibility, binary hashes, sanitizer output and the failed first n2 compile are
-retained locally in `/data/jzzeng/weighted-z-portability-validation-20261116/`.
+retained locally in `<local-worktree>`.
 They are not public release artifacts or global-default qualification receipts.
 
 ## References

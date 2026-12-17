@@ -88,7 +88,7 @@ Candidate: `5f957d696a8786d5fb0eb319145289bea9225c34`, source
 `35a26a50a7e794b2b21ac9b5210fdc6af4d7b93bbf5dc37d28831b68951bf316`.
 Raw records, source/binary receipts, run script, all-pair verifier and checksummed
 summary are under `.artifacts/endpoint-5785/` in
-`/data/jzzeng/qc-1892-composed-shared-density-20261005`.
+`<local-worktree>`.
 
 Refs #1892, #1895, #1908, #1912, #1920.
 

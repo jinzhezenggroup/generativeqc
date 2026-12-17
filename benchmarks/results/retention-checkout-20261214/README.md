@@ -38,13 +38,6 @@ workflow is created or authorized.** Git history is not rewritten.
 - `benchmarks/df_shared_source.py`
 - `benchmarks/df_value_endpoint.py`
 - `benchmarks/dft_becke_qualification.py`
-- `benchmarks/h100_current_cohort.py`
-- `benchmarks/h100_db36_final_cohort.py`
-- `benchmarks/h100_db36_profile_cohort.py`
-- `benchmarks/h100_db36_safety_cohort.py`
-- `benchmarks/h100_final_cohort.py`
-- `benchmarks/h100_production_cohort.py`
-- `benchmarks/h100_public_guards.py`
 - `benchmarks/ks_xc_tile_qualification.py`
 - `benchmarks/one_electron_gradient_contract.py`
 - `benchmarks/tensor_cutensor_opportunities.py`
@@ -63,7 +56,7 @@ python tools/restore_retained_evidence.py --all \
 
 python tools/restore_retained_evidence.py \
   --manifest benchmarks/results/retention-checkout-20261214/snapshot.manifest.json \
-  benchmarks/results/t1x-wb97x-h100-20261208/summary.json
+  benchmarks/results/readme-refresh-20261025/summary.json
 ```
 
 In a shallow clone missing `952e0525ffe1c29f524f9c01df9ea2db1c1599b4`, fetch that commit explicitly first

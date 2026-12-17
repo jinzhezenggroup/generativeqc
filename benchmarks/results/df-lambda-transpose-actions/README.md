@@ -14,7 +14,7 @@ unnecessary materialization rather than addressing the dominant nuclear branch.
 ## Complete endpoint observations
 
 Slurm job 2706 on n2/node2, `main`, `gpu:pro6000:1`: RTX PRO 6000 Blackwell,
-GPU `GPU-4b4be14f-ec84-6736-a7d8-968d62900c72`, driver 595.91.07, 600 W limit.
+GPU `GPU-00000000-0000-0000-0000-000000000004`, driver 595.91.07, 600 W limit.
 Slurm assigned `CUDA_VISIBLE_DEVICES=1`, retained unchanged. Each variant has six
 fresh-process observations per case, alternating baseline/candidate and
 candidate/baseline order. All 24 measured observations and four excluded
@@ -108,7 +108,7 @@ energy/finite-difference records and input hashes are committed here. The tested
 candidate compiler source SHA256 is
 `c3f1aba50fc65e3dfbd65eeaa326b44e6f1a1b43045be5d02bed20d4bfcca671`.
 Full build/test/measurement scripts, logs and unabridged files are retained at
-`/data/jzzeng/qc-df-lambda-transpose-20261008-qualification` on n2 and under
+`<worktree>/qc-df-lambda-transpose-20261008-qualification` on n2 and under
 `.artifacts/df-lambda-transpose-qualification` in the development worktree.
 
 Build each frozen source tree with the same flags, verified ccache launchers and

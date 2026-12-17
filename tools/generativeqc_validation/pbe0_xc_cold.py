@@ -273,7 +273,7 @@ def verify_observation(
     assert type(device["major"]) is int and type(device["minor"]) is int
     assert (device["major"], device["minor"]) == (12, 0)
     allocation = worker["allocation"]
-    assert allocation["slurm_job_id"] or allocation["inspire_job_name"]
+    assert allocation["slurm_job_id"] or allocation["batch_job_name"]
     assert allocation["cuda_visible_devices"] or allocation["nvidia_visible_devices"]
 
 

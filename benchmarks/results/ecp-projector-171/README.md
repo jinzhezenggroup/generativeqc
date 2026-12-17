@@ -7,7 +7,7 @@ is retained in [review-qualification](review-qualification/README.md); no
 missing historical provenance has been inferred.
 
 Measured 2026-09-15 against master `743414dcb44a4a45821b900753dc1d0c4c1cf5c9`
-on an Inspire RTX 4090, driver 570.124.06, CUDA 12.9, architecture 89,
+on an RTX 4090, CUDA 12.9, architecture 89,
 Release without AOT shells. Python/BLAS workers were limited to two.
 `measurements.json` retains both binary identities, measured source hashes,
 all timing samples, physical kernel resources, raw/reference errors and

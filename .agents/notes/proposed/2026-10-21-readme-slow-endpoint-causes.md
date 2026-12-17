@@ -260,7 +260,7 @@ That historical effect is distinct from the native costs measured here.
 Full scripts, outputs, valid component traces, source checks and independently
 recomputed gates are retained under ignored local
 `.artifacts/slow-diagnosis/` and
-`n1:/data/jzzeng/readme-slow-diagnosis-20261021/`.
+`n1:<local-worktree>`.
 `summarize.py` reconstructs endpoint intervals from post-timer checkpoints;
 `qualify.py` recomputes the unchanged observable gates.
 `check_evidence.py` checks source/library/driver identities, unchanged ablation

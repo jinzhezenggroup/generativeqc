@@ -39,7 +39,7 @@ graph identity. The focused suite passed 11 tests with Ruff and formatting
 checks clean.
 
 For this Python-only proof, the retained CPU library was
-`/data/jzzeng/gqc-2227-resume.5OdYco9i/r5-catalog-failure-control.GyHgLpQI/combined-cpu-build/libgenerativeqc.so.0.1.0`
+`<local-worktree>`
 (SHA-256 `786e2fe39fe92463b049bd300858b1a78c7723ebf9c5b788108978db0da4455e`).
 Its configured source tree was a staged composition at HEAD
 `e162f028b0c2b796b4f54c187c124041fcd6231f`, not an exact build of the source

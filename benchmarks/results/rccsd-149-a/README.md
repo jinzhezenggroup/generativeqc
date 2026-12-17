@@ -1,7 +1,7 @@
 # RCCSD fixed-amplitude GPU evidence
 
 This is #149 A: the same #148 energy, physical R1/R2 and intermediate TensorIR
-evaluated on a real H100. It also records tested CC state primitives. It does
+evaluated on a real `sm_90` GPU. It also records tested CC state primitives. It does
 not establish a resident iterative solver, public RCCSD API, supported batches
 or complete GPU molecular convergence. B/C remain unverified.
 
@@ -72,7 +72,7 @@ checked against pinned independent #148 reference outputs. Per-element gates
 remain `atol=1e-11, rtol=1e-10`. One byte below each tested minimum is rejected;
 the four failure diagnostics are retained in the manifest.
 
-The GPU was an NVIDIA H100 80GB HBM3, sm_90, driver 595.58.03, CUDA runtime
+The GPU was an `sm_90` CUDA device, CUDA runtime
 12.9 / cuBLAS 12.9.1. Exact device data and artifact/source identities are
 retained in the numerical records and window device snapshots.
 

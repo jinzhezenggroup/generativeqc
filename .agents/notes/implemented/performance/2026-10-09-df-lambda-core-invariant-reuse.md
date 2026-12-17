@@ -101,7 +101,7 @@ observation finishes.
   reference energies, not historical implementation timing controls.
 
 Raw evidence, failed prototypes, verified ccache stats, binaries and profiles
-live at `n2:/data/jzzeng/qc-2136-lambda-20261009/` and ignored local
+live at `n2:<local-worktree>` and ignored local
 `.artifacts/issue2136/`. Scientific tests alone establish neither a cold complete
 speedup nor `<120 s`. Append endpoint/profile results before closing #2136.
 
@@ -131,7 +131,7 @@ Slurm 2749 freezes master `957fd60b6fffa267918ab597ceb12fe2b1a8cd81` plus only
 endpoint `d28ddc68f854b3e1f029ce3a4b6544bf5796c6f37b5f777634d98aee5d155c91`,
 and input `9428f2b1d1db38ffa374387705099e8d57fde98e0e068faed2861b04604a1c6e`.
 All 16 fresh-process endpoints pass on PRO 6000 GPU
-`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`, driver 595.91.07, 600 W. The eight
+`GPU-REDACTED`, driver 595.91.07, 600 W. The eight
 W/cadence/candidate configurations run forward once and reverse once. Candidate
 requests both this retention and the independent audit lowering; both are
 actually admitted. This is not a cache-only speedup claim.
@@ -164,7 +164,7 @@ exhaustion/stagnation and exact-residual contracts. Compiler ownership checks
 
 Reviewed samples, full parent medians/ranges and reconstruction are retained in
 `benchmarks/results/df-lambda-cost-2136-20261009/`. Raw final artifacts stay in
-`n2:/data/jzzeng/qc-2136-lambda-master-20261009/` and ignored local artifacts.
+`n2:<local-worktree>` and ignored local artifacts.
 The clean screen on a different PRO 6000 UUID and the cancelled prototype
 experiments are not pooled into these results. Two repeats per cell meet this
 issue's ablation requirement, not the shared five-pair performance-promotion

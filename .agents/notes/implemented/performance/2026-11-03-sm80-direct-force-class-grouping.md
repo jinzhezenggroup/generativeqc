@@ -290,7 +290,7 @@ qualification and `stale=True` remain unchanged. Both ownership checkers classif
 the prefix helper as generic runtime scheduling, not new scientific mathematics.
 
 Ignored local evidence is under
-`/data/jzzeng/direct-autotune-20261102/.artifacts/direct-density-20261103/`.
+`<local-worktree>`.
 The directory name is historical; this experiment does not change density
 contraction mathematics. Reproduce using its source/package manifests,
 `acceptance.json`, `reference-reuse-manifest.json`, `screen-a100.sh`,
@@ -311,7 +311,7 @@ First full qualification archives:
 - 5090 15721: `685036bcebdad54cdaedc0982230e26a49393e20d8b440cc3bc97580277de5e0`.
 
 Integrated evidence is retained separately under
-`/data/jzzeng/direct-autotune-20261102/.artifacts/direct-integrated-20261103/`:
+`<local-worktree>`:
 
 - Build 225014: `7aeb37652a04650293f56d572e981f5ef861f42a6a42dd44c6d4efde25d16086`.
 - A100 225015: `d8f12ad1417534782ea6afc6f3b6119beefb08045092a260d6d3f21ce1986642`.

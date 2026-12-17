@@ -64,7 +64,7 @@ memcheck passed a PBE/96 cold plus warm scope with zero errors, including
 rejected-proof continuation and later acceptance.
 
 Ignored `.artifacts/early-final-v1/` in the cold-SCF worktree and matching
-`n1:/data/jzzeng/scf-performance-20261021/early-final-v1/` retain all receipts,
+`n1:<local-worktree>` retain all receipts,
 source manifests, scripts, traces, failures and verified sccache statistics.
 The immutable v1 runtime is `runtime-early-final-v1/source`; core SHA-256 is
 `23105bf76ae5b6c5367f6d770d501e525759e524bb7c5d4965f0b97dc35ec43e`.

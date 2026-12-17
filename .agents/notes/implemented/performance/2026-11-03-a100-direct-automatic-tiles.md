@@ -33,7 +33,7 @@ matching qualified profile or explicit configuration. Untuned A100 Direct
 endpoints can regress to the old 256-point timing. This is deliberate until
 portable, evidence-backed native profile consumption is implemented; it
 must not be represented as performance-neutral. The fitted scheduler is
-unchanged, and nothing is inferred for H100, A800, RTX 5090 or other devices.
+unchanged, and nothing is inferred for SM90, A800, RTX 5090 or other devices.
 
 The original evidence, conclusions and failed diagnostics below are retained
 as historical provenance rather than edited into unmeasured performance claims.
@@ -55,7 +55,7 @@ RKS with no application arithmetic budget, on SM80 (compute capability 8.0)
 devices reporting FP32/FP64 throughput ratio two. Require all-electron shells
 through d, 48–128 atoms, at least 512 AOs, 524288 actual XC grid points and
 1 GiB free device memory. The SM80/FP64 hardware gate does not infer performance
-on H100, RTX 5090 or future architectures from throughput alone.
+on SM90, RTX 5090 or future architectures from throughput alone.
 
 A review follow-up removed the original `device_name.find("A100")` gate:
 driver/SKU/MIG labels are not stable capability identifiers. Other SM80 devices
@@ -91,8 +91,8 @@ checking the mode alone would export a strict measurement to another contract.
 
 ## Source, build and execution provenance
 
-Use the existing `/data/jzzeng/direct-autotune-20261102` worktree at `874366d99`.
-The user's original `/home/jzzeng/codes/qc-gencode` edits are not transferred or
+Use the existing `<local-worktree>` worktree at `874366d99`.
+The user's original `<local-worktree>` edits are not transferred or
 modified. Scientific identities are:
 
 | Image | Scientific source identity |
@@ -264,7 +264,7 @@ tile-policy tests). Compiler structure checks 583 modules with zero dependency
 errors; Ruff, clang-format and `git diff --check` pass.
 
 Raw receipts and helper sources are retained under
-`/home/jzzeng/codes/qc-gencode/.artifacts/a100-direct-20261103/`:
+`<local-worktree>`:
 
 - `build-224956.tar.gz`: `58a650022f2786a5aad9cad97e6c0a84fa87c70fb8e1322159ed800b037a17aa`.
 - `screen-224955.tar.gz`: `3003ad9c2882519d14106b0789cfe2e97a3eb7b791f64c1b4e952dc744ae0547`.
@@ -362,7 +362,7 @@ follow-up, so the A100 qualification above remains source-matched. Its retained
 restoration-identity and 192-atom failures are not changed or relabelled.
 
 Local evidence is retained under
-`/data/jzzeng/direct-autotune-20261102/.artifacts/a100-direct-5090-20261103/`:
+`<local-worktree>`:
 
 - `5090-15714.tar.gz`: `d7bb7dbb33505699315a8531864def5cee57b5b863142c9ebc50a4a50f63c12f`.
 - `candidate-source.tar.gz`: `28cbf55fb74ff6e2945969609b4e17435792e8dcd3bef9fbd96f619904fc417e`.

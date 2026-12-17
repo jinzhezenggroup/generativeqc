@@ -87,7 +87,7 @@ the complete mixed water endpoint under compute-sanitizer memcheck: zero errors.
 ### Matched large endpoint
 
 Slurm job 2694 measures two fresh processes on the same RTX PRO 6000 Blackwell
-GPU (`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`, 600 W): spherical ethane230,
+GPU (`GPU-REDACTED`, 600 W): spherical ethane230,
 aug-cc-pVTZ / aug-cc-pVTZ-RI, 230 AOs, 488 auxiliaries, 9 occupied / 221 virtual
 orbitals, 64 GiB complete correlation budget. RHF remains conventional exact
 native CUDA; only correlation uses DF. Both runs use identical selectors,
@@ -135,7 +135,7 @@ Ignored local evidence lives in `.artifacts/mixed-qualification/`, including
 scripts, raw endpoint JSON, finite-difference accuracy records, compiler-cache
 statistics, allocation/binary identities and sanitizer output. The corresponding
 remote compute root is
-`n2:/data/jzzeng/qc-ccsdt-mixed-master-20261008-4385f727`.
+`n2:<local-worktree>`.
 
 ## Consequences and revisit conditions
 

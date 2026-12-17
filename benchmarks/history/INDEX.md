@@ -34,13 +34,11 @@ For full retired historical measurement payloads, see
 | `becke-paired-warm-20261006` | **becke-paired-warm-20261006** — The original source patches are retained as XZ files. Before applying a patch, |
 | `becke-physical-endpoints-20261006` | **becke-physical-endpoints-20261006** — The original source patches are retained as XZ files. Before applying a patch, |
 | `becke-physical-forces-20261006` | **becke-physical-forces-20261006** — The original source patches are retained as XZ files. Before applying a patch, |
-| `cbs-h100-5090-7109b3d2-20261106` | **Same-source H100 and RTX 5090 CCSD(T)/CBS cohorts** — Both GPUs pass the original 13-population and QM7 C1–C7 gates on unmodified source `7109b3d208d23352f266e2bf7440fdfcc71df974`, tree `33dff27 |
 | `cbs-independent-energy-20261023` | **Independent full-DF CBS energy qualification** — Refs #2679. **PASS: all six independent energy references pass the unchanged |
 | `cbs-independent-forces-20261024` | **C4/C7 independent directional-force qualification** — Status: **PASS**, scoped to the frozen native C4/C7 two-step directional-force |
 | `cc-curvature-eigensolver-20261003` | **cc-curvature-eigensolver-20261003** — The original source patches are retained as XZ files. Before applying a patch, |
 | `cc-packed-diis-1902` | **Restricted DIIS history packing qualification** — These frozen observations use production source `3c28ca85c` and one binary, |
 | `ccsdt-external-forces-20261125` | **Independent RHF-CCSD(T) Cartesian forces** — This campaign addresses [#3167](https://github.com/jinzhezenggroup/generativeqc/issues/3167). |
-| `ccsdt-external-forces-conv-20261126` | **Conventional CCSD(T) C5–C7 forces** — Follow-up to [the full-DF and first conventional results in #3174](https://github.com/jinzhezenggroup/generativeqc/tree/86016450ecc5af32f8e4 |
 | `ccsdt-rese-20261125` | **CCSD(T) equilibrium geometries against semi-experimental structures** — This campaign supports [#3166](https://github.com/jinzhezenggroup/generativeqc/issues/3166) |
 | `ccsdt-rese-addendum-20261126` | **CCSD(T) equilibrium-geometry addendum** — This addendum completes the equilibrium-geometry cohort from #3166 and #3178. Its |
 | `cg01` | **CG01 protocol evidence** — These records exercise the shared protocol at implementation revision |
@@ -78,18 +76,8 @@ For full retired historical measurement payloads, see
 | `full-df-aug-qz-3055-20261109` | **Full-DF augmented-QZ CUDA qualification for #3055** — This is source-matched correctness evidence, not a release-performance or |
 | `gfn2-sharp-cutoff-20261113` | **GFN2 sharp-cutoff oracle reconciliation** — This bundle explains and reproduces the historical #560 768-AO discrepancy. |
 | `gga-indexed-gemm-20261108` | **Large restricted GGA indexed matrix qualification** — Measured2026-11-08, Asia/Shanghai. This is complete **cold** endpoint work, |
-| `h100-shared-rys-xy-phase-a-20261106` | **Shared Rys x/y phase A: fixture capability and H100 correctness** — This stage admits a default-false **compiler fixture capability**, not production |
-| `h100-sm90-cd2b-20261102` | **H100 SM90 current-source stage** — Measured native source: `cd2b4514be0a38c4920934481b1f02d157a694b4`, tree |
-| `h100-sm90-cd2b-final-20261103` | **H100 fixed30 three-pair acceptance, frozen CD2B** — The original product target is met on source |
-| `h100-sm90-cd2b-guards-20261102` | **H100 SM90 supporting qualification, frozen cd2b** — Native source `cd2b4514be0a38c4920934481b1f02d157a694b4`, production core SHA256 |
-| `h100-sm90-cd2b-public-guards-20261103` | **Frozen H100 public API guards and explicit fallbacks** — These are actual measurements of native source |
-| `h100-sm90-db36-final-20261103` | **Frozen DB36 H100 fixed30 final result** — The original fixed30 contract passes: **30/30 scientific inputs, 180/180 qualified fresh processes, 720 complete energy/force endpoints, 21/ |
-| `h100-sm90-db36-profile-baseline-20261103` | **DB36 profile and retained 7013 baseline observations** — This second delivery stage extends the DB36 safety reader with the actual PBE0 Direct96 intrusive capture and source-labelled7013 baseline. |
-| `h100-sm90-db36-safety-20261103` | **Frozen DB36 H100 safety observations** — Measured source `db3657f08d983791c45b7d949cb9028fe0055e3f`, tree `681cefe8bd066a3fb973ab38e0ef856280625ed1`, production core `472bd0f9bceaa7 |
-| `h100-wb-lr-values-phase-a-20261106` | **Bounded LR value-source fixture on H100** — The standalone fixture passes strict FP64 numerical, coverage, work, resource and |
 | `hf-force-stationarity-20261109` | **Default-control HF48 force stationarity** — This is a source-bound RTX5090 numerical repair, not a speedup, A100 result, |
 | `hf-screened-handoff-rejections-20261108` | **Lossless evidence: rejected screened-HF handoff strategies** — Three related experiments retain their own identities, controls, cohorts, |
-| `horm-hessian-formal-20261202` | **HORM Hessian formal rerun on one H100 (2026-12-02)** — GenerativeQC CUDA analytic Hessians (SCF + full analytic Hessian) against GPU4PySCF on 16 HORM reaction-path |
 | `host-native-ecp-2846-20261120` | **CPU def2-ECP forces on a 25-atom Ni/I fixture** — The isolated candidate wheel recorded in [force.json](force.json) ran the |
 | `incremental-low-rank` | **Incremental Coulomb factors and exact-target RHF cleanup** — Both bundles measure clean source `dfc9e55f13bc55b4961d7ab5255064a66e38df7b`. |
 | `independent-force-tiles-20261031` | **Independent CUDA stationary-force tiles and fitted AO maps** — The receipt container uses the shared exact-FP64 storage reader. `sha256.txt` |
@@ -131,9 +119,6 @@ For full retired historical measurement payloads, see
 | `scf-validation-gemm-20261024` | **Optional BLAS products in physical SCF validation** — Frozen source: `f088d3fcd30435c125a5b92422e4d91088884977`, based on master |
 | `sgdml-ccsdt-pilot-20261128` | **sGDML CCSD(T) label-production pilot** — Can GenerativeQC DF-CCSD(T) analytic forces produce high-accuracy labels at |
 | `shared-fp64-anchor-trial-20261105` | **Shared strict-FP64 anchor trial, 2026-11-05** — **Decision: inconclusive complete trial; strict default unchanged.** The shared |
-| `t1x-wb97mv-h100-20261203` | **Transition1x ωB97M-V label production on one H100: GenerativeQC and GPU4PySCF** — This directory holds the timing and agreement measurement for ωB97M-V/6-31G(d) energies and analytic forces on a fixed sample of Transition1 |
-| `t1x-wb97x-h100-20261208` | **Transition1x ωB97X label production on one H100: GenerativeQC and GPU4PySCF** — This directory holds the timing and agreement measurements for ωB97X/6-31G(d) energies and analytic forces on a fixed sample of Transition1x |
-| `t1x-wb97x-h100-20261209` | **Transition1x ωB97X label production on one H100: GenerativeQC build G and GPU4PySCF** — This directory repeats the build-F measurement of `../t1x-wb97x-h100-20261208/` on GenerativeQC build G. That measurement times ωB97X/6-31G( |
 | `t1x-wb97x-rtx5090-20261208` | **Transition1x ωB97X/6-31G(d) label production on RTX 5090: GenerativeQC and GPU4PySCF** — This directory records the independent NVIDIA GeForce RTX 5090 (`sm_120`) optimization, entry-gate, and formal measurement campaign comparin |
 | `vv10-history-cold-20261107` | **Rejected frozen-VV10 history pilot** — This #2976 follow-up qualifies the existing #3037 implementation, not a new |
 | `wb-range-reuse-20261023` | **WB bounded reuse: complete cold endpoints** — Measured source: `c7eec7ed780e2a72b449edf995c8041ec30806f7`. |

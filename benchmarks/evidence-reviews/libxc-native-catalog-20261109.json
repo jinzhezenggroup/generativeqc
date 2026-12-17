@@ -2,12 +2,12 @@
   "family": "libxc-native-catalog-20261109",
   "files": [
     {
-      "bytes": 239024,
+      "bytes": 238892,
       "classification": "required-compact-accepted-evidence",
       "family": "libxc-native-catalog-20261109",
       "path": "benchmarks/results/libxc-native-catalog-20261109/campaign.json.xz",
       "role": "independent-current-native-endpoint-acceptance-inputs",
-      "sha256": "29022bb8dbac31bb1b681bc45b71869f1a631f0e02805cf53c8fa28c11654b8b"
+      "sha256": "08f4ae2383b542bb9f5e6a17d8306ef0316b67f84334893562ed1619422d02d2"
     }
   ],
   "owner": "Current-source native Libxc acceptance (#1118)",

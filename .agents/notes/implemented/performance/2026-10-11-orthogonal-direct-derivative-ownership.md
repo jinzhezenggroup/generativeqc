@@ -64,7 +64,7 @@ master strict-zip contracts, **535 tests pass**. Raw output is
 The complete source-matched CUDA baseline and its five stationary force packages
 finish successfully with release sm_120 settings and existing ccache. Raw build and
 endpoint drivers are under `master56-endpoints/`; remote inputs live under
-`n4:/data/jzzeng/gqc-functional-independent-20261011/master56-baseline/`.
+`n4:<local-worktree>`.
 Real GPU work must run through finite Slurm allocations. Do not infer that a
 candidate actually retained or executed a shell derivative lease merely because
 its selector was set: inspect native availability, fallback detail and routes.

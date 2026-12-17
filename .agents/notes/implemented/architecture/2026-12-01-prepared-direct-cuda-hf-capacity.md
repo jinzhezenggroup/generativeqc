@@ -40,7 +40,7 @@ adding endpoint executions. Slurm 12920 repeated the boundary and scientific
 checks at 35 and 42 AOs, covered both spin routes of 23-AO AuH replay, and
 observed an actual singleton core retry after seeded target exhaustion. The
 retry had no rejected device allocations and left zero ledger bytes at close.
-No throughput or H100 scaling claim follows.
+No throughput or SM90 scaling claim follows.
 
 ## References
 

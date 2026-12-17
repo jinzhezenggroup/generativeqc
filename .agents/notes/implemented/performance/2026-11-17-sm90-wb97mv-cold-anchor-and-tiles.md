@@ -5,16 +5,16 @@ Date: 2026-11-17
 
 ## Problem
 
-On H100 water-96 Direct WB97M-V the README cohort (`a7241b4fd`) measured a 48.3 s
+On SM90 water-96 Direct WB97M-V the README cohort (`a7241b4fd`) measured a 48.3 s
 cold endpoint against GPU4PySCF's 40.7 s, the only remaining WB97M-V loss (#3004).
-Three independent causes were found and measured in one H100 Job; evidence is in
-`benchmarks/results/h100-wb97mv-cold-20261117/`.
+Three independent causes were found and measured in one SM90 Job; evidence is in
+`benchmarks/results/SM90-wb97mv-cold-20261117/`.
 
 ## Decisions
 
 1. **Resident VV10 pair grids.** The bilateral pair kernels statically interleave
    a fixed tile-pair inventory over a hard-coded 680-block grid, exactly one wave
-   of four 128-thread blocks on a 170-SM RTX 5090. On a 132-SM H100 the surplus
+   of four 128-thread blocks on a 170-SM RTX 5090. On a 132-SM SM90 the surplus
    blocks run as a partial second wave. The grid is now the executing device's
    multiprocessor count times the compiled kernel's occupancy
    (`cudaOccupancyMaxActiveBlocksPerMultiprocessor`); no device names.

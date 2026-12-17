@@ -37,7 +37,7 @@ allocation deltas are retained. Peak memory is explicitly unavailable, so these
 records cannot support performance promotion.
 
 The actual device was RTX 5090 on `node3`, UUID
-`GPU-8e9c9e1a-e183-258c-0b3a-03a5ddebb2f8`, NVIDIA driver string `580.95.05`,
+`GPU-00000000-0000-0000-0000-000000000012`, NVIDIA driver string `580.95.05`,
 runtime integer `12090`, driver integer `13000`, NVCC/PTXAS CUDA 12.9.86.
 This native runtime creates no cuBLAS handle or workspace; provider retained
 allocation is zero. Every real GPU test, sanitizer and timing run used Slurm's

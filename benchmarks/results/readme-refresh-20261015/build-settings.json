@@ -6,7 +6,7 @@
     "2532": "27d3b8558b7db2ae4b7d4051ae9122522379a809"
   },
   "native_build": {
-    "library_path": "/data/jzzeng/gqc-readme-2531-2532-20261015-1593d3b2f/runtime/libgenerativeqc.so",
+    "library_path": "<worktree>/gqc-readme-2531-2532-20261015-1593d3b2f/runtime/libgenerativeqc.so",
     "library_sha256": "be4adb3a296d072a9f18be227336439660166681afef99188b220e7b2d739d17",
     "probe": {
       "source_identity": "176e6b9c1b3a8757880e0c7b07739979b69ddf9a0745eee98abb4127fab603ca",
@@ -58,10 +58,10 @@
   "cmake_cache": {
     "CMAKE_BUILD_TYPE": "Release",
     "CMAKE_CUDA_COMPILER": "/group/software/cuda-12.9.1/bin/nvcc",
-    "CMAKE_CUDA_COMPILER_LAUNCHER": "/home/jzzeng/.local/bin/ccache",
+    "CMAKE_CUDA_COMPILER_LAUNCHER": "<workspace>/.local/bin/ccache",
     "CMAKE_CXX_COMPILER": "/usr/bin/c++",
     "CMAKE_CXX_COMPILER_AR": "/usr/bin/gcc-ar-11",
-    "CMAKE_CXX_COMPILER_LAUNCHER": "/home/jzzeng/.local/bin/ccache",
+    "CMAKE_CXX_COMPILER_LAUNCHER": "<workspace>/.local/bin/ccache",
     "CMAKE_CXX_COMPILER_RANLIB": "/usr/bin/gcc-ranlib-11",
     "CMAKE_CXX_FLAGS": "",
     "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
@@ -69,7 +69,7 @@
     "GENERATIVEQC_AOT_PROFILE": "sm_120",
     "GENERATIVEQC_AOT_PROFILES": "",
     "GENERATIVEQC_AOT_SHARDS": "8",
-    "GENERATIVEQC_AOT_SHELL_MANIFEST": "/home/jzzeng/.codex/worktrees/27de/qc-external-basis/python/generativeqc_compiler/integral/production_shell_classes.json",
+    "GENERATIVEQC_AOT_SHELL_MANIFEST": "<workspace>/.codex/worktrees/27de/qc-external-basis/python/generativeqc_compiler/integral/production_shell_classes.json",
     "GENERATIVEQC_AOT_SPLIT_COMPILE_THREADS": "1",
     "GENERATIVEQC_AOT_UNIT_MODE": "stable-shards",
     "GENERATIVEQC_AUTOMATIC_XC_CUDA_FUNCTIONALS": "",
@@ -91,7 +91,7 @@
     "GENERATIVEQC_CUDA_XC_MATRIX_TILE": "16",
     "GENERATIVEQC_CUTENSOR_ROOT": "",
     "GENERATIVEQC_CUTLASS_ROOT": "",
-    "GENERATIVEQC_EFFECTIVE_CUDA_COMPILER_LAUNCHER": "/home/jzzeng/.local/bin/ccache",
+    "GENERATIVEQC_EFFECTIVE_CUDA_COMPILER_LAUNCHER": "<workspace>/.local/bin/ccache",
     "GENERATIVEQC_ENABLE_AOT_SHELLS": "ON",
     "GENERATIVEQC_ENABLE_AUTOMATIC_XC_CUDA_AOT": "OFF",
     "GENERATIVEQC_ENABLE_CUBLASLT": "OFF",
@@ -106,7 +106,7 @@
     "GENERATIVEQC_MONOLITHIC_CLI": "OFF",
     "GENERATIVEQC_NATIVE_CROSS_SIZE_ARENA": "ON",
     "GENERATIVEQC_PYTHON_WHEEL": "OFF",
-    "GENERATIVEQC_RESOLVED_COMPILER_CACHE": "/home/jzzeng/.local/bin/ccache",
+    "GENERATIVEQC_RESOLVED_COMPILER_CACHE": "<workspace>/.local/bin/ccache",
     "GENERATIVEQC_RESOLVED_CUDA_HOST_COMPILER": "",
     "GENERATIVEQC_STATIONARY_AOT_PROFILES": "auto",
     "CMAKE_CUDA_COMPILER-ADVANCED": "1",

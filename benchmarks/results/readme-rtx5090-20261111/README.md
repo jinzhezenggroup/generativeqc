@@ -44,6 +44,6 @@ PYTHONPATH=python:. python -m benchmarks.readme_defaults_summary \
 This is not fresh full-vector subtraction. Full vectors, build logs, the
 independent audit, failures and corrected absolute-path identity check remain
 in `.artifacts/readme-rtx5090-default-20261110/` and
-`n1:/data/jzzeng/readme-rtx5090-default-20261110-d35ca77a4`.
+`n1:<worktree>/readme-rtx5090-default-20261110-d35ca77a4`.
 See the [decision note](../../../.agents/notes/implemented/numerics/2026-11-10-default-hf-orbital-gradient.md)
 for guards, fallback boundaries and the historical launcher-check correction.

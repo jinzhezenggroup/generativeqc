@@ -11,7 +11,7 @@ beyond compact gradient DF-RKS (`!requires_tau`, `spin_channels == 1`) across:
 - kinetic-energy-density functionals (`requires_tau == true`, e.g. `r2SCAN`);
 - unrestricted Kohn-Sham (`spin_channels == 2`, `UKS`);
 - larger AO/grid domains (`nao > 256` up to `648` AOs); and
-- devices beyond H100 (`NVIDIA GeForce RTX 5090`, `sm_120`, `fp32_fp64_ratio == 64`),
+- devices beyond SM90 (`NVIDIA GeForce RTX 5090`, `sm_120`, `fp32_fp64_ratio == 64`),
   with matching stationary E-only and E+F profiles (holding force tiles fixed),
   at least three alternating cold-process repetitions, headroom-boundary and
   allocation-retry checks, and preserved explicit resource promises.
@@ -37,8 +37,8 @@ beyond compact gradient DF-RKS (`!requires_tau`, `spin_channels == 1`) across:
    meta-GGA**, and apply existing low-FP64 RKS GGA force-tile matching only
    after `prepare_cuda()` confirms the surviving SCF tile (preventing a
    `std::bad_alloc` SCF retreat from leaving a wider force tile behind).
-4. **Leave full-rate FP64 devices (H100, `fp32_fp64_ratio <= 2`) unchanged**,
-   since this campaign measured RTX 5090 (`sm_120`) and did not re-qualify H100.
+4. **Leave full-rate FP64 devices (SM90, `fp32_fp64_ratio <= 2`) unchanged**,
+   since this campaign measured RTX 5090 (`sm_120`) and did not re-qualify SM90.
 
 ## Rejected alternatives
 
@@ -54,7 +54,7 @@ beyond compact gradient DF-RKS (`!requires_tau`, `spin_channels == 1`) across:
    At `16384` (`100.6 MiB/tile` for 96-AO RKS, `151 MiB/tile` for UKS), two tiles
    exceed 128 MiB so `plan.tiles` drops to `1` and executes the fast unbatched
    wide-tile kernel directly.
-3. **Extending H100 (`fp32_fp64_ratio <= 2`) without H100 measurements:**
+3. **Extending SM90 (`fp32_fp64_ratio <= 2`) without SM90 measurements:**
    Rejected to maintain strict hardware-qualified default promotion.
 
 ## Invariants
@@ -114,15 +114,15 @@ JSON records are archived alongside the Slurm jobs (`tile_curves_rtx5090.json` a
 
 - Compact `nao <= 128` UKS and meta-GGA workloads on low-FP64 high-SM CUDA
   devices gain 4.4%–14.9% complete cold-process E+F/E throughput without
-  affecting larger systems, H100 schedules, force-tile independence, or resource
+  affecting larger systems, SM90 schedules, force-tile independence, or resource
   promises.
 
 ## Revisit when
 
 - `CudaXcPlan::prepare_point_batches` is revised to eliminate the small
   `plan.tiles = 2..4` overhead valley on meta-GGA workloads, or
-- Paired cold-process tile curves are measured on full-rate FP64 devices (H100 /
-  B200) for UKS or meta-GGA workloads.
+- Paired cold-process tile curves are measured on full-rate FP64 devices (SM90 /
+  SM100) for UKS or meta-GGA workloads.
 
 ## References
 

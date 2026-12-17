@@ -29,7 +29,7 @@ readback. The force tile uses live headroom after both owners prepare.
 The [mapped density study](2026-10-05-mapped-xc-density-crossover.md)
 measured density contraction at 128–512 points per tile. The present
 change concerns the symmetric potential assembly at 8,192 points.
-H100 cold energy-and-force pairs on fitted off-block controls showed
+SM90 cold energy-and-force pairs on fitted off-block controls showed
 mean potential-enabled endpoint savings of 100.823 ms and 270.725 ms
 at the two grid levels. Seven and eight of eight controls,
 respectively, exceeded repeat spread. The provider engaged on all

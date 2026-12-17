@@ -86,7 +86,7 @@ plans sequentially, without a fused batch-launch claim.
 ## Resources and capacity scope
 
 Hardware: NVIDIA GeForce RTX 5090, UUID
-`GPU-8e9c9e1a-e183-258c-0b3a-03a5ddebb2f8`. NVCC/PTXAS are **12.9.86**, CUDA
+`GPU-00000000-0000-0000-0000-000000000012`. NVCC/PTXAS are **12.9.86**, CUDA
 runtime **12090**, CUDA driver API **13000** (NVIDIA driver **580.95.05**).
 The actually loaded **cuBLAS version is 120402**, recorded independently of the
 compiler toolkit. The native runtime enforces the compiled `sm_120` target;
@@ -121,7 +121,7 @@ for host setup and transactional replacement details.
 ## Reproduction
 
 The recorded Python is 3.11.14 at
-`/home/jzzeng/codes/qc/build/gpu4pyscf-venv/bin/python`. Build the native CPU
+`<workspace>/codes/qc/build/gpu4pyscf-venv/bin/python`. Build the native CPU
 library in `build/cpu`; it supplies basis normalization for both backends.
 The shared finite compiler adapter builds the separate CUDA artifact.
 

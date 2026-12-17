@@ -67,7 +67,7 @@ source/build identities; do not divide timings from different GPU allocations.
 ### Repeated complete-endpoint qualification
 
 Finite Slurm job 8513 alternates six independent processes on one RTX 5090
-(`GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d`), three per mode. Every FP64
+(`GPU-REDACTED`), three per mode. Every FP64
 resident source and both Fast phase sources are accepted; no comparator
 optimization is disabled. All six endpoints pass independent energy/force
 gates. Construction, SCF, complete moving-grid forces, export and teardown are

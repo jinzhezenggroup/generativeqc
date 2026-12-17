@@ -112,9 +112,9 @@ the existing bounded provider fallback rather than requiring an optional lease.
   #2019; the full-candidate endpoint evidence appears below.
 
 Ignored local evidence is under `.artifacts/force2019/`. The n2 roots are
-`/data/jzzeng/force2019-20261007/` (frozen observer baseline),
-`/data/jzzeng/force2019-compensated-20261008/` (causal intervention with observer),
-and `/data/jzzeng/force2019-clean-20261008/` (unobserved response-only candidate). They retain
+`<local-worktree>` (frozen observer baseline),
+`<local-worktree>` (causal intervention with observer),
+and `<local-worktree>` (unobserved response-only candidate). They retain
 source patches/manifests, input/binary hashes, launcher versions/cache stats,
 Slurm/device visibility, all-pair reports, complete wall times and work counts.
 Every real-GPU command uses finite `srun` on node2 with `gpu:pro6000:1`.
@@ -141,7 +141,7 @@ in this intervention.
 ## Full-candidate native endpoint qualification
 
 The unobserved full candidate is retained at
-`n2:/data/jzzeng/force2019-reference-20261008/`. Job 2656 completes one shared
+`n2:<local-worktree>`. Job 2656 completes one shared
 primal and four response modes; cold jobs 2658/2659/2660/2661 independently
 complete parallel/omitted/serial/serial-repeat endpoints. All six comparisons
 in each group pass the unchanged `atol=5e-10, rtol=0` force gate:

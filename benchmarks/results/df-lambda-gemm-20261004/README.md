@@ -5,7 +5,7 @@ DF-CCSD(T), aug-cc-pVTZ / aug-cc-pVTZ-RI, o=9, v=221, q=488, and a 64 GiB
 complete numeric budget. Neither native endpoint imports oracle orbitals,
 factors, amplitudes or response. The matrix and scalar endpoints use one frozen
 library, input, Slurm allocation (n2 job 2198), and PRO 6000 GPU UUID
-`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`. CUDA is 12.9.1, driver 595.91.07.
+`GPU-00000000-0000-0000-0000-000000000007`. CUDA is 12.9.1, driver 595.91.07.
 There is one cold sample per configuration, ordered matrix, scalar, energy.
 
 ## Complete measured endpoints

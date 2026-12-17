@@ -69,7 +69,7 @@ finite Slurm with `GENERATIVEQC_RHF_FRAME_CUDA_TEST=1` and
 allowance, and 512-byte host tiles on the two water independent-direction cases.
 Full raw logs, compiler-cache receipts and binary artifacts remain under ignored
 `.artifacts/rhf-host/` and the isolated node2/node4
-`/data/jzzeng/rhf-host-response-20261025/` bundles.
+`<worktree>/rhf-host-response-20261025/` bundles.
 
 The JSON receipt is stored as deterministic gzip without changing its expanded
 bytes. Expanded SHA-256: `f2cf55787de2985126b53a1ded41f6b66b874d1c225a2ada88ec266712a2ef7a`.

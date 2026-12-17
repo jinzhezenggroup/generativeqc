@@ -107,7 +107,7 @@ Both retain manifests covering all 5,852 source/asset inputs, patches, compiler
 commands/cache statistics, launchers, complete receipts and failed attempts.
 
 Ignored local `.artifacts/provider-allowance-v{1,2}/` and remote
-`n1:/data/jzzeng/scf-performance-20261021/provider-allowance-v{1,2}/` retain these
+`n1:<local-worktree>` retain these
 artifacts. The separate baseline comparison is retained under
 `qc-scf-performance-20261021/.artifacts/direct-regression-v1/`. Production README
 measurements in #2662 remain bound to their original binary; diagnostics do not

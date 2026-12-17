@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=/data/jzzeng/qc-ccsdt-profile-master-20261010-37227b53
-deps=/data/jzzeng/issue1972-20261005/deps
-export PATH="$deps/bin:/group/software/cuda-12.9.1/bin:/usr/bin:/home/jzzeng/miniconda3/bin:$PATH"
+root=<worktree>/qc-ccsdt-profile-master-20261010-37227b53
+deps=<worktree>/issue1972-20261005/deps
+export PATH="$deps/bin:/group/software/cuda-12.9.1/bin:/usr/bin:<workspace>/miniconda3/bin:$PATH"
 export LD_LIBRARY_PATH="$deps/lib:/group/software/cuda-12.9.1/lib64:${LD_LIBRARY_PATH:-}"
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 export PYTHONPATH="$root/source/python:$root/source:$deps"
@@ -17,7 +17,7 @@ cp "$root/build-auto/binaries.sha256" "$out/"
 nvidia-smi --id="$CUDA_VISIBLE_DEVICES" \
   --query-gpu=uuid,name,driver_version,memory.total,power.limit,clocks.max.sm,clocks.max.memory \
   --format=csv > "$out/gpu.csv"
-GENERATIVEQC_RCCSD_CUDA_TEST=1 /home/jzzeng/miniconda3/bin/python -m pytest \
+GENERATIVEQC_RCCSD_CUDA_TEST=1 <workspace>/miniconda3/bin/python -m pytest \
   tests/python/test_rhf_phase_resident_values_cuda.py \
   tests/python/test_rhf_reference_residency.py -q --tb=short \
   --basetemp="$out/pytest" > "$out/tests.log" 2>&1

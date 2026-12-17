@@ -7,7 +7,7 @@ Extends: [2026-11-06-vv10-scf-shared-reciprocal.md](2026-11-06-vv10-scf-shared-r
 
 ## Problem
 
-Under Issue #3177 (`perf(cuda-dft): qualify faster H100 energy and forces across geometry updates`),
+Under Issue #3177 (`perf(cuda-dft): qualify faster SM90 energy and forces across geometry updates`),
 profiling the real `PreparedBatch(..., warm_start=True)` production endpoint on `paper-water96`
 (`ωB97M-V/def2-SVP` Direct FP64, cold `step 7` followed by moved `step 8`, `max_disp = 0.038 bohr`)
 on an NVIDIA GeForce RTX 5090 (`sm_120`, `sccache 0.16.0`, CUDA 12.9) exposed two remaining exact
@@ -125,7 +125,7 @@ Qualification tests passed:
 - Revisit moving-geometry ERI reuse only if a future algorithm provides exact coordinate-localized
   partial-geometry updates (e.g., QM/MM or constrained-subsystem updates where a strict subset of
   atoms moves) with explicit shell-pair invalidation proofs.
-- Revisit on H100 SXM5 hardware if `#3181` resumes full H100 cold-3 benchmark publication.
+- Revisit on SM90 SXM5 hardware if `#3181` resumes full SM90 cold-3 benchmark publication.
 
 ## References
 

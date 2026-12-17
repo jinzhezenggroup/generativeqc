@@ -64,7 +64,7 @@ difference `8.143674081750873e-7` Eh/Bohr. SCF/grid settings are unchanged;
 analytic forces use the common full-grid-response contract. Two preceding
 environment-prerequisite failures are retained, not numerical observations.
 Receipts: ignored `.artifacts/ks-tail-20261111/stock-repeatability-*` and matching
-`n1:/data/jzzeng/ks-tail-20261111/stock-repeatability-run3`.
+`n1:<local-worktree>`.
 
 ## Invariants and validation
 

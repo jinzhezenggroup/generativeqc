@@ -84,7 +84,7 @@ identified separately in each endpoint report.
 
 `source-identity.json` contains the compact source/library receipt;
 `raw-evidence-manifest.json` identifies the original archive and 33 raw records.
-The raw archive is retained outside Git at the existing qb-ilm workspace's
+The raw archive is retained outside Git at the existing external workspace's
 `evidence-171/ISSUE-171-multicenter-results.tar.gz`; it is not a test dependency.
 The public base plus committed tests/reporter reproduce the qualification.
 

@@ -207,7 +207,7 @@ SCF and analytic forces. Native MolecularV1 (policy
 `vv10-molecular-rho-ge-1e-10-absw-gt-1e-14-v3`) and GPU4PySCF 1.8.1 both use
 `rho >= 1e-10` and screen `|weight| <= 1e-14` in SCF and forces; PySCF CPU uses
 `rho >= 1e-8`. Screened points drop out of both pair legs, the beta term and the
-weight derivative. On H100 water-96 they are about 9% of the points with
+weight derivative. On `sm_90` water-96 they are about 9% of the points with
 `rho >= 1e-10` and contribute below FP64 resolution of the total energy. The live OMol25 runner binds the
 native density policy in its protocol and records the comparator's separate
 weight screening. Historical receipts retain their original density policy;

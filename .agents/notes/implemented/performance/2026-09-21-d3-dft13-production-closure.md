@@ -56,7 +56,7 @@ resource-bound rejection, unknown damping rejection, and zero+ATM rejection.
 
 ## CUDA correctness evidence
 
-Real-device qualification used an NVIDIA H100 80GB HBM3 with driver 595.58.03 and
+Real-device qualification used an SM90 GPU with CUDA driver and
 CUDA toolkit 12.9.86 (sm90).
 
 The promoted CUDA owner is the deterministic per-system cooperative ragged kernel.
@@ -66,7 +66,7 @@ one-thread reference path; systems with 8 or more atoms execute one 128-thread
 cooperative block per ragged system. ATM remains a separately qualified additive stage
 after the two-body contribution.
 
-On the H100, CPU/CUDA parity passed for ragged 64- and 96-atom systems across BJ,
+On the SM90, CPU/CUDA parity passed for ragged 64- and 96-atom systems across BJ,
 zero damping and BJ+ATM, including changed geometry and energy-only execution. The
 public variant/exactly-once suite and the 4100-system ragged/masked replay gate also
 passed on the same device.
@@ -80,7 +80,7 @@ removed from the production scheduler.
 
 ## Matched endpoint promotion
 
-The admitted promotion compares the same H100, prepared public
+The admitted promotion compares the same SM90, prepared public
 `vibeqc_d3_batch_execute` endpoint, geometry generator, FP64 model, 8 warmups and
 30 measured iterations. The baseline changes only the cooperative threshold so the
 same production code executes the original one-thread per-system CUDA evaluator.

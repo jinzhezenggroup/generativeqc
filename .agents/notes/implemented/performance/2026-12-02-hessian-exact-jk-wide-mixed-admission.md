@@ -66,7 +66,7 @@ The host census gives 176 mixed windows and zero directional windows for
 largest incremental tail rises from 198,911,488 to 207,640,576 bytes, about
 8.3 MiB. Sample 24151 stays at 207 mixed windows and 138,732,315 visits.
 
-H100 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
+SM90 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
 wide lease (64/16/32 GiB device/integral/grid), warm SCF + Hessian. Paired
 fresh processes on master `9d0b83c23` with #3445, without and with this change:
 

@@ -85,7 +85,7 @@ Do not replace failed common-grid acceptance by a more permissive gate.
 
 Ignored `.artifacts/df-reference-work-v1/` and `df-reference-work-v2/` in
 `qc-df-raw-shell-20261022`, and corresponding directories under
-`n1:/data/jzzeng/scf-performance-20261021/`, retain the observing scripts,
+`n1:<local-worktree>`, retain the observing scripts,
 full receipts, inventory and independent qualification. The first PBE0
 observer assumed `_cderi` was a dict; the actual list caused a diagnostic
 exception. Its failed receipt remains in v1; the corrected v2 handles both
@@ -141,7 +141,7 @@ policy or force implementation**. The standalone probe's RAII owner is only a
 qualification adapter; it is not evidence of production resource lifetime.
 
 Evidence in ignored `.artifacts/df-md-j-device-v3/` and the matching directory
-under `n1:/data/jzzeng/scf-performance-20261021/`:
+under `n1:<local-worktree>`:
 
 - 178 independent libcint populations, 534 device replays, passed: all 80
   orbital s/p/d/f by s/p/d/f by auxiliary s/p/d/f/g classes in Cartesian and

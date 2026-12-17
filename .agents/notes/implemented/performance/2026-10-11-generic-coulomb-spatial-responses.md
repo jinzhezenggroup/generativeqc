@@ -91,7 +91,7 @@ retained as diagnostics, not repeated endpoint benchmarks or speedup evidence.
 Raw source-matched baseline/candidate trees, compiler-cache statistics, commands,
 generated headers, executables, requests, all jets, validation receipts,
 `linked-probe-resources.txt`, `memcheck.log` and the failed NCU receipt are under
-`/data/jzzeng/qc-direct-response-20261011-f80f732e/` on n1. The final-source
+`<local-worktree>` on n1. The final-source
 production-only reconstruction patch is retained there as `production.patch`,
 SHA256 `b60f9325c92475dd27dcf67dfd0977874406791b031cc6024171be018a923e24`.
 Final-source production inputs and the CUDA probe match the local checkout by

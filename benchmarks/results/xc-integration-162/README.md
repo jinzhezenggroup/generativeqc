@@ -48,19 +48,14 @@ Restoration proves storage integrity, not a fresh scientific acceptance run.
   matched exactly. This was an uncommitted candidate during validation/review;
   `numerical.json`'s revision is the baseline, with candidate source hashes
   recorded separately. Evidence files and this summary are added afterward.
-- Local worktree: `D:/Users/Lenovo/Desktop/My_ViveQC/wt-issue-162`.
-- Remote worktree:
-  `/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-issue-162`.
 - Branch: `codex/issue-162-xc-integration`. The original local and remote
   integration checkouts' uncommitted environment files were preserved.
-- qz account alias `qz`, Project `原子级化学反应基座模型2.0`, Workspace
-  `CPU资源空间`, existing `general` Notebook: 4 CPU, 16 GiB, HIGH priority 9.
-  No new Notebook/GPU was allocated, restarted or stopped. The existing CPU
-  instance remains available; no new retention window or shutdown was scheduled.
+- Remote Linux CPU container: 4 CPU, 16 GiB.
+  No GPU was allocated, restarted or stopped.
 - Independent `.venv` and `build/cpu` were restored using the saved
   `env-assets/vibeqc-cpu-py311-v1/recipe/setup_cpu.sh`, its offline wheelhouse,
   `UV_OFFLINE=true`, `UV_LINK_MODE=copy`, and the saved Python 3.11.16 runtime.
-  Full paths follow the supplied qz environment guide. No `.env` was read.
+  No `.env` was read.
 
 Exact compiler/dependency/library/source versions and SHA-256 values are in
 `versions.log`. They include PySCF 2.14.0, Libxc 7.0.0,
@@ -72,11 +67,8 @@ Ruff 0.16.2. BLAS/OpenMP environment thread limits were one.
 `verification.sh` in the archive is the exact historical Bash command sequence,
 including machine-specific paths. Do not execute it as a reproduction entry point.
 It uses an explicit worktree and interpreter, `set -euo pipefail`, a final exit
-sentinel, full logs and unchanged tolerances. It was uploaded and invoked via:
-
-```powershell
-inspire --no-env-file --account qz notebook exec general --workspace CPU资源空间 --cwd /inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-issue-162 'bash ../vibeqc-issue-162-verify.sh # end'
-```
+sentinel, full logs and unchanged tolerances. It was executed inside an isolated
+Linux CPU container.
 
 | Check | Measured result | Evidence |
 | --- | --- | --- |

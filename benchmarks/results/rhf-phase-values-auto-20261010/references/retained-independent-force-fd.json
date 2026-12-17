@@ -1,6 +1,6 @@
 {
   "slurm_job": 2288,
-  "gpu": "GPU-cacd0aaf-c80f-41eb-d7a2-4c3a5970f282, NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 595.91.07",
+  "gpu": "GPU-00000000-0000-0000-0000-000000000016, NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 595.91.07",
   "scope": "two nonzero nuclear components, two steps; not an all-component audit",
   "observations": [
     {

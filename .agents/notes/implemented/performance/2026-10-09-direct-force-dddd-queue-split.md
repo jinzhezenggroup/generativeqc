@@ -222,7 +222,7 @@ explains why the split-only v3 did not clear the small-domain endpoint gate.
 Frozen source/binary hashes, patches, ccache receipts, complete histories,
 reference provenance, worker logs and admission/resource TSVs remain under
 `.artifacts/angular-precheck/` in the author's checkout and
-`/data/jzzeng/qc-angular-screen-20261009-d5a3173cc/evidence` on n1. Earlier failed
+`<local-worktree>` on n1. Earlier failed
 build/fixture/harness attempts retain their original names. All real-device
 work uses finite Slurm allocations on RTX 5090/sm_120 and preserves visibility.
 

@@ -38,7 +38,7 @@ The retained local qualification had96 matrix predicates,56 exact guard controls
 zero sanitizer errors/spills, <=2KiB static shared and unchanged occupancy/local
 limits. Complete saved-queue replay had24 full800² numerical gates and all20
 paired ratios above1 (DPPP median1.14172, PPPP1.07523). These describe one sealed
-queue per class on one H100, not removable endpoint time.
+queue per class on one SM90, not removable endpoint time.
 
 Only integration-specific parser, capability, ABI, resource identity and real
 linked-dispatch checks are new here. The old54 reference arrays and scientific
@@ -59,8 +59,8 @@ The complete HF96 energy and analytic-force pilot used measured source
 `8f39e85758f256dd01ed55d385a3df1d4723e1669305c6471fcb740a5244de7c`,
 and core SHA256
 `fc0884adfe00f99046f62a4c458e76cd73999ce051ab88d704d9e8d41244113c`.
-On one H100 80GB HBM3 (UUID `GPU-a49af119-a4a1-3dfe-c3d9-452325e94752`,
-driver 595.58.03), XY=1 in both arms and weighted=0 then 1 gave cold times
+On one SM90 80GB HBM3 (UUID `GPU-REDACTED`,
+CUDA driver), XY=1 in both arms and weighted=0 then 1 gave cold times
 10.772476s and 10.488067s, a 2.640147% reduction (0.284409244s). The matched warm times
 were 1.482430/1.480657/1.480891s off and 1.467260/1.469270/1.467176s on.
 All 8 original independent E/F gates, 4 strict native comparisons, matched

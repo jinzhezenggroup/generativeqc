@@ -75,7 +75,7 @@ Qualification patch SHA256:
 Native library SHA256:
 `61bf64c4d8483c51fa4cdafdbd2925ec5a5936e5a2441ad78e555005846c8c20`.
 Frozen remote source: `candidate-pbe0-spd-spatial-v1` under
-`/data/jzzeng/qc-next-hotspot-20261009-125a4e33f` on n1.
+`<local-worktree>` on n1.
 
 The cached CPU build 7312 succeeds. GPU job 7314 passes all 64 independent
 arbitrary-density derivative calls and five independent FCI complete-force

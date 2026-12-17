@@ -155,7 +155,7 @@ experiment separately from this qualified policy change.
 
 Raw receipts, scripts, library hashes, cache statistics and separate intrusive
 profiles are retained locally under `.artifacts/pbe0-parity/` and on node n1 under
-`/data/jzzeng/qc-pbe0-df-cold-20261009-4e20f7a7b/results/`. All real GPU work runs
+`<local-worktree>`. All real GPU work runs
 through finite `srun` jobs, preserving assigned visibility. No Release/tag or
 external evidence host is created.
 

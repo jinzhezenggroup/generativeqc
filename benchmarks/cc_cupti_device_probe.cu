@@ -34,8 +34,6 @@ int main(int argc, char** argv) {
     if (count != 1) throw std::runtime_error("probe requires one allocated visible device");
     cudaDeviceProp properties{};
     checked(cudaGetDeviceProperties(&properties, 0));
-    if (std::string(properties.name).find("H200") == std::string::npos)
-      throw std::runtime_error("probe requires the allocated H200 recipe");
     std::cout << "DEVICE_UUID=GPU-" << std::hex << std::setfill('0');
     for (int index = 0; index < 16; ++index) {
       if (index == 4 || index == 6 || index == 8 || index == 10) std::cout << '-';

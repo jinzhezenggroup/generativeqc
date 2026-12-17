@@ -7,7 +7,7 @@ Date: 2026-12-03
 
 In [#3503](https://github.com/jinzhezenggroup/generativeqc/issues/3503),
 one Transition1x geometry refuses the automatic long-range fit under CUDA
-ωB97M-V DF. Its exact long-range force grows the H100 driver stack limit to
+ωB97M-V DF. Its exact long-range force grows the SM90 driver stack limit to
 43,936 B per thread. After the geometry, the process still holds 11,646 MiB
 versus 668 MiB before the fallback. The energy-only fallback also retains its
 explicit request, leaving a 16,896 B reported limit and 4,636 MiB in use.
@@ -50,7 +50,7 @@ next exact fallback regrew the limit and reproduced the original energy to
 requests. Direct streams can pay for repeated growth and release as geometry
 owners retire. [#3503 diagnostic](https://github.com/jinzhezenggroup/generativeqc/issues/3503)
 
-A source-matched H100 diagnostic at sm90 with CUDA 12.9 compared base
+A source-matched SM90 diagnostic at sm90 with CUDA 12.9 compared base
 `2a72c310e` with the implementation at `373058464`. For spherical ωB97M-V
 DF at Treutler L3, frame 1941 ended at 1,664 B and 738 MiB with the fix.
 The base retained 43,936 B and 11,636 MiB. The energy-only comparison ended

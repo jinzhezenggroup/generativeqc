@@ -11,7 +11,7 @@ recorded where they constrain a safe repair, not misrepresented as timed work.
 The main inventory below is the preserved pre-repair checkpoint. Later repair
 and ablation results are appended; it must not be read as the final code state.
 
-Native root: `/data/jzzeng/qc-pr2609-accept-20261019`, source identity
+Native root: `<local-worktree>`, source identity
 `a103ed8b191611276d366d3a676c9f232780629435b5f31f95e96ceb2b38b34d`.
 Upstream MD pin: `9af748a71ca8f4881c604332c2f0cc1632e033ac`;
 complete upstream endpoints use the released 1.8.1 wheel, not a fully pinned

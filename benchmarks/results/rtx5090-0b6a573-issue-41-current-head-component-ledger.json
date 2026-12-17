@@ -63,7 +63,7 @@
       "pyscf": "2.14.0"
     },
     "python": {
-      "executable": "/home/jzzeng/codes/qc/build/gpu4pyscf-venv/bin/python",
+      "executable": "<workspace>/codes/qc/build/gpu4pyscf-venv/bin/python",
       "version": "3.11.14"
     },
     "runtime": {

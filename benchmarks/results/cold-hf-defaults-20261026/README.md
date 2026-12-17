@@ -79,7 +79,7 @@ supporting evidence, with its explicit controls and original work receipts;
 the production image fixes the preliminary-work accounting.
 
 Full archives, patches, logs and build outputs remain at
-`n1:/data/jzzeng/cold-opt-20261025/`. Reproduce with `hf-default-paired-v2.py`
+`n1:<worktree>/cold-opt-20261025/`. Reproduce with `hf-default-paired-v2.py`
 and a new output directory under a finite Slurm allocation; do not overwrite
 historical receipts. No GPU is needed to audit the tracked original bytes and
 rerun their independent qualification:

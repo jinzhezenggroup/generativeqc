@@ -193,7 +193,7 @@ Historical Nsight warnings and scientific sample identities remain unchanged.
 
 The source7045237 installed native (SHA256
 `b1ee3eacf7bd21bb8a55bfd1f29a2704f0549ccf8775207fc54124d94fc07f97`)
-was exercised on H200/driver595.58.03 using two fresh clean processes and one
+was exercised on SM90/CUDA driver using two fresh clean processes and one
 fresh CUPTI diagnostic process. The original230-AO/o9/v221/Q488 input and
 independent committed PySCF oracle, strictFP64, Q8/DIIS8, numerical thresholds,
 provider allowance and scientific budgets were retained. All three native exits

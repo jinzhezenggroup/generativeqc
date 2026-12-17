@@ -28,4 +28,4 @@ direction, 13 response iterations, 3,294,730,728 exact primitive components and
 no numerical host fallback. The same quadrature's central difference of two
 complete force endpoints agreed to 1.14e-8 Eh/bohr² (absolute gate 3e-5).
 This is an admission/correctness result, not a speed claim or evidence for
-unbounded source work or the original H100 size matrix.
+unbounded source work or the original SM90 size matrix.

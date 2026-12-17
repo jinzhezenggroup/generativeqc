@@ -6,7 +6,7 @@ for eliminating history movement and redundant dots, including before packed
 state work, rather than as a remedy for the dominant CCSD/response cost.
 
 All observations below are measured on one n2 RTX PRO 6000 Blackwell, Slurm
-job2280, GPU UUID `GPU-4b4be14f-ec84-6736-a7d8-968d62900c72`. Baseline/candidate
+job2280, GPU UUID `GPU-00000000-0000-0000-0000-000000000004`. Baseline/candidate
 orders alternate; every sample is retained in [summary.json](summary.json).
 Both variants reconstruct native RHF, the physical DF source, CCSD and triples
 in a fresh process. Device/driver caches are not reset. There are two large and
@@ -62,7 +62,7 @@ reduction-tree preservation, chronological coefficient/combine behavior,
 wrap/retirement/zero/singular cases, and a sentinel in an old-old Gram entry.
 Resident-JIT H2/H2O, repeated solve and live-state compatibility checks pass.
 Full build/validation records remain at
-`n2:/data/jzzeng/cc-1900-20261005/`; raw endpoint records are in its
+`n2:<worktree>/cc-1900-20261005/`; raw endpoint records are in its
 `endpoint-2280/` directory. Local retained copies are under
 `.artifacts/1900/endpoint-2280/` in the qualification worktree. No external
 archive was published.

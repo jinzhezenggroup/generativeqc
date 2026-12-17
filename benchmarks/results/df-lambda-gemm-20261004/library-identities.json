@@ -14,6 +14,6 @@
     "formatted_source_rebuild": "byte-identical executable to measured diagnostic",
     "library": "frozen",
     "slurm_job": 2207,
-    "gpu_uuid": "GPU-54595246-dbdc-a633-dc38-7bd8eea3831a"
+    "gpu_uuid": "GPU-00000000-0000-0000-0000-000000000007"
   }
 }

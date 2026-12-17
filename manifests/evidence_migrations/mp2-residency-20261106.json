@@ -146,12 +146,12 @@
     "benchmarks/results/residency-qualified-n4-20261106/production-captures.tar.xz": {
       "sha256": "62a6d18c6a8161128ea634c3a341faa8a0efd8598ee93f5a671f85400ddc9c11",
       "bytes": 1111196,
-      "recovery": "/home/jzzeng/.codex/worktrees/b015/qc-df-jk/.artifacts/issue-1626-1629/evidence-before-compaction/residency-qualified-n4-20261106-production-captures.tar.xz"
+      "recovery": "<workspace>/.codex/worktrees/b015/qc-df-jk/.artifacts/issue-1626-1629/evidence-before-compaction/residency-qualified-n4-20261106-production-captures.tar.xz"
     },
     "benchmarks/results/residency-qualified-n4-20261106/build-evidence.tar.xz": {
       "sha256": "3279c3bfa18e95bc2a770f2f14f0c119dd59429420e47e8102fe2da7cf355489",
       "bytes": 1012400,
-      "recovery": "/home/jzzeng/.codex/worktrees/b015/qc-df-jk/.artifacts/issue-1626-1629/evidence-before-compaction/residency-qualified-n4-20261106-build-evidence.tar.xz"
+      "recovery": "<workspace>/.codex/worktrees/b015/qc-df-jk/.artifacts/issue-1626-1629/evidence-before-compaction/residency-qualified-n4-20261106-build-evidence.tar.xz"
     }
   }
 }

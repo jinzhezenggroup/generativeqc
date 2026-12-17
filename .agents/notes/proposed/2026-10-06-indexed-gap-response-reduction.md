@@ -193,7 +193,7 @@ endpoint           8cb26c36240ba00d07c1968f268b2394de2faf4da7b04a94d2623d3fa4cc4
 
 Raw paths: `build-current/`, `unit-2446/`, `qualification-2461/`,
 `endpoints-2448/`, `large-2451/`, `profile-2450/`, `endpoint-summary.json` and
-`endpoint-gate-failures.json` under `/data/jzzeng/gap1763-20261006/`.
+`endpoint-gate-failures.json` under `<local-worktree>`.
 
 After the header's default-retention documentation and final validation-fixture
 edits, the final library is rebuilt and requalified by job 2463: 45 native
@@ -739,7 +739,7 @@ or substitute diagonal sources for full-Fock response. A new output demand,
 precision, topology or device family needs its own qualification. Do not
 infer complete savings by subtracting a different allocation's profiled
 kernel sum. Raw receipts remain ignored under `.artifacts/issue1763-gap/`
-and on n2 under `/data/jzzeng/gap1763-20261006/`; no Release publication is
+and on n2 under `<local-worktree>`; no Release publication is
 authorized or used.
 
 

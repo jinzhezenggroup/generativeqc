@@ -28,7 +28,7 @@ uses one sample without an endpoint warmup; CUDA uses a warmup and three samples
 The raw ECP/reference setup precedes these calls, so the CPU number is not cold
 library/process startup. The slower spherical CUDA endpoints are retained.
 
-The 61-file diagnostic archive is retained under the original qb-ilm workspace's
+The 61-file diagnostic archive is retained under the original external workspace's
 `evidence-171/fprojector-results/raw-evidence.zip` and downloaded locally.
 `raw-evidence.manifest.json` verifies its bytes and every entry. Routine build
 logs, generated headers and failed runs stay outside Git. Reproduction does not

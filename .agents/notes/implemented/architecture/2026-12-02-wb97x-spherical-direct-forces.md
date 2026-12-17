@@ -17,7 +17,7 @@ oracles are the PySCF moving-grid gradient and a centered difference of
 independently reconverged energies. It also rejects Cartesian WB97X RKS and
 spherical WB97X UKS d-shell force requests.
 
-On one H100, five 4–23 atom structures at Treutler levels 3 and 5 agreed
+On one SM90, five 4–23 atom structures at Treutler levels 3 and 5 agreed
 with tight PySCF to `4.72e-12 Eh` and `1.62e-10 Eh/Bohr` across all force
 components. In formaldehyde, all Cartesian components agreed with fresh
 reconverged central differences to `8.38e-8 Eh/Bohr` at a `4e-4 Bohr` step

@@ -65,7 +65,7 @@ before the final scope-normalization/retargeting hardening; the final 192-test
 run includes that hardening. An earlier broader run failed its CMake dependency
 probe because this shell did not expose the installed OpenSSL/LibArchive
 development prefix. Setting `OPENSSL_ROOT_DIR` and `CMAKE_PREFIX_PATH` to the
-existing `/home/jzzeng/miniconda3` prefix fixes that environmental prerequisite;
+existing `<local-worktree>` prefix fixes that environmental prerequisite;
 no project dependency check is bypassed and no system package is modified.
 
 ## Current-manifest resource requalification
@@ -90,7 +90,7 @@ qualification, not fresh GPU numerical or complete-endpoint acceptance.
 Raw report SHA-256:
 `ccc262498c09f2918a23f66cc15b0c1376b5fda3722515d89db3a7769e5b11f9`.
 The original artifact is GitHub Actions artifact `14288506931`; a local copy
-is retained under `/data/jzzeng/pr3105-ready-20261117/ci-resource-artifact/`.
+is retained under `<local-worktree>`.
 
 ## Subsequent upstream integration
 

@@ -20,10 +20,10 @@ repos:
     hooks:
       - id: trailing-whitespace
         # Reconstruction patches and checksum-bound receipts retain exact bytes.
-        exclude: ^benchmarks/results/(?:.*\.patch|.*/receipts\.txt|array-api-rhf-slurm-20261011/.*\.log|h100-sm90-db36-profile-baseline-20261103/readers/replay-screening-integration-v4\.py)$
+        exclude: ^benchmarks/results/(?:.*\.patch|.*/receipts\.txt|array-api-rhf-slurm-20261011/.*\.log)$
       - id: end-of-file-fixer
         # Keep archived reference responses and checksum-bound GPU receipts unchanged.
-        exclude: ^benchmarks/results/(?:.*\.bse\.json|array-api-rhf-slurm-20261011/.*\.(?:log|xml)|h100-sm90-db36-profile-baseline-20261103/source-applicability-admission-v1\.json|shared-fp64-anchor-trial-20261105/def2-svp\.json)$
+        exclude: ^benchmarks/results/(?:.*\.bse\.json|array-api-rhf-slurm-20261011/.*\.(?:log|xml)|shared-fp64-anchor-trial-20261105/def2-svp\.json)$
       - id: check-yaml
       - id: check-json
       - id: check-added-large-files
@@ -146,6 +146,12 @@ repos:
       - id: provider-selection-boundaries
         name: Check provider-selection ownership
         entry: python3 tools/check_provider_selection_boundaries.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: repo-hygiene
+        name: Check tracked files for machine-local paths and raw GPU UUIDs
+        entry: python3 tools/check_repo_hygiene.py
         language: system
         pass_filenames: false
         always_run: true

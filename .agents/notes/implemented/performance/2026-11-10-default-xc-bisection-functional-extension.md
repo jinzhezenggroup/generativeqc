@@ -105,7 +105,7 @@ E/F exports, all repetitions and failures, recomputing summarizers, source patch
 allocation/build/cache/test receipts and diagnostic traces remain under
 `.artifacts/xc-spatial-functional-survey-20261110/`,
 `.artifacts/xc-spatial-gga-default-20261110/` and corresponding n4/n1 working
-directories under `/data/jzzeng/`. These local raw artifacts are not an externally
+directories under `<local-worktree>/`. These local raw artifacts are not an externally
 published archive. The compact summary does not replace raw arrays for a future
 independent re-audit. No storage cap is raised or unrelated evidence removed.
 

@@ -5,7 +5,7 @@ Date: 2026-12-02
 
 ## Problem
 
-On the combined H100 HORM 6482 profile (9d0b83c23 + #3450 + #3445 +
+On the combined SM90 HORM 6482 profile (9d0b83c23 + #3450 + #3445 +
 #3446), the CPKS and moving-grid interval takes 6.56 s. The eight varying
 AO-adjoint kernels account for about 3.3–3.4 s. Their 324 launches per
 family are consistent with nine four-column waves and 36 point tiles.
@@ -103,9 +103,9 @@ pytest run reported 171 passed and 159 skipped, with one Becke
 displaced-value oracle test deselected because it also fails there on
 the base revision. The device results are in the next section.
 
-## H100 evidence
+## SM90 evidence
 
-One H100 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
+One SM90 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
 wide lease, warm SCF + Hessian. Paired fresh processes on master `9d0b83c23` with
 the right-direction batches (#3446), without and with this change:
 

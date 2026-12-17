@@ -68,7 +68,7 @@ cold/warm/changed-geometry timing/peak-memory evidence are required.
 
 The final integrated tree was validated against a production CPU
 libvibeqc build on qz and the final maintained CUDA translation unit on a real
-NVIDIA H100 80GB HBM3 (driver 595.58.03, CUDA 12.9):
+SM90 GPU (CUDA driver, CUDA 12.9):
 
 - the CPU integration suite covering the nonlocal Python ABI, native runtime,
   MethodIR execution, independent reference, kernel replay, RKS/UKS, ragged
@@ -99,7 +99,7 @@ reaching the nonlocal source because the platform process environment lost its
 working directory while compiling unrelated GFN2/direct-JK CUDA translation
 units (getcwd/assembler output-path failures). The final nonlocal CPU source,
 C API and CUDA source were therefore also compiled directly as one isolated
-scientific slice on the same H100. Repository CI remains the full-library CUDA
+scientific slice on the same SM90. Repository CI remains the full-library CUDA
 build gate; this environment failure is not used as numerical evidence.
 
 ## References

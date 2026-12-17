@@ -61,5 +61,5 @@ PYTHONPATH=python:. python -m benchmarks.readme_defaults_summary \
 
 Full vectors, source-matched build/qualification receipts and acquisition scripts
 remain in `.artifacts/df-hf-overlap-20261111/` and the corresponding
-`n4:/data/jzzeng/df-hf-overlap-20261111/`. Prior publication is retained in Git
+`n4:<worktree>/df-hf-overlap-20261111/`. Prior publication is retained in Git
 history and ignored `previous-publication/`, not mixed into these measurements.

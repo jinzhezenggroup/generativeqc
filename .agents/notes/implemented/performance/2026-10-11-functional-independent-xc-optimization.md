@@ -311,7 +311,7 @@ gate: rerun source-bound checks only after compiler bytes are stable.
 
 Raw data is retained under
 `.artifacts/functional-independent-xc/bd6f-integration/`. The immutable remote
-snapshot is `n4:/data/jzzeng/gqc-functional-independent-20261011/bd6f-automatic/source`.
+snapshot is `n4:<local-worktree>`.
 Native/compiler inputs match the checkout; subsequent documentation edits are
 not retroactively part of that snapshot. Neither f80 library was reused.
 

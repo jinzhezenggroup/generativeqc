@@ -1971,7 +1971,7 @@
   "providers": {
     "scalar": {
       "source_revision": "7c07fa309cf7f9123cde697e460169e481bfca01",
-      "library": "/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-1791-e876-source/build/scalar/libgenerativeqc.so.0.1.0",
+      "library": "<workspace>/projects/vibeqc-1791-e876-source/build/scalar/libgenerativeqc.so.0.1.0",
       "library_sha256": "5cd4c6aa4bd0c941f8d6eeca808f7d03aec79f51905ef3ab5e7cdd7dead96bb4",
       "cmake_cache_sha256": "f9e761e5521a398a0e5dc336defbd1c0c06c5ef57a7ffd13f5652f5413649d0f",
       "build_header_sha256": "d44da459dd9989bce5e971b1d9c8b403b2775aea54574a95073de93bba673947",
@@ -2064,7 +2064,7 @@
     },
     "openblas": {
       "source_revision": "7c07fa309cf7f9123cde697e460169e481bfca01",
-      "library": "/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-1791-e876-source/build/openblas/libgenerativeqc.so.0.1.0",
+      "library": "<workspace>/projects/vibeqc-1791-e876-source/build/openblas/libgenerativeqc.so.0.1.0",
       "library_sha256": "95d9c3dd017cfc810ba662637cd1ad095ac2bdea9daa6680a81b1d963f6eab4f",
       "cmake_cache_sha256": "29efcc9b2bbcf9371d078763dcf18ac898a6130ae5f9ff332d344e1cb67f0c81",
       "build_header_sha256": "d44da459dd9989bce5e971b1d9c8b403b2775aea54574a95073de93bba673947",
@@ -2079,7 +2079,7 @@
       },
       "native_linked_dependencies": [
         {
-          "path": "/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-1791-e876-source/.venv/lib/python3.11/site-packages/scipy_openblas32/lib/libscipy_openblas.so",
+          "path": "<workspace>/projects/vibeqc-1791-e876-source/.venv/lib/python3.11/site-packages/scipy_openblas32/lib/libscipy_openblas.so",
           "sha256": "24ed761ab3c780663546706d6e38cb5147aeba55bfb65918f7f8a2b67b55126f"
         },
         {
@@ -2107,11 +2107,11 @@
           "sha256": "fbed9505adacada2abb37c6b43be2df6de81e742712c6025694ba48de62c7e78"
         },
         {
-          "path": "/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-1791-e876-source/.venv/lib/python3.11/site-packages/scipy_openblas32/lib/libgfortran-83c28eba.so.5.0.0",
+          "path": "<workspace>/projects/vibeqc-1791-e876-source/.venv/lib/python3.11/site-packages/scipy_openblas32/lib/libgfortran-83c28eba.so.5.0.0",
           "sha256": "468e71e59e1d784821a76702e5ecd1e0dbcfc024499f74a552d1bea4b26f27ad"
         },
         {
-          "path": "/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-1791-e876-source/.venv/lib/python3.11/site-packages/scipy_openblas32/lib/libquadmath-2284e583.so.0.0.0",
+          "path": "<workspace>/projects/vibeqc-1791-e876-source/.venv/lib/python3.11/site-packages/scipy_openblas32/lib/libquadmath-2284e583.so.0.0.0",
           "sha256": "a9307bbaa353623fa014e8b682d50c4629f5e5c7d61daa9a8652f7d165cd421a"
         },
         {

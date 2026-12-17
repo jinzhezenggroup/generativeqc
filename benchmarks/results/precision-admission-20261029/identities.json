@@ -23,16 +23,16 @@
     },
     "cuda": {
       "A": {
-        "source": "/home/jzzeng/codes/qc-2227-non-r3-20261028",
-        "library": "/home/jzzeng/codes/qc-2227-non-r3-20261028/artifacts/integrated/libgenerativeqc.so.0",
+        "source": "<workspace>/codes/qc-2227-non-r3-20261028",
+        "library": "<workspace>/codes/qc-2227-non-r3-20261028/artifacts/integrated/libgenerativeqc.so.0",
         "library_sha256": "6d899cebe4ca3a5cc799fe93961bd5ac2c82b5d3b9d4620d4f90c4cc9dd316b1",
         "backend": "cuda",
         "slurm_job_id": "14833",
         "cuda_visible_devices": "0"
       },
       "B": {
-        "source": "/home/jzzeng/codes/qc-2227-precision-policy-20261029",
-        "library": "/home/jzzeng/codes/qc-2227-precision-policy-20261029/artifacts/libgenerativeqc.so.0",
+        "source": "<workspace>/codes/qc-2227-precision-policy-20261029",
+        "library": "<workspace>/codes/qc-2227-precision-policy-20261029/artifacts/libgenerativeqc.so.0",
         "library_sha256": "85877880d969f2bdbf3b124347224fa540bef3bd9a2760e7f01f09b4d54c63aa",
         "backend": "cuda",
         "slurm_job_id": "14833",

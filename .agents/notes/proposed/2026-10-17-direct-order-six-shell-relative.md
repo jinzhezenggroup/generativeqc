@@ -75,4 +75,4 @@ based on the preliminary probes.
 
 Raw commands, source exports, cache statistics, failures, counters and receipts:
 `.artifacts/direct-parity-20261017/`; isolated source export:
-`/data/jzzeng/gqc-direct-parity-20261017/relative-six/source`.
+`<local-worktree>`.

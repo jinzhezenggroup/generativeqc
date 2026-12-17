@@ -57,7 +57,7 @@ overlap rejection and target shared-memory rejection. Static work estimates
 replace the selected groups' repeated scalar demand with cached demand; actual
 hardware instruction counts and dynamic allocator peaks remain separate facts.
 
-H200 / driver 570.124.06 / NVCC 12.9.86 retained two distinct source snapshots:
+SM90 / CUDA driver / NVCC 12.9.86 retained two distinct source snapshots:
 54 device/host tests for the bounded candidate and separate instrumented scalar
 counts, then 21 latest-source tests including mixed accumulation, CUB fallback,
 JVP/VJP, F-order intermediate storage, transpose aliases, CUDA graph replay and
@@ -102,7 +102,7 @@ and visits only reachable, previously unseen root-access nodes. Preserve this
 implementation contribution when selecting a genuinely independent reviewer.
 Host verification passed 252/20 skips; 15 before/after ordinary/resident
 fixture pairs retain source bytes, partitions and identities. A separate new
-H200 source-bound suite passed 23 tests and repeated representative (T) oracle,
+SM90 source-bound suite passed 23 tests and repeated representative (T) oracle,
 replay/recovery, PTXAS and lifecycle checks. These results belong to the repair
 snapshot in `reach-repair-records.json.gz`, not the earlier recorded source.
 

@@ -8,7 +8,7 @@ Date: 2026-11-18
 DF HF/hybrid forces contract `dM[P,Q]` with a full, nonsymmetric weight matrix.
 The complete-panel route (2026-10-25 pair reuse) still evaluated the generic
 primitive-product derivative once per unordered pair of auxiliary AOs. For the
-README auxiliary on water-96 that is 89 million AO pairs and 115 ms per H100
+README auxiliary on water-96 that is 89 million AO pairs and 115 ms per SM90
 warm call, against 7.7 ms for GPU4PySCF's `int2c2e_deriv`.
 
 ## Decision
@@ -40,7 +40,7 @@ warm call, against 7.7 ms for GPU4PySCF's `int2c2e_deriv`.
 
 ## Evidence
 
-`benchmarks/results/h100-df-metric-shells-20261118/`. The same binary was run
+`benchmarks/results/SM90-df-metric-shells-20261118/`. The same binary was run
 under both controls, in order legacy, shell, shell, legacy.
 - **Warm timings:** DF-HF96 0.85-0.86 → 0.73-0.75 s, B3LYP96 1.64 → 1.52-1.53 s
   and HF48 0.18 → 0.15 s.

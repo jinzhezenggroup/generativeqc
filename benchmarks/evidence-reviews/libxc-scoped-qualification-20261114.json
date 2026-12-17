@@ -2,12 +2,12 @@
   "family": "libxc-scoped-qualification-20261114",
   "files": [
     {
-      "bytes": 150036,
+      "bytes": 149980,
       "classification": "required-compact-accepted-evidence",
       "family": "libxc-scoped-qualification-20261114",
       "path": "benchmarks/results/libxc-scoped-qualification-20261114/completion-campaign.json.xz",
       "role": "incremental-independent-native-endpoint-acceptance-inputs",
-      "sha256": "176bf5bfbcec442b0454a2a059bee98bea253450aa26250ad51f323d4a85ca6f"
+      "sha256": "b2cc5b23d092188d751b5c32f23009376b1b5128aa2a58fd89c940d766a25d0b"
     }
   ],
   "owner": "Scoped Libxc evidence lifetime and representative endpoint acceptance (#1118)",

@@ -1,4 +1,4 @@
-"""H100 regression for the two real moved geometries from issue #3185."""
+"""SM90 regression for the two real moved geometries from issue #3185."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from benchmarks.readme_defaults_accuracy import errors
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_DFT_CUDA_TEST") != "1",
-    reason="requires an explicitly scheduled H100",
+    reason="requires an explicitly scheduled sm_90 GPU",
 )
 
 FIXTURES = Path(__file__).resolve().parents[1] / "reference_data/wb97mv-df-3185"
@@ -29,9 +29,9 @@ def test_wb97mv_df_warm_move_completes_across_lr_cutoff(
     """Seed from the previous geometry and compare analytic forces to Direct."""
     import cupy as cp
 
-    allocation_metadata(os.environ.get("GQC_QZ_JOB_NAME"))
-    if "H100" not in cp.cuda.runtime.getDeviceProperties(0)["name"].decode():
-        pytest.skip("these fixed-cutoff boundary cases are qualified on H100")
+    allocation_metadata(os.environ.get("GQC_BATCH_JOB_NAME"))
+    if cp.cuda.runtime.getDeviceProperties(0)["major"] != 9:
+        pytest.skip("these fixed-cutoff boundary cases are qualified on sm_90")
     monkeypatch.delenv("GENERATIVEQC_DF_RANGE_EXCHANGE", raising=False)
     root = FIXTURES / case
     previous, target = json.loads((root / "frames.json").read_text())["steps"]

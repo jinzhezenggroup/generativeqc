@@ -304,7 +304,7 @@ must not be presented as the endpoint total. No speedup is claimed.
 
 Run GPU commands through an explicit real-device allocation. Build with the full
 qualified CUDA toolkit and select the architecture reported by the allocated
-device; for example H100 uses `sm_90`, while RTX 4090 uses `sm_89`.
+device; for example Hopper uses `sm_90`, while RTX 4090 uses `sm_89`.
 
 ```python
 from pathlib import Path

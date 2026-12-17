@@ -1,7 +1,7 @@
 """GPU triples-tiles validation for #150 B.
-Run on qz (inspire) with access to NVCC and CUDA.
+Run on a CUDA host with access to NVCC and CUDA.
 
-Usage (on qz):
+Usage:
   export SCRATCH=/path/to/scratch/issue-150-b
   source $SCRATCH/venv/bin/activate
   export GENERATIVEQC_TENSOR_ARCH=sm_90

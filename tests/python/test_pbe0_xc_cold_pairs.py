@@ -147,7 +147,7 @@ def fixture_record() -> tuple[dict[str, Any], dict[str, Any]]:
                 warm_start_fallback=False,
                 allocation={
                     "slurm_job_id": "host-fixture",
-                    "inspire_job_name": None,
+                    "batch_job_name": None,
                     "cuda_visible_devices": "synthetic",
                     "nvidia_visible_devices": None,
                 },
@@ -538,7 +538,7 @@ def test_both_results_roots_are_rejected_before_allocation_or_imports(
     monkeypatch.setattr(sys, "argv", argv)
     for name in (
         "SLURM_JOB_ID",
-        "INSPIRE_JOB_NAME",
+        "BATCH_JOB_NAME",
         "CUDA_VISIBLE_DEVICES",
         "NVIDIA_VISIBLE_DEVICES",
     ):
@@ -586,7 +586,7 @@ def test_direct_script_rejects_results_without_scientific_packages(
         if k
         not in (
             "SLURM_JOB_ID",
-            "INSPIRE_JOB_NAME",
+            "BATCH_JOB_NAME",
             "CUDA_VISIBLE_DEVICES",
             "NVIDIA_VISIBLE_DEVICES",
             "PYTHONPATH",

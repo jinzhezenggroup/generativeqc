@@ -86,7 +86,7 @@ These are source-work evidence, not GPU or complete molecular endpoint timings.
 
 Local CPU receipts: `/tmp/qc2071-host-{miss,hit}.json` and
 `/tmp/qc2071-host-cache.py`. Durable validation evidence is retained locally under
-`/data/jzzeng/qc-issue2071-20261007/`; GPU population and revision receipts are
+`<local-worktree>`; GPU population and revision receipts are
 recorded there separately from this source-only census.
 
 ### Clean cold endpoint population
@@ -148,7 +148,7 @@ Toolchain/binary validation probes have not been eliminated.
 Maximum cold errors are `7.7307e-11 Eh` and `3.0037e-11 Eh/bohr`, within the
 independent `1e-8 Eh` and `1e-7 Eh/bohr` gates. Raw receipts, `cold.py`, `run.sh`,
 `summary.py`, source/native/overlay identities and `results/SUMMARY.json` are
-retained under `/data/jzzeng/qc-issue2071-20261007/`. The cold harness SHA256 is
+retained under `<local-worktree>`. The cold harness SHA256 is
 `4e3deb309ab38941a237a5124885d784072cfa9feae28395894914ebfe95dc1e`.
 The earlier interrupted population remains in
 `results/initial-source-a6fbdf001/` and is not pooled with these samples.

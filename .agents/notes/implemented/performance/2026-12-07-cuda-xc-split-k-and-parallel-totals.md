@@ -41,7 +41,7 @@ On high-SM, low-FP64-throughput CUDA GPUs (e.g., RTX 5090 `sm_120`, 170 SMs, `fp
 ## Consequences
 
 - `Vxc` accumulation order across point-axis splits uses FP64 `atomicAdd` when `split_k > 1`. On the qualified Transition1x workloads, measured deltas vs `split_k == 1` are `dE <= 2.84e-13 Eh` and `dF <= 5.93e-11 Eh/Bohr`, staying `>100x` inside strict SCF/force accuracy tolerances; point-axis reassociation can produce larger floating-point differences on synthetic inputs with strong cancellation.
-- Zero extra device memory, zero new runtime controls, and zero impact on large-AO or H100 `CudaSymmetricProduct` paths.
+- Zero extra device memory, zero new runtime controls, and zero impact on large-AO or SM90 `CudaSymmetricProduct` paths.
 
 ## Revisit when
 

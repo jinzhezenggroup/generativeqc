@@ -37,7 +37,7 @@
       "sm_clock_mhz": 2902.0,
       "memory_clock_mhz": 14001.0,
       "temperature_celsius": 54.0,
-      "uuid": "GPU-5430ba2e-194a-b6d1-f12c-6b99f6d34efd",
+      "uuid": "GPU-00000000-0000-0000-0000-000000000006",
       "sampling_point": "before benchmark measurements",
       "timestamp_utc": "2026-11-15T06:25:58.693844+00:00"
     }
@@ -111,7 +111,7 @@
   "attachments": [
     {
       "path": "samples.json.xz",
-      "sha256": "081ed34128c6822768e59cef278cc84736dd59507dba89983717608dab99e9f5"
+      "sha256": "65a087bde1bf3f21c9c5fd1a1026e4d3f1e83c75b5aa40a845e9fbe1c789063d"
     },
     {
       "path": "timings.csv",
@@ -127,11 +127,11 @@
     },
     {
       "path": "provenance.json.xz",
-      "sha256": "a38de5df668c82479a4ab1a73f2af784d5c8d1a89d065900675ecc04c34aeca1"
+      "sha256": "70afe661af19c6e202e2c34cddba76b01106e61120f1e0bb797f4c180454d503"
     },
     {
       "path": "measured-source.json.xz",
-      "sha256": "44936b8acdaa5680141136d15b594ab94acca747c95b09f50a419b36c407ae18"
+      "sha256": "d8426ad46d1d63130ca3df2971901eb6e4e37d8c0d9d464c35b8813adb8ecfbe"
     }
   ],
   "performance": {

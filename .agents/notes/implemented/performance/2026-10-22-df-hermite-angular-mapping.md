@@ -26,7 +26,7 @@ charge/force owner, default-grid Fast gradients and final-state-aware stopping
 at `91800c93d`. The angular candidate changes only this kernel mapping.
 Ignored `df-md-unified-v1` and `df-md-angular-v1` artifacts retain complete
 source manifests, core/AOT packages, scripts and endpoint receipts, locally
-and under `n1:/data/jzzeng/scf-performance-20261021/`.
+and under `n1:<local-worktree>`.
 
 All ten complete populations (cold plus three frozen warm calls each) pass
 the unchanged independent README gates, including separately traced runs.

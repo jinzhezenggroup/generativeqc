@@ -146,7 +146,7 @@ PYTHONPATH=python:. python benchmarks/results/r2scan3c-final-validation-20261015
 
 Raw directories and the frozen matching source/runtime remain locally under
 `.artifacts/r2scan3c-final-proof/` and remotely under
-`/data/jzzeng/gqc-r2scan3c-final-proof-20261015` on node1/node5. No binary,
+`<worktree>/gqc-r2scan3c-final-proof-20261015` on node1/node5. No binary,
 release asset or tag is published. See the
 [decision](../../../.agents/notes/implemented/performance/2026-10-15-pure-j-resident-final-validation.md)
 for fallback, lifetime and scope boundaries.

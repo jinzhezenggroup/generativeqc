@@ -213,7 +213,7 @@ runner copies, GPU UUID/visibility, native diagnostics, all records, JSONL work,
 exit codes and completed controller receipts. Raw artifacts, the strict
 `finalize.py` validator and all unsuccessful pilots remain under ignored
 `.artifacts/issue1855-acceptance-20261010/`, mirrored at
-`n1:/data/jzzeng/qc-issue-1856-acceptance-20261010/` with the same relative path.
+`n1:<worktree>/qc-issue-1856-acceptance-20261010/` with the same relative path.
 
 The pre-fix runner populations are **not qualified**, even where their original
 runner serialized `PASS`: post-cold/post-move densities were not frozen as the

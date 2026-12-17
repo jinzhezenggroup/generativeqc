@@ -53,7 +53,7 @@ production library SHA256 is
 Verified sccache 0.16.0 rebuilds changed-header dependencies and provenance,
 without changing the retained earlier builds. Raw build/test logs remain in
 ignored `.artifacts/fast-anchor-unbounded-20261019/` and on n1 under
-`/data/jzzeng/pr2602-unbounded-20261019/`.
+`<local-worktree>`.
 
 Historical source-bound packets, including adverse 96-AO timings, qualified
 192/768-AO endpoints and incomplete 384-AO oracle attempts, remain unchanged.

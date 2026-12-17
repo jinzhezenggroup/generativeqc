@@ -46,7 +46,7 @@ Maximum energy error is `1.1800694e-10` Eh; maximum force error is
 
 The real-device campaign is Slurm **4463**, node2, `main`, `gpu:pro6000:1`,
 finite 20-minute limit, unchanged scheduler visibility, exit zero. Device:
-RTX PRO 6000 Blackwell, UUID `GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`,
+RTX PRO 6000 Blackwell, UUID `GPU-00000000-0000-0000-0000-000000000007`,
 driver `595.99.02`. CPU contract tests pass **218** with 15 skipped;
 the device-enabled suite passes **103** with one skipped. CPU live pinned
 tblite control regeneration passes. Documentation checks pass 17 tests and

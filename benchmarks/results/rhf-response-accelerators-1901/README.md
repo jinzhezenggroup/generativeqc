@@ -1,7 +1,7 @@
 # Exact orbital-response accelerator qualification
 
 Frozen production source `95c71862f`, one binary, Slurm2321 on n2 GPU
-`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a` (RTX PRO 6000, driver595.91.07).
+`GPU-00000000-0000-0000-0000-000000000007` (RTX PRO 6000, driver595.91.07).
 Inputs are native molecular water7 (o=5,v=2,q=7) and ethane230 (o=9,v=221,q=488),
 DIIS8, Q tile8, derived canonical denominators and a 64 GiB budget. Every row
 is a complete DF-CCSD(T) force endpoint on an exact conventional RHF reference.
@@ -171,12 +171,12 @@ Use CUDA12.9.1/sm120 Release, ccache, and finite n2
 ```
 
 The last command publishes `recycled.json.warm.json` for the second full call.
-Raw receipts remain at `n2:/data/jzzeng/cc-1901-20261005/endpoint-2321/`.
+Raw receipts remain at `n2:<worktree>/cc-1901-20261005/endpoint-2321/`.
 Rationale is preserved in the checkpoint and DF-preconditioner/recycling Agent
 Notes under `.agents/notes/implemented/performance/2026-10-05-rhf-*.md`.
 
 The complete `current-sources.sha256` and `v2-sources.sha256` lists remain at
-`n2:/data/jzzeng/cc-1901-20261005/` and in ignored local qualification artifacts.
+`n2:<worktree>/cc-1901-20261005/` and in ignored local qualification artifacts.
 Each summary retains their checksums, checked file counts, exact Git revision,
 pathspecs and deterministic reconstruction recipe. They can be rebuilt from
 existing Git history without retaining another copy of the repository-wide

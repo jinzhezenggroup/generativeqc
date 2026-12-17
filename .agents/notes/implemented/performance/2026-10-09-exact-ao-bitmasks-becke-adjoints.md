@@ -72,7 +72,7 @@ independent GPU4PySCF reference, full spherical def2-SVP, FP64 and unpruned movi
 cutoff and endpoint budgets and do not register default profiles.
 
 The local evidence root is `.artifacts/issue1893-1894`; the finite n1 Slurm
-campaign is `/data/jzzeng/qc-exact-becke-20261009-fb9586569/evidence`. The initial
+campaign is `<local-worktree>`. The initial
 failed source/binary is retained under the sibling `failed-v1` directory. Its
 unguarded envelope launch used null bounds on the exact path, and empty-map
 pointer handling was incorrect. The failed memcheck's 44 errors are not a

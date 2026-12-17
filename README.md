@@ -29,11 +29,10 @@ native library serves Python, C, C++, the standalone CLI, and a
   calculation plans, and warm-start from compatible densities.
 
 For 64 HF/DFT energy-and-force cases (3–96 atoms), GenerativeQC had a lower
-median runtime than GPU4PySCF in every case on both GPUs, cold and warm.
+median runtime than GPU4PySCF in every case on the RTX 5090, cold and warm.
 
 | GPU | Median cold speedup | Median warm speedup |
 | --- | ---: | ---: |
-| NVIDIA H100 | 3.16× | 2.93× |
 | NVIDIA RTX 5090 | 2.16× | 2.62× |
 
 On the RTX 5090, the 96-atom Direct ωB97M-V case took 12.65 s warm versus
@@ -57,7 +56,7 @@ GENERATIVEQC_CUDA_ARCHITECTURES=120 \
 python -m pip install .
 ```
 
-Use architecture `90` for H100 or `89` for Ada GPUs. The
+Use architecture `90` for Hopper GPUs or `89` for Ada GPUs. The
 [installation guide](docs/user/installation.md) covers prerequisites and
 environment setup; the [CMake build guide](docs/developer/build.md) covers the
 standalone CLI and native SDK.
@@ -94,8 +93,7 @@ warm timings reuse prepared state at the same geometry.
 
 [![RTX 5090: cold and warm times for HF/DFT energies and analytic forces](assets/paper-hfdft-cold3-rtx5090.svg)](assets/paper-hfdft-cold3-rtx5090.svg)
 
-The [RTX 5090 report](benchmarks/results/paper-hfdft-cold3-20261115/README.md)
-and [H100 report](benchmarks/results/paper-hfdft-cold3-20261120/README.md) ([plot](assets/paper-hfdft-cold3-20261120-h100.svg)) include
+The [RTX 5090 report](benchmarks/results/paper-hfdft-cold3-20261115/README.md) includes
 recorded revisions, timing tables, and independent energy and force checks,
 including cases that missed the accuracy thresholds. See the
 [benchmark archive](benchmarks/results/README.md) for other workloads,

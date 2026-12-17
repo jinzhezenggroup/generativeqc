@@ -72,7 +72,7 @@ sanitizers do not enter the clean timing population.
 
 V3 native sources and raw evidence are retained in ignored
 `.artifacts/shell-nucleus-stage/` and n1
-`/data/jzzeng/qc-next-hotspot-20261009-125a4e33f/evidence/shell-nucleus-v3/`.
+`<local-worktree>`.
 The frozen library basis is the #2166 v7 composition on `125a4e33f`, plus the
 exact changed native sources. This is not a timed whole-current-master binary.
 Review/master port validation must preserve that distinction. Unrelated master

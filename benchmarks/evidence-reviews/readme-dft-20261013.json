@@ -8,16 +8,16 @@
     {
       "path": "benchmarks/results/readme-dft-20261013/df-summary.json.xz",
       "family": "readme-dft-20261013",
-      "bytes": 298072,
-      "sha256": "20c746c545fb69d6f7af1d260d3decd26f035e060ee9dd0a33dfc82d28a84952",
+      "bytes": 329948,
+      "sha256": "3db2030150db4a75ca2ad3001c2641774a0c901f235e53389179f82d5b225aba",
       "classification": "required-compact-accepted-evidence",
       "role": "Lossless DF endpoint evidence, complete populations, retained failures and source identities"
     },
     {
       "path": "benchmarks/results/readme-dft-20261013/summary.json.xz",
       "family": "readme-dft-20261013",
-      "bytes": 428796,
-      "sha256": "effa9342d7b19e882e5563444eac50db334136e9b58681fcbb3e69714e1a0c06",
+      "bytes": 503468,
+      "sha256": "0416f3e23fe19d22e779f0ab104bb1533abb7e8b49c65d71d68483cd3bddfa46",
       "classification": "required-compact-accepted-evidence",
       "role": "Lossless direct endpoint evidence, complete populations, retained failures and source identities"
     }

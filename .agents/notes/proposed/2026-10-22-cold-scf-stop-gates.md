@@ -125,7 +125,7 @@ Stationary AOT libraries and manifests are built together from the same
 source; older unrelated manifests must not be copied into a new runtime.
 
 Ignored `.artifacts/cold-gates-v1/` in the diagnosis worktree and the matching
-`n1:/data/jzzeng/scf-performance-20261021/cold-gates-v1/` retain the patch,
+`n1:<local-worktree>` retain the patch,
 source manifest, build evidence, launchers, all endpoint receipts, raw
 stopping/host/device journals and independent qualification. `summarize.py`
 recomputes the table, checks complete zero-drop CUDA traces, and preserves

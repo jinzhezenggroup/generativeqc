@@ -8,7 +8,7 @@ amplitudes and response; independent oracle energies are used only for validatio
 ## Measurement protocol
 
 All retained timings use n2, PRO6000 UUID
-`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`, CUDA 12.9.1 and driver 595.91.07.
+`GPU-00000000-0000-0000-0000-000000000007`, CUDA 12.9.1 and driver 595.91.07.
 Each configuration has one cold sample. Stage2 (job2226) measures legacy
 three-pass, canonical bilinear and energy-only with one frozen binary. Stage3
 (job2238) measures symmetric two-pass and its screened variant with a second

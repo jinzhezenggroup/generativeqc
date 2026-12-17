@@ -14,17 +14,17 @@ force tile of 1024. The WB97M-V 512-point pilot improved cold/warm by
 2.12%/0.59%. The 1024-point pilot improved cold time by 1.33% and regressed
 warm time by 0.15% (`.agents/notes/proposed/2026-11-02-automatic-ks-scf-tiles.md:19–30`,
 `:46–64`). The November 3 and 4 Direct decisions carried over the separate
-nonlocal capability and resource gate. The November 17 H100 water-96 work
+nonlocal capability and resource gate. The November 17 SM90 water-96 work
 extended that gate to Direct at 1024 and measured 2.6 s cold and 0.2 s warm
 reductions (`.agents/notes/implemented/performance/2026-11-03-a100-direct-automatic-tiles.md:7–14`,
 `.agents/notes/implemented/performance/2026-11-04-portable-direct-ks-tiles.md:21–35`,
-`.agents/notes/implemented/performance/2026-11-17-h100-wb97mv-cold-anchor-and-tiles.md:21–26`).
+`.agents/notes/implemented/performance/2026-11-17-SM90-wb97mv-cold-anchor-and-tiles.md:21–26`).
 The retained decisions contain no isolated small-owner tile sweep that favored
 256. Water-12 in the November 17 note was a cold seed-stage comparison (`:40–43`).
 
 ## Transition1x diagnostics
 
-The H100 80 GB HBM3 campaign used build `9d0b83c23`, with the XC/tile code
+The SM90 80 GB HBM3 campaign used build `9d0b83c23`, with the XC/tile code
 shared by worktree base `7d324f748`. The binary SHA256 is
 `478662bdb80be85de00db41ab7a859b69970d9922cb7a4163a7a5b7ebcb60e19`.
 The inputs were FP64 WB97M-V RKS, spherical 6-31G(d), 88–122 AOs, 8–19 atoms,
@@ -130,9 +130,9 @@ take priority (`src/methods/dft_method.cpp:800–804`, `:856–869`, `:2674–26
   the traversal length. The extra storage and mapped-AO regime of wide-AO
   owners remain to be qualified.
 
-## Matched automatic H100 qualification
+## Matched automatic SM90 qualification
 
-Both builds used the same image, toolchain and build script on the H100 80 GB
+Both builds used the same image, toolchain and build script on the SM90 80 GB
 HBM3, with the tile left automatic in both:
 
 - Base A: `7d324f748`, library SHA256 `ee6548fb…0d4e758`.
@@ -189,7 +189,7 @@ exchange they remove three quarters of the AO launches. At L5,
 `xc_compact_potential` GPU time also fell from 106 to 49 ms per Fock. The DF
 and Direct traces agree to within 1 ms.
 
-The H100 tests below ran on the candidate build and passed:
+The SM90 tests below ran on the candidate build and passed:
 
 - `test_small_nonlocal_automatic_tile_matches_explicit_256[direct|df]`. It
   asserts the resolved 1024/256 tiles, energy within 1e-10 Eh and forces

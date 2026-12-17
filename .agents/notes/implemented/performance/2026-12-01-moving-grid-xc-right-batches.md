@@ -16,7 +16,7 @@ same ordered ground-density products. The restricted point Jacobian can
 already be cached by the existing point-linearization lease. Its exceptional
 points retain the production directional evaluator.
 
-On H100 at `74545034a`, the 24151 profile reported 2,025 logical mixed grid
+On SM90 at `74545034a`, the 24151 profile reported 2,025 logical mixed grid
 contractions and approximately 1,862 launches per principal affine adjoint
 kernel. The 946 profile reported approximately 1,200 launches per family in
 its captured workload. The profiles also showed repeated input validation
@@ -84,7 +84,7 @@ same extents and the original symmetry checks still run.
 - The implementation was generated locally without a CUDA library build.
   Real-device Hessian equality, launch counts, and elapsed time remain pending.
 
-## H100 verification
+## SM90 verification
 
 Configure Release SM90 builds of `74545034a`, the worktree base `079cca768`,
 and E4 with the same HORM Hessian inventory, `b3lyp_rks` stationary closure,
@@ -118,7 +118,7 @@ python -m pytest -q \
   tests/python/test_native_hessian_budget.py
 ```
 
-Run the device tests inside the finite H100 allocation. Pin a build and
+Run the device tests inside the finite SM90 allocation. Pin a build and
 worktree per arm, record the library and input SHA-256s, and use the retained
 HORM driver `horm-work/gpu-dev/gqc_hessian.py` with the same pair of sample
 NPZ files and basis libraries as the profiling receipt. For each sample run
@@ -135,9 +135,9 @@ the other matched work receipts. Use a separate Nsight run to distinguish
 `reduce_grid_potential_tile` work. Collect untraced SCF plus Hessian wall time
 separately.
 
-## H100 evidence
+## SM90 evidence
 
-One H100 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
+One SM90 80GB, B3LYP/6-31G* spherical, Direct FP64, Treutler level 3, explicit
 wide lease, warm SCF + Hessian, paired fresh processes in alternating order:
 
 | base | 946 (8 atoms) | 24151 (15 atoms) |

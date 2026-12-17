@@ -108,4 +108,4 @@ not decrease, do not justify its enablement using Fast's result.
 - `benchmarks/results/wb97mv-anchor-delta-20261018/evidence.json.xz`
 - `benchmarks/results/wb97mv-anchor-delta-20261018/experiment.patch`
 - Raw local/remote bundle: `.artifacts/scf-delta96-20261018/` and
-  `/data/jzzeng/scf-delta96-20261018/` on n1/n4.
+  `<local-worktree>` on n1/n4.

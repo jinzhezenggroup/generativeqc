@@ -147,7 +147,7 @@ For the explicit-budget DF/96 point only, run on n1 with the same frozen
 source/runtime package present:
 
 ```bash
-README_DF96_OUTPUT=/data/jzzeng/readme-df96-fresh \
+README_DF96_OUTPUT=<worktree>/readme-df96-fresh \
 srun --partition=main --nodelist=node1 --gres=gpu:5090:1 --nodes=1 --ntasks=1 \
   --cpus-per-task=8 --mem=96G --time=04:10:00 \
   bash benchmarks/results/readme-refresh-20261015/reproduce-df96.sh

@@ -102,7 +102,7 @@ observations qualify the declared workload/build population, not every molecule,
 another GPU, the non-fast-compile build or a new autotune winner.
 
 Compilation initially encounters a full system disk. The final builds use
-verified ccache 4.5.1 and the existing `/data/jzzeng/ccache`, with both CXX/CUDA
+verified ccache 4.5.1 and the existing `<local-worktree>`, with both CXX/CUDA
 launchers explicit and temporary/build files on the data disk. Before/after
 statistics are retained; they are shared-cache observations, not exclusive
 task-attributed hit rates. No cache is cleared or correctness setting weakened.

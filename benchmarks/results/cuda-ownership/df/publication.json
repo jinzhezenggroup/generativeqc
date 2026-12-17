@@ -7,16 +7,16 @@
   },
   "files": [
     {
-      "bytes": 49321,
+      "bytes": 49302,
       "path": "evidence.json.gz",
       "role": "evidence",
-      "sha256": "43c29d486c66c3644e086b2d284ea11c945aa45fc6661f5c2d44b96bcb0faed8"
+      "sha256": "0fbb07f88bee48b87534570f39386cb6f5d2f62adbe358e02e5b9658b732fdb0"
     },
     {
       "bytes": 39596,
       "path": "samples.json.xz",
       "role": "samples",
-      "sha256": "681d1c1475fe16bc91f1960747c0855a23879780d966f278a0c9a33ebc85930b",
+      "sha256": "ed14afbb82fce4ffbb3f98f583ac673dc091776369708a0edb4d30d61a28a966",
       "decoded_bytes": 866324,
       "decoded_sha256": "2936b59346c82f0c9805bbc143485b57c9c8298251ae6c190a9eed67501b086c"
     },

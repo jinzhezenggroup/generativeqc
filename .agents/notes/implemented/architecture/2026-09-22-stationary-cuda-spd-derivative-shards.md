@@ -77,7 +77,7 @@ atom, grid, pair-visit and per-tile limits.
   task descriptors, and a 110,044,688-byte additional-device bound below the
   536,870,912-byte budget. This is resource and execution evidence for that
   snapshot, not numerical acceptance for a later master revision.
-- The LF source archive at tree `0e6350ac` was built on an H100 (`sm_90`,
+- The LF source archive at tree `0e6350ac` was built on an SM90 (`sm_90`,
   CUDA 12.9) into native library SHA-256 `9d8931fc...2bfefca`.
   Its first real-device run passed seven of eight opt-in cases, including water
   total-force finite differences (2.01e-9 Eh/Bohr error), exact HF/water
@@ -94,7 +94,7 @@ atom, grid, pair-visit and per-tile limits.
   from PySCF's default guess and passed the same total gates (8.53e-14 Eh,
   1.06e-11 Eh/Bohr). Both retain the original 2e-9 Eh and 1e-7 Eh/Bohr
   acceptance limits.
-- The subsequent H100 run `issue-0172-final-h100-0e6350ac-20260923` reused
+- The subsequent SM90 run `issue-0172-final-SM90-0e6350ac-20260923` reused
   that hash-verified production library, with separately hashed final test
   overrides, and terminated successfully: 60 device-free tests and ten
   real-device cases passed. It additionally qualified a noncovalent H2 dimer
@@ -113,7 +113,7 @@ atom, grid, pair-visit and per-tile limits.
   which branch is the physical target or qualify general OH changed/fresh
   equivalence. Preserve the failed matrix receipt; do not relax the global
   force gate to hide this case.
-- A follow-up source-pinned H100 diagnosis compared the exact orbital frames
+- A follow-up source-pinned SM90 diagnosis compared the exact orbital frames
   and performed three-step total-energy finite differences separately from
   each attained OH state, with the corresponding initial density held fixed.
   The beta occupied subspaces had minimum overlap singular value 1.28e-5
@@ -126,9 +126,9 @@ atom, grid, pair-visit and per-tile limits.
   selection, consistent with #1002, as the replay comparison boundary. It
   does not establish a unique OH branch or pass the original changed/fresh
   gate; the full per-state receipt is
-  `benchmarks/results/issue172-r2scan3c-20260923/oh-branch-fd-h100.json`.
+  `benchmarks/results/issue172-r2scan3c-20260923/oh-branch-fd-SM90.json`.
 - A separate five-system complete E+F matrix, explicitly excluding that OH
-  branch-sensitive case, succeeded on the same H100 library for H2, H3+,
+  branch-sensitive case, succeeded on the same SM90 library for H2, H3+,
   noncovalent H2 dimer, water RKS and H2O+ UKS. Water cold/three-warm median/
   changed times were 120.322/43.110/49.445 seconds; H2O+ UKS times were
   55.193/44.241/51.881 seconds. All five retained their raw samples and

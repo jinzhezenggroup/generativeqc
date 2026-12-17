@@ -190,7 +190,7 @@ population and residency tradeoff keep the route opt-in.
 
 Raw vectors, source/binary/generated checksums, cache stats, work census,
 sanitizer output, fresh-process JSONs, NSys capture/statistics and failed NCU
-records remain local under `/data/jzzeng/qc-2073-indexed-xc-20261007/results/`.
+records remain local under `<local-worktree>`.
 Reproduction drivers are in its parent; tracked
 `benchmarks/pbe0_xc_tile_pairs.py --point-batch-tiles 32` reproduces warm/moved
 histories. No release/tag or external raw-artifact backup was published.

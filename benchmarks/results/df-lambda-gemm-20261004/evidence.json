@@ -12,7 +12,7 @@
     "repeats": 1,
     "same_binary_same_gpu_pair": true,
     "pair_slurm_job": 2198,
-    "pair_gpu_uuid": "GPU-54595246-dbdc-a633-dc38-7bd8eea3831a",
+    "pair_gpu_uuid": "GPU-00000000-0000-0000-0000-000000000007",
     "device": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
     "driver": "595.91.07",
     "cuda": "12.9.1",
@@ -47,7 +47,7 @@
       "formatted_source_rebuild": "byte-identical executable to measured diagnostic",
       "library": "frozen",
       "slurm_job": 2207,
-      "gpu_uuid": "GPU-54595246-dbdc-a633-dc38-7bd8eea3831a"
+      "gpu_uuid": "GPU-00000000-0000-0000-0000-000000000007"
     }
   },
   "raw_endpoint_sha256": {

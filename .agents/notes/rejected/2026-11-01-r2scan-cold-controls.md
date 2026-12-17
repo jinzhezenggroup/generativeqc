@@ -36,7 +36,7 @@ host default and the explicit device control. Native source is
 `327a417cb66c115b7f5d35ca9fde6a89ec217da632e2d0cb0c589bead84b614f`.
 Full inputs, controls, outputs, timings and replay script remain in the ignored
 `.artifacts/xc-ao-discovery-20261101/` directory of worktree
-`/data/jzzeng/xc-ao-discovery-20261101`.
+`<local-worktree>`.
 
 ## Exact zero absorption in quadrature preparation
 
@@ -81,7 +81,7 @@ Its frozen source is
 The dirty reconstruction patch, frozen images, complete numerical/timing samples,
 failed build/setup logs, work probe and ordinary/optimized replay remain under
 `.artifacts/quadrature-exact-zero-20261101/` in worktree
-`/data/jzzeng/portable-xc-gemm-20261101`. None is relabelled as the accepted VV10
+`<local-worktree>`. None is relabelled as the accepted VV10
 source or a later publication revision.
 
 ## Revisit when

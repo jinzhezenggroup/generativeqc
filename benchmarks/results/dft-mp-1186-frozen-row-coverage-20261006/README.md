@@ -27,7 +27,7 @@ independently reviewed raw receipt.
 Retained evidence examined at this baseline:
 
 - `benchmarks/results/issue172-r2scan3c-20260923/manifest.json` records an
-  earlier H100 r2SCAN-3c campaign (`source_git_tree`
+  earlier SM90 r2SCAN-3c campaign (`source_git_tree`
   `0e6350acbf193cde487c6772c2f783baf9cd86f2`) with small composite-method
   cases. Its manifest SHA-256 over the Git/LF bytes is
   `398069b03ce8bcf350608337efcecbe4312f6669907fb08105da26ce4161301c`.
@@ -40,6 +40,6 @@ Retained evidence examined at this baseline:
   coverage but no compatible frozen-row scientific receipts. The report keeps
   those 44 rows missing instead of promoting that qualification evidence.
 
-No RTX 4090/H100/H200 evidence is relabeled as the original RTX 5090 hardware
+No RTX 4090 or SM90 evidence is relabeled as the original RTX 5090 hardware
 contract. A versioned hardware amendment and corresponding shared validator
 support are prerequisites to accepting a campaign on an alternate device.

@@ -19,16 +19,16 @@
       "sha256": "3d2b60af597302174e4c24810a221c3426abb2b62d175aeaad5716f1505dd7ca"
     },
     {
-      "bytes": 88640,
+      "bytes": 88660,
       "path": "raw-receipts.json.xz",
       "role": "samples",
-      "sha256": "cf319c50ee40b6efb67bd68896f03ef661a0f7d9b0c0bee28eca03ce98a05081"
+      "sha256": "ce5fed72083dce7b280515b1d0f8e13db9aeab55d2cfb7ced15ea98070decd35"
     },
     {
-      "bytes": 7603,
+      "bytes": 7605,
       "path": "validation.json.gz",
       "role": "evidence",
-      "sha256": "3b57eef64c9e630a98bcc11ad59263dfd4d2e492805f666a251fc48948652072"
+      "sha256": "a05560c811d038330c9c16960fe25d166b98ec0ba9b70bce05b0a4e30adfa677"
     }
   ],
   "reproduction": {

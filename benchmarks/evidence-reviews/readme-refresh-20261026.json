@@ -10,16 +10,16 @@
       "family": "readme-refresh-20261026",
       "classification": "required-compact-accepted-evidence",
       "role": "Complete lossless endpoint populations and original independent observable/work receipts",
-      "bytes": 181784,
-      "sha256": "9438f80c71114154775794fbc28d103e1174387a11cb0fbc226eec564229cc34"
+      "bytes": 182212,
+      "sha256": "d277e86bc9b385d5d058e012bf38ebf45057268acdba7fd6a3303acc2a2759f6"
     },
     {
       "path": "benchmarks/results/readme-refresh-20261026/standard.json.xz",
       "family": "readme-refresh-20261026",
       "classification": "required-compact-accepted-evidence",
       "role": "Complete lossless endpoint populations and original independent observable/work receipts",
-      "bytes": 199156,
-      "sha256": "62a257d7c689340375273393e1b3cba23835183bc80dfb34eb25a343e559ff24"
+      "bytes": 202908,
+      "sha256": "e263b472180518add438e3692a0d43c1ddd7a0e694a2c7c90e67735a9aa9cf3c"
     }
   ]
 }

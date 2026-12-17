@@ -3,7 +3,7 @@
 Status: implemented
 Date: 2026-11-05
 
-The original H100 DB36 result remains tied to `db3657f08d983791c45b7d949cb9028fe0055e3f`.
+The original SM90 DB36 result remains tied to `db3657f08d983791c45b7d949cb9028fe0055e3f`.
 Its two raw archive parts (1,225,848 bytes) are already published in merged commit
 `40f126a74fcf527012f2f4b2a53b158a87334967`. Both Git blobs were read and compared
 byte-for-byte with the live files before retirement. The adjacent historical

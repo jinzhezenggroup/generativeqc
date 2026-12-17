@@ -22,7 +22,7 @@ publication/recomputation datasets remain unchanged.
 | [RCCSD A](../rccsd-148-a/README.md) | Energy/physical T1 oracle agreement; CPU scope only; no T2 solver, GPU, or performance claim |
 | [RCCSD B](../rccsd-148-b/README.md) | Physical R2 and intermediate parity; independent determinant/PySCF checks; provenance repair retained |
 | [RCCSD C](../rccsd-148-c/README.md) | Ten small-system CPU endpoints; independent physical residual and FCI checks; failure handling and later provider-preflight correction retained |
-| [RCCSD GPU A](../rccsd-149-a/README.md) | Eight fixed-amplitude H100 records, minimum-budget rejection and memcheck; no resident iterative solver or full molecular GPU acceptance |
+| [RCCSD GPU A](../rccsd-149-a/README.md) | Eight fixed-amplitude `sm_90` GPU records, minimum-budget rejection and memcheck; no resident iterative solver or full molecular GPU acceptance |
 | [Fixed-density XC](../xc-integration-162/README.md) | 24 CPU LDA/PBE comparisons plus directional checks; controlled quadrature only, no SCF/quadrature convergence or GPU claim |
 | [DF matrix](../issue206-df-a/README.md) | Four converged endpoints; numerical parity; unequal iteration branches and incomplete component accounting preclude a speed claim |
 | [SCF proposals](../scf-proposals-186/README.md) | 115 converged/15 deliberate failures; extra Fock work, diagnostic timings, unverified intended state, no learned-acceleration claim |

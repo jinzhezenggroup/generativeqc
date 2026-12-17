@@ -58,7 +58,7 @@ in the earlier experimental image are explicitly excluded. Borrowed build
 sources/runtime are restored and authenticated; compiler caching is retained.
 
 The inherited evidence checkout had insufficient space for this new capsule.
-Rather than raise its85MiB limit or retire any historical owner, the H100
+Rather than raise its85MiB limit or retire any historical owner, the SM90
 fixed30 packet now uses the already-supported nested exact-text/FP64 codec.
 Its original44,542,496-byte container, all1,398 members/1,060 distinct blobs,
 negative results and decisions reconstruct exactly. Only storage identities
@@ -113,7 +113,7 @@ receipts, stale status and zero qualified-product claims.
 
 ## Evidence storage after the next master merge
 
-Master `d52d2ae2a` adds a separate H100 component capsule. Keeping that evidence
+Master `d52d2ae2a` adds a separate SM90 component capsule. Keeping that evidence
 and this PR's original capsules exceeds the unchanged85MiB aggregate retention
 budget by66663 bytes. Do not raise the budget or remove negative observations.
 Regroup only this PR's two exact-FP64 predictor streams by scientific case and

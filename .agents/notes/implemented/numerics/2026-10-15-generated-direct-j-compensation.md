@@ -137,7 +137,7 @@ repeat the previously inconclusive XC-only trial with noisy J.
 
 Raw journals, E/F arrays, histories, source/build receipts, sanitizer logs,
 driver wrappers and summary audit remain on n1 at
-`/data/jzzeng/qc-r2scan-j-compensation-20261015` and in the local ignored
+`<local-worktree>` and in the local ignored
 `.artifacts/r2scan-j-compensation-20261015/` campaign. In particular,
 `evidence/complete-endpoint-comparison.json` refuses partial/failed populations
 before computing medians and verifies common protocol, seed, oracle, scheduler

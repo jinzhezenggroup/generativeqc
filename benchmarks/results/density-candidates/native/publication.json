@@ -7,11 +7,11 @@
   },
   "files": [
     {
-      "bytes": 9331,
+      "bytes": 9328,
       "path": "verification.json.gz",
       "reason": "Complete raw interleaved D/C timings, numerical gates, per-case source identities and composed resource capacities; no transient logs or build products.",
       "role": "evidence",
-      "sha256": "ec397beb854611c0ac7c3ec2834f52cb3143c39d31be12361ec9fe875e46192c"
+      "sha256": "781605ccd7bd48e1e274f532035422426f2e99b57a1c02e5b2d4949dead0661e"
     },
     {
       "bytes": 6176,
@@ -31,7 +31,7 @@
       "env",
       "OMP_NUM_THREADS=1",
       "OPENBLAS_NUM_THREADS=1",
-      "/home/jzzeng/codes/vibeqc-issue-235-candidates/.venv/bin/python",
+      "<workspace>/codes/vibeqc-issue-235-candidates/.venv/bin/python",
       "tools/benchmark_native_rks_density.py",
       "--workload-matrix",
       "benchmarks/results/density-candidates/inputs",

@@ -100,8 +100,8 @@ checksums in that summary; they are not duplicated into the nearly full tracked
 evidence budget.
 
 The previous manifest and complete samples remain separately retained under
-`n1:/data/jzzeng/direct-dft-cold-next-20261023/`; the new integration campaign
-uses `n1:/data/jzzeng/direct-dft-cold-integrated-20261023/`. The baseline includes
+`n1:<local-worktree>`; the new integration campaign
+uses `n1:<local-worktree>`. The baseline includes
 PR #2702's Schwarz fix plus master `ececb48cd56a00a56fbb6223dc53bc61dfe6e11d`;
 its guarded cold incremental J/K and prepared block-screening changes were
 qualified together with the new schedule. The benchmark driver revision denotes

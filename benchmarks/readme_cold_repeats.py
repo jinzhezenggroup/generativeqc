@@ -168,7 +168,7 @@ def stop_process_group(child: subprocess.Popen) -> None:
 
 def acquire(config: dict, output: Path) -> None:
     """Execute a fixed bounded matrix, preserving the first failed attempt."""
-    allocation_metadata(config.get("qz_job_name"))
+    allocation_metadata(config.get("batch_job_name"))
     invocation = Path.cwd()
     output = output.resolve()
     source = Path(config["source"]).resolve()
@@ -187,7 +187,7 @@ def acquire(config: dict, output: Path) -> None:
         "status": "running",
         "config": config,
         "commands": [],
-        "allocation": allocation_metadata(config.get("qz_job_name")),
+        "allocation": allocation_metadata(config.get("batch_job_name")),
         "resolved_paths": {
             "invocation_directory": str(invocation),
             "source": str(source),
@@ -240,8 +240,8 @@ def acquire(config: dict, output: Path) -> None:
                         "--output",
                         str(destination),
                     ]
-                    if config.get("qz_job_name"):
-                        argv += ["--qz-job-name", config["qz_job_name"]]
+                    if config.get("batch_job_name"):
+                        argv += ["--batch-job-name", config["batch_job_name"]]
                     row = {
                         "name": name,
                         "stage": stage,

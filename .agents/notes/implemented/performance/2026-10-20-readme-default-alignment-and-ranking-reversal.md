@@ -135,7 +135,7 @@ PBE0 cold changes 49.37 to 49.31 s and warm 8.39 to 8.14 s. Reference PBE
 changes 16.31 to 15.96 s cold and 5.61 to 5.60 s warm. Thread count does not
 reverse those rankings. These are diagnostic populations, not replacements for
 the recorded one-thread campaign. Raw paired receipts and launchers remain in
-`.artifacts/settings-audit/` and n1 `/data/jzzeng/readme-settings-audit-20261020/`.
+`.artifacts/settings-audit/` and n1 `<local-worktree>`.
 
 The CPU WB97M-V spot oracle initially failed because PySCF's range-only `get_k`
 needs its direct-SCF prescreener even during full-density rebuilding. Preserve

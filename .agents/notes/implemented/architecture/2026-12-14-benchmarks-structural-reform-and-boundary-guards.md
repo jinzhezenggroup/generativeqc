@@ -36,7 +36,7 @@ reform without rewriting Git history or creating external archives/Releases:
    manifests (`retention-checkout-20261214/`, `retention-tombstones-20261214/`,
    `retention-checkout-20261214-phase3/`). Retain 100% of current authoritative
    baselines (`paper-hfdft-cold3-*`, `readme-rtx5090-*`, `readme-a100-*`,
-   `readme-h100-*`, `cuda-ownership`, `compiler-closed-loop-20261214`,
+   `readme-SM90-*`, `cuda-ownership`, `compiler-closed-loop-20261214`,
    `libxc-*`) and 100% of manifest-referenced or live runtime/physics tests.
 2. **Permanent fixture ownership and boundary guards (#3692, Phase 3):**
    Promote all test-consumed basis fixtures (`cc-pvdz.json`,

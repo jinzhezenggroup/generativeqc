@@ -21,7 +21,7 @@ RTX 4090, CUDA 12.9, sm_89, Release, AOT shells disabled, one OpenMP/BLAS thread
 Compute Sanitizer uses CUDA 12.8. `summary.json.xz` records exact hardware,
 toolchain, source/library hashes, numerical errors, all timing samples, work
 counts and planned/observed resources. `raw-evidence.manifest.json` binds the
-full diagnostic archive retained in the user's original qb-ilm workspace under
+full diagnostic archive retained in the original external workspace under
 `evidence-171/f-results/raw-evidence.zip` and downloaded locally. Routine logs,
 retries and generated products remain outside Git under the evidence-retention
 policy. Reproduction scripts, source reconstruction, accepted samples, test

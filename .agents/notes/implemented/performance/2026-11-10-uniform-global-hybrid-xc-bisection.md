@@ -151,7 +151,7 @@ is raised, unrelated evidence removed, or external release/backup published.
 Full E/F arrays, scripts, exact build commands, cache statistics, Slurm receipts,
 tests, memcheck and failed CLI receipts remain under ignored
 `.artifacts/xc-spatial-uniform-default-20261110/` and the matching n1/n4
-`/data/jzzeng/xc-spatial-uniform-default-20261110/` roots. The earlier roots are
+`<local-worktree>` roots. The earlier roots are
 not overwritten. The maintained reproduction endpoint is
 `benchmarks.readme_defaults`, with `standard --method pbe0` or `b3lyp`,
 `--mode df --atoms 96 --warm-repeats 3`, the frozen `--inputs` directory and

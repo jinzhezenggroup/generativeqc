@@ -39,7 +39,7 @@ All 12 endpoint E/F calls pass the independently qualified dense references.
 104 host cases and 43 real-GPU cases pass, with nine chunked cases under each
 of memcheck/synccheck and zero errors. The retained candidate source, tests,
 build/cache logs and samples live at
-`node1:/data/jzzeng/direct-dft-map-chunks-20261024/`, with a frozen
+`node1:<local-worktree>`, with a frozen
 `rejected-evidence.tar.xz` (58 files, 113,411,320 bytes) and its per-file manifest.
 Archive SHA256: `a121c9c69623ea962310c31a4c8f44bef67e95ae464501cb50b8bb47e2578879`. No implementation from
 this losing schedule enters the automatic occupied-XC change.
@@ -67,7 +67,7 @@ cold meta-GGA proposals. First/held/fallback density products still exist.
 
 All earlier sources, samples, failures, profiles and scripts remain in the
 237-file, 137,546,056-byte archive at
-`node1:/data/jzzeng/direct-dft-chase-20261024/qualified-evidence.tar.xz`, also
+`node1:<local-worktree>`, also
 verified locally in that worktree's ignored artifacts. SHA256:
 `c56a8dd277ce5bc338834cddd3945d5d83379fb335dabb5eb18a29685e912505`.
 Do not transplant its historical measurements onto current master or discard

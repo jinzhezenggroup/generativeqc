@@ -76,7 +76,7 @@ The compressed, source-bound receipt is
 [`qualification.json.xz`](../../../../benchmarks/results/md-j-prefactor-active-budget-20261020/qualification.json.xz).
 Ignored raw artifacts and reproduction scripts are under
 `.artifacts/j-registers-20261020/` in the acceptance checkout. Frozen snapshots
-are named `/data/jzzeng/qc-j-local-{base,registers,scale,active,final}-20261020`
+are named `<local-worktree>`
 on n4, with the final GPU regression snapshot on n5.
 
 The fixed-D protocol uses 32 waters/96 atoms, real spherical orbitals,

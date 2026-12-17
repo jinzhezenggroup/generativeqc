@@ -257,7 +257,7 @@ def test_actual_cohorts_replay_with_published_svg_serialization(
     reference = Path("benchmarks/results/readme-refresh-20261026/oracles.json.xz")
     (tmp_path / reference).parent.mkdir(parents=True)
     (tmp_path / reference).write_bytes((root / reference).read_bytes())
-    for device in ("h100", "rtx5090"):
+    for device in ("rtx5090",):
         provenance = replay.read_xz(
             (dataset / device / "provenance.json.xz").read_bytes()
         )
@@ -272,7 +272,7 @@ def test_actual_cohorts_replay_with_published_svg_serialization(
         (tmp_path / path).write_bytes(contents)
     monkeypatch.setattr(replay, "ROOT", tmp_path)
     result = replay.verify(dataset)
-    assert result["h100"]["wins"] == {"cold": 63, "warm": 62}
+    assert set(result) == {"rtx5090"}
     assert result["rtx5090"]["wins"] == {"cold": 64, "warm": 64}
     for cohort in result.values():
         assert len(cohort["records"]) == 384
@@ -293,10 +293,8 @@ def test_fresh_autocrlf_checkout_preserves_real_publications(
     paths = [
         Path(".gitattributes"),
         Path("benchmarks/results/readme-refresh-20261026/oracles.json.xz"),
+        Path("assets/paper-hfdft-cold3-rtx5090.svg"),
     ]
-    paths.extend(
-        Path(f"assets/paper-hfdft-cold3-{device}.svg") for device in ("h100", "rtx5090")
-    )
     for path in paths:
         target = source / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -317,28 +315,4 @@ def test_fresh_autocrlf_checkout_preserves_real_publications(
     monkeypatch.setattr(replay, "ROOT", checked)
     result = replay.verify(checked / dataset)
     assert result["rtx5090"]["wins"] == {"cold": 64, "warm": 64}
-    assert len(result["h100"]["records"]) == 384
-
-
-def test_master_h100_cohort_replays_single_device(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The H100-only master cohort replays without an RTX publication."""
-    root = replay.ROOT
-    dataset = root / "benchmarks/results/paper-hfdft-cold3-20261118"
-    monkeypatch.syspath_prepend(str(root / "python"))
-    reference = Path("benchmarks/results/readme-refresh-20261026/oracles.json.xz")
-    (tmp_path / reference).parent.mkdir(parents=True)
-    (tmp_path / reference).write_bytes((root / reference).read_bytes())
-    provenance = replay.read_xz((dataset / "h100" / "provenance.json.xz").read_bytes())
-    path = Path(provenance["figure"]["path"])
-    (tmp_path / path).parent.mkdir(exist_ok=True)
-    (tmp_path / path).write_bytes((root / path).read_bytes().replace(b"\r\n", b"\n"))
-    monkeypatch.setattr(replay, "ROOT", tmp_path)
-    result = replay.verify(dataset)
-    assert set(result) == {"h100"}
-    cohort = result["h100"]
-    assert cohort["wins"] == {"cold": 64, "warm": 62}
-    assert len(cohort["records"]) == 384
-    assert cohort["numeric_counts"] == {"qualified": 348, "failed": 36}
-    assert cohort["plot_replay"]["range_endpoints_checked"] == 512
+    assert len(result["rtx5090"]["records"]) == 384

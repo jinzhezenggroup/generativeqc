@@ -1,7 +1,7 @@
 {
-  "decoded_bytes": 29184,
-  "decoded_sha256": "3a05a90b9efa9108b356dcbc6e7b192696f0403a60d8ccea8f834e80ae6945d4",
+  "schema": "generativeqc.compressed-manifest.v1",
   "payload": "snapshot.manifest.json.xz",
-  "payload_sha256": "9809fce71468b9a73d13b38f9706e49f35596b1866f5e3325efbaba46da1a010",
-  "schema": "generativeqc.compressed-manifest.v1"
+  "payload_sha256": "4d7fb0e4dd86c545cd3698a9bfc25872d82b53b2351701bc1df8ea2a7461edce",
+  "decoded_bytes": 25996,
+  "decoded_sha256": "9b054b80bf27b841f737e6eb63c44f3cb62f4cd7d2d1172f444b5da1d1239f94"
 }

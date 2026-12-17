@@ -82,7 +82,7 @@ defaults must not be tightened to manufacture an accuracy or timing result.
 
 Retained raw/analysis/build receipts:
 `.artifacts/hf-convergence-alignment-20261110/` locally and
-`n1:/data/jzzeng/hf-convergence-alignment-20261110/` remotely.
+`n1:<local-worktree>` remotely.
 The new setting does not authorize mixing a few aligned results into the
 existing strict default-vs-default README cohort. A replacement figure requires
 a complete, explicitly labeled and qualified comparison population.
@@ -90,7 +90,7 @@ a complete, explicitly labeled and qualified comparison population.
 ## Results and acceptance
 
 Slurm17107, finite30min, n1/main, one RTX5090,4CPUs/24GiB, assigned visibility1.
-GPU UUID `GPU-d0b9e1b7-2083-6198-da50-c3e55693691c`.
+GPU UUID `GPU-REDACTED`.
 The same normal Release SM120 image owns every native comparison:
 
 - source identity `dbc15ae252d40b75ac3fc5afd3320e353006ec3eef09ac478793c0d97adc378a`;
@@ -176,7 +176,7 @@ The complete private evidence archive is
 (1,182,712 bytes;160 members), SHA256
 `aa9ec54b3b9bf05af7135a622fa314a88711c44e67f4e4de42f14b4bf662e878`.
 An identical, checksum-verified copy is retained at
-`n1:/data/jzzeng/hf-convergence-alignment-20261110/evidence.tar.gz`.
+`n1:<local-worktree>`.
 It contains all32 raw receipts/logs, failed harness receipts, exact acquisition
 scripts, installed reference primary sources, compiler/cache/allocation receipts,
 full force-vector guards, standalone tests, analysis and focused source patches.

@@ -49,7 +49,7 @@ CUDA qualification on the project Slurm node:
 
 ```bash
 /feishu/bin/srun -p main --gres=gpu:5090:1 --cpus-per-task=4 --mem=8G bash -lc '
-  cd /home/jzzeng/vibeqc-149-slicec
+  cd <workspace>/vibeqc-149-slicec
   export VIBEQC_LIBRARY=$PWD/build-149-cuda/libvibeqc.so
   export PYTHONPATH=$PWD/python OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
   VIBEQC_RCCSD_CUDA_TEST=1 python -m pytest -q tests/python/test_rccsd_public.py

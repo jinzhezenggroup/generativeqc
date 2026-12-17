@@ -7,8 +7,8 @@ Older #1765 build records name these persistent candidates, but retain no curren
 file identity or ABI evidence:
 
 ```text
-/inspire/qb-ilm/project/chemicalreaction/czxs25220150/issue1765-attribution-20261014/runtime/bin/sccache
-/inspire/qb-ilm/project/chemicalreaction/czxs25220150/issue1765-attribution-20261014/runtime/local/bin/sccache
+<runtime-root>/bin/sccache
+<runtime-root>/local/bin/sccache
 ```
 
 Also inspect the conventional image location `/usr/local/bin/sccache`; current
@@ -17,8 +17,8 @@ authorized future window, inspect the candidates before any bootstrap:
 
 ```bash
 for candidate in \
-  /inspire/qb-ilm/project/chemicalreaction/czxs25220150/issue1765-attribution-20261014/runtime/bin/sccache \
-  /inspire/qb-ilm/project/chemicalreaction/czxs25220150/issue1765-attribution-20261014/runtime/local/bin/sccache \
+  "${RUNTIME_ROOT}/bin/sccache" \
+  "${RUNTIME_ROOT}/local/bin/sccache" \
   /usr/local/bin/sccache
 do
   if test -x "$candidate"; then

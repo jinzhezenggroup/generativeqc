@@ -115,7 +115,7 @@ measured relevant consumer, not the same static publication-count argument.
 
 Next probe may reuse the existing shared-Rys-XY recurrence owner on the retained
 A100 page. That is a separate existing mechanism, not a new ERI implementation
-or H100-to-A100 default authority. Runtime/default admission, weighted Z, and
+or SM90-to-A100 default authority. Runtime/default admission, weighted Z, and
 complete cold/each-warm protection remain separate qualification gates. The older
 13-path adaptive experiment remains untouched and still lacks valid whole-work
 counters; invalid is not zero.

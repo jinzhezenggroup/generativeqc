@@ -52,7 +52,7 @@ capability is not vetoed by ISA name; they do not qualify those targets.
 Fresh real-device resource queries and complete A100/RTX5090 endpoint checks
 are distinct gates. Retain the unchanged 3% paired
 warm guard and independent E/F gates. Historical SM80-image timings must not be
-relabeled as measurements of this change. H100 has no new endpoint evidence.
+relabeled as measurements of this change. SM90 has no new endpoint evidence.
 
 Host validation: 81 tests pass, one opt-in CUDA test is skipped by pytest;
 standalone real-device qualification is separate. Compiler ownership checks

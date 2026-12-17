@@ -70,7 +70,7 @@ GPU4PySCF; these are improvements, not victories over that reference.
 The independently authenticated tighter original HF96 oracle228320 passes
 both cards' retained populations. Displaced/restored HF96 checks pass. A100
 228865 and5090 16809 synthetic Libcint, memcheck, racecheck and synccheck pass
-with zero errors/warnings. Mathematical fixture equality does not grant H100
+with zero errors/warnings. Mathematical fixture equality does not grant SM90
 performance authority. Actual A100 endpoint job is228864;5090 is16811.
 
 ## Independent HF48 failure: retain, do not reinterpret as pass

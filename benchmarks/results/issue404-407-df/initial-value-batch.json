@@ -7,7 +7,7 @@
   "workload_sha256": "d455d2f9242af791af5671adeab0ff9b3d0e0332e888aa06c909ebf45dcf039d",
   "ranking_scope": "stratified raw Cartesian class estimates; endpoints required",
   "execution": {
-    "command": ["srun", "--partition=main", "--gres=gpu:5090:1", "--nodes=1", "--ntasks=1", "--time=00:30:00", "/home/jzzeng/codes/vibeqc-404-407/.artifacts/df405/batch1/benchmark", "/home/jzzeng/codes/vibeqc-404-407/.artifacts/df405/batch1/workload.bin"],
+    "command": ["srun", "--partition=main", "--gres=gpu:5090:1", "--nodes=1", "--ntasks=1", "--time=00:30:00", "<workspace>/codes/vibeqc-404-407/.artifacts/df405/batch1/benchmark", "<workspace>/codes/vibeqc-404-407/.artifacts/df405/batch1/workload.bin"],
     "returncode": 0
   },
   "device": {"kind": "device", "architecture": "sm_120"},

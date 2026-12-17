@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-cd /data/jzzeng/qc-dft-cosx-crossover-1884
-export PATH=/data/jzzeng/qc-provider-1886-tools/cuda-12.9/bin:$PATH
+cd <worktree>/qc-dft-cosx-crossover-1884
+export PATH=<worktree>/qc-provider-1886-tools/cuda-12.9/bin:$PATH
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 art=$PWD/.artifacts/1884-cosx-crossover
 atoms=$1

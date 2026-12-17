@@ -828,7 +828,7 @@ Qualified strict Standard WB97M-V owners, Direct and fitted, also skip the
 semilocal/RSH-only initializer for a native cold guess: the first target
 evaluation anchors VV10 on the guess density, exactly as transported densities
 already do, and frozen-VV10 inner solves follow. The initializer's DIIS history
-would otherwise be discarded when VV10 enters. On H100 water-96 Direct this
+would otherwise be discarded when VV10 enters. On `sm_90` water-96 Direct this
 replaces 16 molecular Focks (11 provisional) by 13 (8 provisional) with the same
 four SCF pair sweeps. Mixed, budget, strict and other unqualified owners keep
 the initializer. Set `GENERATIVEQC_VV10_COLD_SEED_STAGE=1` to restore it

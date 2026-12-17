@@ -23,7 +23,7 @@ merged.
 
 ## Evidence
 
-The matched comparison ran on an H100 80 GB HBM3 against the same base
+The matched comparison ran on an SM90 80 GB HBM3 against the same base
 (`7d324f748`), with the same image, toolchain and build script for both builds.
 Each arm ran four Transition1x streams (warm-up plus three structures), one
 process per molecule, one CPU thread, empty caches and VV10 level 3. At each

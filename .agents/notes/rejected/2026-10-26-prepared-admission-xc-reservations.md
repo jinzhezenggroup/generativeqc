@@ -54,7 +54,7 @@ The historical ablations do not qualify that newer storage or its scheduling.
 
 Raw clean measurements, runner, product receipts, profiler summaries and the
 three separate traces are retained under
-`n5:/home/jzzeng/generativeqc-qualification/prepared-device-diagnosis-20261026/`.
+`n5:<local-worktree>`.
 The original failed campaign remains unchanged under
 `prepared-device-d474d0b265e59e0ed36c819839f9ad2a5293b75f-v1/ks-cli-endpoints-v5/`.
 

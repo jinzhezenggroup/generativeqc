@@ -63,7 +63,7 @@ GENERATIVEQC_CUDA_ARCHITECTURES=89 \
 python -m pip install .
 ```
 
-Use `80` for A100, `90` for H100, or `120` for RTX 5090. For CMake presets,
+Use `80` for Ampere, `90` for Hopper, or `120` for RTX 5090. For CMake presets,
 AOT profiles and multi-architecture builds, see
 [CUDA build profiles](../developer/build.md#cuda-build-profiles).
 

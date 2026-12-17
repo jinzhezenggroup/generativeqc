@@ -116,7 +116,7 @@ already records both winning and losing angular classes; defaults are unchanged.
 ## Qualification protocol and evidence
 
 The local ignored evidence root is `.artifacts/issue1893-1894`; remote frozen
-populations reside at `/data/jzzeng/qc-exact-becke-20261009-fb9586569` on n1.
+populations reside at `<local-worktree>` on n1.
 All GPU work uses finite Slurm `srun` on `main`, `gpu:5090:1`, preserves assigned
 device visibility, and reuses ccache. No evidence is published as a release.
 

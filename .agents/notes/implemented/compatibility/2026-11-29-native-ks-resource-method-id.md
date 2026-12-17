@@ -36,7 +36,7 @@ graphs, prepare a calculation, or execute CUDA work.
   identity, final native rejection, mismatch rejection, and legacy fallback.
 - `tests/python/test_application_precision_transport.py` keeps the library-free
   descriptor/parser contract covered.
-- The focused tests passed against the CPU library at `/data/jzzeng/gqc-2227-r4-property-route.1430613c/build-r4-exact/libgenerativeqc.so.0.1.0`;
+- The focused tests passed against the CPU library at `<local-worktree>`;
   this work performed no GPU execution.
 
 ## Revisit when

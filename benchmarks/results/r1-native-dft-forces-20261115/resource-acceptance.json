@@ -4,7 +4,7 @@
   "driver_sha256": "d7d245ac88abef4cf6e654ced55031ce6596efa33e09e265fde6e189b3f7cf95",
   "environment": {
     "cuda_visible_devices": "0",
-    "gpu": "NVIDIA GeForce RTX 5090, GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d, 580.95.05",
+    "gpu": "NVIDIA GeForce RTX 5090, GPU-00000000-0000-0000-0000-000000000003, 580.95.05",
     "host": "node1",
     "libxc": "7.0.0",
     "numpy": "2.3.5",
@@ -37,17 +37,17 @@
   },
   "nonconvergence_test": "test_native_automatic_nonconvergence_has_no_force_receipt",
   "pytest_command": [
-    "/home/jzzeng/qualification/qc-2227-r1-20261114-1991/venv/bin/python",
+    "<workspace>/qualification/qc-2227-r1-20261114-1991/venv/bin/python",
     "-m",
     "pytest",
     "-q",
     "tests/python/test_libxc_native_cuda_forces.py::test_native_automatic_force_minimum_and_below_budget",
     "tests/python/test_libxc_native_cuda_forces.py::test_native_automatic_force_ragged_failure_and_recovery",
     "tests/python/test_libxc_native_cuda_forces.py::test_native_automatic_nonconvergence_has_no_force_receipt",
-    "--basetemp=/home/jzzeng/qualification/qc-2227-r1-20261114-1991/evidence/catalog-current/safety-tmp",
+    "--basetemp=<workspace>/qualification/qc-2227-r1-20261114-1991/evidence/catalog-current/safety-tmp",
     "-o",
-    "cache_dir=/home/jzzeng/qualification/qc-2227-r1-20261114-1991/evidence/catalog-current/pytest-cache",
-    "--junitxml=/home/jzzeng/qualification/qc-2227-r1-20261114-1991/evidence/catalog-current/safety.xml"
+    "cache_dir=<workspace>/qualification/qc-2227-r1-20261114-1991/evidence/catalog-current/pytest-cache",
+    "--junitxml=<workspace>/qualification/qc-2227-r1-20261114-1991/evidence/catalog-current/safety.xml"
   ],
   "pytest_log_sha256": "e5b49b08152b70d4ff32bb981d6162623df96921394ceffc20e0a063695ae1a4",
   "pytest_passed": [

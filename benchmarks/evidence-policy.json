@@ -15,7 +15,7 @@
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-host-smoke.log.gz": {
       "owner": "ccsdt-cbs-native-reuse-20261012",
       "reason": "Lossless 24122-byte compressed build/native-test receipt for the explicit integration tree: retains ccache 4.5.1, compiler warnings, library/native-gradient links and the original gradient-executable completion. It distinguishes an actually rebuilt host library from the earlier pinned GPU binary. This exact frozen receipt is admitted; compiler objects, binaries and future build logs are not.",
-      "sha256": "bbf56956b148da2362cdf76738984301d94d787182777f687c0d8e547404a74a"
+      "sha256": "1a9602d3b39eeebb36f1aa3b8cdd98cf156ccd04fb846baf2e04c43ba6aadc0e"
     },
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-live-capacity-native.log.gz": {
       "owner": "ccsdt-cbs-native-reuse-20261012",
@@ -45,13 +45,7 @@
     "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-tight-budget-gpu.log.gz": {
       "owner": "ccsdt-cbs-native-reuse-20261012",
       "reason": "Exact compact tight-budget CUDA receipt preserving GPU/toolkit identity and 1 passed, 44 deselected. The matching retained journal establishes resource-only source fallback with zero optional MO cache; this receipt is not evidence for every cache-construction allocation-refusal scenario.",
-      "sha256": "84b6e7007370c23bc6fa68e77ed0f09251cae86128f3d1918589bb30d01103fd"
-    },
-    "benchmarks/results/paper-hfdft-cold3-20261115/h100/timings.csv": {
-      "owner": "paper-hfdft-cold3-20261115",
-      "reason": "Exact human-readable original process timing table for the approved PR3093 figure. Complete original scientific records are separately retained without filtering. This paired publication needs both reviewable CSV tables and machine-verifiable raw records; this exception applies only to the incoming review-byte budget, never to the hard file cap, aggregate guard or scientific gates.",
-      "sha256": "ddfeb6f5159c8a531919debc1d9b9720cb2d46775c34e7dfb2eda2620abb905e",
-      "review_change": true
+      "sha256": "f0998e0f26376125f96dae8ea470bc240386eb062e2d4bc6b226c1b3d19469b5"
     },
     "benchmarks/results/paper-hfdft-cold3-20261115/rtx5090/timings.csv": {
       "owner": "paper-hfdft-cold3-20261115",

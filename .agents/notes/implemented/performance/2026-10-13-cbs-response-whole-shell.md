@@ -82,7 +82,7 @@ Frozen candidate library SHA-256:
 Production patch SHA-256:
 `46e2f46ad9997502f6876470764815bf06cd78fbc6aadbb5d20b10e6dfcbee57`.
 Ignored raw evidence lives under `.artifacts/cbs-response/` in the task worktree
-and `/data/jzzeng/readme-cbs-20261013/` on nodes1/4. Primary endpoint timing runs
+and `<local-worktree>` on nodes1/4. Primary endpoint timing runs
 are separate from diagnostic/profiling replays.
 
 ## Complete endpoint evidence

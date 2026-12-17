@@ -184,7 +184,7 @@ Both materialized and cooperative switches remain default-off; this evidence
 qualifies the explicit angular/resident opt-in, not the ordinary default route.
 Final receipts are in `gates-6280`, `pbe0-endpoint-6280` and `order7-build` under
 the local evidence directory; the frozen n1 checkout is
-`/data/jzzeng/qc-pbe0-cooperative-order7-20261006`.
+`<local-worktree>`.
 
 ## Revisit when
 

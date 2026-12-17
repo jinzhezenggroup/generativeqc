@@ -15,7 +15,7 @@ from output_safety import claim_directory, run_receipt
 
 def main():
     assert os.environ.get("SLURM_JOB_ID")
-    root = Path(os.environ.get("GQC_MD_REPRO_ROOT", "/data/jzzeng/gqc-direct-md-20261016"))
+    root = Path(os.environ.get("GQC_MD_REPRO_ROOT", "<worktree>/gqc-direct-md-20261016"))
     directory = root / "results" / os.environ["DIAGNOSTIC_ARM"] / os.environ.get("DIAGNOSTIC_LABEL", "diagnostic")
     claim_directory(directory)
     with run_receipt(directory, "diagnostic"):

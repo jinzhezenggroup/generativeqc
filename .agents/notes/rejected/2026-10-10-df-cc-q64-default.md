@@ -59,7 +59,7 @@ candidate/CC drift. This is not latest-master endpoint recomposition.
 
 Recipes, full records, exact work gates and provenance remain in ignored
 `.artifacts/df-cc-q64-pilot-20261010/` and its node2 counterpart
-`/data/jzzeng/qc-cc-q64-pilot-20261010/`. No aggregate evidence cap is raised,
+`<local-worktree>`. No aggregate evidence cap is raised,
 accepted evidence dropped or external archive published for this rejected route.
 
 ## Revisit when

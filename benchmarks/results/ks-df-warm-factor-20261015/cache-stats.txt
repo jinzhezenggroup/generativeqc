@@ -21,7 +21,7 @@ Average cache write               0.000 s
 Average compiler                  0.000 s
 Average cache read hit            0.000 s
 Failed distributed compilations       0
-Cache location                  Local disk: "/home/jzzeng/.cache/sccache"
+Cache location                  Local disk: "<workspace>/.cache/sccache"
 Base directories                (none)
 Use direct/preprocessor mode?   yes
 Version (client)                0.16.0
@@ -60,7 +60,7 @@ Average cache write                     0.001 s
 Average compiler                       10.683 s
 Average cache read hit                  0.001 s
 Failed distributed compilations             0
-Cache location                       Local disk: "/home/jzzeng/.cache/sccache"
+Cache location                       Local disk: "<workspace>/.cache/sccache"
 Base directories                     (none)
 Use direct/preprocessor mode?        yes
 Version (client)                     0.16.0
@@ -88,7 +88,7 @@ Average cache write               0.000 s
 Average compiler                  0.000 s
 Average cache read hit            0.000 s
 Failed distributed compilations       0
-Cache location                  Local disk: "/home/jzzeng/.cache/sccache"
+Cache location                  Local disk: "<workspace>/.cache/sccache"
 Base directories                (none)
 Use direct/preprocessor mode?   yes
 Version (client)                0.16.0
@@ -117,7 +117,7 @@ Average cache write               0.000 s
 Average compiler                  0.239 s
 Average cache read hit            0.000 s
 Failed distributed compilations       0
-Cache location                  Local disk: "/home/jzzeng/.cache/sccache"
+Cache location                  Local disk: "<workspace>/.cache/sccache"
 Base directories                (none)
 Use direct/preprocessor mode?   yes
 Version (client)                0.16.0

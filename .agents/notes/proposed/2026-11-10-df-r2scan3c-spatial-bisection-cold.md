@@ -100,7 +100,7 @@ tests and stronger independent numerical qualification where applicable.
 Task-local complete JSON exports, traces, allocation receipts, runners and the
 recomputing `summarize.py` remain under
 `.artifacts/df-r2scan3c-cold-20261110/`; the remote working directory is
-`n4:/data/jzzeng/df-r2scan3c-cold-20261110/`. These ignored artifacts are local
+`n4:<local-worktree>`. These ignored artifacts are local
 investigation evidence, not newly published archival qualification. Preliminary
 deployment failures for missing exported manifests/compiler assets are not
 counted as endpoint passes; surviving deployment logs are retained separately.

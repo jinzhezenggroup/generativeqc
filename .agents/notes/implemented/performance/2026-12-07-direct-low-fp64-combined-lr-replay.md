@@ -5,7 +5,7 @@ Date: 2026-12-07
 
 ## Problem
 
-On low-FP64-throughput GPUs (`compute_capability_major >= 8 && fp32_fp64_ratio > 2`, e.g., RTX 5090 `sm_120`, ~1.6 TFLOPS FP64 vs 1.79 TB/s GDDR7), exact Direct range-separated hybrid RKS (e.g., ωB97X/6-31G(d)) recomputed both full-range K (`generated_sm120_*_shell_class_fock_rhf_*streaming_kernel`, `~3.6 s` per singlepoint on `C6H12O/rxn5941:9`) and long-range erf K (`direct_rys_value_*_lr_kernel`, `~3.0 s` per singlepoint) on every SCF iteration (~14 iterations), whereas pure Coulomb (`md_j_engine_potential`) took only `0.16 s` total. Because RTX 5090's bandwidth-to-FP64-FLOP ratio is ~20x higher than H100's, recomputing ERIs across 12–14 SCF iterations is severely FP64-compute-bound while replaying canonical GPU-resident ERIs is fast (`~13 ms` per build).
+On low-FP64-throughput GPUs (`compute_capability_major >= 8 && fp32_fp64_ratio > 2`, e.g., RTX 5090 `sm_120`, ~1.6 TFLOPS FP64 vs 1.79 TB/s GDDR7), exact Direct range-separated hybrid RKS (e.g., ωB97X/6-31G(d)) recomputed both full-range K (`generated_sm120_*_shell_class_fock_rhf_*streaming_kernel`, `~3.6 s` per singlepoint on `C6H12O/rxn5941:9`) and long-range erf K (`direct_rys_value_*_lr_kernel`, `~3.0 s` per singlepoint) on every SCF iteration (~14 iterations), whereas pure Coulomb (`md_j_engine_potential`) took only `0.16 s` total. Because RTX 5090's bandwidth-to-FP64-FLOP ratio is ~20x higher than SM90's, recomputing ERIs across 12–14 SCF iterations is severely FP64-compute-bound while replaying canonical GPU-resident ERIs is fast (`~13 ms` per build).
 
 ## Decision
 
@@ -15,7 +15,7 @@ Extended `CudaKsPlan::Impl::prepare_phase_source` in `src/dft/cuda_ks.cpp` to ad
 2. Builds the single coefficient-bound combined `alpha * ERI_full + beta * ERI_lr` canonical tensor once per cold solve (`combine_source_requested = true` by default on `cache_direct_lr`, overridable via `GENERATIVEQC_KS_COMBINED_RANGE_SOURCE=0`). During SCF, primary Fock executes pure Coulomb (`md_j_engine_potential`) and range Fock replays the combined exchange once per iteration.
 3. Calls `prepare_phase_source` before `prepare_geometry_lr`, so capacity refusal or explicit `GENERATIVEQC_KS_RANGE_RESIDENT_VALUES=0` cleanly falls back to geometry-only Rys recomputation (`prepare_geometry_lr`).
 4. Retires the lease in `prepare_force_memory` when force memory pressure requires it.
-5. Full-rate FP64 devices (`fp32_fp64_ratio <= 2`, e.g., H100) retain their existing geometry-only Rys recomputation policy unchanged.
+5. Full-rate FP64 devices (`fp32_fp64_ratio <= 2`, e.g., SM90) retain their existing geometry-only Rys recomputation policy unchanged.
 
 ## Rejected alternatives
 

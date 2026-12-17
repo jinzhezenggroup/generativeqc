@@ -119,4 +119,4 @@ an isolated-kernel improvement as an accepted production optimization.
 
 Ignored raw commands, exports, source/cache/resource receipts and logs live in
 `.artifacts/direct-parity-20261017/`; this separate qualification source is
-`/data/jzzeng/gqc-direct-parity-20261017/relative-density/source`.
+`<local-worktree>`.

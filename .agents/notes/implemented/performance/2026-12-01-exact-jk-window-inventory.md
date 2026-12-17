@@ -6,7 +6,7 @@ Date: 2026-12-01
 ## Problem
 
 The wide unscreened B3LYP/6-31G* spherical Hessian retries on HORM 946
-and 24151 had device-idle host gaps on H100 at `74545034a`. The trace for
+and 24151 had device-idle host gaps on SM90 at `74545034a`. The trace for
 946 attributed 2855 ms to window inventory and 409 ms to bind. The
 ordinary attempt refused from a triangular source count. The certified
 attempt returned before inventory because the d-shell case had no
@@ -85,7 +85,7 @@ three fresh pairs on the development host, the median combined times were
 fixture. The larger result remains above the target of 500 ms. Host parity
 also passed with undefined-behavior sanitization.
 
-## H100 qualification
+## SM90 qualification
 
 Configure the matched Release SM90 builds with the same toolchain and
 compiler cache, native CUDA stationary/Hessian AOT enabled, and the same
@@ -94,7 +94,7 @@ range for the leaf regression suite. Match the HORM B3LYP stationary profile.
 Build the `generativeqc`, `generativeqc_ks_wb97mv_hessian_probe`,
 `generativeqc_cuda_wb97mv_nuclear_jk_probe`, and
 `generativeqc_ks_wb97mv_grid_probe` targets. Run the Hessian probe in
-`factored-admission` mode. Within a finite H100 allocation run
+`factored-admission` mode. Within a finite SM90 allocation run
 `tests/python/test_native_wb97mv_nuclear_jk.py`,
 `tests/python/test_semilocal_cartesian_hessian_cuda.py`, and
 `tests/python/test_native_hessian_budget.py`. Set the native library and
@@ -109,11 +109,11 @@ receipt values other than elapsed time. Retain both library hashes and full
 endpoint timings. Collect a separate `GENERATIVEQC_DF_TRACE` run per arm,
 then compare the inventory and bind regions and their counters without
 adding the enclosing prepare interval a second time. Host-only verification
-cannot establish the H100 latency goal or CUDA numerical parity.
+cannot establish the SM90 latency goal or CUDA numerical parity.
 
 ## Revisit when
 
-If the H100 host timing still misses the target, profile the volume of
+If the SM90 host timing still misses the target, profile the volume of
 device-ready group and CSR writes per window before moving an integer
 descriptor producer to the device. Recheck complete endpoint timings under
 the same lease, work budget, and numerical gate for that change.

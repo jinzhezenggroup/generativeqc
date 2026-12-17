@@ -17,7 +17,6 @@
   "evidence": [
     "docs/developer/df_derivatives.md",
     "tests/python/test_df_derivatives_cuda.py",
-    ".agents/notes/implemented/performance/2026-11-18-df-metric-shell-derivative.md",
-    "benchmarks/results/h100-df-metric-shells-20261118/README.md"
+    ".agents/notes/implemented/performance/2026-11-18-df-metric-shell-derivative.md"
   ]
 }

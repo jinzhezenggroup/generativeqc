@@ -159,7 +159,7 @@ parsed equality, old/new hashes and a search for old hash references are
 recorded. No measurements were removed or cap increased.
 
 Raw source snapshots and scripts remain under `.artifacts/j-boys-20261020/`;
-final Slurm snapshots are `/data/jzzeng/qc-j-boys-final-20261020` on n4 and n5.
+final Slurm snapshots are `<local-worktree>` on n4 and n5.
 The final scientific source identity is
 `108e88a5a6afff1fbed0074c4343b303a92064df8ff7176b73b98229d42c07eb`.
 

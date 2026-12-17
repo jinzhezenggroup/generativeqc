@@ -92,7 +92,7 @@ and full stationarity 1.18e-13. Executable SHA256:
 `8b78650579e62fae5485bcbabbe00de6f7f9868799699ab99614f6b0c6693fcc`.
 This remote run used the same frozen library above. Ignored local evidence is
 under `.artifacts/complete-force/`; remote copied artifacts are under
-`/data/jzzeng/qc-df-complete-force-20261004-run` on n2.
+`<local-worktree>` on n2.
 
 ## Remaining qualification
 

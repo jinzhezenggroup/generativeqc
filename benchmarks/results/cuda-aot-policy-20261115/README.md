@@ -44,7 +44,7 @@ competitors and exact SR/LR derivative packages were not.
 The acquisition used CUDA 12.9.86, GCC 11.4, C++20, the compiler adapter's release
 optimization and sccache 0.16.0 on n2, through finite Slurm job 5318
 (`main`, `gpu:pro6000:1`, 8 CPUs, one hour requested, visibility `0`). This node's actual
-device is RTX PRO 6000 Blackwell/SM120: this was **not A100 or H100 execution**.
+device is RTX PRO 6000 Blackwell/SM120: this was **not SM80 or SM90 execution**.
 No candidate was enabled in production or executed on a GPU. Resources are
 observations, not resource admission. The retained `scontrol` receipt records
 successful completion and the finite limit, not accounting-daemon evidence.
@@ -108,7 +108,7 @@ The checker replays raw reference/run hashes, process ownership, source,
 physical-device and library identities, complete phases and numerical outcomes.
 It reports the failed arm/phase groups without failing mere evidence-integrity
 validation or declaring a default qualified. No per-shell execution coverage,
-A100/H100 numerics, cross-SM endpoint equivalence, full #3084 cohort rerun,
+SM80/SM90 numerics, cross-SM endpoint equivalence, full #3084 cohort rerun,
 or global-default performance win is claimed. Small-water timings cannot settle
 the production workload's portable-profile slowdown.
 

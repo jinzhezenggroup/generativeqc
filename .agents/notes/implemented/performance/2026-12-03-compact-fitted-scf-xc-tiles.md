@@ -29,7 +29,7 @@ schedules. Preserve the grid and SCF convergence controls.
 
 ## Evidence
 
-H100 tune runs alternate base and candidate over three cold-process
+SM90 tune runs alternate base and candidate over three cold-process
 repetitions with one math thread. Endpoint times exclude the warm-up.
 Semilocal PBE is energy-only. Packaged r2SCAN supplies the semilocal
 energy-and-force control.

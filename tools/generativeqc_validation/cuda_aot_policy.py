@@ -34,7 +34,11 @@ from generativeqc_compiler.integral.tuning.policy import schedule_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = Path("python/generativeqc_compiler/integral/production_shell_classes.json")
-REPRESENTATIVES = {"sm_80": "A100", "sm_90": "H100", "sm_120": "RTX 5090"}
+REPRESENTATIVES = {
+    "sm_80": "Ampere (sm_80)",
+    "sm_90": "Hopper (sm_90)",
+    "sm_120": "RTX 5090",
+}
 PHASES = ("cold", "warm", "moved", "moved_warm")
 WORK_FIELDS = ("scf_iterations", "fock_builds", "force_evaluations", "quartet_tasks")
 ENERGY_LIMIT = 1e-9
@@ -333,7 +337,6 @@ def capability_audit(manifest: Path) -> dict:
             for path in (
                 "benchmarks/results/f-shell-135/index.json",
                 "benchmarks/results/readme-a100-20261108/README.md",
-                "benchmarks/results/h100-source-pair-20261030/README.md",
                 ".agents/notes/implemented/performance/2026-11-03-sm80-direct-force-class-grouping.md",
                 "docs/maintainer/f_shell_validation.md",
             )

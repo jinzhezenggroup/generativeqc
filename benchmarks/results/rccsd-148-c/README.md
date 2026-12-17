@@ -39,7 +39,7 @@ Restoration proves storage integrity, not a fresh scientific acceptance run.
 
 ## Fixed implementation and environment
 
-The 19 files in `source-snapshot.json` were validated on qz and independently
+The 19 files in `source-snapshot.json` were validated on Linux CPU and independently
 reviewed as Git tree `55762b33a028dc3dfba2e6d2aaa9d918d0709fd4` over B. The
 coordinator checked every raw file hash before staging; both reviewers checked
 the tree and hashes before/after review. Evidence files were added afterward,
@@ -49,13 +49,9 @@ candidate; exact source hashes identify the candidate rather than that revision
 alone. Old Windows checkout CRLF files are compared through Git blobs where
 needed to match the Linux source bytes.
 
-Remote worktree:
-`/inspire/qb-ilm/project/chemicalreaction/czxs25220150/projects/vibeqc-148-a`.
-The existing general Notebook in CPU资源空间 / 原子级化学反应基座模型2.0 was
-used with its own `.venv`, `build/cpu` and one BLAS/OpenMP thread. No GPU was
+An isolated Linux CPU container with its own `.venv`, `build/cpu` and one BLAS/OpenMP thread was used. No GPU was
 allocated or tested for #148. The historical machine-specific runner has been
-replaced by the portable commands below; all original platform calls used
-`inspire --no-env-file --account qz`.
+replaced by the portable commands below.
 
 `versions.log` independently records the actual library SHA-256 and Python
 3.11.16, NumPy 2.2.6, PySCF 2.14.0 and CMake 3.31.10. Native library hash:

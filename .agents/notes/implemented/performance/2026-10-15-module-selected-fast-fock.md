@@ -87,7 +87,7 @@ allowance mismatch are retained as failures, not accepted speed measurements.
 ### Source-matched qualification
 
 Slurm job 1598 on node5, `main`, one RTX 5090, UUID
-`GPU-c17495e9-988d-0626-8bdd-95d0d1b47f36`, driver 570.86.16: **12 passed**.
+`GPU-REDACTED`, driver 570.86.16: **12 passed**.
 Eight complete Fast water/def2-SVP spherical endpoints use independent
 GPU4PySCF moving-grid energies and forces with the same `GridSpec(48, 16, 32)`.
 Every endpoint has one solve, positive mixed J/recurrence, actual mixed K when

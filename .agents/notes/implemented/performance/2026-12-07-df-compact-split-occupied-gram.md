@@ -12,7 +12,7 @@ On high-SM, low-FP64-throughput GPUs (`occupied_gram_library_capable == false`, 
 1. Added `df_occupied_gram_compact_schedule(n, reduction, capacity, chunk_out)` in `python/generativeqc_compiler/method/df_occupied_gram_cuda.py` (preserving `df_occupied_gram_splits` unchanged for `n >= 384`):
    - For `32 <= n < 384` and `reduction >= 1024`, selects a 32-aligned reduction `chunk >= 512` targeting `~192` active lower-triangle CTAs, strictly bounded by `splits <= 64` and `splits * n * n <= capacity` inside the existing `exchange_intermediate` scratch (`0` extra allocations).
    - Parameterized `df_occupied_gram_partials` with a defaulted `int chunk = 32768` parameter and wired `chunk` through `launch_split_occupied_gram` and `df_occupied_exchange.cpp`.
-   - Updated `df_plan_setup.cpp` (`gram_capability_needed`) so `cuda_device_facts` is queried for compact packed plans too, keeping full-rate FP64 devices (`occupied_gram_library_capable == true`, e.g., H100) on their library BLAS path unchanged.
+   - Updated `df_plan_setup.cpp` (`gram_capability_needed`) so `cuda_device_facts` is queried for compact packed plans too, keeping full-rate FP64 devices (`occupied_gram_library_capable == true`, e.g., SM90) on their library BLAS path unchanged.
 
 ## Rejected alternatives
 
@@ -32,7 +32,7 @@ On high-SM, low-FP64-throughput GPUs (`occupied_gram_library_capable == false`, 
 
 ## Consequences
 
-- Cuts occupied DF Gram exchange on RTX 5090 by ~6–7x (`~86 ms -> ~12 ms` on `rxn5941:9`) with zero impact on H100 or memory footprint.
+- Cuts occupied DF Gram exchange on RTX 5090 by ~6–7x (`~86 ms -> ~12 ms` on `rxn5941:9`) with zero impact on SM90 or memory footprint.
 
 ## Revisit when
 

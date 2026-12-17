@@ -153,7 +153,7 @@ but no separate causal replay in this investigation.
 ## Evidence and reproduction
 
 Local evidence root: `.cache/pbe0-scf-investigation-20261009/`.
-Remote evidence root: `/data/jzzeng/pbe0-scf-investigation-20261009` on n2.
+Remote evidence root: `<local-worktree>` on n2.
 `diagnose.py`, `run-n2.sh`, `repeat-n2.sh`, `summarize.py`, JSON histories,
 initial/final NumPy densities, exact installed/pinned source snapshots and
 SHA256 identities remain outside production ownership. `summary.json`
@@ -171,7 +171,7 @@ Repeat using an eligible finite allocation on n2:
 ```bash
 srun --partition=main --nodelist=node2 --gres=gpu:pro6000:1 \
   --nodes=1 --ntasks=1 --cpus-per-task=8 --mem=48G --time=00:15:00 \
-  bash /data/jzzeng/pbe0-scf-investigation-20261009/run-n2.sh
+  bash <local-worktree>
 ```
 
 ## Revisit when

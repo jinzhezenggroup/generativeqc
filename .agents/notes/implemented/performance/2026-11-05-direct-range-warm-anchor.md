@@ -135,7 +135,7 @@ The compact [publication and CPU replay](../../../../benchmarks/results/direct-r
 retain every large E/F/work observation, common inputs, actual device/scheduler
 identity, source/core identities and receipt hashes. Ignored task-local raw
 archives/traces are under `.artifacts/cold-direct-20261105/`. Remote receipts
-remain in `/data/jzzeng/direct-range-anchor-20261105/` on n1 and
+remain in `<local-worktree>` on n1 and
 `/tmp/generativeqc-ecnu-a100-tzhu-e-20261029/direct-range-anchor-20261105/`
 on gpu22; login02 retains the uploaded `results-225523.tar.gz`.
 

@@ -1,6 +1,6 @@
 # Decision: admit Direct nonlocal force batching independently of SCF panels
 
-Status: implemented; H100 source-bound selector and frozen default integration qualified
+Status: implemented; SM90 source-bound selector and frozen default integration qualified
 Date: 2026-11-05
 
 ## Problem and decision
@@ -23,7 +23,7 @@ remain authoritative. No grid, recurrence, precision or stopping rule changes.
 The trial uses source `87bbc0b4f20f7696cfd22974bbe5b207e7d69c38`, native identity
 `d60aea30bf2891a8d5c6976f59ee7f8a3505cd83af5c123dde48093e4b3ea604`, core SHA256
 `4702ac35b5fada834aa15d0569a4f750d1dc756dbca731090ed5b5c6f49d64a9` and one
-H100 80 GB, GPU UUID `GPU-4b9a1102-bbb3-758f-43b5-a81e9594e892`.
+SM90 80 GB, GPU UUID `GPU-REDACTED`.
 
 Three rotating fresh-process OFF/1024/GPU4PySCF rounds retain all nine processes
 and 36 complete energy/analytic-force calls. Actual force tiles are 256/1024;
@@ -70,7 +70,7 @@ is inferred from those host probes. The independent selector evidence does not s
 
 The source `db0788b2032ba99029d1e7a7a995380777d4981f`, native identity
 `0ee40c0ab15addfe978f93ae293c6ea5fd0cacec4147161b283ee5159134a73e`, was built
-and qualified on one H100 `GPU-a21ed680-6184-b931-377d-81ff7cf9f52e`. All180
+and qualified on one SM90 `GPU-REDACTED`. All180
 fresh processes /720 complete E/F calls in the unchanged original30 matrix pass
 the original40 independent dense/CPU-spot numerical references. WB96 Direct
 observes automatic prepared force1024 /SCF256 in every cold/warm sample, without
@@ -80,11 +80,11 @@ The five cold nonwins and all adverse process ratios remain retained.
 
 This frozen cohort precedes upstream #3006. The later normal main merge changes
 only `src/dft/cuda_ks.cpp` among native inputs; it keeps this force policy intact.
-Its necessary H100 integration is restricted to original WB48/96 Direct, with
+Its necessary SM90 integration is restricted to original WB48/96 Direct, with
 eager-anchor OFF and unset/default arms on the same combined source. Do not pool
 those later-source times into a hybrid latest30 aggregate or multiply their gains
 by the force-selector result. See the source-qualified publication under
-`benchmarks/results/h100-cold-force-fixed30-20261105/` and issue #3004.
+`benchmarks/results/SM90-cold-force-fixed30-20261105/` and issue #3004.
 
 ## Revisit when
 
@@ -92,14 +92,14 @@ New representative geometries or actual resource failures show a regression in
 complete E/F. Retain explicit force requests, strict scientific settings, independent
 numerical references, the drained fallback and the existing resource promises.
 A100/5090, UKS/CBS and displaced-geometry acceptance require their own evidence;
-this H100 stage does not extend those claims.
+this SM90 stage does not extend those claims.
 
 ## Postqualification upstream integration
 
 The normal merge of #2991 updates CPU UKS final closure and ECP qualification.
 A bounded source/byte review confirms unchanged RKS force/default/timer paths and
 prior scientific packet bytes; only current checked Libxc identities regenerate.
-Reuse the source-qualified H100 evidence within that scope. Do not relabel the
+Reuse the source-qualified SM90 evidence within that scope. Do not relabel the
 later head as a measured matrix or repeat original720/72 reductions/device gates
 for this unrelated CPU integration. The public review supplement retains the
 actual parent/source hashes and original WARN limitations.

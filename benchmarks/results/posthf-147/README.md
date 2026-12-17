@@ -85,7 +85,7 @@ process or total VRAM bounds. Simultaneous providers require summed budgets.
 
 Build the native CPU/CUDA libraries as described by the repository, using the
 recorded toolchain. The endpoint run used Python 3.11.14 from
-`/home/jzzeng/codes/qc/build/gpu4pyscf-venv/bin/python`. From a source checkout:
+`<workspace>/codes/qc/build/gpu4pyscf-venv/bin/python`. From a source checkout:
 
 ```bash
 srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 --time=00:15:00 \

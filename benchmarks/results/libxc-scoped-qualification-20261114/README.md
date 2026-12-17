@@ -53,7 +53,7 @@ new-source measurement.
   (856,393,376 bytes). All point/force descriptor and executable owners and
   CPU loaded-library receipts bind this identical ELF.
 - Node `node1`, NVIDIA GeForce RTX 5090,
-  UUID `GPU-9af5c15a-a02d-fa3e-fe5c-ceb8a0a80c68`, driver 580.95.05;
+  UUID `GPU-00000000-0000-0000-0000-000000000013`, driver 580.95.05;
   Python 3.13.9, NumPy 2.3.5, independent PySCF 2.14.0 / Libxc 7.0.0 oracle.
   Slurm assigned `CUDA_VISIBLE_DEVICES=5` for both measured batches and the
   successful safety run; it was never overridden.

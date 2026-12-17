@@ -14,7 +14,7 @@ partition in reverse mode:
 3. A reverse pair phase pulls back through the panel.
 4. A gather sums incident pairs.
 
-On H100, README Direct r2SCAN-3c96 spent about 440 ms of each warm call in
+On SM90, README Direct r2SCAN-3c96 spent about 440 ms of each warm call in
 these seven launches per tile, over 1056 tiles. GPU4PySCF's forward-mode weight
 derivative takes about 80 ms for the same work. r2SCAN-3c96 warm was the last
 README warm loss (4.02 vs 3.68 s in the three-process cohort, 3.76 s here
@@ -84,7 +84,7 @@ Work accounting follows the executed schedule:
 
 ## Rejected alternatives
 
-The route reached its final form in three H100 iterations:
+The route reached its final form in three SM90 iterations:
 
 - **v1** used per-call adjustments and serial normalization and owner lanes.
   It gained only 40 ms on r2SCAN-3c96.
@@ -119,9 +119,9 @@ The following must be preserved:
 
 ## Evidence
 
-`benchmarks/results/h100-stationary-becke-analytic-20261119/` (see its README).
+`benchmarks/results/SM90-stationary-becke-analytic-20261119/` (see its README).
 
-- **Same-binary H100 A/B.** README Direct r2SCAN-3c96 warm improves by 0.25-0.28 s,
+- **Same-binary SM90 A/B.** README Direct r2SCAN-3c96 warm improves by 0.25-0.28 s,
   and PBE0 Direct96 and B3LYP DF96 warm by about 0.30 s each. All 14 README DFT
   method/mode combinations at 96 and 48 atoms qualify on both routes, with
   identical iteration counts.
@@ -149,7 +149,7 @@ the distance, product and output fields.
 
 - The phase planner can admit analytic owners without the pair-panel
   reservation. That saves memory, not time.
-- A non-H100 target needs a different launch bound, or its tiles no longer
+- A non-SM90 target needs a different launch bound, or its tiles no longer
   fit one wave.
 - A Becke Hessian or response route needs these lanes. This is a
   first-derivative route only.
