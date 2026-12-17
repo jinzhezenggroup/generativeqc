@@ -715,6 +715,12 @@ function isWebGpuEffective() {
   return Boolean(webgpuAccelEnabled && webgpuXcState.available);
 }
 
+function isIosDevice() {
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const ua = String(nav?.userAgent ?? "");
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && Number(nav?.maxTouchPoints ?? 0) > 1);
+}
+
 function syncWebGpuUi() {
   if (webgpuAccelToggle) {
     webgpuAccelToggle.checked = webgpuAccelEnabled;
@@ -728,11 +734,18 @@ function syncWebGpuUi() {
     return;
   }
   if (!webgpuXcState.available) {
+    const reason = webgpuXcState.reason;
     webgpuStatusEl.textContent = tr(
-      webgpuXcState.reason === "fallback-adapter" ? "webgpuStatusFallbackAdapter" : "webgpuStatusUnavailable",
+      reason === "fallback-adapter" ? "webgpuStatusFallbackAdapter" : "webgpuStatusUnavailable",
     );
     webgpuStatusEl.dataset.ready = "false";
-    webgpuDetailEl.textContent = tr("webgpuDetailUnavailable");
+    if (reason === "no-webgpu" && isIosDevice()) {
+      webgpuDetailEl.textContent = tr("webgpuDetailIosNoWebgpu");
+    } else if (reason && reason !== "no-webgpu" && reason !== "fallback-adapter") {
+      webgpuDetailEl.textContent = `${tr("webgpuDetailUnavailable")}${tr("webgpuDetailReasonSuffix", {reason})}`;
+    } else {
+      webgpuDetailEl.textContent = tr("webgpuDetailUnavailable");
+    }
     return;
   }
   if (!webgpuAccelEnabled) {
@@ -831,7 +844,7 @@ async function initMainThreadWebGpuFallback() {
       profile: null,
     });
   } catch {
-    finalizeWebGpuXcInit({available: false, reason: "no-webgpu", adapterLabel: "", host: "", profile: null});
+    finalizeWebGpuXcInit({available: false, reason: "init-error", adapterLabel: "", host: "", profile: null});
   }
 }
 
@@ -854,11 +867,12 @@ function initWebGpuXcHost() {
             finalizeWebGpuXcInit(data);
             return;
           }
-          // Safari/WebKit fallback: if Worker lacks navigator.gpu but window has it,
-          // host the async WebGPU responder on main thread using the exact same SAB protocol.
+          // Safari/WebKit fallback: Dedicated Workers can expose navigator.gpu yet fail
+          // requestAdapter()/requestDevice() while window.navigator.gpu succeeds. Fall back
+          // to hosting the async responder on main thread for any non-fallback-adapter failure.
           gpuWorker.terminate();
           webgpuXcWorker = null;
-          if (data.reason === "no-webgpu" && hasWindowGpu) {
+          if (hasWindowGpu && data.reason !== "fallback-adapter") {
             initMainThreadWebGpuFallback();
           } else {
             finalizeWebGpuXcInit(data);

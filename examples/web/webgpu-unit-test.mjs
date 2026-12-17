@@ -320,6 +320,135 @@ console.log("[2/6] Testing WebGPU probing, device.lost recovery, and fallback...
   assert.ok(handle2 && !handle2.lost && handle2.device.id === 2);
   resetSharedWebGpuDevice();
 }
+
+// 2g. iOS Safari / WebKit quirk: {powerPreference} returns null or throws -> bare requestAdapter() retry succeeds.
+{
+  const okAdapter = {
+    limits: {
+      maxStorageBufferBindingSize: 128 * 1024 * 1024,
+      maxBufferSize: 128 * 1024 * 1024,
+      maxComputeWorkgroupsPerDimension: 65535,
+      maxComputeInvocationsPerWorkgroup: 256,
+      maxComputeWorkgroupSizeX: 256,
+      maxComputeWorkgroupSizeY: 256,
+      maxComputeWorkgroupSizeZ: 64,
+      maxComputeWorkgroupStorageSize: 16384,
+      maxStorageBuffersPerShaderStage: 8,
+    },
+    features: new Set(),
+    info: {vendor: "apple", architecture: "metal-3", device: "Apple GPU", description: "Apple GPU"},
+  };
+
+  // Case 1: {powerPreference: "high-performance"} returns null, bare call succeeds.
+  const seenOptsNull = [];
+  const gpuNullPref = {
+    async requestAdapter(opts) {
+      seenOptsNull.push(opts);
+      return opts ? null : okAdapter;
+    },
+  };
+  const probe1 = await probeWebGpu({gpu: gpuNullPref});
+  assert.equal(probe1.available, true);
+  assert.equal(probe1.reason, "ok");
+  assert.equal(seenOptsNull.length, 2);
+  assert.deepEqual(seenOptsNull[0], {powerPreference: "high-performance"});
+  assert.equal(seenOptsNull[1], undefined);
+
+  // Case 2: {powerPreference: "high-performance"} throws, bare call succeeds.
+  const seenOptsThrow = [];
+  const gpuThrowPref = {
+    async requestAdapter(opts) {
+      seenOptsThrow.push(opts);
+      if (opts) throw new Error("Unsupported powerPreference on WebKit");
+      return okAdapter;
+    },
+  };
+  const probe2 = await probeWebGpu({gpu: gpuThrowPref});
+  assert.equal(probe2.available, true);
+  assert.equal(probe2.reason, "ok");
+  assert.equal(seenOptsThrow.length, 2);
+}
+
+// 2h. iOS WebKit / Metal quirk: explicit requiredLimits throws -> default-limits retry succeeds,
+// while still failing closed (null) if the default-limits device violates minLimits.
+{
+  const adapterLimits = {
+    maxStorageBufferBindingSize: 256 * 1024 * 1024,
+    maxBufferSize: 256 * 1024 * 1024,
+    maxComputeWorkgroupsPerDimension: 65535,
+    maxComputeInvocationsPerWorkgroup: 256,
+    maxComputeWorkgroupSizeX: 256,
+    maxComputeWorkgroupSizeY: 256,
+    maxComputeWorkgroupSizeZ: 64,
+    maxComputeWorkgroupStorageSize: 16384,
+    maxStorageBuffersPerShaderStage: 8,
+  };
+  const defaultDeviceLimits = {
+    ...adapterLimits,
+    maxStorageBufferBindingSize: 128 * 1024 * 1024,
+    maxBufferSize: 128 * 1024 * 1024,
+  };
+
+  const descriptorsSeen = [];
+  const gpuRetryOk = {
+    async requestAdapter() {
+      return {
+        limits: adapterLimits,
+        features: new Set(["shader-f16"]),
+        info: {vendor: "apple", architecture: "metal-3", device: "Apple GPU", description: "Apple GPU"},
+        async requestDevice(desc) {
+          descriptorsSeen.push(desc);
+          if (desc?.requiredLimits || desc?.requiredFeatures) {
+            throw new Error("Metal rejected explicit requiredLimits");
+          }
+          return {
+            limits: defaultDeviceLimits,
+            features: new Set(),
+            lost: new Promise(() => {}),
+            destroy() {},
+          };
+        },
+      };
+    },
+  };
+  const handle = await acquireWebGpuDevice({
+    gpu: gpuRetryOk,
+    optionalFeatures: ["shader-f16"],
+    requiredLimits: {maxStorageBufferBindingSize: 256 * 1024 * 1024},
+    label: "ios-retry-test",
+  });
+  assert.ok(handle && !handle.lost, "acquireWebGpuDevice must succeed via default-limits retry");
+  assert.equal(descriptorsSeen.length, 2);
+  assert.ok(descriptorsSeen[0].requiredLimits, "first attempt should pass clamped requiredLimits");
+  assert.equal(descriptorsSeen[1].requiredLimits, undefined, "retry must omit requiredLimits");
+  assert.equal(descriptorsSeen[1].requiredFeatures, undefined, "retry must omit optional requiredFeatures");
+  assert.equal(descriptorsSeen[1].label, "ios-retry-test");
+  assert.equal(handle.limits.maxStorageBufferBindingSize, 128 * 1024 * 1024);
+  handle.destroy();
+
+  // Fail-closed gate: if default-limits retry returns a device below minLimits, destroy it and return null.
+  let destroyedLow = false;
+  const gpuRetryTooSmall = {
+    async requestAdapter() {
+      return {
+        limits: adapterLimits,
+        features: new Set(),
+        async requestDevice(desc) {
+          if (desc?.requiredLimits) throw new Error("Explicit limits rejected");
+          return {
+            limits: {...defaultDeviceLimits, maxStorageBufferBindingSize: 4 * 1024 * 1024}, // < 16 MiB minLimits
+            features: new Set(),
+            lost: new Promise(() => {}),
+            destroy() { destroyedLow = true; },
+          };
+        },
+      };
+    },
+  };
+  const rejectedHandle = await acquireWebGpuDevice({gpu: gpuRetryTooSmall});
+  assert.equal(rejectedHandle, null, "device below WEBGPU_MIN_LIMITS must fail closed");
+  assert.equal(destroyedLow, true, "rejected default-limits device must be destroyed");
+}
 console.log("  OK: All WebGPU probe/fallback/recovery branches verified.");
 
 // ---------------------------------------------------------------------------
