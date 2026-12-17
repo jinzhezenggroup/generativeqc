@@ -170,11 +170,11 @@ def test_nvidia_smi_uuid_must_match_executed_device(
         "Completed",
         (),
         {
-            "stdout": "NVIDIA H200, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, 570.1, 143771\n"
+            "stdout": "NVIDIA H200, GPU-00000000-0000-0000-0000-000000000001, 570.1, 143771\n"
         },
     )()
     monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: completed)
-    metadata = _nvidia_smi_metadata(0, {"uuid": "aaaaaaaabbbbccccddddeeeeeeeeeeee"})
+    metadata = _nvidia_smi_metadata(0, {"uuid": "00000000000000000000000000000001"})
     assert metadata["name"] == "NVIDIA H200"
     assert metadata["driver_version"] == "570.1"
     assert metadata["memory_total_mib"] == 143771
@@ -292,7 +292,7 @@ def test_nvidia_smi_selects_executed_uuid_not_physical_ordinal(
     """CUDA-visible ordinals need not equal nvidia-smi's physical indices."""
     from types import SimpleNamespace
 
-    expected = "GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    expected = "GPU-00000000-0000-0000-0000-000000000001"
     monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
 
     def run(command: tuple[str, ...], **kwargs: object) -> SimpleNamespace:
@@ -301,6 +301,6 @@ def test_nvidia_smi_selects_executed_uuid_not_physical_ordinal(
 
     monkeypatch.setattr("subprocess.run", run)
     metadata = _nvidia_smi_metadata(
-        device, {"uuid": "aaaaaaaabbbbccccddddeeeeeeeeeeee"}
+        device, {"uuid": "00000000000000000000000000000001"}
     )
     assert metadata["uuid"] == expected

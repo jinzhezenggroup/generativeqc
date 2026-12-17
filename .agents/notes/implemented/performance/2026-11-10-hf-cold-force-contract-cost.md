@@ -36,7 +36,7 @@ the README common gate, or claim their faster times qualify today's force owner.
 ## Fresh same-card checks
 
 Slurm17059 uses one RTX5090 on n1, finite25min,4CPUs/24GiB and assigned visibility0.
-GPU UUID: `GPU-45f177f9-33ac-0e4e-f473-2beeaf6d413d`.
+GPU UUID: `GPU-00000000-0000-0000-0000-000000000009`.
 The untouched source/ELF are exactly the Nov10 homepage image:
 
 - source identity `a305bde4a845e554e5f04ca4ab593b26166b7e31902635dcd5a900194532aea3`;

@@ -144,7 +144,7 @@ the complete family.
 
 ## RTX 5090 evidence
 
-The [archived gate](../../benchmarks/results/one-electron-values-rtx5090/validation-summary.json)
+The archived gate
 records the release library's source identity and binary hash. Validation passed
 13 native tests, 17 CUDA endpoint cases, 41 checkpoint tests and 14 CUDA resource
 tests; the GPU suites had no skips. The raw blocks' largest absolute error was

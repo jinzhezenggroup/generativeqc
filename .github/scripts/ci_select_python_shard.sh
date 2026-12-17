@@ -396,7 +396,6 @@ rebalance_paths=(
   tests/python/test_cpu_ityh_range_forces.py
   tests/python/test_native_cpu_semilocal_hessian.py
   tests/python/test_df_rys_shell.py
-  tests/python/test_occupied_xc_family_evidence.py
   tests/python/test_cbs_ecp_native.py
   tests/python/test_direct_scalar_separable_host.py
   tests/python/test_host_xc_column.py
@@ -530,7 +529,6 @@ case "${GENERATIVEQC_CI_SHARD}" in
       # accepted-master workload and cache locality across the whole stack.
       [tests/python/test_aot_policy_dimensions.py]=0
       [tests/python/test_cuda_aot_compile_evidence.py]=1
-      [tests/python/test_cuda_aot_endpoint_evidence.py]=2
       [tests/python/test_cuda_aot_global_promotion.py]=0
       # Derivative AD adds nine files. In PR run 42410861878 their insertion
       # moved 1272 existing modules, including scalar-ECP HVPs from core-a
@@ -791,7 +789,6 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_pbe_subnormal_ratio.py \
       tests/python/test_native_cpu_semilocal_hessian.py \
       tests/python/test_df_rys_shell.py \
-      tests/python/test_occupied_xc_family_evidence.py \
       tests/python/test_cbs_ecp_native.py \
       tests/python/test_native_uks_forces.py \
       tests/python/test_native_ecp_column.py \

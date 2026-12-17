@@ -24,8 +24,8 @@ checkout. CI runs the same evidence and default-policy checks without writing a
 report. To inspect the report, use `--write-audit` to write
 `build/reports/cuda_aot_capability_audit.json`, or `--write-audit PATH` to choose
 another destination. Generating it neither acquires new measurements nor
-qualifies a default. The optional
-[compile evidence](../../manifests/maintenance/cuda_aot_capability_evidence.json)
+qualifies a default. When present, the optional compile evidence manifest
+(`manifests/maintenance/cuda_aot_capability_evidence.json`)
 binds source, target and per-kernel resource logs. Observed resources are not
 resource admission or device numerical qualification. After native source
 changes, those measurements become explicitly historical and no longer annotate
@@ -807,7 +807,7 @@ uses occupied support rather than zero-filled dense dimensions. These are
 measured retention decisions, not automatic fusion claims or permanent source
 fingerprint requirements. The [six-site decision](../../.agents/notes/implemented/performance/2026-11-06-mp2-six-site-dispositions.md)
 records rejected recomputation/view alternatives and conditions for revisiting
-them; [raw qualification](../../benchmarks/results/mp2-six-site-20261106/README.md)
+them; raw qualification
 retains independent physical derivative/full-endpoint gates, work counts and
 simultaneous storage.
 

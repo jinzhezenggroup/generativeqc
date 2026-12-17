@@ -92,7 +92,7 @@ checking the mode alone would export a strict measurement to another contract.
 ## Source, build and execution provenance
 
 Use the existing `/data/jzzeng/direct-autotune-20261102` worktree at `874366d99`.
-The user's original `/home/jzzeng/codes/qc-gencode` edits are not transferred or
+The user's original `/home/user/codes/qc-gencode` edits are not transferred or
 modified. Scientific identities are:
 
 | Image | Scientific source identity |
@@ -264,7 +264,7 @@ tile-policy tests). Compiler structure checks 583 modules with zero dependency
 errors; Ruff, clang-format and `git diff --check` pass.
 
 Raw receipts and helper sources are retained under
-`/home/jzzeng/codes/qc-gencode/.artifacts/a100-direct-20261103/`:
+`/home/user/codes/qc-gencode/.artifacts/a100-direct-20261103/`:
 
 - `build-224956.tar.gz`: `58a650022f2786a5aad9cad97e6c0a84fa87c70fb8e1322159ed800b037a17aa`.
 - `screen-224955.tar.gz`: `3003ad9c2882519d14106b0789cfe2e97a3eb7b791f64c1b4e952dc744ae0547`.

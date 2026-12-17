@@ -139,7 +139,7 @@ only the final 48 bytes and agrees with the CPU force oracle to `3.45e-13`.
 Regeneration increases to 933,120 value bytes per response, exposing the time
 and memory tradeoff rather than hiding a full tensor allocation.
 
-The [archived summary](../../benchmarks/results/df-device-replay-rtx5090/summary.json)
+The archived summary
 retains all eleven component records and transfer-size histograms. Its adjacent
 provenance records source identity, binary hash and Slurm allocation. Raw
 trace hashes and the reproduction script allow an independent recapture.

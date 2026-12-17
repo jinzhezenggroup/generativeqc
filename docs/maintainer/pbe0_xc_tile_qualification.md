@@ -37,7 +37,7 @@ fields as repeated warm work or confuse AO-map reservations with endpoint peak.
 PYTHONPATH=python:. python -m pytest -q tests/python/test_pbe0_xc_tile_pairs.py
 ```
 
-The [retained publication](../../benchmarks/results/pbe0-xc-tiles-20261006/README.md)
+The retained publication
 binds the frozen source patch, source manifest, raw vectors/histories and recipe.
 Only its exact RKS water/grid/basis/device cohort is qualified. UKS, other
 functionals, high-occupancy/tiny domains and automatic resource-aware selection

@@ -1,7 +1,7 @@
 # Maintainer Guide
 
 Find the checks and evidence required to qualify a change. Published runs are
-in the [benchmark archive](../../benchmarks/results/README.md); recorded design
+in the benchmark archive; recorded design
 decisions live under `.agents/notes/`.
 
 ## Validate a change

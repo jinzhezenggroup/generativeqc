@@ -542,7 +542,7 @@ def test_preflight_rejects_energy_only_and_allows_qualified_f_shells(
 
 
 def test_retained_omol25_basis_preserves_f_and_diffuse_shells() -> None:
-    root = Path(__file__).parents[2] / "benchmarks/results/omol25-wb97mv-20261001"
+    root = Path(__file__).parents[2] / "tests/data/basis"
     basis = load_basis(root / "def2-tzvpd-ho.json")
     restored = import_bse(
         root / "def2-tzvpd-ho.bse.json",

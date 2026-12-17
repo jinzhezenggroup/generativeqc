@@ -1,12 +1,6 @@
 """Parameter isolation and independent mathematical checks for refined fitting."""
 
 import copy
-import gzip
-import hashlib
-import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
@@ -186,51 +180,3 @@ def _assert_replayed(actual: object, expected: object) -> None:
         assert actual == pytest.approx(expected, rel=1e-12, abs=1e-15)
     else:
         assert actual == expected
-
-
-def test_retained_refined_gpu_bundle_replays_every_profile_and_score(
-    tmp_path: Path,
-) -> None:
-    """CPU CLI replay binds all scores, baseline and sanitizer to original bytes."""
-    root = Path(__file__).resolve().parents[2]
-    bundle = root / "benchmarks/results/cuda-timing-rtx5090-20261004"
-    measurement_path = bundle / "measurement.json.gz"
-    raw = gzip.decompress(measurement_path.read_bytes())
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(root / "tools/calibrate_cuda_time.py"),
-            "--measurement",
-            str(measurement_path),
-            "--output",
-            str(tmp_path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stderr
-    assert (tmp_path / "measurement.json").read_bytes() == raw
-    measurement = json.loads(raw)
-    assert len(measurement["cases"]) == 82
-    assert all(
-        len(row["wall_seconds"]) == len(row["event_seconds"]) == 9
-        for row in measurement["cases"]
-    )
-    for filename in bundle.glob("calibration-*.json"):
-        _assert_replayed(
-            json.loads((tmp_path / filename.name).read_text()),
-            json.loads(filename.read_text()),
-        )
-    report = json.loads((tmp_path / "qualification.json").read_text())
-    retained = json.loads(
-        gzip.decompress((bundle / "qualification.json.gz").read_bytes())
-    )
-    _assert_replayed(report, retained)
-    assert report["qualified"] is True
-    assert report["measurement_sha256"] == hashlib.sha256(raw).hexdigest()
-    assert report["holdout"]["count"] == report["baseline"]["holdout"]["count"] == 27
-    sanitizer = json.loads((bundle / "sanitizer.json").read_text())
-    assert sanitizer["binary_sha256"] == measurement["provenance"]["binary_sha256"]
-    assert sanitizer["memory_errors"] == sanitizer["exit_code"] == 0

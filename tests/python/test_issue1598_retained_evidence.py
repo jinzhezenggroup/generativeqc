@@ -377,20 +377,6 @@ def test_history_recovery_rejects_tampered_objects(
         restore(tmp_path)
 
 
-def test_current_history_entrypoint(historical_capsule: Path) -> None:
-    result = subprocess.run(
-        [sys.executable, str(CAPSULE / "verify.py")],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout)
-    assert payload["historical_commit"] == history.COMMIT
-    assert payload["cold_timing_scope"].startswith("prepared-plan-execute-only")
-
-
 def git(root: Path, *args: str) -> str:
     return subprocess.check_output(
         [

@@ -90,7 +90,7 @@ a complete, explicitly labeled and qualified comparison population.
 ## Results and acceptance
 
 Slurm17107, finite30min, n1/main, one RTX5090,4CPUs/24GiB, assigned visibility1.
-GPU UUID `GPU-d0b9e1b7-2083-6198-da50-c3e55693691c`.
+GPU UUID `GPU-00000000-0000-0000-0000-000000000002`.
 The same normal Release SM120 image owns every native comparison:
 
 - source identity `dbc15ae252d40b75ac3fc5afd3320e353006ec3eef09ac478793c0d97adc378a`;

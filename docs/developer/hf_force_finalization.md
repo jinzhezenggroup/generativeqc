@@ -139,7 +139,7 @@ recomputes its layout and queue offsets and retries at most once with the old
 retains the old 8M-task/1.5-GiB profile even when opted in.
 
 The [strict-tail decision](../../.agents/notes/implemented/performance/2026-11-07-cold-hf-strict-screened-tail.md)
-and [source-bound qualification capsule](../../benchmarks/results/hf-cold-defaults-20261107/README.md)
+and source-bound qualification capsule
 preserve the independent default-request gates, endpoint/work receipts, bounded
 page-refusal tests and superseded negative evidence.
 

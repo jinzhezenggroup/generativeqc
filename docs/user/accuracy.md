@@ -155,7 +155,7 @@ The orbital gap and AO condition number do not provide that control or prove
 electronic stability. Successive energy/density changes are convergence controls,
 not substitutes for physical residuals or independently requested force errors.
 
-The [measured report](../../benchmarks/results/accuracy-173/README.md) includes raw
+The measured report includes raw
 errors, holdout misses and excess conservatism, audit overhead, model/rank changes,
 failures and reproduction commands. This report supplies evidence and calibration;
 the precision selection/refinement controller remains a separate owner.

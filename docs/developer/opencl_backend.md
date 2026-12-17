@@ -14,14 +14,14 @@ Non-NVIDIA and domestic GPU validation is **not-run**. Device limits and
 optional FP64, subgroup, compiler and library capabilities must be queried
 per device; historical values are not universal defaults.
 
-The historical [execution report](../../benchmarks/results/opencl-rtx5090/report.json)
+The historical execution report
 records the exact driver/device/UUID and OpenCL C compiler identity, source-file
 and generated-kernel hashes, compile/link timings, queried limits, profiling
 samples and cache roundtrips. Its provenance records a dirty worktree; the base
 commit alone is not the measured source identity.
-The [validation summary](../../benchmarks/results/opencl-rtx5090/validation-summary.json)
+The validation summary
 retains reference errors and test results. The
-[vendor-source provenance](../../benchmarks/results/opencl-rtx5090/vendor-docs.json)
+vendor-source provenance
 contains the audited documentation identities and dates. These archives are
 historical qualification evidence, not current HF/DFT endpoint acceptance.
 

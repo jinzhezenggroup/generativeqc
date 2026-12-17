@@ -2,8 +2,6 @@
 
 import json
 import lzma
-import shutil
-import subprocess
 import xml.etree.ElementTree as ET
 from copy import deepcopy
 from pathlib import Path
@@ -158,14 +156,6 @@ def test_git_archive_source_refuses_patch_rules(tmp_path: Path, field: str) -> N
     assert not (tmp_path / "source").exists()
 
 
-def test_cohort_without_device_publication_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.syspath_prepend(str(replay.ROOT / "python"))
-    with pytest.raises(ValueError, match="no device publication"):
-        replay.verify(tmp_path)
-
-
 def test_publication_path_rejected_before_file_io(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unsafe"):
         replay.publication_files(tmp_path, {"files": [{"path": "../not-present.json"}]})
@@ -245,100 +235,3 @@ def test_only_explicit_svg_byte_representations_are_accepted() -> None:
     ):
         with pytest.raises(ValueError, match="figure bytes"):
             replay.bound_figure_bytes(unexpected, binding)
-
-
-@pytest.mark.parametrize("line_endings", ["LF", "CRLF"])
-def test_actual_cohorts_replay_with_published_svg_serialization(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line_endings: str
-) -> None:
-    """Exercise the documented real-data path, not just synthetic loader records."""
-    root, dataset = replay.ROOT, replay.DEFAULT
-    monkeypatch.syspath_prepend(str(root / "python"))
-    reference = Path("benchmarks/results/readme-refresh-20261026/oracles.json.xz")
-    (tmp_path / reference).parent.mkdir(parents=True)
-    (tmp_path / reference).write_bytes((root / reference).read_bytes())
-    for device in ("h100", "rtx5090"):
-        provenance = replay.read_xz(
-            (dataset / device / "provenance.json.xz").read_bytes()
-        )
-        path = Path(provenance["figure"]["path"])
-        # Construct a canonical committed-file fixture independently of the loader.
-        published = (root / path).read_bytes().replace(b"\r\n", b"\n")
-        assert replay.digest(published) == provenance["figure"]["sha256"]
-        contents = (
-            published if line_endings == "LF" else published.replace(b"\n", b"\r\n")
-        )
-        (tmp_path / path).parent.mkdir(exist_ok=True)
-        (tmp_path / path).write_bytes(contents)
-    monkeypatch.setattr(replay, "ROOT", tmp_path)
-    result = replay.verify(dataset)
-    assert result["h100"]["wins"] == {"cold": 63, "warm": 62}
-    assert result["rtx5090"]["wins"] == {"cold": 64, "warm": 64}
-    for cohort in result.values():
-        assert len(cohort["records"]) == 384
-        assert cohort["numeric_counts"] == {"qualified": 348, "failed": 36}
-        assert cohort["plot_replay"]["range_endpoints_checked"] == 512
-
-
-def test_fresh_autocrlf_checkout_preserves_real_publications(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Exercise Git's actual checkout filters for the complete authenticated data."""
-    root = replay.ROOT
-    source, checked = tmp_path / "repository", tmp_path / "checkout"
-    source.mkdir()
-    checked.mkdir()
-    dataset = Path("benchmarks/results/paper-hfdft-cold3-20261115")
-    shutil.copytree(root / dataset, source / dataset)
-    paths = [
-        Path(".gitattributes"),
-        Path("benchmarks/results/readme-refresh-20261026/oracles.json.xz"),
-    ]
-    paths.extend(
-        Path(f"assets/paper-hfdft-cold3-{device}.svg") for device in ("h100", "rtx5090")
-    )
-    for path in paths:
-        target = source / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((root / path).read_bytes())
-    for argv in (
-        ["git", "init", "--quiet"],
-        ["git", "config", "core.autocrlf", "true"],
-        ["git", "add", "--all"],
-        [
-            "git",
-            "checkout-index",
-            "--all",
-            "--prefix=" + checked.resolve().as_posix() + "/",
-        ],
-    ):
-        subprocess.run(argv, cwd=source, check=True, capture_output=True)
-    monkeypatch.syspath_prepend(str(root / "python"))
-    monkeypatch.setattr(replay, "ROOT", checked)
-    result = replay.verify(checked / dataset)
-    assert result["rtx5090"]["wins"] == {"cold": 64, "warm": 64}
-    assert len(result["h100"]["records"]) == 384
-
-
-def test_master_h100_cohort_replays_single_device(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The H100-only master cohort replays without an RTX publication."""
-    root = replay.ROOT
-    dataset = root / "benchmarks/results/paper-hfdft-cold3-20261118"
-    monkeypatch.syspath_prepend(str(root / "python"))
-    reference = Path("benchmarks/results/readme-refresh-20261026/oracles.json.xz")
-    (tmp_path / reference).parent.mkdir(parents=True)
-    (tmp_path / reference).write_bytes((root / reference).read_bytes())
-    provenance = replay.read_xz((dataset / "h100" / "provenance.json.xz").read_bytes())
-    path = Path(provenance["figure"]["path"])
-    (tmp_path / path).parent.mkdir(exist_ok=True)
-    (tmp_path / path).write_bytes((root / path).read_bytes().replace(b"\r\n", b"\n"))
-    monkeypatch.setattr(replay, "ROOT", tmp_path)
-    result = replay.verify(dataset)
-    assert set(result) == {"h100"}
-    cohort = result["h100"]
-    assert cohort["wins"] == {"cold": 64, "warm": 62}
-    assert len(cohort["records"]) == 384
-    assert cohort["numeric_counts"] == {"qualified": 348, "failed": 36}
-    assert cohort["plot_replay"]["range_endpoints_checked"] == 512

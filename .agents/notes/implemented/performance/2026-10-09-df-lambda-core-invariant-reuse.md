@@ -131,7 +131,7 @@ Slurm 2749 freezes master `957fd60b6fffa267918ab597ceb12fe2b1a8cd81` plus only
 endpoint `d28ddc68f854b3e1f029ce3a4b6544bf5796c6f37b5f777634d98aee5d155c91`,
 and input `9428f2b1d1db38ffa374387705099e8d57fde98e0e068faed2861b04604a1c6e`.
 All 16 fresh-process endpoints pass on PRO 6000 GPU
-`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`, driver 595.91.07, 600 W. The eight
+`GPU-00000000-0000-0000-0000-000000000001`, driver 595.91.07, 600 W. The eight
 W/cadence/candidate configurations run forward once and reverse once. Candidate
 requests both this retention and the independent audit lowering; both are
 actually admitted. This is not a cache-only speedup claim.

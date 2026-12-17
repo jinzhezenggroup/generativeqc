@@ -87,7 +87,7 @@ the complete mixed water endpoint under compute-sanitizer memcheck: zero errors.
 ### Matched large endpoint
 
 Slurm job 2694 measures two fresh processes on the same RTX PRO 6000 Blackwell
-GPU (`GPU-54595246-dbdc-a633-dc38-7bd8eea3831a`, 600 W): spherical ethane230,
+GPU (`GPU-00000000-0000-0000-0000-000000000001`, 600 W): spherical ethane230,
 aug-cc-pVTZ / aug-cc-pVTZ-RI, 230 AOs, 488 auxiliaries, 9 occupied / 221 virtual
 orbitals, 64 GiB complete correlation budget. RHF remains conventional exact
 native CUDA; only correlation uses DF. Both runs use identical selectors,

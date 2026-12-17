@@ -233,7 +233,7 @@ retain the native scientific diagnostic before destroying its context.
 
 ## Completed shared-traversal retirement
 
-The final [DF ownership bundle](../../benchmarks/results/cuda-ownership/df/README.md)
+The final DF ownership bundle
 binds the complete five-sample, 18-case comparison to the source and original
 optimized objects that include the old response's removal. It retains all four
 energy-plus-force geometry phases and the separate energy-only numerical and
@@ -251,7 +251,7 @@ auxiliary-only atom motion, replay, and rank-crossing diagnostics.
 
 The compact archived RTX 5090 summary and Nsight profile CSVs from the earlier
 opt-in qualification remain under
-[`benchmarks/results/df-derivatives-rtx5090/raw-summary.json`](../../benchmarks/results/df-derivatives-rtx5090/raw-summary.json)
+`benchmarks/results/df-derivatives-rtx5090/raw-summary.json`
 (162 fixtures, 67,679 primitive records, maximum error 3.63e-13). Those
 historical snapshots describe their recorded revision only; the retired
 coordinate-wise selector no longer exists in the current tree.

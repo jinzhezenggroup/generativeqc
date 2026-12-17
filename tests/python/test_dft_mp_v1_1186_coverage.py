@@ -29,14 +29,6 @@ def test_frozen_semilocal_fp64_inventory_starts_missing() -> None:
     assert all(row["input_sha256"] and row["grid_identity"] for row in result["rows"])
 
 
-def test_retained_missing_map_reproduces_exactly() -> None:
-    report = (
-        REPO
-        / "benchmarks/results/dft-mp-1186-frozen-row-coverage-20261006/coverage.json"
-    )
-    assert json.loads(report.read_text(encoding="utf-8")) == coverage.build_coverage()
-
-
 def test_rejected_pass_remains_blocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

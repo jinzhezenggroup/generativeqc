@@ -32,7 +32,7 @@ range/nonlocal, mixed-precision, resource-budget or ECP owners.
 ## Controlled evidence
 
 Slurm17090 compares the current binary with an identified experimental patch
-on the same RTX5090, UUID `GPU-d05490f6-a867-d1a0-f13f-8bf4b1116387`, visibility3.
+on the same RTX5090, UUID `GPU-00000000-0000-0000-0000-000000000003`, visibility3.
 The original geometry, grid, tolerances, iteration cap and sequence are unchanged.
 Experimental library `8ea05ae9e68682296397d7e19f4209001c32e7b6e884322457f8487aedeb0571`,
 patch SHA256 `660c5a4836aa9caede45f182efa5d58f5c9f0ad7b621e14b29e0298a8425165c`:
@@ -56,7 +56,7 @@ Clean source `926c778cb47c99b250378727832924dcea72d943`, native input
 diagnostic library
 `df184b3b46a6ac66ede56e19f5035d1cab97bcccd6e1687bea7736e13cd773d7`
 completes Slurm1558 on a separately identified RTX5090,
-UUID `GPU-5430ba2e-194a-b6d1-f12c-6b99f6d34efd`, assigned visibility0:
+UUID `GPU-00000000-0000-0000-0000-000000000004`, assigned visibility0:
 
 - All eight original UKS controls pass: 40 physical states, 20 independent
   analytic-force observations, maximum canonical-density discrepancy

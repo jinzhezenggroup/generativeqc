@@ -223,7 +223,7 @@ costing more wall time overall than a cold target-only solve. Projection
 therefore remains an explicit initialization option rather than an automatic
 default.
 
-The [archived validation summary](../../benchmarks/results/basis-projection-rtx5090/validation-summary.json)
+The archived validation summary
 records complete paired CPU and CUDA transfer measurements (STO-3G and def2-SVP
 RHF/UHF) alongside energy, force, and density parity checks against cold
 baselines.
