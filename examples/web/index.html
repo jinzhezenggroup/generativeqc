@@ -277,6 +277,18 @@
             <button type="button" id="remove-hydrogens" class="quiet sym-btn" title="移除全部氢原子（可撤销）" data-i18n-title="removeHydrogensTitle" data-i18n="removeHydrogensButton">删H</button>
             <button type="button" id="open-scan-dialog" class="quiet sym-btn tool-accent" title="打开 1D 势能面扫描与构象搜索工作台" data-i18n-title="openScanDialogTitle" data-i18n="openScanDialogButton">扫描 / 构象</button>
           </div>
+          <div class="pub-controls" aria-label="显示样式与画布背景" data-i18n-aria="pubControlsAria">
+            <select id="view-style" class="pub-select" title="分子表示方式" aria-label="分子表示方式" data-i18n-title="viewStyleTitle" data-i18n-aria="viewStyleTitle">
+              <option value="ball-stick" data-i18n="styleBallStick">球棍模型</option>
+              <option value="stick" data-i18n="styleStick">棍状模型</option>
+              <option value="cpk" data-i18n="styleCpk">空间填充 CPK</option>
+            </select>
+            <select id="view-bg" class="pub-select" title="画布与导出背景" aria-label="画布与导出背景" data-i18n-title="viewBgTitle" data-i18n-aria="viewBgTitle">
+              <option value="theme" data-i18n="bgTheme">深绿主题</option>
+              <option value="white" data-i18n="bgWhite">纯白背景</option>
+              <option value="transparent" data-i18n="bgTransparent">透明背景</option>
+            </select>
+          </div>
           <div class="editor-actions">
             <span class="action-cluster">
               <button type="button" id="undo" class="quiet icon-btn" title="撤销" aria-label="撤销" data-i18n-title="undo" data-i18n-aria="undo" disabled><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5.5,4 2.5,7 5.5,10"/><path d="M2.5 7h6.8a3.2 3.2 0 1 1 0 6.4H7.5"/></svg></button>
@@ -336,8 +348,32 @@
             <button type="button" class="tool-btn" role="radio" aria-checked="false" tabindex="-1" data-edit-mode="measure" title="测/调键长、键角与二面角 (7)" data-i18n-title="toolMeasureTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 11.4L11.4 2.6l2 2-8.8 8.8z"/><line x1="5.6" y1="8.4" x2="6.8" y2="9.6"/><line x1="8" y1="6" x2="9.2" y2="7.2"/><line x1="10.4" y1="3.6" x2="11.6" y2="4.8"/></svg><span class="btn-label" data-i18n="toolMeasureShort">测/调</span></button>
           </div>
         </div>
+        <div id="trajectory-bar" class="trajectory-bar" aria-label="轨迹播放器" data-i18n-aria="trajBarAria" hidden>
+          <div class="traj-controls">
+            <button type="button" id="traj-play" class="quiet" aria-pressed="false" data-i18n="trajPlay">播放</button>
+            <button type="button" id="traj-prev" class="quiet" title="上一帧" aria-label="上一帧" data-i18n-title="trajPrev" data-i18n-aria="trajPrev">‹</button>
+            <input id="traj-slider" type="range" min="0" max="0" value="0" step="1" aria-label="轨迹帧进度" data-i18n-aria="trajSliderAria">
+            <button type="button" id="traj-next" class="quiet" title="下一帧" aria-label="下一帧" data-i18n-title="trajNext" data-i18n-aria="trajNext">›</button>
+            <select id="traj-speed" class="pub-select traj-speed" aria-label="播放倍速" data-i18n-aria="trajSpeedAria">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+            </select>
+          </div>
+          <div class="traj-meta">
+            <output id="traj-readout" class="traj-readout" aria-live="polite"></output>
+            <div class="traj-actions">
+              <button type="button" id="traj-use-frame" class="quiet" data-i18n="trajUseFrame">采用当前帧</button>
+              <button type="button" id="traj-export" class="quiet" data-i18n="trajExport">导出轨迹 .xyz ⤓</button>
+            </div>
+          </div>
+        </div>
         <div class="measure-row">
           <output id="measurement" class="input-detail" aria-live="polite"></output>
+          <div class="annotation-actions">
+            <button type="button" id="pin-annotation" class="quiet" hidden data-i18n="pinAnnotation">固定标注</button>
+            <button type="button" id="clear-annotations" class="quiet" hidden data-i18n="clearAnnotations">清除标注</button>
+          </div>
           <form id="geom-editor" class="geom-editor" hidden>
             <label for="geom-value" id="geom-label" data-i18n="geomTargetLabel">目标值</label>
             <input id="geom-value" type="number" step="0.01" required>

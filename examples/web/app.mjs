@@ -1,4 +1,6 @@
 import {parseXYZ, formatXYZ, elements, moleculeView, bondPosition} from "./molecule.mjs";
+import {annotationKey, computeAnnotation} from "./pub-view.mjs";
+import {createTrajectoryPlayer, formatMultiFrameXYZ, parseMultiFrameXYZ} from "./trajectory.mjs";
 import {
   attachFragment,
   inferAdjacency,
@@ -190,6 +192,19 @@ const vibrationEmptyEl = byId("vibration-empty");
 const detailsEmptyEl = byId("details-empty");
 const renderModeButton = byId("render-mode");
 const toggleLabelsButton = byId("toggle-labels");
+const viewStyleSelect = byId("view-style");
+const viewBgSelect = byId("view-bg");
+const pinAnnotationButton = byId("pin-annotation");
+const clearAnnotationsButton = byId("clear-annotations");
+const trajectoryBar = byId("trajectory-bar");
+const trajPlayButton = byId("traj-play");
+const trajPrevButton = byId("traj-prev");
+const trajSlider = byId("traj-slider");
+const trajNextButton = byId("traj-next");
+const trajSpeedSelect = byId("traj-speed");
+const trajReadout = byId("traj-readout");
+const trajUseFrameButton = byId("traj-use-frame");
+const trajExportButton = byId("traj-export");
 const energyUnit = byId("energy-unit");
 const engineTag = byId("engine-tag");
 const showEspButton = byId("show-esp-surface");
@@ -263,6 +278,7 @@ let backendMode = "wasm", remoteReady = false, remoteDevice = "cpu", remoteAbort
 let scfDfUserOverride = null, auxBasisUserOverride = false;
 let activeAccuracyPreset = "custom", applyingAccuracyPreset = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
+let pinnedAnnotations = [], trajectoryDisplayFrame = null, suppressTrajectoryClear = false;
 let sketcherRuntime, sketcherEditor;
 let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered = false;
 let customBasis, customBasisRawText, basisError, geometryErrorSpec, orbitalStatusSpec;
@@ -426,6 +442,8 @@ function applyLanguage(lang) {
     }
   }
   syncGeomEditor();
+  syncAnnotationControls();
+  renderTrajectoryBar(trajectoryPlayer.state());
   renderMlipControls();
   refreshScanDialogLabels();
   agentUi?.refreshLabels?.();
@@ -588,6 +606,7 @@ function buttons() {
   byId("save-xyz").disabled = !model;
   byId("copy-xyz").disabled = !model;
   byId("share-link").disabled = !model;
+  if (trajUseFrameButton) trajUseFrameButton.disabled = busy;
   byId("save-png").disabled = !model;
   byId("stop-smiles").hidden = !importing;
   byId("import-smiles").hidden = importing;
@@ -964,9 +983,73 @@ function currentOverlays() {
   };
 }
 
+function renderTrajectoryBar(state) {
+  if (!trajectoryBar) return;
+  const visible = state.length > 1;
+  trajectoryBar.hidden = !visible;
+  if (!visible) return;
+  trajSlider.max = String(state.length - 1);
+  trajSlider.value = String(state.index);
+  trajPlayButton.textContent = tr(state.playing ? "trajPause" : "trajPlay");
+  trajPlayButton.setAttribute("aria-pressed", String(state.playing));
+  if (Number.isFinite(state.deltaKcalMol)) {
+    const sign = state.deltaKcalMol >= 0 ? "+" : "";
+    trajReadout.textContent = tr("trajStepDelta", {
+      step: state.index + 1,
+      total: state.length,
+      delta: `${sign}${state.deltaKcalMol.toFixed(2)}`,
+    });
+  } else {
+    trajReadout.textContent = tr("trajStepReadout", {
+      step: state.index + 1,
+      total: state.length,
+    });
+  }
+}
+
+const trajectoryPlayer = createTrajectoryPlayer({
+  onFrame(frame, state) {
+    if (state.length <= 1) {
+      trajectoryDisplayFrame = null;
+      return;
+    }
+    stopVibration();
+    trajectoryDisplayFrame = {numbers: state.numbers, coordinates: frame.coordinates};
+    view.holdFit();
+    draw();
+  },
+  onState(state) {
+    renderTrajectoryBar(state);
+  },
+});
+
+function clearTrajectory() {
+  trajectoryDisplayFrame = null;
+  trajectoryPlayer.clear();
+}
+
+function syncAnnotationControls() {
+  if (model && pinnedAnnotations.length) {
+    pinnedAnnotations = pinnedAnnotations.filter(atoms => computeAnnotation(model, atoms));
+  } else if (!model) {
+    pinnedAnnotations = [];
+  }
+  view.setAnnotations(pinnedAnnotations);
+  if (pinAnnotationButton) {
+    const canPin = Boolean(model && selection.length >= 2 && selection.length <= 4 && computeAnnotation(model, selection));
+    pinAnnotationButton.hidden = !canPin;
+  }
+  if (clearAnnotationsButton) {
+    clearAnnotationsButton.hidden = pinnedAnnotations.length === 0;
+    if (pinnedAnnotations.length > 0) {
+      clearAnnotationsButton.textContent = tr("clearAnnotationsCount", {count: pinnedAnnotations.length});
+    }
+  }
+}
+
 function draw() {
   // Keep the final forces in the report, but leave the optimized geometry uncluttered.
-  const forceVectors = result?.optimized ? undefined : result?.forces;
+  const forceVectors = result?.optimized || trajectoryDisplayFrame ? undefined : result?.forces;
   const overlays = currentOverlays();
   if (vibrationFrame) {
     view.set(vibrationFrame, undefined, undefined, [], null, {
@@ -976,15 +1059,18 @@ function draw() {
     byId("view-tag").textContent = tr("viewTagVibration", {mode: modePicker.selectedOptions[0].textContent});
     return;
   }
-  view.set(model, forceVectors, surface, selection, surfaceMesh, overlays);
+  const activeModel = trajectoryDisplayFrame ?? model;
+  view.set(activeModel, forceVectors, surface, selection, surfaceMesh, overlays);
   const surfaceTag = cube?.surfaceKind === "esp" ? tr("viewTagEsp")
     : cube?.surfaceKind === "density" ? tr("viewTagDensity")
     : cube?.surfaceKind === "spin" ? tr("viewTagSpinDensity")
     : cube?.surfaceKind === "nci" ? tr("viewTagNci")
     : cube?.orbital?.label ?? (cube?.example ? tr("viewTagSampleOrbital")
       : view.renderer() === "webgl2" ? tr("viewTagCube3d") : tr("viewTagCubePoints"));
+  const styleTag = view.style() === "stick" ? tr("viewTagStick")
+    : view.style() === "cpk" ? tr("viewTagCpk") : "BALL & STICK";
   byId("view-tag").textContent = cube ? surfaceTag
-    : forceVectors ? "BALL & STICK · FORCE VECTORS" : "BALL & STICK";
+    : forceVectors ? `${styleTag} · FORCE VECTORS` : styleTag;
 }
 
 /** Stop the preview without applying displaced coordinates to the editor. */
@@ -1001,6 +1087,7 @@ function stopVibration() {
 function playVibration() {
   if (vibrationFrame) { stopVibration(); return; }
   if (!result?.vibrations?.modes.length) return;
+  trajectoryPlayer.pause();
   selectCube(null);
   const {numbers, coordinates, vibrations} = result;
   vibrationFrame = {numbers, coordinates: coordinates.slice()};
@@ -1791,7 +1878,9 @@ function refreshSurface() {
 
 function updateGeometry(clearCube = true, nextAtomCharges = null) {
   const detail = byId("input-detail");
+  const prevCount = model?.numbers?.length ?? 0;
   result = null;
+  if (!suppressTrajectoryClear) clearTrajectory();
   clearSelection();
   try {
     model = parseXYZ(xyz.value);
@@ -1810,6 +1899,8 @@ function updateGeometry(clearCube = true, nextAtomCharges = null) {
     detail.textContent = formatLocalizedError(error);
     detail.dataset.error = "true";
   }
+  if (!model || model.numbers.length !== prevCount) pinnedAnnotations = [];
+  syncAnnotationControls();
   if (clearCube) selectCube(null);
   updatePointGroupBadge();
   showResult();
@@ -1855,6 +1946,7 @@ function clearSelection() {
   selection = [];
   byId("measurement").textContent = "";
   syncGeomEditor();
+  syncAnnotationControls();
 }
 
 /** Only adjust the default spin when the edited electron count makes the current value impossible. */
@@ -1947,6 +2039,7 @@ function editAt({index, point, target, moved, dragged}) {
     selection.push(index);
     byId("measurement").textContent = formatMeasurement(selection);
     syncGeomEditor();
+    syncAnnotationControls();
     draw(); return;
   }
   let numbers = [...(model?.numbers ?? [])], coordinates = [...(model?.coordinates ?? [])];
@@ -2452,6 +2545,13 @@ function finalizeJobSuccess(job, started, jobId, payload) {
     xyz.value = formatXYZ(result.numbers, result.coordinates, "Optimized · Å");
     commitGeometrySnapshot();
     model = parseXYZ(xyz.value); selectCube(null); buttons(); persistSession();
+    if (Array.isArray(result.trajectory) && result.trajectory.length > 1) {
+      trajectoryPlayer.load(result.numbers, result.trajectory, {startIndex: result.trajectory.length - 1});
+    } else {
+      clearTrajectory();
+    }
+  } else {
+    clearTrajectory();
   }
   recordLog(job, started, "Converged", result);
   showResult();
@@ -2707,13 +2807,28 @@ async function open(input) {
       xyz.value = formatXYZ(volume.numbers, volume.coordinates, "From Cube · Å");
       commitGeometrySnapshot();
       updateGeometry(); selectCube(volume);
+      repairSpin(); persistSession();
+      messageKey("openedFile", {name: input.name});
     } else {
-      parseXYZ(text); rememberGeometry(); xyz.value = text;
-      commitGeometrySnapshot();
-      updateGeometry();
+      const parsed = parseMultiFrameXYZ(text);
+      rememberGeometry();
+      if (parsed.multiFrame) {
+        const firstFrame = parsed.frames[0];
+        xyz.value = formatXYZ(parsed.numbers, firstFrame.coordinates, firstFrame.comment || `${input.name} · Frame 1`);
+        commitGeometrySnapshot();
+        suppressTrajectoryClear = true;
+        try { updateGeometry(); } finally { suppressTrajectoryClear = false; }
+        trajectoryPlayer.load(parsed.numbers, parsed.frames, {startIndex: 0});
+        repairSpin(); persistSession();
+        messageKey("trajLoadedFile", {name: input.name, count: parsed.frames.length});
+      } else {
+        xyz.value = text;
+        commitGeometrySnapshot();
+        updateGeometry();
+        repairSpin(); persistSession();
+        messageKey("openedFile", {name: input.name});
+      }
     }
-    repairSpin(); persistSession();
-    messageKey("openedFile", {name: input.name});
   } catch (error) {
     if (error?.code && translations.zh[error.code]) messageKey(error.code, error.vars, true);
     else message(error.message, true);
@@ -3081,6 +3196,7 @@ geomEditor.addEventListener("submit", event => {
     selection = savedSelection;
     byId("measurement").textContent = formatMeasurement(selection);
     syncGeomEditor();
+    syncAnnotationControls();
     draw(); repairSpin(); persistSession();
     messageKey("geomUpdated");
   } catch (error) {
@@ -3107,10 +3223,68 @@ toggleLabelsButton.addEventListener("click", () => {
   const shown = view.setShowLabels(!view.showLabels());
   toggleLabelsButton.setAttribute("aria-pressed", String(shown));
 });
+viewStyleSelect?.addEventListener("change", () => {
+  view.setStyle(viewStyleSelect.value);
+  draw();
+});
+viewBgSelect?.addEventListener("change", () => {
+  view.setBackground(viewBgSelect.value);
+});
+pinAnnotationButton?.addEventListener("click", () => {
+  if (!model || selection.length < 2 || selection.length > 4) return;
+  const ann = computeAnnotation(model, selection);
+  if (!ann) return;
+  if (!pinnedAnnotations.some(existing => annotationKey(existing) === ann.key)) {
+    pinnedAnnotations.push(ann.atoms);
+  }
+  syncAnnotationControls();
+  draw();
+  messageKey("annotationPinned");
+});
+clearAnnotationsButton?.addEventListener("click", () => {
+  pinnedAnnotations = [];
+  syncAnnotationControls();
+  draw();
+});
+trajPlayButton?.addEventListener("click", () => trajectoryPlayer.toggle());
+trajPrevButton?.addEventListener("click", () => trajectoryPlayer.step(-1));
+trajNextButton?.addEventListener("click", () => trajectoryPlayer.step(1));
+trajSlider?.addEventListener("input", () => {
+  trajectoryPlayer.pause();
+  trajectoryPlayer.seek(Number(trajSlider.value));
+});
+trajSpeedSelect?.addEventListener("change", () => {
+  trajectoryPlayer.setSpeed(Number(trajSpeedSelect.value));
+});
+trajUseFrameButton?.addEventListener("click", () => {
+  const st = trajectoryPlayer.state();
+  if (!st.frame || !st.numbers.length || active || importing) return;
+  trajectoryPlayer.pause();
+  rememberGeometry(true);
+  view.holdFit();
+  xyz.value = formatXYZ(st.numbers, st.frame.coordinates, `Trajectory Frame ${st.index + 1}/${st.length} · Å`);
+  commitGeometrySnapshot();
+  suppressTrajectoryClear = true;
+  try {
+    updateGeometry();
+  } finally {
+    suppressTrajectoryClear = false;
+  }
+  trajectoryDisplayFrame = null;
+  draw();
+  repairSpin();
+  persistSession();
+  messageKey("trajFrameApplied", {step: st.index + 1, total: st.length});
+});
+trajExportButton?.addEventListener("click", () => {
+  const st = trajectoryPlayer.state();
+  if (!st.frames.length || !st.numbers.length) return;
+  download(formatMultiFrameXYZ(st.numbers, st.frames), "generativeqc-trajectory.xyz", "text/plain");
+});
 byId("save-png").addEventListener("click", () => {
   if (!model) return;
   const link = document.createElement("a");
-  link.href = view.toPngDataUrl();
+  link.href = view.toPngDataUrl({scale: 2});
   link.download = "generativeqc-molecule.png";
   link.click();
 });
@@ -3601,6 +3775,13 @@ function restoreHistoryRecord(record) {
   byId("job-log").textContent = logText;
   byId("log-results").hidden = !logText;
   activeHistoryId = record.id;
+  pinnedAnnotations = [];
+  syncAnnotationControls();
+  if (Array.isArray(result?.trajectory) && result.trajectory.length > 1 && result.numbers?.length) {
+    trajectoryPlayer.load(result.numbers, result.trajectory, {startIndex: result.trajectory.length - 1});
+  } else {
+    clearTrajectory();
+  }
   showResult();
   renderHistorySidebar();
   persistSession();
@@ -3820,13 +4001,14 @@ async function downloadOfflinePack() {
     const shellTargets = [
       "./", "./index.html", "./style.css", "./manifest.webmanifest",
       "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
+      "./agent.mjs", "./agent-tools.mjs", "./agent-ui.mjs",
       "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
       "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
       "./i18n.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
       "./mlip-loader.mjs", "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
-      "./presets.mjs", "./properties.mjs", "./pwa-update.mjs", "./realspace.mjs",
+      "./presets.mjs", "./properties.mjs", "./pub-view.mjs", "./pwa-update.mjs", "./realspace.mjs",
       "./remote-engine.mjs", "./scan-conformers.mjs", "./smiles.mjs",
-      "./smiles-worker.mjs", "./symmetry.mjs", "./wasm-package.mjs", "./webgl-view.mjs",
+      "./smiles-worker.mjs", "./symmetry.mjs", "./trajectory.mjs", "./wasm-package.mjs", "./webgl-view.mjs",
       "./webgpu.mjs", "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-xc.mjs",
       "./worker.mjs",
       "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",

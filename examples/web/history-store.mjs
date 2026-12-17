@@ -81,6 +81,18 @@ export function sanitizeResultSnapshot(result) {
     return undefined;
   };
   const snapshot = clean(result);
+  if (Array.isArray(snapshot?.trajectory) && snapshot.trajectory.length > 120) {
+    // Keep IndexedDB records compact while preserving initial, evenly spaced, and converged frames.
+    const raw = snapshot.trajectory;
+    const sampled = [raw[0]];
+    const span = raw.length - 1;
+    for (let slot = 1; slot < 119; ++slot) {
+      const idx = Math.round((slot * span) / 119);
+      if (idx > 0 && idx < span && sampled[sampled.length - 1] !== raw[idx]) sampled.push(raw[idx]);
+    }
+    sampled.push(raw[raw.length - 1]);
+    snapshot.trajectory = sampled;
+  }
   if (snapshot?.orbitals && typeof snapshot.orbitals === "object") {
     // Live MO grid sampling requires the active WASM orbital state; restored
     // records still display full canonical energies & occupations cleanly.

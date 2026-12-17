@@ -706,6 +706,14 @@ class ComputeEngine:
             energy, grad, last_result = evaluate(x)
             max_force = float(np.max(np.linalg.norm(grad.reshape(-1, 3), axis=1)))
             evaluations: list[list[float]] = [[energy, max_force]]
+            trajectory: list[dict[str, Any]] = [
+                {
+                    "step": 0,
+                    "energy": float(energy),
+                    "maxForce": float(max_force),
+                    "coordinates": np.round(x / BOHR_PER_ANGSTROM, 6).tolist(),
+                }
+            ]
             inv_hess = np.eye(n_dim, dtype=np.float64)
             steps = 0
 
@@ -750,6 +758,17 @@ class ComputeEngine:
                             trial_max_f,
                         )
                         steps += 1
+                        if len(trajectory) < 500:
+                            trajectory.append(
+                                {
+                                    "step": int(steps),
+                                    "energy": float(energy),
+                                    "maxForce": float(max_force),
+                                    "coordinates": np.round(
+                                        x / BOHR_PER_ANGSTROM, 6
+                                    ).tolist(),
+                                }
+                            )
                         accepted = True
                         break
                     alpha *= 0.5
@@ -769,6 +788,7 @@ class ComputeEngine:
             "coordinates": coords_out_ang,
             "forces": forces_out,
             "diagnostics": diagnostics,
+            "trajectory": trajectory,
             "orbitals": None,
             "wasmSeconds": elapsed,
             "backendSeconds": elapsed,

@@ -1192,6 +1192,20 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     evaluations << std::setprecision(17);
     bool comma = false;
     std::size_t evaluation_count = 0;
+    struct TrajectoryFrame {
+      std::size_t step;
+      double energy;
+      double max_force;
+      std::vector<double> coordinates_ang;
+    };
+    constexpr std::size_t kMaxTrajectoryFrames = 500;
+    std::vector<TrajectoryFrame> trajectory;
+    trajectory.reserve(64);
+    const auto to_angstrom = [](std::span<const double> bohr) {
+      std::vector<double> ang(bohr.size());
+      for (std::size_t i = 0; i < bohr.size(); ++i) ang[i] = bohr[i] / bohr_per_angstrom;
+      return ang;
+    };
     const auto result = generativeqc::geometry::minimize(
         std::span<const int>{numbers, count}, model.coordinates, options, [&](auto point) {
           job_progress::report(job_progress::Phase::Geometry, ++evaluation_count);
@@ -1203,20 +1217,52 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
             step_result = {evaluation.energy, std::move(*evaluation.forces)};
           }
           final_forces = step_result.forces;
+          const double max_f = generativeqc::geometry::maximum_atomic_norm(final_forces);
           if (comma) evaluations << ',';
           comma = true;
           evaluations << '[';
           number(evaluations, step_result.energy);
           evaluations << ',';
-          number(evaluations, generativeqc::geometry::maximum_atomic_norm(final_forces));
+          number(evaluations, max_f);
           evaluations << ']';
+          // Cap stored frames to bound JSON size; the converged geometry is appended below if
+          // needed.
+          if (trajectory.size() < kMaxTrajectoryFrames) {
+            trajectory.push_back(
+                {evaluation_count - 1, step_result.energy, max_f, to_angstrom(point)});
+          }
           return step_result;
         });
+    // Guarantee the final frame matches the exact converged coordinates even if the last
+    // evaluation was a rejected trial step or the frame cap was reached.
+    std::vector<double> final_ang = to_angstrom(result.coordinates);
+    bool final_matches = false;
+    if (!trajectory.empty() && trajectory.back().coordinates_ang.size() == final_ang.size()) {
+      final_matches = true;
+      for (std::size_t i = 0; i < final_ang.size(); ++i) {
+        if (std::abs(trajectory.back().coordinates_ang[i] - final_ang[i]) > 1e-9) {
+          final_matches = false;
+          break;
+        }
+      }
+    }
+    if (!final_matches) {
+      TrajectoryFrame converged{
+          trajectory.empty() ? 0 : trajectory.back().step + 1,
+          result.energy,
+          result.max_force,
+          final_ang,
+      };
+      if (trajectory.size() >= kMaxTrajectoryFrames) {
+        trajectory.back() = std::move(converged);
+      } else {
+        trajectory.push_back(std::move(converged));
+      }
+    }
     summary[0] = result.energy;
     summary[1] = result.steps;
     summary[2] = result.max_force;
-    std::ranges::transform(result.coordinates, optimized_xyz,
-                           [](double value) { return value / bohr_per_angstrom; });
+    std::ranges::copy(final_ang, optimized_xyz);
     std::ranges::copy(final_forces, optimized_xyz + result.coordinates.size());
     last_central_forces = CentralForceSnapshot{method,
                                                basis,
@@ -1226,11 +1272,30 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
                                                {numbers, numbers + count},
                                                result.coordinates,
                                                final_forces};
+    std::ostringstream traj_json;
+    traj_json << std::setprecision(12);
+    for (std::size_t i = 0; i < trajectory.size(); ++i) {
+      const auto& frame = trajectory[i];
+      if (i > 0) traj_json << ',';
+      traj_json << "{\"step\":" << frame.step << ",\"energy\":";
+      number(traj_json, frame.energy);
+      traj_json << ",\"maxForce\":";
+      number(traj_json, frame.max_force);
+      traj_json << ",\"coordinates\":[";
+      for (std::size_t j = 0; j < frame.coordinates_ang.size(); ++j) {
+        if (j > 0) traj_json << ',';
+        // Round to 1e-6 Å (0.000001 Å) to keep trajectory JSON compact with zero visual loss.
+        const double rounded = std::round(frame.coordinates_ang[j] * 1e6) / 1e6;
+        number(traj_json, rounded == 0.0 ? 0.0 : rounded);
+      }
+      traj_json << "]}";
+    }
     last_diagnostics.pop_back();
     if (warm_session.warm_start_steps() > 0) {
       last_diagnostics += ",\"warmStartSteps\":" + std::to_string(warm_session.warm_start_steps());
     }
-    last_diagnostics += ",\"geometryEvaluations\":[" + evaluations.str() + "]}";
+    last_diagnostics += ",\"geometryEvaluations\":[" + evaluations.str() + "]";
+    last_diagnostics += ",\"trajectory\":[" + traj_json.str() + "]}";
   });
 }
 

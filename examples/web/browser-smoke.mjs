@@ -421,6 +421,19 @@ try {
   await converged();
   assert.match(await page.locator("#xyz").inputValue(), /Optimized/);
   assert.equal(await page.locator("#view-tag").textContent(), "BALL & STICK");
+  // Optimization trajectory player: visible automatically for multi-step optimizations.
+  assert.equal(await page.locator("#trajectory-bar").isVisible(), true, "optimization must reveal trajectory player");
+  const trajMax = Number(await page.locator("#traj-slider").getAttribute("max"));
+  assert.ok(trajMax >= 1, `expected >=2 optimization trajectory frames, got max=${trajMax}`);
+  assert.match(await page.locator("#traj-readout").textContent(), /ΔE/);
+  await page.locator("#traj-prev").click();
+  assert.equal(Number(await page.locator("#traj-slider").inputValue()), trajMax - 1);
+  await page.locator("#traj-play").click();
+  assert.equal(await page.locator("#traj-play").getAttribute("aria-pressed"), "true");
+  await page.locator("#traj-play").click();
+  assert.equal(await page.locator("#traj-play").getAttribute("aria-pressed"), "false");
+  const [trajFile] = await Promise.all([page.waitForEvent("download"), page.locator("#traj-export").click()]);
+  assert.equal(trajFile.suggestedFilename(), "generativeqc-trajectory.xyz");
   await openResultTab(page, "details");
   assert.ok(await page.locator("#force-results").isVisible());
   await openResultTab(page, "overview");
@@ -559,6 +572,67 @@ try {
   await page.keyboard.press("7");
   assert.equal(await page.locator("#geom-editor").isVisible(), true);
   assert.match(await page.locator("#measurement").textContent(), /1\.2300/);
+  // Pin 3D distance annotation, switch representation styles (Stick / CPK) and publication backgrounds (White / Transparent 2x PNG).
+  assert.equal(await page.locator("#pin-annotation").isVisible(), true);
+  await page.locator("#pin-annotation").click();
+  assert.equal(await page.locator("#clear-annotations").isVisible(), true);
+  assert.match(await page.locator("#clear-annotations").textContent(), /\(1\)/);
+  await page.locator("#view-style").selectOption("stick");
+  assert.equal(await page.locator("#view-tag").textContent(), "STICK");
+  await page.locator("#view-style").selectOption("cpk");
+  assert.equal(await page.locator("#view-tag").textContent(), "SPACE-FILLING CPK");
+  await page.locator("#view-style").selectOption("ball-stick");
+  assert.equal(await page.locator("#view-tag").textContent(), "BALL & STICK");
+
+  const inspectPngCorner = async () => page.evaluate(async () => {
+    let capturedHref = "";
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { capturedHref = this.href; };
+    try {
+      document.querySelector("#save-png").click();
+    } finally {
+      HTMLAnchorElement.prototype.click = origClick;
+    }
+    const img = new Image();
+    img.src = capturedHref;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.width;
+    c.height = img.height;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    const px = Array.from(ctx.getImageData(2, 2, 1, 1).data);
+    const rect = document.querySelector("#molecule").getBoundingClientRect();
+    return {width: img.width, height: img.height, cssWidth: rect.width, px};
+  });
+  await page.locator("#view-bg").selectOption("white");
+  assert.equal(await page.locator("#viewport").getAttribute("data-bg"), "white");
+  const whitePng = await inspectPngCorner();
+  assert.ok(whitePng.width >= Math.floor(whitePng.cssWidth * 1.9), `PNG export should be 2x HiDPI: ${JSON.stringify(whitePng)}`);
+  assert.deepEqual(whitePng.px, [255, 255, 255, 255], `white PNG background pixel must be opaque white: ${JSON.stringify(whitePng)}`);
+  await page.locator("#view-bg").selectOption("transparent");
+  assert.equal(await page.locator("#viewport").getAttribute("data-bg"), "transparent");
+  const transPng = await inspectPngCorner();
+  assert.equal(transPng.px[3], 0, `transparent PNG background pixel must have alpha=0: ${JSON.stringify(transPng)}`);
+  await page.locator("#view-bg").selectOption("theme");
+  await page.locator("#clear-annotations").click();
+  assert.equal(await page.locator("#clear-annotations").isHidden(), true);
+
+  // Multi-frame XYZ upload loads automatically into the Trajectory Player and applies selected frame.
+  const multiXyz = [
+    "2", "Step 0 | E = -1.1000 E_h", "H 0 0 0", "H 0 0 1.000000",
+    "2", "Step 1 | E = -1.1120 E_h", "H 0 0 0", "H 0 0 0.850000",
+    "2", "Step 2 | E = -1.1170 E_h", "H 0 0 0", "H 0 0 0.740000",
+  ].join("\n");
+  await page.locator("#file").setInputFiles({name: "scan.xyz", mimeType: "text/plain", buffer: Buffer.from(multiXyz)});
+  assert.equal(await page.locator("#trajectory-bar").isVisible(), true);
+  assert.equal(await page.locator("#traj-slider").getAttribute("max"), "2");
+  assert.match(await page.locator("#traj-readout").textContent(), /1\/3/);
+  await page.locator("#traj-next").click();
+  await page.locator("#traj-next").click();
+  assert.match(await page.locator("#traj-readout").textContent(), /3\/3/);
+  await page.locator("#traj-use-frame").click();
+  assert.match(await page.locator("#xyz").inputValue(), /0\.74000000/);
   // Verify W3C radio-group ArrowRight navigation and roving tabindex.
   await page.locator('[data-edit-mode="move"]').click();
   await page.locator('[data-edit-mode="move"]').focus();

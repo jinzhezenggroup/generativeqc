@@ -1,5 +1,13 @@
 import {createWebGLRenderer} from "./webgl-view.mjs";
 import {chargeColorHex} from "./properties.mjs";
+import {
+  atomStyleSpec,
+  backgroundThemePalette,
+  drawAnnotations2D,
+  normalizeViewBackground,
+  normalizeViewStyle,
+  paintExportBackground,
+} from "./pub-view.mjs";
 
 export const elements = ["", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
   "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr",
@@ -106,25 +114,17 @@ export function moleculeView(canvas, onPick, getElement) {
   let model, forces, surface, surfaceMesh, overlays = null, yaw = -.23, pitch = -.31, zoom = 1, down;
   let mode = "move", selection = [], hits = [], unproject, preview, frame, retainFrame = false;
   let showAtomIndices = false;
+  let viewStyle = "ball-stick";
+  let viewBackground = "theme";
+  let pinnedAnnotations = [];
   let backingWidth = 0, backingHeight = 0;
   const activePointers = new Map();
   let pinchDistance = null;
   const clampPitch = value => Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, value));
 
-  function draw() {
-    const {width, height} = canvas.getBoundingClientRect();
-    if (!width || !height) return;
-    const scale = Math.min(2, devicePixelRatio);
-    const targetWidth = Math.round(width * scale);
-    const targetHeight = Math.round(height * scale);
-    if (targetWidth !== backingWidth || targetHeight !== backingHeight) {
-      backingWidth = canvas.width = targetWidth;
-      backingHeight = canvas.height = targetHeight;
-    } else {
-      context.setTransform(1, 0, 0, 1, 0, 0);
-      context.clearRect(0, 0, backingWidth, backingHeight);
-    }
-    context.setTransform(scale, 0, 0, scale, 0, 0);
+  function renderInto(targetCtx, width, height, scale, {paintBg = false, updateInteraction = false} = {}) {
+    targetCtx.setTransform(scale, 0, 0, scale, 0, 0);
+    if (paintBg) paintExportBackground(targetCtx, width, height, viewBackground);
     const numbers = [...(model?.numbers ?? [])];
     const xyz = numbers.map((_, index) => model.coordinates.slice(index * 3, index * 3 + 3));
     if (!frame) {
@@ -133,8 +133,10 @@ export function moleculeView(canvas, onPick, getElement) {
         Math.hypot(...position.map((value, axis) => value - center[axis]))), 1.55)};
     }
     const {center, extent} = frame;
-    const unit = Math.min(width, height) * .31 * zoom / extent;
+    const styleZoomFactor = viewStyle === "cpk" ? 0.78 : 1.0;
+    const unit = Math.min(width, height) * .31 * zoom * styleZoomFactor / extent;
     const sinYaw = Math.sin(yaw), cosYaw = Math.cos(yaw), sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
+    const palette = backgroundThemePalette(viewBackground);
     function project(point) {
       const [horizontal, vertical, depth] = point.map((v, axis) => v - center[axis]);
       const rotatedX = horizontal * cosYaw + depth * sinYaw;
@@ -144,20 +146,30 @@ export function moleculeView(canvas, onPick, getElement) {
       const perspective = 6 / Math.max(2, 6 - z / extent);
       return [width / 2 + rotatedX * unit * perspective, height / 2 - rotatedY * unit * perspective, z, perspective];
     }
-    // Invert the view on either the molecule-centred plane or the anchor atom's depth plane.
-    unproject = (screenX, screenY, z = 0) => {
-      const scaleAtDepth = unit * 6 / Math.max(2, 6 - z / extent);
-      const rotatedX = (screenX - width / 2) / scaleAtDepth, rotatedY = (height / 2 - screenY) / scaleAtDepth;
-      const vertical = rotatedY * cosPitch + z * sinPitch, rotatedZ = z * cosPitch - rotatedY * sinPitch;
-      return [center[0] + rotatedX * cosYaw - rotatedZ * sinYaw, center[1] + vertical,
-        center[2] + rotatedZ * cosYaw + rotatedX * sinYaw];
-    };
+    if (updateInteraction) {
+      // Invert the view on either the molecule-centred plane or the anchor atom's depth plane.
+      unproject = (screenX, screenY, z = 0) => {
+        const scaleAtDepth = unit * 6 / Math.max(2, 6 - z / extent);
+        const rotatedX = (screenX - width / 2) / scaleAtDepth, rotatedY = (height / 2 - screenY) / scaleAtDepth;
+        const vertical = rotatedY * cosPitch + z * sinPitch, rotatedZ = z * cosPitch - rotatedY * sinPitch;
+        return [center[0] + rotatedX * cosYaw - rotatedZ * sinYaw, center[1] + vertical,
+          center[2] + rotatedZ * cosYaw + rotatedX * sinYaw];
+      };
+    }
     // Keep the camera fitted to the committed geometry during a drag, not the moving atom.
     if (preview?.number) { numbers.push(preview.number); xyz.push(preview.point); }
     else if (preview) xyz[preview.index] = preview.point;
     const projected = xyz.map(project), shapes = [];
-    const atomSize = index => Math.min(42, Math.max(6, unit * (numbers[index] === 1 ? .19 : .31) * projected[index][3]));
-    hits = projected.map(([x, y, z], index) => ({x, y, z, index, radius: atomSize(index)})).sort((a, b) => b.z - a.z);
+    const specs = numbers.map(z => atomStyleSpec(z, viewStyle));
+    const atomSize = index => {
+      const raw = unit * specs[index].worldRadius * projected[index][3];
+      if (viewStyle === "cpk") return Math.max(8, raw);
+      if (viewStyle === "stick") return Math.min(24, Math.max(4, raw));
+      return Math.min(42, Math.max(6, raw));
+    };
+    if (updateInteraction) {
+      hits = projected.map(([x, y, z], index) => ({x, y, z, index, radius: Math.max(10, atomSize(index))})).sort((a, b) => b.z - a.z);
+    }
     const maxForce = forces && !preview ? xyz.reduce((max, _, index) => Math.max(max, Math.hypot(...forces.slice(3 * index, 3 * index + 3))), 0) : 0;
     const chargeValues = overlays?.colorByCharge && Array.isArray(overlays.charges) && overlays.charges.length === numbers.length
       ? overlays.charges : null;
@@ -171,30 +183,31 @@ export function moleculeView(canvas, onPick, getElement) {
     const dipoleVec = !preview && Array.isArray(overlays?.dipoleDebye) && overlays.dipoleDebye.length === 3
       ? overlays.dipoleDebye : null;
     const dipoleNorm = dipoleVec ? Math.hypot(...dipoleVec) : 0;
+    const showBonds = viewStyle !== "cpk";
 
     if (useWebGL && glRenderer) {
-      const atoms = xyz.map((point, index) => {
-        const number = numbers[index];
-        return {
-          point,
-          worldRadius: number === 1 ? 0.19 : 0.31,
-          color: atomColor(index),
-          selected: selection.includes(index) || preview?.index === index,
-        };
-      });
+      const atoms = xyz.map((point, index) => ({
+        point,
+        worldRadius: specs[index].worldRadius,
+        color: atomColor(index),
+        selected: selection.includes(index) || preview?.index === index,
+      }));
       const bonds = [];
-      for (let right = 0; right < xyz.length; ++right) {
-        for (let left = 0; left < right; ++left) {
-          const distance = Math.hypot(...xyz[right].map((value, axis) => value - xyz[left][axis]));
-          const cutoff = radiusOf(numbers[right]) + radiusOf(numbers[left]) + .33;
-          if (distance >= .15 && distance <= cutoff) {
-            bonds.push({
-              start: xyz[left],
-              end: xyz[right],
-              radius: 0.075,
-              colorA: atomColor(left),
-              colorB: atomColor(right),
-            });
+      if (showBonds) {
+        for (let right = 0; right < xyz.length; ++right) {
+          for (let left = 0; left < right; ++left) {
+            const distance = Math.hypot(...xyz[right].map((value, axis) => value - xyz[left][axis]));
+            const cutoff = radiusOf(numbers[right]) + radiusOf(numbers[left]) + .33;
+            if (distance >= .15 && distance <= cutoff) {
+              bonds.push({
+                start: xyz[left],
+                end: xyz[right],
+                radius: specs[left].bondRadius,
+                colorA: atomColor(left),
+                colorB: atomColor(right),
+                exactColor: viewStyle === "stick",
+              });
+            }
           }
         }
       }
@@ -213,8 +226,8 @@ export function moleculeView(canvas, onPick, getElement) {
           const mag = Math.hypot(...vector);
           if (mag <= 1e-7) continue;
           const length = 0.83 * extent * mag / maxForce;
-          const worldR = numbers[index] === 1 ? 0.19 : 0.31;
-          pushVectorArrow(xyz[index], vector.map(v => v / mag), length, worldR, 0.032, "#d5f0a8");
+          const worldR = Math.min(0.55, specs[index].worldRadius);
+          pushVectorArrow(xyz[index], vector.map(v => v / mag), length, worldR, 0.032, palette.forceColor);
         }
       }
       if (maxModeDisp > 1e-7) {
@@ -223,8 +236,8 @@ export function moleculeView(canvas, onPick, getElement) {
           const mag = Math.hypot(...vector);
           if (mag <= 1e-7) continue;
           const length = 0.78 * extent * mag / maxModeDisp;
-          const worldR = numbers[index] === 1 ? 0.19 : 0.31;
-          pushVectorArrow(xyz[index], vector.map(v => v / mag), length, worldR, 0.034, "#38bdf8");
+          const worldR = Math.min(0.55, specs[index].worldRadius);
+          pushVectorArrow(xyz[index], vector.map(v => v / mag), length, worldR, 0.034, palette.modeColor);
         }
       }
       if (dipoleNorm > 0.01) {
@@ -235,84 +248,106 @@ export function moleculeView(canvas, onPick, getElement) {
         const end = center.map((v, axis) => v + 0.5 * len * dir[axis]);
         const headLen = Math.min(0.32, len * 0.28);
         const shaftEnd = end.map((v, axis) => v - dir[axis] * headLen);
-        arrows.push({start, shaftEnd, end, radius: 0.052, color: "#f59e0b"});
+        arrows.push({start, shaftEnd, end, radius: 0.052, color: palette.dipoleColor});
       }
       const selectionLines = [];
       for (let step = 1; step < selection.length; ++step) {
         const a = xyz[selection[step - 1]], b = xyz[selection[step]];
-        if (a && b) selectionLines.push({start: a, end: b, radius: 0.028});
+        if (a && b) selectionLines.push({start: a, end: b, radius: 0.028, color: palette.selectionLine});
       }
       glRenderer.render({
         width, height, scale, center, extent, unit, yaw, pitch,
         atoms, bonds, arrows, selectionLines, surfaceMesh,
       });
-      context.drawImage(glRenderer.canvas, 0, 0, width, height);
+      targetCtx.drawImage(glRenderer.canvas, 0, 0, width, height);
       // Draw crisp HiDPI element symbols (with optional 1-based atom indices or partial charges).
-      if (!surfaceMesh || showAtomIndices || chargeValues) {
+      const drawBaseSymbols = viewStyle !== "stick" && !surfaceMesh;
+      if (drawBaseSymbols || showAtomIndices || chargeValues) {
         for (let index = 0; index < projected.length; ++index) {
           const [screenX, screenY] = projected[index];
           const radius = atomSize(index);
-          if (showAtomIndices || chargeValues || radius > 10) {
+          if (showAtomIndices || chargeValues || (drawBaseSymbols && radius > 10)) {
             const baseLabel = showAtomIndices ? `${elements[numbers[index]]}${index + 1}` : elements[numbers[index]];
             const q = chargeValues ? chargeValues[index] : null;
             const label = chargeValues && Number.isFinite(q)
               ? `${baseLabel} ${q >= 0 ? "+" : ""}${q.toFixed(2)}`
               : baseLabel;
             const fontSize = (showAtomIndices || chargeValues)
-              ? Math.max(9.5, Math.min(12.5, radius * .42))
-              : Math.max(10, radius * .5);
-            context.font = `700 ${fontSize}px system-ui`;
-            context.textAlign = "center";
-            context.textBaseline = "middle";
-            if ((showAtomIndices || chargeValues) && (surfaceMesh || chargeValues)) {
-              context.fillStyle = "#142921d8";
-              const w = context.measureText(label).width + 8;
-              context.fillRect(screenX - w / 2, screenY - 7.5, w, 15);
-              context.fillStyle = "#e7f6ea";
+              ? Math.max(9.5, Math.min(12.5, Math.max(18, radius) * .42))
+              : Math.max(10, Math.min(18, radius * .5));
+            targetCtx.font = `700 ${fontSize}px system-ui`;
+            targetCtx.textAlign = "center";
+            targetCtx.textBaseline = "middle";
+            const usePill = (showAtomIndices || chargeValues) && (surfaceMesh || chargeValues || viewStyle === "stick");
+            if (usePill) {
+              targetCtx.fillStyle = palette.labelPillBg;
+              const w = targetCtx.measureText(label).width + 8;
+              targetCtx.fillRect(screenX - w / 2, screenY - 7.5, w, 15);
+              targetCtx.fillStyle = palette.labelPillText;
             } else {
-              context.fillStyle = "#10231e";
+              targetCtx.fillStyle = palette.labelText;
             }
-            context.fillText(label, screenX, screenY);
+            targetCtx.fillText(label, screenX, screenY);
           }
         }
       }
+      drawAnnotations2D(targetCtx, projected, model, pinnedAnnotations, selection, palette);
       return;
     }
 
     const addLine = (start, end, color, stroke) => shapes.push({z: (start[2] + end[2]) / 2, draw() {
-      context.beginPath(); context.moveTo(start[0], start[1]); context.lineTo(end[0], end[1]);
-      context.strokeStyle = color; context.lineCap = "round"; context.lineWidth = stroke; context.stroke();
+      targetCtx.beginPath(); targetCtx.moveTo(start[0], start[1]); targetCtx.lineTo(end[0], end[1]);
+      targetCtx.strokeStyle = color; targetCtx.lineCap = "round"; targetCtx.lineWidth = stroke; targetCtx.stroke();
     }});
-    for (let right = 0; right < xyz.length; ++right) {
-      for (let left = 0; left < right; ++left) {
-        const distance = Math.hypot(...xyz[right].map((value, axis) => value - xyz[left][axis]));
-        const cutoff = radiusOf(numbers[right]) + radiusOf(numbers[left]) + .33;
-        if (distance >= .15 && distance <= cutoff) {
-          addLine(projected[left], projected[right], "#a5b7ab", Math.max(3, (atomSize(left) + atomSize(right)) * .205));
+    if (showBonds) {
+      for (let right = 0; right < xyz.length; ++right) {
+        for (let left = 0; left < right; ++left) {
+          const distance = Math.hypot(...xyz[right].map((value, axis) => value - xyz[left][axis]));
+          const cutoff = radiusOf(numbers[right]) + radiusOf(numbers[left]) + .33;
+          if (distance >= .15 && distance <= cutoff) {
+            if (viewStyle === "stick") {
+              const pL = projected[left], pR = projected[right];
+              const mid = [(pL[0] + pR[0]) / 2, (pL[1] + pR[1]) / 2, (pL[2] + pR[2]) / 2];
+              const stroke = Math.max(5, atomSize(left) + atomSize(right));
+              addLine(pL, mid, atomColor(left), stroke);
+              addLine(mid, pR, atomColor(right), stroke);
+            } else {
+              addLine(projected[left], projected[right], palette.bond2d, Math.max(3, (atomSize(left) + atomSize(right)) * .205));
+            }
+          }
         }
       }
     }
     for (let step = 1; step < selection.length; ++step) {
       if (projected[selection[step - 1]] && projected[selection[step]]) {
-        addLine(projected[selection[step - 1]], projected[selection[step]], "#f2d371", 2);
+        addLine(projected[selection[step - 1]], projected[selection[step]], palette.selectionLine, 2);
       }
     }
     projected.forEach(([screenX, screenY, z], index) => {
       const number = numbers[index], radius = atomSize(index);
       const fillHex = atomColor(index);
       shapes.push({z, draw() {
-        const gradient = context.createRadialGradient(screenX - .28 * radius, screenY - .31 * radius, 0, screenX, screenY, radius);
+        const gradient = targetCtx.createRadialGradient(screenX - .28 * radius, screenY - .31 * radius, 0, screenX, screenY, radius);
         gradient.addColorStop(0, "#f7fff6"); gradient.addColorStop(.36, fillHex); gradient.addColorStop(1, "#263d39");
-        context.beginPath(); context.arc(screenX, screenY, radius, 0, 2 * Math.PI);
-        context.fillStyle = gradient; context.fill();
-        if (selection.includes(index) || preview?.index === index) { context.strokeStyle = "#f2d371"; context.lineWidth = 2; context.stroke(); }
-        if (showAtomIndices || chargeValues || radius > 9) {
+        targetCtx.beginPath(); targetCtx.arc(screenX, screenY, radius, 0, 2 * Math.PI);
+        targetCtx.fillStyle = gradient; targetCtx.fill();
+        if (selection.includes(index) || preview?.index === index) { targetCtx.strokeStyle = palette.selectionRing; targetCtx.lineWidth = 2; targetCtx.stroke(); }
+        const drawLabel = showAtomIndices || chargeValues || (viewStyle !== "stick" && radius > 9);
+        if (drawLabel) {
           const baseLabel = showAtomIndices ? `${elements[number]}${index + 1}` : elements[number];
           const q = chargeValues ? chargeValues[index] : null;
           const label = chargeValues && Number.isFinite(q) ? `${baseLabel} ${q >= 0 ? "+" : ""}${q.toFixed(2)}` : baseLabel;
-          context.font = `650 ${showAtomIndices || chargeValues ? Math.max(9.5, Math.min(12.5, radius * .42)) : Math.max(10, radius * .53)}px system-ui`;
-          context.textAlign = "center"; context.textBaseline = "middle";
-          context.fillStyle = "#142c26"; context.fillText(label, screenX, screenY);
+          targetCtx.font = `650 ${showAtomIndices || chargeValues ? Math.max(9.5, Math.min(12.5, Math.max(18, radius) * .42)) : Math.max(10, Math.min(18, radius * .53))}px system-ui`;
+          targetCtx.textAlign = "center"; targetCtx.textBaseline = "middle";
+          if ((showAtomIndices || chargeValues) && viewStyle === "stick") {
+            targetCtx.fillStyle = palette.labelPillBg;
+            const w = targetCtx.measureText(label).width + 8;
+            targetCtx.fillRect(screenX - w / 2, screenY - 7.5, w, 15);
+            targetCtx.fillStyle = palette.labelPillText;
+          } else {
+            targetCtx.fillStyle = palette.labelText;
+          }
+          targetCtx.fillText(label, screenX, screenY);
         }
       }});
       if (maxForce > 1e-7) {
@@ -321,8 +356,8 @@ export function moleculeView(canvas, onPick, getElement) {
         const angle = Math.atan2(end[1] - screenY, end[0] - screenX);
         const start = [screenX + radius * Math.cos(angle), screenY + radius * Math.sin(angle), z];
         if (Math.hypot(end[0] - screenX, end[1] - screenY) > radius + 3) {
-          addLine(start, end, "#d5f0a8", 2);
-          for (const offset of [-.48, .48]) addLine(end, [end[0] - 7 * Math.cos(angle + offset), end[1] - 7 * Math.sin(angle + offset), end[2]], "#d5f0a8", 2);
+          addLine(start, end, palette.forceColor, 2);
+          for (const offset of [-.48, .48]) addLine(end, [end[0] - 7 * Math.cos(angle + offset), end[1] - 7 * Math.sin(angle + offset), end[2]], palette.forceColor, 2);
         }
       }
       if (maxModeDisp > 1e-7) {
@@ -331,8 +366,8 @@ export function moleculeView(canvas, onPick, getElement) {
         const angle = Math.atan2(end[1] - screenY, end[0] - screenX);
         const start = [screenX + radius * Math.cos(angle), screenY + radius * Math.sin(angle), z];
         if (Math.hypot(end[0] - screenX, end[1] - screenY) > radius + 3) {
-          addLine(start, end, "#38bdf8", 2.2);
-          for (const offset of [-.48, .48]) addLine(end, [end[0] - 7 * Math.cos(angle + offset), end[1] - 7 * Math.sin(angle + offset), end[2]], "#38bdf8", 2.2);
+          addLine(start, end, palette.modeColor, 2.2);
+          for (const offset of [-.48, .48]) addLine(end, [end[0] - 7 * Math.cos(angle + offset), end[1] - 7 * Math.sin(angle + offset), end[2]], palette.modeColor, 2.2);
         }
       }
     });
@@ -342,17 +377,34 @@ export function moleculeView(canvas, onPick, getElement) {
       const pStart = project(center.map((v, axis) => v - 0.5 * len * dir[axis]));
       const pEnd = project(center.map((v, axis) => v + 0.5 * len * dir[axis]));
       const angle = Math.atan2(pEnd[1] - pStart[1], pEnd[0] - pStart[0]);
-      addLine(pStart, pEnd, "#f59e0b", 3.2);
-      for (const offset of [-.48, .48]) addLine(pEnd, [pEnd[0] - 10 * Math.cos(angle + offset), pEnd[1] - 10 * Math.sin(angle + offset), pEnd[2]], "#f59e0b", 3.2);
+      addLine(pStart, pEnd, palette.dipoleColor, 3.2);
+      for (const offset of [-.48, .48]) addLine(pEnd, [pEnd[0] - 10 * Math.cos(angle + offset), pEnd[1] - 10 * Math.sin(angle + offset), pEnd[2]], palette.dipoleColor, 3.2);
     }
     if (surface) for (let offset = 0; offset < surface.length; offset += 4) {
       const point = project(surface.subarray(offset, offset + 3));
       shapes.push({z: point[2], draw() {
-        context.fillStyle = surface[offset + 3] < 0 ? "#ff8c83ac" : "#74c9ffa6";
-        context.fillRect(point[0], point[1], 2.4, 2.4);
+        targetCtx.fillStyle = surface[offset + 3] < 0 ? "#ff8c83ac" : "#74c9ffa6";
+        targetCtx.fillRect(point[0], point[1], 2.4, 2.4);
       }});
     }
     shapes.sort((left, right) => left.z - right.z).forEach(shape => shape.draw());
+    drawAnnotations2D(targetCtx, projected, model, pinnedAnnotations, selection, palette);
+  }
+
+  function draw() {
+    const {width, height} = canvas.getBoundingClientRect();
+    if (!width || !height) return;
+    const scale = Math.min(2, devicePixelRatio);
+    const targetWidth = Math.round(width * scale);
+    const targetHeight = Math.round(height * scale);
+    if (targetWidth !== backingWidth || targetHeight !== backingHeight) {
+      backingWidth = canvas.width = targetWidth;
+      backingHeight = canvas.height = targetHeight;
+    } else {
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, backingWidth, backingHeight);
+    }
+    renderInto(context, width, height, scale, {paintBg: false, updateInteraction: true});
   }
 
   function pointerPosition(event) {
@@ -468,7 +520,42 @@ export function moleculeView(canvas, onPick, getElement) {
     setOrientation(nextYaw, nextPitch) { yaw = nextYaw; pitch = clampPitch(nextPitch); draw(); },
     showLabels() { return showAtomIndices; },
     setShowLabels(enabled) { showAtomIndices = Boolean(enabled); draw(); return showAtomIndices; },
-    toPngDataUrl() { draw(); return canvas.toDataURL("image/png"); },
+    style() { return viewStyle; },
+    setStyle(next) {
+      viewStyle = normalizeViewStyle(next);
+      draw();
+      return viewStyle;
+    },
+    background() { return viewBackground; },
+    setBackground(next) {
+      viewBackground = normalizeViewBackground(next);
+      if (canvas.parentElement) canvas.parentElement.dataset.bg = viewBackground;
+      draw();
+      return viewBackground;
+    },
+    annotations() { return pinnedAnnotations.slice(); },
+    setAnnotations(list) {
+      pinnedAnnotations = Array.isArray(list) ? list.slice() : [];
+      draw();
+      return pinnedAnnotations.slice();
+    },
+    toPngDataUrl({scale = 2} = {}) {
+      const {width, height} = canvas.getBoundingClientRect();
+      if (!width || !height) {
+        draw();
+        return canvas.toDataURL("image/png");
+      }
+      const exportScale = Math.max(2, Math.min(3, Number(scale) || 2));
+      const out = document.createElement("canvas");
+      out.width = Math.round(width * exportScale);
+      out.height = Math.round(height * exportScale);
+      const outCtx = out.getContext("2d");
+      renderInto(outCtx, width, height, exportScale, {paintBg: true, updateInteraction: false});
+      const url = out.toDataURL("image/png");
+      // Restore on-screen WebGL backing resolution after temporary HiDPI export.
+      draw();
+      return url;
+    },
     hasWebGL() { return Boolean(glRenderer); },
     renderer() { return useWebGL && glRenderer ? "webgl2" : "2d"; },
     setRenderer(kind) {
