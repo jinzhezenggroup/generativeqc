@@ -340,9 +340,9 @@ async function loadRemoteMlipWithFallback(modelId, mirror = "huggingface", custo
   if (!preset) throw new Error(`Unknown MLIP model: ${modelId}`);
   const tryMirrors = mirror === "custom"
     ? ["custom"]
-    : mirror === "modelscope"
-      ? ["modelscope", "huggingface"]
-      : ["huggingface", "modelscope"];
+    : mirror === "hf-mirror"
+      ? ["hf-mirror", "huggingface"]
+      : ["huggingface", "hf-mirror"];
   let lastError;
   for (const candidate of tryMirrors) {
     try {

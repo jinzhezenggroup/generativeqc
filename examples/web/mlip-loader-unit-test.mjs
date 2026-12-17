@@ -60,8 +60,8 @@ assert.ok(buildCitationLogLines({method: "dpa4-nano-omol25"}).some(line => line.
 
 // 2. Mirror URL validation (HTTPS anywhere, HTTP only on loopback).
 const nanoPreset = getMlipPreset("dpa4-nano-omol25");
-assert.ok(resolveMlipMirrorUrl(nanoPreset, "huggingface").startsWith("https://huggingface.co/"));
-assert.ok(resolveMlipMirrorUrl(nanoPreset, "modelscope").startsWith("https://modelscope.cn/"));
+assert.ok(resolveMlipMirrorUrl(nanoPreset, "huggingface").startsWith("https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/"));
+assert.ok(resolveMlipMirrorUrl(nanoPreset, "hf-mirror").startsWith("https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/"));
 assert.equal(resolveMlipMirrorUrl(nanoPreset, "custom", "http://127.0.0.1:8080/bundle/"), "http://127.0.0.1:8080/bundle");
 assert.throws(() => resolveMlipMirrorUrl(nanoPreset, "custom", "http://evil.example/bundle"), /HTTPS/);
 assert.throws(() => resolveMlipMirrorUrl(nanoPreset, "custom", ""), /empty/);

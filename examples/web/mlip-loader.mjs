@@ -35,10 +35,10 @@ export const MLIP_REGISTRY = Object.freeze([
     approxSizeMb: 2.7,
     paramsLabel: "0.51M",
     elementsLabel: "H–Og (1–118)",
-    sourceRepo: "deepmodelingcommunity/DPA4-OMol",
+    sourceRepo: "jinzhezenggroup/DPA4-OMol-WASM",
     mirrors: Object.freeze({
-      huggingface: "https://huggingface.co/deepmodelingcommunity/DPA4-OMol-WASM/resolve/main/dpa4-nano-omol25",
-      modelscope: "https://modelscope.cn/models/deepmodelingcommunity/DPA4-OMol-WASM/resolve/master/dpa4-nano-omol25",
+      huggingface: "https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-nano-omol25",
+      "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-nano-omol25",
     }),
   }),
   Object.freeze({
@@ -47,13 +47,13 @@ export const MLIP_REGISTRY = Object.freeze([
     architecture: "dpa4",
     trainingLevel: "ωB97M-V/def2-TZVPD (OMol25-100M)",
     license: "CC-BY-NC-4.0",
-    approxSizeMb: 3.4,
-    paramsLabel: "0.66M",
+    approxSizeMb: 3.6,
+    paramsLabel: "0.72M",
     elementsLabel: "H–Og (1–118)",
-    sourceRepo: "deepmodelingcommunity/DPA4-OMol",
+    sourceRepo: "jinzhezenggroup/DPA4-OMol-WASM",
     mirrors: Object.freeze({
-      huggingface: "https://huggingface.co/deepmodelingcommunity/DPA4-OMol-WASM/resolve/main/dpa4-mini-omol25",
-      modelscope: "https://modelscope.cn/models/deepmodelingcommunity/DPA4-OMol-WASM/resolve/master/dpa4-mini-omol25",
+      huggingface: "https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-mini-omol25",
+      "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-mini-omol25",
     }),
   }),
   Object.freeze({
@@ -62,13 +62,13 @@ export const MLIP_REGISTRY = Object.freeze([
     architecture: "dpa4",
     trainingLevel: "ωB97M-V/def2-TZVPD (OMol25-100M)",
     license: "CC-BY-NC-4.0",
-    approxSizeMb: 5.3,
-    paramsLabel: "1.1M",
+    approxSizeMb: 5.8,
+    paramsLabel: "1.28M",
     elementsLabel: "H–Og (1–118)",
-    sourceRepo: "deepmodelingcommunity/DPA4-OMol",
+    sourceRepo: "jinzhezenggroup/DPA4-OMol-WASM",
     mirrors: Object.freeze({
-      huggingface: "https://huggingface.co/deepmodelingcommunity/DPA4-OMol-WASM/resolve/main/dpa4-neo-omol25",
-      modelscope: "https://modelscope.cn/models/deepmodelingcommunity/DPA4-OMol-WASM/resolve/master/dpa4-neo-omol25",
+      huggingface: "https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-neo-omol25",
+      "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-neo-omol25",
     }),
   }),
 ]);
@@ -255,7 +255,9 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
 
   const root = String(baseUrl).replace(/\/+$/, "");
   onProgress({stage: "manifest", loaded: 0, total: 0, cacheHit: false});
-  const manifestResp = await fetchImpl(`${root}/manifest.json`, {cache: "no-cache", signal});
+  // Bound manifest probe timeout so unreachable mirrors fall back promptly.
+  const manifestSignal = signal ?? (typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(12_000) : undefined);
+  const manifestResp = await fetchImpl(`${root}/manifest.json`, {cache: "no-cache", signal: manifestSignal});
   if (!manifestResp.ok) {
     throw new Error(`Failed to fetch MLIP manifest.json (HTTP ${manifestResp.status}).`);
   }
