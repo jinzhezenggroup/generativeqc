@@ -7,7 +7,10 @@ retention information. Publication never changes a production selector.
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
+import lzma
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,6 +23,85 @@ from .retention import MAX_TRACKED_BYTES, RESULT_ROOT, classify, digest, safe_re
 SCHEMA = "generativeqc.benchmark-publication.v1"
 MANIFEST = "publication.json"
 ROLES = {"evidence", "summary", "samples", "input", "reproduction", "source-patch"}
+
+
+# Live provider receipts stay with the operator. Match field names, never values
+# taken from real runs. This check supplements review of the selected payload.
+_BATCH_FIELDS = {
+    "private_allocation",
+    "batch_session",
+    "batch_job_name",
+    "batch_receipt",
+    "batch_receipt_sha256",
+    "workload_id",
+    "workspace_id",
+    "compute_group_name",
+    "instance_id",
+}
+_BATCH_ARGUMENT = re.compile(
+    r"(?:^|\s)--(?:batch-job-name|batch-receipt(?:-sha256)?|client-factory)(?=\s|=|$)"
+)
+
+
+def _check_export(value: object) -> None:
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if (
+                item.get("kind") == "batch"
+                or item.get("scheduler") == "batch_job"
+                or item.get("platform") == "batch"
+            ):
+                raise ValueError("private allocation metadata in publication")
+            for key, child in item.items():
+                field = key.casefold().replace("-", "_")
+                if field in _BATCH_FIELDS and child is not None and child != "":
+                    raise ValueError("private allocation metadata in publication")
+                pending.append(child)
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, str) and _BATCH_ARGUMENT.search(item):
+            raise ValueError("private allocation metadata in publication")
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject ambiguous input before a decoder can discard an earlier value."""
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate field in structured publication")
+        fields[key] = value
+    return fields
+
+
+def _check_payload(path: str, data: bytes, *, role: str) -> None:
+    """Inspect the same encodings as the evidence reader, with a decoded size cap."""
+    if len(data) > MAX_TRACKED_BYTES:
+        raise ValueError("file exceeds hard 1 MiB limit")
+    kind = path.lower()
+    try:
+        opener = None
+        if kind.endswith(".gz") or data.startswith(b"\x1f\x8b"):
+            opener = gzip.open
+        elif kind.endswith(".xz") or data.startswith(b"\xfd7zXZ\x00"):
+            opener = lzma.open
+        if opener is not None:
+            with opener(io.BytesIO(data), "rb") as stream:
+                data = stream.read(MAX_TRACKED_BYTES + 1)
+            kind = kind.removesuffix(".gz").removesuffix(".xz")
+        if len(data) > MAX_TRACKED_BYTES:
+            raise ValueError("structured publication exceeds inspection limit")
+        if role == "evidence" or kind.endswith(".json"):
+            _check_export(json.loads(data, object_pairs_hook=_unique_fields))
+        elif kind.endswith(".jsonl"):
+            for line in data.splitlines():
+                if line.strip():
+                    _check_export(json.loads(line, object_pairs_hook=_unique_fields))
+        elif data.lstrip().startswith((b"{", b"[")):
+            _check_export(json.loads(data, object_pairs_hook=_unique_fields))
+    except (EOFError, OSError, lzma.LZMAError, UnicodeError, json.JSONDecodeError):
+        raise ValueError("cannot inspect structured publication") from None
 
 
 def _passing_error_record(row: dict) -> bool:
@@ -198,6 +280,10 @@ def publish(run_directory: Path, specification: dict, destination: Path) -> Path
         data = candidate.read_bytes()
         files[path] = data
         entry.update(sha256=digest(data), bytes=len(data))
+    _check_export(manifest)
+    for entry in manifest["files"]:
+        path = entry["path"]
+        _check_payload(path, files[path], role=entry["role"])
     validate_publication(manifest, files)
     destination.mkdir(parents=True, exist_ok=False)
     try:

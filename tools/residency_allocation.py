@@ -21,28 +21,30 @@ from typing import Any
 from tools.audit_replay_allocations import _require, _unique_object
 from tools.capture_prepared_allocations import visible_device_uuid
 
-SCHEMA = "generativeqc.qz-allocation.v1"
+SCHEMA = "generativeqc.batch-allocation.v1"
 
 
 def require_cupti_allocation(
     collector: Path,
     *,
     native_library: Path | None = None,
-    qz_receipt: Path | None = None,
-    qz_receipt_sha256: str | None = None,
+    batch_receipt: Path | None = None,
+    batch_receipt_sha256: str | None = None,
     native: Any = None,
 ) -> None:
     """Reject invalid allocation before enabling any activity/source observer."""
-    if all(value is None for value in (native_library, qz_receipt, qz_receipt_sha256)):
+    if all(
+        value is None for value in (native_library, batch_receipt, batch_receipt_sha256)
+    ):
         _require(bool(os.environ.get("SLURM_JOB_ID")), "CUPTI capture requires Slurm")
         return
     _require(
         isinstance(native_library, Path)
-        and isinstance(qz_receipt, Path)
-        and type(qz_receipt_sha256) is str
-        and len(qz_receipt_sha256) == 64
-        and all(c in "0123456789abcdef" for c in qz_receipt_sha256),
-        "incomplete or invalid qz CUPTI allocation inputs",
+        and isinstance(batch_receipt, Path)
+        and type(batch_receipt_sha256) is str
+        and len(batch_receipt_sha256) == 64
+        and all(c in "0123456789abcdef" for c in batch_receipt_sha256),
+        "incomplete or invalid batch CUPTI allocation inputs",
     )
     native_library = native_library.resolve(strict=True)
     collector = collector.resolve(strict=True)
@@ -57,11 +59,11 @@ def require_cupti_allocation(
             "observer native handle/library mismatch",
         )
     allocation_identity(
-        native_library, qz_receipt, qz_receipt_sha256, observer_native=native
+        native_library, batch_receipt, batch_receipt_sha256, observer_native=native
     )
 
 
-def validate_qz(
+def validate_batch(
     receipt: dict[str, Any],
     *,
     uuid: str,
@@ -72,11 +74,11 @@ def validate_qz(
     """Join a bounded, single-instance API observation to this exact container."""
     _require(type(receipt) is dict, "invalid batch receipt")
     _require(receipt.get("schema") == SCHEMA, "unsupported batch allocation schema")
-    _require(not environment.get("SLURM_JOB_ID"), "ambiguous qz/Slurm allocation")
+    _require(not environment.get("SLURM_JOB_ID"), "ambiguous batch/Slurm allocation")
     observed = receipt.get("observed_unix_seconds")
     _require(
         type(observed) in (int, float) and 0 <= now - observed <= 7200,
-        "stale or future qz observation",
+        "stale or future batch observation",
     )
     allocation = receipt.get("allocation", {})
     _require(type(allocation) is dict, "invalid batch allocation")
@@ -91,25 +93,27 @@ def validate_qz(
         "compute_group",
     ):
         value = allocation.get(name)
-        _require(type(value) is str and bool(value.strip()), f"missing qz {name}")
-    _require(allocation.get("kind") == "job", "unsupported qz workload")
+        _require(type(value) is str and bool(value.strip()), f"missing batch {name}")
+    _require(allocation.get("kind") == "job", "unsupported batch workload")
     _require(allocation.get("status") == "RUNNING", "batch allocation is not running")
     _require(
         allocation.get("gpu_count") == 1 and type(allocation["gpu_count"]) is int,
-        "qz requires exactly one assigned GPU",
+        "batch requires exactly one assigned GPU",
     )
     _require(allocation["pod"] == hostname, "batch allocation/container mismatch")
     _require(allocation.get("gpu_uuid") == uuid, "batch allocation/GPU mismatch")
     _require(
         environment.get("NVIDIA_VISIBLE_DEVICES") == uuid,
-        "qz NVIDIA visibility must identify the assigned full GPU",
+        "batch NVIDIA visibility must identify the assigned full GPU",
     )
     visible = environment.get("CUDA_VISIBLE_DEVICES", "")
-    _require(visible in ("0", uuid), "qz CUDA visibility mismatch")
+    _require(visible in ("0", uuid), "batch CUDA visibility mismatch")
     api = receipt.get("api", {})
-    _require(type(api) is dict, "invalid qz API observation")
+    _require(type(api) is dict, "invalid batch API observation")
     job, instance = api.get("job", {}), api.get("instance", {})
-    _require(type(job) is dict and type(instance) is dict, "invalid qz API identities")
+    _require(
+        type(job) is dict and type(instance) is dict, "invalid batch API identities"
+    )
     for field, name in (
         ("project_id", "project_id"),
         ("workspace_id", "workspace_id"),
@@ -119,25 +123,25 @@ def validate_qz(
         ("gpu_count", "gpu_count"),
     ):
         _require(
-            job.get(field) == allocation[name], f"qz API/allocation {name} mismatch"
+            job.get(field) == allocation[name], f"batch API/allocation {name} mismatch"
         )
     _require(
         job.get("status") == "job_running"
         and type(job.get("node_count")) is int
         and job["node_count"] == 1,
-        "qz API job must be running on one node",
+        "batch API job must be running on one node",
     )
     _require(
         instance.get("instance_status") == "instance_running",
-        "qz instance is not running",
+        "batch instance is not running",
     )
     _require(
         instance.get("name") == allocation["instance_id"] == allocation["pod"],
-        "qz instance/pod mismatch",
+        "batch instance/pod mismatch",
     )
-    _require(instance.get("node") == allocation["node"], "qz instance node mismatch")
+    _require(instance.get("node") == allocation["node"], "batch instance node mismatch")
     return {
-        "platform": "qz",
+        "platform": "batch",
         "allocation": allocation,
         "observed_unix_seconds": observed,
         "cuda_visible_devices": visible,
@@ -196,7 +200,7 @@ def allocation_identity(
 ) -> tuple[str, dict[str, Any]]:
     """Preserve the original Slurm contract unless an explicit batch proof is given."""
     if receipt_path is None:
-        _require(receipt_sha256 is None, "qz hash without receipt")
+        _require(receipt_sha256 is None, "batch hash without receipt")
         uuid = visible_device_uuid(library)
         return uuid, {
             "platform": "slurm",
@@ -210,7 +214,7 @@ def allocation_identity(
         "batch receipt hash mismatch",
     )
     uuid = native_uuid(library)
-    proof = validate_qz(
+    proof = validate_batch(
         json.loads(receipt_bytes, object_pairs_hook=_unique_object),
         uuid=uuid,
         hostname=socket.gethostname(),
@@ -239,7 +243,7 @@ def allocation_identity(
     _require(
         versions["cudaRuntimeGetVersion"] == 12090
         and versions["cudaDriverGetVersion"] >= 12090,
-        "qz qualification requires CUDA 12.9 runtime and compatible driver",
+        "batch qualification requires CUDA 12.9 runtime and compatible driver",
     )
     proof["cuda_versions"] = versions
     proof["execution_environment"] = {

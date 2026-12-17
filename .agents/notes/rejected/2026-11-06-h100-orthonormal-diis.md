@@ -54,7 +54,7 @@ two attempts and supplies neither performance nor independent accuracy votes.
   `32b4942de70ff4ac6ec4701063f4b537daf096a9`.
 - Native identity `4b7a246cb162b8dfbd72a43a82a1f4788e85eea0f6eafb82dd85601a0c8d0a5f`;
   core SHA256 `2610999fc1d6d714e58af533a546b5cd7534ad2523322dd172d00a9878796cbf`.
-- H100 UUID `GPU-00000000-0000-0000-0000-000000000013`, MIG disabled.
+- H100.
 - [Complete retained pilot and offline reader](../../../benchmarks/results/h100-orthonormal-diis-rejection-20261106/README.md).
 - [Related A100/5090 rejected rationale](2026-11-06-wb97mv-minao-orthogonal-diis.md).
 

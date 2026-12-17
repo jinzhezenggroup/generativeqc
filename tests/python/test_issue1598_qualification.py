@@ -23,6 +23,23 @@ ROOT = Path(__file__).resolve().parents[2]
 CAPSULE = ROOT / "benchmarks/results/issue1598-incremental-direct-jk-20261011"
 
 
+def test_private_allocation_is_required_and_unambiguous(tmp_path: Path) -> None:
+    path = tmp_path / "sample.json"
+    record = {"allocation_proof": "private"}
+    with pytest.raises(ValueError, match="identity"):
+        reducer._ks_allocation(record, path)
+    proof = path.with_suffix(".allocation.json")
+    proof.write_text('{"private_allocation": {}}')
+    with pytest.raises(ValueError, match="identity"):
+        reducer._ks_allocation(record, path)
+    allocation = {"hostname": "synthetic-worker"}
+    proof.write_text(json.dumps({"private_allocation": allocation}))
+    assert reducer._ks_allocation(record, path) == allocation
+    with pytest.raises(ValueError, match="ambiguous"):
+        reducer._ks_allocation({**record, "allocation": allocation}, path)
+    assert reducer._ks_allocation({"allocation": allocation}, path) == allocation
+
+
 def _ks_identity(atoms: int, mode: str = "off") -> dict:
     raw = (
         ROOT
@@ -320,6 +337,50 @@ timeout() {{ return 42; }}
         "attempt": 2,
         "retried": True,
     }
+
+
+@pytest.mark.parametrize("success", [1, 2, None])
+def test_ks_runner_promotes_matching_private_proof(
+    tmp_path: Path, success: int | None
+) -> None:
+    source = (
+        ROOT / "benchmarks/run_issue1598_incremental_qualification.sh"
+    ).read_text()
+    start = source.index("ks_point() {")
+    end = source.index("\n}\n", start) + 3
+    (tmp_path / "ks").mkdir()
+    script = f"""set -eu
+output={tmp_path.as_posix()!r}
+point_timeout=1
+python=unused
+ledger() {{ :; }}
+sleep() {{ :; }}
+timeout() {{
+  echo '{{"allocation_proof":"private"}}' > "$attempt_prefix.json"
+  if [[ "{success}" != None ]]; then
+    (umask 077; printf '{{"private_allocation":{{"sample":%s}}}}' "$attempt" \
+      > "$attempt_prefix.allocation.json")
+    [[ "$attempt" == "{success}" ]] || return 42
+  fi
+  return 0
+}}
+{source[start:end]}
+ks_point on 48 1
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False
+    )
+    path = tmp_path / "ks" / "pbe0-48-on-1.json"
+    outcome = path.with_suffix(".outcome")
+    if success is None:
+        assert result.returncode != 0
+        assert not outcome.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    assert json.loads(outcome.read_bytes()) == {"exit_code": 0, "attempt": success}
+    assert path.with_suffix(".allocation.json").stat().st_mode & 0o077 == 0
+    record = json.loads(path.read_bytes())
+    assert reducer._ks_allocation(record, path) == {"sample": success}
 
 
 @pytest.fixture

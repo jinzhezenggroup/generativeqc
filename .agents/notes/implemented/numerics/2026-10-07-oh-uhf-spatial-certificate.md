@@ -59,7 +59,7 @@ PySCF 2.14.0 oracle. Both providers' original/moved rows retain raw FAIL and
 separate symmetry/force PASS: raw D errors are 0.8194010709038728 and
 0.467758639658178, while transformed D errors are at most 7.86223e-11.
 Physical residuals are at most 1.62936e-11 and energy discrepancies at most
-5.68435e-14 Hartree. The dedicated qz suite passed 14 tests, including
+5.68435e-14 Hartree. The dedicated validation suite passed 14 tests, including
 non-equivalent molecular determinant rejection. See the fixture card at
 `tests/data/oh_uhf_symmetry_1791.md` for work counts and reproduction.
 

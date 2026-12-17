@@ -21,6 +21,7 @@ from time import perf_counter
 import cupy as cp
 from generativeqc import Calculator, GridSpec, KsOptions
 
+from benchmarks._retention import raw_output_path
 from benchmarks.compare_df_direct_endpoint import check_endpoint
 from benchmarks.compare_gpu4pyscf_batch import (
     load_comparison_basis,
@@ -34,9 +35,10 @@ from benchmarks.readme_pbe0 import PBE0
 
 
 def _allocation_identity() -> dict:
+    """Local-only equality check for samples in the same run."""
     return {
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-        "inspire_notebook": os.environ.get("ISSUE1598_ALLOCATION"),
+        "batch_session": os.environ.get("ISSUE1598_ALLOCATION"),
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "hostname": os.environ.get("ISSUE1598_HOSTNAME"),
     }
@@ -45,7 +47,7 @@ def _allocation_identity() -> dict:
 def main() -> None:
     """Measure one fresh cold endpoint; exit nonzero when acceptance fails."""
 
-    output = Path(sys.argv[1])
+    output = raw_output_path(sys.argv[1])
     atoms = int(sys.argv[2]) if len(sys.argv) > 2 else 96
     if atoms not in (48, 96):
         raise ValueError("KS control requires 48 or 96 atoms")
@@ -68,15 +70,28 @@ def main() -> None:
         "status": "running",
         "protocol": scientific,
         "scope": "independent cold owner only; no warm/moved populations",
-        "allocation": _allocation_identity(),
+        "allocation_proof": "private",
         "environment": {
-            name: value
-            for name, value in sorted(os.environ.items())
-            if name.startswith("GENERATIVEQC_")
+            name: os.environ[name]
+            for name in (
+                "GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION",
+                "GENERATIVEQC_CUDA_XC_EQUAL_SPIN",
+                "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK",
+                "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_REBUILD_INTERVAL",
+                "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_DENSITY_RMS_THRESHOLD",
+            )
+            if name in os.environ
         },
         "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "reference_sha256": hashlib.sha256(reference_path.read_bytes()).hexdigest(),
     }
+    # The reducer needs to compare run identities, but measurements must not
+    # contain the raw scheduler, device visibility or hostname.
+    proof = output.with_suffix(".allocation.json")
+    with open(
+        proof, "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)
+    ) as handle:
+        json.dump({"private_allocation": _allocation_identity()}, handle)
     owner = None
 
     def save() -> None:
@@ -174,7 +189,7 @@ def main() -> None:
         if acceptance.get("gate") is not True:
             raise SystemExit(3)
     except BaseException as error:
-        record.update(status="failed", error=f"{type(error).__name__}: {error}")
+        record.update(status="failed", error=type(error).__name__)
         save()
         raise
     finally:

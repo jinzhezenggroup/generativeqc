@@ -6,6 +6,8 @@
 # interleaved A-B-B-A per size, cold plus fixed-density warm replays per run,
 # plus a PBE0 cold re-verification control. Every run is a fresh process.
 set -euo pipefail
+# Keep local measurements and verification records private.
+umask 077
 
 require_clean_checkout() {
   local state
@@ -133,9 +135,11 @@ ks_point() {
         "$python" benchmarks/issue1598_ks_cold_control.py \
         "$attempt_prefix.json" "$atoms" \
         > "$attempt_prefix.log" 2>&1; then
-      printf '{"exit_code":0,"attempt":%s}\n' "$attempt" > "$prefix.outcome"
+      # Link only the successful attempt, preserving its private permissions.
+      ln "$attempt_prefix.allocation.json" "$prefix.allocation.json"
       cp "$attempt_prefix.json" "$prefix.json"
       cp "$attempt_prefix.log" "$prefix.log"
+      printf '{"exit_code":0,"attempt":%s}\n' "$attempt" > "$prefix.outcome"
       ledger "ks-$atoms-$mode-$round"
       return 0
     else

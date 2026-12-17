@@ -50,33 +50,33 @@ SIZES = (3, 12, 48, 96)
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def allocation_metadata(qz_job_name: str | None = None) -> dict:
+def allocation_metadata(batch_job_name: str | None = None) -> dict:
     """Retain the real scheduler owner without inventing a Slurm allocation.
 
-    Qz launchers retain the platform job name/project on a worker pod. Batch
+    Batch launchers retain the platform job name/project on a worker pod. Batch
     Jobs use UUID-based pod names; legacy notebooks use a job-name prefix.
     The campaign must additionally retain the platform's live status receipt;
     environment metadata alone is not independent allocation verification.
     """
     if os.environ.get("SLURM_JOB_ID") or os.environ.get("LSB_JOBID"):
-        if qz_job_name is not None:
-            raise ValueError("cannot combine qz and Slurm/LSF allocation owners")
+        if batch_job_name is not None:
+            raise ValueError("cannot combine batch and Slurm/LSF allocation owners")
         return {"kind": "slurm" if os.environ.get("SLURM_JOB_ID") else "lsf"}
     if (
-        qz_job_name
-        and os.environ.get("GQC_BATCH_JOB_NAME") == qz_job_name
+        batch_job_name
+        and os.environ.get("GQC_BATCH_JOB_NAME") == batch_job_name
         and os.environ.get("GQC_BATCH_PROJECT")
         and (
             re.fullmatch(
                 r"job-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-worker-[0-9]+",
                 socket.gethostname(),
             )
-            or socket.gethostname().startswith(qz_job_name + "--")
+            or socket.gethostname().startswith(batch_job_name + "--")
         )
     ):
         return {
-            "kind": "qz",
-            "job_name": qz_job_name,
+            "kind": "batch",
+            "job_name": batch_job_name,
             "project": os.environ["GQC_BATCH_PROJECT"],
             "hostname": socket.gethostname(),
             "platform_receipt_required": True,
@@ -562,7 +562,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--source-revision", required=False)
     parser.add_argument(
-        "--qz-job-name", help="actual batch job; retain live platform receipt"
+        "--batch-job-name", help="actual batch job; retain live platform receipt"
     )
     parser.add_argument("--output", type=raw_output_path)
     args = parser.parse_args(argv)
@@ -580,7 +580,7 @@ def main(argv: list[str] | None = None) -> None:
     ):
         parser.error("force tiles require native KS and a point count in [1,4096]")
     try:
-        allocation = allocation_metadata(args.qz_job_name)
+        allocation = allocation_metadata(args.batch_job_name)
     except ValueError as error:
         parser.error(str(error))
     if args.output.exists():

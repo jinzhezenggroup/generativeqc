@@ -50,7 +50,7 @@ Before compilation, the runner matched the archive's PAX Git revision and
 verified 6,250 extracted files totaling 130,781,880 bytes against the current
 execution tree. It also cross-checked the `nvidia-smi` UUID against the CUDA
 runtime probe.
-The finite batch Job ran on one NVIDIA H200 (`sm_90`, driver 570.124.06, CUDA
+The run used an NVIDIA H200 (`sm_90`, driver 570.124.06, CUDA
 runtime/toolkit 12.8) using two deterministic `65 x 4097` FP64 fixtures, one
 contiguous and one strided, with eight ABBA samples per implementation and
 fixture.
