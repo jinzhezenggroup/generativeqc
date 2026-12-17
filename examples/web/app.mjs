@@ -178,6 +178,7 @@ import {
   createWorkbenchTools,
   formatMarkdownReport,
   registerExternalAgentBridge,
+  summarizeMoleculeStructure,
 } from "./agent-tools.mjs";
 import {initAgentUi} from "./agent-ui.mjs";
 import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
@@ -595,6 +596,62 @@ let backendMode = "wasm", remoteReady = false, remoteDevice = "cpu", remoteAbort
 let scfDfUserOverride = null, auxBasisUserOverride = false;
 let activeAccuracyPreset = "custom", applyingAccuracyPreset = false;
 let smilesWorker, importing = false, catalog = new Map(), bases = [], defaultBasis, selection = [];
+let pendingImportPromise = null;
+let sketch2dDirty = false;
+const activeMoleculeMeta = {source: "preset", title: "", smiles: "", revision: 0, armed: false, lastXyz: ""};
+
+function extractXyzTitle(rawText) {
+  const lines = String(rawText ?? "").trimStart().split(/\r?\n/);
+  if (lines.length >= 2 && /^\d+$/.test(lines[0].trim())) {
+    return lines[1].trim().slice(0, 120);
+  }
+  return "";
+}
+
+function markMoleculeMeta({source = "", smiles: nextSmiles = "", title = ""} = {}) {
+  if (source) activeMoleculeMeta.source = source;
+  activeMoleculeMeta.smiles = String(nextSmiles ?? "").trim();
+  if (title) activeMoleculeMeta.title = String(title).trim().slice(0, 120);
+  activeMoleculeMeta.armed = true;
+}
+
+async function waitForPendingImport(timeoutMs = 4000) {
+  const pending = pendingImportPromise;
+  if (!pending || !importing) return;
+  await Promise.race([
+    pending.catch(() => {}),
+    new Promise(resolve => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+function getPendingDraftSummary() {
+  const draft = {};
+  if (sketch2dDirty && sketch2dCtrl?.graph?.atoms?.length > 0) {
+    const summary = sketch2dCtrl.graph.summary();
+    draft.sketch2d = {
+      formula: summary.formula || "",
+      heavyCount: summary.heavyCount,
+      totalAtoms: summary.totalAtoms,
+      charge: summary.totalCharge,
+    };
+  }
+  if (sketcherDialog?.open && sketcherEditor && !sketcherEditor.isDestroyed) {
+    try {
+      const oclMol = sketcherEditor.getMolecule();
+      if (oclMol?.getAllAtoms?.() > 0) {
+        const smi = oclMol.toSmiles?.() || "";
+        if (smi && smi !== activeMoleculeMeta.smiles) {
+          draft.sketcherOcl = {smiles: smi};
+        }
+      }
+    } catch { /* Ignore transient sketcher state. */ }
+  }
+  const typedSmiles = String(smiles?.value ?? "").trim();
+  if (typedSmiles && typedSmiles !== activeMoleculeMeta.smiles) {
+    draft.smilesInput = {smiles: typedSmiles};
+  }
+  return Object.keys(draft).length ? draft : null;
+}
 let pinnedAnnotations = [], trajectoryDisplayFrame = null, suppressTrajectoryClear = false;
 let sketcherRuntime, sketcherEditor;
 let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered = false;
@@ -3778,6 +3835,18 @@ function updateGeometry(clearCube = true, nextAtomCharges = null) {
     detail.textContent = formatLocalizedError(error);
     detail.dataset.error = "true";
   }
+  const rawXyz = String(xyz.value ?? "");
+  if (activeMoleculeMeta.armed) {
+    activeMoleculeMeta.armed = false;
+  } else if (rawXyz !== activeMoleculeMeta.lastXyz) {
+    // Geometry changed via a path without explicit SMILES metadata (preset, file drop,
+    // undo/redo, conformer/history load); clear stale SMILES so Agent never sees old tags.
+    activeMoleculeMeta.smiles = "";
+    activeMoleculeMeta.source = "workbench";
+  }
+  activeMoleculeMeta.lastXyz = rawXyz;
+  activeMoleculeMeta.revision += 1;
+  activeMoleculeMeta.title = extractXyzTitle(rawXyz);
   if (!model || model.numbers.length !== prevCount) pinnedAnnotations = [];
   syncAnnotationControls();
   if (clearCube) selectCube(null);
@@ -3950,6 +4019,7 @@ function editAt({index, point, target, moved, dragged}) {
   else if (mode === "delete") { numbers.splice(index, 1); coordinates.splice(index * 3, 3); }
   const preservedAtomCharges = mode === "move" && atomCharges ? atomCharges.slice() : null;
   rememberGeometry(true); view.holdFit();
+  markMoleculeMeta({source: `edit_3d_${mode}`, smiles: ""});
   xyz.value = numbers.length ? formatXYZ(numbers, coordinates, "Edited · Å") : "";
   updateGeometry(true, preservedAtomCharges); commitGeometrySnapshot(); repairSpin(); persistSession();
 }
@@ -3957,37 +4027,58 @@ function editAt({index, point, target, moved, dragged}) {
 function runChemWorker(payload, runningKey, onSuccess) {
   if (active || importing) return;
   const current = smilesWorker ??= new Worker(new URL("./smiles-worker.mjs", import.meta.url), {type: "module"});
+  let settleImport = () => {};
+  const importPromise = new Promise(resolve => { settleImport = resolve; });
+  pendingImportPromise = importPromise;
+  const finishImport = () => {
+    if (pendingImportPromise === importPromise) pendingImportPromise = null;
+    settleImport();
+  };
   importing = true; buttons(); messageKey(runningKey);
   current.onmessage = ({data}) => {
-    if (current !== smilesWorker) return;
+    if (current !== smilesWorker) { finishImport(); return; }
     importing = false;
-    if (data.error) { buttons(); message(data.error, true); return; }
-    onSuccess(data.result);
+    if (data.error) { buttons(); message(data.error, true); finishImport(); return; }
+    try {
+      onSuccess(data.result);
+    } finally {
+      finishImport();
+    }
   };
   current.onerror = () => {
-    if (current !== smilesWorker) return;
+    if (current !== smilesWorker) { finishImport(); return; }
     current.terminate(); smilesWorker = undefined; importing = false; buttons();
     messageKey("smilesWorkerFailed", undefined, true);
+    finishImport();
   };
   current.postMessage(payload);
 }
 
 function importSmiles(text) {
-  if (!text.trim()) return;
-  runChemWorker({action: "smiles", text}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed}) => {
+  const cleanSmiles = String(text ?? "").trim();
+  if (!cleanSmiles) return;
+  runChemWorker({action: "smiles", text: cleanSmiles}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed}) => {
     rememberGeometry();
-    xyz.value = formatXYZ(numbers, coordinates, "OpenChemLib 3D · Å");
+    markMoleculeMeta({source: "smiles", smiles: cleanSmiles});
+    xyz.value = formatXYZ(numbers, coordinates, `SMILES: ${cleanSmiles} · Å`);
     charge.value = formalCharge; multiplicity.value = "1";
     updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
     messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
   });
 }
 
-function importMolfile(text, {forceConformer = false, filename = ""} = {}) {
+function importMolfile(text, {forceConformer = false, filename = "", smilesHint = "", source = ""} = {}) {
   if (!text.trim()) return;
   runChemWorker({action: "molfile", text, forceConformer}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed, preserved3d}) => {
     rememberGeometry();
-    xyz.value = formatXYZ(numbers, coordinates, preserved3d ? "Imported 3D · Å" : "OpenChemLib 3D · Å");
+    markMoleculeMeta({
+      source: source || (filename ? "file_import" : "molfile"),
+      smiles: smilesHint,
+    });
+    const titleLabel = filename
+      ? `${filename} · Å`
+      : (smilesHint ? `2D Sketch (${smilesHint}) · Å` : (preserved3d ? "Imported 3D · Å" : "OpenChemLib 3D · Å"));
+    xyz.value = formatXYZ(numbers, coordinates, titleLabel);
     charge.value = formalCharge; multiplicity.value = "1";
     updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
     if (preserved3d && filename) messageKey("molImported3d", {name: filename});
@@ -5201,6 +5292,7 @@ xyz.addEventListener("input", () => {
     xyzUndoTimer = undefined;
     lastCommittedSnapshot = snapshotState();
   }, 800);
+  markMoleculeMeta({source: "xyz_edit", smiles: ""});
   updateGeometry(); repairSpin(); persistSession();
 });
 function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
@@ -5525,7 +5617,7 @@ byId("sketcher-apply").addEventListener("click", () => {
     if (smi) smiles.value = smi;
     const molfile = mol.toMolfile();
     sketcherDialog.close();
-    importMolfile(molfile, {forceConformer: true});
+    importMolfile(molfile, {forceConformer: true, smilesHint: smi || "", source: "sketcher_ocl"});
   } catch (error) {
     sketcherSmiles.textContent = error.message;
   }
@@ -5655,7 +5747,10 @@ function ensureSketch2dReady() {
   if (!sketch2dCanvas) return;
   if (!sketch2dCtrl) {
     sketch2dCtrl = createSketcher2D(sketch2dCanvas, {
-      onChange: summary => updateSketch2dStatus(summary),
+      onChange: summary => {
+        sketch2dDirty = Boolean(summary?.heavyCount > 0);
+        updateSketch2dStatus(summary);
+      },
     });
     updateSketch2dStatus(sketch2dCtrl.graph.summary());
     syncSketch2dToolButtons();
@@ -5670,9 +5765,11 @@ async function applySketch2dToCanvas({cleanWithXtb = false} = {}) {
   }
   try {
     const built = convert2dGraphTo3d(sketch2dCtrl.graph);
+    sketch2dDirty = false;
     rememberGeometry();
     clearSelection();
-    xyz.value = formatXYZ(built.numbers, built.coordinates, "2D Sketch 3D · Å");
+    markMoleculeMeta({source: "sketch2d", smiles: ""});
+    xyz.value = formatXYZ(built.numbers, built.coordinates, `2D Sketch (${built.formula || `${built.numbers.length}a`}) · Å`);
     charge.value = String(built.charge);
     multiplicity.value = String(built.multiplicity);
     updateGeometry(true);
@@ -5959,6 +6056,7 @@ for (const btn of document.querySelectorAll("[data-studio-replace-el]")) {
     try {
       const updated = replaceElement(model, idx - 1, z);
       rememberGeometry(true); view.holdFit();
+      markMoleculeMeta({source: "builder_3d_replace", smiles: ""});
       xyz.value = formatXYZ(updated.numbers, updated.coordinates, "Replaced · Å");
       updateGeometry(true); commitGeometrySnapshot(); repairSpin(); persistSession();
       syncStudioGeom3dPanel();
@@ -5975,6 +6073,7 @@ for (const btn of document.querySelectorAll("[data-studio-graft]")) {
     try {
       const updated = attachFragment(model, fragId, idx - 1);
       rememberGeometry(true); view.holdFit();
+      markMoleculeMeta({source: "builder_3d_graft", smiles: ""});
       xyz.value = formatXYZ(updated.numbers, updated.coordinates, `Grafted ${fragId} · Å`);
       updateGeometry(true); commitGeometrySnapshot(); repairSpin(); persistSession();
       syncStudioGeom3dPanel();
@@ -5988,6 +6087,7 @@ for (const btn of document.querySelectorAll("[data-studio-coord]")) {
     try {
       const tpl = buildCoordinationTemplate(btn.dataset.studioCoord);
       rememberGeometry(); clearSelection();
+      markMoleculeMeta({source: "builder_3d_coord", smiles: ""});
       xyz.value = formatXYZ(tpl.numbers, tpl.coordinates, `${tpl.labelEn} · Å`);
       charge.value = String(tpl.charge);
       multiplicity.value = String(tpl.multiplicity);
@@ -6023,6 +6123,7 @@ complexMergeBtn?.addEventListener("click", () => {
     const assembled = assembleComplex(complexHostSnapshot, guest, pose, {hostCharge, guestCharge: guest.charge});
     complexHostSnapshot = null;
     rememberGeometry(); clearSelection();
+    markMoleculeMeta({source: "complex_assembler", smiles: ""});
     xyz.value = formatXYZ(assembled.numbers, assembled.coordinates, "2-Molecule Complex · Å");
     charge.value = String(assembled.charge);
     updateGeometry(true); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
@@ -9246,8 +9347,9 @@ function summarizeActiveResult(res) {
   };
 }
 
-function importSmilesForAgent(text) {
-  return new Promise((resolve, reject) => {
+function importSmilesForAgent(text, {source = "agent_smiles"} = {}) {
+  const cleanSmiles = String(text ?? "").trim();
+  const promise = new Promise((resolve, reject) => {
     if (active || importing) {
       reject(new Error("Workbench is busy with another task."));
       return;
@@ -9267,7 +9369,9 @@ function importSmilesForAgent(text) {
       }
       const {numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed} = data.result;
       rememberGeometry();
-      xyz.value = formatXYZ(numbers, coordinates, "OpenChemLib 3D · Å");
+      if (smiles) smiles.value = cleanSmiles;
+      markMoleculeMeta({source, smiles: cleanSmiles});
+      xyz.value = formatXYZ(numbers, coordinates, `SMILES: ${cleanSmiles} · Å`);
       charge.value = formalCharge;
       multiplicity.value = "1";
       updateGeometry(true, importedCharges);
@@ -9287,12 +9391,20 @@ function importSmilesForAgent(text) {
       messageKey("smilesWorkerFailed", undefined, true);
       reject(new Error("SMILES 3D worker failed."));
     };
-    current.postMessage({action: "smiles", text});
+    current.postMessage({action: "smiles", text: cleanSmiles});
   });
+  pendingImportPromise = promise.catch(() => {});
+  promise.finally(() => {
+    if (pendingImportPromise) pendingImportPromise = null;
+  });
+  return promise;
 }
 
 const agentController = {
   async getState({includeXyz = false} = {}) {
+    // Wait briefly if a SMILES/2D-sketch import worker is mid-flight so the Agent
+    // reads the newly built molecule rather than the previous one.
+    await waitForPendingImport(4000);
     let pointGroup = null;
     if (model?.numbers?.length) {
       try {
@@ -9302,6 +9414,16 @@ const agentController = {
       }
     }
     const formula = model?.numbers?.length ? computeHillFormula(model.numbers) : null;
+    const structure = model?.numbers?.length
+      ? summarizeMoleculeStructure(model.numbers, model.coordinates, {
+        atomCharges,
+        title: activeMoleculeMeta.title,
+        smiles: activeMoleculeMeta.smiles,
+        source: activeMoleculeMeta.source,
+        revision: activeMoleculeMeta.revision,
+      })
+      : null;
+    const pendingDraft = getPendingDraftSummary();
     return {
       ready,
       busy: Boolean(active || importing),
@@ -9317,9 +9439,11 @@ const agentController = {
           charge: Number(charge.value),
           multiplicity: Number(multiplicity.value),
           pointGroup,
+          ...(structure ? {structure} : {}),
           ...(includeXyz ? {xyz: xyz.value} : {}),
         }
         : null,
+      ...(pendingDraft ? {pendingDraft} : {}),
       config: {
         accuracyPreset: activeAccuracyPreset,
         method: method.value || preferredMethod,
@@ -9462,6 +9586,46 @@ const agentController = {
   },
 
   async editGeometryAndSymmetry({action, tab, tolerance_angstrom = 0.08} = {}) {
+    if (action === "apply_pending_draft") {
+      await waitForPendingImport(4000);
+      if (active || importing) throw new Error("Cannot apply draft while a calculation or import is running.");
+      let applied = null;
+      if (sketch2dDirty && sketch2dCtrl?.graph?.atoms?.length > 0) {
+        await applySketch2dToCanvas({cleanWithXtb: false});
+        applied = "sketch2d";
+      } else if (sketcherDialog?.open && sketcherEditor && !sketcherEditor.isDestroyed) {
+        const oclMol = sketcherEditor.getMolecule?.();
+        const smi = oclMol?.getAllAtoms?.() > 0 ? (oclMol.toSmiles?.() || "") : "";
+        if (smi) {
+          sketcherDialog.close();
+          await importSmilesForAgent(smi, {source: "sketcher_ocl"});
+          applied = "sketcher_ocl";
+        }
+      } else {
+        const typedSmiles = String(smiles?.value ?? "").trim();
+        if (typedSmiles && typedSmiles !== activeMoleculeMeta.smiles) {
+          await importSmilesForAgent(typedSmiles, {source: "smiles_input"});
+          applied = "smiles_input";
+        }
+      }
+      const structure = model?.numbers?.length
+        ? summarizeMoleculeStructure(model.numbers, model.coordinates, {
+          atomCharges,
+          title: activeMoleculeMeta.title,
+          smiles: activeMoleculeMeta.smiles,
+          source: activeMoleculeMeta.source,
+          revision: activeMoleculeMeta.revision,
+        })
+        : null;
+      return {
+        ok: true,
+        action,
+        applied,
+        formula: model ? computeHillFormula(model.numbers) : "",
+        atomCount: model?.numbers?.length ?? 0,
+        ...(structure ? {structure} : {}),
+      };
+    }
     if (action === "open_builder_studio") {
       if (active || importing) throw new Error("Cannot open Builder Studio while a calculation is running.");
       if (builderStudioDialog && !builderStudioDialog.open) builderStudioDialog.showModal();
@@ -9568,6 +9732,7 @@ const agentController = {
   },
 
   async setMolecule({preset, smiles: smilesText, xyz: xyzText, charge: chg, multiplicity: mult} = {}) {
+    await waitForPendingImport(4000);
     if (active || importing) throw new Error("Cannot change molecule while a calculation is running.");
     if (preset) {
       const key = String(preset).trim().toLowerCase();
@@ -9575,6 +9740,7 @@ const agentController = {
         throw new Error(`Unknown preset '${preset}'. Available presets: ${Object.keys(presets).join(", ")}.`);
       }
       rememberGeometry();
+      markMoleculeMeta({source: `preset_${key}`, smiles: ""});
       xyz.value = presets[key];
       charge.value = "0";
       multiplicity.value = key === "oh" ? "2" : "1";
@@ -9589,6 +9755,7 @@ const agentController = {
       const parsed = parseXYZ(String(xyzText));
       if (!parsed?.numbers?.length) throw new Error("Failed to parse provided XYZ block.");
       rememberGeometry();
+      markMoleculeMeta({source: "agent_xyz", smiles: ""});
       xyz.value = String(xyzText).trim() + "\n";
       updateGeometry(true);
       commitGeometrySnapshot();
@@ -9602,12 +9769,27 @@ const agentController = {
     if (Number.isInteger(mult) && mult >= 1) multiplicity.value = String(mult);
     repairSpin();
     persistSession();
+    let pointGroup = null;
+    if (model?.numbers?.length) {
+      try { pointGroup = detectPointGroup(model.numbers, model.coordinates)?.symbol ?? null; } catch { pointGroup = null; }
+    }
+    const structure = model?.numbers?.length
+      ? summarizeMoleculeStructure(model.numbers, model.coordinates, {
+        atomCharges,
+        title: activeMoleculeMeta.title,
+        smiles: activeMoleculeMeta.smiles,
+        source: activeMoleculeMeta.source,
+        revision: activeMoleculeMeta.revision,
+      })
+      : null;
     return {
       ok: true,
       formula: model ? computeHillFormula(model.numbers) : "",
       atomCount: model?.numbers?.length ?? 0,
       charge: Number(charge.value),
       multiplicity: Number(multiplicity.value),
+      pointGroup,
+      ...(structure ? {structure} : {}),
     };
   },
 
@@ -10270,9 +10452,13 @@ aiBuildInput?.addEventListener("keydown", event => {
 });
 
 // Subtle "✦ Ask AI to Build" shortcut inside the Builder Studio dialog header.
-byId("builder-ask-ai")?.addEventListener("click", () => {
+byId("builder-ask-ai")?.addEventListener("click", async () => {
   restoreComplexPreview();
-  builderStudioDialog?.close();
+  if (sketch2dDirty && sketch2dCtrl?.graph?.atoms?.length > 0 && !active && !importing) {
+    await applySketch2dToCanvas({cleanWithXtb: false});
+  } else {
+    builderStudioDialog?.close();
+  }
   agentUi.setOpen(true, {persist: true, focus: true});
 });
 

@@ -275,6 +275,69 @@ export function isAgentConfigured(config) {
   return true;
 }
 
+/** Build a concise single-block live workbench state anchor attached on the wire
+ * to the latest user message so multi-turn LLMs always lock onto the newest built
+ * molecule rather than anchoring on earlier molecules in the thread. */
+export function formatLiveWorkbenchAnchor(snapshot, lang = "zh") {
+  if (!snapshot || typeof snapshot !== "object") return "";
+  const isZh = lang === "zh";
+  const mol = snapshot.molecule;
+  const parts = [];
+  if (mol) {
+    const s = mol.structure || {};
+    const rev = Number.isInteger(s.revision) && s.revision > 0 ? ` · rev=${s.revision}` : "";
+    const pg = mol.pointGroup ? `, ${mol.pointGroup}` : "";
+    const head = isZh
+      ? `当前 3D 工作台分子${rev}：${mol.formula || "未知"}（${mol.atomCount} 原子${pg}，电荷 ${mol.charge}，多重度 ${mol.multiplicity}`
+      : `Active 3D Workbench Molecule${rev}: ${mol.formula || "unknown"} (${mol.atomCount} atoms${pg}, charge ${mol.charge}, mult ${mol.multiplicity}`;
+    const details = [];
+    if (s.source) details.push(`source=${s.source}`);
+    if (s.title) details.push(`title="${s.title}"`);
+    if (s.smiles) details.push(`smiles="${s.smiles}"`);
+    if (Number.isInteger(s.fragmentCount)) {
+      details.push(
+        s.fragmentCount > 1 && Array.isArray(s.fragments)
+          ? `fragments=${s.fragmentCount} [${s.fragments.join(" + ")}]`
+          : `fragments=${s.fragmentCount}`,
+      );
+    }
+    if (Number.isInteger(s.ringCount)) details.push(`rings=${s.ringCount}`);
+    if (s.closeContacts > 0) details.push(`closeContacts=${s.closeContacts}`);
+    parts.push(`${head}${details.length ? `, ${details.join(", ")}` : ""}${isZh ? "）" : ")"}`);
+    if (Array.isArray(s.heavyBonds) && s.heavyBonds.length) {
+      const preview = s.heavyBonds.slice(0, 24).join(", ");
+      const more = s.heavyBonds.length > 24 || s.heavyBondsTruncated ? ", ..." : "";
+      parts.push(isZh ? `重原子键连：${preview}${more}` : `Heavy-atom bonds: ${preview}${more}`);
+    }
+  } else {
+    parts.push(isZh ? "当前 3D 工作台暂无已加载分子。" : "No molecule is currently loaded in the 3D workbench.");
+  }
+  const draft = snapshot.pendingDraft;
+  if (draft && typeof draft === "object") {
+    const draftNotes = [];
+    if (draft.sketch2d) {
+      draftNotes.push(`2D Sketcher(${draft.sketch2d.formula || `${draft.sketch2d.totalAtoms} atoms`})`);
+    }
+    if (draft.sketcherOcl?.smiles) {
+      draftNotes.push(`OpenChemLib 2D(smiles="${draft.sketcherOcl.smiles}")`);
+    }
+    if (draft.smilesInput?.smiles) {
+      draftNotes.push(`SMILES input("${draft.smilesInput.smiles}")`);
+    }
+    if (draftNotes.length) {
+      parts.push(
+        isZh
+          ? `未发送到 3D 的草稿：${draftNotes.join("；")}（如用户指刚画/刚输入的分子，请先调用 edit_geometry_and_symmetry({action:"apply_pending_draft"})）`
+          : `Unsent draft detected: ${draftNotes.join("; ")} (if the user refers to what they just drew/typed, call edit_geometry_and_symmetry({action:"apply_pending_draft"}) first)`,
+      );
+    }
+  }
+  if (!parts.length) return "";
+  return isZh
+    ? `\n\n[实时工作台状态（若与上文旧分子不同，务必以此为准）] ${parts.join(" | ")}`
+    : `\n\n[Live Workbench State (always overrides earlier turns if molecule changed)] ${parts.join(" | ")}`;
+}
+
 /** Build the compact computational-chemistry system prompt with a live workbench snapshot
  * and an optional tiny progressive-disclosure QC skills index. */
 export function buildAgentSystemPrompt(snapshot, lang = "zh", skillsIndexText = "") {
@@ -288,11 +351,12 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh", skillsIndexText = 
       "",
       "工作原则：",
       "1. 严禁编造计算结果、能量、频率或不存在的方法/基组名。不确定支持哪些方法时，先调用 list_available_methods。",
-      "2. 需要几何数值（键长、键角、二面角）时调用 measure_geometry，不要心算三维坐标。",
-      "3. 回答能量和几何量时给出明确单位（Eh、eV、kcal/mol、Å、°、cm⁻¹）。",
-      "4. 讲解 HOMO/LUMO 轨道、静电势 (ESP) 或简正振动模式时，主动调用 visualize_result 联动 3D 画布，让用户边看边懂。",
-      "5. 若用户要求多步流程（例如先用 DPA4-Nano 优化并检查虚频，再切 DFT 算单点），按步骤调用工具，确认前一步结果后再继续。",
-      "6. 如果用户拒绝了某次高耗时计算确认，尊重用户决定并给出替代方案（如改用更轻量的 DPA4-Nano、GFN1-xTB 或更小基组）。",
+      "2. 始终以最新快照中的 molecule.structure（smiles、heavyBonds、attachedH、fragments、ringCount、title、source、revision）识别当前分子，绝不沿用历史轮次里的旧分子；若快照包含 pendingDraft 且用户提到刚画/刚输入的分子，先调用 edit_geometry_and_symmetry({action:'apply_pending_draft'}) 将其同步到 3D。需要精确三维坐标时调用 get_workbench_state({include_xyz:true})。",
+      "3. 需要几何数值（键长、键角、二面角）时调用 measure_geometry，不要心算三维坐标。",
+      "4. 回答能量和几何量时给出明确单位（Eh、eV、kcal/mol、Å、°、cm⁻¹）。",
+      "5. 讲解 HOMO/LUMO 轨道、静电势 (ESP) 或简正振动模式时，主动调用 visualize_result 联动 3D 画布，让用户边看边懂。",
+      "6. 若用户要求多步流程（例如先用 DPA4-Nano 优化并检查虚频，再切 DFT 算单点），按步骤调用工具，确认前一步结果后再继续。",
+      "7. 如果用户拒绝了某次高耗时计算确认，尊重用户决定并给出替代方案（如改用更轻量的 DPA4-Nano、GFN1-xTB 或更小基组）。",
       ...(skillsSection ? ["", skillsSection] : []),
       "",
       "当前工作台实时快照（只读）：",
@@ -307,11 +371,12 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh", skillsIndexText = 
     "",
     "Operating guidelines:",
     "1. Never fabricate energies, frequencies, forces, or unsupported method/basis names. Call list_available_methods when unsure.",
-    "2. Call measure_geometry for bond lengths, angles, or dihedrals instead of doing mental 3D math.",
-    "3. Always include explicit physical units (Eh, eV, kcal/mol, Å, deg, cm^-1).",
-    "4. When explaining HOMO/LUMO orbitals, ESP maps, or vibrational modes, call visualize_result so the 3D viewport updates alongside your explanation.",
-    "5. For multi-step workflows (e.g., optimize with DPA4-Nano, verify zero imaginary frequencies, then run DFT single-point), execute step by step and inspect each result before proceeding.",
-    "6. If the user declines a heavy-calculation confirmation, respect it and suggest a lighter alternative (e.g. DPA4-Nano, GFN1-xTB, or a smaller basis).",
+    "2. Always identify the active molecule from the latest snapshot's molecule.structure (smiles, heavyBonds, attachedH, fragments, ringCount, title, source, revision) rather than older molecules from prior turns. If pendingDraft is present and the user refers to what they just drew/typed, call edit_geometry_and_symmetry({action:'apply_pending_draft'}) first. Call get_workbench_state({include_xyz:true}) whenever you need full 3D coordinates.",
+    "3. Call measure_geometry for bond lengths, angles, or dihedrals instead of doing mental 3D math.",
+    "4. Always include explicit physical units (Eh, eV, kcal/mol, Å, deg, cm^-1).",
+    "5. When explaining HOMO/LUMO orbitals, ESP maps, or vibrational modes, call visualize_result so the 3D viewport updates alongside your explanation.",
+    "6. For multi-step workflows (e.g., optimize with DPA4-Nano, verify zero imaginary frequencies, then run DFT single-point), execute step by step and inspect each result before proceeding.",
+    "7. If the user declines a heavy-calculation confirmation, respect it and suggest a lighter alternative (e.g. DPA4-Nano, GFN1-xTB, or a smaller basis).",
     ...(skillsSection ? ["", skillsSection] : []),
     "",
     "Live workbench snapshot (read-only):",
@@ -692,9 +757,22 @@ export async function runAgentTurn({
     const snapshot = typeof getSnapshot === "function" ? await getSnapshot() : {};
     const skillsIndexText = typeof getSkillsIndex === "function" ? await getSkillsIndex(lang) : "";
     const systemPrompt = buildAgentSystemPrompt(snapshot, lang, skillsIndexText);
+    const wireHistory = messages.map(toWireMessage);
+    // Attach the live workbench molecule anchor to the latest user message on the wire
+    // (never mutating stored chat history) so long multi-turn threads immediately reflect
+    // newly built or edited molecules.
+    const liveAnchor = formatLiveWorkbenchAnchor(snapshot, lang);
+    if (liveAnchor && turnMessages.length === 0) {
+      for (let i = wireHistory.length - 1; i >= 0; i--) {
+        if (wireHistory[i].role === "user") {
+          wireHistory[i] = {...wireHistory[i], content: `${wireHistory[i].content}${liveAnchor}`};
+          break;
+        }
+      }
+    }
     const requestMessages = [
       {role: "system", content: systemPrompt},
-      ...messages.map(toWireMessage),
+      ...wireHistory,
       ...turnMessages.map(toWireMessage),
     ];
 

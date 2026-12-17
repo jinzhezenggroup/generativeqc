@@ -8,6 +8,7 @@ import {
   createThinkTagSplitter,
   defaultAgentConfig,
   fetchAvailableModels,
+  formatLiveWorkbenchAnchor,
   getAgentProviderPreset,
   isAgentConfigured,
   loadAgentConfig,
@@ -29,6 +30,7 @@ import {
   formatMarkdownReport,
   measureGeometry,
   registerExternalAgentBridge,
+  summarizeMoleculeStructure,
 } from "./agent-tools.mjs";
 import {
   AGENT_MAX_THREADS,
@@ -664,6 +666,113 @@ assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must matc
   const rMd = formatThreadAsMarkdown(loadedR, "en");
   assert.match(rMd, /<details><summary>Reasoning \(2\.4 s\)<\/summary>/);
   assert.match(rMd, /Lone pairs on O break symmetry\./);
+}
+
+// 12. Molecule structural summary, pending draft awareness, and multi-turn live anchor injection.
+{
+  // (a) Ethanol heavy-atom connectivity + attachedH + ringCount=0 + fragmentCount=1.
+  const ethNums = [6, 6, 8, 1, 1, 1, 1, 1, 1];
+  const ethCoords = [
+    -1.18, -0.23, 0.0,
+    0.25, 0.25, 0.0,
+    1.13, -0.87, 0.0,
+    -1.85, 0.63, 0.0,
+    -1.39, -0.84, 0.88,
+    -1.39, -0.84, -0.88,
+    0.46, 0.86, 0.88,
+    0.46, 0.86, -0.88,
+    2.03, -0.53, 0.0,
+  ];
+  const ethSummary = summarizeMoleculeStructure(ethNums, ethCoords, {
+    title: "SMILES: CCO · Å",
+    smiles: "CCO",
+    source: "smiles",
+    revision: 3,
+  });
+  assert.equal(ethSummary.heavyAtomCount, 3);
+  assert.equal(ethSummary.hydrogenCount, 6);
+  assert.equal(ethSummary.fragmentCount, 1);
+  assert.equal(ethSummary.ringCount, 0);
+  assert.deepEqual(ethSummary.heavyBonds, ["C1-C2", "C2-O3"]);
+  assert.deepEqual(ethSummary.attachedH, {C1: 3, C2: 2, O3: 1});
+  assert.equal(ethSummary.smiles, "CCO");
+  assert.equal(ethSummary.source, "smiles");
+  assert.equal(ethSummary.revision, 3);
+
+  // (b) Water dimer detects 2 fragments + per-fragment Hill formulas.
+  const dimerNums = [8, 1, 1, 8, 1, 1];
+  const dimerCoords = [
+    0.0, 0.0, 0.0, 0.76, 0.59, 0.0, -0.76, 0.59, 0.0,
+    3.0, 0.0, 0.0, 3.76, 0.59, 0.0, 2.24, 0.59, 0.0,
+  ];
+  const dimerSummary = summarizeMoleculeStructure(dimerNums, dimerCoords, {source: "complex_assembler"});
+  assert.equal(dimerSummary.fragmentCount, 2);
+  assert.deepEqual(dimerSummary.fragments, ["H₂O", "H₂O"]);
+  assert.equal(dimerSummary.ringCount, 0);
+
+  // (c) Close-contact detection flags overlapping built atoms (< 0.5 Å).
+  const clashSummary = summarizeMoleculeStructure([6, 6], [0, 0, 0, 0.2, 0, 0]);
+  assert.equal(clashSummary.closeContacts, 1);
+
+  // (d) Live workbench anchor includes structure + unsent 2D draft notice, and runAgentTurn attaches it
+  // onto the wire copy of the last user message without mutating stored conversation history.
+  const liveSnap = {
+    molecule: {
+      formula: "C2H6O",
+      atomCount: 9,
+      charge: 0,
+      multiplicity: 1,
+      pointGroup: "Cs",
+      structure: ethSummary,
+    },
+    pendingDraft: {
+      sketch2d: {formula: "C6H6", heavyCount: 6, totalAtoms: 12, charge: 0},
+    },
+  };
+  const anchorZh = formatLiveWorkbenchAnchor(liveSnap, "zh");
+  assert.match(anchorZh, /C2H6O/);
+  assert.match(anchorZh, /C1-C2, C2-O3/);
+  assert.match(anchorZh, /smiles="CCO"/);
+  assert.match(anchorZh, /apply_pending_draft/);
+
+  const historyMsgs = [
+    {role: "user", content: "算一下水分子"},
+    {role: "assistant", content: "H2O 能量为 -74.96 Eh"},
+    {role: "user", content: "帮我优化刚搭的这个分子"},
+  ];
+  let wirePayload = null;
+  await runAgentTurn({
+    config: {baseUrl: "https://api.example.com/v1", model: "mock", apiKey: "sk-1"},
+    messages: historyMsgs,
+    getSnapshot: () => liveSnap,
+    tools: [],
+    lang: "zh",
+    fetch: async (_url, init) => {
+      wirePayload = JSON.parse(init.body);
+      return makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {content: "收到，看到当前是乙醇 C2H6O。"}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+    },
+  });
+  // Stored user message must remain untouched.
+  assert.equal(historyMsgs[2].content, "帮我优化刚搭的这个分子");
+  // Wire last user message must include the live C2H6O anchor + pendingDraft cue.
+  const wireLastUser = wirePayload.messages[wirePayload.messages.length - 1];
+  assert.equal(wireLastUser.role, "user");
+  assert.match(wireLastUser.content, /C2H6O/);
+  assert.match(wireLastUser.content, /C1-C2, C2-O3/);
+  assert.match(wireLastUser.content, /apply_pending_draft/);
+
+  // (e) edit_geometry_and_symmetry exposes apply_pending_draft in its tool schema.
+  const draftTools = createWorkbenchTools({
+    getState: async () => liveSnap,
+    editGeometryAndSymmetry: async args => ({ok: true, applied: "sketch2d", ...args}),
+  });
+  const editTool = draftTools.find(t => t.name === "edit_geometry_and_symmetry");
+  assert.ok(editTool.parameters.properties.action.enum.includes("apply_pending_draft"));
+  const draftRes = await editTool.execute({action: "apply_pending_draft"});
+  assert.equal(draftRes.applied, "sketch2d");
 }
 
 console.log("agent-unit-test passed");

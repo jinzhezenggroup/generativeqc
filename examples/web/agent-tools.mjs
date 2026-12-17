@@ -7,6 +7,8 @@
  */
 
 import {elements} from "./molecule.mjs";
+import {inferBondsWithOrders} from "./smiles.mjs";
+import {computeHillFormula} from "./history-store.mjs";
 import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
 
 export const EV_PER_HARTREE = 27.211386245988;
@@ -37,6 +39,129 @@ function atomCoord(coordinates, oneBasedIndex) {
   const idx = Number(oneBasedIndex) - 1;
   const base = idx * 3;
   return [coordinates[base], coordinates[base + 1], coordinates[base + 2]];
+}
+
+/** Summarize covalent connectivity, rings, fragments, and heavy-atom bonds from 3D coordinates.
+ * Gives the AI Copilot unambiguous chemical-structure awareness for any built/imported molecule
+ * (2D Sketcher, 3D Builder, Complex Assembler, SMILES, XYZ, or preset) without guessing from a
+ * Hill formula alone. */
+export function summarizeMoleculeStructure(
+  numbers,
+  coordinates,
+  {atomCharges = null, title = "", smiles = "", source = "", revision = 0, maxBonds = 96} = {},
+) {
+  if (!Array.isArray(numbers) || !numbers.length || !Array.isArray(coordinates) || coordinates.length < numbers.length * 3) {
+    return null;
+  }
+  const n = numbers.length;
+  let heavyAtomCount = 0;
+  let hydrogenCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (numbers[i] === 1) hydrogenCount += 1;
+    else heavyAtomCount += 1;
+  }
+  const cleanTitle = String(title ?? "").trim();
+  const cleanSmiles = String(smiles ?? "").trim();
+  const cleanSource = String(source ?? "").trim();
+  const base = {
+    heavyAtomCount,
+    hydrogenCount,
+    ...(cleanTitle ? {title: cleanTitle} : {}),
+    ...(cleanSmiles ? {smiles: cleanSmiles} : {}),
+    ...(cleanSource ? {source: cleanSource} : {}),
+    ...(Number.isInteger(revision) && revision > 0 ? {revision} : {}),
+  };
+
+  // Bound O(N^2) connectivity inference on very large structures (> 400 atoms).
+  if (n > 400) {
+    return {...base, connectivityOmitted: true};
+  }
+
+  const {pairs} = inferBondsWithOrders(numbers, coordinates, atomCharges);
+  const adj = Array.from({length: n}, () => []);
+  const hCount = new Int32Array(n);
+  let closeContacts = 0;
+  for (const p of pairs) {
+    adj[p.i].push(p.j);
+    adj[p.j].push(p.i);
+    if (p.d < 0.5) closeContacts += 1;
+    if (numbers[p.i] === 1 && numbers[p.j] !== 1) hCount[p.j] += 1;
+    else if (numbers[p.j] === 1 && numbers[p.i] !== 1) hCount[p.i] += 1;
+  }
+
+  // Connected fragments via BFS.
+  const visited = new Uint8Array(n);
+  const fragmentFormulas = [];
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    const queue = [i];
+    visited[i] = 1;
+    const fragNumbers = [];
+    for (let head = 0; head < queue.length; head++) {
+      const u = queue[head];
+      fragNumbers.push(numbers[u]);
+      for (const v of adj[u]) {
+        if (!visited[v]) {
+          visited[v] = 1;
+          queue.push(v);
+        }
+      }
+    }
+    fragmentFormulas.push(computeHillFormula(fragNumbers));
+  }
+
+  const fragmentCount = fragmentFormulas.length;
+  const ringCount = Math.max(0, pairs.length - n + fragmentCount);
+  const atomTag = idx => `${elements[numbers[idx]] || `Z${numbers[idx]}`}${idx + 1}`;
+  const orderSym = order => (order >= 3 ? "#" : order === 2 ? "=" : "-");
+
+  const heavyBonds = [];
+  let totalHeavyBonds = 0;
+  for (const p of pairs) {
+    if (numbers[p.i] === 1 || numbers[p.j] === 1) continue;
+    totalHeavyBonds += 1;
+    if (heavyBonds.length < maxBonds) {
+      heavyBonds.push(`${atomTag(p.i)}${orderSym(p.order)}${atomTag(p.j)}`);
+    }
+  }
+  // If molecule has only H atoms (e.g. H2), include H-H bonds.
+  if (heavyAtomCount === 0) {
+    for (const p of pairs) {
+      totalHeavyBonds += 1;
+      if (heavyBonds.length < maxBonds) {
+        heavyBonds.push(`${atomTag(p.i)}${orderSym(p.order)}${atomTag(p.j)}`);
+      }
+    }
+  }
+
+  const attachedH = {};
+  let attachedHCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (numbers[i] !== 1 && hCount[i] > 0 && attachedHCount < 64) {
+      attachedH[atomTag(i)] = hCount[i];
+      attachedHCount += 1;
+    }
+  }
+
+  const unbondedAtoms = [];
+  for (let i = 0; i < n; i++) {
+    if (adj[i].length === 0 && unbondedAtoms.length < 16) {
+      unbondedAtoms.push(atomTag(i));
+    }
+  }
+
+  return {
+    ...base,
+    fragmentCount,
+    ...(fragmentCount > 1 ? {fragments: fragmentFormulas.slice(0, 12)} : {}),
+    ringCount,
+    totalBonds: pairs.length,
+    heavyBonds,
+    ...(totalHeavyBonds > heavyBonds.length ? {heavyBondsTruncated: true} : {}),
+    ...(attachedHCount > 0 ? {attachedH} : {}),
+    ...(unbondedAtoms.length > 0 ? {unbondedAtoms} : {}),
+    ...(closeContacts > 0 ? {closeContacts} : {}),
+  };
 }
 
 /** Measure exact bond length (2 atoms), angle (3 atoms), or IUPAC dihedral (4 atoms).
@@ -576,7 +701,7 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "edit_geometry_and_symmetry",
-      description: "Detect or enforce molecular point-group symmetry, automatically add/remove hydrogens, clean 3D geometry with MMFF94, run Seeger-Pople wavefunction stability check, or open Studio dialogs (1D PES scan, conformer search, CI-NEB/IRC reaction path, offline 2D/3D/Complex builder, Reaction Diagram & SI studio).",
+      description: "Detect or enforce molecular point-group symmetry, automatically add/remove hydrogens, clean 3D geometry with MMFF94, apply an unsent 2D Sketcher or SMILES draft into the 3D workbench, run Seeger-Pople wavefunction stability check, or open Studio dialogs (1D PES scan, conformer search, CI-NEB/IRC reaction path, offline 2D/3D/Complex builder, Reaction Diagram & SI studio).",
       parameters: {
         type: "object",
         properties: {
@@ -588,6 +713,7 @@ export function createWorkbenchTools(controller) {
               "add_hydrogens",
               "remove_hydrogens",
               "clean_geometry",
+              "apply_pending_draft",
               "open_scan_dialog",
               "open_conformers",
               "open_reaction_dialog",
@@ -595,7 +721,7 @@ export function createWorkbenchTools(controller) {
               "open_diagram_si",
               "check_stability",
             ],
-            description: "Geometry, symmetry, stability, or studio dialog operation to execute.",
+            description: "Geometry, symmetry, draft-commit, stability, or studio dialog operation to execute.",
           },
           tab: {
             type: "string",
