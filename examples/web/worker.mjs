@@ -11,8 +11,7 @@ import {
   instantiateMlipRuntime,
   isMlipMethod,
   loadMlipBundleFromFiles,
-  loadMlipBundleFromUrl,
-  resolveMlipMirrorUrl,
+  loadMlipBundleFromMirrors,
   runMlipJob,
 } from "./mlip-loader.mjs";
 
@@ -335,33 +334,19 @@ let orbitalSampler;
 let orbitalSamplerModule;
 const mlipRuntimes = new Map();
 
-async function loadRemoteMlipWithFallback(modelId, mirror = "huggingface", customUrl = "", onProgress = () => {}) {
+async function loadRemoteMlipWithFallback(modelId, mirror = "auto", customUrl = "", onProgress = () => {}) {
   const preset = getMlipPreset(modelId);
   if (!preset) throw new Error(`Unknown MLIP model: ${modelId}`);
-  const tryMirrors = mirror === "custom"
-    ? ["custom"]
-    : mirror === "modelscope"
-      ? ["modelscope", "hf-mirror", "huggingface"]
-      : mirror === "hf-mirror"
-        ? ["hf-mirror", "modelscope", "huggingface"]
-        : ["huggingface", "modelscope", "hf-mirror"];
-  let lastError;
-  for (const candidate of tryMirrors) {
-    try {
-      const url = resolveMlipMirrorUrl(preset, candidate, customUrl);
-      const bundle = await loadMlipBundleFromUrl(url, {
-        onProgress: evt => onProgress({...evt, mirror: candidate, modelId}),
-      });
-      onProgress({stage: "instantiate", loaded: 1, total: 1, cacheHit: bundle.cacheHit, mirror: candidate, modelId});
-      const runtime = await instantiateMlipRuntime(bundle);
-      mlipRuntimes.get(modelId)?.destroy();
-      mlipRuntimes.set(modelId, runtime);
-      return {runtime, mirror: candidate};
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError ?? new Error(`Failed to load MLIP model ${modelId}.`);
+  const {bundle, mirror: resolvedMirror} = await loadMlipBundleFromMirrors(preset, {
+    mirror,
+    customUrl,
+    onProgress: evt => onProgress({...evt, modelId}),
+  });
+  onProgress({stage: "instantiate", loaded: 1, total: 1, cacheHit: bundle.cacheHit, mirror: resolvedMirror, modelId});
+  const runtime = await instantiateMlipRuntime(bundle);
+  mlipRuntimes.get(modelId)?.destroy();
+  mlipRuntimes.set(modelId, runtime);
+  return {runtime, mirror: resolvedMirror};
 }
 
 function getOrbitalSampler() {
@@ -531,7 +516,7 @@ self.onmessage = async ({data}) => {
         publish("mlip-load", 0);
         const loaded = await loadRemoteMlipWithFallback(
           modelId,
-          cfg.mirror || "huggingface",
+          cfg.mirror || "auto",
           cfg.customUrl || "",
           progressEvent => self.postMessage({type: "mlip-progress", ...progressEvent}),
         );

@@ -257,14 +257,19 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   }
 
   const root = String(baseUrl).replace(/\/+$/, "");
-  onProgress({stage: "manifest", loaded: 0, total: 0, cacheHit: false});
-  // Bound manifest probe timeout so unreachable mirrors fall back promptly.
-  const manifestSignal = signal ?? (typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(12_000) : undefined);
-  const manifestResp = await fetchImpl(`${root}/manifest.json`, {cache: "no-cache", signal: manifestSignal});
-  if (!manifestResp.ok) {
-    throw new Error(`Failed to fetch MLIP manifest.json (HTTP ${manifestResp.status}).`);
+  let manifest;
+  if (options.prefetchedManifest) {
+    manifest = validateMlipManifest(options.prefetchedManifest);
+  } else {
+    onProgress({stage: "manifest", loaded: 0, total: 0, cacheHit: false});
+    // Bound manifest probe timeout so unreachable mirrors fall back promptly.
+    const manifestSignal = signal ?? (typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(12_000) : undefined);
+    const manifestResp = await fetchImpl(`${root}/manifest.json`, {cache: "no-cache", signal: manifestSignal});
+    if (!manifestResp.ok) {
+      throw new Error(`Failed to fetch MLIP manifest.json (HTTP ${manifestResp.status}).`);
+    }
+    manifest = validateMlipManifest(await manifestResp.json());
   }
-  const manifest = validateMlipManifest(await manifestResp.json());
 
   const cache = await openMlipCache(cacheStorage, cacheName);
   const totalBytes = manifest.wasm.bytes + (manifest.wasm.js_bytes ?? 0) + manifest.weights.total_bytes;
@@ -352,6 +357,120 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
     cacheHit: cacheHits === totalItems,
     sourceUrl: root,
   };
+}
+
+/** Race tiny manifest.json probes across configured mirrors and return the fastest valid mirror.
+ * Losers are aborted immediately as soon as the first valid manifest arrives. */
+export async function selectFastestMlipMirror(preset, options = {}) {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetch() is unavailable in this environment.");
+  }
+  const mirrors = Array.isArray(options.mirrors) && options.mirrors.length
+    ? options.mirrors
+    : Object.keys(preset?.mirrors ?? {});
+  if (!mirrors.length) {
+    throw new Error(`No mirrors configured for MLIP preset ${preset?.id ?? "unknown"}.`);
+  }
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 12_000;
+  const controllers = new Map();
+  const timers = [];
+
+  const cleanup = (winnerMirror = null) => {
+    for (const timer of timers) clearTimeout(timer);
+    timers.length = 0;
+    for (const [name, controller] of controllers.entries()) {
+      if (name !== winnerMirror) {
+        try {
+          controller.abort();
+        } catch {
+          // Ignore abort errors on settled controllers.
+        }
+      }
+    }
+  };
+
+  const probes = mirrors.map(mirror => {
+    const url = resolveMlipMirrorUrl(preset, mirror);
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    if (controller) {
+      controllers.set(mirror, controller);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      timers.push(timer);
+    }
+    const started = performance.now();
+    return (async () => {
+      const resp = await fetchImpl(`${url}/manifest.json`, {
+        cache: "no-cache",
+        signal: controller?.signal,
+      });
+      if (!resp.ok) {
+        throw new Error(`${mirror}: HTTP ${resp.status}`);
+      }
+      const manifest = validateMlipManifest(await resp.json());
+      return {
+        mirror,
+        url,
+        manifest,
+        latencyMs: Math.max(0, performance.now() - started),
+      };
+    })();
+  });
+
+  try {
+    const winner = await Promise.any(probes);
+    cleanup(winner.mirror);
+    return winner;
+  } catch (err) {
+    cleanup(null);
+    const reasons = Array.isArray(err?.errors)
+      ? err.errors.map(e => e?.message || String(e)).join("; ")
+      : (err?.message || String(err));
+    throw new Error(`All MLIP mirrors failed (${reasons}).`);
+  }
+}
+
+/** Load an MLIP bundle from "auto" (fastest reachable mirror), a named mirror, or a custom URL,
+ * automatically falling back to remaining mirrors if a download fails mid-transfer. */
+export async function loadMlipBundleFromMirrors(preset, options = {}) {
+  const mirror = options.mirror || "auto";
+  const customUrl = options.customUrl || "";
+  const onProgress = options.onProgress ?? (() => {});
+  const configuredMirrors = Object.keys(preset?.mirrors ?? {});
+
+  let orderedMirrors;
+  let prefetchedByMirror = new Map();
+
+  if (mirror === "custom") {
+    orderedMirrors = ["custom"];
+  } else if (mirror === "auto") {
+    onProgress({stage: "manifest", loaded: 0, total: 0, cacheHit: false, mirror: "auto"});
+    const fastest = await selectFastestMlipMirror(preset, {
+      mirrors: configuredMirrors,
+      fetch: options.fetch,
+      timeoutMs: options.timeoutMs,
+    });
+    prefetchedByMirror.set(fastest.mirror, fastest.manifest);
+    orderedMirrors = [fastest.mirror, ...configuredMirrors.filter(m => m !== fastest.mirror)];
+  } else {
+    orderedMirrors = [mirror, ...configuredMirrors.filter(m => m !== mirror)];
+  }
+
+  let lastError;
+  for (const candidate of orderedMirrors) {
+    try {
+      const url = resolveMlipMirrorUrl(preset, candidate, customUrl);
+      const bundle = await loadMlipBundleFromUrl(url, {
+        ...options,
+        prefetchedManifest: prefetchedByMirror.get(candidate),
+        onProgress: evt => onProgress({...evt, mirror: candidate}),
+      });
+      return {bundle, mirror: candidate};
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error(`Failed to load MLIP model ${preset?.id ?? "unknown"}.`);
 }
 
 /** Load and SHA-256 verify an offline local MLIP bundle from a filename -> Uint8Array map. */
