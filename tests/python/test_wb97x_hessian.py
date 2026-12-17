@@ -419,11 +419,11 @@ def test_wb97x_public_capability_admission() -> None:
 
 
 def test_cpu_wb97x_direct_rks_hessian_matches_fd_and_pyscf() -> None:
-    """CPU Direct wB97X RKS (sto-3g Cartesian & def2-SVP spherical) matches FD (<1e-6) & PySCF."""
-    pyscf = pytest.importorskip("pyscf")
+    """CPU Direct wB97X RKS (LiH/sto-3g Cartesian) matches FD (<1e-6) & PySCF."""
+    pytest.importorskip("pyscf")
     from generativeqc import Calculator, GridSpec, KsOptions
 
-    # 1. Heteronuclear LiH / sto-3g (Cartesian s/p): exact FD parity & PySCF gradient FD parity.
+    # Heteronuclear LiH / sto-3g (Cartesian s/p): exact FD parity & PySCF gradient FD parity.
     atoms_lih = (("Li", (0.0, 0.0, 0.0)), ("H", (0.05, 0.08, 3.05)))
     calc_lih = Calculator(
         method="wb97x-rks",
@@ -454,7 +454,14 @@ def test_cpu_wb97x_direct_rks_hessian_matches_fd_and_pyscf() -> None:
     )
     np.testing.assert_allclose(H_lih, H_lih_pyscf_fd, atol=5e-6, rtol=0.0)
 
-    # 2. Homonuclear H2 / def2-SVP (spherical s/p): matches FD (<1e-6) and PySCF analytic Hessian.
+
+@pytest.mark.ci_nightly
+def test_cpu_wb97x_direct_rks_spherical_hessian_matches_fd_and_pyscf() -> None:
+    """CPU Direct wB97X RKS (H2/def2-SVP spherical) matches FD (<1e-6) & PySCF."""
+    pyscf = pytest.importorskip("pyscf")
+    from generativeqc import Calculator, GridSpec, KsOptions
+
+    # Homonuclear H2 / def2-SVP (spherical s/p): matches FD (<1e-6) and PySCF gradient FD.
     atoms_h2 = (("H", (0.0, 0.0, 0.0)), ("H", (0.04, -0.03, 1.42)))
     basis_svp = _pyscf_basis(pyscf, ((1, "H"),), "def2-SVP", "def2-svp", "spherical")
     calc_svp = Calculator(

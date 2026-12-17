@@ -1,6 +1,21 @@
 name: CuMetal CUDA
 
 on:
+  # Refresh master-scoped CuMetal toolchain and ccache entries whenever native
+  # or compiler-codegen inputs merge so merge_group and PR runs stay warm.
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/cumetal-cuda.yml"
+      - "CMakeLists.txt"
+      - "CMakePresets.json"
+      - "cmake/**"
+      - "include/**"
+      - "src/**"
+      - "python/generativeqc_compiler/**"
+      - "tests/native/test_cuda_runtime.cu"
+      - "manifests/xtbloom-d3.json"
+      - "data/parameters/d3_production.bin"
   pull_request:
   merge_group:
     types: [checks_requested]
@@ -90,6 +105,11 @@ jobs:
       # CuMetal's registration JIT validates PTX/toolchain/lib identity internally.
       # Persist that artifact cache separately from the compiler-object cache.
       CUMETAL_QC_JIT_CACHE_DIR: /tmp/cumetal-qc-jit
+      # Avoid per-run Homebrew index updates, hints, and cleanup scans.
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,10 +267,11 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          # Include every family that can alter generated/native compilation.
-          # The previous key omitted compiler/CMake inputs, so an immutable
-          # exact cache could stay permanently half-stale after codegen changes.
-          key: ccache-cumetal-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.CUMETAL_TOOLCHAIN_ID }}-${{ env.CUMETAL_COMMIT }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tests/native/**', 'tools/**', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
+          # Include every family that can alter generated/native compilation for
+          # libgenerativeqc and generativeqc_cuda_runtime_tests, excluding pure
+          # Python runtime files and unrelated CPU CTest sources so non-CUDA
+          # changes hit the exact master cache key without re-uploading 400+ MB.
+          key: ccache-cumetal-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.CUMETAL_TOOLCHAIN_ID }}-${{ env.CUMETAL_COMMIT }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'tests/native/test_cuda_runtime.cu', 'tools/**', 'manifests/xtbloom-d3.json', 'data/parameters/d3_production.bin', 'python/generativeqc_compiler/common/d3_data.py') }}
           # ccache validates compiler/flags/headers when reusing older entries;
           # unlike the immutable toolchain directory, these are safe fallbacks.
           restore-keys: |
@@ -334,7 +355,7 @@ jobs:
             -DCUMETAL_BUILD_TESTS=OFF \
             -DCUMETAL_ENABLE_BINARY_SHIM=OFF \
             -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"
-          cmake --build "$CUMETAL_SOURCE/build" --parallel 3
+          cmake --build "$CUMETAL_SOURCE/build" --parallel "$(sysctl -n hw.ncpu)"
           cmake --install "$CUMETAL_SOURCE/build"
           ccache --show-stats
 
@@ -418,7 +439,7 @@ jobs:
 
       - name: Build CUDA runtime test target
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
-        run: cmake --build "$GENERATIVEQC_BUILD" --target generativeqc_cuda_runtime_tests --parallel 3
+        run: cmake --build "$GENERATIVEQC_BUILD" --target generativeqc_cuda_runtime_tests --parallel "$(sysctl -n hw.ncpu)"
 
       - name: Save GenerativeQC ccache
         if: (github.event_name != 'merge_group' && steps.generativeqc_ccache.outputs.cache-hit != 'true') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')

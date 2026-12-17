@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -551,14 +552,40 @@ void test_cuda_dlpno_t0_and_t1_parity() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  std::string slice = "all";
+  if (const char* env_slice = std::getenv("GENERATIVEQC_DLPNO_CCSDT_SLICE");
+      env_slice != nullptr && env_slice[0] != '\0') {
+    slice = env_slice;
+  }
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg.rfind("--slice=", 0) == 0) {
+      slice = arg.substr(8);
+    } else {
+      std::cerr << "FAIL: unknown argument: " << arg << std::endl;
+      return 2;
+    }
+  }
+  const bool run_all = (slice == "all");
+  const bool run_core = run_all || (slice == "core");
+  const bool run_heldout = run_all || (slice == "heldout");
+  if (!run_core && !run_heldout) {
+    std::cerr << "FAIL: unknown --slice value '" << slice << "' (expected all, core, or heldout)"
+              << std::endl;
+    return 2;
+  }
   try {
-    test_fail_closed_contracts_and_provenance();
-    test_canonical_recovery_and_pyscf_oracle_parity();
-    test_calibrated_presets_held_out_molecules();
-    test_diffuse_basis_and_unequal_pair_ranks();
-    test_cuda_dlpno_t0_and_t1_parity();
-    std::cout << "ALL test_dlpno_ccsd_t TESTS PASSED!" << std::endl;
+    if (run_core) {
+      test_fail_closed_contracts_and_provenance();
+      test_canonical_recovery_and_pyscf_oracle_parity();
+      test_diffuse_basis_and_unequal_pair_ranks();
+      test_cuda_dlpno_t0_and_t1_parity();
+    }
+    if (run_heldout) {
+      test_calibrated_presets_held_out_molecules();
+    }
+    std::cout << "ALL test_dlpno_ccsd_t (" << slice << ") TESTS PASSED!" << std::endl;
     return 0;
   } catch (const std::exception& ex) {
     std::cerr << "FAIL: " << ex.what() << std::endl;

@@ -80,7 +80,14 @@ def native(tmp_path_factory: Any, required_native_cxx: Any, policy_library: Any)
             capture_output=True,
             text=True,
             timeout=timeout,
-            env={**os.environ, "CCACHE_BASEDIR": str(ROOT)},
+            # Normalize temporary build paths (generated sources and -I flags
+            # under ``directory``) so ccache hits across pytest runs and xdist
+            # workers without weakening cache correctness.
+            env={
+                **os.environ,
+                "CCACHE_BASEDIR": str(directory),
+                "CCACHE_NOHASHDIR": "1",
+            },
         )
         assert result.returncode == 0, result.stdout + result.stderr
     loaded = cast("Any", ct.CDLL(str(build / "libprobe.so")))

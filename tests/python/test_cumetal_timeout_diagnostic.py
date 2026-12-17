@@ -165,7 +165,11 @@ def test_master_cache_saves_remain_read_only_on_merge_groups_and_precede_gate() 
             "- name: Run bounded CuMetal QC endpoint gate"
         )
     assert "uses: actions/cache@" not in workflow
-    assert "\n  push:" not in workflow
+    # Master push triggers remain path-filtered to native/CuMetal inputs so
+    # non-native merges do not consume macOS runners while merge_group caches stay warm.
+    push_block = workflow.split("\n  push:\n", 1)[1].split("\n  pull_request:\n", 1)[0]
+    assert "branches: [master]" in push_block
+    assert "paths:" in push_block
     assert "\n  cumetal-benchmark:" not in workflow
     # Cache snapshots still cannot publish to merge-group refs. Stale PR
     # revisions can now be cancelled while queue/manual jobs run to completion.

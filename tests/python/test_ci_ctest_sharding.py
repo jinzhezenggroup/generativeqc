@@ -89,8 +89,8 @@ def test_cli_unsharded_and_sharded_invocations(
                 stdout=json.dumps(
                     {
                         "tests": [
-                            {"name": "generativeqc_smooth_dlpno_sparse_tests"},
-                            {"name": "generativeqc_dlpno_ccsd_t_tests"},
+                            {"name": "generativeqc_smooth_dlpno_sparse_scaling_tests"},
+                            {"name": "generativeqc_dlpno_ccsd_t_heldout_tests"},
                             {"name": "unit_a"},
                             {"name": "unit_b"},
                         ]
@@ -115,5 +115,5 @@ def test_cli_unsharded_and_sharded_invocations(
     assert mod.main(["--test-dir", str(tmp_path), "--shards", "2", "--shard", "1"]) == 0
     assert "--tests-regex" in calls[-1]
     pattern = calls[-1][calls[-1].index("--tests-regex") + 1]
-    assert re.search(pattern, "generativeqc_smooth_dlpno_sparse_tests")
-    assert not re.search(pattern, "generativeqc_dlpno_ccsd_t_tests")
+    assert re.search(pattern, "generativeqc_smooth_dlpno_sparse_scaling_tests")
+    assert not re.search(pattern, "generativeqc_dlpno_ccsd_t_heldout_tests")

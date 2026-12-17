@@ -79,7 +79,13 @@ def test_wb97x_d3_packages_the_electronic_graph_for_both_spins() -> None:
         assert native_stationary_model(name)[0] == code
 
 
-@pytest.mark.parametrize("fused", (False, True))
+@pytest.mark.parametrize(
+    "fused",
+    (
+        pytest.param(False, marks=pytest.mark.ci_nightly),
+        True,
+    ),
+)
 def test_group_generation_matches_declared_inventory_and_reuses_files(
     tmp_path: Path, fused: bool
 ) -> None:
