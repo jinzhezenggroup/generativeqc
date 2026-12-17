@@ -388,6 +388,14 @@ let resultJobId, pendingOrbital, pendingDensity, pendingEsp, cachedDensityVolume
 let pendingPlane, pendingNci, cachedPlaneResult, cachedNciResult, realspacePopulatedJobId;
 let pendingOrbitalBasis, cachedOrbitalBasis = null, selectedMoForComp = null, espAnalysis = null, espStatusSpec = null;
 let pendingStability, stabilityResult = null, lastJobError = null, lastSubmittedJob = null, shareBannerSpec = null, siFeedbackSpec = null;
+const pendingStabilityWaiters = [];
+function settleStabilityWaiters(err, value) {
+  while (pendingStabilityWaiters.length) {
+    const waiter = pendingStabilityWaiters.shift();
+    if (err) waiter.reject(err);
+    else waiter.resolve(value);
+  }
+}
 let diagramProfile = structuredClone(DEMO_REACTION_PROFILES.sn2);
 let activeDiagramTab = "diagram";
 let showDipoleArrow = false, colorByCharge = false, showModeArrows = false, showEspExtrema = true;
@@ -3404,10 +3412,13 @@ function initialize(reuseCompiled = false) {
       pendingStability = undefined;
       if (data.type === "stability-error") {
         stabilityResult = {error: data.message};
+        renderStabilityBar();
+        settleStabilityWaiters(new Error(data.message));
       } else {
         stabilityResult = {...data.stability, elapsedMs: data.elapsedMs};
+        renderStabilityBar();
+        settleStabilityWaiters(null, stabilityResult);
       }
-      renderStabilityBar();
       return;
     }
     if (!active || data.id !== active.id) return;
@@ -7303,12 +7314,45 @@ const agentController = {
         grid: Number(grid.value),
       },
       lastResult: summarizeActiveResult(result),
+      stabilityStatus: {
+        available: Boolean(result?.orbitals?.canSample && !result.remoteBackend && resultJobId !== undefined),
+        running: Boolean(pendingStability),
+        result: stabilityResult ? {
+          kind: stabilityResult.kind ?? null,
+          internal: stabilityResult.internal ?? null,
+          external: stabilityResult.external ?? null,
+          error: stabilityResult.error ?? null,
+          elapsedMs: stabilityResult.elapsedMs ?? null,
+        } : null,
+      },
+      diagnostics: {
+        preFlight: model?.numbers?.length
+          ? diagnoseInput({
+            numbers: model.numbers,
+            coordinates: model.coordinates,
+            charge: Number(charge.value),
+            multiplicity: Number(multiplicity.value),
+            basis: basis.value || defaultBasis || "",
+            isBuiltinBasis: isBuiltinBasisMethod(method.value || preferredMethod),
+            availableBases: [...basis.options].map(opt => opt.value).filter(Boolean),
+          }).map(d => ({code: d.code, severity: d.severity, fixAction: d.fixAction ?? null}))
+          : [],
+        postRun: diagnosePostCalculation({
+          result,
+          errorMessage: lastJobError?.message ?? null,
+          job: lastJobError?.job ?? lastSubmittedJob,
+          isTsTask: false,
+        }).map(d => ({code: d.code, severity: d.severity, fixAction: d.fixAction ?? null})),
+      },
       historyCount: savedHistory.length || runHistory.length,
       capabilities: {
         accuracyPresets: ACCURACY_PRESET_ORDER.slice(),
         realspacePlaneAndNci: true,
         scanAndConformers: true,
         symmetryTools: true,
+        builderStudio2d3dComplex: true,
+        reactionDiagramAndSi: true,
+        seegerPopleStability: true,
         qcSkillsCount: listQcSkillsIndex({lang: currentLang}).count,
       },
     };
@@ -7326,7 +7370,36 @@ const agentController = {
     return loadQcSkillContent(skillId, {lang: currentLang});
   },
 
-  async editGeometryAndSymmetry({action, tolerance_angstrom = 0.08} = {}) {
+  async editGeometryAndSymmetry({action, tab, tolerance_angstrom = 0.08} = {}) {
+    if (action === "open_builder_studio") {
+      if (active || importing) throw new Error("Cannot open Builder Studio while a calculation is running.");
+      if (builderStudioDialog && !builderStudioDialog.open) builderStudioDialog.showModal();
+      const targetTab = ["sketch2d", "geom3d", "complex"].includes(tab) ? tab : activeBuilderTab;
+      setBuilderStudioTab(targetTab);
+      return {ok: true, action, tab: targetTab, opened: true};
+    }
+    if (action === "open_diagram_si") {
+      if (diagramDialog && !diagramDialog.open) diagramDialog.showModal();
+      const targetTab = tab === "si" ? "si" : "diagram";
+      selectDiagramTab(targetTab);
+      renderDiagramStudio();
+      if (targetTab === "si") renderSiPreview();
+      return {ok: true, action, tab: targetTab, opened: true};
+    }
+    if (action === "check_stability") {
+      if (!ready || active || resultJobId === undefined || !result?.orbitals?.canSample || result.remoteBackend) {
+        throw new Error("Local Seeger-Pople stability check requires a completed local WASM SCF/DFT result with orbitals.");
+      }
+      if (stabilityResult && !stabilityResult.error && !pendingStability) {
+        return {ok: true, action, cached: true, ...stabilityResult};
+      }
+      const waitPromise = new Promise((resolve, reject) => {
+        pendingStabilityWaiters.push({resolve, reject});
+      });
+      if (!pendingStability) requestWavefunctionStability();
+      const stab = await waitPromise;
+      return {ok: true, action, ...stab};
+    }
     if (!model?.numbers?.length) throw new Error("No valid molecule is currently loaded.");
     const tol = Number.isFinite(tolerance_angstrom) ? Math.max(0.001, Math.min(0.5, tolerance_angstrom)) : 0.08;
     if (action === "detect_symmetry") {
@@ -7763,6 +7836,49 @@ const agentController = {
     if (format === "bibtex") {
       return {format: "bibtex", content: PRIMARY_BIBTEX};
     }
+    if (format === "gqc_json") {
+      if (!model) throw new Error("No molecule is currently loaded.");
+      const json = exportGqcArchive({
+        title: byId("diagram-title-input")?.value || "GenerativeQC Project",
+        xyz: formatXYZ(model.numbers, model.coordinates),
+        charge: Number(charge.value) || 0,
+        multiplicity: Number(multiplicity.value) || 1,
+        method: method.value || preferredMethod || "pbe",
+        basis: basis.value || defaultBasis || "",
+        auxiliaryBasis: auxiliaryBasis.value || null,
+        scfDensityFitting: Boolean(useScfDf.checked),
+        grid: Number(grid.value) || 3,
+        result,
+        reactionProfile: diagramProfile,
+      });
+      return {format: "gqc_json", content: json};
+    }
+    if (format === "share_url") {
+      if (!model) throw new Error("No molecule is currently loaded.");
+      const gap = homoLumoGapEv(result?.orbitals);
+      const modes = result?.vibrations?.modes;
+      const imagCount = Array.isArray(modes) ? modes.filter(m => m.frequencyCm1 < 0).length : null;
+      const summary = result && Number.isFinite(result.energy) ? {
+        energyEh: result.energy,
+        gapEv: gap ? gap.gapEv : null,
+        dipoleDebye: result.properties?.dipoleNormDebye ?? null,
+        imagCount,
+      } : null;
+      const encoded = await encodeCompressedShareHash({
+        xyz: formatXYZ(model.numbers, model.coordinates),
+        charge: Number(charge.value),
+        multiplicity: Number(multiplicity.value),
+        method: method.value || preferredMethod,
+        basis: basis.value || defaultBasis || "",
+        grid: Number(grid.value),
+        summary,
+      });
+      if (!encoded.ok) {
+        throw new Error(`Share link exceeds max URL length (${encoded.length}/${encoded.maxLength}); use format='gqc_json' instead.`);
+      }
+      const shareUrl = `${location.origin}${location.pathname}${location.search}${encoded.hash}`;
+      return {format: "share_url", url: shareUrl, hash: encoded.hash};
+    }
     const snap = await this.getState({includeXyz: false});
     const citeText = result?.citation?.related?.length
       ? `${PRIMARY_CITATION_TEXT}\n${result.citation.related.map(r => `- ${r.component}: ${r.citation}`).join("\n")}`
@@ -7802,6 +7918,13 @@ aiBuildInput?.addEventListener("keydown", event => {
     const promptText = (aiBuildInput.value || "").trim();
     if (promptText) agentUi.openAndSend(promptText);
   }
+});
+
+// Subtle "✦ Ask AI to Build" shortcut inside the Builder Studio dialog header.
+byId("builder-ask-ai")?.addEventListener("click", () => {
+  restoreComplexPreview();
+  builderStudioDialog?.close();
+  agentUi.setOpen(true, {persist: true, focus: true});
 });
 
 // One-click Result Interpretation button in the Results header.
@@ -7889,6 +8012,14 @@ const commandPalette = initCommandPalette({
       run: () => optimize.click(),
     },
     {
+      id: "preset-mlip",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierMlip")}`,
+      keywords: ["mlip", "dpa4", "ai", "fast", "omol25", "快算"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("mlip"),
+    },
+    {
       id: "preset-low",
       category: tr("cmdCatPreset"),
       label: `${tr("accuracyPresetLabel")}: ${tr("presetTierLow")}`,
@@ -7931,6 +8062,29 @@ const commandPalette = initCommandPalette({
         document.querySelector(`[data-preset="${key}"]`)?.click();
       },
     })),
+    {
+      id: "open-builder-studio",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenBuilder"),
+      keywords: ["builder", "2d", "3d", "complex", "sketch", "fragment", "建模", "画分子", "组装"],
+      disabled: Boolean(active || importing),
+      run: () => openBuilderStudioButton?.click(),
+    },
+    {
+      id: "open-diagram-si",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenDiagramSi"),
+      keywords: ["diagram", "reaction", "eyring", "si", "latex", "gqc", "share", "能量图", "归档"],
+      run: () => openDiagramSiButton?.click(),
+    },
+    {
+      id: "check-stability",
+      category: tr("cmdCatTools"),
+      label: tr("cmdCheckStability"),
+      keywords: ["stability", "seeger", "pople", "rhf", "uhf", "稳定性"],
+      disabled: !ready || Boolean(active || pendingStability) || !result?.orbitals?.canSample || Boolean(result?.remoteBackend),
+      run: () => requestWavefunctionStability(),
+    },
     {
       id: "open-sketcher",
       category: tr("cmdCatTools"),

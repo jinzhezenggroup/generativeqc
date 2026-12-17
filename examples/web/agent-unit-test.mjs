@@ -323,6 +323,12 @@ assert.match(mdReport, /6\.4500 eV/);
   assert.match(directSkillLoad.instructions, /IRC/);
   const directSym = await bridge.callTool("edit_geometry_and_symmetry", {action: "detect_symmetry"});
   assert.equal(directSym.pointGroup, "C2v");
+  const cfgSchema = bridge.listTools().find(t => t.name === "configure_calculation")?.parameters?.properties?.accuracy_preset?.enum ?? [];
+  assert.ok(cfgSchema.includes("mlip"), "configure_calculation must expose 'mlip' AI Fast preset");
+  const editActions = bridge.listTools().find(t => t.name === "edit_geometry_and_symmetry")?.parameters?.properties?.action?.enum ?? [];
+  assert.ok(editActions.includes("open_builder_studio") && editActions.includes("open_diagram_si") && editActions.includes("check_stability"));
+  const reportFormats = bridge.listTools().find(t => t.name === "export_report")?.parameters?.properties?.format?.enum ?? [];
+  assert.ok(reportFormats.includes("gqc_json") && reportFormats.includes("share_url"));
 
   let turnCall = 0;
   const confirmedCalls = [];

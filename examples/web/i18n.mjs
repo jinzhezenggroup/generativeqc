@@ -1027,7 +1027,11 @@ export const translations = {
     cmdOpenSketcher: "打开 2D 化学结构画板",
     cmdOpenScan: "打开 1D 势能面扫描",
     cmdOpenConformers: "打开构象搜索工作台",
+    cmdOpenBuilder: "打开离线 2D/3D 建模工作台",
+    cmdOpenDiagramSi: "打开反应自由能图谱与 SI 导出",
+    cmdCheckStability: "运行 Seeger-Pople 波函数稳定性检查",
     cmdOpenEngine: "打开计算引擎与离线缓存设置",
+    builderAskAiButton: "✦ 让 AI 帮我搭",
   },
   en: {
     brandSub: "Workbench",
@@ -2056,7 +2060,11 @@ export const translations = {
     cmdOpenSketcher: "Open 2D Chemical Sketcher",
     cmdOpenScan: "Open 1D PES Scan",
     cmdOpenConformers: "Open Conformer Search",
+    cmdOpenBuilder: "Open Offline 2D/3D Builder Studio",
+    cmdOpenDiagramSi: "Open Reaction Diagram & SI Studio",
+    cmdCheckStability: "Run Seeger-Pople Stability Check",
     cmdOpenEngine: "Open Compute Engine & Offline Cache",
+    builderAskAiButton: "✦ Ask AI to Build",
   },
 };
 

@@ -2175,6 +2175,15 @@ pre {
   overflow-y: auto;
 }
 .builder-studio-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(2px); }
+.builder-head-actions { display: inline-flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
+.builder-head-actions .tool-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+.builder-head-actions .tool-accent:enabled:hover { background: var(--accent-solid); color: #ffffff; }
 .studio-tabs { margin: 0.65rem 0 0.7rem; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .studio-panel { display: grid; gap: 0.55rem; }
 .studio-panel[hidden] { display: none; }
