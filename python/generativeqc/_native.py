@@ -1808,15 +1808,28 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
 
     Capability queries and CPU calculators never probe a GPU or consult a
     local CUDA profile. GENERATIVEQC_PROFILE=off keeps the baseline for tuning A/Bs.
+    When ``device == "cuda"`` is requested on a CPU-only PyPI installation and
+    ``GENERATIVEQC_LIBRARY`` is unset, transparently resolves a verified
+    single-architecture CUDA backend via ``generativeqc.cuda_backend``.
     """
+    selected_path: Path | None = None
     for candidate in _candidate_paths():
         if candidate.exists():
-            library = ctypes.CDLL(str(candidate))
+            selected_path = candidate
             break
-    else:
+    if selected_path is None:
         raise RuntimeError(
             "GENERATIVEQC native library was not found; set GENERATIVEQC_LIBRARY, install a native wheel, or build in ./build"
         )
+
+    if device == "cuda" and not os.environ.get("GENERATIVEQC_LIBRARY"):
+        from .cuda_backend import resolve_cuda_library_path
+
+        resolved_cuda = resolve_cuda_library_path(selected_path, device_id=device_id)
+        if resolved_cuda is not None:
+            selected_path = resolved_cuda
+
+    library = ctypes.CDLL(str(selected_path))
 
     if device == "cuda":
         from .profiles import select_library
