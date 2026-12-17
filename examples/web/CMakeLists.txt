@@ -41,7 +41,7 @@ target_link_options(generativeqc_web PRIVATE
   --no-entry -O3 -fwasm-exceptions -msimd128
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
   -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_set_webgpu_xc_enabled','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_sample_plane','_gqc_web_sample_nci_grid','_gqc_web_orbital_basis_json','_gqc_web_xc_prepare','_gqc_web_xc_basis_json','_gqc_web_xc_grid_points_ptr','_gqc_web_xc_grid_weights_ptr','_gqc_web_xc_eval_ao_reference','_gqc_web_xc_eval_points','_gqc_web_xc_eval_cpu_reference']"
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_set_webgpu_xc_enabled','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_sample_plane','_gqc_web_sample_nci_grid','_gqc_web_orbital_basis_json','_gqc_web_xc_prepare','_gqc_web_xc_basis_json','_gqc_web_xc_grid_points_ptr','_gqc_web_xc_grid_weights_ptr','_gqc_web_xc_eval_ao_reference','_gqc_web_xc_eval_points','_gqc_web_xc_eval_points_f64','_gqc_web_xc_eval_cpu_reference']"
   "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF32','HEAPF64']")
 if(GENERATIVEQC_WEB_THREADS)
   # Multithreaded builds use mimalloc (lock-free per-thread heaps) so concurrent

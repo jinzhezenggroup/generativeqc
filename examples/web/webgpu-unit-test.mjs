@@ -65,18 +65,29 @@ import {
   WEBGPU_XC_CTRL_BYTES,
 } from "./webgpu-xc-worker.mjs";
 import {
+  AO_EVAL_TILE_DS_WGSL,
   AO_EVAL_TILE_WGSL,
   detectWebGpuXcProfile,
+  dsExpNegReference,
   evaluateAoGradTileFp32Reference,
   GEMM_64X64_F32_WGSL,
+  GEMM_DS_32X32_WGSL,
+  joinDsToFloat64Array,
   packXcGridForGpu,
+  splitFloat64ArrayToDs,
   XC_EVAL_LDA_PBE_WGSL,
+  XC_FEATURES_DENSITY_DS_WGSL,
   XC_FEATURES_DENSITY_WGSL,
+  XC_FEATURES_FACTOR_DS_WGSL,
   XC_FEATURES_FACTOR_WGSL,
+  XC_FEATURES_TAU_AXIS_DS_WGSL,
   XC_FEATURES_TAU_AXIS_WGSL,
   XC_REDUCE_SCALARS_WGSL,
+  XC_SYMMETRIZE_VXC_DS_WGSL,
   XC_SYMMETRIZE_VXC_WGSL,
+  XC_WEIGHT_GGA_DS_WGSL,
   XC_WEIGHT_GGA_WGSL,
+  XC_WEIGHT_TAU_DS_WGSL,
   XC_WEIGHT_TAU_WGSL,
 } from "./webgpu-xc.mjs";
 
@@ -116,6 +127,10 @@ function validateWgslShader(name, code, {entryPoint, expectedBindings, expectBar
     assert.equal(sorted[i], i, `${name}: non-contiguous binding index at ${i}`);
   }
 
+  // Check WebGPU 1.0 guaranteed minimum storage buffer limit (<= 8 storage buffers/stage).
+  const storageBindings = stripped.match(/var<storage\b/g) ?? [];
+  assert.ok(storageBindings.length <= 8, `${name}: exceeds WebGPU 1.0 limit of 8 storage buffers (${storageBindings.length})`);
+
   // Reject non-WGSL constructs (GLSL/CUDA/f64).
   assert.doesNotMatch(stripped, /\b(double|f64|__shared__|__global__|float|vec2f)\b/, `${name}: invalid non-WGSL type token`);
 
@@ -143,6 +158,14 @@ validateWgslShader("XC_WEIGHT_TAU_WGSL", XC_WEIGHT_TAU_WGSL, {entryPoint: "xc_we
 validateWgslShader("XC_SYMMETRIZE_VXC_WGSL", XC_SYMMETRIZE_VXC_WGSL, {entryPoint: "xc_symmetrize_vxc", expectedBindings: 4});
 validateWgslShader("XC_EVAL_LDA_PBE_WGSL", XC_EVAL_LDA_PBE_WGSL, {entryPoint: "xc_eval_lda_pbe", expectedBindings: 5});
 validateWgslShader("XC_REDUCE_SCALARS_WGSL", XC_REDUCE_SCALARS_WGSL, {entryPoint: "xc_reduce_scalars", expectedBindings: 3, expectBarrier: true});
+validateWgslShader("AO_EVAL_TILE_DS_WGSL", AO_EVAL_TILE_DS_WGSL, {entryPoint: "ao_eval_tile_ds", expectedBindings: 7});
+validateWgslShader("GEMM_DS_32X32_WGSL", GEMM_DS_32X32_WGSL, {entryPoint: "gemm_ds_32x32", expectedBindings: 4, expectBarrier: true});
+validateWgslShader("XC_FEATURES_DENSITY_DS_WGSL", XC_FEATURES_DENSITY_DS_WGSL, {entryPoint: "xc_features_density_ds", expectedBindings: 4});
+validateWgslShader("XC_FEATURES_TAU_AXIS_DS_WGSL", XC_FEATURES_TAU_AXIS_DS_WGSL, {entryPoint: "xc_features_tau_axis_ds", expectedBindings: 4});
+validateWgslShader("XC_FEATURES_FACTOR_DS_WGSL", XC_FEATURES_FACTOR_DS_WGSL, {entryPoint: "xc_features_factor_ds", expectedBindings: 6});
+validateWgslShader("XC_WEIGHT_GGA_DS_WGSL", XC_WEIGHT_GGA_DS_WGSL, {entryPoint: "xc_weight_gga_ds", expectedBindings: 4});
+validateWgslShader("XC_WEIGHT_TAU_DS_WGSL", XC_WEIGHT_TAU_DS_WGSL, {entryPoint: "xc_weight_tau_ds", expectedBindings: 4});
+validateWgslShader("XC_SYMMETRIZE_VXC_DS_WGSL", XC_SYMMETRIZE_VXC_DS_WGSL, {entryPoint: "xc_symmetrize_vxc_ds", expectedBindings: 4});
 
 // Verify CCA Cartesian index bijection for l <= 3.
 for (let l = 0; l <= 3; l++) {
@@ -155,7 +178,7 @@ for (let l = 0; l <= 3; l++) {
   }
   assert.equal(seen.size, cartesianCount(l), `Cartesian index bijection failed for l=${l}`);
 }
-console.log("  OK: 17 WGSL kernels (7 compute/orbital + 10 resident-XC) and l<=3 CCA index tables validated.");
+console.log("  OK: 25 WGSL kernels (7 compute/orbital + 10 FP32 resident-XC + 8 Dekker-DS resident-XC) and l<=3 CCA index tables validated.");
 
 // ---------------------------------------------------------------------------
 // 2. WebGPU Capability Probing, Device Acquisition & Graceful Fallback Tests
@@ -476,6 +499,35 @@ function gemmFp64Oracle(a, b, m, n, k, {alpha = 1, beta = 0, c = null, transA = 
   assert.ok(maxVxcErr / maxVxcVal < 1e-13, `DFT V_xc DS relErr=${maxVxcErr / maxVxcVal}`);
   assert.ok(maxSymErr < 1e-12, `DFT V_xc symmetry error=${maxSymErr}`);
   console.log(`  DFT grid contractions (96x29): rho relErr=${(maxRhoErr / maxRhoVal).toExponential(2)}, V_xc relErr=${(maxVxcErr / maxVxcVal).toExponential(2)}, symErr=${maxSymErr.toExponential(2)}`);
+}
+
+// 3f. Range-reduced Dekker DS exp(x) for x in [-70, 0] (above f32 subnormal lo floor) and [-80, -70] absErr.
+{
+  let worstExpRel = 0;
+  let worstTailAbs = 0;
+  for (let i = 0; i <= 400; i++) {
+    const x = -(i / 400) * 80.0;
+    const dsVal = dsExpNegReference(x);
+    const refVal = Math.exp(x);
+    const absErr = Math.abs(dsVal - refVal);
+    if (x >= -70.0) {
+      worstExpRel = Math.max(worstExpRel, absErr / Math.max(refVal, 1e-300));
+    } else {
+      worstTailAbs = Math.max(worstTailAbs, absErr);
+    }
+  }
+  assert.ok(worstExpRel < 5e-13, `dsExpNegReference [-70,0] worst relErr=${worstExpRel} >= 5e-13`);
+  assert.ok(worstTailAbs < 1e-42, `dsExpNegReference [-80,-70] worst absErr=${worstTailAbs} >= 1e-42`);
+  assert.equal(dsExpNegReference(-100.0), 0);
+
+  const vals = new Float64Array([-1.234567890123456, 0, 1e-20, 3.141592653589793, 1e12, -98765.43210987654]);
+  const ds = splitFloat64ArrayToDs(vals);
+  const back = joinDsToFloat64Array(ds);
+  for (let i = 0; i < vals.length; i++) {
+    const rel = Math.abs(back[i] - vals[i]) / Math.max(Math.abs(vals[i]), 1e-30);
+    assert.ok(rel < 1e-14, `DS split/join round-trip relErr=${rel} at idx=${i}`);
+  }
+  console.log(`  Dekker DS exp(-u) [0..80]: worst relErr=${worstExpRel.toExponential(2)}; Float64Array DS round-trip verified.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -941,6 +993,8 @@ for (const tc of parityCases) {
   assert.equal(desktopProf.isMobile, false);
   assert.equal(desktopProf.maxVramCacheBytes, 192 * 1024 * 1024);
   assert.equal(desktopProf.maxTilesPerSubmit, 0);
+  assert.equal(desktopProf.dsTilePoints, 1024);
+  assert.equal(desktopProf.dsMaxTilesPerSubmit, 0);
 
   const iphoneProf = detectWebGpuXcProfile(
     {adapter: {limits: {maxBufferSize: 1024 * 1024 * 1024}}},
@@ -949,6 +1003,8 @@ for (const tc of parityCases) {
   assert.equal(iphoneProf.isMobile, true);
   assert.equal(iphoneProf.maxVramCacheBytes, 48 * 1024 * 1024);
   assert.equal(iphoneProf.maxTilesPerSubmit, 4);
+  assert.equal(iphoneProf.dsTilePoints, 512);
+  assert.equal(iphoneProf.dsMaxTilesPerSubmit, 2);
 
   const ipadDesktopUaProf = detectWebGpuXcProfile(
     {adapter: {limits: {maxBufferSize: 1024 * 1024 * 1024}}},

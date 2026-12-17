@@ -87,9 +87,11 @@ export async function createWebGpuXcResponder({
     profile = detectWebGpuXcProfile(deviceHandle);
     engine = new WebGpuResidentXcEngine(deviceHandle, {
       tilePoints: profile.tilePoints,
+      dsTilePoints: profile.dsTilePoints,
       maxVramCacheBytes: profile.maxVramCacheBytes,
       maxMemoryBytes: profile.maxMemoryBytes,
       maxTilesPerSubmit: profile.maxTilesPerSubmit,
+      dsMaxTilesPerSubmit: profile.dsMaxTilesPerSubmit,
     });
     return true;
   };
@@ -122,7 +124,9 @@ export async function createWebGpuXcResponder({
     const ctrlI32 = new Int32Array(ctrlSab);
     const ctrlF64 = new Float64Array(ctrlSab);
     const dataF32 = new Float32Array(dataSab);
+    const dataF64 = new Float64Array(dataSab);
     const maxFloats = dataF32.length;
+    const maxDoubles = dataF64.length;
     let queue = Promise.resolve();
 
     const finishRequest = (reqId, status, {outFloats = 0, errCode = ERR_NONE, energy = 0, electrons = 0, gpuMs = 0} = {}) => {
@@ -150,9 +154,11 @@ export async function createWebGpuXcResponder({
           if (deviceHandle && !deviceHandle.lost) {
             engine = new WebGpuResidentXcEngine(deviceHandle, {
               tilePoints: profile.tilePoints,
+              dsTilePoints: profile.dsTilePoints,
               maxVramCacheBytes: profile.maxVramCacheBytes,
               maxMemoryBytes: profile.maxMemoryBytes,
               maxTilesPerSubmit: profile.maxTilesPerSubmit,
+              dsMaxTilesPerSubmit: profile.dsMaxTilesPerSubmit,
             });
           }
           finishRequest(reqId, STATUS_OK);
@@ -175,13 +181,14 @@ export async function createWebGpuXcResponder({
         }
 
         if (op === "prepare") {
-          const {basisJson, npts, needGrad} = msg;
-          if (!basisJson || !Number.isInteger(npts) || npts <= 0 || 4 * npts > maxFloats) {
+          const {basisJson, npts, needGrad, pointsF64} = msg;
+          const neededFloats = pointsF64 ? 7 * npts : 4 * npts;
+          if (!basisJson || !Number.isInteger(npts) || npts <= 0 || neededFloats > maxFloats) {
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
             return;
           }
-          const points = dataF32.subarray(0, 3 * npts);
-          const weights = dataF32.subarray(3 * npts, 4 * npts);
+          const points = pointsF64 ? dataF64.subarray(0, 3 * npts) : dataF32.subarray(0, 3 * npts);
+          const weights = pointsF64 ? dataF32.subarray(6 * npts, 7 * npts) : dataF32.subarray(3 * npts, 4 * npts);
           const info = engine.prepareGeometry(basisJson, points, weights, npts, {needGrad: Boolean(needGrad)});
           finishRequest(reqId, STATUS_OK, {gpuMs: info.setupMs});
           return;
@@ -239,7 +246,7 @@ export async function createWebGpuXcResponder({
         }
 
         if (op === "passB") {
-          const {npts, nao, needGrad, needTau} = msg;
+          const {npts, nao, needGrad, needTau, scaleGga, scaleTau} = msg;
           const inCount = 5 * npts;
           const outCount = nao * nao;
           if (inCount > maxFloats || outCount > maxFloats || !engine.geometry) {
@@ -250,11 +257,60 @@ export async function createWebGpuXcResponder({
           const res = await engine.evaluateHybridPassB(weightsCopy, {
             needGrad: Boolean(needGrad),
             needTau: Boolean(needTau),
+            scaleGga: Number.isFinite(scaleGga) ? scaleGga : 1.0,
+            scaleTau: Number.isFinite(scaleTau) ? scaleTau : 1.0,
           });
           if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
           dataF32.set(res.potential, 0);
           finishRequest(reqId, STATUS_OK, {
             outFloats: res.potential.length,
+            gpuMs: res.passBMs,
+          });
+          return;
+        }
+
+        if (op === "passADs") {
+          const {nao, nocc, needGrad, needTau, npts} = msg;
+          const useFactor = Number.isInteger(nocc) && nocc > 0;
+          const inCount = useFactor ? nao * nocc : nao * nao;
+          const outCount = 5 * npts;
+          if (inCount > maxDoubles || outCount > maxDoubles || !engine.geometry?.pointsF64) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const inputCopy = dataF64.slice(0, inCount);
+          const res = await engine.evaluateHybridDsPassA(useFactor ? null : inputCopy, {
+            needGrad: Boolean(needGrad),
+            needTau: Boolean(needTau),
+            factorBF64: useFactor ? inputCopy : null,
+            nocc: useFactor ? nocc : 0,
+          });
+          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          dataF64.set(res.featuresF64, 0);
+          finishRequest(reqId, STATUS_OK, {
+            outFloats: res.featuresF64.length,
+            gpuMs: res.passAMs,
+          });
+          return;
+        }
+
+        if (op === "passBDs") {
+          const {npts, nao, needGrad, needTau} = msg;
+          const inCount = 5 * npts;
+          const outCount = nao * nao;
+          if (inCount > maxDoubles || outCount > maxDoubles || !engine.geometry?.pointsF64) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const weightsCopy = dataF64.slice(0, inCount);
+          const res = await engine.evaluateHybridDsPassB(weightsCopy, {
+            needGrad: Boolean(needGrad),
+            needTau: Boolean(needTau),
+          });
+          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          dataF64.set(res.potentialF64, 0);
+          finishRequest(reqId, STATUS_OK, {
+            outFloats: res.potentialF64.length,
             gpuMs: res.passBMs,
           });
           return;
@@ -318,7 +374,9 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
   const ctrlI32 = new Int32Array(ctrlSab);
   const ctrlF64 = new Float64Array(ctrlSab);
   const dataF32 = new Float32Array(dataSab);
+  const dataF64 = new Float64Array(dataSab);
   const maxFloats = dataF32.length;
+  const maxDoubles = dataF64.length;
   let nextReqId = 1;
   let closed = false;
   let unhealthy = false;
@@ -373,9 +431,16 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
       const ptsOff = ptsPtr >>> 3;
       const wtsOff = wtsPtr >>> 3;
       const ptsLen = 3 * npts;
-      for (let i = 0; i < ptsLen; i++) dataF32[i] = heapF64[ptsOff + i];
-      for (let i = 0; i < npts; i++) dataF32[ptsLen + i] = heapF64[wtsOff + i];
-      return callSync({op: "prepare", basisJson, npts, needGrad: Boolean(needGrad)}) !== null;
+      const sendF64 = 7 * npts <= maxFloats;
+      if (sendF64) {
+        dataF64.set(heapF64.subarray(ptsOff, ptsOff + ptsLen), 0);
+        const wtsBase = 6 * npts;
+        for (let i = 0; i < npts; i++) dataF32[wtsBase + i] = heapF64[wtsOff + i];
+      } else {
+        for (let i = 0; i < ptsLen; i++) dataF32[i] = heapF64[ptsOff + i];
+        for (let i = 0; i < npts; i++) dataF32[ptsLen + i] = heapF64[wtsOff + i];
+      }
+      return callSync({op: "prepare", basisJson, npts, needGrad: Boolean(needGrad), pointsF64: sendF64}) !== null;
     },
 
     eval1rt(densityPtr, nao, factorPtr, nocc, isPbe, outVxcPtr, outSummaryPtr) {
@@ -420,7 +485,7 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
       return true;
     },
 
-    passB(xcWeightsPtr, npts, nao, needGrad, needTau, outVxcPtr) {
+    passB(xcWeightsPtr, npts, nao, needGrad, needTau, scaleGga, scaleTau, outVxcPtr) {
       if (closed || unhealthy || !isEnabled()) return false;
       const wasm = getWasmModule?.();
       if (!wasm) return false;
@@ -435,9 +500,55 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
         nao,
         needGrad: Boolean(needGrad),
         needTau: Boolean(needTau),
+        scaleGga: Number.isFinite(scaleGga) ? scaleGga : 1.0,
+        scaleTau: Number.isFinite(scaleTau) ? scaleTau : 1.0,
       });
       if (!reply || reply.outFloats !== outCount) return false;
       wasm.HEAPF32.set(dataF32.subarray(0, outCount), outVxcPtr >>> 2);
+      return true;
+    },
+
+    passADs(densityF64Ptr, nao, factorF64Ptr, nocc, needGrad, needTau, npts, outFeaturesF64Ptr) {
+      if (closed || unhealthy || !isEnabled()) return false;
+      const wasm = getWasmModule?.();
+      if (!wasm) return false;
+      const useFactor = factorF64Ptr !== 0 && nocc > 0;
+      const inCount = useFactor ? nao * nocc : nao * nao;
+      const outCount = 5 * npts;
+      if (inCount > maxDoubles || outCount > maxDoubles) return false;
+      const srcOff = (useFactor ? factorF64Ptr : densityF64Ptr) >>> 3;
+      dataF64.set(wasm.HEAPF64.subarray(srcOff, srcOff + inCount), 0);
+      const reply = callSync({
+        op: "passADs",
+        nao,
+        nocc: useFactor ? nocc : 0,
+        needGrad: Boolean(needGrad),
+        needTau: Boolean(needTau),
+        npts,
+      });
+      if (!reply || reply.outFloats !== outCount) return false;
+      wasm.HEAPF64.set(dataF64.subarray(0, outCount), outFeaturesF64Ptr >>> 3);
+      return true;
+    },
+
+    passBDs(xcWeightsF64Ptr, npts, nao, needGrad, needTau, outVxcF64Ptr) {
+      if (closed || unhealthy || !isEnabled()) return false;
+      const wasm = getWasmModule?.();
+      if (!wasm) return false;
+      const inCount = 5 * npts;
+      const outCount = nao * nao;
+      if (inCount > maxDoubles || outCount > maxDoubles) return false;
+      const srcOff = xcWeightsF64Ptr >>> 3;
+      dataF64.set(wasm.HEAPF64.subarray(srcOff, srcOff + inCount), 0);
+      const reply = callSync({
+        op: "passBDs",
+        npts,
+        nao,
+        needGrad: Boolean(needGrad),
+        needTau: Boolean(needTau),
+      });
+      if (!reply || reply.outFloats !== outCount) return false;
+      wasm.HEAPF64.set(dataF64.subarray(0, outCount), outVxcF64Ptr >>> 3);
       return true;
     },
 

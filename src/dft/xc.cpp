@@ -1659,6 +1659,104 @@ struct UksTileScratch {
   }
 };
 
+#ifdef __EMSCRIPTEN__
+template <class EvalType, class InScalar, class OutScalar>
+bool run_external_rks_point_xc(const EvalType& eval,
+                               RestrictedSemilocalPointEvaluator restricted_fn, bool need_first,
+                               bool need_tau, std::size_t npts, const InScalar* features,
+                               const double* grid_weights, OutScalar* out_xc_weights,
+                               double& out_energy, double& out_electrons) noexcept {
+  try {
+    constexpr std::size_t kChunk = 512;
+    const std::size_t nchunks = (npts + kChunk - 1) / kChunk;
+    const unsigned nthreads = runtime::web_threads::worker_count(nchunks);
+    std::vector<double> thread_e(nthreads, 0.0);
+    std::vector<double> thread_n(nthreads, 0.0);
+    std::atomic<bool> failed{false};
+    const auto worker_body = [&](unsigned tid, unsigned total_workers) {
+      try {
+        double local_e = 0.0;
+        double local_n = 0.0;
+        for (std::size_t c = tid; c < nchunks; c += total_workers) {
+          if (failed.load(std::memory_order_relaxed)) return;
+          const std::size_t begin = c * kChunk;
+          const std::size_t end = std::min(begin + kChunk, npts);
+          for (std::size_t g = begin; g < end; ++g) {
+            const double w = grid_weights[g];
+            const double raw_rho = static_cast<double>(features[5 * g + 0]);
+            const double rho_tot = (std::isfinite(raw_rho) && raw_rho > 0.0) ? raw_rho : 0.0;
+            const double gx = need_first ? static_cast<double>(features[5 * g + 1]) : 0.0;
+            const double gy = need_first ? static_cast<double>(features[5 * g + 2]) : 0.0;
+            const double gz = need_first ? static_cast<double>(features[5 * g + 3]) : 0.0;
+            const double raw_tau = need_tau ? static_cast<double>(features[5 * g + 4]) : 0.0;
+            const double tau_tot = (std::isfinite(raw_tau) && raw_tau > 0.0) ? raw_tau : 0.0;
+            local_n += w * rho_tot;
+
+            double e = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vk = 0.0;
+            if (rho_tot > 0.0) {
+              if (restricted_fn) {
+                const double grad[3]{gx, gy, gz};
+                const auto xc = restricted_fn(rho_tot, grad, tau_tot);
+                e = xc.energy;
+                vr = xc.rho;
+                if (need_first) {
+                  vgx = xc.gradient[0];
+                  vgy = xc.gradient[1];
+                  vgz = xc.gradient[2];
+                }
+                if (need_tau) vk = xc.kinetic;
+              } else {
+                const double rho[2]{0.5 * rho_tot, 0.5 * rho_tot};
+                const double grad[2][3]{
+                    {0.5 * gx, 0.5 * gy, 0.5 * gz},
+                    {0.5 * gx, 0.5 * gy, 0.5 * gz},
+                };
+                const double tau[2]{0.5 * tau_tot, 0.5 * tau_tot};
+                const auto xc = eval(rho, grad, tau);
+                e = xc.energy;
+                vr = 0.5 * (xc.rho[0] + xc.rho[1]);
+                if (need_first) {
+                  vgx = 0.5 * (xc.gradient[0][0] + xc.gradient[1][0]);
+                  vgy = 0.5 * (xc.gradient[0][1] + xc.gradient[1][1]);
+                  vgz = 0.5 * (xc.gradient[0][2] + xc.gradient[1][2]);
+                }
+                if (need_tau) vk = 0.5 * (xc.kinetic[0] + xc.kinetic[1]);
+              }
+            }
+            if (!std::isfinite(e) || !std::isfinite(vr) || !std::isfinite(vgx) ||
+                !std::isfinite(vgy) || !std::isfinite(vgz) || !std::isfinite(vk)) {
+              failed.store(true, std::memory_order_relaxed);
+              return;
+            }
+            local_e += w * e;
+            out_xc_weights[5 * g + 0] = static_cast<OutScalar>(w * vr);
+            out_xc_weights[5 * g + 1] = static_cast<OutScalar>(w * vgx);
+            out_xc_weights[5 * g + 2] = static_cast<OutScalar>(w * vgy);
+            out_xc_weights[5 * g + 3] = static_cast<OutScalar>(w * vgz);
+            out_xc_weights[5 * g + 4] = static_cast<OutScalar>(w * vk);
+          }
+        }
+        thread_e[tid] = local_e;
+        thread_n[tid] = local_n;
+      } catch (...) {
+        failed.store(true, std::memory_order_relaxed);
+      }
+    };
+    if (nthreads > 1U) {
+      runtime::web_threads::run_parallel(nthreads, worker_body);
+    } else {
+      worker_body(0U, 1U);
+    }
+    if (failed.load(std::memory_order_relaxed)) return false;
+    out_energy = std::accumulate(thread_e.begin(), thread_e.end(), 0.0);
+    out_electrons = std::accumulate(thread_n.begin(), thread_n.end(), 0.0);
+    return std::isfinite(out_energy) && std::isfinite(out_electrons);
+  } catch (...) {
+    return false;
+  }
+}
+#endif
+
 template <class Evaluator>
 XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& grid,
                                    const std::vector<double>& density, std::size_t tile_points,
@@ -1693,12 +1791,12 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   const auto* factor = resolve_density_source(n, density, source, record);
 
 #ifdef __EMSCRIPTEN__
-  // Optional Resident-VRAM WebGPU offload strictly during FP32 proposal
-  // iterations (so RKS's fail-closed FP32-proposal -> exact-FP64-final-polish
-  // gate guarantees < 1e-10 Ha final energy and exact FP64 forces).
-  if (allow_panel && xc_fp32_proposal_enabled() && !runtime::cpu_resource_observation.active &&
-      !retained_features && g_external_fp32_rks_xc_callback != nullptr && n >= 64 &&
-      result.points >= 8192 &&
+  // Optional Resident-VRAM WebGPU offload for both early FP32 proposals
+  // (`high_precision == false`) and mid/late polish + final closure
+  // (`high_precision == true`, handled via Dekker Double-Single WebGPU anchor +
+  // exact-by-linearity Delta-FP32 polish). Fails closed to WASM CPU on any error.
+  if (allow_panel && !runtime::cpu_resource_observation.active && !retained_features &&
+      g_external_fp32_rks_xc_callback != nullptr && n >= 64 && result.points >= 8192 &&
       (ingredient_mask == 1U || ingredient_mask == 7U || ingredient_mask == 15U)) {
     const std::size_t expected_packed = 3 * basis.natom + 2 * basis.nprimitive + 16 * n;
     bool basis_ok =
@@ -1734,106 +1832,25 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
           [](const void* raw_ctx, std::size_t npts, const float* features_f32,
              const double* grid_weights, float* out_xc_weights_f32, double& out_energy,
              double& out_electrons) noexcept -> bool {
-            try {
-              const auto& ctx = *static_cast<const PointCtx*>(raw_ctx);
-              constexpr std::size_t kChunk = 512;
-              const std::size_t nchunks = (npts + kChunk - 1) / kChunk;
-              const unsigned nthreads = runtime::web_threads::worker_count(nchunks);
-              std::vector<double> thread_e(nthreads, 0.0);
-              std::vector<double> thread_n(nthreads, 0.0);
-              std::atomic<bool> failed{false};
-              const auto worker_body = [&](unsigned tid, unsigned total_workers) {
-                try {
-                  double local_e = 0.0;
-                  double local_n = 0.0;
-                  for (std::size_t c = tid; c < nchunks; c += total_workers) {
-                    if (failed.load(std::memory_order_relaxed)) return;
-                    const std::size_t begin = c * kChunk;
-                    const std::size_t end = std::min(begin + kChunk, npts);
-                    for (std::size_t g = begin; g < end; ++g) {
-                      const double w = grid_weights[g];
-                      const double raw_rho = static_cast<double>(features_f32[5 * g + 0]);
-                      const double rho_tot =
-                          (std::isfinite(raw_rho) && raw_rho > 0.0) ? raw_rho : 0.0;
-                      const double gx =
-                          ctx.need_first ? static_cast<double>(features_f32[5 * g + 1]) : 0.0;
-                      const double gy =
-                          ctx.need_first ? static_cast<double>(features_f32[5 * g + 2]) : 0.0;
-                      const double gz =
-                          ctx.need_first ? static_cast<double>(features_f32[5 * g + 3]) : 0.0;
-                      const double raw_tau =
-                          ctx.need_tau ? static_cast<double>(features_f32[5 * g + 4]) : 0.0;
-                      const double tau_tot =
-                          (std::isfinite(raw_tau) && raw_tau > 0.0) ? raw_tau : 0.0;
-                      local_n += w * rho_tot;
-
-                      double e = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vk = 0.0;
-                      if (rho_tot > 0.0) {
-                        if (ctx.restricted_fn) {
-                          const double grad[3]{gx, gy, gz};
-                          const auto xc = ctx.restricted_fn(rho_tot, grad, tau_tot);
-                          e = xc.energy;
-                          vr = xc.rho;
-                          if (ctx.need_first) {
-                            vgx = xc.gradient[0];
-                            vgy = xc.gradient[1];
-                            vgz = xc.gradient[2];
-                          }
-                          if (ctx.need_tau) vk = xc.kinetic;
-                        } else {
-                          const double rho[2]{0.5 * rho_tot, 0.5 * rho_tot};
-                          const double grad[2][3]{
-                              {0.5 * gx, 0.5 * gy, 0.5 * gz},
-                              {0.5 * gx, 0.5 * gy, 0.5 * gz},
-                          };
-                          const double tau[2]{0.5 * tau_tot, 0.5 * tau_tot};
-                          const auto xc = ctx.eval(rho, grad, tau);
-                          e = xc.energy;
-                          vr = 0.5 * (xc.rho[0] + xc.rho[1]);
-                          if (ctx.need_first) {
-                            vgx = 0.5 * (xc.gradient[0][0] + xc.gradient[1][0]);
-                            vgy = 0.5 * (xc.gradient[0][1] + xc.gradient[1][1]);
-                            vgz = 0.5 * (xc.gradient[0][2] + xc.gradient[1][2]);
-                          }
-                          if (ctx.need_tau) vk = 0.5 * (xc.kinetic[0] + xc.kinetic[1]);
-                        }
-                      }
-                      if (!std::isfinite(e) || !std::isfinite(vr) || !std::isfinite(vgx) ||
-                          !std::isfinite(vgy) || !std::isfinite(vgz) || !std::isfinite(vk)) {
-                        failed.store(true, std::memory_order_relaxed);
-                        return;
-                      }
-                      local_e += w * e;
-                      out_xc_weights_f32[5 * g + 0] = static_cast<float>(w * vr);
-                      out_xc_weights_f32[5 * g + 1] = static_cast<float>(w * vgx);
-                      out_xc_weights_f32[5 * g + 2] = static_cast<float>(w * vgy);
-                      out_xc_weights_f32[5 * g + 3] = static_cast<float>(w * vgz);
-                      out_xc_weights_f32[5 * g + 4] = static_cast<float>(w * vk);
-                    }
-                  }
-                  thread_e[tid] = local_e;
-                  thread_n[tid] = local_n;
-                } catch (...) {
-                  failed.store(true, std::memory_order_relaxed);
-                }
-              };
-              if (nthreads > 1U) {
-                runtime::web_threads::run_parallel(nthreads, worker_body);
-              } else {
-                worker_body(0U, 1U);
-              }
-              if (failed.load(std::memory_order_relaxed)) return false;
-              out_energy = std::accumulate(thread_e.begin(), thread_e.end(), 0.0);
-              out_electrons = std::accumulate(thread_n.begin(), thread_n.end(), 0.0);
-              return std::isfinite(out_energy) && std::isfinite(out_electrons);
-            } catch (...) {
-              return false;
-            }
+            const auto* ctx = static_cast<const PointCtx*>(raw_ctx);
+            return run_external_rks_point_xc(ctx->eval, ctx->restricted_fn, ctx->need_first,
+                                             ctx->need_tau, npts, features_f32, grid_weights,
+                                             out_xc_weights_f32, out_energy, out_electrons);
+          },
+          [](const void* raw_ctx, std::size_t npts, const double* features_f64,
+             const double* grid_weights, double* out_xc_weights_f64, double& out_energy,
+             double& out_electrons) noexcept -> bool {
+            const auto* ctx = static_cast<const PointCtx*>(raw_ctx);
+            return run_external_rks_point_xc(ctx->eval, ctx->restricted_fn, ctx->need_first,
+                                             ctx->need_tau, npts, features_f64, grid_weights,
+                                             out_xc_weights_f64, out_energy, out_electrons);
           },
           &point_ctx};
 
+      const bool high_precision = !xc_fp32_proposal_enabled();
       if (g_external_fp32_rks_xc_callback(basis, grid, density, factor, ingredient_mask,
-                                          in_gpu_functional_id, point_eval, result)) {
+                                          in_gpu_functional_id, high_precision, point_eval,
+                                          result)) {
         if (std::isfinite(result.energy) && std::isfinite(result.electrons) &&
             result.potential.size() == n * n) {
           return result;

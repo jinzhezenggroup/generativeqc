@@ -399,8 +399,11 @@ fn xc_features_density(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
+  // Keep signed bilinear outputs (no max(0, ...) clamp) so Pass A is strictly linear in D
+  // for Delta-FP32 iterative polish on indefinite ΔD = D - D_ref. Downstream point XC
+  // evaluators clamp negative numerical noise on total (rho, tau) before functional eval.
   let out_base: u32 = (params.point_offset + g_local) * 5u;
-  features[out_base + 0u] = max(0.0, rho);
+  features[out_base + 0u] = rho;
   features[out_base + 1u] = 2.0 * gx;
   features[out_base + 2u] = 2.0 * gy;
   features[out_base + 3u] = 2.0 * gz;
@@ -438,7 +441,7 @@ fn xc_features_tau_axis(@builtin(global_invocation_id) gid: vec3<u32>) {
     acc = fma(pk[pk_base + mu], ao_jets[ao_base + mu], acc);
   }
   let idx: u32 = (params.point_offset + g_local) * 5u + 4u;
-  features[idx] = max(0.0, features[idx] + 0.5 * acc);
+  features[idx] = features[idx] + 0.5 * acc;
 }
 `;
 
@@ -579,14 +582,19 @@ fn xc_weight_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 /**
  * Symmetrize accumulated M = Phi^T * W0 and optionally add kinetic V_kin:
- *   V_xc[r, c] = M[r, c] + M[c, r] + (add_kin ? V_kin[r, c] : 0)
+ *   V_xc[r, c] = scale_gga * (M[r, c] + M[c, r])
+ *              + (add_kin ? 0.5 * scale_tau * (V_kin[r, c] + V_kin[c, r]) : 0)
+ *
+ * Independent `scale_gga` / `scale_tau` factors allow Delta-FP32 iterative
+ * polish to scale GGA and mGGA kinetic weight channels independently to full
+ * 24-bit f32 dynamic range before combining into V_xc.
  */
 export const XC_SYMMETRIZE_VXC_WGSL = /* wgsl */ `
 struct SymParams {
   nao: u32,
   add_kin: u32,
-  _pad0: u32,
-  _pad1: u32,
+  scale_gga: f32,
+  scale_tau: f32,
 };
 
 @group(0) @binding(0) var<uniform> params: SymParams;
@@ -603,9 +611,9 @@ fn xc_symmetrize_vxc(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let idx: u32 = row * params.nao + col;
   let idx_t: u32 = col * params.nao + row;
-  var val: f32 = mat_m[idx] + mat_m[idx_t];
+  var val: f32 = params.scale_gga * (mat_m[idx] + mat_m[idx_t]);
   if (params.add_kin != 0u) {
-    val = val + 0.5 * (mat_kin[idx] + mat_kin[idx_t]);
+    val = val + 0.5 * params.scale_tau * (mat_kin[idx] + mat_kin[idx_t]);
   }
   vxc_out[idx] = val;
 }
@@ -793,6 +801,665 @@ fn xc_reduce_scalars(
 `;
 
 // ---------------------------------------------------------------------------
+// Dekker Double-Single (vec2<f32>) High-Precision Anchor WGSL Kernels (~48-bit)
+// ---------------------------------------------------------------------------
+
+/**
+ * Portable Dekker/Knuth Double-Single (vec2<f32> = (hi, lo)) arithmetic helpers
+ * for WebGPU 1.0 (~48-bit significand, ~1e-13..1e-14 relative accuracy).
+ *
+ * Uses `fp_barrier(x, z)` (bitcast XOR with runtime uniform `0u`) to prevent
+ * SPIR-V/NVVM/MSL/DXC algebraic reassociation of Knuth `two_sum`, and portable
+ * Veltkamp splitting (`4097.0 * a`) for `two_prod` so accuracy holds on 100% of
+ * GPUs (NVIDIA, AMD, Intel, Apple Silicon / iPhone Metal) without assuming
+ * single-rounded hardware `fma`.
+ */
+export const DEKKER_XC_DS_WGSL_HELPERS = /* wgsl */ `
+fn fp_barrier(x: f32, z: u32) -> f32 {
+  return bitcast<f32>(bitcast<u32>(x) ^ z);
+}
+
+fn quick_two_sum(a: f32, b: f32, z: u32) -> vec2<f32> {
+  let s: f32 = fp_barrier(a + b, z);
+  let e: f32 = fp_barrier(b - fp_barrier(s - a, z), z);
+  return vec2<f32>(s, e);
+}
+
+fn two_sum(a: f32, b: f32, z: u32) -> vec2<f32> {
+  let s: f32 = fp_barrier(a + b, z);
+  let v: f32 = fp_barrier(s - a, z);
+  let e: f32 = fp_barrier(fp_barrier(a - fp_barrier(s - v, z), z) + fp_barrier(b - v, z), z);
+  return vec2<f32>(s, e);
+}
+
+fn veltkamp_split(a: f32, z: u32) -> vec2<f32> {
+  let c: f32 = fp_barrier(4097.0 * a, z);
+  let a_big: f32 = fp_barrier(c - a, z);
+  let a_hi: f32 = fp_barrier(c - a_big, z);
+  let a_lo: f32 = fp_barrier(a - a_hi, z);
+  return vec2<f32>(a_hi, a_lo);
+}
+
+fn two_prod(a: f32, b: f32, z: u32) -> vec2<f32> {
+  let p: f32 = fp_barrier(a * b, z);
+  if (abs(a) > 1.0e18 || abs(b) > 1.0e18) {
+    return vec2<f32>(p, 0.0);
+  }
+  let sa: vec2<f32> = veltkamp_split(a, z);
+  let sb: vec2<f32> = veltkamp_split(b, z);
+  let e0: f32 = fp_barrier(fp_barrier(sa.x * sb.x, z) - p, z);
+  let e1: f32 = fp_barrier(e0 + fp_barrier(sa.x * sb.y, z), z);
+  let e2: f32 = fp_barrier(e1 + fp_barrier(sa.y * sb.x, z), z);
+  let err: f32 = fp_barrier(e2 + fp_barrier(sa.y * sb.y, z), z);
+  return vec2<f32>(p, err);
+}
+
+fn ds_add(a: vec2<f32>, b: vec2<f32>, z: u32) -> vec2<f32> {
+  let s: vec2<f32> = two_sum(a.x, b.x, z);
+  let t: vec2<f32> = two_sum(a.y, b.y, z);
+  let c: f32 = fp_barrier(s.y + t.x, z);
+  let vh: vec2<f32> = quick_two_sum(s.x, c, z);
+  let vl: f32 = fp_barrier(t.y + vh.y, z);
+  return quick_two_sum(vh.x, vl, z);
+}
+
+fn ds_sub(a: vec2<f32>, b: vec2<f32>, z: u32) -> vec2<f32> {
+  return ds_add(a, vec2<f32>(-b.x, -b.y), z);
+}
+
+fn ds_mul(a: vec2<f32>, b: vec2<f32>, z: u32) -> vec2<f32> {
+  let p: vec2<f32> = two_prod(a.x, b.x, z);
+  let cross: f32 = fp_barrier(fp_barrier(a.x * b.y, z) + fp_barrier(a.y * b.x, z), z);
+  let c: f32 = fp_barrier(p.y + cross, z);
+  return quick_two_sum(p.x, c, z);
+}
+
+fn ds_mul_f32(a: vec2<f32>, s: f32, z: u32) -> vec2<f32> {
+  let p: vec2<f32> = two_prod(a.x, s, z);
+  let c: f32 = fp_barrier(p.y + fp_barrier(a.y * s, z), z);
+  return quick_two_sum(p.x, c, z);
+}
+
+/**
+ * Range-reduced Dekker DS exponential for Gaussian arguments x = -alpha * r^2 <= 0:
+ *   x = k * ln(2) + r, |r| <= ln(2)/2
+ *   exp(x) = ldexp(sum_{m=0}^{12} r^m / m!, k)
+ * Truncation error at |r| <= 0.3466 is < 2e-16 (full 48-bit DS accuracy).
+ */
+fn ds_exp_neg(x: vec2<f32>, z: u32) -> vec2<f32> {
+  if (x.x <= -86.0) {
+    return vec2<f32>(0.0, 0.0);
+  }
+  let kf: f32 = round(x.x * 1.4426950408889634);
+  let k: i32 = i32(kf);
+  let ln2_ds: vec2<f32> = vec2<f32>(0.6931471824645996, -1.9046542121259336e-9);
+  let r: vec2<f32> = ds_sub(x, ds_mul_f32(ln2_ds, kf, z), z);
+
+  var p: vec2<f32> = vec2<f32>(2.0876755879584152e-9, 1.1082839809204342e-16); // 1/12!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(2.5052107943679403e-8, 4.4176230446483665e-16), z); // 1/11!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(2.755731998149713e-7, -7.575112209051195e-15), z);  // 1/10!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(2.7557318844628753e-6, 3.793571224297229e-14), z);  // 1/9!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(2.4801587642286904e-5, -3.40699609366682e-13), z);  // 1/8!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(1.9841270113829523e-4, -2.725596874933456e-12), z); // 1/7!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(1.3888889225199819e-3, -3.3631094437103215e-11), z);// 1/6!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(8.333333767950535e-3, -4.34617203337595e-10), z);   // 1/5!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(4.16666679084301e-2, -1.2417634698280722e-9), z);   // 1/4!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(1.666666716337204e-1, -4.967053879312289e-9), z);   // 1/3!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(0.5, 0.0), z);                                      // 1/2!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(1.0, 0.0), z);                                      // 1/1!
+  p = ds_add(ds_mul(p, r, z), vec2<f32>(1.0, 0.0), z);                                      // 1/0!
+  return vec2<f32>(ldexp(p.x, k), ldexp(p.y, k));
+}
+`;
+
+/**
+ * Dekker DS AO value & gradient evaluator for streaming tiles (6 storage buffers,
+ * 0 workgroup storage). Evaluates Phi and (dPhi_x, dPhi_y, dPhi_z) through f-shells
+ * to ~1e-13 relative error vs FP64 AoBasis::evaluate.
+ */
+export const AO_EVAL_TILE_DS_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct AoEvalDsParams {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  nshell: u32,
+  need_grad: u32,
+  out_row_offset: u32,
+  jet_stride: u32,
+  zero_mask: u32,
+};
+
+struct ShellRecDs {
+  atom: u32,
+  prim_begin: u32,
+  prim_count: u32,
+  ao_begin: u32,
+  ao_count: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+
+struct AoRecDs {
+  term_count: u32,
+  l0: u32,
+  l1: u32,
+  l2: u32,
+  w0: vec2<f32>,
+  w1: vec2<f32>,
+  w2: vec2<f32>,
+  _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> params: AoEvalDsParams;
+@group(0) @binding(1) var<storage, read> grid_points_ds: array<vec2<f32>>; // [3 * npts]
+@group(0) @binding(2) var<storage, read> centers_ds: array<vec2<f32>>;     // [3 * natom]
+@group(0) @binding(3) var<storage, read> primitives_ds: array<vec2<f32>>;  // [2 * nprimitive]
+@group(0) @binding(4) var<storage, read> shells: array<ShellRecDs>;
+@group(0) @binding(5) var<storage, read> aos_ds: array<AoRecDs>;
+@group(0) @binding(6) var<storage, read_write> ao_jets_ds: array<vec2<f32>>; // [4 * jet_stride]
+
+@compute @workgroup_size(64, 1, 1)
+fn ao_eval_tile_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g_local: u32 = gid.x;
+  let s_idx: u32 = gid.y;
+  if (g_local >= params.tile_count || s_idx >= params.nshell) {
+    return;
+  }
+
+  let z: u32 = params.zero_mask;
+  let sh: ShellRecDs = shells[s_idx];
+  let g_abs: u32 = params.point_offset + g_local;
+  let p_base: u32 = g_abs * 3u;
+  let c_base: u32 = sh.atom * 3u;
+
+  let dx: vec2<f32> = ds_sub(grid_points_ds[p_base + 0u], centers_ds[c_base + 0u], z);
+  let dy: vec2<f32> = ds_sub(grid_points_ds[p_base + 1u], centers_ds[c_base + 1u], z);
+  let dz: vec2<f32> = ds_sub(grid_points_ds[p_base + 2u], centers_ds[c_base + 2u], z);
+  let dx2: vec2<f32> = ds_mul(dx, dx, z);
+  let dy2: vec2<f32> = ds_mul(dy, dy, z);
+  let dz2: vec2<f32> = ds_mul(dz, dz, z);
+  let r2: vec2<f32> = ds_add(ds_add(dx2, dy2, z), dz2, z);
+
+  var r0: vec2<f32> = vec2<f32>(0.0, 0.0);
+  var r1: vec2<f32> = vec2<f32>(0.0, 0.0);
+  let p_end: u32 = sh.prim_begin + sh.prim_count;
+  for (var p: u32 = sh.prim_begin; p < p_end; p = p + 1u) {
+    let alpha: vec2<f32> = primitives_ds[2u * p + 0u];
+    let coeff: vec2<f32> = primitives_ds[2u * p + 1u];
+    let neg_arg: vec2<f32> = ds_mul(vec2<f32>(-alpha.x, -alpha.y), r2, z);
+    if (neg_arg.x > -86.0) {
+      let e_raw: vec2<f32> = ds_exp_neg(neg_arg, z);
+      let e: vec2<f32> = ds_mul(coeff, e_raw, z);
+      r0 = ds_add(r0, e, z);
+      if (params.need_grad != 0u) {
+        let m2a: vec2<f32> = ds_mul_f32(alpha, -2.0, z);
+        r1 = ds_add(r1, ds_mul(m2a, e, z), z);
+      }
+    }
+  }
+
+  let row_base: u32 = (params.out_row_offset + g_local) * params.nao;
+  let stride: u32 = params.jet_stride;
+  let zero_ds: vec2<f32> = vec2<f32>(0.0, 0.0);
+
+  if (r0.x == 0.0 && r0.y == 0.0 && r1.x == 0.0 && r1.y == 0.0) {
+    for (var ao: u32 = sh.ao_begin; ao < sh.ao_begin + sh.ao_count; ao = ao + 1u) {
+      let idx: u32 = row_base + ao;
+      ao_jets_ds[idx] = zero_ds;
+      if (params.need_grad != 0u) {
+        ao_jets_ds[stride + idx] = zero_ds;
+        ao_jets_ds[2u * stride + idx] = zero_ds;
+        ao_jets_ds[3u * stride + idx] = zero_ds;
+      }
+    }
+    return;
+  }
+
+  var xp: array<vec2<f32>, 5>;
+  var yp: array<vec2<f32>, 5>;
+  var zp: array<vec2<f32>, 5>;
+  let one_ds: vec2<f32> = vec2<f32>(1.0, 0.0);
+  xp[0] = one_ds; xp[1] = dx; xp[2] = dx2; xp[3] = ds_mul(dx2, dx, z); xp[4] = ds_mul(dx2, dx2, z);
+  yp[0] = one_ds; yp[1] = dy; yp[2] = dy2; yp[3] = ds_mul(dy2, dy, z); yp[4] = ds_mul(dy2, dy2, z);
+  zp[0] = one_ds; zp[1] = dz; zp[2] = dz2; zp[3] = ds_mul(dz2, dz, z); zp[4] = ds_mul(dz2, dz2, z);
+
+  for (var ao: u32 = sh.ao_begin; ao < sh.ao_begin + sh.ao_count; ao = ao + 1u) {
+    let rec: AoRecDs = aos_ds[ao];
+    var val: vec2<f32> = zero_ds;
+    var gx: vec2<f32> = zero_ds;
+    var gy: vec2<f32> = zero_ds;
+    var gz: vec2<f32> = zero_ds;
+
+    for (var t: u32 = 0u; t < rec.term_count; t = t + 1u) {
+      var pl: u32 = rec.l0;
+      var w: vec2<f32> = rec.w0;
+      if (t == 1u) { pl = rec.l1; w = rec.w1; }
+      else if (t == 2u) { pl = rec.l2; w = rec.w2; }
+      let lx: u32 = pl & 3u;
+      let ly: u32 = (pl >> 2u) & 3u;
+      let lz: u32 = (pl >> 4u) & 3u;
+
+      let px: vec2<f32> = xp[lx];
+      let py: vec2<f32> = yp[ly];
+      let pz: vec2<f32> = zp[lz];
+      let pyz: vec2<f32> = ds_mul(py, pz, z);
+      let wr0: vec2<f32> = ds_mul(w, r0, z);
+      val = ds_add(val, ds_mul(ds_mul(wr0, px, z), pyz, z), z);
+
+      if (params.need_grad != 0u) {
+        var dpx: vec2<f32> = ds_mul(xp[lx + 1u], r1, z);
+        if (lx > 0u) {
+          dpx = ds_add(ds_mul(ds_mul_f32(xp[lx - 1u], f32(lx), z), r0, z), dpx, z);
+        }
+        var dpy: vec2<f32> = ds_mul(yp[ly + 1u], r1, z);
+        if (ly > 0u) {
+          dpy = ds_add(ds_mul(ds_mul_f32(yp[ly - 1u], f32(ly), z), r0, z), dpy, z);
+        }
+        var dpz: vec2<f32> = ds_mul(zp[lz + 1u], r1, z);
+        if (lz > 0u) {
+          dpz = ds_add(ds_mul(ds_mul_f32(zp[lz - 1u], f32(lz), z), r0, z), dpz, z);
+        }
+        gx = ds_add(gx, ds_mul(ds_mul(w, dpx, z), pyz, z), z);
+        gy = ds_add(gy, ds_mul(ds_mul(w, px, z), ds_mul(dpy, pz, z), z), z);
+        gz = ds_add(gz, ds_mul(ds_mul(w, px, z), ds_mul(py, dpz, z), z), z);
+      }
+    }
+
+    let idx: u32 = row_base + ao;
+    ao_jets_ds[idx] = val;
+    if (params.need_grad != 0u) {
+      ao_jets_ds[stride + idx] = gx;
+      ao_jets_ds[2u * stride + idx] = gy;
+      ao_jets_ds[3u * stride + idx] = gz;
+    }
+  }
+}
+`;
+
+/**
+ * 2x2 register-blocked 32x32x16 shared-memory tiled Dekker DS GEMM (vec2<f32>):
+ *   C = op(A) * op(B) + (beta_add ? C : 0)
+ * Workgroup storage: 2 * 512 * 8 B = 8 KiB (<= 16 KiB WebGPU 1.0 minimum).
+ * Storage buffers: 3 (<= 8 WebGPU 1.0 minimum).
+ */
+export const GEMM_DS_32X32_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct GemmDs32Params {
+  m: u32,
+  n: u32,
+  k: u32,
+  flags: u32,     // bit 0: transA, bit 1: transB
+  offset_a: u32,  // element offset in vec2<f32>
+  offset_b: u32,  // element offset in vec2<f32>
+  beta_add: u32,  // 0: overwrite C, 1: add to C
+  zero_mask: u32, // runtime 0u
+};
+
+@group(0) @binding(0) var<uniform> params: GemmDs32Params;
+@group(0) @binding(1) var<storage, read> mat_a: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> mat_b: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read_write> mat_c: array<vec2<f32>>;
+
+var<workgroup> sh_a: array<vec2<f32>, 512>; // 32 x 16
+var<workgroup> sh_b: array<vec2<f32>, 512>; // 16 x 32
+
+@compute @workgroup_size(16, 16, 1)
+fn gemm_ds_32x32(
+  @builtin(workgroup_id) wg_id: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let z: u32 = params.zero_mask;
+  let tid: u32 = lid.y * 16u + lid.x;
+  let row_base: u32 = wg_id.y * 32u;
+  let col_base: u32 = wg_id.x * 32u;
+  let trans_a: bool = (params.flags & 1u) != 0u;
+  let trans_b: bool = (params.flags & 2u) != 0u;
+  let zero_ds: vec2<f32> = vec2<f32>(0.0, 0.0);
+
+  var acc00: vec2<f32> = zero_ds;
+  var acc01: vec2<f32> = zero_ds;
+  var acc10: vec2<f32> = zero_ds;
+  var acc11: vec2<f32> = zero_ds;
+
+  let num_k_tiles: u32 = (params.k + 15u) / 16u;
+  for (var kt: u32 = 0u; kt < num_k_tiles; kt = kt + 1u) {
+    let k0: u32 = kt * 16u;
+
+    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+      let lin: u32 = tid + s * 256u;
+      let a_r: u32 = lin >> 4u;
+      let a_k: u32 = lin & 15u;
+      let g_r: u32 = row_base + a_r;
+      let g_k: u32 = k0 + a_k;
+      var va: vec2<f32> = zero_ds;
+      if (g_r < params.m && g_k < params.k) {
+        let a_idx: u32 = params.offset_a + select(g_r * params.k + g_k, g_k * params.m + g_r, trans_a);
+        va = mat_a[a_idx];
+      }
+      sh_a[lin] = va;
+
+      let b_k: u32 = lin >> 5u;
+      let b_c: u32 = lin & 31u;
+      let gb_k: u32 = k0 + b_k;
+      let gb_c: u32 = col_base + b_c;
+      var vb: vec2<f32> = zero_ds;
+      if (gb_k < params.k && gb_c < params.n) {
+        let b_idx: u32 = params.offset_b + select(gb_k * params.n + gb_c, gb_c * params.k + gb_k, trans_b);
+        vb = mat_b[b_idx];
+      }
+      sh_b[lin] = vb;
+    }
+
+    workgroupBarrier();
+
+    let r_off: u32 = lid.y * 2u;
+    let c_off: u32 = lid.x * 2u;
+    for (var kk: u32 = 0u; kk < 16u; kk = kk + 1u) {
+      let a0: vec2<f32> = sh_a[(r_off + 0u) * 16u + kk];
+      let a1: vec2<f32> = sh_a[(r_off + 1u) * 16u + kk];
+      let b0: vec2<f32> = sh_b[kk * 32u + (c_off + 0u)];
+      let b1: vec2<f32> = sh_b[kk * 32u + (c_off + 1u)];
+      acc00 = ds_add(acc00, ds_mul(a0, b0, z), z);
+      acc01 = ds_add(acc01, ds_mul(a0, b1, z), z);
+      acc10 = ds_add(acc10, ds_mul(a1, b0, z), z);
+      acc11 = ds_add(acc11, ds_mul(a1, b1, z), z);
+    }
+
+    workgroupBarrier();
+  }
+
+  let r0: u32 = row_base + lid.y * 2u;
+  let c0: u32 = col_base + lid.x * 2u;
+  if (r0 < params.m && c0 < params.n) {
+    let idx: u32 = r0 * params.n + c0;
+    mat_c[idx] = select(acc00, ds_add(mat_c[idx], acc00, z), params.beta_add != 0u);
+  }
+  if (r0 < params.m && c0 + 1u < params.n) {
+    let idx: u32 = r0 * params.n + c0 + 1u;
+    mat_c[idx] = select(acc01, ds_add(mat_c[idx], acc01, z), params.beta_add != 0u);
+  }
+  if (r0 + 1u < params.m && c0 < params.n) {
+    let idx: u32 = (r0 + 1u) * params.n + c0;
+    mat_c[idx] = select(acc10, ds_add(mat_c[idx], acc10, z), params.beta_add != 0u);
+  }
+  if (r0 + 1u < params.m && c0 + 1u < params.n) {
+    let idx: u32 = (r0 + 1u) * params.n + c0 + 1u;
+    mat_c[idx] = select(acc11, ds_add(mat_c[idx], acc11, z), params.beta_add != 0u);
+  }
+}
+`;
+
+export const XC_FEATURES_DENSITY_DS_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct FeatDensDsParams {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  need_grad: u32,
+  ao_row_offset: u32,
+  jet_stride: u32,
+  zero_mask: u32,
+  _pad0: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: FeatDensDsParams;
+@group(0) @binding(1) var<storage, read> ao_jets_ds: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> p0_ds: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read_write> features_ds: array<vec2<f32>>; // [npts * 5]
+
+@compute @workgroup_size(64, 1, 1)
+fn xc_features_density_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g_local: u32 = gid.x;
+  if (g_local >= params.tile_count) {
+    return;
+  }
+  let z: u32 = params.zero_mask;
+  let ao_base: u32 = (params.ao_row_offset + g_local) * params.nao;
+  let p_base: u32 = g_local * params.nao;
+  let stride: u32 = params.jet_stride;
+  let zero_ds: vec2<f32> = vec2<f32>(0.0, 0.0);
+
+  var rho: vec2<f32> = zero_ds;
+  var gx: vec2<f32> = zero_ds;
+  var gy: vec2<f32> = zero_ds;
+  var gz: vec2<f32> = zero_ds;
+  for (var mu: u32 = 0u; mu < params.nao; mu = mu + 1u) {
+    let pv: vec2<f32> = p0_ds[p_base + mu];
+    let idx: u32 = ao_base + mu;
+    rho = ds_add(rho, ds_mul(ao_jets_ds[idx], pv, z), z);
+    if (params.need_grad != 0u) {
+      gx = ds_add(gx, ds_mul(ao_jets_ds[stride + idx], pv, z), z);
+      gy = ds_add(gy, ds_mul(ao_jets_ds[2u * stride + idx], pv, z), z);
+      gz = ds_add(gz, ds_mul(ao_jets_ds[3u * stride + idx], pv, z), z);
+    }
+  }
+
+  let out_base: u32 = (params.point_offset + g_local) * 5u;
+  features_ds[out_base + 0u] = rho;
+  features_ds[out_base + 1u] = ds_mul_f32(gx, 2.0, z);
+  features_ds[out_base + 2u] = ds_mul_f32(gy, 2.0, z);
+  features_ds[out_base + 3u] = ds_mul_f32(gz, 2.0, z);
+  features_ds[out_base + 4u] = zero_ds;
+}
+`;
+
+export const XC_FEATURES_TAU_AXIS_DS_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct TauAxisDsParams {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  ao_elem_offset: u32,
+  zero_mask: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: TauAxisDsParams;
+@group(0) @binding(1) var<storage, read> ao_jets_ds: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> pk_ds: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read_write> features_ds: array<vec2<f32>>;
+
+@compute @workgroup_size(64, 1, 1)
+fn xc_features_tau_axis_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g_local: u32 = gid.x;
+  if (g_local >= params.tile_count) {
+    return;
+  }
+  let z: u32 = params.zero_mask;
+  let ao_base: u32 = params.ao_elem_offset + g_local * params.nao;
+  let p_base: u32 = g_local * params.nao;
+  var acc: vec2<f32> = vec2<f32>(0.0, 0.0);
+  for (var mu: u32 = 0u; mu < params.nao; mu = mu + 1u) {
+    acc = ds_add(acc, ds_mul(ao_jets_ds[ao_base + mu], pk_ds[p_base + mu], z), z);
+  }
+  let out_idx: u32 = (params.point_offset + g_local) * 5u + 4u;
+  features_ds[out_idx] = ds_add(features_ds[out_idx], ds_mul_f32(acc, 0.5, z), z);
+}
+`;
+
+export const XC_FEATURES_FACTOR_DS_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct FactorFeatDsParams {
+  point_offset: u32,
+  tile_count: u32,
+  nocc: u32,
+  flags: u32, // bit 0: need_grad, bit 1: need_tau
+  zero_mask: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: FactorFeatDsParams;
+@group(0) @binding(1) var<storage, read> m0_ds: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> mx_ds: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read> my_ds: array<vec2<f32>>;
+@group(0) @binding(4) var<storage, read> mz_ds: array<vec2<f32>>;
+@group(0) @binding(5) var<storage, read_write> features_ds: array<vec2<f32>>;
+
+@compute @workgroup_size(64, 1, 1)
+fn xc_features_factor_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g_local: u32 = gid.x;
+  if (g_local >= params.tile_count) {
+    return;
+  }
+  let z: u32 = params.zero_mask;
+  let base: u32 = g_local * params.nocc;
+  let do_grad: bool = (params.flags & 1u) != 0u;
+  let do_tau: bool = (params.flags & 2u) != 0u;
+  let zero_ds: vec2<f32> = vec2<f32>(0.0, 0.0);
+
+  var rho: vec2<f32> = zero_ds;
+  var gx: vec2<f32> = zero_ds;
+  var gy: vec2<f32> = zero_ds;
+  var gz: vec2<f32> = zero_ds;
+  var tau: vec2<f32> = zero_ds;
+
+  for (var i: u32 = 0u; i < params.nocc; i = i + 1u) {
+    let idx: u32 = base + i;
+    let v0: vec2<f32> = m0_ds[idx];
+    rho = ds_add(rho, ds_mul(v0, v0, z), z);
+    if (do_grad) {
+      let vx: vec2<f32> = mx_ds[idx];
+      let vy: vec2<f32> = my_ds[idx];
+      let vz: vec2<f32> = mz_ds[idx];
+      gx = ds_add(gx, ds_mul(v0, vx, z), z);
+      gy = ds_add(gy, ds_mul(v0, vy, z), z);
+      gz = ds_add(gz, ds_mul(v0, vz, z), z);
+      if (do_tau) {
+        let t2: vec2<f32> = ds_add(ds_add(ds_mul(vx, vx, z), ds_mul(vy, vy, z), z), ds_mul(vz, vz, z), z);
+        tau = ds_add(tau, t2, z);
+      }
+    }
+  }
+
+  let out_base: u32 = (params.point_offset + g_local) * 5u;
+  features_ds[out_base + 0u] = rho;
+  features_ds[out_base + 1u] = ds_mul_f32(gx, 2.0, z);
+  features_ds[out_base + 2u] = ds_mul_f32(gy, 2.0, z);
+  features_ds[out_base + 3u] = ds_mul_f32(gz, 2.0, z);
+  features_ds[out_base + 4u] = ds_mul_f32(tau, 0.5, z);
+}
+`;
+
+export const XC_WEIGHT_GGA_DS_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct WeightDsParams {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  need_grad: u32,
+  ao_row_offset: u32,
+  jet_stride: u32,
+  zero_mask: u32,
+  _pad0: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: WeightDsParams;
+@group(0) @binding(1) var<storage, read> ao_jets_ds: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> xc_weights_ds: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read_write> w0_out_ds: array<vec2<f32>>;
+
+@compute @workgroup_size(16, 16, 1)
+fn xc_weight_gga_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let mu: u32 = gid.x;
+  let g_local: u32 = gid.y;
+  if (g_local >= params.tile_count || mu >= params.nao) {
+    return;
+  }
+  let z: u32 = params.zero_mask;
+  let w_base: u32 = (params.point_offset + g_local) * 5u;
+  let ao_idx: u32 = (params.ao_row_offset + g_local) * params.nao + mu;
+  let stride: u32 = params.jet_stride;
+
+  var acc: vec2<f32> = ds_mul(ds_mul_f32(xc_weights_ds[w_base + 0u], 0.5, z), ao_jets_ds[ao_idx], z);
+  if (params.need_grad != 0u) {
+    acc = ds_add(acc, ds_mul(xc_weights_ds[w_base + 1u], ao_jets_ds[stride + ao_idx], z), z);
+    acc = ds_add(acc, ds_mul(xc_weights_ds[w_base + 2u], ao_jets_ds[2u * stride + ao_idx], z), z);
+    acc = ds_add(acc, ds_mul(xc_weights_ds[w_base + 3u], ao_jets_ds[3u * stride + ao_idx], z), z);
+  }
+  w0_out_ds[g_local * params.nao + mu] = acc;
+}
+`;
+
+export const XC_WEIGHT_TAU_DS_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct WeightTauDsParams {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  ao_elem_offset: u32,
+  zero_mask: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: WeightTauDsParams;
+@group(0) @binding(1) var<storage, read> ao_jets_ds: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> xc_weights_ds: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read_write> wk_out_ds: array<vec2<f32>>;
+
+@compute @workgroup_size(16, 16, 1)
+fn xc_weight_tau_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let mu: u32 = gid.x;
+  let g_local: u32 = gid.y;
+  if (g_local >= params.tile_count || mu >= params.nao) {
+    return;
+  }
+  let z: u32 = params.zero_mask;
+  let w_tau: vec2<f32> = xc_weights_ds[(params.point_offset + g_local) * 5u + 4u];
+  let ao_idx: u32 = params.ao_elem_offset + g_local * params.nao + mu;
+  wk_out_ds[g_local * params.nao + mu] = ds_mul(w_tau, ao_jets_ds[ao_idx], z);
+}
+`;
+
+export const XC_SYMMETRIZE_VXC_DS_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct SymDsParams {
+  nao: u32,
+  add_kin: u32,
+  zero_mask: u32,
+  _pad0: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: SymDsParams;
+@group(0) @binding(1) var<storage, read> mat_m_ds: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> mat_kin_ds: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read_write> vxc_out_ds: array<vec2<f32>>;
+
+@compute @workgroup_size(16, 16, 1)
+fn xc_symmetrize_vxc_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let col: u32 = gid.x;
+  let row: u32 = gid.y;
+  if (row >= params.nao || col >= params.nao) {
+    return;
+  }
+  let z: u32 = params.zero_mask;
+  let idx: u32 = row * params.nao + col;
+  let idx_t: u32 = col * params.nao + row;
+  var val: vec2<f32> = ds_add(mat_m_ds[idx], mat_m_ds[idx_t], z);
+  if (params.add_kin != 0u) {
+    let kin_sym: vec2<f32> = ds_mul_f32(ds_add(mat_kin_ds[idx], mat_kin_ds[idx_t], z), 0.5, z);
+    val = ds_add(val, kin_sym, z);
+  }
+  vxc_out_ds[idx] = val;
+}
+`;
+
+// ---------------------------------------------------------------------------
 // Basis & Grid Packing + Pure-JS Reference Mirror (for unit tests)
 // ---------------------------------------------------------------------------
 
@@ -941,6 +1608,126 @@ export function evaluateAoGradTileFp32Reference(basisJson, gridPointsF32, pointO
   return {phi, dphiX, dphiY, dphiZ};
 }
 
+/** Split an FP64 array (or array-like) into interleaved Dekker DS vec2<f32> [hi, lo, ...]. */
+export function splitFloat64ArrayToDs(src, count = src.length) {
+  const out = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    const v = src[i];
+    const hi = Math.fround(v);
+    out[2 * i + 0] = hi;
+    out[2 * i + 1] = Math.fround(v - hi);
+  }
+  return out;
+}
+
+/** Recombine interleaved Dekker DS vec2<f32> [hi, lo, ...] back into exact FP64. */
+export function joinDsToFloat64Array(dsF32, count = dsF32.length >> 1) {
+  const out = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = dsF32[2 * i + 0] + dsF32[2 * i + 1];
+  }
+  return out;
+}
+
+/** Pack AoBasis JSON descriptor into Dekker DS (vec2<f32>) GPU buffers (~40-120 KB). */
+export function packXcBasisDsForGpu(basisJson) {
+  const {natom, nprimitive, nao, centers, primitives, aos} = basisJson;
+  const centersDsF32 = splitFloat64ArrayToDs(centers, 3 * natom);
+  const primitivesDsF32 = splitFloat64ArrayToDs(primitives, 2 * nprimitive);
+  const aosDsRaw = new ArrayBuffer(nao * 48);
+  const aosU32 = new Uint32Array(aosDsRaw);
+  const aosF32 = new Float32Array(aosDsRaw);
+  for (let ao = 0; ao < nao; ao++) {
+    const terms = aos[ao].terms;
+    const base = ao * 12; // 48 bytes = 12 u32/f32 words
+    aosU32[base + 0] = terms.length;
+    for (let t = 0; t < terms.length && t < 3; t++) {
+      const [lx, ly, lz, w] = terms[t];
+      aosU32[base + 1 + t] = (lx & 3) | ((ly & 3) << 2) | ((lz & 3) << 4);
+      const hi = Math.fround(w);
+      aosF32[base + 4 + 2 * t + 0] = hi;
+      aosF32[base + 4 + 2 * t + 1] = Math.fround(w - hi);
+    }
+  }
+  return {centersDsF32, primitivesDsF32, aosDsRaw};
+}
+
+/** Pack exact FP64 molecular grid points [3 * npts] into Dekker DS vec2<f32>. */
+export function packXcGridPointsDsForGpu(pointsF64, npts) {
+  return splitFloat64ArrayToDs(pointsF64, 3 * npts);
+}
+
+/** Pure-JS reference mirror of WGSL `ds_exp_neg` for unit-test verification. */
+export function dsExpNegReference(x) {
+  const f = Math.fround;
+  const quickTwoSum = (a, b) => {
+    const s = f(a + b);
+    return [s, f(b - f(s - a))];
+  };
+  const twoSum = (a, b) => {
+    const s = f(a + b);
+    const v = f(s - a);
+    return [s, f(f(a - f(s - v)) + f(b - v))];
+  };
+  const split = a => {
+    const c = f(4097.0 * a);
+    const ab = f(c - a);
+    const ahi = f(c - ab);
+    return [ahi, f(a - ahi)];
+  };
+  const twoProd = (a, b) => {
+    const p = f(a * b);
+    if (Math.abs(a) > 1e18 || Math.abs(b) > 1e18) return [p, 0];
+    const [ah, al] = split(a);
+    const [bh, bl] = split(b);
+    let e = f(f(ah * bh) - p);
+    e = f(e + f(ah * bl));
+    e = f(e + f(al * bh));
+    e = f(e + f(al * bl));
+    return [p, e];
+  };
+  const dsAdd = (a, b) => {
+    const s = twoSum(a[0], b[0]);
+    const t = twoSum(a[1], b[1]);
+    const vh = quickTwoSum(s[0], f(s[1] + t[0]));
+    return quickTwoSum(vh[0], f(t[1] + vh[1]));
+  };
+  const dsMul = (a, b) => {
+    const p = twoProd(a[0], b[0]);
+    return quickTwoSum(p[0], f(p[1] + f(f(a[0] * b[1]) + f(a[1] * b[0]))));
+  };
+  const dsMulF32 = (a, s) => {
+    const p = twoProd(a[0], s);
+    return quickTwoSum(p[0], f(p[1] + f(a[1] * s)));
+  };
+  const xHi = f(x);
+  const xDs = [xHi, f(x - xHi)];
+  if (xDs[0] <= -86.0) return 0.0;
+  const k = Math.round(xDs[0] * f(1.4426950408889634));
+  const ln2 = [f(0.6931471824645996), f(-1.9046542121259336e-9)];
+  const kLn2 = dsMulF32(ln2, f(k));
+  const r = dsAdd(xDs, [-kLn2[0], -kLn2[1]]);
+  const coeffs = [
+    [f(2.0876755879584152e-9), f(1.1082839809204342e-16)],
+    [f(2.5052107943679403e-8), f(4.4176230446483665e-16)],
+    [f(2.755731998149713e-7), f(-7.575112209051195e-15)],
+    [f(2.7557318844628753e-6), f(3.793571224297229e-14)],
+    [f(2.4801587642286904e-5), f(-3.40699609366682e-13)],
+    [f(1.9841270113829523e-4), f(-2.725596874933456e-12)],
+    [f(1.3888889225199819e-3), f(-3.3631094437103215e-11)],
+    [f(8.333333767950535e-3), f(-4.34617203337595e-10)],
+    [f(4.16666679084301e-2), f(-1.2417634698280722e-9)],
+    [f(1.666666716337204e-1), f(-4.967053879312289e-9)],
+    [f(0.5), f(0)],
+    [f(1.0), f(0)],
+    [f(1.0), f(0)],
+  ];
+  let p = coeffs[0];
+  for (let i = 1; i < coeffs.length; i++) p = dsAdd(dsMul(p, r), coeffs[i]);
+  const scale = Math.pow(2, k);
+  return f(p[0] * scale) + f(p[1] * scale);
+}
+
 // ---------------------------------------------------------------------------
 // Resident-VRAM WebGPU DFT/XC Engine
 // ---------------------------------------------------------------------------
@@ -956,6 +1743,15 @@ const XC_KERNEL_SPECS = Object.freeze({
   xc_symmetrize_vxc: {code: XC_SYMMETRIZE_VXC_WGSL, entryPoint: "xc_symmetrize_vxc"},
   xc_eval_lda_pbe: {code: XC_EVAL_LDA_PBE_WGSL, entryPoint: "xc_eval_lda_pbe"},
   xc_reduce_scalars: {code: XC_REDUCE_SCALARS_WGSL, entryPoint: "xc_reduce_scalars"},
+  // Dekker Double-Single (vec2<f32>) high-precision anchor kernels:
+  ao_eval_tile_ds: {code: AO_EVAL_TILE_DS_WGSL, entryPoint: "ao_eval_tile_ds"},
+  gemm_ds_32x32: {code: GEMM_DS_32X32_WGSL, entryPoint: "gemm_ds_32x32"},
+  xc_features_density_ds: {code: XC_FEATURES_DENSITY_DS_WGSL, entryPoint: "xc_features_density_ds"},
+  xc_features_tau_axis_ds: {code: XC_FEATURES_TAU_AXIS_DS_WGSL, entryPoint: "xc_features_tau_axis_ds"},
+  xc_features_factor_ds: {code: XC_FEATURES_FACTOR_DS_WGSL, entryPoint: "xc_features_factor_ds"},
+  xc_weight_gga_ds: {code: XC_WEIGHT_GGA_DS_WGSL, entryPoint: "xc_weight_gga_ds"},
+  xc_weight_tau_ds: {code: XC_WEIGHT_TAU_DS_WGSL, entryPoint: "xc_weight_tau_ds"},
+  xc_symmetrize_vxc_ds: {code: XC_SYMMETRIZE_VXC_DS_WGSL, entryPoint: "xc_symmetrize_vxc_ds"},
 });
 
 function align4(bytes) {
@@ -987,18 +1783,22 @@ export function detectWebGpuXcProfile(deviceHandle, {
     return Object.freeze({
       isMobile: true,
       tilePoints: 2048,
+      dsTilePoints: 512,
       maxVramCacheBytes: 48 * 1024 * 1024,
       maxMemoryBytes: 128 * 1024 * 1024,
       maxTilesPerSubmit: 4,
+      dsMaxTilesPerSubmit: 2,
       sharedBufferBytes: 8 * 1024 * 1024,
     });
   }
   return Object.freeze({
     isMobile: false,
     tilePoints: 2048,
+    dsTilePoints: 1024,
     maxVramCacheBytes: 192 * 1024 * 1024,
     maxMemoryBytes: 384 * 1024 * 1024,
     maxTilesPerSubmit: 0,
+    dsMaxTilesPerSubmit: 0,
     sharedBufferBytes: 16 * 1024 * 1024,
   });
 }
@@ -1010,14 +1810,17 @@ export function detectWebGpuXcProfile(deviceHandle, {
  * `prepareGeometry(...)`, then evaluate any number of SCF iterations via:
  *   - `evaluateInGpuLdaPbe(density, {isPbe, factorB})` (1 submit, 1 readback!)
  *   - `evaluateHybrid(density, pointEvaluator, {needGrad, needTau, factorB})` (all functionals!)
- *   - `evaluateHybridPassA(...)` + `evaluateHybridPassB(...)` (synchronous SAB C++ SCF hook!)
+ *   - `evaluateHybridPassA(...)` + `evaluateHybridPassB(...)` (FP32 proposal & Delta-FP32 polish!)
+ *   - `evaluateHybridDsPassA(...)` + `evaluateHybridDsPassB(...)` (Dekker DS ~48-bit anchor!)
  */
 export class WebGpuResidentXcEngine {
   constructor(deviceHandle, {
     tilePoints = 2048,
+    dsTilePoints = 1024,
     maxVramCacheBytes = 192 * 1024 * 1024,
     maxMemoryBytes = 384 * 1024 * 1024,
     maxTilesPerSubmit = 0,
+    dsMaxTilesPerSubmit = 0,
   } = {}) {
     if (!deviceHandle?.device || deviceHandle.lost) {
       throw new Error("WebGpuResidentXcEngine requires an active WebGPU device handle.");
@@ -1030,15 +1833,19 @@ export class WebGpuResidentXcEngine {
     this.maxMemoryBytes = maxMemoryBytes;
     this.maxVramCacheBytes = Math.min(maxVramCacheBytes, this.maxBindingBytes);
     this.defaultTilePoints = tilePoints;
+    this.defaultDsTilePoints = dsTilePoints;
     this.maxTilesPerSubmit = Number.isInteger(maxTilesPerSubmit) && maxTilesPerSubmit > 0 ? maxTilesPerSubmit : 0;
+    this.dsMaxTilesPerSubmit = Number.isInteger(dsMaxTilesPerSubmit) && dsMaxTilesPerSubmit > 0 ? dsMaxTilesPerSubmit : 0;
     this.pipelines = new Map();
     this.geometry = null;
     this.scratch = null;
+    this.dsState = null;
     this.statsCounters = {
       aoDispatches: 0,
       gemmDispatches: 0,
       submits: 0,
       iterations: 0,
+      dsAnchors: 0,
     };
   }
 
@@ -1085,6 +1892,21 @@ export class WebGpuResidentXcEngine {
       for (const buf of Object.values(this.scratch.buffers)) buf?.destroy?.();
       this.scratch = null;
     }
+    if (this.dsState) {
+      for (const buf of Object.values(this.dsState.buffers)) buf?.destroy?.();
+      this.dsState = null;
+    }
+  }
+
+  _writeSymParams(buf, nao, addKin, scaleGga = 1.0, scaleTau = 1.0) {
+    const raw = new ArrayBuffer(16);
+    const u32 = new Uint32Array(raw, 0, 2);
+    const f32 = new Float32Array(raw, 8, 2);
+    u32[0] = nao;
+    u32[1] = addKin ? 1 : 0;
+    f32[0] = scaleGga;
+    f32[1] = scaleTau;
+    this.device.queue.writeBuffer(buf, 0, raw);
   }
 
   /**
@@ -1159,6 +1981,7 @@ export class WebGpuResidentXcEngine {
     this.geometry = {
       basisJson,
       packed,
+      pointsF64: points instanceof Float64Array ? points.slice(0, 3 * npts) : null,
       npts,
       nao: packed.nao,
       nshell: packed.nshell,
@@ -1410,7 +2233,7 @@ export class WebGpuResidentXcEngine {
     }
 
     this.device.queue.writeBuffer(b.reduceParamBuf, 0, new Uint32Array([g.npts, 0, 0, 0]));
-    this.device.queue.writeBuffer(b.symParamBuf, 0, new Uint32Array([g.nao, 0, 0, 0]));
+    this._writeSymParams(b.symParamBuf, g.nao, false, 1.0, 1.0);
 
     const tempUniforms = [];
     try {
@@ -1749,7 +2572,7 @@ export class WebGpuResidentXcEngine {
    * Hybrid Pass B: Upload compact XC weights [5 * npts] -> GPU contracts V_xc
    * in VRAM -> read back symmetric V_xc [nao * nao].
    */
-  async evaluateHybridPassB(xcWeightsF32, {needGrad = true, needTau = false} = {}) {
+  async evaluateHybridPassB(xcWeightsF32, {needGrad = true, needTau = false, scaleGga = 1.0, scaleTau = 1.0} = {}) {
     this._checkActive();
     const tPassB0 = performance.now();
     const g = this.geometry;
@@ -1758,7 +2581,7 @@ export class WebGpuResidentXcEngine {
 
     const w32 = xcWeightsF32 instanceof Float32Array ? xcWeightsF32 : Float32Array.from(xcWeightsF32);
     this.device.queue.writeBuffer(b.xcWeightsBuf, 0, w32);
-    this.device.queue.writeBuffer(b.symParamBuf, 0, new Uint32Array([g.nao, needTau && effGrad ? 1 : 0, 0, 0]));
+    this._writeSymParams(b.symParamBuf, g.nao, needTau && effGrad, scaleGga, scaleTau);
 
     const tempB = [];
     try {
@@ -1914,6 +2737,499 @@ export class WebGpuResidentXcEngine {
       energy,
       electrons,
       potential,
+      elapsedMs: performance.now() - tTotal0,
+      breakdown: {passAMs, pointXcMs, passBMs},
+      mode,
+    };
+  }
+
+  /**
+   * Lazily allocate compact streaming Dekker Double-Single (vec2<f32>) GPU
+   * buffers for the prepared geometry. Always streams compact dsTilePoints
+   * (512 on mobile/iOS, 1024 on desktop) so VRAM stays bounded well under
+   * iOS Safari's 48 MiB budget even on 56-atom C18H38.
+   */
+  _ensureDsResources() {
+    this._checkActive();
+    if (this.dsState) return this.dsState;
+    const g = this.geometry;
+    if (!g) throw new Error("prepareGeometry() must be called before Dekker DS XC evaluation.");
+    if (!g.pointsF64) {
+      throw new Error("Dekker DS XC requires exact FP64 grid points from prepareGeometry().");
+    }
+    const u = globalThis.GPUBufferUsage ?? BUFFER_USAGE;
+    const storageIn = u.STORAGE | u.COPY_DST;
+    const storageRw = u.STORAGE | u.COPY_DST | u.COPY_SRC;
+
+    const packedDs = packXcBasisDsForGpu(g.basisJson);
+    const gridPointsDsF32 = packXcGridPointsDsForGpu(g.pointsF64, g.npts);
+    const centersDsBuf = this._uploadBuffer(packedDs.centersDsF32, storageIn, "xc-centers-ds");
+    const primsDsBuf = this._uploadBuffer(packedDs.primitivesDsF32, storageIn, "xc-primitives-ds");
+    const aosDsBuf = this._uploadBuffer(packedDs.aosDsRaw, storageIn, "xc-aos-ds");
+    const gridPointsDsBuf = this._uploadBuffer(gridPointsDsF32, storageIn, "xc-grid-points-ds");
+
+    // Stream compact tiles in DS mode to stay well inside mobile & binding caps.
+    const dsTile = Math.min(g.npts, Math.max(64, this.defaultDsTilePoints));
+    const jetCount = g.needGrad ? 4 : 1;
+    const jetStride = dsTile * g.nao;
+    const aoJetsDsBytes = Math.max(8, jetStride * jetCount * 8);
+    const workDsBytes = Math.max(8, dsTile * g.nao * 8);
+    const nao2DsBytes = Math.max(8, g.nao * g.nao * 8);
+    const featDsBytes = Math.max(8, g.npts * 5 * 8);
+
+    const aoJetsDsBuf = this._createBuffer(aoJetsDsBytes, storageRw, "xc-ao-jets-ds");
+    const workDsBuf = this._createBuffer(workDsBytes, storageRw, "xc-tile-work-ds");
+    const densityDsBuf = this._createBuffer(nao2DsBytes, storageIn, "xc-density-ds");
+    const matMDsBuf = this._createBuffer(nao2DsBytes, storageRw, "xc-mat-m-ds");
+    const matKinDsBuf = this._createBuffer(nao2DsBytes, storageRw, "xc-mat-kin-ds");
+    const vxcDsBuf = this._createBuffer(nao2DsBytes, storageRw, "xc-vxc-ds");
+    const vxcDsReadback = this._createBuffer(nao2DsBytes, u.MAP_READ | u.COPY_DST, "xc-vxc-ds-readback");
+    const featuresDsBuf = this._createBuffer(featDsBytes, storageRw, "xc-features-ds");
+    const featuresDsReadback = this._createBuffer(featDsBytes, u.MAP_READ | u.COPY_DST, "xc-features-ds-readback");
+    const xcWeightsDsBuf = this._createBuffer(featDsBytes, storageIn, "xc-weights-ds");
+    const symDsParamBuf = this._createBuffer(16, u.UNIFORM | u.COPY_DST, "xc-sym-ds-params");
+
+    this.dsState = {
+      tilePoints: dsTile,
+      jetStride,
+      factorCapacity: 0,
+      vramBytes: aoJetsDsBytes + workDsBytes + 4 * nao2DsBytes + 2 * featDsBytes + gridPointsDsF32.byteLength,
+      buffers: {
+        centersDsBuf,
+        primsDsBuf,
+        aosDsBuf,
+        gridPointsDsBuf,
+        aoJetsDsBuf,
+        workDsBuf,
+        densityDsBuf,
+        matMDsBuf,
+        matKinDsBuf,
+        vxcDsBuf,
+        vxcDsReadback,
+        featuresDsBuf,
+        featuresDsReadback,
+        xcWeightsDsBuf,
+        symDsParamBuf,
+        factorDsBuf: null,
+        m0DsBuf: null,
+        mxDsBuf: null,
+        myDsBuf: null,
+        mzDsBuf: null,
+      },
+    };
+    return this.dsState;
+  }
+
+  _ensureDsFactorBuffers(nocc) {
+    const ds = this._ensureDsResources();
+    if (ds.factorCapacity >= nocc && ds.buffers.factorDsBuf) return;
+    const {nao} = this.geometry;
+    const u = globalThis.GPUBufferUsage ?? BUFFER_USAGE;
+    const b = ds.buffers;
+    b.factorDsBuf?.destroy?.();
+    b.m0DsBuf?.destroy?.();
+    b.mxDsBuf?.destroy?.();
+    b.myDsBuf?.destroy?.();
+    b.mzDsBuf?.destroy?.();
+    b.factorDsBuf = this._createBuffer(nao * nocc * 8, u.STORAGE | u.COPY_DST, "xc-factor-b-ds");
+    const mBytes = ds.tilePoints * nocc * 8;
+    b.m0DsBuf = this._createBuffer(mBytes, u.STORAGE | u.COPY_DST | u.COPY_SRC, "xc-m0-ds");
+    b.mxDsBuf = this._createBuffer(mBytes, u.STORAGE | u.COPY_DST | u.COPY_SRC, "xc-mx-ds");
+    b.myDsBuf = this._createBuffer(mBytes, u.STORAGE | u.COPY_DST | u.COPY_SRC, "xc-my-ds");
+    b.mzDsBuf = this._createBuffer(mBytes, u.STORAGE | u.COPY_DST | u.COPY_SRC, "xc-mz-ds");
+    ds.factorCapacity = nocc;
+  }
+
+  _encodeAoEvalTileDs(encoder, pointOffset, tileCount, outRowOffset, tempUniforms) {
+    const g = this.geometry;
+    const ds = this.dsState;
+    const b = ds.buffers;
+    const uBuf = this._makeUniformBuffer(
+      new Uint32Array([pointOffset, tileCount, g.nao, g.nshell, g.needGrad ? 1 : 0, outRowOffset, ds.jetStride, 0]),
+      "xc-ao-ds-u",
+    );
+    tempUniforms.push(uBuf);
+    const pipe = this._getPipeline("ao_eval_tile_ds");
+    const bg = this.device.createBindGroup({
+      layout: pipe.getBindGroupLayout(0),
+      entries: [
+        {binding: 0, resource: {buffer: uBuf}},
+        {binding: 1, resource: {buffer: b.gridPointsDsBuf}},
+        {binding: 2, resource: {buffer: b.centersDsBuf}},
+        {binding: 3, resource: {buffer: b.primsDsBuf}},
+        {binding: 4, resource: {buffer: g.buffers.shellsBuf}},
+        {binding: 5, resource: {buffer: b.aosDsBuf}},
+        {binding: 6, resource: {buffer: b.aoJetsDsBuf}},
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipe);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(Math.ceil(tileCount / XC_AO_WORKGROUP_SIZE), g.nshell, 1);
+    pass.end();
+    this.statsCounters.aoDispatches++;
+  }
+
+  _encodeGemmDs(encoder, bufA, bufB, bufC, m, n, k, {transA = false, transB = false, offsetA = 0, offsetB = 0, betaAdd = false}, tempUniforms) {
+    const uBuf = this._makeUniformBuffer(
+      new Uint32Array([m, n, k, (transA ? 1 : 0) | (transB ? 2 : 0), offsetA, offsetB, betaAdd ? 1 : 0, 0]),
+      "xc-gemm-ds-u",
+    );
+    tempUniforms.push(uBuf);
+    const pipe = this._getPipeline("gemm_ds_32x32");
+    const bg = this.device.createBindGroup({
+      layout: pipe.getBindGroupLayout(0),
+      entries: [
+        {binding: 0, resource: {buffer: uBuf}},
+        {binding: 1, resource: {buffer: bufA}},
+        {binding: 2, resource: {buffer: bufB}},
+        {binding: 3, resource: {buffer: bufC}},
+      ],
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipe);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(Math.ceil(n / 32), Math.ceil(m / 32), 1);
+    pass.end();
+    this.statsCounters.gemmDispatches++;
+  }
+
+  /**
+   * Diagnostic / parity verification helper: evaluate Dekker DS GPU AO values &
+   * gradients on [pointOffset, pointOffset + count) and read back as Float64Array.
+   */
+  async evaluateAoSliceDsForVerification(pointOffset, count) {
+    const ds = this._ensureDsResources();
+    const g = this.geometry;
+    const b = ds.buffers;
+    if (count > ds.tilePoints) throw new RangeError(`DS verification slice ${count} exceeds dsTilePoints ${ds.tilePoints}`);
+
+    const tempUniforms = [];
+    const bytes = count * g.nao * 8;
+    const u = globalThis.GPUBufferUsage ?? BUFFER_USAGE;
+    const rPhi = this._createBuffer(bytes, u.MAP_READ | u.COPY_DST, "verify-phi-ds");
+    const rDx = g.needGrad ? this._createBuffer(bytes, u.MAP_READ | u.COPY_DST, "verify-dx-ds") : null;
+    const rDy = g.needGrad ? this._createBuffer(bytes, u.MAP_READ | u.COPY_DST, "verify-dy-ds") : null;
+    const rDz = g.needGrad ? this._createBuffer(bytes, u.MAP_READ | u.COPY_DST, "verify-dz-ds") : null;
+    try {
+      const encoder = this.device.createCommandEncoder({label: "xc-ao-ds-verify"});
+      this._encodeAoEvalTileDs(encoder, pointOffset, count, 0, tempUniforms);
+      const jetStrideBytes = ds.jetStride * 8;
+      encoder.copyBufferToBuffer(b.aoJetsDsBuf, 0, rPhi, 0, bytes);
+      if (g.needGrad) {
+        encoder.copyBufferToBuffer(b.aoJetsDsBuf, jetStrideBytes, rDx, 0, bytes);
+        encoder.copyBufferToBuffer(b.aoJetsDsBuf, 2 * jetStrideBytes, rDy, 0, bytes);
+        encoder.copyBufferToBuffer(b.aoJetsDsBuf, 3 * jetStrideBytes, rDz, 0, bytes);
+      }
+      this.device.queue.submit([encoder.finish()]);
+      this.statsCounters.submits++;
+
+      const phi = joinDsToFloat64Array(await this._readbackF32(rPhi, bytes), count * g.nao);
+      const dphiX = g.needGrad ? joinDsToFloat64Array(await this._readbackF32(rDx, bytes), count * g.nao) : null;
+      const dphiY = g.needGrad ? joinDsToFloat64Array(await this._readbackF32(rDy, bytes), count * g.nao) : null;
+      const dphiZ = g.needGrad ? joinDsToFloat64Array(await this._readbackF32(rDz, bytes), count * g.nao) : null;
+      return {phi, dphiX, dphiY, dphiZ};
+    } finally {
+      for (const buf of tempUniforms) buf.destroy?.();
+      rPhi.destroy?.();
+      rDx?.destroy?.();
+      rDy?.destroy?.();
+      rDz?.destroy?.();
+    }
+  }
+
+  /**
+   * Dekker Double-Single (~48-bit) Pass A: GPU-resident DS AO + DS GEMM ->
+   * exact-precision point features [5 * npts] as Float64Array.
+   */
+  async evaluateHybridDsPassA(densityF64, {needGrad = true, needTau = false, factorBF64 = null, nocc = 0} = {}) {
+    const ds = this._ensureDsResources();
+    const tPassA0 = performance.now();
+    const g = this.geometry;
+    const b = ds.buffers;
+    const useFactor = Boolean(factorBF64 && nocc > 0);
+    const effGrad = needGrad && g.needGrad;
+
+    if (useFactor) {
+      this._ensureDsFactorBuffers(nocc);
+      this.device.queue.writeBuffer(b.factorDsBuf, 0, splitFloat64ArrayToDs(factorBF64, g.nao * nocc));
+    } else {
+      this.device.queue.writeBuffer(b.densityDsBuf, 0, splitFloat64ArrayToDs(densityF64, g.nao * g.nao));
+    }
+
+    const tempA = [];
+    try {
+      let encA = this.device.createCommandEncoder({label: "xc-ds-pass-a"});
+      const featDensPipe = this._getPipeline("xc_features_density_ds");
+      const featTauPipe = this._getPipeline("xc_features_tau_axis_ds");
+      const featFactPipe = this._getPipeline("xc_features_factor_ds");
+
+      let tilesInBatch = 0;
+      for (let off = 0; off < g.npts; off += ds.tilePoints) {
+        const cnt = Math.min(ds.tilePoints, g.npts - off);
+        this._encodeAoEvalTileDs(encA, off, cnt, 0, tempA);
+
+        if (useFactor) {
+          this._encodeGemmDs(encA, b.aoJetsDsBuf, b.factorDsBuf, b.m0DsBuf, cnt, nocc, g.nao, {offsetA: 0}, tempA);
+          if (effGrad) {
+            this._encodeGemmDs(encA, b.aoJetsDsBuf, b.factorDsBuf, b.mxDsBuf, cnt, nocc, g.nao, {offsetA: ds.jetStride}, tempA);
+            this._encodeGemmDs(encA, b.aoJetsDsBuf, b.factorDsBuf, b.myDsBuf, cnt, nocc, g.nao, {offsetA: 2 * ds.jetStride}, tempA);
+            this._encodeGemmDs(encA, b.aoJetsDsBuf, b.factorDsBuf, b.mzDsBuf, cnt, nocc, g.nao, {offsetA: 3 * ds.jetStride}, tempA);
+          }
+          const fU = this._makeUniformBuffer(
+            new Uint32Array([off, cnt, nocc, (effGrad ? 1 : 0) | (needTau ? 2 : 0), 0, 0, 0, 0]),
+            "xc-ff-ds-u",
+          );
+          tempA.push(fU);
+          const fBg = this.device.createBindGroup({
+            layout: featFactPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: fU}},
+              {binding: 1, resource: {buffer: b.m0DsBuf}},
+              {binding: 2, resource: {buffer: b.mxDsBuf}},
+              {binding: 3, resource: {buffer: b.myDsBuf}},
+              {binding: 4, resource: {buffer: b.mzDsBuf}},
+              {binding: 5, resource: {buffer: b.featuresDsBuf}},
+            ],
+          });
+          const fPass = encA.beginComputePass();
+          fPass.setPipeline(featFactPipe);
+          fPass.setBindGroup(0, fBg);
+          fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+          fPass.end();
+        } else {
+          this._encodeGemmDs(encA, b.aoJetsDsBuf, b.densityDsBuf, b.workDsBuf, cnt, g.nao, g.nao, {offsetA: 0}, tempA);
+          const fU = this._makeUniformBuffer(
+            new Uint32Array([off, cnt, g.nao, effGrad ? 1 : 0, 0, ds.jetStride, 0, 0]),
+            "xc-fd-ds-u",
+          );
+          tempA.push(fU);
+          const fBg = this.device.createBindGroup({
+            layout: featDensPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: fU}},
+              {binding: 1, resource: {buffer: b.aoJetsDsBuf}},
+              {binding: 2, resource: {buffer: b.workDsBuf}},
+              {binding: 3, resource: {buffer: b.featuresDsBuf}},
+            ],
+          });
+          const fPass = encA.beginComputePass();
+          fPass.setPipeline(featDensPipe);
+          fPass.setBindGroup(0, fBg);
+          fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+          fPass.end();
+
+          if (needTau && effGrad) {
+            for (let jetK = 1; jetK <= 3; jetK++) {
+              const jetElemOff = jetK * ds.jetStride;
+              this._encodeGemmDs(encA, b.aoJetsDsBuf, b.densityDsBuf, b.workDsBuf, cnt, g.nao, g.nao, {offsetA: jetElemOff}, tempA);
+              const tU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff, 0, 0, 0, 0]), "xc-tau-ds-u");
+              tempA.push(tU);
+              const tBg = this.device.createBindGroup({
+                layout: featTauPipe.getBindGroupLayout(0),
+                entries: [
+                  {binding: 0, resource: {buffer: tU}},
+                  {binding: 1, resource: {buffer: b.aoJetsDsBuf}},
+                  {binding: 2, resource: {buffer: b.workDsBuf}},
+                  {binding: 3, resource: {buffer: b.featuresDsBuf}},
+                ],
+              });
+              const tPass = encA.beginComputePass();
+              tPass.setPipeline(featTauPipe);
+              tPass.setBindGroup(0, tBg);
+              tPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+              tPass.end();
+            }
+          }
+        }
+
+        tilesInBatch++;
+        if (this.dsMaxTilesPerSubmit > 0 && tilesInBatch >= this.dsMaxTilesPerSubmit && off + cnt < g.npts) {
+          this.device.queue.submit([encA.finish()]);
+          this.statsCounters.submits++;
+          encA = this.device.createCommandEncoder({label: "xc-ds-pass-a"});
+          tilesInBatch = 0;
+        }
+      }
+
+      const featDsBytes = g.npts * 5 * 8;
+      encA.copyBufferToBuffer(b.featuresDsBuf, 0, b.featuresDsReadback, 0, featDsBytes);
+      this.device.queue.submit([encA.finish()]);
+      this.statsCounters.submits++;
+
+      const featuresDsF32 = await this._readbackF32(b.featuresDsReadback, featDsBytes);
+      return {
+        featuresF64: joinDsToFloat64Array(featuresDsF32, g.npts * 5),
+        passAMs: performance.now() - tPassA0,
+        mode: useFactor ? "gpu-ds-anchor-factor" : "gpu-ds-anchor-density",
+      };
+    } finally {
+      for (const buf of tempA) buf.destroy?.();
+    }
+  }
+
+  /**
+   * Dekker Double-Single (~48-bit) Pass B: Upload exact FP64 XC weights [5 * npts]
+   * split into DS -> GPU DS AO + DS GEMM contracts V_xc -> read back Float64Array.
+   */
+  async evaluateHybridDsPassB(xcWeightsF64, {needGrad = true, needTau = false} = {}) {
+    const ds = this._ensureDsResources();
+    const tPassB0 = performance.now();
+    const g = this.geometry;
+    const b = ds.buffers;
+    const effGrad = needGrad && g.needGrad;
+
+    this.device.queue.writeBuffer(b.xcWeightsDsBuf, 0, splitFloat64ArrayToDs(xcWeightsF64, g.npts * 5));
+    this.device.queue.writeBuffer(b.symDsParamBuf, 0, new Uint32Array([g.nao, needTau && effGrad ? 1 : 0, 0, 0]));
+
+    const tempB = [];
+    try {
+      let encB = this.device.createCommandEncoder({label: "xc-ds-pass-b"});
+      const weightGgaPipe = this._getPipeline("xc_weight_gga_ds");
+      const weightTauPipe = this._getPipeline("xc_weight_tau_ds");
+      const symPipe = this._getPipeline("xc_symmetrize_vxc_ds");
+
+      let tileIdx = 0;
+      let tilesInBatch = 0;
+      for (let off = 0; off < g.npts; off += ds.tilePoints) {
+        const cnt = Math.min(ds.tilePoints, g.npts - off);
+        this._encodeAoEvalTileDs(encB, off, cnt, 0, tempB);
+
+        const wU = this._makeUniformBuffer(
+          new Uint32Array([off, cnt, g.nao, effGrad ? 1 : 0, 0, ds.jetStride, 0, 0]),
+          "xc-wg-ds-u",
+        );
+        tempB.push(wU);
+        const wBg = this.device.createBindGroup({
+          layout: weightGgaPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: wU}},
+            {binding: 1, resource: {buffer: b.aoJetsDsBuf}},
+            {binding: 2, resource: {buffer: b.xcWeightsDsBuf}},
+            {binding: 3, resource: {buffer: b.workDsBuf}},
+          ],
+        });
+        const wPass = encB.beginComputePass();
+        wPass.setPipeline(weightGgaPipe);
+        wPass.setBindGroup(0, wBg);
+        wPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
+        wPass.end();
+
+        this._encodeGemmDs(
+          encB,
+          b.aoJetsDsBuf,
+          b.workDsBuf,
+          b.matMDsBuf,
+          g.nao,
+          g.nao,
+          cnt,
+          {transA: true, offsetA: 0, betaAdd: tileIdx !== 0},
+          tempB,
+        );
+
+        if (needTau && effGrad) {
+          for (let jetK = 1; jetK <= 3; jetK++) {
+            const jetElemOff = jetK * ds.jetStride;
+            const wtU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff, 0, 0, 0, 0]), "xc-wt-ds-u");
+            tempB.push(wtU);
+            const wtBg = this.device.createBindGroup({
+              layout: weightTauPipe.getBindGroupLayout(0),
+              entries: [
+                {binding: 0, resource: {buffer: wtU}},
+                {binding: 1, resource: {buffer: b.aoJetsDsBuf}},
+                {binding: 2, resource: {buffer: b.xcWeightsDsBuf}},
+                {binding: 3, resource: {buffer: b.workDsBuf}},
+              ],
+            });
+            const wtPass = encB.beginComputePass();
+            wtPass.setPipeline(weightTauPipe);
+            wtPass.setBindGroup(0, wtBg);
+            wtPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
+            wtPass.end();
+
+            this._encodeGemmDs(
+              encB,
+              b.aoJetsDsBuf,
+              b.workDsBuf,
+              b.matKinDsBuf,
+              g.nao,
+              g.nao,
+              cnt,
+              {transA: true, offsetA: jetElemOff, betaAdd: !(tileIdx === 0 && jetK === 1)},
+              tempB,
+            );
+          }
+        }
+        tileIdx++;
+        tilesInBatch++;
+        if (this.dsMaxTilesPerSubmit > 0 && tilesInBatch >= this.dsMaxTilesPerSubmit && off + cnt < g.npts) {
+          this.device.queue.submit([encB.finish()]);
+          this.statsCounters.submits++;
+          encB = this.device.createCommandEncoder({label: "xc-ds-pass-b"});
+          tilesInBatch = 0;
+        }
+      }
+
+      const symBg = this.device.createBindGroup({
+        layout: symPipe.getBindGroupLayout(0),
+        entries: [
+          {binding: 0, resource: {buffer: b.symDsParamBuf}},
+          {binding: 1, resource: {buffer: b.matMDsBuf}},
+          {binding: 2, resource: {buffer: b.matKinDsBuf}},
+          {binding: 3, resource: {buffer: b.vxcDsBuf}},
+        ],
+      });
+      const symPass = encB.beginComputePass();
+      symPass.setPipeline(symPipe);
+      symPass.setBindGroup(0, symBg);
+      symPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(g.nao / 16), 1);
+      symPass.end();
+
+      const vxcDsBytes = g.nao * g.nao * 8;
+      encB.copyBufferToBuffer(b.vxcDsBuf, 0, b.vxcDsReadback, 0, vxcDsBytes);
+      this.device.queue.submit([encB.finish()]);
+      this.statsCounters.submits++;
+      this.statsCounters.iterations++;
+      this.statsCounters.dsAnchors++;
+
+      const vxcDsF32 = await this._readbackF32(b.vxcDsReadback, vxcDsBytes);
+      return {
+        potentialF64: joinDsToFloat64Array(vxcDsF32, g.nao * g.nao),
+        passBMs: performance.now() - tPassB0,
+      };
+    } finally {
+      for (const buf of tempB) buf.destroy?.();
+    }
+  }
+
+  /**
+   * Convenience wrapper: Full Dekker Double-Single (~48-bit) GPU AO+GEMM +
+   * Exact FP64 Point XC evaluation for single-call benchmarks & anchor tests.
+   */
+  async evaluateHybridDs(densityF64, evaluatePointXcF64, {needGrad = true, needTau = false, factorBF64 = null, nocc = 0} = {}) {
+    this._checkActive();
+    const tTotal0 = performance.now();
+    const g = this.geometry;
+
+    const {featuresF64, passAMs, mode} = await this.evaluateHybridDsPassA(densityF64, {
+      needGrad,
+      needTau,
+      factorBF64,
+      nocc,
+    });
+
+    const tPoint0 = performance.now();
+    const {xcWeightsF64, energy, electrons} = await evaluatePointXcF64(featuresF64, g.npts);
+    const pointXcMs = performance.now() - tPoint0;
+
+    const {potentialF64, passBMs} = await this.evaluateHybridDsPassB(xcWeightsF64, {needGrad, needTau});
+
+    return {
+      energy,
+      electrons,
+      potential: potentialF64,
+      featuresF64,
+      xcWeightsF64,
       elapsedMs: performance.now() - tTotal0,
       breakdown: {passAMs, pointXcMs, passBMs},
       mode,
