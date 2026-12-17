@@ -55,14 +55,21 @@ def test_replay_selector_is_trailing_and_disabled_by_default() -> None:
 @pytest.fixture
 def mock_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MockSweep:
     """Mock every external process: these protocol tests never access a GPU."""
-    endpoint, library = tmp_path / "endpoint", tmp_path / "library"
+    endpoint, library, input_file = (
+        tmp_path / "endpoint",
+        tmp_path / "library",
+        tmp_path / "mock.input",
+    )
     endpoint.write_bytes(b"mock executable")
     library.write_bytes(b"mock library")
+    input_file.write_text(
+        "8\n" + "\n".join(f"1 {float(i)} 0.0 0.0" for i in range(8)) + "\n",
+        encoding="utf-8",
+    )
     args = argparse.Namespace(
         endpoint=endpoint,
         library=library,
-        input=Path(sweep.__file__).parent
-        / "results/rccsd-diis-ring-1900/ethane230.input",
+        input=input_file,
         oracle=tmp_path / "oracle.json",
         finite_differences=tmp_path / "fd.json",
         output=tmp_path / "observations",
@@ -74,6 +81,7 @@ def mock_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MockSweep:
     )
     monkeypatch.setenv("SLURM_JOB_ID", "mock-no-gpu")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "mock-no-gpu")
+    monkeypatch.setattr(sweep, "RETAINED_INPUT", input_file)
     monkeypatch.setattr(
         sweep.subprocess, "check_output", lambda *args, **kwargs: "mock GPU"
     )

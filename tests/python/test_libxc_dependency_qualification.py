@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 from test_libxc_native_catalog import recorded_contract
-from test_libxc_resource_acceptance import retained as retained  # noqa: PLC0414
 
 from tools.generativeqc_validation import libxc_catalog as catalog
 from tools.generativeqc_validation.libxc_dependencies import (

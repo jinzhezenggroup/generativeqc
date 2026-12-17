@@ -19,16 +19,9 @@ def test_historical_campaigns_do_not_pass_frozen_hybrid_rows() -> None:
     assert report["optional_rows"] == 2
     assert report["passed_required_rows"] == 0
     assert len(rows) == 28
-    assert len(report["unmatched_legacy_reports"]) == 2
+    assert report["unmatched_legacy_reports"] == []
     assert all(row["status"] == "missing_exact_receipt" for row in rows)
-    assert all(
-        "frozen_grid_spec_mismatch" in candidate["reasons"]
-        for row in rows
-        for candidate in row["legacy_candidates"]
-    )
-    assert not next(
-        row for row in rows if row["id"] == "b3lyp/rks/benzene/fp64_energy_forces"
-    )["legacy_candidates"]
+    assert all(not row["legacy_candidates"] for row in rows)
 
 
 def test_claimed_pass_without_installed_production_campaign_is_rejected(
