@@ -24,7 +24,7 @@ export const AGENT_PROVIDER_PRESETS = Object.freeze([
     id: "modelscope",
     label: "ModelScope (魔搭 API-Inference)",
     baseUrl: "https://api-inference.modelscope.cn/v1",
-    defaultModel: "Qwen/Qwen2.5-72B-Instruct",
+    defaultModel: "Qwen/Qwen4-35B-A3B",
     requiresKey: true,
     docsUrl: "https://modelscope.cn/my/myaccesstoken",
   }),
@@ -131,6 +131,16 @@ export function resolveChatCompletionsUrl(rawBaseUrl) {
   const base = validateAgentBaseUrl(rawBaseUrl);
   if (/\/chat\/completions$/i.test(base)) return base;
   return `${base}/chat/completions`;
+}
+
+/** Resolve the OpenAI-compatible /models catalog URL from a user-provided base URL. */
+export function resolveModelsUrl(rawBaseUrl) {
+  const base = validateAgentBaseUrl(rawBaseUrl);
+  if (/\/chat\/completions$/i.test(base)) {
+    return base.replace(/\/chat\/completions$/i, "/models");
+  }
+  if (/\/models$/i.test(base)) return base;
+  return `${base}/models`;
 }
 
 /** Default BYOK configuration object. */
@@ -450,6 +460,37 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
     .sort((a, b) => a[0] - b[0])
     .map(([, entry]) => entry);
   return {content, toolCalls, usage, model: resolvedModel};
+}
+
+/** Fetch live model IDs from the configured OpenAI-compatible /models endpoint. */
+export async function fetchAvailableModels(config, options = {}) {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetch() is unavailable in this environment.");
+  }
+  const url = resolveModelsUrl(config.baseUrl);
+  const headers = {};
+  const key = String(config.apiKey ?? "").trim();
+  if (key) headers.Authorization = `Bearer ${key}`;
+  let response;
+  try {
+    response = await fetchImpl(url, {headers, signal: options.signal});
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new Error(`Network/CORS request failed for ${url}: ${error?.message || error}`);
+  }
+  if (!response.ok) {
+    throw await readHttpError(response);
+  }
+  const json = await response.json();
+  const list = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+  const ids = [...new Set(
+    list
+      .map(item => (typeof item === "string" ? item : item?.id || item?.name || ""))
+      .map(s => String(s).trim())
+      .filter(Boolean),
+  )];
+  return ids;
 }
 
 /** Run a single lightweight connectivity probe against the configured BYOK endpoint. */

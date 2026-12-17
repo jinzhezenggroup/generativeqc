@@ -645,7 +645,11 @@
       </label>
       <label>
         <span data-i18n="agentModelLabel">模型名称</span>
-        <input id="agent-model" type="text" spellcheck="false" placeholder="deepseek-chat">
+        <div class="agent-key-row">
+          <input id="agent-model" type="text" list="agent-model-list" spellcheck="false" placeholder="deepseek-chat">
+          <datalist id="agent-model-list"></datalist>
+          <button type="button" id="agent-fetch-models" class="quiet" data-i18n="agentFetchModelsButton">拉取模型</button>
+        </div>
       </label>
       <label>
         <span data-i18n="agentApiKeyLabel">API Key（本地 Ollama 可留空）</span>

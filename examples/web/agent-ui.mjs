@@ -8,6 +8,7 @@
 import {
   AGENT_PROVIDER_PRESETS,
   clearAgentApiKey,
+  fetchAvailableModels,
   getAgentProviderPreset,
   isAgentConfigured,
   loadAgentConfig,
@@ -160,6 +161,8 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   const providerSelect = byId("agent-provider");
   const baseUrlInput = byId("agent-base-url");
   const modelInput = byId("agent-model");
+  const modelDatalist = byId("agent-model-list");
+  const fetchModelsBtn = byId("agent-fetch-models");
   const apiKeyInput = byId("agent-api-key");
   const toggleKeyBtn = byId("agent-toggle-key");
   const keyStorageSelect = byId("agent-key-storage");
@@ -483,6 +486,40 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     if (settingsStatus) {
       settingsStatus.dataset.error = "false";
       settingsStatus.textContent = tr("agentKeyCleared");
+    }
+  });
+
+  fetchModelsBtn?.addEventListener("click", async () => {
+    const candidate = readFormConfig();
+    if (settingsStatus) {
+      settingsStatus.dataset.error = "false";
+      settingsStatus.textContent = tr("agentFetchingModels");
+    }
+    fetchModelsBtn.disabled = true;
+    try {
+      const ids = await fetchAvailableModels(candidate);
+      if (modelDatalist) {
+        modelDatalist.replaceChildren();
+        for (const id of ids) {
+          const opt = document.createElement("option");
+          opt.value = id;
+          modelDatalist.append(opt);
+        }
+      }
+      if (ids.length && (!modelInput.value.trim() || !ids.includes(modelInput.value.trim()))) {
+        modelInput.value = ids[0];
+      }
+      if (settingsStatus) {
+        settingsStatus.dataset.error = "false";
+        settingsStatus.textContent = tr("agentFetchModelsOk", {count: ids.length});
+      }
+    } catch (err) {
+      if (settingsStatus) {
+        settingsStatus.dataset.error = "true";
+        settingsStatus.textContent = tr("agentFetchModelsFailed", {message: err?.message || String(err)});
+      }
+    } finally {
+      fetchModelsBtn.disabled = false;
     }
   });
 

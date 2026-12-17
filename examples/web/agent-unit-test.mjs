@@ -4,10 +4,12 @@ import {
   buildAgentSystemPrompt,
   clearAgentApiKey,
   defaultAgentConfig,
+  fetchAvailableModels,
   getAgentProviderPreset,
   isAgentConfigured,
   loadAgentConfig,
   resolveChatCompletionsUrl,
+  resolveModelsUrl,
   runAgentTurn,
   saveAgentConfig,
   streamChatCompletion,
@@ -69,6 +71,23 @@ assert.equal(
   resolveChatCompletionsUrl("https://api.deepseek.com/v1/chat/completions"),
   "https://api.deepseek.com/v1/chat/completions",
 );
+assert.equal(
+  resolveModelsUrl("https://api-inference.modelscope.cn/v1"),
+  "https://api-inference.modelscope.cn/v1/models",
+);
+assert.equal(
+  resolveModelsUrl("https://api.deepseek.com/v1/chat/completions"),
+  "https://api.deepseek.com/v1/models",
+);
+const fetchedModels = await fetchAvailableModels(
+  {baseUrl: "https://api-inference.modelscope.cn/v1", apiKey: "ms-test"},
+  {
+    fetch: async () => new Response(JSON.stringify({
+      data: [{id: "Qwen/Qwen4-35B-A3B"}, {id: "Qwen/Qwen3.8-27B"}, {id: "Qwen/Qwen4-35B-A3B"}],
+    }), {status: 200, headers: {"Content-Type": "application/json"}}),
+  },
+);
+assert.deepEqual(fetchedModels, ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.8-27B"]);
 
 assert.equal(isAgentConfigured({...defaultAgentConfig(), apiKey: ""}), false);
 assert.equal(isAgentConfigured({...defaultAgentConfig(), apiKey: "sk-test"}), true);
