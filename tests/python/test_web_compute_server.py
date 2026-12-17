@@ -19,6 +19,7 @@ from generativeqc.web_server import (
     is_loopback_origin,
     main,
     resolve_cli_token,
+    resolve_cors_origin,
 )
 
 if TYPE_CHECKING:
@@ -268,6 +269,18 @@ def test_default_cors_and_private_network_access_headers() -> None:
     assert not is_loopback_origin("https://evil.example")
     assert not is_loopback_origin("http://127.0.0.1.evil.example")
     assert not is_loopback_origin("file://localhost")
+    # Reject CRLF / control-character injection attempts that urlsplit would strip.
+    for injected in (
+        "http://127.0.0.1\r\nX-Injected: 1",
+        "http://localhost:8765\nSet-Cookie: a=b",
+        "http://[::1]:8080\r",
+        f"{DEFAULT_WEB_URL}\r\nX-Injected: 1",
+    ):
+        assert not is_loopback_origin(injected)
+        assert resolve_cors_origin(injected, None) is None
+        assert resolve_cors_origin(injected, (DEFAULT_WEB_URL,)) is None
+    assert resolve_cors_origin("http://127.0.0.1:8765", None) == "http://127.0.0.1:8765"
+    assert resolve_cors_origin(DEFAULT_WEB_URL, None) == DEFAULT_WEB_URL
 
     with _running_server() as port:
         for origin in (

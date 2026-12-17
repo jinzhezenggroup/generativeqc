@@ -60,7 +60,7 @@ void check_density_bounds(unsigned spins, unsigned threads, bool masked, bool ti
       }
     }
   }
-  std::vector<double> values(systems * spins * matrix);
+  std::vector<double> values(static_cast<std::size_t>(systems) * spins * matrix);
   for (std::size_t element = 0; element < values.size(); ++element)
     values[element] = (static_cast<int>((element * 17) % 257) - 128) / 64.0;
   const std::vector<std::uint8_t> mask =
@@ -96,16 +96,23 @@ void check_density_bounds(unsigned spins, unsigned threads, bool masked, bool ti
   check(cudaGraphDestroy(graph));
   check(cudaStreamDestroy(stream));
   const auto actual = bounds.read();
+  const auto stride = static_cast<std::int64_t>(n);
+  const auto matrix_stride = static_cast<std::int64_t>(matrix);
+  const auto spin_count = static_cast<std::int64_t>(spins);
   for (std::size_t pair = 0; pair < first.size(); ++pair) {
-    const auto system = owners[pair];
+    const auto system = static_cast<std::int64_t>(owners[pair]);
     ShellPairDensityBounds expected{};
-    if (!masked || mask[system]) {
+    if (!masked || mask[static_cast<std::size_t>(system)]) {
       for (auto row = offsets[first[pair]]; row < offsets[first[pair] + 1]; ++row)
         for (auto column = offsets[second[pair]]; column < offsets[second[pair] + 1]; ++column) {
-          const auto i = row - system * n, j = column - system * n;
-          for (const auto element : {i * n + j, j * n + i}) {
-            const double alpha = values[system * spins * matrix + element];
-            const double beta = spins == 2 ? values[(system * spins + 1) * matrix + element] : 0;
+          const auto i = row - system * stride, j = column - system * stride;
+          for (const auto element : {i * stride + j, j * stride + i}) {
+            const double alpha =
+                values[static_cast<std::size_t>(system * spin_count * matrix_stride + element)];
+            const double beta = spins == 2
+                                    ? values[static_cast<std::size_t>(
+                                          (system * spin_count + 1) * matrix_stride + element)]
+                                    : 0;
             expected.coulomb = std::max(expected.coulomb, std::abs(alpha + beta));
             expected.exchange_alpha = std::max(expected.exchange_alpha, std::abs(alpha));
             expected.exchange_beta = std::max(expected.exchange_beta, std::abs(beta));
@@ -124,7 +131,7 @@ void check_convergence(unsigned spins, bool retain, bool require_physical, bool 
                        double allowed_residual = 0.0, bool qualified_owner = false) {
   using namespace generativeqc::scf::cuda_execution;
   constexpr unsigned n = 8, batch = 6;
-  const std::size_t size = spins * n * n;
+  const std::size_t size = static_cast<std::size_t>(spins) * n * n;
   const double bound = allowed_residual > 0 ? allowed_residual : std::min(1e-8, tolerance);
   const double nan = std::numeric_limits<double>::quiet_NaN();
   std::vector<double> residual(batch * size, 0);

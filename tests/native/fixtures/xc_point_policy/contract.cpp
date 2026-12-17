@@ -262,17 +262,17 @@ void fixtures(const char* filename, bool restricted) {
                   << " (retained negative result; not ordinary numerical PASS)\n";
       }
     }
-    const unsigned terms = family == 0 ? 1 : 4;
+    const std::size_t terms = family == 0 ? 1 : 4;
     // The shared ratio repair now qualifies ordinary tails independently.
     // Retain the original oracle and error rows, and require every emitted
     // physical route to satisfy it instead of substituting baseline parity.
     if (restricted) std::copy_n(expected, 9, comparison);
     for (unsigned spins : {1U, 2U}) {
       if (!restricted && spins == 1) continue;
-      std::vector<double> features(terms * spins);
-      for (unsigned spin = 0; spin < spins; ++spin) {
+      std::vector<double> features(terms * static_cast<std::size_t>(spins));
+      for (std::size_t spin = 0; spin < static_cast<std::size_t>(spins); ++spin) {
         features[spin * terms] = spins == 1 ? rho[0] + rho[1] : rho[spin];
-        for (unsigned axis = 0; axis + 1 < terms; ++axis)
+        for (std::size_t axis = 0; axis + 1 < terms; ++axis)
           features[spin * terms + 1 + axis] =
               spins == 1 ? gradient[0][axis] + gradient[1][axis] : gradient[spin][axis];
       }
@@ -286,10 +286,10 @@ void fixtures(const char* filename, bool restricted) {
             require(!result.error, "independent physical domain was rejected");
             require(result.threads == (family == 0 ? 128U : 32U), "physical launch width changed");
             near(result.totals[0], comparison[0]);
-            for (unsigned spin = 0; spin < spins; ++spin) {
+            for (std::size_t spin = 0; spin < static_cast<std::size_t>(spins); ++spin) {
               near(result.coefficients[spin * terms],
                    spins == 1 ? .5 * (comparison[1] + comparison[2]) : comparison[1 + spin]);
-              for (unsigned axis = 0; axis + 1 < terms; ++axis) {
+              for (std::size_t axis = 0; axis + 1 < terms; ++axis) {
                 const double reference = spins == 1
                                              ? .5 * (comparison[3 + axis] + comparison[6 + axis])
                                              : comparison[3 + 3 * spin + axis];
