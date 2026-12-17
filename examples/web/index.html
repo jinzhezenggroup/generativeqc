@@ -28,6 +28,9 @@
   <link rel="stylesheet" href="style.css?v=20261217-studio">
 </head>
 <body>
+  <div id="global-progress-bar" class="global-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-hidden="true" hidden>
+    <div class="global-progress-fill"></div>
+  </div>
   <header class="top">
     <div class="brand-group">
       <button type="button" id="toggle-history" class="quiet history-toggle" aria-expanded="false" aria-controls="history-sidebar" title="打开计算历史侧边栏" data-i18n-title="historyToggleTitle">
@@ -258,12 +261,12 @@
             </div>
           </details>
         </div>
-        <div class="setup-footer">
+        <div class="setup-footer" id="setup-footer">
           <div class="actions"><button type="button" id="run" class="primary" disabled><span data-i18n="runButton">运行单点</span> <span>↗</span></button><button type="button" id="optimize" data-i18n="optimizeButton" disabled>优化结构</button><button type="button" id="cancel" data-i18n="stop" hidden>停止</button><button type="button" id="retry-wasm" data-i18n="retryButton" hidden>重试</button></div>
           <p id="job-status" role="status" class="job-status">正在加载计算引擎…</p>
           <progress id="wasm-progress" max="100" aria-label="WASM 下载进度" data-i18n-aria="wasmProgressAria" hidden></progress>
           <div id="calculation-activity" hidden>
-            <progress aria-label="正在本机计算（总时间未知）" data-i18n-aria="calcActivityAria"></progress><span id="calculation-elapsed"></span>
+            <span class="activity-dot" aria-hidden="true"></span><progress aria-label="正在本机计算（总时间未知）" data-i18n-aria="calcActivityAria"></progress><span id="calculation-elapsed"></span>
           </div>
         </div>
       </section>
@@ -356,6 +359,12 @@
         <div class="viewport-stage">
           <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器" data-i18n-aria="viewportAria">
             <canvas id="molecule"></canvas><span class="view-tag" id="view-tag">BALL &amp; STICK</span><span class="view-help" id="view-help"></span>
+          </div>
+          <div id="viewport-activity-pill" class="viewport-activity-pill" role="status" aria-live="polite" hidden>
+            <span class="activity-spinner" aria-hidden="true"></span>
+            <span id="viewport-activity-text" class="viewport-activity-text"></span>
+            <span id="viewport-activity-elapsed" class="viewport-activity-elapsed"></span>
+            <button type="button" id="viewport-activity-stop" class="viewport-activity-stop" title="停止" aria-label="停止" data-i18n-title="stop" data-i18n-aria="stop">×</button>
           </div>
           <div id="edit-mode-bar" class="tool-group floating-dock" role="radiogroup" aria-label="建模工具" data-i18n-aria="toolLabel">
             <button type="button" class="tool-btn" role="radio" aria-checked="true" tabindex="0" data-edit-mode="move" title="移动原子 (1)" data-i18n-title="toolMoveTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6L2 8l2 2M12 6l2 2-2 2"/></svg><span class="btn-label" data-i18n="toolMoveShort">移动</span></button>

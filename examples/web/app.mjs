@@ -157,6 +157,13 @@ const engine = byId("engine"), engineLabel = byId("engine-label");
 const run = byId("run"), optimize = byId("optimize"), cancel = byId("cancel");
 const retryWasm = byId("retry-wasm"), wasmProgress = byId("wasm-progress");
 const activity = byId("calculation-activity"), elapsed = byId("calculation-elapsed");
+const setupFooter = byId("setup-footer");
+const globalProgressBar = byId("global-progress-bar");
+const globalProgressFill = globalProgressBar?.querySelector(".global-progress-fill");
+const viewportActivityPill = byId("viewport-activity-pill");
+const viewportActivityText = byId("viewport-activity-text");
+const viewportActivityElapsed = byId("viewport-activity-elapsed");
+const viewportActivityStop = byId("viewport-activity-stop");
 const file = byId("file"), viewport = byId("viewport"), slider = byId("isovalue"), grid = byId("grid");
 const smiles = byId("smiles"), element = byId("element"), workspace = byId("workspace");
 const editModeButtons = [...document.querySelectorAll("[data-edit-mode]")];
@@ -715,6 +722,7 @@ function applyLanguage(lang) {
     status.textContent = lastStatusSpec.render();
     status.dataset.error = lastStatusSpec.error;
   }
+  syncProgressChrome();
   const detail = byId("input-detail");
   if (model) {
     detail.textContent = tr("atomCount", {count: model.numbers.length});
@@ -793,11 +801,13 @@ function formatLocalizedError(error) {
 function message(text, error = false) {
   lastStatusSpec = undefined;
   status.textContent = text; status.dataset.error = error;
+  syncProgressChrome();
 }
 
 function messageRender(render, error = false) {
   lastStatusSpec = {render, error};
   status.textContent = render(); status.dataset.error = error;
+  syncProgressChrome();
 }
 
 function messageKey(key, vars, error = false) {
@@ -819,6 +829,91 @@ function updateElapsed() {
   elapsed.textContent = seconds < 60
     ? tr("elapsedSeconds", {seconds})
     : tr("elapsedMinutes", {minutes: Math.floor(seconds / 60), seconds: seconds % 60});
+  syncProgressChrome();
+}
+
+// Keep the top global ribbon, run-footer running state, and 3D viewport activity pill
+// synchronized from one single source of truth across WASM/MLIP downloads and calculations.
+function syncProgressChrome() {
+  const mainActive = Boolean(active && !active.isBatchStep);
+  const batchActive = Boolean(batchTask);
+  const runningCalc = mainActive || batchActive;
+  const wasmDownloading = Boolean(wasmProgress && !wasmProgress.hidden);
+  const mlipDownloading = Boolean(mlipProgress && !mlipProgress.hidden);
+  const scanRunning = Boolean(batchTask?.kind === "scan" && scanProgressBar && !scanProgressBar.hidden);
+  const confRunning = Boolean(batchTask?.kind === "conformers" && confProgressBar && !confProgressBar.hidden);
+
+  if (setupFooter) setupFooter.dataset.running = String(runningCalc);
+  if (status) status.dataset.running = String(runningCalc);
+
+  if (globalProgressBar) {
+    let showGlobal = false;
+    let percent = null;
+    if (scanRunning) {
+      showGlobal = true;
+      percent = (100 * Number(scanProgressBar.value || 0)) / Math.max(1, Number(scanProgressBar.max || 1));
+    } else if (confRunning) {
+      showGlobal = true;
+      percent = (100 * Number(confProgressBar.value || 0)) / Math.max(1, Number(confProgressBar.max || 1));
+    } else if (mlipDownloading) {
+      showGlobal = true;
+      if (mlipProgress.hasAttribute("value")) percent = Number(mlipProgress.value || 0);
+    } else if (wasmDownloading) {
+      showGlobal = true;
+      if (wasmProgress.hasAttribute("value")) percent = Number(wasmProgress.value || 0);
+    } else if (mainActive) {
+      showGlobal = true;
+      const vibStep = active?.vibrationStep;
+      const nAtoms = active?.job?.numbers?.length || 0;
+      if (vibStep > 0 && nAtoms > 0) {
+        percent = Math.min(98, (100 * vibStep) / (6 * nAtoms));
+      }
+    }
+
+    globalProgressBar.hidden = !showGlobal;
+    globalProgressBar.setAttribute("aria-hidden", String(!showGlobal));
+    if (showGlobal) {
+      if (percent !== null && Number.isFinite(percent)) {
+        const clamped = Math.max(4, Math.min(100, Math.round(percent)));
+        globalProgressBar.dataset.indeterminate = "false";
+        globalProgressBar.setAttribute("aria-valuenow", String(clamped));
+        if (globalProgressFill) globalProgressFill.style.width = `${clamped}%`;
+      } else {
+        globalProgressBar.dataset.indeterminate = "true";
+        globalProgressBar.removeAttribute("aria-valuenow");
+        if (globalProgressFill) globalProgressFill.style.width = "";
+      }
+    } else {
+      globalProgressBar.removeAttribute("aria-valuenow");
+      if (globalProgressFill) globalProgressFill.style.width = "0%";
+    }
+  }
+
+  if (viewportActivityPill) {
+    viewportActivityPill.hidden = !runningCalc;
+    if (runningCalc) {
+      if (viewportActivityText) {
+        let liveText = status?.textContent || "";
+        if (batchTask?.kind === "scan" && scanStatusEl?.textContent) liveText = scanStatusEl.textContent;
+        else if (batchTask?.kind === "conformers" && confStatusEl?.textContent) liveText = confStatusEl.textContent;
+        viewportActivityText.textContent = liveText;
+      }
+      if (viewportActivityElapsed) {
+        if (mainActive) {
+          viewportActivityElapsed.textContent = elapsed?.textContent || "";
+        } else if (scanRunning) {
+          viewportActivityElapsed.textContent = `${scanProgressBar.value}/${scanProgressBar.max}`;
+        } else if (confRunning) {
+          viewportActivityElapsed.textContent = `${confProgressBar.value}/${confProgressBar.max}`;
+        } else {
+          viewportActivityElapsed.textContent = "";
+        }
+      }
+    } else {
+      if (viewportActivityText) viewportActivityText.textContent = "";
+      if (viewportActivityElapsed) viewportActivityElapsed.textContent = "";
+    }
+  }
 }
 
 function calculationProgress({phase, count, detail}) {
@@ -901,6 +996,7 @@ function buttons() {
     clearInterval(elapsedTimer); elapsedTimer = undefined;
     elapsed.textContent = "";
   }
+  syncProgressChrome();
   for (const control of [xyz, charge, multiplicity, file, grid, smiles,
     maxScfIter, maxOptSteps, energyTol, densityTol, optForceTol, computeBackend, remoteUrl, remoteToken, remoteConnect, detectLocalEngine,
     byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"), openBuilderStudioButton,
@@ -3262,6 +3358,7 @@ function initialize(reuseCompiled = false) {
         }
       }
       renderMlipControls();
+      syncProgressChrome();
       return;
     }
     if (data.type === "mlip-loaded") {
@@ -4819,6 +4916,10 @@ cancel.addEventListener("click", () => {
   messageKey("cancellingRestart");
   initialize(true);
 });
+viewportActivityStop?.addEventListener("click", () => {
+  if (batchTask) stopBatchTask();
+  else if (active && !active.isBatchStep) cancel.click();
+});
 byId("reset-view").addEventListener("click", view.reset);
 renderModeButton.addEventListener("click", () => {
   view.setRenderer(view.renderer() === "webgl2" ? "2d" : "webgl2");
@@ -6249,6 +6350,7 @@ async function runPesScan() {
         coord: `${coordVal.toFixed(atoms.length === 2 ? 3 : 1)}${atoms.length === 2 ? " Å" : "°"}`,
         method: methodLabel,
       });
+      syncProgressChrome();
       const stepGeom = buildScanGeometry(baseModel, atoms, coordVal);
       const stepJob = buildStepJobPayload(stepGeom, {optimizeStep: false});
       const res = await executeBatchStep(stepJob, task);
@@ -6256,6 +6358,7 @@ async function runPesScan() {
       scanState.points[i] = {coordinate: coordVal, energy: res.energy, coordinates: stepGeom.coordinates};
       completed += 1;
       scanProgressBar.value = completed;
+      syncProgressChrome();
       renderScanChart();
       syncScanDialogButtons();
     }
@@ -6317,11 +6420,13 @@ async function runConformerSearch() {
         total: initialConfs.length,
         method: methodLabel,
       });
+      syncProgressChrome();
       const stepJob = buildStepJobPayload(initialConfs[i], {methodGroupId: chosenMethodId, optimizeStep: true});
       const res = await executeBatchStep(stepJob, task);
       if (task.cancelled) break;
       convergedRaw.push({energy: res.energy, coordinates: res.coordinates});
       confProgressBar.value = i + 1;
+      syncProgressChrome();
       conformerState.results = deduplicateConformers(convergedRaw, {
         energyTolKcal: 0.05,
         rmsdTol: 0.25,

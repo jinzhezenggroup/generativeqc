@@ -484,6 +484,11 @@ main {
   padding: 0.75rem 1rem 0.85rem;
   border-top: 1px solid var(--edge);
   background: var(--surface-2);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+.setup-footer[data-running="true"] {
+  border-top-color: var(--accent);
+  background: linear-gradient(180deg, var(--accent-soft) 0%, var(--surface-2) 100%);
 }
 
 /* 3-Tab Molecule Input Card */
@@ -644,10 +649,370 @@ details summary { cursor: pointer; color: var(--accent-ink); font-weight: 650; u
 .actions button { font-size: 0.82rem; padding: 0.52rem 0.78rem; }
 .actions .primary { flex: 1; min-width: 7.5rem; text-align: left; }
 .primary span:last-child { float: right; }
-.job-status { font-size: 0.77rem; min-height: 1.15rem; color: var(--muted); margin: 0.5rem 0 0; overflow-wrap: anywhere; }
-#wasm-progress:not([hidden]) { display: block; width: 100%; height: 0.45rem; margin-top: 0.35rem; accent-color: var(--accent-solid); }
-#calculation-activity { display: flex; align-items: center; gap: 0.55rem; margin-top: 0.35rem; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-#calculation-activity progress { flex: 1; min-width: 0; height: 0.45rem; accent-color: var(--accent-solid); }
+.job-status { font-size: 0.77rem; min-height: 1.15rem; color: var(--muted); margin: 0.5rem 0 0; overflow-wrap: anywhere; transition: color 0.16s ease; }
+.job-status[data-running="true"] { color: var(--accent-ink); font-weight: 650; }
+.job-status[data-error="true"] { color: var(--danger); font-weight: 600; }
+
+/* High-Contrast Global Progress Ribbon, Custom 10px Progress Bars & Live Activity Chrome */
+.global-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  z-index: 95;
+  pointer-events: none;
+  overflow: hidden;
+  background: rgba(29, 91, 71, 0.16);
+}
+:root[data-theme="dark"] .global-progress-bar {
+  background: rgba(66, 196, 148, 0.18);
+}
+.global-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 0 999px 999px 0;
+  background: linear-gradient(90deg, var(--accent-solid), #2bb683 55%, #5ce3b0);
+  box-shadow: 0 0 10px rgba(43, 182, 131, 0.58), 0 0 4px rgba(43, 182, 131, 0.48);
+  transition: width 0.22s ease-out;
+}
+:root[data-theme="dark"] .global-progress-fill {
+  background: linear-gradient(90deg, #248563, #42c494 55%, #92f5cf);
+  box-shadow: 0 0 12px rgba(66, 196, 148, 0.68), 0 0 4px rgba(146, 245, 207, 0.52);
+}
+.global-progress-bar[data-indeterminate="true"] .global-progress-fill {
+  position: relative;
+  width: 38%;
+  border-radius: 999px;
+  transition: none;
+  animation: gqc-ribbon-slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+#wasm-progress,
+#calculation-activity progress,
+#mlip-progress,
+#scan-progress,
+#conf-progress {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--edge-strong);
+  background: var(--surface-3);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+#wasm-progress::-webkit-progress-bar,
+#calculation-activity progress::-webkit-progress-bar,
+#mlip-progress::-webkit-progress-bar,
+#scan-progress::-webkit-progress-bar,
+#conf-progress::-webkit-progress-bar {
+  background: var(--surface-3);
+  border-radius: 999px;
+}
+#wasm-progress::-webkit-progress-value,
+#calculation-activity progress::-webkit-progress-value,
+#mlip-progress::-webkit-progress-value,
+#scan-progress::-webkit-progress-value,
+#conf-progress::-webkit-progress-value {
+  border-radius: 999px;
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.24) 0 8px,
+      rgba(255, 255, 255, 0) 8px 16px
+    ),
+    linear-gradient(90deg, var(--accent-solid), #2bb683 62%, #4fd9a5);
+  background-size: 22.6px 100%, 100% 100%;
+  animation: gqc-progress-stripes 0.85s linear infinite;
+  transition: width 0.2s ease-out;
+}
+#wasm-progress::-moz-progress-bar,
+#calculation-activity progress::-moz-progress-bar,
+#mlip-progress::-moz-progress-bar,
+#scan-progress::-moz-progress-bar,
+#conf-progress::-moz-progress-bar {
+  border-radius: 999px;
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.24) 0 8px,
+      rgba(255, 255, 255, 0) 8px 16px
+    ),
+    linear-gradient(90deg, var(--accent-solid), #2bb683 62%, #4fd9a5);
+  background-size: 22.6px 100%, 100% 100%;
+  animation: gqc-progress-stripes 0.85s linear infinite;
+}
+:root[data-theme="dark"] #wasm-progress::-webkit-progress-value,
+:root[data-theme="dark"] #calculation-activity progress::-webkit-progress-value,
+:root[data-theme="dark"] #mlip-progress::-webkit-progress-value,
+:root[data-theme="dark"] #scan-progress::-webkit-progress-value,
+:root[data-theme="dark"] #conf-progress::-webkit-progress-value,
+:root[data-theme="dark"] #wasm-progress::-moz-progress-bar,
+:root[data-theme="dark"] #calculation-activity progress::-moz-progress-bar,
+:root[data-theme="dark"] #mlip-progress::-moz-progress-bar,
+:root[data-theme="dark"] #scan-progress::-moz-progress-bar,
+:root[data-theme="dark"] #conf-progress::-moz-progress-bar {
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.22) 0 8px,
+      rgba(255, 255, 255, 0) 8px 16px
+    ),
+    linear-gradient(90deg, #248563, #42c494 60%, #86f2c9);
+}
+
+/* Indeterminate <progress> (no value attribute): high-contrast sweeping bar in WebKit/Blink & Firefox */
+#wasm-progress:indeterminate,
+#calculation-activity progress:indeterminate,
+#mlip-progress:indeterminate,
+#scan-progress:indeterminate,
+#conf-progress:indeterminate {
+  border-color: var(--accent);
+}
+#wasm-progress:indeterminate::-webkit-progress-bar,
+#calculation-activity progress:indeterminate::-webkit-progress-bar,
+#mlip-progress:indeterminate::-webkit-progress-bar,
+#scan-progress:indeterminate::-webkit-progress-bar,
+#conf-progress:indeterminate::-webkit-progress-bar {
+  background-color: var(--surface-3);
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.16) 0 7px,
+      rgba(255, 255, 255, 0) 7px 14px
+    ),
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(29, 91, 71, 0.22) 18%,
+      var(--accent-solid) 38%,
+      #3ad098 52%,
+      var(--accent-solid) 66%,
+      rgba(29, 91, 71, 0.22) 84%,
+      transparent 100%
+    );
+  background-size: 20px 100%, 210% 100%;
+  animation: gqc-indeterminate-sweep 1.25s ease-in-out infinite;
+}
+#wasm-progress:indeterminate::-moz-progress-bar,
+#calculation-activity progress:indeterminate::-moz-progress-bar,
+#mlip-progress:indeterminate::-moz-progress-bar,
+#scan-progress:indeterminate::-moz-progress-bar,
+#conf-progress:indeterminate::-moz-progress-bar {
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.16) 0 7px,
+      rgba(255, 255, 255, 0) 7px 14px
+    ),
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(29, 91, 71, 0.22) 18%,
+      var(--accent-solid) 38%,
+      #3ad098 52%,
+      var(--accent-solid) 66%,
+      rgba(29, 91, 71, 0.22) 84%,
+      transparent 100%
+    );
+  background-size: 20px 100%, 210% 100%;
+  animation: gqc-indeterminate-sweep 1.25s ease-in-out infinite;
+}
+:root[data-theme="dark"] #wasm-progress:indeterminate::-webkit-progress-bar,
+:root[data-theme="dark"] #calculation-activity progress:indeterminate::-webkit-progress-bar,
+:root[data-theme="dark"] #mlip-progress:indeterminate::-webkit-progress-bar,
+:root[data-theme="dark"] #scan-progress:indeterminate::-webkit-progress-bar,
+:root[data-theme="dark"] #conf-progress:indeterminate::-webkit-progress-bar,
+:root[data-theme="dark"] #wasm-progress:indeterminate::-moz-progress-bar,
+:root[data-theme="dark"] #calculation-activity progress:indeterminate::-moz-progress-bar,
+:root[data-theme="dark"] #mlip-progress:indeterminate::-moz-progress-bar,
+:root[data-theme="dark"] #scan-progress:indeterminate::-moz-progress-bar,
+:root[data-theme="dark"] #conf-progress:indeterminate::-moz-progress-bar {
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.14) 0 7px,
+      rgba(255, 255, 255, 0) 7px 14px
+    ),
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(66, 196, 148, 0.24) 18%,
+      #248563 36%,
+      #42c494 50%,
+      #8df4ce 56%,
+      #248563 72%,
+      rgba(66, 196, 148, 0.24) 86%,
+      transparent 100%
+    );
+}
+
+#wasm-progress:not([hidden]) { display: block; width: 100%; margin-top: 0.45rem; }
+#calculation-activity {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.48rem;
+  padding: 0.45rem 0.62rem;
+  border-radius: 10px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 0.76rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 10px var(--accent-ring);
+}
+#calculation-activity progress { flex: 1; min-width: 0; }
+.activity-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent-solid);
+  box-shadow: 0 0 0 0 var(--accent-ring);
+  animation: gqc-dot-pulse 1.4s ease-out infinite;
+}
+:root[data-theme="dark"] .activity-dot { background: var(--accent); }
+#calculation-elapsed {
+  padding: 0.1rem 0.46rem;
+  border-radius: 999px;
+  border: 1px solid var(--edge-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+#calculation-elapsed:empty { display: none; }
+
+.viewport-activity-pill {
+  position: absolute;
+  top: 0.65rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.44rem;
+  max-width: calc(100% - 1.3rem);
+  padding: 0.34rem 0.44rem 0.34rem 0.62rem;
+  border-radius: 999px;
+  background: rgba(14, 29, 23, 0.88);
+  border: 1px solid rgba(91, 224, 173, 0.58);
+  color: #eefbf4;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.2;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(66, 196, 148, 0.18);
+}
+.activity-spinner {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(142, 243, 205, 0.28);
+  border-top-color: #6df0be;
+  animation: gqc-spin 0.8s linear infinite;
+}
+.viewport-activity-text {
+  min-width: 0;
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viewport-activity-elapsed {
+  flex-shrink: 0;
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(66, 196, 148, 0.22);
+  border: 1px solid rgba(142, 243, 205, 0.34);
+  color: #a9f9da;
+  font-size: 0.71rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.viewport-activity-elapsed:empty { display: none; }
+.viewport-activity-stop {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  color: #f6fbf8;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.viewport-activity-stop:enabled:hover {
+  background: rgba(217, 68, 54, 0.88);
+  border-color: rgba(255, 166, 158, 0.75);
+  color: #fff;
+}
+
+@keyframes gqc-ribbon-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+@keyframes gqc-progress-stripes {
+  0% { background-position: 0 0, 0 0; }
+  100% { background-position: 22.6px 0, 0 0; }
+}
+@keyframes gqc-indeterminate-sweep {
+  0% { background-position: 0 0, 110% 0; }
+  100% { background-position: 20px 0, -110% 0; }
+}
+@keyframes gqc-dot-pulse {
+  0% { box-shadow: 0 0 0 0 var(--accent-ring); }
+  70% { box-shadow: 0 0 0 7px rgba(29, 91, 71, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(29, 91, 71, 0); }
+}
+@keyframes gqc-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .global-progress-bar[data-indeterminate="true"] .global-progress-fill {
+    width: 100%;
+    border-radius: 0;
+    animation: none;
+    opacity: 0.85;
+  }
+  #wasm-progress::-webkit-progress-value,
+  #calculation-activity progress::-webkit-progress-value,
+  #mlip-progress::-webkit-progress-value,
+  #scan-progress::-webkit-progress-value,
+  #conf-progress::-webkit-progress-value,
+  #wasm-progress::-moz-progress-bar,
+  #calculation-activity progress::-moz-progress-bar,
+  #mlip-progress::-moz-progress-bar,
+  #scan-progress::-moz-progress-bar,
+  #conf-progress::-moz-progress-bar,
+  #wasm-progress:indeterminate::-webkit-progress-bar,
+  #calculation-activity progress:indeterminate::-webkit-progress-bar,
+  #mlip-progress:indeterminate::-webkit-progress-bar,
+  #scan-progress:indeterminate::-webkit-progress-bar,
+  #conf-progress:indeterminate::-webkit-progress-bar,
+  #wasm-progress:indeterminate::-moz-progress-bar,
+  #calculation-activity progress:indeterminate::-moz-progress-bar,
+  #mlip-progress:indeterminate::-moz-progress-bar,
+  #scan-progress:indeterminate::-moz-progress-bar,
+  #conf-progress:indeterminate::-moz-progress-bar,
+  .activity-dot,
+  .activity-spinner {
+    animation: none;
+  }
+  .activity-spinner { border-color: #6df0be; }
+}
 
 /* ---- Right Inspection Panel & Immersive 3D Viewport ---- */
 .view-header { gap: 0.5rem; margin-bottom: 0.55rem; }
@@ -1273,7 +1638,7 @@ pre {
 .scan-summary { font-family: ui-monospace, monospace; color: var(--accent-ink); }
 .scan-actions { display: flex; align-items: center; gap: 0.42rem; flex-wrap: wrap; }
 .scan-actions button { font-size: 0.79rem; padding: 0.42rem 0.72rem; }
-.scan-progress { width: 100%; height: 0.48rem; accent-color: var(--accent-solid); }
+.scan-progress { display: block; width: 100%; }
 .pes-point { cursor: pointer; }
 .pes-point:focus-visible circle:last-child { stroke-width: 3; }
 .conf-table-box {
@@ -1524,7 +1889,7 @@ pre {
   font-family: ui-monospace, monospace;
 }
 .mlip-actions { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
-#mlip-progress:not([hidden]) { display: block; width: 100%; height: 0.48rem; accent-color: var(--accent); }
+#mlip-progress:not([hidden]) { display: block; width: 100%; }
 .mlip-status { margin: 0; min-height: 0; line-height: 1.4; }
 /* ---- Track W2: Interop, Shermo Thermo, ESP Extrema & MO/DOS Analysis ---- */
 .interop-bar {
@@ -1941,6 +2306,14 @@ pre {
   .diagram-add-row { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 560px) {
+  .viewport-activity-pill {
+    top: 0.5rem;
+    max-width: calc(100% - 0.9rem);
+    padding: 0.28rem 0.36rem 0.28rem 0.52rem;
+    font-size: 0.72rem;
+    gap: 0.36rem;
+  }
+  .viewport-activity-text { max-width: 11.5rem; }
   .mlip-mirror-label select, .mlip-custom-url,
   .thermo-grid input, .thermo-grid select, .dos-controls select,
   .builder-studio-dialog input:not([type="checkbox"]):not([type="range"]),
