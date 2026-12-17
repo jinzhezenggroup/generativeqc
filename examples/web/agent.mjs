@@ -1,0 +1,631 @@
+/** BYOK OpenAI-compatible LLM client and multi-step tool-calling agent runtime.
+ *
+ * Pure browser ES module with zero external dependencies and zero server relay:
+ * API keys stay in the user's browser storage (localStorage or sessionStorage)
+ * and requests go directly to the configured OpenAI-compatible endpoint.
+ */
+
+export const AGENT_CONFIG_KEY = "gqc.web.agent.config.v1";
+export const AGENT_KEY_LOCAL = "gqc.web.agent.apiKey.v1";
+export const AGENT_KEY_SESSION = "gqc.web.agent.apiKey.session.v1";
+export const AGENT_DEFAULT_MAX_STEPS = 8;
+
+/** Curated OpenAI-compatible provider presets for 1-click BYOK setup. */
+export const AGENT_PROVIDER_PRESETS = Object.freeze([
+  Object.freeze({
+    id: "deepseek",
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    requiresKey: true,
+    docsUrl: "https://platform.deepseek.com/api_keys",
+  }),
+  Object.freeze({
+    id: "modelscope",
+    label: "ModelScope (魔搭 API-Inference)",
+    baseUrl: "https://api-inference.modelscope.cn/v1",
+    defaultModel: "Qwen/Qwen2.5-72B-Instruct",
+    requiresKey: true,
+    docsUrl: "https://modelscope.cn/my/myaccesstoken",
+  }),
+  Object.freeze({
+    id: "siliconflow",
+    label: "SiliconFlow (硅基流动)",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    defaultModel: "Qwen/Qwen2.5-72B-Instruct",
+    requiresKey: true,
+    docsUrl: "https://cloud.siliconflow.cn/account/ak",
+  }),
+  Object.freeze({
+    id: "zhipu",
+    label: "Zhipu BigModel (智谱)",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    defaultModel: "glm-4-flash",
+    requiresKey: true,
+    docsUrl: "https://open.bigmodel.cn/usercenter/apikeys",
+  }),
+  Object.freeze({
+    id: "dashscope",
+    label: "Alibaba DashScope (通义百炼)",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    defaultModel: "qwen-plus",
+    requiresKey: true,
+    docsUrl: "https://bailian.console.aliyun.com/",
+  }),
+  Object.freeze({
+    id: "openrouter",
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "qwen/qwen3-coder:free",
+    requiresKey: true,
+    docsUrl: "https://openrouter.ai/keys",
+  }),
+  Object.freeze({
+    id: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    requiresKey: true,
+    docsUrl: "https://platform.openai.com/api-keys",
+  }),
+  Object.freeze({
+    id: "gemini",
+    label: "Google Gemini (OpenAI-compat)",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModel: "gemini-2.5-flash",
+    requiresKey: true,
+    docsUrl: "https://aistudio.google.com/apikey",
+  }),
+  Object.freeze({
+    id: "groq",
+    label: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    defaultModel: "llama-3.3-70b-versatile",
+    requiresKey: true,
+    docsUrl: "https://console.groq.com/keys",
+  }),
+  Object.freeze({
+    id: "ollama",
+    label: "Ollama (Local · No Key)",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen2.5:7b",
+    requiresKey: false,
+    docsUrl: "https://ollama.com/",
+  }),
+  Object.freeze({
+    id: "custom",
+    label: "Custom OpenAI-Compatible",
+    baseUrl: "",
+    defaultModel: "",
+    requiresKey: true,
+    docsUrl: "",
+  }),
+]);
+
+const providerById = new Map(AGENT_PROVIDER_PRESETS.map(p => [p.id, p]));
+
+export function getAgentProviderPreset(id) {
+  return providerById.get(String(id ?? "")) ?? providerById.get("custom");
+}
+
+/** Validate an OpenAI-compatible base URL: HTTPS anywhere, HTTP strictly on loopback. */
+export function validateAgentBaseUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) throw new Error("LLM API Base URL is empty.");
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid LLM API Base URL: ${trimmed}`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    throw new Error("LLM API Base URL must use HTTPS (or HTTP strictly on localhost/127.0.0.1).");
+  }
+  return trimmed;
+}
+
+/** Resolve the full /chat/completions URL from a user-provided base URL. */
+export function resolveChatCompletionsUrl(rawBaseUrl) {
+  const base = validateAgentBaseUrl(rawBaseUrl);
+  if (/\/chat\/completions$/i.test(base)) return base;
+  return `${base}/chat/completions`;
+}
+
+/** Default BYOK configuration object. */
+export function defaultAgentConfig() {
+  const preset = getAgentProviderPreset("deepseek");
+  return {
+    provider: preset.id,
+    baseUrl: preset.baseUrl,
+    model: preset.defaultModel,
+    apiKey: "",
+    keyStorage: "local", // "local" | "session"
+    approvalMode: "smart", // "smart" | "always" | "auto"
+    maxSteps: AGENT_DEFAULT_MAX_STEPS,
+    temperature: 0.2,
+  };
+}
+
+/** Load persisted BYOK agent configuration from browser storage. */
+export function loadAgentConfig(
+  localStore = globalThis.localStorage,
+  sessionStore = globalThis.sessionStorage,
+) {
+  const defaults = defaultAgentConfig();
+  let stored = {};
+  try {
+    const raw = localStore?.getItem?.(AGENT_CONFIG_KEY);
+    if (raw) stored = JSON.parse(raw) || {};
+  } catch {
+    stored = {};
+  }
+  const keyStorage = stored.keyStorage === "session" ? "session" : "local";
+  let apiKey = "";
+  try {
+    apiKey = keyStorage === "session"
+      ? (sessionStore?.getItem?.(AGENT_KEY_SESSION) ?? "")
+      : (localStore?.getItem?.(AGENT_KEY_LOCAL) ?? "");
+  } catch {
+    apiKey = "";
+  }
+  const provider = providerById.has(stored.provider) ? stored.provider : defaults.provider;
+  const preset = getAgentProviderPreset(provider);
+  const approvalMode = ["smart", "always", "auto"].includes(stored.approvalMode)
+    ? stored.approvalMode
+    : defaults.approvalMode;
+  const maxSteps = Number.isInteger(stored.maxSteps) && stored.maxSteps >= 1 && stored.maxSteps <= 20
+    ? stored.maxSteps
+    : defaults.maxSteps;
+  const temperature = Number.isFinite(stored.temperature) && stored.temperature >= 0 && stored.temperature <= 2
+    ? stored.temperature
+    : defaults.temperature;
+  return {
+    provider,
+    baseUrl: typeof stored.baseUrl === "string" && stored.baseUrl.trim() ? stored.baseUrl.trim() : preset.baseUrl,
+    model: typeof stored.model === "string" && stored.model.trim() ? stored.model.trim() : preset.defaultModel,
+    apiKey,
+    keyStorage,
+    approvalMode,
+    maxSteps,
+    temperature,
+  };
+}
+
+/** Persist BYOK agent configuration, keeping the API key in the chosen storage scope only. */
+export function saveAgentConfig(
+  config,
+  localStore = globalThis.localStorage,
+  sessionStore = globalThis.sessionStorage,
+) {
+  const keyStorage = config.keyStorage === "session" ? "session" : "local";
+  const meta = {
+    provider: providerById.has(config.provider) ? config.provider : "custom",
+    baseUrl: String(config.baseUrl ?? "").trim(),
+    model: String(config.model ?? "").trim(),
+    keyStorage,
+    approvalMode: ["smart", "always", "auto"].includes(config.approvalMode) ? config.approvalMode : "smart",
+    maxSteps: Number.isInteger(config.maxSteps) ? Math.max(1, Math.min(20, config.maxSteps)) : AGENT_DEFAULT_MAX_STEPS,
+    temperature: Number.isFinite(config.temperature) ? Math.max(0, Math.min(2, config.temperature)) : 0.2,
+  };
+  try {
+    localStore?.setItem?.(AGENT_CONFIG_KEY, JSON.stringify(meta));
+    const key = String(config.apiKey ?? "").trim();
+    if (keyStorage === "session") {
+      localStore?.removeItem?.(AGENT_KEY_LOCAL);
+      if (key) sessionStore?.setItem?.(AGENT_KEY_SESSION, key);
+      else sessionStore?.removeItem?.(AGENT_KEY_SESSION);
+    } else {
+      sessionStore?.removeItem?.(AGENT_KEY_SESSION);
+      if (key) localStore?.setItem?.(AGENT_KEY_LOCAL, key);
+      else localStore?.removeItem?.(AGENT_KEY_LOCAL);
+    }
+  } catch {
+    // Private browsing or quota errors should not crash the workbench.
+  }
+  return {...meta, apiKey: String(config.apiKey ?? "").trim()};
+}
+
+/** Wipe saved API key from both localStorage and sessionStorage. */
+export function clearAgentApiKey(
+  localStore = globalThis.localStorage,
+  sessionStore = globalThis.sessionStorage,
+) {
+  try {
+    localStore?.removeItem?.(AGENT_KEY_LOCAL);
+    sessionStore?.removeItem?.(AGENT_KEY_SESSION);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+/** Check whether the current BYOK config has enough information to make a request. */
+export function isAgentConfigured(config) {
+  if (!config) return false;
+  const baseUrl = String(config.baseUrl ?? "").trim();
+  const model = String(config.model ?? "").trim();
+  if (!baseUrl || !model) return false;
+  const preset = getAgentProviderPreset(config.provider);
+  const hostIsLocal = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl);
+  if (preset.requiresKey && !hostIsLocal && !String(config.apiKey ?? "").trim()) {
+    return false;
+  }
+  return true;
+}
+
+/** Build the compact computational-chemistry system prompt with a live workbench snapshot. */
+export function buildAgentSystemPrompt(snapshot, lang = "zh") {
+  const isZh = lang === "zh";
+  const snapshotJson = JSON.stringify(snapshot ?? {}, null, 2);
+  if (isZh) {
+    return [
+      "你是集成在 GenerativeQC Browser Workbench 中的计算化学与量子化学 AI 助手。",
+      "你可以通过提供的工具直接读取工作台状态、构建/修改分子、查询可用方法与基组、运行真实计算（浏览器 WASM/WebGPU、DPA4-OMol25 机器学习势或本地原生引擎）、切换 3D 轨道/ESP/振动可视化、比较历史记录并生成规范报告。",
+      "",
+      "工作原则：",
+      "1. 严禁编造计算结果、能量、频率或不存在的方法/基组名。不确定支持哪些方法时，先调用 list_available_methods。",
+      "2. 需要几何数值（键长、键角、二面角）时调用 measure_geometry，不要心算三维坐标。",
+      "3. 回答能量和几何量时给出明确单位（Eh、eV、kcal/mol、Å、°、cm⁻¹）。",
+      "4. 讲解 HOMO/LUMO 轨道、静电势 (ESP) 或简正振动模式时，主动调用 visualize_result 联动 3D 画布，让用户边看边懂。",
+      "5. 若用户要求多步流程（例如先用 DPA4-Nano 优化并检查虚频，再切 DFT 算单点），按步骤调用工具，确认前一步结果后再继续。",
+      "6. 如果用户拒绝了某次高耗时计算确认，尊重用户决定并给出替代方案（如改用更轻量的 DPA4-Nano、GFN1-xTB 或更小基组）。",
+      "",
+      "当前工作台实时快照（只读）：",
+      "```json",
+      snapshotJson,
+      "```",
+    ].join("\n");
+  }
+  return [
+    "You are the computational & quantum chemistry AI Copilot inside GenerativeQC Browser Workbench.",
+    "You can use your tools to inspect workbench state, build/load molecules, query supported methods/basis sets, execute real calculations (browser WASM/WebGPU, DPA4-OMol25 MLIPs, or connected local native server), control 3D orbital/ESP/vibration visualizations, compare saved history runs, and export reports.",
+    "",
+    "Operating guidelines:",
+    "1. Never fabricate energies, frequencies, forces, or unsupported method/basis names. Call list_available_methods when unsure.",
+    "2. Call measure_geometry for bond lengths, angles, or dihedrals instead of doing mental 3D math.",
+    "3. Always include explicit physical units (Eh, eV, kcal/mol, Å, deg, cm^-1).",
+    "4. When explaining HOMO/LUMO orbitals, ESP maps, or vibrational modes, call visualize_result so the 3D viewport updates alongside your explanation.",
+    "5. For multi-step workflows (e.g., optimize with DPA4-Nano, verify zero imaginary frequencies, then run DFT single-point), execute step by step and inspect each result before proceeding.",
+    "6. If the user declines a heavy-calculation confirmation, respect it and suggest a lighter alternative (e.g. DPA4-Nano, GFN1-xTB, or a smaller basis).",
+    "",
+    "Live workbench snapshot (read-only):",
+    "```json",
+    snapshotJson,
+    "```",
+  ].join("\n");
+}
+
+/** Merge OpenAI streamed tool_call delta fragments into the accumulator map. */
+function mergeToolCallDeltas(accumulator, deltas) {
+  if (!Array.isArray(deltas)) return;
+  for (const part of deltas) {
+    const idx = Number.isInteger(part?.index) ? part.index : accumulator.size;
+    let entry = accumulator.get(idx);
+    if (!entry) {
+      entry = {
+        id: part?.id || `call_${idx}`,
+        type: "function",
+        function: {name: "", arguments: ""},
+      };
+      accumulator.set(idx, entry);
+    }
+    if (part?.id) entry.id = part.id;
+    if (part?.function?.name) entry.function.name += part.function.name;
+    if (part?.function?.arguments) entry.function.arguments += part.function.arguments;
+  }
+}
+
+/** Format an informative error message from a non-2xx OpenAI-compatible HTTP response. */
+async function readHttpError(response) {
+  let detail = "";
+  try {
+    const text = await response.text();
+    try {
+      const parsed = JSON.parse(text);
+      detail = parsed?.error?.message || parsed?.message || text;
+    } catch {
+      detail = text;
+    }
+  } catch {
+    detail = "";
+  }
+  const snippet = String(detail).trim().slice(0, 260);
+  return new Error(snippet ? `HTTP ${response.status}: ${snippet}` : `HTTP ${response.status} ${response.statusText || ""}`.trim());
+}
+
+/** Stream one OpenAI-compatible /chat/completions response, supporting both SSE and JSON fallback. */
+export async function streamChatCompletion(config, {messages, tools = []}, options = {}) {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetch() is unavailable in this environment.");
+  }
+  const url = resolveChatCompletionsUrl(config.baseUrl);
+  const headers = {"Content-Type": "application/json"};
+  const key = String(config.apiKey ?? "").trim();
+  if (key) headers.Authorization = `Bearer ${key}`;
+
+  const body = {
+    model: String(config.model ?? "").trim(),
+    messages,
+    stream: options.stream !== false,
+    temperature: Number.isFinite(config.temperature) ? config.temperature : 0.2,
+  };
+  if (tools.length) {
+    body.tools = tools;
+    body.tool_choice = "auto";
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new Error(`Network/CORS request failed for ${url}: ${error?.message || error}`);
+  }
+  if (!response.ok) {
+    throw await readHttpError(response);
+  }
+
+  const contentType = String(response.headers?.get?.("content-type") ?? "").toLowerCase();
+  const isSse = contentType.includes("text/event-stream");
+  if (!isSse || !response.body || typeof response.body.getReader !== "function") {
+    const json = await response.json();
+    const msg = json?.choices?.[0]?.message ?? {};
+    const content = typeof msg.content === "string" ? msg.content : "";
+    if (content) options.onDelta?.(content);
+    const toolCalls = Array.isArray(msg.tool_calls)
+      ? msg.tool_calls.map((tc, i) => ({
+        id: tc.id || `call_${i}`,
+        type: "function",
+        function: {
+          name: tc.function?.name || "",
+          arguments: typeof tc.function?.arguments === "string"
+            ? tc.function.arguments
+            : JSON.stringify(tc.function?.arguments ?? {}),
+        },
+      }))
+      : [];
+    return {
+      content,
+      toolCalls,
+      usage: json?.usage ?? null,
+      model: json?.model ?? body.model,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let content = "";
+  let resolvedModel = body.model;
+  let usage = null;
+  const toolAcc = new Map();
+
+  const processLine = rawLine => {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") return;
+    let chunk;
+    try {
+      chunk = JSON.parse(payload);
+    } catch {
+      return;
+    }
+    if (chunk.model) resolvedModel = chunk.model;
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    const delta = choice.delta ?? choice.message ?? {};
+    if (typeof delta.content === "string" && delta.content.length) {
+      content += delta.content;
+      options.onDelta?.(delta.content);
+    }
+    if (delta.tool_calls) {
+      mergeToolCallDeltas(toolAcc, delta.tool_calls);
+    }
+  };
+
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) processLine(line);
+    }
+    if (buffer.trim()) processLine(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  const toolCalls = [...toolAcc.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, entry]) => entry);
+  return {content, toolCalls, usage, model: resolvedModel};
+}
+
+/** Run a single lightweight connectivity probe against the configured BYOK endpoint. */
+export async function testAgentConnection(config, options = {}) {
+  const started = performance.now();
+  const res = await streamChatCompletion(
+    {...config, temperature: 0},
+    {
+      messages: [{role: "user", content: "Reply with OK."}],
+      tools: [],
+    },
+    {fetch: options.fetch, signal: options.signal, stream: false},
+  );
+  return {
+    ok: true,
+    model: res.model || config.model,
+    latencyMs: Math.max(0, performance.now() - started),
+    reply: res.content.slice(0, 80),
+  };
+}
+
+/** Execute a multi-step tool-calling agent turn with confirmation gates and step caps.
+ *
+ * ``messages`` is the prior user/assistant conversation history (without system prompt).
+ * Returns the newly appended messages for this turn (assistant + tool messages).
+ */
+export async function runAgentTurn({
+  config,
+  messages,
+  getSnapshot,
+  tools = [],
+  lang = "zh",
+  maxSteps = config?.maxSteps ?? AGENT_DEFAULT_MAX_STEPS,
+  requireConfirmation = async () => true,
+  onEvent = () => {},
+  fetch: fetchImpl,
+  signal,
+}) {
+  const toolByName = new Map(tools.map(t => [t.name, t]));
+  const openAiTools = tools.map(t => ({
+    type: "function",
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }));
+
+  const turnMessages = [];
+  const stepCap = Math.max(1, Math.min(20, Number(maxSteps) || AGENT_DEFAULT_MAX_STEPS));
+  const approvalMode = config?.approvalMode || "smart";
+
+  for (let step = 0; step < stepCap; step++) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const snapshot = typeof getSnapshot === "function" ? await getSnapshot() : {};
+    const systemPrompt = buildAgentSystemPrompt(snapshot, lang);
+    const requestMessages = [
+      {role: "system", content: systemPrompt},
+      ...messages,
+      ...turnMessages,
+    ];
+
+    onEvent({type: "assistant-start", step});
+    const completion = await streamChatCompletion(
+      config,
+      {messages: requestMessages, tools: openAiTools},
+      {
+        fetch: fetchImpl,
+        signal,
+        stream: true,
+        onDelta: delta => onEvent({type: "text-delta", step, delta}),
+      },
+    );
+
+    const assistantMsg = {
+      role: "assistant",
+      content: completion.content || "",
+      ...(completion.toolCalls.length ? {tool_calls: completion.toolCalls} : {}),
+    };
+    turnMessages.push(assistantMsg);
+    onEvent({
+      type: "assistant-done",
+      step,
+      content: assistantMsg.content,
+      toolCalls: completion.toolCalls,
+      model: completion.model,
+    });
+
+    if (!completion.toolCalls.length) {
+      onEvent({type: "done", steps: step + 1, turnMessages});
+      return {turnMessages, steps: step + 1, hitStepLimit: false};
+    }
+
+    for (const tc of completion.toolCalls) {
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const name = tc.function?.name || "";
+      const tool = toolByName.get(name);
+      let args = {};
+      let parseError = null;
+      try {
+        const rawArgs = String(tc.function?.arguments ?? "").trim();
+        args = rawArgs ? JSON.parse(rawArgs) : {};
+      } catch (err) {
+        parseError = `Invalid JSON arguments for ${name}: ${err?.message || err}`;
+      }
+
+      onEvent({type: "tool-start", step, callId: tc.id, name, args});
+
+      let resultObj;
+      let status = "ok";
+      if (!tool) {
+        status = "error";
+        resultObj = {error: `Unknown tool: ${name}`};
+      } else if (parseError) {
+        status = "error";
+        resultObj = {error: parseError};
+      } else {
+        let shouldAsk = false;
+        let confirmReason = "";
+        if (tool.mutatesCompute) {
+          if (approvalMode === "always") {
+            shouldAsk = true;
+            confirmReason = "approval_mode_always";
+          } else if (approvalMode === "smart" && typeof tool.needsConfirmation === "function") {
+            const check = tool.needsConfirmation(args, snapshot);
+            if (check && check.confirm) {
+              shouldAsk = true;
+              confirmReason = check.reason || "heavy_calculation";
+            }
+          }
+        }
+        let approved = true;
+        if (shouldAsk) {
+          onEvent({type: "tool-confirm", step, callId: tc.id, name, args, reason: confirmReason});
+          approved = Boolean(await requireConfirmation({callId: tc.id, name, args, reason: confirmReason, snapshot}));
+        }
+        if (!approved) {
+          status = "declined";
+          resultObj = {
+            declined: true,
+            message: "User declined running this calculation. Suggest a faster/lighter alternative or ask how they want to proceed.",
+          };
+        } else {
+          try {
+            resultObj = await tool.execute(args, {signal, snapshot});
+          } catch (err) {
+            if (err?.name === "AbortError") throw err;
+            status = "error";
+            resultObj = {error: err?.message || String(err)};
+          }
+        }
+      }
+
+      const serialized = JSON.stringify(resultObj ?? {ok: true});
+      turnMessages.push({
+        role: "tool",
+        tool_call_id: tc.id,
+        name,
+        content: serialized,
+      });
+      onEvent({
+        type: "tool-done",
+        step,
+        callId: tc.id,
+        name,
+        args,
+        status,
+        result: resultObj,
+      });
+    }
+  }
+
+  onEvent({type: "step-limit", maxSteps: stepCap});
+  return {turnMessages, steps: stepCap, hitStepLimit: true};
+}

@@ -68,10 +68,16 @@ import {
   renderConvergenceSvg,
   renderSpectrumSvg,
 } from "./charts.mjs";
-import {createHistoryStore} from "./history-store.mjs";
+import {computeHillFormula, createHistoryStore} from "./history-store.mjs";
 import {decideSwUpdateAction, readReloadGuard, writeReloadGuard} from "./pwa-update.mjs";
 import {WASM_CACHE_NAME, pruneStaleWasmCache} from "./wasm-package.mjs";
 import {translations, t} from "./i18n.mjs";
+import {
+  createWorkbenchTools,
+  formatMarkdownReport,
+  registerExternalAgentBridge,
+} from "./agent-tools.mjs";
+import {initAgentUi} from "./agent-ui.mjs";
 
 const SHELL_CACHE_PREFIX = "generativeqc-shell-";
 const DEFAULT_SHELL_CACHE_NAME = "generativeqc-shell-dev";
@@ -248,6 +254,16 @@ let activeScanTab = "pes";
 let scanState = {atoms: [], points: [], activeIndex: -1, unit: "kcal", numbers: []};
 let conformerState = {results: [], activeRank: -1, numbers: [], temperatureK: 298.15};
 let lastStatusSpec, lastEngineSpec = {state: "page-loading", key: "enginePageLoading"};
+const pendingJobWaiters = [];
+let agentUi = null;
+
+function settleJobWaiters(error, payload) {
+  while (pendingJobWaiters.length) {
+    const waiter = pendingJobWaiters.shift();
+    if (error) waiter.reject(error);
+    else waiter.resolve(payload);
+  }
+}
 const tr = (key, vars) => t(currentLang, key, vars);
 
 function readStorage(key) {
@@ -378,6 +394,7 @@ function applyLanguage(lang) {
   syncGeomEditor();
   renderMlipControls();
   refreshScanDialogLabels();
+  agentUi?.refreshLabels?.();
   if (active) updateElapsed();
 }
 
@@ -1964,7 +1981,7 @@ function initialize(reuseCompiled = false) {
         return;
       }
       byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
-      button.setAttribute("aria-pressed", "true");
+      button?.setAttribute("aria-pressed", "true");
       const backend = data.backend ?? data.volume?.backend ?? "wasm-fp64";
       const elapsedMs = data.elapsedMs ?? data.volume?.elapsedMs;
       const backendLabel = backend === "webgpu" ? "WebGPU" : "WASM FP64";
@@ -2077,6 +2094,7 @@ function initialize(reuseCompiled = false) {
       const memoryError = /^(?:std::bad_alloc|WASM memory limit reached\.|CPU integral tensor extent overflows size_t|packed (?:spherical ERI capacity exceeded|ERI (?:byte|triangular) count overflow))$/.test(data.message);
       if (memoryError) messageKey("errMemoryLimit", undefined, true);
       else message(data.message, true);
+      settleJobWaiters(new Error(data.message));
       return;
     }
     finalizeJobSuccess(job, started, data.id, data.result);
@@ -2147,6 +2165,7 @@ function finalizeJobSuccess(job, started, jobId, payload) {
       total: ((performance.now() - started) / 1000).toFixed(2),
     });
   }
+  settleJobWaiters(null, result);
 }
 
 async function connectRemoteServer() {
@@ -2355,9 +2374,13 @@ function submit(geometry) {
         if (!active || active.id !== jobId) return;
         const {job: failedJob, started} = active;
         active = undefined; remoteAbort = null; previousResult = undefined; buttons();
-        if (error?.name === "AbortError") return;
+        if (error?.name === "AbortError") {
+          settleJobWaiters(new Error("Calculation aborted."));
+          return;
+        }
         recordLog(failedJob, started, "Failed", undefined, error.message);
         message(error.message, true);
+        settleJobWaiters(error);
       });
     return;
   }
@@ -2852,6 +2875,7 @@ cancel.addEventListener("click", () => {
     previousResult = undefined;
     showResult();
   }
+  settleJobWaiters(new Error("Calculation cancelled by user."));
   if (cancelledJob.remoteBackend) {
     remoteAbort?.abort();
     remoteAbort = null;
@@ -4387,3 +4411,427 @@ if (!handleBackendHash(location.hash)) {
 initHistory();
 registerServiceWorker();
 if (sharedState) messageKey("restoredSharedLink");
+
+// ---- Structured Workbench Controller & AI Copilot / WebMCP Bridge ----
+function summarizeActiveResult(res) {
+  if (!res) return null;
+  const gap = homoLumoGapEv(res.orbitals);
+  const maxForce = Array.isArray(res.forces) && res.forces.length
+    ? Math.max(...res.forces.map(Math.abs))
+    : null;
+  const dipole = res.properties?.dipoleDebye ?? res.properties?.dipole_debye ?? null;
+  return {
+    method: res.method,
+    basis: res.basis || null,
+    charge: res.charge,
+    multiplicity: res.multiplicity,
+    optimized: Boolean(res.optimized),
+    energyEh: res.energy,
+    homoLumoGapEv: gap ? Number(gap.gapEv.toFixed(4)) : null,
+    dipoleDebye: Number.isFinite(dipole) ? Number(dipole.toFixed(4)) : null,
+    maxForceHaBohr: Number.isFinite(maxForce) ? Number(maxForce.toFixed(6)) : null,
+    elapsedSeconds: Number((res.wasmSeconds ?? 0).toFixed(3)),
+    hasOrbitals: Boolean(res.orbitals?.canSample),
+    hasProperties: Boolean(res.properties),
+    vibrations: res.vibrations
+      ? {
+        modeCount: res.vibrations.modeCount,
+        imaginaryCount: res.vibrations.imaginaryCount,
+        frequenciesCm1: (res.vibrations.modes || []).map(m => Number(m.frequencyCm1.toFixed(2))),
+        zpeEh: Number.isFinite(res.vibrations.zeroPointEnergy) ? Number(res.vibrations.zeroPointEnergy.toFixed(6)) : null,
+      }
+      : null,
+  };
+}
+
+function importSmilesForAgent(text) {
+  return new Promise((resolve, reject) => {
+    if (active || importing) {
+      reject(new Error("Workbench is busy with another task."));
+      return;
+    }
+    const current = smilesWorker ??= new Worker(new URL("./smiles-worker.mjs", import.meta.url), {type: "module"});
+    importing = true;
+    buttons();
+    messageKey("smilesRunning");
+    current.onmessage = ({data}) => {
+      if (current !== smilesWorker) return;
+      importing = false;
+      if (data.error) {
+        buttons();
+        message(data.error, true);
+        reject(new Error(data.error));
+        return;
+      }
+      const {numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed} = data.result;
+      rememberGeometry();
+      xyz.value = formatXYZ(numbers, coordinates, "OpenChemLib 3D · Å");
+      charge.value = formalCharge;
+      multiplicity.value = "1";
+      updateGeometry(true, importedCharges);
+      commitGeometrySnapshot();
+      repairSpin();
+      view.reset();
+      persistSession();
+      messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
+      resolve({numbers, coordinates, charge: formalCharge, relaxed});
+    };
+    current.onerror = () => {
+      if (current !== smilesWorker) return;
+      current.terminate();
+      smilesWorker = undefined;
+      importing = false;
+      buttons();
+      messageKey("smilesWorkerFailed", undefined, true);
+      reject(new Error("SMILES 3D worker failed."));
+    };
+    current.postMessage({action: "smiles", text});
+  });
+}
+
+const agentController = {
+  async getState({includeXyz = false} = {}) {
+    let pointGroup = null;
+    if (model?.numbers?.length) {
+      try {
+        pointGroup = detectPointGroup(model.numbers, model.coordinates)?.symbol ?? null;
+      } catch {
+        pointGroup = null;
+      }
+    }
+    const formula = model?.numbers?.length ? computeHillFormula(model.numbers) : null;
+    return {
+      ready,
+      busy: Boolean(active || importing),
+      backend: {
+        mode: backendMode,
+        device: backendMode === "remote" ? remoteDevice : (wasmThreads > 1 ? `wasm-mt-${wasmThreads}` : "wasm-st"),
+      },
+      molecule: model
+        ? {
+          formula,
+          atomCount: model.numbers.length,
+          atoms: model.numbers.map((z, i) => `${elements[z] || `Z${z}`}${i + 1}`),
+          charge: Number(charge.value),
+          multiplicity: Number(multiplicity.value),
+          pointGroup,
+          ...(includeXyz ? {xyz: xyz.value} : {}),
+        }
+        : null,
+      config: {
+        accuracyPreset: activeAccuracyPreset,
+        method: method.value || preferredMethod,
+        basis: isBuiltinBasisMethod(method.value) ? null : basis.value,
+        withForces: Boolean(checkbox.checked),
+        withVibrations: Boolean(vibrationToggle.checked && !vibrationToggle.disabled),
+        temperatureK: Number(temperature.value) || 298.15,
+        scfDf: Boolean(useScfDf.checked && !useScfDf.disabled),
+        grid: Number(grid.value),
+      },
+      lastResult: summarizeActiveResult(result),
+      historyCount: savedHistory.length || runHistory.length,
+    };
+  },
+
+  async getMoleculeGeometry() {
+    if (!model?.numbers?.length) throw new Error("No valid molecule is currently loaded.");
+    return {numbers: model.numbers, coordinates: model.coordinates};
+  },
+
+  async setMolecule({preset, smiles: smilesText, xyz: xyzText, charge: chg, multiplicity: mult} = {}) {
+    if (active || importing) throw new Error("Cannot change molecule while a calculation is running.");
+    if (preset) {
+      const key = String(preset).trim().toLowerCase();
+      if (!presets[key]) {
+        throw new Error(`Unknown preset '${preset}'. Available presets: ${Object.keys(presets).join(", ")}.`);
+      }
+      rememberGeometry();
+      xyz.value = presets[key];
+      charge.value = "0";
+      multiplicity.value = key === "oh" ? "2" : "1";
+      updateGeometry(true);
+      commitGeometrySnapshot();
+      repairSpin();
+      view.reset();
+      persistSession();
+    } else if (smilesText) {
+      await importSmilesForAgent(String(smilesText));
+    } else if (xyzText) {
+      const parsed = parseXYZ(String(xyzText));
+      if (!parsed?.numbers?.length) throw new Error("Failed to parse provided XYZ block.");
+      rememberGeometry();
+      xyz.value = String(xyzText).trim() + "\n";
+      updateGeometry(true);
+      commitGeometrySnapshot();
+      repairSpin();
+      view.reset();
+      persistSession();
+    } else {
+      throw new Error("Provide one of preset, smiles, or xyz.");
+    }
+    if (Number.isInteger(chg)) charge.value = String(chg);
+    if (Number.isInteger(mult) && mult >= 1) multiplicity.value = String(mult);
+    repairSpin();
+    persistSession();
+    return {
+      ok: true,
+      formula: model ? computeHillFormula(model.numbers) : "",
+      atomCount: model?.numbers?.length ?? 0,
+      charge: Number(charge.value),
+      multiplicity: Number(multiplicity.value),
+    };
+  },
+
+  async listMethods({query = "", category = "all", limit = 25} = {}) {
+    const q = String(query ?? "").trim().toLowerCase();
+    const maxItems = Math.max(1, Math.min(60, Number(limit) || 25));
+    const mult = Math.max(1, Number(multiplicity.value) || 1);
+    const items = [];
+    for (const [id, group] of catalog.entries()) {
+      const chosen = chooseMethod(group, mult);
+      if (!chosen?.cpu) continue;
+      const mlip = isMlipMethod(id);
+      const semi = id.includes("xtb") || id.includes("gfn");
+      const cat = mlip ? "mlip" : semi ? "semiempirical" : group.dft ? "dft" : "wavefunction";
+      if (category !== "all" && cat !== category) continue;
+      if (q && !id.toLowerCase().includes(q) && !cat.includes(q)) continue;
+      items.push({
+        id,
+        category: cat,
+        forces: Boolean(chosen.forces),
+        builtinBasis: isBuiltinBasisMethod(id),
+      });
+      if (items.length >= maxItems) break;
+    }
+    return {
+      backend: backendMode,
+      methods: items,
+      availableBasisSets: bases.slice(0, 30),
+    };
+  },
+
+  async configureCalculation(args = {}) {
+    if (active) throw new Error("Cannot change configuration while a calculation is running.");
+    if (Number.isInteger(args.charge)) charge.value = String(args.charge);
+    if (Number.isInteger(args.multiplicity) && args.multiplicity >= 1) {
+      multiplicity.value = String(args.multiplicity);
+    }
+    if (args.accuracy_preset && ACCURACY_PRESET_ORDER.includes(args.accuracy_preset)) {
+      applyAccuracyPreset(args.accuracy_preset);
+    }
+    if (typeof args.method === "string" && args.method.trim()) {
+      const target = args.method.trim().toLowerCase();
+      const matched = [...catalog.keys()].find(k => k.toLowerCase() === target);
+      if (!matched) {
+        throw new Error(`Unsupported method '${args.method}'. Call list_available_methods first.`);
+      }
+      setCustomAccuracyPreset();
+      method.value = matched;
+      preferredMethod = matched;
+      syncMethod();
+    }
+    if (typeof args.basis === "string" && args.basis.trim() && !isBuiltinBasisMethod(method.value)) {
+      const targetB = args.basis.trim().toLowerCase();
+      const opts = [...basis.options];
+      const matchOpt = opts.find(o => o.value.toLowerCase() === targetB || o.textContent.toLowerCase().includes(targetB));
+      if (!matchOpt) {
+        throw new Error(`Basis '${args.basis}' not found in available basis options.`);
+      }
+      setCustomAccuracyPreset();
+      basis.value = matchOpt.value;
+      basis.dispatchEvent(new Event("change"));
+    }
+    if (typeof args.with_forces === "boolean") checkbox.checked = args.with_forces;
+    if (typeof args.with_vibrations === "boolean" && !vibrationToggle.disabled) {
+      vibrationToggle.checked = args.with_vibrations;
+    }
+    if (Number.isFinite(args.temperature_k) && args.temperature_k > 0) {
+      temperature.value = String(args.temperature_k);
+    }
+    if (typeof args.scf_df === "boolean" && !useScfDf.disabled) {
+      scfDfUserOverride = args.scf_df;
+      useScfDf.checked = args.scf_df;
+    }
+    if (Number.isInteger(args.grid) && args.grid >= 0 && args.grid <= 9) {
+      grid.value = String(args.grid);
+    }
+    syncMethod();
+    persistSession();
+    return {
+      ok: true,
+      method: method.value,
+      basis: isBuiltinBasisMethod(method.value) ? null : basis.value,
+      charge: Number(charge.value),
+      multiplicity: Number(multiplicity.value),
+      withForces: Boolean(checkbox.checked),
+      withVibrations: Boolean(vibrationToggle.checked && !vibrationToggle.disabled),
+    };
+  },
+
+  async runCalculation({mode = "single_point", with_forces, with_vibrations} = {}, signal) {
+    if (!ready) throw new Error("Computation engine is still initializing.");
+    if (!model?.numbers?.length) throw new Error("No valid molecule is loaded.");
+    if (active || importing) throw new Error("Another calculation is already running.");
+    if (typeof with_forces === "boolean") checkbox.checked = with_forces;
+    if (typeof with_vibrations === "boolean" && !vibrationToggle.disabled) {
+      vibrationToggle.checked = with_vibrations;
+    }
+    const isOpt = mode === "optimize";
+    const jobPromise = new Promise((resolve, reject) => {
+      pendingJobWaiters.push({resolve, reject});
+    });
+    const onAbort = () => {
+      if (active) cancel.click();
+    };
+    signal?.addEventListener?.("abort", onAbort, {once: true});
+    submit(isOpt);
+    if (!active) {
+      signal?.removeEventListener?.("abort", onAbort);
+      settleJobWaiters(new Error(status?.textContent || "Calculation could not start (check charge, spin, or method)."));
+      return await jobPromise;
+    }
+    try {
+      const done = await jobPromise;
+      return {ok: true, ...summarizeActiveResult(done)};
+    } finally {
+      signal?.removeEventListener?.("abort", onAbort);
+    }
+  },
+
+  async visualizeResult({view: viewKind, orbital, spin = "alpha", mode_index} = {}) {
+    if (viewKind === "clear_surface") {
+      selectCube(null);
+      return {ok: true, view: viewKind, label: "Cleared surface"};
+    }
+    if (viewKind === "stop_vibration") {
+      stopVibration();
+      return {ok: true, view: viewKind, label: "Stopped vibration"};
+    }
+    if (!result) throw new Error("No completed calculation result to visualize.");
+    if (viewKind === "orbital") {
+      if (!result.orbitals?.canSample) throw new Error("Current result does not provide samplable orbitals.");
+      const spinIdx = spin === "beta" && result.orbitals.channels.length > 1 ? 1 : 0;
+      const rows = orbitalRows(result.orbitals, spinIdx);
+      const spec = String(orbital || "HOMO").trim().toUpperCase();
+      let picked = null;
+      if (spec === "HOMO" || spec === "LUMO") {
+        picked = rows.find(r => r.frontier === spec);
+      } else {
+        const homoRow = rows.find(r => r.frontier === "HOMO");
+        const lumoRow = rows.find(r => r.frontier === "LUMO");
+        const relMatch = spec.match(/^(HOMO|LUMO)([+-]\d+)$/);
+        if (relMatch) {
+          const anchor = relMatch[1] === "HOMO" ? homoRow : lumoRow;
+          const targetIdx = (anchor?.index ?? -1) + Number(relMatch[2]);
+          picked = rows.find(r => r.index === targetIdx);
+        } else if (/^\d+$/.test(spec)) {
+          picked = rows.find(r => r.index === Number(spec) - 1);
+        }
+      }
+      if (!picked) throw new Error(`Orbital '${orbital || "HOMO"}' not found in current spectrum.`);
+      selectResultTab("orbitals");
+      const btn = byId("orbital-tables")?.querySelector(
+        `button[data-spin="${spinIdx}"][data-orbital="${picked.index}"]`,
+      );
+      const label = `MO ${picked.index + 1}${picked.frontier ? ` · ${picked.frontier}` : ""}`;
+      previewOrbital(btn, spinIdx, picked.index, label);
+      return {ok: true, view: "orbital", label, energyEh: Number(picked.energy.toFixed(6))};
+    }
+    if (viewKind === "density" || viewKind === "spin" || viewKind === "esp") {
+      if (!result.properties) throw new Error("Current result does not include electron density / ESP data.");
+      selectResultTab("properties");
+      if (cube?.surfaceKind !== viewKind) requestDensitySurface(viewKind);
+      return {ok: true, view: viewKind, label: viewKind.toUpperCase()};
+    }
+    if (viewKind === "vibration") {
+      if (!result.vibrations?.modes?.length) throw new Error("Current result has no vibrational modes.");
+      const idx = Math.max(0, Math.min(result.vibrations.modes.length - 1, (Number(mode_index) || 1) - 1));
+      selectResultTab("vibrations");
+      modePicker.value = String(idx);
+      if (!vibrationFrame) playVibration();
+      const mode = result.vibrations.modes[idx];
+      return {ok: true, view: "vibration", label: `Mode ${idx + 1} (${mode.frequencyCm1.toFixed(1)} cm^-1)`};
+    }
+    if (viewKind === "dipole") {
+      showDipoleArrow = !showDipoleArrow;
+      syncOverlayBar();
+      draw();
+      return {ok: true, view: "dipole", enabled: showDipoleArrow, label: showDipoleArrow ? "Dipole ON" : "Dipole OFF"};
+    }
+    if (viewKind === "charges") {
+      colorByCharge = !colorByCharge;
+      syncOverlayBar();
+      draw();
+      return {ok: true, view: "charges", enabled: colorByCharge, label: colorByCharge ? "Charges ON" : "Charges OFF"};
+    }
+    throw new Error(`Unsupported visualization view: ${viewKind}`);
+  },
+
+  async highlightAtoms(oneBasedIndices = []) {
+    if (!model?.numbers?.length) throw new Error("No molecule is currently loaded.");
+    const nAtoms = model.numbers.length;
+    const valid = [];
+    for (const raw of oneBasedIndices) {
+      const idx = Number(raw) - 1;
+      if (Number.isInteger(idx) && idx >= 0 && idx < nAtoms && !valid.includes(idx)) {
+        valid.push(idx);
+      }
+    }
+    selection = valid;
+    byId("measurement").textContent = formatMeasurement(selection);
+    draw();
+    return {ok: true, highlighted: valid.map(i => i + 1)};
+  },
+
+  async getHistoryRecords() {
+    if (savedHistory.length) {
+      return savedHistory.map(rec => ({
+        id: rec.id,
+        title: rec.title,
+        formula: rec.formula,
+        method: rec.method,
+        basis: rec.basis,
+        charge: rec.charge,
+        multiplicity: rec.multiplicity,
+        energy: rec.result?.energy ?? rec.energy,
+        gapEv: rec.result?.orbitals ? homoLumoGapEv(rec.result.orbitals)?.gapEv ?? null : null,
+        imaginaryCount: rec.result?.vibrations?.imaginaryCount ?? null,
+      }));
+    }
+    return runHistory.map((r, i) => ({
+      id: `session-${i + 1}`,
+      title: `${r.method}${r.basis ? `/${r.basis}` : ""}`,
+      formula: model ? computeHillFormula(model.numbers) : "",
+      method: r.method,
+      basis: r.basis,
+      charge: r.charge,
+      multiplicity: r.multiplicity,
+      energy: r.energy,
+      gapEv: r.gapEv,
+      imaginaryCount: null,
+    }));
+  },
+
+  async exportReport(format = "markdown") {
+    if (format === "xyz") {
+      return {format: "xyz", content: xyz.value};
+    }
+    if (format === "bibtex") {
+      return {format: "bibtex", content: PRIMARY_BIBTEX};
+    }
+    const snap = await this.getState({includeXyz: false});
+    const citeText = result?.citation?.related?.length
+      ? `${PRIMARY_CITATION_TEXT}\n${result.citation.related.map(r => `- ${r.component}: ${r.citation}`).join("\n")}`
+      : PRIMARY_CITATION_TEXT;
+    return {format: "markdown", content: formatMarkdownReport(snap, citeText, currentLang)};
+  },
+};
+
+const workbenchTools = createWorkbenchTools(agentController);
+registerExternalAgentBridge(workbenchTools, agentController);
+agentUi = initAgentUi({
+  tools: workbenchTools,
+  getSnapshot: () => agentController.getState({includeXyz: false}),
+  getLang: () => currentLang,
+  tr,
+});

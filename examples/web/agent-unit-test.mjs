@@ -1,0 +1,333 @@
+import assert from "node:assert/strict";
+import {
+  AGENT_PROVIDER_PRESETS,
+  buildAgentSystemPrompt,
+  clearAgentApiKey,
+  defaultAgentConfig,
+  getAgentProviderPreset,
+  isAgentConfigured,
+  loadAgentConfig,
+  resolveChatCompletionsUrl,
+  runAgentTurn,
+  saveAgentConfig,
+  streamChatCompletion,
+  testAgentConnection,
+  validateAgentBaseUrl,
+} from "./agent.mjs";
+import {
+  EV_PER_HARTREE,
+  KCAL_PER_HARTREE,
+  KJ_PER_HARTREE,
+  compareHistoryRuns,
+  createWorkbenchTools,
+  estimateCalculationCost,
+  formatMarkdownReport,
+  measureGeometry,
+  registerExternalAgentBridge,
+} from "./agent-tools.mjs";
+import {translations} from "./i18n.mjs";
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k),
+    _map: map,
+  };
+}
+
+function makeSseResponse(events) {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const evt of events) {
+        controller.enqueue(enc.encode(evt));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {"Content-Type": "text/event-stream"},
+  });
+}
+
+// 1. Provider presets, URL validation, and storage isolation.
+assert.ok(AGENT_PROVIDER_PRESETS.length >= 10);
+assert.equal(getAgentProviderPreset("ollama").requiresKey, false);
+assert.equal(validateAgentBaseUrl("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1");
+assert.equal(validateAgentBaseUrl("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1");
+assert.equal(validateAgentBaseUrl("http://localhost:8080/v1"), "http://localhost:8080/v1");
+assert.throws(() => validateAgentBaseUrl("http://evil.example/v1"), /HTTPS/);
+assert.throws(() => validateAgentBaseUrl(""), /empty/);
+assert.equal(
+  resolveChatCompletionsUrl("https://api.deepseek.com/v1"),
+  "https://api.deepseek.com/v1/chat/completions",
+);
+assert.equal(
+  resolveChatCompletionsUrl("https://api.deepseek.com/v1/chat/completions"),
+  "https://api.deepseek.com/v1/chat/completions",
+);
+
+assert.equal(isAgentConfigured({...defaultAgentConfig(), apiKey: ""}), false);
+assert.equal(isAgentConfigured({...defaultAgentConfig(), apiKey: "sk-test"}), true);
+assert.equal(
+  isAgentConfigured({provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", apiKey: ""}),
+  true,
+);
+
+const localStore = makeMemoryStorage();
+const sessionStore = makeMemoryStorage();
+saveAgentConfig(
+  {provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: "sk-local", keyStorage: "local", approvalMode: "smart", maxSteps: 6},
+  localStore,
+  sessionStore,
+);
+assert.equal(loadAgentConfig(localStore, sessionStore).apiKey, "sk-local");
+assert.equal(sessionStore._map.size, 0);
+
+// Switching to session storage removes the key from localStorage.
+saveAgentConfig(
+  {provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: "sk-sess", keyStorage: "session", approvalMode: "always", maxSteps: 5},
+  localStore,
+  sessionStore,
+);
+const loadedSess = loadAgentConfig(localStore, sessionStore);
+assert.equal(loadedSess.apiKey, "sk-sess");
+assert.equal(loadedSess.keyStorage, "session");
+assert.equal(loadedSess.approvalMode, "always");
+assert.equal(loadedSess.maxSteps, 5);
+assert.equal(localStore.getItem("gqc.web.agent.apiKey.v1"), null);
+
+clearAgentApiKey(localStore, sessionStore);
+assert.equal(loadAgentConfig(localStore, sessionStore).apiKey, "");
+
+// 2. Exact geometry math (distance, bond angle, IUPAC dihedral).
+const h2oNumbers = [8, 1, 1];
+const h2oCoords = [0, 0.1173, 0, -0.7572, -0.4692, 0, 0.7572, -0.4692, 0];
+const ohDist = measureGeometry(h2oNumbers, h2oCoords, [1, 2]);
+assert.equal(ohDist.kind, "distance");
+assert.equal(ohDist.unit, "Å");
+assert.ok(Math.abs(ohDist.value - 0.957774) < 1e-4, `Unexpected O-H distance: ${ohDist.value}`);
+
+const hohAngle = measureGeometry(h2oNumbers, h2oCoords, [2, 1, 3]);
+assert.equal(hohAngle.kind, "angle");
+assert.ok(Math.abs(hohAngle.value - 104.47) < 0.1, `Unexpected H-O-H angle: ${hohAngle.value}`);
+
+// Dihedral check: +90 deg and 180 deg trans.
+const dih90 = measureGeometry([6, 6, 6, 6], [0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1], [1, 2, 3, 4]);
+assert.equal(dih90.kind, "dihedral");
+assert.ok(Math.abs(Math.abs(dih90.value) - 90.0) < 1e-3, `Expected ±90 deg, got ${dih90.value}`);
+const dihTrans = measureGeometry([6, 6, 6, 6], [0, 1, 0, 0, 0, 0, 1, 0, 0, 1, -1, 0], [1, 2, 3, 4]);
+assert.ok(Math.abs(Math.abs(dihTrans.value) - 180.0) < 1e-3, `Expected ±180 deg, got ${dihTrans.value}`);
+assert.throws(() => measureGeometry(h2oNumbers, h2oCoords, [1, 1]), /Duplicate/);
+assert.throws(() => measureGeometry(h2oNumbers, h2oCoords, [1, 9]), /out of range/);
+
+// 3. Cost estimation for "smart" confirmation mode.
+assert.equal(
+  estimateCalculationCost({mode: "optimize"}, {molecule: {atomCount: 9}, config: {method: "dpa4-nano-omol25"}}).confirm,
+  false,
+  "Fast DPA4 MLIP optimization should not require confirmation in smart mode",
+);
+assert.equal(
+  estimateCalculationCost({mode: "single_point"}, {molecule: {atomCount: 3}, config: {method: "ccsd(t)", basis: "def2-svp"}}).confirm,
+  true,
+  "CCSD(T) must require confirmation in smart mode",
+);
+assert.equal(
+  estimateCalculationCost({mode: "optimize"}, {molecule: {atomCount: 9}, config: {method: "pbe", basis: "def2-tzvp"}}).confirm,
+  true,
+  "Large-basis DFT optimization on 9 atoms must require confirmation",
+);
+
+// 4. History ΔE comparison & Markdown report generation.
+const comp = compareHistoryRuns([
+  {id: "r1", title: "cis", formula: "C₂H₂Cl₂", method: "pbe", basis: "def2-svp", energy: -100.0},
+  {id: "r2", title: "trans", formula: "C₂H₂Cl₂", method: "pbe", basis: "def2-svp", energy: -100.01},
+]);
+assert.equal(comp.count, 2);
+assert.equal(comp.referenceId, "r2");
+const cisRow = comp.entries.find(e => e.id === "r1");
+assert.ok(Math.abs(cisRow.deltaEh - 0.01) < 1e-8);
+assert.ok(Math.abs(cisRow.deltaEv - 0.01 * EV_PER_HARTREE) < 1e-4);
+assert.ok(Math.abs(cisRow.deltaKcalMol - 0.01 * KCAL_PER_HARTREE) < 1e-2);
+assert.ok(Math.abs(cisRow.deltaKjMol - 0.01 * KJ_PER_HARTREE) < 1e-2);
+
+const mdReport = formatMarkdownReport(
+  {
+    molecule: {formula: "H₂O", atomCount: 3, charge: 0, multiplicity: 1, pointGroup: "C2v"},
+    lastResult: {method: "pbe", basis: "def2-svp", energyEh: -76.3321, homoLumoGapEv: 6.45, dipoleDebye: 1.85, vibrations: {modeCount: 3, imaginaryCount: 0}},
+  },
+  "Xu et al., GenerativeQC (2026).",
+  "en",
+);
+assert.match(mdReport, /H₂O/);
+assert.match(mdReport, /-76\.33210000 Eh/);
+assert.match(mdReport, /6\.4500 eV/);
+
+// 5. SSE streaming + chunked tool_calls assembly + non-streaming testAgentConnection.
+{
+  const deltas = [];
+  const sseFetch = async () => makeSseResponse([
+    `data: ${JSON.stringify({model: "mock-llm", choices: [{delta: {content: "Checking "}}]})}\n\n`,
+    `data: ${JSON.stringify({choices: [{delta: {content: "molecule."}}]})}\n\n`,
+    `data: ${JSON.stringify({choices: [{delta: {tool_calls: [{index: 0, id: "call_1", function: {name: "measure_", arguments: '{"atom_'}}]}}]})}\n\n`,
+    `data: ${JSON.stringify({choices: [{delta: {tool_calls: [{index: 0, function: {name: "geometry", arguments: 'indices":[1,2]}'}}]}}]})}\n\n`,
+    "data: [DONE]\n\n",
+  ]);
+  const res = await streamChatCompletion(
+    {baseUrl: "https://api.example.com/v1", model: "mock-llm", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "Measure O-H"}]},
+    {fetch: sseFetch, onDelta: d => deltas.push(d)},
+  );
+  assert.equal(deltas.join(""), "Checking molecule.");
+  assert.equal(res.content, "Checking molecule.");
+  assert.equal(res.toolCalls.length, 1);
+  assert.equal(res.toolCalls[0].function.name, "measure_geometry");
+  assert.deepEqual(JSON.parse(res.toolCalls[0].function.arguments), {atom_indices: [1, 2]});
+
+  const probe = await testAgentConnection(
+    {baseUrl: "https://api.example.com/v1", model: "mock-llm", apiKey: "sk-1"},
+    {
+      fetch: async () => new Response(JSON.stringify({
+        model: "mock-llm",
+        choices: [{message: {role: "assistant", content: "OK"}}],
+      }), {status: 200, headers: {"Content-Type": "application/json"}}),
+    },
+  );
+  assert.equal(probe.ok, true);
+  assert.equal(probe.reply, "OK");
+}
+
+// 6. Full multi-step tool-calling loop: fast MLIP auto-run + heavy CCSD(T) confirmation decline + malformed JSON recovery.
+{
+  const state = {
+    molecule: {formula: "H₂O", atomCount: 3, charge: 0, multiplicity: 1},
+    config: {method: "dpa4-nano-omol25", basis: null},
+    backend: {mode: "wasm", device: "wasm-mt-4"},
+    lastResult: null,
+  };
+  const executed = [];
+  const controller = {
+    getState: async () => state,
+    getMoleculeGeometry: async () => ({numbers: h2oNumbers, coordinates: h2oCoords}),
+    setMolecule: async args => {
+      executed.push(["set_molecule", args]);
+      state.molecule = {formula: "C₂H₆O", atomCount: 9, charge: 0, multiplicity: 1};
+      return {ok: true, ...state.molecule};
+    },
+    listMethods: async () => ({backend: "wasm", methods: [{id: "dpa4-nano-omol25", category: "mlip", forces: true, builtinBasis: true}], availableBasisSets: ["def2-svp"]}),
+    configureCalculation: async args => {
+      executed.push(["configure_calculation", args]);
+      if (args.method) state.config.method = args.method;
+      if (args.basis) state.config.basis = args.basis;
+      return {ok: true, method: state.config.method, basis: state.config.basis};
+    },
+    runCalculation: async args => {
+      executed.push(["run_calculation", args]);
+      state.lastResult = {method: state.config.method, energyEh: -154.92, vibrations: {modeCount: 21, imaginaryCount: 0}};
+      return {ok: true, ...state.lastResult};
+    },
+    visualizeResult: async args => ({ok: true, view: args.view}),
+    highlightAtoms: async idx => ({ok: true, highlighted: idx}),
+    getHistoryRecords: async () => [],
+    exportReport: async fmt => ({format: fmt, content: "report"}),
+  };
+  const tools = createWorkbenchTools(controller);
+
+  // Also test external window.gqcAgent + WebMCP navigator.modelContext registration.
+  const webMcpRegistered = [];
+  const fakeGlobal = {
+    navigator: {
+      modelContext: {
+        registerTool: def => webMcpRegistered.push(def.name),
+      },
+    },
+  };
+  const bridge = registerExternalAgentBridge(tools, controller, fakeGlobal);
+  assert.equal(fakeGlobal.gqcAgent, bridge);
+  assert.equal(bridge.listTools().length, 10);
+  assert.equal(webMcpRegistered.length, 10);
+  assert.ok(webMcpRegistered.includes("generativeqc_run_calculation"));
+  const directMeasure = await bridge.callTool("measure_geometry", {atom_indices: [1, 2]});
+  assert.equal(directMeasure.kind, "distance");
+
+  let turnCall = 0;
+  const confirmedCalls = [];
+  const mockFetch = async () => {
+    turnCall += 1;
+    if (turnCall === 1) {
+      // Step 1: set ethanol + run fast DPA4 optimization (should auto-run without confirmation).
+      return makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {tool_calls: [
+          {index: 0, id: "c1", function: {name: "set_molecule", arguments: '{"smiles":"CCO"}'}},
+          {index: 1, id: "c2", function: {name: "run_calculation", arguments: '{"mode":"optimize"}'}},
+        ]}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+    }
+    if (turnCall === 2) {
+      // Step 2: switch to CCSD(T) and try running (must trigger confirmation -> declined), plus malformed JSON.
+      state.config.method = "ccsd(t)";
+      return makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {tool_calls: [
+          {index: 0, id: "c3", function: {name: "run_calculation", arguments: '{"mode":"single_point"}'}},
+          {index: 1, id: "c4", function: {name: "measure_geometry", arguments: '{bad json'}},
+        ]}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+    }
+    return makeSseResponse([
+      `data: ${JSON.stringify({choices: [{delta: {content: "Ethanol optimized at -154.92 Eh with 0 imaginary modes; CCSD(T) was skipped."}}]})}\n\n`,
+      "data: [DONE]\n\n",
+    ]);
+  };
+
+  const events = [];
+  const out = await runAgentTurn({
+    config: {baseUrl: "https://api.example.com/v1", model: "mock", apiKey: "sk-x", approvalMode: "smart", maxSteps: 6},
+    messages: [{role: "user", content: "Build ethanol and optimize"}],
+    getSnapshot: () => controller.getState(),
+    tools,
+    lang: "en",
+    fetch: mockFetch,
+    requireConfirmation: async req => {
+      confirmedCalls.push(req.name);
+      return false; // Decline heavy CCSD(T)
+    },
+    onEvent: evt => events.push(evt),
+  });
+
+  assert.equal(out.hitStepLimit, false);
+  assert.equal(out.steps, 3);
+  assert.deepEqual(confirmedCalls, ["run_calculation"], "Only heavy CCSD(T) run should prompt confirmation");
+  assert.equal(executed.filter(e => e[0] === "run_calculation").length, 1, "Declined CCSD(T) must not execute");
+  const toolDoneEvents = events.filter(e => e.type === "tool-done");
+  assert.equal(toolDoneEvents.find(e => e.callId === "c3")?.status, "declined");
+  assert.equal(toolDoneEvents.find(e => e.callId === "c4")?.status, "error");
+
+  // Step limit guardrail test.
+  const limited = await runAgentTurn({
+    config: {baseUrl: "https://api.example.com/v1", model: "mock", apiKey: "sk-x", approvalMode: "auto", maxSteps: 1},
+    messages: [{role: "user", content: "Loop"}],
+    getSnapshot: () => controller.getState(),
+    tools,
+    fetch: async () => makeSseResponse([
+      `data: ${JSON.stringify({choices: [{delta: {tool_calls: [{index: 0, id: "loop1", function: {name: "get_workbench_state", arguments: "{}"}}]}}]})}\n\n`,
+      "data: [DONE]\n\n",
+    ]),
+  });
+  assert.equal(limited.hitStepLimit, true);
+  assert.equal(limited.steps, 1);
+}
+
+// 7. System prompt includes snapshot + EN/ZH i18n parity check for all agent* keys.
+assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "zh"), /H₂O/);
+assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "en"), /H₂O/);
+const zhAgentKeys = Object.keys(translations.zh).filter(k => k.startsWith("agent")).sort();
+const enAgentKeys = Object.keys(translations.en).filter(k => k.startsWith("agent")).sort();
+assert.ok(zhAgentKeys.length >= 35);
+assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must match exactly");
+
+console.log("agent-unit-test passed");
