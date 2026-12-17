@@ -980,9 +980,11 @@ try {
     const tools = window.gqcAgent?.listTools?.() ?? [];
     const dist = await window.gqcAgent?.callTool?.("measure_geometry", {atom_indices: [1, 2]});
     const methods = await window.gqcAgent?.callTool?.("list_available_methods", {});
-    return {toolCount: tools.length, dist, methods};
+    const skills = await window.gqcAgent?.callTool?.("list_qc_skills", {});
+    return {toolCount: tools.length, dist, methods, skillCount: skills?.count ?? 0};
   });
-  assert.equal(agentBridgeCheck.toolCount, 10, `expected 10 workbench agent tools: ${JSON.stringify(agentBridgeCheck)}`);
+  assert.equal(agentBridgeCheck.toolCount, 13, `expected 13 workbench agent tools: ${JSON.stringify(agentBridgeCheck)}`);
+  assert.equal(agentBridgeCheck.skillCount, 6, `expected 6 built-in QC skills: ${JSON.stringify(agentBridgeCheck)}`);
   assert.equal(agentBridgeCheck.dist?.kind, "distance");
   assert.ok(agentBridgeCheck.dist?.value > 0.5 && agentBridgeCheck.dist?.value < 3.0);
   assert.ok(agentBridgeCheck.methods?.totalRunnable > 25, `expected full method catalog (>25 runnable): ${JSON.stringify(agentBridgeCheck.methods?.categoryCounts)}`);

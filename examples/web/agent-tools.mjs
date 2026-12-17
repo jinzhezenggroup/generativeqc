@@ -7,6 +7,7 @@
  */
 
 import {elements} from "./molecule.mjs";
+import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
 
 export const EV_PER_HARTREE = 27.211386245988;
 export const KCAL_PER_HARTREE = 627.5094740631;
@@ -510,6 +511,75 @@ export function createWorkbenchTools(controller) {
       },
       async execute(args = {}) {
         return await controller.exportReport(args.format || "markdown");
+      },
+    },
+    {
+      name: "list_qc_skills",
+      description: "List available on-demand computational chemistry workflow skills (both built-in GenerativeQC SOPs and user custom skills). Call load_qc_skill on a relevant skill ID to read full actionable instructions.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Optional filter keyword (e.g. 'ts', 'solvation', 'scf', 'basis', 'nci', 'tddft').",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.listQcSkills === "function") {
+          return await controller.listQcSkills(args);
+        }
+        return listQcSkillsIndex({lang: controller.getLang?.() ?? "zh", query: args.query ?? ""});
+      },
+    },
+    {
+      name: "load_qc_skill",
+      description: "Load full step-by-step computational chemistry instructions for one enabled skill ID returned by list_qc_skills or listed in the system prompt.",
+      parameters: {
+        type: "object",
+        properties: {
+          skill_id: {
+            type: "string",
+            description: "Skill ID to load (e.g. 'method-basis-selection', 'ts-neb-irc-workflow', 'wavefunction-analysis', 'thermo-solvation', 'spectra-excited', 'troubleshooting', or a custom skill ID).",
+          },
+        },
+        required: ["skill_id"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.loadQcSkill === "function") {
+          return await controller.loadQcSkill(args.skill_id);
+        }
+        return loadQcSkillContent(args.skill_id, {lang: controller.getLang?.() ?? "zh"});
+      },
+    },
+    {
+      name: "edit_geometry_and_symmetry",
+      description: "Detect or enforce molecular point-group symmetry, automatically add/remove hydrogens, clean 3D geometry with MMFF94, or open the 1D PES scan / conformer search studio.",
+      parameters: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["detect_symmetry", "symmetrize", "add_hydrogens", "remove_hydrogens", "clean_geometry", "open_scan_dialog", "open_conformers"],
+            description: "Geometry or symmetry operation to execute on the active molecule.",
+          },
+          tolerance_angstrom: {
+            type: "number",
+            minimum: 0.001,
+            maximum: 0.5,
+            description: "Optional symmetry tolerance in Angstroms for detect_symmetry/symmetrize (default 0.08).",
+          },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.editGeometryAndSymmetry !== "function") {
+          throw new Error("Geometry & symmetry editing is not available in this controller.");
+        }
+        return await controller.editGeometryAndSymmetry(args);
       },
     },
   ];

@@ -100,7 +100,7 @@ endforeach()
 file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"type\":\"module\"}\n")
 
 set(GENERATIVEQC_WEB_SHELL_ASSETS
-    index.html style.css manifest.webmanifest app.mjs agent.mjs agent-tools.mjs agent-ui.mjs builder.mjs sketcher2d.mjs charts.mjs citation.mjs history-store.mjs i18n.mjs interop-formats.mjs molecule.mjs pub-view.mjs trajectory.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
+    index.html style.css manifest.webmanifest app.mjs agent.mjs agent-history.mjs agent-skills.mjs agent-tools.mjs agent-ui.mjs builder.mjs sketcher2d.mjs charts.mjs citation.mjs command-palette.mjs history-store.mjs i18n.mjs interop-formats.mjs molecule.mjs pub-view.mjs trajectory.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
     smiles.mjs smiles-worker.mjs methods.mjs mlip-loader.mjs presets.mjs properties.mjs pwa-update.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs thermo.mjs wasm-package.mjs wavefunction-analysis.mjs remote-engine.mjs
     symmetry.mjs scan-conformers.mjs reaction-diagram.mjs si-export.mjs qc-diagnostics.mjs
     webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs webgpu-rij.mjs webgpu-xc.mjs webgpu-xc-worker.mjs orbital-sampler.mjs realspace.mjs)

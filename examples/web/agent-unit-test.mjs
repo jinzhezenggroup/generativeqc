@@ -29,6 +29,32 @@ import {
   measureGeometry,
   registerExternalAgentBridge,
 } from "./agent-tools.mjs";
+import {
+  AGENT_MAX_THREADS,
+  createThread,
+  deleteThread,
+  deriveThreadTitle,
+  filterThreads,
+  formatThreadAsMarkdown,
+  loadActiveThreadId,
+  loadAgentThreads,
+  renameThread,
+  saveActiveThreadId,
+  saveAgentThreads,
+  upsertThread,
+} from "./agent-history.mjs";
+import {
+  AGENT_CUSTOM_SKILLS_KEY,
+  BUILTIN_QC_SKILLS,
+  deleteCustomSkill,
+  formatSkillsPromptIndex,
+  getAllQcSkills,
+  listQcSkillsIndex,
+  loadQcSkillContent,
+  setSkillEnabled,
+  upsertCustomSkill,
+} from "./agent-skills.mjs";
+import {filterCommands, scoreCommandMatch} from "./command-palette.mjs";
 import {translations} from "./i18n.mjs";
 
 function makeMemoryStorage() {
@@ -268,6 +294,7 @@ assert.match(mdReport, /6\.4500 eV/);
     highlightAtoms: async idx => ({ok: true, highlighted: idx}),
     getHistoryRecords: async () => [],
     exportReport: async fmt => ({format: fmt, content: "report"}),
+    editGeometryAndSymmetry: async args => ({ok: true, action: args.action, pointGroup: "C2v"}),
   };
   const tools = createWorkbenchTools(controller);
 
@@ -282,11 +309,20 @@ assert.match(mdReport, /6\.4500 eV/);
   };
   const bridge = registerExternalAgentBridge(tools, controller, fakeGlobal);
   assert.equal(fakeGlobal.gqcAgent, bridge);
-  assert.equal(bridge.listTools().length, 10);
-  assert.equal(webMcpRegistered.length, 10);
+  assert.equal(bridge.listTools().length, 13);
+  assert.equal(webMcpRegistered.length, 13);
   assert.ok(webMcpRegistered.includes("generativeqc_run_calculation"));
+  assert.ok(webMcpRegistered.includes("generativeqc_list_qc_skills"));
+  assert.ok(webMcpRegistered.includes("generativeqc_load_qc_skill"));
+  assert.ok(webMcpRegistered.includes("generativeqc_edit_geometry_and_symmetry"));
   const directMeasure = await bridge.callTool("measure_geometry", {atom_indices: [1, 2]});
   assert.equal(directMeasure.kind, "distance");
+  const directSkillList = await bridge.callTool("list_qc_skills", {});
+  assert.equal(directSkillList.count, 6);
+  const directSkillLoad = await bridge.callTool("load_qc_skill", {skill_id: "ts-neb-irc-workflow"});
+  assert.match(directSkillLoad.instructions, /IRC/);
+  const directSym = await bridge.callTool("edit_geometry_and_symmetry", {action: "detect_symmetry"});
+  assert.equal(directSym.pointGroup, "C2v");
 
   let turnCall = 0;
   const confirmedCalls = [];
@@ -357,12 +393,129 @@ assert.match(mdReport, /6\.4500 eV/);
   assert.equal(limited.steps, 1);
 }
 
-// 7. System prompt includes snapshot + EN/ZH i18n parity check for all agent* keys.
-assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "zh"), /H₂O/);
-assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "en"), /H₂O/);
+// 7. System prompt includes snapshot + progressive-disclosure QC skills index + EN/ZH i18n parity check.
+const skillsIndexPrompt = formatSkillsPromptIndex(BUILTIN_QC_SKILLS, "en");
+assert.match(skillsIndexPrompt, /method-basis-selection/);
+assert.match(skillsIndexPrompt, /troubleshooting/);
+assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "zh", skillsIndexPrompt), /H₂O/);
+assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "en", skillsIndexPrompt), /ts-neb-irc-workflow/);
 const zhAgentKeys = Object.keys(translations.zh).filter(k => k.startsWith("agent")).sort();
 const enAgentKeys = Object.keys(translations.en).filter(k => k.startsWith("agent")).sort();
-assert.ok(zhAgentKeys.length >= 35);
+assert.ok(zhAgentKeys.length >= 60);
 assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must match exactly");
+
+// 8. Multi-thread persistent AI chat history: CRUD, search, quota pruning, Markdown export.
+{
+  const histStore = makeMemoryStorage();
+  assert.equal(deriveThreadTitle("Analyze HOMO orbital", "H₂O"), "H₂O · Analyze HOMO orbital");
+  assert.equal(deriveThreadTitle("H₂O vibrational frequencies", "H₂O"), "H₂O vibrational frequencies");
+
+  const t1 = createThread({
+    id: "t-water",
+    formula: "H₂O",
+    now: 1000,
+    messages: [
+      {role: "user", content: "Optimize water and show HOMO"},
+      {
+        role: "assistant",
+        content: "| Prop | Value |\n| --- | --- |\n| Energy | -76.33 Eh |",
+        tool_calls: [{id: "tc1", type: "function", function: {name: "run_calculation", arguments: '{"mode":"optimize"}'}}],
+      },
+      {role: "tool", tool_call_id: "tc1", name: "run_calculation", content: '{"energyEh":-76.33}'},
+    ],
+  });
+  const t2 = createThread({
+    id: "t-benzene",
+    formula: "C₆H₆",
+    now: 2000,
+    messages: [{role: "user", content: "Check benzene D6h symmetry"}],
+  });
+  let list = saveAgentThreads(upsertThread(upsertThread([], t1), t2), histStore);
+  saveActiveThreadId("t-benzene", histStore);
+  assert.equal(loadActiveThreadId(histStore), "t-benzene");
+
+  const reloaded = loadAgentThreads(histStore);
+  assert.equal(reloaded.length, 2);
+  assert.equal(reloaded[0].id, "t-benzene", "Most recent thread should sort first");
+  assert.equal(filterThreads(reloaded, "homo").length, 1);
+  assert.equal(filterThreads(reloaded, "C₆H₆").length, 1);
+
+  list = saveAgentThreads(renameThread(reloaded, "t-water", "Water Orbital Study"), histStore);
+  assert.equal(list.find(t => t.id === "t-water")?.title, "Water Orbital Study");
+
+  const md = formatThreadAsMarkdown(list.find(t => t.id === "t-water"), "en");
+  assert.match(md, /# Water Orbital Study/);
+  assert.match(md, /\| Energy \| -76\.33 Eh \|/);
+  assert.match(md, /run_calculation/);
+
+  list = saveAgentThreads(deleteThread(list, "t-benzene"), histStore);
+  assert.equal(list.length, 1);
+
+  // Max-thread cap (50) check.
+  let many = [];
+  for (let i = 0; i < AGENT_MAX_THREADS + 12; i++) {
+    many = upsertThread(many, createThread({id: `bulk-${i}`, now: 5000 + i, messages: [{role: "user", content: `Prompt ${i}`}]}));
+  }
+  const capped = saveAgentThreads(many, histStore);
+  assert.equal(capped.length, AGENT_MAX_THREADS);
+  assert.equal(capped[0].id, `bulk-${AGENT_MAX_THREADS + 11}`);
+}
+
+// 9. On-demand QC Skills: 6 built-in skills, toggle enable/disable, custom skill CRUD.
+{
+  const skillStore = makeMemoryStorage();
+  assert.equal(BUILTIN_QC_SKILLS.length, 6);
+  const expectedIds = [
+    "method-basis-selection",
+    "ts-neb-irc-workflow",
+    "wavefunction-analysis",
+    "thermo-solvation",
+    "spectra-excited",
+    "troubleshooting",
+  ];
+  assert.deepEqual(BUILTIN_QC_SKILLS.map(s => s.id), expectedIds);
+  for (const s of BUILTIN_QC_SKILLS) {
+    assert.equal(/[\u4e00-\u9fff]/.test(s.titleEn + s.summaryEn + s.contentEn), false, `EN skill ${s.id} leaked CJK`);
+  }
+
+  // Toggle off a built-in skill and verify it disappears from enabled index & load.
+  setSkillEnabled("troubleshooting", false, skillStore);
+  assert.equal(listQcSkillsIndex({lang: "en", store: skillStore}).count, 5);
+  assert.ok(loadQcSkillContent("troubleshooting", {lang: "en", store: skillStore}).error);
+  setSkillEnabled("troubleshooting", true, skillStore);
+  assert.equal(listQcSkillsIndex({lang: "en", store: skillStore}).count, 6);
+
+  // Custom skill CRUD persisted in gqc.agentCustomSkills.
+  const created = upsertCustomSkill({
+    title: "Catalysis Group SOP",
+    summary: "Standard Pd-catalyst DFT workflow",
+    tags: "catalysis, pd",
+    content: "1. Optimize at PBE-D3(BJ)/def2-SVP.\n2. Single-point at wB97M-V/def2-TZVP.",
+  }, skillStore);
+  assert.ok(created && created.id.startsWith("custom-"));
+  assert.ok(skillStore.getItem(AGENT_CUSTOM_SKILLS_KEY)?.includes("Catalysis Group SOP"));
+  assert.equal(getAllQcSkills({store: skillStore}).length, 7);
+  const loadedCustom = loadQcSkillContent(created.id, {lang: "en", store: skillStore});
+  assert.match(loadedCustom.instructions, /def2-TZVP/);
+  assert.equal(deleteCustomSkill("method-basis-selection", skillStore), false, "Built-in skills cannot be deleted");
+  assert.equal(deleteCustomSkill(created.id, skillStore), true);
+  assert.equal(getAllQcSkills({store: skillStore}).length, 6);
+}
+
+// 10. Quick Command Palette fuzzy matching & ranking.
+{
+  const cmds = [
+    {id: "opt", category: "Tools", label: "Run Geometry Optimization", keywords: ["optimize", "opt", "优化"]},
+    {id: "skills", category: "AI", label: "Open QC Skills Library", keywords: ["skills", "sop", "技能"]},
+    {id: "benz", category: "Molecule", label: "Benzene C6H6", keywords: ["benzene", "苯"]},
+    {id: "disabled", category: "Tools", label: "Disabled Action", disabled: true},
+  ];
+  assert.equal(filterCommands(cmds, "").length, 3, "Disabled commands must be filtered out");
+  assert.equal(filterCommands(cmds, "skill")[0].id, "skills");
+  assert.equal(filterCommands(cmds, "苯")[0].id, "benz");
+  assert.equal(filterCommands(cmds, "geo opt")[0].id, "opt");
+  assert.ok(scoreCommandMatch("opt", cmds[0]) > scoreCommandMatch("rgo", cmds[0]));
+  assert.equal(filterCommands(cmds, "zzzz-no-match").length, 0);
+}
 
 console.log("agent-unit-test passed");

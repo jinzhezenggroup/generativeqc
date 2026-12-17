@@ -145,6 +145,8 @@ import {
   registerExternalAgentBridge,
 } from "./agent-tools.mjs";
 import {initAgentUi} from "./agent-ui.mjs";
+import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
+import {initCommandPalette} from "./command-palette.mjs";
 
 const SHELL_CACHE_PREFIX = "generativeqc-shell-";
 const DEFAULT_SHELL_CACHE_NAME = "generativeqc-shell-dev";
@@ -2103,15 +2105,18 @@ function renderHistory() {
 function renderMetrics() {
   const container = byId("metrics");
   const meta = byId("result-meta");
+  const quickStart = byId("quick-start-cards");
   container.replaceChildren();
   if (!result) {
     meta.hidden = true;
     meta.textContent = "";
+    if (quickStart) quickStart.hidden = false;
     const hint = document.createElement("p");
     hint.className = "placeholder"; hint.textContent = tr("resultsPlaceholder");
     container.append(hint);
     return;
   }
+  if (quickStart) quickStart.hidden = true;
   const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
   const backendLabel = result.remoteBackend
     ? (result.serverDevice ? `Server/${result.serverDevice.toUpperCase()}` : "Server")
@@ -2615,6 +2620,8 @@ function applyTheme(nextTheme, {persist = false} = {}) {
 function showResult() {
   byId("download").disabled = !result;
   byId("download-json").hidden = !result?.optimized;
+  const interpretBtn = byId("agent-interpret-result");
+  if (interpretBtn) interpretBtn.disabled = !result;
   byId("force-results").hidden = !result?.forces;
   showVibrations();
   showOrbitals();
@@ -5637,8 +5644,8 @@ async function downloadOfflinePack() {
     const shellTargets = [
       "./", "./index.html", "./style.css", "./manifest.webmanifest",
       "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
-      "./agent.mjs", "./agent-tools.mjs", "./agent-ui.mjs",
-      "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
+      "./agent.mjs", "./agent-history.mjs", "./agent-skills.mjs", "./agent-tools.mjs", "./agent-ui.mjs",
+      "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs", "./command-palette.mjs",
       "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
       "./i18n.mjs", "./interop-formats.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
       "./mlip-loader.mjs", "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
@@ -7297,7 +7304,93 @@ const agentController = {
       },
       lastResult: summarizeActiveResult(result),
       historyCount: savedHistory.length || runHistory.length,
+      capabilities: {
+        accuracyPresets: ACCURACY_PRESET_ORDER.slice(),
+        realspacePlaneAndNci: true,
+        scanAndConformers: true,
+        symmetryTools: true,
+        qcSkillsCount: listQcSkillsIndex({lang: currentLang}).count,
+      },
     };
+  },
+
+  getLang() {
+    return currentLang;
+  },
+
+  async listQcSkills({query = ""} = {}) {
+    return listQcSkillsIndex({lang: currentLang, query});
+  },
+
+  async loadQcSkill(skillId) {
+    return loadQcSkillContent(skillId, {lang: currentLang});
+  },
+
+  async editGeometryAndSymmetry({action, tolerance_angstrom = 0.08} = {}) {
+    if (!model?.numbers?.length) throw new Error("No valid molecule is currently loaded.");
+    const tol = Number.isFinite(tolerance_angstrom) ? Math.max(0.001, Math.min(0.5, tolerance_angstrom)) : 0.08;
+    if (action === "detect_symmetry") {
+      const det = detectPointGroup(model.numbers, model.coordinates, tol);
+      return {ok: true, action, pointGroup: det?.symbol || "C1", toleranceAngstrom: tol};
+    }
+    if (active || importing || batchTask) {
+      throw new Error("Cannot modify geometry while a calculation or batch task is running.");
+    }
+    if (action === "symmetrize") {
+      const sym = symmetrizeGeometry(model.numbers, model.coordinates, Math.max(tol, 0.05));
+      if (sym.pointGroup !== "C1") {
+        const savedCharges = atomCharges ? atomCharges.slice() : null;
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(sym.numbers, sym.coordinates, `Symmetrized (${sym.pointGroup}) · Å`);
+        updateGeometry(true, savedCharges);
+        commitGeometrySnapshot();
+        repairSpin();
+        persistSession();
+      }
+      return {
+        ok: true,
+        action,
+        pointGroup: sym.pointGroup,
+        rmsShiftAngstrom: Number((sym.rmsShift ?? 0).toFixed(5)),
+      };
+    }
+    if (action === "add_hydrogens") {
+      const next = addHydrogens(model);
+      if (next.added) {
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(next.numbers, next.coordinates, "Hydrogens Added · Å");
+        updateGeometry(true, null);
+        commitGeometrySnapshot();
+        repairSpin();
+        persistSession();
+      }
+      return {ok: true, action, added: next.added, atomCount: model.numbers.length};
+    }
+    if (action === "remove_hydrogens") {
+      const next = removeHydrogens(model);
+      if (next.removed) {
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(next.numbers, next.coordinates, "Hydrogens Removed · Å");
+        updateGeometry(true, null);
+        commitGeometrySnapshot();
+        repairSpin();
+        persistSession();
+      }
+      return {ok: true, action, removed: next.removed, atomCount: model.numbers.length};
+    }
+    if (action === "clean_geometry") {
+      await cleanGeometry();
+      return {ok: true, action, atomCount: model.numbers.length};
+    }
+    if (action === "open_scan_dialog" || action === "open_conformers") {
+      openScanDialog();
+      selectScanTab(action === "open_conformers" ? "conformers" : "scan");
+      return {ok: true, action, opened: true};
+    }
+    throw new Error(`Unsupported geometry/symmetry action: ${action}`);
   },
 
   async getMoleculeGeometry() {
@@ -7684,5 +7777,243 @@ agentUi = initAgentUi({
   tools: workbenchTools,
   getSnapshot: () => agentController.getState({includeXyz: false}),
   getLang: () => currentLang,
+  getFormula: () => (model ? computeHillFormula(model.numbers) : ""),
   tr,
 });
+
+// Prominent AI Entry Point: 4th Molecule Input Tab ("✦ AI 帮我搭" / "✦ AI Build").
+const aiBuildInput = byId("ai-build-input");
+const aiBuildChips = byId("ai-build-chips");
+const aiBuildSend = byId("ai-build-send");
+aiBuildChips?.addEventListener("click", event => {
+  const chip = event.target.closest("[data-ai-build-prompt-key]");
+  if (!chip) return;
+  const promptText = tr(chip.dataset.aiBuildPromptKey);
+  if (aiBuildInput) aiBuildInput.value = promptText;
+  agentUi.openAndSend(promptText);
+});
+aiBuildSend?.addEventListener("click", () => {
+  const promptText = (aiBuildInput?.value || "").trim() || tr("aiBuildChipIbuprofen");
+  agentUi.openAndSend(promptText);
+});
+aiBuildInput?.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    const promptText = (aiBuildInput.value || "").trim();
+    if (promptText) agentUi.openAndSend(promptText);
+  }
+});
+
+// One-click Result Interpretation button in the Results header.
+byId("agent-interpret-result")?.addEventListener("click", () => {
+  if (!result) return;
+  agentUi.openAndSend(tr("agentInterpretPrompt"));
+});
+
+// Empty-state Quick-Start Scientific Scenario Cards inside Overview.
+byId("quick-start-cards")?.addEventListener("click", event => {
+  const card = event.target.closest("[data-quickstart]");
+  if (!card || active || importing) return;
+  const scenario = card.dataset.quickstart;
+  if (scenario === "ai-guided") {
+    selectInputTab("ai");
+    agentUi.setOpen(true, {persist: true, focus: true});
+    return;
+  }
+  const applyPresetScenario = (presetKey, tier, {withVib = false, titleKey}) => {
+    if (!presets[presetKey]) return;
+    rememberGeometry();
+    xyz.value = presets[presetKey];
+    charge.value = "0";
+    multiplicity.value = "1";
+    updateGeometry(true);
+    commitGeometrySnapshot();
+    repairSpin();
+    view.reset();
+    if (ready && catalog.size) applyAccuracyPreset(tier);
+    if (!vibrationToggle.disabled) {
+      vibrationToggle.checked = Boolean(withVib);
+    }
+    syncMethod();
+    persistSession();
+    messageKey("quickStartLoaded", {name: tr(titleKey)});
+  };
+  if (scenario === "water-opt-orb") {
+    applyPresetScenario("water", "medium", {withVib: false, titleKey: "qsWaterTitle"});
+  } else if (scenario === "ethanol-xtb-vib") {
+    applyPresetScenario("ethanol", "low", {withVib: true, titleKey: "qsEthanolTitle"});
+  } else if (scenario === "benzene-sym-orb") {
+    applyPresetScenario("benzene", "medium", {withVib: false, titleKey: "qsBenzeneTitle"});
+  }
+});
+
+// Quick Command Palette (Ctrl+K / Cmd+K) covering all major workbench actions.
+const commandPalette = initCommandPalette({
+  tr,
+  getCommands: () => [
+    {
+      id: "ai-toggle",
+      category: tr("cmdCatAi"),
+      label: tr("cmdOpenAi"),
+      keywords: ["ai", "copilot", "chat", "assistant", "助手", "对话"],
+      run: () => agentUi.setOpen(!agentUi.isOpen(), {persist: true}),
+    },
+    {
+      id: "ai-new-chat",
+      category: tr("cmdCatAi"),
+      label: tr("cmdNewAiChat"),
+      keywords: ["ai", "new", "chat", "thread", "新对话"],
+      run: () => { agentUi.setOpen(true, {persist: true}); agentUi.newThread(); },
+    },
+    {
+      id: "ai-skills",
+      category: tr("cmdCatAi"),
+      label: tr("cmdOpenSkills"),
+      keywords: ["ai", "skills", "sop", "qc", "技能"],
+      run: () => agentUi.openSkillsModal(),
+    },
+    {
+      id: "run-sp",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunSp"),
+      keywords: ["run", "single", "point", "energy", "运行", "单点"],
+      disabled: run.disabled,
+      run: () => run.click(),
+    },
+    {
+      id: "run-opt",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunOpt"),
+      keywords: ["optimize", "opt", "geometry", "优化", "构型"],
+      disabled: optimize.disabled,
+      run: () => optimize.click(),
+    },
+    {
+      id: "preset-low",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierLow")}`,
+      keywords: ["xtb", "gfn", "fast", "low", "极速"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("low"),
+    },
+    {
+      id: "preset-medium",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierMedium")}`,
+      keywords: ["r2scan", "standard", "medium", "标准", "dft"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("medium"),
+    },
+    {
+      id: "preset-high",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierHigh")}`,
+      keywords: ["b3lyp", "tzvp", "high", "高精度"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("high"),
+    },
+    {
+      id: "preset-xhigh",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierXHigh")}`,
+      keywords: ["wb97", "benchmark", "xhigh", "基准"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("xhigh"),
+    },
+    ...["water", "methane", "ammonia", "oh", "ethanol", "benzene"].map(key => ({
+      id: `mol-${key}`,
+      category: tr("cmdCatMolecule"),
+      label: tr(`preset${key[0].toUpperCase()}${key.slice(1)}`),
+      keywords: [key, "preset", "molecule", "分子"],
+      disabled: Boolean(active || importing),
+      run: () => {
+        selectInputTab("presets");
+        document.querySelector(`[data-preset="${key}"]`)?.click();
+      },
+    })),
+    {
+      id: "open-sketcher",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenSketcher"),
+      keywords: ["2d", "sketch", "draw", "画板", "绘图"],
+      disabled: Boolean(active || importing),
+      run: () => byId("open-sketcher-view")?.click(),
+    },
+    {
+      id: "open-scan",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenScan"),
+      keywords: ["scan", "pes", "扫描", "势能面"],
+      disabled: Boolean(active || importing),
+      run: () => { openScanDialog(); selectScanTab("scan"); },
+    },
+    {
+      id: "open-conformers",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenConformers"),
+      keywords: ["conformer", "search", "boltzmann", "构象"],
+      disabled: Boolean(active || importing),
+      run: () => { openScanDialog(); selectScanTab("conformers"); },
+    },
+    {
+      id: "symmetrize",
+      category: tr("cmdCatTools"),
+      label: tr("cmdSymmetrize"),
+      keywords: ["symmetry", "point group", "对称"],
+      disabled: Boolean(active || importing),
+      run: () => symmetrizeButton?.click(),
+    },
+    {
+      id: "add-h",
+      category: tr("cmdCatTools"),
+      label: tr("cmdAddH"),
+      keywords: ["hydrogen", "add", "加氢", "加H"],
+      disabled: Boolean(active || importing),
+      run: () => addHydrogensButton?.click(),
+    },
+    {
+      id: "remove-h",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRemoveH"),
+      keywords: ["hydrogen", "remove", "删氢", "删H"],
+      disabled: Boolean(active || importing),
+      run: () => removeHydrogensButton?.click(),
+    },
+    {
+      id: "copy-xyz",
+      category: tr("cmdCatExport"),
+      label: tr("cmdCopyXyz"),
+      keywords: ["copy", "xyz", "clipboard", "复制"],
+      run: () => byId("copy-xyz")?.click(),
+    },
+    {
+      id: "export-xyz",
+      category: tr("cmdCatExport"),
+      label: tr("cmdExportXyz"),
+      keywords: ["save", "download", "export", "xyz", "导出"],
+      run: () => byId("save-xyz")?.click(),
+    },
+    {
+      id: "toggle-theme",
+      category: tr("cmdCatView"),
+      label: tr("cmdToggleTheme"),
+      keywords: ["theme", "dark", "light", "主题", "深色", "浅色"],
+      run: () => byId("theme-toggle")?.click(),
+    },
+    {
+      id: "toggle-lang",
+      category: tr("cmdCatView"),
+      label: tr("cmdToggleLang"),
+      keywords: ["language", "zh", "en", "english", "中文", "英文", "语言"],
+      run: () => byId("lang-toggle")?.click(),
+    },
+    {
+      id: "open-engine",
+      category: tr("cmdCatView"),
+      label: tr("cmdOpenEngine"),
+      keywords: ["engine", "wasm", "remote", "offline", "cache", "引擎", "离线"],
+      run: () => openEngineDialog(),
+    },
+  ],
+});
+void commandPalette;

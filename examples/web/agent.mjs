@@ -275,14 +275,16 @@ export function isAgentConfigured(config) {
   return true;
 }
 
-/** Build the compact computational-chemistry system prompt with a live workbench snapshot. */
-export function buildAgentSystemPrompt(snapshot, lang = "zh") {
+/** Build the compact computational-chemistry system prompt with a live workbench snapshot
+ * and an optional tiny progressive-disclosure QC skills index. */
+export function buildAgentSystemPrompt(snapshot, lang = "zh", skillsIndexText = "") {
   const isZh = lang === "zh";
   const snapshotJson = JSON.stringify(snapshot ?? {}, null, 2);
+  const skillsSection = String(skillsIndexText ?? "").trim();
   if (isZh) {
     return [
       "你是集成在 GenerativeQC Browser Workbench 中的计算化学与量子化学 AI 助手。",
-      "你可以通过提供的工具直接读取工作台状态、构建/修改分子、查询可用方法与基组、运行真实计算（浏览器 WASM/WebGPU、DPA4-OMol25 机器学习势或本地原生引擎）、切换 3D 轨道/ESP/振动可视化、比较历史记录并生成规范报告。",
+      "你可以通过提供的工具直接读取工作台状态、构建/修改分子、查询可用方法与基组、执行对称性/加删氢/构型清理、按需加载计算化学技能 SOP、运行真实计算（浏览器 WASM/WebGPU、DPA4-OMol25 机器学习势或本地原生引擎）、切换 3D 轨道/ESP/振动可视化、比较历史记录并生成规范报告。",
       "",
       "工作原则：",
       "1. 严禁编造计算结果、能量、频率或不存在的方法/基组名。不确定支持哪些方法时，先调用 list_available_methods。",
@@ -291,6 +293,7 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh") {
       "4. 讲解 HOMO/LUMO 轨道、静电势 (ESP) 或简正振动模式时，主动调用 visualize_result 联动 3D 画布，让用户边看边懂。",
       "5. 若用户要求多步流程（例如先用 DPA4-Nano 优化并检查虚频，再切 DFT 算单点），按步骤调用工具，确认前一步结果后再继续。",
       "6. 如果用户拒绝了某次高耗时计算确认，尊重用户决定并给出替代方案（如改用更轻量的 DPA4-Nano、GFN1-xTB 或更小基组）。",
+      ...(skillsSection ? ["", skillsSection] : []),
       "",
       "当前工作台实时快照（只读）：",
       "```json",
@@ -300,7 +303,7 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh") {
   }
   return [
     "You are the computational & quantum chemistry AI Copilot inside GenerativeQC Browser Workbench.",
-    "You can use your tools to inspect workbench state, build/load molecules, query supported methods/basis sets, execute real calculations (browser WASM/WebGPU, DPA4-OMol25 MLIPs, or connected local native server), control 3D orbital/ESP/vibration visualizations, compare saved history runs, and export reports.",
+    "You can use your tools to inspect workbench state, build/load molecules, query supported methods/basis sets, edit geometry/symmetry, load on-demand QC workflow skills, execute real calculations (browser WASM/WebGPU, DPA4-OMol25 MLIPs, or connected local native server), control 3D orbital/ESP/vibration visualizations, compare saved history runs, and export reports.",
     "",
     "Operating guidelines:",
     "1. Never fabricate energies, frequencies, forces, or unsupported method/basis names. Call list_available_methods when unsure.",
@@ -309,6 +312,7 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh") {
     "4. When explaining HOMO/LUMO orbitals, ESP maps, or vibrational modes, call visualize_result so the 3D viewport updates alongside your explanation.",
     "5. For multi-step workflows (e.g., optimize with DPA4-Nano, verify zero imaginary frequencies, then run DFT single-point), execute step by step and inspect each result before proceeding.",
     "6. If the user declines a heavy-calculation confirmation, respect it and suggest a lighter alternative (e.g. DPA4-Nano, GFN1-xTB, or a smaller basis).",
+    ...(skillsSection ? ["", skillsSection] : []),
     "",
     "Live workbench snapshot (read-only):",
     "```json",
@@ -532,6 +536,7 @@ export async function runAgentTurn({
   config,
   messages,
   getSnapshot,
+  getSkillsIndex,
   tools = [],
   lang = "zh",
   maxSteps = config?.maxSteps ?? AGENT_DEFAULT_MAX_STEPS,
@@ -559,7 +564,8 @@ export async function runAgentTurn({
       throw new DOMException("Aborted", "AbortError");
     }
     const snapshot = typeof getSnapshot === "function" ? await getSnapshot() : {};
-    const systemPrompt = buildAgentSystemPrompt(snapshot, lang);
+    const skillsIndexText = typeof getSkillsIndex === "function" ? await getSkillsIndex(lang) : "";
+    const systemPrompt = buildAgentSystemPrompt(snapshot, lang, skillsIndexText);
     const requestMessages = [
       {role: "system", content: systemPrompt},
       ...messages,

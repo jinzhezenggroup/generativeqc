@@ -44,13 +44,15 @@
         <span class="slash" aria-hidden="true">/</span>
         <span class="brand-sub" data-i18n="brandSub">工作台</span>
       </div>
-      <span class="tag top-tag" id="engine-tag">CPU / WASM32 SIMD / FP64</span>
+      <span class="tag top-tag" id="engine-tag">WASM · FP64</span>
     </div>
     <div class="top-right">
-      <button type="button" id="toggle-agent" class="quiet agent-toggle" aria-expanded="false" aria-controls="agent-drawer" title="打开 BYOK AI 助手抽屉" data-i18n-title="agentToggleTitle">
+      <button type="button" id="toggle-agent" class="agent-toggle agent-toggle-accent" aria-expanded="false" aria-controls="agent-drawer" title="打开 BYOK AI 助手抽屉" data-i18n-title="agentToggleTitle">
         <svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.2 3.1L12.3 6.5 9.2 7.7 8 10.8 6.8 7.7 3.7 6.5l3.1-1.2L8 2.2z"/><path d="M12.5 10.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z"/></svg>
-        <span class="btn-label" data-i18n="agentToggleLabel">AI 助手</span>
+        <span class="btn-label agent-label-full" data-i18n="agentToggleLabel">AI 助手</span>
+        <span class="agent-label-compact" aria-hidden="true">AI</span>
       </button>
+      <button type="button" id="open-command-palette" class="quiet cmd-trigger" title="打开快捷命令面板 (Ctrl+K / ⌘K)" aria-label="打开快捷命令面板" data-i18n-title="cmdPaletteOpenTitle" data-i18n-aria="cmdPaletteOpenTitle"><kbd>⌘K</kbd></button>
       <button type="button" id="open-citation" class="quiet" title="查看论文引用与 BibTeX" data-i18n="citeButton" data-i18n-title="citeButtonTitle">引用</button>
       <button type="button" id="theme-toggle" class="quiet icon-btn theme-toggle" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题" data-i18n-aria="themeToggleTitle" data-i18n-title="themeToggleTitle">
         <svg class="ico ico-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><line x1="8" y1="1.8" x2="8" y2="3.2"/><line x1="8" y1="12.8" x2="8" y2="14.2"/><line x1="1.8" y1="8" x2="3.2" y2="8"/><line x1="12.8" y1="8" x2="14.2" y2="8"/><line x1="3.6" y1="3.6" x2="4.6" y2="4.6"/><line x1="11.4" y1="11.4" x2="12.4" y2="12.4"/><line x1="12.4" y1="3.6" x2="11.4" y2="4.6"/><line x1="4.6" y1="11.4" x2="3.6" y2="12.4"/></svg>
@@ -95,9 +97,23 @@
         <span id="agent-provider-badge" class="agent-provider-badge" data-configured="false" data-i18n="agentNotConfiguredBadge">未配置 Key</span>
       </div>
       <div class="agent-drawer-actions">
+        <button type="button" id="agent-toggle-threads" class="quiet" aria-expanded="false" aria-controls="agent-threads-panel" title="历史对话列表" data-i18n-title="agentThreadsTitle"><span data-i18n="agentThreadsButton">历史对话</span><span id="agent-threads-count" class="count-badge" hidden>0</span></button>
+        <button type="button" id="agent-new-chat" class="quiet" title="开启新对话" data-i18n="agentNewChatButton" data-i18n-title="agentNewChatTitle">+ 新对话</button>
+        <button type="button" id="agent-open-skills" class="quiet" title="管理内置与自定义量子化学技能库" data-i18n="agentSkillsButton" data-i18n-title="agentSkillsTitle">📚 技能</button>
         <button type="button" id="agent-open-settings" class="quiet" data-i18n="agentSettingsButton">配置 API</button>
         <button type="button" id="agent-clear" class="quiet" data-i18n="agentClearButton">清空</button>
         <button type="button" id="agent-close" class="quiet icon-btn" aria-label="关闭 AI 助手" data-i18n-aria="close" data-i18n-title="close" title="关闭"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></button>
+      </div>
+    </div>
+    <div id="agent-threads-panel" class="agent-threads-panel" hidden>
+      <div class="agent-threads-search-row">
+        <input id="agent-threads-search" type="search" spellcheck="false" placeholder="搜索对话标题、分子式或内容…" data-i18n-placeholder="agentThreadsSearchPlaceholder" aria-label="搜索 AI 对话历史" data-i18n-aria="agentThreadsSearchAria">
+      </div>
+      <div id="agent-threads-list" class="agent-threads-list" role="list"></div>
+      <p id="agent-threads-empty" class="input-detail agent-threads-empty" data-i18n="agentThreadsEmpty">暂无已保存的对话。发送一条消息后会自动保存在本机浏览器。</p>
+      <div class="agent-threads-foot">
+        <button type="button" id="agent-export-md" class="quiet" disabled data-i18n="agentExportMdButton">导出 Markdown ⤓</button>
+        <button type="button" id="agent-threads-clear-all" class="quiet danger" disabled data-i18n="agentThreadsClearAll">清空全部</button>
       </div>
     </div>
     <div id="agent-config-banner" class="agent-config-banner">
@@ -132,10 +148,11 @@
             <input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles,.molden,.gjf,.com,.inp,.fchk,.gqc.json,.json" hidden>
           </div>
           <div class="mol-input-card">
-            <div id="mol-input-tabs" class="seg-tabs" role="tablist" aria-label="分子输入方式" data-i18n-aria="molInputTabsAria">
+            <div id="mol-input-tabs" class="seg-tabs seg-tabs-4" role="tablist" aria-label="分子输入方式" data-i18n-aria="molInputTabsAria">
               <button type="button" role="tab" aria-selected="true" data-input-tab="presets" data-i18n="molTabPresets">预设</button>
               <button type="button" role="tab" aria-selected="false" data-input-tab="smiles" data-i18n="molTabSmiles">SMILES / 2D</button>
               <button type="button" role="tab" aria-selected="false" data-input-tab="xyz" data-i18n="molTabXyz">XYZ 坐标</button>
+              <button type="button" role="tab" aria-selected="false" data-input-tab="ai" class="ai-input-tab" data-i18n="molTabAi">✦ AI 帮我搭</button>
             </div>
             <div class="input-tab-panel" data-input-panel="presets">
               <div class="presets" aria-label="分子预设" data-i18n-aria="presetsAria">
@@ -152,6 +169,17 @@
             <div class="input-tab-panel" data-input-panel="xyz" hidden>
               <div class="label-row"><label for="xyz" data-i18n="xyzLabel">结构 · XYZ (Å)</label></div>
               <textarea id="xyz" rows="6" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标" data-i18n-placeholder="xyzPlaceholder"></textarea>
+            </div>
+            <div class="input-tab-panel" data-input-panel="ai" hidden>
+              <div class="ai-build-panel">
+                <textarea id="ai-build-input" rows="3" placeholder="用自然语言描述要搭建的分子或计算任务，例如：“搭一个布洛芬分子并做结构优化”…" data-i18n-placeholder="aiBuildPlaceholder" aria-label="自然语言 AI 建模指令" data-i18n-aria="aiBuildAria"></textarea>
+                <div id="ai-build-chips" class="ai-build-chips">
+                  <button type="button" class="quiet agent-chip" data-ai-build-prompt-key="aiBuildChipIbuprofen" data-i18n="aiBuildChipIbuprofenLabel">布洛芬建模+优化</button>
+                  <button type="button" class="quiet agent-chip" data-ai-build-prompt-key="aiBuildChipWaterDimer" data-i18n="aiBuildChipWaterDimerLabel">水二聚体氢键 NCI</button>
+                  <button type="button" class="quiet agent-chip" data-ai-build-prompt-key="aiBuildChipFormaldehyde" data-i18n="aiBuildChipFormaldehydeLabel">甲醛轨道与光谱</button>
+                </div>
+                <button type="button" id="ai-build-send" class="primary" data-i18n="aiBuildSendButton">发送给 AI 助手 →</button>
+              </div>
             </div>
             <p class="input-detail mol-meta" id="input-detail" aria-live="polite"></p>
             <div class="interop-bar" aria-label="生态文件导出" data-i18n-aria="interopExportAria">
@@ -436,7 +464,7 @@
           <span id="esp-status" class="input-detail" aria-live="polite"></span>
         </div>
         <div class="output" aria-labelledby="result-title">
-          <div class="section output-head"><span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="13" x2="13.5" y2="13"/><rect x="3.5" y="8" width="2.2" height="5" rx=".5"/><rect x="6.9" y="5" width="2.2" height="8" rx=".5"/><rect x="10.3" y="2.8" width="2.2" height="10.2" rx=".5"/></svg></span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
+          <div class="section output-head"><span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="13" x2="13.5" y2="13"/><rect x="3.5" y="8" width="2.2" height="5" rx=".5"/><rect x="6.9" y="5" width="2.2" height="8" rx=".5"/><rect x="10.3" y="2.8" width="2.2" height="10.2" rx=".5"/></svg></span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><button id="agent-interpret-result" class="quiet tool-accent" type="button" data-i18n="agentInterpretButton" disabled>✦ AI 解读结果</button><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
           <p id="result-meta" class="input-detail result-meta" hidden></p>
           <div id="result-tabs" class="result-tabs" role="tablist" aria-label="结果分类标签页" data-i18n-aria="resultTabsAria">
             <button type="button" role="tab" aria-selected="true" data-result-tab="overview" data-has-data="false"><span data-i18n="tabOverview">总览</span><span class="tab-dot" aria-hidden="true"></span></button>
@@ -452,6 +480,28 @@
               <span id="stability-status" class="input-detail stability-status" aria-live="polite"></span>
             </div>
             <div id="post-diagnostics-panel" class="qc-diag-panel" role="region" aria-live="polite" hidden></div>
+            <div id="quick-start-cards" class="quick-start-cards" aria-label="快捷科研场景模板" data-i18n-aria="quickStartAria">
+              <button type="button" class="quick-start-card" data-quickstart="water-opt-orb">
+                <span class="qs-badge">H₂O · r²SCAN-3c</span>
+                <strong data-i18n="qsWaterTitle">水分子优化 + 轨道 / ESP / ELF</strong>
+                <span class="qs-desc" data-i18n="qsWaterDesc">标准精度优化构型并探索 HOMO/LUMO 与静电势</span>
+              </button>
+              <button type="button" class="quick-start-card" data-quickstart="ethanol-xtb-vib">
+                <span class="qs-badge">C₂H₅OH · GFN2-xTB</span>
+                <strong data-i18n="qsEthanolTitle">乙醇极速优化 + 振动 / IR 光谱</strong>
+                <span class="qs-desc" data-i18n="qsEthanolDesc">秒级半经验优化并动画查看简正振动模式</span>
+              </button>
+              <button type="button" class="quick-start-card" data-quickstart="benzene-sym-orb">
+                <span class="qs-badge">C₆H₆ · D₆h</span>
+                <strong data-i18n="qsBenzeneTitle">苯环对称性 + π 轨道与 2D 切面</strong>
+                <span class="qs-desc" data-i18n="qsBenzeneDesc">标准 DFT 水平分析芳香共轭与电子局域化</span>
+              </button>
+              <button type="button" class="quick-start-card quick-start-card-ai" data-quickstart="ai-guided">
+                <span class="qs-badge">✦ AI Copilot</span>
+                <strong data-i18n="qsAiTitle">✦ AI 帮我搭分子与设计计算流程</strong>
+                <span class="qs-desc" data-i18n="qsAiDesc">用自然语言指挥建模、选方法、跑计算与深度解读</span>
+              </button>
+            </div>
             <div id="convergence-chart" class="chart-box" hidden></div>
           </div>
           <div class="result-tab-panel" data-result-panel="orbitals" hidden>
@@ -1160,6 +1210,52 @@
         <span id="si-feedback" class="input-detail" aria-live="polite"></span>
       </div>
     </div>
+  </dialog>
+  <dialog id="agent-skills-dialog" class="agent-skills-dialog" aria-labelledby="agent-skills-title">
+    <div class="engine-dialog-head">
+      <div>
+        <h2 id="agent-skills-title" data-i18n="agentSkillsDialogTitle">量子化学技能库 (On-Demand QC Skills)</h2>
+        <p class="input-detail" data-i18n="agentSkillsDialogSubtitle">采用按需加载设计：系统提示词仅注入简短目录，AI 助手在需要时才通过 load_qc_skill 读取对应 SOP；你也可以添加课题组自定义规范。</p>
+      </div>
+      <button type="button" id="agent-skills-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div id="agent-skills-list" class="agent-skills-list"></div>
+    <form id="agent-skill-form" class="agent-skill-form">
+      <h3 data-i18n="agentSkillCustomHeading">新增 / 编辑自定义技能</h3>
+      <input id="agent-skill-edit-id" type="hidden">
+      <div class="agent-settings-two">
+        <label>
+          <span data-i18n="agentSkillTitleLabel">技能标题</span>
+          <input id="agent-skill-title" type="text" spellcheck="false" placeholder="例如：课题组金属有机催化标准流程" data-i18n-placeholder="agentSkillTitlePlaceholder" required>
+        </label>
+        <label>
+          <span data-i18n="agentSkillTagsLabel">标签（逗号分隔）</span>
+          <input id="agent-skill-tags" type="text" spellcheck="false" placeholder="catalysis, metal, sop" data-i18n-placeholder="agentSkillTagsPlaceholder">
+        </label>
+      </div>
+      <label>
+        <span data-i18n="agentSkillSummaryLabel">简短摘要（显示在按需索引中）</span>
+        <input id="agent-skill-summary" type="text" spellcheck="false" placeholder="何时触发该技能的一句话说明" data-i18n-placeholder="agentSkillSummaryPlaceholder">
+      </label>
+      <label>
+        <span data-i18n="agentSkillContentLabel">详细 SOP 指令（支持 Markdown）</span>
+        <textarea id="agent-skill-content" rows="4" placeholder="1. 几何优化统一用 ...\n2. 单点能量用 ..." data-i18n-placeholder="agentSkillContentPlaceholder" required></textarea>
+      </label>
+      <p id="agent-skill-status" class="input-detail" aria-live="polite"></p>
+      <div class="agent-settings-actions">
+        <button type="button" id="agent-skill-reset" class="quiet" data-i18n="agentSkillResetButton">重置表单</button>
+        <button type="submit" id="agent-skill-save" class="primary" data-i18n="agentSkillSaveButton">保存自定义技能</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="command-palette-dialog" class="cmd-palette-dialog" aria-labelledby="cmd-palette-title">
+    <div class="cmd-palette-head">
+      <span id="cmd-palette-title" class="sr-only" data-i18n="cmdPaletteTitle">快捷命令面板</span>
+      <input id="command-palette-input" type="search" autocomplete="off" spellcheck="false" placeholder="输入命令关键词（如 苯、优化、AI、技能、扫描、主题、XYZ）…" data-i18n-placeholder="cmdPalettePlaceholder" aria-label="搜索快捷命令" data-i18n-aria="cmdPalettePlaceholder">
+      <button type="button" id="command-palette-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div id="command-palette-list" class="cmd-palette-list" role="listbox"></div>
+    <p id="command-palette-empty" class="input-detail cmd-palette-empty" hidden data-i18n="cmdPaletteEmpty">未找到匹配命令。</p>
   </dialog>
   <script>
     {
