@@ -119,23 +119,39 @@ export async function probeWebGpu({
   }
 
   let adapter = null;
-  try {
-    adapter = await gpu.requestAdapter({powerPreference});
-  } catch (error) {
-    return {
-      available: false,
-      reason: "adapter-error",
-      error: error?.message ?? String(error),
-      adapter: null,
-      limits: null,
-      features: [],
-      hasShaderF16: false,
-      hasTimestampQuery: false,
-      info: null,
-    };
+  let lastError = null;
+  if (powerPreference) {
+    try {
+      adapter = await gpu.requestAdapter({powerPreference});
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  // iOS Safari / WebKit (e.g. Low Power Mode or option-validation quirks) can reject
+  // or return null for {powerPreference}; retry a bare requestAdapter() before giving up.
+  if (!adapter) {
+    try {
+      adapter = await gpu.requestAdapter();
+      if (adapter) lastError = null;
+    } catch (error) {
+      lastError = error;
+    }
   }
 
   if (!adapter) {
+    if (lastError) {
+      return {
+        available: false,
+        reason: "adapter-error",
+        error: lastError?.message ?? String(lastError),
+        adapter: null,
+        limits: null,
+        features: [],
+        hasShaderF16: false,
+        hasTimestampQuery: false,
+        info: null,
+      };
+    }
     return {
       available: false,
       reason: "no-adapter",
@@ -225,14 +241,49 @@ export async function acquireWebGpuDevice({
     }
   }
 
-  let device;
+  let device = null;
+  const hasExplicitRequest = grantedFeatures.length > 0 || Object.keys(clampedLimits).length > 0;
   try {
     const descriptor = {label};
     if (grantedFeatures.length > 0) descriptor.requiredFeatures = grantedFeatures;
     if (Object.keys(clampedLimits).length > 0) descriptor.requiredLimits = clampedLimits;
     device = await probe.adapter.requestDevice(descriptor);
   } catch {
-    return null;
+    device = null;
+  }
+
+  // Stepped fallback for WebKit/Metal: if a >256 MiB limit (e.g. 512 MiB / 1 GiB)
+  // was rejected, retry clamped to 256 MiB before falling all the way back to spec defaults.
+  const STEP_CAP_BYTES = 256 * 1024 * 1024;
+  if (!device && Object.keys(clampedLimits).length > 0) {
+    const steppedLimits = {};
+    let shrunk = false;
+    for (const [key, val] of Object.entries(clampedLimits)) {
+      if ((key === "maxStorageBufferBindingSize" || key === "maxBufferSize") && val > STEP_CAP_BYTES) {
+        steppedLimits[key] = STEP_CAP_BYTES;
+        shrunk = true;
+      } else {
+        steppedLimits[key] = val;
+      }
+    }
+    if (shrunk) {
+      try {
+        device = await probe.adapter.requestDevice({label, requiredLimits: steppedLimits});
+      } catch {
+        device = null;
+      }
+    }
+  }
+
+  // On iOS WebKit / Metal, requesting any explicit requiredLimits near adapter.limits
+  // (or optional features) can fail requestDevice even when default spec limits succeed.
+  // Retry once with default limits and still enforce checkMinimumLimits below.
+  if (!device && hasExplicitRequest) {
+    try {
+      device = await probe.adapter.requestDevice({label});
+    } catch {
+      device = null;
+    }
   }
 
   if (!device) return null;

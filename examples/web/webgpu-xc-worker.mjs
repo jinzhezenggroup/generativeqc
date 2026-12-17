@@ -743,25 +743,41 @@ if (isEntrypointWorker) {
     const data = event.data ?? {};
     if (data.type === "init") {
       responder?.destroy();
-      responder = await createWebGpuXcResponder({
-        allowFallbackAdapter: Boolean(data.allowFallbackAdapter),
-        onDeviceLost: lostInfo => {
-          self.postMessage({
-            type: "webgpu-xc-lost",
-            reason: lostInfo?.reason ?? "unknown",
-            message: lostInfo?.message ?? "WebGPU device lost",
-          });
-        },
-      });
-      self.postMessage({
-        type: "webgpu-xc-ready",
-        available: responder.available,
-        reason: responder.reason,
-        adapterLabel: responder.adapterLabel,
-        info: responder.info,
-        profile: responder.profile,
-        host: "worker",
-      });
+      responder = null;
+      try {
+        responder = await createWebGpuXcResponder({
+          allowFallbackAdapter: Boolean(data.allowFallbackAdapter),
+          onDeviceLost: lostInfo => {
+            self.postMessage({
+              type: "webgpu-xc-lost",
+              reason: lostInfo?.reason ?? "unknown",
+              message: lostInfo?.message ?? "WebGPU device lost",
+            });
+          },
+        });
+        self.postMessage({
+          type: "webgpu-xc-ready",
+          available: responder.available,
+          reason: responder.reason,
+          error: responder.error ?? "",
+          adapterLabel: responder.adapterLabel,
+          info: responder.info,
+          profile: responder.profile,
+          host: "worker",
+        });
+      } catch (err) {
+        responder = null;
+        self.postMessage({
+          type: "webgpu-xc-ready",
+          available: false,
+          reason: "init-error",
+          error: err?.message ?? String(err),
+          adapterLabel: "",
+          info: null,
+          profile: null,
+          host: "worker",
+        });
+      }
       return;
     }
     if (data.type === "attach-port") {

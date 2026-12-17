@@ -715,6 +715,12 @@ function isWebGpuEffective() {
   return Boolean(webgpuAccelEnabled && webgpuXcState.available);
 }
 
+function isIosDevice() {
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const ua = String(nav?.userAgent ?? "");
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && Number(nav?.maxTouchPoints ?? 0) > 1);
+}
+
 function syncWebGpuUi() {
   if (webgpuAccelToggle) {
     webgpuAccelToggle.checked = webgpuAccelEnabled;
@@ -728,11 +734,19 @@ function syncWebGpuUi() {
     return;
   }
   if (!webgpuXcState.available) {
+    const reason = webgpuXcState.reason;
+    const errDetail = webgpuXcState.error ? `: ${webgpuXcState.error.slice(0, 80)}` : "";
     webgpuStatusEl.textContent = tr(
-      webgpuXcState.reason === "fallback-adapter" ? "webgpuStatusFallbackAdapter" : "webgpuStatusUnavailable",
+      reason === "fallback-adapter" ? "webgpuStatusFallbackAdapter" : "webgpuStatusUnavailable",
     );
     webgpuStatusEl.dataset.ready = "false";
-    webgpuDetailEl.textContent = tr("webgpuDetailUnavailable");
+    if (reason === "no-webgpu" && isIosDevice()) {
+      webgpuDetailEl.textContent = tr("webgpuDetailIosNoWebgpu");
+    } else if (reason && reason !== "no-webgpu" && reason !== "fallback-adapter") {
+      webgpuDetailEl.textContent = `${tr("webgpuDetailUnavailable")}${tr("webgpuDetailReasonSuffix", {reason: `${reason}${errDetail}`})}`;
+    } else {
+      webgpuDetailEl.textContent = tr("webgpuDetailUnavailable");
+    }
     return;
   }
   if (!webgpuAccelEnabled) {
@@ -781,11 +795,12 @@ function attachWebGpuXcToWorker(targetWorker) {
   }
 }
 
-function finalizeWebGpuXcInit({available, reason, adapterLabel, host, profile}) {
+function finalizeWebGpuXcInit({available, reason, error, adapterLabel, host, profile}) {
   const canSab = Boolean(self.crossOriginIsolated && typeof SharedArrayBuffer === "function");
   webgpuXcState.probing = false;
   webgpuXcState.available = Boolean(available);
   webgpuXcState.reason = String(reason || "");
+  webgpuXcState.error = String(error || "");
   webgpuXcState.adapterLabel = String(adapterLabel || "");
   webgpuXcState.host = String(host || "");
   webgpuXcState.profile = profile ?? null;
@@ -817,6 +832,7 @@ async function initMainThreadWebGpuFallback() {
       finalizeWebGpuXcInit({
         available: true,
         reason: "ok",
+        error: "",
         adapterLabel: responder.adapterLabel,
         host: "main",
         profile: responder.profile,
@@ -826,12 +842,20 @@ async function initMainThreadWebGpuFallback() {
     finalizeWebGpuXcInit({
       available: false,
       reason: responder.reason,
+      error: responder.error ?? "",
       adapterLabel: responder.adapterLabel,
       host: "",
       profile: null,
     });
-  } catch {
-    finalizeWebGpuXcInit({available: false, reason: "no-webgpu", adapterLabel: "", host: "", profile: null});
+  } catch (err) {
+    finalizeWebGpuXcInit({
+      available: false,
+      reason: "init-error",
+      error: err?.message ?? String(err),
+      adapterLabel: "",
+      host: "",
+      profile: null,
+    });
   }
 }
 
@@ -854,11 +878,12 @@ function initWebGpuXcHost() {
             finalizeWebGpuXcInit(data);
             return;
           }
-          // Safari/WebKit fallback: if Worker lacks navigator.gpu but window has it,
-          // host the async WebGPU responder on main thread using the exact same SAB protocol.
+          // Safari/WebKit fallback: Dedicated Workers can expose navigator.gpu yet fail
+          // requestAdapter()/requestDevice() while window.navigator.gpu succeeds. Fall back
+          // to hosting the async responder on main thread for any non-fallback-adapter failure.
           gpuWorker.terminate();
           webgpuXcWorker = null;
-          if (data.reason === "no-webgpu" && hasWindowGpu) {
+          if (hasWindowGpu && data.reason !== "fallback-adapter") {
             initMainThreadWebGpuFallback();
           } else {
             finalizeWebGpuXcInit(data);
