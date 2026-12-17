@@ -339,6 +339,50 @@ timeout() {{ return 42; }}
     }
 
 
+@pytest.mark.parametrize("success", [1, 2, None])
+def test_ks_runner_promotes_matching_private_proof(
+    tmp_path: Path, success: int | None
+) -> None:
+    source = (
+        ROOT / "benchmarks/run_issue1598_incremental_qualification.sh"
+    ).read_text()
+    start = source.index("ks_point() {")
+    end = source.index("\n}\n", start) + 3
+    (tmp_path / "ks").mkdir()
+    script = f"""set -eu
+output={tmp_path.as_posix()!r}
+point_timeout=1
+python=unused
+ledger() {{ :; }}
+sleep() {{ :; }}
+timeout() {{
+  echo '{{"allocation_proof":"private"}}' > "$attempt_prefix.json"
+  if [[ "{success}" != None ]]; then
+    (umask 077; printf '{{"private_allocation":{{"sample":%s}}}}' "$attempt" \
+      > "$attempt_prefix.allocation.json")
+    [[ "$attempt" == "{success}" ]] || return 42
+  fi
+  return 0
+}}
+{source[start:end]}
+ks_point on 48 1
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False
+    )
+    path = tmp_path / "ks" / "pbe0-48-on-1.json"
+    outcome = path.with_suffix(".outcome")
+    if success is None:
+        assert result.returncode != 0
+        assert not outcome.exists()
+        return
+    assert result.returncode == 0, result.stderr
+    assert json.loads(outcome.read_bytes()) == {"exit_code": 0, "attempt": success}
+    assert path.with_suffix(".allocation.json").stat().st_mode & 0o077 == 0
+    record = json.loads(path.read_bytes())
+    assert reducer._ks_allocation(record, path) == {"sample": success}
+
+
 @pytest.fixture
 def ks_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """Load the complete runner with only GPU/native work replaced by doubles."""
