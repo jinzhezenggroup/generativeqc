@@ -4659,8 +4659,10 @@ function initialize(reuseCompiled = false) {
       lastJobError = {message: data.message, job};
       recordLog(job, started, "Failed", undefined, data.message);
       renderPostDiagnostics();
+      const mlipMemoryError = /MLIP evaluation failed with runtime code -4\b/.test(data.message);
       const memoryError = /^(?:std::bad_alloc|WASM memory limit reached\.|CPU integral tensor extent overflows size_t|packed (?:spherical ERI capacity exceeded|ERI (?:byte|triangular) count overflow))$/.test(data.message);
-      if (memoryError) messageKey("errMemoryLimit", undefined, true);
+      if (mlipMemoryError) messageKey("errMlipMemoryLimit", undefined, true);
+      else if (memoryError) messageKey("errMemoryLimit", undefined, true);
       else message(data.message, true);
       settleJobWaiters(new Error(data.message));
       return;

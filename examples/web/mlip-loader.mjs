@@ -1831,6 +1831,191 @@ export async function runNumericalVibrationsAsync(numbers, coordsBohr, evaluateF
   return finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options);
 }
 
+export function formatMlipRuntimeError(rc, {displayName = "MLIP", nAtoms = 0} = {}) {
+  const atomsNote = nAtoms > 0 ? ` for ${nAtoms} atoms` : "";
+  if (rc === -4) {
+    return (
+      `MLIP evaluation failed with runtime code -4 (WASM dynamic workspace out of memory${atomsNote} in ${displayName}). ` +
+      "Large or densely folded molecules can exceed browser WASM memory; try connecting the local native engine (generativeqc-serve) or using a WebGPU-enabled model bundle."
+    );
+  }
+  if (rc === -3) {
+    return `MLIP evaluation failed with runtime code -3 (workspace byte-size overflow${atomsNote} in ${displayName}).`;
+  }
+  if (rc === -10) {
+    return `MLIP evaluation failed with runtime code -10 (unsupported atomic number in ${displayName}).`;
+  }
+  if (rc === -1 || rc === -2) {
+    return `MLIP evaluation failed with runtime code ${rc} (invalid runtime input or tensor extent in ${displayName}).`;
+  }
+  return `MLIP evaluation failed with runtime code ${rc}.`;
+}
+
+export function createWasmMlipRuntimeFromModule(manifest, mod, weightsBytes, meta = {}) {
+  const threaded = Boolean(meta.threaded);
+  const cleanupGlue = typeof meta.cleanupGlue === "function" ? meta.cleanupGlue : () => {};
+
+  const expectedWeights = Number(mod._mlip_weights_bytes());
+  if (expectedWeights !== weightsBytes.byteLength) {
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
+    throw new Error(`MLIP weights byte mismatch: WASM expects ${expectedWeights}, got ${weightsBytes.byteLength}.`);
+  }
+
+  function createAndLoadContext() {
+    const nextCtx = mod._mlip_create();
+    if (!nextCtx) {
+      throw new Error("Failed to allocate MLIP WASM context.");
+    }
+    const wPtr = mod._malloc(weightsBytes.byteLength);
+    if (!wPtr) {
+      mod._mlip_destroy(nextCtx);
+      throw new Error("Failed to allocate WASM heap buffer for MLIP weights.");
+    }
+    try {
+      mod.HEAPU8.set(weightsBytes, wPtr);
+      const rc = mod._mlip_load_weights(nextCtx, wPtr, weightsBytes.byteLength);
+      if (rc !== 0) {
+        mod._mlip_destroy(nextCtx);
+        throw new Error(`mlip_load_weights failed with status ${rc}.`);
+      }
+    } finally {
+      mod._free(wPtr);
+    }
+    return nextCtx;
+  }
+
+  let ctx = 0;
+  try {
+    ctx = createAndLoadContext();
+  } catch (err) {
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
+    throw err;
+  }
+
+  let destroyed = false;
+  const threadCount = typeof mod._mlip_thread_count === "function"
+    ? Math.max(1, Number(mod._mlip_thread_count()))
+    : 1;
+
+  function evaluateBohr(numbers, coordsBohr, charge = 0, multiplicity = 1) {
+    if (destroyed) throw new Error("MLIP runtime has been destroyed.");
+    if (!ctx) {
+      ctx = createAndLoadContext();
+    }
+    const nAtoms = numbers.length;
+    const cPtr = mod._malloc(nAtoms * 3 * 8);
+    const zPtr = mod._malloc(nAtoms * 4);
+    const ePtr = mod._malloc(8);
+    const fPtr = mod._malloc(nAtoms * 3 * 8);
+    if (!cPtr || !zPtr || !ePtr || !fPtr) {
+      if (cPtr) mod._free(cPtr);
+      if (zPtr) mod._free(zPtr);
+      if (ePtr) mod._free(ePtr);
+      if (fPtr) mod._free(fPtr);
+      throw new Error("Failed to allocate WASM buffers for MLIP evaluation.");
+    }
+    try {
+      const cBase = cPtr >> 3;
+      const zBase = zPtr >> 2;
+      for (let i = 0; i < nAtoms; i++) {
+        if (!mod._mlip_supports_atomic_number(numbers[i])) {
+          throw new Error(`Atomic number Z=${numbers[i]} is not supported by ${manifest.display_name}.`);
+        }
+        mod.HEAP32[zBase + i] = numbers[i];
+        mod.HEAPF64[cBase + i * 3 + 0] = coordsBohr[i * 3 + 0] * ANGSTROM_PER_BOHR;
+        mod.HEAPF64[cBase + i * 3 + 1] = coordsBohr[i * 3 + 1] * ANGSTROM_PER_BOHR;
+        mod.HEAPF64[cBase + i * 3 + 2] = coordsBohr[i * 3 + 2] * ANGSTROM_PER_BOHR;
+      }
+      const t0 = performance.now();
+      let rc = mod._mlip_eval(ctx, nAtoms, cPtr, zPtr, Number(charge), Number(multiplicity), ePtr, fPtr);
+      if (rc === -4) {
+        // Older prebuilt WASM bundles allocated the grown dynamic_arena before
+        // freeing the old one, transiently doubling peak memory during flexible
+        // chain folding. Destroying and recreating the context releases the old
+        // arena first so a single-copy allocation can succeed in the same heap.
+        mod._mlip_destroy(ctx);
+        ctx = 0;
+        try {
+          ctx = createAndLoadContext();
+        } catch {
+          throw new Error(formatMlipRuntimeError(-4, {displayName: manifest.display_name, nAtoms}));
+        }
+        rc = mod._mlip_eval(ctx, nAtoms, cPtr, zPtr, Number(charge), Number(multiplicity), ePtr, fPtr);
+      }
+      const elapsedMs = performance.now() - t0;
+      if (rc !== 0) {
+        throw new Error(formatMlipRuntimeError(rc, {displayName: manifest.display_name, nAtoms}));
+      }
+      const energyEv = mod.HEAPF64[ePtr >> 3];
+      const fBase = fPtr >> 3;
+      const forces = new Array(nAtoms * 3);
+      for (let i = 0; i < nAtoms * 3; i++) {
+        forces[i] = mod.HEAPF64[fBase + i] * FORCE_EV_ANG_TO_HARTREE_BOHR;
+      }
+      return {
+        energy: energyEv * HARTREE_PER_EV,
+        energyEv,
+        forces,
+        elapsedMs,
+      };
+    } finally {
+      mod._free(cPtr);
+      mod._free(zPtr);
+      mod._free(ePtr);
+      mod._free(fPtr);
+    }
+  }
+
+  return {
+    manifest,
+    backend: threaded ? "wasm-mt" : "wasm-st",
+    threads: threadCount,
+    adapterLabel: "",
+    isAsync: false,
+    cacheHit: Boolean(meta.cacheHit),
+    sourceUrl: meta.sourceUrl,
+    evaluate: evaluateBohr,
+    optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+      const evalFn = pos => evaluateBohr(numbers, pos, charge, multiplicity);
+      if (opts.optimizer === "lbfgs") {
+        return runLbfgsOptimization(coordsBohr, evalFn, opts);
+      }
+      return runInternalCoordRfoOptimization(numbers, coordsBohr, evalFn, {
+        ...opts,
+        fallbackOptimizer: runLbfgsOptimization,
+      });
+    },
+    optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+      return runSaddleOptimization(
+        coordsBohr,
+        pos => evaluateBohr(numbers, pos, charge, multiplicity),
+        {...opts, numbers, projectRigidMotions: true},
+      );
+    },
+    vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+      return runNumericalVibrations(
+        numbers,
+        coordsBohr,
+        pos => evaluateBohr(numbers, pos, charge, multiplicity),
+        opts,
+      );
+    },
+    destroy() {
+      if (!destroyed) {
+        destroyed = true;
+        if (ctx) {
+          mod._mlip_destroy(ctx);
+          ctx = 0;
+        }
+        mod.PThread?.terminateAllThreads?.();
+        cleanupGlue();
+      }
+    },
+  };
+}
+
 async function instantiateWasmMlipRuntime(manifest, wasmBytes, glueSource, weightsBytes, meta = {}) {
   const threaded = Boolean(meta.threaded);
   let glueUrl;
@@ -1894,139 +2079,11 @@ async function instantiateWasmMlipRuntime(manifest, wasmBytes, glueSource, weigh
     if (!threaded) cleanupGlue();
   }
 
-  const ctx = mod._mlip_create();
-  if (!ctx) {
-    mod.PThread?.terminateAllThreads?.();
-    cleanupGlue();
-    throw new Error("Failed to allocate MLIP WASM context.");
-  }
-  const expectedWeights = Number(mod._mlip_weights_bytes());
-  if (expectedWeights !== weightsBytes.byteLength) {
-    mod._mlip_destroy(ctx);
-    mod.PThread?.terminateAllThreads?.();
-    cleanupGlue();
-    throw new Error(`MLIP weights byte mismatch: WASM expects ${expectedWeights}, got ${weightsBytes.byteLength}.`);
-  }
-  const wPtr = mod._malloc(weightsBytes.byteLength);
-  if (!wPtr) {
-    mod._mlip_destroy(ctx);
-    mod.PThread?.terminateAllThreads?.();
-    cleanupGlue();
-    throw new Error("Failed to allocate WASM heap buffer for MLIP weights.");
-  }
-  try {
-    mod.HEAPU8.set(weightsBytes, wPtr);
-    const rc = mod._mlip_load_weights(ctx, wPtr, weightsBytes.byteLength);
-    if (rc !== 0) {
-      mod._mlip_destroy(ctx);
-      mod.PThread?.terminateAllThreads?.();
-      cleanupGlue();
-      throw new Error(`mlip_load_weights failed with status ${rc}.`);
-    }
-  } finally {
-    mod._free(wPtr);
-  }
-
-  let destroyed = false;
-  const threadCount = typeof mod._mlip_thread_count === "function"
-    ? Math.max(1, Number(mod._mlip_thread_count()))
-    : 1;
-
-  function evaluateBohr(numbers, coordsBohr, charge = 0, multiplicity = 1) {
-    if (destroyed) throw new Error("MLIP runtime has been destroyed.");
-    const nAtoms = numbers.length;
-    const cPtr = mod._malloc(nAtoms * 3 * 8);
-    const zPtr = mod._malloc(nAtoms * 4);
-    const ePtr = mod._malloc(8);
-    const fPtr = mod._malloc(nAtoms * 3 * 8);
-    if (!cPtr || !zPtr || !ePtr || !fPtr) {
-      if (cPtr) mod._free(cPtr);
-      if (zPtr) mod._free(zPtr);
-      if (ePtr) mod._free(ePtr);
-      if (fPtr) mod._free(fPtr);
-      throw new Error("Failed to allocate WASM buffers for MLIP evaluation.");
-    }
-    try {
-      const cBase = cPtr >> 3;
-      const zBase = zPtr >> 2;
-      for (let i = 0; i < nAtoms; i++) {
-        if (!mod._mlip_supports_atomic_number(numbers[i])) {
-          throw new Error(`Atomic number Z=${numbers[i]} is not supported by ${manifest.display_name}.`);
-        }
-        mod.HEAP32[zBase + i] = numbers[i];
-        mod.HEAPF64[cBase + i * 3 + 0] = coordsBohr[i * 3 + 0] * ANGSTROM_PER_BOHR;
-        mod.HEAPF64[cBase + i * 3 + 1] = coordsBohr[i * 3 + 1] * ANGSTROM_PER_BOHR;
-        mod.HEAPF64[cBase + i * 3 + 2] = coordsBohr[i * 3 + 2] * ANGSTROM_PER_BOHR;
-      }
-      const t0 = performance.now();
-      const rc = mod._mlip_eval(ctx, nAtoms, cPtr, zPtr, Number(charge), Number(multiplicity), ePtr, fPtr);
-      const elapsedMs = performance.now() - t0;
-      if (rc !== 0) {
-        throw new Error(`MLIP evaluation failed with runtime code ${rc}.`);
-      }
-      const energyEv = mod.HEAPF64[ePtr >> 3];
-      const fBase = fPtr >> 3;
-      const forces = new Array(nAtoms * 3);
-      for (let i = 0; i < nAtoms * 3; i++) {
-        forces[i] = mod.HEAPF64[fBase + i] * FORCE_EV_ANG_TO_HARTREE_BOHR;
-      }
-      return {
-        energy: energyEv * HARTREE_PER_EV,
-        energyEv,
-        forces,
-        elapsedMs,
-      };
-    } finally {
-      mod._free(cPtr);
-      mod._free(zPtr);
-      mod._free(ePtr);
-      mod._free(fPtr);
-    }
-  }
-
-  return {
-    manifest,
-    backend: threaded ? "wasm-mt" : "wasm-st",
-    threads: threadCount,
-    adapterLabel: "",
-    isAsync: false,
-    cacheHit: Boolean(meta.cacheHit),
-    sourceUrl: meta.sourceUrl,
-    evaluate: evaluateBohr,
-    optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-      const evalFn = pos => evaluateBohr(numbers, pos, charge, multiplicity);
-      if (opts.optimizer === "lbfgs") {
-        return runLbfgsOptimization(coordsBohr, evalFn, opts);
-      }
-      return runInternalCoordRfoOptimization(numbers, coordsBohr, evalFn, {
-        ...opts,
-        fallbackOptimizer: runLbfgsOptimization,
-      });
-    },
-    optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-      return runSaddleOptimization(
-        coordsBohr,
-        pos => evaluateBohr(numbers, pos, charge, multiplicity),
-        {...opts, numbers, projectRigidMotions: true},
-      );
-    },
-    vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-      return runNumericalVibrations(
-        numbers,
-        coordsBohr,
-        pos => evaluateBohr(numbers, pos, charge, multiplicity),
-        opts,
-      );
-    },
-    destroy() {
-      if (!destroyed) {
-        destroyed = true;
-        mod._mlip_destroy(ctx);
-        mod.PThread?.terminateAllThreads?.();
-        cleanupGlue();
-      }
-    },
-  };
+  return createWasmMlipRuntimeFromModule(manifest, mod, weightsBytes, {
+    ...meta,
+    threaded,
+    cleanupGlue,
+  });
 }
 
 /** Instantiate a verified MLIP bundle with automatic fail-closed priority:

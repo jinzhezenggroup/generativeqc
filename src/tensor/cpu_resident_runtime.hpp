@@ -648,15 +648,42 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
 
   ctx->dynamic_used_bytes = peak;
   if (peak > ctx->dynamic_cap_bytes) {
-    unsigned char* next =
-        static_cast<unsigned char*>(::operator new(peak, std::align_val_t{16}, std::nothrow));
-    if (!next) return -4;
-    std::memset(next, 0, peak);
+    // Free the previous dynamic arena BEFORE allocating the larger one.
+    // Every dynamic slot is overwritten/initialized on each evaluation, so
+    // holding the old arena across reallocation only doubles peak heap usage
+    // and triggers avoidable OOM (-4) on 32-bit WASM heaps when flexible
+    // chains fold and neighbor edge counts grow mid-optimization.
     if (ctx->dynamic_arena) {
       ::operator delete(ctx->dynamic_arena, std::align_val_t{16});
+      ctx->dynamic_arena = nullptr;
+      ctx->dynamic_cap_bytes = 0;
     }
+    // Request 25% growth headroom (16-byte aligned) to avoid step-by-step
+    // heap fragmentation as neighbor counts climb, falling back to exact
+    // `peak` if the padded request exceeds available memory.
+    std::size_t target = peak;
+    if (peak <= (std::numeric_limits<std::size_t>::max() / 5u) * 4u) {
+      const std::size_t padded = ((peak + (peak / 4u)) + 15u) & ~static_cast<std::size_t>(15u);
+      if (padded >= peak) target = padded;
+    }
+    unsigned char* next = nullptr;
+    if (target > peak) {
+      next =
+          static_cast<unsigned char*>(::operator new(target, std::align_val_t{16}, std::nothrow));
+    }
+    if (!next) {
+      target = peak;
+      next =
+          static_cast<unsigned char*>(::operator new(target, std::align_val_t{16}, std::nothrow));
+    }
+    if (!next) {
+      ctx->dynamic_used_bytes = 0;
+      ctx->prepared = false;
+      return -4;
+    }
+    std::memset(next, 0, target);
     ctx->dynamic_arena = next;
-    ctx->dynamic_cap_bytes = peak;
+    ctx->dynamic_cap_bytes = target;
   }
   ctx->prepared = true;
   return 0;
