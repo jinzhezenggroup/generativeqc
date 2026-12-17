@@ -11,6 +11,43 @@ pip install generativeqc
 PyPI distributes the lightweight CPU-only `manylinux_2_28_x86_64` wheel
 (`X.Y.Z`, without NVIDIA CUDA runtime dependencies).
 
+### PyPI installation with CUDA (`generativeqc[cuda]`)
+
+To install the lightweight PyPI wheel together with the Linux CUDA 12.9
+user-space runtime providers (`nvidia-*-cu12`):
+
+```bash
+pip install "generativeqc[cuda]"
+generativeqc-cuda status
+```
+
+When `device="cuda"` is requested on a CPU-only wheel installation (and
+`GENERATIVEQC_LIBRARY` is unset), GenerativeQC detects your visible NVIDIA GPU
+architecture (honoring `CUDA_VISIBLE_DEVICES`) and resolves a verified
+single-architecture CUDA backend (`sm_80`, `sm_90`, or `sm_120`) in order:
+
+1. Explicit `GENERATIVEQC_CUDA_BACKEND_DIR` directory.
+2. Installed `generativeqc.cuda_backends` Python entry-point plugins.
+3. Verified per-user cache (`~/.cache/generativeqc/cuda-backends/<version>/cu129-<arch>/`).
+4. Optional verified multi-mirror fetch (GitHub Releases, Hugging Face,
+   `hf-mirror`, ModelScope, or custom `GENERATIVEQC_CUDA_MIRRORS`), disabled on
+   offline/HPC nodes by setting `GENERATIVEQC_CUDA_AUTO_FETCH=0`.
+
+You can pre-populate or manage the cache explicitly with `generativeqc-cuda`:
+
+```bash
+# Auto-detect GPU architecture and install from fastest reachable mirror
+generativeqc-cuda install
+
+# Offline / cluster installation from a local manifest or archive
+generativeqc-cuda install --arch sm_120 --manifest /path/to/cuda-backends-manifest.json
+
+# Clear cached backends
+generativeqc-cuda clear-cache
+```
+
+### Monolithic CUDA wheels from GitHub Releases
+
 For Linux x86_64 CUDA 12.9 wheels (`X.Y.Z+cu129`, multi-architecture
 `sm_80`/`sm_90`/`sm_120` + `compute_80` PTX) and the standalone C++ CUDA CLI
 archive, download the release assets from
@@ -22,7 +59,12 @@ pip install https://github.com/jinzhezenggroup/generativeqc/releases/download/v0
 ```
 
 The CUDA wheel declares the required `nvidia-*-cu12` runtime packages as Linux
-dependencies rather than bundling CUDA DSOs inside the wheel.
+dependencies rather than bundling CUDA DSOs inside the wheel. When the bundled
+`libgenerativeqc.so` already embeds CUDA device images, `device="cuda"` loads
+it directly with zero extra lookup or network activity. Maintainers can also
+generate a static PEP 503 Simple Repository index with
+`tools/generate_pep503_index.py` and package single-architecture backend
+archives with `tools/package_cuda_backend.py`.
 
 ## Building from source
 
@@ -79,6 +121,7 @@ Install optional extras from `pyproject.toml` when you need them, for example
 
 | Extra | Installs | Use case |
 | --- | --- | --- |
+| `cuda` | `nvidia-cublas-cu12`, `nvidia-cusolver-cu12`, `nvidia-cusparse-cu12`, `nvidia-cuda-runtime-cu12`, `nvidia-nvjitlink-cu12` (Linux x86_64/aarch64) | Pair the PyPI wheel with a verified single-architecture CUDA backend (`generativeqc-cuda`) |
 | `stability` | `scipy>=1.10` | Wavefunction stability analysis |
 | `torch` | `torch>=2` | Differentiable PyTorch integration (`generativeqc.torch`) |
 | `autotune` | `pyscf>=2.8` | Independent reference oracle for `generativeqc-tune` |
@@ -98,13 +141,14 @@ must be available.
 
 ## Verify the installation
 
-Python installations provide both the native `generativeqc` executable and the
-`generativeqc-tune` Python console entry point for
-[local CUDA autotuning](local_autotuning.md). Check that the installed CLI can
-load its method registry:
+Python installations provide the native `generativeqc` executable, the
+`generativeqc-cuda` backend manager, and the `generativeqc-tune` Python console
+entry point for [local CUDA autotuning](local_autotuning.md). Check that the
+installed CLI can load its method registry:
 
 ```bash
 generativeqc methods
+generativeqc-cuda status
 generativeqc-tune --help
 ```
 

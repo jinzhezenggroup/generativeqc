@@ -40,6 +40,7 @@ on:
       - ".github/actions/restore-wheel-ccache/**"
       - "tools/ci_cpu_ccache_snapshot.py"
       - "tools/ci_select_wheel_matrix.py"
+      - "tools/generate_pep503_index.py"
       - "tools/publish_github_release.py"
       - "tools/verify_wheel_payload.py"
       - "tools/wheel_metadata.py"
@@ -235,12 +236,22 @@ jobs:
           fi
           python3 tools/verify_wheel_payload.py "${args[@]}"
 
+      - name: Generate PEP 503 Simple Repository index
+        shell: bash
+        run: |
+          args=(--wheel-dir wheelhouse --output-dir wheelhouse/pep503)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}")
+          fi
+          python3 tools/generate_pep503_index.py "${args[@]}"
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: generativeqc-wheel-manylinux_x86_64
           path: |
             wheelhouse/*.whl
             wheelhouse/*.whl.sha256
+            wheelhouse/pep503/**
           if-no-files-found: error
           compression-level: 0
 
@@ -322,7 +333,7 @@ jobs:
           CIBW_CACHE_PATH: ${{ runner.temp }}/cibw-cache-cpu
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_TEST_COMMAND: >-
-            python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1, (res.executed_backend, res.energy)" && generativeqc --version && generativeqc methods --json >/dev/null && generativeqc-tune --help
+            python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1, (res.executed_backend, res.energy)" && generativeqc --version && generativeqc methods --json >/dev/null && generativeqc-tune --help && generativeqc-cuda --help && generativeqc-cuda status --json >/dev/null
           CIBW_ENVIRONMENT: >-
             CMAKE_BUILD_PARALLEL_LEVEL=3
             GENERATIVEQC_ENABLE_CUDA=OFF

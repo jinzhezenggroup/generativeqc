@@ -1,4 +1,6 @@
 include_guard(GLOBAL)
+
+include("${CMAKE_CURRENT_LIST_DIR}/GenerativeQCCudaCompression.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/GenerativeQCCudaArchive.cmake")
 
 function(generativeqc_group_cuda_architectures output_prefix)
@@ -95,6 +97,7 @@ endfunction()
 macro(generativeqc_configure_cuda_backend target)
   if(GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES)
     generativeqc_add_hessian_aot(generativeqc_hessian_aot "${GENERATIVEQC_HESSIAN_AOT_INVENTORY}")
+    generativeqc_compress_cold_cuda_target(generativeqc_hessian_aot)
     target_link_libraries(${target} PRIVATE generativeqc_hessian_aot)
   endif()
   foreach(_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
@@ -775,6 +778,7 @@ macro(generativeqc_configure_cuda_backend target)
           CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON
           CUDA_SEPARABLE_COMPILATION ON CUDA_RESOLVE_DEVICE_SYMBOLS ON
           POSITION_INDEPENDENT_CODE ON)
+      generativeqc_compress_cold_cuda_target(generativeqc_native_stationary)
       generativeqc_set_cuda_compile_pool(
           generativeqc_native_stationary "${_generativeqc_aot_compile_pool}")
       if(NOT GENERATIVEQC_PYTHON_WHEEL)
@@ -874,6 +878,7 @@ macro(generativeqc_configure_cuda_backend target)
         CUDA_SEPARABLE_COMPILATION ON CUDA_RESOLVE_DEVICE_SYMBOLS ON
         POSITION_INDEPENDENT_CODE ON)
       generativeqc_set_cuda_compile_pool(${_force_owner} "${_generativeqc_aot_compile_pool}")
+      generativeqc_compress_cold_cuda_target(${_force_owner})
       if(GENERATIVEQC_PYTHON_WHEEL)
         generativeqc_attach_cuda_implib(${_force_target})
         target_link_libraries(${_force_owner} PRIVATE generativeqc_cuda_wheel_imports)
@@ -904,6 +909,16 @@ macro(generativeqc_configure_cuda_backend target)
     target_link_libraries(${target} PRIVATE CUDA::cudart CUDA::cublas CUDA::cusolver)
   endif()
   target_compile_definitions(${target} PUBLIC GENERATIVEQC_HAS_CUDA=1)
+  generativeqc_compress_cold_cuda_sources(
+    ${GENERATIVEQC_DF_HIGH_L_SHELL_SOURCES}
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_rccsd_cuda.cu"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_uccsd_cuda.cu"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda_part0.cu"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda_part1.cu"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_lambda_cuda_part2.cu"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_triples_response_cuda.cu"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_cc_source_cuda.cu"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_occupied_triples_cuda.cu")
   set_target_properties(${target} PROPERTIES
     CUDA_SEPARABLE_COMPILATION ${GENERATIVEQC_CUDA_SEPARABLE_COMPILATION})
 endmacro()

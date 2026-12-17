@@ -41,7 +41,19 @@ On the RTX 5090, the 96-atom Direct ωB97M-V case took 12.65 s warm versus
 
 ## Install
 
-From the repository root, choose a CPU or CUDA build.
+Install the lightweight CPU wheel from PyPI, or add the `cuda` extra for Linux
+NVIDIA GPUs (Ampere `sm_80` or newer):
+
+```bash
+# CPU-only from PyPI
+pip install generativeqc
+
+# PyPI + Linux CUDA 12.9 runtime providers (with generativeqc-cuda backend manager)
+pip install "generativeqc[cuda]"
+generativeqc-cuda status
+```
+
+To build from source from the repository root, choose a CPU or CUDA build:
 
 **CPU**
 
@@ -53,14 +65,15 @@ GENERATIVEQC_ENABLE_CUDA=OFF python -m pip install .
 
 ```bash
 CUDACXX=/path/to/cuda/bin/nvcc \
-GENERATIVEQC_CUDA_ARCHITECTURES=120 \
+GENERATIVEQC_CUDA_ARCHITECTURES=120-real \
 python -m pip install .
 ```
 
-Use architecture `90` for H100 or `89` for Ada GPUs. The
-[installation guide](docs/user/installation.md) covers prerequisites and
-environment setup; the [CMake build guide](docs/developer/build.md) covers the
-standalone CLI and native SDK.
+Use `90-real` for H100, `89-real` for Ada GPUs, or `80` for A100 + PTX80
+portability. The [installation guide](docs/user/installation.md) covers
+prebuilt CUDA wheels, `generativeqc-cuda`, prerequisites, and environment setup;
+the [CMake build guide](docs/developer/build.md) covers the standalone CLI and
+native SDK.
 
 ## Python quick start
 

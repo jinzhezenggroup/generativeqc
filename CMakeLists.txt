@@ -115,9 +115,11 @@ option(GENERATIVEQC_CUDA_DIRECT_DEVICE_LINK
 option(GENERATIVEQC_PRUNE_CUDA_ARCHIVES
        "Prune resolved CUDA link inputs from private host-link archive copies" ON)
 option(GENERATIVEQC_COMPRESS_CUDA_FATBINS
-       "Compress NVIDIA device images (smaller files, additional first-load work)" OFF)
+       "Compress NVIDIA device images globally (smaller files, additional first-load work)" OFF)
+option(GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS
+       "Compress only cold/secondary NVIDIA device images (stationary force, Hessian AOT, post-HF, high-l DF shells) to reduce binary size without affecting hot SCF cold-start latency" OFF)
 set(GENERATIVEQC_CUDA_FATBIN_COMPRESS_MODE "size" CACHE STRING
-    "NVIDIA fatbin compression mode when GENERATIVEQC_COMPRESS_CUDA_FATBINS=ON: size, balance, speed, or legacy")
+    "NVIDIA fatbin compression mode when GENERATIVEQC_COMPRESS_CUDA_FATBINS=ON or GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS=ON: size, balance, speed, or legacy")
 option(GENERATIVEQC_CUDA_FAST_COMPILE
        "Use compiler-oriented CUDA options (never for release measurements)" OFF)
 option(GENERATIVEQC_ENABLE_CXX_PCH

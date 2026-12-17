@@ -1207,6 +1207,7 @@ macro(generativeqc_register_cuda_generated_sources target)
   # stable canonical A >= B output paths; logical dispatch remains ordered.
   set(GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/df_shells")
   set(GENERATIVEQC_DF_SHELL_SOURCES)
+  set(GENERATIVEQC_DF_HIGH_L_SHELL_SOURCES)
   set(GENERATIVEQC_DF_SHELL_UNIT_OUTPUTS
       "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/generated_df_shell_dispatch.hpp"
       "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/generated_df_fp32_derivatives.cuh"
@@ -1215,8 +1216,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     foreach(_b RANGE 0 ${_a})
       foreach(_c RANGE 0 4)
         set(_class "${_a}${_b}${_c}")
-        list(APPEND GENERATIVEQC_DF_SHELL_SOURCES
-             "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/df_shell_${_class}.cu")
+        set(_df_shell_src "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/df_shell_${_class}.cu")
+        list(APPEND GENERATIVEQC_DF_SHELL_SOURCES "${_df_shell_src}")
+        if(_a GREATER_EQUAL 3 OR _c GREATER_EQUAL 4)
+          list(APPEND GENERATIVEQC_DF_HIGH_L_SHELL_SOURCES "${_df_shell_src}")
+        endif()
         foreach(_header IN ITEMS polynomial math)
           list(APPEND GENERATIVEQC_DF_SHELL_UNIT_OUTPUTS
                "${GENERATIVEQC_DF_SHELL_UNIT_DIRECTORY}/df_shell_${_header}_${_class}.cuh")

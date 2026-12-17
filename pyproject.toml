@@ -38,6 +38,17 @@ cuda-dependencies = [
 ]
 
 [project.optional-dependencies]
+# Installs the Linux CUDA 12.9 user-space runtime providers alongside the
+# lightweight CPU PyPI wheel so ``generativeqc-cuda`` and ``device="cuda"``
+# can load a verified single-architecture CUDA native backend on demand.
+# Keep in exact sync with [tool.generativeqc.packaging].cuda-dependencies.
+cuda = [
+  "nvidia-cublas-cu12>=12.9.1.4; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+  "nvidia-cusolver-cu12>=11.7.5.82; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+  "nvidia-cusparse-cu12>=12.5.10.65; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+  "nvidia-cuda-runtime-cu12>=12.9.79; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+  "nvidia-nvjitlink-cu12>=12.9.86; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+]
 stability = ["scipy>=1.10"]
 # Required by the benchmark publication renderer regression; do not skip it.
 test = ["pytest>=8", "pytest-cov>=6", "pytest-xdist>=3.8", "matplotlib>=3.8", "defusedxml>=0.7.1", "cibuildwheel==4.2.0"]
@@ -60,6 +71,7 @@ cuda-hessian = ["cupy-cuda12x>=13.6,<14"]
 [project.scripts]
 generativeqc-tune = "generativeqc.tune_cli:main"
 generativeqc-serve = "generativeqc.web_server:main"
+generativeqc-cuda = "generativeqc.cuda_cli:main"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
@@ -183,6 +195,7 @@ GENERATIVEQC_ENABLE_AOT_SHELLS = { env = "GENERATIVEQC_ENABLE_AOT_SHELLS", defau
 GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT = { env = "GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT", default = "ON" }
 GENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE = { env = "GENERATIVEQC_STATIONARY_AOT_SOURCE_CACHE", default = "" }
 GENERATIVEQC_CUDA_ARCHITECTURES = { env = "GENERATIVEQC_CUDA_ARCHITECTURES", default = "" }
+GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS = { env = "GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS", default = "OFF" }
 
 # Keep wheel production aligned with xTBloom's proven cibuildwheel path. Because
 # GenerativeQC's Python ABI is ctypes-based, one CPython build is enough to emit the
