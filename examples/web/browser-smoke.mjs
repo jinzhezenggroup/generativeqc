@@ -722,7 +722,7 @@ try {
   // When served with COOP/COEP headers and a packaged threaded variant, verify pthreads activation.
   const isolated = await page.evaluate(() => self.crossOriginIsolated);
   if (isolated && packaged) {
-    assert.match(await page.locator("#engine-tag").textContent(), /线程/);
+    assert.match(await page.locator("#engine-tag").textContent(), /WASM-MT.*\d+T/);
   }
   // Optional SCF density fitting, manual XYZ undo/redo, and basis load retry.
   await clickPreset(page, "water");
