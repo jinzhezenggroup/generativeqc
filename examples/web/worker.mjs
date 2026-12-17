@@ -577,6 +577,7 @@ self.onmessage = async ({data}) => {
   try {
     let stage2Job = data.job;
     let xtbPreOptMeta;
+    let xtbTrajectory = null;
     const shouldPreOpt = Boolean(
       data.job.optimize &&
       data.job.xtbPreOptimize &&
@@ -610,6 +611,9 @@ self.onmessage = async ({data}) => {
           preOptResult.coordinates.every(Number.isFinite)
         ) {
           stage2Job = {...data.job, coordinates: preOptResult.coordinates};
+          if (Array.isArray(preOptResult.trajectory) && preOptResult.trajectory.length > 1) {
+            xtbTrajectory = preOptResult.trajectory.map(frame => ({...frame, stage: "xtb"}));
+          }
           xtbPreOptMeta = {
             status: "completed",
             steps: preOptResult.iterations,
@@ -660,6 +664,11 @@ self.onmessage = async ({data}) => {
       result.diagnostics.xtbPreOpt = xtbPreOptMeta;
       if (xtbPreOptMeta.status === "completed" && Number.isFinite(xtbPreOptMeta.seconds)) {
         result.wasmSeconds += xtbPreOptMeta.seconds;
+      }
+      // Keep Stage 2's energy-consistent trajectory whenever it took >= 1 step;
+      // fall back to Stage 1 xTB trajectory if Stage 2 converged immediately at step 0.
+      if ((!Array.isArray(result.trajectory) || result.trajectory.length <= 1) && xtbTrajectory) {
+        result.trajectory = xtbTrajectory;
       }
     }
     if (scratch?.stats.writtenBytes || scratch?.stats.failures) {
