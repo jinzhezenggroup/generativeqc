@@ -71,10 +71,45 @@ export function renderSafeMarkdown(text, doc = document) {
         ul = null;
       }
     };
-    for (const line of lines) {
+    const splitTableRow = rowLine => rowLine.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+    const isTableSeparator = rowLine => /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(rowLine);
+
+    for (let liIdx = 0; liIdx < lines.length; liIdx++) {
+      const line = lines[liIdx];
       const trimmed = line.trim();
       if (!trimmed) {
         flushList();
+        continue;
+      }
+      // GitHub-flavored pipe table: header row + separator row + 0..N data rows.
+      if (trimmed.includes("|") && liIdx + 1 < lines.length && isTableSeparator(lines[liIdx + 1])) {
+        flushList();
+        const table = doc.createElement("table");
+        table.className = "agent-md-table";
+        const thead = doc.createElement("thead");
+        const headRow = doc.createElement("tr");
+        for (const cellText of splitTableRow(trimmed)) {
+          const th = doc.createElement("th");
+          appendInline(th, cellText);
+          headRow.append(th);
+        }
+        thead.append(headRow);
+        table.append(thead);
+        const tbody = doc.createElement("tbody");
+        liIdx += 2;
+        while (liIdx < lines.length && lines[liIdx].trim().includes("|")) {
+          const trEl = doc.createElement("tr");
+          for (const cellText of splitTableRow(lines[liIdx])) {
+            const td = doc.createElement("td");
+            appendInline(td, cellText);
+            trEl.append(td);
+          }
+          tbody.append(trEl);
+          liIdx += 1;
+        }
+        liIdx -= 1;
+        table.append(tbody);
+        frag.append(table);
         continue;
       }
       const heading = trimmed.match(/^(#{1,3})\s+(.*)$/);

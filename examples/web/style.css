@@ -1526,6 +1526,18 @@ pre {
   overflow-x: auto;
 }
 .agent-msg-assistant pre code { padding: 0; background: none; }
+.agent-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.4rem 0;
+  font-size: 0.75rem;
+}
+.agent-md-table th, .agent-md-table td {
+  border: 1px solid var(--edge);
+  padding: 0.28rem 0.45rem;
+  text-align: left;
+}
+.agent-md-table th { background: var(--surface-3); font-weight: 650; }
 .agent-md-heading { font-weight: 700; color: var(--ink); }
 .agent-msg-error {
   background: color-mix(in srgb, var(--danger, #c43d3d) 12%, var(--surface));
