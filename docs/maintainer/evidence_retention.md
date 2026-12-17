@@ -373,7 +373,9 @@ one of the policy's retention classes (`required-compact-accepted-evidence` or
 document and the reason the large records remain in Git. This is a storage
 classification, not a new numerical acceptance decision.
 
-The root review file is now a **stable v2 index**, not a mutable ledger.
+With no retained results, the root review uses the supported v1 format with
+empty families and file rows. The same threshold and coverage checks apply.
+When large results are retained, use the v2 index and family records.
 Each experiment owns `benchmarks/evidence-reviews/<family>.json`, which
 contains its original owner, rationale, review document and hash-bound file
 rows. The retention checker assembles these files deterministically and

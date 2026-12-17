@@ -2,7 +2,6 @@
   "current_default": "CPU SCF density, energy-weighted density, DIIS residual Gram, and DIIS Fock extrapolation use build-time generated SCF TensorIR helpers. CUDA RHF/UHF plain and energy-weighted densities now use build-time generated TensorIR specializations; plain density preserves the qualified upper-triangle mirror schedule while weighted density preserves its historical full-square FP64 order. Eligible CUDA strict-FP64 Coulomb values use charged density-contracted MD-J by default, retaining normal generated/canonical K and explicit J fallback. Native CUDA retains warm-start density repair, energy/force contractions and resident DIIS state/solve policy; DF DIIS residual matrix products use the DF SCF dense-library provider rather than calling cuBLAS from scientific method code.",
   "evidence": [
     "docs/developer/architecture.md",
-    "benchmarks/results/issues388-391-df/README.md",
     ".agents/notes/implemented/architecture/2026-10-02-df-diis-blas-provider-boundary.md",
     ".agents/notes/implemented/performance/2026-10-08-md-j-default-cold.md"
   ],

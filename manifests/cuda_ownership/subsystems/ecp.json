@@ -11,9 +11,7 @@
     "tests/python/test_ecp_f.py",
     "tests/python/test_ecp_validation.py",
     "tests/native/test_ecp_capabilities.cpp",
-    "benchmarks/results/ecp-f-171/README.md",
     "tests/python/test_ecp_f_projector.py",
-    "benchmarks/results/ecp-f-projector-171/README.md",
     "python/generativeqc_compiler/integral/ecp_policy.py",
     "tests/native/ecp_policy_cases.hpp",
     "tests/native/test_ecp_policy_cuda.cu"

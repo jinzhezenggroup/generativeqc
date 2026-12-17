@@ -1,6 +1,7 @@
 {
-  "schema": "generativeqc.legacy-large-evidence-index.v2",
+  "schema": "generativeqc.legacy-large-evidence-review.v1",
   "threshold_bytes": 131072,
-  "directory": "benchmarks/evidence-reviews",
-  "scope": "Retained current-tree benchmark evidence at or above the review threshold; storage review only, not scientific re-acceptance."
+  "scope": "No large benchmark result files are retained in this snapshot.",
+  "families": {},
+  "files": []
 }
