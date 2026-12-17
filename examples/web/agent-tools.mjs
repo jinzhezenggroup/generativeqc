@@ -320,24 +320,24 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "list_available_methods",
-      description: "Query supported quantum chemistry methods, DFT functionals, MLIPs (DPA4-OMol25), and basis sets available in the active backend so you never guess unsupported names.",
+      description: "Query ALL runnable quantum chemistry methods (featured, DPA4-OMol25 MLIPs, semiempirical xTB, wavefunction HF/MP2/CCSD(T), named DFT, and all LibXC functionals/components) plus ALL built-in and bundled BSE basis sets available in the active backend.",
       parameters: {
         type: "object",
         properties: {
           query: {
             type: "string",
-            description: "Optional case-insensitive filter substring (e.g. 'pbe', 'b3lyp', 'dpa4', 'xtb', 'ccsd').",
+            description: "Optional case-insensitive filter substring (e.g. 'pbe', 'b3lyp', 'dpa4', 'xtb', 'ccsd', 'r2scan', 'm06'). Omit to retrieve the complete catalog.",
           },
           category: {
             type: "string",
-            enum: ["all", "mlip", "semiempirical", "dft", "wavefunction"],
-            description: "Optional method category filter.",
+            enum: ["all", "featured", "mlip", "semiempirical", "wavefunction", "dft", "libxc", "libxcComponent"],
+            description: "Optional method category filter (default 'all').",
           },
           limit: {
             type: "integer",
             minimum: 1,
-            maximum: 60,
-            description: "Maximum number of methods to return (default 25).",
+            maximum: 1000,
+            description: "Optional cap on detailed method entries returned; omit to receive the complete catalog with zero truncation.",
           },
         },
         additionalProperties: false,
