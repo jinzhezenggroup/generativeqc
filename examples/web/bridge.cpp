@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <exception>
 #include <iomanip>
 #include <iterator>
@@ -76,6 +79,54 @@ EM_JS(void, publish_job_progress, (int phase, unsigned count), {
   var report = Module['onJobProgress'];
   if (report) report(phase, count);
 });
+
+EM_JS(int, em_webgpu_xc_prepare,
+      (const char* basis_json_ptr, const double* pts_f64, const double* wts_f64, unsigned npts,
+       int need_grad),
+      {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.prepare) return 0;
+        return bridge.prepare(UTF8ToString(basis_json_ptr), pts_f64, wts_f64, npts,
+                              Boolean(need_grad))
+                   ? 1
+                   : 0;
+      });
+
+EM_JS(int, em_webgpu_xc_eval_1rt,
+      (const float* density_f32, unsigned nao, const float* factor_f32, unsigned nocc, int is_pbe,
+       float* out_vxc_f32, double* out_summary_f64),
+      {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.eval1rt) return 0;
+        return bridge.eval1rt(density_f32, nao, factor_f32, nocc, Boolean(is_pbe), out_vxc_f32,
+                              out_summary_f64)
+                   ? 1
+                   : 0;
+      });
+
+EM_JS(int, em_webgpu_xc_pass_a,
+      (const float* density_f32, unsigned nao, const float* factor_f32, unsigned nocc,
+       int need_grad, int need_tau, unsigned npts, float* out_features_f32),
+      {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.passA) return 0;
+        return bridge.passA(density_f32, nao, factor_f32, nocc, Boolean(need_grad),
+                            Boolean(need_tau), npts, out_features_f32)
+                   ? 1
+                   : 0;
+      });
+
+EM_JS(int, em_webgpu_xc_pass_b,
+      (const float* xc_weights_f32, unsigned npts, unsigned nao, int need_grad, int need_tau,
+       float* out_vxc_f32),
+      {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.passB) return 0;
+        return bridge.passB(xc_weights_f32, npts, nao, Boolean(need_grad), Boolean(need_tau),
+                            out_vxc_f32)
+                   ? 1
+                   : 0;
+      });
 
 void forward_job_progress(job_progress::Phase phase, std::size_t count) noexcept {
   publish_job_progress(static_cast<int>(phase), static_cast<unsigned>(count));
@@ -261,6 +312,272 @@ void append_correlation(std::ostream& out, const generativeqc_correlation_diagno
   }
   out << '}';
 }
+
+bool webgpu_xc_enabled = false;
+std::uint64_t webgpu_xc_prepared_sig = 0;
+bool webgpu_xc_prepared_need_grad = false;
+std::size_t webgpu_xc_job_calls = 0;
+double webgpu_xc_job_seconds = 0.0;
+std::string webgpu_xc_job_mode;
+
+std::string serialize_ao_basis_xc_json(const generativeqc::dft::AoBasis& basis, std::size_t npts,
+                                       std::size_t nocc, bool cartesian) {
+  const std::size_t nao = basis.nao;
+  const double* centers = basis.packed.data();
+  const double* primitives = centers + 3 * basis.natom;
+  const double* aos = primitives + 2 * basis.nprimitive;
+
+  std::ostringstream out;
+  out << std::setprecision(17);
+  out << "{\"natom\":" << basis.natom << ",\"nprimitive\":" << basis.nprimitive
+      << ",\"nao\":" << nao << ",\"nocc\":" << nocc << ",\"npts\":" << npts
+      << ",\"cartesian\":" << (cartesian ? "true" : "false") << ",\"centers\":[";
+  for (std::size_t i = 0; i < 3 * basis.natom; ++i) {
+    if (i) out << ',';
+    number(out, centers[i]);
+  }
+  out << "],\"primitives\":[";
+  for (std::size_t i = 0; i < 2 * basis.nprimitive; ++i) {
+    if (i) out << ',';
+    number(out, primitives[i]);
+  }
+  out << "],\"shells\":[";
+  bool first_shell = true;
+  for (std::size_t ao = 0; ao < nao;) {
+    const double* first = aos + 16 * ao;
+    const auto atom = static_cast<std::size_t>(first[0]);
+    const auto prim_begin = static_cast<std::size_t>(first[1]);
+    const auto prim_count = static_cast<std::size_t>(first[2]);
+    const auto angular = static_cast<unsigned>(first[4] + first[5] + first[6]);
+    std::size_t count = 1;
+    while (ao + count < nao) {
+      const double* rec = aos + 16 * (ao + count);
+      if (rec[0] != first[0] || rec[1] != first[1] || rec[2] != first[2]) break;
+      ++count;
+    }
+    if (!first_shell) out << ',';
+    first_shell = false;
+    out << "{\"atom\":" << atom << ",\"angularMomentum\":" << angular
+        << ",\"primitiveBegin\":" << prim_begin << ",\"primitiveCount\":" << prim_count
+        << ",\"aoBegin\":" << ao << ",\"aoCount\":" << count << '}';
+    ao += count;
+  }
+  out << "],\"aos\":[";
+  for (std::size_t ao = 0; ao < nao; ++ao) {
+    if (ao) out << ',';
+    const double* rec = aos + 16 * ao;
+    const auto term_count = static_cast<unsigned>(rec[3]);
+    out << "{\"atom\":" << static_cast<std::size_t>(rec[0])
+        << ",\"primitiveBegin\":" << static_cast<std::size_t>(rec[1])
+        << ",\"primitiveCount\":" << static_cast<std::size_t>(rec[2]) << ",\"terms\":[";
+    for (unsigned t = 0; t < term_count && t < 3; ++t) {
+      if (t) out << ',';
+      out << '[' << static_cast<unsigned>(rec[4 + 4 * t]) << ','
+          << static_cast<unsigned>(rec[5 + 4 * t]) << ',' << static_cast<unsigned>(rec[6 + 4 * t])
+          << ',';
+      number(out, rec[7 + 4 * t]);
+      out << ']';
+    }
+    out << "]}";
+  }
+  out << "]}";
+  return out.str();
+}
+
+std::uint64_t compute_webgpu_xc_signature(const generativeqc::dft::AoBasis& basis,
+                                          const generativeqc::dft::MolecularGrid& grid) noexcept {
+  const auto mix = [](std::uint64_t h, std::uint64_t v) noexcept {
+    h ^= v;
+    return h * 1099511628211ULL;
+  };
+  const auto mix_d = [&](std::uint64_t h, double d) noexcept {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &d, sizeof(bits));
+    return mix(h, bits);
+  };
+  std::uint64_t h = 1469598103934665603ULL;
+  h = mix(h, basis.natom);
+  h = mix(h, basis.nprimitive);
+  h = mix(h, basis.nao);
+  h = mix(h, basis.packed.size());
+  for (const double v : basis.packed) h = mix_d(h, v);
+  const auto& pts = grid.points();
+  const auto& wts = grid.weights();
+  const std::size_t npts = grid.point_count();
+  h = mix(h, npts);
+  if (npts > 0) {
+    const std::size_t step = std::max<std::size_t>(1, npts / 64);
+    for (std::size_t i = 0; i < npts; i += step) {
+      h = mix_d(h, pts[3 * i + 0]);
+      h = mix_d(h, pts[3 * i + 1]);
+      h = mix_d(h, pts[3 * i + 2]);
+      h = mix_d(h, wts[i]);
+    }
+    const std::size_t last = npts - 1;
+    h = mix_d(h, pts[3 * last + 0]);
+    h = mix_d(h, pts[3 * last + 1]);
+    h = mix_d(h, pts[3 * last + 2]);
+    h = mix_d(h, wts[last]);
+  }
+  return h == 0 ? 1ULL : h;
+}
+
+bool webgpu_rks_xc_callback(const generativeqc::dft::AoBasis& basis,
+                            const generativeqc::dft::MolecularGrid& grid,
+                            const std::vector<double>& density,
+                            const generativeqc::scf::OccupiedDensityFactor* factor,
+                            unsigned ingredient_mask, int in_gpu_functional_id,
+                            generativeqc::dft::ExternalRksPointXcEval point_eval,
+                            generativeqc::dft::XcIntegral& out_integral) noexcept {
+  if (!webgpu_xc_enabled) return false;
+  try {
+    const auto started = std::chrono::steady_clock::now();
+    const std::size_t nao = basis.nao;
+    const std::size_t npts = grid.point_count();
+    const bool need_grad = (ingredient_mask & 14U) != 0;
+    const bool need_tau = (ingredient_mask & 8U) != 0;
+    if (nao == 0 || npts == 0 || density.size() != nao * nao ||
+        nao > std::numeric_limits<unsigned>::max() || npts > std::numeric_limits<unsigned>::max()) {
+      return false;
+    }
+
+    // Upload basis (~20-60 KB) + quadrature grid (~1.6 MB) ONCE per geometry/grid.
+    const std::uint64_t sig = compute_webgpu_xc_signature(basis, grid);
+    if (sig != webgpu_xc_prepared_sig || (need_grad && !webgpu_xc_prepared_need_grad)) {
+      const std::size_t nocc_hint = (factor && factor->rank() > 0) ? factor->rank() : 0;
+      const std::string basis_json = serialize_ao_basis_xc_json(basis, npts, nocc_hint, false);
+      const int prep_ok =
+          em_webgpu_xc_prepare(basis_json.c_str(), grid.points().data(), grid.weights().data(),
+                               static_cast<unsigned>(npts), need_grad ? 1 : 0);
+      if (!prep_ok) {
+        webgpu_xc_prepared_sig = 0;
+        webgpu_xc_prepared_need_grad = false;
+        return false;
+      }
+      webgpu_xc_prepared_sig = sig;
+      webgpu_xc_prepared_need_grad = need_grad;
+    }
+
+    constexpr double kMaxSafeFp32 = 1.0e18;
+    std::vector<float> density_f32;
+    std::vector<float> factor_f32;
+    unsigned nocc = 0;
+    if (factor && factor->rank() > 0 && factor->values().size() == nao * factor->rank()) {
+      const auto vals = factor->values();
+      factor_f32.resize(vals.size());
+      for (std::size_t i = 0; i < vals.size(); ++i) {
+        const double v = vals[i];
+        if (!std::isfinite(v) || std::abs(v) > kMaxSafeFp32) return false;
+        factor_f32[i] = static_cast<float>(v);
+      }
+      nocc = static_cast<unsigned>(factor->rank());
+    } else {
+      density_f32.resize(nao * nao);
+      for (std::size_t i = 0; i < nao * nao; ++i) {
+        const double v = density[i];
+        if (!std::isfinite(v) || std::abs(v) > kMaxSafeFp32) return false;
+        density_f32[i] = static_cast<float>(v);
+      }
+    }
+
+    std::vector<float> vxc_f32(nao * nao, 0.0f);
+    double energy = 0.0;
+    double electrons = 0.0;
+    const char* mode_label = "gpu-hybrid";
+
+    if (in_gpu_functional_id == 0 || in_gpu_functional_id == 1) {
+      // Mode 1: True 1-round-trip in-GPU LDA (PW92) or GGA (PBE).
+      double summary[2]{0.0, 0.0};
+      const int ok = em_webgpu_xc_eval_1rt(
+          density_f32.empty() ? nullptr : density_f32.data(), static_cast<unsigned>(nao),
+          factor_f32.empty() ? nullptr : factor_f32.data(), nocc, in_gpu_functional_id == 1 ? 1 : 0,
+          vxc_f32.data(), summary);
+      if (!ok) {
+        webgpu_xc_prepared_sig = 0;
+        webgpu_xc_prepared_need_grad = false;
+        return false;
+      }
+      energy = summary[0];
+      electrons = summary[1];
+      mode_label = "gpu-1rt-lda-pbe";
+    } else {
+      // Mode 2: Hybrid GPU AO+GEMM Pass A -> exact multi-threaded WASM FP64
+      // live point XC -> GPU V_xc contraction Pass B (supports 100% of functionals!).
+      if (!point_eval.fn) return false;
+      std::vector<float> features_f32(5 * npts, 0.0f);
+      const int ok_a = em_webgpu_xc_pass_a(
+          density_f32.empty() ? nullptr : density_f32.data(), static_cast<unsigned>(nao),
+          factor_f32.empty() ? nullptr : factor_f32.data(), nocc, need_grad ? 1 : 0,
+          need_tau ? 1 : 0, static_cast<unsigned>(npts), features_f32.data());
+      if (!ok_a) {
+        webgpu_xc_prepared_sig = 0;
+        webgpu_xc_prepared_need_grad = false;
+        return false;
+      }
+      std::vector<float> xc_weights_f32(5 * npts, 0.0f);
+      if (!point_eval.fn(point_eval.ctx, npts, features_f32.data(), grid.weights().data(),
+                         xc_weights_f32.data(), energy, electrons)) {
+        return false;
+      }
+      const int ok_b = em_webgpu_xc_pass_b(xc_weights_f32.data(), static_cast<unsigned>(npts),
+                                           static_cast<unsigned>(nao), need_grad ? 1 : 0,
+                                           need_tau ? 1 : 0, vxc_f32.data());
+      if (!ok_b) {
+        webgpu_xc_prepared_sig = 0;
+        webgpu_xc_prepared_need_grad = false;
+        return false;
+      }
+      mode_label = nocc > 0 ? "gpu-hybrid-factor" : "gpu-hybrid-density";
+    }
+
+    if (!std::isfinite(energy) || !std::isfinite(electrons)) return false;
+    out_integral.potential.resize(nao * nao);
+    for (std::size_t i = 0; i < nao * nao; ++i) {
+      const double v = static_cast<double>(vxc_f32[i]);
+      if (!std::isfinite(v)) return false;
+      out_integral.potential[i] = v;
+    }
+    out_integral.energy = energy;
+    out_integral.electrons = electrons;
+    out_integral.points = npts;
+
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    ++webgpu_xc_job_calls;
+    webgpu_xc_job_seconds += std::chrono::duration<double>(elapsed).count();
+    webgpu_xc_job_mode = mode_label;
+    return true;
+  } catch (...) {
+    webgpu_xc_prepared_sig = 0;
+    webgpu_xc_prepared_need_grad = false;
+    return false;
+  }
+}
+
+void append_webgpu_xc(std::ostream& out) {
+  if (webgpu_xc_job_calls == 0) return;
+  out << ",\"webgpuXcCalls\":" << webgpu_xc_job_calls << ",\"webgpuXcSeconds\":";
+  number(out, webgpu_xc_job_seconds);
+  if (!webgpu_xc_job_mode.empty()) {
+    out << ",\"webgpuXcMode\":\"" << webgpu_xc_job_mode << '"';
+  }
+}
+
+class WebGpuXcJobScope {
+ public:
+  WebGpuXcJobScope() noexcept {
+    webgpu_xc_job_calls = 0;
+    webgpu_xc_job_seconds = 0.0;
+    webgpu_xc_job_mode.clear();
+    previous_ = generativeqc::dft::set_external_fp32_rks_xc_callback(
+        webgpu_xc_enabled ? &webgpu_rks_xc_callback : nullptr);
+  }
+  ~WebGpuXcJobScope() { (void)generativeqc::dft::set_external_fp32_rks_xc_callback(previous_); }
+  WebGpuXcJobScope(const WebGpuXcJobScope&) = delete;
+  WebGpuXcJobScope& operator=(const WebGpuXcJobScope&) = delete;
+
+ private:
+  generativeqc::dft::ExternalFp32RksXcCallback previous_{nullptr};
+};
 
 /** Decode the browser's length-delimited template without relying on wasm32 struct packing. */
 class ExternalBasis {
@@ -537,6 +854,7 @@ class Model {
     if (const auto ks = calculation.ks_diagnostics()) append_ks(diagnostic, *ks);
     if (result.correlation) append_correlation(diagnostic, *result.correlation);
     if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+    append_webgpu_xc(diagnostic);
     diagnostic << '}';
     last_diagnostics = diagnostic.str();
     return result;
@@ -740,6 +1058,7 @@ class Model {
       append_ks(diagnostic, ks);
     }
     if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+    append_webgpu_xc(diagnostic);
     diagnostic << '}';
     last_diagnostics = diagnostic.str();
 
@@ -995,6 +1314,7 @@ class Model {
         append_correlation(diagnostic, corr);
       }
       if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+      append_webgpu_xc(diagnostic);
       diagnostic << '}';
       last_diagnostics = diagnostic.str();
       return generativeqc::geometry::EnergyForces{item.energy, std::move(forces)};
@@ -1131,6 +1451,15 @@ extern "C" unsigned gqc_web_thread_count() {
   return generativeqc::runtime::web_threads::max_web_threads();
 }
 
+/** Enable or disable Resident-VRAM WebGPU XC proposals for subsequent SCF runs. */
+extern "C" void gqc_web_set_webgpu_xc_enabled(int enabled) {
+  webgpu_xc_enabled = (enabled != 0);
+  if (!webgpu_xc_enabled) {
+    webgpu_xc_prepared_sig = 0;
+    webgpu_xc_prepared_need_grad = false;
+  }
+}
+
 /** Configure optional per-job solver and optimizer overrides (0 restores defaults). */
 extern "C" void gqc_web_set_options(unsigned max_scf_iterations, double energy_tolerance,
                                     double density_tolerance, unsigned max_opt_steps) {
@@ -1153,6 +1482,7 @@ extern "C" int gqc_web_run(const int* numbers, const double* xyz, unsigned count
                            const double* auxiliary_data, unsigned auxiliary_size, int with_forces,
                            double* summary, double* forces) {
   return guarded([&] {
+    WebGpuXcJobScope webgpu_xc_scope;
     job_progress::Capture progress(forward_job_progress);
     Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                 {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
@@ -1181,6 +1511,7 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
                                 const double* auxiliary_data, unsigned auxiliary_size,
                                 double* summary, double* optimized_xyz) {
   return guarded([&] {
+    WebGpuXcJobScope webgpu_xc_scope;
     job_progress::Capture progress(forward_job_progress);
     Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                 {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
@@ -1308,6 +1639,7 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
                                   unsigned auxiliary_size, double temperature) {
   return guarded(
       [&] {
+        WebGpuXcJobScope webgpu_xc_scope;
         job_progress::Capture forward_scf(forward_vibration_scf_progress);
         Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                     {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
@@ -1966,69 +2298,9 @@ extern "C" const char* gqc_web_xc_basis_json() {
       last_xc_basis = "null";
       return last_xc_basis.c_str();
     }
-    const auto& basis = *last_xc_session->basis;
-    const auto& grid = *last_xc_session->grid;
-    const std::size_t nao = basis.nao;
-    const double* centers = basis.packed.data();
-    const double* primitives = centers + 3 * basis.natom;
-    const double* aos = primitives + 2 * basis.nprimitive;
-
-    std::ostringstream out;
-    out << std::setprecision(17);
-    out << "{\"natom\":" << basis.natom << ",\"nprimitive\":" << basis.nprimitive
-        << ",\"nao\":" << nao << ",\"nocc\":" << last_xc_session->nocc
-        << ",\"npts\":" << grid.point_count()
-        << ",\"cartesian\":" << (last_xc_session->cartesian ? "true" : "false") << ",\"centers\":[";
-    for (std::size_t i = 0; i < 3 * basis.natom; ++i) {
-      if (i) out << ',';
-      number(out, centers[i]);
-    }
-    out << "],\"primitives\":[";
-    for (std::size_t i = 0; i < 2 * basis.nprimitive; ++i) {
-      if (i) out << ',';
-      number(out, primitives[i]);
-    }
-    out << "],\"shells\":[";
-    bool first_shell = true;
-    for (std::size_t ao = 0; ao < nao;) {
-      const double* first = aos + 16 * ao;
-      const auto atom = static_cast<std::size_t>(first[0]);
-      const auto prim_begin = static_cast<std::size_t>(first[1]);
-      const auto prim_count = static_cast<std::size_t>(first[2]);
-      const auto angular = static_cast<unsigned>(first[4] + first[5] + first[6]);
-      std::size_t count = 1;
-      while (ao + count < nao) {
-        const double* rec = aos + 16 * (ao + count);
-        if (rec[0] != first[0] || rec[1] != first[1] || rec[2] != first[2]) break;
-        ++count;
-      }
-      if (!first_shell) out << ',';
-      first_shell = false;
-      out << "{\"atom\":" << atom << ",\"angularMomentum\":" << angular
-          << ",\"primitiveBegin\":" << prim_begin << ",\"primitiveCount\":" << prim_count
-          << ",\"aoBegin\":" << ao << ",\"aoCount\":" << count << '}';
-      ao += count;
-    }
-    out << "],\"aos\":[";
-    for (std::size_t ao = 0; ao < nao; ++ao) {
-      if (ao) out << ',';
-      const double* rec = aos + 16 * ao;
-      const auto term_count = static_cast<unsigned>(rec[3]);
-      out << "{\"atom\":" << static_cast<std::size_t>(rec[0])
-          << ",\"primitiveBegin\":" << static_cast<std::size_t>(rec[1])
-          << ",\"primitiveCount\":" << static_cast<std::size_t>(rec[2]) << ",\"terms\":[";
-      for (unsigned t = 0; t < term_count && t < 3; ++t) {
-        if (t) out << ',';
-        out << '[' << static_cast<unsigned>(rec[4 + 4 * t]) << ','
-            << static_cast<unsigned>(rec[5 + 4 * t]) << ',' << static_cast<unsigned>(rec[6 + 4 * t])
-            << ',';
-        number(out, rec[7 + 4 * t]);
-        out << ']';
-      }
-      out << "]}";
-    }
-    out << "]}";
-    last_xc_basis = out.str();
+    last_xc_basis =
+        serialize_ao_basis_xc_json(*last_xc_session->basis, last_xc_session->grid->point_count(),
+                                   last_xc_session->nocc, last_xc_session->cartesian);
   } catch (...) {
     last_xc_basis = "null";
   }

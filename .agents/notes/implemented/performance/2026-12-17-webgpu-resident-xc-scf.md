@@ -32,11 +32,13 @@ Implement a **Resident-VRAM WebGPU DFT/XC Engine** (`examples/web/webgpu-xc.mjs`
 
 3. **Two Verified Execution Modes**:
    - **Mode 1 (`evaluateInGpuLdaPbe`) — 1 Round-Trip Per SCF Iteration**: Evaluates unpolarized LDA (PW92) and GGA (PBE) directly in WGSL (`XC_EVAL_LDA_PBE_WGSL` + `XC_REDUCE_SCALARS_WGSL`), running AO eval (once per tile!), features, point XC, potential weighting, GEMM accumulation, symmetrization, and `(E_xc, N)` reduction in **1 `device.queue.submit()`** (`D` in → `V_xc` + `[E_xc, N]` out).
-   - **Mode 2 (`evaluateHybrid`) — 100% Functional Coverage (`LDA`, `PBE`, `B3LYP`, `r2SCAN`, `r2SCAN-3c`, `wB97M-V`)**: Reads back only compact `[npts * 5]` features (`~2 MB` for 100k pts), runs exact FP64 GenerativeQC point XC across 12 WASM-MT threads (`_gqc_web_xc_eval_points`), uploads `[npts * 5]` weighted derivatives, and contracts `V_xc` in GPU VRAM.
+   - **Mode 2 (`evaluateHybrid` / `evaluateHybridPassA` + `evaluateHybridPassB`) — 100% Functional Coverage (`LDA`, `PBE`, `B3LYP`, `r2SCAN`, `r2SCAN-3c`, `wB97M-V`, all LibXC)**: Reads back only compact `[npts * 5]` features (`~2 MB` for 100k pts), runs exact FP64 GenerativeQC live point XC across 12 WASM-MT threads, uploads `[npts * 5]` weighted derivatives, and contracts `V_xc` in GPU VRAM.
 
-4. **Deferred End-to-End `worker.mjs` SCF Hook Pending Unblocked RTX 5090 Hardware Run**:
-   - During verification, `node3`'s single Slurm RTX 5090 was continuously occupied by an external 6-hour Slurm job (`13851`). Per repository performance invariants, we did **not** wire an unbenchmarked `SharedArrayBuffer + Atomics.wait` SCF hook into `worker.mjs` without real RTX 5090 wall-time confirmation.
-   - All 10 WGSL kernels, both VRAM-cached and multi-tile streaming modes, and exact numerical parity against live 12-thread WASM-MT FP64 are verified in real Chromium 151 Dawn/Vulkan (SwiftShader), and `examples/web/webgpu-xc-bench.mjs` is ready to run directly on RTX 5090 as soon as `node3` becomes idle.
+4. **Live Browser SCF Wiring (`#ifdef __EMSCRIPTEN__` + Sibling Worker + iOS Metal Safety)**:
+   - **Emscripten-only C++ hook (`src/dft/xc.hpp`, `src/dft/xc.cpp`, `examples/web/bridge.cpp`)**: Strictly guarded inside `#ifdef __EMSCRIPTEN__` (zero changes to native Linux/CUDA paths; `src/dft/rks.cpp` untouched). Fires inside `integrate_semilocal_rks()` ONLY when `xc_fp32_proposal_enabled()` is `true`, `!cpu_resource_observation.active`, `nao >= 64`, `npts >= 8192`, `ingredient_mask` in `{1, 7, 15}`, and all basis shells satisfy $l \le 3$. Because `#3734`'s fail-closed FP32-proposal → exact-FP64-final-polish gate latches permanently to FP64 once commutator residual $\le 5\times 10^{-5}$ (and for final closure and analytic forces), converged SCF energies stay within `< 1e-10 Ha` and forces stay exact FP64 (`|sumF| < 1e-12`).
+   - **Sibling Top-Level Dedicated Worker + Safari Fallback (`examples/web/webgpu-xc-worker.mjs`, `examples/web/worker.mjs`, `examples/web/app.mjs`)**: `app.mjs` spawns `webgpu-xc-worker.mjs` as a sibling top-level Dedicated Worker (NO nested WebGPU worker, safe on iOS Safari) wired to `worker.mjs` via `MessageChannel` + `SharedArrayBuffer` (`ctrlSab` = 64 B, `dataSab` = 8 MiB mobile / 16 MiB desktop; `Atomics.wait` with 30 s finite timeout in `worker.mjs`, `Atomics.notify` in `webgpu-xc-worker.mjs`). If a Safari/WebKit build exposes `navigator.gpu` only on `window`, `app.mjs` hosts the identical async `createWebGpuXcResponder` on the main thread without blocking UI. Software fallback adapters (`isFallbackAdapter === true`, e.g. SwiftShader) are rejected by default (`allowFallbackAdapter: false`) so systems without hardware GPUs fail closed to WASM CPU.
+   - **iOS 26+ Safari / Apple Metal Tuning (`detectWebGpuXcProfile`)**: On iOS/iPadOS/Android or adapters with `maxBufferSize <= 256 MiB`, caps resident AO VRAM cache to **48 MiB** (vs 192 MiB desktop) to stay safely under iOS Safari's ~1.5 GiB tab memory limit, splits streaming tile dispatches into bounded **4-tile (`8,192`-point) `queue.submit()` batches** (~10–30 ms per command buffer, guarding iOS Metal's 2–5 s GPU watchdog), and defers temporary uniform buffer `.destroy()` until after GPU readback completion.
+   - **Web UI Controls & PWA Assets (`examples/web/{index.html,app.mjs,i18n.mjs,style.css,sw.js,CMakeLists.txt}`)**: Added `#webgpu-accel-toggle` (persisted in `localStorage["gqc.webgpuAccel"]`, default ON when hardware WebGPU is detected), `#webgpu-status` badge in `#engine-dialog`, `WASM-MT (NT) + WebGPU / FP64` in `#engine-tag`, and offline PWA caching of `webgpu-xc.mjs` and `webgpu-xc-worker.mjs`.
 
 ## Invariants
 
@@ -61,23 +63,39 @@ Zero WebGPU validation errors (`validationError: null`) across all 10 new WGSL k
 | `H2O / r2SCAN-3c` (grid 1, mGGA+$f$) | **Streaming 5 tiles**, Hybrid `r2SCAN` | 58 | 10,124 | — | — | `2.62e-7` | `1.70e-6` |
 | `H2O / r2SCAN-3c` (grid 1, PBE+$f$) | **Streaming 5 tiles**, 1-RT GPU PBE | 58 | 10,124 | — | — | `1.97e-6` | `1.77e-6` |
 
-### 2. Measured 12-Thread WASM-MT CPU XC Baselines (`build-web-mt`, Emscripten 4.0.21 `-O3`)
+### 2. Real RTX 5090 (Blackwell) Chromium 151 Per-XC Benchmarks (`webgpu-xc-bench.mjs`)
 
-| System | `nao` | `nocc` | Shells | `npts` | 12T WASM `r2SCAN` | 12T WASM `PBE` | 12T WASM Point-Only `r2SCAN` | Point-Only Share |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `C6H6 / r2SCAN-3c` (grid 3) | 144 | 21 | 72 | 143,556 | `628.4 ms` | `176.7 ms` | `47.9 ms` | `7.6%` |
-| `Ibuprofen (33a) / r2SCAN-3c` (grid 1) | 385 | 56 | 191 | 122,196 | `11,262.0 ms` | `2,448.8 ms` | `76.8 ms` | `0.68%` |
-| `Ibuprofen (33a) / r2SCAN-3c` (grid 3) | 385 | 56 | 191 | 388,242 | `29,919.1 ms` | `8,129.3 ms` | `161.2 ms` | `0.54%` |
-| `C18H38 (56a) / r2SCAN-3c` (grid 1) | 532 | 73 | 276 | 187,176 | `36,921.8 ms` | `9,479.2 ms` | `99.8 ms` | `0.27%` |
+Zero WebGPU validation errors (`validationError: null`), `isFallbackAdapter: false`, `12T` WASM-MT CPU FP64 baseline:
+
+| System | `nao` | `npts` | VRAM AO | 12T CPU `r2SCAN` | RTX 5090 Hybrid `r2SCAN` | Speedup (`r2SCAN`) | 12T CPU `PBE` | RTX 5090 1-RT `PBE` | Speedup (`PBE`) | `V_xc` relErr |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `C6H6 / r2SCAN-3c` (grid 3) | 144 | 143,556 | `4.5 MB` | `468.6 ms` | `143.3 ms` | **`3.3×`** | `150.6 ms` | `32.1 ms` | **`4.7×`** | `9.54e-7` |
+| `Ibuprofen (33a) / r2SCAN-3c` (grid 1) | 385 | 122,196 | `12.0 MB` | `6,883.9 ms` | `202.1 ms` | **`34.1×`** | `1,877.2 ms` | `46.1 ms` | **`40.7×`** | `1.70e-6` |
+| `C18H38 (56a) / r2SCAN-3c` (grid 1) | 532 | 187,176 | `16.6 MB` | `27,060.2 ms` | `273.2 ms` | **`99.0×`** | `7,141.3 ms` | `60.1 ms` | **`118.8×`** | `1.13e-6` |
+
+### 3. Real RTX 5090 End-to-End Converged Browser SCF (`webgpu-xc-bench.mjs --e2e-scf`)
+
+Full end-to-end execution through live `worker.mjs` + sibling `webgpu-xc-worker.mjs` + `SharedArrayBuffer` (`12T` WASM-MT, `Nvidia · blackwell`, live `index.html` `#webgpu-status` & `#engine-tag` verified):
+
+| System | CPU 12T Wall | GPU+WASM Wall | Saved | Iters (CPU/GPU) | WebGPU Calls | WebGPU XC Total (`ms/call`) | Mode | `\|ΔE\|` (Ha) | `\|ΣF\|` / `max\|ΔF\|` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `C6H6 / PBE / def2-svp` (grid 3, E) | `3,311.1 ms` | `2,892.7 ms` | `0.42 s` (`1.14×`) | 16 / 15 | 5 | `222.7 ms` (`44.5 ms/call`) | `gpu-1rt-lda-pbe` | `0.00e+0` | — |
+| `C6H6 / r2SCAN-3c` (grid 3, E) | `11,219.2 ms` | `10,346.2 ms` | `0.87 s` (`1.08×`) | 15 / 16 | 5 | `1,198.9 ms` (`239.8 ms/call`) | `gpu-hybrid-density` | `1.71e-13` | — |
+| `Ibuprofen (33a) / r2SCAN-3c` (grid 1, E) | `217,680.5 ms` | `199,176.1 ms` | `18.50 s` (`1.09×`) | 31 / 31 | 10 | `1,816.7 ms` (`181.7 ms/call`) | `gpu-hybrid-density` | `3.55e-11` | — |
+| `Ibuprofen (33a) / r2SCAN-3c` (grid 1, E+F) | `310,399.0 ms` | `283,694.4 ms` | `26.70 s` (`1.09×`) | 31 / 31 | 10 | `1,708.2 ms` (`170.8 ms/call`) | `gpu-hybrid-density` | `2.27e-12` | `3.03e-13` / `9.17e-11` |
+| `C18H38 (56a) / r2SCAN-3c` (grid 1, E) | `322,605.5 ms` | `301,427.4 ms` | `21.18 s` (`1.07×`) | 18 / 18 | 5 | `1,520.0 ms` (`304.0 ms/call`) | `gpu-hybrid-density` | `1.33e-11` | — |
+
+Key observation: live end-to-end WebGPU XC calls run in **`170.8–304.0 ms/call`** (**`11–16×`** faster than CPU FP32-panel XC and **`38–89×`** faster than CPU FP64 XC) with `< 3.6e-11 Ha` final energy parity and `9.17e-11 Ha/Bohr` force parity. End-to-end wall-time speedup is currently bounded to `1.07–1.14×` because `src/dft/rks.cpp`'s `#3734` FP32-proposal gate latches permanently to CPU FP64 once commutator residual reaches `5.0e-5` (so 13/18 iterations on `C18H38` and 21/31 iterations on Ibuprofen still run CPU FP64 XC).
 
 ## Revisit when
 
-- `node3` RTX 5090 is free on Slurm: run `srun --partition=main --gres=gpu:5090:1 --nodes=1 --ntasks=1 --time=00:10:00 bash -lc 'node examples/web/webgpu-xc-bench.mjs build-web-mt/examples/web/site'` to capture exact RTX 5090 speedups across all 5 systems and establish the exact `nao * npts` crossover for wiring `SharedArrayBuffer + Atomics.wait` into iterative SCF.
+- Tightening `rks.cpp`'s FP32-proposal handoff threshold (e.g., running FP32 WebGPU proposals down to commutator residual `5e-6` with 2–3 FP64 polish iterations) or adding Dekker double-single (`vec2<f32>`) precision to `WebGpuResidentXcEngine` so all mid/late polish iterations also execute on GPU — which will convert the measured `34–119×` per-XC speedup into a multi-fold end-to-end SCF wall-time win on large molecules.
+- Extending the `#ifdef __EMSCRIPTEN__` callback to UKS (`integrate_semilocal_uks`) for open-shell radicals.
 
 ## References
 
-- `examples/web/webgpu-xc.mjs`
-- `examples/web/webgpu-xc-bench.mjs`
-- `examples/web/webgpu-unit-test.mjs`
-- `examples/web/bridge.cpp` (`gqc_web_xc_prepare`, `gqc_web_xc_eval_points`, `gqc_web_xc_eval_cpu_reference`)
-- `examples/web/CMakeLists.txt`
+- `src/dft/xc.hpp`, `src/dft/xc.cpp` (`ExternalFp32RksXcCallback`, `set_external_fp32_rks_xc_callback`, `#ifdef __EMSCRIPTEN__`)
+- `examples/web/bridge.cpp` (`gqc_web_set_webgpu_xc_enabled`, `webgpu_rks_xc_callback`, `em_webgpu_xc_*`)
+- `examples/web/webgpu.mjs`, `examples/web/webgpu-xc.mjs`, `examples/web/webgpu-xc-worker.mjs`
+- `examples/web/worker.mjs`, `examples/web/app.mjs`, `examples/web/index.html`, `examples/web/i18n.mjs`, `examples/web/style.css`, `examples/web/sw.js`, `examples/web/CMakeLists.txt`
+- `examples/web/webgpu-xc-bench.mjs`, `examples/web/webgpu-unit-test.mjs`

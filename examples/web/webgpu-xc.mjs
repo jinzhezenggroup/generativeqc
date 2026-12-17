@@ -963,18 +963,61 @@ function align4(bytes) {
 }
 
 /**
+ * Select safe VRAM cache and Metal GPU watchdog batching limits for the active
+ * platform. On iOS/iPadOS/Android (or adapters exposing <= 256 MiB maxBufferSize),
+ * cap resident AO VRAM caching to 48 MiB (safely under iOS Safari's ~1.5 GiB tab
+ * ceiling) and flush command buffers every 4 tiles (8,192 pts, ~10-30 ms per
+ * submit) so no single GPU submission approaches iOS Metal's 2-5 s watchdog.
+ */
+export function detectWebGpuXcProfile(deviceHandle, {
+  userAgent = globalThis.navigator?.userAgent ?? "",
+  maxTouchPoints = globalThis.navigator?.maxTouchPoints ?? 0,
+} = {}) {
+  const ua = String(userAgent || "");
+  const isTouchMac = maxTouchPoints > 1 && /Macintosh/i.test(ua);
+  const isMobileUa = /iPhone|iPad|iPod|Android/i.test(ua) || isTouchMac;
+  const rawAdapterMaxBuffer = deviceHandle?.adapter?.limits?.maxBufferSize;
+  const isSmallBufferAdapter =
+    typeof rawAdapterMaxBuffer === "number" &&
+    Number.isFinite(rawAdapterMaxBuffer) &&
+    rawAdapterMaxBuffer > 0 &&
+    rawAdapterMaxBuffer <= 256 * 1024 * 1024;
+  const isMobile = isMobileUa || isSmallBufferAdapter;
+  if (isMobile) {
+    return Object.freeze({
+      isMobile: true,
+      tilePoints: 2048,
+      maxVramCacheBytes: 48 * 1024 * 1024,
+      maxMemoryBytes: 128 * 1024 * 1024,
+      maxTilesPerSubmit: 4,
+      sharedBufferBytes: 8 * 1024 * 1024,
+    });
+  }
+  return Object.freeze({
+    isMobile: false,
+    tilePoints: 2048,
+    maxVramCacheBytes: 192 * 1024 * 1024,
+    maxMemoryBytes: 384 * 1024 * 1024,
+    maxTilesPerSubmit: 0,
+    sharedBufferBytes: 16 * 1024 * 1024,
+  });
+}
+
+/**
  * Resident-VRAM WebGPU DFT/XC Engine.
  *
  * Upload basis (~20-60 KB) + quadrature grid (~1.6 MB) ONCE per geometry via
  * `prepareGeometry(...)`, then evaluate any number of SCF iterations via:
  *   - `evaluateInGpuLdaPbe(density, {isPbe, factorB})` (1 submit, 1 readback!)
  *   - `evaluateHybrid(density, pointEvaluator, {needGrad, needTau, factorB})` (all functionals!)
+ *   - `evaluateHybridPassA(...)` + `evaluateHybridPassB(...)` (synchronous SAB C++ SCF hook!)
  */
 export class WebGpuResidentXcEngine {
   constructor(deviceHandle, {
     tilePoints = 2048,
     maxVramCacheBytes = 192 * 1024 * 1024,
     maxMemoryBytes = 384 * 1024 * 1024,
+    maxTilesPerSubmit = 0,
   } = {}) {
     if (!deviceHandle?.device || deviceHandle.lost) {
       throw new Error("WebGpuResidentXcEngine requires an active WebGPU device handle.");
@@ -987,6 +1030,7 @@ export class WebGpuResidentXcEngine {
     this.maxMemoryBytes = maxMemoryBytes;
     this.maxVramCacheBytes = Math.min(maxVramCacheBytes, this.maxBindingBytes);
     this.defaultTilePoints = tilePoints;
+    this.maxTilesPerSubmit = Number.isInteger(maxTilesPerSubmit) && maxTilesPerSubmit > 0 ? maxTilesPerSubmit : 0;
     this.pipelines = new Map();
     this.geometry = null;
     this.scratch = null;
@@ -1034,6 +1078,7 @@ export class WebGpuResidentXcEngine {
   _releaseGeometry() {
     if (this.geometry) {
       for (const buf of Object.values(this.geometry.buffers)) buf?.destroy?.();
+      for (const buf of this.geometry.initUniforms ?? []) buf?.destroy?.();
       this.geometry = null;
     }
     if (this.scratch) {
@@ -1260,14 +1305,24 @@ export class WebGpuResidentXcEngine {
   _populateVramAoCache() {
     const g = this.geometry;
     const tempUniforms = [];
-    const encoder = this.device.createCommandEncoder({label: "xc-ao-cache-init"});
+    let encoder = this.device.createCommandEncoder({label: "xc-ao-cache-init"});
+    let tilesInBatch = 0;
     for (let off = 0; off < g.npts; off += g.tilePoints) {
       const cnt = Math.min(g.tilePoints, g.npts - off);
       this._encodeAoEvalTile(encoder, off, cnt, off, tempUniforms);
+      tilesInBatch++;
+      if (this.maxTilesPerSubmit > 0 && tilesInBatch >= this.maxTilesPerSubmit && off + cnt < g.npts) {
+        this.device.queue.submit([encoder.finish()]);
+        this.statsCounters.submits++;
+        encoder = this.device.createCommandEncoder({label: "xc-ao-cache-init"});
+        tilesInBatch = 0;
+      }
     }
     this.device.queue.submit([encoder.finish()]);
     this.statsCounters.submits++;
-    for (const buf of tempUniforms) buf.destroy?.();
+    // Keep init uniform buffers alive until geometry release so Apple Metal
+    // never sees destroyed uniforms on in-flight AO cache command buffers.
+    g.initUniforms = tempUniforms;
     g.aoCached = true;
   }
 
@@ -1358,187 +1413,475 @@ export class WebGpuResidentXcEngine {
     this.device.queue.writeBuffer(b.symParamBuf, 0, new Uint32Array([g.nao, 0, 0, 0]));
 
     const tempUniforms = [];
-    const encoder = this.device.createCommandEncoder({label: "xc-1rt-lda-pbe"});
+    try {
+      let encoder = this.device.createCommandEncoder({label: "xc-1rt-lda-pbe"});
 
-    const featDensPipe = this._getPipeline("xc_features_density");
-    const featFactPipe = this._getPipeline("xc_features_factor");
-    const pointXcPipe = this._getPipeline("xc_eval_lda_pbe");
-    const weightGgaPipe = this._getPipeline("xc_weight_gga");
-    const reducePipe = this._getPipeline("xc_reduce_scalars");
-    const symPipe = this._getPipeline("xc_symmetrize_vxc");
+      const featDensPipe = this._getPipeline("xc_features_density");
+      const featFactPipe = this._getPipeline("xc_features_factor");
+      const pointXcPipe = this._getPipeline("xc_eval_lda_pbe");
+      const weightGgaPipe = this._getPipeline("xc_weight_gga");
+      const reducePipe = this._getPipeline("xc_reduce_scalars");
+      const symPipe = this._getPipeline("xc_symmetrize_vxc");
 
-    let tileIdx = 0;
-    for (let off = 0; off < g.npts; off += g.tilePoints) {
-      const cnt = Math.min(g.tilePoints, g.npts - off);
-      const aoRowOff = g.cacheAOsInVram ? off : 0;
-      const aoElemOff = aoRowOff * g.nao;
+      let tileIdx = 0;
+      let tilesInBatch = 0;
+      for (let off = 0; off < g.npts; off += g.tilePoints) {
+        const cnt = Math.min(g.tilePoints, g.npts - off);
+        const aoRowOff = g.cacheAOsInVram ? off : 0;
+        const aoElemOff = aoRowOff * g.nao;
 
-      // Single AO evaluation per tile (never recomputed for Pass B in 1-RT mode!).
-      if (!g.cacheAOsInVram) {
-        this._encodeAoEvalTile(encoder, off, cnt, 0, tempUniforms);
-      }
-
-      if (useFactor) {
-        this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.m0Buf, cnt, nocc, g.nao, {offsetA: aoElemOff}, tempUniforms);
-        if (needGrad) {
-          this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.mxBuf, cnt, nocc, g.nao, {offsetA: g.jetStride + aoElemOff}, tempUniforms);
-          this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.myBuf, cnt, nocc, g.nao, {offsetA: 2 * g.jetStride + aoElemOff}, tempUniforms);
-          this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.mzBuf, cnt, nocc, g.nao, {offsetA: 3 * g.jetStride + aoElemOff}, tempUniforms);
+        // Single AO evaluation per tile (never recomputed for Pass B in 1-RT mode!).
+        if (!g.cacheAOsInVram) {
+          this._encodeAoEvalTile(encoder, off, cnt, 0, tempUniforms);
         }
-        const fU = this._makeUniformBuffer(new Uint32Array([off, cnt, nocc, needGrad ? 1 : 0]), "xc-ff-u");
-        tempUniforms.push(fU);
-        const fBg = this.device.createBindGroup({
-          layout: featFactPipe.getBindGroupLayout(0),
+
+        if (useFactor) {
+          this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.m0Buf, cnt, nocc, g.nao, {offsetA: aoElemOff}, tempUniforms);
+          if (needGrad) {
+            this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.mxBuf, cnt, nocc, g.nao, {offsetA: g.jetStride + aoElemOff}, tempUniforms);
+            this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.myBuf, cnt, nocc, g.nao, {offsetA: 2 * g.jetStride + aoElemOff}, tempUniforms);
+            this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.mzBuf, cnt, nocc, g.nao, {offsetA: 3 * g.jetStride + aoElemOff}, tempUniforms);
+          }
+          const fU = this._makeUniformBuffer(new Uint32Array([off, cnt, nocc, needGrad ? 1 : 0]), "xc-ff-u");
+          tempUniforms.push(fU);
+          const fBg = this.device.createBindGroup({
+            layout: featFactPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: fU}},
+              {binding: 1, resource: {buffer: b.m0Buf}},
+              {binding: 2, resource: {buffer: b.mxBuf}},
+              {binding: 3, resource: {buffer: b.myBuf}},
+              {binding: 4, resource: {buffer: b.mzBuf}},
+              {binding: 5, resource: {buffer: b.featuresBuf}},
+            ],
+          });
+          const fPass = encoder.beginComputePass();
+          fPass.setPipeline(featFactPipe);
+          fPass.setBindGroup(0, fBg);
+          fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+          fPass.end();
+        } else {
+          this._encodeGemm(encoder, b.aoJetsBuf, b.densityBuf, b.workBuf, cnt, g.nao, g.nao, {offsetA: aoElemOff}, tempUniforms);
+          const fU = this._makeUniformBuffer(
+            new Uint32Array([off, cnt, g.nao, needGrad ? 1 : 0, aoRowOff, g.jetStride, 0, 0]),
+            "xc-fd-u",
+          );
+          tempUniforms.push(fU);
+          const fBg = this.device.createBindGroup({
+            layout: featDensPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: fU}},
+              {binding: 1, resource: {buffer: b.aoJetsBuf}},
+              {binding: 2, resource: {buffer: b.workBuf}},
+              {binding: 3, resource: {buffer: b.featuresBuf}},
+            ],
+          });
+          const fPass = encoder.beginComputePass();
+          fPass.setPipeline(featDensPipe);
+          fPass.setBindGroup(0, fBg);
+          fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+          fPass.end();
+        }
+
+        // Inline point LDA/PBE evaluation on this tile so Phi/dPhi stay live in VRAM!
+        const pU = this._makeUniformBuffer(new Uint32Array([off, cnt, isPbe ? 1 : 0, 0]), "xc-pt-u");
+        tempUniforms.push(pU);
+        const xcBg = this.device.createBindGroup({
+          layout: pointXcPipe.getBindGroupLayout(0),
           entries: [
-            {binding: 0, resource: {buffer: fU}},
-            {binding: 1, resource: {buffer: b.m0Buf}},
-            {binding: 2, resource: {buffer: b.mxBuf}},
-            {binding: 3, resource: {buffer: b.myBuf}},
-            {binding: 4, resource: {buffer: b.mzBuf}},
-            {binding: 5, resource: {buffer: b.featuresBuf}},
+            {binding: 0, resource: {buffer: pU}},
+            {binding: 1, resource: {buffer: g.buffers.gridBuf}},
+            {binding: 2, resource: {buffer: b.featuresBuf}},
+            {binding: 3, resource: {buffer: b.xcWeightsBuf}},
+            {binding: 4, resource: {buffer: b.pointScalarsBuf}},
           ],
         });
-        const fPass = encoder.beginComputePass();
-        fPass.setPipeline(featFactPipe);
-        fPass.setBindGroup(0, fBg);
-        fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
-        fPass.end();
-      } else {
-        this._encodeGemm(encoder, b.aoJetsBuf, b.densityBuf, b.workBuf, cnt, g.nao, g.nao, {offsetA: aoElemOff}, tempUniforms);
-        const fU = this._makeUniformBuffer(
+        const xcPass = encoder.beginComputePass();
+        xcPass.setPipeline(pointXcPipe);
+        xcPass.setBindGroup(0, xcBg);
+        xcPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+        xcPass.end();
+
+        // Immediately weight & accumulate M += Phi^T * W0 using the live tile Phi/dPhi!
+        const wU = this._makeUniformBuffer(
           new Uint32Array([off, cnt, g.nao, needGrad ? 1 : 0, aoRowOff, g.jetStride, 0, 0]),
-          "xc-fd-u",
+          "xc-wg-u",
         );
-        tempUniforms.push(fU);
-        const fBg = this.device.createBindGroup({
-          layout: featDensPipe.getBindGroupLayout(0),
+        tempUniforms.push(wU);
+        const wBg = this.device.createBindGroup({
+          layout: weightGgaPipe.getBindGroupLayout(0),
           entries: [
-            {binding: 0, resource: {buffer: fU}},
+            {binding: 0, resource: {buffer: wU}},
             {binding: 1, resource: {buffer: b.aoJetsBuf}},
-            {binding: 2, resource: {buffer: b.workBuf}},
-            {binding: 3, resource: {buffer: b.featuresBuf}},
+            {binding: 2, resource: {buffer: b.xcWeightsBuf}},
+            {binding: 3, resource: {buffer: b.workBuf}},
           ],
         });
-        const fPass = encoder.beginComputePass();
-        fPass.setPipeline(featDensPipe);
-        fPass.setBindGroup(0, fBg);
-        fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
-        fPass.end();
+        const wPass = encoder.beginComputePass();
+        wPass.setPipeline(weightGgaPipe);
+        wPass.setBindGroup(0, wBg);
+        wPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
+        wPass.end();
+
+        this._encodeGemm(
+          encoder,
+          b.aoJetsBuf,
+          b.workBuf,
+          b.matMBuf,
+          g.nao,
+          g.nao,
+          cnt,
+          {transA: true, offsetA: aoElemOff, beta: tileIdx === 0 ? 0 : 1},
+          tempUniforms,
+        );
+        tileIdx++;
+        tilesInBatch++;
+        // iOS Metal GPU watchdog guard: flush bounded batches on mobile devices.
+        if (this.maxTilesPerSubmit > 0 && tilesInBatch >= this.maxTilesPerSubmit && off + cnt < g.npts) {
+          this.device.queue.submit([encoder.finish()]);
+          this.statsCounters.submits++;
+          encoder = this.device.createCommandEncoder({label: "xc-1rt-lda-pbe"});
+          tilesInBatch = 0;
+        }
       }
 
-      // Inline point LDA/PBE evaluation on this tile so Phi/dPhi stay live in VRAM!
-      const pU = this._makeUniformBuffer(new Uint32Array([off, cnt, isPbe ? 1 : 0, 0]), "xc-pt-u");
-      tempUniforms.push(pU);
-      const xcBg = this.device.createBindGroup({
-        layout: pointXcPipe.getBindGroupLayout(0),
+      // Reduce (w*e_xc, w*rho) on GPU.
+      const redBg = this.device.createBindGroup({
+        layout: reducePipe.getBindGroupLayout(0),
         entries: [
-          {binding: 0, resource: {buffer: pU}},
-          {binding: 1, resource: {buffer: g.buffers.gridBuf}},
-          {binding: 2, resource: {buffer: b.featuresBuf}},
-          {binding: 3, resource: {buffer: b.xcWeightsBuf}},
-          {binding: 4, resource: {buffer: b.pointScalarsBuf}},
+          {binding: 0, resource: {buffer: b.reduceParamBuf}},
+          {binding: 1, resource: {buffer: b.pointScalarsBuf}},
+          {binding: 2, resource: {buffer: b.partialsBuf}},
         ],
       });
-      const xcPass = encoder.beginComputePass();
-      xcPass.setPipeline(pointXcPipe);
-      xcPass.setBindGroup(0, xcBg);
-      xcPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
-      xcPass.end();
+      const redPass = encoder.beginComputePass();
+      redPass.setPipeline(reducePipe);
+      redPass.setBindGroup(0, redBg);
+      redPass.dispatchWorkgroups(this.scratch.reduceGroups, 1, 1);
+      redPass.end();
 
-      // Immediately weight & accumulate M += Phi^T * W0 using the live tile Phi/dPhi!
-      const wU = this._makeUniformBuffer(
-        new Uint32Array([off, cnt, g.nao, needGrad ? 1 : 0, aoRowOff, g.jetStride, 0, 0]),
-        "xc-wg-u",
-      );
-      tempUniforms.push(wU);
-      const wBg = this.device.createBindGroup({
-        layout: weightGgaPipe.getBindGroupLayout(0),
+      // Symmetrize V_xc = M + M^T.
+      const symBg = this.device.createBindGroup({
+        layout: symPipe.getBindGroupLayout(0),
         entries: [
-          {binding: 0, resource: {buffer: wU}},
-          {binding: 1, resource: {buffer: b.aoJetsBuf}},
-          {binding: 2, resource: {buffer: b.xcWeightsBuf}},
-          {binding: 3, resource: {buffer: b.workBuf}},
+          {binding: 0, resource: {buffer: b.symParamBuf}},
+          {binding: 1, resource: {buffer: b.matMBuf}},
+          {binding: 2, resource: {buffer: b.matKinBuf}},
+          {binding: 3, resource: {buffer: b.vxcBuf}},
         ],
       });
-      const wPass = encoder.beginComputePass();
-      wPass.setPipeline(weightGgaPipe);
-      wPass.setBindGroup(0, wBg);
-      wPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
-      wPass.end();
+      const symPass = encoder.beginComputePass();
+      symPass.setPipeline(symPipe);
+      symPass.setBindGroup(0, symBg);
+      symPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(g.nao / 16), 1);
+      symPass.end();
 
-      this._encodeGemm(
-        encoder,
-        b.aoJetsBuf,
-        b.workBuf,
-        b.matMBuf,
-        g.nao,
-        g.nao,
-        cnt,
-        {transA: true, offsetA: aoElemOff, beta: tileIdx === 0 ? 0 : 1},
-        tempUniforms,
-      );
-      tileIdx++;
+      const vxcBytes = g.nao * g.nao * 4;
+      const partialBytes = this.scratch.reduceGroups * 8;
+      encoder.copyBufferToBuffer(b.vxcBuf, 0, b.vxcReadback, 0, vxcBytes);
+      encoder.copyBufferToBuffer(b.partialsBuf, 0, b.partialsReadback, 0, partialBytes);
+      this.device.queue.submit([encoder.finish()]);
+      this.statsCounters.submits++;
+      this.statsCounters.iterations++;
+
+      const [vxcF32, partialsF32] = await Promise.all([
+        this._readbackF32(b.vxcReadback, vxcBytes),
+        this._readbackF32(b.partialsReadback, partialBytes),
+      ]);
+
+      let energy = 0;
+      let electrons = 0;
+      for (let i = 0; i < this.scratch.reduceGroups; i++) {
+        energy += partialsF32[2 * i + 0];
+        electrons += partialsF32[2 * i + 1];
+      }
+
+      return {
+        energy,
+        electrons,
+        potential: vxcF32,
+        elapsedMs: performance.now() - t0,
+        mode: "gpu-1rt-lda-pbe",
+      };
+    } finally {
+      for (const buf of tempUniforms) buf.destroy?.();
+    }
+  }
+
+  /**
+   * Hybrid Pass A: GPU-resident AO + GEMM -> compact point features [5 * npts].
+   * Used both by `evaluateHybrid(...)` and by the synchronous C++ SCF SAB bridge.
+   */
+  async evaluateHybridPassA(density, {needGrad = true, needTau = false, factorB = null, nocc = 0} = {}) {
+    this._checkActive();
+    const tPassA0 = performance.now();
+    const g = this.geometry;
+    const b = this.scratch.buffers;
+    const useFactor = Boolean(factorB && nocc > 0);
+    const effGrad = needGrad && g.needGrad;
+
+    if (useFactor) {
+      this._ensureFactorBuffers(nocc);
+      const f32 = factorB instanceof Float32Array ? factorB : Float32Array.from(factorB);
+      this.device.queue.writeBuffer(b.factorBuf, 0, f32);
+    } else {
+      const d32 = density instanceof Float32Array ? density : Float32Array.from(density);
+      this.device.queue.writeBuffer(b.densityBuf, 0, d32);
     }
 
-    // Reduce (w*e_xc, w*rho) on GPU.
-    const redBg = this.device.createBindGroup({
-      layout: reducePipe.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: b.reduceParamBuf}},
-        {binding: 1, resource: {buffer: b.pointScalarsBuf}},
-        {binding: 2, resource: {buffer: b.partialsBuf}},
-      ],
-    });
-    const redPass = encoder.beginComputePass();
-    redPass.setPipeline(reducePipe);
-    redPass.setBindGroup(0, redBg);
-    redPass.dispatchWorkgroups(this.scratch.reduceGroups, 1, 1);
-    redPass.end();
+    const tempA = [];
+    try {
+      let encA = this.device.createCommandEncoder({label: "xc-hybrid-pass-a"});
+      const featDensPipe = this._getPipeline("xc_features_density");
+      const featTauPipe = this._getPipeline("xc_features_tau_axis");
+      const featFactPipe = this._getPipeline("xc_features_factor");
 
-    // Symmetrize V_xc = M + M^T.
-    const symBg = this.device.createBindGroup({
-      layout: symPipe.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: b.symParamBuf}},
-        {binding: 1, resource: {buffer: b.matMBuf}},
-        {binding: 2, resource: {buffer: b.matKinBuf}},
-        {binding: 3, resource: {buffer: b.vxcBuf}},
-      ],
-    });
-    const symPass = encoder.beginComputePass();
-    symPass.setPipeline(symPipe);
-    symPass.setBindGroup(0, symBg);
-    symPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(g.nao / 16), 1);
-    symPass.end();
+      let tilesInBatch = 0;
+      for (let off = 0; off < g.npts; off += g.tilePoints) {
+        const cnt = Math.min(g.tilePoints, g.npts - off);
+        const aoRowOff = g.cacheAOsInVram ? off : 0;
+        const aoElemOff = aoRowOff * g.nao;
 
-    const vxcBytes = g.nao * g.nao * 4;
-    const partialBytes = this.scratch.reduceGroups * 8;
-    encoder.copyBufferToBuffer(b.vxcBuf, 0, b.vxcReadback, 0, vxcBytes);
-    encoder.copyBufferToBuffer(b.partialsBuf, 0, b.partialsReadback, 0, partialBytes);
-    this.device.queue.submit([encoder.finish()]);
-    this.statsCounters.submits++;
-    this.statsCounters.iterations++;
-    for (const buf of tempUniforms) buf.destroy?.();
+        if (!g.cacheAOsInVram) {
+          this._encodeAoEvalTile(encA, off, cnt, 0, tempA);
+        }
 
-    const [vxcF32, partialsF32] = await Promise.all([
-      this._readbackF32(b.vxcReadback, vxcBytes),
-      this._readbackF32(b.partialsReadback, partialBytes),
-    ]);
+        if (useFactor) {
+          this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.m0Buf, cnt, nocc, g.nao, {offsetA: aoElemOff}, tempA);
+          if (effGrad) {
+            this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.mxBuf, cnt, nocc, g.nao, {offsetA: g.jetStride + aoElemOff}, tempA);
+            this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.myBuf, cnt, nocc, g.nao, {offsetA: 2 * g.jetStride + aoElemOff}, tempA);
+            this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.mzBuf, cnt, nocc, g.nao, {offsetA: 3 * g.jetStride + aoElemOff}, tempA);
+          }
+          const fU = this._makeUniformBuffer(
+            new Uint32Array([off, cnt, nocc, (effGrad ? 1 : 0) | (needTau ? 2 : 0)]),
+            "xc-ff-u",
+          );
+          tempA.push(fU);
+          const fBg = this.device.createBindGroup({
+            layout: featFactPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: fU}},
+              {binding: 1, resource: {buffer: b.m0Buf}},
+              {binding: 2, resource: {buffer: b.mxBuf}},
+              {binding: 3, resource: {buffer: b.myBuf}},
+              {binding: 4, resource: {buffer: b.mzBuf}},
+              {binding: 5, resource: {buffer: b.featuresBuf}},
+            ],
+          });
+          const fPass = encA.beginComputePass();
+          fPass.setPipeline(featFactPipe);
+          fPass.setBindGroup(0, fBg);
+          fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+          fPass.end();
+        } else {
+          this._encodeGemm(encA, b.aoJetsBuf, b.densityBuf, b.workBuf, cnt, g.nao, g.nao, {offsetA: aoElemOff}, tempA);
+          const fU = this._makeUniformBuffer(
+            new Uint32Array([off, cnt, g.nao, effGrad ? 1 : 0, aoRowOff, g.jetStride, 0, 0]),
+            "xc-fd-u",
+          );
+          tempA.push(fU);
+          const fBg = this.device.createBindGroup({
+            layout: featDensPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: fU}},
+              {binding: 1, resource: {buffer: b.aoJetsBuf}},
+              {binding: 2, resource: {buffer: b.workBuf}},
+              {binding: 3, resource: {buffer: b.featuresBuf}},
+            ],
+          });
+          const fPass = encA.beginComputePass();
+          fPass.setPipeline(featDensPipe);
+          fPass.setBindGroup(0, fBg);
+          fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+          fPass.end();
 
-    let energy = 0;
-    let electrons = 0;
-    for (let i = 0; i < this.scratch.reduceGroups; i++) {
-      energy += partialsF32[2 * i + 0];
-      electrons += partialsF32[2 * i + 1];
+          if (needTau && effGrad) {
+            for (let jetK = 1; jetK <= 3; jetK++) {
+              const jetElemOff = jetK * g.jetStride + aoElemOff;
+              this._encodeGemm(encA, b.aoJetsBuf, b.densityBuf, b.workBuf, cnt, g.nao, g.nao, {offsetA: jetElemOff}, tempA);
+              const tU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff]), "xc-tau-u");
+              tempA.push(tU);
+              const tBg = this.device.createBindGroup({
+                layout: featTauPipe.getBindGroupLayout(0),
+                entries: [
+                  {binding: 0, resource: {buffer: tU}},
+                  {binding: 1, resource: {buffer: b.aoJetsBuf}},
+                  {binding: 2, resource: {buffer: b.workBuf}},
+                  {binding: 3, resource: {buffer: b.featuresBuf}},
+                ],
+              });
+              const tPass = encA.beginComputePass();
+              tPass.setPipeline(featTauPipe);
+              tPass.setBindGroup(0, tBg);
+              tPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+              tPass.end();
+            }
+          }
+        }
+
+        tilesInBatch++;
+        if (this.maxTilesPerSubmit > 0 && tilesInBatch >= this.maxTilesPerSubmit && off + cnt < g.npts) {
+          this.device.queue.submit([encA.finish()]);
+          this.statsCounters.submits++;
+          encA = this.device.createCommandEncoder({label: "xc-hybrid-pass-a"});
+          tilesInBatch = 0;
+        }
+      }
+
+      const featBytes = g.npts * 5 * 4;
+      encA.copyBufferToBuffer(b.featuresBuf, 0, b.featuresReadback, 0, featBytes);
+      this.device.queue.submit([encA.finish()]);
+      this.statsCounters.submits++;
+
+      const featuresF32 = await this._readbackF32(b.featuresReadback, featBytes);
+      return {
+        featuresF32,
+        passAMs: performance.now() - tPassA0,
+        mode: useFactor ? "gpu-hybrid-factor" : "gpu-hybrid-density",
+      };
+    } finally {
+      for (const buf of tempA) buf.destroy?.();
     }
+  }
 
-    return {
-      energy,
-      electrons,
-      potential: vxcF32,
-      elapsedMs: performance.now() - t0,
-      mode: "gpu-1rt-lda-pbe",
-    };
+  /**
+   * Hybrid Pass B: Upload compact XC weights [5 * npts] -> GPU contracts V_xc
+   * in VRAM -> read back symmetric V_xc [nao * nao].
+   */
+  async evaluateHybridPassB(xcWeightsF32, {needGrad = true, needTau = false} = {}) {
+    this._checkActive();
+    const tPassB0 = performance.now();
+    const g = this.geometry;
+    const b = this.scratch.buffers;
+    const effGrad = needGrad && g.needGrad;
+
+    const w32 = xcWeightsF32 instanceof Float32Array ? xcWeightsF32 : Float32Array.from(xcWeightsF32);
+    this.device.queue.writeBuffer(b.xcWeightsBuf, 0, w32);
+    this.device.queue.writeBuffer(b.symParamBuf, 0, new Uint32Array([g.nao, needTau && effGrad ? 1 : 0, 0, 0]));
+
+    const tempB = [];
+    try {
+      let encB = this.device.createCommandEncoder({label: "xc-hybrid-pass-b"});
+      const weightGgaPipe = this._getPipeline("xc_weight_gga");
+      const weightTauPipe = this._getPipeline("xc_weight_tau");
+      const symPipe = this._getPipeline("xc_symmetrize_vxc");
+
+      let tileIdx = 0;
+      let tilesInBatch = 0;
+      for (let off = 0; off < g.npts; off += g.tilePoints) {
+        const cnt = Math.min(g.tilePoints, g.npts - off);
+        const aoRowOff = g.cacheAOsInVram ? off : 0;
+        const aoElemOff = aoRowOff * g.nao;
+
+        if (!g.cacheAOsInVram) {
+          this._encodeAoEvalTile(encB, off, cnt, 0, tempB);
+        }
+
+        const wU = this._makeUniformBuffer(
+          new Uint32Array([off, cnt, g.nao, effGrad ? 1 : 0, aoRowOff, g.jetStride, 0, 0]),
+          "xc-wg-u",
+        );
+        tempB.push(wU);
+        const wBg = this.device.createBindGroup({
+          layout: weightGgaPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: wU}},
+            {binding: 1, resource: {buffer: b.aoJetsBuf}},
+            {binding: 2, resource: {buffer: b.xcWeightsBuf}},
+            {binding: 3, resource: {buffer: b.workBuf}},
+          ],
+        });
+        const wPass = encB.beginComputePass();
+        wPass.setPipeline(weightGgaPipe);
+        wPass.setBindGroup(0, wBg);
+        wPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
+        wPass.end();
+
+        this._encodeGemm(
+          encB,
+          b.aoJetsBuf,
+          b.workBuf,
+          b.matMBuf,
+          g.nao,
+          g.nao,
+          cnt,
+          {transA: true, offsetA: aoElemOff, beta: tileIdx === 0 ? 0 : 1},
+          tempB,
+        );
+
+        if (needTau && effGrad) {
+          for (let jetK = 1; jetK <= 3; jetK++) {
+            const jetElemOff = jetK * g.jetStride + aoElemOff;
+            const wtU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff]), "xc-wt-u");
+            tempB.push(wtU);
+            const wtBg = this.device.createBindGroup({
+              layout: weightTauPipe.getBindGroupLayout(0),
+              entries: [
+                {binding: 0, resource: {buffer: wtU}},
+                {binding: 1, resource: {buffer: b.aoJetsBuf}},
+                {binding: 2, resource: {buffer: b.xcWeightsBuf}},
+                {binding: 3, resource: {buffer: b.workBuf}},
+              ],
+            });
+            const wtPass = encB.beginComputePass();
+            wtPass.setPipeline(weightTauPipe);
+            wtPass.setBindGroup(0, wtBg);
+            wtPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
+            wtPass.end();
+
+            this._encodeGemm(
+              encB,
+              b.aoJetsBuf,
+              b.workBuf,
+              b.matKinBuf,
+              g.nao,
+              g.nao,
+              cnt,
+              {transA: true, offsetA: jetElemOff, beta: tileIdx === 0 && jetK === 1 ? 0 : 1},
+              tempB,
+            );
+          }
+        }
+        tileIdx++;
+        tilesInBatch++;
+        if (this.maxTilesPerSubmit > 0 && tilesInBatch >= this.maxTilesPerSubmit && off + cnt < g.npts) {
+          this.device.queue.submit([encB.finish()]);
+          this.statsCounters.submits++;
+          encB = this.device.createCommandEncoder({label: "xc-hybrid-pass-b"});
+          tilesInBatch = 0;
+        }
+      }
+
+      const symBg = this.device.createBindGroup({
+        layout: symPipe.getBindGroupLayout(0),
+        entries: [
+          {binding: 0, resource: {buffer: b.symParamBuf}},
+          {binding: 1, resource: {buffer: b.matMBuf}},
+          {binding: 2, resource: {buffer: b.matKinBuf}},
+          {binding: 3, resource: {buffer: b.vxcBuf}},
+        ],
+      });
+      const symPass = encB.beginComputePass();
+      symPass.setPipeline(symPipe);
+      symPass.setBindGroup(0, symBg);
+      symPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(g.nao / 16), 1);
+      symPass.end();
+
+      const vxcBytes = g.nao * g.nao * 4;
+      encB.copyBufferToBuffer(b.vxcBuf, 0, b.vxcReadback, 0, vxcBytes);
+      this.device.queue.submit([encB.finish()]);
+      this.statsCounters.submits++;
+      this.statsCounters.iterations++;
+
+      const vxcF32 = await this._readbackF32(b.vxcReadback, vxcBytes);
+      return {
+        potential: vxcF32,
+        passBMs: performance.now() - tPassB0,
+      };
+    } finally {
+      for (const buf of tempB) buf.destroy?.();
+    }
   }
 
   /**
@@ -1552,246 +1895,28 @@ export class WebGpuResidentXcEngine {
     this._checkActive();
     const tTotal0 = performance.now();
     const g = this.geometry;
-    const b = this.scratch.buffers;
-    const useFactor = Boolean(factorB && nocc > 0);
-    const effGrad = needGrad && g.needGrad;
 
-    // --- Pass A: GPU-resident AO + GEMM -> compact features [5 * npts] ---
-    const tPassA0 = performance.now();
-    if (useFactor) {
-      this._ensureFactorBuffers(nocc);
-      const f32 = factorB instanceof Float32Array ? factorB : Float32Array.from(factorB);
-      this.device.queue.writeBuffer(b.factorBuf, 0, f32);
-    } else {
-      const d32 = density instanceof Float32Array ? density : Float32Array.from(density);
-      this.device.queue.writeBuffer(b.densityBuf, 0, d32);
-    }
-
-    const tempA = [];
-    const encA = this.device.createCommandEncoder({label: "xc-hybrid-pass-a"});
-    const featDensPipe = this._getPipeline("xc_features_density");
-    const featTauPipe = this._getPipeline("xc_features_tau_axis");
-    const featFactPipe = this._getPipeline("xc_features_factor");
-
-    for (let off = 0; off < g.npts; off += g.tilePoints) {
-      const cnt = Math.min(g.tilePoints, g.npts - off);
-      const aoRowOff = g.cacheAOsInVram ? off : 0;
-      const aoElemOff = aoRowOff * g.nao;
-
-      if (!g.cacheAOsInVram) {
-        this._encodeAoEvalTile(encA, off, cnt, 0, tempA);
-      }
-
-      if (useFactor) {
-        this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.m0Buf, cnt, nocc, g.nao, {offsetA: aoElemOff}, tempA);
-        if (effGrad) {
-          this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.mxBuf, cnt, nocc, g.nao, {offsetA: g.jetStride + aoElemOff}, tempA);
-          this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.myBuf, cnt, nocc, g.nao, {offsetA: 2 * g.jetStride + aoElemOff}, tempA);
-          this._encodeGemm(encA, b.aoJetsBuf, b.factorBuf, b.mzBuf, cnt, nocc, g.nao, {offsetA: 3 * g.jetStride + aoElemOff}, tempA);
-        }
-        const fU = this._makeUniformBuffer(
-          new Uint32Array([off, cnt, nocc, (effGrad ? 1 : 0) | (needTau ? 2 : 0)]),
-          "xc-ff-u",
-        );
-        tempA.push(fU);
-        const fBg = this.device.createBindGroup({
-          layout: featFactPipe.getBindGroupLayout(0),
-          entries: [
-            {binding: 0, resource: {buffer: fU}},
-            {binding: 1, resource: {buffer: b.m0Buf}},
-            {binding: 2, resource: {buffer: b.mxBuf}},
-            {binding: 3, resource: {buffer: b.myBuf}},
-            {binding: 4, resource: {buffer: b.mzBuf}},
-            {binding: 5, resource: {buffer: b.featuresBuf}},
-          ],
-        });
-        const fPass = encA.beginComputePass();
-        fPass.setPipeline(featFactPipe);
-        fPass.setBindGroup(0, fBg);
-        fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
-        fPass.end();
-      } else {
-        this._encodeGemm(encA, b.aoJetsBuf, b.densityBuf, b.workBuf, cnt, g.nao, g.nao, {offsetA: aoElemOff}, tempA);
-        const fU = this._makeUniformBuffer(
-          new Uint32Array([off, cnt, g.nao, effGrad ? 1 : 0, aoRowOff, g.jetStride, 0, 0]),
-          "xc-fd-u",
-        );
-        tempA.push(fU);
-        const fBg = this.device.createBindGroup({
-          layout: featDensPipe.getBindGroupLayout(0),
-          entries: [
-            {binding: 0, resource: {buffer: fU}},
-            {binding: 1, resource: {buffer: b.aoJetsBuf}},
-            {binding: 2, resource: {buffer: b.workBuf}},
-            {binding: 3, resource: {buffer: b.featuresBuf}},
-          ],
-        });
-        const fPass = encA.beginComputePass();
-        fPass.setPipeline(featDensPipe);
-        fPass.setBindGroup(0, fBg);
-        fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
-        fPass.end();
-
-        if (needTau && effGrad) {
-          for (let jetK = 1; jetK <= 3; jetK++) {
-            const jetElemOff = jetK * g.jetStride + aoElemOff;
-            this._encodeGemm(encA, b.aoJetsBuf, b.densityBuf, b.workBuf, cnt, g.nao, g.nao, {offsetA: jetElemOff}, tempA);
-            const tU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff]), "xc-tau-u");
-            tempA.push(tU);
-            const tBg = this.device.createBindGroup({
-              layout: featTauPipe.getBindGroupLayout(0),
-              entries: [
-                {binding: 0, resource: {buffer: tU}},
-                {binding: 1, resource: {buffer: b.aoJetsBuf}},
-                {binding: 2, resource: {buffer: b.workBuf}},
-                {binding: 3, resource: {buffer: b.featuresBuf}},
-              ],
-            });
-            const tPass = encA.beginComputePass();
-            tPass.setPipeline(featTauPipe);
-            tPass.setBindGroup(0, tBg);
-            tPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
-            tPass.end();
-          }
-        }
-      }
-    }
-
-    const featBytes = g.npts * 5 * 4;
-    encA.copyBufferToBuffer(b.featuresBuf, 0, b.featuresReadback, 0, featBytes);
-    this.device.queue.submit([encA.finish()]);
-    this.statsCounters.submits++;
-    for (const buf of tempA) buf.destroy?.();
-
-    const featuresF32 = await this._readbackF32(b.featuresReadback, featBytes);
-    const passAMs = performance.now() - tPassA0;
+    const {featuresF32, passAMs, mode} = await this.evaluateHybridPassA(density, {
+      needGrad,
+      needTau,
+      factorB,
+      nocc,
+    });
 
     // --- Point XC on WASM-MT FP64 CPU (~2-6 ms for 100k pts, 100% functional coverage!) ---
     const tPoint0 = performance.now();
     const {xcWeightsF32, energy, electrons} = await evaluatePointXc(featuresF32, g.weightsF32, g.npts);
     const pointXcMs = performance.now() - tPoint0;
 
-    // --- Pass B: Upload compact XC weights -> GPU contracts V_xc in VRAM -> read back V_xc ---
-    const tPassB0 = performance.now();
-    this.device.queue.writeBuffer(b.xcWeightsBuf, 0, xcWeightsF32);
-    this.device.queue.writeBuffer(b.symParamBuf, 0, new Uint32Array([g.nao, needTau && effGrad ? 1 : 0, 0, 0]));
-
-    const tempB = [];
-    const encB = this.device.createCommandEncoder({label: "xc-hybrid-pass-b"});
-    const weightGgaPipe = this._getPipeline("xc_weight_gga");
-    const weightTauPipe = this._getPipeline("xc_weight_tau");
-    const symPipe = this._getPipeline("xc_symmetrize_vxc");
-
-    let tileIdx = 0;
-    for (let off = 0; off < g.npts; off += g.tilePoints) {
-      const cnt = Math.min(g.tilePoints, g.npts - off);
-      const aoRowOff = g.cacheAOsInVram ? off : 0;
-      const aoElemOff = aoRowOff * g.nao;
-
-      if (!g.cacheAOsInVram) {
-        this._encodeAoEvalTile(encB, off, cnt, 0, tempB);
-      }
-
-      const wU = this._makeUniformBuffer(
-        new Uint32Array([off, cnt, g.nao, effGrad ? 1 : 0, aoRowOff, g.jetStride, 0, 0]),
-        "xc-wg-u",
-      );
-      tempB.push(wU);
-      const wBg = this.device.createBindGroup({
-        layout: weightGgaPipe.getBindGroupLayout(0),
-        entries: [
-          {binding: 0, resource: {buffer: wU}},
-          {binding: 1, resource: {buffer: b.aoJetsBuf}},
-          {binding: 2, resource: {buffer: b.xcWeightsBuf}},
-          {binding: 3, resource: {buffer: b.workBuf}},
-        ],
-      });
-      const wPass = encB.beginComputePass();
-      wPass.setPipeline(weightGgaPipe);
-      wPass.setBindGroup(0, wBg);
-      wPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
-      wPass.end();
-
-      this._encodeGemm(
-        encB,
-        b.aoJetsBuf,
-        b.workBuf,
-        b.matMBuf,
-        g.nao,
-        g.nao,
-        cnt,
-        {transA: true, offsetA: aoElemOff, beta: tileIdx === 0 ? 0 : 1},
-        tempB,
-      );
-
-      if (needTau && effGrad) {
-        for (let jetK = 1; jetK <= 3; jetK++) {
-          const jetElemOff = jetK * g.jetStride + aoElemOff;
-          const wtU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff]), "xc-wt-u");
-          tempB.push(wtU);
-          const wtBg = this.device.createBindGroup({
-            layout: weightTauPipe.getBindGroupLayout(0),
-            entries: [
-              {binding: 0, resource: {buffer: wtU}},
-              {binding: 1, resource: {buffer: b.aoJetsBuf}},
-              {binding: 2, resource: {buffer: b.xcWeightsBuf}},
-              {binding: 3, resource: {buffer: b.workBuf}},
-            ],
-          });
-          const wtPass = encB.beginComputePass();
-          wtPass.setPipeline(weightTauPipe);
-          wtPass.setBindGroup(0, wtBg);
-          wtPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
-          wtPass.end();
-
-          this._encodeGemm(
-            encB,
-            b.aoJetsBuf,
-            b.workBuf,
-            b.matKinBuf,
-            g.nao,
-            g.nao,
-            cnt,
-            {transA: true, offsetA: jetElemOff, beta: tileIdx === 0 && jetK === 1 ? 0 : 1},
-            tempB,
-          );
-        }
-      }
-      tileIdx++;
-    }
-
-    const symBg = this.device.createBindGroup({
-      layout: symPipe.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: b.symParamBuf}},
-        {binding: 1, resource: {buffer: b.matMBuf}},
-        {binding: 2, resource: {buffer: b.matKinBuf}},
-        {binding: 3, resource: {buffer: b.vxcBuf}},
-      ],
-    });
-    const symPass = encB.beginComputePass();
-    symPass.setPipeline(symPipe);
-    symPass.setBindGroup(0, symBg);
-    symPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(g.nao / 16), 1);
-    symPass.end();
-
-    const vxcBytes = g.nao * g.nao * 4;
-    encB.copyBufferToBuffer(b.vxcBuf, 0, b.vxcReadback, 0, vxcBytes);
-    this.device.queue.submit([encB.finish()]);
-    this.statsCounters.submits++;
-    this.statsCounters.iterations++;
-    for (const buf of tempB) buf.destroy?.();
-
-    const vxcF32 = await this._readbackF32(b.vxcReadback, vxcBytes);
-    const passBMs = performance.now() - tPassB0;
+    const {potential, passBMs} = await this.evaluateHybridPassB(xcWeightsF32, {needGrad, needTau});
 
     return {
       energy,
       electrons,
-      potential: vxcF32,
+      potential,
       elapsedMs: performance.now() - tTotal0,
       breakdown: {passAMs, pointXcMs, passBMs},
-      mode: useFactor ? "gpu-hybrid-factor" : "gpu-hybrid-density",
+      mode,
     };
   }
 

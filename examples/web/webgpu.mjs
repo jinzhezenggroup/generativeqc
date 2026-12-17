@@ -75,6 +75,27 @@ async function readAdapterInfo(adapter) {
 }
 
 /**
+ * Format a compact, user-facing WebGPU adapter label (e.g. "Apple GPU",
+ * "NVIDIA · Blackwell", "AMD · RDNA") without leaking empty fields.
+ */
+export function formatWebGpuAdapterLabel(info) {
+  if (!info || typeof info !== "object") return "WebGPU";
+  const desc = String(info.description ?? "").trim();
+  const device = String(info.device ?? "").trim();
+  const vendor = String(info.vendor ?? "").trim();
+  const arch = String(info.architecture ?? "").trim();
+  if (/apple/i.test(vendor) || /apple/i.test(desc)) {
+    return desc && desc.length <= 32 ? desc : "Apple GPU";
+  }
+  if (desc && desc.length <= 36) return desc;
+  const parts = [];
+  if (vendor) parts.push(vendor.toUpperCase() === vendor ? vendor : vendor.replace(/^\w/, c => c.toUpperCase()));
+  if (arch && arch.toLowerCase() !== vendor.toLowerCase()) parts.push(arch);
+  else if (device && device.toLowerCase() !== vendor.toLowerCase()) parts.push(device);
+  return parts.length > 0 ? parts.join(" · ") : "WebGPU";
+}
+
+/**
  * Probe WebGPU availability and compute limits without throwing.
  * Safe in browsers, Dedicated Workers, and Node.js.
  */
@@ -82,6 +103,7 @@ export async function probeWebGpu({
   gpu = globalThis.navigator?.gpu,
   powerPreference = "high-performance",
   minLimits = WEBGPU_MIN_LIMITS,
+  allowFallbackAdapter = true,
 } = {}) {
   if (!gpu || typeof gpu.requestAdapter !== "function") {
     return {
@@ -129,6 +151,18 @@ export async function probeWebGpu({
   const limits = snapshotLimits(adapter.limits);
   const features = adapter.features ? Array.from(adapter.features) : [];
   const info = await readAdapterInfo(adapter);
+  if (!allowFallbackAdapter && info?.isFallbackAdapter) {
+    return {
+      available: false,
+      reason: "fallback-adapter",
+      adapter,
+      limits,
+      features,
+      hasShaderF16: features.includes("shader-f16"),
+      hasTimestampQuery: features.includes("timestamp-query"),
+      info,
+    };
+  }
   const unmetLimits = checkMinimumLimits(limits, minLimits);
   if (unmetLimits.length > 0) {
     return {
@@ -164,12 +198,13 @@ export async function acquireWebGpuDevice({
   gpu = globalThis.navigator?.gpu,
   powerPreference = "high-performance",
   minLimits = WEBGPU_MIN_LIMITS,
+  allowFallbackAdapter = true,
   optionalFeatures = [],
   requiredLimits = {},
   label = "generativeqc-webgpu",
   onLost,
 } = {}) {
-  const probe = await probeWebGpu({gpu, powerPreference, minLimits});
+  const probe = await probeWebGpu({gpu, powerPreference, minLimits, allowFallbackAdapter});
   if (!probe.available || !probe.adapter || typeof probe.adapter.requestDevice !== "function") {
     return null;
   }

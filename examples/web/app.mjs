@@ -106,6 +106,7 @@ import {
   parseMolden,
   parseOrcaInput,
 } from "./interop-formats.mjs";
+import {WEBGPU_XC_CTRL_BYTES, createWebGpuXcResponder} from "./webgpu-xc-worker.mjs";
 import {translations, t} from "./i18n.mjs";
 import {
   createWorkbenchTools,
@@ -175,6 +176,8 @@ const openEngineFromSolver = byId("open-engine-from-solver");
 const engineCardWasm = byId("engine-card-wasm"), engineCardRemote = byId("engine-card-remote");
 const selectBackendWasm = byId("select-backend-wasm"), selectBackendRemote = byId("select-backend-remote");
 const wasmRuntimeSummary = byId("wasm-runtime-summary");
+const webgpuAccelToggle = byId("webgpu-accel-toggle");
+const webgpuStatusEl = byId("webgpu-status"), webgpuDetailEl = byId("webgpu-detail");
 const offlineCacheStatus = byId("offline-cache-status"), offlineCacheDetail = byId("offline-cache-detail");
 const downloadOfflinePackButton = byId("download-offline-pack"), installPwaButton = byId("install-pwa");
 const checkUpdatesButton = byId("check-updates");
@@ -308,6 +311,7 @@ const sessionKey = "gqc.web.session.v1";
 const langKey = "gqc.web.lang";
 const themeKey = "gqc.theme";
 const remoteUrlKey = "gqc.web.remoteUrl";
+const webgpuAccelKey = "gqc.webgpuAccel";
 let methodDrawerExpanded = true;
 let activeInputTab = "presets";
 let activeResultTab = "overview";
@@ -327,6 +331,20 @@ const thermoConfig = {
 };
 let cachedWasm, wasmThreads = 1, disableThreads = false, wasmStartupTelemetry = null;
 let wasmReady = false, wasmCatalogData = null;
+let webgpuAccelEnabled = true;
+const webgpuXcState = {
+  probing: true,
+  available: false,
+  sabReady: false,
+  reason: "",
+  adapterLabel: "",
+  host: "",
+  profile: null,
+};
+let webgpuXcWorker = null;
+let webgpuXcMainResponder = null;
+let webgpuXcCtrlSab = null;
+let webgpuXcDataSab = null;
 let backendMode = "wasm", remoteReady = false, remoteDevice = "cpu", remoteAbort = null, remoteStatusSpec = null;
 let scfDfUserOverride = null, auxBasisUserOverride = false;
 let activeAccuracyPreset = "custom", applyingAccuracyPreset = false;
@@ -380,6 +398,187 @@ function setEngineLabel(text) {
   else engine.textContent = text;
 }
 
+function isWebGpuEffective() {
+  return Boolean(webgpuAccelEnabled && webgpuXcState.available);
+}
+
+function syncWebGpuUi() {
+  if (webgpuAccelToggle) {
+    webgpuAccelToggle.checked = webgpuAccelEnabled;
+    webgpuAccelToggle.disabled = !webgpuXcState.probing && !webgpuXcState.available;
+  }
+  if (!webgpuStatusEl || !webgpuDetailEl) return;
+  if (webgpuXcState.probing) {
+    webgpuStatusEl.textContent = tr("webgpuStatusProbing");
+    webgpuStatusEl.dataset.ready = "false";
+    webgpuDetailEl.textContent = "";
+    return;
+  }
+  if (!webgpuXcState.available) {
+    webgpuStatusEl.textContent = tr(
+      webgpuXcState.reason === "fallback-adapter" ? "webgpuStatusFallbackAdapter" : "webgpuStatusUnavailable",
+    );
+    webgpuStatusEl.dataset.ready = "false";
+    webgpuDetailEl.textContent = tr("webgpuDetailUnavailable");
+    return;
+  }
+  if (!webgpuAccelEnabled) {
+    webgpuStatusEl.textContent = tr("webgpuStatusDisabled");
+    webgpuStatusEl.dataset.ready = "false";
+    webgpuDetailEl.textContent = tr("webgpuDetailDisabled");
+    return;
+  }
+  const adapter = webgpuXcState.adapterLabel || "WebGPU";
+  if (!webgpuXcState.sabReady) {
+    webgpuStatusEl.textContent = tr("webgpuStatusNoSab", {adapter});
+    webgpuStatusEl.dataset.ready = "true";
+    webgpuDetailEl.textContent = tr("webgpuDetailNoSab");
+    return;
+  }
+  webgpuStatusEl.textContent = tr("webgpuStatusActive", {adapter});
+  webgpuStatusEl.dataset.ready = "true";
+  webgpuDetailEl.textContent = tr(webgpuXcState.profile?.isMobile ? "webgpuDetailMobile" : "webgpuDetailReady");
+}
+
+function attachWebGpuXcToWorker(targetWorker) {
+  if (!targetWorker) return;
+  if (webgpuXcState.available && webgpuXcState.sabReady && webgpuXcCtrlSab && webgpuXcDataSab &&
+      (webgpuXcWorker || webgpuXcMainResponder) && typeof MessageChannel === "function") {
+    const channel = new MessageChannel();
+    if (webgpuXcWorker) {
+      webgpuXcWorker.postMessage(
+        {type: "attach-port", ctrlSab: webgpuXcCtrlSab, dataSab: webgpuXcDataSab},
+        [channel.port1],
+      );
+    } else if (webgpuXcMainResponder) {
+      webgpuXcMainResponder.attachPort(channel.port1, webgpuXcCtrlSab, webgpuXcDataSab);
+    }
+    targetWorker.postMessage(
+      {
+        type: "webgpu-xc-channel",
+        ctrlSab: webgpuXcCtrlSab,
+        dataSab: webgpuXcDataSab,
+        enabled: webgpuAccelEnabled,
+        adapterLabel: webgpuXcState.adapterLabel,
+      },
+      [channel.port2],
+    );
+  } else {
+    targetWorker.postMessage({type: "webgpu-config", enabled: webgpuAccelEnabled});
+  }
+}
+
+function finalizeWebGpuXcInit({available, reason, adapterLabel, host, profile}) {
+  const canSab = Boolean(self.crossOriginIsolated && typeof SharedArrayBuffer === "function");
+  webgpuXcState.probing = false;
+  webgpuXcState.available = Boolean(available);
+  webgpuXcState.reason = String(reason || "");
+  webgpuXcState.adapterLabel = String(adapterLabel || "");
+  webgpuXcState.host = String(host || "");
+  webgpuXcState.profile = profile ?? null;
+  webgpuXcState.sabReady = Boolean(available && canSab);
+  if (webgpuXcState.sabReady) {
+    const dataBytes = profile?.sharedBufferBytes ?? 16 * 1024 * 1024;
+    if (!webgpuXcCtrlSab) webgpuXcCtrlSab = new SharedArrayBuffer(WEBGPU_XC_CTRL_BYTES);
+    if (!webgpuXcDataSab || webgpuXcDataSab.byteLength !== dataBytes) {
+      webgpuXcDataSab = new SharedArrayBuffer(dataBytes);
+    }
+  }
+  attachWebGpuXcToWorker(worker);
+  updateEngineBadge();
+}
+
+async function initMainThreadWebGpuFallback() {
+  try {
+    const responder = await createWebGpuXcResponder({
+      allowFallbackAdapter: false,
+      onDeviceLost: () => {
+        webgpuXcState.available = false;
+        webgpuXcState.sabReady = false;
+        webgpuXcState.reason = "device-lost";
+        updateEngineBadge();
+      },
+    });
+    if (responder.available) {
+      webgpuXcMainResponder = responder;
+      finalizeWebGpuXcInit({
+        available: true,
+        reason: "ok",
+        adapterLabel: responder.adapterLabel,
+        host: "main",
+        profile: responder.profile,
+      });
+      return;
+    }
+    finalizeWebGpuXcInit({
+      available: false,
+      reason: responder.reason,
+      adapterLabel: responder.adapterLabel,
+      host: "",
+      profile: null,
+    });
+  } catch {
+    finalizeWebGpuXcInit({available: false, reason: "no-webgpu", adapterLabel: "", host: "", profile: null});
+  }
+}
+
+function initWebGpuXcHost() {
+  const saved = readStorage(webgpuAccelKey);
+  webgpuAccelEnabled = saved !== "0";
+  if (webgpuAccelToggle) webgpuAccelToggle.checked = webgpuAccelEnabled;
+  syncWebGpuUi();
+
+  const hasWindowGpu = typeof navigator !== "undefined" && Boolean(navigator.gpu);
+  if (typeof Worker === "function") {
+    try {
+      // Spawn top-level sibling Dedicated Worker (NO nested Worker, iOS Safari safe).
+      const gpuWorker = new Worker(new URL("./webgpu-xc-worker.mjs", import.meta.url), {type: "module"});
+      webgpuXcWorker = gpuWorker;
+      gpuWorker.onmessage = ({data}) => {
+        if (gpuWorker !== webgpuXcWorker) return;
+        if (data?.type === "webgpu-xc-ready") {
+          if (data.available) {
+            finalizeWebGpuXcInit(data);
+            return;
+          }
+          // Safari/WebKit fallback: if Worker lacks navigator.gpu but window has it,
+          // host the async WebGPU responder on main thread using the exact same SAB protocol.
+          gpuWorker.terminate();
+          webgpuXcWorker = null;
+          if (data.reason === "no-webgpu" && hasWindowGpu) {
+            initMainThreadWebGpuFallback();
+          } else {
+            finalizeWebGpuXcInit(data);
+          }
+          return;
+        }
+        if (data?.type === "webgpu-xc-lost") {
+          webgpuXcState.available = false;
+          webgpuXcState.sabReady = false;
+          webgpuXcState.reason = "device-lost";
+          updateEngineBadge();
+        }
+      };
+      gpuWorker.onerror = () => {
+        if (gpuWorker !== webgpuXcWorker) return;
+        gpuWorker.terminate();
+        webgpuXcWorker = null;
+        if (hasWindowGpu) initMainThreadWebGpuFallback();
+        else finalizeWebGpuXcInit({available: false, reason: "worker-error", adapterLabel: "", host: "", profile: null});
+      };
+      gpuWorker.postMessage({type: "init", allowFallbackAdapter: false});
+      return;
+    } catch {
+      webgpuXcWorker = null;
+    }
+  }
+  if (hasWindowGpu) {
+    initMainThreadWebGpuFallback();
+  } else {
+    finalizeWebGpuXcInit({available: false, reason: "no-webgpu", adapterLabel: "", host: "", profile: null});
+  }
+}
+
 function syncEngineDialogCards() {
   if (!engineCardWasm || !engineCardRemote) return;
   const isRemote = backendMode === "remote";
@@ -394,12 +593,12 @@ function syncEngineDialogCards() {
     selectBackendRemote.disabled = Boolean(active) || isRemote;
   }
   if (wasmRuntimeSummary) {
-    const hasWebGpu = typeof navigator !== "undefined" && Boolean(navigator.gpu);
-    const webgpu = tr(hasWebGpu ? "webgpuAvailableLabel" : "webgpuFallbackLabel");
+    const webgpu = tr(isWebGpuEffective() ? "webgpuAvailableLabel" : "webgpuFallbackLabel");
     wasmRuntimeSummary.textContent = wasmThreads > 1
       ? tr("wasmRuntimeSummary", {threads: wasmThreads, webgpu})
       : tr("wasmRuntimeSingle", {webgpu});
   }
+  syncWebGpuUi();
 }
 
 function updateEngineBadge() {
@@ -407,6 +606,10 @@ function updateEngineBadge() {
   if (lastEngineSpec.state) engine.dataset.state = lastEngineSpec.state;
   if (backendMode === "remote") {
     engineTag.textContent = tr("remoteEngineTag", {device: remoteDevice.toUpperCase()});
+  } else if (isWebGpuEffective()) {
+    engineTag.textContent = wasmThreads > 1
+      ? tr("engineTagThreadsWebGpu", {threads: wasmThreads})
+      : tr("engineTagSingleWebGpu");
   } else {
     engineTag.textContent = wasmThreads > 1
       ? tr("engineTagThreads", {threads: wasmThreads})
@@ -2625,6 +2828,7 @@ function initialize(reuseCompiled = false) {
     showStartupFailure(error.message); return;
   }
   worker = current;
+  attachWebGpuXcToWorker(current);
   let timer, stageKey = "stageWorkerStart";
   let attemptedThreaded = canReuse && /generativeqc_web_mt\.mjs(?:$|[?#])/.test(cachedWasm.glueUrl);
   const fallbackToSingleThread = () => {
@@ -2675,6 +2879,15 @@ function initialize(reuseCompiled = false) {
     if (current !== worker) return;
     if (!wasmReady && data.type === "startup-variant") {
       attemptedThreaded = Boolean(data.threaded);
+      return;
+    }
+    if (data.type === "webgpu-xc-fallback") {
+      if (data.reason === "device-lost") {
+        webgpuXcState.available = false;
+        webgpuXcState.sabReady = false;
+        webgpuXcState.reason = "device-lost";
+        updateEngineBadge();
+      }
       return;
     }
     if (!wasmReady && data.type === "mt-fallback") {
@@ -4635,7 +4848,8 @@ async function downloadOfflinePack() {
       "./remote-engine.mjs", "./scan-conformers.mjs", "./smiles.mjs",
       "./smiles-worker.mjs", "./symmetry.mjs", "./thermo.mjs", "./trajectory.mjs", "./wasm-package.mjs",
       "./wavefunction-analysis.mjs", "./webgl-view.mjs", "./webgpu.mjs",
-      "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-xc.mjs", "./worker.mjs",
+      "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-xc.mjs",
+      "./webgpu-xc-worker.mjs", "./worker.mjs",
       "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",
       "./basis-data/cc-pvdz.json", "./basis-data/cc-pvtz.json", "./basis-data/aug-cc-pvdz.json",
       "./basis-data/def2-tzvpp.json", "./basis-data/cc-pvdz-rifit.json",
@@ -5542,6 +5756,13 @@ selectResultTab(activeResultTab);
 commitGeometrySnapshot();
 syncRenderModeButton();
 updateGeometry(); editorMode();
+webgpuAccelToggle?.addEventListener("change", () => {
+  webgpuAccelEnabled = Boolean(webgpuAccelToggle.checked);
+  writeStorage(webgpuAccelKey, webgpuAccelEnabled ? "1" : "0");
+  worker?.postMessage({type: "webgpu-config", enabled: webgpuAccelEnabled});
+  updateEngineBadge();
+});
+initWebGpuXcHost();
 if (!handleBackendHash(location.hash)) {
   initialize();
 }

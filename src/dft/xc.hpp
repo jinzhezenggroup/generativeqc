@@ -373,6 +373,50 @@ class ScopedXcFp32Proposal {
 /** Query whether FP32-panel XC proposals are active on the calling thread. */
 [[nodiscard]] bool xc_fp32_proposal_enabled() noexcept;
 
+#ifdef __EMSCRIPTEN__
+/** Exact FP64 point-wise XC evaluator passed to an Emscripten external WebGPU
+ * XC bridge during Hybrid (GPU AO+GEMM Pass A -> WASM CPU point XC -> GPU
+ * Pass B) evaluation.
+ *
+ * Receives GPU-produced `features_f32[5 * npts]` (`[rho, gx, gy, gz, tau]`) and
+ * `grid_weights[npts]` (`double`), writing `out_xc_weights_f32[5 * npts]`
+ * (`[w*v_rho, w*v_gx, w*v_gy, w*v_gz, w*v_kin]`) plus FP64 `out_energy` and
+ * `out_electrons`. Returns false on any nonfinite/domain error so the caller
+ * fails closed to the standard WASM CPU integrator.
+ */
+struct ExternalRksPointXcEval {
+  bool (*fn)(const void* ctx, std::size_t npts, const float* features_f32,
+             const double* grid_weights, float* out_xc_weights_f32, double& out_energy,
+             double& out_electrons) noexcept;
+  const void* ctx;
+};
+
+/** Optional Emscripten-only callback for offloading RKS semilocal XC proposals
+ * (only when `xc_fp32_proposal_enabled()` is true) to a Resident-VRAM WebGPU
+ * engine.
+ *
+ * `in_gpu_functional_id`:
+ *   - `0`: canonical unscaled LDA_XC_PW (eligible for 1-RT in-GPU shader)
+ *   - `1`: canonical unscaled PBE with tail (eligible for 1-RT in-GPU shader)
+ *   - `-1`: any other functional (Hybrid GPU + live exact-FP64 `point_eval`)
+ *
+ * Returns `true` iff `out_integral` was fully populated with finite energy,
+ * electrons, and symmetric `nao x nao` potential; returns `false` to fall back
+ * seamlessly to the standard WASM CPU FP32/FP64 path.
+ */
+using ExternalFp32RksXcCallback = bool (*)(const AoBasis& basis, const MolecularGrid& grid,
+                                           const std::vector<double>& density,
+                                           const scf::OccupiedDensityFactor* factor,
+                                           unsigned ingredient_mask, int in_gpu_functional_id,
+                                           ExternalRksPointXcEval point_eval,
+                                           XcIntegral& out_integral) noexcept;
+
+/** Register (or clear with nullptr) the Emscripten external FP32 RKS XC hook.
+ * Returns the previous callback for RAII scoping. */
+ExternalFp32RksXcCallback set_external_fp32_rks_xc_callback(
+    ExternalFp32RksXcCallback callback) noexcept;
+#endif
+
 }  // namespace generativeqc::dft
 
 #endif

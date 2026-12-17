@@ -38,6 +38,9 @@ const MIME = {
 
 const cliArgs = process.argv.slice(2);
 const swiftshaderMode = cliArgs.includes("--swiftshader");
+const e2eScfMode = cliArgs.includes("--e2e-scf");
+const e2eGpuOnly = cliArgs.includes("--e2e-gpu-only");
+const e2eFilterArg = cliArgs.find(a => a.startsWith("--e2e-filter="))?.slice("--e2e-filter=".length) ?? "";
 const siteArg = cliArgs.find(a => !a.startsWith("--")) ?? "build-web-mt/examples/web/site";
 const siteDir = resolve(siteArg);
 
@@ -168,6 +171,7 @@ async function launchChromiumCdp(chromePath, startUrl) {
     } else if (msg.method === "Runtime.consoleAPICalled") {
       const text = (msg.params?.args ?? []).map(a => a.value ?? a.description ?? "").join(" ");
       consoleLogs.push(`[${msg.params.type}] ${text}`);
+      if (e2eScfMode && text.startsWith("[E2E]")) process.stdout.write(text + "\n");
     }
   });
 
@@ -205,10 +209,262 @@ async function launchChromiumCdp(chromePath, startUrl) {
 
 const chromePath = findChromium();
 const {server, origin} = await startStaticServer(siteDir);
-const cdp = await launchChromiumCdp(chromePath, `${origin}/__xc_bench__.html`);
+const startPageUrl = e2eScfMode ? `${origin}/index.html` : `${origin}/__xc_bench__.html`;
+const cdp = await launchChromiumCdp(chromePath, startPageUrl);
 
 try {
   await new Promise(r => setTimeout(r, 400));
+
+  if (e2eScfMode) {
+    const e2eReport = await cdp.evaluate(`(async () => {
+      // 1. Verify live index.html UI boots with real hardware WebGPU enabled.
+      const waitUntil = async (fn, ms = 30000) => {
+        const deadline = performance.now() + ms;
+        while (performance.now() < deadline) {
+          const val = fn();
+          if (val) return val;
+          await new Promise(r => setTimeout(r, 100));
+        }
+        throw new Error("Timeout waiting for live workbench UI");
+      };
+      try {
+        await waitUntil(() => {
+          const statusEl = document.getElementById("webgpu-status");
+          const engineEl = document.getElementById("engine");
+          return statusEl && statusEl.dataset.ready === "true" && engineEl && engineEl.dataset.state === "ready";
+        }, 25000);
+      } catch (err) {
+        const diag = {
+          engineState: document.getElementById("engine")?.dataset?.state,
+          engineText: document.getElementById("engine")?.textContent,
+          jobStatus: document.getElementById("job-status")?.textContent,
+          webgpuReady: document.getElementById("webgpu-status")?.dataset?.ready,
+          webgpuStatus: document.getElementById("webgpu-status")?.textContent,
+          webgpuDetail: document.getElementById("webgpu-detail")?.textContent,
+          crossOriginIsolated: self.crossOriginIsolated,
+          hasNavigatorGpu: Boolean(navigator.gpu),
+        };
+        throw new Error(err.message + " diag=" + JSON.stringify(diag));
+      }
+      const uiCheck = {
+        engineTagOn: document.getElementById("engine-tag")?.textContent ?? "",
+        webgpuStatusOn: document.getElementById("webgpu-status")?.textContent ?? "",
+        webgpuDetailOn: document.getElementById("webgpu-detail")?.textContent ?? "",
+        toggleChecked: Boolean(document.getElementById("webgpu-accel-toggle")?.checked),
+      };
+      // Briefly toggle OFF and back ON to confirm UI state updates cleanly.
+      const toggle = document.getElementById("webgpu-accel-toggle");
+      toggle.checked = false;
+      toggle.dispatchEvent(new Event("change"));
+      uiCheck.engineTagOff = document.getElementById("engine-tag")?.textContent ?? "";
+      uiCheck.webgpuStatusOff = document.getElementById("webgpu-status")?.textContent ?? "";
+      toggle.checked = true;
+      toggle.dispatchEvent(new Event("change"));
+
+      // 2. Run real worker.mjs + sibling webgpu-xc-worker.mjs + SharedArrayBuffer end-to-end SCF!
+      const {parseXYZ} = await import("./molecule.mjs");
+      const {smilesToGeometry} = await import("./smiles.mjs");
+      const {WEBGPU_XC_CTRL_BYTES} = await import("./webgpu-xc-worker.mjs");
+      const openChemLib = await import("./openchemlib-9.21.0/openchemlib.js");
+      openChemLib.Resources.register(await (await fetch("./openchemlib-9.21.0/resources.json")).json());
+
+      const gpuWorker = new Worker(new URL("./webgpu-xc-worker.mjs", location.href), {type: "module"});
+      const gpuReady = await new Promise((resolve, reject) => {
+        gpuWorker.onmessage = ({data}) => { if (data?.type === "webgpu-xc-ready") resolve(data); };
+        gpuWorker.onerror = err => reject(new Error(err.message || "gpuWorker error"));
+        gpuWorker.postMessage({type: "init", allowFallbackAdapter: ${swiftshaderMode ? "true" : "false"}});
+      });
+      if (!gpuReady.available) throw new Error("webgpu-xc-worker unavailable: " + JSON.stringify(gpuReady));
+
+      const calcWorker = new Worker(new URL("./worker.mjs", location.href), {type: "module"});
+      const calcReady = await new Promise((resolve, reject) => {
+        calcWorker.onmessage = ({data}) => {
+          if (data?.type === "ready") resolve(data);
+          else if (data?.type === "startup-error") reject(new Error(data.message));
+        };
+        calcWorker.onerror = err => reject(new Error(err.message || "calcWorker error"));
+      });
+
+      const ctrlSab = new SharedArrayBuffer(WEBGPU_XC_CTRL_BYTES);
+      const dataSab = new SharedArrayBuffer(gpuReady.profile?.sharedBufferBytes ?? 16 * 1024 * 1024);
+      const ch = new MessageChannel();
+      gpuWorker.postMessage({type: "attach-port", ctrlSab, dataSab}, [ch.port1]);
+      calcWorker.postMessage({
+        type: "webgpu-xc-channel",
+        ctrlSab,
+        dataSab,
+        enabled: true,
+        adapterLabel: gpuReady.adapterLabel,
+      }, [ch.port2]);
+
+      let nextJobId = 1;
+      const runJob = job => new Promise((resolve, reject) => {
+        const id = nextJobId++;
+        const t0 = performance.now();
+        const handler = ({data}) => {
+          if (data?.id !== id) return;
+          if (data.type === "result") {
+            calcWorker.removeEventListener("message", handler);
+            resolve({...data.result, wallMs: performance.now() - t0});
+          } else if (data.type === "error") {
+            calcWorker.removeEventListener("message", handler);
+            reject(new Error(data.message));
+          }
+        };
+        calcWorker.addEventListener("message", handler);
+        calcWorker.postMessage({id, job});
+      });
+
+      const benzeneLines = ["12", "Benzene"];
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI / 3;
+        benzeneLines.push(\`C \${(1.397 * Math.cos(a)).toFixed(6)} \${(1.397 * Math.sin(a)).toFixed(6)} 0\`);
+        benzeneLines.push(\`H \${(2.479 * Math.cos(a)).toFixed(6)} \${(2.479 * Math.sin(a)).toFixed(6)} 0\`);
+      }
+      const benzene = parseXYZ(benzeneLines.join("\\n"));
+      const ibuprofen = smilesToGeometry(openChemLib, "CC(C)Cc1ccc(C(C)C(=O)O)cc1");
+      const alkaneLines = ["56", "C18H38"];
+      const cc = 1.53, chLen = 1.09, halfAng = (109.47 * Math.PI / 180) / 2;
+      const dxStep = cc * Math.sin(halfAng), dyStep = cc * Math.cos(halfAng);
+      const chY = chLen * Math.cos(halfAng), chZ = chLen * Math.sin(halfAng);
+      for (let i = 0; i < 18; i++) {
+        const x = i * dxStep;
+        const sign = i % 2 === 0 ? 1 : -1;
+        const y = sign * 0.5 * dyStep;
+        alkaneLines.push(\`C \${x.toFixed(5)} \${y.toFixed(5)} 0.00000\`);
+        alkaneLines.push(\`H \${x.toFixed(5)} \${(y + sign * chY * 0.7).toFixed(5)} \${(chZ * 0.9).toFixed(5)}\`);
+        alkaneLines.push(\`H \${x.toFixed(5)} \${(y + sign * chY * 0.7).toFixed(5)} \${(-chZ * 0.9).toFixed(5)}\`);
+        if (i === 0) alkaneLines.push(\`H \${(x - chLen * 0.85).toFixed(5)} \${(y - sign * chLen * 0.5).toFixed(5)} 0.00000\`);
+        if (i === 17) alkaneLines.push(\`H \${(x + chLen * 0.85).toFixed(5)} \${(y - sign * chLen * 0.5).toFixed(5)} 0.00000\`);
+      }
+      const octadecane = parseXYZ(alkaneLines.join("\\n"));
+
+      const benchmarks = [
+        {
+          label: "C6H6 / PBE / def2-svp (grid 3, E, 1-RT GPU PBE)",
+          job: {...benzene, method: "pbe-rks", basis: "def2-svp", charge: 0, multiplicity: 1, grid: 3, withForces: false, optimize: false},
+        },
+        {
+          label: "C6H6 / r2SCAN-3c (grid 3, E, Hybrid)",
+          job: {...benzene, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 3, withForces: false, optimize: false},
+        },
+        {
+          label: "Ibuprofen (33a) / r2SCAN-3c (grid 1, E, Hybrid)",
+          job: {...ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 1, withForces: false, optimize: false},
+        },
+        {
+          label: "Ibuprofen (33a) / r2SCAN-3c (grid 1, E+F, Hybrid)",
+          job: {...ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 1, withForces: true, optimize: false},
+        },
+        {
+          label: "C18H38 (56a) / r2SCAN-3c (grid 1, E, Hybrid)",
+          job: {
+            ...octadecane,
+            method: "r2scan-3c-rks",
+            basis: "def2-mTZVPP",
+            charge: 0,
+            multiplicity: 1,
+            grid: 1,
+            withForces: false,
+            optimize: false,
+            // Keep tolerances <= 1e-5 so rks.cpp enables the fail-closed FP32-proposal
+            // -> exact-FP64-polish gate (resolve_fp32_xc_proposal_allowed requires <= 1e-5).
+            solverOptions: {energyTolerance: 1e-6, densityTolerance: 1e-5},
+          },
+          parityTolHa: 1e-8,
+        },
+      ];
+      const filterSubstr = ${JSON.stringify(e2eFilterArg)};
+      const activeBenchmarks = filterSubstr
+        ? benchmarks.filter(b => b.label.includes(filterSubstr))
+        : benchmarks;
+
+      // Warmup WebGPU pipelines on a tiny C6H6 run before timing.
+      console.log("[E2E] Starting warmup C6H6/PBE grid 1...");
+      const warm = await runJob({...benzene, method: "pbe-rks", basis: "def2-svp", charge: 0, multiplicity: 1, grid: 1, withForces: false, optimize: false, webgpuXcEnabled: true});
+      console.log("[E2E] Warmup done in " + warm.wallMs.toFixed(0) + " ms (webgpuXcCalls=" + (warm.diagnostics?.webgpuXcCalls ?? 0) + ", mode=" + (warm.diagnostics?.webgpuXcMode ?? "none") + ")");
+
+      const gpuOnlyMode = ${e2eGpuOnly ? "true" : "false"};
+      const results = [];
+      for (const tc of activeBenchmarks) {
+        let cpu = null;
+        if (!gpuOnlyMode) {
+          console.log("[E2E] Running CPU: " + tc.label + " ...");
+          cpu = await runJob({...tc.job, webgpuXcEnabled: false});
+          console.log("[E2E]   CPU done: " + cpu.wallMs.toFixed(1) + " ms, iters=" + cpu.iterations + ", E=" + cpu.energy.toFixed(10));
+        }
+        console.log("[E2E] Running GPU: " + tc.label + " ...");
+        const gpu = await runJob({...tc.job, webgpuXcEnabled: true});
+        const dE = cpu ? Math.abs(gpu.energy - cpu.energy) : null;
+        console.log("[E2E]   GPU done: " + gpu.wallMs.toFixed(1) + " ms, iters=" + gpu.iterations + ", calls=" + (gpu.diagnostics?.webgpuXcCalls ?? 0) + ", gpuXcMs=" + ((gpu.diagnostics?.webgpuXcSeconds ?? 0) * 1000).toFixed(1) + ", E=" + gpu.energy.toFixed(10) + (dE !== null ? ", |dE|=" + dE.toExponential(2) : ""));
+        let sumF = null, maxDf = null;
+        if (tc.job.withForces && Array.isArray(gpu.forces)) {
+          let sx = 0, sy = 0, sz = 0;
+          for (let i = 0; i < gpu.forces.length; i += 3) {
+            sx += gpu.forces[i];
+            sy += gpu.forces[i + 1];
+            sz += gpu.forces[i + 2];
+          }
+          sumF = Math.hypot(sx, sy, sz);
+          if (cpu && Array.isArray(cpu.forces)) {
+            let df = 0;
+            for (let i = 0; i < gpu.forces.length; i++) df = Math.max(df, Math.abs(gpu.forces[i] - cpu.forces[i]));
+            maxDf = df;
+          }
+        }
+        results.push({
+          label: tc.label,
+          atoms: tc.job.numbers.length,
+          cpuWallMs: cpu ? +cpu.wallMs.toFixed(1) : null,
+          gpuWallMs: +gpu.wallMs.toFixed(1),
+          speedup: cpu ? +(cpu.wallMs / gpu.wallMs).toFixed(2) : null,
+          cpuIters: cpu ? cpu.iterations : null,
+          gpuIters: gpu.iterations,
+          webgpuXcCalls: gpu.diagnostics?.webgpuXcCalls ?? 0,
+          webgpuXcMs: +((gpu.diagnostics?.webgpuXcSeconds ?? 0) * 1000).toFixed(1),
+          webgpuXcMode: gpu.diagnostics?.webgpuXcMode ?? null,
+          webgpuAdapter: gpu.diagnostics?.webgpuAdapter ?? null,
+          energyCpuHa: cpu ? +cpu.energy.toFixed(11) : null,
+          energyGpuHa: +gpu.energy.toFixed(11),
+          absDeltaEHa: dE !== null ? +dE.toExponential(2) : null,
+          parityTolHa: tc.parityTolHa ?? 1e-10,
+          sumFNorm: sumF !== null ? +sumF.toExponential(2) : null,
+          maxForceDiff: maxDf !== null ? +maxDf.toExponential(2) : null,
+        });
+      }
+
+      calcWorker.terminate();
+      gpuWorker.terminate();
+      return {
+        threads: calcReady.threads,
+        adapterLabel: gpuReady.adapterLabel,
+        adapterInfo: gpuReady.info,
+        profile: gpuReady.profile,
+        uiCheck,
+        results,
+      };
+    })()`, 480000);
+
+    console.log("=== REAL RTX 5090 END-TO-END CONVERGED BROWSER SCF BENCHMARK ===");
+    console.log(JSON.stringify(e2eReport, null, 2));
+    assert.ok(e2eReport.uiCheck.toggleChecked, "WebGPU toggle should default ON on hardware WebGPU");
+    assert.match(e2eReport.uiCheck.engineTagOn, /WebGPU/, "engine-tag should show WebGPU when active");
+    assert.doesNotMatch(e2eReport.uiCheck.engineTagOff, /WebGPU/, "engine-tag should hide WebGPU when toggled off");
+    for (const r of e2eReport.results) {
+      assert.ok(r.webgpuXcCalls > 0, `${r.label}: expected webgpuXcCalls > 0, got ${r.webgpuXcCalls}`);
+      if (r.absDeltaEHa !== null) {
+        assert.ok(r.absDeltaEHa < (r.parityTolHa ?? 1e-10), `${r.label}: |dE|=${r.absDeltaEHa} >= ${r.parityTolHa ?? 1e-10} Ha`);
+      }
+      if (r.sumFNorm !== null) {
+        assert.ok(r.sumFNorm < 1e-12, `${r.label}: |sumF|=${r.sumFNorm} >= 1e-12`);
+      }
+      if (r.maxForceDiff !== null) {
+        assert.ok(r.maxForceDiff < 1e-7, `${r.label}: max|dF|=${r.maxForceDiff} >= 1e-7`);
+      }
+    }
+    console.log("\nALL REAL RTX 5090 END-TO-END CONVERGED BROWSER SCF PARITY & SPEEDUP CHECKS PASSED.");
+    process.exitCode = 0;
+  } else {
 
   const report = await cdp.evaluate(`(async () => {
     const {acquireWebGpuDevice} = await import("./webgpu.mjs");
@@ -626,6 +882,7 @@ try {
     }
   }
   console.log("\nALL REAL RTX 5090 RESIDENT-VRAM WEBGPU XC PARITY & BENCHMARK CHECKS PASSED.");
+  }
 } finally {
   if (cdp.consoleLogs.length) {
     console.log("\n--- Browser Console ---");

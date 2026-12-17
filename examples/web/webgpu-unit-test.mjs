@@ -17,6 +17,7 @@ import {parseXYZ} from "./molecule.mjs";
 import {packBasis, parseBasis} from "./basis.mjs";
 import {
   acquireWebGpuDevice,
+  formatWebGpuAdapterLabel,
   getSharedWebGpuDevice,
   probeWebGpu,
   resetSharedWebGpuDevice,
@@ -59,7 +60,13 @@ import {
 } from "./webgpu-compute.mjs";
 import {createOrbitalSampler} from "./orbital-sampler.mjs";
 import {
+  createWebGpuXcResponder,
+  createWebGpuXcSyncClient,
+  WEBGPU_XC_CTRL_BYTES,
+} from "./webgpu-xc-worker.mjs";
+import {
   AO_EVAL_TILE_WGSL,
+  detectWebGpuXcProfile,
   evaluateAoGradTileFp32Reference,
   GEMM_64X64_F32_WGSL,
   packXcGridForGpu,
@@ -899,6 +906,85 @@ for (const tc of parityCases) {
     assert.ok(maxErrF32 < 1e-5, `${tc.label} spin=${spin} mo=${mo}: FP32 WGSL mirror parity error ${maxErrF32} >= 1e-5`);
   }
   console.log(`  OK ${tc.label}: nao=${basisJson.nao}, shells=${basisJson.shells.length}, maxL=${maxL}, maxAbsErr(F64)=${worstF64.toExponential(2)}, maxAbsErr(F32)=${worstF32.toExponential(2)}`);
+}
+
+// Verify fallback-adapter rejection, iOS/mobile VRAM+watchdog profile, and SAB RPC fail-closed checks.
+{
+  assert.equal(formatWebGpuAdapterLabel({vendor: "apple", description: "Apple M3 GPU"}), "Apple M3 GPU");
+  assert.equal(formatWebGpuAdapterLabel({vendor: "nvidia", architecture: "blackwell"}), "Nvidia · blackwell");
+  assert.equal(formatWebGpuAdapterLabel(null), "WebGPU");
+
+  const swGpu = {
+    async requestAdapter() {
+      return {
+        limits: {...WEBGPU_MIN_LIMITS, maxStorageBufferBindingSize: 128 * 1024 * 1024, maxBufferSize: 256 * 1024 * 1024},
+        features: new Set(),
+        info: {vendor: "google", description: "SwiftShader", isFallbackAdapter: true},
+        async requestDevice() {
+          throw new Error("should not be called for rejected fallback adapter");
+        },
+      };
+    },
+  };
+  const rejected = await probeWebGpu({gpu: swGpu, allowFallbackAdapter: false});
+  assert.equal(rejected.available, false);
+  assert.equal(rejected.reason, "fallback-adapter");
+
+  const respRejected = await createWebGpuXcResponder({gpu: swGpu, allowFallbackAdapter: false});
+  assert.equal(respRejected.available, false);
+  assert.equal(respRejected.reason, "fallback-adapter");
+
+  const desktopProf = detectWebGpuXcProfile(
+    {adapter: {limits: {maxBufferSize: 2 * 1024 * 1024 * 1024}}},
+    {userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/151.0.0.0"},
+  );
+  assert.equal(desktopProf.isMobile, false);
+  assert.equal(desktopProf.maxVramCacheBytes, 192 * 1024 * 1024);
+  assert.equal(desktopProf.maxTilesPerSubmit, 0);
+
+  const iphoneProf = detectWebGpuXcProfile(
+    {adapter: {limits: {maxBufferSize: 1024 * 1024 * 1024}}},
+    {userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1"},
+  );
+  assert.equal(iphoneProf.isMobile, true);
+  assert.equal(iphoneProf.maxVramCacheBytes, 48 * 1024 * 1024);
+  assert.equal(iphoneProf.maxTilesPerSubmit, 4);
+
+  const ipadDesktopUaProf = detectWebGpuXcProfile(
+    {adapter: {limits: {maxBufferSize: 1024 * 1024 * 1024}}},
+    {userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", maxTouchPoints: 5},
+  );
+  assert.equal(ipadDesktopUaProf.isMobile, true);
+  assert.equal(ipadDesktopUaProf.maxVramCacheBytes, 48 * 1024 * 1024);
+  assert.equal(ipadDesktopUaProf.maxTilesPerSubmit, 4);
+
+  const smallBufProf = detectWebGpuXcProfile(
+    {adapter: {limits: {maxBufferSize: 256 * 1024 * 1024}}},
+    {userAgent: "Mozilla/5.0 (X11; Linux x86_64)"},
+  );
+  assert.equal(smallBufProf.isMobile, true);
+  assert.equal(smallBufProf.maxVramCacheBytes, 48 * 1024 * 1024);
+
+  if (typeof SharedArrayBuffer === "function") {
+    const ctrlSab = new SharedArrayBuffer(WEBGPU_XC_CTRL_BYTES);
+    const dataSab = new SharedArrayBuffer(4096);
+    const dummyPort = {postMessage() {}, close() {}};
+    const disabledClient = createWebGpuXcSyncClient(dummyPort, ctrlSab, dataSab, {
+      getWasmModule: () => wasm,
+      isEnabled: () => false,
+    });
+    assert.equal(disabledClient.prepare("{}", 0, 0, 10, true), false);
+    assert.equal(disabledClient.eval1rt(0, 64, 0, 0, true, 0, 0), false);
+    // Capacity guard: 4 * 2048 floats = 32 KiB > 4096 B dataSab -> fail closed.
+    const capClient = createWebGpuXcSyncClient(dummyPort, ctrlSab, dataSab, {
+      getWasmModule: () => wasm,
+      isEnabled: () => true,
+    });
+    assert.equal(capClient.prepare("{}", 0, 0, 2048, true), false);
+    disabledClient.close();
+    capClient.close();
+  }
+  console.log("  OK: WebGPU fallback-adapter rejection, iOS Metal 48 MiB/4-tile profile, and SAB fail-closed guards verified.");
 }
 
 // Verify hybrid orbital-sampler.mjs: GPU caching across MO clicks + seamless fallback on device.lost + exactFp64 override.

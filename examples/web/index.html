@@ -659,6 +659,16 @@
           </div>
           <button type="button" id="select-backend-wasm" class="quiet" data-i18n="engineUseWasm">使用此引擎</button>
         </div>
+        <div class="offline-box webgpu-box">
+          <div class="offline-row">
+            <label class="webgpu-toggle-label">
+              <input id="webgpu-accel-toggle" type="checkbox" checked>
+              <span data-i18n="webgpuAccelLabel">WebGPU 加速 (SCF / 轨道)</span>
+            </label>
+            <span id="webgpu-status" class="offline-badge" data-ready="false"></span>
+          </div>
+          <p id="webgpu-detail" class="input-detail" aria-live="polite"></p>
+        </div>
         <div class="offline-box">
           <div class="offline-row">
             <strong data-i18n="offlinePackTitle">离线 PWA 缓存</strong>
