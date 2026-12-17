@@ -223,6 +223,14 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   let activeAbort = null;
   let drawerOpen = false;
   let pendingConfirmResolve = null;
+  const activeContinueButtons = new Set();
+
+  function invalidateContinueButtons() {
+    for (const btn of activeContinueButtons) {
+      btn.disabled = true;
+    }
+    activeContinueButtons.clear();
+  }
 
   function refreshProviderOptionLabels() {
     if (!providerSelect) return;
@@ -412,9 +420,16 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     contBtn.type = "button";
     contBtn.className = "primary";
     contBtn.textContent = tr("agentContinueSteps", {steps: config.maxSteps});
-    contBtn.addEventListener("click", () => {
+    activeContinueButtons.add(contBtn);
+    contBtn.addEventListener("click", async () => {
       contBtn.disabled = true;
-      continueTurn();
+      const outcome = await continueTurn();
+      // Re-enable only if the continuation failed before executing any tool side effects.
+      if (!outcome?.ok && !outcome?.anyToolExecuted && activeContinueButtons.has(contBtn)) {
+        contBtn.disabled = false;
+      } else {
+        activeContinueButtons.delete(contBtn);
+      }
     });
     actions.append(contBtn);
     card.append(title, actions);
@@ -429,6 +444,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
 
     let currentBubble = null;
     let currentText = "";
+    let anyToolExecuted = false;
     const toolCards = new Map();
 
     try {
@@ -459,6 +475,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
             currentBubble = null;
             currentText = "";
           } else if (evt.type === "tool-start") {
+            anyToolExecuted = true;
             toolCards.set(evt.callId, createToolCard(evt.name, evt.args));
           } else if (evt.type === "tool-done") {
             toolCards.get(evt.callId)?.update(evt.status, evt.result);
@@ -468,12 +485,14 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
         },
       });
       conversation.push(...res.turnMessages);
+      return {ok: true, anyToolExecuted};
     } catch (err) {
       if (err?.name === "AbortError") {
         appendErrorNotice(tr("agentStopped"));
       } else {
         appendErrorNotice(tr("agentErrorPrefix", {message: err?.message || String(err)}));
       }
+      return {ok: false, anyToolExecuted};
     } finally {
       running = false;
       activeAbort = null;
@@ -483,8 +502,8 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   }
 
   async function continueTurn() {
-    if (running || !conversation.length) return;
-    await executeTurnLoop(conversation.slice());
+    if (running || !conversation.length) return {ok: false, anyToolExecuted: false};
+    return await executeTurnLoop(conversation.slice());
   }
 
   async function sendPrompt(text) {
@@ -500,6 +519,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
       return;
     }
 
+    invalidateContinueButtons();
     const userMsg = {role: "user", content: trimmed};
     conversation.push(userMsg);
     appendUserBubble(trimmed);
@@ -636,6 +656,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
 
   clearBtn?.addEventListener("click", () => {
     if (running) activeAbort?.abort();
+    invalidateContinueButtons();
     conversation = [];
     messagesEl.replaceChildren();
     syncHeaderAndBanner();

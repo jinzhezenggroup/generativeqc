@@ -268,7 +268,7 @@ let preferredMethod = "pbe", lastMenuKey, logText, methodInteractedWhileFiltered
 let customBasis, customBasisRawText, basisError, geometryErrorSpec, orbitalStatusSpec;
 const parsedPresets = new Map();
 const presetRawTexts = new Map();
-const loadingPresets = new Set();
+const loadingPresets = new Map();
 const mlipLoaded = new Map();
 let mlipBusy = false;
 let mlipStatusSpec = null;
@@ -791,21 +791,28 @@ async function showBasisStatus() {
   byId("basis-representation-control").hidden = !external;
   detail.hidden = !external;
   if (!external) return;
-  if (extraBases.has(choice) && !parsedPresets.has(choice) && !loadingPresets.has(choice) && basisError?.choice !== choice) {
-    loadingPresets.add(choice);
+  if (extraBases.has(choice) && !parsedPresets.has(choice) && basisError?.choice !== choice) {
+    if (loadingPresets.has(choice)) {
+      await loadingPresets.get(choice);
+      return;
+    }
     detail.textContent = tr("basisLoading");
-    try {
-      const response = await fetch(new URL(`./basis-data/${choice}.json`, import.meta.url));
-      if (!response.ok) {
-        basisError = {choice, key: "basisPresetFailed"};
-      } else {
-        const rawText = await response.text();
-        presetRawTexts.set(choice, rawText);
-        parsedPresets.set(choice, parseBasis(rawText));
-      }
-    } catch (error) { basisError = {choice, message: error.message}; }
-    loadingPresets.delete(choice);
-    if (basis.value === choice) { showBasisStatus(); buttons(); }
+    const loadPromise = (async () => {
+      try {
+        const response = await fetch(new URL(`./basis-data/${choice}.json`, import.meta.url));
+        if (!response.ok) {
+          basisError = {choice, key: "basisPresetFailed"};
+        } else {
+          const rawText = await response.text();
+          presetRawTexts.set(choice, rawText);
+          parsedPresets.set(choice, parseBasis(rawText));
+        }
+      } catch (error) { basisError = {choice, message: error.message}; }
+      loadingPresets.delete(choice);
+      if (basis.value === choice) { showBasisStatus(); buttons(); }
+    })();
+    loadingPresets.set(choice, loadPromise);
+    await loadPromise;
     return;
   }
   const data = pickedBasis();
@@ -4939,6 +4946,27 @@ const agentController = {
           }
         }
       }
+    } else if (category === "dft") {
+      // Include featured DFT functionals alongside non-featured named DFT methods.
+      for (const item of buckets.featured) {
+        if (item.group.dft && !isMlipMethod(item.group.id)) {
+          detailed.push(toRow("dft", item));
+        }
+      }
+      for (const item of buckets.dft) {
+        detailed.push(toRow("dft", item));
+      }
+    } else if (category === "wavefunction") {
+      // Include featured wavefunction methods (e.g. HF, MP2, CCSD(T)) alongside non-featured ones.
+      for (const item of buckets.featured) {
+        if (!item.group.dft && !isMlipMethod(item.group.id) &&
+            !item.group.id.includes("xtb") && !item.group.id.includes("gfn")) {
+          detailed.push(toRow("wavefunction", item));
+        }
+      }
+      for (const item of buckets.wavefunction) {
+        detailed.push(toRow("wavefunction", item));
+      }
     } else if (category !== "all" && buckets[category]) {
       detailed = buckets[category].map(item => toRow(category, item));
     } else {
@@ -5029,6 +5057,7 @@ const agentController = {
       }
       setCustomAccuracyPreset();
       basis.value = matchOpt.value;
+      basisRepresentation.value = "";
       basisError = undefined;
     }
     if (typeof args.with_forces === "boolean") checkbox.checked = args.with_forces;
