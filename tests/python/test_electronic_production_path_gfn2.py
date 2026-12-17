@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import typing
 
+import pytest
+
 from tools.check_electronic_production_paths import DEFAULT_LEDGER, load_and_validate
+
+# Every row is read through the original evidence-backed ledger.
+pytestmark = pytest.mark.archive_replay
 
 
 def _gfn2_row(row_id: str) -> dict[str, object]:

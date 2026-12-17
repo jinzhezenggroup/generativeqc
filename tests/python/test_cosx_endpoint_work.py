@@ -188,8 +188,8 @@ int main() {
 
 
 def test_endpoint_work_uses_effective_tile(current_receipts: list[dict]) -> None:
-    verifier = runpy.run_path(str(RECEIPTS / "verify.py"))
-    provenance = json.loads((RECEIPTS / "provenance.json").read_text())
+    verifier = runpy.run_path(str(CATALOG_VERIFIER))
+    provenance = FIXTURE_VERSIONS
     summary = verifier["verify_records"](current_receipts, provenance)
     assert len(summary) == 5
     for item in summary:
@@ -237,8 +237,8 @@ def test_endpoint_work_uses_effective_tile(current_receipts: list[dict]) -> None
 def test_current_receipts_reject_partial_or_relabelled_work(
     current_receipts: list[dict], mutation: str
 ) -> None:
-    verifier = runpy.run_path(str(RECEIPTS / "verify.py"))
-    provenance = json.loads((RECEIPTS / "provenance.json").read_text())
+    verifier = runpy.run_path(str(CATALOG_VERIFIER))
+    provenance = FIXTURE_VERSIONS
     records = copy.deepcopy(
         [r for r in current_receipts if r["points"] == 3 and r["tile"] == 4]
     )
@@ -300,6 +300,12 @@ def test_current_receipts_reject_partial_or_relabelled_work(
         record["mask"] = 0
     with pytest.raises((AssertionError, KeyError)):
         verifier["verify_records"](records, provenance)
+
+
+# Match the mock runtime compiled by current_receipts. Only the two
+# historical replay cases below need the archived implementation and data.
+CATALOG_VERIFIER = Path(__file__).parent / "fixtures" / "cosx_catalog" / "verify.py"
+FIXTURE_VERSIONS = {"provider_version": 120901, "runtime_version": 12090}
 
 
 RECEIPTS = (
@@ -373,8 +379,8 @@ def test_receipt_verifier_handles_effective_tile(
 def test_current_receipts_preserve_exact_optional_catalog(
     current_receipts: list[dict], catalog_size: int, mutation: str | None
 ) -> None:
-    verifier = runpy.run_path(str(RECEIPTS / "verify.py"))
-    provenance = json.loads((RECEIPTS / "provenance.json").read_text())
+    verifier = runpy.run_path(str(CATALOG_VERIFIER))
+    provenance = FIXTURE_VERSIONS
     records = copy.deepcopy(current_receipts)
     for record in records:
         for slot, site in enumerate(record["sites"]):
@@ -406,8 +412,8 @@ def test_current_receipts_preserve_exact_optional_catalog(
 def test_historical_and_current_groups_cannot_fill_each_others_routes(
     current_receipts: list[dict],
 ) -> None:
-    verifier = runpy.run_path(str(RECEIPTS / "verify.py"))
-    provenance = json.loads((RECEIPTS / "provenance.json").read_text())
+    verifier = runpy.run_path(str(CATALOG_VERIFIER))
+    provenance = FIXTURE_VERSIONS
     current = [r for r in current_receipts if r["points"] == 3 and r["tile"] == 4]
     historical = copy.deepcopy(current[:4])
     for record in historical:

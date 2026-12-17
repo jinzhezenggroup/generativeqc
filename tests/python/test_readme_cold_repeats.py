@@ -123,6 +123,7 @@ def test_both_recorded_batch_host_conventions_are_supported(
 
 
 @pytest.mark.parametrize("device", ["h100", "rtx5090"])
+@pytest.mark.archive_replay
 def test_original_v1_cohorts_keep_every_aggregate_value(device: str) -> None:
     from benchmarks.paper_hfdft_replay import DEFAULT, populations, read_xz
 

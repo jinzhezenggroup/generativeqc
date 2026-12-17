@@ -164,6 +164,7 @@ def packet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     os.environ.get("GENERATIVEQC_DIRECT_EVIDENCE_HISTORY_TEST") != "1",
     reason="opt-in replay requires the explicitly retained historical Git object",
 )
+@pytest.mark.archive_replay
 def test_original_historical_scalar_packet() -> None:
     """Keep real retained-data replay explicit in shallow or exported checkouts."""
     evidence.summarize(evidence.load_packet())

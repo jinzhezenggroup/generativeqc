@@ -25,6 +25,14 @@ ROOT = (
 REFERENCE_SCRIPT = ROOT.parent / "md-j-sparse-support-20261016/summarize.py"
 
 
+def _load_member(member: str) -> dict[str, Any]:
+    """Load a reference only for consumers that actually replay a member."""
+    return runpy.run_path(str(REFERENCE_SCRIPT))["load"](member)
+
+
+REFERENCE = {"load": _load_member}
+
+
 def summarize() -> dict[str, Any]:
     """Recompute every E/F gate, preserve all samples and separate profile clocks."""
     helpers = runpy.run_path(str(REFERENCE_SCRIPT))
