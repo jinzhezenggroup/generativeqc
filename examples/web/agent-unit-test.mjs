@@ -57,6 +57,11 @@ function makeSseResponse(events) {
 
 // 1. Provider presets, URL validation, and storage isolation.
 assert.ok(AGENT_PROVIDER_PRESETS.length >= 10);
+assert.equal(
+  AGENT_PROVIDER_PRESETS.some(p => /[\u4e00-\u9fff]/.test(p.label)),
+  false,
+  "English provider preset labels must not leak CJK characters",
+);
 assert.equal(getAgentProviderPreset("ollama").requiresKey, false);
 assert.equal(validateAgentBaseUrl("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1");
 assert.equal(validateAgentBaseUrl("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1");

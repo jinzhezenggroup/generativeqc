@@ -185,15 +185,24 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   let drawerOpen = false;
   let pendingConfirmResolve = null;
 
-  // Populate provider dropdown once.
-  if (providerSelect && !providerSelect.options.length) {
-    for (const preset of AGENT_PROVIDER_PRESETS) {
-      const opt = document.createElement("option");
-      opt.value = preset.id;
-      opt.textContent = preset.label;
-      providerSelect.append(opt);
+  function refreshProviderOptionLabels() {
+    if (!providerSelect) return;
+    const isZh = getLang() === "zh";
+    if (!providerSelect.options.length) {
+      for (const preset of AGENT_PROVIDER_PRESETS) {
+        const opt = document.createElement("option");
+        opt.value = preset.id;
+        opt.textContent = isZh ? (preset.labelZh || preset.label) : preset.label;
+        providerSelect.append(opt);
+      }
+      return;
+    }
+    for (const opt of providerSelect.options) {
+      const preset = getAgentProviderPreset(opt.value);
+      opt.textContent = isZh ? (preset.labelZh || preset.label) : preset.label;
     }
   }
+  refreshProviderOptionLabels();
 
   function syncSettingsFormFromConfig() {
     if (!providerSelect) return;
@@ -600,6 +609,9 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   return {
     isOpen: () => drawerOpen,
     setOpen,
-    refreshLabels: () => syncHeaderAndBanner(),
+    refreshLabels: () => {
+      refreshProviderOptionLabels();
+      syncHeaderAndBanner();
+    },
   };
 }

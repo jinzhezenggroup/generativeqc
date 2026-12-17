@@ -22,7 +22,8 @@ export const AGENT_PROVIDER_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "modelscope",
-    label: "ModelScope (魔搭 API-Inference)",
+    label: "ModelScope (API-Inference)",
+    labelZh: "ModelScope 魔搭 (API-Inference)",
     baseUrl: "https://api-inference.modelscope.cn/v1",
     defaultModel: "Qwen/Qwen4-35B-A3B",
     requiresKey: true,
@@ -30,7 +31,8 @@ export const AGENT_PROVIDER_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "siliconflow",
-    label: "SiliconFlow (硅基流动)",
+    label: "SiliconFlow",
+    labelZh: "SiliconFlow 硅基流动",
     baseUrl: "https://api.siliconflow.cn/v1",
     defaultModel: "Qwen/Qwen2.5-72B-Instruct",
     requiresKey: true,
@@ -38,7 +40,8 @@ export const AGENT_PROVIDER_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "zhipu",
-    label: "Zhipu BigModel (智谱)",
+    label: "Zhipu BigModel",
+    labelZh: "智谱 BigModel",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     defaultModel: "glm-4-flash",
     requiresKey: true,
@@ -46,7 +49,8 @@ export const AGENT_PROVIDER_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "dashscope",
-    label: "Alibaba DashScope (通义百炼)",
+    label: "Alibaba DashScope",
+    labelZh: "阿里云百炼 DashScope",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     defaultModel: "qwen-plus",
     requiresKey: true,
