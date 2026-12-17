@@ -860,6 +860,23 @@ try {
   await page.waitForSelector("#history-sidebar:not([hidden])");
   await page.keyboard.press("Escape");
   await page.waitForSelector("#history-sidebar", {state: "hidden"});
+  // Verify BYOK AI Copilot drawer, settings modal, and window.gqcAgent tool bridge.
+  const agentBridgeCheck = await page.evaluate(async () => {
+    const tools = window.gqcAgent?.listTools?.() ?? [];
+    const dist = await window.gqcAgent?.callTool?.("measure_geometry", {atom_indices: [1, 2]});
+    return {toolCount: tools.length, dist};
+  });
+  assert.equal(agentBridgeCheck.toolCount, 10, `expected 10 workbench agent tools: ${JSON.stringify(agentBridgeCheck)}`);
+  assert.equal(agentBridgeCheck.dist?.kind, "distance");
+  assert.ok(agentBridgeCheck.dist?.value > 0.5 && agentBridgeCheck.dist?.value < 3.0);
+  await page.locator("#toggle-agent").click();
+  await page.waitForSelector("#agent-drawer:not([hidden])");
+  await page.locator("#agent-banner-setup").click();
+  await page.waitForFunction(() => document.querySelector("#agent-settings-dialog")?.open === true);
+  await page.locator("#agent-settings-close").click();
+  await page.waitForFunction(() => document.querySelector("#agent-settings-dialog")?.open === false);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#agent-drawer", {state: "hidden"});
   assert.deepEqual(issues, []);
   console.log("Chromium browser test passed (CPU only)");
 } finally {
