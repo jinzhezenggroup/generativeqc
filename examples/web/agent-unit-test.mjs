@@ -5,6 +5,7 @@ import {
   AGENT_PROVIDER_PRESETS,
   buildAgentSystemPrompt,
   clearAgentApiKey,
+  createThinkTagSplitter,
   defaultAgentConfig,
   fetchAvailableModels,
   getAgentProviderPreset,
@@ -522,6 +523,121 @@ assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must matc
   assert.equal(filterCommands(cmds, "geo opt")[0].id, "opt");
   assert.ok(scoreCommandMatch("opt", cmds[0]) > scoreCommandMatch("rgo", cmds[0]));
   assert.equal(filterCommands(cmds, "zzzz-no-match").length, 0);
+}
+
+// 11. Streaming reasoning capture (reasoning_content, reasoning, split <think> tags),
+// wire-message stripping, and chat-history reasoning persistence.
+{
+  // (a) Direct chunk-split <think>...</think> splitter test.
+  let splitReason = "";
+  let splitAnswer = "";
+  const splitter = createThinkTagSplitter({
+    onReasoning: d => { splitReason += d; },
+    onContent: d => { splitAnswer += d; },
+  });
+  for (const ch of ["<thi", "nk>Step 1: check ", "spin.\n</thi", "nk>\n\nFinal answer."]) {
+    splitter.push(ch);
+  }
+  splitter.flush();
+  assert.equal(splitReason, "Step 1: check spin.\n");
+  assert.equal(splitAnswer, "Final answer.");
+
+  // (b) SSE delta.reasoning_content (DeepSeek / Qwen / ModelScope).
+  const r1Deltas = [];
+  const c1Deltas = [];
+  const resR1 = await streamChatCompletion(
+    {baseUrl: "https://api.example.com/v1", model: "deepseek-reasoner", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "Explain water geometry"}]},
+    {
+      fetch: async () => makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {reasoning_content: "Check H-O-H "}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {reasoning_content: "angle ~104.5 deg."}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {content: "Water is bent."}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+      onReasoningDelta: d => r1Deltas.push(d),
+      onDelta: d => c1Deltas.push(d),
+    },
+  );
+  assert.equal(r1Deltas.join(""), "Check H-O-H angle ~104.5 deg.");
+  assert.equal(resR1.reasoning, "Check H-O-H angle ~104.5 deg.");
+  assert.equal(c1Deltas.join(""), "Water is bent.");
+  assert.equal(resR1.content, "Water is bent.");
+
+  // (c) SSE delta.reasoning (OpenRouter / Ollama).
+  const resOr = await streamChatCompletion(
+    {baseUrl: "https://api.example.com/v1", model: "qwen3", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "Hi"}]},
+    {
+      fetch: async () => makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {reasoning: "Thinking via OpenRouter."}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {content: "Hello!"}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+    },
+  );
+  assert.equal(resOr.reasoning, "Thinking via OpenRouter.");
+  assert.equal(resOr.content, "Hello!");
+
+  // (d) Non-streaming JSON fallback with message.reasoning_content & <think> tag.
+  const resJson = await streamChatCompletion(
+    {baseUrl: "https://api.example.com/v1", model: "mock", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "Test"}]},
+    {
+      stream: false,
+      fetch: async () => new Response(JSON.stringify({
+        model: "mock",
+        choices: [{message: {role: "assistant", reasoning_content: "Part A. ", content: "<think>Part B.</think>\nDone."}}],
+      }), {status: 200, headers: {"Content-Type": "application/json"}}),
+    },
+  );
+  assert.equal(resJson.reasoning, "Part A. Part B.");
+  assert.equal(resJson.content, "Done.");
+
+  // (e) runAgentTurn emits reasoning-delta, stores reasoning in turnMessages, and strips it from outgoing wire payloads.
+  let sentBody = null;
+  const turnEvts = [];
+  const turnRes = await runAgentTurn({
+    config: {baseUrl: "https://api.example.com/v1", model: "deepseek-reasoner", apiKey: "sk-1"},
+    messages: [
+      {role: "user", content: "Prior question"},
+      {role: "assistant", content: "Prior answer", reasoning: "Client-only thought", thinkingMs: 1200},
+      {role: "user", content: "Next question"},
+    ],
+    getSnapshot: () => ({}),
+    tools: [],
+    onEvent: e => turnEvts.push(e),
+    fetch: async (_url, init) => {
+      sentBody = JSON.parse(init.body);
+      return makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {reasoning_content: "Deep analysis."}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {content: "Concise reply."}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+    },
+  });
+  assert.equal(sentBody.messages.some(m => "reasoning" in m || "thinkingMs" in m), false, "Wire API payload must not include client-only reasoning metadata");
+  assert.ok(turnEvts.some(e => e.type === "reasoning-delta" && e.delta === "Deep analysis."));
+  assert.equal(turnRes.turnMessages[0].reasoning, "Deep analysis.");
+  assert.equal(turnRes.turnMessages[0].content, "Concise reply.");
+
+  // (f) agent-history.mjs persists reasoning + thinkingMs and exports <details> in Markdown.
+  const rStore = makeMemoryStorage();
+  const rThread = createThread({
+    id: "t-reason",
+    formula: "H₂O",
+    messages: [
+      {role: "user", content: "Explain dipole"},
+      {role: "assistant", content: "Water has a 1.85 D dipole.", reasoning: "Lone pairs on O break symmetry.", thinkingMs: 2400},
+    ],
+  });
+  saveAgentThreads([rThread], rStore);
+  const [loadedR] = loadAgentThreads(rStore);
+  assert.equal(loadedR.messages[1].reasoning, "Lone pairs on O break symmetry.");
+  assert.equal(loadedR.messages[1].thinkingMs, 2400);
+  const rMd = formatThreadAsMarkdown(loadedR, "en");
+  assert.match(rMd, /<details><summary>Reasoning \(2\.4 s\)<\/summary>/);
+  assert.match(rMd, /Lone pairs on O break symmetry\./);
 }
 
 console.log("agent-unit-test passed");

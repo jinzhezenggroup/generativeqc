@@ -354,9 +354,21 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
       if (msg.role === "user") {
         appendUserBubble(msg.content, {scroll: false});
       } else if (msg.role === "assistant") {
-        if (msg.content) {
-          const {body} = createAssistantBubble({scroll: false});
-          body.replaceChildren(renderSafeMarkdown(msg.content));
+        const hasReasoning = typeof msg.reasoning === "string" && msg.reasoning.trim().length > 0;
+        if (msg.content || hasReasoning) {
+          const {bubble, body} = createAssistantBubble({scroll: false});
+          if (hasReasoning) {
+            const card = createReasoningCard({
+              text: msg.reasoning,
+              thinkingMs: msg.thinkingMs,
+              open: false,
+              done: true,
+            });
+            bubble.insertBefore(card.details, body);
+          }
+          if (msg.content) {
+            body.replaceChildren(renderSafeMarkdown(msg.content));
+          }
         }
         if (Array.isArray(msg.tool_calls)) {
           for (const tc of msg.tool_calls) {
@@ -695,6 +707,83 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     return bubble;
   }
 
+  function createThinkDots() {
+    const wrap = document.createElement("span");
+    wrap.className = "agent-think-dots";
+    wrap.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 3; i++) {
+      const dot = document.createElement("span");
+      wrap.append(dot);
+    }
+    return wrap;
+  }
+
+  function createThinkingPill() {
+    const el = document.createElement("div");
+    el.className = "agent-thinking-indicator";
+    el.setAttribute("role", "status");
+    const dots = createThinkDots();
+    const label = document.createElement("span");
+    label.className = "agent-thinking-label";
+    label.textContent = tr("agentThinkingLive", {seconds: "0.0"});
+    el.append(dots, label);
+    return {
+      el,
+      setElapsed(secStr) {
+        label.textContent = tr("agentThinkingLive", {seconds: secStr});
+      },
+    };
+  }
+
+  function createReasoningCard({text = "", thinkingMs = null, open = true, done = false} = {}) {
+    const details = document.createElement("details");
+    details.className = "agent-reasoning";
+    details.open = Boolean(open);
+    details.dataset.done = done ? "true" : "false";
+    const summary = document.createElement("summary");
+    summary.className = "agent-reasoning-summary";
+    const dots = createThinkDots();
+    const label = document.createElement("span");
+    label.className = "agent-reasoning-label";
+    if (done) {
+      label.textContent = Number.isFinite(thinkingMs) && thinkingMs > 0
+        ? tr("agentThoughtFor", {seconds: (thinkingMs / 1000).toFixed(1)})
+        : tr("agentReasoningLabel");
+      dots.hidden = true;
+    } else {
+      label.textContent = tr("agentThinkingLive", {seconds: "0.0"});
+    }
+    const chevron = document.createElement("span");
+    chevron.className = "agent-reasoning-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.textContent = "▾";
+    summary.append(dots, label, chevron);
+
+    const body = document.createElement("div");
+    body.className = "agent-reasoning-body";
+    body.textContent = text;
+    details.append(summary, body);
+    return {
+      details,
+      body,
+      setElapsed(secStr) {
+        if (details.dataset.done !== "true") {
+          label.textContent = tr("agentThinkingLive", {seconds: secStr});
+        }
+      },
+      setText(nextText) {
+        body.textContent = nextText;
+        body.scrollTop = body.scrollHeight;
+      },
+      finish(secStr) {
+        details.dataset.done = "true";
+        details.open = false;
+        dots.hidden = true;
+        label.textContent = tr("agentThoughtFor", {seconds: secStr});
+      },
+    };
+  }
+
   function createAssistantBubble({scroll = true} = {}) {
     const bubble = document.createElement("div");
     bubble.className = "agent-msg agent-msg-assistant";
@@ -818,8 +907,39 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
 
     let currentBubble = null;
     let currentText = "";
+    let currentReasoning = "";
+    let thinkingPill = null;
+    let reasoningCard = null;
+    let thinkStarted = 0;
+    let thinkTimer = null;
+    let thinkingFinished = false;
     let anyToolExecuted = false;
     const toolCards = new Map();
+
+    const stopThinkTimer = () => {
+      if (thinkTimer !== null) {
+        clearInterval(thinkTimer);
+        thinkTimer = null;
+      }
+    };
+
+    const elapsedSecondsStr = () => Math.max(0.1, (performance.now() - thinkStarted) / 1000).toFixed(1);
+
+    const finishThinkingVisual = (overrideMs = null) => {
+      if (thinkingFinished) return;
+      thinkingFinished = true;
+      stopThinkTimer();
+      const secStr = Number.isFinite(overrideMs) && overrideMs > 0
+        ? Math.max(0.1, overrideMs / 1000).toFixed(1)
+        : elapsedSecondsStr();
+      if (thinkingPill) {
+        thinkingPill.el.remove();
+        thinkingPill = null;
+      }
+      if (reasoningCard) {
+        reasoningCard.finish(secStr);
+      }
+    };
 
     try {
       const res = await runAgentTurn({
@@ -834,21 +954,66 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
         requireConfirmation: promptInlineConfirmation,
         onEvent(evt) {
           if (evt.type === "assistant-start") {
-            currentBubble = null;
+            stopThinkTimer();
+            currentBubble = createAssistantBubble();
             currentText = "";
+            currentReasoning = "";
+            reasoningCard = null;
+            thinkingFinished = false;
+            thinkStarted = performance.now();
+            thinkingPill = createThinkingPill();
+            currentBubble.bubble.insertBefore(thinkingPill.el, currentBubble.body);
+            thinkTimer = setInterval(() => {
+              const secStr = ((performance.now() - thinkStarted) / 1000).toFixed(1);
+              thinkingPill?.setElapsed(secStr);
+              reasoningCard?.setElapsed(secStr);
+            }, 100);
+            scrollMessagesToBottom();
+          } else if (evt.type === "reasoning-delta") {
+            if (!currentBubble) currentBubble = createAssistantBubble();
+            currentReasoning += evt.delta;
+            if (!reasoningCard) {
+              if (thinkingPill) {
+                thinkingPill.el.remove();
+                thinkingPill = null;
+              }
+              reasoningCard = createReasoningCard({text: currentReasoning, open: true, done: false});
+              reasoningCard.setElapsed(((performance.now() - thinkStarted) / 1000).toFixed(1));
+              currentBubble.bubble.insertBefore(reasoningCard.details, currentBubble.body);
+            } else {
+              reasoningCard.setText(currentReasoning);
+            }
+            scrollMessagesToBottom();
           } else if (evt.type === "text-delta") {
             if (!currentBubble) currentBubble = createAssistantBubble();
+            finishThinkingVisual();
             currentText += evt.delta;
             currentBubble.body.textContent = currentText;
             scrollMessagesToBottom();
           } else if (evt.type === "assistant-done") {
+            finishThinkingVisual(evt.thinkingMs);
+            if (evt.reasoning && !reasoningCard && currentBubble) {
+              reasoningCard = createReasoningCard({
+                text: evt.reasoning,
+                thinkingMs: evt.thinkingMs,
+                open: false,
+                done: true,
+              });
+              currentBubble.bubble.insertBefore(reasoningCard.details, currentBubble.body);
+            }
             if (evt.content) {
               if (!currentBubble) currentBubble = createAssistantBubble();
               currentBubble.body.replaceChildren(renderSafeMarkdown(evt.content));
               scrollMessagesToBottom();
+            } else if (!evt.reasoning && !currentReasoning && currentBubble) {
+              // Silent tool-only step without reasoning or text: remove placeholder bubble cleanly.
+              currentBubble.bubble.remove();
             }
             currentBubble = null;
             currentText = "";
+            currentReasoning = "";
+            reasoningCard = null;
+            thinkingPill = null;
           } else if (evt.type === "tool-start") {
             anyToolExecuted = true;
             toolCards.set(evt.callId, createToolCard(evt.name, evt.args));
@@ -863,6 +1028,10 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
       persistCurrentThread();
       return {ok: true, anyToolExecuted};
     } catch (err) {
+      finishThinkingVisual();
+      if (currentBubble && !currentText && !currentReasoning) {
+        currentBubble.bubble.remove();
+      }
       if (err?.name === "AbortError") {
         appendErrorNotice(tr("agentStopped"));
       } else {
@@ -871,6 +1040,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
       persistCurrentThread();
       return {ok: false, anyToolExecuted};
     } finally {
+      stopThinkTimer();
       running = false;
       activeAbort = null;
       if (pendingConfirmResolve) pendingConfirmResolve(false);

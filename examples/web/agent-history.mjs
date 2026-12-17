@@ -10,6 +10,7 @@ export const AGENT_ACTIVE_THREAD_KEY = "gqc.web.agent.activeThread.v1";
 export const AGENT_MAX_THREADS = 50;
 export const AGENT_MAX_MESSAGES_PER_THREAD = 120;
 const MAX_TOOL_CONTENT_CHARS = 12000;
+const MAX_REASONING_CHARS = 16000;
 
 /** Generate a collision-resistant local thread ID. */
 export function makeThreadId(now = Date.now()) {
@@ -41,6 +42,14 @@ function sanitizeMessage(msg) {
     content = `${content.slice(0, MAX_TOOL_CONTENT_CHARS)}…`;
   }
   const out = {role, content};
+  if (role === "assistant" && typeof msg.reasoning === "string" && msg.reasoning.trim()) {
+    out.reasoning = msg.reasoning.length > MAX_REASONING_CHARS
+      ? `${msg.reasoning.slice(0, MAX_REASONING_CHARS)}…`
+      : msg.reasoning;
+    if (Number.isFinite(msg.thinkingMs) && msg.thinkingMs > 0) {
+      out.thinkingMs = Math.round(msg.thinkingMs);
+    }
+  }
   if (role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
     out.tool_calls = msg.tool_calls.map((tc, i) => ({
       id: String(tc?.id || `call_${i}`),
@@ -232,6 +241,17 @@ export function formatThreadAsMarkdown(thread, lang = "zh") {
       lines.push(m.content.trim());
       lines.push("");
     } else if (m.role === "assistant") {
+      if (m.reasoning && m.reasoning.trim()) {
+        const secLabel = Number.isFinite(m.thinkingMs) && m.thinkingMs > 0
+          ? ` (${(m.thinkingMs / 1000).toFixed(1)} s)`
+          : "";
+        lines.push(`<details><summary>${isZh ? "思考过程" : "Reasoning"}${secLabel}</summary>`);
+        lines.push("");
+        lines.push(m.reasoning.trim());
+        lines.push("");
+        lines.push("</details>");
+        lines.push("");
+      }
       if (m.content && m.content.trim()) {
         lines.push(isZh ? "## AI 助手" : "## AI Copilot");
         lines.push("");
