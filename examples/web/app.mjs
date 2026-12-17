@@ -512,7 +512,13 @@ function renderMlipControls() {
     }
     if (mlipStatusSpec.progress) {
       const p = mlipStatusSpec.progress;
-      const mirrorLabel = p.mirror === "hf-mirror" ? tr("mlipMirrorHfCn") : p.mirror === "custom" ? tr("mlipMirrorCustom") : "Hugging Face";
+      const mirrorLabel = p.mirror === "modelscope"
+        ? tr("mlipMirrorModelScope")
+        : p.mirror === "hf-mirror"
+          ? tr("mlipMirrorHfCn")
+          : p.mirror === "custom"
+            ? tr("mlipMirrorCustom")
+            : "Hugging Face";
       if (p.stage === "manifest") {
         mlipStatus.textContent = tr("mlipLoadingManifest", {label: preset.label, mirror: mirrorLabel});
       } else if (p.stage === "verify" || p.stage === "instantiate") {
@@ -533,7 +539,13 @@ function renderMlipControls() {
     if (loaded.source === "local") {
       mlipStatus.textContent = tr("mlipLoadedLocal", {dtype});
     } else {
-      const sourceLabel = loaded.source === "hf-mirror" ? tr("mlipMirrorHfCn") : loaded.source === "custom" ? tr("mlipMirrorCustom") : "Hugging Face";
+      const sourceLabel = loaded.source === "modelscope"
+        ? tr("mlipMirrorModelScope")
+        : loaded.source === "hf-mirror"
+          ? tr("mlipMirrorHfCn")
+          : loaded.source === "custom"
+            ? tr("mlipMirrorCustom")
+            : "Hugging Face";
       mlipStatus.textContent = tr("mlipLoadedRemote", {
         source: sourceLabel,
         cache: loaded.cacheHit ? tr("mlipCacheTag") : "",

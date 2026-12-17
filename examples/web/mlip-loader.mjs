@@ -38,6 +38,7 @@ export const MLIP_REGISTRY = Object.freeze([
     sourceRepo: "jinzhezenggroup/DPA4-OMol-WASM",
     mirrors: Object.freeze({
       huggingface: "https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-nano-omol25",
+      modelscope: "https://modelscope.cn/models/jzzeng/DPA4-OMol-WASM/resolve/master/dpa4-nano-omol25",
       "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-nano-omol25",
     }),
   }),
@@ -53,6 +54,7 @@ export const MLIP_REGISTRY = Object.freeze([
     sourceRepo: "jinzhezenggroup/DPA4-OMol-WASM",
     mirrors: Object.freeze({
       huggingface: "https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-mini-omol25",
+      modelscope: "https://modelscope.cn/models/jzzeng/DPA4-OMol-WASM/resolve/master/dpa4-mini-omol25",
       "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-mini-omol25",
     }),
   }),
@@ -68,6 +70,7 @@ export const MLIP_REGISTRY = Object.freeze([
     sourceRepo: "jinzhezenggroup/DPA4-OMol-WASM",
     mirrors: Object.freeze({
       huggingface: "https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-neo-omol25",
+      modelscope: "https://modelscope.cn/models/jzzeng/DPA4-OMol-WASM/resolve/master/dpa4-neo-omol25",
       "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/resolve/main/dpa4-neo-omol25",
     }),
   }),

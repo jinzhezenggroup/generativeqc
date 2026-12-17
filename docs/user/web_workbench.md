@@ -95,9 +95,10 @@ no backend server or Python runtime.
     through GenerativeQC's Array API → TensorIR + reverse-mode AD → dynamic-extent
     WASM32 SIMD pipeline (`generativeqc.mlip`).
   - Zero external network requests occur on page load: selecting an MLIP model
-    reveals mirror controls (**Hugging Face (`huggingface.co`)**, **HF Mirror
-    (`hf-mirror.com`)** backed by `jinzhezenggroup/DPA4-OMol-WASM`, **Custom
-    URL**, or 100% offline **Import Local Bundle**), fetches the compiled
+    reveals mirror controls (**Hugging Face (`huggingface.co`)**, **ModelScope
+    (`modelscope.cn`, `jzzeng/DPA4-OMol-WASM`)**, and **HF Mirror
+    (`hf-mirror.com`)** backed by `jinzhezenggroup/DPA4-OMol-WASM`, plus **Custom
+    URL** and 100% offline **Import Local Bundle**), fetches the compiled
     operator `.wasm` and external `weights.bin` shards only on demand, verifies
     every file with SHA-256, and persists verified artifacts in the browser
     Cache API (`generativeqc-mlip-v1`, content-addressed across mirrors).
