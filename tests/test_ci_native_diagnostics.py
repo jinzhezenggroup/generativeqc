@@ -297,11 +297,17 @@ def test_workflow_keeps_diagnostics_in_failure_artifacts() -> None:
         "core-a",
         "core-b",
         "core-c",
-        "compiler-heavy",
+        "core-d",
+        "core-e",
+        "core-f",
+        "compiler-heavy-a",
+        "compiler-heavy-b",
         "runtime-heavy",
         "uccsd-forces",
-        "posthf",
-        "ecp-forces",
+        "posthf-a",
+        "posthf-b",
+        "ecp-forces-a",
+        "ecp-forces-b",
     ):
         for outcome, scope in (
             ("success", "full"),
@@ -316,7 +322,7 @@ def test_workflow_keeps_diagnostics_in_failure_artifacts() -> None:
                 "steps.prose_scope.outputs.scope": scope,
             }
             assert admission.selected(preparation, context) == (
-                full and shard in {"core-a", "core-b", "core-c"}
+                full and shard.startswith("core-")
             )
             assert admission.selected(self_test, context) == (
                 full and shard == "core-a"
@@ -336,10 +342,17 @@ def test_workflow_keeps_diagnostics_in_failure_artifacts() -> None:
         ("core-a", True),
         ("core-b", True),
         ("core-c", True),
+        ("core-d", True),
+        ("core-e", True),
+        ("core-f", True),
         ("runtime-heavy", False),
-        ("compiler-heavy", False),
-        ("posthf", False),
-        ("ecp-forces", False),
+        ("uccsd-forces", False),
+        ("compiler-heavy-a", False),
+        ("compiler-heavy-b", False),
+        ("posthf-a", False),
+        ("posthf-b", False),
+        ("ecp-forces-a", False),
+        ("ecp-forces-b", False),
     ],
 )
 def test_workflow_diagnostic_arguments_follow_shard_scope(

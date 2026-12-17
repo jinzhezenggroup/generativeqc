@@ -51,9 +51,18 @@ def condition(body: str, indent: int = 8) -> str:
     return matches[0] if matches else "success()"
 
 
-def evaluate(node: ast.AST) -> str | bool:
-    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bool)):
+def evaluate(node: ast.AST) -> str | bool | int:
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bool, int)):
         return node.value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "startsWith"
+        and len(node.args) == 2
+    ):
+        left = evaluate(node.args[0])
+        right = evaluate(node.args[1])
+        return str(left).startswith(str(right))
     if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
         result = evaluate(node.values[0])
         for value in node.values[1:]:
@@ -139,9 +148,11 @@ def assert_full_coverage_step(body: str) -> None:
     )
 
 
-def instances() -> list[tuple[str, dict[str, str | bool]]]:
-    result: list[tuple[str, dict[str, str | bool]]] = [
-        ("cpu", {"matrix.compiler": compiler}) for compiler in ("gcc", "clang")
+def instances() -> list[tuple[str, dict[str, str | bool | int]]]:
+    result: list[tuple[str, dict[str, str | bool | int]]] = [
+        ("cpu", {"matrix.compiler": compiler, "matrix.ctest_shard": shard})
+        for compiler in ("gcc", "clang")
+        for shard in (1, 2, 3)
     ]
     result.extend((name, {}) for name in CLASSIFIER_JOBS[1:])
     shards = re.search(r"shard: \[([^\]]+)\]", job("python"))
@@ -156,7 +167,7 @@ class ProseWorkflowTests(unittest.TestCase):
     def test_ci_instances_keep_cheap_checks_and_skip_only_heavy_steps(
         self,
     ) -> None:
-        self.assertEqual(len(instances()), 14)
+        self.assertEqual(len(instances()), 24)
         for name, matrix in instances():
             for event in ("pull_request", "merge_group"):
                 for failed in (False, True):
@@ -339,7 +350,7 @@ class ProseWorkflowTests(unittest.TestCase):
         admission = condition(upload_job, indent=4)
         upload_steps = steps("upload-coverage")
         artifacts = re.findall(r"- artifact: (coverage-report-[^\s]+)", upload_job)
-        self.assertEqual(len(artifacts), 9)
+        self.assertEqual(len(artifacts), 15)
         self.assertNotIn("test_scope", upload_job)
         # Model all-prose, GCC-only fallback, an independent Python fallback,
         # mixed full/prose producers, and ordinary complete source coverage.

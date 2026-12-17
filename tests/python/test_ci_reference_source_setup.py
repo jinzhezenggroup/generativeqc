@@ -108,10 +108,17 @@ def test_sync_commands_propagate_failure_before_testing(
         "core-a",
         "core-b",
         "core-c",
-        "compiler-heavy",
-        "posthf",
+        "core-d",
+        "core-e",
+        "core-f",
+        "compiler-heavy-a",
+        "compiler-heavy-b",
+        "posthf-a",
+        "posthf-b",
         "runtime-heavy",
-        "ecp-forces",
+        "ecp-forces-a",
+        "ecp-forces-b",
+        "uccsd-forces",
     ],
 )
 @pytest.mark.parametrize("cache_hit", ["true", "false", ""])
@@ -120,15 +127,15 @@ def test_reference_guards_cover_both_consumers_and_cache_states(
     shard: str, cache_hit: str, event: str
 ) -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    needs_reference = shard.startswith(("core-", "compiler-heavy-"))
     for name, expected in (
         (
             "Restore pinned GFN1 and D3 reference inputs",
-            shard in {"core-a", "core-b", "core-c", "compiler-heavy"},
+            needs_reference,
         ),
         (
             "Prepare pinned GFN1 and D3 reference inputs",
-            shard in {"core-a", "core-b", "core-c", "compiler-heavy"}
-            and cache_hit != "true",
+            needs_reference and cache_hit != "true",
         ),
         (
             "Save pinned GFN1 and D3 reference inputs",

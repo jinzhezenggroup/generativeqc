@@ -13,11 +13,17 @@ PYTHON_SHARDS = (
     "core-a",
     "core-b",
     "core-c",
+    "core-d",
+    "core-e",
+    "core-f",
     "uccsd-forces",
     "runtime-heavy",
-    "posthf",
-    "compiler-heavy",
-    "ecp-forces",
+    "posthf-a",
+    "posthf-b",
+    "compiler-heavy-a",
+    "compiler-heavy-b",
+    "ecp-forces-a",
+    "ecp-forces-b",
 )
 
 
@@ -70,7 +76,9 @@ def test_probe_overlay_paths_and_namespaces_remain_disjoint_from_master() -> Non
         "${{ steps.python_probe_inputs.outputs.fingerprint }}"
     )
     assert (
-        "restore-keys: |\n            ccache-python-probes-v2-${{ matrix.shard }}-"
+        "restore-keys: |\n"
+        "            ccache-python-probes-v2-${{ matrix.shard }}-\n"
+        "            ccache-python-probes-v2-${{ steps.probe_family.outputs.family }}-"
         in restore
     )
     assert "hashFiles(" not in key

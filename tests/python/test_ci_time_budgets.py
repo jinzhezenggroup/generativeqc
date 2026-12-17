@@ -16,12 +16,23 @@ def _assert_cpu_budget(workflow: str) -> None:
     match = re.search(r"^\s*timeout-minutes: (.+)$", header, re.MULTILINE)
     assert match, "CPU jobs need a finite cold-build and CTest budget"
     for compiler, expected in CPU_BUDGET_MINUTES.items():
-        for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
-            context = {"matrix.compiler": compiler, "github.event_name": event}
-            minutes = expression(match[1], context)
-            assert type(minutes) is int
-            assert minutes == expected
+        for ctest_shard in (1, 2, 3):
+            for event in (
+                "pull_request",
+                "merge_group",
+                "schedule",
+                "workflow_dispatch",
+            ):
+                context = {
+                    "matrix.compiler": compiler,
+                    "matrix.ctest_shard": ctest_shard,
+                    "github.event_name": event,
+                }
+                minutes = expression(match[1], context)
+                assert type(minutes) is int
+                assert minutes == expected
     assert "compiler: [gcc, clang]" in header
+    assert "ctest_shard: [1, 2, 3]" in header
     assert "fail-fast: false" in header
     assert "continue-on-error:" not in header
 
@@ -35,7 +46,7 @@ def _assert_cpu_work_and_cache_lifecycle(workflow: str) -> None:
     assert "-DGENERATIVEQC_COMPILER_CACHE=ccache" in step("Configure")
     for name, command in (
         ("Build", "cmake --build build --parallel"),
-        ("Test", "ctest --test-dir build --output-on-failure"),
+        ("Test", "python3 .github/scripts/ci_run_ctest_shard.py --test-dir build"),
     ):
         block = step(name)
         assert command in block
@@ -102,13 +113,14 @@ def _assert_cpu_work_and_cache_lifecycle(workflow: str) -> None:
         in partial
     )
     ownership = step("Generate current CUDA ownership report")
-    assert "if: matrix.compiler == 'gcc'" in ownership
+    assert "if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1" in ownership
     assert "python3 tools/report_cuda_ownership.py --check" in ownership
     assert "continue-on-error:" not in ownership
     coverage = step("Collect C++ coverage")
     assert (
-        "if: matrix.compiler == 'gcc' && (github.event_name == 'schedule' || "
-        "github.event_name == 'workflow_dispatch')" in coverage
+        "if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && "
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+        in coverage
     )
     assert (
         "lcov --capture --directory build --output-file coverage-cpp.info" in coverage
@@ -125,11 +137,12 @@ def test_cpu_coverage_has_a_bounded_cold_build_budget() -> None:
 
 
 @pytest.mark.parametrize("compiler", ["gcc", "clang"])
+@pytest.mark.parametrize("ctest_shard", [1, 2, 3])
 @pytest.mark.parametrize(
     "event", ["pull_request", "merge_group", "schedule", "workflow_dispatch"]
 )
 def test_cpu_budgets_preserve_instrumentation_and_bound_cold_builds(
-    compiler: str, event: str
+    compiler: str, ctest_shard: int, event: str
 ) -> None:
     path = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
     section = (
@@ -137,8 +150,16 @@ def test_cpu_budgets_preserve_instrumentation_and_bound_cold_builds(
     )
     budget = re.search(r"^    timeout-minutes: (.+)$", section, re.MULTILINE)
     assert budget
-    context = {"matrix.compiler": compiler, "github.event_name": event}
-    instrumented = compiler == "gcc" and event in {"schedule", "workflow_dispatch"}
+    context = {
+        "matrix.compiler": compiler,
+        "matrix.ctest_shard": ctest_shard,
+        "github.event_name": event,
+    }
+    instrumented = (
+        compiler == "gcc"
+        and ctest_shard == 1
+        and event in {"schedule", "workflow_dispatch"}
+    )
     assert expression(budget[1], context) == CPU_BUDGET_MINUTES[compiler]
     for flag, enabled in (
         (
@@ -226,8 +247,8 @@ def test_cpu_budget_contract_evaluates_policy_not_expression_spelling(
             "if: false\n        run: cmake --build build --parallel",
         ),
         (
-            "run: ctest --test-dir build --output-on-failure",
-            "continue-on-error: true\n        run: ctest --test-dir build --output-on-failure",
+            'python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 3 --shard "${{ matrix.ctest_shard }}" --parallel 2',
+            'continue-on-error: true\n            python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 3 --shard "${{ matrix.ctest_shard }}" --parallel 2',
         ),
         ("uses: actions/cache/restore@", "uses: actions/cache/save@"),
         (
@@ -282,11 +303,17 @@ def test_master_complete_cache_cannot_precede_the_python_seed() -> None:
         ("ci.yml", "python", "core-a", 60),
         ("ci.yml", "python", "core-b", 60),
         ("ci.yml", "python", "core-c", 60),
+        ("ci.yml", "python", "core-d", 60),
+        ("ci.yml", "python", "core-e", 60),
+        ("ci.yml", "python", "core-f", 60),
         ("ci.yml", "python", "uccsd-forces", 60),
         ("ci.yml", "python", "runtime-heavy", 60),
-        ("ci.yml", "python", "posthf", 60),
-        ("ci.yml", "python", "compiler-heavy", 60),
-        ("ci.yml", "python", "ecp-forces", 60),
+        ("ci.yml", "python", "posthf-a", 60),
+        ("ci.yml", "python", "posthf-b", 60),
+        ("ci.yml", "python", "compiler-heavy-a", 60),
+        ("ci.yml", "python", "compiler-heavy-b", 60),
+        ("ci.yml", "python", "ecp-forces-a", 60),
+        ("ci.yml", "python", "ecp-forces-b", 60),
         ("cumetal-cuda.yml", "cuda-tests", "", 75),
     ],
 )
@@ -330,13 +357,19 @@ def test_full_qualification_has_a_separate_finite_budget(
     ("shard", "job_minutes", "test_minutes"),
     (
         ("core-a", 60, 30),
-        ("core-b", 60, 35),
-        ("core-c", 60, 35),
+        ("core-b", 60, 30),
+        ("core-c", 60, 30),
+        ("core-d", 60, 30),
+        ("core-e", 60, 30),
+        ("core-f", 60, 30),
         ("uccsd-forces", 60, 35),
         ("runtime-heavy", 60, 35),
-        ("posthf", 60, 35),
-        ("compiler-heavy", 60, 35),
-        ("ecp-forces", 60, 30),
+        ("posthf-a", 60, 35),
+        ("posthf-b", 60, 35),
+        ("compiler-heavy-a", 60, 35),
+        ("compiler-heavy-b", 60, 35),
+        ("ecp-forces-a", 60, 35),
+        ("ecp-forces-b", 60, 35),
     ),
 )
 def test_cold_python_setup_preserves_the_existing_test_deadline(
@@ -408,8 +441,9 @@ def test_python_ci_shards_the_known_long_tail_without_invalidating_ccache() -> N
         path.parents[2] / ".github/scripts/ci_select_python_shard.sh"
     ).read_text(encoding="utf-8")
     assert (
-        "shard: [core-a, core-b, core-c, uccsd-forces, runtime-heavy, posthf, compiler-heavy, ecp-forces]"
-        in section
+        "shard: [core-a, core-b, core-c, core-d, core-e, core-f, uccsd-forces, "
+        "runtime-heavy, posthf-a, posthf-b, compiler-heavy-a, compiler-heavy-b, "
+        "ecp-forces-a, ecp-forces-b]" in section
     )
     # Keep one dedicated bounded scientific tail shard in the same matrix job.
     assert "python-nightly:" not in section
@@ -423,9 +457,9 @@ def test_python_ci_shards_the_known_long_tail_without_invalidating_ccache() -> N
     assert "rebalance_paths=(" in section
     assert "rebalance_lookup" in section
     assert "pinned_core_owner" in section
-    assert "current_index % 3" in section
+    assert "current_index % 6" in section
     assert (
-        "coverage-report-python-core-c"
+        "coverage-report-python-core-f"
         in path.read_text()
         .split("\n  upload-coverage:\n", 1)[1]
         .split("\n  pass:\n", 1)[0]

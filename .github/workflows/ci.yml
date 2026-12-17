@@ -212,6 +212,7 @@ jobs:
           retention-days: 1
 
   cpu:
+    name: cpu (${{ matrix.compiler }}-${{ matrix.ctest_shard }})
     permissions:
       contents: read
       actions: read
@@ -219,13 +220,15 @@ jobs:
     if: needs.merge_queue_liveness.outputs.active != 'false' && github.event_name != 'push'
     # Run 49184025608 measured Clang cold-miss build+CTest at 35m22s (22m13s
     # CTest) while GCC-compiled smooth-DLPNO binaries ran ~37% slower (~30m30s
-    # CTest + 12m30s build = ~43m), exhausting a 40-minute budget. Give GCC 50m
-    # and Clang 45m finite headroom so cache misses never truncate full CTest.
+    # CTest + 12m30s build = ~43m), exhausting a 40-minute budget. Routine PR and
+    # merge-group runs partition CTest across three LPT-balanced shards while
+    # retaining the 50m/45m ceiling for full scheduled GCC coverage and cold builds.
     timeout-minutes: ${{ matrix.compiler == 'gcc' && 50 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         compiler: [gcc, clang]
+        ctest_shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     env:
       # All CPU consumers share one bounded master snapshot. ccache keeps
@@ -261,7 +264,7 @@ jobs:
           printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
           printf 'README-only CI scope: %s\n' "$scope"
       - name: Audit generated CUDA ABI call coverage
-        if: matrix.compiler == 'gcc'
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1
         run: python3 tools/generate_nvidia_host_api.py --check-usage
       - name: Install ccache 4.14
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
@@ -315,7 +318,7 @@ jobs:
           uv pip install --python .venv/bin/python "${requirements[@]}"
           PYTHONPATH="$PWD/python" .venv/bin/python -c "import generativeqc"
       - name: Test native CLI archive/metadata contracts
-        if: matrix.compiler == 'gcc'
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1
         run: |
           python3 -m unittest discover -s tests/python -p test_native_cli_package.py
           python3 -m unittest discover -s tests/python -p test_native_cli_ci_scope.py
@@ -325,10 +328,10 @@ jobs:
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
           CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
-          # Instrument only the GCC leg so the existing compiler matrix still
-          # exercises an ordinary non-instrumented Clang build.
-          COVERAGE_COMPILE_FLAGS: ${{ matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-fprofile-arcs -ftest-coverage -fprofile-update=atomic' || '' }}
-          COVERAGE_LINK_FLAGS: ${{ matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--coverage' || '' }}
+          # Instrument only the GCC shard-1 leg during scheduled/manual coverage runs
+          # so routine PR/merge-group builds and Clang remain uninstrumented.
+          COVERAGE_COMPILE_FLAGS: ${{ matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-fprofile-arcs -ftest-coverage -fprofile-update=atomic' || '' }}
+          COVERAGE_LINK_FLAGS: ${{ matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--coverage' || '' }}
         run: >-
           cmake -S . -B build -G Ninja
           -DGENERATIVEQC_ENABLE_CUDA=OFF
@@ -352,29 +355,40 @@ jobs:
         # Keep --parallel 2 on 4-vCPU (2 physical FMA core) hosted runners:
         # --parallel 4 + OPENBLAS_NUM_THREADS=1 caused 2.1-2.4x SMT contention
         # on FP64 DLPNO/F12 tests (smooth_dlpno_sparse_tests 488s -> >900s).
-        run: ctest --test-dir build --output-on-failure --parallel 2
+        # Partition CTest across three LPT-balanced shards on routine runs; keep
+        # scheduled GCC coverage unsharded on shard 1 so lcov captures one full report.
+        run: |
+          if [[ "${{ matrix.compiler }}" == "gcc" && ("$GITHUB_EVENT_NAME" == "schedule" || "$GITHUB_EVENT_NAME" == "workflow_dispatch") ]]; then
+            if [[ "${{ matrix.ctest_shard }}" == "1" ]]; then
+              python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 1 --shard 1 --parallel 2
+            else
+              echo "Scheduled GCC full CTest and coverage run on shard 1."
+            fi
+          else
+            python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 3 --shard "${{ matrix.ctest_shard }}" --parallel 2
+          fi
       - name: Generate current CUDA ownership report
-        if: matrix.compiler == 'gcc'
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1
         run: |
           mkdir -p .artifacts
           python3 tools/report_cuda_ownership.py --check \
             --output .artifacts/cuda-ownership-current.json
       - name: Preserve current CUDA ownership report
-        if: matrix.compiler == 'gcc'
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: cuda-ownership-current-${{ github.run_id }}
           path: .artifacts/cuda-ownership-current.json
           retention-days: 14
       - name: Collect C++ coverage
-        if: matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: |
           sudo apt-get install --yes lcov
           lcov --capture --directory build --output-file coverage-cpp.info \
             --exclude '/usr/*' --exclude '*/tests/*' \
             --ignore-errors mismatch,unused
       - name: Preserve C++ coverage for the upload-only job
-        if: matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -1448,7 +1462,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [core-a, core-b, core-c, uccsd-forces, runtime-heavy, posthf, compiler-heavy, ecp-forces]
+        shard: [core-a, core-b, core-c, core-d, core-e, core-f, uccsd-forces, runtime-heavy, posthf-a, posthf-b, compiler-heavy-a, compiler-heavy-b, ecp-forces-a, ecp-forces-b]
     runs-on: ubuntu-24.04
     # Full nightly/manual qualification includes expensive Hessian and Au replay.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 60 }}
@@ -1478,6 +1492,18 @@ jobs:
         id: python_probe_inputs
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: python3 tools/ci_python_probe_key.py
+      - name: Resolve Python probe cache family
+        id: probe_family
+        if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        run: |
+          case "${{ matrix.shard }}" in
+            core-*) family="core" ;;
+            posthf-*) family="posthf" ;;
+            compiler-heavy-*) family="compiler-heavy" ;;
+            ecp-forces-*) family="ecp-forces" ;;
+            *) family="${{ matrix.shard }}" ;;
+          esac
+          printf 'family=%s\n' "$family" >> "$GITHUB_OUTPUT"
       - name: Install uv and Python 3.11
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
@@ -1527,7 +1553,7 @@ jobs:
         run: |
           PYTHONPATH=python:. .venv/bin/python tools/check_cuda_aot_policy.py
       - name: Qualify owned sccache compiler lifetimes
-        if: matrix.shard == 'compiler-heavy' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: matrix.shard == 'compiler-heavy-a' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
           GENERATIVEQC_REQUIRE_SCCACHE_TEST: "1"
         run: |
@@ -1555,7 +1581,7 @@ jobs:
       # Core and compiler-heavy reference tests need the external oracle inputs.
       # Builds and installed production paths above remain completely offline.
       - name: Restore pinned GFN1 and D3 reference inputs
-        if: (matrix.shard == 'core-a' || matrix.shard == 'core-b' || matrix.shard == 'core-c' || matrix.shard == 'compiler-heavy') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: (startsWith(matrix.shard, 'core-') || startsWith(matrix.shard, 'compiler-heavy-')) && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         id: gfn1_reference_sources
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1564,7 +1590,7 @@ jobs:
             .cache/generativeqc-sources/xtbloom-gfn1-d3
           key: gfn1-reference-inputs-v1-${{ hashFiles('upstream/manifest.json', 'tools/source_registry.py') }}
       - name: Prepare pinned GFN1 and D3 reference inputs
-        if: (matrix.shard == 'core-a' || matrix.shard == 'core-b' || matrix.shard == 'core-c' || matrix.shard == 'compiler-heavy') && steps.gfn1_reference_sources.outputs.cache-hit != 'true' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: (startsWith(matrix.shard, 'core-') || startsWith(matrix.shard, 'compiler-heavy-')) && steps.gfn1_reference_sources.outputs.cache-hit != 'true' && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: |
           .venv/bin/python tools/source_registry.py sync xtbloom-gfn1-parameters
           .venv/bin/python tools/source_registry.py sync xtbloom-gfn1-d3
@@ -1593,6 +1619,7 @@ jobs:
           key: ccache-python-probes-v2-${{ matrix.shard }}-${{ steps.python_probe_inputs.outputs.fingerprint }}
           restore-keys: |
             ccache-python-probes-v2-${{ matrix.shard }}-
+            ccache-python-probes-v2-${{ steps.probe_family.outputs.family }}-
       # PR merge-ref overlays are invisible to the merge queue. Only a verified
       # successful master qualification may seed this separate probe directory.
       - name: Restore trusted master Python probes after primary miss
@@ -1609,7 +1636,7 @@ jobs:
           CCACHE_DIR: ${{ runner.temp }}/ccache-python-probes
         run: ccache --zero-stats
       - name: Prepare bounded native diagnostics
-        if: (matrix.shard == 'core-a' || matrix.shard == 'core-b' || matrix.shard == 'core-c') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: startsWith(matrix.shard, 'core-') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache-python-probes
           CCACHE_MAXSIZE: 256M
@@ -1639,7 +1666,7 @@ jobs:
         # and timed out at 30 minutes with zero failures in runs 49377218097
         # and 49434375416; include it in the 35-minute extended shard budget.
         # Keep all tests and diagnostics, with ten further minutes for job cleanup.
-        timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || (((github.event_name == 'merge_group' && matrix.shard == 'core-a') || matrix.shard == 'posthf' || matrix.shard == 'core-b' || matrix.shard == 'core-c' || matrix.shard == 'compiler-heavy' || matrix.shard == 'runtime-heavy' || matrix.shard == 'uccsd-forces') && 35 || 30) }}
+        timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || ((matrix.shard == 'uccsd-forces' || matrix.shard == 'runtime-heavy' || startsWith(matrix.shard, 'posthf-') || startsWith(matrix.shard, 'compiler-heavy-') || startsWith(matrix.shard, 'ecp-forces-') || (github.event_name == 'merge_group' && matrix.shard == 'core-a')) && 35 || 30) }}
         env:
           GENERATIVEQC_BUILD_DIR: ${{ github.workspace }}/build
           # Coverage keeps repository-relative Python paths; the native target
@@ -1658,7 +1685,7 @@ jobs:
           source .github/scripts/ci_select_python_shard.sh
           source .github/scripts/ci_collect_python_shard.sh
           diagnostic_args=()
-          if [[ "${{ matrix.shard }}" == "core-a" || "${{ matrix.shard }}" == "core-b" || "${{ matrix.shard }}" == "core-c" ]]; then
+          if [[ "${{ matrix.shard }}" == core-* ]]; then
             diagnostic_args+=(
               -p tools.pytest_native_diagnostics
               --native-diagnostics-dir="$PWD/.artifacts/native-diagnostics"
@@ -1679,7 +1706,7 @@ jobs:
             "${extra_args[@]}"
       # Only master scheduled/manual runs save shared Python probe caches so
       # PRs restore master probes read-only without flooding the 10 GiB repo
-      # cache quota with 8 shards per PR.
+      # cache quota with 14 shards per PR.
       - name: Inspect native Python probe cache
         id: python_probe_contents
         shell: bash
@@ -1975,7 +2002,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - batch: cpp-core
+          - batch: cpp-core-ab
             reports:
               - artifact: coverage-report-cpp
                 file: coverage/cpp/coverage-cpp.info
@@ -1992,13 +2019,30 @@ jobs:
                 directory: coverage/python-core-b
                 flag: python
                 name: code-coverage/python-core-b
-          - batch: core-forces
+          - batch: core-cde
             reports:
               - artifact: coverage-report-python-core-c
                 file: coverage/python-core-c/coverage-python-core-c.xml
                 directory: coverage/python-core-c
                 flag: python
                 name: code-coverage/python-core-c
+              - artifact: coverage-report-python-core-d
+                file: coverage/python-core-d/coverage-python-core-d.xml
+                directory: coverage/python-core-d
+                flag: python
+                name: code-coverage/python-core-d
+              - artifact: coverage-report-python-core-e
+                file: coverage/python-core-e/coverage-python-core-e.xml
+                directory: coverage/python-core-e
+                flag: python
+                name: code-coverage/python-core-e
+          - batch: core-f-forces
+            reports:
+              - artifact: coverage-report-python-core-f
+                file: coverage/python-core-f/coverage-python-core-f.xml
+                directory: coverage/python-core-f
+                flag: python
+                name: code-coverage/python-core-f
               - artifact: coverage-report-python-uccsd-forces
                 file: coverage/python-uccsd-forces/coverage-python-uccsd-forces.xml
                 directory: coverage/python-uccsd-forces
@@ -2009,23 +2053,40 @@ jobs:
                 directory: coverage/python-runtime-heavy
                 flag: python
                 name: code-coverage/python-runtime-heavy
-          - batch: heavy
+          - batch: posthf-compiler-a
             reports:
-              - artifact: coverage-report-python-posthf
-                file: coverage/python-posthf/coverage-python-posthf.xml
-                directory: coverage/python-posthf
+              - artifact: coverage-report-python-posthf-a
+                file: coverage/python-posthf-a/coverage-python-posthf-a.xml
+                directory: coverage/python-posthf-a
                 flag: python
-                name: code-coverage/python-posthf
-              - artifact: coverage-report-python-compiler-heavy
-                file: coverage/python-compiler-heavy/coverage-python-compiler-heavy.xml
-                directory: coverage/python-compiler-heavy
+                name: code-coverage/python-posthf-a
+              - artifact: coverage-report-python-posthf-b
+                file: coverage/python-posthf-b/coverage-python-posthf-b.xml
+                directory: coverage/python-posthf-b
                 flag: python
-                name: code-coverage/python-compiler-heavy
-              - artifact: coverage-report-python-ecp-forces
-                file: coverage/python-ecp-forces/coverage-python-ecp-forces.xml
-                directory: coverage/python-ecp-forces
+                name: code-coverage/python-posthf-b
+              - artifact: coverage-report-python-compiler-heavy-a
+                file: coverage/python-compiler-heavy-a/coverage-python-compiler-heavy-a.xml
+                directory: coverage/python-compiler-heavy-a
                 flag: python
-                name: code-coverage/python-ecp-forces
+                name: code-coverage/python-compiler-heavy-a
+          - batch: compiler-b-ecp
+            reports:
+              - artifact: coverage-report-python-compiler-heavy-b
+                file: coverage/python-compiler-heavy-b/coverage-python-compiler-heavy-b.xml
+                directory: coverage/python-compiler-heavy-b
+                flag: python
+                name: code-coverage/python-compiler-heavy-b
+              - artifact: coverage-report-python-ecp-forces-a
+                file: coverage/python-ecp-forces-a/coverage-python-ecp-forces-a.xml
+                directory: coverage/python-ecp-forces-a
+                flag: python
+                name: code-coverage/python-ecp-forces-a
+              - artifact: coverage-report-python-ecp-forces-b
+                file: coverage/python-ecp-forces-b/coverage-python-ecp-forces-b.xml
+                directory: coverage/python-ecp-forces-b
+                flag: python
+                name: code-coverage/python-ecp-forces-b
     runs-on: ubuntu-24.04
     # Keep OIDC away from jobs that build or execute pull-request code. This
     # job checks out source metadata and consumes coverage artifacts only.

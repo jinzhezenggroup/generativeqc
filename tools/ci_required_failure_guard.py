@@ -28,8 +28,11 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 REQUIRED_SIBLINGS = frozenset(
     {
         "Merge queue liveness",
-        "cpu (gcc)",
-        "cpu (clang)",
+        *(
+            f"cpu ({compiler}-{shard})"
+            for compiler in ("gcc", "clang")
+            for shard in (1, 2, 3)
+        ),
         "CUDA 12.9 compile (sm_120)",
         "CUDA 12.9 release resources (sm_120)",
         "CUDA 12.9 direct J/K AOT resources (sm_120)",
@@ -40,11 +43,17 @@ REQUIRED_SIBLINGS = frozenset(
                 "core-a",
                 "core-b",
                 "core-c",
+                "core-d",
+                "core-e",
+                "core-f",
                 "uccsd-forces",
                 "runtime-heavy",
-                "posthf",
-                "compiler-heavy",
-                "ecp-forces",
+                "posthf-a",
+                "posthf-b",
+                "compiler-heavy-a",
+                "compiler-heavy-b",
+                "ecp-forces-a",
+                "ecp-forces-b",
             )
         ),
     }
