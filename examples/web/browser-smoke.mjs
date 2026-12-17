@@ -104,7 +104,7 @@ async function checkThreadedFallback() {
     await page.route("**/generativeqc_web_mt.mjs", route => route.abort());
     await page.goto(url.href);
     await page.waitForSelector('#engine[data-state="ready"]');
-    assert.equal(await page.locator("#engine-tag").textContent(), "CPU / WASM32 SIMD / FP64");
+    assert.equal(await page.locator("#engine-tag").textContent(), "WASM · FP64");
     await page.locator("#run").click();
     await page.waitForFunction(() => {
       const status = document.querySelector("#job-status");
