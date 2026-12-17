@@ -10,6 +10,15 @@
  */
 
 import {createWebGpuMlipRuntime} from "./mlip-webgpu.mjs";
+import {
+  computeSymmetryReducedFdHessian,
+  computeSymmetryReducedFdHessianAsync,
+  runInternalCoordRfoOptimization,
+  runInternalCoordRfoOptimizationAsync,
+  symmetricEigenHouseholder,
+} from "./mlip-opt.mjs";
+
+export {runInternalCoordRfoOptimization, runInternalCoordRfoOptimizationAsync};
 
 export const MLIP_CACHE_NAME = "generativeqc-mlip-v1";
 export const EV_PER_HARTREE = 27.211386245988;
@@ -815,9 +824,13 @@ export function runLbfgsOptimization(initialCoordsBohr, evaluateFn, options = {}
     forces: cur.forces,
     converged,
     iterations: steps.length - 1,
+    stepCount: steps.length - 1,
     evaluations: evalCount,
     evaluationsList,
     residual: maxForce,
+    maxForce,
+    rmsForce: rms(cur.forces),
+    optimizer: "lbfgs",
     steps,
   };
 }
@@ -978,66 +991,20 @@ export async function runLbfgsOptimizationAsync(initialCoordsBohr, evaluateFn, o
   };
 }
 
-/** Symmetric Jacobi eigensolver for small dense N x N matrices (harmonic Hessian). */
-function symmetricEigen(matrix, n) {
-  const a = Float64Array.from(matrix);
-  const v = new Float64Array(n * n);
-  for (let i = 0; i < n; i++) v[i * n + i] = 1;
-  const maxSweeps = 100 * n * n;
-  for (let sweep = 0; sweep < maxSweeps; sweep++) {
-    let p = 0, q = 1, maxOff = 0;
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const val = Math.abs(a[i * n + j]);
-        if (val > maxOff) { maxOff = val; p = i; q = j; }
-      }
-    }
-    if (maxOff < 1e-13) break;
-    const app = a[p * n + p], aqq = a[q * n + q], apq = a[p * n + q];
-    const tau = (aqq - app) / (2 * apq);
-    const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
-    const c = 1 / Math.sqrt(1 + t * t);
-    const s = t * c;
-    a[p * n + p] = app - t * apq;
-    a[q * n + q] = aqq + t * apq;
-    a[p * n + q] = a[q * n + p] = 0;
-    for (let k = 0; k < n; k++) {
-      if (k !== p && k !== q) {
-        const akp = a[k * n + p], akq = a[k * n + q];
-        a[k * n + p] = a[p * n + k] = c * akp - s * akq;
-        a[k * n + q] = a[q * n + k] = s * akp + c * akq;
-      }
-      const vkp = v[k * n + p], vkq = v[k * n + q];
-      v[k * n + p] = c * vkp - s * vkq;
-      v[k * n + q] = s * vkp + c * vkq;
-    }
-  }
-  const order = Array.from({length: n}, (_, i) => i).sort((i, j) => a[i * n + i] - a[j * n + j]);
-  const values = order.map(i => a[i * n + i]);
-  const vectors = order.map(col => Array.from({length: n}, (_, row) => v[row * n + col]));
-  return {values, vectors};
-}
-
-function finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBohr, options = {}) {
+function finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options = {}) {
   const nAtoms = numbers.length;
   const dof = nAtoms * 3;
-  const stepBohr = 0.01;
   const temperatureK = Number(options.temperatureK) || 298.15;
   const forceToleranceEhBohr = Number.isFinite(options.forceToleranceEhBohr) && options.forceToleranceEhBohr > 0
     ? options.forceToleranceEhBohr : 5e-3;
-  const masses = numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
   const invSqrtM = masses.map(m => 1 / Math.sqrt(m));
-
-  // Symmetrize, measure asymmetry, and mass-weight (Eh / (Bohr^2 * amu)).
+  const hessian = fd.hessian;
+  const asymmetry = fd.asymmetry;
+  // Symmetrize and mass-weight (Eh / (Bohr^2 * amu)).
   const mw = new Float64Array(dof * dof);
-  let asymmetry = 0;
   for (let i = 0; i < dof; i++) {
     for (let j = 0; j < dof; j++) {
-      const hij = hessian[i * dof + j];
-      const hji = hessian[j * dof + i];
-      const diff = Math.abs(hij - hji);
-      if (diff > asymmetry) asymmetry = diff;
-      const h = 0.5 * (hij + hji);
+      const h = 0.5 * (hessian[i * dof + j] + hessian[j * dof + i]);
       mw[i * dof + j] = h * invSqrtM[Math.floor(i / 3)] * invSqrtM[Math.floor(j / 3)];
     }
   }
@@ -1112,7 +1079,12 @@ function finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBoh
     }
   }
 
-  const {values, vectors} = symmetricEigen(mwProj, dof);
+  const eig = symmetricEigenHouseholder(mwProj, dof);
+  if (!eig.ok) throw new Error("Vibrational Hessian eigensolver did not converge.");
+  const values = eig.values;
+  const vectors = Array.from({length: dof}, (_, col) =>
+    Array.from({length: dof}, (_, row) => eig.q[row * dof + col]),
+  );
   // Conversion factor: sqrt(Eh / (Bohr^2 * amu)) -> cm^-1 (CODATA 2018)
   const AU_TO_CM1 = 5140.48714376;
   // Filter out the projected zero-frequency rigid modes (dot product with ortho > 0.5).
@@ -1192,6 +1164,10 @@ function finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBoh
     stepBohr,
     rigidCount: ortho.length,
     asymmetry,
+    evaluatedDisplacements: fd.evaluatedDisplacements,
+    fullDisplacements: fd.fullDisplacements,
+    symmetryOrder: fd.symmetryOrder,
+    hessianMethod: fd.hessianMethod,
     stationary,
     maxForceEhBohr,
     forceToleranceEhBohr,
@@ -1203,59 +1179,59 @@ function finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBoh
   };
 }
 
-/** Compute harmonic vibrational frequencies via central-difference Hessian of analytic forces. */
+/** Compute harmonic vibrational frequencies via symmetry + translational-invariance
+ * reduced central-difference Hessian of analytic forces (failing closed to full 6N). */
 export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options = {}) {
-  const dof = numbers.length * 3;
-  const stepBohr = 0.01; // ~0.0053 A (optimal for float32 MLIP analytic forces)
+  const stepBohr = Number.isFinite(options.stepBohr) && options.stepBohr > 0
+    ? options.stepBohr : 0.01; // ~0.0053 A (optimal for float32 MLIP analytic forces)
+  const masses = numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
   const centerForces = options.centerForces ?? evaluateFn(coordsBohr).forces;
   let maxForceEhBohr = 0;
   for (let i = 0; i < centerForces.length; i++) {
     const a = Math.abs(centerForces[i]);
     if (a > maxForceEhBohr) maxForceEhBohr = a;
   }
-  const hessian = new Float64Array(dof * dof);
-  const pos = Float64Array.from(coordsBohr);
-  for (let j = 0; j < dof; j++) {
-    const base = pos[j];
-    pos[j] = base + stepBohr;
-    const fp = evaluateFn(pos).forces;
-    pos[j] = base - stepBohr;
-    const fm = evaluateFn(pos).forces;
-    pos[j] = base;
-    for (let i = 0; i < dof; i++) {
-      // H_ij = d^2E / (dx_i dx_j) = -dF_i / dx_j
-      hessian[i * dof + j] = -(fp[i] - fm[i]) / (2 * stepBohr);
-    }
-    options.onProgress?.(j + 1, dof);
-  }
-  return finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBohr, options);
+  const fd = computeSymmetryReducedFdHessian(
+    numbers,
+    coordsBohr,
+    centerForces,
+    masses,
+    evaluateFn,
+    {
+      stepBohr,
+      allowSymmetry: options.allowSymmetry !== false,
+      symmetryAsymmetryGate: options.symmetryAsymmetryGate ?? 1e-4,
+      onProgress: options.onProgress,
+    },
+  );
+  return finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options);
 }
 
-/** Async central-difference harmonic vibrational analysis for WebGPU / async evaluators. */
+/** Async symmetry-reduced central-difference harmonic vibrational analysis for WebGPU / async evaluators. */
 export async function runNumericalVibrationsAsync(numbers, coordsBohr, evaluateFn, options = {}) {
-  const dof = numbers.length * 3;
-  const stepBohr = 0.01;
+  const stepBohr = Number.isFinite(options.stepBohr) && options.stepBohr > 0
+    ? options.stepBohr : 0.01;
+  const masses = numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
   const centerForces = options.centerForces ?? (await evaluateFn(coordsBohr)).forces;
   let maxForceEhBohr = 0;
   for (let i = 0; i < centerForces.length; i++) {
     const a = Math.abs(centerForces[i]);
     if (a > maxForceEhBohr) maxForceEhBohr = a;
   }
-  const hessian = new Float64Array(dof * dof);
-  const pos = Float64Array.from(coordsBohr);
-  for (let j = 0; j < dof; j++) {
-    const base = pos[j];
-    pos[j] = base + stepBohr;
-    const fp = (await evaluateFn(pos)).forces;
-    pos[j] = base - stepBohr;
-    const fm = (await evaluateFn(pos)).forces;
-    pos[j] = base;
-    for (let i = 0; i < dof; i++) {
-      hessian[i * dof + j] = -(fp[i] - fm[i]) / (2 * stepBohr);
-    }
-    options.onProgress?.(j + 1, dof);
-  }
-  return finalizeNumericalVibrations(numbers, coordsBohr, hessian, maxForceEhBohr, options);
+  const fd = await computeSymmetryReducedFdHessianAsync(
+    numbers,
+    coordsBohr,
+    centerForces,
+    masses,
+    evaluateFn,
+    {
+      stepBohr,
+      allowSymmetry: options.allowSymmetry !== false,
+      symmetryAsymmetryGate: options.symmetryAsymmetryGate ?? 1e-4,
+      onProgress: options.onProgress,
+    },
+  );
+  return finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options);
 }
 
 async function instantiateWasmMlipRuntime(manifest, wasmBytes, glueSource, weightsBytes, meta = {}) {
@@ -1421,11 +1397,14 @@ async function instantiateWasmMlipRuntime(manifest, wasmBytes, glueSource, weigh
     sourceUrl: meta.sourceUrl,
     evaluate: evaluateBohr,
     optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-      return runLbfgsOptimization(
-        coordsBohr,
-        pos => evaluateBohr(numbers, pos, charge, multiplicity),
-        opts,
-      );
+      const evalFn = pos => evaluateBohr(numbers, pos, charge, multiplicity);
+      if (opts.optimizer === "lbfgs") {
+        return runLbfgsOptimization(coordsBohr, evalFn, opts);
+      }
+      return runInternalCoordRfoOptimization(numbers, coordsBohr, evalFn, {
+        ...opts,
+        fallbackOptimizer: runLbfgsOptimization,
+      });
     },
     vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
       return runNumericalVibrations(
@@ -1462,11 +1441,14 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
           ...gpuRt,
           threads: 0,
           optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-            return runLbfgsOptimizationAsync(
-              coordsBohr,
-              pos => gpuRt.evaluate(numbers, pos, charge, multiplicity),
-              opts,
-            );
+            const evalFn = pos => gpuRt.evaluate(numbers, pos, charge, multiplicity);
+            if (opts.optimizer === "lbfgs") {
+              return runLbfgsOptimizationAsync(coordsBohr, evalFn, opts);
+            }
+            return runInternalCoordRfoOptimizationAsync(numbers, coordsBohr, evalFn, {
+              ...opts,
+              fallbackOptimizer: runLbfgsOptimizationAsync,
+            });
           },
           vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
             return runNumericalVibrationsAsync(

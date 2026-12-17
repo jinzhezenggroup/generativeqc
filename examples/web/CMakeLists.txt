@@ -101,7 +101,7 @@ file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"ty
 
 set(GENERATIVEQC_WEB_SHELL_ASSETS
     index.html style.css manifest.webmanifest app.mjs agent.mjs agent-tools.mjs agent-ui.mjs builder.mjs charts.mjs citation.mjs history-store.mjs i18n.mjs interop-formats.mjs molecule.mjs pub-view.mjs trajectory.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
-    smiles.mjs smiles-worker.mjs methods.mjs mlip-loader.mjs mlip-webgpu.mjs presets.mjs properties.mjs pwa-update.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs thermo.mjs wasm-package.mjs wavefunction-analysis.mjs remote-engine.mjs
+    smiles.mjs smiles-worker.mjs methods.mjs mlip-loader.mjs mlip-opt.mjs mlip-webgpu.mjs presets.mjs properties.mjs pwa-update.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs thermo.mjs wasm-package.mjs wavefunction-analysis.mjs remote-engine.mjs
     symmetry.mjs scan-conformers.mjs
     webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs webgpu-rij.mjs webgpu-xc.mjs webgpu-xc-worker.mjs orbital-sampler.mjs realspace.mjs)
 set(_gqc_sw_digest_input "")

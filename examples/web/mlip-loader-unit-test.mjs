@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
 import {readdir, readFile} from "node:fs/promises";
 import path from "node:path";
+import {pathToFileURL} from "node:url";
 import {
   ANGSTROM_PER_BOHR,
   MLIP_REGISTRY,
@@ -14,6 +16,8 @@ import {
   loadMlipBundleFromMirrors,
   loadMlipBundleFromUrl,
   resolveMlipMirrorUrl,
+  runInternalCoordRfoOptimization,
+  runInternalCoordRfoOptimizationAsync,
   runLbfgsOptimization,
   runLbfgsOptimizationAsync,
   runMlipJob,
@@ -517,6 +521,461 @@ if (process.env.GQC_MLIP_BUNDLE_DIR) {
   );
   assert.equal(vibAsync.modeCount, 1);
   assert.ok(Math.abs(vibAsync.modes[0].frequencyCm1 - vib.modes[0].frequencyCm1) < 1e-6);
+  // Async IC-RFO matches sync IC-RFO on H2 and converges cleanly.
+  const rfoSyncH2 = runInternalCoordRfoOptimization([1, 1], [0, 0, 0, 0, 0, 1.9], harmonicEval, {
+    maxOptSteps: 50,
+    optForceTol: 1e-8,
+    fallbackOptimizer: runLbfgsOptimization,
+  });
+  const rfoAsyncH2 = await runInternalCoordRfoOptimizationAsync(
+    [1, 1],
+    [0, 0, 0, 0, 0, 1.9],
+    async pos => harmonicEval(pos),
+    {
+      maxOptSteps: 50,
+      optForceTol: 1e-8,
+      fallbackOptimizer: runLbfgsOptimizationAsync,
+    },
+  );
+  assert.equal(rfoAsyncH2.converged, true);
+  assert.equal(rfoAsyncH2.evaluations, rfoSyncH2.evaluations);
+  assert.ok(Math.abs(rfoAsyncH2.energy - rfoSyncH2.energy) < 1e-12);
+  // Async symmetry-reduced vibrations must achieve exact same displacement reduction as sync.
+  assert.equal(vibAsync.evaluatedDisplacements, vib.evaluatedDisplacements);
+  assert.equal(vibAsync.hessianMethod, vib.hessianMethod);
+}
+
+// 9. Redundant Internal-Coordinate RFO + Lindh Hessian vs Cartesian L-BFGS (analytical coupled potentials).
+{
+  const BOHR_PER_ANG = 1 / ANGSTROM_PER_BOHR;
+  const toBohr = coordsAng => coordsAng.map(v => v * BOHR_PER_ANG);
+
+  // Build an exact rotation/translation-invariant coupled molecular potential (stiff bonds + bends + soft nonbonded
+  // pair springs) centered around a reference equilibrium geometry in Bohr, mimicking real QM Hessian anisotropy.
+  function makeCoupledPotential(numbers, eqCoordsBohr, bondedPairs) {
+    const nAtoms = numbers.length;
+    const eqDist = (i, j) => Math.hypot(
+      eqCoordsBohr[3 * i] - eqCoordsBohr[3 * j],
+      eqCoordsBohr[3 * i + 1] - eqCoordsBohr[3 * j + 1],
+      eqCoordsBohr[3 * i + 2] - eqCoordsBohr[3 * j + 2],
+    );
+    const bondSet = new Set(bondedPairs.map(([i, j]) => `${Math.min(i, j)}-${Math.max(i, j)}`));
+    const pairs = [];
+    for (let i = 0; i < nAtoms; i++) {
+      for (let j = i + 1; j < nAtoms; j++) {
+        const key = `${i}-${j}`;
+        const r0 = eqDist(i, j);
+        const isBond = bondSet.has(key);
+        // Stiff bonds (~0.45 Eh/Bohr^2), softer 1-3/1-4/nonbonded couplings (~0.02-0.06) create strong ill-conditioning.
+        const k = isBond ? 0.45 : (r0 < 5.0 ? 0.04 : 0.008);
+        pairs.push({i, j, r0, k, isBond});
+      }
+    }
+    return coords => {
+      let energy = 0;
+      const forces = new Float64Array(nAtoms * 3);
+      for (const {i, j, r0, k, isBond} of pairs) {
+        const dx = coords[3 * i] - coords[3 * j];
+        const dy = coords[3 * i + 1] - coords[3 * j + 1];
+        const dz = coords[3 * i + 2] - coords[3 * j + 2];
+        const r = Math.hypot(dx, dy, dz);
+        if (isBond) {
+          // Anharmonic Morse bond: D * (1 - exp(-a*(r - r0)))^2, k = 2 * D * a^2
+          const a = 1.05;
+          const D = k / (2 * a * a);
+          const e = Math.exp(-a * (r - r0));
+          const u = 1 - e;
+          energy += D * u * u;
+          const dEdr = 2 * D * u * a * e;
+          const s = -dEdr / r;
+          forces[3 * i] += s * dx; forces[3 * i + 1] += s * dy; forces[3 * i + 2] += s * dz;
+          forces[3 * j] -= s * dx; forces[3 * j + 1] -= s * dy; forces[3 * j + 2] -= s * dz;
+        } else {
+          const diff = r - r0;
+          energy += 0.5 * k * diff * diff;
+          const s = (-k * diff) / r;
+          forces[3 * i] += s * dx; forces[3 * i + 1] += s * dy; forces[3 * i + 2] += s * dz;
+          forces[3 * j] -= s * dx; forces[3 * j + 1] -= s * dy; forces[3 * j + 2] -= s * dz;
+        }
+      }
+      return {energy, forces: Array.from(forces)};
+    };
+  }
+
+  function perturb(coordsBohr, seed = 1, amp = 0.14) {
+    let s = seed >>> 0;
+    const next = () => {
+      s = (1664525 * s + 1013904223) >>> 0;
+      return (s / 0xffffffff) * 2 - 1;
+    };
+    return coordsBohr.map(v => v + amp * next());
+  }
+
+  // Reference geometries (Angstrom)
+  const ethanolEq = toBohr([
+    -0.747, 0.021, 0.0,
+     0.768, -0.025, 0.0,
+     1.186, 1.330, 0.0,
+    -1.132, -0.491, 0.889,
+    -1.132, -0.491, -0.889,
+    -1.124, 1.049, 0.0,
+     1.148, -0.548, 0.889,
+     1.148, -0.548, -0.889,
+     2.148, 1.355, 0.0,
+  ]);
+  const ethanolNums = [6, 6, 8, 1, 1, 1, 1, 1, 1];
+  const ethanolBonds = [[0, 1], [1, 2], [0, 3], [0, 4], [0, 5], [1, 6], [1, 7], [2, 8]];
+
+  const butaneEq = toBohr([
+    -1.950, -0.250, 0.0,
+    -0.650,  0.550, 0.0,
+     0.650, -0.250, 0.0,
+     1.950,  0.550, 0.0,
+    -2.820,  0.410, 0.0,
+    -2.010, -0.890, 0.890,
+    -2.010, -0.890, -0.890,
+    -0.650,  1.200, 0.890,
+    -0.650,  1.200, -0.890,
+     0.650, -0.900, 0.890,
+     0.650, -0.900, -0.890,
+     2.820, -0.110, 0.0,
+     2.010,  1.190, 0.890,
+     2.010,  1.190, -0.890,
+  ]);
+  const butaneNums = [6, 6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+  const butaneBonds = [[0, 1], [1, 2], [2, 3], [0, 4], [0, 5], [0, 6], [1, 7], [1, 8], [2, 9], [2, 10], [3, 11], [3, 12], [3, 13]];
+
+  const benzeneAng = [];
+  for (let k = 0; k < 6; k++) {
+    const th = (k * Math.PI) / 3;
+    benzeneAng.push(1.395 * Math.cos(th), 1.395 * Math.sin(th), 0);
+  }
+  for (let k = 0; k < 6; k++) {
+    const th = (k * Math.PI) / 3;
+    benzeneAng.push(2.482 * Math.cos(th), 2.482 * Math.sin(th), 0);
+  }
+  const benzeneEq = toBohr(benzeneAng);
+  const benzeneNums = [6, 6, 6, 6, 6, 6, 1, 1, 1, 1, 1, 1];
+  const benzeneBonds = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [0, 6], [1, 7], [2, 8], [3, 9], [4, 10], [5, 11]];
+
+  const waterDimerEq = toBohr([
+    0.0, 0.0, 0.0,
+    0.957, 0.0, 0.0,
+    -0.240, 0.927, 0.0,
+    2.90, 0.0, 0.0,
+    3.25, 0.76, 0.45,
+    3.25, -0.76, 0.45,
+  ]);
+  const waterDimerNums = [8, 1, 1, 8, 1, 1];
+  const waterDimerBonds = [[0, 1], [0, 2], [3, 4], [3, 5]];
+
+  const co2Eq = toBohr([0, 0, 0, 0, 0, 1.162, 0, 0, -1.162]);
+  const co2Nums = [6, 8, 8];
+  const co2Bonds = [[0, 1], [0, 2]];
+
+  const analyticalBench = [
+    {name: "Ethanol (9a)", numbers: ethanolNums, eq: ethanolEq, bonds: ethanolBonds, seed: 11, amp: 0.16},
+    {name: "n-Butane (14a)", numbers: butaneNums, eq: butaneEq, bonds: butaneBonds, seed: 22, amp: 0.16},
+    {name: "Benzene (12a)", numbers: benzeneNums, eq: benzeneEq, bonds: benzeneBonds, seed: 33, amp: 0.14},
+    {name: "Water Dimer (6a)", numbers: waterDimerNums, eq: waterDimerEq, bonds: waterDimerBonds, seed: 44, amp: 0.16},
+    {name: "Linear CO2 (3a)", numbers: co2Nums, eq: co2Eq, bonds: co2Bonds, seed: 55, amp: 0.12},
+  ];
+
+  let totalLbfgsEvals = 0;
+  let totalRfoEvals = 0;
+  for (const tc of analyticalBench) {
+    const evalFn = makeCoupledPotential(tc.numbers, tc.eq, tc.bonds);
+    const start = perturb(tc.eq, tc.seed, tc.amp);
+    const lbfgs = runLbfgsOptimization(start, evalFn, {maxOptSteps: 250, optForceTol: 1e-6});
+    const rfo = runInternalCoordRfoOptimization(tc.numbers, start, evalFn, {
+      maxOptSteps: 250,
+      optForceTol: 1e-6,
+      fallbackOptimizer: runLbfgsOptimization,
+    });
+    assert.equal(rfo.converged, true, `IC-RFO did not converge on ${tc.name}`);
+    assert.equal(rfo.optimizer, "ic-rfo", `Expected IC-RFO (not fallback) on ${tc.name}`);
+    assert.ok(rfo.maxForce <= 1e-6, `IC-RFO maxForce ${rfo.maxForce} > 1e-6 on ${tc.name}`);
+    assert.ok(Math.abs(rfo.energy - 0.0) < 1e-7, `IC-RFO energy ${rfo.energy} not at minimum on ${tc.name}`);
+    if (lbfgs.converged) {
+      assert.ok(Math.abs(rfo.energy - lbfgs.energy) < 1e-7,
+        `IC-RFO vs L-BFGS energy mismatch on ${tc.name}: ${rfo.energy} vs ${lbfgs.energy}`);
+    }
+    totalLbfgsEvals += lbfgs.evaluations;
+    totalRfoEvals += rfo.evaluations;
+    if (tc.numbers.length > 3) {
+      assert.ok(rfo.evaluations < lbfgs.evaluations,
+        `Expected IC-RFO (${rfo.evaluations}) < L-BFGS (${lbfgs.evaluations}) on ${tc.name}`);
+    }
+    console.log(
+      `[Analytical ${tc.name.padEnd(16)}] L-BFGS=${String(lbfgs.evaluations).padStart(3)} evals (${lbfgs.iterations} steps, conv=${lbfgs.converged})` +
+      ` -> IC-RFO=${String(rfo.evaluations).padStart(2)} evals (${rfo.iterations} steps) | ${(lbfgs.evaluations / rfo.evaluations).toFixed(2)}x fewer | E=${rfo.energy.toExponential(2)}`,
+    );
+  }
+  assert.ok(totalLbfgsEvals / totalRfoEvals >= 1.9,
+    `Expected >= 1.9x aggregate evaluation speedup across coupled benchmarks, got ${(totalLbfgsEvals / totalRfoEvals).toFixed(2)}x`);
+
+  // Single-atom fallback must cleanly delegate to L-BFGS and converge in 0 steps.
+  const arOpt = runInternalCoordRfoOptimization([18], [0, 0, 0], () => ({energy: -1.0, forces: [0, 0, 0]}), {
+    fallbackOptimizer: runLbfgsOptimization,
+  });
+  assert.equal(arOpt.converged, true);
+  assert.equal(arOpt.iterations, 0);
+
+  // 9. Symmetry + translational-invariance reduced numerical vibrations vs brute-force 6N.
+  const h2oEq = toBohr([0, 0, 0, 0, 0.75716, 0.58626, 0, -0.75716, 0.58626]);
+  const chA = 1.089 / Math.sqrt(3);
+  const ch4Eq = toBohr([0, 0, 0, chA, chA, chA, chA, -chA, -chA, -chA, chA, -chA, -chA, -chA, chA]);
+  const ethanolC1Eq = ethanolEq.slice();
+  ethanolC1Eq[8 * 3 + 2] = 0.65 * BOHR_PER_ANG;
+
+  const vibCases = [
+    {name: "H2O (C2v)", numbers: [8, 1, 1], eq: h2oEq, bonds: [[0, 1], [0, 2]], expEval: 5, expSym: 4},
+    {name: "CH4 (Td)", numbers: [6, 1, 1, 1, 1], eq: ch4Eq, bonds: [[0, 1], [0, 2], [0, 3], [0, 4]], expEval: 5, expSym: 24},
+    {name: "C6H6 (D6h)", numbers: benzeneNums, eq: benzeneEq, bonds: benzeneBonds, expEval: 8, expSym: 24},
+    {name: "CO2 (Dinfh)", numbers: co2Nums, eq: co2Eq, bonds: co2Bonds, expEval: 3, expSym: 16},
+    {name: "C2H5OH (Cs)", numbers: ethanolNums, eq: ethanolEq, bonds: ethanolBonds, expEval: 32, expSym: 2},
+    {name: "C2H5OH (C1)", numbers: ethanolNums, eq: ethanolC1Eq, bonds: ethanolBonds, expEval: 48, expSym: 1},
+  ];
+  for (const vc of vibCases) {
+    const evalFn = makeCoupledPotential(vc.numbers, vc.eq, vc.bonds);
+    const acc = runNumericalVibrations(vc.numbers, vc.eq, evalFn, {allowSymmetry: true, stepBohr: 0.001});
+    const ref = runNumericalVibrations(vc.numbers, vc.eq, evalFn, {allowSymmetry: false, stepBohr: 0.001});
+    assert.equal(acc.evaluatedDisplacements, vc.expEval,
+      `${vc.name}: expected ${vc.expEval} evals, got ${acc.evaluatedDisplacements}`);
+    assert.equal(acc.fullDisplacements, 6 * vc.numbers.length);
+    assert.equal(acc.symmetryOrder, vc.expSym, `${vc.name}: expected |G|=${vc.expSym}, got ${acc.symmetryOrder}`);
+    assert.equal(acc.hessianMethod, "symmetry-fd");
+    assert.equal(ref.hessianMethod, "full-fd");
+    assert.equal(acc.modes.length, ref.modes.length);
+    let maxDf = 0;
+    for (let i = 0; i < ref.modes.length; i++) {
+      maxDf = Math.max(maxDf, Math.abs(acc.modes[i].frequencyCm1 - ref.modes[i].frequencyCm1));
+    }
+    assert.ok(maxDf < 0.05, `${vc.name}: symmetry vib max |Δω| = ${maxDf.toFixed(4)} cm^-1 >= 0.05`);
+  }
+
+  // Fail-closed gate check: breaking rotational symmetry artificially must fall back to full-fd.
+  const baseH2oEval = makeCoupledPotential([8, 1, 1], h2oEq, [[0, 1], [0, 2]]);
+  const brokenSymEval = coords => {
+    const res = baseH2oEval(coords);
+    // Anisotropic non-symmetric spring on atom 1 only -> violates C2v & translation sum rule on H.
+    const dz = coords[3 * 1 + 2] - h2oEq[3 * 1 + 2];
+    res.forces[3 * 1 + 2] -= 0.05 * dz;
+    return res;
+  };
+  const guarded = runNumericalVibrations([8, 1, 1], h2oEq, brokenSymEval, {allowSymmetry: true, stepBohr: 0.005});
+  assert.equal(guarded.hessianMethod, "full-fd", "Asymmetry > 1e-4 must fail closed to full-fd");
+  assert.equal(guarded.evaluatedDisplacements, 18);
+
+  // Verify async WebGPU-style evaluator paths match sync IC-RFO and symmetry-reduced vibrations identically.
+  const ethEval = makeCoupledPotential(ethanolNums, ethanolEq, ethanolBonds);
+  const ethStart = ethanolEq.map((v, idx) => v + (idx % 3 === 0 ? 0.14 : -0.10));
+  const ethSync = runInternalCoordRfoOptimization(ethanolNums, ethStart, ethEval, {
+    maxOptSteps: 60,
+    optForceTol: 1e-5,
+    fallbackOptimizer: runLbfgsOptimization,
+  });
+  const ethAsync = await runInternalCoordRfoOptimizationAsync(
+    ethanolNums,
+    ethStart,
+    async pos => ethEval(pos),
+    {
+      maxOptSteps: 60,
+      optForceTol: 1e-5,
+      fallbackOptimizer: runLbfgsOptimizationAsync,
+    },
+  );
+  assert.equal(ethAsync.converged, true);
+  assert.equal(ethAsync.optimizer, "ic-rfo");
+  assert.equal(ethAsync.evaluations, ethSync.evaluations);
+  assert.ok(Math.abs(ethAsync.energy - ethSync.energy) < 1e-12);
+
+  const benzEval = makeCoupledPotential(benzeneNums, benzeneEq, benzeneBonds);
+  const benzVibAsync = await runNumericalVibrationsAsync(
+    benzeneNums,
+    benzeneEq,
+    async pos => benzEval(pos),
+    {allowSymmetry: true, stepBohr: 0.001},
+  );
+  const benzVibRef = runNumericalVibrations(benzeneNums, benzeneEq, benzEval, {
+    allowSymmetry: false,
+    stepBohr: 0.001,
+  });
+  assert.equal(benzVibAsync.evaluatedDisplacements, 8, "Async Benzene D6h must reduce 72 -> 8 displacements (9.0x)");
+  assert.equal(benzVibAsync.hessianMethod, "symmetry-fd");
+  for (let i = 0; i < benzVibRef.modes.length; i++) {
+    assert.ok(Math.abs(benzVibAsync.modes[i].frequencyCm1 - benzVibRef.modes[i].frequencyCm1) < 0.05);
+  }
+}
+
+// 10. Optional real quantum oracle (live WASM GFN2-xTB) before-vs-after benchmarks.
+const wasmSiteDir = process.argv[2] || process.env.GQC_WASM_SITE_DIR || "";
+if (wasmSiteDir && existsSync(path.join(wasmSiteDir, "generativeqc_web_mt.mjs"))) {
+  const {execute} = await import("./engine.mjs");
+  const {default: createModule} = await import(
+    pathToFileURL(path.join(wasmSiteDir, "generativeqc_web_mt.mjs")).href,
+  );
+  const mod = await createModule();
+  const BOHR_PER_ANG = 1 / ANGSTROM_PER_BOHR;
+  const makeXtbEval = numbers => coordsBohr => {
+    const res = execute(mod, {
+      numbers,
+      coordinates: Array.from(coordsBohr, v => v * ANGSTROM_PER_BOHR),
+      charge: 0,
+      multiplicity: 1,
+      method: "gfn2-xtb",
+      basis: "",
+      withForces: true,
+      optimize: false,
+    });
+    return {energy: res.energy, forces: res.forces};
+  };
+
+  function perturbBohr(coordsAng, seed, ampBohr) {
+    let s = seed >>> 0;
+    const next = () => {
+      s = (1664525 * s + 1013904223) >>> 0;
+      return (s / 0xffffffff) * 2 - 1;
+    };
+    return coordsAng.map(v => v * BOHR_PER_ANG + ampBohr * next());
+  }
+
+  const ethanolAng = [
+    -0.747, 0.021, 0.0, 0.768, -0.025, 0.0, 1.186, 1.330, 0.0,
+    -1.132, -0.491, 0.889, -1.132, -0.491, -0.889, -1.124, 1.049, 0.0,
+     1.148, -0.548, 0.889, 1.148, -0.548, -0.889, 2.148, 1.355, 0.0,
+  ];
+  const butaneAng = [
+    -1.950, -0.250, 0.0, -0.650, 0.550, 0.0, 0.650, -0.250, 0.0, 1.950, 0.550, 0.0,
+    -2.820, 0.410, 0.0, -2.010, -0.890, 0.890, -2.010, -0.890, -0.890,
+    -0.650, 1.200, 0.890, -0.650, 1.200, -0.890, 0.650, -0.900, 0.890, 0.650, -0.900, -0.890,
+     2.820, -0.110, 0.0, 2.010, 1.190, 0.890, 2.010, 1.190, -0.890,
+  ];
+  const benzeneAng = [];
+  for (let k = 0; k < 6; k++) {
+    const th = (k * Math.PI) / 3;
+    benzeneAng.push(1.395 * Math.cos(th), 1.395 * Math.sin(th), 0);
+  }
+  for (let k = 0; k < 6; k++) {
+    const th = (k * Math.PI) / 3;
+    benzeneAng.push(2.482 * Math.cos(th), 2.482 * Math.sin(th), 0);
+  }
+  const waterDimerAng = [
+    0.0, 0.0, 0.0, 0.96, 0.0, 0.0, -0.24, 0.93, 0.0,
+    2.90, 0.0, 0.0, 3.25, 0.76, 0.45, 3.25, -0.76, 0.45,
+  ];
+  // Aspirin (21 atoms, C9H8O4)
+  const aspirinNums = [6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 6, 8, 6, 1, 1, 1, 1, 1, 1, 1, 1];
+  const aspirinAng = [
+     0.916, -0.145, -0.025,
+     1.090,  1.239, -0.025,
+     2.382,  1.762, -0.015,
+     3.489,  0.915, -0.005,
+     3.309, -0.464, -0.005,
+     2.023, -1.007, -0.015,
+     1.894, -2.495, -0.015,
+     2.852, -3.251, -0.005,
+     0.630, -2.976, -0.025,
+    -0.369, -0.668, -0.035,
+    -1.425,  0.193, -0.045,
+    -1.260,  1.392, -0.045,
+    -2.752, -0.517, -0.055,
+     0.220,  1.885, -0.035,
+     2.518,  2.839, -0.015,
+     4.492,  1.326,  0.005,
+     4.162, -1.132,  0.005,
+     0.638, -3.949, -0.025,
+    -3.556,  0.218, -0.065,
+    -2.826, -1.150,  0.835,
+    -2.826, -1.150, -0.945,
+  ];
+
+  // Ibuprofen (33 atoms, C13H18O2)
+  const ibuprofenNums = [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+  const ibuprofenAng = [
+    -1.26,  0.07, -0.04,  -0.55,  1.26,  0.14,   0.84,  1.25,  0.14,   1.55,  0.06, -0.04,
+     0.83, -1.12, -0.22,  -0.56, -1.12, -0.22,  -2.77,  0.08, -0.04,  -3.36, -0.60,  1.20,
+    -4.88, -0.53,  1.15,  -2.86, -2.04,  1.34,   3.06,  0.05, -0.04,   3.61,  1.27, -0.78,
+     3.60, -1.21, -0.70,   4.12, -2.14, -0.10,   3.47, -1.26, -2.04,  -1.09,  2.19,  0.29,
+     1.37,  2.18,  0.29,   1.36, -2.05, -0.37,  -1.10, -2.04, -0.37,  -3.15,  1.10, -0.10,
+    -3.14, -0.45, -0.92,  -3.04, -0.06,  2.10,  -5.28, -1.03,  2.03,  -5.22,  0.50,  1.11,
+    -5.27, -1.02,  0.25,  -3.25, -2.51,  2.24,  -3.20, -2.62,  0.49,  -1.77, -2.08,  1.37,
+     3.41,  0.04,  1.00,   4.70,  1.26, -0.77,   3.28,  2.19, -0.29,   3.27,  1.29, -1.82,
+     3.84, -2.09, -2.41,
+  ];
+
+  // Realistic chemical distortion of ethanol (C-C stretch + C-O stretch + OH torsion twist).
+  const ethanolDistAng = ethanolAng.slice();
+  ethanolDistAng[0] -= 0.15;
+  ethanolDistAng[3 * 2 + 1] += 0.12;
+  ethanolDistAng[3 * 8 + 2] += 0.35;
+
+  const xtbBench = [
+    {name: "Ethanol (9a)", numbers: [6, 6, 8, 1, 1, 1, 1, 1, 1], coords: ethanolDistAng.map(v => v * BOHR_PER_ANG)},
+    {name: "n-Butane (14a)", numbers: [6, 6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], coords: perturbBohr(butaneAng, 202, 0.14)},
+    {name: "Benzene (12a)", numbers: [6, 6, 6, 6, 6, 6, 1, 1, 1, 1, 1, 1], coords: perturbBohr(benzeneAng, 303, 0.12)},
+    {name: "Water Dimer (6a)", numbers: [8, 1, 1, 8, 1, 1], coords: perturbBohr(waterDimerAng, 404, 0.14)},
+    {name: "Aspirin (21a)", numbers: aspirinNums, coords: perturbBohr(aspirinAng, 505, 0.10)},
+    {name: "Ibuprofen (33a)", numbers: ibuprofenNums, coords: ibuprofenAng.map(v => v * BOHR_PER_ANG)},
+  ];
+
+  console.log("\n=== Live Quantum GFN2-xTB Optimization: Cartesian L-BFGS vs Redundant IC-RFO + Lindh ===");
+  for (const tc of xtbBench) {
+    const evalFn = makeXtbEval(tc.numbers);
+    const t0 = performance.now();
+    const lbfgs = runLbfgsOptimization(tc.coords, evalFn, {maxOptSteps: 120, optForceTol: 3e-4});
+    const tLbfgs = (performance.now() - t0) / 1000;
+    const t1 = performance.now();
+    const rfo = runInternalCoordRfoOptimization(tc.numbers, tc.coords, evalFn, {
+      maxOptSteps: 120,
+      optForceTol: 3e-4,
+      fallbackOptimizer: runLbfgsOptimization,
+    });
+    const tRfo = (performance.now() - t1) / 1000;
+    assert.equal(rfo.converged, true, `GFN2-xTB IC-RFO did not converge on ${tc.name}`);
+    assert.ok(rfo.maxForce <= 3e-4, `GFN2-xTB IC-RFO maxForce ${rfo.maxForce} > 3e-4 on ${tc.name}`);
+    if (lbfgs.converged) {
+      assert.ok(rfo.energy <= lbfgs.energy + 1e-5,
+        `GFN2-xTB IC-RFO energy higher than L-BFGS on ${tc.name}: ${rfo.energy} vs ${lbfgs.energy}`);
+    }
+    const speedup = (lbfgs.evaluations / rfo.evaluations).toFixed(2);
+    console.log(
+      `PASS  ${tc.name.padEnd(18)} | L-BFGS: ${String(lbfgs.iterations).padStart(3)} steps / ${String(lbfgs.evaluations).padStart(3)} evals (${tLbfgs.toFixed(2)}s, conv=${lbfgs.converged})` +
+      ` -> IC-RFO: ${String(rfo.iterations).padStart(3)} steps / ${String(rfo.evaluations).padStart(3)} evals (${tRfo.toFixed(2)}s) | ${speedup}x fewer evals | ΔE=${(rfo.energy - lbfgs.energy).toExponential(2)} Ha`,
+    );
+  }
+
+  console.log("\n=== Live Quantum GFN2-xTB Numerical Vibrations: Symmetry-Reduced vs Full 6N ===");
+  const h2oAng = [0, 0, 0, 0, 0.75716, 0.58626, 0, -0.75716, 0.58626];
+  const chA = 1.089 / Math.sqrt(3);
+  const ch4Ang = [0, 0, 0, chA, chA, chA, chA, -chA, -chA, -chA, chA, -chA, -chA, -chA, chA];
+  const xtbVibs = [
+    {name: "H2O (C2v)", numbers: [8, 1, 1], coords: h2oAng.map(v => v * BOHR_PER_ANG), expEval: 5},
+    {name: "CH4 (Td)", numbers: [6, 1, 1, 1, 1], coords: ch4Ang.map(v => v * BOHR_PER_ANG), expEval: 5},
+    {name: "C6H6 (D6h)", numbers: [6, 6, 6, 6, 6, 6, 1, 1, 1, 1, 1, 1], coords: benzeneAng.map(v => v * BOHR_PER_ANG), expEval: 8},
+    {name: "C2H5OH (Cs)", numbers: [6, 6, 8, 1, 1, 1, 1, 1, 1], coords: ethanolAng.map(v => v * BOHR_PER_ANG), expEval: 32},
+  ];
+  for (const vc of xtbVibs) {
+    const evalFn = makeXtbEval(vc.numbers);
+    const t0 = performance.now();
+    const ref = runNumericalVibrations(vc.numbers, vc.coords, evalFn, {allowSymmetry: false, stepBohr: 0.002});
+    const tRef = (performance.now() - t0) / 1000;
+    const t1 = performance.now();
+    const acc = runNumericalVibrations(vc.numbers, vc.coords, evalFn, {allowSymmetry: true, stepBohr: 0.002});
+    const tAcc = (performance.now() - t1) / 1000;
+    assert.equal(acc.evaluatedDisplacements, vc.expEval);
+    let maxDf = 0;
+    for (let i = 0; i < ref.modes.length; i++) {
+      maxDf = Math.max(maxDf, Math.abs(acc.modes[i].frequencyCm1 - ref.modes[i].frequencyCm1));
+    }
+    assert.ok(maxDf < 0.05, `GFN2-xTB symmetry vib ${vc.name} max |Δω| = ${maxDf.toFixed(4)} cm^-1`);
+    console.log(
+      `PASS  ${vc.name.padEnd(14)} | evals=${String(acc.evaluatedDisplacements).padStart(2)}/${acc.fullDisplacements} (|G|=${String(acc.symmetryOrder).padStart(2)})` +
+      ` | max|Δω|=${maxDf.toFixed(4)} cm⁻¹ | acc=${tAcc.toFixed(3)}s vs ref=${tRef.toFixed(3)}s (${(tRef / Math.max(tAcc, 1e-4)).toFixed(1)}x)`,
+    );
+  }
+  console.log("mlip-loader-unit-test passed");
+  process.exit(0);
 }
 
 console.log("mlip-loader-unit-test passed");

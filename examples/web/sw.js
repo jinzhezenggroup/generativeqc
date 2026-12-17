@@ -47,6 +47,7 @@ const SHELL_ASSETS = [
   "./marching-cubes.mjs",
   "./methods.mjs",
   "./mlip-loader.mjs",
+  "./mlip-opt.mjs",
   "./mlip-webgpu.mjs",
   "./molecule.mjs",
   "./orbital-sampler.mjs",

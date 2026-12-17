@@ -4843,7 +4843,7 @@ async function downloadOfflinePack() {
       "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
       "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
       "./i18n.mjs", "./interop-formats.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
-      "./mlip-loader.mjs", "./mlip-webgpu.mjs", "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
+      "./mlip-loader.mjs", "./mlip-opt.mjs", "./mlip-webgpu.mjs", "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
       "./presets.mjs", "./properties.mjs", "./pub-view.mjs", "./pwa-update.mjs", "./realspace.mjs",
       "./remote-engine.mjs", "./scan-conformers.mjs", "./smiles.mjs",
       "./smiles-worker.mjs", "./symmetry.mjs", "./thermo.mjs", "./trajectory.mjs", "./wasm-package.mjs",
