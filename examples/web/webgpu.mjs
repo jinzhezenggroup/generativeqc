@@ -252,7 +252,30 @@ export async function acquireWebGpuDevice({
     device = null;
   }
 
-  // On iOS WebKit / Metal, requesting explicit requiredLimits near adapter.limits
+  // Stepped fallback for WebKit/Metal: if a >256 MiB limit (e.g. 512 MiB / 1 GiB)
+  // was rejected, retry clamped to 256 MiB before falling all the way back to spec defaults.
+  const STEP_CAP_BYTES = 256 * 1024 * 1024;
+  if (!device && Object.keys(clampedLimits).length > 0) {
+    const steppedLimits = {};
+    let shrunk = false;
+    for (const [key, val] of Object.entries(clampedLimits)) {
+      if ((key === "maxStorageBufferBindingSize" || key === "maxBufferSize") && val > STEP_CAP_BYTES) {
+        steppedLimits[key] = STEP_CAP_BYTES;
+        shrunk = true;
+      } else {
+        steppedLimits[key] = val;
+      }
+    }
+    if (shrunk) {
+      try {
+        device = await probe.adapter.requestDevice({label, requiredLimits: steppedLimits});
+      } catch {
+        device = null;
+      }
+    }
+  }
+
+  // On iOS WebKit / Metal, requesting any explicit requiredLimits near adapter.limits
   // (or optional features) can fail requestDevice even when default spec limits succeed.
   // Retry once with default limits and still enforce checkMinimumLimits below.
   if (!device && hasExplicitRequest) {

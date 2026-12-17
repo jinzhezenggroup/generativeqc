@@ -334,7 +334,7 @@ export function partitionWgslModuleForEntryPoints(wgslSource, entryPoints, chunk
   });
 }
 
-function detectMobileLimits(deviceHandle, env = globalThis.navigator ?? {}) {
+export function detectMobileLimits(deviceHandle, env = globalThis.navigator ?? {}) {
   const ua = String(env.userAgent ?? "");
   const isIosOrMobile =
     /iPhone|iPad|iPod|Android|Mobile/i.test(ua) ||
@@ -344,11 +344,14 @@ function detectMobileLimits(deviceHandle, env = globalThis.navigator ?? {}) {
   // Only classify as mobile from buffer limits when strictly below 128 MiB;
   // desktop WebGPU devices default to 256 MiB unless higher limits are requested.
   const isMobile = isIosOrMobile || maxBuf < 128 * 1024 * 1024;
+  // Allow mobile devices (e.g. iOS 26 Safari / Metal on 6-8 GB unified memory) to use
+  // whatever storage buffer size the GPU actually grants up to 384 MiB (covering 33-atom
+  // Ibuprofen ~162-299 MiB across DPA4-Nano/Mini/Neo; 128 MiB GPUs still clamp safely to
+  // maxStorage/maxBuf and fall back to WASM), and desktop GPUs up to 1 GiB (covering
+  // 94-atom PEG-13 ~889 MiB). Keep the 32-dispatch Metal watchdog guard on mobile.
   return {
     isMobile,
-    // Mobile/iOS stays <= 128 MiB (WebGPU 1.0 spec default, < 9% of Safari's tab budget);
-    // desktop GPUs scale up to min(adapter limit, 1 GiB) so 94-atom DPA4-Neo fits in VRAM.
-    maxArenaBytes: Math.min(maxStorage, maxBuf, isMobile ? 128 * 1024 * 1024 : 1024 * 1024 * 1024),
+    maxArenaBytes: Math.min(maxStorage, maxBuf, isMobile ? 384 * 1024 * 1024 : 1024 * 1024 * 1024),
     maxWorkgroups: deviceHandle.limits?.maxComputeWorkgroupsPerDimension ?? 65535,
     maxDispatchesPerSubmit: isMobile ? 32 : 0, // 0 = single submit on desktop
   };
@@ -387,8 +390,9 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
     handle = await acquireWebGpuDevice({
       gpu: options.gpu,
       allowFallbackAdapter: Boolean(options.allowFallbackAdapter),
-      // Request up to 1 GiB storage/buffer bindings (clamped safely to adapter
-      // limits inside acquireWebGpuDevice) so 94+ atom DPA4-Neo work_arenas fit on desktop GPUs.
+      // Request up to 1 GiB storage/buffer bindings (clamped safely to adapter limits
+      // and stepped down to 256 MiB / spec defaults on WebKit/Metal inside acquireWebGpuDevice)
+      // so 94+ atom DPA4-Neo work_arenas fit on desktop GPUs and up to 384 MiB fit on iOS 26.
       requiredLimits: {
         maxStorageBufferBindingSize: 1024 * 1024 * 1024,
         maxBufferSize: 1024 * 1024 * 1024,

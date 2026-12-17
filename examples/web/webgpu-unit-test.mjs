@@ -448,6 +448,57 @@ console.log("[2/6] Testing WebGPU probing, device.lost recovery, and fallback...
   const rejectedHandle = await acquireWebGpuDevice({gpu: gpuRetryTooSmall});
   assert.equal(rejectedHandle, null, "device below WEBGPU_MIN_LIMITS must fail closed");
   assert.equal(destroyedLow, true, "rejected default-limits device must be destroyed");
+
+  // Stepped limit fallback: 512 MiB / 1 GiB rejected -> 256 MiB retry succeeds without falling to 128 MiB default.
+  const steppedSeen = [];
+  const gpuStepped = {
+    async requestAdapter() {
+      return {
+        limits: {...adapterLimits, maxStorageBufferBindingSize: 512 * 1024 * 1024, maxBufferSize: 1024 * 1024 * 1024},
+        features: new Set(),
+        async requestDevice(desc) {
+          steppedSeen.push(desc);
+          if ((desc?.requiredLimits?.maxStorageBufferBindingSize ?? 0) > 256 * 1024 * 1024) {
+            throw new Error("512 MiB rejected");
+          }
+          return {
+            limits: {...adapterLimits, maxStorageBufferBindingSize: 256 * 1024 * 1024, maxBufferSize: 256 * 1024 * 1024},
+            features: new Set(),
+            lost: new Promise(() => {}),
+            destroy() {},
+          };
+        },
+      };
+    },
+  };
+  const steppedHandle = await acquireWebGpuDevice({
+    gpu: gpuStepped,
+    requiredLimits: {maxStorageBufferBindingSize: 512 * 1024 * 1024, maxBufferSize: 1024 * 1024 * 1024},
+  });
+  assert.ok(steppedHandle, "stepped 256 MiB fallback must succeed");
+  assert.equal(steppedSeen.length, 2);
+  assert.equal(steppedSeen[0].requiredLimits.maxStorageBufferBindingSize, 512 * 1024 * 1024);
+  assert.equal(steppedSeen[1].requiredLimits.maxStorageBufferBindingSize, 256 * 1024 * 1024);
+  assert.equal(steppedHandle.limits.maxStorageBufferBindingSize, 256 * 1024 * 1024);
+  steppedHandle.destroy();
+
+  // MLIP mobile vs desktop arena caps (Ibuprofen 299 MiB on iPhone, PEG-13 889 MiB on desktop).
+  const {detectMobileLimits} = await import("./mlip-webgpu.mjs");
+  const iphoneMlip = detectMobileLimits(
+    {limits: {maxStorageBufferBindingSize: 512 * 1024 * 1024, maxBufferSize: 512 * 1024 * 1024}},
+    {userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15"},
+  );
+  assert.equal(iphoneMlip.isMobile, true);
+  assert.equal(iphoneMlip.maxArenaBytes, 384 * 1024 * 1024, "iPhone cap should allow 384 MiB (Ibuprofen DPA4-Neo)");
+  assert.equal(iphoneMlip.maxDispatchesPerSubmit, 32, "Mobile watchdog batch limit must remain 32");
+
+  const desktopMlip = detectMobileLimits(
+    {limits: {maxStorageBufferBindingSize: 1024 * 1024 * 1024, maxBufferSize: 1024 * 1024 * 1024}},
+    {userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/135.0"},
+  );
+  assert.equal(desktopMlip.isMobile, false);
+  assert.equal(desktopMlip.maxArenaBytes, 1024 * 1024 * 1024, "Desktop cap should allow 1 GiB (PEG-13 DPA4-Neo)");
+  assert.equal(desktopMlip.maxDispatchesPerSubmit, 0);
 }
 console.log("  OK: All WebGPU probe/fallback/recovery branches verified.");
 

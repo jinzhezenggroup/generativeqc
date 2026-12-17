@@ -735,6 +735,7 @@ function syncWebGpuUi() {
   }
   if (!webgpuXcState.available) {
     const reason = webgpuXcState.reason;
+    const errDetail = webgpuXcState.error ? `: ${webgpuXcState.error.slice(0, 80)}` : "";
     webgpuStatusEl.textContent = tr(
       reason === "fallback-adapter" ? "webgpuStatusFallbackAdapter" : "webgpuStatusUnavailable",
     );
@@ -742,7 +743,7 @@ function syncWebGpuUi() {
     if (reason === "no-webgpu" && isIosDevice()) {
       webgpuDetailEl.textContent = tr("webgpuDetailIosNoWebgpu");
     } else if (reason && reason !== "no-webgpu" && reason !== "fallback-adapter") {
-      webgpuDetailEl.textContent = `${tr("webgpuDetailUnavailable")}${tr("webgpuDetailReasonSuffix", {reason})}`;
+      webgpuDetailEl.textContent = `${tr("webgpuDetailUnavailable")}${tr("webgpuDetailReasonSuffix", {reason: `${reason}${errDetail}`})}`;
     } else {
       webgpuDetailEl.textContent = tr("webgpuDetailUnavailable");
     }
@@ -794,11 +795,12 @@ function attachWebGpuXcToWorker(targetWorker) {
   }
 }
 
-function finalizeWebGpuXcInit({available, reason, adapterLabel, host, profile}) {
+function finalizeWebGpuXcInit({available, reason, error, adapterLabel, host, profile}) {
   const canSab = Boolean(self.crossOriginIsolated && typeof SharedArrayBuffer === "function");
   webgpuXcState.probing = false;
   webgpuXcState.available = Boolean(available);
   webgpuXcState.reason = String(reason || "");
+  webgpuXcState.error = String(error || "");
   webgpuXcState.adapterLabel = String(adapterLabel || "");
   webgpuXcState.host = String(host || "");
   webgpuXcState.profile = profile ?? null;
@@ -830,6 +832,7 @@ async function initMainThreadWebGpuFallback() {
       finalizeWebGpuXcInit({
         available: true,
         reason: "ok",
+        error: "",
         adapterLabel: responder.adapterLabel,
         host: "main",
         profile: responder.profile,
@@ -839,12 +842,20 @@ async function initMainThreadWebGpuFallback() {
     finalizeWebGpuXcInit({
       available: false,
       reason: responder.reason,
+      error: responder.error ?? "",
       adapterLabel: responder.adapterLabel,
       host: "",
       profile: null,
     });
-  } catch {
-    finalizeWebGpuXcInit({available: false, reason: "init-error", adapterLabel: "", host: "", profile: null});
+  } catch (err) {
+    finalizeWebGpuXcInit({
+      available: false,
+      reason: "init-error",
+      error: err?.message ?? String(err),
+      adapterLabel: "",
+      host: "",
+      profile: null,
+    });
   }
 }
 
