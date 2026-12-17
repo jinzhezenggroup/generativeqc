@@ -6,6 +6,7 @@
  */
 
 import {
+  AGENT_DEFAULT_MAX_STEPS,
   AGENT_PROVIDER_PRESETS,
   clearAgentApiKey,
   fetchAvailableModels,
@@ -149,8 +150,11 @@ function summarizeToolResult(name, status, result) {
   if (name === "measure_geometry" && result.value !== undefined) {
     return `${result.atoms?.join("-") || result.kind}: ${result.value} ${result.unit}`;
   }
-  if (name === "list_available_methods" && Array.isArray(result.methods)) {
-    return `${result.methods.length} methods`;
+  if (name === "list_available_methods") {
+    const count = Number.isFinite(result.totalMatching)
+      ? result.totalMatching
+      : (Array.isArray(result.methods) ? result.methods.length : 0);
+    return `${count} methods`;
   }
   if (name === "configure_calculation" && result.method) {
     return `${result.method}${result.basis ? ` / ${result.basis}` : ""}`;
@@ -396,24 +400,29 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     });
   }
 
-  async function sendPrompt(text) {
-    const trimmed = String(text ?? "").trim();
-    if (!trimmed || running) return;
-    if (!isAgentConfigured(config)) {
-      syncSettingsFormFromConfig();
-      if (settingsStatus) {
-        settingsStatus.textContent = tr("agentNeedConfigHint");
-        settingsStatus.dataset.error = "true";
-      }
-      dialog?.showModal?.();
-      return;
-    }
+  function appendStepLimitNotice(maxSteps) {
+    const card = document.createElement("div");
+    card.className = "agent-confirm-card";
+    const title = document.createElement("p");
+    title.className = "agent-confirm-title";
+    title.textContent = tr("agentStepLimitReached", {steps: maxSteps});
+    const actions = document.createElement("div");
+    actions.className = "agent-confirm-actions";
+    const contBtn = document.createElement("button");
+    contBtn.type = "button";
+    contBtn.className = "primary";
+    contBtn.textContent = tr("agentContinueSteps", {steps: config.maxSteps});
+    contBtn.addEventListener("click", () => {
+      contBtn.disabled = true;
+      continueTurn();
+    });
+    actions.append(contBtn);
+    card.append(title, actions);
+    messagesEl.append(card);
+    scrollMessagesToBottom();
+  }
 
-    const priorMessages = conversation.slice();
-    const userMsg = {role: "user", content: trimmed};
-    conversation.push(userMsg);
-    appendUserBubble(trimmed);
-    if (inputEl) inputEl.value = "";
+  async function executeTurnLoop(requestHistory) {
     running = true;
     activeAbort = new AbortController();
     syncHeaderAndBanner();
@@ -425,7 +434,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     try {
       const res = await runAgentTurn({
         config,
-        messages: [...priorMessages, userMsg],
+        messages: requestHistory,
         getSnapshot,
         tools,
         lang: getLang(),
@@ -454,7 +463,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
           } else if (evt.type === "tool-done") {
             toolCards.get(evt.callId)?.update(evt.status, evt.result);
           } else if (evt.type === "step-limit") {
-            appendErrorNotice(tr("agentStepLimitReached", {steps: evt.maxSteps}));
+            appendStepLimitNotice(evt.maxSteps);
           }
         },
       });
@@ -473,6 +482,31 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     }
   }
 
+  async function continueTurn() {
+    if (running || !conversation.length) return;
+    await executeTurnLoop(conversation.slice());
+  }
+
+  async function sendPrompt(text) {
+    const trimmed = String(text ?? "").trim();
+    if (!trimmed || running) return;
+    if (!isAgentConfigured(config)) {
+      syncSettingsFormFromConfig();
+      if (settingsStatus) {
+        settingsStatus.textContent = tr("agentNeedConfigHint");
+        settingsStatus.dataset.error = "true";
+      }
+      dialog?.showModal?.();
+      return;
+    }
+
+    const userMsg = {role: "user", content: trimmed};
+    conversation.push(userMsg);
+    appendUserBubble(trimmed);
+    if (inputEl) inputEl.value = "";
+    await executeTurnLoop(conversation.slice());
+  }
+
   function readFormConfig() {
     return {
       provider: providerSelect.value,
@@ -481,7 +515,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
       apiKey: apiKeyInput.value.trim(),
       keyStorage: keyStorageSelect.value,
       approvalMode: approvalSelect.value,
-      maxSteps: Number(maxStepsInput.value) || 8,
+      maxSteps: Number(maxStepsInput.value) || AGENT_DEFAULT_MAX_STEPS,
       temperature: config.temperature ?? 0.2,
     };
   }

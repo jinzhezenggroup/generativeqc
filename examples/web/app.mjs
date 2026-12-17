@@ -3820,6 +3820,7 @@ async function downloadOfflinePack() {
     const shellTargets = [
       "./", "./index.html", "./style.css", "./manifest.webmanifest",
       "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
+      "./agent.mjs", "./agent-tools.mjs", "./agent-ui.mjs",
       "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
       "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
       "./i18n.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
@@ -4912,31 +4913,84 @@ const agentController = {
     };
   },
 
-  async listMethods({query = "", category = "all", limit = 25} = {}) {
-    const q = String(query ?? "").trim().toLowerCase();
-    const maxItems = Math.max(1, Math.min(60, Number(limit) || 25));
+  async listMethods({query = "", category = "all", limit = null} = {}) {
+    const q = String(query ?? "").trim();
     const mult = Math.max(1, Number(multiplicity.value) || 1);
-    const items = [];
-    for (const [id, group] of catalog.entries()) {
-      const chosen = chooseMethod(group, mult);
-      if (!chosen?.cpu) continue;
-      const mlip = isMlipMethod(id);
-      const semi = id.includes("xtb") || id.includes("gfn");
-      const cat = mlip ? "mlip" : semi ? "semiempirical" : group.dft ? "dft" : "wavefunction";
-      if (category !== "all" && cat !== category) continue;
-      if (q && !id.toLowerCase().includes(q) && !cat.includes(q)) continue;
-      items.push({
-        id,
-        category: cat,
-        forces: Boolean(chosen.forces),
-        builtinBasis: isBuiltinBasisMethod(id),
-      });
-      if (items.length >= maxItems) break;
+    const organized = organizeMethods(catalog, mult, q, currentLang);
+    const {buckets, matchCount, totalRunnable} = organized;
+
+    const toRow = (cat, {group, entry}) => ({
+      id: group.id,
+      label: group.label,
+      category: cat,
+      forces: Boolean(entry.forces),
+      builtinBasis: isBuiltinBasisMethod(group.id),
+    });
+
+    let detailed = [];
+    let libxcIds = undefined;
+    let libxcComponentIds = undefined;
+
+    if (category === "semiempirical") {
+      for (const bucketKey of ["featured", "wavefunction", "dft"]) {
+        for (const item of buckets[bucketKey]) {
+          if (item.group.id.includes("xtb") || item.group.id.includes("gfn")) {
+            detailed.push(toRow("semiempirical", item));
+          }
+        }
+      }
+    } else if (category !== "all" && buckets[category]) {
+      detailed = buckets[category].map(item => toRow(category, item));
+    } else {
+      // Expose 100% of runnable methods: detailed metadata for primary categories,
+      // plus full LibXC lists (detailed when filtered by query, compact IDs when unfiltered).
+      for (const bucketKey of ["featured", "mlip", "wavefunction", "dft"]) {
+        for (const item of buckets[bucketKey]) {
+          detailed.push(toRow(bucketKey, item));
+        }
+      }
+      if (q) {
+        for (const bucketKey of ["libxc", "libxcComponent"]) {
+          for (const item of buckets[bucketKey]) {
+            detailed.push(toRow(bucketKey, item));
+          }
+        }
+      } else {
+        libxcIds = buckets.libxc.map(item => item.group.id);
+        libxcComponentIds = buckets.libxcComponent.map(item => item.group.id);
+      }
     }
+
+    const totalDetailedBeforeLimit = detailed.length;
+    const truncated = Number.isInteger(limit) && limit > 0 && detailed.length > limit;
+    if (truncated) detailed = detailed.slice(0, limit);
+
+    const allBasisSets = buildBasisChoices(bases, Boolean(customBasis)).map(id => ({
+      id,
+      label: id === "local-bse" ? (customBasis?.name || "local-bse") : (extraBases.get(id) ?? id),
+      externalBse: extraBases.has(id) || id === "local-bse",
+    }));
+
     return {
       backend: backendMode,
-      methods: items,
-      availableBasisSets: bases.slice(0, 30),
+      device: backendMode === "remote" ? remoteDevice : (wasmThreads > 1 ? `wasm-mt-${wasmThreads}` : "wasm-st"),
+      multiplicity: mult,
+      totalRunnable,
+      totalMatching: matchCount,
+      truncated,
+      ...(truncated ? {totalDetailedBeforeLimit} : {}),
+      categoryCounts: {
+        featured: buckets.featured.length,
+        mlip: buckets.mlip.length,
+        wavefunction: buckets.wavefunction.length,
+        dft: buckets.dft.length,
+        libxc: buckets.libxc.length,
+        libxcComponent: buckets.libxcComponent.length,
+      },
+      methods: detailed,
+      ...(libxcIds ? {libxcIds} : {}),
+      ...(libxcComponentIds ? {libxcComponentIds} : {}),
+      availableBasisSets: allBasisSets,
     };
   },
 
@@ -4950,8 +5004,13 @@ const agentController = {
       applyAccuracyPreset(args.accuracy_preset);
     }
     if (typeof args.method === "string" && args.method.trim()) {
-      const target = args.method.trim().toLowerCase();
-      const matched = [...catalog.keys()].find(k => k.toLowerCase() === target);
+      const raw = args.method.trim().toLowerCase();
+      const stripped = raw.replace(/^libxc(?:-uks)?:/, "");
+      const matched = [...catalog.entries()].find(([k, grp]) =>
+        k.toLowerCase() === raw ||
+        k.toLowerCase() === stripped ||
+        (grp.label || "").toLowerCase() === raw
+      )?.[0];
       if (!matched) {
         throw new Error(`Unsupported method '${args.method}'. Call list_available_methods first.`);
       }
@@ -4963,13 +5022,14 @@ const agentController = {
     if (typeof args.basis === "string" && args.basis.trim() && !isBuiltinBasisMethod(method.value)) {
       const targetB = args.basis.trim().toLowerCase();
       const opts = [...basis.options];
-      const matchOpt = opts.find(o => o.value.toLowerCase() === targetB || o.textContent.toLowerCase().includes(targetB));
+      const matchOpt = opts.find(o => o.value.toLowerCase() === targetB || o.textContent.toLowerCase() === targetB)
+        ?? opts.find(o => o.textContent.toLowerCase().includes(targetB));
       if (!matchOpt) {
         throw new Error(`Basis '${args.basis}' not found in available basis options.`);
       }
       setCustomAccuracyPreset();
       basis.value = matchOpt.value;
-      basis.dispatchEvent(new Event("change"));
+      basisError = undefined;
     }
     if (typeof args.with_forces === "boolean") checkbox.checked = args.with_forces;
     if (typeof args.with_vibrations === "boolean" && !vibrationToggle.disabled) {
@@ -4986,6 +5046,9 @@ const agentController = {
       grid.value = String(args.grid);
     }
     syncMethod();
+    // Ensure bundled external BSE basis JSON (e.g. 6-31G*, cc-pVDZ) finishes loading
+    // before returning so an immediate run_calculation never races with the fetch.
+    await showBasisStatus();
     persistSession();
     return {
       ok: true,

@@ -8,7 +8,9 @@
 export const AGENT_CONFIG_KEY = "gqc.web.agent.config.v1";
 export const AGENT_KEY_LOCAL = "gqc.web.agent.apiKey.v1";
 export const AGENT_KEY_SESSION = "gqc.web.agent.apiKey.session.v1";
-export const AGENT_DEFAULT_MAX_STEPS = 8;
+export const AGENT_DEFAULT_MAX_STEPS = 25;
+export const AGENT_MAX_STEPS_CEILING = 100;
+const AGENT_CONFIG_SCHEMA_VERSION = 2;
 
 /** Curated OpenAI-compatible provider presets for 1-click BYOK setup. */
 export const AGENT_PROVIDER_PRESETS = Object.freeze([
@@ -189,7 +191,9 @@ export function loadAgentConfig(
   const approvalMode = ["smart", "always", "auto"].includes(stored.approvalMode)
     ? stored.approvalMode
     : defaults.approvalMode;
-  const maxSteps = Number.isInteger(stored.maxSteps) && stored.maxSteps >= 1 && stored.maxSteps <= 20
+  const legacyDefaultSteps = !stored.schemaVersion && stored.maxSteps === 8;
+  const maxSteps = !legacyDefaultSteps && Number.isInteger(stored.maxSteps) &&
+      stored.maxSteps >= 1 && stored.maxSteps <= AGENT_MAX_STEPS_CEILING
     ? stored.maxSteps
     : defaults.maxSteps;
   const temperature = Number.isFinite(stored.temperature) && stored.temperature >= 0 && stored.temperature <= 2
@@ -215,12 +219,15 @@ export function saveAgentConfig(
 ) {
   const keyStorage = config.keyStorage === "session" ? "session" : "local";
   const meta = {
+    schemaVersion: AGENT_CONFIG_SCHEMA_VERSION,
     provider: providerById.has(config.provider) ? config.provider : "custom",
     baseUrl: String(config.baseUrl ?? "").trim(),
     model: String(config.model ?? "").trim(),
     keyStorage,
     approvalMode: ["smart", "always", "auto"].includes(config.approvalMode) ? config.approvalMode : "smart",
-    maxSteps: Number.isInteger(config.maxSteps) ? Math.max(1, Math.min(20, config.maxSteps)) : AGENT_DEFAULT_MAX_STEPS,
+    maxSteps: Number.isInteger(config.maxSteps)
+      ? Math.max(1, Math.min(AGENT_MAX_STEPS_CEILING, config.maxSteps))
+      : AGENT_DEFAULT_MAX_STEPS,
     temperature: Number.isFinite(config.temperature) ? Math.max(0, Math.min(2, config.temperature)) : 0.2,
   };
   try {
@@ -544,7 +551,7 @@ export async function runAgentTurn({
   }));
 
   const turnMessages = [];
-  const stepCap = Math.max(1, Math.min(20, Number(maxSteps) || AGENT_DEFAULT_MAX_STEPS));
+  const stepCap = Math.max(1, Math.min(AGENT_MAX_STEPS_CEILING, Number(maxSteps) || AGENT_DEFAULT_MAX_STEPS));
   const approvalMode = config?.approvalMode || "smart";
 
   for (let step = 0; step < stepCap; step++) {
