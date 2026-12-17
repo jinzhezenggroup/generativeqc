@@ -16,15 +16,24 @@ import pytest
 from test_ci_pr_cli_ccache import expression
 
 ROOT = Path(__file__).resolve().parents[2]
-SHARDS = (
+CORE_SHARDS = (
     "core-a",
     "core-b",
     "core-c",
+    "core-d",
+    "core-e",
+    "core-f",
+)
+SHARDS = (
+    *CORE_SHARDS,
     "uccsd-forces",
     "runtime-heavy",
-    "posthf",
-    "ecp-forces",
-    "compiler-heavy",
+    "posthf-a",
+    "posthf-b",
+    "ecp-forces-a",
+    "ecp-forces-b",
+    "compiler-heavy-a",
+    "compiler-heavy-b",
 )
 # Synthetic inventories need one event per selection policy. The real-tree
 # inventory test separately checks that the other event aliases select alike.
@@ -82,7 +91,7 @@ def test_core_shard_selection_ignores_host_locale(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     probe.chmod(0o755)
-    shards = ("core-a", "core-b", "core-c")
+    shards = CORE_SHARDS
     reference = {
         shard: _selection(
             "pull_request", shard, environment={"LC_ALL": "C", "LANG": "C"}
@@ -162,6 +171,7 @@ def test_complete_force_tail_uses_tracked_ownership_and_preserves_core_buckets(
         "tests/python/test_libxc_zzz.py",
         "tests/python/test_mixed_rsh_df_aaa.py",
         "tests/python/test_mixed_rsh_df_zzz.py",
+        *[f"tests/python/test_pad_{index}.py" for index in range(6)],
         "tests/python/test_zzz.py",
     ]
     tracked = presence in {"tracked", "missing"}
@@ -181,11 +191,14 @@ def test_complete_force_tail_uses_tracked_ownership_and_preserves_core_buckets(
     owners = [
         shard for shard, (_, targets, _) in selections.items() if force in targets
     ]
-    assert owners == (["ecp-forces"] if tracked else [])
-    assert selections["ecp-forces"][0] == "loadfile"
-    for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
+    expected_owner = (
+        "ecp-forces-a" if filename == "test_mixed_rsh_df_forces.py" else "ecp-forces-b"
+    )
+    assert owners == ([expected_owner] if tracked else [])
+    assert selections[expected_owner][0] == "loadfile"
+    for bucket, shard in enumerate(CORE_SHARDS):
         assert selections[shard][1] == [
-            path for path in inventory[bucket::3] if path != force
+            path for path in inventory[bucket::6] if path != force
         ]
     for _, _, arguments in selections.values():
         assert not any(force in argument for argument in arguments)
@@ -193,8 +206,11 @@ def test_complete_force_tail_uses_tracked_ownership_and_preserves_core_buckets(
 
 @pytest.mark.parametrize("event", ("pull_request", "merge_group", "schedule"))
 def test_native_codegen_tail_keeps_expensive_module_fixtures_local(event: str) -> None:
-    distribution, targets, _ = _selection(event, "compiler-heavy")
-    assert distribution == "loadfile"
+    dist_a, targets_a, _ = _selection(event, "compiler-heavy-a")
+    dist_b, targets_b, _ = _selection(event, "compiler-heavy-b")
+    assert dist_a == "loadfile" and dist_b == "loadfile"
+    targets = set(targets_a) | set(targets_b)
+    assert set(targets_a).isdisjoint(targets_b)
     for filename in (
         "test_native_contraction_binding.py",
         "test_rccsd_arena_liveness.py",
@@ -222,7 +238,7 @@ def test_mixed_rsh_force_matrix_preserves_one_tzvp_and_open_shell_in_routine(
 ) -> None:
     """Collect the real parameter matrix with the actual CI marker selection."""
     source = "tests/python/test_mixed_rsh_df_forces.py"
-    _, targets, extra = _selection(event, "ecp-forces")
+    _, targets, extra = _selection(event, "ecp-forces-a")
     assert source in targets
     output = tmp_path / "mixed-rsh-collection.json"
     result = subprocess.run(
@@ -305,9 +321,7 @@ def test_full_qualification_is_not_deselected(event: str, shard: str) -> None:
     distribution, _, arguments = _selection(event, shard)
     assert "--deselect" not in arguments
     assert distribution == (
-        "worksteal"
-        if shard in {"core-a", "core-b", "core-c", "uccsd-forces"}
-        else "loadfile"
+        "worksteal" if shard in {*CORE_SHARDS, "uccsd-forces"} else "loadfile"
     )
 
 
@@ -317,14 +331,14 @@ def test_full_qualification_is_not_deselected(event: str, shard: str) -> None:
     ("module", "owner"),
     (
         ("tests/python/test_df_cc_mixed_precision.py", "runtime-heavy"),
-        ("tests/python/test_df_shell_units.py", "ecp-forces"),
-        ("tests/python/test_treutler_endpoints.py", "posthf"),
+        ("tests/python/test_df_shell_units.py", "ecp-forces-b"),
+        ("tests/python/test_treutler_endpoints.py", "posthf-b"),
         ("tests/python/test_correlation_convergence.py", "runtime-heavy"),
         ("tests/python/test_native_stationary_phased_budget.py", "runtime-heavy"),
-        ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy"),
+        ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy-a"),
         ("tests/python/test_host_ks_nuclear_response.py", "runtime-heavy"),
-        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf"),
-        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy"),
+        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf-a"),
+        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy-a"),
     ),
 )
 def test_measured_module_keeps_one_loadfile_owner_and_original_core_slots(
@@ -357,9 +371,9 @@ def test_measured_module_keeps_one_loadfile_owner_and_original_core_slots(
     ]
     assert owners == ([owner] if tracked else [])
     assert selections[owner][0] == "loadfile"
-    for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
+    for bucket, shard in enumerate(CORE_SHARDS):
         assert selections[shard][1] == [
-            path for path in inventory[bucket::3] if path != module
+            path for path in inventory[bucket::6] if path != module
         ]
     assert not any(
         module in argument
@@ -372,15 +386,15 @@ def test_measured_module_keeps_one_loadfile_owner_and_original_core_slots(
 @pytest.mark.parametrize(
     ("module", "owner"),
     (
-        ("tests/python/test_df_shell_units.py", "ecp-forces"),
-        ("tests/python/test_one_electron_g_shared_values.py", "compiler-heavy"),
-        ("tests/python/test_treutler_endpoints.py", "posthf"),
+        ("tests/python/test_df_shell_units.py", "ecp-forces-b"),
+        ("tests/python/test_one_electron_g_shared_values.py", "compiler-heavy-a"),
+        ("tests/python/test_treutler_endpoints.py", "posthf-b"),
         ("tests/python/test_correlation_convergence.py", "runtime-heavy"),
         ("tests/python/test_native_stationary_phased_budget.py", "runtime-heavy"),
-        ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy"),
+        ("tests/python/test_direct_lr_weighted_host.py", "compiler-heavy-a"),
         ("tests/python/test_host_ks_nuclear_response.py", "runtime-heavy"),
-        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf"),
-        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy"),
+        ("tests/python/test_host_ks_nuclear_hessian.py", "posthf-a"),
+        ("tests/python/test_host_hessian_aot_cmake.py", "compiler-heavy-a"),
     ),
 )
 def test_measured_module_executes_once_with_one_shared_fixture_owner(
@@ -453,10 +467,9 @@ def test_nightly_heavy_tests_move_without_duplicate_or_missing_owners(
 ) -> None:
     selections = {shard: _selection(event, shard)[1] for shard in SHARDS}
     wb97mv = "tests/python/test_wb97mv_complete.py"
-    assert wb97mv in selections["compiler-heavy"]
-    assert wb97mv not in selections["core-a"]
-    assert wb97mv not in selections["core-b"]
-    assert wb97mv not in selections["core-c"]
+    assert wb97mv in selections["compiler-heavy-b"]
+    for core_shard in CORE_SHARDS:
+        assert wb97mv not in selections[core_shard]
     for path in (
         "tests/python/test_hessian_analytic.py",
         "tests/python/test_hessian_directional.py",
@@ -464,7 +477,8 @@ def test_nightly_heavy_tests_move_without_duplicate_or_missing_owners(
         "tests/python/test_hessian_hvp.py",
     ):
         assert path in selections["runtime-heavy"]
-        assert path not in selections["posthf"]
+        assert path not in selections["posthf-a"]
+        assert path not in selections["posthf-b"]
 
 
 @pytest.mark.parametrize("event", ("pull_request", "merge_group", "push"))
@@ -472,18 +486,19 @@ def test_routine_shards_keep_expensive_files_with_single_owners(event: str) -> N
     selections = {shard: _selection(event, shard)[1] for shard in SHARDS}
     wb97mv = "tests/python/test_wb97mv_complete.py"
     assert sum(wb97mv in targets for targets in selections.values()) == 1
-    assert wb97mv not in selections["compiler-heavy"]
-    for path in (
-        "tests/python/test_hessian_analytic.py",
-        "tests/python/test_hessian_directional.py",
-        "tests/python/test_hessian_reference.py",
-        "tests/python/test_hessian_hvp.py",
+    assert wb97mv not in selections["compiler-heavy-a"]
+    assert wb97mv not in selections["compiler-heavy-b"]
+    for path, posthf_shard in (
+        ("tests/python/test_hessian_analytic.py", "posthf-b"),
+        ("tests/python/test_hessian_directional.py", "posthf-a"),
+        ("tests/python/test_hessian_reference.py", "posthf-a"),
+        ("tests/python/test_hessian_hvp.py", "posthf-b"),
     ):
-        assert path in selections["posthf"]
+        assert path in selections[posthf_shard]
         assert path not in selections["runtime-heavy"]
 
 
-@pytest.mark.parametrize("shard", ("core-a", "core-b", "core-c"))
+@pytest.mark.parametrize("shard", CORE_SHARDS)
 @pytest.mark.parametrize("event", ("schedule", "workflow_dispatch"))
 def test_nightly_rebalance_preserves_unrelated_core_file_parity(
     shard: str, event: str
@@ -501,25 +516,29 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
     selections = {shard: set(_selection(event, shard)[1]) for shard in SHARDS}
     expected = {
         # Landed dedicated transfers supersede historical core pins.
-        "ecp-forces": (
+        "ecp-forces-a": (
             "test_mixed_rsh_df_forces.py",
-            "test_wb97mv_ecp_hessian.py",
             "test_wb97mv_uks_hessian.py",
-            "test_analytic_ecp_uks_hessian.py",
             "test_r1_native_forces.py",
-            "test_stationary_rsh_cpu.py",
             "test_host_xc_curvature.py",
         ),
-        "compiler-heavy": (
-            "test_dft_mp_v1_capacity.py",
+        "ecp-forces-b": (
+            "test_wb97mv_ecp_hessian.py",
+            "test_analytic_ecp_uks_hessian.py",
+            "test_stationary_rsh_cpu.py",
+        ),
+        "compiler-heavy-a": (
             "test_df_lambda_frontier.py",
-            "test_cc_native_tensor_cpu.py",
             "test_uccsd_native.py",
-            "test_uccsd_triples_fock_response.py",
             "test_direct_lr_weighted_host.py",
             "test_cli_method_catalog_codegen.py",
             "test_native_stationary_shared_kernels.py",
             "test_factorized_second.py",
+        ),
+        "compiler-heavy-b": (
+            "test_dft_mp_v1_capacity.py",
+            "test_cc_native_tensor_cpu.py",
+            "test_uccsd_triples_fock_response.py",
             "test_native_stationary_graph_inventory.py",
         ),
         "uccsd-forces": (
@@ -532,11 +551,11 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
             "test_uccsd_t_gradient.py",
             "test_uccsd_t_lambda.py",
         ),
-        "posthf": (
+        "posthf-a": (
             "test_ccsdt_cbs_native.py",
             "test_host_gga_ordered.py",
-            "test_range_separated_df.py",
         ),
+        "posthf-b": ("test_range_separated_df.py",),
         "runtime-heavy": (
             "test_native_stationary_phased_budget.py",
             "test_correlation_convergence.py",
@@ -546,21 +565,25 @@ def test_measured_hotspots_preserve_dedicated_shard_precedence(event: str) -> No
             "test_df_cc_mixed_precision.py",
             "test_uccsd_solver.py",
         ),
-        "core-a": ("test_cc_triples_tiles.py",),
+        "core-d": ("test_cc_triples_tiles.py",),
         "core-c": (
             "test_integral_autodiff.py",
+            "test_cc_canonical_denominators.py",
+        ),
+        "core-f": (
             "test_df_lambda_core_reuse.py",
             "test_direct_exchange_queue.py",
-            "test_cc_canonical_denominators.py",
             "test_direct_order5_sources.py",
         ),
         "core-b": (
-            "test_native_stationary_cuda_binding.py",
             "test_cpu_semilocal_force_contract.py",
             "test_uccsd_response.py",
             "test_df_triples_distinct_moments.py",
-            "test_df_lambda_matrix_audit.py",
             "test_df_lambda_mixed_precision.py",
+        ),
+        "core-e": (
+            "test_native_stationary_cuda_binding.py",
+            "test_df_lambda_matrix_audit.py",
             "test_df_occupied_triples.py",
         ),
     }
@@ -599,24 +622,24 @@ def test_post_force_split_hotspots_keep_stable_owners_and_ordinary_slots(
 ) -> None:
     owners = {
         "tests/python/test_bulk_aot_clangxx_closure.py": "runtime-heavy",
-        "tests/python/test_range_separated_df.py": "posthf",
-        "tests/python/test_ccsdt_cbs_native.py": "posthf",
+        "tests/python/test_range_separated_df.py": "posthf-b",
+        "tests/python/test_ccsdt_cbs_native.py": "posthf-a",
         "tests/python/test_cpu_hf_high_l.py": "runtime-heavy",
         "tests/python/test_cuda_xc_point_contract.py": "runtime-heavy",
         "tests/python/test_df_cc_mixed_precision.py": "runtime-heavy",
         "tests/python/test_uccsd_solver.py": "runtime-heavy",
-        "tests/python/test_wb97mv_ecp_hessian.py": "ecp-forces",
-        "tests/python/test_cc_triples_tiles.py": "core-a",
-        "tests/python/test_native_stationary_shared_kernels.py": "compiler-heavy",
-        "tests/python/test_native_stationary_cuda_binding.py": "core-b",
+        "tests/python/test_wb97mv_ecp_hessian.py": "ecp-forces-b",
+        "tests/python/test_cc_triples_tiles.py": "core-d",
+        "tests/python/test_native_stationary_shared_kernels.py": "compiler-heavy-a",
+        "tests/python/test_native_stationary_cuda_binding.py": "core-e",
         "tests/python/test_df_lambda_mixed_precision.py": "core-b",
-        "tests/python/test_df_lambda_core_reuse.py": "core-c",
+        "tests/python/test_df_lambda_core_reuse.py": "core-f",
         "tests/python/test_integral_autodiff.py": "core-c",
         "tests/python/test_correlation_convergence.py": "runtime-heavy",
         "tests/python/test_native_stationary_phased_budget.py": "runtime-heavy",
         "tests/python/test_cpu_semilocal_force_contract.py": "core-b",
-        "tests/python/test_direct_exchange_queue.py": "core-c",
-        "tests/python/test_df_occupied_triples.py": "core-b",
+        "tests/python/test_direct_exchange_queue.py": "core-f",
+        "tests/python/test_df_occupied_triples.py": "core-e",
     }
     probes = [
         f"tests/python/{name}"
@@ -659,7 +682,8 @@ def test_post_force_split_hotspots_keep_stable_owners_and_ordinary_slots(
             (tmp_path / relative).unlink()
     selections = {shard: _selection(event, shard, root=tmp_path) for shard in SHARDS}
     assert selections["runtime-heavy"][0] == "loadfile"
-    assert selections["posthf"][0] == "loadfile"
+    assert selections["posthf-a"][0] == "loadfile"
+    assert selections["posthf-b"][0] == "loadfile"
     for path, owner in owners.items():
         actual = [
             shard for shard, (_, targets, _) in selections.items() if path in targets
@@ -673,13 +697,13 @@ def test_post_force_split_hotspots_keep_stable_owners_and_ordinary_slots(
             for _, _, arguments in selections.values()
             for argument in arguments
         )
-    for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
+    for bucket, shard in enumerate(CORE_SHARDS):
         distribution, targets, _ = selections[shard]
         assert distribution == "worksteal"
         assert targets == [
             path
             for index, path in enumerate(inventory)
-            if owners.get(path) == shard or (path not in owners and index % 3 == bucket)
+            if owners.get(path) == shard or (path not in owners and index % 6 == bucket)
         ]
 
 
@@ -846,10 +870,12 @@ def _assert_timed_diagnostics_contract(source: str) -> None:
         for shard in SHARDS:
             full = event in {"schedule", "workflow_dispatch"}
             extended = shard in {
-                "core-b",
-                "core-c",
-                "posthf",
-                "compiler-heavy",
+                "posthf-a",
+                "posthf-b",
+                "compiler-heavy-a",
+                "compiler-heavy-b",
+                "ecp-forces-a",
+                "ecp-forces-b",
                 "runtime-heavy",
                 "uccsd-forces",
             }
@@ -890,16 +916,16 @@ def test_timed_diagnostics_contract_rejects_disabled_or_changed_guards(
         (8, "schedule", "core-c", 91),
         (4, "pull_request", "core-c", 41),
         (8, "pull_request", "core-c", 31),
-        (4, "merge_group", "posthf", 46),
-        (8, "merge_group", "posthf", 36),
+        (4, "merge_group", "posthf-a", 46),
+        (8, "merge_group", "posthf-a", 36),
         (4, "pull_request", "core-a", 40),
         (4, "pull_request", "core-b", 45),
         (4, "pull_request", "core-c", 40),
         (4, "pull_request", "uccsd-forces", 40),
-        (4, "merge_group", "posthf", 45),
-        (4, "merge_group", "compiler-heavy", 45),
+        (4, "merge_group", "posthf-b", 45),
+        (4, "merge_group", "compiler-heavy-a", 45),
         (4, "pull_request", "runtime-heavy", 45),
-        (4, "pull_request", "ecp-forces", 50),
+        (4, "pull_request", "ecp-forces-a", 50),
         (4, "pull_request", "core-c", 61),
     ),
 )
@@ -937,13 +963,14 @@ def test_timed_diagnostics_contract_accepts_equivalent_timeout_expressions() -> 
     )
     extended = (
         "(matrix.shard == 'runtime-heavy' || "
-        "matrix.shard == 'compiler-heavy' || "
+        "startsWith(matrix.shard, 'compiler-heavy-') || "
         "matrix.shard == 'uccsd-forces' || "
-        "matrix.shard == 'posthf' || matrix.shard == 'core-c')"
+        "startsWith(matrix.shard, 'posthf-') || "
+        "startsWith(matrix.shard, 'ecp-forces-'))"
     )
     alternatives = {
         4: "${{ github.event_name == 'pull_request' && 60 || github.event_name == 'push' && 60 || github.event_name == 'merge_group' && 60 || 100 }}",
-        8: f"${{{{ {full} && 90 || {extended} && 35 || matrix.shard == 'core-b' && 35 || (matrix.shard == 'core-a' && github.event_name == 'merge_group') && 35 || 30 }}}}",
+        8: f"${{{{ {full} && 90 || {extended} && 35 || (matrix.shard == 'core-a' && github.event_name == 'merge_group') && 35 || 30 }}}}",
     }
     for indent, budget in alternatives.items():
         start = source.index("\n  python:\n")
@@ -980,18 +1007,19 @@ def test_uccsd_owner_tail_keeps_complete_coverage_and_core_parity(
         "tests/python/test_correlation_convergence.py": "runtime-heavy",
         "tests/python/test_uccsd_gradient.py": "uccsd-forces",
         "tests/python/test_uccsd_t_gradient.py": "uccsd-forces",
-        "tests/python/test_cc_native_tensor_cpu.py": "compiler-heavy",
-        "tests/python/test_uccsd_native.py": "compiler-heavy",
-        "tests/python/test_uccsd_triples_fock_response.py": "compiler-heavy",
-        "tests/python/test_uccsd_lambda.py": "posthf",
-        "tests/python/test_uccsd_t_owner.py": "posthf",
-        "tests/python/test_uccsd_physical_response.py": "posthf",
+        "tests/python/test_cc_native_tensor_cpu.py": "compiler-heavy-b",
+        "tests/python/test_uccsd_native.py": "compiler-heavy-a",
+        "tests/python/test_uccsd_triples_fock_response.py": "compiler-heavy-b",
+        "tests/python/test_uccsd_lambda.py": "posthf-b",
+        "tests/python/test_uccsd_t_owner.py": "posthf-a",
+        "tests/python/test_uccsd_physical_response.py": "posthf-b",
         "tests/python/test_uccsd_triples_response.py": "runtime-heavy",
     }
     probes = [
         "tests/python/test_aaa.py",
         "tests/python/test_cc_native_tensor_cpu_next.py",
         "tests/python/test_cpu_hf_high_l_next.py",
+        *[f"tests/python/test_pad_{index}.py" for index in range(6)],
         "tests/python/test_uccsd_aaa.py",
         "tests/python/test_uccsd_lambda_next.py",
         "tests/python/test_uccsd_native_next.py",
@@ -1050,12 +1078,12 @@ def test_uccsd_owner_tail_keeps_complete_coverage_and_core_parity(
                 for target, owner in priority.items()
                 if tracked and owner == shard
             ]
-    for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
+    for bucket, shard in enumerate(CORE_SHARDS):
         assert selections[shard][1] == [
             path
             for index, path in enumerate(inventory)
             if parallel.get(path) == shard
-            or (path not in owners and index % 3 == bucket)
+            or (path not in owners and index % 6 == bucket)
         ]
 
 
@@ -1115,9 +1143,9 @@ def test_fresh_frontier_files_keep_distinct_owners_and_ordinary_slots(
     """Inventory insertions cannot collide fresh owners or shift ordinary slots."""
     frontiers = {
         "rks": ("tests/python/test_wb97mv_hessian.py", "uccsd-forces"),
-        "uks": ("tests/python/test_wb97mv_uks_hessian.py", "ecp-forces"),
+        "uks": ("tests/python/test_wb97mv_uks_hessian.py", "ecp-forces-a"),
         "lambda": ("tests/python/test_uccsd_t_lambda.py", "uccsd-forces"),
-        "order5": ("tests/python/test_direct_order5_sources.py", "core-c"),
+        "order5": ("tests/python/test_direct_order5_sources.py", "core-f"),
     }
     owners = dict(value for name, value in frontiers.items() if family in {name, "all"})
     ordinary = [
@@ -1151,13 +1179,13 @@ def test_fresh_frontier_files_keep_distinct_owners_and_ordinary_slots(
         assert [
             shard for shard, (_, targets, _) in selections.items() if path in targets
         ] == ([owner] if tracked else [])
-    for owner, shard in enumerate(("core-a", "core-b", "core-c")):
+    for owner, shard in enumerate(CORE_SHARDS):
         distribution, targets, extra = selections[shard]
         assert distribution == "worksteal"
         assert targets == [
             path
             for index, path in enumerate(inventory)
-            if owners.get(path) == shard or (path not in owners and index % 3 == owner)
+            if owners.get(path) == shard or (path not in owners and index % 6 == owner)
         ]
         priorities = [
             argument.split("=", 1)[1]
@@ -1210,10 +1238,10 @@ def test_scalar_ecp_hessian_priority_retains_ordinary_core_ownership(
         (tmp_path / module).unlink()
     priority = f"--ci-fresh-priority={module}"
     selections = {shard: _selection(event, shard, root=tmp_path) for shard in SHARDS}
-    for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
+    for bucket, shard in enumerate(CORE_SHARDS):
         distribution, targets, arguments = selections[shard]
         assert distribution == "worksteal"
-        assert targets == inventory[bucket::3]
+        assert targets == inventory[bucket::6]
         assert (priority in arguments) == (module in targets)
         assert ("tools.pytest_ci_fresh_frontier" in arguments) == (module in targets)
     assert sum(module in targets for _, targets, _ in selections.values()) == int(
@@ -1622,10 +1650,13 @@ def test_measured_file_priority_only_changes_routine_file_scheduling(
 ) -> None:
     distribution, selected, extra = _selection(event, shard)
     prioritized = shard in {
-        "posthf",
+        "posthf-a",
+        "posthf-b",
         "runtime-heavy",
-        "ecp-forces",
-        "compiler-heavy",
+        "ecp-forces-a",
+        "ecp-forces-b",
+        "compiler-heavy-a",
+        "compiler-heavy-b",
     } and event in {
         "pull_request",
         "push",
@@ -1634,14 +1665,23 @@ def test_measured_file_priority_only_changes_routine_file_scheduling(
     assert ("--no-loadscope-reorder" in extra) == prioritized
     if prioritized:
         assert distribution == "loadfile"
-        if shard == "ecp-forces":
+        if shard == "ecp-forces-a":
             assert selected[:6] == [
                 "tests/python/test_ecp_f_spherical_cpu.py",
-                "tests/python/test_ecp_f_cartesian_cpu.py",
                 "tests/python/test_ecp_public_cpu.py",
                 "tests/python/test_ecp_spd_cartesian_cpu.py",
-                "tests/python/test_ecp_spd_spherical_cpu.py",
                 "tests/python/test_ecp_stuttgart_dft.py",
+                "tests/python/test_wb97mv_uks_hessian.py",
+                "tests/python/test_mixed_rsh_df_forces.py",
+            ]
+        elif shard == "ecp-forces-b":
+            assert selected[:6] == [
+                "tests/python/test_ecp_f_cartesian_cpu.py",
+                "tests/python/test_ecp_spd_spherical_cpu.py",
+                "tests/python/test_ecp_halogen_dft.py",
+                "tests/python/test_wb97mv_ecp_hessian.py",
+                "tests/python/test_analytic_ecp_uks_hessian.py",
+                "tests/python/test_libxc_automatic_forces.py",
             ]
         elif shard == "runtime-heavy":
             assert selected[:6] == [
@@ -1652,29 +1692,47 @@ def test_measured_file_priority_only_changes_routine_file_scheduling(
                 "tests/python/test_df_cc_native_solver.py",
                 "tests/python/test_bulk_aot_clangxx_closure.py",
             ]
-        elif shard == "compiler-heavy":
+        elif shard == "compiler-heavy-a":
             assert selected[:6] == [
                 "tests/python/test_host_hessian_aot_cmake.py",
-                "tests/python/test_native_stationary_graph_inventory.py",
                 "tests/python/test_direct_lr_weighted_host.py",
-                "tests/python/test_direct_scalar_separable_host.py",
                 "tests/python/test_factorized_second.py",
-                "tests/python/test_host_xc_column.py",
+                "tests/python/test_native_stationary_shared_kernels.py",
+                "tests/python/test_uccsd_native.py",
+                "tests/python/test_cli_method_catalog_codegen.py",
             ]
-        else:
+        elif shard == "compiler-heavy-b":
+            assert selected[:6] == [
+                "tests/python/test_native_stationary_graph_inventory.py",
+                "tests/python/test_direct_scalar_separable_host.py",
+                "tests/python/test_host_xc_column.py",
+                "tests/python/test_cc_native_tensor_cpu.py",
+                "tests/python/test_uccsd_triples_fock_response.py",
+                "tests/python/test_codegen_production.py",
+            ]
+        elif shard == "posthf-a":
             assert selected[:6] == [
                 "tests/python/test_host_ks_nuclear_hessian.py",
-                "tests/python/test_treutler_endpoints.py",
-                "tests/python/test_uccsd_lambda.py",
                 "tests/python/test_uccsd_t_owner.py",
-                "tests/python/test_uccsd_physical_response.py",
                 "tests/python/test_dft_complete_cpu.py",
+                "tests/python/test_hessian_directional.py",
+                "tests/python/test_cc_complete_gradient.py",
+                "tests/python/test_ccsdt_cbs_native.py",
             ]
             complete_cc = selected.index("tests/python/test_cc_complete_gradient.py")
             assert selected[complete_cc : complete_cc + 3] == [
                 "tests/python/test_cc_complete_gradient.py",
                 "tests/python/test_ccsdt_cbs_native.py",
                 "tests/python/test_ecp_heavy.py",
+            ]
+        else:
+            assert selected[:6] == [
+                "tests/python/test_treutler_endpoints.py",
+                "tests/python/test_uccsd_lambda.py",
+                "tests/python/test_uccsd_physical_response.py",
+                "tests/python/test_ccsd_t_complete_gradient.py",
+                "tests/python/test_ecp_stationary_cpu.py",
+                "tests/python/test_cc_triples_response.py",
             ]
         # The shared collection adapter must not undo the measured file order.
         targets, arguments = _split_collection(
@@ -1742,7 +1800,7 @@ def test_real_loadfile_prioritizes_whole_files_without_changing_nodes_or_fixture
         encoding="utf-8",
     )
     if lane == "ecp":
-        distribution, selected, extra = _selection("pull_request", "ecp-forces")
+        distribution, selected, extra = _selection("pull_request", "ecp-forces-a")
         assert distribution == "loadfile"
         assert "--no-loadscope-reorder" in extra
         # Exercise the real ECP selector, including the module-scoped source
@@ -1796,10 +1854,10 @@ def test_real_loadfile_prioritizes_whole_files_without_changing_nodes_or_fixture
     adapted, collection_args = _split_collection(
         _collection_arguments(
             {
-                "posthf": "posthf",
+                "posthf": "posthf-a",
                 "runtime": "runtime-heavy",
-                "ecp": "ecp-forces",
-                "compiler": "compiler-heavy",
+                "ecp": "ecp-forces-a",
+                "compiler": "compiler-heavy-a",
             }[lane],
             ordered,
             tmp_path,
@@ -1988,41 +2046,45 @@ def test_qualification_insertion_preserves_existing_core_owners(
 ) -> None:
     """Adding complete qualification gates cannot migrate cached workloads."""
     owners = {
-        "test_composite_integral_weights.py": "core-c",
+        "test_composite_integral_weights.py": "core-f",
         "test_eri_symmetry.py": "core-a",
-        "test_factorized_host.py": "core-b",
-        "test_global_hybrid_grid_second_order.py": "core-a",
-        "test_global_hybrid_hessian_lifecycle.py": "core-b",
+        "test_factorized_host.py": "core-e",
+        "test_global_hybrid_grid_second_order.py": "core-d",
+        "test_global_hybrid_hessian_lifecycle.py": "core-e",
         "test_global_hybrid_molecular_hessian.py": "uccsd-forces",
-        "test_native_semilocal_grid_second_order.py": "core-c",
+        "test_native_semilocal_grid_second_order.py": "core-f",
         "test_orbital_gap_preconditioner.py": "core-c",
         "test_second_component_schedule.py": "runtime-heavy",
         "test_spherical_global_hybrid_basis.py": "core-b",
-        "test_stationary_one_center_integrals.py": "core-c",
+        "test_stationary_one_center_integrals.py": "core-f",
     }
     if family == "derivative":
         owners = {
             "test_ao_response_ad.py": "core-a",
             "test_classical_derivative_codegen.py": "core-b",
             "test_cosx_scalar_ad.py": "core-c",
-            "test_density_bilinear_ad.py": "core-a",
-            "test_gfn2_origin_shift.py": "core-b",
-            "test_integral_scalar_ad.py": "core-c",
+            "test_density_bilinear_ad.py": "core-d",
+            "test_gfn2_origin_shift.py": "core-e",
+            "test_integral_scalar_ad.py": "core-f",
             "test_nuclear_runtime_codegen_cuda.py": "core-a",
             "test_quadrature_ad.py": "core-b",
             "test_scalar_graph_ad.py": "core-c",
         }
     elif family == "g-values":
-        owners = {"test_one_electron_g_shared_values.py": "compiler-heavy"}
+        owners = {"test_one_electron_g_shared_values.py": "compiler-heavy-a"}
     elif family == "cuda-aot":
         owners = {
             "test_aot_policy_dimensions.py": "core-a",
             "test_cuda_aot_compile_evidence.py": "core-b",
-            "test_cuda_aot_global_promotion.py": "core-a",
+            "test_cuda_aot_global_promotion.py": "core-d",
         }
     owners = {f"tests/python/{name}": shard for name, shard in owners.items()}
     # Interleave ordinary files with the inserted qualification filenames.
-    suffixes = ("aaa", "mmm", "zzz") if family == "g-values" else ("aaa", "zzz")
+    suffixes = (
+        ("aaa", "bbb", "ccc", "ddd", "mmm", "zzz")
+        if family == "g-values"
+        else ("aaa", "zzz")
+    )
     ordinary = sorted(
         f"{path[:-3]}_{suffix}.py" for path in owners for suffix in suffixes
     )
@@ -2032,7 +2094,7 @@ def test_qualification_insertion_preserves_existing_core_owners(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
     subprocess.run(["git", "add", "tests"], check=True, cwd=tmp_path)
-    shards = ("core-a", "core-b", "core-c")
+    shards = CORE_SHARDS
     before = {shard: _selection(event, shard, root=tmp_path) for shard in shards}
     if presence != "absent":
         for relative in owners:
@@ -2095,8 +2157,11 @@ def test_real_hybrid_lane_starts_curvature_before_ordinary_queues(
         "test_ordinary_a.py",
         "test_ordinary_b.py",
         "test_ordinary_c.py",
+        "test_ordinary_d.py",
+        "test_ordinary_e.py",
+        "test_ordinary_f.py",
     )
-    counts = (13, 24, 24, 17)
+    counts = (13, 12, 12, 12, 12, 12, 12)
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     directory = tmp_path / "tests/python"
     directory.mkdir(parents=True)
@@ -2125,7 +2190,7 @@ def test_real_hybrid_lane_starts_curvature_before_ordinary_queues(
     subprocess.run(["git", "add", "tests"], check=True, cwd=tmp_path)
     selections = [
         _selection(event, shard, root=tmp_path)
-        for shard in ("core-a", "core-b", "core-c", "uccsd-forces")
+        for shard in (*CORE_SHARDS, "uccsd-forces")
     ]
     owners = [
         selection
@@ -2216,14 +2281,14 @@ def test_core_b_transfers_preserve_unrelated_slots_and_fresh_priority(
             (tmp_path / relative).touch()
         elif presence == "missing":
             (tmp_path / relative).unlink()
-    for bucket, shard in enumerate(("core-a", "core-b", "core-c")):
+    for bucket, shard in enumerate(CORE_SHARDS):
         distribution, targets, extra = _selection(event, shard, root=tmp_path)
         assert distribution == "worksteal"
         assert targets == [
             relative
             for index, relative in enumerate(inventory)
             if relative not in force_fresh
-            and transferred.get(relative, index % 3) == bucket
+            and transferred.get(relative, index % 6) == bucket
         ]
         assert not [a for a in extra if a.startswith("--ci-fresh-priority=")]
         assert all(path not in arg for arg in extra for path in measured)
@@ -2242,26 +2307,24 @@ def test_core_b_transfers_preserve_unrelated_slots_and_fresh_priority(
     "event", ("pull_request", "push", "merge_group", "schedule", "workflow_dispatch")
 )
 def test_ecp_f_representation_units_have_one_owner(event: str) -> None:
-    """Keep both complete force matrices exclusively on the existing force lane."""
-    modules = {
-        f"tests/python/test_ecp_f_{representation}_cpu.py"
-        for representation in ("cartesian", "spherical")
+    """Keep both complete force matrices exclusively on the dedicated force lanes."""
+    expected_owners = {
+        "tests/python/test_ecp_f_spherical_cpu.py": "ecp-forces-a",
+        "tests/python/test_ecp_f_cartesian_cpu.py": "ecp-forces-b",
     }
     selections = {shard: _selection(event, shard) for shard in SHARDS}
-    for module in modules:
+    for module, expected_shard in expected_owners.items():
         owners = [
             shard for shard, (_, targets, _) in selections.items() if module in targets
         ]
-        assert owners == ["ecp-forces"]
-        assert selections["ecp-forces"][1].count(module) == 1
-    assert selections["ecp-forces"][0] == "loadfile"
-    if event not in {"schedule", "workflow_dispatch"}:
-        assert selections["ecp-forces"][1][:2] == [
-            "tests/python/test_ecp_f_spherical_cpu.py",
-            "tests/python/test_ecp_f_cartesian_cpu.py",
-        ]
-        assert "--no-loadscope-reorder" in selections["ecp-forces"][2]
+        assert owners == [expected_shard]
+        assert selections[expected_shard][1].count(module) == 1
+        assert selections[expected_shard][0] == "loadfile"
+        if event not in {"schedule", "workflow_dispatch"}:
+            assert selections[expected_shard][1][0] == module
+            assert "--no-loadscope-reorder" in selections[expected_shard][2]
 
+    assert selections["ecp-forces-a"][2] == selections["ecp-forces-b"][2]
     collected = subprocess.run(
         [
             sys.executable,
@@ -2270,8 +2333,8 @@ def test_ecp_f_representation_units_have_one_owner(event: str) -> None:
             "--collect-only",
             "-q",
             "tests/python/test_ecp_public_cpu.py",
-            *sorted(modules),
-            *selections["ecp-forces"][2],
+            *sorted(expected_owners),
+            *selections["ecp-forces-a"][2],
         ],
         cwd=ROOT,
         capture_output=True,
@@ -2287,7 +2350,8 @@ def test_ecp_f_representation_units_have_one_owner(event: str) -> None:
     ]
     assert len(nodes) == len(set(nodes)) == 12
     assert all(
-        any(node.startswith(module + "::") for module in modules) for node in nodes
+        any(node.startswith(module + "::") for module in expected_owners)
+        for node in nodes
     )
 
 
@@ -2296,10 +2360,14 @@ def test_ecp_f_wrappers_execute_all_gates_on_parallel_file_owners(
     event: str, tmp_path: Path
 ) -> None:
     """Exercise real wrappers, fixture retention and simultaneous independent owners."""
-    distribution, targets, arguments = _selection(event, "ecp-forces")
+    dist_a, targets_a, arguments_a = _selection(event, "ecp-forces-a")
+    dist_b, targets_b, arguments_b = _selection(event, "ecp-forces-b")
+    assert dist_a == dist_b == "loadfile"
+    assert arguments_a == arguments_b
+    distribution, arguments = dist_a, arguments_a
     modules = [
         path
-        for path in targets
+        for path in (*targets_a, *targets_b)
         if re.search(r"/test_ecp_f_(cartesian|spherical)_cpu\.py$", path)
     ]
     plugin = tmp_path / "ecp_dispatch_probe.py"

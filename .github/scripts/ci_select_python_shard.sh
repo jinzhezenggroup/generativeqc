@@ -492,8 +492,9 @@ core_hotspots_c=(
   tests/python/test_global_hybrid_uks_hessian.py
 )
 case "${GENERATIVEQC_CI_SHARD}" in
-  core-a|core-b|core-c)
-    # Whole-file three-way routing keeps module setup ownership intact.
+  core-a|core-b|core-c|core-d|core-e|core-f)
+    # Whole-file six-way routing keeps module setup ownership intact while
+    # halving core wall time versus the former three-way split.
     # Count transferred/nightly-only files before excluding them, so an
     # unrelated test never changes its owner between routine and nightly.
     dist_mode=worksteal
@@ -506,83 +507,64 @@ case "${GENERATIVEQC_CI_SHARD}" in
       rebalance_lookup["${path}"]=1
     done
     declare -A pinned_core_owner=()
+    _pin_i=0
     for path in "${core_hotspots_a[@]}"; do
-      pinned_core_owner["${path}"]=0
+      pinned_core_owner["${path}"]=$(( (_pin_i % 2) * 3 + 0 ))
+      ((_pin_i += 1))
     done
+    _pin_i=0
     for path in "${core_hotspots_b[@]}"; do
-      pinned_core_owner["${path}"]=1
+      pinned_core_owner["${path}"]=$(( (_pin_i % 2) * 3 + 1 ))
+      ((_pin_i += 1))
     done
+    _pin_i=0
     for path in "${core_hotspots_c[@]}"; do
-      pinned_core_owner["${path}"]=2
+      pinned_core_owner["${path}"]=$(( (_pin_i % 2) * 3 + 2 ))
+      ((_pin_i += 1))
     done
     # These new qualification files have no historical modulo slot. Route
-    # them without advancing the ordinary index: inserting the eleven files
-    # otherwise moved 1292 of 2163 existing core files on #2977's base.
-    # Keep the molecular matrix on worksteal, not a serial loadfile worker.
-    # The d/f compile remains on core-a and lifecycle cases on core-b.
-    # Molecular curvature now shares the lighter force lane; slow_paths keeps
-    # its former supplemental no-slot semantics without reassigning core files.
+    # them across the six core buckets without advancing the ordinary index.
     declare -A supplemental_core_owner=(
-      # P1b/P1c/evidence add four audit files. Their ordinary insertion moved
-      # 2227 existing files; gates run 43770757909 exhausted core-c at 99%.
-      # Give only these new qualifications no-slot owners, preserving the
-      # accepted-master workload and cache locality across the whole stack.
       [tests/python/test_aot_policy_dimensions.py]=0
       [tests/python/test_cuda_aot_compile_evidence.py]=1
-      [tests/python/test_cuda_aot_global_promotion.py]=0
-      # Derivative AD adds nine files. In PR run 42410861878 their insertion
-      # moved 1272 existing modules, including scalar-ECP HVPs from core-a
-      # into core-c's molecular Hessian queue, which exhausted the 30m cap.
-      # Give only the new modules non-modulo slots; preserve every existing
-      # owner, case, priority and time budget on the merged base inventory.
+      [tests/python/test_cuda_aot_global_promotion.py]=3
       [tests/python/test_ao_response_ad.py]=0
       [tests/python/test_classical_derivative_codegen.py]=1
       [tests/python/test_cosx_scalar_ad.py]=2
-      [tests/python/test_density_bilinear_ad.py]=0
-      [tests/python/test_gfn2_origin_shift.py]=1
-      [tests/python/test_integral_scalar_ad.py]=2
+      [tests/python/test_density_bilinear_ad.py]=3
+      [tests/python/test_gfn2_origin_shift.py]=4
+      [tests/python/test_integral_scalar_ad.py]=5
       [tests/python/test_nuclear_runtime_codegen_cuda.py]=0
       [tests/python/test_quadrature_ad.py]=1
       [tests/python/test_scalar_graph_ad.py]=2
-      [tests/python/test_composite_integral_weights.py]=2
-      [tests/python/test_d3_public_second_order.py]=0
+      [tests/python/test_composite_integral_weights.py]=5
+      [tests/python/test_d3_public_second_order.py]=3
       [tests/python/test_eri_symmetry.py]=0
-      [tests/python/test_factorized_host.py]=1
-      [tests/python/test_global_hybrid_grid_second_order.py]=0
-      [tests/python/test_global_hybrid_hessian_lifecycle.py]=1
-      [tests/python/test_native_semilocal_grid_second_order.py]=2
+      [tests/python/test_factorized_host.py]=4
+      [tests/python/test_global_hybrid_grid_second_order.py]=3
+      [tests/python/test_global_hybrid_hessian_lifecycle.py]=4
+      [tests/python/test_native_semilocal_grid_second_order.py]=5
       [tests/python/test_orbital_gap_preconditioner.py]=2
       [tests/python/test_second_component_schedule.py]=0
       [tests/python/test_spherical_global_hybrid_basis.py]=1
-      [tests/python/test_stationary_one_center_integrals.py]=2
+      [tests/python/test_stationary_one_center_integrals.py]=5
     )
     # Keep the remaining function-scoped UKS HVP early.
     # The intact RKS Hessian suite now starts on the existing force lane.
     fresh_frontier_paths=(
       tests/python/test_wb97mv_uks_hessian.py
-      # Run 41939348245 passed both scalar-ECP HVP cases (443/1097 s),
-      # but one worker started them late and sequentially before the 1800 s cap.
-      # Their native states/caches are function-scoped. Start the two cases on
-      # separate existing worker frontiers; preserve their ordinary core owner.
       tests/python/test_global_hybrid_ecp_hessian.py
-      # Queue 42128769441 reached 99% with these fresh Hessian cases still
-      # compiling at the 35-minute cap. Preserve their existing shard owners
-      # and seed cases early across the same four worksteal workers.
       tests/python/test_global_hybrid_public_hessian.py
       tests/python/test_global_hybrid_uks_hessian.py
+      tests/python/test_direct_order5_sources.py
     )
     case "${GENERATIVEQC_CI_SHARD}" in
       core-a) target_bucket=0 ;;
       core-b) target_bucket=1 ;;
-      core-c)
-        target_bucket=2
-        # Run 39207592326 left the uncached order-five host probe until
-        # minute 27. Start its complete numerical/adapter gate early too;
-        # changing only priority preserves all owners, cases and time limits.
-        fresh_frontier_paths+=(
-          tests/python/test_direct_order5_sources.py
-        )
-        ;;
+      core-c) target_bucket=2 ;;
+      core-d) target_bucket=3 ;;
+      core-e) target_bucket=4 ;;
+      core-f) target_bucket=5 ;;
     esac
     test_targets=()
     declare -A selected_core=()
@@ -603,7 +585,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       if [[ -n "${rebalance_lookup[${path}]:-}" ]]; then
         continue
       fi
-      owner=$(( current_index % 3 ))
+      owner=$(( current_index % 6 ))
       if [[ -n "${pinned_core_owner[${path}]:-}" ]]; then
         owner="${pinned_core_owner[${path}]}"
       fi
@@ -705,153 +687,150 @@ case "${GENERATIVEQC_CI_SHARD}" in
       fi
     done
     ;;
-  posthf)
+  posthf-a)
     test_targets=(
       tests/python/test_cc_complete_gradient.py
-      tests/python/test_cc_triples_response.py
       tests/python/test_ccsd_t_gradient_validation.py
-      tests/python/test_ccsd_t_complete_gradient.py
       tests/python/test_dft_complete_cpu.py
-      tests/python/test_ecp_stationary_cpu.py
       tests/python/test_ecp_f.py
-      tests/python/test_ecp_f_projector.py
       tests/python/test_ecp_heavy.py
-      tests/python/test_mp2_gradient.py
       tests/python/test_mp2_gradient_fast.py
-      tests/python/test_hessian_analytic.py
       tests/python/test_hessian_directional.py
-      tests/python/test_response_operator.py
       tests/python/test_hessian_reference.py
-      tests/python/test_hessian_hvp.py
     )
-    # Same-run posthf completed in 726 s; core-c exceeded 1800 s.
-    # These measured complete Hessian/UCCSD owners keep all numerical/failure
-    # gates and module-local oracle caches under the existing loadfile.
     for path in \
       tests/python/test_host_ks_nuclear_hessian.py \
-      tests/python/test_treutler_endpoints.py \
       tests/python/test_ccsdt_cbs_native.py \
-      tests/python/test_uccsd_lambda.py \
       tests/python/test_uccsd_t_owner.py \
+      tests/python/test_host_gga_ordered.py; do
+      if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
+        test_targets+=("$path")
+      fi
+    done
+    ;;
+  posthf-b)
+    test_targets=(
+      tests/python/test_cc_triples_response.py
+      tests/python/test_ccsd_t_complete_gradient.py
+      tests/python/test_ecp_stationary_cpu.py
+      tests/python/test_ecp_f_projector.py
+      tests/python/test_mp2_gradient.py
+      tests/python/test_hessian_analytic.py
+      tests/python/test_response_operator.py
+      tests/python/test_hessian_hvp.py
+    )
+    for path in \
+      tests/python/test_treutler_endpoints.py \
+      tests/python/test_uccsd_lambda.py \
       tests/python/test_uccsd_physical_response.py \
-      tests/python/test_host_gga_ordered.py \
       tests/python/test_range_separated_df.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi
     done
     ;;
-  ecp-forces)
-    # Run 43221290971 exhausted the 30-minute test deadline in the public
-    # file's serial f-force tail; the other workers had finished by 822 s.
-    # Keep all methods and oracles, with separate representation owners as
-    # for s/p/d below. Start the longest spherical unit on the first worker.
+  ecp-forces-a)
+    # Split ecp-forces into two balanced loadfile shards so the heaviest
+    # open-shell wB97M-V and analytic-ECP Hessian suites start in parallel.
     test_targets=(
       tests/python/test_ecp_f_spherical_cpu.py
-      tests/python/test_ecp_f_cartesian_cpu.py
       tests/python/test_ecp_public_cpu.py
       tests/python/test_ecp_spd_cartesian_cpu.py
-      tests/python/test_ecp_spd_spherical_cpu.py
       tests/python/test_ecp_stuttgart_dft.py
-      tests/python/test_ecp_halogen_dft.py
     )
-    # This complete force matrix arrived on master after this router's
-    # branch point. Route it whenever the checked-out Git tree owns it;
-    # do not add a nonexistent target on the earlier branch itself.
-    # Keep its 17 tests together under loadfile instead of late in core.
-    # Preserve every functional, spin, lifecycle and finite difference.
-    if git ls-files --error-unmatch -- tests/python/test_libxc_automatic_forces.py >/dev/null 2>&1; then
-      test_targets+=(tests/python/test_libxc_automatic_forces.py)
-    fi
-    # This later master addition has 46 cases and ~17 minutes of serial
-    # worker cost. Loadfile starts it on an initial worker; the 17-case
-    # Libxc file follows the ~240 s public-ECP file. Measured file costs
-    # estimate a ~20 minute force-shard tail, not a hosted timing claim.
-    # Preserve all CPU/CUDA cases, oracles and cold/warm/rebound checks.
-    if git ls-files --error-unmatch -- tests/python/test_mixed_rsh_df_forces.py >/dev/null 2>&1; then
-      test_targets+=(tests/python/test_mixed_rsh_df_forces.py)
-    fi
-    # Keep the complete source-equivalence/cache-invalidation gate together.
-    # Its module-scoped emission must not be split across worksteal workers.
-    if git ls-files --error-unmatch -- tests/python/test_df_shell_units.py >/dev/null 2>&1; then
-      test_targets+=(tests/python/test_df_shell_units.py)
-    fi
-    # Preserve every Hessian case and its whole-file fixture ownership.
-    # Select tracked missing files as well, so incomplete checkouts fail closed.
     for path in \
       tests/python/test_wb97mv_uks_hessian.py \
-      tests/python/test_analytic_ecp_uks_hessian.py \
+      tests/python/test_mixed_rsh_df_forces.py \
       tests/python/test_r1_native_forces.py \
-      tests/python/test_stationary_rsh_cpu.py \
       tests/python/test_host_xc_curvature.py \
-      tests/python/test_wb97mv_ecp_hessian.py \
       tests/python/test_cpu_ityh_range_forces.py \
-      tests/python/test_pbe_subnormal_ratio.py \
       tests/python/test_native_cpu_semilocal_hessian.py \
-      tests/python/test_df_rys_shell.py \
       tests/python/test_cbs_ecp_native.py \
+      tests/python/test_native_ecp_column.py; do
+      if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
+        test_targets+=("$path")
+      fi
+    done
+    ;;
+  ecp-forces-b)
+    test_targets=(
+      tests/python/test_ecp_f_cartesian_cpu.py
+      tests/python/test_ecp_spd_spherical_cpu.py
+      tests/python/test_ecp_halogen_dft.py
+    )
+    for path in \
+      tests/python/test_wb97mv_ecp_hessian.py \
+      tests/python/test_analytic_ecp_uks_hessian.py \
+      tests/python/test_libxc_automatic_forces.py \
+      tests/python/test_df_shell_units.py \
+      tests/python/test_stationary_rsh_cpu.py \
+      tests/python/test_pbe_subnormal_ratio.py \
+      tests/python/test_df_rys_shell.py \
       tests/python/test_native_uks_forces.py \
-      tests/python/test_native_ecp_column.py \
       tests/python/test_wb97mv_df_hessian.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi
     done
     ;;
-  compiler-heavy)
+  compiler-heavy-a)
     test_targets=(
       tests/python/test_codegen_high_l.py
-      tests/python/test_codegen_production.py
       tests/python/test_codegen_cuda_compile.py
-      tests/python/test_codegen_autotune.py
       tests/python/test_codegen_profiles.py
-      tests/python/test_d3_geometry_ir.py
       tests/python/test_d3_generated_ragged.py
-      tests/python/test_high_angular.py
       tests/python/test_one_electron_derivatives.py
-      tests/python/test_range_separation.py
       tests/python/test_second_derivatives_inputs.py
-      tests/python/test_derivative_aot_audit.py
       tests/python/test_eri_cpu_codegen.py
-      tests/python/test_rccsdt_native_codegen_dependencies.py
       tests/python/test_df_cc_native_codegen.py
-      tests/python/test_xc_retirement.py
       tests/python/test_stationary_cooperative_kernel_host.py
-      tests/python/test_native_contraction_binding.py
       tests/python/test_rccsd_arena_liveness.py
-      tests/python/test_cc_cuda_scalar_reduction_codegen.py
       tests/python/test_rccsd_response_admission.py
-      tests/python/test_rccsd_iteration_reuse.py
       tests/python/test_stationary_cuda_lowering.py
-      tests/python/test_rccsdt_native_triples_response_owner.py
       tests/python/test_becke_normalize_cooperative.py
-      tests/python/test_rccsd_numeric_capacity.py
       tests/python/test_stationary_aot_generation.py
-      tests/python/test_cc_shared_iteration_driver.py
       tests/python/test_rccsd_codegen_no_numpy.py
-      tests/python/test_dft_mp_v1_capacity.py
       tests/python/test_df_lambda_frontier.py
     )
-    # New qualification files have no historical core modulo slot. Keep this
-    # emitted-header fixture whole on loadfile, including tracked missing files.
     if git ls-files --error-unmatch -- tests/python/test_one_electron_g_shared_values.py >/dev/null 2>&1; then
       test_targets+=(tests/python/test_one_electron_g_shared_values.py)
     fi
-    # Complete native/full-Fock modules retain
-    # every numerical/compile/fault case on one loadfile worker per file.
-    # Select tracked missing paths too, so incomplete checkouts fail closed.
     for path in \
-      tests/python/test_cc_native_tensor_cpu.py \
-      tests/python/test_uccsd_native.py \
-      tests/python/test_uccsd_triples_fock_response.py \
       tests/python/test_host_hessian_aot_cmake.py \
       tests/python/test_direct_lr_weighted_host.py \
-      tests/python/test_cli_method_catalog_codegen.py \
-      tests/python/test_native_stationary_shared_kernels.py \
       tests/python/test_factorized_second.py \
+      tests/python/test_native_stationary_shared_kernels.py \
+      tests/python/test_uccsd_native.py \
+      tests/python/test_cli_method_catalog_codegen.py; do
+      if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
+        test_targets+=("$path")
+      fi
+    done
+    ;;
+  compiler-heavy-b)
+    test_targets=(
+      tests/python/test_codegen_production.py
+      tests/python/test_codegen_autotune.py
+      tests/python/test_d3_geometry_ir.py
+      tests/python/test_high_angular.py
+      tests/python/test_range_separation.py
+      tests/python/test_derivative_aot_audit.py
+      tests/python/test_rccsdt_native_codegen_dependencies.py
+      tests/python/test_xc_retirement.py
+      tests/python/test_native_contraction_binding.py
+      tests/python/test_cc_cuda_scalar_reduction_codegen.py
+      tests/python/test_rccsd_iteration_reuse.py
+      tests/python/test_rccsdt_native_triples_response_owner.py
+      tests/python/test_rccsd_numeric_capacity.py
+      tests/python/test_cc_shared_iteration_driver.py
+      tests/python/test_dft_mp_v1_capacity.py
+    )
+    for path in \
       tests/python/test_native_stationary_graph_inventory.py \
       tests/python/test_direct_scalar_separable_host.py \
-      tests/python/test_host_xc_column.py; do
+      tests/python/test_host_xc_column.py \
+      tests/python/test_cc_native_tensor_cpu.py \
+      tests/python/test_uccsd_triples_fock_response.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi
@@ -872,7 +851,7 @@ if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${GITHUB_EVENT_NAME}" == "workflo
       # Preserve one worker per complete Hessian module fixture.
       test_targets+=("${nightly_hessian_paths[@]}")
       ;;
-    posthf)
+    posthf-a|posthf-b)
       declare -A nightly_hessian_lookup=()
       for path in "${nightly_hessian_paths[@]}"; do
         nightly_hessian_lookup["${path}"]=1
@@ -888,7 +867,7 @@ if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${GITHUB_EVENT_NAME}" == "workflo
   esac
 fi
 
-if [[ "${GENERATIVEQC_CI_SHARD}" == "posthf" && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+if [[ ( "${GENERATIVEQC_CI_SHARD}" == "posthf-a" || "${GENERATIVEQC_CI_SHARD}" == "posthf-b" ) && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
   # Keep whole-file fixtures local, but start measured expensive files first.
   # xdist >=3.8 otherwise replaces collection order with descending test count.
   source "${BASH_SOURCE[0]%/*}/ci_prioritize_posthf_files.sh"
@@ -902,14 +881,14 @@ if [[ "${GENERATIVEQC_CI_SHARD}" == "runtime-heavy" && "${GITHUB_EVENT_NAME}" !=
   extra_args+=(--no-loadscope-reorder)
 fi
 
-if [[ "${GENERATIVEQC_CI_SHARD}" == "ecp-forces" && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+if [[ ( "${GENERATIVEQC_CI_SHARD}" == "ecp-forces-a" || "${GENERATIVEQC_CI_SHARD}" == "ecp-forces-b" ) && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
   # Start the measured f-force representation owners immediately instead of
   # ranking cheap, high-count files first. Preserve each complete wrapper
   # file and all cases; no fixtures or scientific gates are split.
   extra_args+=(--no-loadscope-reorder)
 fi
 
-if [[ "${GENERATIVEQC_CI_SHARD}" == "compiler-heavy" && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+if [[ ( "${GENERATIVEQC_CI_SHARD}" == "compiler-heavy-a" || "${GENERATIVEQC_CI_SHARD}" == "compiler-heavy-b" ) && "${GITHUB_EVENT_NAME}" != "schedule" && "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
   # Keep whole-file module fixtures local under loadfile, while launching the
   # measured 2-6 minute codegen/host-Hessian owners immediately rather than
   # letting xdist rank cheap high-count files ahead of them.

@@ -150,10 +150,12 @@ def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
     shards = re.search(r"shard: \[([^\]]+)\]", job)
     assert shards
     extended = {
-        "posthf",
-        "core-b",
-        "core-c",
-        "compiler-heavy",
+        "posthf-a",
+        "posthf-b",
+        "compiler-heavy-a",
+        "compiler-heavy-b",
+        "ecp-forces-a",
+        "ecp-forces-b",
         "runtime-heavy",
         "uccsd-forces",
     }

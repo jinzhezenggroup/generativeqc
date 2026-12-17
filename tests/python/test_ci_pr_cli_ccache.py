@@ -61,9 +61,14 @@ def expression(value: str, context: dict[str, str]) -> Any:
                     result = evaluate(child)
             return result
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            assert node.func.id == "format" and not node.keywords
-            template, *values = map(evaluate, node.args)
-            return template.format(*values)
+            assert not node.keywords
+            if node.func.id == "format":
+                template, *values = map(evaluate, node.args)
+                return template.format(*values)
+            if node.func.id == "startsWith":
+                text, prefix = map(evaluate, node.args)
+                return str(text).startswith(str(prefix))
+            raise AssertionError(f"Unsupported call: {node.func.id}")
         raise AssertionError(ast.dump(node))
 
     return evaluate(ast.parse(value, mode="eval").body)
@@ -489,7 +494,8 @@ def test_fast_cuda_compiler_delta_does_not_weaken_required_build() -> None:
     assert "steps.pr_fast_ccache_restore.outputs.cache-matched-key == ''" in field(
         bound, "if"
     )
-    assert "ctest --test-dir build --output-on-failure --parallel 2" in WORKFLOW
+    assert "python3 .github/scripts/ci_run_ctest_shard.py --test-dir build" in WORKFLOW
+    assert "--parallel 2" in WORKFLOW
 
 
 def test_fast_cuda_remote_and_publication_follow_exact_pr_cache_state() -> None:

@@ -6,7 +6,7 @@ collection_args=()
 
 ci_prepare_python_collection() {
   case "${GENERATIVEQC_CI_SHARD:?}" in
-    core-a|core-b|core-c) ;;
+    core-a|core-b|core-c|core-d|core-e|core-f) ;;
     *) return ;;
   esac
   # Directory discovery has lexical order. Retain explicit targets whenever a

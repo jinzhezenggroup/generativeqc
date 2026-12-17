@@ -23,11 +23,17 @@ SHARDS = (
     "core-a",
     "core-b",
     "core-c",
+    "core-d",
+    "core-e",
+    "core-f",
     "uccsd-forces",
     "runtime-heavy",
-    "posthf",
-    "compiler-heavy",
-    "ecp-forces",
+    "posthf-a",
+    "posthf-b",
+    "compiler-heavy-a",
+    "compiler-heavy-b",
+    "ecp-forces-a",
+    "ecp-forces-b",
 )
 DATA_NAME = "a/b/" + "0123456789abcdef" * 2 + "R"
 
@@ -729,17 +735,17 @@ def test_cli_package_uses_probe_profile_and_selected_shard(
     environment: dict[str, str],
     event: str,
 ) -> None:
-    module = load(shard="ecp-forces")
+    module = load(shard="ecp-forces-a")
     seed(module)
     environment["GITHUB_EVENT_NAME"] = event
     result = command(
-        environment, "package", "--profile", "probe", "--shard", "ecp-forces"
+        environment, "package", "--profile", "probe", "--shard", "ecp-forces-a"
     )
     assert result.returncode == 0, result.stderr
     manifest = json.loads(
         (Path(outputs(environment)["path"]) / "manifest.json").read_text()
     )
-    assert manifest["shard"] == "ecp-forces" and manifest["event"] == event
+    assert manifest["shard"] == "ecp-forces-a" and manifest["event"] == event
 
 
 def test_cumetal_snapshot_roundtrip_binds_the_toolchain(

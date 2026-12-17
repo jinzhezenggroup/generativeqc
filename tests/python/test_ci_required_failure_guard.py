@@ -23,8 +23,12 @@ ROOT = Path(__file__).resolve().parents[2]
 IDENTITY = guard.RunIdentity("example/project", 12345, 2, "a" * 40, "CI")
 REQUIRED = {
     "Merge queue liveness",
-    "cpu (gcc)",
-    "cpu (clang)",
+    "cpu (gcc-1)",
+    "cpu (gcc-2)",
+    "cpu (gcc-3)",
+    "cpu (clang-1)",
+    "cpu (clang-2)",
+    "cpu (clang-3)",
     "CUDA 12.9 compile (sm_120)",
     "CUDA 12.9 release resources (sm_120)",
     "CUDA 12.9 direct J/K AOT resources (sm_120)",
@@ -32,11 +36,17 @@ REQUIRED = {
     "python (core-a)",
     "python (core-b)",
     "python (core-c)",
+    "python (core-d)",
+    "python (core-e)",
+    "python (core-f)",
     "python (uccsd-forces)",
     "python (runtime-heavy)",
-    "python (posthf)",
-    "python (compiler-heavy)",
-    "python (ecp-forces)",
+    "python (posthf-a)",
+    "python (posthf-b)",
+    "python (compiler-heavy-a)",
+    "python (compiler-heavy-b)",
+    "python (ecp-forces-a)",
+    "python (ecp-forces-b)",
 }
 
 
@@ -617,7 +627,14 @@ def test_required_sibling_inventory_matches_aggregate_workflow() -> None:
         body = _job(name)
         if name == "cpu":
             compilers = re.search(r"compiler: \[([^\]]+)\]", body).group(1).split(",")
-            names.update(f"cpu ({compiler.strip()})" for compiler in compilers)
+            ctest_shards = (
+                re.search(r"ctest_shard: \[([^\]]+)\]", body).group(1).split(",")
+            )
+            names.update(
+                f"cpu ({compiler.strip()}-{shard.strip()})"
+                for compiler in compilers
+                for shard in ctest_shards
+            )
         elif name == "python":
             shards = re.search(r"shard: \[([^\]]+)\]", body).group(1).split(",")
             names.update(f"python ({shard.strip()})" for shard in shards)

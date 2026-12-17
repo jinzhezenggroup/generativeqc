@@ -34,7 +34,7 @@ def test_coverage_batches_match_every_producer_without_merging_reports() -> None
     assert shards
     reports = ["cpp", *(f"python-{shard.strip()}" for shard in shards[1].split(","))]
     batches = re.split(r"^          - batch: ", _job(), flags=re.MULTILINE)[1:]
-    assert len(batches) == 3
+    assert len(batches) == 5
     actual = []
     for batch in batches:
         entries = re.split(r"^              - artifact: ", batch, flags=re.MULTILINE)[

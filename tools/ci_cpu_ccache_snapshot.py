@@ -39,11 +39,17 @@ PROBE_SHARDS = frozenset(
         "core-a",
         "core-b",
         "core-c",
+        "core-d",
+        "core-e",
+        "core-f",
         "uccsd-forces",
         "runtime-heavy",
-        "posthf",
-        "compiler-heavy",
-        "ecp-forces",
+        "posthf-a",
+        "posthf-b",
+        "compiler-heavy-a",
+        "compiler-heavy-b",
+        "ecp-forces-a",
+        "ecp-forces-b",
     }
 )
 PROBE_EVENTS = frozenset({"schedule", "workflow_dispatch"})
