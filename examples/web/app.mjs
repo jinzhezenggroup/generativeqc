@@ -4060,7 +4060,7 @@ function importSmiles(text) {
   runChemWorker({action: "smiles", text: cleanSmiles}, "smilesRunning", ({numbers, coordinates, charge: formalCharge, atomCharges: importedCharges, relaxed}) => {
     rememberGeometry();
     markMoleculeMeta({source: "smiles", smiles: cleanSmiles});
-    xyz.value = formatXYZ(numbers, coordinates, `SMILES: ${cleanSmiles} · Å`);
+    xyz.value = formatXYZ(numbers, coordinates, `OpenChemLib 3D (SMILES: ${cleanSmiles}) · Å`);
     charge.value = formalCharge; multiplicity.value = "1";
     updateGeometry(true, importedCharges); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
     messageKey(relaxed ? "smilesDoneRelaxed" : "smilesDoneUnrelaxed");
@@ -9371,7 +9371,7 @@ function importSmilesForAgent(text, {source = "agent_smiles"} = {}) {
       rememberGeometry();
       if (smiles) smiles.value = cleanSmiles;
       markMoleculeMeta({source, smiles: cleanSmiles});
-      xyz.value = formatXYZ(numbers, coordinates, `SMILES: ${cleanSmiles} · Å`);
+      xyz.value = formatXYZ(numbers, coordinates, `OpenChemLib 3D (SMILES: ${cleanSmiles}) · Å`);
       charge.value = formalCharge;
       multiplicity.value = "1";
       updateGeometry(true, importedCharges);
