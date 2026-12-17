@@ -1010,7 +1010,7 @@ try {
     const skills = await window.gqcAgent?.callTool?.("list_qc_skills", {});
     return {toolCount: tools.length, dist, methods, skillCount: skills?.count ?? 0};
   });
-  assert.equal(agentBridgeCheck.toolCount, 17, `expected 17 workbench agent tools: ${JSON.stringify(agentBridgeCheck)}`);
+  assert.equal(agentBridgeCheck.toolCount, 19, `expected 19 workbench agent tools: ${JSON.stringify(agentBridgeCheck)}`);
   assert.equal(agentBridgeCheck.skillCount, 6, `expected 6 built-in QC skills: ${JSON.stringify(agentBridgeCheck)}`);
   assert.equal(agentBridgeCheck.dist?.kind, "distance");
   assert.ok(agentBridgeCheck.dist?.value > 0.5 && agentBridgeCheck.dist?.value < 3.0);
