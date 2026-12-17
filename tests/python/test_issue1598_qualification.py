@@ -487,6 +487,21 @@ def test_ks_oracle_selection_matches_both_supported_sizes(
     assert ks_control.owner.closed
 
 
+@pytest.mark.parametrize(
+    "policy",
+    ["GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION", "GENERATIVEQC_CUDA_XC_EQUAL_SPIN"],
+)
+def test_ks_sample_preserves_only_scientific_switches(
+    ks_control: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    monkeypatch.setenv(policy, "0")
+    monkeypatch.setenv("GENERATIVEQC_PRIVATE_FIXTURE", "excluded")
+    ks_control.runner.main()
+    environment = json.loads(ks_control.output.read_bytes())["environment"]
+    assert environment[policy] == "0"
+    assert "GENERATIVEQC_PRIVATE_FIXTURE" not in environment
+
+
 @pytest.mark.parametrize("mutation", ["source", "device", "oracle", "nan", "gate"])
 def test_measured_identity_and_reference_values_fail_closed(
     matrix: Path, mutation: str
@@ -1081,6 +1096,8 @@ def test_inconsistent_quartet_partition_fails() -> None:
         "missing_environment",
         "missing_controller",
         "other_environment",
+        "GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION",
+        "GENERATIVEQC_CUDA_XC_EQUAL_SPIN",
     ],
 )
 def test_ks_pool_requires_controller_and_harness_identity(
@@ -1121,6 +1138,8 @@ def test_ks_pool_requires_controller_and_harness_identity(
                 del environment[
                     "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_REBUILD_INTERVAL"
                 ]
+            elif damage and damage.startswith("GENERATIVEQC_CUDA_"):
+                environment[damage] = "0"
             elif damage == "other_environment":
                 environment["GENERATIVEQC_DIFFERENT_POLICY"] = "1"
         (root / f"pbe0-48-{mode}-1.json").write_text(json.dumps(record))

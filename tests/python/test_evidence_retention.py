@@ -227,6 +227,47 @@ def test_private_receipts_do_not_reach_publication(
     assert not output.exists()
 
 
+@pytest.mark.parametrize("codec", ["plain", "gzip", "xz"])
+def test_unnamed_envelope_is_checked_before_publication(
+    tmp_path: Path, codec: str
+) -> None:
+    spec = publication_inputs(tmp_path)
+    path = tmp_path / "record.bin"
+    spec["files"][0]["path"] = path.name
+    envelope = json.loads((tmp_path / "evidence.json").read_bytes())
+    envelope["private_allocation"] = {"sample": "fixture"}
+    data = json.dumps(envelope).encode()
+    if codec == "gzip":
+        data = gzip.compress(data)
+    elif codec == "xz":
+        data = lzma.compress(data)
+    path.write_bytes(data)
+    output = tmp_path / "published"
+    with pytest.raises(ValueError, match="private allocation"):
+        publish(tmp_path, spec, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("suffix", ["json", "jsonl", "json.gz", "jsonl.xz"])
+def test_duplicate_fields_cannot_mask_private_data(tmp_path: Path, suffix: str) -> None:
+    spec = publication_inputs(tmp_path)
+    name = "extra." + suffix
+    data = b'{"nested":{"batch_session":"fixture-value","batch_session":null}}'
+    if "jsonl" in suffix:
+        data = b"{}\n" + data
+    if suffix.endswith(".gz"):
+        data = gzip.compress(data)
+    elif suffix.endswith(".xz"):
+        data = lzma.compress(data)
+    (tmp_path / name).write_bytes(data)
+    spec["files"].append({"path": name, "role": "summary"})
+    output = tmp_path / "published"
+    with pytest.raises(ValueError, match="duplicate field") as error:
+        publish(tmp_path, spec, output)
+    assert "fixture-value" not in str(error.value)
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "metadata",
     [

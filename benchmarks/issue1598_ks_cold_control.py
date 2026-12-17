@@ -72,6 +72,8 @@ def main() -> None:
         "environment": {
             name: os.environ[name]
             for name in (
+                "GENERATIVEQC_CUDA_KS_DEVICE_FINAL_VALIDATION",
+                "GENERATIVEQC_CUDA_XC_EQUAL_SPIN",
                 "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK",
                 "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_REBUILD_INTERVAL",
                 "GENERATIVEQC_KS_INCREMENTAL_DIRECT_JK_DENSITY_RMS_THRESHOLD",
