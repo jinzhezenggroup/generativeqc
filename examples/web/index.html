@@ -312,6 +312,7 @@
           <button type="button" id="show-esp-surface" class="quiet" aria-pressed="false" data-i18n="btnEspSurface">ESP 表面</button>
           <button type="button" id="show-density-surface" class="quiet" aria-pressed="false" data-i18n="btnDensitySurface">电子密度 ρ</button>
           <button type="button" id="show-spin-surface" class="quiet" aria-pressed="false" hidden data-i18n="btnSpinSurface">自旋密度</button>
+          <button type="button" id="show-nci-surface" class="quiet" aria-pressed="false" data-i18n="btnNciSurface">NCI 弱相互作用</button>
           <span class="toolbar-sep" aria-hidden="true"></span>
           <button type="button" id="toggle-dipole-arrow" class="quiet" aria-pressed="false" data-i18n="btnDipoleArrow">偶极矩箭头</button>
           <button type="button" id="toggle-charge-color" class="quiet" aria-pressed="false" data-i18n="btnChargeColor">电荷着色</button>
@@ -359,6 +360,65 @@
             <details id="property-results" open hidden><summary data-i18n="propertyResultsSummary">电子性质 · 电荷、偶极矩与键级</summary>
               <p id="property-dipole" class="input-detail property-dipole"></p>
               <div id="property-tables" class="property-grid"></div>
+            </details>
+            <details id="realspace-results" open hidden><summary data-i18n="realspaceResultsSummary">实空间 / 弱相互作用 (2D 切面 · ELF · NCI)</summary>
+              <div class="realspace-grid">
+                <div class="realspace-card">
+                  <div class="realspace-head"><strong data-i18n="realspacePlaneTitle">2D 切面图 (ρ / ELF / LOL / ESP / MO)</strong></div>
+                  <div class="realspace-controls">
+                    <label><span data-i18n="realspaceFieldLabel">物理量</span>
+                      <select id="realspace-field" class="unit-select">
+                        <option value="1" data-i18n="rsFieldElf">ELF (电子局域化)</option>
+                        <option value="2" data-i18n="rsFieldLol">LOL (局域轨道)</option>
+                        <option value="0" data-i18n="rsFieldRho">电子密度 ρ</option>
+                        <option value="3" data-i18n="rsFieldEsp">静电势 ESP</option>
+                        <option value="4" data-i18n="rsFieldMo">分子轨道 MO</option>
+                      </select>
+                    </label>
+                    <label id="realspace-mo-wrap" hidden><span data-i18n="realspaceMoLabel">轨道</span>
+                      <select id="realspace-mo" class="unit-select"></select>
+                    </label>
+                    <label><span data-i18n="realspacePlaneLabel">切面</span>
+                      <select id="realspace-plane" class="unit-select">
+                        <option value="xy">XY</option>
+                        <option value="xz">XZ</option>
+                        <option value="yz">YZ</option>
+                        <option value="3atom" data-i18n="rsPlane3Atom">三原子平面</option>
+                      </select>
+                    </label>
+                    <label><span data-i18n="realspaceResLabel">分辨率</span>
+                      <select id="realspace-res" class="unit-select">
+                        <option value="80">80×80</option>
+                        <option value="120">120×120</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div id="realspace-atom-row" class="realspace-controls" hidden>
+                    <label><span data-i18n="rsAtom1">原子 1</span> <select id="realspace-a0" class="unit-select"></select></label>
+                    <label><span data-i18n="rsAtom2">原子 2</span> <select id="realspace-a1" class="unit-select"></select></label>
+                    <label><span data-i18n="rsAtom3">原子 3</span> <select id="realspace-a2" class="unit-select"></select></label>
+                  </div>
+                  <div class="realspace-controls">
+                    <label class="realspace-slider"><span data-i18n="realspaceOffsetLabel">法向偏移</span> <input id="realspace-offset" type="range" min="-3.0" max="3.0" step="0.1" value="0.0"><output id="realspace-offset-label">0.0 Å</output></label>
+                    <label class="ir-invert"><input id="realspace-contours" type="checkbox" checked> <span data-i18n="realspaceContoursLabel">等值线</span></label>
+                    <button type="button" id="run-realspace-plane" class="quiet" data-i18n="btnRunRealspacePlane">计算 2D 切面</button>
+                    <button type="button" id="export-realspace-png" class="quiet" disabled data-i18n="btnExportPng">导出 PNG ⤓</button>
+                  </div>
+                  <p id="realspace-plane-status" class="input-detail" aria-live="polite"></p>
+                  <canvas id="realspace-plane-canvas" width="440" height="360" class="realspace-canvas" hidden></canvas>
+                </div>
+                <div class="realspace-card">
+                  <div class="realspace-head"><strong data-i18n="realspaceNciTitle">3D RDG / NCI 弱相互作用与散点图</strong></div>
+                  <div class="realspace-controls">
+                    <button type="button" id="run-realspace-nci" class="quiet" aria-pressed="false" data-i18n="btnRunRealspaceNci">计算 RDG / NCI 表面</button>
+                    <label class="realspace-slider"><span data-i18n="nciIsoLabel">RDG 等值</span> <input id="nci-iso" type="range" min="0.20" max="1.00" step="0.05" value="0.50"><output id="nci-iso-label">0.50</output></label>
+                    <label class="realspace-slider"><span data-i18n="nciRhoCutLabel">ρ 上限</span> <input id="nci-rho-cut" type="range" min="0.02" max="0.10" step="0.01" value="0.05"><output id="nci-rho-label">0.05</output></label>
+                    <button type="button" id="export-nci-png" class="quiet" disabled data-i18n="btnExportNciPng">导出散点 PNG ⤓</button>
+                  </div>
+                  <p id="realspace-nci-status" class="input-detail" aria-live="polite"></p>
+                  <canvas id="realspace-nci-canvas" width="440" height="260" class="realspace-canvas" hidden></canvas>
+                </div>
+              </div>
             </details>
           </div>
           <div class="result-tab-panel" data-result-panel="vibrations" hidden>

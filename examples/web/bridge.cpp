@@ -1385,6 +1385,344 @@ extern "C" int gqc_web_evaluate_esp_points(const double* points_bohr, unsigned p
       false);
 }
 
+/** Evaluate a 2D real-space plane slice r(i, j) = origin + i * u + j * v (Bohr),
+ * stored row-major as output[j * nx + i], parallelized across WASM threads.
+ * field_kind: 0 = rho(r), 1 = ELF(r), 2 = LOL(r), 3 = ESP V(r), 4 = MO psi_k(r). */
+extern "C" int gqc_web_sample_plane(const double* origin, const double* u_vec, const double* v_vec,
+                                    unsigned nx, unsigned ny, unsigned field_kind,
+                                    unsigned orbital_index, double* output) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || last_orbitals->channels.empty())
+          throw std::invalid_argument("No wavefunction is available for 2D plane sampling.");
+        if (!origin || !u_vec || !v_vec || !output || nx < 2 || ny < 2 || nx > 512 || ny > 512 ||
+            field_kind > 4)
+          throw std::invalid_argument("Invalid 2D plane grid or field kind.");
+        for (int k = 0; k < 3; ++k) {
+          if (!std::isfinite(origin[k]) || !std::isfinite(u_vec[k]) || !std::isfinite(v_vec[k]))
+            throw std::invalid_argument("2D plane vectors must be finite.");
+        }
+        const std::size_t total = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+
+        if (field_kind == 3) {
+          if (last_orbitals->p_total.size() == 0)
+            throw std::invalid_argument("No density matrix is available for ESP plane evaluation.");
+          std::vector<double> points(3 * total);
+          for (unsigned j = 0; j < ny; ++j) {
+            const double dj = static_cast<double>(j);
+            for (unsigned i = 0; i < nx; ++i) {
+              const double di = static_cast<double>(i);
+              const std::size_t idx = static_cast<std::size_t>(j) * nx + i;
+              points[3 * idx + 0] = origin[0] + di * u_vec[0] + dj * v_vec[0];
+              points[3 * idx + 1] = origin[1] + di * u_vec[1] + dj * v_vec[1];
+              points[3 * idx + 2] = origin[2] + di * u_vec[2] + dj * v_vec[2];
+            }
+          }
+          if (last_orbitals->basis && !last_orbitals->esp_pairs_built) {
+            last_orbitals->esp_pairs = web_properties::build_hermite_esp_pairs(
+                *last_orbitals->basis, last_orbitals->p_total);
+            last_orbitals->esp_pairs_built = true;
+          }
+          web_properties::evaluate_esp_points(last_orbitals->system, last_orbitals->basis,
+                                              last_orbitals->p_total, last_orbitals->esp_pairs,
+                                              points.data(), total, output);
+          return;
+        }
+
+        if (!last_orbitals->basis)
+          throw std::invalid_argument("No spatial AO basis is available for this calculation.");
+        const auto& basis = *last_orbitals->basis;
+        const std::size_t nao = basis.nao;
+        const bool restricted = last_orbitals->channels.size() == 1;
+
+        if (field_kind == 4) {
+          unsigned spin = 0;
+          unsigned local_mo = orbital_index;
+          if (orbital_index >= nao) {
+            if (!restricted && orbital_index < 2 * nao) {
+              spin = 1;
+              local_mo = static_cast<unsigned>(orbital_index - nao);
+            } else {
+              throw std::invalid_argument("Invalid orbital index for 2D plane sampling.");
+            }
+          }
+          const auto& channel = last_orbitals->channels[spin];
+          if (channel.values.size() != nao || channel.vectors.size() != nao * nao)
+            throw std::invalid_argument("Orbital coefficient dimensions do not match AO basis.");
+          Eigen::VectorXd mo_coeff(static_cast<Eigen::Index>(nao));
+          for (std::size_t ao = 0; ao < nao; ++ao)
+            mo_coeff(static_cast<Eigen::Index>(ao)) = channel.vectors[ao * nao + local_mo];
+
+          constexpr std::size_t tile = 64;
+          const std::size_t tile_count = (total + tile - 1) / tile;
+          const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(tile_count);
+          generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid,
+                                                                         unsigned total_workers) {
+            std::array<double, 3 * tile> points;
+            std::vector<double> aos(tile * nao);
+            for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
+              const std::size_t begin = tile_idx * tile;
+              const std::size_t count = std::min<std::size_t>(tile, total - begin);
+              for (std::size_t p = 0; p < count; ++p) {
+                const std::size_t idx = begin + p;
+                const double di = static_cast<double>(idx % nx);
+                const double dj = static_cast<double>(idx / nx);
+                points[3 * p + 0] = origin[0] + di * u_vec[0] + dj * v_vec[0];
+                points[3 * p + 1] = origin[1] + di * u_vec[1] + dj * v_vec[1];
+                points[3 * p + 2] = origin[2] + di * u_vec[2] + dj * v_vec[2];
+              }
+              basis.evaluate(points.data(), count, 0, 0, nao, aos.data(), count * nao);
+              Eigen::Map<
+                  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                  phi(aos.data(), static_cast<Eigen::Index>(count), static_cast<Eigen::Index>(nao));
+              Eigen::Map<Eigen::VectorXd> out_vec(output + begin, static_cast<Eigen::Index>(count));
+              out_vec.noalias() = phi * mo_coeff;
+            }
+          });
+          return;
+        }
+
+        // Pack occupied MO matrices [nao x nocc] for vectorized Eigen contractions.
+        const std::size_t nocc_a = last_orbitals->occupied[0];
+        const std::size_t nocc_b = restricted ? 0 : last_orbitals->occupied[1];
+        Eigen::MatrixXd c_a(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
+        for (std::size_t ao = 0; ao < nao; ++ao)
+          for (std::size_t mo = 0; mo < nocc_a; ++mo)
+            c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                last_orbitals->channels[0].vectors[ao * nao + mo];
+        Eigen::MatrixXd c_b;
+        if (!restricted) {
+          c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
+          for (std::size_t ao = 0; ao < nao; ++ao)
+            for (std::size_t mo = 0; mo < nocc_b; ++mo)
+              c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                  last_orbitals->channels[1].vectors[ao * nao + mo];
+        }
+
+        const unsigned order = (field_kind == 0) ? 0u : 1u;
+        const std::size_t njets = (order == 0u) ? 1u : 4u;
+        // Spin-polarized UEG kinetic energy constant: 3/10 * (6 pi^2)^(2/3).
+        // For closed-shell (rho_a = rho_b = rho/2), 2 * D0_a = 3/10 * (3 pi^2)^(2/3) * rho^(5/3).
+        const double k_cf_spin =
+            0.3 * std::pow(6.0 * std::numbers::pi * std::numbers::pi, 2.0 / 3.0);
+
+        constexpr std::size_t tile = 64;
+        const std::size_t tile_count = (total + tile - 1) / tile;
+        const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(tile_count);
+        generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid,
+                                                                       unsigned total_workers) {
+          std::array<double, 3 * tile> points;
+          std::vector<double> aos(njets * tile * nao);
+          Eigen::MatrixXd mo_a;
+          Eigen::MatrixXd mo_b;
+          for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
+            const std::size_t begin = tile_idx * tile;
+            const std::size_t count = std::min<std::size_t>(tile, total - begin);
+            for (std::size_t p = 0; p < count; ++p) {
+              const std::size_t idx = begin + p;
+              const double di = static_cast<double>(idx % nx);
+              const double dj = static_cast<double>(idx / nx);
+              points[3 * p + 0] = origin[0] + di * u_vec[0] + dj * v_vec[0];
+              points[3 * p + 1] = origin[1] + di * u_vec[1] + dj * v_vec[1];
+              points[3 * p + 2] = origin[2] + di * u_vec[2] + dj * v_vec[2];
+            }
+            basis.evaluate(points.data(), count, order, 0, nao, aos.data(), njets * count * nao);
+            Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                ao_mat(aos.data(), static_cast<Eigen::Index>(njets * count),
+                       static_cast<Eigen::Index>(nao));
+            if (nocc_a > 0) mo_a.noalias() = ao_mat * c_a;
+            if (!restricted && nocc_b > 0) mo_b.noalias() = ao_mat * c_b;
+
+            if (field_kind == 0) {
+              for (std::size_t p = 0; p < count; ++p) {
+                const auto pr = static_cast<Eigen::Index>(p);
+                const double rho_a = nocc_a > 0 ? mo_a.row(pr).squaredNorm() : 0.0;
+                if (restricted) {
+                  output[begin + p] = 2.0 * rho_a;
+                } else {
+                  const double rho_b = nocc_b > 0 ? mo_b.row(pr).squaredNorm() : 0.0;
+                  output[begin + p] = rho_a + rho_b;
+                }
+              }
+            } else {
+              const auto c_idx = static_cast<Eigen::Index>(count);
+              for (std::size_t p = 0; p < count; ++p) {
+                const auto pr = static_cast<Eigen::Index>(p);
+                auto eval_spin = [&](const Eigen::MatrixXd& mo, std::size_t nocc, double& rho_s,
+                                     double& tau_s, double& d_s, double& d0_s) {
+                  if (nocc == 0) {
+                    rho_s = tau_s = d_s = d0_s = 0.0;
+                    return;
+                  }
+                  const auto psi = mo.row(pr);
+                  const auto dx = mo.row(c_idx + pr);
+                  const auto dy = mo.row(2 * c_idx + pr);
+                  const auto dz = mo.row(3 * c_idx + pr);
+                  rho_s = psi.squaredNorm();
+                  const double gx = 2.0 * psi.dot(dx);
+                  const double gy = 2.0 * psi.dot(dy);
+                  const double gz = 2.0 * psi.dot(dz);
+                  tau_s = 0.5 * (dx.squaredNorm() + dy.squaredNorm() + dz.squaredNorm());
+                  const double grad2 = gx * gx + gy * gy + gz * gz;
+                  d_s = rho_s > 1.0e-30 ? std::max(0.0, tau_s - grad2 / (8.0 * rho_s)) : 0.0;
+                  d0_s = rho_s > 0.0 ? k_cf_spin * std::pow(rho_s, 5.0 / 3.0) : 0.0;
+                };
+                double rho_a{}, tau_a{}, d_a{}, d0_a{};
+                eval_spin(mo_a, nocc_a, rho_a, tau_a, d_a, d0_a);
+                double rho_tot{}, tau_tot{}, d_tot{}, d0_tot{};
+                if (restricted) {
+                  rho_tot = 2.0 * rho_a;
+                  tau_tot = 2.0 * tau_a;
+                  d_tot = 2.0 * d_a;
+                  d0_tot = 2.0 * d0_a;
+                } else {
+                  double rho_b{}, tau_b{}, d_b{}, d0_b{};
+                  eval_spin(mo_b, nocc_b, rho_b, tau_b, d_b, d0_b);
+                  rho_tot = rho_a + rho_b;
+                  tau_tot = tau_a + tau_b;
+                  d_tot = d_a + d_b;
+                  d0_tot = d0_a + d0_b;
+                }
+                if (rho_tot < 1.0e-14 || d0_tot <= 0.0 || !std::isfinite(rho_tot)) {
+                  output[begin + p] = 0.0;
+                } else if (field_kind == 1) {
+                  const double chi = d_tot / d0_tot;
+                  output[begin + p] = 1.0 / (1.0 + chi * chi);
+                } else {
+                  output[begin + p] =
+                      (d0_tot + tau_tot > 0.0) ? (d0_tot / (d0_tot + tau_tot)) : 0.0;
+                }
+              }
+            }
+          }
+        });
+      },
+      false);
+}
+
+/** Sample 3D Reduced Density Gradient RDG(r) and exact analytical Hessian-derived
+ * sign(lambda_2(r)) * rho(r) on a z-fastest orthogonal grid in Bohr. */
+extern "C" int gqc_web_sample_nci_grid(const double* origin, const double* step, unsigned nx,
+                                       unsigned ny, unsigned nz, double* out_rdg,
+                                       double* out_sign_lambda2_rho) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
+          throw std::invalid_argument("No spatial wavefunction is available for NCI sampling.");
+        if (!origin || !step || !out_rdg || !out_sign_lambda2_rho || std::min({nx, ny, nz}) < 2 ||
+            std::max({nx, ny, nz}) > 96)
+          throw std::invalid_argument("Invalid NCI grid dimensions or buffers.");
+        const std::size_t total = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) * nz;
+        if (total > 512000u) throw std::invalid_argument("NCI grid exceeds 512,000 point limit.");
+        for (int k = 0; k < 3; ++k) {
+          if (!std::isfinite(origin[k]) || !std::isfinite(step[k]) || step[k] <= 0.0)
+            throw std::invalid_argument("Invalid NCI grid origin or step.");
+        }
+
+        const auto& basis = *last_orbitals->basis;
+        const std::size_t nao = basis.nao;
+        const bool restricted = last_orbitals->channels.size() == 1;
+        const std::size_t nocc_a = last_orbitals->occupied[0];
+        const std::size_t nocc_b = restricted ? 0 : last_orbitals->occupied[1];
+
+        Eigen::MatrixXd c_a(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
+        for (std::size_t ao = 0; ao < nao; ++ao)
+          for (std::size_t mo = 0; mo < nocc_a; ++mo)
+            c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                last_orbitals->channels[0].vectors[ao * nao + mo];
+        Eigen::MatrixXd c_b;
+        if (!restricted) {
+          c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
+          for (std::size_t ao = 0; ao < nao; ++ao)
+            for (std::size_t mo = 0; mo < nocc_b; ++mo)
+              c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                  last_orbitals->channels[1].vectors[ao * nao + mo];
+        }
+
+        const double k_rdg_denom = 2.0 * std::cbrt(3.0 * std::numbers::pi * std::numbers::pi);
+        const std::size_t nyz = static_cast<std::size_t>(ny) * nz;
+        constexpr std::size_t tile = 64;
+        const std::size_t tile_count = (total + tile - 1) / tile;
+        const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(tile_count);
+        generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid,
+                                                                       unsigned total_workers) {
+          std::array<double, 3 * tile> points;
+          // Order-2 spatial jets: 1, x, y, z, xx, xy, xz, yy, yz, zz (10 jets).
+          std::vector<double> aos(10 * tile * nao);
+          Eigen::MatrixXd mo_a;
+          Eigen::MatrixXd mo_b;
+          Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigensolver;
+          for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
+            const std::size_t begin = tile_idx * tile;
+            const std::size_t count = std::min<std::size_t>(tile, total - begin);
+            for (std::size_t p = 0; p < count; ++p) {
+              const std::size_t idx = begin + p;
+              points[3 * p + 0] = origin[0] + static_cast<double>(idx / nyz) * step[0];
+              points[3 * p + 1] = origin[1] + static_cast<double>((idx / nz) % ny) * step[1];
+              points[3 * p + 2] = origin[2] + static_cast<double>(idx % nz) * step[2];
+            }
+            basis.evaluate(points.data(), count, 2, 0, nao, aos.data(), 10 * count * nao);
+            Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                ao_mat(aos.data(), static_cast<Eigen::Index>(10 * count),
+                       static_cast<Eigen::Index>(nao));
+            if (nocc_a > 0) mo_a.noalias() = ao_mat * c_a;
+            if (!restricted && nocc_b > 0) mo_b.noalias() = ao_mat * c_b;
+
+            const auto c_idx = static_cast<Eigen::Index>(count);
+            for (std::size_t p = 0; p < count; ++p) {
+              const auto pr = static_cast<Eigen::Index>(p);
+              double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+              double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
+              auto accumulate_channel = [&](const Eigen::MatrixXd& mo, std::size_t nocc,
+                                            double weight) {
+                if (nocc == 0) return;
+                const auto psi = mo.row(pr);
+                const auto dx = mo.row(c_idx + pr);
+                const auto dy = mo.row(2 * c_idx + pr);
+                const auto dz = mo.row(3 * c_idx + pr);
+                const auto dxx = mo.row(4 * c_idx + pr);
+                const auto dxy = mo.row(5 * c_idx + pr);
+                const auto dxz = mo.row(6 * c_idx + pr);
+                const auto dyy = mo.row(7 * c_idx + pr);
+                const auto dyz = mo.row(8 * c_idx + pr);
+                const auto dzz = mo.row(9 * c_idx + pr);
+                const double two_w = 2.0 * weight;
+                rho += weight * psi.squaredNorm();
+                gx += two_w * psi.dot(dx);
+                gy += two_w * psi.dot(dy);
+                gz += two_w * psi.dot(dz);
+                hxx += two_w * (dx.squaredNorm() + psi.dot(dxx));
+                hxy += two_w * (dx.dot(dy) + psi.dot(dxy));
+                hxz += two_w * (dx.dot(dz) + psi.dot(dxz));
+                hyy += two_w * (dy.squaredNorm() + psi.dot(dyy));
+                hyz += two_w * (dy.dot(dz) + psi.dot(dyz));
+                hzz += two_w * (dz.squaredNorm() + psi.dot(dzz));
+              };
+              accumulate_channel(mo_a, nocc_a, restricted ? 2.0 : 1.0);
+              if (!restricted) accumulate_channel(mo_b, nocc_b, 1.0);
+
+              if (rho < 1.0e-10 || !std::isfinite(rho)) {
+                out_rdg[begin + p] = 100.0;
+                out_sign_lambda2_rho[begin + p] = 0.0;
+                continue;
+              }
+              const double grad_norm = std::sqrt(gx * gx + gy * gy + gz * gz);
+              const double rdg = grad_norm / (k_rdg_denom * std::pow(rho, 4.0 / 3.0));
+              out_rdg[begin + p] = std::isfinite(rdg) ? std::min(100.0, std::max(0.0, rdg)) : 100.0;
+
+              Eigen::Matrix3d hessian;
+              hessian << hxx, hxy, hxz, hxy, hyy, hyz, hxz, hyz, hzz;
+              eigensolver.computeDirect(hessian, Eigen::EigenvaluesOnly);
+              const double lambda2 = eigensolver.eigenvalues()[1];
+              const double sign_l2 = (lambda2 < 0.0) ? -1.0 : (lambda2 > 0.0 ? 1.0 : 0.0);
+              out_sign_lambda2_rho[begin + p] = sign_l2 * rho;
+            }
+          }
+        });
+      },
+      false);
+}
+
 /** Export the normalized through-f AO basis and canonical MO coefficients from the
  * last successful calculation as JSON for optional WebGPU orbital grid evaluation.
  * Returns "null" when no orbital snapshot is available. */
