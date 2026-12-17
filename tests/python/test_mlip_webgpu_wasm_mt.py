@@ -447,3 +447,120 @@ def test_export_traced_bundle_schema_and_optional_emscripten(tmp_path: Path) -> 
         assert manifest["weights"]["total_bytes"] == sum(
             p.stat().st_size for p in artifact.weight_shard_paths
         )
+
+
+def test_prepare_dynamic_arena_frees_old_buffer_before_growing(tmp_path: Path) -> None:
+    """Verify prepare_dynamic_arena frees the old arena before growing and falls back cleanly on tight budgets."""
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    if compiler is None:
+        pytest.skip("No C++ compiler available")
+
+    harness = tmp_path / "arena_growth_test.cpp"
+    binary = tmp_path / "arena_growth_test"
+    harness.write_text(
+        """
+#include <atomic>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <new>
+#include <unordered_map>
+#include <mutex>
+
+namespace {
+std::mutex g_alloc_mu;
+std::unordered_map<void*, std::size_t> g_live_sizes;
+std::size_t g_live_bytes = 0;
+std::size_t g_budget_bytes = 1024 * 1024;
+bool g_enforcing = false;
+}  // namespace
+
+void* operator new(std::size_t n, std::align_val_t align, const std::nothrow_t&) noexcept {
+  std::lock_guard<std::mutex> lk(g_alloc_mu);
+  if (g_enforcing && (n > g_budget_bytes || g_live_bytes > g_budget_bytes - n)) {
+    return nullptr;
+  }
+  const std::size_t a = static_cast<std::size_t>(align);
+  const std::size_t req = ((n + a - 1u) / a) * a;
+  void* p = std::aligned_alloc(a, req ? req : a);
+  if (p && g_enforcing) {
+    g_live_sizes[p] = n;
+    g_live_bytes += n;
+  }
+  return p;
+}
+
+void operator delete(void* p, std::align_val_t) noexcept {
+  if (!p) return;
+  {
+    std::lock_guard<std::mutex> lk(g_alloc_mu);
+    auto it = g_live_sizes.find(p);
+    if (it != g_live_sizes.end()) {
+      g_live_bytes -= it->second;
+      g_live_sizes.erase(it);
+    }
+  }
+  std::free(p);
+}
+
+#include "tensor/cpu_resident_runtime.hpp"
+
+int main() {
+  using namespace generativeqc_tensor_cpu_resident;
+  DynamicResidentContext ctx(0, 1, 1);
+  DynSlotSpec specs[1] = {{0, 1, 0, 0}};
+
+  // Enforce a strict 1600-byte budget on aligned nothrow dynamic arena allocations.
+  {
+    std::lock_guard<std::mutex> lk(g_alloc_mu);
+    g_budget_bytes = 1600;
+    g_enforcing = true;
+  }
+
+  // Step 1: initial 1000-byte peak -> allocated with 25% headroom (1264 bytes <= 1600).
+  std::int32_t ext1[1] = {1000};
+  assert(prepare_dynamic_arena(&ctx, ext1, 1, specs, 1) == 0);
+  assert(ctx.dynamic_arena != nullptr);
+  assert(ctx.dynamic_cap_bytes >= 1250 && ctx.dynamic_cap_bytes <= 1600);
+
+  // Step 2: grow to 1400 bytes. Holding the old 1264-byte arena would require
+  // 2664 > 1600 bytes (-4 OOM). Free-before-allocate frees 1264 first, tries
+  // 1760 (25% headroom > 1600 -> fails), and succeeds on exact fallback 1408 <= 1600.
+  std::int32_t ext2[1] = {1400};
+  assert(prepare_dynamic_arena(&ctx, ext2, 1, specs, 1) == 0);
+  assert(ctx.dynamic_arena != nullptr);
+  assert(ctx.dynamic_cap_bytes == 1408);
+
+  // Step 3: request 2000 bytes > 1600 budget -> cleanly returns -4 and leaves ctx safe.
+  std::int32_t ext3[1] = {2000};
+  assert(prepare_dynamic_arena(&ctx, ext3, 1, specs, 1) == -4);
+  assert(ctx.dynamic_arena == nullptr);
+  assert(ctx.dynamic_cap_bytes == 0);
+  assert(!ctx.prepared);
+
+  // Step 4: subsequent smaller request (800 bytes) recovers cleanly on the same ctx.
+  std::int32_t ext4[1] = {800};
+  assert(prepare_dynamic_arena(&ctx, ext4, 1, specs, 1) == 0);
+  assert(ctx.dynamic_arena != nullptr);
+  assert(ctx.prepared);
+  return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    import subprocess
+
+    subprocess.run(
+        [
+            compiler,
+            "-std=c++20",
+            "-O2",
+            f"-I{ROOT / 'src'}",
+            str(harness),
+            "-o",
+            str(binary),
+        ],
+        check=True,
+    )
+    subprocess.run([str(binary)], check=True)

@@ -9,7 +9,9 @@ import {
   buildMlipCatalogEntries,
   canUseMlipWasmMt,
   clearMlipCache,
+  createWasmMlipRuntimeFromModule,
   findCachedMlipModelId,
+  formatMlipRuntimeError,
   getMlipPreset,
   instantiateMlipRuntime,
   isMlipMethod,
@@ -1028,6 +1030,83 @@ if (wasmSiteDir && existsSync(path.join(wasmSiteDir, "generativeqc_web_mt.mjs"))
   }
   console.log("mlip-loader-unit-test passed");
   process.exit(0);
+}
+
+// 14. WASM runtime code -4 (dynamic_arena OOM) recovery via context reset + clear error reporting.
+{
+  const makeMockWasmMod = ({evalCodes}) => {
+    const buf = new ArrayBuffer(65536);
+    const HEAPU8 = new Uint8Array(buf);
+    const HEAP32 = new Int32Array(buf);
+    const HEAPF64 = new Float64Array(buf);
+    let allocCursor = 64;
+    let nextCtxId = 100;
+    const stats = {creates: 0, destroys: 0, loads: 0, evals: 0};
+    return {
+      stats,
+      HEAPU8,
+      HEAP32,
+      HEAPF64,
+      _mlip_weights_bytes: () => 8,
+      _mlip_thread_count: () => 1,
+      _mlip_supports_atomic_number: z => z === 1 || z === 6 || z === 8,
+      _malloc(bytes) {
+        const ptr = (allocCursor + 7) & ~7;
+        allocCursor = ptr + Math.max(8, bytes);
+        return ptr;
+      },
+      _free() {},
+      _mlip_create() {
+        stats.creates += 1;
+        return ++nextCtxId;
+      },
+      _mlip_destroy(ctx) {
+        assert.ok(ctx > 0);
+        stats.destroys += 1;
+      },
+      _mlip_load_weights(ctx, ptr, len) {
+        assert.ok(ctx > 0 && ptr > 0 && len === 8);
+        stats.loads += 1;
+        return 0;
+      },
+      _mlip_eval(ctx, nAtoms, _cPtr, _zPtr, _chg, _mult, ePtr, fPtr) {
+        assert.ok(ctx > 0);
+        const rc = evalCodes[Math.min(stats.evals, evalCodes.length - 1)];
+        stats.evals += 1;
+        if (rc === 0) {
+          HEAPF64[ePtr >> 3] = -12.5;
+          for (let i = 0; i < nAtoms * 3; i++) HEAPF64[(fPtr >> 3) + i] = 0.25 * (i + 1);
+        }
+        return rc;
+      },
+    };
+  };
+
+  const mockManifest = {model_id: "dpa4-neo-omol25", display_name: "DPA4-Neo (OMol25)"};
+  const mockWeights = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+
+  // Case A: First eval hits -4 (2x realloc spike in older bundle), destroy+recreate frees old arena and retry succeeds.
+  const recoveringMod = makeMockWasmMod({evalCodes: [-4, 0]});
+  const rtRecover = createWasmMlipRuntimeFromModule(mockManifest, recoveringMod, mockWeights);
+  const res = rtRecover.evaluate([1, 1], [0, 0, 0, 0, 0, 1.4], 0, 1);
+  assert.equal(recoveringMod.stats.creates, 2, "must recreate context after -4");
+  assert.equal(recoveringMod.stats.destroys, 1, "must destroy old context before recreating");
+  assert.equal(recoveringMod.stats.loads, 2, "must reload weights into fresh context");
+  assert.equal(recoveringMod.stats.evals, 2, "must retry evaluation once after -4");
+  assert.ok(Math.abs(res.energyEv - (-12.5)) < 1e-12);
+  rtRecover.destroy();
+  assert.equal(recoveringMod.stats.destroys, 2);
+
+  // Case B: Persistent -4 throws a clear actionable OOM error mentioning code -4 and native fallback.
+  const oomMod = makeMockWasmMod({evalCodes: [-4, -4]});
+  const rtOom = createWasmMlipRuntimeFromModule(mockManifest, oomMod, mockWeights);
+  assert.throws(
+    () => rtOom.evaluate([6, 8], [0, 0, 0, 0, 0, 2.2], 0, 1),
+    err => /runtime code -4/.test(err.message) && /out of memory/i.test(err.message) && /2 atoms/.test(err.message) && /generativeqc-serve/.test(err.message),
+  );
+  rtOom.destroy();
+  assert.equal(oomMod.stats.destroys, 2);
+  assert.match(formatMlipRuntimeError(-3, {displayName: "DPA4", nAtoms: 93}), /overflow/i);
 }
 
 console.log("mlip-loader-unit-test passed");

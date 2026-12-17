@@ -812,7 +812,9 @@ def compile_dpa4_wasm_bundle(
             "-sEXPORT_ES6=1",
             "-sALLOW_MEMORY_GROWTH=1",
             f"-sINITIAL_MEMORY={initial_mem}",
-            "-sMAXIMUM_MEMORY=1073741824",
+            # 2 GiB ceiling keeps large flexible molecules (90-150+ atoms) within
+            # wasm32 browser limits while ALLOW_MEMORY_GROWTH only commits touched pages.
+            "-sMAXIMUM_MEMORY=2147483648",
             "-sSTACK_SIZE=1048576",
             "-sENVIRONMENT=web,worker,node",
             f"-sEXPORTED_FUNCTIONS={exported_fns}",
