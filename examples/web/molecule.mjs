@@ -268,6 +268,31 @@ export function moleculeView(canvas, onPick, getElement) {
         const a = xyz[selection[step - 1]], b = xyz[selection[step]];
         if (a && b) selectionLines.push({start: a, end: b, radius: 0.028, color: palette.selectionLine});
       }
+      // Optional 3D QTAIM topology overlay: golden BCP spheres, purple RCP spheres, & bond-path segments.
+      if (!preview && overlays?.showQtaim && Array.isArray(overlays.qtaim?.criticalPoints)) {
+        for (const cp of overlays.qtaim.criticalPoints) {
+          if (!Array.isArray(cp.posAngstrom) || cp.posAngstrom.length !== 3) continue;
+          const isBcp = cp.kind === "BCP";
+          atoms.push({
+            point: cp.posAngstrom,
+            worldRadius: isBcp ? 0.11 : 0.09,
+            color: isBcp ? "#f59e0b" : "#a855f7",
+            selected: false,
+          });
+          const path = cp.bondPathAngstrom;
+          if (isBcp && Array.isArray(path) && path.length >= 6) {
+            const pathColor = (cp.laplacian > 0) ? "#38bdf8" : "#f59e0b";
+            for (let k = 0; k + 5 < path.length; k += 3) {
+              const p0 = [path[k], path[k + 1], path[k + 2]];
+              const p1 = [path[k + 3], path[k + 4], path[k + 5]];
+              const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+              if (segLen > 0.01 && segLen < 1.2) {
+                bonds.push({start: p0, end: p1, radius: 0.028, colorA: pathColor, colorB: pathColor});
+              }
+            }
+          }
+        }
+      }
       glRenderer.render({
         width, height, scale, center, extent, unit, yaw, pitch,
         atoms, bonds, arrows, selectionLines, surfaceMesh,
@@ -317,6 +342,29 @@ export function moleculeView(canvas, onPick, getElement) {
           targetCtx.fillRect(sx - w / 2, sy - 18, w, 14);
           targetCtx.fillStyle = "#ffffff";
           targetCtx.fillText(marker.label, sx, sy - 11);
+        }
+      }
+      // Optional 3D bond-order pill badges at projected bond midpoints.
+      if (!preview && overlays?.showBondOrders && Array.isArray(overlays.bondOrders)) {
+        const metric = overlays.bondOrderMetric === "wiberg" ? "wiberg" : "mayer";
+        targetCtx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        targetCtx.textAlign = "center";
+        targetCtx.textBaseline = "middle";
+        for (const pair of overlays.bondOrders) {
+          const val = pair?.[metric];
+          if (!Number.isFinite(val) || val < 0.25) continue;
+          const pA = xyz[pair.a], pB = xyz[pair.b];
+          if (!pA || !pB) continue;
+          const mid = project([(pA[0] + pB[0]) * 0.5, (pA[1] + pB[1]) * 0.5, (pA[2] + pB[2]) * 0.5]);
+          const txt = val.toFixed(2);
+          const w = targetCtx.measureText(txt).width + 8;
+          targetCtx.fillStyle = "rgba(15, 23, 42, 0.84)";
+          targetCtx.fillRect(mid[0] - w / 2, mid[1] - 7.5, w, 15);
+          targetCtx.strokeStyle = "rgba(245, 158, 11, 0.85)";
+          targetCtx.lineWidth = 1;
+          targetCtx.strokeRect(mid[0] - w / 2, mid[1] - 7.5, w, 15);
+          targetCtx.fillStyle = "#fef08a";
+          targetCtx.fillText(txt, mid[0], mid[1] + 0.5);
         }
       }
       return;
@@ -440,8 +488,55 @@ export function moleculeView(canvas, onPick, getElement) {
         }});
       }
     }
+    if (!preview && overlays?.showQtaim && Array.isArray(overlays.qtaim?.criticalPoints)) {
+      for (const cp of overlays.qtaim.criticalPoints) {
+        if (!Array.isArray(cp.posAngstrom) || cp.posAngstrom.length !== 3) continue;
+        const isBcp = cp.kind === "BCP";
+        const pt = project(cp.posAngstrom);
+        const path = cp.bondPathAngstrom;
+        if (isBcp && Array.isArray(path) && path.length >= 6) {
+          const pathColor = (cp.laplacian > 0) ? "#38bdf8" : "#f59e0b";
+          for (let k = 0; k + 5 < path.length; k += 3) {
+            const a = project([path[k], path[k + 1], path[k + 2]]);
+            const b = project([path[k + 3], path[k + 4], path[k + 5]]);
+            addLine(a, b, pathColor, 1.8);
+          }
+        }
+        shapes.push({z: pt[2] + 0.05, draw() {
+          targetCtx.beginPath();
+          targetCtx.arc(pt[0], pt[1], isBcp ? 5 : 4, 0, 2 * Math.PI);
+          targetCtx.fillStyle = isBcp ? "#f59e0b" : "#a855f7";
+          targetCtx.fill();
+          targetCtx.strokeStyle = "#ffffff";
+          targetCtx.lineWidth = 1.2;
+          targetCtx.stroke();
+        }});
+      }
+    }
     shapes.sort((left, right) => left.z - right.z).forEach(shape => shape.draw());
     drawAnnotations2D(targetCtx, projected, model, pinnedAnnotations, selection, palette);
+    if (!preview && overlays?.showBondOrders && Array.isArray(overlays.bondOrders)) {
+      const metric = overlays.bondOrderMetric === "wiberg" ? "wiberg" : "mayer";
+      targetCtx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      targetCtx.textAlign = "center";
+      targetCtx.textBaseline = "middle";
+      for (const pair of overlays.bondOrders) {
+        const val = pair?.[metric];
+        if (!Number.isFinite(val) || val < 0.25) continue;
+        const pA = xyz[pair.a], pB = xyz[pair.b];
+        if (!pA || !pB) continue;
+        const mid = project([(pA[0] + pB[0]) * 0.5, (pA[1] + pB[1]) * 0.5, (pA[2] + pB[2]) * 0.5]);
+        const txt = val.toFixed(2);
+        const w = targetCtx.measureText(txt).width + 8;
+        targetCtx.fillStyle = "rgba(15, 23, 42, 0.84)";
+        targetCtx.fillRect(mid[0] - w / 2, mid[1] - 7.5, w, 15);
+        targetCtx.strokeStyle = "rgba(245, 158, 11, 0.85)";
+        targetCtx.lineWidth = 1;
+        targetCtx.strokeRect(mid[0] - w / 2, mid[1] - 7.5, w, 15);
+        targetCtx.fillStyle = "#fef08a";
+        targetCtx.fillText(txt, mid[0], mid[1] + 0.5);
+      }
+    }
   }
 
   function draw() {

@@ -27,6 +27,7 @@
 #include "runtime/host_cache_budget.hpp"
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
+#include "runtime/web_solvation_hook.hpp"
 #include "scf/fock_build.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/initial_guess/density.hpp"
@@ -593,8 +594,16 @@ RksEvaluation evaluate_rks(PrimaryPlan& plan, const PreparedFockPlan* long_range
     result.fock[i] += xc.potential[i];
     if (nonlocal_correlation) result.fock[i] += nonlocal.potential[i];
   }
-  result.components = {ints.nuclear_repulsion, tensor::cpu_compensated_dot(density, ints.hcore),
-                       primary_energy.coulomb,
+  double cpcm_energy = 0.0;
+#ifdef __EMSCRIPTEN__
+  if (runtime::web_solvation::active_ao()) {
+    double cpcm_nuc_energy = 0.0;
+    runtime::web_solvation::evaluate_ao(density.data(), ints.nbf, result.fock.data(), cpcm_energy,
+                                        cpcm_nuc_energy);
+  }
+#endif
+  result.components = {ints.nuclear_repulsion + cpcm_energy,
+                       tensor::cpu_compensated_dot(density, ints.hcore), primary_energy.coulomb,
                        xc.energy + (nonlocal_correlation ? nonlocal.energy : 0.0), exact_exchange};
   result.energy = result.components.total();
   if (!std::isfinite(result.energy))

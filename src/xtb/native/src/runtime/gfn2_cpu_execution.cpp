@@ -39,6 +39,7 @@
 #include "model/gfn2/scc_mixer.hpp"
 #include "model/gfn2/spin.hpp"
 #include "model/gfn2/wavefunction.hpp"
+#include "runtime/web_solvation_hook.hpp"
 #include "solver/iteration_control.hpp"
 
 namespace generativeqc::xtb::detail {
@@ -906,6 +907,12 @@ generativeqc_xtb_status_t SystemExecution::refresh_stationary_potentials(std::st
   for (std::size_t atom = 0; atom < atomic_potential.size(); ++atom) {
     atomic_potential[atom] += d4_atomic_potential[atom];
   }
+#ifdef __EMSCRIPTEN__
+  if (generativeqc::runtime::web_solvation::active_xtb()) {
+    generativeqc::runtime::web_solvation::evaluate_xtb(wavefunction.qat, atomic_potential.size(),
+                                                       atomic_potential.data());
+  }
+#endif
   for (std::size_t shell = 0; shell < scalar_shell_potential.size(); ++shell) {
     const std::size_t atom = static_cast<std::size_t>(basis.shell_to_atom[shell]);
     scalar_shell_potential[shell] += atomic_potential[atom];
@@ -1048,6 +1055,18 @@ generativeqc_xtb_status_t SystemExecution::infer(const CpuLinearAlgebraBackend& 
       d4_enabled ? &d4 : nullptr, d4_enabled ? &d4_cache : nullptr, nullptr, input, &output.energy,
       need_qm_forces ? output.forces.data() : nullptr, nullptr, {}, composer_workspace, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+#ifdef __EMSCRIPTEN__
+  if (need_qm_forces && generativeqc::runtime::web_solvation::active_xtb()) {
+    // Note: driver_state.free_energies already includes C-PCM polarization energy
+    // via evaluate_scc_energy_system, and refresh_stationary_potentials already
+    // updated C-PCM surface charges at converged wavefunction.qat.
+    const std::size_t nat = static_cast<std::size_t>(wavefunction_layout.total_atoms);
+    std::vector<double> cpcm_grad(3u * nat, 0.0);
+    generativeqc::runtime::web_solvation::add_xtb_gradient(wavefunction.qat, nat, cpcm_grad.data(),
+                                                           cpcm_grad.size());
+    for (std::size_t i = 0; i < 3u * nat; ++i) output.forces[i] -= cpcm_grad[i];
+  }
+#endif
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 

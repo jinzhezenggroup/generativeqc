@@ -1,13 +1,31 @@
-/** Lazy-loaded external-weight WASM MLIP loader, SHA-256 verifier, Cache API
- * manager, and L-BFGS / harmonic-frequency runtime for browser Web Workers.
+/** Lazy-loaded external-weight WASM / WASM-MT / WebGPU MLIP loader, SHA-256
+ * verifier, Cache API manager, and L-BFGS / harmonic-frequency runtime for
+ * browser Web Workers.
  *
  * Keeps the core GenerativeQC static site lightweight by fetching compiled
- * Array-API -> TensorIR -> WASM32 SIMD operator modules and external
- * ``weights.bin`` shards on demand from Hugging Face Hub, ModelScope, a custom
- * HTTPS host, or a user-selected local exported bundle (100% offline).
+ * Array-API -> TensorIR -> WASM32 SIMD / WASM-MT / WebGPU WGSL operator
+ * modules and external ``weights.bin`` shards on demand from Hugging Face Hub,
+ * ModelScope, a custom HTTPS host, or a user-selected local exported bundle
+ * (100% offline).
  */
 
+import {createWebGpuMlipRuntime} from "./mlip-webgpu.mjs";
+import {
+  computeSymmetryReducedFdHessian,
+  computeSymmetryReducedFdHessianAsync,
+  runInternalCoordRfoOptimization,
+  runInternalCoordRfoOptimizationAsync,
+  symmetricEigenHouseholder,
+} from "./mlip-opt.mjs";
+
+export {runInternalCoordRfoOptimization, runInternalCoordRfoOptimizationAsync};
+
 export const MLIP_CACHE_NAME = "generativeqc-mlip-v1";
+export const MLIP_PREOPT_PRIORITY = Object.freeze([
+  "dpa4-neo-omol25",
+  "dpa4-mini-omol25",
+  "dpa4-nano-omol25",
+]);
 export const EV_PER_HARTREE = 27.211386245988;
 export const ANGSTROM_PER_BOHR = 0.529177210903;
 export const HARTREE_PER_EV = 1 / EV_PER_HARTREE;
@@ -118,6 +136,14 @@ export async function sha256Hex(bytes, subtle = globalThis.crypto?.subtle) {
   return hex;
 }
 
+/** Return true when this environment supports SharedArrayBuffer + pthreads for WASM-MT MLIPs. */
+export function canUseMlipWasmMt() {
+  if (typeof SharedArrayBuffer !== "function") return false;
+  const isNode = typeof process !== "undefined" && Boolean(process.versions?.node);
+  if (isNode) return true;
+  return Boolean(globalThis.crossOriginIsolated && typeof Worker === "function");
+}
+
 /** Strictly validate a ``gqc-mlip-wasm-v1`` manifest before fetching or executing bytes. */
 export function validateMlipManifest(manifest) {
   if (!manifest || typeof manifest !== "object") {
@@ -139,6 +165,34 @@ export function validateMlipManifest(manifest) {
     (wasm.js_sha256 !== undefined && !sha256Re.test(String(wasm.js_sha256)))
   ) {
     throw new Error("Invalid MLIP manifest wasm section.");
+  }
+  if (manifest.wasm_mt !== undefined) {
+    const wmt = manifest.wasm_mt;
+    if (
+      !wmt || typeof wmt !== "object" ||
+      typeof wmt.file !== "string" || !safeFileRe.test(wmt.file) ||
+      typeof wmt.js_glue !== "string" || !safeFileRe.test(wmt.js_glue) ||
+      !Number.isSafeInteger(wmt.bytes) || wmt.bytes <= 0 ||
+      !sha256Re.test(String(wmt.sha256 ?? "")) ||
+      (wmt.js_sha256 !== undefined && !sha256Re.test(String(wmt.js_sha256))) ||
+      (wmt.max_threads !== undefined && (!Number.isSafeInteger(wmt.max_threads) || wmt.max_threads <= 0))
+    ) {
+      throw new Error("Invalid MLIP manifest wasm_mt section.");
+    }
+  }
+  if (manifest.webgpu !== undefined) {
+    const wgpu = manifest.webgpu;
+    if (
+      !wgpu || typeof wgpu !== "object" ||
+      typeof wgpu.plan_file !== "string" || !safeFileRe.test(wgpu.plan_file) ||
+      !Number.isSafeInteger(wgpu.plan_bytes) || wgpu.plan_bytes <= 0 ||
+      !sha256Re.test(String(wgpu.plan_sha256 ?? "")) ||
+      typeof wgpu.wgsl_file !== "string" || !safeFileRe.test(wgpu.wgsl_file) ||
+      !Number.isSafeInteger(wgpu.wgsl_bytes) || wgpu.wgsl_bytes <= 0 ||
+      !sha256Re.test(String(wgpu.wgsl_sha256 ?? ""))
+    ) {
+      throw new Error("Invalid MLIP manifest webgpu section.");
+    }
   }
   const weights = manifest.weights;
   if (
@@ -193,6 +247,14 @@ export function resolveMlipMirrorUrl(preset, mirror = "huggingface", customUrl =
   return normalized;
 }
 
+function mlipArtifactCacheKey(modelId, expectedSha256, filename) {
+  return `https://gqc-mlip-cache.local/${modelId}/${expectedSha256}/${filename}`;
+}
+
+function mlipManifestCacheKey(modelId) {
+  return `https://gqc-mlip-cache.local/${modelId}/manifest.json`;
+}
+
 async function openMlipCache(cacheStorage, cacheName) {
   if (!cacheStorage || typeof cacheStorage.open !== "function") return null;
   try {
@@ -208,6 +270,117 @@ export async function clearMlipCache(cacheStorage = globalThis.caches, cacheName
     return await cacheStorage.delete(cacheName);
   } catch {
     return false;
+  }
+}
+
+/** Check Cache API (strictly offline, zero network fetches) for the highest-priority
+ * completely cached MLIP model id, or null if none is cached locally. */
+export async function findCachedMlipModelId(options = {}) {
+  const cacheStorage = options.caches === undefined ? globalThis.caches : options.caches;
+  const cacheName = options.cacheName ?? MLIP_CACHE_NAME;
+  const preferredIds = Array.isArray(options.preferredIds) && options.preferredIds.length
+    ? options.preferredIds
+    : MLIP_PREOPT_PRIORITY;
+  const cache = await openMlipCache(cacheStorage, cacheName);
+  if (!cache || typeof cache.match !== "function") return null;
+
+  for (const modelId of preferredIds) {
+    try {
+      const manifestResp = await cache.match(mlipManifestCacheKey(modelId));
+      if (!manifestResp) continue;
+      const manifest = validateMlipManifest(await manifestResp.json());
+      if (manifest.model_id !== modelId || !manifest.wasm.js_sha256) continue;
+      const requiredKeys = [
+        mlipArtifactCacheKey(modelId, manifest.wasm.sha256, manifest.wasm.file),
+        mlipArtifactCacheKey(modelId, manifest.wasm.js_sha256, manifest.wasm.js_glue),
+        ...manifest.weights.shards.map(shard =>
+          mlipArtifactCacheKey(modelId, shard.sha256, shard.file),
+        ),
+      ];
+      let complete = true;
+      for (const key of requiredKeys) {
+        if (!(await cache.match(key))) {
+          complete = false;
+          break;
+        }
+      }
+      if (complete) return modelId;
+    } catch {
+      // Ignore malformed cache entries and check lower-priority cached models.
+    }
+  }
+  return null;
+}
+
+/** Load and SHA-256 verify a complete MLIP bundle strictly from Cache API without
+ * touching the network. Returns null if the model is not completely cached or fails
+ * integrity verification. */
+export async function loadCachedMlipBundle(modelId, options = {}) {
+  const cacheStorage = options.caches === undefined ? globalThis.caches : options.caches;
+  const cacheName = options.cacheName ?? MLIP_CACHE_NAME;
+  const subtle = options.subtle ?? globalThis.crypto?.subtle;
+  const cache = await openMlipCache(cacheStorage, cacheName);
+  if (!cache || typeof cache.match !== "function") return null;
+
+  const manifestKey = mlipManifestCacheKey(modelId);
+  let manifest;
+  try {
+    const manifestResp = await cache.match(manifestKey);
+    if (!manifestResp) return null;
+    manifest = validateMlipManifest(await manifestResp.json());
+    if (manifest.model_id !== modelId || !manifest.wasm.js_sha256) return null;
+  } catch {
+    await cache.delete?.(manifestKey).catch?.(() => {});
+    return null;
+  }
+
+  async function readVerifiedArtifact(filename, expectedBytes, expectedSha256) {
+    const key = mlipArtifactCacheKey(modelId, expectedSha256, filename);
+    const resp = await cache.match(key);
+    if (!resp) return null;
+    const data = new Uint8Array(await resp.arrayBuffer());
+    if (expectedBytes > 0 && data.byteLength !== expectedBytes) {
+      await cache.delete?.(key).catch?.(() => {});
+      return null;
+    }
+    if ((await sha256Hex(data, subtle)) !== expectedSha256) {
+      await cache.delete?.(key).catch?.(() => {});
+      return null;
+    }
+    return data;
+  }
+
+  try {
+    const wasmBytes = await readVerifiedArtifact(
+      manifest.wasm.file, manifest.wasm.bytes, manifest.wasm.sha256,
+    );
+    const glueBytes = await readVerifiedArtifact(
+      manifest.wasm.js_glue, manifest.wasm.js_bytes ?? 0, manifest.wasm.js_sha256,
+    );
+    if (!wasmBytes || !glueBytes) return null;
+
+    const weightsBytes = new Uint8Array(manifest.weights.total_bytes);
+    let offset = 0;
+    for (const shard of manifest.weights.shards) {
+      const chunk = await readVerifiedArtifact(shard.file, shard.bytes, shard.sha256);
+      if (!chunk) return null;
+      weightsBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if ((await sha256Hex(weightsBytes, subtle)) !== manifest.weights.sha256) {
+      await cache.delete?.(manifestKey).catch?.(() => {});
+      return null;
+    }
+    return {
+      manifest,
+      wasmBytes,
+      glueSource: new TextDecoder("utf-8").decode(glueBytes),
+      weightsBytes,
+      cacheHit: true,
+      sourceUrl: "cache",
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -272,15 +445,30 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   }
 
   const cache = await openMlipCache(cacheStorage, cacheName);
-  const totalBytes = manifest.wasm.bytes + (manifest.wasm.js_bytes ?? 0) + manifest.weights.total_bytes;
+  const cacheWrites = [];
+  const shouldFetchWasmMt = Boolean(
+    manifest.wasm_mt && (options.preferThreads ?? canUseMlipWasmMt()),
+  );
+  const shouldFetchWebGpu = Boolean(
+    manifest.webgpu &&
+    options.preferWebGpu !== false &&
+    (options.forceFetchWebGpu || options.device || options.gpu || globalThis.navigator?.gpu),
+  );
+  const totalBytes =
+    manifest.wasm.bytes + (manifest.wasm.js_bytes ?? 0) + manifest.weights.total_bytes +
+    (shouldFetchWasmMt ? manifest.wasm_mt.bytes + (manifest.wasm_mt.js_bytes ?? 0) : 0) +
+    (shouldFetchWebGpu ? manifest.webgpu.plan_bytes + manifest.webgpu.wgsl_bytes : 0);
   let loadedBytes = 0;
   let cacheHits = 0;
-  let totalItems = 2 + manifest.weights.shards.length;
+  let totalItems =
+    2 + manifest.weights.shards.length +
+    (shouldFetchWasmMt ? 2 : 0) +
+    (shouldFetchWebGpu ? 2 : 0);
   onProgress({stage: "download", loaded: 0, total: totalBytes, cacheHit: false});
 
   async function fetchVerifiedArtifact(filename, expectedBytes, expectedSha256) {
     // Content-addressed cache key so Hugging Face and ModelScope share cached weights!
-    const cacheKey = `https://gqc-mlip-cache.local/${manifest.model_id}/${expectedSha256}/${filename}`;
+    const cacheKey = mlipArtifactCacheKey(manifest.model_id, expectedSha256, filename);
     if (cache && typeof cache.match === "function") {
       try {
         const cached = await cache.match(cacheKey);
@@ -320,12 +508,14 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
       }
     }
     if (cache && typeof cache.put === "function" && expectedSha256) {
-      Promise.resolve(cache.put(cacheKey, new Response(data, {
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "Content-Length": String(data.byteLength),
-        },
-      }))).catch(() => {});
+      cacheWrites.push(
+        Promise.resolve(cache.put(cacheKey, new Response(data, {
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(data.byteLength),
+          },
+        }))).catch(() => {}),
+      );
     }
     return data;
   }
@@ -336,6 +526,39 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   const glueBytes = await fetchVerifiedArtifact(
     manifest.wasm.js_glue, manifest.wasm.js_bytes ?? 0, manifest.wasm.js_sha256 ?? "",
   );
+  let wasmMtBytes = null;
+  let glueMtSource = null;
+  if (shouldFetchWasmMt) {
+    try {
+      const mtBin = await fetchVerifiedArtifact(
+        manifest.wasm_mt.file, manifest.wasm_mt.bytes, manifest.wasm_mt.sha256,
+      );
+      const mtGlue = await fetchVerifiedArtifact(
+        manifest.wasm_mt.js_glue, manifest.wasm_mt.js_bytes ?? 0, manifest.wasm_mt.js_sha256 ?? "",
+      );
+      wasmMtBytes = mtBin;
+      glueMtSource = new TextDecoder("utf-8").decode(mtGlue);
+    } catch (err) {
+      // SHA-256 verification failures always abort; missing optional MT files fail closed to ST.
+      if (String(err?.message ?? "").includes("SHA-256")) throw err;
+    }
+  }
+  let webgpuPlan = null;
+  let webgpuWgsl = null;
+  if (shouldFetchWebGpu) {
+    try {
+      const planBytes = await fetchVerifiedArtifact(
+        manifest.webgpu.plan_file, manifest.webgpu.plan_bytes, manifest.webgpu.plan_sha256,
+      );
+      const wgslBytes = await fetchVerifiedArtifact(
+        manifest.webgpu.wgsl_file, manifest.webgpu.wgsl_bytes, manifest.webgpu.wgsl_sha256,
+      );
+      webgpuPlan = JSON.parse(new TextDecoder("utf-8").decode(planBytes));
+      webgpuWgsl = new TextDecoder("utf-8").decode(wgslBytes);
+    } catch (err) {
+      if (String(err?.message ?? "").includes("SHA-256")) throw err;
+    }
+  }
   const weightsBytes = new Uint8Array(manifest.weights.total_bytes);
   let wOffset = 0;
   for (const shard of manifest.weights.shards) {
@@ -348,11 +571,19 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   if (fullWeightsSha !== manifest.weights.sha256) {
     throw new Error("Reassembled weights.bin SHA-256 verification failed.");
   }
+  if (cache && typeof cache.put === "function" && manifest.wasm.js_sha256) {
+    await Promise.allSettled(cacheWrites);
+    await Promise.resolve(cache.put(mlipManifestCacheKey(manifest.model_id), new Response(JSON.stringify(manifest), {
+      headers: {"Content-Type": "application/json"},
+    }))).catch(() => {});
+  }
 
   return {
     manifest,
     wasmBytes,
     glueSource: new TextDecoder("utf-8").decode(glueBytes),
+    ...(wasmMtBytes && glueMtSource ? {wasmMtBytes, glueMtSource} : {}),
+    ...(webgpuPlan && webgpuWgsl ? {webgpuPlan, webgpuWgsl} : {}),
     weightsBytes,
     cacheHit: cacheHits === totalItems,
     sourceUrl: root,
@@ -502,6 +733,49 @@ export async function loadMlipBundleFromFiles(fileMap, options = {}) {
     throw new Error(`SHA-256 verification failed for ${manifest.wasm.js_glue}.`);
   }
 
+  let wasmMtBytes = null;
+  let glueMtSource = null;
+  if (manifest.wasm_mt) {
+    const mtBin = lookup.get(manifest.wasm_mt.file);
+    const mtGlue = lookup.get(manifest.wasm_mt.js_glue);
+    if (mtBin && mtGlue) {
+      if (mtBin.byteLength !== manifest.wasm_mt.bytes) {
+        throw new Error(`${manifest.wasm_mt.file} size mismatch.`);
+      }
+      if ((await sha256Hex(mtBin, subtle)) !== manifest.wasm_mt.sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.wasm_mt.file}.`);
+      }
+      if (manifest.wasm_mt.js_sha256 && (await sha256Hex(mtGlue, subtle)) !== manifest.wasm_mt.js_sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.wasm_mt.js_glue}.`);
+      }
+      wasmMtBytes = mtBin;
+      glueMtSource = new TextDecoder("utf-8").decode(mtGlue);
+    }
+  }
+
+  let webgpuPlan = null;
+  let webgpuWgsl = null;
+  if (manifest.webgpu) {
+    const planBytes = lookup.get(manifest.webgpu.plan_file);
+    const wgslBytes = lookup.get(manifest.webgpu.wgsl_file);
+    if (planBytes && wgslBytes) {
+      if (planBytes.byteLength !== manifest.webgpu.plan_bytes) {
+        throw new Error(`${manifest.webgpu.plan_file} size mismatch.`);
+      }
+      if ((await sha256Hex(planBytes, subtle)) !== manifest.webgpu.plan_sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.webgpu.plan_file}.`);
+      }
+      if (wgslBytes.byteLength !== manifest.webgpu.wgsl_bytes) {
+        throw new Error(`${manifest.webgpu.wgsl_file} size mismatch.`);
+      }
+      if ((await sha256Hex(wgslBytes, subtle)) !== manifest.webgpu.wgsl_sha256) {
+        throw new Error(`SHA-256 verification failed for ${manifest.webgpu.wgsl_file}.`);
+      }
+      webgpuPlan = JSON.parse(new TextDecoder("utf-8").decode(planBytes));
+      webgpuWgsl = new TextDecoder("utf-8").decode(wgslBytes);
+    }
+  }
+
   const weightsBytes = new Uint8Array(manifest.weights.total_bytes);
   let offset = 0;
   for (const shard of manifest.weights.shards) {
@@ -522,6 +796,8 @@ export async function loadMlipBundleFromFiles(fileMap, options = {}) {
     manifest,
     wasmBytes,
     glueSource: new TextDecoder("utf-8").decode(glueBytes),
+    ...(wasmMtBytes && glueMtSource ? {wasmMtBytes, glueMtSource} : {}),
+    ...(webgpuPlan && webgpuWgsl ? {webgpuPlan, webgpuWgsl} : {}),
     weightsBytes,
     cacheHit: false,
     sourceUrl: "local",
@@ -681,6 +957,166 @@ export function runLbfgsOptimization(initialCoordsBohr, evaluateFn, options = {}
     forces: cur.forces,
     converged,
     iterations: steps.length - 1,
+    stepCount: steps.length - 1,
+    evaluations: evalCount,
+    evaluationsList,
+    residual: maxForce,
+    maxForce,
+    rmsForce: rms(cur.forces),
+    optimizer: "lbfgs",
+    steps,
+  };
+}
+
+/** Async L-BFGS geometry optimizer supporting WebGPU / async evaluators (and sync evaluators). */
+export async function runLbfgsOptimizationAsync(initialCoordsBohr, evaluateFn, options = {}) {
+  const maxSteps = Math.max(1, Math.min(500, Number(options.maxOptSteps) || 60));
+  const forceTol = Number.isFinite(options.optForceTol) && options.optForceTol > 0 ? options.optForceTol : 3e-4;
+  const historyLimit = 8;
+  const maxStepBohr = 0.25;
+  const n = initialCoordsBohr.length;
+  let x = Float64Array.from(initialCoordsBohr);
+
+  let evalCount = 0;
+  const evaluationsList = [];
+  const maxAbs = arr => {
+    let m = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const a = Math.abs(arr[i]);
+      if (a > m) m = a;
+    }
+    return m;
+  };
+  const evalAt = async pos => {
+    evalCount += 1;
+    const ev = await evaluateFn(pos);
+    evaluationsList.push([ev.energy, maxAbs(ev.forces)]);
+    return ev;
+  };
+
+  let cur = await evalAt(x);
+  const rms = arr => {
+    let s = 0;
+    for (let i = 0; i < arr.length; i++) s += arr[i] * arr[i];
+    return Math.sqrt(s / Math.max(1, arr.length));
+  };
+  const dot = (a, b) => {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  };
+
+  let g = new Float64Array(n);
+  for (let i = 0; i < n; i++) g[i] = -cur.forces[i];
+  let maxForce = maxAbs(cur.forces);
+  const steps = [{
+    step: 0,
+    energy: cur.energy,
+    maxForce,
+    rmsForce: rms(cur.forces),
+    coordinates: Array.from(x),
+  }];
+  options.onStep?.(0, cur.energy, maxForce);
+
+  const sHist = [];
+  const yHist = [];
+  const rhoHist = [];
+  let converged = maxForce <= forceTol;
+
+  for (let iter = 1; iter <= maxSteps && !converged; iter++) {
+    const q = Float64Array.from(g);
+    const m = sHist.length;
+    const alpha = new Float64Array(m);
+    for (let k = m - 1; k >= 0; k--) {
+      alpha[k] = rhoHist[k] * dot(sHist[k], q);
+      for (let i = 0; i < n; i++) q[i] -= alpha[k] * yHist[k][i];
+    }
+    let gamma = 1.0;
+    if (m > 0) {
+      const yy = dot(yHist[m - 1], yHist[m - 1]);
+      if (yy > 1e-24) gamma = dot(sHist[m - 1], yHist[m - 1]) / yy;
+    }
+    const r = new Float64Array(n);
+    for (let i = 0; i < n; i++) r[i] = gamma * q[i];
+    for (let k = 0; k < m; k++) {
+      const beta = rhoHist[k] * dot(yHist[k], r);
+      const diff = alpha[k] - beta;
+      for (let i = 0; i < n; i++) r[i] += sHist[k][i] * diff;
+    }
+    const d = new Float64Array(n);
+    for (let i = 0; i < n; i++) d[i] = -r[i];
+
+    let slope = dot(g, d);
+    if (!Number.isFinite(slope) || slope >= 0) {
+      for (let i = 0; i < n; i++) d[i] = -g[i];
+      slope = dot(g, d);
+      sHist.length = yHist.length = rhoHist.length = 0;
+    }
+    const dMax = maxAbs(d);
+    let stepScale = dMax > maxStepBohr ? maxStepBohr / dMax : 1.0;
+
+    let nextX = null;
+    let nextEval = null;
+    for (let ls = 0; ls < 12; ls++) {
+      const cand = new Float64Array(n);
+      for (let i = 0; i < n; i++) cand[i] = x[i] + stepScale * d[i];
+      const ev = await evalAt(cand);
+      if (Number.isFinite(ev.energy) && ev.energy <= cur.energy + 1e-4 * stepScale * slope) {
+        nextX = cand;
+        nextEval = ev;
+        break;
+      }
+      stepScale *= 0.5;
+    }
+    if (!nextEval) {
+      const cand = new Float64Array(n);
+      const scale = Math.min(0.01, maxStepBohr / Math.max(1e-12, maxAbs(g)));
+      for (let i = 0; i < n; i++) cand[i] = x[i] - scale * g[i];
+      const ev = await evalAt(cand);
+      if (!Number.isFinite(ev.energy) || ev.energy >= cur.energy) break;
+      nextX = cand;
+      nextEval = ev;
+    }
+
+    const nextG = new Float64Array(n);
+    for (let i = 0; i < n; i++) nextG[i] = -nextEval.forces[i];
+    const s = new Float64Array(n);
+    const y = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      s[i] = nextX[i] - x[i];
+      y[i] = nextG[i] - g[i];
+    }
+    const sy = dot(s, y);
+    if (sy > 1e-14) {
+      if (sHist.length >= historyLimit) {
+        sHist.shift(); yHist.shift(); rhoHist.shift();
+      }
+      sHist.push(s);
+      yHist.push(y);
+      rhoHist.push(1.0 / sy);
+    }
+
+    x = nextX;
+    cur = nextEval;
+    g = nextG;
+    maxForce = maxAbs(cur.forces);
+    steps.push({
+      step: iter,
+      energy: cur.energy,
+      maxForce,
+      rmsForce: rms(cur.forces),
+      coordinates: Array.from(x),
+    });
+    options.onStep?.(iter, cur.energy, maxForce);
+    if (maxForce <= forceTol) converged = true;
+  }
+
+  return {
+    coordinates: Array.from(x),
+    energy: cur.energy,
+    forces: cur.forces,
+    converged,
+    iterations: steps.length - 1,
     evaluations: evalCount,
     evaluationsList,
     residual: maxForce,
@@ -688,89 +1124,20 @@ export function runLbfgsOptimization(initialCoordsBohr, evaluateFn, options = {}
   };
 }
 
-/** Symmetric Jacobi eigensolver for small dense N x N matrices (harmonic Hessian). */
-function symmetricEigen(matrix, n) {
-  const a = Float64Array.from(matrix);
-  const v = new Float64Array(n * n);
-  for (let i = 0; i < n; i++) v[i * n + i] = 1;
-  const maxSweeps = 100 * n * n;
-  for (let sweep = 0; sweep < maxSweeps; sweep++) {
-    let p = 0, q = 1, maxOff = 0;
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const val = Math.abs(a[i * n + j]);
-        if (val > maxOff) { maxOff = val; p = i; q = j; }
-      }
-    }
-    if (maxOff < 1e-13) break;
-    const app = a[p * n + p], aqq = a[q * n + q], apq = a[p * n + q];
-    const tau = (aqq - app) / (2 * apq);
-    const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
-    const c = 1 / Math.sqrt(1 + t * t);
-    const s = t * c;
-    a[p * n + p] = app - t * apq;
-    a[q * n + q] = aqq + t * apq;
-    a[p * n + q] = a[q * n + p] = 0;
-    for (let k = 0; k < n; k++) {
-      if (k !== p && k !== q) {
-        const akp = a[k * n + p], akq = a[k * n + q];
-        a[k * n + p] = a[p * n + k] = c * akp - s * akq;
-        a[k * n + q] = a[q * n + k] = s * akp + c * akq;
-      }
-      const vkp = v[k * n + p], vkq = v[k * n + q];
-      v[k * n + p] = c * vkp - s * vkq;
-      v[k * n + q] = s * vkp + c * vkq;
-    }
-  }
-  const order = Array.from({length: n}, (_, i) => i).sort((i, j) => a[i * n + i] - a[j * n + j]);
-  const values = order.map(i => a[i * n + i]);
-  const vectors = order.map(col => Array.from({length: n}, (_, row) => v[row * n + col]));
-  return {values, vectors};
-}
-
-/** Compute harmonic vibrational frequencies via central-difference Hessian of analytic forces. */
-export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options = {}) {
+function finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options = {}) {
   const nAtoms = numbers.length;
   const dof = nAtoms * 3;
-  const stepBohr = 0.01; // ~0.0053 A (optimal for float32 MLIP analytic forces)
   const temperatureK = Number(options.temperatureK) || 298.15;
   const forceToleranceEhBohr = Number.isFinite(options.forceToleranceEhBohr) && options.forceToleranceEhBohr > 0
     ? options.forceToleranceEhBohr : 5e-3;
-  const masses = numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
   const invSqrtM = masses.map(m => 1 / Math.sqrt(m));
-
-  const centerForces = options.centerForces ?? evaluateFn(coordsBohr).forces;
-  let maxForceEhBohr = 0;
-  for (let i = 0; i < centerForces.length; i++) {
-    const a = Math.abs(centerForces[i]);
-    if (a > maxForceEhBohr) maxForceEhBohr = a;
-  }
-
-  const hessian = new Float64Array(dof * dof);
-  const pos = Float64Array.from(coordsBohr);
-  for (let j = 0; j < dof; j++) {
-    const base = pos[j];
-    pos[j] = base + stepBohr;
-    const fp = evaluateFn(pos).forces;
-    pos[j] = base - stepBohr;
-    const fm = evaluateFn(pos).forces;
-    pos[j] = base;
-    for (let i = 0; i < dof; i++) {
-      // H_ij = d^2E / (dx_i dx_j) = -dF_i / dx_j
-      hessian[i * dof + j] = -(fp[i] - fm[i]) / (2 * stepBohr);
-    }
-    options.onProgress?.(j + 1, dof);
-  }
-  // Symmetrize, measure asymmetry, and mass-weight (Eh / (Bohr^2 * amu)).
+  const hessian = fd.hessian;
+  const asymmetry = fd.asymmetry;
+  // Symmetrize and mass-weight (Eh / (Bohr^2 * amu)).
   const mw = new Float64Array(dof * dof);
-  let asymmetry = 0;
   for (let i = 0; i < dof; i++) {
     for (let j = 0; j < dof; j++) {
-      const hij = hessian[i * dof + j];
-      const hji = hessian[j * dof + i];
-      const diff = Math.abs(hij - hji);
-      if (diff > asymmetry) asymmetry = diff;
-      const h = 0.5 * (hij + hji);
+      const h = 0.5 * (hessian[i * dof + j] + hessian[j * dof + i]);
       mw[i * dof + j] = h * invSqrtM[Math.floor(i / 3)] * invSqrtM[Math.floor(j / 3)];
     }
   }
@@ -845,7 +1212,12 @@ export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options 
     }
   }
 
-  const {values, vectors} = symmetricEigen(mwProj, dof);
+  const eig = symmetricEigenHouseholder(mwProj, dof);
+  if (!eig.ok) throw new Error("Vibrational Hessian eigensolver did not converge.");
+  const values = eig.values;
+  const vectors = Array.from({length: dof}, (_, col) =>
+    Array.from({length: dof}, (_, row) => eig.q[row * dof + col]),
+  );
   // Conversion factor: sqrt(Eh / (Bohr^2 * amu)) -> cm^-1 (CODATA 2018)
   const AU_TO_CM1 = 5140.48714376;
   // Filter out the projected zero-frequency rigid modes (dot product with ortho > 0.5).
@@ -925,6 +1297,10 @@ export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options 
     stepBohr,
     rigidCount: ortho.length,
     asymmetry,
+    evaluatedDisplacements: fd.evaluatedDisplacements,
+    fullDisplacements: fd.fullDisplacements,
+    symmetryOrder: fd.symmetryOrder,
+    hessianMethod: fd.hessianMethod,
     stationary,
     maxForceEhBohr,
     forceToleranceEhBohr,
@@ -936,9 +1312,527 @@ export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options 
   };
 }
 
-/** Instantiate a verified MLIP WASM bundle and return a reusable evaluation handle. */
-export async function instantiateMlipRuntime(bundle) {
-  const {manifest, wasmBytes, glueSource, weightsBytes} = bundle;
+/** Adapter over Householder tridiagonal QR returning `{values, vectors}` (column arrays) for P-RFO saddle search. */
+function symmetricEigen(matrix, n) {
+  const eig = symmetricEigenHouseholder(matrix, n);
+  const values = Array.from(eig.values);
+  const vectors = new Array(n);
+  for (let col = 0; col < n; col++) {
+    const v = new Array(n);
+    for (let row = 0; row < n; row++) v[row] = eig.q[row * n + col];
+    vectors[col] = v;
+  }
+  return {values, vectors};
+}
+
+/** Build an orthonormal basis for the complement of rigid translations & rotations (3N molecular coords). */
+function buildActiveSubspaceBasis(coordsBohr) {
+  const dof = coordsBohr.length;
+  const nAtoms = Math.floor(dof / 3);
+  const com = [0, 0, 0];
+  for (let a = 0; a < nAtoms; a++) {
+    com[0] += coordsBohr[3 * a];
+    com[1] += coordsBohr[3 * a + 1];
+    com[2] += coordsBohr[3 * a + 2];
+  }
+  com[0] /= nAtoms; com[1] /= nAtoms; com[2] /= nAtoms;
+
+  const rigidRaw = [];
+  for (let axis = 0; axis < 3; axis++) {
+    const t = new Float64Array(dof);
+    for (let a = 0; a < nAtoms; a++) t[3 * a + axis] = 1;
+    rigidRaw.push(t);
+  }
+  for (let axis = 0; axis < 3; axis++) {
+    const r = new Float64Array(dof);
+    for (let a = 0; a < nAtoms; a++) {
+      const dx = coordsBohr[3 * a] - com[0];
+      const dy = coordsBohr[3 * a + 1] - com[1];
+      const dz = coordsBohr[3 * a + 2] - com[2];
+      if (axis === 0) { r[3 * a + 1] = -dz; r[3 * a + 2] = dy; }
+      else if (axis === 1) { r[3 * a] = dz; r[3 * a + 2] = -dx; }
+      else { r[3 * a] = -dy; r[3 * a + 1] = dx; }
+    }
+    rigidRaw.push(r);
+  }
+
+  const rigidOrtho = [];
+  for (const vec of rigidRaw) {
+    const u = Float64Array.from(vec);
+    for (const prev of rigidOrtho) {
+      let d = 0;
+      for (let i = 0; i < dof; i++) d += u[i] * prev[i];
+      for (let i = 0; i < dof; i++) u[i] -= d * prev[i];
+    }
+    let n2 = 0;
+    for (let i = 0; i < dof; i++) n2 += u[i] * u[i];
+    const nrm = Math.sqrt(n2);
+    if (nrm > 1e-8) {
+      for (let i = 0; i < dof; i++) u[i] /= nrm;
+      rigidOrtho.push(u);
+    }
+  }
+
+  // Complete orthonormal basis in the complement of rigidOrtho via modified Gram-Schmidt on unit vectors.
+  const activeBasis = [];
+  for (let e = 0; e < dof && activeBasis.length < dof - rigidOrtho.length; e++) {
+    const u = new Float64Array(dof);
+    u[e] = 1;
+    for (const q of rigidOrtho) {
+      const d = u[e] * q[e] !== 0 ? q[e] : 0;
+      let proj = 0;
+      for (let i = 0; i < dof; i++) proj += u[i] * q[i];
+      for (let i = 0; i < dof; i++) u[i] -= proj * q[i];
+      void d;
+    }
+    for (const prev of activeBasis) {
+      let proj = 0;
+      for (let i = 0; i < dof; i++) proj += u[i] * prev[i];
+      for (let i = 0; i < dof; i++) u[i] -= proj * prev[i];
+    }
+    let n2 = 0;
+    for (let i = 0; i < dof; i++) n2 += u[i] * u[i];
+    const nrm = Math.sqrt(n2);
+    if (nrm > 1e-6) {
+      for (let i = 0; i < dof; i++) u[i] /= nrm;
+      activeBasis.push(u);
+    }
+  }
+  return {rigidCount: rigidOrtho.length, activeBasis};
+}
+
+/**
+ * Pure-JS P-RFO / mode-tracking trust-radius first-order saddle corrector matching
+ * src/geometry/saddle_optimizer.hpp's exact stepping, mode overlap, and verification contract.
+ * Works on both 3N molecular potentials (with rigid-motion projection) and general N-D surfaces.
+ */
+export function runSaddleOptimization(coordsBohr, evaluateFn, options = {}) {
+  const dof = coordsBohr.length;
+  const projectRigid = options.projectRigidMotions !== undefined
+    ? Boolean(options.projectRigidMotions)
+    : Boolean(options.numbers && options.numbers.length >= 2 && dof === options.numbers.length * 3);
+  const maxAttempts = Math.max(1, Math.min(100, Number(options.maxAttempts ?? options.maxOptSteps ?? 60)));
+  const energyChangeTol = options.energyChange ?? 1e-6;
+  const gradRmsTol = options.gradientRms ?? options.optForceTol ?? 3e-4;
+  const gradMaxTol = options.gradientMax ?? (options.optForceTol ? options.optForceTol * 1.5 : 4.5e-4);
+  const dispRmsTol = options.displacementRmsAngstrom ?? 1.2e-3;
+  const dispMaxTol = options.displacementMaxAngstrom ?? 1.8e-3;
+  const initialRadius = options.initialRadius ?? 0.1;
+  const minRadius = options.minimumRadius ?? 1e-8;
+  const maxRadius = options.maximumRadius ?? 0.5;
+  const curvTol = options.curvatureTolerance ?? 1e-7;
+  const minOverlap = options.minimumModeOverlap ?? 0.5;
+  const acceptRatio = options.acceptanceRatio ?? 0.1;
+  const stepBohr = options.stepBohr ?? 0.01;
+
+  const dotVec = (a, b) => {
+    let s = 0;
+    for (let i = 0; i < dof; i++) s += a[i] * b[i];
+    return s;
+  };
+  const rmsVec = a => Math.sqrt(dotVec(a, a) / dof);
+  const maxVec = a => {
+    let m = 0;
+    for (let i = 0; i < dof; i++) m = Math.max(m, Math.abs(a[i]));
+    return m;
+  };
+
+  let energyGradCalls = 0;
+  let hessianCalls = 0;
+  const evaluationsList = [];
+  const trajectory = [];
+
+  const evalState = pos => {
+    energyGradCalls += 1;
+    const ev = evaluateFn(pos);
+    const grad = new Float64Array(dof);
+    for (let i = 0; i < dof; i++) grad[i] = -ev.forces[i];
+    evaluationsList.push([ev.energy, maxVec(grad)]);
+    return {energy: ev.energy, gradient: grad, forces: Array.from(ev.forces)};
+  };
+
+  const evalHessian = pos => {
+    hessianCalls += 1;
+    let raw;
+    if (typeof options.hessianFn === "function") {
+      raw = Float64Array.from(options.hessianFn(pos));
+    } else {
+      raw = new Float64Array(dof * dof);
+      const work = Float64Array.from(pos);
+      for (let j = 0; j < dof; j++) {
+        const base = work[j];
+        work[j] = base + stepBohr;
+        const fp = evaluateFn(work).forces;
+        work[j] = base - stepBohr;
+        const fm = evaluateFn(work).forces;
+        work[j] = base;
+        for (let i = 0; i < dof; i++) {
+          raw[i * dof + j] = (fm[i] - fp[i]) / (2 * stepBohr);
+        }
+      }
+    }
+    for (let i = 0; i < dof; i++) {
+      for (let j = i + 1; j < dof; j++) {
+        const avg = 0.5 * (raw[i * dof + j] + raw[j * dof + i]);
+        raw[i * dof + j] = avg;
+        raw[j * dof + i] = avg;
+      }
+    }
+    return raw;
+  };
+
+  const computeSpectrum = (pos, rawHessian) => {
+    if (!projectRigid) {
+      return symmetricEigen(rawHessian, dof);
+    }
+    const {activeBasis} = buildActiveSubspaceBasis(pos);
+    const active = activeBasis.length;
+    if (!active) throw new Error("Molecular saddle requires vibrational coordinates.");
+    const reduced = new Float64Array(active * active);
+    const tmp = new Float64Array(dof);
+    for (let j = 0; j < active; j++) {
+      const bj = activeBasis[j];
+      for (let r = 0; r < dof; r++) {
+        let s = 0;
+        for (let c = 0; c < dof; c++) s += rawHessian[r * dof + c] * bj[c];
+        tmp[r] = s;
+      }
+      for (let i = 0; i <= j; i++) {
+        let s = 0;
+        const bi = activeBasis[i];
+        for (let r = 0; r < dof; r++) s += bi[r] * tmp[r];
+        reduced[i * active + j] = s;
+        reduced[j * active + i] = s;
+      }
+    }
+    const {values, vectors: redVecs} = symmetricEigen(reduced, active);
+    const fullVectors = redVecs.map(rv => {
+      const fv = new Array(dof).fill(0);
+      for (let k = 0; k < active; k++) {
+        const bk = activeBasis[k];
+        const coeff = rv[k];
+        for (let r = 0; r < dof; r++) fv[r] += bk[r] * coeff;
+      }
+      return fv;
+    });
+    return {values, vectors: fullVectors};
+  };
+
+  const selectMode = (spectrum, prevMode) => {
+    let selected = 0;
+    let overlap = prevMode ? 0 : 1;
+    let signedOverlap = 1;
+    if (prevMode) {
+      const pNorm = Math.sqrt(dotVec(prevMode, prevMode));
+      for (let k = 0; k < spectrum.values.length; k++) {
+        const cand = dotVec(spectrum.vectors[k], prevMode) / pNorm;
+        if (Math.abs(cand) > overlap) {
+          overlap = Math.abs(cand);
+          signedOverlap = cand;
+          selected = k;
+        }
+      }
+    }
+    if (overlap < minOverlap) return null;
+    const sign = signedOverlap < 0 ? -1 : 1;
+    const mode = spectrum.vectors[selected].map(v => sign * v);
+    return {selected, mode, overlap};
+  };
+
+  let x = Float64Array.from(coordsBohr);
+  let trustRadius = initialRadius;
+  let attempts = 0;
+  let acceptedSteps = 0;
+  let energyChange = Infinity;
+  let dispRmsAng = Infinity;
+  let dispMaxAng = Infinity;
+  let status = "attempt_limit";
+  let stationaryVerified = false;
+  let failure = "";
+
+  let current = evalState(x);
+  let hessian = evalHessian(x);
+  let spectrum = computeSpectrum(x, hessian);
+  let tracked = selectMode(spectrum, options.initialMode || null);
+  if (!tracked) {
+    status = "mode_tracking_lost";
+  }
+
+  const recordTraj = () => {
+    trajectory.push({
+      step: acceptedSteps,
+      attempts,
+      energy: current.energy,
+      gradRms: rmsVec(current.gradient),
+      gradMax: maxVec(current.gradient),
+      targetCurvature: tracked ? spectrum.values[tracked.selected] : NaN,
+      targetOverlap: tracked ? tracked.overlap : 0,
+      trustRadius,
+      coordinates: Array.from(x, v => v * ANGSTROM_PER_BOHR),
+    });
+    options.onStep?.(attempts, current.energy, maxVec(current.gradient));
+  };
+
+  if (tracked) recordTraj();
+
+  while (tracked) {
+    const gradRms = rmsVec(current.gradient);
+    const gradMax = maxVec(current.gradient);
+    const fiveTests = (
+      (acceptedSteps === 0 ? gradRms <= gradRmsTol && gradMax <= gradMaxTol
+        : energyChange <= energyChangeTol && dispRmsAng <= dispRmsTol && dispMaxAng <= dispMaxTol
+          && gradRms <= gradRmsTol && gradMax <= gradMaxTol)
+    );
+    if (fiveTests) {
+      const negCount = spectrum.values.filter(v => v < -curvTol).length;
+      const nearZero = spectrum.values.filter(v => Math.abs(v) <= curvTol).length;
+      stationaryVerified = true;
+      status = nearZero > 0 ? "ambiguous_curvature"
+        : (negCount === 1 && spectrum.values[tracked.selected] < -curvTol ? "first_order_saddle" : "other_index");
+      break;
+    }
+    if (attempts >= maxAttempts) {
+      status = "attempt_limit";
+      break;
+    }
+    if (spectrum.values[tracked.selected] >= -curvTol) {
+      status = "target_not_negative";
+      break;
+    }
+
+    // Rational eigenvector-following (P-RFO) step matching saddle_optimizer.hpp.
+    const step = new Float64Array(dof);
+    for (let k = 0; k < spectrum.values.length; k++) {
+      const comp = dotVec(spectrum.vectors[k], current.gradient);
+      const stiff = Math.max(Math.abs(spectrum.values[k]), curvTol);
+      const amp = (k === tracked.selected ? 1 : -1) * (comp / (0.5 * stiff + 0.5 * Math.hypot(stiff, 2 * comp)));
+      const vk = spectrum.vectors[k];
+      for (let i = 0; i < dof; i++) step[i] += vk[i] * amp;
+    }
+    const stepNorm = Math.sqrt(dotVec(step, step));
+    if (stepNorm > trustRadius) {
+      const s = trustRadius / stepNorm;
+      for (let i = 0; i < dof; i++) step[i] *= s;
+    }
+
+    const trialX = new Float64Array(dof);
+    const predGrad = Float64Array.from(current.gradient);
+    for (let i = 0; i < dof; i++) {
+      trialX[i] = x[i] + step[i];
+      let hs = 0;
+      for (let j = 0; j < dof; j++) hs += hessian[i * dof + j] * step[j];
+      predGrad[i] += hs;
+    }
+
+    attempts += 1;
+    const trial = evalState(trialX);
+    const merit = 0.5 * dotVec(current.gradient, current.gradient);
+    const predRed = merit - 0.5 * dotVec(predGrad, predGrad);
+    const actRed = merit - 0.5 * dotVec(trial.gradient, trial.gradient);
+    const ratio = predRed > 0 ? actRed / predRed : 0;
+    const stepRmsAng = rmsVec(step) * ANGSTROM_PER_BOHR;
+    const stepMaxAng = maxVec(step) * ANGSTROM_PER_BOHR;
+    const smallStationary = (
+      maxVec(trial.gradient) <= gradMaxTol && rmsVec(trial.gradient) <= gradRmsTol
+      && stepMaxAng <= dispMaxTol && stepRmsAng <= dispRmsTol
+      && Math.abs(trial.energy - current.energy) <= energyChangeTol && actRed >= -1e-24
+    );
+    if (!(predRed > 0 && ratio >= acceptRatio) && !smallStationary) {
+      trustRadius *= 0.5;
+      if (trustRadius < minRadius) {
+        status = "trust_exhausted";
+        break;
+      }
+      recordTraj();
+      continue;
+    }
+
+    const trialHess = evalHessian(trialX);
+    const trialSpec = computeSpectrum(trialX, trialHess);
+    const nextTracked = selectMode(trialSpec, tracked.mode);
+    if (!nextTracked) {
+      status = "mode_tracking_lost";
+      break;
+    }
+
+    energyChange = Math.abs(trial.energy - current.energy);
+    dispRmsAng = stepRmsAng;
+    dispMaxAng = stepMaxAng;
+    x = trialX;
+    current = trial;
+    hessian = trialHess;
+    spectrum = trialSpec;
+    tracked = nextTracked;
+    acceptedSteps += 1;
+
+    if (ratio > 0.75 && stepNorm >= 0.8 * trustRadius) trustRadius = Math.min(maxRadius, 2 * trustRadius);
+    else if (ratio < 0.25) trustRadius = Math.max(minRadius, 0.5 * trustRadius);
+    recordTraj();
+  }
+
+  const negCurv = spectrum.values.filter(v => v < -curvTol).length;
+  const nearZeroCurv = spectrum.values.filter(v => Math.abs(v) <= curvTol).length;
+  let vibrations = null;
+  let imaginaryCount = 0;
+  let imaginaryModeIndex = -1;
+  let imaginaryFreqCm1 = null;
+  if (Array.isArray(options.numbers) && options.numbers.length >= 2 && dof === options.numbers.length * 3) {
+    // Reuse converged Hessian via numerical vibrations helper without recomputing 6N forces.
+    const masses = options.numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
+    const invSqrtM = masses.map(m => 1 / Math.sqrt(m));
+    const mw = new Float64Array(dof * dof);
+    for (let i = 0; i < dof; i++) {
+      for (let j = 0; j < dof; j++) {
+        mw[i * dof + j] = hessian[i * dof + j] * invSqrtM[Math.floor(i / 3)] * invSqrtM[Math.floor(j / 3)];
+      }
+    }
+    const {rigidCount, activeBasis} = buildActiveSubspaceBasis(
+      Array.from(x, (v, idx) => v * Math.sqrt(masses[Math.floor(idx / 3)])),
+    );
+    const active = activeBasis.length;
+    const red = new Float64Array(active * active);
+    const tmp = new Float64Array(dof);
+    for (let j = 0; j < active; j++) {
+      const bj = activeBasis[j];
+      for (let r = 0; r < dof; r++) {
+        let s = 0;
+        for (let c = 0; c < dof; c++) s += mw[r * dof + c] * bj[c];
+        tmp[r] = s;
+      }
+      for (let i = 0; i <= j; i++) {
+        let s = 0;
+        for (let r = 0; r < dof; r++) s += activeBasis[i][r] * tmp[r];
+        red[i * active + j] = s;
+        red[j * active + i] = s;
+      }
+    }
+    const eig = symmetricEigen(red, active);
+    const AU_TO_CM1 = 5140.48714376;
+    const modes = eig.values.map((ev, idx) => {
+      const freq = (ev < 0 ? -1 : 1) * Math.sqrt(Math.abs(ev)) * AU_TO_CM1;
+      if (freq < -10.0) {
+        imaginaryCount += 1;
+        if (imaginaryModeIndex < 0 || freq < imaginaryFreqCm1) {
+          imaginaryModeIndex = idx;
+          imaginaryFreqCm1 = freq;
+        }
+      }
+      const disp = new Array(dof).fill(0);
+      for (let k = 0; k < active; k++) {
+        const bk = activeBasis[k];
+        const coeff = eig.vectors[idx][k];
+        for (let r = 0; r < dof; r++) disp[r] += bk[r] * coeff * invSqrtM[Math.floor(r / 3)];
+      }
+      let n2 = 0;
+      for (let r = 0; r < dof; r++) n2 += disp[r] * disp[r];
+      const invN = n2 > 0 ? 1 / Math.sqrt(n2) : 1;
+      for (let r = 0; r < dof; r++) disp[r] *= invN;
+      return {frequencyCm1: freq, imaginary: freq < 0, irIntensityKmMol: null, displacements: disp};
+    });
+    const maxForceAtom = maxVec(current.forces);
+    vibrations = {
+      temperatureK: Number(options.temperatureK) || 298.15,
+      stepBohr,
+      rigidCount,
+      asymmetry: 0,
+      stationary: maxForceAtom <= 5e-3,
+      maxForceEhBohr: maxForceAtom,
+      forceToleranceEhBohr: 5e-3,
+      modeCount: modes.length,
+      imaginaryCount,
+      thermo: null,
+      modes,
+    };
+  }
+
+  return {
+    coordinates: Array.from(x),
+    energy: current.energy,
+    forces: current.forces,
+    iterations: acceptedSteps,
+    residual: maxVec(current.gradient),
+    evaluationsList,
+    vibrations,
+    ts: {
+      status,
+      stationaryVerified,
+      negativeCurvatures: negCurv,
+      nearZeroCurvatures: nearZeroCurv,
+      targetCurvature: tracked ? spectrum.values[tracked.selected] : NaN,
+      targetOverlap: tracked ? tracked.overlap : 0,
+      gradientRms: rmsVec(current.gradient),
+      gradientMax: maxVec(current.gradient),
+      trustRadius,
+      acceptedSteps,
+      attempts,
+      hessianCalls,
+      energyGradientCalls: energyGradCalls,
+      imaginaryCount,
+      imaginaryModeIndex,
+      imaginaryFreqCm1,
+      failure,
+      trajectory,
+    },
+  };
+}
+
+/** Compute harmonic vibrational frequencies via symmetry + translational-invariance
+ * reduced central-difference Hessian of analytic forces (failing closed to full 6N). */
+export function runNumericalVibrations(numbers, coordsBohr, evaluateFn, options = {}) {
+  const stepBohr = Number.isFinite(options.stepBohr) && options.stepBohr > 0
+    ? options.stepBohr : 0.01; // ~0.0053 A (optimal for float32 MLIP analytic forces)
+  const masses = numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
+  const centerForces = options.centerForces ?? evaluateFn(coordsBohr).forces;
+  let maxForceEhBohr = 0;
+  for (let i = 0; i < centerForces.length; i++) {
+    const a = Math.abs(centerForces[i]);
+    if (a > maxForceEhBohr) maxForceEhBohr = a;
+  }
+  const fd = computeSymmetryReducedFdHessian(
+    numbers,
+    coordsBohr,
+    centerForces,
+    masses,
+    evaluateFn,
+    {
+      stepBohr,
+      allowSymmetry: options.allowSymmetry !== false,
+      symmetryAsymmetryGate: options.symmetryAsymmetryGate ?? 1e-4,
+      onProgress: options.onProgress,
+    },
+  );
+  return finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options);
+}
+
+/** Async symmetry-reduced central-difference harmonic vibrational analysis for WebGPU / async evaluators. */
+export async function runNumericalVibrationsAsync(numbers, coordsBohr, evaluateFn, options = {}) {
+  const stepBohr = Number.isFinite(options.stepBohr) && options.stepBohr > 0
+    ? options.stepBohr : 0.01;
+  const masses = numbers.map(z => STANDARD_MASSES[z] ?? Math.max(1, z * 2));
+  const centerForces = options.centerForces ?? (await evaluateFn(coordsBohr)).forces;
+  let maxForceEhBohr = 0;
+  for (let i = 0; i < centerForces.length; i++) {
+    const a = Math.abs(centerForces[i]);
+    if (a > maxForceEhBohr) maxForceEhBohr = a;
+  }
+  const fd = await computeSymmetryReducedFdHessianAsync(
+    numbers,
+    coordsBohr,
+    centerForces,
+    masses,
+    evaluateFn,
+    {
+      stepBohr,
+      allowSymmetry: options.allowSymmetry !== false,
+      symmetryAsymmetryGate: options.symmetryAsymmetryGate ?? 1e-4,
+      onProgress: options.onProgress,
+    },
+  );
+  return finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options);
+}
+
+async function instantiateWasmMlipRuntime(manifest, wasmBytes, glueSource, weightsBytes, meta = {}) {
+  const threaded = Boolean(meta.threaded);
   let glueUrl;
   let revokeUrl = false;
   let tempGluePath = null;
@@ -948,11 +1842,15 @@ export async function instantiateMlipRuntime(bundle) {
     revokeUrl = true;
   } else if (isNode) {
     // Emscripten's Node branch calls createRequire(import.meta.url), which requires a file:// URL.
-    const {writeFile, unlink} = await import("node:fs/promises");
+    const {writeFile} = await import("node:fs/promises");
     const {tmpdir} = await import("node:os");
     const {join} = await import("node:path");
     const {pathToFileURL} = await import("node:url");
-    tempGluePath = join(tmpdir(), `gqc-mlip-${manifest.model_id}-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
+    const suffix = threaded ? "-mt" : "";
+    tempGluePath = join(
+      tmpdir(),
+      `gqc-mlip-${manifest.model_id}${suffix}-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`,
+    );
     await writeFile(tempGluePath, glueSource, "utf8");
     glueUrl = pathToFileURL(tempGluePath).href;
   } else {
@@ -960,35 +1858,60 @@ export async function instantiateMlipRuntime(bundle) {
     glueUrl = `data:text/javascript;base64,${b64}`;
   }
 
+  const cleanupGlue = () => {
+    if (revokeUrl && glueUrl) {
+      URL.revokeObjectURL(glueUrl);
+      revokeUrl = false;
+    }
+    if (tempGluePath) {
+      const target = tempGluePath;
+      tempGluePath = null;
+      import("node:fs/promises").then(({unlink}) => unlink(target).catch(() => {})).catch(() => {});
+    }
+  };
+
   let mod;
   try {
     const compiled = await WebAssembly.compile(wasmBytes);
     const {default: createModule} = await import(/* @vite-ignore */ glueUrl);
-    mod = await createModule({
+    const moduleConfig = {
       instantiateWasm(imports, receiveInstance) {
         const instance = new WebAssembly.Instance(compiled, imports);
         receiveInstance(instance, compiled);
         return instance.exports;
       },
-    });
-  } finally {
-    if (revokeUrl && glueUrl) URL.revokeObjectURL(glueUrl);
-    if (tempGluePath) {
-      const {unlink} = await import("node:fs/promises");
-      await unlink(tempGluePath).catch(() => {});
+    };
+    if (threaded) {
+      // Emscripten pthread sub-workers import mainScriptUrlOrBlob; keep the URL alive until destroy().
+      moduleConfig.mainScriptUrlOrBlob = glueUrl;
     }
+    mod = await createModule(moduleConfig);
+  } catch (err) {
+    cleanupGlue();
+    throw err;
+  } finally {
+    // Single-threaded modules never spawn sub-workers, so release temp glue immediately.
+    if (!threaded) cleanupGlue();
   }
 
   const ctx = mod._mlip_create();
-  if (!ctx) throw new Error("Failed to allocate MLIP WASM context.");
+  if (!ctx) {
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
+    throw new Error("Failed to allocate MLIP WASM context.");
+  }
   const expectedWeights = Number(mod._mlip_weights_bytes());
   if (expectedWeights !== weightsBytes.byteLength) {
     mod._mlip_destroy(ctx);
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
     throw new Error(`MLIP weights byte mismatch: WASM expects ${expectedWeights}, got ${weightsBytes.byteLength}.`);
   }
   const wPtr = mod._malloc(weightsBytes.byteLength);
   if (!wPtr) {
     mod._mlip_destroy(ctx);
+    mod.PThread?.terminateAllThreads?.();
+    cleanupGlue();
     throw new Error("Failed to allocate WASM heap buffer for MLIP weights.");
   }
   try {
@@ -996,6 +1919,8 @@ export async function instantiateMlipRuntime(bundle) {
     const rc = mod._mlip_load_weights(ctx, wPtr, weightsBytes.byteLength);
     if (rc !== 0) {
       mod._mlip_destroy(ctx);
+      mod.PThread?.terminateAllThreads?.();
+      cleanupGlue();
       throw new Error(`mlip_load_weights failed with status ${rc}.`);
     }
   } finally {
@@ -1003,6 +1928,9 @@ export async function instantiateMlipRuntime(bundle) {
   }
 
   let destroyed = false;
+  const threadCount = typeof mod._mlip_thread_count === "function"
+    ? Math.max(1, Number(mod._mlip_thread_count()))
+    : 1;
 
   function evaluateBohr(numbers, coordsBohr, charge = 0, multiplicity = 1) {
     if (destroyed) throw new Error("MLIP runtime has been destroyed.");
@@ -1058,14 +1986,28 @@ export async function instantiateMlipRuntime(bundle) {
 
   return {
     manifest,
-    cacheHit: Boolean(bundle.cacheHit),
-    sourceUrl: bundle.sourceUrl,
+    backend: threaded ? "wasm-mt" : "wasm-st",
+    threads: threadCount,
+    adapterLabel: "",
+    isAsync: false,
+    cacheHit: Boolean(meta.cacheHit),
+    sourceUrl: meta.sourceUrl,
     evaluate: evaluateBohr,
     optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-      return runLbfgsOptimization(
+      const evalFn = pos => evaluateBohr(numbers, pos, charge, multiplicity);
+      if (opts.optimizer === "lbfgs") {
+        return runLbfgsOptimization(coordsBohr, evalFn, opts);
+      }
+      return runInternalCoordRfoOptimization(numbers, coordsBohr, evalFn, {
+        ...opts,
+        fallbackOptimizer: runLbfgsOptimization,
+      });
+    },
+    optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+      return runSaddleOptimization(
         coordsBohr,
         pos => evaluateBohr(numbers, pos, charge, multiplicity),
-        opts,
+        {...opts, numbers, projectRigidMotions: true},
       );
     },
     vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
@@ -1080,15 +2022,108 @@ export async function instantiateMlipRuntime(bundle) {
       if (!destroyed) {
         destroyed = true;
         mod._mlip_destroy(ctx);
+        mod.PThread?.terminateAllThreads?.();
+        cleanupGlue();
       }
     },
   };
 }
 
+/** Instantiate a verified MLIP bundle with automatic fail-closed priority:
+ *  WebGPU WGSL -> WASM-MT (pthreads) -> WASM-ST (SIMD128). */
+export async function instantiateMlipRuntime(bundle, options = {}) {
+  const forceBackend = options.forceBackend ?? null;
+  const allowWebGpu =
+    forceBackend === "webgpu" ||
+    (forceBackend === null && options.preferWebGpu !== false);
+
+  if (allowWebGpu && bundle.webgpuPlan && bundle.webgpuWgsl) {
+    try {
+      const gpuRt = await createWebGpuMlipRuntime(bundle, options);
+      if (gpuRt) {
+        return {
+          ...gpuRt,
+          threads: 0,
+          optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+            const evalFn = pos => gpuRt.evaluate(numbers, pos, charge, multiplicity);
+            if (opts.optimizer === "lbfgs") {
+              return runLbfgsOptimizationAsync(coordsBohr, evalFn, opts);
+            }
+            return runInternalCoordRfoOptimizationAsync(numbers, coordsBohr, evalFn, {
+              ...opts,
+              fallbackOptimizer: runLbfgsOptimizationAsync,
+            });
+          },
+          async optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+            // P-RFO saddle optimization uses synchronous central-difference Hessians;
+            // delegate cleanly to the bundled WASM runtime so WebGPU users still get TS Opt.
+            const wasmRt = await instantiateWasmMlipRuntime(
+              bundle.manifest,
+              bundle.wasmBytes,
+              bundle.glueSource,
+              bundle.weightsBytes,
+              {threaded: false, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
+            );
+            try {
+              return wasmRt.optimizeTs(numbers, coordsBohr, charge, multiplicity, opts);
+            } finally {
+              wasmRt.destroy();
+            }
+          },
+          vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+            return runNumericalVibrationsAsync(
+              numbers,
+              coordsBohr,
+              pos => gpuRt.evaluate(numbers, pos, charge, multiplicity),
+              opts,
+            );
+          },
+        };
+      }
+      if (forceBackend === "webgpu") {
+        throw new Error("WebGPU MLIP runtime unavailable (no hardware WebGPU adapter).");
+      }
+    } catch (err) {
+      if (forceBackend === "webgpu") throw err;
+      // Fail closed to WASM-MT / WASM-ST on any WebGPU init or shader error.
+    }
+  } else if (forceBackend === "webgpu") {
+    throw new Error("MLIP bundle does not include WebGPU WGSL artifacts.");
+  }
+
+  const allowMt =
+    forceBackend === "wasm-mt" ||
+    (forceBackend === null && (options.preferThreads ?? canUseMlipWasmMt()));
+  if (allowMt && bundle.wasmMtBytes && bundle.glueMtSource) {
+    try {
+      return await instantiateWasmMlipRuntime(
+        bundle.manifest,
+        bundle.wasmMtBytes,
+        bundle.glueMtSource,
+        bundle.weightsBytes,
+        {threaded: true, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
+      );
+    } catch (err) {
+      if (forceBackend === "wasm-mt") throw err;
+      // Fail closed to single-threaded WASM if pthread spawn fails.
+    }
+  } else if (forceBackend === "wasm-mt") {
+    throw new Error("MLIP bundle does not include WASM-MT artifacts.");
+  }
+
+  return instantiateWasmMlipRuntime(
+    bundle.manifest,
+    bundle.wasmBytes,
+    bundle.glueSource,
+    bundle.weightsBytes,
+    {threaded: false, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
+  );
+}
+
 /** Execute a full workbench job (single point, forces, optimization, vibrations) on an MLIP runtime.
  * Expects ``job.coordinates`` in Angstroms (matching ``engine.mjs``) and returns coordinates in
  * Angstroms, energy in Hartree, and forces in Hartree/Bohr. */
-export function runMlipJob(runtime, job, onProgress = () => {}) {
+export async function runMlipJob(runtime, job, onProgress = () => {}) {
   const started = performance.now();
   const coordsBohr = job.coordinates.map(v => v / ANGSTROM_PER_BOHR);
   const solver = job.solverOptions ?? {};
@@ -1097,6 +2132,9 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
     displayName: runtime.manifest.display_name,
     architecture: runtime.manifest.architecture,
     weightDtype: runtime.manifest.weight_storage_dtype ?? runtime.manifest.weights?.dtype ?? "float32",
+    backend: runtime.backend ?? "wasm-st",
+    threads: runtime.threads ?? 1,
+    ...(runtime.adapterLabel ? {adapter: runtime.adapterLabel} : {}),
     source: runtime.sourceUrl || "local",
     cacheHit: Boolean(runtime.cacheHit),
   };
@@ -1108,10 +2146,28 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
   let finalForces;
   let geometryEvaluations;
   let trajectory;
+  let tsMeta;
+  let tsVibrations;
 
-  if (job.optimize) {
+  if (job.task === "ts") {
     onProgress("geometry", 0);
-    const opt = runtime.optimize(job.numbers, coordsBohr, job.charge, job.multiplicity, {
+    const tsRes = await runtime.optimizeTs(job.numbers, coordsBohr, job.charge, job.multiplicity, {
+      maxOptSteps: solver.maxOptSteps,
+      optForceTol: solver.optForceTolerance,
+      temperatureK: job.vibrationTemperature ?? 298.15,
+      onStep: step => onProgress("geometry", step + 1),
+    });
+    energy = tsRes.energy;
+    iterations = tsRes.iterations;
+    residual = tsRes.residual;
+    finalCoordsBohr = tsRes.coordinates;
+    finalForces = tsRes.forces;
+    geometryEvaluations = tsRes.evaluationsList;
+    tsMeta = tsRes.ts;
+    tsVibrations = tsRes.vibrations;
+  } else if (job.optimize) {
+    onProgress("geometry", 0);
+    const opt = await runtime.optimize(job.numbers, coordsBohr, job.charge, job.multiplicity, {
       maxOptSteps: solver.maxOptSteps,
       optForceTol: solver.optForceTolerance,
       onStep: step => onProgress("geometry", step + 1),
@@ -1130,7 +2186,7 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
     }));
   } else {
     onProgress("forces", 0);
-    const ev = runtime.evaluate(job.numbers, coordsBohr, job.charge, job.multiplicity);
+    const ev = await runtime.evaluate(job.numbers, coordsBohr, job.charge, job.multiplicity);
     energy = ev.energy;
     iterations = 1;
     residual = 0;
@@ -1139,13 +2195,15 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
   }
 
   const finalCoordsAng = finalCoordsBohr.map(v => v * ANGSTROM_PER_BOHR);
+  const isOpt = Boolean(job.optimize) || job.task === "ts";
   const result = {
     energy,
     iterations,
     residual,
-    optimized: Boolean(job.optimize),
+    optimized: isOpt,
+    task: job.task === "ts" ? "ts" : (job.optimize ? "optimize" : "singlepoint"),
     coordinates: finalCoordsAng,
-    forces: (job.optimize || job.withForces) ? finalForces : null,
+    forces: (isOpt || job.withForces) ? finalForces : null,
     diagnostics: {
       electronicIterations: 0,
       ...(geometryEvaluations ? {geometryEvaluations} : {}),
@@ -1154,12 +2212,14 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
     orbitals: null,
     properties: null,
     ...(trajectory?.length ? {trajectory} : {}),
+    ...(tsMeta ? {ts: tsMeta} : {}),
+    ...(tsVibrations ? {vibrations: tsVibrations} : {}),
   };
 
-  if (job.vibrationTemperature !== undefined) {
+  if (job.task !== "ts" && job.vibrationTemperature !== undefined) {
     try {
       onProgress("vibrations", 0);
-      result.vibrations = runtime.vibrations(
+      result.vibrations = await runtime.vibrations(
         job.numbers,
         finalCoordsBohr,
         job.charge,

@@ -2,13 +2,20 @@ import {parseXYZ, formatXYZ, elements, moleculeView, bondPosition} from "./molec
 import {annotationKey, computeAnnotation} from "./pub-view.mjs";
 import {createTrajectoryPlayer, formatMultiFrameXYZ, parseMultiFrameXYZ} from "./trajectory.mjs";
 import {
+  FRAGMENTS,
+  assembleComplex,
   attachFragment,
+  buildCoordinationTemplate,
+  getComplexPreset,
   inferAdjacency,
   measureSelection,
+  replaceElement,
   setBondAngle,
   setBondLength,
   setDihedralAngle,
+  suggestComplexOffset,
 } from "./builder.mjs";
+import {convert2dGraphTo3d, createSketcher2D} from "./sketcher2d.mjs";
 import {
   addHydrogens,
   detectPointGroup,
@@ -28,6 +35,26 @@ import {
   renderPesScanSvg,
   summarizeScan,
 } from "./scan-conformers.mjs";
+import {
+  exportReactionPathXyz,
+  interpolateIdpp,
+  loadReactionPreset,
+  renderReactionProfileSvg,
+  runCiNeb,
+  runIrc,
+  validateReactionEndpoints,
+} from "./reaction-path.mjs";
+import {
+  availableNmrNuclei,
+  computeEcdCurve,
+  computeNmrCurve,
+  computeUvVisCurve,
+  formatTransitionSummary,
+  renderEcdSvg,
+  renderNmrSvg,
+  renderRamanSvg,
+  renderUvVisSvg,
+} from "./spectra-excited.mjs";
 import {geometryToOpenChemLibMolecule} from "./smiles.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
 import {extractIsosurface} from "./marching-cubes.mjs";
@@ -42,7 +69,12 @@ import {
   isMlipMethod,
   formatReferenceName,
 } from "./methods.mjs";
-import {getMlipPreset} from "./mlip-loader.mjs";
+import {
+  MLIP_PREOPT_PRIORITY,
+  buildMlipCatalogEntries,
+  findCachedMlipModelId,
+  getMlipPreset,
+} from "./mlip-loader.mjs";
 import {ACCURACY_PRESET_ORDER, resolveAccuracyPreset} from "./presets.mjs";
 import {
   deduplicateVertices,
@@ -57,6 +89,14 @@ import {
   renderNciScatterCanvas,
   renderPlaneCanvas,
 } from "./realspace.mjs";
+import {
+  autoDetectFragments,
+  extractDualDescriptorSurface,
+  extractIgmhSurface,
+  igmhGridSpec,
+  parseFragmentRange,
+  renderIgmhScatterCanvas,
+} from "./multiwfn-kit.mjs";
 import {makeJobLog} from "./job-log.mjs";
 import {PRIMARY_BIBTEX, PRIMARY_CITATION_TEXT, buildCitationMetadata} from "./citation.mjs";
 import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
@@ -107,6 +147,32 @@ import {
   parseOrcaInput,
 } from "./interop-formats.mjs";
 import {WEBGPU_XC_CTRL_BYTES, createWebGpuXcResponder} from "./webgpu-xc-worker.mjs";
+import {
+  SOLVENTS,
+  CUSTOM_SOLVENT_ID,
+  resolveSolventConfig,
+  formatSolventLabel,
+  formatSolvationModel,
+} from "./solvation.mjs";
+import {
+  DEMO_REACTION_PROFILES,
+  componentFromHistoryRecord,
+  evaluateReactionProfile,
+  renderReactionDiagramSvg,
+  svgToHiDpiPngBlob,
+} from "./reaction-diagram.mjs";
+import {
+  decodeCompressedShareHash,
+  encodeCompressedShareHash,
+  exportGqcArchive,
+  generateSupportingInfo,
+  importGqcArchive,
+} from "./si-export.mjs";
+import {
+  diagnoseInput,
+  diagnosePostCalculation,
+  nudgeAlongImaginaryMode,
+} from "./qc-diagnostics.mjs";
 import {translations, t} from "./i18n.mjs";
 import {
   createWorkbenchTools,
@@ -114,18 +180,30 @@ import {
   registerExternalAgentBridge,
 } from "./agent-tools.mjs";
 import {initAgentUi} from "./agent-ui.mjs";
+import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
+import {initCommandPalette} from "./command-palette.mjs";
 
 const SHELL_CACHE_PREFIX = "generativeqc-shell-";
 const DEFAULT_SHELL_CACHE_NAME = "generativeqc-shell-dev";
 const byId = id => document.getElementById(id);
 const xyz = byId("xyz"), method = byId("method"), basis = byId("basis"), charge = byId("charge");
 const multiplicity = byId("multiplicity"), checkbox = byId("with-forces"), status = byId("job-status");
+const solventRow = byId("solvent-row"), solventSelect = byId("solvent-select");
+const solventEpsilonField = byId("solvent-epsilon-field"), solventEpsilon = byId("solvent-epsilon");
+const solvationNote = byId("solvation-note");
 const vibrationToggle = byId("with-vibrations"), temperature = byId("vibration-temperature");
 const modePicker = byId("vibration-mode"), vibrationPlayer = byId("play-vibration");
 const engine = byId("engine"), engineLabel = byId("engine-label");
-const run = byId("run"), optimize = byId("optimize"), cancel = byId("cancel");
+const run = byId("run"), optimize = byId("optimize"), optimizeTs = byId("optimize-ts"), cancel = byId("cancel");
 const retryWasm = byId("retry-wasm"), wasmProgress = byId("wasm-progress");
 const activity = byId("calculation-activity"), elapsed = byId("calculation-elapsed");
+const setupFooter = byId("setup-footer");
+const globalProgressBar = byId("global-progress-bar");
+const globalProgressFill = globalProgressBar?.querySelector(".global-progress-fill");
+const viewportActivityPill = byId("viewport-activity-pill");
+const viewportActivityText = byId("viewport-activity-text");
+const viewportActivityElapsed = byId("viewport-activity-elapsed");
+const viewportActivityStop = byId("viewport-activity-stop");
 const file = byId("file"), viewport = byId("viewport"), slider = byId("isovalue"), grid = byId("grid");
 const smiles = byId("smiles"), element = byId("element"), workspace = byId("workspace");
 const editModeButtons = [...document.querySelectorAll("[data-edit-mode]")];
@@ -138,6 +216,19 @@ const symmetrizeButton = byId("symmetrize-geometry");
 const addHydrogensButton = byId("add-hydrogens");
 const removeHydrogensButton = byId("remove-hydrogens");
 const openScanDialogButton = byId("open-scan-dialog");
+const openDiagramSiButton = byId("open-diagram-si");
+const diagramDialog = byId("diagram-si-dialog");
+const diagramDialogClose = byId("diagram-dialog-close");
+const diagramTabButtons = [...document.querySelectorAll("[data-diagram-tab]")];
+const diagramTabPanels = [...document.querySelectorAll("[data-diagram-panel]")];
+const qcDiagnosticsPanel = byId("qc-diagnostics-panel");
+const postDiagnosticsPanel = byId("post-diagnostics-panel");
+const stabilityBar = byId("stability-bar");
+const checkStabilityButton = byId("check-stability");
+const stabilityStatus = byId("stability-status");
+const shareBanner = byId("share-banner");
+const shareBannerText = byId("share-banner-text");
+const shareBannerDismiss = byId("share-banner-dismiss");
 const scanDialog = byId("scan-conformer-dialog");
 const scanDialogClose = byId("scan-dialog-close");
 const scanTabButtons = [...document.querySelectorAll("[data-scan-tab]")];
@@ -150,6 +241,7 @@ const scanUnitSelect = byId("scan-unit");
 const scanCoordHint = byId("scan-coord-hint");
 const scanRunButton = byId("scan-run");
 const scanStopButton = byId("scan-stop");
+const scanSendPeakTsButton = byId("scan-send-peak-ts");
 const scanExportXyzButton = byId("scan-export-xyz");
 const scanExportCsvButton = byId("scan-export-csv");
 const scanProgressBar = byId("scan-progress");
@@ -166,11 +258,64 @@ const confExportXyzButton = byId("conf-export-xyz");
 const confProgressBar = byId("conf-progress");
 const confStatusEl = byId("conf-status");
 const confTableBox = byId("conf-table-box");
+const tsResultBanner = byId("ts-result-banner");
+const tsStatusBadge = byId("ts-status-badge");
+const tsImagFreqEl = byId("ts-imag-freq");
+const tsSummaryDetailEl = byId("ts-summary-detail");
+const tsAnimateImagButton = byId("ts-animate-imag");
+const tsRunIrcButton = byId("ts-run-irc");
+const openReactionDialogButton = byId("open-reaction-dialog");
+const reactionDialog = byId("reaction-path-dialog");
+const reactionDialogClose = byId("rxn-dialog-close");
+const rxnTabButtons = [...document.querySelectorAll("[data-rxn-tab]")];
+const rxnTabPanels = [...document.querySelectorAll("[data-rxn-panel]")];
+const rxnPresetButtons = [...document.querySelectorAll("[data-rxn-preset]")];
+const nebReactantXyz = byId("neb-reactant-xyz");
+const nebProductXyz = byId("neb-product-xyz");
+const nebUseCurrentR = byId("neb-use-current-r");
+const nebUseCurrentP = byId("neb-use-current-p");
+const nebMethodSelect = byId("neb-method");
+const nebImagesInput = byId("neb-images");
+const nebMaxIterInput = byId("neb-max-iter");
+const nebRunButton = byId("neb-run");
+const nebStopButton = byId("neb-stop");
+const nebRefineTsButton = byId("neb-refine-ts");
+const nebExportXyzButton = byId("neb-export-xyz");
+const nebProgressBar = byId("neb-progress");
+const nebStatusEl = byId("neb-status");
+const nebChartBox = byId("neb-chart-box");
+const nebSummaryEl = byId("neb-summary");
+const ircSourceInfo = byId("irc-source-info");
+const ircMethodSelect = byId("irc-method");
+const ircStepsInput = byId("irc-steps");
+const ircStepSizeInput = byId("irc-step-size");
+const ircRunButton = byId("irc-run");
+const ircStopButton = byId("irc-stop");
+const ircPlayButton = byId("irc-play");
+const ircExportXyzButton = byId("irc-export-xyz");
+const ircProgressBar = byId("irc-progress");
+const ircStatusEl = byId("irc-status");
+const ircChartBox = byId("irc-chart-box");
+const ircSummaryEl = byId("irc-summary");
 let activeEditMode = "move", activeFragment = "methyl";
 const geomEditor = byId("geom-editor"), geomLabel = byId("geom-label");
-const geomValue = byId("geom-value"), geomUnit = byId("geom-unit");
+const geomSlider = byId("geom-slider"), geomValue = byId("geom-value"), geomUnit = byId("geom-unit");
 const sketcherDialog = byId("sketcher-dialog"), sketcherHost = byId("sketcher-host");
 const sketcherSmiles = byId("sketcher-smiles");
+const openBuilderStudioButton = byId("open-builder-studio");
+const builderStudioDialog = byId("builder-studio-dialog"), builderStudioClose = byId("builder-studio-close");
+const studioTabButtons = [...document.querySelectorAll("[data-builder-tab]")];
+const studioTabPanels = [...document.querySelectorAll("[data-builder-panel]")];
+const sketch2dCanvas = byId("sketch2d-canvas"), sketch2dInfo = byId("sketch2d-info");
+const sketch2dUndoBtn = byId("sketch2d-undo"), sketch2dRedoBtn = byId("sketch2d-redo"), sketch2dClearBtn = byId("sketch2d-clear");
+const sketch2dSend3dBtn = byId("sketch2d-send-3d"), sketch2dSendXtbBtn = byId("sketch2d-send-xtb");
+const studioGeomAtoms = byId("studio-geom-atoms"), studioGeomReadout = byId("studio-geom-readout");
+const studioGeomSlider = byId("studio-geom-slider"), studioGeomValue = byId("studio-geom-value"), studioGeomUnit = byId("studio-geom-unit");
+const studioTargetAtom = byId("studio-target-atom"), studioTargetAtomDesc = byId("studio-target-atom-desc");
+const complexGuestPreset = byId("complex-guest-preset"), complexGuestCharge = byId("complex-guest-charge");
+const complexCustomXyz = byId("complex-custom-xyz"), complexAutoPlaceBtn = byId("complex-auto-place");
+const complexSummaryEl = byId("complex-summary"), complexMergeBtn = byId("complex-merge");
+const complexSliderIds = ["dx", "dy", "dz", "rx", "ry", "rz"];
 const engineDialog = byId("engine-dialog"), engineDialogClose = byId("engine-dialog-close");
 const openEngineFromSolver = byId("open-engine-from-solver");
 const engineCardWasm = byId("engine-card-wasm"), engineCardRemote = byId("engine-card-remote");
@@ -199,6 +344,7 @@ const mlipProgress = byId("mlip-progress"), mlipStatus = byId("mlip-status");
 const maxScfIter = byId("max-scf-iter"), maxOptSteps = byId("max-opt-steps");
 const energyTol = byId("energy-tol"), densityTol = byId("density-tol"), optForceTol = byId("opt-force-tol");
 const useXtbPreOpt = byId("use-xtb-preopt");
+const mlipPreOptOption = byId("mlip-preopt-option"), useMlipPreOpt = byId("use-mlip-preopt"), mlipPreOptLabel = byId("mlip-preopt-label");
 const accuracyPresetButtons = [...document.querySelectorAll("[data-accuracy-preset]")];
 const accuracyPresetSummary = byId("accuracy-preset-summary");
 const accuracyPresetNote = byId("accuracy-preset-note");
@@ -217,7 +363,36 @@ const resultTabButtons = [...document.querySelectorAll("[data-result-tab]")];
 const resultTabPanels = [...document.querySelectorAll("[data-result-panel]")];
 const propertyEmptyEl = byId("property-empty");
 const vibrationEmptyEl = byId("vibration-empty");
+const spectraEmptyEl = byId("spectra-empty");
+const spectraWorkbenchEl = byId("spectra-workbench");
 const detailsEmptyEl = byId("details-empty");
+const tddftRootsSelect = byId("tddft-roots");
+const tddftModelSelect = byId("tddft-model");
+const tddftSpinSelect = byId("tddft-spin");
+const runTddftButton = byId("run-tddft");
+const tddftStatusEl = byId("tddft-status");
+const tddftViewBar = byId("tddft-view-bar");
+const tddftSpectrumKindSelect = byId("tddft-spectrum-kind");
+const tddftXAxisSelect = byId("tddft-xaxis");
+const tddftFwhmSlider = byId("tddft-fwhm");
+const tddftFwhmLabel = byId("tddft-fwhm-label");
+const exportTddftSvgButton = byId("export-tddft-svg");
+const tddftChartEl = byId("tddft-chart");
+const tddftTableEl = byId("tddft-table");
+const runPolButton = byId("run-polarizability");
+const polStatusEl = byId("polarizability-status");
+const polBoxEl = byId("polarizability-box");
+const runNmrButton = byId("run-nmr");
+const nmrNucleusSelect = byId("nmr-nucleus");
+const nmrModeSelect = byId("nmr-mode");
+const exportNmrSvgButton = byId("export-nmr-svg");
+const nmrStatusEl = byId("nmr-status");
+const nmrChartEl = byId("nmr-chart");
+const nmrTableEl = byId("nmr-table");
+const ramanControlsEl = byId("raman-controls");
+const runRamanButton = byId("run-raman");
+const vibSpectrumModeSelect = byId("vib-spectrum-mode");
+const ramanStatusEl = byId("raman-status");
 const renderModeButton = byId("render-mode");
 const toggleLabelsButton = byId("toggle-labels");
 const viewStyleSelect = byId("view-style");
@@ -263,8 +438,38 @@ const exportNciPngButton = byId("export-nci-png");
 const realspaceNciStatus = byId("realspace-nci-status");
 const realspaceNciCanvas = byId("realspace-nci-canvas");
 const toggleDipoleButton = byId("toggle-dipole-arrow");
+const toggleBondOrdersButton = byId("toggle-bond-orders");
+const toggleQtaimPathsButton = byId("toggle-qtaim-paths");
 const toggleChargeButton = byId("toggle-charge-color");
 const chargeSchemeSelect = byId("charge-scheme");
+const multiwfnResults = byId("multiwfn-results");
+const runMwfnBoButton = byId("run-mwfn-bond-orders");
+const mwfnBoMetricSelect = byId("mwfn-bo-metric");
+const mwfnBo3dToggle = byId("mwfn-bo-3d-toggle");
+const mwfnBoStatus = byId("mwfn-bo-status");
+const mwfnBoTable = byId("mwfn-bo-table");
+const runMwfnChargesButton = byId("run-mwfn-charges");
+const mwfnChargesStatus = byId("mwfn-charges-status");
+const mwfnChargesTable = byId("mwfn-charges-table");
+const runMwfnQtaimButton = byId("run-mwfn-qtaim");
+const mwfnQtaim3dToggle = byId("mwfn-qtaim-3d-toggle");
+const mwfnQtaimStatus = byId("mwfn-qtaim-status");
+const mwfnQtaimTable = byId("mwfn-qtaim-table");
+const mwfnIgmhFragAInput = byId("mwfn-igmh-frag-a");
+const mwfnIgmhAutoButton = byId("mwfn-igmh-auto");
+const runMwfnIgmhButton = byId("run-mwfn-igmh");
+const mwfnIgmhIsoSlider = byId("mwfn-igmh-iso");
+const mwfnIgmhIsoLabel = byId("mwfn-igmh-iso-label");
+const exportIgmhPngButton = byId("export-igmh-png");
+const mwfnIgmhStatus = byId("mwfn-igmh-status");
+const mwfnIgmhCanvas = byId("mwfn-igmh-canvas");
+const mwfnIgmhAtoms = byId("mwfn-igmh-atoms");
+const mwfnCdftModeSelect = byId("mwfn-cdft-mode");
+const runMwfnCdftButton = byId("run-mwfn-cdft");
+const showMwfnDualDescButton = byId("show-mwfn-dual-desc");
+const mwfnCdftStatus = byId("mwfn-cdft-status");
+const mwfnCdftGlobal = byId("mwfn-cdft-global");
+const mwfnCdftTable = byId("mwfn-cdft-table");
 const espLegend = byId("esp-legend");
 const espRangeSlider = byId("esp-range");
 const espMinLabel = byId("esp-min-label");
@@ -316,9 +521,50 @@ let methodDrawerExpanded = true;
 let activeInputTab = "presets";
 let activeResultTab = "overview";
 let worker, ready = false, active, nextId = 0, model, atomCharges = null, result, previousResult, cube, surface, surfaceMesh;
-let resultJobId, pendingOrbital, pendingDensity, pendingEsp, cachedDensityVolume, espVertexData;
+let resultJobId, lastJobBasisData, pendingOrbital, pendingDensity, pendingEsp, cachedDensityVolume, espVertexData;
 let pendingPlane, pendingNci, cachedPlaneResult, cachedNciResult, realspacePopulatedJobId;
 let pendingOrbitalBasis, cachedOrbitalBasis = null, selectedMoForComp = null, espAnalysis = null, espStatusSpec = null;
+let pendingTddft, pendingNto, pendingPol, pendingNmr, pendingRaman;
+let tddftData = null, polData = null, nmrData = null;
+let tddftStatusSpec = null, polStatusSpec = null, nmrStatusSpec = null, ramanStatusSpec = null;
+let lastTddftSvg = "", lastNmrSvg = "";
+let lastCompletedJobPayload = null;
+let pendingBondOrders, pendingAdvCharges, pendingQtaim, pendingIgmh, pendingCdft, pendingDualDesc;
+let cachedBondOrders, cachedAdvCharges, cachedQtaim, cachedIgmh, cachedCdft;
+let showBondOrders3d = false, showQtaim3d = false;
+let pendingStability, stabilityResult = null, lastJobError = null, lastSubmittedJob = null, shareBannerSpec = null, siFeedbackSpec = null;
+const pendingStabilityWaiters = [];
+function settleStabilityWaiters(err, value) {
+  while (pendingStabilityWaiters.length) {
+    const waiter = pendingStabilityWaiters.shift();
+    if (err) waiter.reject(err);
+    else waiter.resolve(value);
+  }
+}
+const pendingAnalysisWaiters = new Map();
+function waitForAnalysis(channel) {
+  return new Promise((resolve, reject) => {
+    const list = pendingAnalysisWaiters.get(channel) ?? [];
+    list.push({resolve, reject});
+    pendingAnalysisWaiters.set(channel, list);
+  });
+}
+function settleAnalysisWaiters(channel, err, value) {
+  const list = pendingAnalysisWaiters.get(channel);
+  if (!list?.length) return;
+  pendingAnalysisWaiters.delete(channel);
+  for (const waiter of list) {
+    if (err) waiter.reject(err);
+    else waiter.resolve(value);
+  }
+}
+function rejectAllAnalysisWaiters(message = "Analysis interrupted by a new calculation.") {
+  for (const channel of [...pendingAnalysisWaiters.keys()]) {
+    settleAnalysisWaiters(channel, new Error(message));
+  }
+}
+let diagramProfile = structuredClone(DEMO_REACTION_PROFILES.sn2);
+let activeDiagramTab = "diagram";
 let showDipoleArrow = false, colorByCharge = false, showModeArrows = false, showEspExtrema = true;
 let irFwhm = 40, irTransmittance = false, dosShape = "gaussian", dosFwhm = 0.5;
 let lastThermoSweepRows = [];
@@ -357,6 +603,7 @@ const parsedPresets = new Map();
 const presetRawTexts = new Map();
 const loadingPresets = new Map();
 const mlipLoaded = new Map();
+let cachedMlipModelId = null;
 let mlipBusy = false;
 let mlipStatusSpec = null;
 const undo = [], redo = [], runHistory = [];
@@ -373,6 +620,9 @@ let batchTask = null;
 let activeScanTab = "pes";
 let scanState = {atoms: [], points: [], activeIndex: -1, unit: "kcal", numbers: []};
 let conformerState = {results: [], activeRank: -1, numbers: [], temperatureK: 298.15};
+let activeRxnTab = "neb";
+let nebState = {numbers: [], images: [], energies: [], relativeKcal: [], climbingIndex: -1, activeIndex: -1, methodGroupId: "", charge: 0, multiplicity: 1, forwardBarrierKcal: 0, reverseBarrierKcal: 0, reactionEnergyKcal: 0};
+let ircState = {numbers: [], points: [], tsIndex: -1, activeIndex: -1, forwardDeltaKcal: 0, backwardDeltaKcal: 0, playTimer: null};
 let lastStatusSpec, lastEngineSpec = {state: "page-loading", key: "enginePageLoading"};
 const pendingJobWaiters = [];
 let agentUi = null;
@@ -652,6 +902,7 @@ function applyLanguage(lang) {
     status.textContent = lastStatusSpec.render();
     status.dataset.error = lastStatusSpec.error;
   }
+  syncProgressChrome();
   const detail = byId("input-detail");
   if (model) {
     detail.textContent = tr("atomCount", {count: model.numbers.length});
@@ -665,6 +916,11 @@ function applyLanguage(lang) {
   }
   syncExpandButton();
   updateSketcherSmiles();
+  if (sketch2dCtrl) updateSketch2dStatus(sketch2dCtrl.graph.summary());
+  if (builderStudioDialog?.open) {
+    if (activeBuilderTab === "geom3d") syncStudioTargetAtomDesc();
+    else if (activeBuilderTab === "complex") updateComplexPreview();
+  }
   if (lastCitationFeedbackKey) {
     const fb = byId("citation-feedback");
     if (fb && !fb.hidden) fb.textContent = tr(lastCitationFeedbackKey);
@@ -682,6 +938,7 @@ function applyLanguage(lang) {
   renderHistorySidebar();
   refreshOfflineCacheStatus();
   syncMethodDrawer();
+  syncPreOptControls();
   if (offlineFeedbackSpec && offlineActionFeedback) {
     offlineActionFeedback.textContent = tr(offlineFeedbackSpec.key, offlineFeedbackSpec.vars);
   }
@@ -701,9 +958,33 @@ function applyLanguage(lang) {
   syncAnnotationControls();
   renderTrajectoryBar(trajectoryPlayer.state());
   renderMlipControls();
+  populateSolventOptions();
   refreshScanDialogLabels();
   agentUi?.refreshLabels?.();
   if (active) updateElapsed();
+}
+
+function populateSolventOptions() {
+  if (!solventSelect) return;
+  const previous = solventSelect.value || "none";
+  const isEn = currentLang === "en";
+  const options = SOLVENTS.map(entry => {
+    const label = entry.id === "none"
+      ? (isEn ? entry.labelEn : entry.labelZh)
+      : `${isEn ? entry.labelEn : entry.labelZh} (ε=${entry.dielectric >= 10 ? entry.dielectric.toFixed(2) : entry.dielectric.toFixed(3)})`;
+    return new Option(label, entry.id);
+  });
+  options.push(new Option(tr("solventCustomOption"), CUSTOM_SOLVENT_ID));
+  solventSelect.replaceChildren(...options);
+  solventSelect.value = solventSelect.querySelector(`option[value="${CSS.escape(previous)}"]`) ? previous : "none";
+  syncSolventControls();
+}
+
+function syncSolventControls() {
+  if (!solventSelect || !solventEpsilonField || !solventRow) return;
+  const isCustom = solventSelect.value === CUSTOM_SOLVENT_ID;
+  solventEpsilonField.hidden = !isCustom;
+  solventRow.dataset.custom = String(isCustom);
 }
 
 function persistSession() {
@@ -712,6 +993,9 @@ function persistSession() {
     method: preferredMethod, basis: defaultBasis, grid: grid.value,
     accuracyPreset: activeAccuracyPreset,
     xtbPreOpt: useXtbPreOpt.checked,
+    solvent: solventSelect?.value || "none",
+    solventEpsilon: solventEpsilon?.value || "",
+    mlipPreOpt: useMlipPreOpt ? useMlipPreOpt.checked : true,
   }));
 }
 
@@ -723,11 +1007,13 @@ function formatLocalizedError(error) {
 function message(text, error = false) {
   lastStatusSpec = undefined;
   status.textContent = text; status.dataset.error = error;
+  syncProgressChrome();
 }
 
 function messageRender(render, error = false) {
   lastStatusSpec = {render, error};
   status.textContent = render(); status.dataset.error = error;
+  syncProgressChrome();
 }
 
 function messageKey(key, vars, error = false) {
@@ -749,9 +1035,104 @@ function updateElapsed() {
   elapsed.textContent = seconds < 60
     ? tr("elapsedSeconds", {seconds})
     : tr("elapsedMinutes", {minutes: Math.floor(seconds / 60), seconds: seconds % 60});
+  syncProgressChrome();
 }
 
-function calculationProgress({phase, count}) {
+// Keep the top global ribbon, run-footer running state, and 3D viewport activity pill
+// synchronized from one single source of truth across WASM/MLIP downloads and calculations.
+function syncProgressChrome() {
+  const mainActive = Boolean(active && !active.isBatchStep);
+  const batchActive = Boolean(batchTask);
+  const runningCalc = mainActive || batchActive;
+  const wasmDownloading = Boolean(wasmProgress && !wasmProgress.hidden);
+  const mlipDownloading = Boolean(mlipProgress && !mlipProgress.hidden);
+  const scanRunning = Boolean(batchTask?.kind === "scan" && scanProgressBar && !scanProgressBar.hidden);
+  const confRunning = Boolean(batchTask?.kind === "conformers" && confProgressBar && !confProgressBar.hidden);
+
+  if (setupFooter) setupFooter.dataset.running = String(runningCalc);
+  if (status) status.dataset.running = String(runningCalc);
+
+  if (globalProgressBar) {
+    let showGlobal = false;
+    let percent = null;
+    if (scanRunning) {
+      showGlobal = true;
+      percent = (100 * Number(scanProgressBar.value || 0)) / Math.max(1, Number(scanProgressBar.max || 1));
+    } else if (confRunning) {
+      showGlobal = true;
+      percent = (100 * Number(confProgressBar.value || 0)) / Math.max(1, Number(confProgressBar.max || 1));
+    } else if (mlipDownloading) {
+      showGlobal = true;
+      if (mlipProgress.hasAttribute("value")) percent = Number(mlipProgress.value || 0);
+    } else if (wasmDownloading) {
+      showGlobal = true;
+      if (wasmProgress.hasAttribute("value")) percent = Number(wasmProgress.value || 0);
+    } else if (mainActive) {
+      showGlobal = true;
+      const vibStep = active?.vibrationStep;
+      const nAtoms = active?.job?.numbers?.length || 0;
+      if (vibStep > 0 && nAtoms > 0) {
+        percent = Math.min(98, (100 * vibStep) / (6 * nAtoms));
+      }
+    }
+
+    globalProgressBar.hidden = !showGlobal;
+    globalProgressBar.setAttribute("aria-hidden", String(!showGlobal));
+    if (showGlobal) {
+      if (percent !== null && Number.isFinite(percent)) {
+        const clamped = Math.max(4, Math.min(100, Math.round(percent)));
+        globalProgressBar.dataset.indeterminate = "false";
+        globalProgressBar.setAttribute("aria-valuenow", String(clamped));
+        if (globalProgressFill) globalProgressFill.style.width = `${clamped}%`;
+      } else {
+        globalProgressBar.dataset.indeterminate = "true";
+        globalProgressBar.removeAttribute("aria-valuenow");
+        if (globalProgressFill) globalProgressFill.style.width = "";
+      }
+    } else {
+      globalProgressBar.removeAttribute("aria-valuenow");
+      if (globalProgressFill) globalProgressFill.style.width = "0%";
+    }
+  }
+
+  if (viewportActivityPill) {
+    viewportActivityPill.hidden = !runningCalc;
+    if (runningCalc) {
+      if (viewportActivityText) {
+        let liveText = status?.textContent || "";
+        if (batchTask?.kind === "scan" && scanStatusEl?.textContent) liveText = scanStatusEl.textContent;
+        else if (batchTask?.kind === "conformers" && confStatusEl?.textContent) liveText = confStatusEl.textContent;
+        viewportActivityText.textContent = liveText;
+      }
+      if (viewportActivityElapsed) {
+        if (mainActive) {
+          viewportActivityElapsed.textContent = elapsed?.textContent || "";
+        } else if (scanRunning) {
+          viewportActivityElapsed.textContent = `${scanProgressBar.value}/${scanProgressBar.max}`;
+        } else if (confRunning) {
+          viewportActivityElapsed.textContent = `${confProgressBar.value}/${confProgressBar.max}`;
+        } else {
+          viewportActivityElapsed.textContent = "";
+        }
+      }
+    } else {
+      if (viewportActivityText) viewportActivityText.textContent = "";
+      if (viewportActivityElapsed) viewportActivityElapsed.textContent = "";
+    }
+  }
+}
+
+function calculationProgress({phase, count, detail}) {
+  if (phase === "mlip-preopt") {
+    const model = detail || "DPA4";
+    messageRender(() => count > 0 ? tr("progMlipPreOptStep", {model, count}) : tr("progMlipPreOpt", {model}));
+    return;
+  }
+  if (phase === "mlip-preopt-fallback") {
+    const model = detail || "DPA4";
+    messageRender(() => tr("progMlipPreOptFallback", {model}));
+    return;
+  }
   if (phase === "xtb-preopt") {
     messageRender(() => count > 0 ? tr("progXtbPreOptStep", {count}) : tr("progXtbPreOpt"));
     return;
@@ -812,6 +1193,7 @@ function buttons() {
   const selected = validSpin ? chooseMethod(group, spin) : undefined;
   run.disabled = !model || !ready || busy || !selected?.cpu || (usesExternalBasis() && !pickedBasis());
   optimize.disabled = run.disabled || !selected?.forces;
+  if (optimizeTs) optimizeTs.disabled = optimize.disabled || (model?.numbers?.length ?? 0) < 2;
   cancel.hidden = !mainActive;
   activity.hidden = !mainActive;
   if (mainActive && elapsedTimer === undefined) {
@@ -821,16 +1203,21 @@ function buttons() {
     clearInterval(elapsedTimer); elapsedTimer = undefined;
     elapsed.textContent = "";
   }
+  syncProgressChrome();
   for (const control of [xyz, charge, multiplicity, file, grid, smiles,
     maxScfIter, maxOptSteps, energyTol, densityTol, optForceTol, computeBackend, remoteUrl, remoteToken, remoteConnect, detectLocalEngine,
-    byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"),
+    byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"), openBuilderStudioButton,
     ...document.querySelectorAll("[data-preset]")]) if (control) control.disabled = busy;
+  const solventDisabled = busy || isMlipMethod(method.value);
+  if (solventSelect) solventSelect.disabled = solventDisabled;
+  if (solventEpsilon) solventEpsilon.disabled = solventDisabled;
   syncEngineDialogCards();
   for (const btn of accuracyPresetButtons) btn.disabled = busy || !ready;
   methodFilter.disabled = busy || !ready;
   method.disabled = busy || !ready || !method.value;
   checkbox.disabled = busy || !selected?.cpu || !selected.forces;
   useXtbPreOpt.disabled = busy || !ready || !selected?.cpu || !selected?.forces || isBuiltinBasisMethod(method.value);
+  syncPreOptControls();
   vibrationToggle.disabled = checkbox.disabled;
   temperature.disabled = vibrationToggle.disabled || !vibrationToggle.checked;
   const vibrationCost = byId("vibration-cost");
@@ -856,7 +1243,9 @@ function buttons() {
   if (addHydrogensButton) addHydrogensButton.disabled = busy || !model;
   if (removeHydrogensButton) removeHydrogensButton.disabled = busy || !model || !model.numbers.includes(1);
   if (openScanDialogButton) openScanDialogButton.disabled = busy || !model || model.numbers.length < 2;
+  if (openReactionDialogButton) openReactionDialogButton.disabled = busy || !ready;
   syncScanDialogButtons();
+  syncReactionDialogButtons();
   byId("undo").disabled = busy || !undo.length;
   byId("redo").disabled = busy || !redo.length;
   byId("save-xyz").disabled = !model;
@@ -881,13 +1270,52 @@ function formatMlipMirrorLabel(mirror) {
   if (mirror === "modelscope") return tr("mlipMirrorModelScope");
   if (mirror === "hf-mirror") return tr("mlipMirrorHfCn");
   if (mirror === "custom") return tr("mlipMirrorCustom");
+  if (mirror === "cache") return tr("mlipMirrorCache");
   return "Hugging Face";
+}
+
+function activeCachedMlipId() {
+  for (const id of MLIP_PREOPT_PRIORITY) {
+    if (mlipLoaded.has(id)) return id;
+  }
+  return cachedMlipModelId;
+}
+
+function shortMlipLabel(modelId) {
+  const preset = getMlipPreset(modelId);
+  return preset ? preset.label.replace(/\s*\(OMol25\)$/i, "") : modelId;
+}
+
+function syncPreOptControls() {
+  if (!mlipPreOptOption || !useMlipPreOpt || !mlipPreOptLabel) return;
+  const cachedId = activeCachedMlipId();
+  const canUseMlipPreOpt = Boolean(
+    cachedId &&
+    backendMode === "wasm" &&
+    !useXtbPreOpt.disabled &&
+    useXtbPreOpt.checked,
+  );
+  mlipPreOptOption.hidden = !canUseMlipPreOpt;
+  useMlipPreOpt.disabled = !canUseMlipPreOpt;
+  if (cachedId) {
+    mlipPreOptLabel.textContent = tr("mlipPreOptLabelNamed", {model: shortMlipLabel(cachedId)});
+  }
+}
+
+async function refreshCachedMlipState() {
+  const found = await findCachedMlipModelId();
+  if (found === cachedMlipModelId) return;
+  cachedMlipModelId = found;
+  syncPreOptControls();
+  if (activeAccuracyPreset !== "custom" && catalog.size) {
+    applyAccuracyPreset(activeAccuracyPreset);
+  }
 }
 
 function renderMlipControls() {
   if (!mlipControls) return;
   const modelId = method.value;
-  const preset = isMlipMethod(modelId) && backendMode === "wasm" ? getMlipPreset(modelId) : null;
+  const preset = isMlipMethod(modelId) ? getMlipPreset(modelId) : null;
   mlipControls.hidden = !preset;
   if (!preset) return;
   mlipCustomUrl.hidden = mlipMirror.value !== "custom";
@@ -1052,6 +1480,7 @@ function syncMethod() {
   byId("basis-controls").hidden = Boolean(selected?.basis) || isBuiltinBasisMethod(method.value);
   showBasisStatus();
   renderMlipControls();
+  renderPreFlightDiagnostics();
   buttons();
 }
 
@@ -1166,6 +1595,8 @@ function applyAccuracyPreset(presetId, {persist = false, collapseDrawer = false}
     catalog,
     bases,
     lang: currentLang,
+    cachedMlipId: activeCachedMlipId(),
+    preOptEngine: useMlipPreOpt?.checked !== false ? "auto" : "xtb",
   });
   applyingAccuracyPreset = true;
   try {
@@ -1207,7 +1638,13 @@ function applyAccuracyPreset(presetId, {persist = false, collapseDrawer = false}
 
 /** Source both runnable choices and unavailable reasons from this Worker build. */
 function loadCatalog(data) {
-  catalog = groupMethods(data.methods);
+  const methodsList = Array.isArray(data.methods) ? data.methods : [];
+  const existingNames = new Set(methodsList.map(entry => entry?.name));
+  const mergedMethods = [
+    ...methodsList,
+    ...buildMlipCatalogEntries().filter(entry => !existingNames.has(entry.name)),
+  ];
+  catalog = groupMethods(mergedMethods);
   bases = data.bases.filter(name => !isAuxiliaryBasis(name));
   defaultBasis ??= bases.find(name => name.toLowerCase() === "sto-3g") ?? bases[0];
   lastMenuKey = undefined;
@@ -1252,22 +1689,42 @@ function buildEspOverlayMarkers() {
   return markers.length ? markers : null;
 }
 
+const isCurrentCache = entry => Boolean(entry && resultJobId !== undefined && entry.jobId === resultJobId);
+
 function currentOverlays() {
   const props = result?.properties;
-  const scheme = chargeSchemeSelect?.value === "lowdin" ? "lowdin" : "mulliken";
-  const charges = colorByCharge && props
-    ? (scheme === "lowdin" && props.lowdinCharges?.length ? props.lowdinCharges : props.mullikenCharges)
-    : null;
+  const scheme = chargeSchemeSelect?.value || "mulliken";
+  const adv = isCurrentCache(cachedAdvCharges) ? cachedAdvCharges.data : null;
+  let charges = null;
+  if (colorByCharge && props) {
+    if (scheme === "lowdin" && props.lowdinCharges?.length) charges = props.lowdinCharges;
+    else if (scheme === "hirshfeld" && adv?.hirshfeld?.length) charges = adv.hirshfeld;
+    else if (scheme === "adch" && adv?.adch?.length) charges = adv.adch;
+    else if (scheme === "chelpg" && adv?.chelpg?.length) charges = adv.chelpg;
+    else if (scheme === "resp" && adv?.resp?.length) charges = adv.resp;
+    else charges = props.mullikenCharges;
+  }
   const modes = result?.vibrations?.modes;
   const modeDisplacements = showModeArrows && modes?.length
     ? modes[Number(modePicker.value) || 0]?.displacements
     : null;
+  const boPairs = isCurrentCache(cachedBondOrders)
+    ? cachedBondOrders.data.pairs
+    : (Array.isArray(props?.mayerBondOrders)
+      ? props.mayerBondOrders.map(p => ({a: p.a, b: p.b, mayer: p.order, wiberg: p.order}))
+      : null);
+  const qtaimData = isCurrentCache(cachedQtaim) ? cachedQtaim.data : null;
   return {
     dipoleDebye: showDipoleArrow && props?.dipoleDebye ? props.dipoleDebye : null,
     charges,
     colorByCharge: Boolean(charges),
     modeDisplacements,
     espMarkers: buildEspOverlayMarkers(),
+    showBondOrders: Boolean(showBondOrders3d && boPairs?.length),
+    bondOrders: boPairs,
+    bondOrderMetric: mwfnBoMetricSelect?.value || "mayer",
+    showQtaim: Boolean(showQtaim3d && qtaimData?.criticalPoints?.length),
+    qtaim: qtaimData,
   };
 }
 
@@ -1353,6 +1810,8 @@ function draw() {
     : cube?.surfaceKind === "density" ? tr("viewTagDensity")
     : cube?.surfaceKind === "spin" ? tr("viewTagSpinDensity")
     : cube?.surfaceKind === "nci" ? tr("viewTagNci")
+    : cube?.surfaceKind === "igmh" ? tr("viewTagIgmh")
+    : cube?.surfaceKind === "dual" ? tr("viewTagDualDesc")
     : cube?.orbital?.label ?? (cube?.example ? tr("viewTagSampleOrbital")
       : view.renderer() === "webgl2" ? tr("viewTagCube3d") : tr("viewTagCubePoints"));
   const styleTag = view.style() === "stick" ? tr("viewTagStick")
@@ -1570,13 +2029,20 @@ function renderVibrationSpectrum() {
   const scaledModes = scaleVibrationalModes(modes, readThermoOptions().scaleFactor);
   const activeIndex = Number(modePicker.value) || 0;
   const hasIr = scaledModes.some(m => Number.isFinite(m.irIntensityKmMol));
-  if (irDisplayControls) irDisplayControls.hidden = !hasIr;
-  container.innerHTML = renderSpectrumSvg(scaledModes, activeIndex, {
-    spectrumAria: tr("spectrumAria"),
-    fwhm: irFwhm,
-    transmittance: irTransmittance,
-    irAxisLabel: tr(irTransmittance ? "irAxisTransmittance" : "irAxisAbsorbance"),
-  });
+  const hasRaman = scaledModes.some(m => Number.isFinite(m.ramanActivityAng4Amu));
+  const canRaman = Boolean(!result?.remoteBackend && result?.orbitals?.channels?.length === 1 && result?.orbitals?.canSample && modes.length > 0);
+  if (ramanControlsEl) ramanControlsEl.hidden = !canRaman && !hasRaman;
+  if (vibSpectrumModeSelect) vibSpectrumModeSelect.hidden = !hasRaman;
+  const showRaman = Boolean(hasRaman && vibSpectrumModeSelect?.value === "raman");
+  if (irDisplayControls) irDisplayControls.hidden = showRaman || !hasIr;
+  container.innerHTML = showRaman
+    ? renderRamanSvg(scaledModes, activeIndex, {fwhm: irFwhm})
+    : renderSpectrumSvg(scaledModes, activeIndex, {
+      spectrumAria: tr("spectrumAria"),
+      fwhm: irFwhm,
+      transmittance: irTransmittance,
+      irAxisLabel: tr(irTransmittance ? "irAxisTransmittance" : "irAxisAbsorbance"),
+    });
   container.hidden = false;
   container.querySelectorAll("[data-mode-index]").forEach(node => {
     const pick = () => {
@@ -1878,20 +2344,28 @@ function renderHistory() {
 function renderMetrics() {
   const container = byId("metrics");
   const meta = byId("result-meta");
+  const quickStart = byId("quick-start-cards");
   container.replaceChildren();
+  if (solvationNote) {
+    solvationNote.hidden = true;
+    solvationNote.textContent = "";
+  }
   if (!result) {
     meta.hidden = true;
     meta.textContent = "";
+    if (quickStart) quickStart.hidden = false;
     const hint = document.createElement("p");
     hint.className = "placeholder"; hint.textContent = tr("resultsPlaceholder");
     container.append(hint);
     return;
   }
+  if (quickStart) quickStart.hidden = true;
   const unitSpec = ENERGY_UNITS[selectedUnit] ?? ENERGY_UNITS.eh;
   const backendLabel = result.remoteBackend
     ? (result.serverDevice ? `Server/${result.serverDevice.toUpperCase()}` : "Server")
     : "WASM";
-  meta.textContent = result.auxiliaryBasis
+  const solv = result.solvation ?? result.diagnostics?.solvation ?? null;
+  let metaText = result.auxiliaryBasis
     ? tr("resultMetaDf", {
       method: formatReferenceName(result.method),
       basis: result.basis ?? tr("basisBuiltin"),
@@ -1909,20 +2383,51 @@ function renderMetrics() {
       backend: backendLabel,
       wasm: result.wasmSeconds.toFixed(2),
     });
+  if (solv) {
+    metaText += ` · ${formatSolventLabel(solv.solvent, solv.dielectric, currentLang)}`;
+  }
+  meta.textContent = metaText;
   meta.hidden = false;
   const data = result.importedWavefunction ? [] : [
-    [tr("metricEnergyUnit", {unit: unitSpec.symbol}), formatEnergy(result.energy, selectedUnit)],
-    [tr(result.optimized ? "metricOptSteps" : "metricIterations"), result.iterations],
-    [tr(result.optimized ? "metricMaxForce" : "metricResidual"), result.residual.toExponential(2)],
+    [tr(solv ? "metricSolutionEnergyUnit" : "metricEnergyUnit", {unit: unitSpec.symbol}), formatEnergy(result.energy, selectedUnit), null],
+    [tr(result.optimized ? "metricOptSteps" : "metricIterations"), result.iterations, null],
+    [tr(result.optimized ? "metricMaxForce" : "metricResidual"), result.residual.toExponential(2), null],
   ];
-  const gap = homoLumoGapEv(result.orbitals);
-  if (gap) data.push([tr("metricGap"), gap.gapEv.toFixed(3)]);
-  if (Number.isFinite(result.properties?.dipoleNormDebye)) {
-    data.push([tr("metricDipole"), result.properties.dipoleNormDebye.toFixed(3)]);
+  if (solv) {
+    const dgKcal = Number.isFinite(solv.energyKcalMol) ? `${solv.energyKcalMol.toFixed(2)} kcal/mol` : "—";
+    const dgHa = Number.isFinite(solv.energyHartree) ? `${solv.energyHartree.toFixed(6)} Eₕ` : null;
+    const qSurf = Number.isFinite(solv.surfaceCharge)
+      ? `${solv.surfaceCharge >= 0 ? "+" : ""}${solv.surfaceCharge.toFixed(4)}`
+      : "—";
+    data.push([tr("metricSolvationEnergy"), dgKcal, dgHa]);
+    data.push([tr("metricCavityArea"), Number.isFinite(solv.areaAng2) ? solv.areaAng2.toFixed(2) : "—", null]);
+    data.push([tr("metricCavityVolume"), Number.isFinite(solv.volumeAng3) ? solv.volumeAng3.toFixed(2) : "—", null]);
+    data.push([tr("metricSurfaceCharge"), qSurf, null]);
+    if (solvationNote) {
+      solvationNote.textContent = tr("solvationSummaryNote", {
+        model: formatSolvationModel(solv.model, currentLang),
+        solvent: formatSolventLabel(solv.solvent, solv.dielectric, currentLang),
+        tesserae: solv.tesseraCount ?? 0,
+      });
+      solvationNote.hidden = false;
+    }
   }
-  for (const [label, value] of data) {
+  const gap = homoLumoGapEv(result.orbitals);
+  if (gap) data.push([tr("metricGap"), gap.gapEv.toFixed(3), null]);
+  if (Number.isFinite(result.properties?.dipoleNormDebye)) {
+    data.push([tr("metricDipole"), result.properties.dipoleNormDebye.toFixed(3), null]);
+  }
+  for (const [label, value, sub] of data) {
     const card = document.createElement("div"), key = document.createElement("small"), number = document.createElement("strong");
-    key.textContent = label; number.textContent = value; card.append(key, number); container.append(card);
+    key.textContent = label; number.textContent = value;
+    card.append(key, number);
+    if (sub) {
+      const subEl = document.createElement("span");
+      subEl.className = "metric-sub";
+      subEl.textContent = sub;
+      card.append(subEl);
+    }
+    container.append(card);
   }
 }
 
@@ -1948,9 +2453,16 @@ function syncOverlayBar() {
   showDensityButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "density"));
   showSpinButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "spin"));
   toggleDipoleButton.setAttribute("aria-pressed", String(showDipoleArrow));
+  if (toggleBondOrdersButton) toggleBondOrdersButton.setAttribute("aria-pressed", String(showBondOrders3d));
+  if (toggleQtaimPathsButton) {
+    toggleQtaimPathsButton.hidden = !props.canSampleDensity;
+    toggleQtaimPathsButton.disabled = !canLocalSample || Boolean(pendingQtaim);
+    toggleQtaimPathsButton.setAttribute("aria-pressed", String(showQtaim3d));
+  }
   toggleChargeButton.setAttribute("aria-pressed", String(colorByCharge));
   if (toggleModeArrowsButton) toggleModeArrowsButton.setAttribute("aria-pressed", String(showModeArrows));
   syncRealspacePanel();
+  syncMultiwfnPanel();
 }
 
 function resetRealspaceUi() {
@@ -1965,6 +2477,7 @@ function resetRealspaceUi() {
   if (exportNciPngButton) exportNciPngButton.disabled = true;
   if (realspacePlaneStatus) realspacePlaneStatus.textContent = "";
   if (realspaceNciStatus) realspaceNciStatus.textContent = "";
+  resetMultiwfnUi();
 }
 
 function realspaceFieldTitle(fieldKind) {
@@ -1972,6 +2485,7 @@ function realspaceFieldTitle(fieldKind) {
   if (fieldKind === 1) return tr("rsFieldElf");
   if (fieldKind === 2) return tr("rsFieldLol");
   if (fieldKind === 3) return tr("rsFieldEsp");
+  if (fieldKind === 5) return tr("rsFieldLaplacian");
   return tr("rsFieldMo");
 }
 
@@ -2024,6 +2538,449 @@ function redrawRealspaceCanvases() {
         : tr("nciEmptyLobe", {ms});
     }
   }
+  redrawIgmhCanvas();
+}
+
+// ---- Multiwfn-Killer Wavefunction Analysis Suite ----
+function resetMultiwfnUi() {
+  pendingBondOrders = pendingAdvCharges = pendingQtaim = pendingIgmh = pendingCdft = pendingDualDesc = undefined;
+  cachedBondOrders = cachedAdvCharges = cachedQtaim = cachedIgmh = cachedCdft = undefined;
+  showQtaim3d = false;
+  if (mwfnBoStatus) mwfnBoStatus.textContent = "";
+  if (mwfnBoTable) mwfnBoTable.replaceChildren();
+  if (mwfnChargesStatus) mwfnChargesStatus.textContent = "";
+  if (mwfnChargesTable) mwfnChargesTable.replaceChildren();
+  if (mwfnQtaimStatus) mwfnQtaimStatus.textContent = "";
+  if (mwfnQtaimTable) mwfnQtaimTable.replaceChildren();
+  if (mwfnIgmhStatus) mwfnIgmhStatus.textContent = "";
+  if (mwfnIgmhCanvas) mwfnIgmhCanvas.hidden = true;
+  if (mwfnIgmhAtoms) mwfnIgmhAtoms.replaceChildren();
+  if (exportIgmhPngButton) exportIgmhPngButton.disabled = true;
+  if (mwfnCdftStatus) mwfnCdftStatus.textContent = "";
+  if (mwfnCdftGlobal) { mwfnCdftGlobal.hidden = true; mwfnCdftGlobal.replaceChildren(); }
+  if (mwfnCdftTable) mwfnCdftTable.replaceChildren();
+}
+
+function syncMultiwfnPanel() {
+  if (!multiwfnResults) return;
+  const props = result?.properties;
+  const available = Boolean(props?.canSampleDensity && !result?.remoteBackend && resultJobId !== undefined);
+  multiwfnResults.hidden = !available;
+  if (!available) return;
+  const canLocal = ready && !active && resultJobId !== undefined;
+  if (runMwfnBoButton) runMwfnBoButton.disabled = !canLocal || Boolean(pendingBondOrders);
+  if (mwfnBo3dToggle) mwfnBo3dToggle.setAttribute("aria-pressed", String(showBondOrders3d));
+  if (runMwfnChargesButton) runMwfnChargesButton.disabled = !canLocal || Boolean(pendingAdvCharges);
+  if (runMwfnQtaimButton) runMwfnQtaimButton.disabled = !canLocal || Boolean(pendingQtaim);
+  if (mwfnQtaim3dToggle) {
+    mwfnQtaim3dToggle.disabled = !canLocal || Boolean(pendingQtaim);
+    mwfnQtaim3dToggle.setAttribute("aria-pressed", String(showQtaim3d));
+  }
+  const hasTwoAtoms = (result?.numbers?.length ?? 0) >= 2;
+  if (mwfnIgmhFragAInput && !mwfnIgmhFragAInput.value && hasTwoAtoms) {
+    const auto = autoDetectFragments(result.numbers, result.coordinates);
+    mwfnIgmhFragAInput.value = auto.rangeA;
+  }
+  if (mwfnIgmhAutoButton) mwfnIgmhAutoButton.disabled = !hasTwoAtoms;
+  if (runMwfnIgmhButton) {
+    runMwfnIgmhButton.disabled = !canLocal || !hasTwoAtoms || Boolean(pendingIgmh);
+    runMwfnIgmhButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "igmh"));
+  }
+  if (runMwfnCdftButton) runMwfnCdftButton.disabled = !canLocal || Boolean(pendingCdft);
+  if (showMwfnDualDescButton) {
+    showMwfnDualDescButton.disabled = !canLocal || Boolean(pendingDualDesc);
+    showMwfnDualDescButton.setAttribute("aria-pressed", String(cube?.surfaceKind === "dual"));
+  }
+}
+
+function renderBondOrdersPanel() {
+  if (!mwfnBoTable || !mwfnBoStatus) return;
+  mwfnBoTable.replaceChildren();
+  if (!isCurrentCache(cachedBondOrders) || !result) return;
+  const {data, elapsedMs} = cachedBondOrders;
+  mwfnBoStatus.dataset.error = "false";
+  mwfnBoStatus.textContent = tr("mwfnBoReady", {pairs: data.pairs.length, ms: elapsedMs.toFixed(1)});
+  if (data.pairs.length) {
+    const table = document.createElement("table");
+    const head = table.createTHead().insertRow();
+    for (const col of [tr("mwfnBoColPair"), tr("mwfnBoColDist"), tr("mwfnBoColMayer"), tr("mwfnBoColWiberg")]) {
+      const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+    }
+    const body = table.createTBody();
+    for (const p of data.pairs) {
+      const row = body.insertRow();
+      row.insertCell().textContent = `${elements[result.numbers[p.a]]}${p.a + 1} – ${elements[result.numbers[p.b]]}${p.b + 1}`;
+      row.insertCell().textContent = p.distanceAngstrom.toFixed(3);
+      row.insertCell().textContent = p.mayer.toFixed(4);
+      row.insertCell().textContent = p.wiberg.toFixed(4);
+    }
+    mwfnBoTable.append(table);
+  }
+  if (data.atoms?.length) {
+    const vTable = document.createElement("table");
+    vTable.createCaption().textContent = tr("mwfnBoValenceCaption");
+    const head = vTable.createTHead().insertRow();
+    const cols = [tr("mwfnBoColAtom"), tr("mwfnBoColMayerVal"), tr("mwfnBoColWibergVal")];
+    if (data.unrestricted) cols.push(tr("mwfnBoColFreeVal"));
+    for (const col of cols) {
+      const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+    }
+    const body = vTable.createTBody();
+    for (const a of data.atoms) {
+      const row = body.insertRow();
+      row.insertCell().textContent = `${elements[a.atomicNumber]}${a.atomIndex + 1}`;
+      row.insertCell().textContent = a.mayerValence.toFixed(3);
+      row.insertCell().textContent = a.wibergValence.toFixed(3);
+      if (data.unrestricted) row.insertCell().textContent = a.freeValence.toFixed(3);
+    }
+    mwfnBoTable.append(vTable);
+  }
+}
+
+function renderAdvancedChargesPanel() {
+  if (!mwfnChargesTable || !mwfnChargesStatus) return;
+  mwfnChargesTable.replaceChildren();
+  if (!isCurrentCache(cachedAdvCharges) || !result) return;
+  const {data, elapsedMs} = cachedAdvCharges;
+  const props = result.properties ?? {};
+  mwfnChargesStatus.dataset.error = "false";
+  mwfnChargesStatus.textContent = tr("mwfnChargesReady", {
+    dipErr: data.adchDipoleErrorDebye.toExponential(2),
+    rrms: data.chelpgRrms.toFixed(4),
+    pts: data.espGridPoints,
+    ms: elapsedMs.toFixed(1),
+  });
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const col of [tr("mwfnChargesColAtom"), "Mulliken", "Löwdin", "Hirshfeld", "ADCH", "CHELPG", "RESP"]) {
+    const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+  }
+  const body = table.createTBody();
+  const fmt = v => Number.isFinite(v) ? `${v >= 0 ? "+" : ""}${v.toFixed(3)}` : "—";
+  for (let i = 0; i < result.numbers.length; ++i) {
+    const row = body.insertRow();
+    row.insertCell().textContent = `${elements[result.numbers[i]]}${i + 1}`;
+    const vals = [
+      props.mullikenCharges?.[i],
+      props.lowdinCharges?.[i],
+      data.hirshfeld?.[i],
+      data.adch?.[i],
+      data.chelpg?.[i],
+      data.resp?.[i],
+    ];
+    for (const q of vals) {
+      const td = row.insertCell();
+      td.textContent = fmt(q);
+      if (Number.isFinite(q)) {
+        if (q < -0.05) td.className = "charge-neg";
+        else if (q > 0.05) td.className = "charge-pos";
+      }
+    }
+  }
+  mwfnChargesTable.append(table);
+}
+
+function renderQtaimPanel() {
+  if (!mwfnQtaimTable || !mwfnQtaimStatus) return;
+  mwfnQtaimTable.replaceChildren();
+  if (!isCurrentCache(cachedQtaim) || !result) return;
+  const {data, elapsedMs} = cachedQtaim;
+  mwfnQtaimStatus.dataset.error = "false";
+  mwfnQtaimStatus.textContent = tr("mwfnQtaimReady", {
+    bcp: data.bcpCount,
+    rcp: data.rcpCount,
+    ms: elapsedMs.toFixed(1),
+  });
+  if (!data.criticalPoints?.length) return;
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const col of [
+    tr("mwfnQtaimColType"), tr("mwfnQtaimColAtoms"), tr("mwfnQtaimColRho"),
+    tr("mwfnQtaimColLap"), tr("mwfnQtaimColEllip"), tr("mwfnQtaimColG"),
+    tr("mwfnQtaimColV"), tr("mwfnQtaimColH"), tr("mwfnQtaimColEhb"),
+  ]) {
+    const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+  }
+  const body = table.createTBody();
+  const atomLbl = idx => (idx >= 0 && idx < result.numbers.length) ? `${elements[result.numbers[idx]]}${idx + 1}` : "—";
+  for (const cp of data.criticalPoints) {
+    const row = body.insertRow();
+    row.insertCell().textContent = cp.kind;
+    row.insertCell().textContent = cp.kind === "BCP" && cp.atomA >= 0 && cp.atomB >= 0
+      ? `${atomLbl(cp.atomA)} – ${atomLbl(cp.atomB)}`
+      : "—";
+    row.insertCell().textContent = cp.rho.toFixed(4);
+    row.insertCell().textContent = cp.laplacian.toFixed(4);
+    row.insertCell().textContent = Number.isFinite(cp.ellipticity) ? cp.ellipticity.toFixed(3) : "—";
+    row.insertCell().textContent = cp.kineticG.toFixed(4);
+    row.insertCell().textContent = cp.potentialV.toFixed(4);
+    row.insertCell().textContent = cp.energyH.toFixed(4);
+    row.insertCell().textContent = cp.espinosaHbKcalMol !== null && Number.isFinite(cp.espinosaHbKcalMol)
+      ? cp.espinosaHbKcalMol.toFixed(2)
+      : "—";
+  }
+  mwfnQtaimTable.append(table);
+}
+
+function redrawIgmhCanvas() {
+  if (!isCurrentCache(cachedIgmh) || !mwfnIgmhCanvas || mwfnIgmhCanvas.hidden) return;
+  const darkTheme = document.documentElement.dataset.theme === "dark";
+  const dgIso = Number(mwfnIgmhIsoSlider?.value ?? 0.008);
+  renderIgmhScatterCanvas(mwfnIgmhCanvas, cachedIgmh.igmhData.dgInter, cachedIgmh.igmhData.signLambda2Rho, {
+    dgIso,
+    darkTheme,
+    labels: {
+      xAxis: "sign(λ₂)ρ (a.u.)",
+      yAxis: "δgⁱⁿᵗᵉʳ",
+      attract: tr("nciLegendAttract"),
+      vdw: tr("nciLegendVdw"),
+      steric: tr("nciLegendSteric"),
+    },
+  });
+  if (mwfnIgmhStatus && mwfnIgmhStatus.dataset.error !== "true") {
+    const verts = cachedIgmh.lastVertexCount ?? 0;
+    const ms = (cachedIgmh.elapsedMs ?? 0).toFixed(1);
+    mwfnIgmhStatus.textContent = verts > 0
+      ? tr("mwfnIgmhReady", {maxDg: cachedIgmh.igmhData.stats.maxDgInter.toFixed(4), verts, ms})
+      : tr("mwfnIgmhEmptyLobe", {ms});
+  }
+}
+
+function renderIgmhAtomTable() {
+  if (!mwfnIgmhAtoms) return;
+  mwfnIgmhAtoms.replaceChildren();
+  if (!isCurrentCache(cachedIgmh) || !result) return;
+  const pcts = cachedIgmh.igmhData.stats?.atomPercent ?? [];
+  const flags = cachedIgmh.fragAFlags ?? [];
+  const rows = pcts.map((pct, idx) => ({idx, pct, frag: flags[idx] ? "A" : "B"}))
+    .sort((a, b) => b.pct - a.pct);
+  const table = document.createElement("table");
+  table.createCaption().textContent = tr("mwfnIgmhAtomCaption");
+  const head = table.createTHead().insertRow();
+  for (const col of [tr("mwfnIgmhColAtom"), tr("mwfnIgmhColFrag"), tr("mwfnIgmhColPct")]) {
+    const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+  }
+  const body = table.createTBody();
+  const maxPct = Math.max(1, rows[0]?.pct ?? 1);
+  for (const item of rows) {
+    const row = body.insertRow();
+    row.insertCell().textContent = `${elements[result.numbers[item.idx]]}${item.idx + 1}`;
+    row.insertCell().textContent = item.frag;
+    const cell = row.insertCell();
+    const track = document.createElement("span");
+    track.className = "mwfn-bar-track";
+    const fill = document.createElement("span");
+    fill.className = "mwfn-bar-fill";
+    fill.style.width = `${Math.min(100, (item.pct / maxPct) * 100).toFixed(1)}%`;
+    track.append(fill);
+    cell.append(track, document.createTextNode(`${item.pct.toFixed(1)}%`));
+  }
+  mwfnIgmhAtoms.append(table);
+}
+
+function applyCachedIgmhSurface() {
+  if (!isCurrentCache(cachedIgmh)) return;
+  const dgIso = Number(mwfnIgmhIsoSlider?.value ?? 0.008);
+  if (mwfnIgmhIsoLabel) mwfnIgmhIsoLabel.textContent = dgIso.toFixed(3);
+  const {igmhData} = cachedIgmh;
+  const mesh = extractIgmhSurface(igmhData, {dgIso, colorRange: 0.035});
+  stopVibration();
+  clearTimeout(surfaceTimer);
+  pendingEsp = undefined;
+  espVertexData = undefined;
+  cube = {surfaceKind: "igmh", sizes: igmhData.sizes, origin: igmhData.origin, minimum: 0, maximum: igmhData.stats.maxDgInter};
+  surface = undefined;
+  surfaceMesh = mesh;
+  byId("surface-controls").hidden = true;
+  espLegend.hidden = true;
+  cachedIgmh.lastVertexCount = mesh.vertexCount;
+  if (mwfnIgmhStatus) mwfnIgmhStatus.dataset.error = "false";
+  if (mwfnIgmhCanvas) mwfnIgmhCanvas.hidden = false;
+  if (exportIgmhPngButton) exportIgmhPngButton.disabled = false;
+  redrawIgmhCanvas();
+  renderIgmhAtomTable();
+  syncOverlayBar();
+  draw();
+}
+
+function renderCdftPanel() {
+  if (!mwfnCdftTable || !mwfnCdftGlobal || !mwfnCdftStatus) return;
+  mwfnCdftTable.replaceChildren();
+  mwfnCdftGlobal.replaceChildren();
+  if (!isCurrentCache(cachedCdft) || !result) {
+    mwfnCdftGlobal.hidden = true;
+    return;
+  }
+  const {data, elapsedMs} = cachedCdft;
+  const atomLbl = idx => `${elements[result.numbers[idx]]}${idx + 1}`;
+  mwfnCdftStatus.dataset.error = "false";
+  mwfnCdftStatus.textContent = tr("mwfnCdftReady", {
+    mode: tr(data.exact3State ? "mwfnCdftMode3State" : "mwfnCdftModeFmo"),
+    nuc: atomLbl(data.topNucAttackAtom),
+    elec: atomLbl(data.topElecAttackAtom),
+    ms: elapsedMs.toFixed(1),
+  });
+  const stats = [
+    ["IP (eV)", data.ipEv.toFixed(2)],
+    ["EA (eV)", data.eaEv.toFixed(2)],
+    ["μ (eV)", data.muEv.toFixed(2)],
+    ["η (eV)", data.etaEv.toFixed(2)],
+    ["S (eV⁻¹)", data.softnessInvEv.toFixed(3)],
+    ["ω (eV)", data.electrophilicityEv.toFixed(2)],
+    ["N_Nu (eV)", data.nucleophilicityEv.toFixed(2)],
+  ];
+  for (const [k, v] of stats) {
+    const box = document.createElement("div");
+    box.className = "mwfn-stat";
+    const sm = document.createElement("small"); sm.textContent = k;
+    const st = document.createElement("strong"); st.textContent = v;
+    box.append(sm, st);
+    mwfnCdftGlobal.append(box);
+  }
+  mwfnCdftGlobal.hidden = false;
+
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const col of [
+    tr("mwfnCdftColAtom"), tr("mwfnCdftColFp"), tr("mwfnCdftColFm"),
+    tr("mwfnCdftColF0"), tr("mwfnCdftColDf"), tr("mwfnCdftColOmegaP"),
+  ]) {
+    const th = document.createElement("th"); th.scope = "col"; th.textContent = col; head.append(th);
+  }
+  const body = table.createTBody();
+  const sorted = [...data.atoms].sort((a, b) => Math.abs(b.dualDesc) - Math.abs(a.dualDesc));
+  for (const a of sorted) {
+    const row = body.insertRow();
+    const atomCell = row.insertCell();
+    atomCell.textContent = `${elements[a.atomicNumber]}${a.atomIndex + 1}`;
+    if (a.atomIndex === data.topNucAttackAtom) {
+      const badge = document.createElement("span");
+      badge.className = "mwfn-badge mwfn-badge-nuc";
+      badge.textContent = tr("mwfnCdftBadgeNuc");
+      atomCell.append(badge);
+    }
+    if (a.atomIndex === data.topElecAttackAtom) {
+      const badge = document.createElement("span");
+      badge.className = "mwfn-badge mwfn-badge-elec";
+      badge.textContent = tr("mwfnCdftBadgeElec");
+      atomCell.append(badge);
+    }
+    row.insertCell().textContent = a.fPlus.toFixed(4);
+    row.insertCell().textContent = a.fMinus.toFixed(4);
+    row.insertCell().textContent = a.fZero.toFixed(4);
+    const dfCell = row.insertCell();
+    dfCell.textContent = `${a.dualDesc >= 0 ? "+" : ""}${a.dualDesc.toFixed(4)}`;
+    if (a.dualDesc > 0.05) dfCell.className = "charge-pos";
+    else if (a.dualDesc < -0.05) dfCell.className = "charge-neg";
+    row.insertCell().textContent = a.localOmegaPlus.toFixed(3);
+  }
+  mwfnCdftTable.append(table);
+}
+
+function requestBondOrders({enable3d = false} = {}) {
+  if (!ready || active || pendingBondOrders || resultJobId === undefined) return;
+  if (isCurrentCache(cachedBondOrders)) {
+    if (enable3d) showBondOrders3d = true;
+    renderBondOrdersPanel();
+    syncOverlayBar();
+    draw();
+    return;
+  }
+  pendingBondOrders = {id: ++nextId, enable3d};
+  if (mwfnBoStatus) { mwfnBoStatus.dataset.error = "false"; mwfnBoStatus.textContent = tr("mwfnBoRunning"); }
+  syncOverlayBar();
+  worker.postMessage({type: "bond-orders", id: pendingBondOrders.id, jobId: resultJobId});
+}
+
+function requestAdvancedCharges({activateColor = false} = {}) {
+  if (!ready || active || pendingAdvCharges || resultJobId === undefined) return;
+  if (isCurrentCache(cachedAdvCharges)) {
+    if (activateColor) colorByCharge = true;
+    renderAdvancedChargesPanel();
+    syncOverlayBar();
+    draw();
+    return;
+  }
+  pendingAdvCharges = {id: ++nextId, activateColor};
+  if (mwfnChargesStatus) { mwfnChargesStatus.dataset.error = "false"; mwfnChargesStatus.textContent = tr("mwfnChargesRunning"); }
+  syncOverlayBar();
+  worker.postMessage({type: "advanced-charges", id: pendingAdvCharges.id, jobId: resultJobId});
+}
+
+function requestQtaim({enable3d = true} = {}) {
+  if (!ready || active || pendingQtaim || resultJobId === undefined) return;
+  if (isCurrentCache(cachedQtaim)) {
+    if (enable3d) showQtaim3d = true;
+    renderQtaimPanel();
+    syncOverlayBar();
+    draw();
+    return;
+  }
+  pendingQtaim = {id: ++nextId, enable3d};
+  if (mwfnQtaimStatus) { mwfnQtaimStatus.dataset.error = "false"; mwfnQtaimStatus.textContent = tr("mwfnQtaimRunning"); }
+  syncOverlayBar();
+  worker.postMessage({type: "qtaim", id: pendingQtaim.id, jobId: resultJobId});
+}
+
+function requestIgmh() {
+  if (!ready || active || pendingIgmh || resultJobId === undefined || !result?.coordinates) return;
+  let flags;
+  try {
+    const raw = mwfnIgmhFragAInput?.value?.trim();
+    if (!raw) {
+      const auto = autoDetectFragments(result.numbers, result.coordinates);
+      flags = auto.flags;
+      if (mwfnIgmhFragAInput) mwfnIgmhFragAInput.value = auto.rangeA;
+    } else {
+      flags = parseFragmentRange(raw, result.numbers.length);
+    }
+  } catch (err) {
+    if (mwfnIgmhStatus) { mwfnIgmhStatus.dataset.error = "true"; mwfnIgmhStatus.textContent = err.message; }
+    return;
+  }
+  const gridSpec = igmhGridSpec(result.coordinates, flags, 42);
+  pendingIgmh = {id: ++nextId, fragAFlags: flags, gridSpec};
+  if (mwfnIgmhStatus) {
+    mwfnIgmhStatus.dataset.error = "false";
+    mwfnIgmhStatus.textContent = tr("mwfnIgmhSampling", {grid: gridSpec.sizes.join("×")});
+  }
+  syncOverlayBar();
+  worker.postMessage({type: "sample-igmh", id: pendingIgmh.id, jobId: resultJobId, fragAFlags: Array.from(flags), gridSpec});
+}
+
+function requestCdft() {
+  if (!ready || active || pendingCdft || resultJobId === undefined || !result) return;
+  const exact3State = mwfnCdftModeSelect?.value === "3state";
+  pendingCdft = {id: ++nextId, exact3State};
+  if (mwfnCdftStatus) {
+    mwfnCdftStatus.dataset.error = "false";
+    mwfnCdftStatus.textContent = tr(exact3State ? "mwfnCdftRunning3State" : "mwfnCdftRunningFmo");
+  }
+  syncOverlayBar();
+  const jobCopy = exact3State && lastCompletedJobPayload
+    ? {...lastCompletedJobPayload, coordinates: result.coordinates}
+    : null;
+  worker.postMessage({
+    type: "cdft",
+    id: pendingCdft.id,
+    jobId: resultJobId,
+    exact3State,
+    job: jobCopy,
+    energyNHa: result.energy ?? 0,
+  });
+}
+
+function requestDualDescriptor() {
+  if (!ready || active || pendingDualDesc || resultJobId === undefined || !result) return;
+  if (cube?.surfaceKind === "dual") { selectCube(null); return; }
+  const use3State = Boolean(isCurrentCache(cachedCdft) && cachedCdft.data?.exact3State);
+  pendingDualDesc = {id: ++nextId, use3State};
+  if (mwfnCdftStatus) {
+    mwfnCdftStatus.dataset.error = "false";
+    mwfnCdftStatus.textContent = tr("mwfnCdftDualSampling");
+  }
+  syncOverlayBar();
+  worker.postMessage({type: "sample-dual-descriptor", id: pendingDualDesc.id, jobId: resultJobId, use3State});
 }
 
 function syncRealspacePanel() {
@@ -2313,31 +3270,301 @@ function setEspStatus(spec) {
   espStatus.textContent = !spec ? "" : spec.key ? tr(spec.key, spec.vars) : spec.raw;
 }
 
+function isClosedShellResponseEligible() {
+  return Boolean(
+    result &&
+    !result.remoteBackend &&
+    resultJobId !== undefined &&
+    result.orbitals?.canSample &&
+    result.orbitals?.channels?.length === 1,
+  );
+}
+
+function setSpectraStatus(el, spec) {
+  if (!el) return;
+  if (!spec) {
+    el.textContent = "";
+    el.dataset.error = "false";
+    return;
+  }
+  const vars = spec.vars ? {...spec.vars} : undefined;
+  if (vars?.kindKey) vars.kind = tr(vars.kindKey);
+  if (vars?.spinKey) vars.spin = tr(vars.spinKey);
+  el.textContent = spec.text ?? tr(spec.key, vars);
+  el.dataset.error = String(Boolean(spec.error));
+}
+
+function renderTddftView() {
+  if (!tddftChartEl || !tddftTableEl) return;
+  setSpectraStatus(tddftStatusEl, tddftStatusSpec);
+  const states = tddftData?.states;
+  if (!states?.length) {
+    if (tddftViewBar) tddftViewBar.hidden = true;
+    tddftChartEl.hidden = true;
+    tddftChartEl.innerHTML = "";
+    tddftTableEl.hidden = true;
+    tddftTableEl.replaceChildren();
+    lastTddftSvg = "";
+    return;
+  }
+  if (tddftViewBar) tddftViewBar.hidden = false;
+  const kind = tddftSpectrumKindSelect?.value === "ecd" ? "ecd" : "uvvis";
+  const xAxis = tddftXAxisSelect?.value === "ev" ? "ev" : "nm";
+  const fwhmEv = Number(tddftFwhmSlider?.value) || 0.4;
+  if (tddftFwhmLabel) tddftFwhmLabel.textContent = fwhmEv.toFixed(2);
+  if (kind === "ecd") {
+    const curve = computeEcdCurve(states, {fwhmEv, xAxis});
+    lastTddftSvg = renderEcdSvg(curve);
+  } else {
+    const curve = computeUvVisCurve(states, {fwhmEv, xAxis});
+    lastTddftSvg = renderUvVisSvg(curve);
+  }
+  tddftChartEl.innerHTML = lastTddftSvg;
+  tddftChartEl.hidden = !lastTddftSvg;
+
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const col of [
+    tr("tddftColState"),
+    tr("tddftColEv"),
+    tr("tddftColNm"),
+    tr("tddftColOsc"),
+    tr("tddftColRot"),
+    tr("tddftColHe"),
+    tr("tddftColTrans"),
+    tr("tddftColNto"),
+  ]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = col;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  const prefix = tddftData.triplet ? "T" : "S";
+  states.forEach((s, idx) => {
+    const row = body.insertRow();
+    row.insertCell().textContent = `${prefix}${s.index}`;
+    row.insertCell().textContent = Number.isFinite(s.energyEv) ? s.energyEv.toFixed(3) : "—";
+    row.insertCell().textContent = s.wavelengthNm > 0 ? s.wavelengthNm.toFixed(1) : "—";
+    row.insertCell().textContent = Number.isFinite(s.oscillatorStrength) ? s.oscillatorStrength.toFixed(4) : "—";
+    row.insertCell().textContent = Number.isFinite(s.rotatoryStrengthCgs40) ? s.rotatoryStrengthCgs40.toFixed(2) : "—";
+    const heCell = row.insertCell();
+    const he = s.holeElectron;
+    if (he && Number.isFinite(he.sr)) {
+      const badge = document.createElement("span");
+      badge.className = "ct-badge";
+      badge.dataset.kind = he.classification === "CT" ? "CT" : "LE";
+      badge.textContent = he.classification === "CT" ? "CT" : "LE";
+      heCell.append(
+        document.createTextNode(`${he.dAngstrom.toFixed(2)} Å / ${he.sr.toFixed(2)} / ${he.tAngstrom.toFixed(2)} `),
+        badge,
+      );
+    } else {
+      heCell.textContent = "—";
+    }
+    row.insertCell().textContent = formatTransitionSummary(s.transitions, tddftData.nocc, 2);
+    const ntoCell = row.insertCell();
+    if (Array.isArray(s.ntoWeights) && s.ntoWeights.length) {
+      const grp = document.createElement("span");
+      grp.className = "nto-btn-group";
+      const holeBtn = document.createElement("button");
+      holeBtn.type = "button";
+      holeBtn.className = "quiet nto-btn";
+      holeBtn.textContent = tr("btnHoleNto");
+      holeBtn.dataset.ntoState = String(idx);
+      holeBtn.dataset.ntoKind = "0";
+      holeBtn.addEventListener("click", () => requestNtoSurface(idx, 0, s.ntoWeights[0]));
+      const elecBtn = document.createElement("button");
+      elecBtn.type = "button";
+      elecBtn.className = "quiet nto-btn";
+      elecBtn.textContent = tr("btnElecNto");
+      elecBtn.dataset.ntoState = String(idx);
+      elecBtn.dataset.ntoKind = "1";
+      elecBtn.addEventListener("click", () => requestNtoSurface(idx, 1, s.ntoWeights[0]));
+      grp.append(holeBtn, elecBtn);
+      ntoCell.append(grp);
+    } else {
+      ntoCell.textContent = "—";
+    }
+  });
+  tddftTableEl.replaceChildren(table);
+  tddftTableEl.hidden = false;
+}
+
+function renderPolarizabilityView() {
+  if (!polBoxEl) return;
+  setSpectraStatus(polStatusEl, polStatusSpec);
+  if (!polData) {
+    polBoxEl.hidden = true;
+    polBoxEl.replaceChildren();
+    return;
+  }
+  const summary = document.createElement("div");
+  summary.className = "pol-summary-row";
+  summary.textContent = `ᾱ = ${polData.isotropicBohr3.toFixed(4)} Bohr³ (${polData.isotropicAng3.toFixed(4)} Å³) · Δα = ${polData.anisotropyBohr3.toFixed(4)} Bohr³ (${polData.anisotropyAng3.toFixed(4)} Å³)`;
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const label of ["α (Bohr³)", "X", "Y", "Z"]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = label;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  ["X", "Y", "Z"].forEach((axis, r) => {
+    const row = body.insertRow();
+    row.insertCell().textContent = axis;
+    for (let c = 0; c < 3; ++c) {
+      row.insertCell().textContent = polData.tensorBohr3[r][c].toFixed(4);
+    }
+  });
+  polBoxEl.replaceChildren(summary, table);
+  polBoxEl.hidden = false;
+}
+
+function renderNmrView() {
+  if (!nmrChartEl || !nmrTableEl) return;
+  setSpectraStatus(nmrStatusEl, nmrStatusSpec);
+  const atoms = nmrData?.atoms;
+  if (!atoms?.length) {
+    if (nmrNucleusSelect) nmrNucleusSelect.hidden = true;
+    if (nmrModeSelect) nmrModeSelect.hidden = true;
+    if (exportNmrSvgButton) exportNmrSvgButton.hidden = true;
+    nmrChartEl.hidden = true;
+    nmrChartEl.innerHTML = "";
+    nmrTableEl.hidden = true;
+    nmrTableEl.replaceChildren();
+    lastNmrSvg = "";
+    return;
+  }
+  const nuclei = availableNmrNuclei(atoms);
+  if (nmrNucleusSelect) {
+    const prev = nmrNucleusSelect.value;
+    nmrNucleusSelect.replaceChildren();
+    for (const nuc of nuclei) nmrNucleusSelect.add(new Option(nuc.label, nuc.id));
+    if (nuclei.some(n => n.id === prev)) nmrNucleusSelect.value = prev;
+    nmrNucleusSelect.hidden = !nuclei.length;
+  }
+  if (nmrModeSelect) nmrModeSelect.hidden = false;
+  if (exportNmrSvgButton) exportNmrSvgButton.hidden = !nuclei.length;
+
+  const useShift = nmrModeSelect?.value !== "shielding";
+  if (nuclei.length && nmrNucleusSelect?.value) {
+    const curve = computeNmrCurve(atoms, {nucleus: nmrNucleusSelect.value, useShift});
+    lastNmrSvg = renderNmrSvg(curve);
+    nmrChartEl.innerHTML = lastNmrSvg;
+    nmrChartEl.hidden = !lastNmrSvg;
+  } else {
+    lastNmrSvg = "";
+    nmrChartEl.hidden = true;
+    nmrChartEl.innerHTML = "";
+  }
+
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const col of [
+    tr("nmrColAtom"),
+    tr("nmrColShift"),
+    tr("nmrColIso"),
+    tr("nmrColDia"),
+    tr("nmrColPara"),
+    tr("nmrColAniso"),
+  ]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = col;
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const a of atoms) {
+    const row = body.insertRow();
+    const sym = elements[a.atomicNumber] ?? `Z${a.atomicNumber}`;
+    row.insertCell().textContent = `${sym}${a.atomIndex + 1}`;
+    row.insertCell().textContent = Number.isFinite(a.shiftPpm) ? a.shiftPpm.toFixed(2) : "—";
+    row.insertCell().textContent = a.isotropicPpm.toFixed(2);
+    row.insertCell().textContent = a.diamagneticPpm.toFixed(2);
+    row.insertCell().textContent = a.paramagneticPpm.toFixed(2);
+    row.insertCell().textContent = a.anisotropyPpm.toFixed(2);
+  }
+  nmrTableEl.replaceChildren(table);
+  nmrTableEl.hidden = false;
+}
+
+function renderSpectraPanel() {
+  const eligible = isClosedShellResponseEligible();
+  if (spectraEmptyEl) {
+    spectraEmptyEl.hidden = eligible;
+    spectraEmptyEl.textContent = result && !eligible
+      ? tr("spectraClosedShellOnly")
+      : tr("tabSpectraEmpty");
+  }
+  if (spectraWorkbenchEl) spectraWorkbenchEl.hidden = !eligible;
+  const busy = Boolean(active || pendingTddft || pendingNto || pendingPol || pendingNmr || pendingRaman);
+  if (runTddftButton) runTddftButton.disabled = !eligible || !ready || busy;
+  if (runPolButton) runPolButton.disabled = !eligible || !ready || busy;
+  if (runNmrButton) runNmrButton.disabled = !eligible || !ready || busy;
+  if (runRamanButton) runRamanButton.disabled = !eligible || !ready || busy || !result?.vibrations?.modes?.length;
+  if (ramanStatusEl) {
+    ramanStatusEl.hidden = !ramanStatusSpec;
+    setSpectraStatus(ramanStatusEl, ramanStatusSpec);
+  }
+  renderTddftView();
+  renderPolarizabilityView();
+  renderNmrView();
+}
+
+function requestNtoSurface(stateIndex, kind, weight) {
+  if (!isClosedShellResponseEligible() || !ready || active || pendingNto) return;
+  pendingNto = {id: ++nextId, stateIndex, kind, weight: weight ?? 0};
+  tddftStatusSpec = {
+    key: "ntoSampling",
+    vars: {state: stateIndex + 1, kindKey: kind === 0 ? "ntoHoleName" : "ntoElecName"},
+  };
+  renderSpectraPanel();
+  worker.postMessage({type: "nto", id: pendingNto.id, jobId: resultJobId, stateIndex, kind, pairIndex: 0});
+}
+
 /** Re-render translated result labels on language change without resetting cube or vibration state. */
 function refreshResultLabels() {
+  renderTsBanner();
   renderMetrics();
   renderProperties();
   renderEspAnalysis();
   if (espStatusSpec) setEspStatus(espStatusSpec);
+  renderBondOrdersPanel();
+  renderAdvancedChargesPanel();
+  renderQtaimPanel();
+  renderIgmhAtomTable();
+  redrawIgmhCanvas();
+  renderCdftPanel();
   renderConvergence();
   renderVibrationSpectrum();
   renderVibrationLabels();
   refreshOrbitalLabels();
   renderMoComposition();
   renderDosSpectrum();
+  renderSpectraPanel();
   renderHistory();
+  renderPreFlightDiagnostics();
+  renderPostDiagnostics();
+  renderStabilityBar();
+  if (shareBannerSpec) renderShareBanner();
+  if (siFeedbackSpec) setSiFeedback(siFeedbackSpec);
+  if (diagramDialog?.open) renderDiagramStudio();
   draw();
 }
 
 function syncResultTabBadges() {
   const hasProps = Boolean(result?.properties);
   const hasVib = Boolean(result?.vibrations || result?.vibrationError);
+  const hasSpectra = Boolean(tddftData || polData || nmrData || isClosedShellResponseEligible());
   const hasDetails = Boolean(result?.forces || logText || runHistory.length);
   const availability = {
     overview: Boolean(result),
     orbitals: Boolean(result?.orbitals),
     properties: hasProps,
     vibrations: hasVib,
+    spectra: hasSpectra,
     details: hasDetails,
   };
   for (const btn of resultTabButtons) {
@@ -2384,13 +3611,19 @@ function applyTheme(nextTheme, {persist = false} = {}) {
 function showResult() {
   byId("download").disabled = !result;
   byId("download-json").hidden = !result?.optimized;
+  const interpretBtn = byId("agent-interpret-result");
+  if (interpretBtn) interpretBtn.disabled = !result;
   byId("force-results").hidden = !result?.forces;
   showVibrations();
   showOrbitals();
+  renderTsBanner();
   renderMetrics();
   renderProperties();
   renderConvergence();
+  renderSpectraPanel();
   renderHistory();
+  renderPostDiagnostics();
+  renderStabilityBar();
   if (result?.forces) byId("forces").textContent = result.numbers.map((number, index) =>
     `${String(index + 1).padStart(2)} ${elements[number].padEnd(2)}  ${result.forces.slice(3 * index, 3 * index + 3).map(value => value.toExponential(7).padStart(14)).join(" ")}`
   ).join("\n");
@@ -2473,8 +3706,8 @@ function selectCube(input) {
   }
   cube = input; surface = undefined; surfaceMesh = null;
   byId("surface-controls").hidden = !cube;
-  byId("orbital-phase").hidden = !(cube?.orbital || cube?.surfaceKind === "spin");
-  byId("download-cube").hidden = !(cube?.orbital || cube?.surfaceKind === "density" || cube?.surfaceKind === "spin" || cube?.surfaceKind === "esp");
+  byId("orbital-phase").hidden = !(cube?.orbital || cube?.surfaceKind === "spin" || cube?.surfaceKind === "dual");
+  byId("download-cube").hidden = !(cube?.orbital || cube?.surfaceKind === "density" || cube?.surfaceKind === "spin" || cube?.surfaceKind === "esp" || cube?.surfaceKind === "dual");
   espLegend.hidden = cube?.surfaceKind !== "esp";
   if (espLegend.hidden) setEspStatus(null);
   if (!cube?.orbital) byId("orbital-tables").querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
@@ -2489,14 +3722,20 @@ function refreshSurface() {
   if (cube.surfaceKind === "density" || cube.surfaceKind === "esp" || cube.surfaceKind === "spin") {
     // Logarithmic scale across [0.0002, 0.2] e/Bohr^3 (slider=34 -> 0.002 standard ESP/vdW surface).
     value = 0.0002 * Math.pow(1000, (Number(slider.value) - 1) / 99);
+  } else if (cube.surfaceKind === "dual") {
+    value = 0.0004 * Math.pow(200, (Number(slider.value) - 1) / 99);
   } else {
     value = Math.max(cube.maximum, -cube.minimum) * (Number(slider.value) / 100) ** 2;
   }
   byId("iso-label").textContent = `${cube.minimum < 0 ? "±" : ""}${value.toPrecision(3)}`;
   if (view.renderer() === "webgl2") {
-    surfaceMesh = extractIsosurface(cube, value);
-    if (cube.surfaceKind === "density") {
-      surfaceMesh = {...surfaceMesh, positiveColor: [0.35, 0.72, 0.62, 0.56]};
+    if (cube.surfaceKind === "dual") {
+      surfaceMesh = extractDualDescriptorSurface(cube, value);
+    } else {
+      surfaceMesh = extractIsosurface(cube, value);
+      if (cube.surfaceKind === "density") {
+        surfaceMesh = {...surfaceMesh, positiveColor: [0.35, 0.72, 0.62, 0.56]};
+      }
     }
     surface = undefined;
     if (cube.surfaceKind === "esp") {
@@ -2569,16 +3808,34 @@ function syncGeomEditor() {
     geomValue.max = "50";
     geomValue.step = "any";
     geomValue.value = measured.value.toFixed(4);
+    if (geomSlider) {
+      geomSlider.min = "0.5";
+      geomSlider.max = "5.0";
+      geomSlider.step = "0.01";
+      geomSlider.value = String(Math.max(0.5, Math.min(5.0, measured.value)));
+    }
   } else if (measured.kind === "angle") {
     geomValue.min = "2";
     geomValue.max = "179";
     geomValue.step = "any";
     geomValue.value = measured.value.toFixed(2);
+    if (geomSlider) {
+      geomSlider.min = "30";
+      geomSlider.max = "179";
+      geomSlider.step = "0.5";
+      geomSlider.value = String(Math.max(30, Math.min(179, measured.value)));
+    }
   } else {
     geomValue.min = "-180";
     geomValue.max = "180";
     geomValue.step = "any";
     geomValue.value = measured.value.toFixed(2);
+    if (geomSlider) {
+      geomSlider.min = "-180";
+      geomSlider.max = "180";
+      geomSlider.step = "1";
+      geomSlider.value = String(Math.max(-180, Math.min(180, measured.value)));
+    }
   }
 }
 
@@ -3096,6 +4353,234 @@ function initialize(reuseCompiled = false) {
       }
       return;
     }
+    if (data.type === "tddft" || data.type === "tddft-error") {
+      if (data.id !== pendingTddft?.id) return;
+      pendingTddft = undefined;
+      if (data.type === "tddft-error") {
+        tddftStatusSpec = {text: data.message, error: true};
+        settleAnalysisWaiters("tddft", new Error(data.message));
+      } else {
+        tddftData = data.result;
+        tddftStatusSpec = {
+          key: "tddftDone",
+          vars: {
+            model: data.result.formalModel,
+            count: data.result.states.length,
+            iters: data.result.iterations,
+            sec: (data.result.wasmSeconds ?? 0).toFixed(2),
+          },
+        };
+        settleAnalysisWaiters("tddft", null, data.result);
+      }
+      renderSpectraPanel();
+      syncResultTabBadges();
+      return;
+    }
+    if (data.type === "nto" || data.type === "nto-error") {
+      if (data.id !== pendingNto?.id) return;
+      const {stateIndex, kind, weight} = pendingNto;
+      pendingNto = undefined;
+      if (data.type === "nto-error") {
+        tddftStatusSpec = {text: data.message, error: true};
+      } else {
+        const kindKey = kind === 0 ? "ntoHoleName" : "ntoElecName";
+        tddftStatusSpec = {
+          key: "ntoReady",
+          vars: {
+            state: stateIndex + 1,
+            kindKey,
+            weight: (weight * 100).toFixed(1),
+            ms: (data.elapsedMs ?? 0).toFixed(1),
+          },
+        };
+        if (cube?.surfaceKind) slider.value = "16";
+        selectCube({...data.volume, orbital: {label: `S${stateIndex + 1} ${tr(kindKey)} NTO`, spin: 0, index: stateIndex}});
+      }
+      renderSpectraPanel();
+      return;
+    }
+    if (data.type === "polarizability" || data.type === "polarizability-error") {
+      if (data.id !== pendingPol?.id) return;
+      pendingPol = undefined;
+      if (data.type === "polarizability-error") {
+        polStatusSpec = {text: data.message, error: true};
+        settleAnalysisWaiters("polarizability", new Error(data.message));
+      } else {
+        polData = data.result;
+        polStatusSpec = {
+          key: "polDone",
+          vars: {
+            isoBohr: data.result.isotropicBohr3.toFixed(3),
+            isoAng: data.result.isotropicAng3.toFixed(3),
+            anisoBohr: data.result.anisotropyBohr3.toFixed(3),
+            iters: data.result.cgIterations,
+            sec: (data.result.wasmSeconds ?? 0).toFixed(2),
+          },
+        };
+        settleAnalysisWaiters("polarizability", null, data.result);
+      }
+      renderSpectraPanel();
+      syncResultTabBadges();
+      return;
+    }
+    if (data.type === "nmr" || data.type === "nmr-error") {
+      if (data.id !== pendingNmr?.id) return;
+      pendingNmr = undefined;
+      if (data.type === "nmr-error") {
+        nmrStatusSpec = {text: data.message, error: true};
+        settleAnalysisWaiters("nmr", new Error(data.message));
+      } else {
+        nmrData = data.result;
+        nmrStatusSpec = {
+          key: "nmrDone",
+          vars: {
+            model: data.result.gaugeModel,
+            count: data.result.atoms.length,
+            sec: (data.result.wasmSeconds ?? 0).toFixed(2),
+          },
+        };
+        settleAnalysisWaiters("nmr", null, data.result);
+      }
+      renderSpectraPanel();
+      syncResultTabBadges();
+      return;
+    }
+    if (data.type === "raman" || data.type === "raman-error") {
+      if (data.id !== pendingRaman?.id) return;
+      pendingRaman = undefined;
+      if (data.type === "raman-error") {
+        ramanStatusSpec = {text: data.message, error: true};
+        settleAnalysisWaiters("raman", new Error(data.message));
+      } else if (result?.vibrations?.modes) {
+        const modes = result.vibrations.modes;
+        let maxAct = 0;
+        for (const r of data.result.modes) {
+          if (modes[r.modeIndex]) {
+            modes[r.modeIndex].ramanActivityAng4Amu = r.ramanActivityAng4Amu;
+            modes[r.modeIndex].depolarizationRatio = r.depolarizationRatio;
+            if (r.ramanActivityAng4Amu > maxAct) maxAct = r.ramanActivityAng4Amu;
+          }
+        }
+        if (vibSpectrumModeSelect) vibSpectrumModeSelect.value = "raman";
+        ramanStatusSpec = {
+          key: "ramanDone",
+          vars: {
+            count: data.result.modes.length,
+            sec: (data.result.wasmSeconds ?? 0).toFixed(2),
+            maxAct: maxAct.toFixed(1),
+          },
+        };
+        renderVibrationSpectrum();
+        settleAnalysisWaiters("raman", null, data.result);
+      } else {
+        settleAnalysisWaiters("raman", new Error("No vibrational modes available for Raman results."));
+      }
+      renderSpectraPanel();
+      return;
+    }
+    if (data.type === "bond-orders" || data.type === "bond-orders-error") {
+      if (data.id !== pendingBondOrders?.id) return;
+      const {enable3d} = pendingBondOrders;
+      pendingBondOrders = undefined;
+      if (data.type === "bond-orders-error") {
+        if (mwfnBoStatus) { mwfnBoStatus.textContent = data.message; mwfnBoStatus.dataset.error = "true"; }
+        syncOverlayBar();
+        settleAnalysisWaiters("bond-orders", new Error(data.message));
+        return;
+      }
+      cachedBondOrders = {jobId: resultJobId, data: data.result, elapsedMs: data.elapsedMs ?? 0};
+      if (enable3d) showBondOrders3d = true;
+      renderBondOrdersPanel();
+      syncOverlayBar();
+      draw();
+      settleAnalysisWaiters("bond-orders", null, data.result);
+      return;
+    }
+    if (data.type === "advanced-charges" || data.type === "advanced-charges-error") {
+      if (data.id !== pendingAdvCharges?.id) return;
+      const {activateColor} = pendingAdvCharges;
+      pendingAdvCharges = undefined;
+      if (data.type === "advanced-charges-error") {
+        if (mwfnChargesStatus) { mwfnChargesStatus.textContent = data.message; mwfnChargesStatus.dataset.error = "true"; }
+        syncOverlayBar();
+        settleAnalysisWaiters("advanced-charges", new Error(data.message));
+        return;
+      }
+      cachedAdvCharges = {jobId: resultJobId, data: data.result, elapsedMs: data.elapsedMs ?? 0};
+      if (activateColor) colorByCharge = true;
+      renderAdvancedChargesPanel();
+      syncOverlayBar();
+      draw();
+      settleAnalysisWaiters("advanced-charges", null, data.result);
+      return;
+    }
+    if (data.type === "qtaim" || data.type === "qtaim-error") {
+      if (data.id !== pendingQtaim?.id) return;
+      const {enable3d} = pendingQtaim;
+      pendingQtaim = undefined;
+      if (data.type === "qtaim-error") {
+        if (mwfnQtaimStatus) { mwfnQtaimStatus.textContent = data.message; mwfnQtaimStatus.dataset.error = "true"; }
+        syncOverlayBar();
+        settleAnalysisWaiters("qtaim", new Error(data.message));
+        return;
+      }
+      cachedQtaim = {jobId: resultJobId, data: data.result, elapsedMs: data.elapsedMs ?? 0};
+      if (enable3d) showQtaim3d = true;
+      renderQtaimPanel();
+      syncOverlayBar();
+      draw();
+      settleAnalysisWaiters("qtaim", null, data.result);
+      return;
+    }
+    if (data.type === "igmh" || data.type === "igmh-error") {
+      if (data.id !== pendingIgmh?.id) return;
+      const {fragAFlags} = pendingIgmh;
+      pendingIgmh = undefined;
+      if (data.type === "igmh-error") {
+        if (mwfnIgmhStatus) { mwfnIgmhStatus.textContent = data.message; mwfnIgmhStatus.dataset.error = "true"; }
+        syncOverlayBar();
+        settleAnalysisWaiters("igmh", new Error(data.message));
+        return;
+      }
+      cachedIgmh = {jobId: resultJobId, igmhData: data.igmhData, fragAFlags, elapsedMs: data.elapsedMs ?? 0};
+      applyCachedIgmhSurface();
+      settleAnalysisWaiters("igmh", null, {stats: data.igmhData?.stats ?? null, sizes: data.igmhData?.sizes ?? null, elapsedMs: data.elapsedMs ?? 0});
+      return;
+    }
+    if (data.type === "cdft" || data.type === "cdft-error") {
+      if (data.id !== pendingCdft?.id) return;
+      pendingCdft = undefined;
+      if (data.type === "cdft-error") {
+        if (mwfnCdftStatus) { mwfnCdftStatus.textContent = data.message; mwfnCdftStatus.dataset.error = "true"; }
+        syncOverlayBar();
+        settleAnalysisWaiters("cdft", new Error(data.message));
+        return;
+      }
+      cachedCdft = {jobId: resultJobId, data: data.result, elapsedMs: data.elapsedMs ?? 0};
+      renderCdftPanel();
+      syncOverlayBar();
+      settleAnalysisWaiters("cdft", null, data.result);
+      return;
+    }
+    if (data.type === "dual-descriptor" || data.type === "dual-descriptor-error") {
+      if (data.id !== pendingDualDesc?.id) return;
+      pendingDualDesc = undefined;
+      if (data.type === "dual-descriptor-error") {
+        if (mwfnCdftStatus) { mwfnCdftStatus.textContent = data.message; mwfnCdftStatus.dataset.error = "true"; }
+        syncOverlayBar();
+        return;
+      }
+      slider.value = "42";
+      if (mwfnCdftStatus) {
+        mwfnCdftStatus.dataset.error = "false";
+        mwfnCdftStatus.textContent = tr("mwfnCdftDualReady", {
+          grid: data.volume.sizes.join("×"),
+          ms: (data.elapsedMs ?? 0).toFixed(1),
+        });
+      }
+      selectCube({...data.volume, surfaceKind: "dual"});
+      return;
+    }
     if (data.type === "mlip-progress") {
       mlipStatusSpec = {modelId: data.modelId, progress: data};
       if (mlipProgress) {
@@ -3107,6 +4592,7 @@ function initialize(reuseCompiled = false) {
         }
       }
       renderMlipControls();
+      syncProgressChrome();
       return;
     }
     if (data.type === "mlip-loaded") {
@@ -3115,7 +4601,10 @@ function initialize(reuseCompiled = false) {
       mlipLoaded.set(data.modelId, {manifest: data.manifest, source: data.source, cacheHit: data.cacheHit});
       mlipStatusSpec = null;
       renderMlipControls();
-      buttons();
+      syncPreOptControls();
+      if (activeAccuracyPreset !== "custom" && catalog.size) applyAccuracyPreset(activeAccuracyPreset);
+      else buttons();
+      void refreshCachedMlipState();
       return;
     }
     if (data.type === "mlip-error") {
@@ -3129,9 +4618,26 @@ function initialize(reuseCompiled = false) {
     if (data.type === "mlip-cache-cleared") {
       mlipBusy = false;
       mlipLoaded.clear();
+      cachedMlipModelId = null;
       mlipStatusSpec = {cleared: true};
       renderMlipControls();
-      buttons();
+      syncPreOptControls();
+      if (activeAccuracyPreset !== "custom" && catalog.size) applyAccuracyPreset(activeAccuracyPreset);
+      else buttons();
+      return;
+    }
+    if (data.type === "stability" || data.type === "stability-error") {
+      if (data.id !== pendingStability?.id) return;
+      pendingStability = undefined;
+      if (data.type === "stability-error") {
+        stabilityResult = {error: data.message};
+        renderStabilityBar();
+        settleStabilityWaiters(new Error(data.message));
+      } else {
+        stabilityResult = {...data.stability, elapsedMs: data.elapsedMs};
+        renderStabilityBar();
+        settleStabilityWaiters(null, stabilityResult);
+      }
       return;
     }
     if (!active || data.id !== active.id) return;
@@ -3150,7 +4656,9 @@ function initialize(reuseCompiled = false) {
     const {job, started} = active;
     active = undefined; previousResult = undefined; buttons();
     if (data.type === "error") {
+      lastJobError = {message: data.message, job};
       recordLog(job, started, "Failed", undefined, data.message);
+      renderPostDiagnostics();
       const memoryError = /^(?:std::bad_alloc|WASM memory limit reached\.|CPU integral tensor extent overflows size_t|packed (?:spherical ERI capacity exceeded|ERI (?:byte|triangular) count overflow))$/.test(data.message);
       if (memoryError) messageKey("errMemoryLimit", undefined, true);
       else message(data.message, true);
@@ -3176,6 +4684,8 @@ function initialize(reuseCompiled = false) {
 
 function finalizeJobSuccess(job, started, jobId, payload) {
   resultJobId = jobId;
+  lastJobBasisData = job.basisData;
+  lastCompletedJobPayload = job;
   cachedDensityVolume = undefined;
   cachedOrbitalBasis = null;
   pendingOrbitalBasis = undefined;
@@ -3185,6 +4695,14 @@ function finalizeJobSuccess(job, started, jobId, payload) {
   espVertexData = undefined;
   resetRealspaceUi();
   espAnalysis = null;
+  pendingTddft = pendingNto = pendingPol = pendingNmr = pendingRaman = undefined;
+  tddftData = polData = nmrData = null;
+  tddftStatusSpec = polStatusSpec = nmrStatusSpec = ramanStatusSpec = null;
+  rejectAllAnalysisWaiters();
+  pendingStability = undefined;
+  stabilityResult = null;
+  lastJobError = null;
+  lastSubmittedJob = job;
   result = {
     ...payload,
     method: job.method,
@@ -3212,9 +4730,9 @@ function finalizeJobSuccess(job, started, jobId, payload) {
   if (runHistory.length > 20) runHistory.pop();
   if (result.optimized) {
     rememberGeometry(); clearSelection();
-    xyz.value = formatXYZ(result.numbers, result.coordinates, "Optimized · Å");
+    xyz.value = formatXYZ(result.numbers, result.coordinates, result.task === "ts" ? "TS Optimized · Å" : "Optimized · Å");
     commitGeometrySnapshot();
-    model = parseXYZ(xyz.value); selectCube(null); buttons(); persistSession();
+    model = parseXYZ(xyz.value); updatePointGroupBadge(); selectCube(null); buttons(); persistSession();
     if (Array.isArray(result.trajectory) && result.trajectory.length > 1) {
       trajectoryPlayer.load(result.numbers, result.trajectory, {startIndex: result.trajectory.length - 1});
     } else {
@@ -3335,35 +4853,58 @@ function showStartupFailure(reason) {
   retryWasm.hidden = false;
 }
 
-function submit(geometry) {
-  if (!model || !ready || active || importing) return;
+function submit(geometry, {task = null} = {}) {
+  if (!model || !ready || active || importing || batchTask) return;
   if (!charge.checkValidity() || !multiplicity.checkValidity() || !charge.value || !multiplicity.value) {
     messageKey("errChargeSpin", undefined, true); return;
   }
+  const isTs = task === "ts";
   const group = catalog.get(method.value);
   const selected = chooseMethod(group, Number(multiplicity.value));
-  if (!selected?.cpu || (geometry && !selected.forces)) return;
+  if (!selected?.cpu || ((geometry || isTs) && !selected.forces)) return;
   if (method.value && preferredMethod !== method.value) {
     preferredMethod = method.value;
     persistSession();
   }
   if (group.dft && !grid.checkValidity()) { messageKey("errGridLevel", undefined, true); return; }
+  let solvationConfig = {active: false, id: "none", dielectric: 1.0};
+  if (!isMlipMethod(selected.name) && solventSelect) {
+    try {
+      solvationConfig = resolveSolventConfig(solventSelect.value, solventEpsilon?.value);
+    } catch {
+      messageKey("errSolventEps", undefined, true);
+      return;
+    }
+  }
   const isRemote = backendMode === "remote";
+  const mlipSelected = isMlipMethod(selected.name);
+  const executeRemotely = isRemote && !mlipSelected;
+  if (isRemote && mlipSelected && !worker) {
+    messageKey("mlipWasmRequired", undefined, true);
+    return;
+  }
   const canScfDf = supportsScfDf(group, selected);
   const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
-    multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked, optimize: geometry,
+    multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked,
+    optimize: Boolean(geometry) || isTs,
+    ...(isTs ? {task: "ts"} : {}),
     accuracyPreset: activeAccuracyPreset,
-    xtbPreOptimize: Boolean(geometry && useXtbPreOpt.checked && !useXtbPreOpt.disabled),
+    xtbPreOptimize: Boolean(geometry && !isTs && useXtbPreOpt.checked && !useXtbPreOpt.disabled),
+    preOptEngine: useMlipPreOpt?.checked !== false ? "auto" : "xtb",
     wasmThreads,
     startupTelemetry: wasmStartupTelemetry,
     scfDensityFittingAvailable: canScfDf,
-    remoteBackend: isRemote,
-    serverDevice: isRemote ? remoteDevice : undefined,
-    ...(isMlipMethod(selected.name) ? {
+    remoteBackend: executeRemotely,
+    serverDevice: executeRemotely ? remoteDevice : undefined,
+    ...(solvationConfig.active ? {solvation: solvationConfig} : {}),
+    ...(mlipSelected ? {
       mlipConfig: {mirror: mlipMirror?.value || "auto", customUrl: mlipCustomUrl?.value.trim() || ""},
     } : {}),
     ...(group.dft ? {grid: Number(grid.value)} : {})};
-  if (vibrationToggle.checked && !vibrationToggle.disabled) {
+  if (isTs) {
+    const kelvin = temperature.valueAsNumber;
+    job.vibrationTemperature = Number.isFinite(kelvin) && kelvin > 0 ? kelvin : 298.15;
+  } else if (vibrationToggle.checked && !vibrationToggle.disabled) {
     const kelvin = temperature.valueAsNumber;
     if (!Number.isFinite(kelvin) || kelvin <= 0) { messageKey("errTemperature", undefined, true); return; }
     job.vibrationTemperature = kelvin;
@@ -3412,7 +4953,7 @@ function submit(geometry) {
       job.basisData = packed.data;
       job.basisRepresentation = packed.representation;
       job.basisVersion = data.version;
-      if (isRemote) {
+      if (executeRemotely) {
         job.basisJson = basis.value === "local-bse" ? customBasisRawText : presetRawTexts.get(basis.value);
       }
     } catch (error) { message(error.message, true); return; }
@@ -3426,10 +4967,10 @@ function submit(geometry) {
   const jobId = ++nextId;
   active = {job, id: jobId, started: performance.now()};
   buttons();
-  if (isRemote) {
+  if (executeRemotely) {
     const controller = new AbortController();
     remoteAbort = controller;
-    messageKey(geometry ? "remoteRunningOptimize" : "remoteRunningSinglePoint", {method: job.method.toUpperCase()});
+    messageKey(isTs ? "remoteRunningTsOpt" : geometry ? "remoteRunningOptimize" : "remoteRunningSinglePoint", {method: job.method.toUpperCase()});
     executeRemoteJob(remoteUrl.value, job, {
       token: remoteToken.value,
       signal: controller.signal,
@@ -3457,7 +4998,7 @@ function submit(geometry) {
       });
     return;
   }
-  messageKey(geometry ? "runningOptimize" : "runningSinglePoint", {method: job.method.toUpperCase()});
+  messageKey(isTs ? "runningTsOpt" : geometry ? "runningOptimize" : "runningSinglePoint", {method: job.method.toUpperCase()});
   worker.postMessage({job, id: active.id});
 }
 
@@ -3558,6 +5099,53 @@ async function open(input) {
     }
     if (/\.inp$/i.test(input.name)) {
       applyImportedWavefunctionPreview(parseOrcaInput(text), "INP", input.name);
+      return;
+    }
+    if (/\.gqc\.json$/i.test(input.name) || (/\.json$/i.test(input.name) && text.includes('"generativeqc-project"'))) {
+      const imported = importGqcArchive(text);
+      rememberGeometry();
+      xyz.value = imported.xyz;
+      charge.value = String(imported.charge);
+      multiplicity.value = String(imported.multiplicity);
+      if (imported.method) preferredMethod = imported.method;
+      if (imported.basis) defaultBasis = imported.basis;
+      if (imported.grid !== undefined) grid.value = String(imported.grid);
+      if (imported.reactionProfile) diagramProfile = structuredClone(imported.reactionProfile);
+      commitGeometrySnapshot();
+      updateGeometry();
+      if (imported.resultSummary && Number.isFinite(imported.resultSummary.energyEh)) {
+        resultJobId = undefined;
+        result = {
+          energy: imported.resultSummary.energyEh,
+          iterations: imported.resultSummary.iterations ?? 0,
+          residual: imported.resultSummary.residual ?? 0,
+          optimized: Boolean(imported.resultSummary.optimized),
+          wasmSeconds: imported.resultSummary.wasmSeconds ?? 0,
+          forces: imported.resultSummary.forces ?? undefined,
+          orbitals: imported.resultSummary.orbitals ?? undefined,
+          vibrations: imported.resultSummary.vibrations ?? undefined,
+          properties: Number.isFinite(imported.resultSummary.dipoleNormDebye)
+            ? {
+              dipoleNormDebye: imported.resultSummary.dipoleNormDebye,
+              mullikenCharges: imported.resultSummary.mullikenCharges ?? undefined,
+            }
+            : undefined,
+          method: imported.method,
+          basis: imported.basis || null,
+          numbers: imported.numbers,
+          coordinates: imported.coordinates,
+          charge: imported.charge,
+          multiplicity: imported.multiplicity,
+        };
+        showResult();
+      }
+      syncMethod();
+      persistSession();
+      messageKey("importedGqcJson", {
+        name: input.name,
+        atoms: imported.numbers.length,
+        method: (imported.method || "pbe").toUpperCase(),
+      });
       return;
     }
     if (/\.cub(e)?$/i.test(input.name)) {
@@ -3708,6 +5296,11 @@ auxiliaryBasis.addEventListener("change", () => {
 optForceTol.addEventListener("input", setCustomAccuracyPreset);
 useXtbPreOpt.addEventListener("change", () => {
   setCustomAccuracyPreset();
+  syncPreOptControls();
+  persistSession();
+});
+useMlipPreOpt?.addEventListener("change", () => {
+  if (activeAccuracyPreset !== "custom" && catalog.size) applyAccuracyPreset(activeAccuracyPreset);
   persistSession();
 });
 for (const btn of accuracyPresetButtons) {
@@ -3876,13 +5469,13 @@ for (const btn of fragmentQuickButtons) {
 wireRadioGroupKeyboard(fragmentQuickButtons, selectFragmentChip);
 const modeShortcuts = ["move", "rotate", "add", "fragment", "replace", "delete", "measure"];
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && historySidebarOpen && !sketcherDialog.open && !engineDialog?.open && !scanDialog?.open) {
+  if (event.key === "Escape" && historySidebarOpen && !sketcherDialog.open && !engineDialog?.open && !scanDialog?.open && !reactionDialog?.open && !builderStudioDialog?.open && !diagramDialog?.open) {
     event.preventDefault();
     setHistorySidebarOpen(false);
     return;
   }
   if (event.ctrlKey || event.metaKey || event.altKey || active || importing || batchTask || vibrationFrame ||
-      sketcherDialog.open || engineDialog?.open || scanDialog?.open) return;
+      sketcherDialog.open || engineDialog?.open || scanDialog?.open || reactionDialog?.open || builderStudioDialog?.open || diagramDialog?.open) return;
   if (event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
   const idx = Number(event.key) - 1;
   if (Number.isInteger(idx) && idx >= 0 && idx < modeShortcuts.length) {
@@ -3937,29 +5530,509 @@ byId("sketcher-apply").addEventListener("click", () => {
     sketcherSmiles.textContent = error.message;
   }
 });
+let geomSliderDragSaved = false;
+function applyInternalCoordEdit(indices, targetVal, {checkpoint = true, keepSelection = true} = {}) {
+  if (!model || !indices || indices.length < 2 || indices.length > 4 || active || importing) return false;
+  let updated;
+  if (indices.length === 2) updated = setBondLength(model, indices[0], indices[1], targetVal);
+  else if (indices.length === 3) updated = setBondAngle(model, indices[0], indices[1], indices[2], targetVal);
+  else updated = setDihedralAngle(model, indices[0], indices[1], indices[2], indices[3], targetVal);
+  const savedSelection = keepSelection ? selection.slice() : [];
+  const savedAtomCharges = atomCharges ? atomCharges.slice() : null;
+  if (checkpoint) rememberGeometry(true);
+  view.holdFit();
+  xyz.value = formatXYZ(updated.numbers, updated.coordinates, "Adjusted · Å");
+  updateGeometry(true, savedAtomCharges);
+  if (checkpoint) commitGeometrySnapshot();
+  if (keepSelection) {
+    selection = savedSelection;
+    byId("measurement").textContent = formatMeasurement(selection);
+    syncGeomEditor();
+    syncAnnotationControls();
+  }
+  draw(); repairSpin(); persistSession();
+  return true;
+}
+
+geomSlider?.addEventListener("pointerdown", () => { geomSliderDragSaved = false; });
+geomSlider?.addEventListener("input", () => {
+  if (!model || selection.length < 2 || active || importing) return;
+  const targetVal = Number(geomSlider.value);
+  if (!Number.isFinite(targetVal)) return;
+  try {
+    if (!geomSliderDragSaved) {
+      rememberGeometry(true);
+      geomSliderDragSaved = true;
+    }
+    applyInternalCoordEdit(selection, targetVal, {checkpoint: false, keepSelection: true});
+    geomValue.value = selection.length === 2 ? targetVal.toFixed(4) : targetVal.toFixed(2);
+  } catch { /* Ignore degenerate intermediate values while sliding. */ }
+});
+geomSlider?.addEventListener("change", () => {
+  if (geomSliderDragSaved) {
+    commitGeometrySnapshot();
+    geomSliderDragSaved = false;
+    messageKey("geomUpdated");
+  }
+});
+
 geomEditor.addEventListener("submit", event => {
   event.preventDefault();
   if (!model || selection.length < 2 || active || importing) return;
   const targetVal = Number(geomValue.value);
   try {
-    let updated;
-    if (selection.length === 2) updated = setBondLength(model, selection[0], selection[1], targetVal);
-    else if (selection.length === 3) updated = setBondAngle(model, selection[0], selection[1], selection[2], targetVal);
-    else if (selection.length === 4) updated = setDihedralAngle(model, selection[0], selection[1], selection[2], selection[3], targetVal);
-    else return;
-    const savedSelection = selection.slice();
-    const savedAtomCharges = atomCharges ? atomCharges.slice() : null;
-    rememberGeometry(true); view.holdFit();
-    xyz.value = formatXYZ(updated.numbers, updated.coordinates, "Adjusted · Å");
-    updateGeometry(true, savedAtomCharges); commitGeometrySnapshot();
-    selection = savedSelection;
-    byId("measurement").textContent = formatMeasurement(selection);
-    syncGeomEditor();
-    syncAnnotationControls();
-    draw(); repairSpin(); persistSession();
-    messageKey("geomUpdated");
+    if (applyInternalCoordEdit(selection, targetVal, {checkpoint: true, keepSelection: true})) {
+      messageKey("geomUpdated");
+    }
   } catch (error) {
     message(error.message, true);
+  }
+});
+
+// ---- Built-in Offline 2D Sketcher, 3D Geometry/Fragment Studio & 2-Molecule Complex Assembler ----
+let sketch2dCtrl = null;
+let activeBuilderTab = "sketch2d";
+let studioGeomDragSaved = false;
+let complexHostSnapshot = null;
+
+function setBuilderStudioTab(tab) {
+  const normalized = ["sketch2d", "geom3d", "complex"].includes(tab) ? tab : "sketch2d";
+  // If leaving complex tab without merging, restore original host geometry preview.
+  if (activeBuilderTab === "complex" && normalized !== "complex") restoreComplexPreview();
+  activeBuilderTab = normalized;
+  for (const btn of studioTabButtons) {
+    btn.setAttribute("aria-selected", String(btn.dataset.builderTab === normalized));
+  }
+  for (const panel of studioTabPanels) {
+    panel.hidden = panel.dataset.builderPanel !== normalized;
+  }
+  if (normalized === "sketch2d") {
+    ensureSketch2dReady();
+    requestAnimationFrame(() => sketch2dCtrl?.render());
+  } else if (normalized === "geom3d") {
+    syncStudioGeom3dPanel();
+  } else if (normalized === "complex") {
+    initComplexTab();
+  }
+}
+
+function updateSketch2dStatus(summary) {
+  if (!sketch2dInfo) return;
+  if (!summary || !summary.heavyCount) {
+    sketch2dInfo.textContent = tr("sketch2dEmptyHint");
+  } else {
+    const qStr = summary.totalCharge > 0 ? `+${summary.totalCharge}` : String(summary.totalCharge);
+    sketch2dInfo.textContent = tr("sketch2dSummaryText", {
+      formula: summary.formula,
+      mass: summary.mass.toFixed(2),
+      total: summary.totalAtoms,
+      charge: qStr,
+    });
+  }
+  if (sketch2dUndoBtn) sketch2dUndoBtn.disabled = !sketch2dCtrl?.graph.canUndo();
+  if (sketch2dRedoBtn) sketch2dRedoBtn.disabled = !sketch2dCtrl?.graph.canRedo();
+}
+
+function syncSketch2dToolButtons() {
+  if (!sketch2dCtrl) return;
+  const tool = sketch2dCtrl.getTool();
+  const el = sketch2dCtrl.getElement();
+  for (const btn of document.querySelectorAll("[data-s2d-tool]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.s2dTool === tool));
+  }
+  for (const btn of document.querySelectorAll("[data-s2d-el]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.s2dEl === el));
+  }
+  for (const btn of document.querySelectorAll("[data-s2d-ring]")) {
+    btn.setAttribute("aria-pressed", String(`ring:${btn.dataset.s2dRing}` === tool));
+  }
+  for (const btn of document.querySelectorAll("[data-s2d-group]")) {
+    btn.setAttribute("aria-pressed", String(`group:${btn.dataset.s2dGroup}` === tool));
+  }
+}
+
+function ensureSketch2dReady() {
+  if (!sketch2dCanvas) return;
+  if (!sketch2dCtrl) {
+    sketch2dCtrl = createSketcher2D(sketch2dCanvas, {
+      onChange: summary => updateSketch2dStatus(summary),
+    });
+    updateSketch2dStatus(sketch2dCtrl.graph.summary());
+    syncSketch2dToolButtons();
+  }
+}
+
+async function applySketch2dToCanvas({cleanWithXtb = false} = {}) {
+  ensureSketch2dReady();
+  if (!sketch2dCtrl || !sketch2dCtrl.graph.atoms.length) {
+    sketch2dInfo.textContent = tr("sketcherEmpty");
+    return;
+  }
+  try {
+    const built = convert2dGraphTo3d(sketch2dCtrl.graph);
+    rememberGeometry();
+    clearSelection();
+    xyz.value = formatXYZ(built.numbers, built.coordinates, "2D Sketch 3D · Å");
+    charge.value = String(built.charge);
+    multiplicity.value = String(built.multiplicity);
+    updateGeometry(true);
+    commitGeometrySnapshot();
+    repairSpin();
+    view.reset();
+    persistSession();
+    builderStudioDialog?.close();
+    if (!cleanWithXtb || !ready || active || importing) {
+      messageKey("s2dSentStatus", {
+        formula: built.formula || `${built.numbers.length} atoms`,
+        atoms: built.numbers.length,
+        ms: built.elapsedMs.toFixed(1),
+      });
+      return;
+    }
+    // Optional fast GFN2-xTB relaxation right after embedding.
+    messageKey("s2dSentXtbRunning", {formula: built.formula || `${built.numbers.length} atoms`});
+    const xtbTask = {cancelled: false, abortController: null};
+    batchTask = xtbTask;
+    buttons();
+    try {
+      const xtbRes = await executeBatchStep({
+        numbers: built.numbers,
+        coordinates: built.coordinates,
+        charge: Number(charge.value) || 0,
+        multiplicity: Number(multiplicity.value) || 1,
+        method: "gfn2-xtb",
+        basis: "",
+        withForces: false,
+        optimize: true,
+        remoteBackend: backendMode === "remote",
+        solverOptions: {maxOptSteps: 40, optForceTolerance: 5e-4},
+      }, xtbTask);
+      if (!xtbTask.cancelled && Array.isArray(xtbRes?.coordinates) && xtbRes.coordinates.length === built.coordinates.length) {
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(built.numbers, xtbRes.coordinates, "2D Sketch + GFN2-xTB · Å");
+        updateGeometry(true);
+        commitGeometrySnapshot();
+        persistSession();
+        messageKey("s2dSentXtbDone", {
+          steps: xtbRes.iterations ?? 0,
+          seconds: (xtbRes.wasmSeconds ?? 0).toFixed(2),
+        });
+      }
+    } catch (xtbErr) {
+      message(xtbErr?.message || String(xtbErr), true);
+    } finally {
+      if (batchTask === xtbTask) batchTask = null;
+      buttons();
+    }
+  } catch (error) {
+    if (sketch2dInfo) sketch2dInfo.textContent = error?.message || String(error);
+  }
+}
+
+function parseStudioGeomIndices() {
+  if (!model || !studioGeomAtoms) return [];
+  return parseAtomIndices(studioGeomAtoms.value, model.numbers.length) ?? [];
+}
+
+function syncStudioGeom3dPanel() {
+  if (!model || !studioGeomAtoms) return;
+  if (selection.length >= 2 && selection.length <= 4) {
+    studioGeomAtoms.value = selection.map(i => i + 1).join(" ");
+  } else if (!studioGeomAtoms.value.trim() && model.numbers.length >= 2) {
+    const adj = inferAdjacency(model.numbers, model.coordinates);
+    const j = adj[0]?.[0] ?? 1;
+    studioGeomAtoms.value = `1 ${j + 1}`;
+  }
+  syncStudioGeomSliderFromInput();
+  if (studioTargetAtom) {
+    const defaultIdx = selection.length ? selection[selection.length - 1] + 1 : 1;
+    const cur = Math.max(1, Math.min(model.numbers.length, Number(studioTargetAtom.value) || defaultIdx));
+    studioTargetAtom.max = String(model.numbers.length);
+    studioTargetAtom.value = String(selection.length ? defaultIdx : cur);
+    syncStudioTargetAtomDesc();
+  }
+}
+
+function syncStudioTargetAtomDesc() {
+  if (!model || !studioTargetAtom || !studioTargetAtomDesc) return;
+  const idx = Number(studioTargetAtom.value);
+  if (!Number.isInteger(idx) || idx < 1 || idx > model.numbers.length) {
+    studioTargetAtomDesc.textContent = "";
+    return;
+  }
+  studioTargetAtomDesc.textContent = tr("studioTargetAtomInfo", {
+    idx,
+    el: elements[model.numbers[idx - 1]] || "?",
+    total: model.numbers.length,
+  });
+}
+
+function syncStudioGeomSliderFromInput() {
+  if (!studioGeomSlider || !studioGeomValue || !studioGeomReadout) return;
+  const indices = parseStudioGeomIndices();
+  const measured = indices.length >= 2 ? measureSelection(model, indices) : null;
+  if (!measured) {
+    studioGeomSlider.disabled = true;
+    studioGeomValue.disabled = true;
+    studioGeomReadout.textContent = "—";
+    return;
+  }
+  studioGeomSlider.disabled = false;
+  studioGeomValue.disabled = false;
+  studioGeomUnit.textContent = measured.unit;
+  if (measured.kind === "distance") {
+    studioGeomSlider.min = "0.5"; studioGeomSlider.max = "5.0"; studioGeomSlider.step = "0.01";
+    studioGeomValue.min = "0.2"; studioGeomValue.max = "50"; studioGeomValue.step = "0.01";
+    studioGeomSlider.value = String(Math.max(0.5, Math.min(5.0, measured.value)));
+    studioGeomValue.value = measured.value.toFixed(3);
+    studioGeomReadout.textContent = `${measured.value.toFixed(3)} Å`;
+  } else if (measured.kind === "angle") {
+    studioGeomSlider.min = "30"; studioGeomSlider.max = "179"; studioGeomSlider.step = "0.5";
+    studioGeomValue.min = "2"; studioGeomValue.max = "179"; studioGeomValue.step = "0.5";
+    studioGeomSlider.value = String(Math.max(30, Math.min(179, measured.value)));
+    studioGeomValue.value = measured.value.toFixed(1);
+    studioGeomReadout.textContent = `${measured.value.toFixed(1)}°`;
+  } else {
+    studioGeomSlider.min = "-180"; studioGeomSlider.max = "180"; studioGeomSlider.step = "1";
+    studioGeomValue.min = "-180"; studioGeomValue.max = "180"; studioGeomValue.step = "1";
+    studioGeomSlider.value = String(Math.max(-180, Math.min(180, measured.value)));
+    studioGeomValue.value = measured.value.toFixed(1);
+    studioGeomReadout.textContent = `${measured.value.toFixed(1)}°`;
+  }
+}
+
+function readComplexGuest() {
+  const key = complexGuestPreset?.value || "water";
+  if (key === "custom") {
+    const parsed = parseXYZ(complexCustomXyz?.value || "");
+    return {numbers: parsed.numbers, coordinates: parsed.coordinates, charge: Number(complexGuestCharge?.value) || 0};
+  }
+  const preset = getComplexPreset(key);
+  return {numbers: preset.numbers, coordinates: preset.coordinates, charge: Number(complexGuestCharge?.value) || 0};
+}
+
+function readComplexPose() {
+  const pose = {};
+  for (const id of complexSliderIds) {
+    const el = byId(`complex-${id}`);
+    const val = Number(el?.value) || 0;
+    pose[id] = val;
+    const out = byId(`complex-${id}-val`);
+    if (out) out.textContent = id.startsWith("d") ? val.toFixed(1) : String(Math.round(val));
+  }
+  return pose;
+}
+
+function restoreComplexPreview() {
+  if (!complexHostSnapshot) return;
+  complexHostSnapshot = null;
+  draw();
+}
+
+function updateComplexPreview() {
+  if (!complexHostSnapshot || !complexSummaryEl) return;
+  try {
+    const guest = readComplexGuest();
+    const pose = readComplexPose();
+    const hostCharge = Number(charge.value) || 0;
+    const assembled = assembleComplex(complexHostSnapshot, guest, pose, {hostCharge, guestCharge: guest.charge});
+    view.set({numbers: assembled.numbers, coordinates: assembled.coordinates}, undefined, undefined, [], null, null);
+    const chargeStr = assembled.charge > 0 ? `+${assembled.charge}` : String(assembled.charge);
+    const key = assembled.minIntermolecularDistance < 1.3 ? "complexSummaryClash" : "complexSummaryText";
+    complexSummaryEl.dataset.error = String(assembled.minIntermolecularDistance < 1.3);
+    complexSummaryEl.textContent = tr(key, {
+      a: assembled.hostCount,
+      b: assembled.guestCount,
+      total: assembled.numbers.length,
+      charge: chargeStr,
+      dist: assembled.minIntermolecularDistance.toFixed(2),
+    });
+    if (complexMergeBtn) complexMergeBtn.disabled = false;
+  } catch {
+    complexSummaryEl.dataset.error = "true";
+    complexSummaryEl.textContent = tr("complexInvalidGuest");
+    if (complexMergeBtn) complexMergeBtn.disabled = true;
+  }
+}
+
+function initComplexTab({autoPlace = true} = {}) {
+  if (!model) return;
+  complexHostSnapshot = {numbers: model.numbers.slice(), coordinates: model.coordinates.slice()};
+  if (complexCustomXyz) complexCustomXyz.hidden = complexGuestPreset?.value !== "custom";
+  if (autoPlace) {
+    try {
+      const guest = readComplexGuest();
+      const suggested = suggestComplexOffset(complexHostSnapshot, guest);
+      for (const id of complexSliderIds) {
+        const el = byId(`complex-${id}`);
+        if (el) el.value = String(suggested[id] ?? 0);
+      }
+    } catch { /* Keep current pose if custom XYZ is empty. */ }
+  }
+  updateComplexPreview();
+}
+
+openBuilderStudioButton?.addEventListener("click", () => {
+  if (active || importing || !builderStudioDialog) return;
+  if (!builderStudioDialog.open) builderStudioDialog.showModal();
+  setBuilderStudioTab(activeBuilderTab);
+});
+builderStudioClose?.addEventListener("click", () => {
+  restoreComplexPreview();
+  builderStudioDialog?.close();
+});
+builderStudioDialog?.addEventListener("close", () => restoreComplexPreview());
+for (const btn of studioTabButtons) {
+  btn.addEventListener("click", () => setBuilderStudioTab(btn.dataset.builderTab));
+}
+for (const btn of document.querySelectorAll("[data-s2d-tool]")) {
+  btn.addEventListener("click", () => {
+    ensureSketch2dReady();
+    sketch2dCtrl?.setTool(btn.dataset.s2dTool);
+    syncSketch2dToolButtons();
+  });
+}
+for (const btn of document.querySelectorAll("[data-s2d-el]")) {
+  btn.addEventListener("click", () => {
+    ensureSketch2dReady();
+    sketch2dCtrl?.setElement(btn.dataset.s2dEl);
+    syncSketch2dToolButtons();
+  });
+}
+for (const btn of document.querySelectorAll("[data-s2d-ring]")) {
+  btn.addEventListener("click", () => {
+    ensureSketch2dReady();
+    const ringId = btn.dataset.s2dRing;
+    if (sketch2dCtrl && sketch2dCtrl.graph.atoms.length === 0) {
+      sketch2dCtrl.stampRingCenter(ringId);
+    }
+    sketch2dCtrl?.setTool(`ring:${ringId}`);
+    syncSketch2dToolButtons();
+  });
+}
+for (const btn of document.querySelectorAll("[data-s2d-group]")) {
+  btn.addEventListener("click", () => {
+    ensureSketch2dReady();
+    sketch2dCtrl?.setTool(`group:${btn.dataset.s2dGroup}`);
+    syncSketch2dToolButtons();
+  });
+}
+sketch2dUndoBtn?.addEventListener("click", () => sketch2dCtrl?.undo());
+sketch2dRedoBtn?.addEventListener("click", () => sketch2dCtrl?.redo());
+sketch2dClearBtn?.addEventListener("click", () => sketch2dCtrl?.clear());
+sketch2dSend3dBtn?.addEventListener("click", () => applySketch2dToCanvas({cleanWithXtb: false}));
+sketch2dSendXtbBtn?.addEventListener("click", () => applySketch2dToCanvas({cleanWithXtb: true}));
+
+studioGeomAtoms?.addEventListener("input", syncStudioGeomSliderFromInput);
+studioGeomSlider?.addEventListener("pointerdown", () => { studioGeomDragSaved = false; });
+studioGeomSlider?.addEventListener("input", () => {
+  const indices = parseStudioGeomIndices();
+  const targetVal = Number(studioGeomSlider.value);
+  if (indices.length < 2 || !Number.isFinite(targetVal)) return;
+  try {
+    if (!studioGeomDragSaved) { rememberGeometry(true); studioGeomDragSaved = true; }
+    applyInternalCoordEdit(indices, targetVal, {checkpoint: false, keepSelection: false});
+    studioGeomValue.value = indices.length === 2 ? targetVal.toFixed(3) : targetVal.toFixed(1);
+    studioGeomReadout.textContent = `${studioGeomValue.value}${indices.length === 2 ? " Å" : "°"}`;
+  } catch { /* Ignore degenerate intermediate slider value. */ }
+});
+studioGeomSlider?.addEventListener("change", () => {
+  if (studioGeomDragSaved) { commitGeometrySnapshot(); studioGeomDragSaved = false; }
+});
+studioGeomValue?.addEventListener("change", () => {
+  const indices = parseStudioGeomIndices();
+  const targetVal = Number(studioGeomValue.value);
+  if (indices.length < 2 || !Number.isFinite(targetVal)) return;
+  try {
+    applyInternalCoordEdit(indices, targetVal, {checkpoint: true, keepSelection: false});
+    syncStudioGeomSliderFromInput();
+  } catch (error) { message(error.message, true); }
+});
+studioTargetAtom?.addEventListener("input", syncStudioTargetAtomDesc);
+for (const btn of document.querySelectorAll("[data-studio-replace-el]")) {
+  btn.addEventListener("click", () => {
+    if (!model || active || importing) return;
+    const idx = Number(studioTargetAtom?.value);
+    const z = Number(btn.dataset.studioReplaceEl);
+    if (!Number.isInteger(idx) || idx < 1 || idx > model.numbers.length) return;
+    try {
+      const updated = replaceElement(model, idx - 1, z);
+      rememberGeometry(true); view.holdFit();
+      xyz.value = formatXYZ(updated.numbers, updated.coordinates, "Replaced · Å");
+      updateGeometry(true); commitGeometrySnapshot(); repairSpin(); persistSession();
+      syncStudioGeom3dPanel();
+      messageKey("studioReplacedStatus", {idx, el: elements[z] || "?"});
+    } catch (error) { message(error.message, true); }
+  });
+}
+for (const btn of document.querySelectorAll("[data-studio-graft]")) {
+  btn.addEventListener("click", () => {
+    if (!model || active || importing) return;
+    const idx = Number(studioTargetAtom?.value);
+    const fragId = btn.dataset.studioGraft;
+    if (!Number.isInteger(idx) || idx < 1 || idx > model.numbers.length) return;
+    try {
+      const updated = attachFragment(model, fragId, idx - 1);
+      rememberGeometry(true); view.holdFit();
+      xyz.value = formatXYZ(updated.numbers, updated.coordinates, `Grafted ${fragId} · Å`);
+      updateGeometry(true); commitGeometrySnapshot(); repairSpin(); persistSession();
+      syncStudioGeom3dPanel();
+      messageKey("studioGraftedStatus", {idx, frag: FRAGMENTS[fragId]?.label || fragId});
+    } catch (error) { message(error.message, true); }
+  });
+}
+for (const btn of document.querySelectorAll("[data-studio-coord]")) {
+  btn.addEventListener("click", () => {
+    if (active || importing) return;
+    try {
+      const tpl = buildCoordinationTemplate(btn.dataset.studioCoord);
+      rememberGeometry(); clearSelection();
+      xyz.value = formatXYZ(tpl.numbers, tpl.coordinates, `${tpl.labelEn} · Å`);
+      charge.value = String(tpl.charge);
+      multiplicity.value = String(tpl.multiplicity);
+      updateGeometry(true); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
+      syncStudioGeom3dPanel();
+      messageKey("studioCoordLoaded", {
+        label: currentLang === "en" ? tpl.labelEn : tpl.labelZh,
+        charge: tpl.charge > 0 ? `+${tpl.charge}` : String(tpl.charge),
+      });
+    } catch (error) { message(error.message, true); }
+  });
+}
+complexGuestPreset?.addEventListener("change", () => {
+  const key = complexGuestPreset.value;
+  if (complexCustomXyz) complexCustomXyz.hidden = key !== "custom";
+  if (key !== "custom" && complexGuestCharge) {
+    complexGuestCharge.value = String(getComplexPreset(key).charge);
+  }
+  initComplexTab({autoPlace: true});
+});
+complexGuestCharge?.addEventListener("input", updateComplexPreview);
+complexCustomXyz?.addEventListener("input", updateComplexPreview);
+complexAutoPlaceBtn?.addEventListener("click", () => initComplexTab({autoPlace: true}));
+for (const id of complexSliderIds) {
+  byId(`complex-${id}`)?.addEventListener("input", updateComplexPreview);
+}
+complexMergeBtn?.addEventListener("click", () => {
+  if (!complexHostSnapshot || active || importing) return;
+  try {
+    const guest = readComplexGuest();
+    const pose = readComplexPose();
+    const hostCharge = Number(charge.value) || 0;
+    const assembled = assembleComplex(complexHostSnapshot, guest, pose, {hostCharge, guestCharge: guest.charge});
+    complexHostSnapshot = null;
+    rememberGeometry(); clearSelection();
+    xyz.value = formatXYZ(assembled.numbers, assembled.coordinates, "2-Molecule Complex · Å");
+    charge.value = String(assembled.charge);
+    updateGeometry(true); commitGeometrySnapshot(); repairSpin(); view.reset(); persistSession();
+    builderStudioDialog?.close();
+    messageKey("complexMergedStatus", {
+      total: assembled.numbers.length,
+      charge: assembled.charge > 0 ? `+${assembled.charge}` : String(assembled.charge),
+    });
+  } catch (error) {
+    if (complexSummaryEl) { complexSummaryEl.dataset.error = "true"; complexSummaryEl.textContent = error.message; }
   }
 });
 vibrationToggle.addEventListener("change", buttons);
@@ -4061,27 +6134,7 @@ byId("copy-xyz").addEventListener("click", async () => {
     messageKey("copyFailed", undefined, true);
   }
 });
-byId("share-link").addEventListener("click", async () => {
-  if (!model) return;
-  const hash = encodeShareHash({
-    xyz: formatXYZ(model.numbers, model.coordinates),
-    charge: Number(charge.value),
-    multiplicity: Number(multiplicity.value),
-    method: method.value || preferredMethod,
-    basis: basis.value || defaultBasis || "",
-    grid: Number(grid.value),
-  });
-  if (!hash) { messageKey("shareTooLarge", undefined, true); return; }
-  const shareUrl = `${location.origin}${location.pathname}${location.search}${hash}`;
-  try {
-    history.replaceState(null, "", hash);
-    await navigator.clipboard.writeText(shareUrl);
-    messageKey("sharedLinkCopied");
-  } catch {
-    history.replaceState(null, "", hash);
-    messageKey("copyFailed", undefined, true);
-  }
-});
+byId("share-link").addEventListener("click", () => copyCompressedShareUrl());
 byId("undo").addEventListener("click", () => {
   const previous = undo.pop();
   if (!previous) return;
@@ -4100,6 +6153,7 @@ byId("redo").addEventListener("click", () => {
 });
 run.addEventListener("click", () => submit(false));
 optimize.addEventListener("click", () => submit(true));
+optimizeTs?.addEventListener("click", () => submit(true, {task: "ts"}));
 cancel.addEventListener("click", () => {
   if (!active) return;
   const cancelledJob = active.job;
@@ -4121,6 +6175,10 @@ cancel.addEventListener("click", () => {
   worker.terminate();
   messageKey("cancellingRestart");
   initialize(true);
+});
+viewportActivityStop?.addEventListener("click", () => {
+  if (batchTask) stopBatchTask();
+  else if (active && !active.isBatchStep) cancel.click();
 });
 byId("reset-view").addEventListener("click", view.reset);
 renderModeButton.addEventListener("click", () => {
@@ -4158,7 +6216,7 @@ realspaceOffsetSlider?.addEventListener("input", () => {
 realspaceContoursToggle?.addEventListener("change", () => redrawRealspaceCanvases());
 runRealspacePlaneButton?.addEventListener("click", () => requestRealspacePlane());
 exportRealspacePngButton?.addEventListener("click", () => {
-  const names = ["density", "elf", "lol", "esp", "mo"];
+  const names = ["density", "elf", "lol", "esp", "mo", "laplacian"];
   const tag = names[cachedPlaneResult?.fieldKind ?? 1] ?? "realspace";
   exportCanvasPng(realspacePlaneCanvas, `generativeqc-${tag}-slice.png`);
 });
@@ -4179,14 +6237,87 @@ toggleDipoleButton?.addEventListener("click", () => {
   syncOverlayBar();
   draw();
 });
+toggleBondOrdersButton?.addEventListener("click", () => {
+  if (!showBondOrders3d && !isCurrentCache(cachedBondOrders) && result?.properties?.canSampleDensity && !result.remoteBackend) {
+    requestBondOrders({enable3d: true});
+    return;
+  }
+  showBondOrders3d = !showBondOrders3d;
+  syncOverlayBar();
+  draw();
+});
+toggleQtaimPathsButton?.addEventListener("click", () => {
+  if (!showQtaim3d && !isCurrentCache(cachedQtaim)) {
+    requestQtaim({enable3d: true});
+    return;
+  }
+  showQtaim3d = !showQtaim3d;
+  syncOverlayBar();
+  draw();
+});
 toggleChargeButton?.addEventListener("click", () => {
+  const scheme = chargeSchemeSelect?.value || "mulliken";
+  const needsAdv = ["hirshfeld", "adch", "chelpg", "resp"].includes(scheme);
+  if (!colorByCharge && needsAdv && !isCurrentCache(cachedAdvCharges)) {
+    requestAdvancedCharges({activateColor: true});
+    return;
+  }
   colorByCharge = !colorByCharge;
   syncOverlayBar();
   draw();
 });
 chargeSchemeSelect?.addEventListener("change", () => {
+  const scheme = chargeSchemeSelect.value;
+  const needsAdv = ["hirshfeld", "adch", "chelpg", "resp"].includes(scheme);
+  if (needsAdv && !isCurrentCache(cachedAdvCharges)) {
+    requestAdvancedCharges({activateColor: colorByCharge});
+    return;
+  }
   if (colorByCharge) draw();
 });
+runMwfnBoButton?.addEventListener("click", () => requestBondOrders({enable3d: showBondOrders3d}));
+mwfnBoMetricSelect?.addEventListener("change", () => { if (showBondOrders3d) draw(); });
+mwfnBo3dToggle?.addEventListener("click", () => {
+  if (!showBondOrders3d && !isCurrentCache(cachedBondOrders)) {
+    requestBondOrders({enable3d: true});
+    return;
+  }
+  showBondOrders3d = !showBondOrders3d;
+  syncOverlayBar();
+  draw();
+});
+runMwfnChargesButton?.addEventListener("click", () => requestAdvancedCharges({activateColor: colorByCharge}));
+runMwfnQtaimButton?.addEventListener("click", () => requestQtaim({enable3d: true}));
+mwfnQtaim3dToggle?.addEventListener("click", () => {
+  if (!showQtaim3d && !isCurrentCache(cachedQtaim)) {
+    requestQtaim({enable3d: true});
+    return;
+  }
+  showQtaim3d = !showQtaim3d;
+  syncOverlayBar();
+  draw();
+});
+mwfnIgmhAutoButton?.addEventListener("click", () => {
+  if (!result?.numbers?.length || !result?.coordinates?.length) return;
+  const auto = autoDetectFragments(result.numbers, result.coordinates);
+  if (mwfnIgmhFragAInput) mwfnIgmhFragAInput.value = auto.rangeA;
+  if (mwfnIgmhStatus) {
+    mwfnIgmhStatus.dataset.error = "false";
+    mwfnIgmhStatus.textContent = auto.autoSplitByConnectivity
+      ? tr("mwfnIgmhAutoSplitConn", {count: auto.components.length, rangeA: auto.rangeA})
+      : tr("mwfnIgmhAutoSplitHalf", {rangeA: auto.rangeA});
+  }
+});
+runMwfnIgmhButton?.addEventListener("click", () => requestIgmh());
+mwfnIgmhIsoSlider?.addEventListener("input", () => {
+  if (mwfnIgmhIsoLabel) mwfnIgmhIsoLabel.textContent = Number(mwfnIgmhIsoSlider.value).toFixed(3);
+  if (isCurrentCache(cachedIgmh)) applyCachedIgmhSurface();
+});
+exportIgmhPngButton?.addEventListener("click", () => {
+  exportCanvasPng(mwfnIgmhCanvas, "generativeqc-igmh-scatter.png");
+});
+runMwfnCdftButton?.addEventListener("click", () => requestCdft());
+showMwfnDualDescButton?.addEventListener("click", () => requestDualDescriptor());
 espRangeSlider?.addEventListener("input", () => applyEspColorScale());
 toggleEspExtremaButton?.addEventListener("click", () => {
   showEspExtrema = !showEspExtrema;
@@ -4276,6 +6407,76 @@ irFwhmSlider?.addEventListener("input", () => {
 irTransmittanceToggle?.addEventListener("change", () => {
   irTransmittance = irTransmittanceToggle.checked;
   renderVibrationSpectrum();
+});
+vibSpectrumModeSelect?.addEventListener("change", () => renderVibrationSpectrum());
+runRamanButton?.addEventListener("click", () => {
+  if (!isClosedShellResponseEligible() || !ready || active || pendingRaman || !result?.vibrations?.modes?.length) return;
+  const modes = result.vibrations.modes;
+  pendingRaman = {id: ++nextId};
+  ramanStatusSpec = {key: "ramanRunning", vars: {count: modes.length}};
+  renderSpectraPanel();
+  worker.postMessage({
+    type: "raman",
+    id: pendingRaman.id,
+    job: {
+      numbers: result.numbers,
+      coordinates: result.coordinates,
+      charge: result.charge,
+      multiplicity: result.multiplicity,
+      method: result.method,
+      basis: result.basis ?? "",
+      grid: result.grid ?? 3,
+      basisData: lastJobBasisData,
+      auxiliaryBasis: result.auxiliaryBasis ?? undefined,
+    },
+    modes,
+  });
+});
+runTddftButton?.addEventListener("click", () => {
+  if (!isClosedShellResponseEligible() || !ready || active || pendingTddft) return;
+  const nRoots = Number(tddftRootsSelect?.value) || 6;
+  const rpa = tddftModelSelect?.value !== "tda";
+  const triplet = tddftSpinSelect?.value === "triplet";
+  pendingTddft = {id: ++nextId};
+  tddftStatusSpec = {
+    key: "tddftRunning",
+    vars: {
+      model: rpa ? "TD-DFT (RPA)" : "TDA / CIS",
+      roots: nRoots,
+      spinKey: triplet ? "tddftTriplet" : "tddftSinglet",
+    },
+  };
+  renderSpectraPanel();
+  worker.postMessage({type: "tddft", id: pendingTddft.id, jobId: resultJobId, nRoots, rpa, triplet});
+});
+tddftSpectrumKindSelect?.addEventListener("change", () => renderTddftView());
+tddftXAxisSelect?.addEventListener("change", () => renderTddftView());
+tddftFwhmSlider?.addEventListener("input", () => renderTddftView());
+exportTddftSvgButton?.addEventListener("click", () => {
+  if (!lastTddftSvg) return;
+  const kind = tddftSpectrumKindSelect?.value === "ecd" ? "ecd" : "uvvis";
+  download(lastTddftSvg, `generativeqc-${kind}.svg`, "image/svg+xml;charset=utf-8");
+});
+runPolButton?.addEventListener("click", () => {
+  if (!isClosedShellResponseEligible() || !ready || active || pendingPol) return;
+  pendingPol = {id: ++nextId};
+  polStatusSpec = {key: "polRunning"};
+  renderSpectraPanel();
+  worker.postMessage({type: "polarizability", id: pendingPol.id, jobId: resultJobId});
+});
+runNmrButton?.addEventListener("click", () => {
+  if (!isClosedShellResponseEligible() || !ready || active || pendingNmr) return;
+  pendingNmr = {id: ++nextId};
+  nmrStatusSpec = {key: "nmrRunning"};
+  renderSpectraPanel();
+  worker.postMessage({type: "nmr", id: pendingNmr.id, jobId: resultJobId});
+});
+nmrNucleusSelect?.addEventListener("change", () => renderNmrView());
+nmrModeSelect?.addEventListener("change", () => renderNmrView());
+exportNmrSvgButton?.addEventListener("click", () => {
+  if (!lastNmrSvg) return;
+  const nuc = nmrNucleusSelect?.value || "nmr";
+  download(lastNmrSvg, `generativeqc-nmr-${nuc}.svg`, "image/svg+xml;charset=utf-8");
 });
 byId("download-cube").addEventListener("click", () => {
   if (!cube || !result) return;
@@ -4839,14 +7040,15 @@ async function downloadOfflinePack() {
     const shellTargets = [
       "./", "./index.html", "./style.css", "./manifest.webmanifest",
       "./icons/icon.svg", "./icons/icon-192.png", "./icons/icon-512.png",
-      "./agent.mjs", "./agent-tools.mjs", "./agent-ui.mjs",
-      "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs",
+      "./agent.mjs", "./agent-history.mjs", "./agent-skills.mjs", "./agent-tools.mjs", "./agent-ui.mjs",
+      "./app.mjs", "./basis.mjs", "./builder.mjs", "./charts.mjs", "./citation.mjs", "./command-palette.mjs",
       "./cube.mjs", "./engine.mjs", "./eri-scratch.mjs", "./history-store.mjs",
       "./i18n.mjs", "./interop-formats.mjs", "./job-log.mjs", "./marching-cubes.mjs", "./methods.mjs",
-      "./mlip-loader.mjs", "./molecule.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
-      "./presets.mjs", "./properties.mjs", "./pub-view.mjs", "./pwa-update.mjs", "./realspace.mjs",
-      "./remote-engine.mjs", "./scan-conformers.mjs", "./smiles.mjs",
-      "./smiles-worker.mjs", "./symmetry.mjs", "./thermo.mjs", "./trajectory.mjs", "./wasm-package.mjs",
+      "./mlip-loader.mjs", "./mlip-opt.mjs", "./mlip-webgpu.mjs", "./molecule.mjs", "./multiwfn-kit.mjs", "./orbital-sampler.mjs", "./orbitals.mjs",
+      "./presets.mjs", "./properties.mjs", "./pub-view.mjs", "./pwa-update.mjs", "./qc-diagnostics.mjs",
+      "./reaction-diagram.mjs", "./reaction-path.mjs", "./realspace.mjs", "./remote-engine.mjs", "./scan-conformers.mjs",
+      "./si-export.mjs", "./sketcher2d.mjs", "./smiles.mjs", "./smiles-worker.mjs", "./solvation.mjs", "./spectra-excited.mjs",
+      "./symmetry.mjs", "./thermo.mjs", "./trajectory.mjs", "./wasm-package.mjs",
       "./wavefunction-analysis.mjs", "./webgl-view.mjs", "./webgpu.mjs",
       "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-rij.mjs", "./webgpu-xc.mjs",
       "./webgpu-xc-worker.mjs", "./worker.mjs",
@@ -5195,10 +7397,12 @@ function syncScanDialogButtons() {
   const runningScan = batchTask?.kind === "scan";
   const runningConf = batchTask?.kind === "conformers";
   const canLaunch = Boolean(model && model.numbers.length >= 2 && ready && !active && !importing && !running);
+  const hasScanPoints = scanState.points.some(p => Number.isFinite(p?.energy));
   if (scanRunButton) scanRunButton.disabled = !canLaunch;
   if (scanStopButton) scanStopButton.hidden = !runningScan;
-  if (scanExportXyzButton) scanExportXyzButton.disabled = !scanState.points.some(p => Number.isFinite(p?.energy));
-  if (scanExportCsvButton) scanExportCsvButton.disabled = !scanState.points.some(p => Number.isFinite(p?.energy));
+  if (scanSendPeakTsButton) scanSendPeakTsButton.disabled = running || !hasScanPoints;
+  if (scanExportXyzButton) scanExportXyzButton.disabled = !hasScanPoints;
+  if (scanExportCsvButton) scanExportCsvButton.disabled = !hasScanPoints;
   if (confRunButton) confRunButton.disabled = !canLaunch;
   if (confStopButton) confStopButton.hidden = !runningConf;
   if (confExportXyzButton) confExportXyzButton.disabled = !conformerState.results.length;
@@ -5408,6 +7612,7 @@ function refreshScanDialogLabels() {
   populateConformerMethodOptions();
   if (scanState.points.length) renderScanChart();
   if (conformerState.results.length) renderConformerTable();
+  refreshReactionDialogLabels();
 }
 
 function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} = {}) {
@@ -5420,6 +7625,10 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} 
   const isRemote = backendMode === "remote";
   const useActiveBasis = !methodGroupId || methodGroupId === method.value;
   const canScfDf = supportsScfDf(group, selected);
+  let solvationConfig = {active: false, id: "none", dielectric: 1.0};
+  if (!isMlipMethod(selected.name) && solventSelect) {
+    solvationConfig = resolveSolventConfig(solventSelect.value, solventEpsilon?.value);
+  }
   const job = {
     numbers: geom.numbers,
     coordinates: geom.coordinates,
@@ -5433,6 +7642,7 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} 
     scfDensityFittingAvailable: canScfDf,
     remoteBackend: isRemote,
     serverDevice: isRemote ? remoteDevice : undefined,
+    ...(solvationConfig.active ? {solvation: solvationConfig} : {}),
     ...(isMlipMethod(selected.name) ? {
       mlipConfig: {mirror: mlipMirror?.value || "huggingface", customUrl: mlipCustomUrl?.value.trim() || ""},
     } : {}),
@@ -5551,6 +7761,7 @@ async function runPesScan() {
         coord: `${coordVal.toFixed(atoms.length === 2 ? 3 : 1)}${atoms.length === 2 ? " Å" : "°"}`,
         method: methodLabel,
       });
+      syncProgressChrome();
       const stepGeom = buildScanGeometry(baseModel, atoms, coordVal);
       const stepJob = buildStepJobPayload(stepGeom, {optimizeStep: false});
       const res = await executeBatchStep(stepJob, task);
@@ -5558,6 +7769,7 @@ async function runPesScan() {
       scanState.points[i] = {coordinate: coordVal, energy: res.energy, coordinates: stepGeom.coordinates};
       completed += 1;
       scanProgressBar.value = completed;
+      syncProgressChrome();
       renderScanChart();
       syncScanDialogButtons();
     }
@@ -5619,11 +7831,13 @@ async function runConformerSearch() {
         total: initialConfs.length,
         method: methodLabel,
       });
+      syncProgressChrome();
       const stepJob = buildStepJobPayload(initialConfs[i], {methodGroupId: chosenMethodId, optimizeStep: true});
       const res = await executeBatchStep(stepJob, task);
       if (task.cancelled) break;
       convergedRaw.push({energy: res.energy, coordinates: res.coordinates});
       confProgressBar.value = i + 1;
+      syncProgressChrome();
       conformerState.results = deduplicateConformers(convergedRaw, {
         energyTolKcal: 0.05,
         rmsdTol: 0.25,
@@ -5714,11 +7928,1204 @@ confExportXyzButton?.addEventListener("click", () => {
   download(exportConformersXyz(conformerState.results, conformerState.numbers), "generativeqc-conformers.xyz", "text/plain");
 });
 
+/* ---- Transition State Result Banner, 1D Scan Peak -> TS, CI-NEB & Mass-Weighted IRC ---- */
+
+function findImaginaryModeInResult(res = result) {
+  const modes = res?.vibrations?.modes;
+  if (!Array.isArray(modes) || !modes.length) return null;
+  if (Number.isInteger(res?.ts?.imaginaryModeIndex) && res.ts.imaginaryModeIndex >= 0
+      && modes[res.ts.imaginaryModeIndex]?.frequencyCm1 < -10) {
+    const idx = res.ts.imaginaryModeIndex;
+    return {index: idx, frequencyCm1: modes[idx].frequencyCm1, displacements: modes[idx].displacements};
+  }
+  let bestIdx = -1;
+  let bestFreq = -10;
+  for (let i = 0; i < modes.length; ++i) {
+    const f = modes[i]?.frequencyCm1;
+    if (Number.isFinite(f) && f < bestFreq) {
+      bestFreq = f;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0) return null;
+  return {index: bestIdx, frequencyCm1: bestFreq, displacements: modes[bestIdx].displacements};
+}
+
+function renderTsBanner() {
+  if (!tsResultBanner) return;
+  const ts = result?.ts;
+  if (!ts) {
+    tsResultBanner.hidden = true;
+    return;
+  }
+  const verified = Boolean(ts.status === "first_order_saddle" && ts.stationaryVerified);
+  tsResultBanner.hidden = false;
+  tsResultBanner.dataset.verified = String(verified);
+  if (tsStatusBadge) {
+    tsStatusBadge.textContent = verified
+      ? tr("tsVerifiedBadge")
+      : tr("tsUnverifiedBadge", {status: ts.status});
+  }
+  const imag = findImaginaryModeInResult(result);
+  if (tsImagFreqEl) {
+    tsImagFreqEl.textContent = imag
+      ? tr("tsImagFreqText", {freq: Math.abs(imag.frequencyCm1).toFixed(1)})
+      : tr("tsNoImagFreqText", {count: ts.imaginaryCount ?? 0});
+  }
+  if (tsSummaryDetailEl) {
+    tsSummaryDetailEl.textContent = tr("tsBannerMetrics", {
+      rms: Number.isFinite(ts.gradientRms) ? ts.gradientRms.toExponential(2) : "—",
+      max: Number.isFinite(ts.gradientMax) ? ts.gradientMax.toExponential(2) : "—",
+      curv: Number.isFinite(ts.targetCurvature) ? ts.targetCurvature.toFixed(4) : "—",
+      ov: Number.isFinite(ts.targetOverlap) ? ts.targetOverlap.toFixed(3) : "—",
+      steps: ts.acceptedSteps ?? 0,
+      attempts: ts.attempts ?? 0,
+      hess: ts.hessianCalls ?? 0,
+    });
+  }
+  if (tsAnimateImagButton) tsAnimateImagButton.disabled = !imag;
+  if (tsRunIrcButton) tsRunIrcButton.disabled = !imag;
+}
+
+tsAnimateImagButton?.addEventListener("click", () => {
+  const imag = findImaginaryModeInResult(result);
+  if (!imag) return;
+  selectResultTab("vibrations");
+  if (modePicker) {
+    modePicker.value = String(imag.index);
+    renderVibrationSpectrum();
+  }
+  if (vibrationFrame) stopVibration();
+  playVibration();
+});
+
+tsRunIrcButton?.addEventListener("click", () => {
+  openReactionDialog("irc");
+});
+
+scanSendPeakTsButton?.addEventListener("click", () => {
+  const summary = summarizeScan(scanState.points, scanState.unit);
+  if (!summary || summary.maxIndex < 0) return;
+  const peak = scanState.points[summary.maxIndex];
+  if (!peak?.coordinates) return;
+  const nAtoms = scanState.atoms.length;
+  rememberGeometry(true);
+  view.holdFit();
+  xyz.value = formatXYZ(
+    scanState.numbers,
+    peak.coordinates,
+    `TS Guess from Scan Peak (${peak.coordinate.toFixed(2)}) · Å`,
+  );
+  updateGeometry(true, null);
+  commitGeometrySnapshot();
+  repairSpin();
+  persistSession();
+  scanDialog?.close();
+  messageKey("scanPeakSentToEditor", {
+    coord: `${peak.coordinate.toFixed(nAtoms === 2 ? 3 : 1)}${nAtoms === 2 ? " Å" : "°"}`,
+  });
+});
+
+function selectReactionTab(tabId) {
+  if (!tabId) return;
+  activeRxnTab = tabId;
+  for (const btn of rxnTabButtons) {
+    btn.setAttribute("aria-selected", String(btn.dataset.rxnTab === tabId));
+  }
+  for (const panel of rxnTabPanels) {
+    panel.hidden = panel.dataset.rxnPanel !== tabId;
+  }
+}
+
+for (const btn of rxnTabButtons) {
+  btn.addEventListener("click", () => selectReactionTab(btn.dataset.rxnTab));
+}
+
+function populateReactionMethodSelect(selectEl) {
+  if (!selectEl) return;
+  const prev = selectEl.value;
+  const spin = Math.max(1, Number(multiplicity.value) || 1);
+  const choices = [];
+  const tryAdd = (groupId, labelOverride) => {
+    const grp = catalog.get(groupId);
+    const sel = chooseMethod(grp, spin);
+    if (sel?.cpu && sel?.forces && !choices.some(c => c.value === groupId)) {
+      choices.push({value: groupId, label: labelOverride || grp.label});
+    }
+  };
+  tryAdd("gfn2-xtb", "GFN2-xTB");
+  tryAdd("gfn1-xtb", "GFN1-xTB");
+  if (method.value && !choices.some(c => c.value === method.value)) {
+    const grp = catalog.get(method.value);
+    const sel = chooseMethod(grp, spin);
+    if (sel?.cpu && sel?.forces) {
+      choices.push({value: method.value, label: tr("confMethodActive", {method: grp.label})});
+    }
+  }
+  if (!choices.length && method.value) {
+    choices.push({value: method.value, label: method.value.toUpperCase()});
+  }
+  selectEl.replaceChildren(...choices.map(c => new Option(c.label, c.value)));
+  if (prev && choices.some(c => c.value === prev)) selectEl.value = prev;
+  else if (choices.length) selectEl.value = choices[0].value;
+}
+
+function stopIrcPlayback() {
+  if (ircState.playTimer) {
+    clearInterval(ircState.playTimer);
+    ircState.playTimer = null;
+    if (ircPlayButton) ircPlayButton.textContent = tr("ircPlayButton");
+  }
+}
+
+function syncReactionDialogButtons() {
+  if (!reactionDialog) return;
+  const running = Boolean(batchTask);
+  const runningNeb = batchTask?.kind === "neb";
+  const runningIrc = batchTask?.kind === "irc";
+  const canLaunch = Boolean(ready && !active && !importing && !running);
+  const hasNebPeak = nebState.images.length >= 3 && nebState.climbingIndex > 0;
+  const imag = findImaginaryModeInResult(result);
+  if (nebRunButton) nebRunButton.disabled = !canLaunch;
+  if (nebStopButton) nebStopButton.hidden = !runningNeb;
+  if (nebRefineTsButton) nebRefineTsButton.disabled = running || !hasNebPeak;
+  if (nebExportXyzButton) nebExportXyzButton.disabled = !nebState.images.length;
+  if (ircRunButton) ircRunButton.disabled = !canLaunch || !imag;
+  if (ircStopButton) ircStopButton.hidden = !runningIrc;
+  if (ircPlayButton) ircPlayButton.disabled = running || ircState.points.length < 2;
+  if (ircExportXyzButton) ircExportXyzButton.disabled = !ircState.points.length;
+}
+
+function refreshIrcSourceInfo() {
+  if (!ircSourceInfo) return;
+  const imag = findImaginaryModeInResult(result);
+  if (imag) {
+    ircSourceInfo.dataset.error = "false";
+    ircSourceInfo.textContent = tr("ircSourceReady", {freq: Math.abs(imag.frequencyCm1).toFixed(1)});
+  } else {
+    ircSourceInfo.dataset.error = "true";
+    ircSourceInfo.textContent = tr("ircSourceMissing");
+  }
+}
+
+function renderNebChart() {
+  if (!nebChartBox || !nebSummaryEl) return;
+  if (!nebState.images.length) {
+    nebChartBox.hidden = true;
+    nebChartBox.innerHTML = "";
+    nebSummaryEl.hidden = true;
+    return;
+  }
+  const chartPts = nebState.images.map((coords, idx) => ({
+    x: idx + 1,
+    energy: nebState.energies[idx],
+    deltaKcal: nebState.relativeKcal[idx],
+    isTs: idx === nebState.climbingIndex,
+  }));
+  nebChartBox.innerHTML = renderReactionProfileSvg(chartPts, nebState.activeIndex, {
+    xLabel: tr("nebXAxisLabel"),
+    ariaLabel: tr("nebChartAria"),
+    badgeText: `ΔE‡ = ${nebState.forwardBarrierKcal.toFixed(2)} kcal/mol`,
+  });
+  nebChartBox.hidden = false;
+  nebSummaryEl.textContent = tr("nebSummaryText", {
+    peak: nebState.climbingIndex + 1,
+    fwd: nebState.forwardBarrierKcal.toFixed(2),
+    rev: nebState.reverseBarrierKcal.toFixed(2),
+    rxn: nebState.reactionEnergyKcal.toFixed(2),
+  });
+  nebSummaryEl.hidden = false;
+  nebChartBox.querySelectorAll("[data-rxn-index]").forEach(node => {
+    const loadImg = () => {
+      const idx = Number(node.dataset.rxnIndex);
+      const coords = nebState.images[idx];
+      if (!coords) return;
+      nebState.activeIndex = idx;
+      rememberGeometry(true);
+      view.holdFit();
+      xyz.value = formatXYZ(nebState.numbers, coords, `CI-NEB Image #${idx + 1} · Å`);
+      updateGeometry(true, null);
+      commitGeometrySnapshot();
+      persistSession();
+      renderNebChart();
+      messageKey("nebImageLoaded", {index: idx + 1, delta: nebState.relativeKcal[idx].toFixed(2)});
+    };
+    node.addEventListener("click", loadImg);
+    node.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); loadImg(); }
+    });
+  });
+}
+
+function renderIrcChart() {
+  if (!ircChartBox || !ircSummaryEl) return;
+  if (!ircState.points.length) {
+    ircChartBox.hidden = true;
+    ircChartBox.innerHTML = "";
+    ircSummaryEl.hidden = true;
+    return;
+  }
+  const chartPts = ircState.points.map((pt, idx) => ({
+    x: pt.s,
+    energy: pt.energy,
+    deltaKcal: pt.deltaKcal,
+    isTs: idx === ircState.tsIndex,
+  }));
+  ircChartBox.innerHTML = renderReactionProfileSvg(chartPts, ircState.activeIndex, {
+    xLabel: tr("ircXAxisLabel"),
+    ariaLabel: tr("ircChartAria"),
+    badgeText: `TS (s=0) · ${ircState.points.length} pts`,
+  });
+  ircChartBox.hidden = false;
+  ircSummaryEl.textContent = tr("ircSummaryText", {
+    bwdDelta: ircState.backwardDeltaKcal.toFixed(2),
+    fwdDelta: ircState.forwardDeltaKcal.toFixed(2),
+  });
+  ircSummaryEl.hidden = false;
+  ircChartBox.querySelectorAll("[data-rxn-index]").forEach(node => {
+    const loadPt = () => {
+      const idx = Number(node.dataset.rxnIndex);
+      const pt = ircState.points[idx];
+      if (!pt?.coordinates) return;
+      ircState.activeIndex = idx;
+      view.set({numbers: ircState.numbers, coordinates: pt.coordinates}, undefined, undefined, [], null, {});
+      renderIrcChart();
+      messageKey("ircPointLoaded", {index: idx + 1, s: pt.s.toFixed(3), delta: pt.deltaKcal.toFixed(2)});
+    };
+    node.addEventListener("click", loadPt);
+    node.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); loadPt(); }
+    });
+  });
+}
+
+function refreshReactionDialogLabels() {
+  if (!reactionDialog) return;
+  populateReactionMethodSelect(nebMethodSelect);
+  populateReactionMethodSelect(ircMethodSelect);
+  refreshIrcSourceInfo();
+  if (nebState.images.length) renderNebChart();
+  if (ircState.points.length) renderIrcChart();
+  if (ircPlayButton) ircPlayButton.textContent = tr(ircState.playTimer ? "ircPauseButton" : "ircPlayButton");
+}
+
+function openReactionDialog(initialTab = "neb") {
+  if (!reactionDialog || !ready || active || importing) return;
+  selectReactionTab(initialTab);
+  if (nebReactantXyz && !nebReactantXyz.value.trim()) {
+    const preset = loadReactionPreset("hcn-hnc");
+    nebReactantXyz.value = preset.reactantXyz;
+    nebProductXyz.value = preset.productXyz;
+  }
+  refreshReactionDialogLabels();
+  syncReactionDialogButtons();
+  if (!reactionDialog.open) reactionDialog.showModal();
+}
+
+for (const btn of rxnPresetButtons) {
+  btn.addEventListener("click", () => {
+    const preset = loadReactionPreset(btn.dataset.rxnPreset);
+    if (nebReactantXyz) nebReactantXyz.value = preset.reactantXyz;
+    if (nebProductXyz) nebProductXyz.value = preset.productXyz;
+    charge.value = String(preset.charge);
+    multiplicity.value = String(preset.multiplicity);
+    rememberGeometry();
+    xyz.value = preset.reactantXyz;
+    commitGeometrySnapshot();
+    updateGeometry();
+    repairSpin();
+    persistSession();
+    refreshReactionDialogLabels();
+  });
+}
+
+nebUseCurrentR?.addEventListener("click", () => {
+  if (!model) return;
+  nebReactantXyz.value = formatXYZ(model.numbers, model.coordinates, "Reactant · Å");
+});
+nebUseCurrentP?.addEventListener("click", () => {
+  if (!model) return;
+  nebProductXyz.value = formatXYZ(model.numbers, model.coordinates, "Product · Å");
+});
+
+async function runNebWorkflow() {
+  if (!ready || active || importing || batchTask) return;
+  let reactant, product, initImages;
+  try {
+    reactant = parseXYZ(nebReactantXyz.value);
+    product = parseXYZ(nebProductXyz.value);
+    validateReactionEndpoints(reactant, product);
+    const nImg = Math.max(5, Math.min(15, Math.round(Number(nebImagesInput.value) || 7)));
+    initImages = interpolateIdpp(reactant, product, nImg);
+  } catch (error) {
+    nebStatusEl.dataset.error = "true";
+    nebStatusEl.textContent = error.message;
+    return;
+  }
+
+  const chosenMethodId = nebMethodSelect?.value || method.value;
+  const maxIter = Math.max(5, Math.min(80, Math.round(Number(nebMaxIterInput.value) || 20)));
+  const task = {kind: "neb", cancelled: false, abortController: null};
+  batchTask = task;
+  nebProgressBar.hidden = false;
+  nebProgressBar.max = maxIter;
+  nebProgressBar.value = 0;
+  nebStatusEl.dataset.error = "false";
+  nebState = {
+    numbers: reactant.numbers.slice(),
+    images: [],
+    energies: [],
+    relativeKcal: [],
+    climbingIndex: -1,
+    activeIndex: -1,
+    methodGroupId: chosenMethodId,
+    charge: Number(charge.value) || 0,
+    multiplicity: Number(multiplicity.value) || 1,
+    forwardBarrierKcal: 0,
+    reverseBarrierKcal: 0,
+    reactionEnergyKcal: 0,
+  };
+  buttons();
+
+  try {
+    const nebRes = await runCiNeb(
+      initImages,
+      reactant.numbers,
+      async coordsAng => {
+        const job = buildStepJobPayload(
+          {numbers: reactant.numbers, coordinates: coordsAng},
+          {methodGroupId: chosenMethodId, optimizeStep: false},
+        );
+        job.withForces = true;
+        return executeBatchStep(job, task);
+      },
+      {
+        maxIter,
+        isCancelled: () => task.cancelled,
+        onProgress: prog => {
+          nebProgressBar.value = prog.iteration;
+          const peakE = prog.energies[prog.climbingIndex];
+          const barrier = (peakE - prog.energies[0]) * 627.5094740631;
+          nebState = {
+            ...nebState,
+            images: prog.images,
+            energies: prog.energies,
+            relativeKcal: prog.relativeKcal,
+            climbingIndex: prog.climbingIndex,
+            forwardBarrierKcal: barrier,
+            reverseBarrierKcal: (peakE - prog.energies.at(-1)) * 627.5094740631,
+            reactionEnergyKcal: (prog.energies.at(-1) - prog.energies[0]) * 627.5094740631,
+          };
+          nebStatusEl.textContent = tr("nebRunningIter", {
+            iter: prog.iteration,
+            maxIter: prog.maxIter,
+            force: prog.maxNebForce.toExponential(2),
+            barrier: barrier.toFixed(2),
+          });
+          renderNebChart();
+          syncReactionDialogButtons();
+        },
+      },
+    );
+    nebState = {
+      ...nebState,
+      images: nebRes.images,
+      energies: nebRes.energies,
+      relativeKcal: nebRes.relativeKcal,
+      climbingIndex: nebRes.climbingIndex,
+      forwardBarrierKcal: nebRes.forwardBarrierKcal,
+      reverseBarrierKcal: nebRes.reverseBarrierKcal,
+      reactionEnergyKcal: nebRes.reactionEnergyKcal,
+    };
+    renderNebChart();
+    nebStatusEl.textContent = task.cancelled
+      ? tr("nebStoppedStatus", {iter: nebRes.iterations})
+      : tr("nebDoneStatus", {
+        iter: nebRes.iterations,
+        fwd: nebRes.forwardBarrierKcal.toFixed(2),
+        rev: nebRes.reverseBarrierKcal.toFixed(2),
+        rxn: nebRes.reactionEnergyKcal.toFixed(2),
+      });
+  } catch (error) {
+    if (task.cancelled) {
+      nebStatusEl.textContent = tr("nebStoppedStatus", {iter: nebProgressBar.value || 0});
+    } else {
+      nebStatusEl.dataset.error = "true";
+      nebStatusEl.textContent = error.message;
+    }
+  } finally {
+    batchTask = null;
+    nebProgressBar.hidden = true;
+    buttons();
+  }
+}
+
+async function runIrcWorkflow() {
+  if (!ready || active || importing || batchTask) return;
+  const imag = findImaginaryModeInResult(result);
+  if (!imag || !result?.coordinates || !result?.numbers) {
+    refreshIrcSourceInfo();
+    return;
+  }
+  stopIrcPlayback();
+  const chosenMethodId = ircMethodSelect?.value || method.value;
+  const maxSteps = Math.max(5, Math.min(60, Math.round(Number(ircStepsInput.value) || 25)));
+  const stepSize = Math.max(0.02, Math.min(0.25, Number(ircStepSizeInput.value) || 0.10));
+  const tsNumbers = result.numbers.slice();
+  const tsCoords = result.coordinates.slice();
+  const task = {kind: "irc", cancelled: false, abortController: null};
+  batchTask = task;
+  ircProgressBar.hidden = false;
+  ircProgressBar.max = maxSteps * 2;
+  ircProgressBar.value = 0;
+  ircStatusEl.dataset.error = "false";
+  ircState = {numbers: tsNumbers, points: [], tsIndex: -1, activeIndex: -1, forwardDeltaKcal: 0, backwardDeltaKcal: 0, playTimer: null};
+  buttons();
+
+  let tracedCount = 0;
+  try {
+    const ircRes = await runIrc(
+      {numbers: tsNumbers, coordinates: tsCoords},
+      imag.displacements,
+      async coordsAng => {
+        const job = buildStepJobPayload(
+          {numbers: tsNumbers, coordinates: coordsAng},
+          {methodGroupId: chosenMethodId, optimizeStep: false},
+        );
+        job.withForces = true;
+        return executeBatchStep(job, task);
+      },
+      {
+        maxStepsPerBranch: maxSteps,
+        stepSize,
+        isCancelled: () => task.cancelled,
+        onProgress: prog => {
+          tracedCount += 1;
+          ircProgressBar.value = Math.min(maxSteps * 2, tracedCount);
+          ircStatusEl.textContent = tr("ircRunningBranch", {
+            branch: tr(prog.branch === "forward" ? "ircBranchForward" : "ircBranchBackward"),
+            step: prog.step,
+            maxSteps: prog.maxSteps,
+            delta: prog.point.deltaKcal.toFixed(2),
+          });
+        },
+      },
+    );
+    ircState = {
+      ...ircState,
+      points: ircRes.points,
+      tsIndex: ircRes.tsIndex,
+      activeIndex: ircRes.tsIndex,
+      forwardDeltaKcal: ircRes.forwardDeltaKcal,
+      backwardDeltaKcal: ircRes.backwardDeltaKcal,
+    };
+    renderIrcChart();
+    ircStatusEl.textContent = task.cancelled
+      ? tr("ircStoppedStatus", {count: ircRes.points.length})
+      : tr("ircDoneStatus", {
+        bwdSteps: ircRes.backwardSteps,
+        bwdDelta: ircRes.backwardDeltaKcal.toFixed(2),
+        fwdSteps: ircRes.forwardSteps,
+        fwdDelta: ircRes.forwardDeltaKcal.toFixed(2),
+      });
+  } catch (error) {
+    if (task.cancelled) {
+      ircStatusEl.textContent = tr("ircStoppedStatus", {count: ircState.points.length});
+    } else {
+      ircStatusEl.dataset.error = "true";
+      ircStatusEl.textContent = error.message;
+    }
+  } finally {
+    batchTask = null;
+    ircProgressBar.hidden = true;
+    buttons();
+  }
+}
+
+openReactionDialogButton?.addEventListener("click", () => openReactionDialog("neb"));
+reactionDialogClose?.addEventListener("click", () => {
+  stopIrcPlayback();
+  if (batchTask) stopBatchTask();
+  reactionDialog.close();
+});
+reactionDialog?.addEventListener("cancel", () => {
+  stopIrcPlayback();
+  if (batchTask) stopBatchTask();
+});
+nebRunButton?.addEventListener("click", runNebWorkflow);
+nebStopButton?.addEventListener("click", stopBatchTask);
+nebRefineTsButton?.addEventListener("click", () => {
+  if (!nebState.images.length || nebState.climbingIndex < 0) return;
+  const peakCoords = nebState.images[nebState.climbingIndex];
+  rememberGeometry(true);
+  view.holdFit();
+  xyz.value = formatXYZ(nebState.numbers, peakCoords, "CI-NEB Peak TS Guess · Å");
+  charge.value = String(nebState.charge);
+  multiplicity.value = String(nebState.multiplicity);
+  updateGeometry(true, null);
+  commitGeometrySnapshot();
+  repairSpin();
+  if (nebState.methodGroupId && method.querySelector(`option[value="${CSS.escape(nebState.methodGroupId)}"]`)) {
+    method.value = nebState.methodGroupId;
+    preferredMethod = nebState.methodGroupId;
+    setCustomAccuracyPreset();
+    syncMethod();
+  }
+  persistSession();
+  reactionDialog.close();
+  messageKey("nebPeakSentTs");
+  submit(true, {task: "ts"});
+});
+nebExportXyzButton?.addEventListener("click", () => {
+  if (!nebState.images.length) return;
+  const frames = nebState.images.map((coordinates, idx) => ({
+    coordinates,
+    energy: nebState.energies[idx],
+    deltaKcal: nebState.relativeKcal[idx],
+  }));
+  download(exportReactionPathXyz(frames, nebState.numbers, "CI-NEB Image"), "generativeqc-ci-neb.xyz", "text/plain");
+});
+ircRunButton?.addEventListener("click", runIrcWorkflow);
+ircStopButton?.addEventListener("click", stopBatchTask);
+ircPlayButton?.addEventListener("click", () => {
+  if (ircState.playTimer) {
+    stopIrcPlayback();
+    return;
+  }
+  if (ircState.points.length < 2) return;
+  let frame = 0;
+  ircPlayButton.textContent = tr("ircPauseButton");
+  ircState.playTimer = setInterval(() => {
+    const pt = ircState.points[frame];
+    if (pt?.coordinates) {
+      ircState.activeIndex = frame;
+      view.set({numbers: ircState.numbers, coordinates: pt.coordinates}, undefined, undefined, [], null, {});
+      renderIrcChart();
+    }
+    frame = (frame + 1) % ircState.points.length;
+  }, 180);
+});
+ircExportXyzButton?.addEventListener("click", () => {
+  if (!ircState.points.length) return;
+  download(exportReactionPathXyz(ircState.points, ircState.numbers, "IRC Step"), "generativeqc-irc.xyz", "text/plain");
+});
+
+solventSelect?.addEventListener("change", () => {
+  syncSolventControls();
+  result = null; showResult();
+  persistSession();
+});
+solventEpsilon?.addEventListener("change", () => {
+  result = null; showResult();
+  persistSession();
+});
+populateSolventOptions();
+
+/* ---- Wave 6D: Smart QC Diagnostics, Wavefunction Stability, Reaction Diagram & SI Export ---- */
+
+function renderDiagnosticList(container, issues) {
+  if (!container) return;
+  if (!issues?.length) {
+    container.hidden = true;
+    container.dataset.diagSig = "";
+    container.replaceChildren();
+    return;
+  }
+  const sig = JSON.stringify({lang: currentLang, issues});
+  if (container.dataset.diagSig === sig && !container.hidden) return;
+  container.dataset.diagSig = sig;
+  const nodes = issues.map(issue => {
+    const card = document.createElement("div");
+    card.className = "diag-card";
+    card.dataset.severity = issue.severity;
+    card.dataset.diagId = issue.id;
+    const msg = document.createElement("span");
+    msg.className = "diag-msg";
+    msg.textContent = tr(issue.code, issue.vars);
+    card.append(msg);
+    if (issue.fixAction) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "quiet diag-fix-btn";
+      btn.dataset.fixType = issue.fixAction.type;
+      if (issue.fixAction.type === "set-multiplicity") {
+        btn.textContent = tr("diagFixMultiplicity", {value: issue.fixAction.value});
+      } else if (issue.fixAction.type === "switch-basis") {
+        btn.textContent = tr("diagFixDiffuseBasis", {basis: issue.fixAction.value});
+      } else if (issue.fixAction.type === "nudge-imaginary") {
+        btn.textContent = tr("diagFixImaginaryNudge");
+      } else if (issue.fixAction.type === "retry-conservative-scf") {
+        btn.textContent = tr("diagFixScfRetry");
+      } else if (issue.fixAction.type === "check-stability") {
+        btn.textContent = tr("diagRunStabilityAction");
+      }
+      btn.addEventListener("click", () => applyDiagnosticFix(issue.fixAction));
+      card.append(btn);
+    }
+    return card;
+  });
+  container.replaceChildren(...nodes);
+  container.hidden = false;
+}
+
+function renderPreFlightDiagnostics() {
+  if (!qcDiagnosticsPanel || !model?.numbers?.length) {
+    if (qcDiagnosticsPanel) { qcDiagnosticsPanel.hidden = true; qcDiagnosticsPanel.replaceChildren(); }
+    return;
+  }
+  const availBases = [...basis.options].map(opt => opt.value).filter(Boolean);
+  const issues = diagnoseInput({
+    numbers: model.numbers,
+    coordinates: model.coordinates,
+    charge: Number(charge.value),
+    multiplicity: Number(multiplicity.value),
+    basis: basis.value || defaultBasis || "",
+    isBuiltinBasis: isBuiltinBasisMethod(method.value || preferredMethod),
+    availableBases: availBases,
+  });
+  renderDiagnosticList(qcDiagnosticsPanel, issues);
+}
+
+function renderPostDiagnostics() {
+  if (!postDiagnosticsPanel) return;
+  const issues = diagnosePostCalculation({
+    result,
+    errorMessage: lastJobError?.message ?? null,
+    job: lastJobError?.job ?? lastSubmittedJob,
+    isTsTask: false,
+  });
+  renderDiagnosticList(postDiagnosticsPanel, issues);
+}
+
+function applyDiagnosticFix(action) {
+  if (!action) return;
+  if (action.type === "set-multiplicity") {
+    multiplicity.value = String(action.value);
+    syncMethod();
+    persistSession();
+    messageKey("diagAppliedMultiplicity", {value: action.value});
+    return;
+  }
+  if (action.type === "switch-basis") {
+    const match = [...basis.options].find(opt => opt.value.toLowerCase() === String(action.value).toLowerCase());
+    if (match) {
+      basis.value = match.value;
+      defaultBasis = match.value;
+      setCustomAccuracyPreset();
+      syncMethod();
+      persistSession();
+      messageKey("diagAppliedBasis", {basis: match.value});
+    }
+    return;
+  }
+  if (action.type === "nudge-imaginary") {
+    if (!result?.coordinates?.length || !result?.vibrations?.modes?.[action.modeIndex]?.displacements) return;
+    if (active || importing) return;
+    const mode = result.vibrations.modes[action.modeIndex];
+    const nudged = nudgeAlongImaginaryMode(result.coordinates, mode.displacements, action.stepAngstrom ?? 0.15);
+    rememberGeometry();
+    xyz.value = formatXYZ(result.numbers, nudged, "Nudged along imaginary mode · Å");
+    commitGeometrySnapshot();
+    updateGeometry();
+    persistSession();
+    messageKey("diagAppliedImaginaryNudge");
+    if (ready) submit(true);
+    return;
+  }
+  if (action.type === "retry-conservative-scf") {
+    if (active || importing || !ready) return;
+    const opts = action.solverOptions ?? {};
+    if (opts.maxScfIterations) maxScfIter.value = String(opts.maxScfIterations);
+    if (opts.energyTolerance) energyTol.value = String(opts.energyTolerance);
+    if (opts.densityTolerance) densityTol.value = String(opts.densityTolerance);
+    lastJobError = null;
+    renderPostDiagnostics();
+    messageKey("diagAppliedScfRetry", {iters: opts.maxScfIterations ?? 250});
+    submit(Boolean(lastSubmittedJob?.optimize));
+    return;
+  }
+  if (action.type === "check-stability") {
+    requestWavefunctionStability();
+  }
+}
+
+function formatStabilityStatusLabel(statusCode) {
+  if (statusCode === "stable") return tr("stabilityStable");
+  if (statusCode === "unstable") return tr("stabilityUnstable");
+  return tr("stabilityInconclusive");
+}
+
+function renderStabilityBar() {
+  if (!stabilityBar || !checkStabilityButton || !stabilityStatus) return;
+  const canCheck = Boolean(result?.orbitals?.canSample && !result.remoteBackend && resultJobId !== undefined);
+  stabilityBar.hidden = !canCheck && !stabilityResult;
+  checkStabilityButton.disabled = !canCheck || !ready || Boolean(active || pendingStability);
+  stabilityStatus.dataset.unstable = "false";
+  stabilityStatus.dataset.error = "false";
+  if (pendingStability) {
+    stabilityStatus.textContent = tr("stabilityRunning");
+    return;
+  }
+  if (!stabilityResult) {
+    stabilityStatus.textContent = "";
+    return;
+  }
+  if (stabilityResult.error) {
+    stabilityStatus.dataset.error = "true";
+    stabilityStatus.textContent = stabilityResult.error;
+    return;
+  }
+  const ms = Number.isFinite(stabilityResult.elapsedMs) ? stabilityResult.elapsedMs.toFixed(1) : "0.0";
+  if (stabilityResult.kind === "rhf") {
+    const intS = stabilityResult.internal;
+    const extS = stabilityResult.external;
+    const isUnstable = intS?.status === "unstable" || extS?.status === "unstable";
+    stabilityStatus.dataset.unstable = String(isUnstable);
+    stabilityStatus.textContent = tr("stabilityRhfSummary", {
+      intStatus: formatStabilityStatusLabel(intS?.status),
+      intVal: Number(intS?.lowestEigenvalue ?? 0).toFixed(4),
+      extStatus: formatStabilityStatusLabel(extS?.status),
+      extVal: Number(extS?.lowestEigenvalue ?? 0).toFixed(4),
+      ms,
+    }) + (extS?.status === "unstable" ? tr("stabilityUnstableHint") : "");
+  } else {
+    const intS = stabilityResult.internal;
+    stabilityStatus.dataset.unstable = String(intS?.status === "unstable");
+    stabilityStatus.textContent = tr("stabilityUhfSummary", {
+      intStatus: formatStabilityStatusLabel(intS?.status),
+      intVal: Number(intS?.lowestEigenvalue ?? 0).toFixed(4),
+      ms,
+    });
+  }
+}
+
+function requestWavefunctionStability() {
+  if (!ready || active || pendingStability || resultJobId === undefined || !result?.orbitals?.canSample || result.remoteBackend) {
+    messageKey("stabilityUnavailable", undefined, true);
+    return;
+  }
+  pendingStability = {id: ++nextId, jobId: resultJobId};
+  stabilityResult = null;
+  renderStabilityBar();
+  worker.postMessage({type: "stability", id: pendingStability.id, jobId: resultJobId});
+}
+
+function setSiFeedback(spec) {
+  siFeedbackSpec = spec;
+  const fb = byId("si-feedback");
+  if (!fb) return;
+  fb.textContent = !spec ? "" : spec.key ? tr(spec.key, spec.vars) : spec.raw;
+}
+
+function renderShareBanner() {
+  if (!shareBanner || !shareBannerText) return;
+  if (!shareBannerSpec) {
+    shareBanner.hidden = true;
+    return;
+  }
+  const summaryText = Number.isFinite(shareBannerSpec.summary?.energyEh)
+    ? tr("shareBannerSummaryEnergy", {energy: shareBannerSpec.summary.energyEh.toFixed(6)})
+    : "";
+  shareBannerText.textContent = tr("shareBannerRestored", {
+    method: (shareBannerSpec.method || preferredMethod || "pbe").toUpperCase(),
+    charge: shareBannerSpec.charge,
+    mult: shareBannerSpec.multiplicity,
+    summary: summaryText,
+  });
+  shareBanner.hidden = false;
+}
+
+async function copyCompressedShareUrl(feedbackTarget = null) {
+  if (!model) return;
+  const gap = homoLumoGapEv(result?.orbitals);
+  const modes = result?.vibrations?.modes;
+  const imagCount = Array.isArray(modes) ? modes.filter(m => m.frequencyCm1 < 0).length : null;
+  const summary = result && Number.isFinite(result.energy) ? {
+    energyEh: result.energy,
+    gapEv: gap ? gap.gapEv : null,
+    dipoleDebye: result.properties?.dipoleNormDebye ?? null,
+    imagCount,
+  } : null;
+  const encoded = await encodeCompressedShareHash({
+    xyz: formatXYZ(model.numbers, model.coordinates),
+    charge: Number(charge.value),
+    multiplicity: Number(multiplicity.value),
+    method: method.value || preferredMethod,
+    basis: basis.value || defaultBasis || "",
+    grid: Number(grid.value),
+    summary,
+  });
+  if (!encoded.ok) {
+    const spec = {key: "shareTooLargeArchive", vars: {len: encoded.length, max: encoded.maxLength}};
+    if (feedbackTarget) setSiFeedback(spec);
+    messageKey(spec.key, spec.vars, true);
+    return;
+  }
+  const shareUrl = `${location.origin}${location.pathname}${location.search}${encoded.hash}`;
+  try {
+    history.replaceState(null, "", encoded.hash);
+    await navigator.clipboard.writeText(shareUrl);
+    if (feedbackTarget) setSiFeedback({key: "sharedLinkCopied"});
+    messageKey("sharedLinkCopied");
+  } catch {
+    history.replaceState(null, "", encoded.hash);
+    if (feedbackTarget) setSiFeedback({key: "copyFailed"});
+    messageKey("copyFailed", undefined, true);
+  }
+}
+
+function collectSiEntriesForScope(scope) {
+  if (scope === "current") {
+    if (!result && !model) return [];
+    const comp = result
+      ? componentFromHistoryRecord({
+        title: `${formatReferenceName(result.method)} / ${result.basis ?? "built-in"}`,
+        xyz: formatXYZ(result.numbers, result.coordinates),
+        resultSnapshot: result,
+      })
+      : {
+        name: "Current Molecule",
+        method: method.value || preferredMethod,
+        basis: basis.value || defaultBasis || "built-in",
+        charge: Number(charge.value) || 0,
+        multiplicity: Number(multiplicity.value) || 1,
+        energyEh: NaN,
+        xyz: formatXYZ(model.numbers, model.coordinates),
+      };
+    return comp ? [comp] : [];
+  }
+  // Collect unique state components from all pathways in the reaction diagram.
+  const entries = [];
+  const seen = new Set();
+  for (const pw of diagramProfile.pathways ?? []) {
+    for (const st of pw.states ?? []) {
+      for (const comp of st.components ?? []) {
+        const key = `${comp.name}:${comp.energyEh}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        entries.push(comp);
+      }
+    }
+  }
+  if (!entries.length && result) return collectSiEntriesForScope("current");
+  return entries;
+}
+
+function selectDiagramTab(tabId) {
+  activeDiagramTab = tabId === "si" ? "si" : "diagram";
+  for (const btn of diagramTabButtons) {
+    btn.setAttribute("aria-selected", String(btn.dataset.diagramTab === activeDiagramTab));
+  }
+  for (const panel of diagramTabPanels) {
+    panel.hidden = panel.dataset.diagramPanel !== activeDiagramTab;
+  }
+  if (activeDiagramTab === "si") renderSiPreview();
+}
+
+function syncDiagramSelectors() {
+  const targetSel = byId("diagram-target-pathway");
+  const histSel = byId("diagram-history-picker");
+  if (targetSel) {
+    const prev = targetSel.value;
+    targetSel.replaceChildren();
+    (diagramProfile.pathways ?? []).forEach((pw, idx) => {
+      targetSel.add(new Option(pw.name || tr("diagramPathwayDefault", {n: idx + 1}), String(idx)));
+    });
+    if (prev && Number(prev) < targetSel.options.length) targetSel.value = prev;
+  }
+  if (histSel) {
+    const prev = histSel.value;
+    histSel.replaceChildren();
+    if (!savedHistory.length) {
+      histSel.add(new Option(tr("diagramHistoryEmptyOption"), ""));
+    } else {
+      for (const rec of savedHistory) {
+        const energyStr = Number.isFinite(rec.energy) ? ` (${rec.energy.toFixed(5)} Eₕ)` : "";
+        histSel.add(new Option(`${rec.title}${energyStr}`, rec.id));
+      }
+      if (prev && [...histSel.options].some(o => o.value === prev)) histSel.value = prev;
+    }
+  }
+}
+
+let lastDiagramSvg = "";
+let lastDiagramEvaluated = null;
+
+function renderDiagramStudio() {
+  const svgBox = byId("diagram-svg-box");
+  const kinBox = byId("diagram-kinetics-box");
+  const listBox = byId("diagram-states-list");
+  if (!svgBox || !kinBox || !listBox) return;
+
+  syncDiagramSelectors();
+  const quantity = byId("diagram-quantity")?.value || "gibbs";
+  const unit = byId("diagram-unit")?.value || "kcal";
+  const tempK = Number(byId("diagram-temp")?.value) || 298.15;
+  const palette = byId("diagram-palette")?.value || "nature";
+  const fontScale = Number(byId("diagram-font-scale")?.value) || 1.0;
+  const titleText = byId("diagram-title-input")?.value || diagramProfile.title || "Reaction Energy Profile";
+
+  const evaluated = evaluateReactionProfile(diagramProfile, {
+    quantity,
+    unit,
+    temperatureK: tempK,
+    palette,
+    title: titleText,
+  });
+  lastDiagramEvaluated = evaluated;
+  if (!evaluated) {
+    lastDiagramSvg = "";
+    svgBox.innerHTML = `<p class="placeholder">${tr("siEmptyPreview")}</p>`;
+    kinBox.hidden = true;
+    listBox.replaceChildren();
+    return;
+  }
+
+  lastDiagramSvg = renderReactionDiagramSvg(evaluated, {palette, fontScale});
+  svgBox.innerHTML = lastDiagramSvg;
+
+  // Eyring TST kinetics table.
+  if (evaluated.barriers.length) {
+    const table = document.createElement("table");
+    table.createCaption().textContent = tr("diagramKineticsCaption", {temp: tempK.toFixed(2)});
+    const head = table.createTHead().insertRow();
+    for (const col of [
+      tr("diagramKinColPath"),
+      tr("diagramKinColStep"),
+      tr("diagramKinColBarrier", {unit: evaluated.unit.symbol}),
+      tr("diagramKinColRate"),
+      tr("diagramKinColHalfLife"),
+    ]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = col;
+      head.append(th);
+    }
+    const body = table.createTBody();
+    for (const b of evaluated.barriers) {
+      const row = body.insertRow();
+      row.insertCell().textContent = b.pathwayName;
+      row.insertCell().textContent = `${b.fromLabel} → ${b.tsLabel}`;
+      row.insertCell().textContent = b.barrierValue.toFixed(evaluated.unit.decimals);
+      row.insertCell().textContent = b.kinetics.rateConstantPerSec.toExponential(2);
+      row.insertCell().textContent = b.kinetics.halfLifeText;
+    }
+    kinBox.replaceChildren(table);
+    kinBox.hidden = false;
+  } else {
+    kinBox.hidden = true;
+    kinBox.replaceChildren();
+  }
+
+  // Editable states list.
+  const sTable = document.createElement("table");
+  sTable.createCaption().textContent = tr("diagramStatesCaption");
+  const sHead = sTable.createTHead().insertRow();
+  for (const col of [tr("diagramKinColPath"), "State", `Δ (${evaluated.unit.symbol})`, "E (Ha)", ""]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = col;
+    sHead.append(th);
+  }
+  const sBody = sTable.createTBody();
+  evaluated.pathways.forEach((pw, pwIdx) => {
+    pw.states.forEach((st, stIdx) => {
+      const row = sBody.insertRow();
+      row.insertCell().textContent = pw.name;
+      row.insertCell().textContent = st.isTS ? `${st.label} [TS]` : st.label;
+      row.insertCell().textContent = `${st.relValue >= 0 ? "+" : ""}${st.relValue.toFixed(evaluated.unit.decimals)}`;
+      row.insertCell().textContent = st.totalEh.toFixed(6);
+      const actCell = row.insertCell();
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "quiet";
+      rmBtn.textContent = tr("diagramRemoveState");
+      rmBtn.addEventListener("click", () => {
+        diagramProfile.pathways[pwIdx]?.states.splice(stIdx, 1);
+        renderDiagramStudio();
+      });
+      actCell.append(rmBtn);
+    });
+  });
+  listBox.replaceChildren(sTable);
+  if (activeDiagramTab === "si") renderSiPreview();
+}
+
+function renderSiPreview() {
+  const previewEl = byId("si-preview");
+  if (!previewEl) return;
+  const format = byId("si-format")?.value || "markdown";
+  const scope = byId("si-scope")?.value || "diagram";
+  const tempK = Number(byId("diagram-temp")?.value) || 298.15;
+  const entries = collectSiEntriesForScope(scope);
+  if (!entries.length) {
+    previewEl.textContent = tr("siEmptyPreview");
+    return;
+  }
+  previewEl.textContent = generateSupportingInfo(entries, {
+    format,
+    title: byId("diagram-title-input")?.value || "Supporting Information",
+    temperatureK: tempK,
+    kineticsRows: scope === "diagram" ? (lastDiagramEvaluated?.barriers ?? []) : [],
+  });
+}
+
+checkStabilityButton?.addEventListener("click", requestWavefunctionStability);
+shareBannerDismiss?.addEventListener("click", () => {
+  shareBannerSpec = null;
+  renderShareBanner();
+});
+openDiagramSiButton?.addEventListener("click", () => {
+  if (!diagramDialog) return;
+  if (!diagramDialog.open) diagramDialog.showModal();
+  const titleEl = byId("diagram-title-input");
+  if (titleEl && !titleEl.value.trim()) titleEl.value = diagramProfile.title || "Reaction Energy Profile";
+  renderDiagramStudio();
+  if (activeDiagramTab === "si") renderSiPreview();
+});
+diagramDialogClose?.addEventListener("click", () => diagramDialog?.close());
+for (const btn of diagramTabButtons) {
+  btn.addEventListener("click", () => selectDiagramTab(btn.dataset.diagramTab));
+}
+byId("diagram-demo-sn2")?.addEventListener("click", () => {
+  diagramProfile = structuredClone(DEMO_REACTION_PROFILES.sn2);
+  const titleEl = byId("diagram-title-input");
+  if (titleEl) titleEl.value = diagramProfile.title;
+  renderDiagramStudio();
+});
+byId("diagram-demo-cat")?.addEventListener("click", () => {
+  diagramProfile = structuredClone(DEMO_REACTION_PROFILES.catalytic);
+  const titleEl = byId("diagram-title-input");
+  if (titleEl) titleEl.value = diagramProfile.title;
+  renderDiagramStudio();
+});
+byId("diagram-add-pathway")?.addEventListener("click", () => {
+  const idx = diagramProfile.pathways.length + 1;
+  diagramProfile.pathways.push({
+    id: `path_${Date.now()}`,
+    name: tr("diagramPathwayDefault", {n: idx}),
+    states: [],
+  });
+  renderDiagramStudio();
+});
+byId("diagram-clear")?.addEventListener("click", () => {
+  diagramProfile = {
+    title: byId("diagram-title-input")?.value || "Reaction Energy Profile",
+    temperatureK: Number(byId("diagram-temp")?.value) || 298.15,
+    quantity: byId("diagram-quantity")?.value || "gibbs",
+    unit: byId("diagram-unit")?.value || "kcal",
+    pathways: [{id: "path_1", name: tr("diagramPathwayDefault", {n: 1}), states: []}],
+  };
+  renderDiagramStudio();
+});
+byId("diagram-add-current")?.addEventListener("click", () => {
+  if (!result || !Number.isFinite(result.energy)) {
+    messageKey("diagramNeedResult", undefined, true);
+    return;
+  }
+  const comp = componentFromHistoryRecord({
+    title: `${formatReferenceName(result.method)}`,
+    xyz: formatXYZ(result.numbers, result.coordinates),
+    resultSnapshot: result,
+  });
+  if (!comp) return;
+  const pwIdx = Number(byId("diagram-target-pathway")?.value) || 0;
+  if (!diagramProfile.pathways[pwIdx]) {
+    diagramProfile.pathways.push({id: "path_1", name: tr("diagramPathwayDefault", {n: 1}), states: []});
+  }
+  const label = byId("diagram-state-label")?.value.trim() || comp.name;
+  const isTS = Boolean(byId("diagram-state-ts")?.checked || comp.imagCount === 1);
+  diagramProfile.pathways[pwIdx].states.push({id: `st_${Date.now()}`, label, isTS, components: [comp]});
+  renderDiagramStudio();
+});
+byId("diagram-add-history-state")?.addEventListener("click", () => {
+  const recId = byId("diagram-history-picker")?.value;
+  const rec = savedHistory.find(r => r.id === recId);
+  const comp = rec ? componentFromHistoryRecord(rec) : null;
+  if (!comp) return;
+  const pwIdx = Number(byId("diagram-target-pathway")?.value) || 0;
+  if (!diagramProfile.pathways[pwIdx]) {
+    diagramProfile.pathways.push({id: "path_1", name: tr("diagramPathwayDefault", {n: 1}), states: []});
+  }
+  const label = byId("diagram-state-label")?.value.trim() || comp.name;
+  const isTS = Boolean(byId("diagram-state-ts")?.checked || comp.imagCount === 1);
+  diagramProfile.pathways[pwIdx].states.push({id: `st_${Date.now()}`, label, isTS, components: [comp]});
+  renderDiagramStudio();
+});
+for (const id of ["diagram-quantity", "diagram-unit", "diagram-palette"]) {
+  byId(id)?.addEventListener("change", renderDiagramStudio);
+}
+for (const id of ["diagram-temp", "diagram-font-scale", "diagram-title-input"]) {
+  byId(id)?.addEventListener("input", renderDiagramStudio);
+}
+byId("diagram-export-svg")?.addEventListener("click", () => {
+  if (!lastDiagramSvg) return;
+  const resolved = lastDiagramSvg.replace(/var\([^,)]+,\s*([^)]+)\)/g, "$1");
+  download(resolved, "generativeqc-reaction-diagram.svg", "image/svg+xml;charset=utf-8");
+});
+byId("diagram-export-png")?.addEventListener("click", async () => {
+  if (!lastDiagramSvg) return;
+  try {
+    const blob = await svgToHiDpiPngBlob(lastDiagramSvg, {scale: 2, background: "#ffffff"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "generativeqc-reaction-diagram-2x.png";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    message(err.message, true);
+  }
+});
+byId("si-format")?.addEventListener("change", renderSiPreview);
+byId("si-scope")?.addEventListener("change", renderSiPreview);
+byId("si-copy")?.addEventListener("click", async () => {
+  const text = byId("si-preview")?.textContent || "";
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    setSiFeedback({key: "siCopied"});
+  } catch {
+    messageKey("copyFailed", undefined, true);
+  }
+});
+byId("si-download")?.addEventListener("click", () => {
+  const text = byId("si-preview")?.textContent || "";
+  if (!text) return;
+  const format = byId("si-format")?.value || "markdown";
+  const ext = format === "latex" ? "tex" : format === "text" ? "txt" : "md";
+  const name = `generativeqc-SI.${ext}`;
+  download(text, name, "text/plain;charset=utf-8");
+  setSiFeedback({key: "siDownloaded", vars: {name}});
+});
+byId("export-gqc-json")?.addEventListener("click", () => {
+  if (!model) return;
+  const json = exportGqcArchive({
+    title: byId("diagram-title-input")?.value || "GenerativeQC Project",
+    xyz: formatXYZ(model.numbers, model.coordinates),
+    charge: Number(charge.value) || 0,
+    multiplicity: Number(multiplicity.value) || 1,
+    method: method.value || preferredMethod || "pbe",
+    basis: basis.value || defaultBasis || "",
+    auxiliaryBasis: auxiliaryBasis.value || null,
+    scfDensityFitting: Boolean(useScfDf.checked),
+    grid: Number(grid.value) || 3,
+    result,
+    reactionProfile: diagramProfile,
+  });
+  download(json, "generativeqc-project.gqc.json", "application/json;charset=utf-8");
+  setSiFeedback({key: "exportedGqcJson", vars: {name: "generativeqc-project.gqc.json"}});
+});
+byId("copy-share-url-modal")?.addEventListener("click", () => copyCompressedShareUrl(byId("si-feedback")));
+
 const savedLang = readStorage(langKey);
 if (savedLang) applyLanguage(savedLang);
 const savedRemoteUrl = readStorage(remoteUrlKey);
 if (savedRemoteUrl) remoteUrl.value = savedRemoteUrl;
-const sharedState = decodeShareHash(location.hash);
+const compressedSharedState = location.hash.startsWith("#share=")
+  ? await decodeCompressedShareHash(location.hash)
+  : null;
+const sharedState = compressedSharedState ?? decodeShareHash(location.hash);
 const savedSession = readStorage(sessionKey);
 let restored = false;
 if (sharedState) {
@@ -5728,6 +9135,9 @@ if (sharedState) {
   if (sharedState.method) preferredMethod = sharedState.method;
   if (sharedState.basis) defaultBasis = sharedState.basis;
   if (sharedState.grid !== undefined) grid.value = String(sharedState.grid);
+  if (compressedSharedState) {
+    shareBannerSpec = compressedSharedState;
+  }
   restored = true;
 } else if (savedSession) {
   try {
@@ -5743,6 +9153,14 @@ if (sharedState) {
         activeAccuracyPreset = data.accuracyPreset;
       }
       if (typeof data.xtbPreOpt === "boolean") useXtbPreOpt.checked = data.xtbPreOpt;
+      if (typeof data.solvent === "string" && solventSelect?.querySelector(`option[value="${CSS.escape(data.solvent)}"]`)) {
+        solventSelect.value = data.solvent;
+      }
+      if (typeof data.solventEpsilon === "string" && data.solventEpsilon && solventEpsilon) {
+        solventEpsilon.value = data.solventEpsilon;
+      }
+      syncSolventControls();
+      if (typeof data.mlipPreOpt === "boolean" && useMlipPreOpt) useMlipPreOpt.checked = data.mlipPreOpt;
       restored = true;
     }
   } catch { /* Ignore corrupted local storage. */ }
@@ -5767,7 +9185,9 @@ if (!handleBackendHash(location.hash)) {
   initialize();
 }
 initHistory();
+void refreshCachedMlipState();
 registerServiceWorker();
+if (shareBannerSpec) renderShareBanner();
 if (sharedState) messageKey("restoredSharedLink");
 
 // ---- Structured Workbench Controller & AI Copilot / WebMCP Bridge ----
@@ -5777,10 +9197,13 @@ function summarizeActiveResult(res) {
   const maxForce = Array.isArray(res.forces) && res.forces.length
     ? Math.max(...res.forces.map(Math.abs))
     : null;
-  const dipole = res.properties?.dipoleDebye ?? res.properties?.dipole_debye ?? null;
+  const dipole = res.properties?.dipoleDebye ?? res.properties?.dipole_debye ?? res.properties?.dipoleNormDebye ?? null;
+  const imag = findImaginaryModeInResult(res);
+  const solv = res.solvation ?? res.diagnostics?.solvation ?? null;
   return {
     method: res.method,
     basis: res.basis || null,
+    task: res.task || (res.optimized ? "optimize" : "singlepoint"),
     charge: res.charge,
     multiplicity: res.multiplicity,
     optimized: Boolean(res.optimized),
@@ -5791,12 +9214,33 @@ function summarizeActiveResult(res) {
     elapsedSeconds: Number((res.wasmSeconds ?? 0).toFixed(3)),
     hasOrbitals: Boolean(res.orbitals?.canSample),
     hasProperties: Boolean(res.properties),
+    solvation: solv
+      ? {
+        id: solv.solvent ?? solv.id ?? null,
+        model: solv.model ?? null,
+        dielectric: solv.dielectric ?? null,
+        solvationEnergyEh: Number.isFinite(solv.energyHartree) ? Number(solv.energyHartree.toFixed(8)) : null,
+        solvationEnergyKcalMol: Number.isFinite(solv.energyKcalMol) ? Number(solv.energyKcalMol.toFixed(3)) : null,
+        cavityAreaAng2: Number.isFinite(solv.areaAng2) ? Number(solv.areaAng2.toFixed(2)) : null,
+        cavityVolumeAng3: Number.isFinite(solv.volumeAng3) ? Number(solv.volumeAng3.toFixed(2)) : null,
+      }
+      : null,
+    ts: res.ts
+      ? {
+        verified: Boolean(res.ts.verified),
+        status: res.ts.status ?? null,
+        imaginaryFreqCm1: imag ? Number(imag.frequencyCm1.toFixed(2)) : null,
+        gradRms: Number.isFinite(res.ts.gradRms) ? Number(res.ts.gradRms.toFixed(6)) : null,
+        curvature: Number.isFinite(res.ts.curvature) ? Number(res.ts.curvature.toFixed(6)) : null,
+      }
+      : null,
     vibrations: res.vibrations
       ? {
         modeCount: res.vibrations.modeCount,
         imaginaryCount: res.vibrations.imaginaryCount,
         frequenciesCm1: (res.vibrations.modes || []).map(m => Number(m.frequencyCm1.toFixed(2))),
         zpeEh: Number.isFinite(res.vibrations.zeroPointEnergy) ? Number(res.vibrations.zeroPointEnergy.toFixed(6)) : null,
+        hasRaman: (res.vibrations.modes || []).some(m => Number.isFinite(m.ramanActivityAng4Amu)),
       }
       : null,
   };
@@ -5880,6 +9324,8 @@ const agentController = {
         accuracyPreset: activeAccuracyPreset,
         method: method.value || preferredMethod,
         basis: isBuiltinBasisMethod(method.value) ? null : basis.value,
+        solvent: solventSelect?.value || "none",
+        solventEpsilon: solventSelect?.value === CUSTOM_SOLVENT_ID ? (Number(solventEpsilon?.value) || null) : null,
         withForces: Boolean(checkbox.checked),
         withVibrations: Boolean(vibrationToggle.checked && !vibrationToggle.disabled),
         temperatureK: Number(temperature.value) || 298.15,
@@ -5887,8 +9333,233 @@ const agentController = {
         grid: Number(grid.value),
       },
       lastResult: summarizeActiveResult(result),
+      excitedStates: tddftData
+        ? {
+          model: tddftData.formalModel ?? null,
+          triplet: Boolean(tddftData.triplet),
+          stateCount: tddftData.states?.length ?? 0,
+          states: (tddftData.states || []).slice(0, 8).map((s, idx) => ({
+            state: idx + 1,
+            energyEv: Number(s.energyEv?.toFixed?.(4) ?? s.energyEv),
+            wavelengthNm: Number.isFinite(s.wavelengthNm) ? Number(s.wavelengthNm.toFixed(1)) : null,
+            oscillatorStrength: Number.isFinite(s.oscillatorStrength) ? Number(s.oscillatorStrength.toFixed(4)) : null,
+            rotatoryStrengthCgs: Number.isFinite(s.rotatoryStrengthCgs) ? Number(s.rotatoryStrengthCgs.toFixed(2)) : null,
+            sr: Number.isFinite(s.holeElectron?.sr) ? Number(s.holeElectron.sr.toFixed(3)) : null,
+            dAng: Number.isFinite(s.holeElectron?.dAng) ? Number(s.holeElectron.dAng.toFixed(3)) : null,
+            tAng: Number.isFinite(s.holeElectron?.tAng) ? Number(s.holeElectron.tAng.toFixed(3)) : null,
+          })),
+        }
+        : null,
+      spectroscopy: {
+        polarizability: polData
+          ? {
+            isotropicBohr3: Number(polData.isotropicBohr3?.toFixed?.(4) ?? polData.isotropicBohr3),
+            isotropicAng3: Number(polData.isotropicAng3?.toFixed?.(4) ?? polData.isotropicAng3),
+            anisotropyBohr3: Number(polData.anisotropyBohr3?.toFixed?.(4) ?? polData.anisotropyBohr3),
+          }
+          : null,
+        nmr: nmrData
+          ? {
+            gaugeModel: nmrData.gaugeModel ?? null,
+            atomCount: nmrData.atoms?.length ?? 0,
+            atoms: (nmrData.atoms || []).slice(0, 20).map(a => ({
+              atom: `${elements[a.atomicNumber] || `Z${a.atomicNumber}`}${a.atomIndex + 1}`,
+              isotropicPpm: Number(a.isotropicShieldingPpm?.toFixed?.(2) ?? a.isotropicShieldingPpm),
+              chemicalShiftPpm: Number.isFinite(a.chemicalShiftPpm) ? Number(a.chemicalShiftPpm.toFixed(2)) : null,
+            })),
+          }
+          : null,
+        ramanModesCount: (result?.vibrations?.modes || []).filter(m => Number.isFinite(m.ramanActivityAng4Amu)).length,
+      },
+      multiwfn: {
+        bondOrders: isCurrentCache(cachedBondOrders)
+          ? {
+            pairCount: cachedBondOrders.data.pairs?.length ?? 0,
+            topPairs: (cachedBondOrders.data.pairs || []).slice(0, 12).map(p => ({
+              atoms: [p.atomA + 1, p.atomB + 1],
+              mayer: Number(p.mayer?.toFixed?.(3) ?? p.mayer),
+              wiberg: Number(p.wiberg?.toFixed?.(3) ?? p.wiberg),
+            })),
+          }
+          : null,
+        charges: isCurrentCache(cachedAdvCharges)
+          ? {atomCount: cachedAdvCharges.data.atoms?.length ?? 0, schemes: ["hirshfeld", "adch", "chelpg", "resp"]}
+          : null,
+        qtaim: isCurrentCache(cachedQtaim)
+          ? {
+            bcpCount: (cachedQtaim.data.criticalPoints || []).filter(cp => cp.kind === "BCP").length,
+            rcpCount: (cachedQtaim.data.criticalPoints || []).filter(cp => cp.kind === "RCP").length,
+            bondPathCount: cachedQtaim.data.bondPaths?.length ?? 0,
+          }
+          : null,
+        igmh: isCurrentCache(cachedIgmh) ? {stats: cachedIgmh.igmhData?.stats ?? null} : null,
+        cdft: isCurrentCache(cachedCdft)
+          ? {
+            exact3State: Boolean(cachedCdft.data.exact3State),
+            global: cachedCdft.data.global ?? null,
+          }
+          : null,
+      },
+      stabilityStatus: {
+        available: Boolean(result?.orbitals?.canSample && !result.remoteBackend && resultJobId !== undefined),
+        running: Boolean(pendingStability),
+        result: stabilityResult ? {
+          kind: stabilityResult.kind ?? null,
+          internal: stabilityResult.internal ?? null,
+          external: stabilityResult.external ?? null,
+          error: stabilityResult.error ?? null,
+          elapsedMs: stabilityResult.elapsedMs ?? null,
+        } : null,
+      },
+      diagnostics: {
+        preFlight: model?.numbers?.length
+          ? diagnoseInput({
+            numbers: model.numbers,
+            coordinates: model.coordinates,
+            charge: Number(charge.value),
+            multiplicity: Number(multiplicity.value),
+            basis: basis.value || defaultBasis || "",
+            isBuiltinBasis: isBuiltinBasisMethod(method.value || preferredMethod),
+            availableBases: [...basis.options].map(opt => opt.value).filter(Boolean),
+          }).map(d => ({code: d.code, severity: d.severity, fixAction: d.fixAction ?? null}))
+          : [],
+        postRun: diagnosePostCalculation({
+          result,
+          errorMessage: lastJobError?.message ?? null,
+          job: lastJobError?.job ?? lastSubmittedJob,
+          isTsTask: result?.task === "ts",
+        }).map(d => ({code: d.code, severity: d.severity, fixAction: d.fixAction ?? null})),
+      },
       historyCount: savedHistory.length || runHistory.length,
+      capabilities: {
+        accuracyPresets: ACCURACY_PRESET_ORDER.slice(),
+        realspacePlaneAndNci: true,
+        scanAndConformers: true,
+        symmetryTools: true,
+        builderStudio2d3dComplex: true,
+        reactionDiagramAndSi: true,
+        seegerPopleStability: true,
+        solvationCpcm: true,
+        tsNebIrc: true,
+        tddftExcitedStates: true,
+        polarizabilityRamanNmr: true,
+        multiwfnKit: true,
+        qcSkillsCount: listQcSkillsIndex({lang: currentLang}).count,
+      },
     };
+  },
+
+  getLang() {
+    return currentLang;
+  },
+
+  async listQcSkills({query = ""} = {}) {
+    return listQcSkillsIndex({lang: currentLang, query});
+  },
+
+  async loadQcSkill(skillId) {
+    return loadQcSkillContent(skillId, {lang: currentLang});
+  },
+
+  async editGeometryAndSymmetry({action, tab, tolerance_angstrom = 0.08} = {}) {
+    if (action === "open_builder_studio") {
+      if (active || importing) throw new Error("Cannot open Builder Studio while a calculation is running.");
+      if (builderStudioDialog && !builderStudioDialog.open) builderStudioDialog.showModal();
+      const targetTab = ["sketch2d", "geom3d", "complex"].includes(tab) ? tab : activeBuilderTab;
+      setBuilderStudioTab(targetTab);
+      return {ok: true, action, tab: targetTab, opened: true};
+    }
+    if (action === "open_diagram_si") {
+      if (diagramDialog && !diagramDialog.open) diagramDialog.showModal();
+      const targetTab = tab === "si" ? "si" : "diagram";
+      selectDiagramTab(targetTab);
+      renderDiagramStudio();
+      if (targetTab === "si") renderSiPreview();
+      return {ok: true, action, tab: targetTab, opened: true};
+    }
+    if (action === "check_stability") {
+      if (!ready || active || resultJobId === undefined || !result?.orbitals?.canSample || result.remoteBackend) {
+        throw new Error("Local Seeger-Pople stability check requires a completed local WASM SCF/DFT result with orbitals.");
+      }
+      if (stabilityResult && !stabilityResult.error && !pendingStability) {
+        return {ok: true, action, cached: true, ...stabilityResult};
+      }
+      const waitPromise = new Promise((resolve, reject) => {
+        pendingStabilityWaiters.push({resolve, reject});
+      });
+      if (!pendingStability) requestWavefunctionStability();
+      const stab = await waitPromise;
+      return {ok: true, action, ...stab};
+    }
+    if (!model?.numbers?.length) throw new Error("No valid molecule is currently loaded.");
+    const tol = Number.isFinite(tolerance_angstrom) ? Math.max(0.001, Math.min(0.5, tolerance_angstrom)) : 0.08;
+    if (action === "detect_symmetry") {
+      const det = detectPointGroup(model.numbers, model.coordinates, tol);
+      return {ok: true, action, pointGroup: det?.symbol || "C1", toleranceAngstrom: tol};
+    }
+    if (active || importing || batchTask) {
+      throw new Error("Cannot modify geometry while a calculation or batch task is running.");
+    }
+    if (action === "symmetrize") {
+      const sym = symmetrizeGeometry(model.numbers, model.coordinates, Math.max(tol, 0.05));
+      if (sym.pointGroup !== "C1") {
+        const savedCharges = atomCharges ? atomCharges.slice() : null;
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(sym.numbers, sym.coordinates, `Symmetrized (${sym.pointGroup}) · Å`);
+        updateGeometry(true, savedCharges);
+        commitGeometrySnapshot();
+        repairSpin();
+        persistSession();
+      }
+      return {
+        ok: true,
+        action,
+        pointGroup: sym.pointGroup,
+        rmsShiftAngstrom: Number((sym.rmsShift ?? 0).toFixed(5)),
+      };
+    }
+    if (action === "add_hydrogens") {
+      const next = addHydrogens(model);
+      if (next.added) {
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(next.numbers, next.coordinates, "Hydrogens Added · Å");
+        updateGeometry(true, null);
+        commitGeometrySnapshot();
+        repairSpin();
+        persistSession();
+      }
+      return {ok: true, action, added: next.added, atomCount: model.numbers.length};
+    }
+    if (action === "remove_hydrogens") {
+      const next = removeHydrogens(model);
+      if (next.removed) {
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(next.numbers, next.coordinates, "Hydrogens Removed · Å");
+        updateGeometry(true, null);
+        commitGeometrySnapshot();
+        repairSpin();
+        persistSession();
+      }
+      return {ok: true, action, removed: next.removed, atomCount: model.numbers.length};
+    }
+    if (action === "clean_geometry") {
+      await cleanGeometry();
+      return {ok: true, action, atomCount: model.numbers.length};
+    }
+    if (action === "open_scan_dialog" || action === "open_conformers") {
+      openScanDialog();
+      selectScanTab(action === "open_conformers" ? "conformers" : "scan");
+      return {ok: true, action, opened: true};
+    }
+    if (action === "open_reaction_dialog") {
+      const targetTab = tab === "irc" ? "irc" : "neb";
+      openReactionDialog(targetTab);
+      return {ok: true, action, tab: targetTab, opened: true};
+    }
+    throw new Error(`Unsupported geometry/symmetry action: ${action}`);
   },
 
   async getMoleculeGeometry() {
@@ -6080,7 +9751,24 @@ const agentController = {
       basisRepresentation.value = "";
       basisError = undefined;
     }
+    if (typeof args.solvent === "string" && args.solvent.trim() && solventSelect) {
+      const normalizedSolvent = args.solvent.trim().toLowerCase();
+      const targetSolvent = (normalizedSolvent === "vacuum" || normalizedSolvent === "gas") ? "none" : normalizedSolvent;
+      const resolved = resolveSolventConfig(targetSolvent, args.solvent_eps ?? solventEpsilon?.value);
+      solventSelect.value = resolved.id;
+      if (resolved.id === CUSTOM_SOLVENT_ID && solventEpsilon) {
+        solventEpsilon.value = String(resolved.dielectric);
+      }
+      syncSolventControls();
+    } else if (Number.isFinite(args.solvent_eps) && args.solvent_eps > 1.0 && solventSelect && solventEpsilon) {
+      solventSelect.value = CUSTOM_SOLVENT_ID;
+      solventEpsilon.value = String(args.solvent_eps);
+      syncSolventControls();
+    }
     if (typeof args.with_forces === "boolean") checkbox.checked = args.with_forces;
+    if (args.task === "freq" || args.task === "opt_freq") {
+      if (!vibrationToggle.disabled) vibrationToggle.checked = true;
+    }
     if (typeof args.with_vibrations === "boolean" && !vibrationToggle.disabled) {
       vibrationToggle.checked = args.with_vibrations;
     }
@@ -6103,6 +9791,9 @@ const agentController = {
       ok: true,
       method: method.value,
       basis: isBuiltinBasisMethod(method.value) ? null : basis.value,
+      solvent: solventSelect?.value || "none",
+      solventEpsilon: solventSelect?.value === CUSTOM_SOLVENT_ID ? Number(solventEpsilon?.value) : null,
+      ...(args.task ? {task: args.task} : {}),
       charge: Number(charge.value),
       multiplicity: Number(multiplicity.value),
       withForces: Boolean(checkbox.checked),
@@ -6118,7 +9809,8 @@ const agentController = {
     if (typeof with_vibrations === "boolean" && !vibrationToggle.disabled) {
       vibrationToggle.checked = with_vibrations;
     }
-    const isOpt = mode === "optimize";
+    const isTs = mode === "ts";
+    const isOpt = mode === "optimize" || isTs;
     const jobPromise = new Promise((resolve, reject) => {
       pendingJobWaiters.push({resolve, reject});
     });
@@ -6126,7 +9818,7 @@ const agentController = {
       if (active) cancel.click();
     };
     signal?.addEventListener?.("abort", onAbort, {once: true});
-    submit(isOpt);
+    submit(isOpt, isTs ? {task: "ts"} : undefined);
     if (!active) {
       signal?.removeEventListener?.("abort", onAbort);
       settleJobWaiters(new Error(status?.textContent || "Calculation could not start (check charge, spin, or method)."));
@@ -6138,6 +9830,238 @@ const agentController = {
     } finally {
       signal?.removeEventListener?.("abort", onAbort);
     }
+  },
+
+  async runExcitedStates({n_roots = 6, method: respMethod = "rpa", spin = "singlet"} = {}) {
+    if (!ready || active || importing) throw new Error("Workbench is busy or still initializing.");
+    if (!isClosedShellResponseEligible()) {
+      throw new Error("TD-DFT / CIS requires a converged closed-shell local RHF or RKS ground-state calculation.");
+    }
+    const nRoots = Math.max(1, Math.min(20, Math.round(Number(n_roots) || 6)));
+    const rpa = respMethod === "rpa";
+    const triplet = spin === "triplet";
+    selectResultTab("spectra");
+    if (tddftRootsSelect) tddftRootsSelect.value = String(nRoots);
+    if (tddftModelSelect) tddftModelSelect.value = rpa ? "rpa" : "tda";
+    if (tddftSpinSelect) tddftSpinSelect.value = triplet ? "triplet" : "singlet";
+    const wait = waitForAnalysis("tddft");
+    if (!pendingTddft) {
+      pendingTddft = {id: ++nextId};
+      tddftStatusSpec = {
+        key: "tddftRunning",
+        vars: {
+          model: rpa ? "TD-DFT (RPA)" : "TDA / CIS",
+          roots: nRoots,
+          spinKey: triplet ? "tddftTriplet" : "tddftSinglet",
+        },
+      };
+      renderSpectraPanel();
+      worker.postMessage({type: "tddft", id: pendingTddft.id, jobId: resultJobId, nRoots, rpa, triplet});
+    }
+    const res = await wait;
+    return {
+      ok: true,
+      model: res.formalModel,
+      triplet: Boolean(res.triplet),
+      iterations: res.iterations,
+      wasmSeconds: Number((res.wasmSeconds ?? 0).toFixed(3)),
+      states: (res.states || []).map((s, idx) => ({
+        state: idx + 1,
+        energyEv: Number(s.energyEv?.toFixed?.(4) ?? s.energyEv),
+        wavelengthNm: Number.isFinite(s.wavelengthNm) ? Number(s.wavelengthNm.toFixed(1)) : null,
+        oscillatorStrength: Number.isFinite(s.oscillatorStrength) ? Number(s.oscillatorStrength.toFixed(4)) : null,
+        rotatoryStrengthCgs: Number.isFinite(s.rotatoryStrengthCgs) ? Number(s.rotatoryStrengthCgs.toFixed(2)) : null,
+        holeElectron: s.holeElectron
+          ? {
+            sr: Number(s.holeElectron.sr?.toFixed?.(3) ?? s.holeElectron.sr),
+            dAng: Number(s.holeElectron.dAng?.toFixed?.(3) ?? s.holeElectron.dAng),
+            tAng: Number(s.holeElectron.tAng?.toFixed?.(3) ?? s.holeElectron.tAng),
+          }
+          : null,
+      })),
+    };
+  },
+
+  async runSpectroscopyProperties({property} = {}) {
+    if (!ready || active || importing) throw new Error("Workbench is busy or still initializing.");
+    if (!isClosedShellResponseEligible()) {
+      throw new Error("Linear-response spectroscopy (polarizability/NMR/Raman) requires a converged closed-shell local RHF or RKS calculation.");
+    }
+    if (property === "polarizability") {
+      selectResultTab("spectra");
+      if (polData && !pendingPol) return {ok: true, property, cached: true, ...polData};
+      const wait = waitForAnalysis("polarizability");
+      if (!pendingPol) runPolButton?.click();
+      const res = await wait;
+      return {
+        ok: true,
+        property,
+        isotropicBohr3: Number(res.isotropicBohr3.toFixed(4)),
+        isotropicAng3: Number(res.isotropicAng3.toFixed(4)),
+        anisotropyBohr3: Number(res.anisotropyBohr3.toFixed(4)),
+        tensorBohr3: res.tensorBohr3,
+        cgIterations: res.cgIterations,
+      };
+    }
+    if (property === "nmr") {
+      selectResultTab("spectra");
+      if (nmrData && !pendingNmr) return {ok: true, property, cached: true, ...nmrData};
+      const wait = waitForAnalysis("nmr");
+      if (!pendingNmr) runNmrButton?.click();
+      const res = await wait;
+      return {
+        ok: true,
+        property,
+        gaugeModel: res.gaugeModel,
+        atoms: (res.atoms || []).map(a => ({
+          atom: `${elements[a.atomicNumber] || `Z${a.atomicNumber}`}${a.atomIndex + 1}`,
+          isotropicShieldingPpm: Number(a.isotropicShieldingPpm?.toFixed?.(3) ?? a.isotropicShieldingPpm),
+          anisotropyPpm: Number.isFinite(a.anisotropyPpm) ? Number(a.anisotropyPpm.toFixed(3)) : null,
+          chemicalShiftPpm: Number.isFinite(a.chemicalShiftPpm) ? Number(a.chemicalShiftPpm.toFixed(3)) : null,
+        })),
+      };
+    }
+    if (property === "raman") {
+      if (!result?.vibrations?.modes?.length) {
+        throw new Error("Raman scattering requires converged vibrational normal modes first (run calculation with with_vibrations=true).");
+      }
+      selectResultTab("vibrations");
+      const wait = waitForAnalysis("raman");
+      if (!pendingRaman) runRamanButton?.click();
+      const res = await wait;
+      return {
+        ok: true,
+        property,
+        modes: (res.modes || []).map(m => ({
+          modeIndex: m.modeIndex + 1,
+          frequencyCm1: Number(m.frequencyCm1?.toFixed?.(2) ?? m.frequencyCm1),
+          ramanActivityAng4Amu: Number(m.ramanActivityAng4Amu?.toFixed?.(3) ?? m.ramanActivityAng4Amu),
+          depolarizationRatio: Number(m.depolarizationRatio?.toFixed?.(4) ?? m.depolarizationRatio),
+        })),
+      };
+    }
+    throw new Error(`Unsupported spectroscopy property: ${property}`);
+  },
+
+  async runMultiwfnAnalysis({analysis, charge_scheme = "all", frag_a_range = "", cdft_mode = "fmo"} = {}) {
+    if (!ready || active || importing) throw new Error("Workbench is busy or still initializing.");
+    if (resultJobId === undefined || !result?.orbitals?.canSample || result.remoteBackend) {
+      throw new Error("Multiwfn analysis requires a completed local WASM SCF/DFT calculation with orbitals.");
+    }
+    selectResultTab("properties");
+    if (analysis === "bond_orders") {
+      if (isCurrentCache(cachedBondOrders) && !pendingBondOrders) {
+        return {ok: true, analysis, cached: true, ...cachedBondOrders.data};
+      }
+      const wait = waitForAnalysis("bond-orders");
+      requestBondOrders({enable3d: true});
+      const res = await wait;
+      return {ok: true, analysis, ...res};
+    }
+    if (analysis === "charges") {
+      const wait = isCurrentCache(cachedAdvCharges) && !pendingAdvCharges
+        ? Promise.resolve(cachedAdvCharges.data)
+        : (requestAdvancedCharges({activateColor: false}), waitForAnalysis("advanced-charges"));
+      const res = await wait;
+      return {ok: true, analysis, scheme: charge_scheme, ...res};
+    }
+    if (analysis === "qtaim") {
+      if (isCurrentCache(cachedQtaim) && !pendingQtaim) {
+        return {ok: true, analysis, cached: true, ...cachedQtaim.data};
+      }
+      const wait = waitForAnalysis("qtaim");
+      requestQtaim({enable3d: true});
+      const res = await wait;
+      return {ok: true, analysis, ...res};
+    }
+    if (analysis === "igmh") {
+      if (mwfnIgmhFragAInput && typeof frag_a_range === "string") {
+        mwfnIgmhFragAInput.value = frag_a_range.trim();
+      }
+      const wait = waitForAnalysis("igmh");
+      requestIgmh();
+      if (!pendingIgmh) {
+        const errMsg = mwfnIgmhStatus?.textContent || "IGMH could not start (check fragment specification or atom count >= 2).";
+        settleAnalysisWaiters("igmh", new Error(errMsg));
+      }
+      const res = await wait;
+      return {ok: true, analysis, fragARange: mwfnIgmhFragAInput?.value || "", ...res};
+    }
+    if (analysis === "cdft") {
+      if (mwfnCdftModeSelect) mwfnCdftModeSelect.value = cdft_mode === "3state" ? "3state" : "fmo";
+      const wait = waitForAnalysis("cdft");
+      requestCdft();
+      const res = await wait;
+      return {ok: true, analysis, mode: cdft_mode, ...res};
+    }
+    throw new Error(`Unsupported Multiwfn analysis: ${analysis}`);
+  },
+
+  async runReactionPath({kind, preset, reactant_xyz, product_xyz, images, max_iter, max_steps, step_size} = {}) {
+    if (!ready || active || importing || batchTask) {
+      throw new Error("Workbench is busy with another calculation or batch task.");
+    }
+    if (kind === "neb") {
+      if (preset) {
+        const p = loadReactionPreset(preset);
+        if (nebReactantXyz) nebReactantXyz.value = p.reactantXyz;
+        if (nebProductXyz) nebProductXyz.value = p.productXyz;
+        charge.value = String(p.charge);
+        multiplicity.value = String(p.multiplicity);
+      } else {
+        if (typeof reactant_xyz === "string" && reactant_xyz.trim() && nebReactantXyz) {
+          nebReactantXyz.value = reactant_xyz.trim();
+        }
+        if (typeof product_xyz === "string" && product_xyz.trim() && nebProductXyz) {
+          nebProductXyz.value = product_xyz.trim();
+        }
+      }
+      if (!nebReactantXyz?.value?.trim() || !nebProductXyz?.value?.trim()) {
+        throw new Error("CI-NEB requires both reactant_xyz and product_xyz (or a built-in preset: hcn-hnc, ch3nc-ch3cn, sn2-f-ch3f).");
+      }
+      // Validate endpoints upfront so invalid inputs throw clearly instead of failing silently in the dialog.
+      validateReactionEndpoints(parseXYZ(nebReactantXyz.value), parseXYZ(nebProductXyz.value));
+      if (Number.isInteger(images) && nebImagesInput) nebImagesInput.value = String(Math.max(5, Math.min(15, images)));
+      if (Number.isInteger(max_iter) && nebMaxIterInput) nebMaxIterInput.value = String(Math.max(5, Math.min(80, max_iter)));
+      openReactionDialog("neb");
+      await runNebWorkflow();
+      if (!nebState.images?.length) {
+        throw new Error(nebStatusEl?.textContent || "CI-NEB did not produce any path images.");
+      }
+      return {
+        ok: true,
+        kind: "neb",
+        imageCount: nebState.images.length,
+        peakIndex: nebState.peakIndex,
+        forwardBarrierKcalMol: Number(nebState.forwardBarrierKcal.toFixed(3)),
+        reverseBarrierKcalMol: Number(nebState.reverseBarrierKcal.toFixed(3)),
+        reactionEnergyKcalMol: Number(nebState.reactionEnergyKcal.toFixed(3)),
+        energiesEh: nebState.energies.map(e => Number(e.toFixed(8))),
+      };
+    }
+    if (kind === "irc") {
+      const imag = findImaginaryModeInResult(result);
+      if (!imag || !result?.coordinates || !result?.numbers) {
+        throw new Error("IRC requires a converged transition state (or vibrational calculation) with an imaginary mode (< -10 cm^-1). Run mode='ts' or vibrations first.");
+      }
+      if (Number.isInteger(max_steps) && ircStepsInput) ircStepsInput.value = String(Math.max(5, Math.min(60, max_steps)));
+      if (Number.isFinite(step_size) && ircStepSizeInput) ircStepSizeInput.value = String(Math.max(0.02, Math.min(0.25, step_size)));
+      openReactionDialog("irc");
+      await runIrcWorkflow();
+      if (!ircState.points?.length) {
+        throw new Error(ircStatusEl?.textContent || "IRC did not produce any path points.");
+      }
+      return {
+        ok: true,
+        kind: "irc",
+        imaginaryFreqCm1: Number(imag.frequencyCm1.toFixed(2)),
+        pointCount: ircState.points.length,
+        tsIndex: ircState.tsIndex,
+        forwardDeltaKcalMol: Number(ircState.forwardDeltaKcal.toFixed(3)),
+        backwardDeltaKcalMol: Number(ircState.backwardDeltaKcal.toFixed(3)),
+      };
+    }
+    throw new Error(`Unsupported reaction path kind: ${kind}`);
   },
 
   async visualizeResult({view: viewKind, orbital, spin = "alpha", mode_index} = {}) {
@@ -6261,6 +10185,49 @@ const agentController = {
     if (format === "bibtex") {
       return {format: "bibtex", content: PRIMARY_BIBTEX};
     }
+    if (format === "gqc_json") {
+      if (!model) throw new Error("No molecule is currently loaded.");
+      const json = exportGqcArchive({
+        title: byId("diagram-title-input")?.value || "GenerativeQC Project",
+        xyz: formatXYZ(model.numbers, model.coordinates),
+        charge: Number(charge.value) || 0,
+        multiplicity: Number(multiplicity.value) || 1,
+        method: method.value || preferredMethod || "pbe",
+        basis: basis.value || defaultBasis || "",
+        auxiliaryBasis: auxiliaryBasis.value || null,
+        scfDensityFitting: Boolean(useScfDf.checked),
+        grid: Number(grid.value) || 3,
+        result,
+        reactionProfile: diagramProfile,
+      });
+      return {format: "gqc_json", content: json};
+    }
+    if (format === "share_url") {
+      if (!model) throw new Error("No molecule is currently loaded.");
+      const gap = homoLumoGapEv(result?.orbitals);
+      const modes = result?.vibrations?.modes;
+      const imagCount = Array.isArray(modes) ? modes.filter(m => m.frequencyCm1 < 0).length : null;
+      const summary = result && Number.isFinite(result.energy) ? {
+        energyEh: result.energy,
+        gapEv: gap ? gap.gapEv : null,
+        dipoleDebye: result.properties?.dipoleNormDebye ?? null,
+        imagCount,
+      } : null;
+      const encoded = await encodeCompressedShareHash({
+        xyz: formatXYZ(model.numbers, model.coordinates),
+        charge: Number(charge.value),
+        multiplicity: Number(multiplicity.value),
+        method: method.value || preferredMethod,
+        basis: basis.value || defaultBasis || "",
+        grid: Number(grid.value),
+        summary,
+      });
+      if (!encoded.ok) {
+        throw new Error(`Share link exceeds max URL length (${encoded.length}/${encoded.maxLength}); use format='gqc_json' instead.`);
+      }
+      const shareUrl = `${location.origin}${location.pathname}${location.search}${encoded.hash}`;
+      return {format: "share_url", url: shareUrl, hash: encoded.hash};
+    }
     const snap = await this.getState({includeXyz: false});
     const citeText = result?.citation?.related?.length
       ? `${PRIMARY_CITATION_TEXT}\n${result.citation.related.map(r => `- ${r.component}: ${r.citation}`).join("\n")}`
@@ -6275,5 +10242,397 @@ agentUi = initAgentUi({
   tools: workbenchTools,
   getSnapshot: () => agentController.getState({includeXyz: false}),
   getLang: () => currentLang,
+  getFormula: () => (model ? computeHillFormula(model.numbers) : ""),
   tr,
 });
+
+// Prominent AI Entry Point: 4th Molecule Input Tab ("✦ AI 帮我搭" / "✦ AI Build").
+const aiBuildInput = byId("ai-build-input");
+const aiBuildChips = byId("ai-build-chips");
+const aiBuildSend = byId("ai-build-send");
+aiBuildChips?.addEventListener("click", event => {
+  const chip = event.target.closest("[data-ai-build-prompt-key]");
+  if (!chip) return;
+  const promptText = tr(chip.dataset.aiBuildPromptKey);
+  if (aiBuildInput) aiBuildInput.value = promptText;
+  agentUi.openAndSend(promptText);
+});
+aiBuildSend?.addEventListener("click", () => {
+  const promptText = (aiBuildInput?.value || "").trim() || tr("aiBuildChipIbuprofen");
+  agentUi.openAndSend(promptText);
+});
+aiBuildInput?.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    const promptText = (aiBuildInput.value || "").trim();
+    if (promptText) agentUi.openAndSend(promptText);
+  }
+});
+
+// Subtle "✦ Ask AI to Build" shortcut inside the Builder Studio dialog header.
+byId("builder-ask-ai")?.addEventListener("click", () => {
+  restoreComplexPreview();
+  builderStudioDialog?.close();
+  agentUi.setOpen(true, {persist: true, focus: true});
+});
+
+// One-click Result Interpretation button in the Results header.
+byId("agent-interpret-result")?.addEventListener("click", () => {
+  if (!result) return;
+  agentUi.openAndSend(tr("agentInterpretPrompt"));
+});
+
+// Empty-state Quick-Start Scientific Scenario Cards inside Overview.
+byId("quick-start-cards")?.addEventListener("click", event => {
+  const card = event.target.closest("[data-quickstart]");
+  if (!card || active || importing) return;
+  const scenario = card.dataset.quickstart;
+  if (scenario === "ai-guided") {
+    selectInputTab("ai");
+    agentUi.setOpen(true, {persist: true, focus: true});
+    return;
+  }
+  const applyPresetScenario = (presetKey, tier, {withVib = false, titleKey}) => {
+    if (!presets[presetKey]) return;
+    rememberGeometry();
+    xyz.value = presets[presetKey];
+    charge.value = "0";
+    multiplicity.value = "1";
+    updateGeometry(true);
+    commitGeometrySnapshot();
+    repairSpin();
+    view.reset();
+    if (ready && catalog.size) applyAccuracyPreset(tier);
+    if (!vibrationToggle.disabled) {
+      vibrationToggle.checked = Boolean(withVib);
+    }
+    syncMethod();
+    persistSession();
+    messageKey("quickStartLoaded", {name: tr(titleKey)});
+  };
+  if (scenario === "water-opt-orb") {
+    applyPresetScenario("water", "medium", {withVib: false, titleKey: "qsWaterTitle"});
+  } else if (scenario === "ethanol-xtb-vib") {
+    applyPresetScenario("ethanol", "low", {withVib: true, titleKey: "qsEthanolTitle"});
+  } else if (scenario === "benzene-sym-orb") {
+    applyPresetScenario("benzene", "medium", {withVib: false, titleKey: "qsBenzeneTitle"});
+  }
+});
+
+// Quick Command Palette (Ctrl+K / Cmd+K) covering all major workbench actions.
+const commandPalette = initCommandPalette({
+  tr,
+  getCommands: () => [
+    {
+      id: "ai-toggle",
+      category: tr("cmdCatAi"),
+      label: tr("cmdOpenAi"),
+      keywords: ["ai", "copilot", "chat", "assistant", "助手", "对话"],
+      run: () => agentUi.setOpen(!agentUi.isOpen(), {persist: true}),
+    },
+    {
+      id: "ai-new-chat",
+      category: tr("cmdCatAi"),
+      label: tr("cmdNewAiChat"),
+      keywords: ["ai", "new", "chat", "thread", "新对话"],
+      run: () => { agentUi.setOpen(true, {persist: true}); agentUi.newThread(); },
+    },
+    {
+      id: "ai-skills",
+      category: tr("cmdCatAi"),
+      label: tr("cmdOpenSkills"),
+      keywords: ["ai", "skills", "sop", "qc", "技能"],
+      run: () => agentUi.openSkillsModal(),
+    },
+    {
+      id: "run-sp",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunSp"),
+      keywords: ["run", "single", "point", "energy", "运行", "单点"],
+      disabled: run.disabled,
+      run: () => run.click(),
+    },
+    {
+      id: "run-opt",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunOpt"),
+      keywords: ["optimize", "opt", "geometry", "优化", "构型"],
+      disabled: optimize.disabled,
+      run: () => optimize.click(),
+    },
+    {
+      id: "run-ts",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunTs"),
+      keywords: ["ts", "transition", "saddle", "过渡态", "鞍点"],
+      disabled: !optimizeTs || optimizeTs.disabled,
+      run: () => optimizeTs?.click(),
+    },
+    {
+      id: "open-reaction-path",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenReactionPath"),
+      keywords: ["neb", "irc", "reaction", "path", "ts", "反应路径", "能垒"],
+      disabled: !ready || Boolean(active || importing),
+      run: () => openReactionDialog("neb"),
+    },
+    {
+      id: "solvent-water",
+      category: tr("cmdCatPreset"),
+      label: tr("cmdSolventWater"),
+      keywords: ["solvent", "cpcm", "pcm", "water", "implicit", "溶剂", "水"],
+      disabled: !solventSelect || Boolean(active),
+      run: () => {
+        if (!solventSelect) return;
+        solventSelect.value = "water";
+        syncSolventControls();
+        result = null; showResult();
+        persistSession();
+      },
+    },
+    {
+      id: "solvent-vacuum",
+      category: tr("cmdCatPreset"),
+      label: tr("cmdSolventVacuum"),
+      keywords: ["vacuum", "gas", "none", "solvent", "气相", "无溶剂"],
+      disabled: !solventSelect || Boolean(active),
+      run: () => {
+        if (!solventSelect) return;
+        solventSelect.value = "none";
+        syncSolventControls();
+        result = null; showResult();
+        persistSession();
+      },
+    },
+    {
+      id: "preset-mlip",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierMlip")}`,
+      keywords: ["mlip", "dpa4", "ai", "fast", "omol25", "快算"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("mlip"),
+    },
+    {
+      id: "preset-low",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierLow")}`,
+      keywords: ["xtb", "gfn", "fast", "low", "极速"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("low"),
+    },
+    {
+      id: "preset-medium",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierMedium")}`,
+      keywords: ["r2scan", "standard", "medium", "标准", "dft"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("medium"),
+    },
+    {
+      id: "preset-high",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierHigh")}`,
+      keywords: ["b3lyp", "tzvp", "high", "高精度"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("high"),
+    },
+    {
+      id: "preset-xhigh",
+      category: tr("cmdCatPreset"),
+      label: `${tr("accuracyPresetLabel")}: ${tr("presetTierXHigh")}`,
+      keywords: ["wb97", "benchmark", "xhigh", "基准"],
+      disabled: !ready || Boolean(active),
+      run: () => applyAccuracyPreset("xhigh"),
+    },
+    ...["water", "methane", "ammonia", "oh", "ethanol", "benzene"].map(key => ({
+      id: `mol-${key}`,
+      category: tr("cmdCatMolecule"),
+      label: tr(`preset${key[0].toUpperCase()}${key.slice(1)}`),
+      keywords: [key, "preset", "molecule", "分子"],
+      disabled: Boolean(active || importing),
+      run: () => {
+        selectInputTab("presets");
+        document.querySelector(`[data-preset="${key}"]`)?.click();
+      },
+    })),
+    {
+      id: "open-builder-studio",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenBuilder"),
+      keywords: ["builder", "2d", "3d", "complex", "sketch", "fragment", "建模", "画分子", "组装"],
+      disabled: Boolean(active || importing),
+      run: () => openBuilderStudioButton?.click(),
+    },
+    {
+      id: "open-diagram-si",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenDiagramSi"),
+      keywords: ["diagram", "reaction", "eyring", "si", "latex", "gqc", "share", "能量图", "归档"],
+      run: () => openDiagramSiButton?.click(),
+    },
+    {
+      id: "check-stability",
+      category: tr("cmdCatTools"),
+      label: tr("cmdCheckStability"),
+      keywords: ["stability", "seeger", "pople", "rhf", "uhf", "稳定性"],
+      disabled: !ready || Boolean(active || pendingStability) || !result?.orbitals?.canSample || Boolean(result?.remoteBackend),
+      run: () => requestWavefunctionStability(),
+    },
+    {
+      id: "run-tddft",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunTddft"),
+      keywords: ["tddft", "tda", "cis", "uv", "vis", "ecd", "nto", "excited", "激发态", "紫外", "光谱"],
+      disabled: !isClosedShellResponseEligible() || !ready || Boolean(active || pendingTddft),
+      run: () => { selectResultTab("spectra"); runTddftButton?.click(); },
+    },
+    {
+      id: "run-polarizability",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunPolarizability"),
+      keywords: ["polarizability", "cphf", "cpks", "alpha", "极化率"],
+      disabled: !isClosedShellResponseEligible() || !ready || Boolean(active || pendingPol),
+      run: () => { selectResultTab("spectra"); runPolButton?.click(); },
+    },
+    {
+      id: "run-nmr",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunNmr"),
+      keywords: ["nmr", "shielding", "shift", "igaim", "csgt", "核磁", "化学位移"],
+      disabled: !isClosedShellResponseEligible() || !ready || Boolean(active || pendingNmr),
+      run: () => { selectResultTab("spectra"); runNmrButton?.click(); },
+    },
+    {
+      id: "run-raman",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRunRaman"),
+      keywords: ["raman", "scattering", "vibrations", "拉曼"],
+      disabled: !isClosedShellResponseEligible() || !ready || Boolean(active || pendingRaman) || !result?.vibrations?.modes?.length,
+      run: () => { selectResultTab("vibrations"); runRamanButton?.click(); },
+    },
+    {
+      id: "mwfn-bond-orders",
+      category: tr("cmdCatTools"),
+      label: tr("cmdMwfnBondOrders"),
+      keywords: ["multiwfn", "bond", "order", "mayer", "wiberg", "键级"],
+      disabled: !ready || Boolean(active || pendingBondOrders) || !result?.orbitals?.canSample || Boolean(result?.remoteBackend),
+      run: () => { selectResultTab("properties"); requestBondOrders({enable3d: true}); },
+    },
+    {
+      id: "mwfn-charges",
+      category: tr("cmdCatTools"),
+      label: tr("cmdMwfnCharges"),
+      keywords: ["multiwfn", "charge", "hirshfeld", "adch", "chelpg", "resp", "电荷"],
+      disabled: !ready || Boolean(active || pendingAdvCharges) || !result?.orbitals?.canSample || Boolean(result?.remoteBackend),
+      run: () => { selectResultTab("properties"); requestAdvancedCharges({activateColor: false}); },
+    },
+    {
+      id: "mwfn-qtaim",
+      category: tr("cmdCatTools"),
+      label: tr("cmdMwfnQtaim"),
+      keywords: ["multiwfn", "qtaim", "aim", "bcp", "rcp", "topology", "hbond", "拓扑", "氢键"],
+      disabled: !ready || Boolean(active || pendingQtaim) || !result?.orbitals?.canSample || Boolean(result?.remoteBackend),
+      run: () => { selectResultTab("properties"); requestQtaim({enable3d: true}); },
+    },
+    {
+      id: "mwfn-igmh",
+      category: tr("cmdCatTools"),
+      label: tr("cmdMwfnIgmh"),
+      keywords: ["multiwfn", "igmh", "nci", "weak", "noncovalent", "弱相互作用"],
+      disabled: !ready || Boolean(active || pendingIgmh) || !result?.orbitals?.canSample || Boolean(result?.remoteBackend),
+      run: () => { selectResultTab("properties"); requestIgmh(); },
+    },
+    {
+      id: "mwfn-cdft",
+      category: tr("cmdCatTools"),
+      label: tr("cmdMwfnCdft"),
+      keywords: ["multiwfn", "cdft", "fukui", "dual", "descriptor", "reactivity", "福井", "双描述符"],
+      disabled: !ready || Boolean(active || pendingCdft) || !result?.orbitals?.canSample || Boolean(result?.remoteBackend),
+      run: () => { selectResultTab("properties"); requestCdft(); },
+    },
+    {
+      id: "open-sketcher",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenSketcher"),
+      keywords: ["2d", "sketch", "draw", "画板", "绘图"],
+      disabled: Boolean(active || importing),
+      run: () => byId("open-sketcher-view")?.click(),
+    },
+    {
+      id: "open-scan",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenScan"),
+      keywords: ["scan", "pes", "扫描", "势能面"],
+      disabled: Boolean(active || importing),
+      run: () => { openScanDialog(); selectScanTab("scan"); },
+    },
+    {
+      id: "open-conformers",
+      category: tr("cmdCatTools"),
+      label: tr("cmdOpenConformers"),
+      keywords: ["conformer", "search", "boltzmann", "构象"],
+      disabled: Boolean(active || importing),
+      run: () => { openScanDialog(); selectScanTab("conformers"); },
+    },
+    {
+      id: "symmetrize",
+      category: tr("cmdCatTools"),
+      label: tr("cmdSymmetrize"),
+      keywords: ["symmetry", "point group", "对称"],
+      disabled: Boolean(active || importing),
+      run: () => symmetrizeButton?.click(),
+    },
+    {
+      id: "add-h",
+      category: tr("cmdCatTools"),
+      label: tr("cmdAddH"),
+      keywords: ["hydrogen", "add", "加氢", "加H"],
+      disabled: Boolean(active || importing),
+      run: () => addHydrogensButton?.click(),
+    },
+    {
+      id: "remove-h",
+      category: tr("cmdCatTools"),
+      label: tr("cmdRemoveH"),
+      keywords: ["hydrogen", "remove", "删氢", "删H"],
+      disabled: Boolean(active || importing),
+      run: () => removeHydrogensButton?.click(),
+    },
+    {
+      id: "copy-xyz",
+      category: tr("cmdCatExport"),
+      label: tr("cmdCopyXyz"),
+      keywords: ["copy", "xyz", "clipboard", "复制"],
+      run: () => byId("copy-xyz")?.click(),
+    },
+    {
+      id: "export-xyz",
+      category: tr("cmdCatExport"),
+      label: tr("cmdExportXyz"),
+      keywords: ["save", "download", "export", "xyz", "导出"],
+      run: () => byId("save-xyz")?.click(),
+    },
+    {
+      id: "toggle-theme",
+      category: tr("cmdCatView"),
+      label: tr("cmdToggleTheme"),
+      keywords: ["theme", "dark", "light", "主题", "深色", "浅色"],
+      run: () => byId("theme-toggle")?.click(),
+    },
+    {
+      id: "toggle-lang",
+      category: tr("cmdCatView"),
+      label: tr("cmdToggleLang"),
+      keywords: ["language", "zh", "en", "english", "中文", "英文", "语言"],
+      run: () => byId("lang-toggle")?.click(),
+    },
+    {
+      id: "open-engine",
+      category: tr("cmdCatView"),
+      label: tr("cmdOpenEngine"),
+      keywords: ["engine", "wasm", "remote", "offline", "cache", "引擎", "离线"],
+      run: () => openEngineDialog(),
+    },
+  ],
+});
+void commandPalette;

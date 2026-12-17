@@ -28,6 +28,9 @@
   <link rel="stylesheet" href="style.css?v=20261217-studio">
 </head>
 <body>
+  <div id="global-progress-bar" class="global-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-hidden="true" hidden>
+    <div class="global-progress-fill"></div>
+  </div>
   <header class="top">
     <div class="brand-group">
       <button type="button" id="toggle-history" class="quiet history-toggle" aria-expanded="false" aria-controls="history-sidebar" title="打开计算历史侧边栏" data-i18n-title="historyToggleTitle">
@@ -41,13 +44,15 @@
         <span class="slash" aria-hidden="true">/</span>
         <span class="brand-sub" data-i18n="brandSub">工作台</span>
       </div>
-      <span class="tag top-tag" id="engine-tag">CPU / WASM32 SIMD / FP64</span>
+      <span class="tag top-tag" id="engine-tag">WASM · FP64</span>
     </div>
     <div class="top-right">
-      <button type="button" id="toggle-agent" class="quiet agent-toggle" aria-expanded="false" aria-controls="agent-drawer" title="打开 BYOK AI 助手抽屉" data-i18n-title="agentToggleTitle">
+      <button type="button" id="toggle-agent" class="agent-toggle agent-toggle-accent" aria-expanded="false" aria-controls="agent-drawer" title="打开 BYOK AI 助手抽屉" data-i18n-title="agentToggleTitle">
         <svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.2 3.1L12.3 6.5 9.2 7.7 8 10.8 6.8 7.7 3.7 6.5l3.1-1.2L8 2.2z"/><path d="M12.5 10.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z"/></svg>
-        <span class="btn-label" data-i18n="agentToggleLabel">AI 助手</span>
+        <span class="btn-label agent-label-full" data-i18n="agentToggleLabel">AI 助手</span>
+        <span class="agent-label-compact" aria-hidden="true">AI</span>
       </button>
+      <button type="button" id="open-command-palette" class="quiet cmd-trigger" title="打开快捷命令面板 (Ctrl+K / ⌘K)" aria-label="打开快捷命令面板" data-i18n-title="cmdPaletteOpenTitle" data-i18n-aria="cmdPaletteOpenTitle"><kbd>⌘K</kbd></button>
       <button type="button" id="open-citation" class="quiet" title="查看论文引用与 BibTeX" data-i18n="citeButton" data-i18n-title="citeButtonTitle">引用</button>
       <button type="button" id="theme-toggle" class="quiet icon-btn theme-toggle" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题" data-i18n-aria="themeToggleTitle" data-i18n-title="themeToggleTitle">
         <svg class="ico ico-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><line x1="8" y1="1.8" x2="8" y2="3.2"/><line x1="8" y1="12.8" x2="8" y2="14.2"/><line x1="1.8" y1="8" x2="3.2" y2="8"/><line x1="12.8" y1="8" x2="14.2" y2="8"/><line x1="3.6" y1="3.6" x2="4.6" y2="4.6"/><line x1="11.4" y1="11.4" x2="12.4" y2="12.4"/><line x1="12.4" y1="3.6" x2="11.4" y2="4.6"/><line x1="4.6" y1="11.4" x2="3.6" y2="12.4"/></svg>
@@ -60,6 +65,10 @@
   <div id="update-banner" class="update-banner" role="status" aria-live="polite" hidden>
     <span id="update-banner-text" data-i18n="updateBannerReady">发现新版本，计算完成后点击更新</span>
     <button type="button" id="apply-update" class="primary" data-i18n="applyUpdateButton">立即更新 ↻</button>
+  </div>
+  <div id="share-banner" class="share-banner" role="status" aria-live="polite" hidden>
+    <span id="share-banner-text"></span>
+    <button type="button" id="share-banner-dismiss" class="quiet" data-i18n="close">关闭</button>
   </div>
   <div id="history-backdrop" class="history-backdrop" hidden></div>
   <aside id="history-sidebar" class="history-sidebar" aria-label="计算历史记录" data-i18n-aria="historySidebarAria" hidden>
@@ -88,9 +97,23 @@
         <span id="agent-provider-badge" class="agent-provider-badge" data-configured="false" data-i18n="agentNotConfiguredBadge">未配置 Key</span>
       </div>
       <div class="agent-drawer-actions">
+        <button type="button" id="agent-toggle-threads" class="quiet" aria-expanded="false" aria-controls="agent-threads-panel" title="历史对话列表" data-i18n-title="agentThreadsTitle"><span data-i18n="agentThreadsButton">历史对话</span><span id="agent-threads-count" class="count-badge" hidden>0</span></button>
+        <button type="button" id="agent-new-chat" class="quiet" title="开启新对话" data-i18n="agentNewChatButton" data-i18n-title="agentNewChatTitle">+ 新对话</button>
+        <button type="button" id="agent-open-skills" class="quiet" title="管理内置与自定义量子化学技能库" data-i18n="agentSkillsButton" data-i18n-title="agentSkillsTitle">📚 技能</button>
         <button type="button" id="agent-open-settings" class="quiet" data-i18n="agentSettingsButton">配置 API</button>
         <button type="button" id="agent-clear" class="quiet" data-i18n="agentClearButton">清空</button>
         <button type="button" id="agent-close" class="quiet icon-btn" aria-label="关闭 AI 助手" data-i18n-aria="close" data-i18n-title="close" title="关闭"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></button>
+      </div>
+    </div>
+    <div id="agent-threads-panel" class="agent-threads-panel" hidden>
+      <div class="agent-threads-search-row">
+        <input id="agent-threads-search" type="search" spellcheck="false" placeholder="搜索对话标题、分子式或内容…" data-i18n-placeholder="agentThreadsSearchPlaceholder" aria-label="搜索 AI 对话历史" data-i18n-aria="agentThreadsSearchAria">
+      </div>
+      <div id="agent-threads-list" class="agent-threads-list" role="list"></div>
+      <p id="agent-threads-empty" class="input-detail agent-threads-empty" data-i18n="agentThreadsEmpty">暂无已保存的对话。发送一条消息后会自动保存在本机浏览器。</p>
+      <div class="agent-threads-foot">
+        <button type="button" id="agent-export-md" class="quiet" disabled data-i18n="agentExportMdButton">导出 Markdown ⤓</button>
+        <button type="button" id="agent-threads-clear-all" class="quiet danger" disabled data-i18n="agentThreadsClearAll">清空全部</button>
       </div>
     </div>
     <div id="agent-config-banner" class="agent-config-banner">
@@ -122,13 +145,14 @@
             <span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h4M7 2.5v4.2L3.5 12.6a1.1 1.1 0 0 0 .95 1.65h7.1a1.1 1.1 0 0 0 .95-1.65L9 6.7V2.5"/><line x1="5.2" y1="10.2" x2="10.8" y2="10.2"/></svg></span>
             <h2 id="setup-title" data-i18n="setupTitle">分子与计算</h2>
             <label for="file" class="file-link setup-file-link" data-i18n="openFile">打开文件 ↗</label>
-            <input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles,.molden,.gjf,.com,.inp,.fchk" hidden>
+            <input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles,.molden,.gjf,.com,.inp,.fchk,.gqc.json,.json" hidden>
           </div>
           <div class="mol-input-card">
-            <div id="mol-input-tabs" class="seg-tabs" role="tablist" aria-label="分子输入方式" data-i18n-aria="molInputTabsAria">
+            <div id="mol-input-tabs" class="seg-tabs seg-tabs-4" role="tablist" aria-label="分子输入方式" data-i18n-aria="molInputTabsAria">
               <button type="button" role="tab" aria-selected="true" data-input-tab="presets" data-i18n="molTabPresets">预设</button>
               <button type="button" role="tab" aria-selected="false" data-input-tab="smiles" data-i18n="molTabSmiles">SMILES / 2D</button>
               <button type="button" role="tab" aria-selected="false" data-input-tab="xyz" data-i18n="molTabXyz">XYZ 坐标</button>
+              <button type="button" role="tab" aria-selected="false" data-input-tab="ai" class="ai-input-tab" data-i18n="molTabAi">✦ AI 帮我搭</button>
             </div>
             <div class="input-tab-panel" data-input-panel="presets">
               <div class="presets" aria-label="分子预设" data-i18n-aria="presetsAria">
@@ -146,6 +170,17 @@
               <div class="label-row"><label for="xyz" data-i18n="xyzLabel">结构 · XYZ (Å)</label></div>
               <textarea id="xyz" rows="6" spellcheck="false" placeholder="原子数、注释、元素与 XYZ 坐标" data-i18n-placeholder="xyzPlaceholder"></textarea>
             </div>
+            <div class="input-tab-panel" data-input-panel="ai" hidden>
+              <div class="ai-build-panel">
+                <textarea id="ai-build-input" rows="3" placeholder="用自然语言描述要搭建的分子或计算任务，例如：“搭一个布洛芬分子并做结构优化”…" data-i18n-placeholder="aiBuildPlaceholder" aria-label="自然语言 AI 建模指令" data-i18n-aria="aiBuildAria"></textarea>
+                <div id="ai-build-chips" class="ai-build-chips">
+                  <button type="button" class="quiet agent-chip" data-ai-build-prompt-key="aiBuildChipIbuprofen" data-i18n="aiBuildChipIbuprofenLabel">布洛芬建模+优化</button>
+                  <button type="button" class="quiet agent-chip" data-ai-build-prompt-key="aiBuildChipWaterDimer" data-i18n="aiBuildChipWaterDimerLabel">水二聚体氢键 NCI</button>
+                  <button type="button" class="quiet agent-chip" data-ai-build-prompt-key="aiBuildChipFormaldehyde" data-i18n="aiBuildChipFormaldehydeLabel">甲醛轨道与光谱</button>
+                </div>
+                <button type="button" id="ai-build-send" class="primary" data-i18n="aiBuildSendButton">发送给 AI 助手 →</button>
+              </div>
+            </div>
             <p class="input-detail mol-meta" id="input-detail" aria-live="polite"></p>
             <div class="interop-bar" aria-label="生态文件导出" data-i18n-aria="interopExportAria">
               <span class="interop-label" data-i18n="interopExportLabel">导出输入</span>
@@ -156,6 +191,7 @@
           <div class="accuracy-presets">
             <div class="label-row"><span data-i18n="accuracyPresetLabel">精度档位</span></div>
             <div id="accuracy-preset-bar" class="preset-bar" role="radiogroup" aria-label="精度档位" data-i18n-aria="accuracyPresetsAria">
+              <button type="button" role="radio" aria-checked="false" data-accuracy-preset="mlip" data-i18n="presetTierMlip">AI 快算</button>
               <button type="button" role="radio" aria-checked="false" data-accuracy-preset="low" data-i18n="presetTierLow">极速</button>
               <button type="button" role="radio" aria-checked="false" data-accuracy-preset="medium" data-i18n="presetTierMedium">标准</button>
               <button type="button" role="radio" aria-checked="false" data-accuracy-preset="high" data-i18n="presetTierHigh">高精度</button>
@@ -174,28 +210,6 @@
               <select id="method" disabled><option value="pbe" data-i18n="methodLoading">正在读取 WASM 目录…</option></select>
             </div>
             <p id="method-detail" class="input-detail" aria-live="polite"></p>
-            <div id="mlip-controls" class="mlip-controls" hidden>
-              <div class="mlip-row">
-                <label class="mlip-mirror-label"><span data-i18n="mlipMirrorLabel">模型镜像源</span>
-                  <select id="mlip-mirror">
-                    <option value="auto" data-i18n="mlipMirrorAuto">自动选最快镜像</option>
-                    <option value="huggingface">Hugging Face (huggingface.co)</option>
-                    <option value="modelscope" data-i18n="mlipMirrorModelScope">ModelScope 魔搭 (modelscope.cn)</option>
-                    <option value="hf-mirror" data-i18n="mlipMirrorHfCn">HF 国内镜像 (hf-mirror.com)</option>
-                    <option value="custom" data-i18n="mlipMirrorCustom">自定义 URL</option>
-                  </select>
-                </label>
-                <button type="button" id="mlip-load" class="quiet" data-i18n="mlipLoadButton">下载权重</button>
-              </div>
-              <input id="mlip-custom-url" class="mlip-custom-url" type="url" spellcheck="false" placeholder="https://.../dpa4-nano-omol25（含 manifest.json）" data-i18n-placeholder="mlipCustomUrlPlaceholder" hidden>
-              <div class="mlip-actions">
-                <label for="mlip-files" class="file-link" data-i18n="mlipImportLocal">导入本地模型包 ↗</label>
-                <input id="mlip-files" type="file" multiple accept=".json,.wasm,.mjs,.bin" hidden>
-                <button type="button" id="mlip-clear-cache" class="quiet" data-i18n="mlipClearCache">清除缓存</button>
-              </div>
-              <progress id="mlip-progress" max="100" aria-label="MLIP 模型下载进度" data-i18n-aria="mlipProgressAria" hidden></progress>
-              <p id="mlip-status" class="input-detail mlip-status" aria-live="polite"></p>
-            </div>
             <div class="basis-row">
               <label class="field-basis"><span data-i18n="basisLabel">基组</span><select id="basis" disabled></select></label>
             </div>
@@ -225,13 +239,41 @@
               <p class="input-detail" data-i18n="dftGridNote">默认级别 3。低级别适合预览；最终能量和振动频率请检查网格收敛（振动建议 ≥ 4）。</p>
             </details>
           </div>
+          <div id="mlip-controls" class="mlip-controls" hidden>
+            <div class="mlip-row">
+              <label class="mlip-mirror-label"><span data-i18n="mlipMirrorLabel">模型镜像源</span>
+                <select id="mlip-mirror">
+                  <option value="auto" data-i18n="mlipMirrorAuto">自动选最快镜像</option>
+                  <option value="huggingface">Hugging Face (huggingface.co)</option>
+                  <option value="modelscope" data-i18n="mlipMirrorModelScope">ModelScope 魔搭 (modelscope.cn)</option>
+                  <option value="hf-mirror" data-i18n="mlipMirrorHfCn">HF 国内镜像 (hf-mirror.com)</option>
+                  <option value="custom" data-i18n="mlipMirrorCustom">自定义 URL</option>
+                </select>
+              </label>
+              <button type="button" id="mlip-load" class="quiet" data-i18n="mlipLoadButton">下载权重</button>
+            </div>
+            <input id="mlip-custom-url" class="mlip-custom-url" type="url" spellcheck="false" placeholder="https://.../dpa4-nano-omol25（含 manifest.json）" data-i18n-placeholder="mlipCustomUrlPlaceholder" hidden>
+            <div class="mlip-actions">
+              <label for="mlip-files" class="file-link" data-i18n="mlipImportLocal">导入本地模型包 ↗</label>
+              <input id="mlip-files" type="file" multiple accept=".json,.wasm,.mjs,.bin" hidden>
+              <button type="button" id="mlip-clear-cache" class="quiet" data-i18n="mlipClearCache">清除缓存</button>
+            </div>
+            <progress id="mlip-progress" max="100" aria-label="MLIP 模型下载进度" data-i18n-aria="mlipProgressAria" hidden></progress>
+            <p id="mlip-status" class="input-detail mlip-status" aria-live="polite"></p>
+          </div>
           <div class="fields charge-spin-row">
             <label><span data-i18n="chargeLabel">电荷</span><input id="charge" type="number" value="0" step="1" required></label>
             <label><span data-i18n="multiplicityLabel">自旋多重度</span><input id="multiplicity" type="number" value="1" min="1" step="1" required></label>
           </div>
+          <div id="solvent-row" class="fields solvent-row">
+            <label class="field-solvent"><span data-i18n="solventLabel">隐式溶剂 (C-PCM)</span><select id="solvent-select"></select></label>
+            <label id="solvent-epsilon-field" class="field-solvent-eps" hidden><span data-i18n="solventCustomEpsLabel">介电常数 ε</span><input id="solvent-epsilon" type="number" min="1.001" max="1000000" step="any" value="78.36" placeholder="如 78.36" data-i18n-placeholder="solventCustomPlaceholder"></label>
+          </div>
+          <div id="qc-diagnostics-panel" class="qc-diag-panel" role="region" aria-live="polite" aria-label="化学健康诊断" data-i18n-aria="diagPanelAria" hidden></div>
           <div class="calc-toggles">
             <label class="force-option"><input id="with-forces" type="checkbox"> <span data-i18n="withForcesLabel">额外计算解析力（单点）</span></label>
             <label id="xtb-preopt-option" class="force-option xtb-preopt-option"><input id="use-xtb-preopt" type="checkbox"> <span data-i18n="xtbPreOptLabel">优化前先用 GFN2-xTB 快速预优化</span></label>
+            <label id="mlip-preopt-option" class="force-option mlip-preopt-option" hidden><input id="use-mlip-preopt" type="checkbox" checked> <span id="mlip-preopt-label" data-i18n="mlipPreOptLabel">优先使用已缓存的 DPA4-OMol25 预优化（失败自动回退 GFN2-xTB）</span></label>
             <div class="frequency-options">
               <label><input id="with-vibrations" type="checkbox" disabled> <span data-i18n="withVibrationsLabel">振动分析</span></label>
               <label for="vibration-temperature" data-i18n="temperatureLabel">温度 (K)</label><input id="vibration-temperature" type="number" min="0" step="any" value="298.15" disabled>
@@ -251,12 +293,12 @@
             </div>
           </details>
         </div>
-        <div class="setup-footer">
-          <div class="actions"><button type="button" id="run" class="primary" disabled><span data-i18n="runButton">运行单点</span> <span>↗</span></button><button type="button" id="optimize" data-i18n="optimizeButton" disabled>优化结构</button><button type="button" id="cancel" data-i18n="stop" hidden>停止</button><button type="button" id="retry-wasm" data-i18n="retryButton" hidden>重试</button></div>
+        <div class="setup-footer" id="setup-footer">
+          <div class="actions"><button type="button" id="run" class="primary" disabled><span data-i18n="runButton">运行单点</span> <span>↗</span></button><button type="button" id="optimize" data-i18n="optimizeButton" disabled>优化结构</button><button type="button" id="optimize-ts" class="quiet" data-i18n="optimizeTsButton" title="使用原生一阶鞍点优化器寻找过渡态并自动做谐振虚频验证" data-i18n-title="optimizeTsTitle" disabled>优化过渡态 (TS)</button><button type="button" id="cancel" data-i18n="stop" hidden>停止</button><button type="button" id="retry-wasm" data-i18n="retryButton" hidden>重试</button></div>
           <p id="job-status" role="status" class="job-status">正在加载计算引擎…</p>
           <progress id="wasm-progress" max="100" aria-label="WASM 下载进度" data-i18n-aria="wasmProgressAria" hidden></progress>
           <div id="calculation-activity" hidden>
-            <progress aria-label="正在本机计算（总时间未知）" data-i18n-aria="calcActivityAria"></progress><span id="calculation-elapsed"></span>
+            <span class="activity-dot" aria-hidden="true"></span><progress aria-label="正在本机计算（总时间未知）" data-i18n-aria="calcActivityAria"></progress><span id="calculation-elapsed"></span>
           </div>
         </div>
       </section>
@@ -264,6 +306,7 @@
         <div class="section view-header">
           <span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><circle cx="3.2" cy="4.4" r="1.5"/><circle cx="12.8" cy="4.4" r="1.5"/><circle cx="8" cy="13.4" r="1.5"/><line x1="6.3" y1="6.7" x2="4.4" y2="5.3"/><line x1="9.7" y1="6.7" x2="11.6" y2="5.3"/><line x1="8" y1="10.1" x2="8" y2="11.9"/></svg></span><h2 id="view-title" data-i18n="viewTitle">分子视图</h2>
           <div class="view-actions">
+            <button id="open-builder-studio" type="button" class="quiet tool-accent" title="打开离线 2D 画板、3D 改构型与双分子组装工作台" data-i18n-title="openBuilderStudioTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6.2,2 10.6,4.5 10.6,9.5 6.2,12 1.8,9.5 1.8,4.5"/><line x1="10.6" y1="7" x2="14.2" y2="7"/><circle cx="14.2" cy="7" r="1.2"/></svg><span class="btn-label" data-i18n="openBuilderStudio">建模/画分子</span></button>
             <button id="open-sketcher-view" type="button" class="quiet tool-accent" title="打开 2D 化学结构画板" data-i18n-title="openSketcherTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="8,1.75 13.4,4.85 13.4,11.15 8,14.25 2.6,11.15 2.6,4.85"/><line x1="8" y1="3.9" x2="11.4" y2="5.85"/><line x1="11.4" y1="10.15" x2="8" y2="12.1"/><line x1="4.6" y1="5.85" x2="4.6" y2="10.15"/></svg><span class="btn-label" data-i18n="openSketcherShort">2D 绘图</span></button>
             <button id="clean-geometry" type="button" class="quiet tool-accent" title="使用 MMFF94 力场一键规整当前 3D 构型" data-i18n-title="cleanGeometryTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/><path d="M2.5 13.5L7.6 8.4"/><path d="M12.2 9.8l.45 1.25 1.25.45-1.25.45-.45 1.25-.45-1.25-1.25-.45 1.25-.45z"/></svg><span class="btn-label" data-i18n="cleanGeometry">一键规整</span></button>
             <span class="toolbar-sep" aria-hidden="true"></span>
@@ -281,6 +324,8 @@
             <button type="button" id="add-hydrogens" class="quiet sym-btn" title="按共价价态自动补全缺失氢原子（可撤销）" data-i18n-title="addHydrogensTitle" data-i18n="addHydrogensButton">加H</button>
             <button type="button" id="remove-hydrogens" class="quiet sym-btn" title="移除全部氢原子（可撤销）" data-i18n-title="removeHydrogensTitle" data-i18n="removeHydrogensButton">删H</button>
             <button type="button" id="open-scan-dialog" class="quiet sym-btn tool-accent" title="打开 1D 势能面扫描与构象搜索工作台" data-i18n-title="openScanDialogTitle" data-i18n="openScanDialogButton">扫描 / 构象</button>
+            <button type="button" id="open-reaction-dialog" class="quiet sym-btn tool-accent" title="打开 CI-NEB 过渡态搜索与 IRC 反应路径验证工作台" data-i18n-title="openReactionDialogTitle" data-i18n="openReactionDialogButton">反应路径 (NEB/IRC)</button>
+            <button type="button" id="open-diagram-si" class="quiet sym-btn tool-accent" title="打开反应自由能图谱、SI 支持信息导出与项目归档" data-i18n-title="openDiagramSiTitle" data-i18n="openDiagramSiButton">能量图 / SI</button>
           </div>
           <div class="pub-controls" aria-label="显示样式与画布背景" data-i18n-aria="pubControlsAria">
             <select id="view-style" class="pub-select" title="分子表示方式" aria-label="分子表示方式" data-i18n-title="viewStyleTitle" data-i18n-aria="viewStyleTitle">
@@ -334,6 +379,11 @@
               <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="carboxyl" title="羧基 -COOH" data-i18n-title="fragCarboxyl">-COOH</button>
               <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="formyl" title="醛基 -CHO" data-i18n-title="fragFormyl">-CHO</button>
               <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="nitro" title="硝基 -NO₂" data-i18n-title="fragNitro">-NO₂</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="trifluoromethyl" title="三氟甲基 -CF₃" data-i18n-title="fragTrifluoromethyl">-CF₃</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="cyano" title="氰基 -CN" data-i18n-title="fragCyano">-CN</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="methoxy" title="甲氧基 -OCH₃" data-i18n-title="fragMethoxy">-OCH₃</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="ethynyl" title="乙炔基 -C≡CH" data-i18n-title="fragEthynyl">-C≡CH</button>
+              <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="tert_butyl" title="叔丁基 -tBu" data-i18n-title="fragTertButyl">-tBu</button>
               <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="phenyl" title="苯基 -Ph" data-i18n-title="fragPhenyl">⬡ -Ph</button>
               <button type="button" class="chip-btn" role="radio" aria-checked="false" tabindex="-1" data-fragment="cyclohexyl" title="环己基 -Cy" data-i18n-title="fragCyclohexyl">⬡ -Cy</button>
             </div>
@@ -342,6 +392,12 @@
         <div class="viewport-stage">
           <div id="viewport" class="viewport" tabindex="0" aria-label="分子视图与原子编辑器" data-i18n-aria="viewportAria">
             <canvas id="molecule"></canvas><span class="view-tag" id="view-tag">BALL &amp; STICK</span><span class="view-help" id="view-help"></span>
+          </div>
+          <div id="viewport-activity-pill" class="viewport-activity-pill" role="status" aria-live="polite" hidden>
+            <span class="activity-spinner" aria-hidden="true"></span>
+            <span id="viewport-activity-text" class="viewport-activity-text"></span>
+            <span id="viewport-activity-elapsed" class="viewport-activity-elapsed"></span>
+            <button type="button" id="viewport-activity-stop" class="viewport-activity-stop" title="停止" aria-label="停止" data-i18n-title="stop" data-i18n-aria="stop">×</button>
           </div>
           <div id="edit-mode-bar" class="tool-group floating-dock" role="radiogroup" aria-label="建模工具" data-i18n-aria="toolLabel">
             <button type="button" class="tool-btn" role="radio" aria-checked="true" tabindex="0" data-edit-mode="move" title="移动原子 (1)" data-i18n-title="toolMoveTitle"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6L2 8l2 2M12 6l2 2-2 2"/></svg><span class="btn-label" data-i18n="toolMoveShort">移动</span></button>
@@ -381,6 +437,7 @@
           </div>
           <form id="geom-editor" class="geom-editor" hidden>
             <label for="geom-value" id="geom-label" data-i18n="geomTargetLabel">目标值</label>
+            <input id="geom-slider" class="geom-slider" type="range" min="0.5" max="5.0" step="0.01" value="1.5" aria-label="实时调整内部坐标" data-i18n-aria="geomSliderAria">
             <input id="geom-value" type="number" step="0.01" required>
             <span id="geom-unit" class="geom-unit">Å</span>
             <button type="submit" id="geom-apply" class="quiet" data-i18n="geomApply">应用</button>
@@ -393,10 +450,16 @@
           <button type="button" id="show-nci-surface" class="quiet" aria-pressed="false" data-i18n="btnNciSurface">NCI 弱相互作用</button>
           <span class="toolbar-sep" aria-hidden="true"></span>
           <button type="button" id="toggle-dipole-arrow" class="quiet" aria-pressed="false" data-i18n="btnDipoleArrow">偶极矩箭头</button>
+          <button type="button" id="toggle-bond-orders" class="quiet" aria-pressed="false" data-i18n="btnBondOrders3d">键级标注</button>
+          <button type="button" id="toggle-qtaim-paths" class="quiet" aria-pressed="false" data-i18n="btnQtaimPaths3d">QTAIM 键径</button>
           <button type="button" id="toggle-charge-color" class="quiet" aria-pressed="false" data-i18n="btnChargeColor">电荷着色</button>
           <select id="charge-scheme" class="unit-select" aria-label="电荷方法" data-i18n-aria="chargeSchemeAria">
             <option value="mulliken">Mulliken</option>
             <option value="lowdin">Löwdin</option>
+            <option value="hirshfeld">Hirshfeld</option>
+            <option value="adch">ADCH</option>
+            <option value="chelpg">CHELPG</option>
+            <option value="resp">RESP</option>
           </select>
         </div>
         <div id="surface-controls" class="surface-controls" hidden>
@@ -412,17 +475,57 @@
           <span id="esp-status" class="input-detail" aria-live="polite"></span>
         </div>
         <div class="output" aria-labelledby="result-title">
-          <div class="section output-head"><span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="13" x2="13.5" y2="13"/><rect x="3.5" y="8" width="2.2" height="5" rx=".5"/><rect x="6.9" y="5" width="2.2" height="8" rx=".5"/><rect x="10.3" y="2.8" width="2.2" height="10.2" rx=".5"/></svg></span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
+          <div class="section output-head"><span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="13" x2="13.5" y2="13"/><rect x="3.5" y="8" width="2.2" height="5" rx=".5"/><rect x="6.9" y="5" width="2.2" height="8" rx=".5"/><rect x="10.3" y="2.8" width="2.2" height="10.2" rx=".5"/></svg></span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><button id="agent-interpret-result" class="quiet tool-accent" type="button" data-i18n="agentInterpretButton" disabled>✦ AI 解读结果</button><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
           <p id="result-meta" class="input-detail result-meta" hidden></p>
           <div id="result-tabs" class="result-tabs" role="tablist" aria-label="结果分类标签页" data-i18n-aria="resultTabsAria">
             <button type="button" role="tab" aria-selected="true" data-result-tab="overview" data-has-data="false"><span data-i18n="tabOverview">总览</span><span class="tab-dot" aria-hidden="true"></span></button>
             <button type="button" role="tab" aria-selected="false" data-result-tab="orbitals" data-has-data="false"><span data-i18n="tabOrbitals">分子轨道</span><span class="tab-dot" aria-hidden="true"></span></button>
             <button type="button" role="tab" aria-selected="false" data-result-tab="properties" data-has-data="false"><span data-i18n="tabProperties">电子性质</span><span class="tab-dot" aria-hidden="true"></span></button>
             <button type="button" role="tab" aria-selected="false" data-result-tab="vibrations" data-has-data="false"><span data-i18n="tabVibrations">振动光谱</span><span class="tab-dot" aria-hidden="true"></span></button>
+            <button type="button" role="tab" aria-selected="false" data-result-tab="spectra" data-has-data="false"><span data-i18n="tabSpectra">激发态与 NMR</span><span class="tab-dot" aria-hidden="true"></span></button>
             <button type="button" role="tab" aria-selected="false" data-result-tab="details" data-has-data="false"><span data-i18n="tabDetails">力与日志</span><span class="tab-dot" aria-hidden="true"></span></button>
           </div>
           <div class="result-tab-panel" data-result-panel="overview">
+            <div id="ts-result-banner" class="ts-banner" hidden>
+              <div class="ts-banner-head">
+                <span id="ts-status-badge" class="ts-badge" data-i18n="tsVerifiedBadge">✓ 一阶鞍点已验证</span>
+                <strong id="ts-imag-freq" class="ts-imag-freq"></strong>
+              </div>
+              <p id="ts-summary-detail" class="input-detail ts-summary-detail"></p>
+              <div class="ts-banner-actions">
+                <button type="button" id="ts-animate-imag" class="quiet tool-accent" data-i18n="tsAnimateImagButton">播放虚频振动</button>
+                <button type="button" id="ts-run-irc" class="quiet tool-accent" data-i18n="tsRunIrcButton">运行 IRC 路径验证</button>
+              </div>
+            </div>
             <div id="metrics" class="metrics"><span class="placeholder" data-i18n="resultsPlaceholder">运行一次计算后，结果在这里显示。</span></div>
+            <p id="solvation-note" class="input-detail solvation-note" hidden></p>
+            <div id="stability-bar" class="stability-bar" hidden>
+              <button type="button" id="check-stability" class="quiet" data-i18n="checkStabilityButton">波函数稳定性检查</button>
+              <span id="stability-status" class="input-detail stability-status" aria-live="polite"></span>
+            </div>
+            <div id="post-diagnostics-panel" class="qc-diag-panel" role="region" aria-live="polite" hidden></div>
+            <div id="quick-start-cards" class="quick-start-cards" aria-label="快捷科研场景模板" data-i18n-aria="quickStartAria">
+              <button type="button" class="quick-start-card" data-quickstart="water-opt-orb">
+                <span class="qs-badge">H₂O · r²SCAN-3c</span>
+                <strong data-i18n="qsWaterTitle">水分子优化 + 轨道 / ESP / ELF</strong>
+                <span class="qs-desc" data-i18n="qsWaterDesc">标准精度优化构型并探索 HOMO/LUMO 与静电势</span>
+              </button>
+              <button type="button" class="quick-start-card" data-quickstart="ethanol-xtb-vib">
+                <span class="qs-badge">C₂H₅OH · GFN2-xTB</span>
+                <strong data-i18n="qsEthanolTitle">乙醇极速优化 + 振动 / IR 光谱</strong>
+                <span class="qs-desc" data-i18n="qsEthanolDesc">秒级半经验优化并动画查看简正振动模式</span>
+              </button>
+              <button type="button" class="quick-start-card" data-quickstart="benzene-sym-orb">
+                <span class="qs-badge">C₆H₆ · D₆h</span>
+                <strong data-i18n="qsBenzeneTitle">苯环对称性 + π 轨道与 2D 切面</strong>
+                <span class="qs-desc" data-i18n="qsBenzeneDesc">标准 DFT 水平分析芳香共轭与电子局域化</span>
+              </button>
+              <button type="button" class="quick-start-card quick-start-card-ai" data-quickstart="ai-guided">
+                <span class="qs-badge">✦ AI Copilot</span>
+                <strong data-i18n="qsAiTitle">✦ AI 帮我搭分子与设计计算流程</strong>
+                <span class="qs-desc" data-i18n="qsAiDesc">用自然语言指挥建模、选方法、跑计算与深度解读</span>
+              </button>
+            </div>
             <div id="convergence-chart" class="chart-box" hidden></div>
           </div>
           <div class="result-tab-panel" data-result-panel="orbitals" hidden>
@@ -470,6 +573,7 @@
                         <option value="1" data-i18n="rsFieldElf">ELF (电子局域化)</option>
                         <option value="2" data-i18n="rsFieldLol">LOL (局域轨道)</option>
                         <option value="0" data-i18n="rsFieldRho">电子密度 ρ</option>
+                        <option value="5" data-i18n="rsFieldLaplacian">拉普拉斯 ∇²ρ</option>
                         <option value="3" data-i18n="rsFieldEsp">静电势 ESP</option>
                         <option value="4" data-i18n="rsFieldMo">分子轨道 MO</option>
                       </select>
@@ -519,6 +623,75 @@
                 </div>
               </div>
             </details>
+            <details id="multiwfn-results" open hidden><summary data-i18n="mwfnResultsSummary">波函数深度分析 (键级 · 高级电荷 · QTAIM · IGMH · CDFT)</summary>
+              <div class="mwfn-stack">
+                <div class="realspace-card mwfn-card">
+                  <div class="realspace-head"><strong data-i18n="mwfnBoTitle">Mayer &amp; Wiberg (Löwdin) 键级与原子价</strong></div>
+                  <div class="realspace-controls">
+                    <button type="button" id="run-mwfn-bond-orders" class="quiet" data-i18n="btnRunMwfnBo">计算键级</button>
+                    <label><span data-i18n="mwfnBoMetricLabel">3D 指标</span>
+                      <select id="mwfn-bo-metric" class="unit-select">
+                        <option value="mayer">Mayer</option>
+                        <option value="wiberg">Wiberg (Löwdin)</option>
+                      </select>
+                    </label>
+                    <button type="button" id="mwfn-bo-3d-toggle" class="quiet" aria-pressed="false" data-i18n="btnMwfnBo3d">3D 键级标注</button>
+                  </div>
+                  <p id="mwfn-bo-status" class="input-detail" aria-live="polite"></p>
+                  <div id="mwfn-bo-table" class="mwfn-table-wrap"></div>
+                </div>
+
+                <div class="realspace-card mwfn-card">
+                  <div class="realspace-head"><strong data-i18n="mwfnChargesTitle">高级原子电荷 (Hirshfeld · ADCH · CHELPG · RESP)</strong></div>
+                  <div class="realspace-controls">
+                    <button type="button" id="run-mwfn-charges" class="quiet" data-i18n="btnRunMwfnCharges">计算高级电荷</button>
+                  </div>
+                  <p id="mwfn-charges-status" class="input-detail" aria-live="polite"></p>
+                  <div id="mwfn-charges-table" class="mwfn-table-wrap"></div>
+                </div>
+
+                <div class="realspace-card mwfn-card">
+                  <div class="realspace-head"><strong data-i18n="mwfnQtaimTitle">QTAIM 拓扑分析 (BCP / RCP · 键径 · Espinosa 氢键能)</strong></div>
+                  <div class="realspace-controls">
+                    <button type="button" id="run-mwfn-qtaim" class="quiet" data-i18n="btnRunMwfnQtaim">搜索临界点与键径</button>
+                    <button type="button" id="mwfn-qtaim-3d-toggle" class="quiet" aria-pressed="false" data-i18n="btnMwfnQtaim3d">显示 3D 临界点/键径</button>
+                  </div>
+                  <p id="mwfn-qtaim-status" class="input-detail" aria-live="polite"></p>
+                  <div id="mwfn-qtaim-table" class="mwfn-table-wrap"></div>
+                </div>
+
+                <div class="realspace-card mwfn-card">
+                  <div class="realspace-head"><strong data-i18n="mwfnIgmhTitle">IGMH 片段间弱相互作用 (Lu &amp; Chen 2022)</strong></div>
+                  <div class="realspace-controls">
+                    <label><span data-i18n="mwfnIgmhFragALabel">片段 A 原子</span> <input id="mwfn-igmh-frag-a" type="text" class="mwfn-range-input" spellcheck="false" placeholder="1-3"></label>
+                    <button type="button" id="mwfn-igmh-auto" class="quiet" data-i18n="btnMwfnIgmhAuto">自动分片</button>
+                    <button type="button" id="run-mwfn-igmh" class="quiet" aria-pressed="false" data-i18n="btnRunMwfnIgmh">计算 IGMH</button>
+                    <label class="realspace-slider"><span data-i18n="mwfnIgmhIsoLabel">δg 等值</span> <input id="mwfn-igmh-iso" type="range" min="0.002" max="0.050" step="0.001" value="0.008"><output id="mwfn-igmh-iso-label">0.008</output></label>
+                    <button type="button" id="export-igmh-png" class="quiet" disabled data-i18n="btnExportIgmhPng">导出散点 PNG ⤓</button>
+                  </div>
+                  <p id="mwfn-igmh-status" class="input-detail" aria-live="polite"></p>
+                  <canvas id="mwfn-igmh-canvas" width="440" height="260" class="realspace-canvas" hidden></canvas>
+                  <div id="mwfn-igmh-atoms" class="mwfn-table-wrap"></div>
+                </div>
+
+                <div class="realspace-card mwfn-card">
+                  <div class="realspace-head"><strong data-i18n="mwfnCdftTitle">概念密度泛函 CDFT (Fukui 函数 · 双描述符 Δf)</strong></div>
+                  <div class="realspace-controls">
+                    <label><span data-i18n="mwfnCdftModeLabel">模式</span>
+                      <select id="mwfn-cdft-mode" class="unit-select">
+                        <option value="fmo" data-i18n="mwfnCdftModeFmo">快速 FMO (HOMO/LUMO)</option>
+                        <option value="3state" data-i18n="mwfnCdftMode3State">精确三态 (N / N+1 / N−1)</option>
+                      </select>
+                    </label>
+                    <button type="button" id="run-mwfn-cdft" class="quiet" data-i18n="btnRunMwfnCdft">计算 CDFT 反应性</button>
+                    <button type="button" id="show-mwfn-dual-desc" class="quiet" aria-pressed="false" data-i18n="btnShowDualDesc">3D 双描述符 Δf</button>
+                  </div>
+                  <p id="mwfn-cdft-status" class="input-detail" aria-live="polite"></p>
+                  <div id="mwfn-cdft-global" class="mwfn-global-grid" hidden></div>
+                  <div id="mwfn-cdft-table" class="mwfn-table-wrap"></div>
+                </div>
+              </div>
+            </details>
           </div>
           <div class="result-tab-panel" data-result-panel="vibrations" hidden>
             <p id="vibration-empty" class="input-detail tab-empty" data-i18n="tabVibrationsEmpty">勾选左侧“振动分析”并运行计算后，IR 光谱、振动模式动画与热力学将在此显示。</p>
@@ -534,7 +707,15 @@
                   <label><span data-i18n="irFwhmLabel">展宽 (cm⁻¹)</span> <input id="ir-fwhm" type="range" min="10" max="120" step="2" value="40"><output id="ir-fwhm-label">40</output></label>
                   <label class="ir-invert"><input id="ir-transmittance" type="checkbox"> <span data-i18n="irTransmittanceLabel">透射率 ↓</span></label>
                 </span>
+                <span id="raman-controls" class="ir-controls" hidden>
+                  <button type="button" id="run-raman" class="quiet" data-i18n="btnRunRaman">计算拉曼活性</button>
+                  <select id="vib-spectrum-mode" class="unit-select" hidden aria-label="振动光谱类型" data-i18n-aria="vibSpectrumModeAria">
+                    <option value="ir" data-i18n="vibModeIr">IR 红外</option>
+                    <option value="raman" data-i18n="vibModeRaman">Raman 拉曼</option>
+                  </select>
+                </span>
               </div>
+              <p id="raman-status" class="input-detail" aria-live="polite" hidden></p>
               <div id="thermo-controls" class="thermo-panel" hidden>
                 <div class="thermo-head">
                   <span class="thermo-title" data-i18n="thermoPanelTitle">热力学校正 · RRHO / qRRHO</span>
@@ -568,6 +749,75 @@
               <pre id="vibration-thermo" hidden></pre>
               <div id="thermo-sweep-table" class="thermo-sweep-table" hidden></div>
             </details>
+          </div>
+          <div class="result-tab-panel" data-result-panel="spectra" hidden>
+            <p id="spectra-empty" class="input-detail tab-empty" data-i18n="tabSpectraEmpty">完成闭壳层 RHF / RKS 计算后，可在此直接计算 TD-DFT 激发态 (UV-Vis / ECD / NTO)、静态极化率与量子化学 NMR 屏蔽。</p>
+            <div id="spectra-workbench" class="spectra-workbench" hidden>
+              <details id="tddft-section" class="spectra-section" open>
+                <summary data-i18n="tddftSummary">TD-DFT / CIS 激发态 · UV-Vis · ECD · NTO · 空穴-电子</summary>
+                <div class="spectra-controls">
+                  <label><span data-i18n="tddftRootsLabel">激发态数</span>
+                    <select id="tddft-roots" class="unit-select">
+                      <option value="4">4</option>
+                      <option value="6" selected>6</option>
+                      <option value="8">8</option>
+                      <option value="12">12</option>
+                    </select>
+                  </label>
+                  <label><span data-i18n="tddftModelLabel">方法</span>
+                    <select id="tddft-model" class="unit-select">
+                      <option value="rpa" selected>TD-DFT (RPA)</option>
+                      <option value="tda">TDA / CIS</option>
+                    </select>
+                  </label>
+                  <label><span data-i18n="tddftSpinLabel">多重度</span>
+                    <select id="tddft-spin" class="unit-select">
+                      <option value="singlet" selected data-i18n="tddftSinglet">单重态 (S)</option>
+                      <option value="triplet" data-i18n="tddftTriplet">三重态 (T)</option>
+                    </select>
+                  </label>
+                  <button type="button" id="run-tddft" class="primary" data-i18n="btnRunTddft">计算激发态</button>
+                </div>
+                <p id="tddft-status" class="input-detail" aria-live="polite"></p>
+                <div id="tddft-view-bar" class="spectra-controls" hidden>
+                  <select id="tddft-spectrum-kind" class="unit-select" aria-label="光谱类型" data-i18n-aria="tddftSpectrumKindAria">
+                    <option value="uvvis" selected>UV-Vis</option>
+                    <option value="ecd">ECD</option>
+                  </select>
+                  <select id="tddft-xaxis" class="unit-select" aria-label="横轴单位" data-i18n-aria="tddftXAxisAria">
+                    <option value="nm" selected>nm</option>
+                    <option value="ev">eV</option>
+                  </select>
+                  <label><span data-i18n="tddftFwhmLabel">展宽 (eV)</span> <input id="tddft-fwhm" type="range" min="0.1" max="1.2" step="0.05" value="0.40"><output id="tddft-fwhm-label">0.40</output></label>
+                  <button type="button" id="export-tddft-svg" class="quiet" data-i18n="btnExportSvg">导出 SVG ⤓</button>
+                </div>
+                <div id="tddft-chart" class="chart-box" hidden></div>
+                <div id="tddft-table" class="orbital-tables spectra-table-wrap" hidden></div>
+              </details>
+              <details id="polarizability-section" class="spectra-section">
+                <summary data-i18n="polSummary">静态极化率张量 α (解析 CPHF / CPKS)</summary>
+                <div class="spectra-controls">
+                  <button type="button" id="run-polarizability" class="quiet" data-i18n="btnRunPol">计算静态极化率</button>
+                </div>
+                <p id="polarizability-status" class="input-detail" aria-live="polite"></p>
+                <div id="polarizability-box" class="pol-grid" hidden></div>
+              </details>
+              <details id="nmr-section" class="spectra-section">
+                <summary data-i18n="nmrSummary">量子化学 NMR 核磁屏蔽与化学位移 (Becke-IGAIM / CSGT)</summary>
+                <div class="spectra-controls">
+                  <button type="button" id="run-nmr" class="quiet" data-i18n="btnRunNmr">计算 NMR 屏蔽</button>
+                  <select id="nmr-nucleus" class="unit-select" hidden aria-label="NMR 原子核" data-i18n-aria="nmrNucleusAria"></select>
+                  <select id="nmr-mode" class="unit-select" hidden aria-label="NMR 显示模式" data-i18n-aria="nmrModeAria">
+                    <option value="shift" selected data-i18n="nmrModeShift">化学位移 δ (ppm)</option>
+                    <option value="shielding" data-i18n="nmrModeShielding">绝对屏蔽 σ (ppm)</option>
+                  </select>
+                  <button type="button" id="export-nmr-svg" class="quiet" hidden data-i18n="btnExportSvg">导出 SVG ⤓</button>
+                </div>
+                <p id="nmr-status" class="input-detail" aria-live="polite"></p>
+                <div id="nmr-chart" class="chart-box" hidden></div>
+                <div id="nmr-table" class="orbital-tables spectra-table-wrap" hidden></div>
+              </details>
+            </div>
           </div>
           <div class="result-tab-panel" data-result-panel="details" hidden>
             <p id="details-empty" class="input-detail tab-empty" data-i18n="tabDetailsEmpty">计算完成后的解析力、完整计算日志与历史对比表将在此显示。</p>
@@ -757,6 +1007,7 @@
       <div class="scan-actions">
         <button type="button" id="scan-run" class="primary" data-i18n="scanRunButton">开始扫描</button>
         <button type="button" id="scan-stop" class="quiet danger" hidden data-i18n="scanStopButton">停止</button>
+        <button type="button" id="scan-send-peak-ts" class="quiet tool-accent" disabled data-i18n="scanSendPeakTs">以最高点作为 TS 初猜</button>
         <button type="button" id="scan-export-xyz" class="quiet" disabled data-i18n="scanExportXyz">导出扫描轨迹 .xyz</button>
         <button type="button" id="scan-export-csv" class="quiet" disabled data-i18n="scanExportCsv">导出 CSV</button>
       </div>
@@ -854,6 +1105,420 @@
       <button type="button" id="agent-clear-key" class="quiet danger" data-i18n="agentClearKeyButton">清除 Key</button>
       <button type="button" id="agent-save-settings" class="primary" data-i18n="agentSaveButton">保存设置</button>
     </div>
+  </dialog>
+  <dialog id="reaction-path-dialog" class="scan-dialog reaction-dialog" aria-labelledby="rxn-dialog-title">
+    <div class="engine-dialog-head">
+      <div>
+        <h2 id="rxn-dialog-title" data-i18n="rxnDialogTitle">反应路径工作台 (CI-NEB &amp; IRC)</h2>
+        <p class="input-detail" data-i18n="rxnDialogSubtitle">在浏览器或原生引擎中用 IDPP + CI-NEB 搜索过渡态能垒，并从收敛的 TS 运行质量加权 IRC 验证反应物与产物。</p>
+      </div>
+      <button type="button" id="rxn-dialog-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div class="result-tabs scan-tabs" role="tablist" aria-label="反应路径模式" data-i18n-aria="rxnTabsAria">
+      <button type="button" role="tab" aria-selected="true" data-rxn-tab="neb" data-i18n="rxnTabNeb">CI-NEB 过渡态搜索</button>
+      <button type="button" role="tab" aria-selected="false" data-rxn-tab="irc" data-i18n="rxnTabIrc">IRC 反应路径验证</button>
+    </div>
+    <div id="rxn-panel-neb" class="scan-panel" data-rxn-panel="neb">
+      <div class="rxn-presets">
+        <span class="palette-label" data-i18n="rxnPresetsLabel">内置反应示例：</span>
+        <button type="button" class="chip-btn" data-rxn-preset="hcn-hnc" data-i18n="rxnPresetHcn">HCN ↔ HNC</button>
+        <button type="button" class="chip-btn" data-rxn-preset="ch3nc-ch3cn" data-i18n="rxnPresetCh3nc">CH₃NC ↔ CH₃CN</button>
+        <button type="button" class="chip-btn" data-rxn-preset="sn2-f-ch3f" data-i18n="rxnPresetSn2">F⁻ + CH₃F (SN2)</button>
+      </div>
+      <div class="rxn-endpoints">
+        <label>
+          <span class="rxn-endpoint-head">
+            <span data-i18n="nebReactantLabel">反应物 XYZ (Å)</span>
+            <button type="button" id="neb-use-current-r" class="quiet rxn-mini-btn" data-i18n="nebUseCurrentR">载入当前结构 → 反应物</button>
+          </span>
+          <textarea id="neb-reactant-xyz" rows="5" spellcheck="false"></textarea>
+        </label>
+        <label>
+          <span class="rxn-endpoint-head">
+            <span data-i18n="nebProductLabel">产物 XYZ (Å)</span>
+            <button type="button" id="neb-use-current-p" class="quiet rxn-mini-btn" data-i18n="nebUseCurrentP">载入当前结构 → 产物</button>
+          </span>
+          <textarea id="neb-product-xyz" rows="5" spellcheck="false"></textarea>
+        </label>
+      </div>
+      <div class="scan-form-grid conf-form-grid">
+        <label>
+          <span data-i18n="nebMethodLabel">路径计算方法</span>
+          <select id="neb-method"></select>
+        </label>
+        <label>
+          <span data-i18n="nebImagesLabel">插值图像数</span>
+          <input id="neb-images" type="number" min="5" max="15" step="1" value="7">
+        </label>
+        <label>
+          <span data-i18n="nebMaxIterLabel">最大 NEB 迭代</span>
+          <input id="neb-max-iter" type="number" min="5" max="80" step="1" value="20">
+        </label>
+      </div>
+      <div class="scan-actions">
+        <button type="button" id="neb-run" class="primary" data-i18n="nebRunButton">开始 CI-NEB</button>
+        <button type="button" id="neb-stop" class="quiet danger" hidden data-i18n="nebStopButton">停止</button>
+        <button type="button" id="neb-refine-ts" class="quiet tool-accent" disabled data-i18n="nebRefineTsButton">一键送去过渡态优化</button>
+        <button type="button" id="neb-export-xyz" class="quiet" disabled data-i18n="nebExportXyz">导出路径 .xyz</button>
+      </div>
+      <progress id="neb-progress" class="scan-progress" hidden></progress>
+      <p id="neb-status" class="input-detail scan-status" aria-live="polite"></p>
+      <div id="neb-chart-box" class="chart-box" hidden></div>
+      <p id="neb-summary" class="input-detail scan-summary" hidden></p>
+    </div>
+    <div id="rxn-panel-irc" class="scan-panel" data-rxn-panel="irc" hidden>
+      <p id="irc-source-info" class="input-detail scan-hint"></p>
+      <div class="scan-form-grid conf-form-grid">
+        <label>
+          <span data-i18n="ircMethodLabel">IRC 评估方法</span>
+          <select id="irc-method"></select>
+        </label>
+        <label>
+          <span data-i18n="ircStepsLabel">每支最大步数</span>
+          <input id="irc-steps" type="number" min="5" max="60" step="1" value="25">
+        </label>
+        <label>
+          <span data-i18n="ircStepSizeLabel">质量加权步长 (amu¹/²·Bohr)</span>
+          <input id="irc-step-size" type="number" min="0.02" max="0.25" step="0.01" value="0.10">
+        </label>
+      </div>
+      <div class="scan-actions">
+        <button type="button" id="irc-run" class="primary" data-i18n="ircRunButton">开始 IRC 验证</button>
+        <button type="button" id="irc-stop" class="quiet danger" hidden data-i18n="ircStopButton">停止</button>
+        <button type="button" id="irc-play" class="quiet" disabled data-i18n="ircPlayButton">播放路径</button>
+        <button type="button" id="irc-export-xyz" class="quiet" disabled data-i18n="ircExportXyz">导出 IRC .xyz</button>
+      </div>
+      <progress id="irc-progress" class="scan-progress" hidden></progress>
+      <p id="irc-status" class="input-detail scan-status" aria-live="polite"></p>
+      <div id="irc-chart-box" class="chart-box" hidden></div>
+      <p id="irc-summary" class="input-detail scan-summary" hidden></p>
+    </div>
+  </dialog>
+  <dialog id="builder-studio-dialog" class="builder-studio-dialog" aria-labelledby="builder-studio-title">
+    <div class="engine-dialog-head">
+      <div>
+        <h2 id="builder-studio-title" data-i18n="builderStudioTitle">建模与离线 2D 画板</h2>
+        <p class="input-detail" data-i18n="builderStudioSubtitle">100% 离线内置 2D 结构画板与瞬间 2D→3D 转换、3D 键长/键角/二面角滑块、片段嫁接与双分子复合物组装。</p>
+      </div>
+      <div class="builder-head-actions">
+        <button type="button" id="builder-ask-ai" class="quiet tool-accent" data-i18n="builderAskAiButton">✦ 让 AI 帮我搭</button>
+        <button type="button" id="builder-studio-close" class="quiet" data-i18n="close">关闭</button>
+      </div>
+    </div>
+    <div class="result-tabs studio-tabs" role="tablist" aria-label="建模工作台模式" data-i18n-aria="builderStudioTabsAria">
+      <button type="button" role="tab" aria-selected="true" data-builder-tab="sketch2d" data-i18n="studioTabSketch2d">2D 画板</button>
+      <button type="button" role="tab" aria-selected="false" data-builder-tab="geom3d" data-i18n="studioTabGeom3d">3D 改构型与片段</button>
+      <button type="button" role="tab" aria-selected="false" data-builder-tab="complex" data-i18n="studioTabComplex">双分子组装</button>
+    </div>
+    <div id="studio-panel-sketch2d" class="studio-panel" data-builder-panel="sketch2d">
+      <div class="sketch2d-bar" aria-label="2D 绘图工具" data-i18n-aria="sketch2dToolsAria">
+        <div class="sketch2d-group">
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="select" aria-pressed="false" data-i18n="s2dSelect">移动</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="bond1" aria-pressed="true" title="单键" data-i18n-title="s2dBond1">─</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="bond2" aria-pressed="false" title="双键" data-i18n-title="s2dBond2">═</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="bond3" aria-pressed="false" title="三键" data-i18n-title="s2dBond3">≡</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="wedge" aria-pressed="false" title="楔形键（手性向外）" data-i18n-title="s2dWedge">▲</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="dash" aria-pressed="false" title="虚线键（手性向内）" data-i18n-title="s2dDash">⋮</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="charge+" aria-pressed="false" title="正电荷 +1" data-i18n-title="s2dChargePlus">+</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="charge-" aria-pressed="false" title="负电荷 -1" data-i18n-title="s2dChargeMinus">−</button>
+          <button type="button" class="quiet sketch2d-tool" data-s2d-tool="erase" aria-pressed="false" data-i18n="s2dErase">擦除</button>
+        </div>
+        <div class="sketch2d-group">
+          <button type="button" id="sketch2d-undo" class="quiet" disabled data-i18n="undo">撤销</button>
+          <button type="button" id="sketch2d-redo" class="quiet" disabled data-i18n="redo">重做</button>
+          <button type="button" id="sketch2d-clear" class="quiet danger" data-i18n="sketcherClear">清空</button>
+        </div>
+      </div>
+      <div class="sketch2d-palette-strip" aria-label="元素面板" data-i18n-aria="sketch2dElementsAria">
+        <span class="palette-label" data-i18n="elementLabel">元素</span>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="C" aria-pressed="true">C</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="N" aria-pressed="false">N</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="O" aria-pressed="false">O</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="F" aria-pressed="false">F</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="P" aria-pressed="false">P</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="S" aria-pressed="false">S</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="Cl" aria-pressed="false">Cl</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="Br" aria-pressed="false">Br</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="I" aria-pressed="false">I</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="B" aria-pressed="false">B</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="Si" aria-pressed="false">Si</button>
+        <button type="button" class="quiet sketch2d-el" data-s2d-el="H" aria-pressed="false">H</button>
+      </div>
+      <div class="sketch2d-palette-strip" aria-label="环系与骨架印章" data-i18n-aria="sketch2dRingsAria">
+        <span class="palette-label" data-i18n="s2dRingsLabel">环系</span>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-ring="benzene" data-i18n="ringBenzene">苯环</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-ring="cyclohexane" data-i18n="ringCyclohexane">环己烷</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-ring="cyclopentane" data-i18n="ringCyclopentane">环戊烷</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-ring="pyridine" data-i18n="ringPyridine">吡啶</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-ring="pyrrole" data-i18n="ringPyrrole">吡咯</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-ring="naphthalene" data-i18n="ringNaphthalene">萘</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-ring="indole" data-i18n="ringIndole">吲哚</button>
+      </div>
+      <div class="sketch2d-palette-strip" aria-label="官能团印章" data-i18n-aria="sketch2dGroupsAria">
+        <span class="palette-label" data-i18n="s2dGroupsLabel">官能团</span>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="oh">-OH</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="nh2">-NH₂</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="cooh">-COOH</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="no2">-NO₂</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="cn">-CN</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="cf3">-CF₃</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="cho">-CHO</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="och3">-OCH₃</button>
+        <button type="button" class="quiet sketch2d-stamp" data-s2d-group="tbu">-tBu</button>
+      </div>
+      <div class="sketch2d-canvas-wrap">
+        <canvas id="sketch2d-canvas" class="sketch2d-canvas" aria-label="2D 分子画布" data-i18n-aria="sketch2dCanvasAria"></canvas>
+      </div>
+      <div class="sketch2d-foot">
+        <p id="sketch2d-info" class="input-detail sketch2d-info" aria-live="polite" data-i18n="sketch2dEmptyHint">点击画布或选择环系/官能团印章开始绘图（单击环系按钮立即放置，也可点画布已有原子/键拼接）。</p>
+        <div class="sketcher-actions">
+          <button type="button" id="sketch2d-send-3d" class="primary" data-i18n="s2dSendTo3d">导入到 3D 画布 ↗</button>
+          <button type="button" id="sketch2d-send-xtb" class="quiet" data-i18n="s2dSendCleanXtb">导入并用 GFN2-xTB 清理构型</button>
+        </div>
+      </div>
+    </div>
+    <div id="studio-panel-geom3d" class="studio-panel" data-builder-panel="geom3d" hidden>
+      <div class="studio-card">
+        <h3 data-i18n="studioInternalCoordTitle">内部坐标实时滑块（键长 / 键角 / 二面角）</h3>
+        <div class="studio-inline-row">
+          <label class="studio-field"><span data-i18n="studioAtomsInputLabel">原子序号（1-based，2=键长 / 3=键角 / 4=二面角）</span>
+            <input id="studio-geom-atoms" type="text" spellcheck="false" placeholder="例如 1 2 或 1 2 3 或 1 2 3 4" data-i18n-placeholder="studioAtomsPlaceholder">
+          </label>
+          <span id="studio-geom-readout" class="studio-readout">—</span>
+        </div>
+        <div class="studio-slider-row">
+          <input id="studio-geom-slider" class="geom-slider" type="range" min="0.5" max="5.0" step="0.01" value="1.5" disabled>
+          <input id="studio-geom-value" type="number" step="0.01" disabled>
+          <span id="studio-geom-unit" class="geom-unit">Å</span>
+        </div>
+        <p id="studio-geom-hint" class="input-detail" data-i18n="studioGeomHint">可在 3D 画布中测/调模式下点选 2–4 个原子，或直接输入 1-based 序号，拖动滑块实时旋转/伸缩下游片段。</p>
+      </div>
+      <div class="studio-card">
+        <h3 data-i18n="studioMutateGraftTitle">3D 原子替换与官能团嫁接</h3>
+        <div class="studio-inline-row">
+          <label class="studio-field-compact"><span data-i18n="studioTargetAtomLabel">目标原子序号 (1-based)</span>
+            <input id="studio-target-atom" type="number" min="1" step="1" value="1">
+          </label>
+          <span id="studio-target-atom-desc" class="input-detail"></span>
+        </div>
+        <div class="sketch2d-palette-strip">
+          <span class="palette-label" data-i18n="studioReplaceElLabel">换元素</span>
+          <button type="button" class="quiet" data-studio-replace-el="6">C</button>
+          <button type="button" class="quiet" data-studio-replace-el="7">N</button>
+          <button type="button" class="quiet" data-studio-replace-el="8">O</button>
+          <button type="button" class="quiet" data-studio-replace-el="9">F</button>
+          <button type="button" class="quiet" data-studio-replace-el="15">P</button>
+          <button type="button" class="quiet" data-studio-replace-el="16">S</button>
+          <button type="button" class="quiet" data-studio-replace-el="17">Cl</button>
+          <button type="button" class="quiet" data-studio-replace-el="35">Br</button>
+          <button type="button" class="quiet" data-studio-replace-el="53">I</button>
+          <button type="button" class="quiet" data-studio-replace-el="1">H</button>
+        </div>
+        <div class="sketch2d-palette-strip">
+          <span class="palette-label" data-i18n="studioGraftFragLabel">嫁接片段</span>
+          <button type="button" class="quiet" data-studio-graft="methyl">-CH₃</button>
+          <button type="button" class="quiet" data-studio-graft="phenyl">-Ph</button>
+          <button type="button" class="quiet" data-studio-graft="hydroxyl">-OH</button>
+          <button type="button" class="quiet" data-studio-graft="amino">-NH₂</button>
+          <button type="button" class="quiet" data-studio-graft="carboxyl">-COOH</button>
+          <button type="button" class="quiet" data-studio-graft="nitro">-NO₂</button>
+          <button type="button" class="quiet" data-studio-graft="trifluoromethyl">-CF₃</button>
+          <button type="button" class="quiet" data-studio-graft="cyano">-CN</button>
+          <button type="button" class="quiet" data-studio-graft="formyl">-CHO</button>
+          <button type="button" class="quiet" data-studio-graft="methoxy">-OCH₃</button>
+          <button type="button" class="quiet" data-studio-graft="ethynyl">-C≡CH</button>
+          <button type="button" class="quiet" data-studio-graft="tert_butyl">-tBu</button>
+          <button type="button" class="quiet" data-studio-graft="cyclohexyl">-Cy</button>
+        </div>
+        <div class="sketch2d-palette-strip">
+          <span class="palette-label" data-i18n="studioCoordTplLabel">配位模板</span>
+          <button type="button" class="quiet" data-studio-coord="tetrahedral_ch4" data-i18n="coordCh4">四面体 CH₄</button>
+          <button type="button" class="quiet" data-studio-coord="square_planar_ptcl4" data-i18n="coordPtcl4">平面四方 [PtCl₄]²⁻</button>
+          <button type="button" class="quiet" data-studio-coord="octahedral_feco6" data-i18n="coordFeco6">八面体 [Fe(CO)₆]²⁺</button>
+          <button type="button" class="quiet" data-studio-coord="octahedral_conh3_6" data-i18n="coordConh3">八面体 [Co(NH₃)₆]³⁺</button>
+        </div>
+      </div>
+    </div>
+    <div id="studio-panel-complex" class="studio-panel" data-builder-panel="complex" hidden>
+      <div class="studio-card">
+        <div class="complex-top-grid">
+          <label><span data-i18n="complexGuestLabel">第二分子（客体 B）</span>
+            <select id="complex-guest-preset">
+              <option value="water">H₂O</option>
+              <option value="ammonia">NH₃</option>
+              <option value="fluoride">F⁻ (q = -1)</option>
+              <option value="chloride">Cl⁻ (q = -1)</option>
+              <option value="hf">HF</option>
+              <option value="methane">CH₄</option>
+              <option value="fluoromethane">CH₃F</option>
+              <option value="benzene">Benzene (C₆H₆)</option>
+              <option value="ethene">Ethene (C₂H₄)</option>
+              <option value="butadiene">s-cis-Butadiene (C₄H₆)</option>
+              <option value="co2">CO₂</option>
+              <option value="custom" data-i18n="complexCustomOption">自定义 XYZ…</option>
+            </select>
+          </label>
+          <label><span data-i18n="complexGuestChargeLabel">分子 B 电荷</span>
+            <input id="complex-guest-charge" type="number" step="1" value="0">
+          </label>
+          <button type="button" id="complex-auto-place" class="quiet" data-i18n="complexAutoPlace">自动防重叠定位</button>
+        </div>
+        <textarea id="complex-custom-xyz" class="complex-custom-xyz" rows="4" spellcheck="false" placeholder="粘贴分子 B 的 XYZ 坐标" data-i18n-placeholder="complexCustomPlaceholder" hidden></textarea>
+        <div class="complex-sliders">
+          <label><span>Δx (Å) <strong id="complex-dx-val">3.0</strong></span><input id="complex-dx" type="range" min="-12" max="12" step="0.1" value="3.0"></label>
+          <label><span>Δy (Å) <strong id="complex-dy-val">0.0</strong></span><input id="complex-dy" type="range" min="-12" max="12" step="0.1" value="0.0"></label>
+          <label><span>Δz (Å) <strong id="complex-dz-val">0.0</strong></span><input id="complex-dz" type="range" min="-12" max="12" step="0.1" value="0.0"></label>
+          <label><span>Rx (°) <strong id="complex-rx-val">0</strong></span><input id="complex-rx" type="range" min="-180" max="180" step="5" value="0"></label>
+          <label><span>Ry (°) <strong id="complex-ry-val">0</strong></span><input id="complex-ry" type="range" min="-180" max="180" step="5" value="0"></label>
+          <label><span>Rz (°) <strong id="complex-rz-val">0</strong></span><input id="complex-rz" type="range" min="-180" max="180" step="5" value="0"></label>
+        </div>
+        <p id="complex-summary" class="input-detail" aria-live="polite"></p>
+        <div class="sketcher-actions">
+          <button type="button" id="complex-merge" class="primary" data-i18n="complexMergeButton">合并为复合物 ↗</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="diagram-si-dialog" class="diagram-dialog" aria-labelledby="diagram-dialog-title">
+    <div class="engine-dialog-head">
+      <div>
+        <h2 id="diagram-dialog-title" data-i18n="diagramDialogTitle">反应自由能图谱与 SI 出版导出</h2>
+        <p class="input-detail" data-i18n="diagramDialogSubtitle">组合历史计算构建多路径反应自由能图、Eyring 动力学表，并一键生成期刊 Supporting Information 与 .gqc.json 归档。</p>
+      </div>
+      <button type="button" id="diagram-dialog-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div class="result-tabs diagram-tabs" role="tablist" aria-label="图谱与支持信息模式" data-i18n-aria="diagramTabsAria">
+      <button type="button" role="tab" aria-selected="true" data-diagram-tab="diagram" data-i18n="diagramTabProfile">反应自由能图</button>
+      <button type="button" role="tab" aria-selected="false" data-diagram-tab="si" data-i18n="diagramTabSi">期刊 SI 与归档</button>
+    </div>
+    <div id="diagram-panel-profile" class="diagram-panel" data-diagram-panel="diagram">
+      <div class="diagram-toolbar">
+        <button type="button" id="diagram-demo-sn2" class="quiet" data-i18n="diagramDemoSn2">示例：SN2 (F⁻ + CH₃Cl)</button>
+        <button type="button" id="diagram-demo-cat" class="quiet" data-i18n="diagramDemoCat">示例：催化循环</button>
+        <button type="button" id="diagram-add-current" class="quiet" data-i18n="diagramAddCurrent">+ 添加当前结果</button>
+        <button type="button" id="diagram-add-pathway" class="quiet" data-i18n="diagramAddPathway">+ 竞争路径</button>
+        <button type="button" id="diagram-clear" class="quiet danger" data-i18n="diagramClear">清空</button>
+      </div>
+      <div class="diagram-controls-grid">
+        <label><span data-i18n="diagramQuantityLabel">能量类型</span>
+          <select id="diagram-quantity">
+            <option value="gibbs" data-i18n="diagramQtyGibbs">吉布斯自由能 G(T)</option>
+            <option value="enthalpy" data-i18n="diagramQtyEnthalpy">焓 H(T)</option>
+            <option value="zpe" data-i18n="diagramQtyZpe">电子能 + ZPE</option>
+            <option value="electronic" data-i18n="diagramQtyElec">电子能 E_elec</option>
+          </select>
+        </label>
+        <label><span data-i18n="diagramUnitLabel">单位</span>
+          <select id="diagram-unit">
+            <option value="kcal">kcal/mol</option>
+            <option value="kj">kJ/mol</option>
+            <option value="ev">eV</option>
+          </select>
+        </label>
+        <label><span data-i18n="diagramTempLabel">温度 (K)</span>
+          <input id="diagram-temp" type="number" min="1" max="5000" step="0.05" value="298.15">
+        </label>
+        <label><span data-i18n="diagramPaletteLabel">配色方案</span>
+          <select id="diagram-palette">
+            <option value="nature">Nature / Teal-Crimson</option>
+            <option value="acs">ACS / Navy-Red</option>
+            <option value="colorblind">Okabe-Ito (Colorblind-Safe)</option>
+          </select>
+        </label>
+        <label><span data-i18n="diagramFontScaleLabel">字号比例</span>
+          <input id="diagram-font-scale" type="number" min="0.8" max="1.4" step="0.05" value="1.00">
+        </label>
+        <label class="diagram-title-field"><span data-i18n="diagramTitleLabel">图题</span>
+          <input id="diagram-title-input" type="text" spellcheck="false" value="SN2 Reaction: F⁻ + CH₃Cl → CH₃F + Cl⁻">
+        </label>
+      </div>
+      <div class="diagram-add-row">
+        <select id="diagram-target-pathway" aria-label="目标路径" data-i18n-aria="diagramTargetPathwayAria"></select>
+        <select id="diagram-history-picker" aria-label="从历史记录添加" data-i18n-aria="diagramHistoryPickerAria"></select>
+        <input id="diagram-state-label" type="text" spellcheck="false" placeholder="态名称（如 TS1 / Int）" data-i18n-placeholder="diagramStateLabelPlaceholder">
+        <label class="diagram-ts-check"><input id="diagram-state-ts" type="checkbox"> <span data-i18n="diagramIsTsLabel">过渡态 (TS)</span></label>
+        <button type="button" id="diagram-add-history-state" class="primary" data-i18n="diagramAddStateButton">添加态</button>
+      </div>
+      <div id="diagram-svg-box" class="chart-box diagram-svg-box"></div>
+      <div class="diagram-export-bar">
+        <button type="button" id="diagram-export-svg" class="quiet" data-i18n="diagramExportSvg">导出矢量 SVG ⤓</button>
+        <button type="button" id="diagram-export-png" class="quiet" data-i18n="diagramExportPng">导出 2× 高清 PNG ⤓</button>
+      </div>
+      <div id="diagram-kinetics-box" class="diagram-kinetics-box" hidden></div>
+      <div id="diagram-states-list" class="diagram-states-list"></div>
+    </div>
+    <div id="diagram-panel-si" class="diagram-panel" data-diagram-panel="si" hidden>
+      <div class="si-controls-row">
+        <label><span data-i18n="siFormatLabel">SI 格式</span>
+          <select id="si-format">
+            <option value="markdown">Markdown (.md)</option>
+            <option value="latex">LaTeX (.tex)</option>
+            <option value="text" data-i18n="siFormatText">纯文本 (.txt)</option>
+          </select>
+        </label>
+        <label><span data-i18n="siScopeLabel">导出范围</span>
+          <select id="si-scope">
+            <option value="diagram" data-i18n="siScopeDiagram">反应图谱全部态</option>
+            <option value="current" data-i18n="siScopeCurrent">仅当前计算结果</option>
+          </select>
+        </label>
+        <button type="button" id="si-copy" class="quiet" data-i18n="siCopyButton">复制 SI</button>
+        <button type="button" id="si-download" class="primary" data-i18n="siDownloadButton">下载 SI 文件 ⤓</button>
+      </div>
+      <pre id="si-preview" class="si-preview"></pre>
+      <div class="archive-bar">
+        <span class="archive-bar-title" data-i18n="archiveBarTitle">单文件项目归档与分享</span>
+        <button type="button" id="export-gqc-json" class="quiet" data-i18n="exportGqcJson">导出 .gqc.json 归档 ⤓</button>
+        <button type="button" id="copy-share-url-modal" class="quiet" data-i18n="copyShareUrlButton">复制压缩分享链接</button>
+        <span id="si-feedback" class="input-detail" aria-live="polite"></span>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="agent-skills-dialog" class="agent-skills-dialog" aria-labelledby="agent-skills-title">
+    <div class="engine-dialog-head">
+      <div>
+        <h2 id="agent-skills-title" data-i18n="agentSkillsDialogTitle">量子化学技能库 (On-Demand QC Skills)</h2>
+        <p class="input-detail" data-i18n="agentSkillsDialogSubtitle">采用按需加载设计：系统提示词仅注入简短目录，AI 助手在需要时才通过 load_qc_skill 读取对应 SOP；你也可以添加课题组自定义规范。</p>
+      </div>
+      <button type="button" id="agent-skills-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div id="agent-skills-list" class="agent-skills-list"></div>
+    <form id="agent-skill-form" class="agent-skill-form">
+      <h3 data-i18n="agentSkillCustomHeading">新增 / 编辑自定义技能</h3>
+      <input id="agent-skill-edit-id" type="hidden">
+      <div class="agent-settings-two">
+        <label>
+          <span data-i18n="agentSkillTitleLabel">技能标题</span>
+          <input id="agent-skill-title" type="text" spellcheck="false" placeholder="例如：课题组金属有机催化标准流程" data-i18n-placeholder="agentSkillTitlePlaceholder" required>
+        </label>
+        <label>
+          <span data-i18n="agentSkillTagsLabel">标签（逗号分隔）</span>
+          <input id="agent-skill-tags" type="text" spellcheck="false" placeholder="catalysis, metal, sop" data-i18n-placeholder="agentSkillTagsPlaceholder">
+        </label>
+      </div>
+      <label>
+        <span data-i18n="agentSkillSummaryLabel">简短摘要（显示在按需索引中）</span>
+        <input id="agent-skill-summary" type="text" spellcheck="false" placeholder="何时触发该技能的一句话说明" data-i18n-placeholder="agentSkillSummaryPlaceholder">
+      </label>
+      <label>
+        <span data-i18n="agentSkillContentLabel">详细 SOP 指令（支持 Markdown）</span>
+        <textarea id="agent-skill-content" rows="4" placeholder="1. 几何优化统一用 ...\n2. 单点能量用 ..." data-i18n-placeholder="agentSkillContentPlaceholder" required></textarea>
+      </label>
+      <p id="agent-skill-status" class="input-detail" aria-live="polite"></p>
+      <div class="agent-settings-actions">
+        <button type="button" id="agent-skill-reset" class="quiet" data-i18n="agentSkillResetButton">重置表单</button>
+        <button type="submit" id="agent-skill-save" class="primary" data-i18n="agentSkillSaveButton">保存自定义技能</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="command-palette-dialog" class="cmd-palette-dialog" aria-labelledby="cmd-palette-title">
+    <div class="cmd-palette-head">
+      <span id="cmd-palette-title" class="sr-only" data-i18n="cmdPaletteTitle">快捷命令面板</span>
+      <input id="command-palette-input" type="search" autocomplete="off" spellcheck="false" placeholder="输入命令关键词（如 苯、优化、AI、技能、扫描、主题、XYZ）…" data-i18n-placeholder="cmdPalettePlaceholder" aria-label="搜索快捷命令" data-i18n-aria="cmdPalettePlaceholder">
+      <button type="button" id="command-palette-close" class="quiet" data-i18n="close">关闭</button>
+    </div>
+    <div id="command-palette-list" class="cmd-palette-list" role="listbox"></div>
+    <p id="command-palette-empty" class="input-detail cmd-palette-empty" hidden data-i18n="cmdPaletteEmpty">未找到匹配命令。</p>
   </dialog>
   <script>
     {

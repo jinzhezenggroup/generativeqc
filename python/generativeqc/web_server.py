@@ -54,6 +54,7 @@ import numpy as np
 
 import generativeqc as gqc
 from generativeqc.elements import standard_atomic_weight
+from generativeqc.saddle import SaddleOptions, SaddleProgress, correct_saddle
 
 BOHR_PER_ANGSTROM = 1.8897261259077822
 DEFAULT_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
@@ -898,6 +899,210 @@ class ComputeEngine:
             "thermo": thermo,
         }
 
+    def run_ts_opt(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """First-order transition-state optimization via native saddle corrector + harmonic verification."""
+        numbers, coords_ang, charge, multiplicity = self._validate_geometry(payload)
+        raw_temp = payload.get("temperature", 298.15)
+        if (
+            isinstance(raw_temp, bool)
+            or not isinstance(raw_temp, (int, float))
+            or not math.isfinite(float(raw_temp))
+            or float(raw_temp) <= 0.0
+        ):
+            raise RequestError("temperature must be a finite positive number (K).")
+        temperature_k = float(raw_temp)
+        coords_bohr = coords_ang * BOHR_PER_ANGSTROM
+        masses = np.asarray(
+            [float(standard_atomic_weight(z)) for z in numbers], dtype=np.float64
+        )
+        step_bohr = 0.005
+        n_dim = coords_bohr.size
+
+        started = time.perf_counter()
+        evaluations: list[list[float]] = []
+        trajectory: list[dict[str, Any]] = []
+        last_result: gqc.Result | None = None
+
+        with self._lock:
+            calc, max_steps = self._build_calculator(payload)
+
+            def eval_forces(pts_bohr: np.ndarray) -> tuple[float, np.ndarray]:
+                nonlocal last_result
+                atoms = [
+                    gqc.Atom(z, (float(xyz[0]), float(xyz[1]), float(xyz[2])))
+                    for z, xyz in zip(numbers, pts_bohr, strict=True)
+                ]
+                res = calc.singlepoint(
+                    atoms,
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    properties=("energy", "forces"),
+                )
+                if res.forces is None:
+                    raise RuntimeError(
+                        "Analytic forces are unavailable for TS optimization."
+                    )
+                last_result = res
+                return float(res.energy), np.asarray(res.forces, dtype=np.float64)
+
+            def energy_gradient(pts_bohr: np.ndarray) -> tuple[float, np.ndarray]:
+                energy_val, forces_arr = eval_forces(pts_bohr)
+                grad = -forces_arr
+                max_f = float(np.max(np.linalg.norm(forces_arr, axis=1)))
+                evaluations.append([energy_val, max_f])
+                return energy_val, grad
+
+            def numerical_hessian(pts_bohr: np.ndarray) -> np.ndarray:
+                base = pts_bohr.ravel().copy()
+                hess = np.zeros((n_dim, n_dim), dtype=np.float64)
+                displaced = base.copy()
+                for col in range(n_dim):
+                    displaced[col] = base[col] + step_bohr
+                    _, f_plus = eval_forces(displaced.reshape(-1, 3))
+                    displaced[col] = base[col] - step_bohr
+                    _, f_minus = eval_forces(displaced.reshape(-1, 3))
+                    displaced[col] = base[col]
+                    hess[:, col] = (f_minus.ravel() - f_plus.ravel()) / (
+                        2.0 * step_bohr
+                    )
+                return 0.5 * (hess + hess.T)
+
+            def on_progress(obs: SaddleProgress) -> None:
+                rec = obs.receipt
+                if not rec.get("has_valid_state", False):
+                    return
+                trajectory.append(
+                    {
+                        "step": int(rec["accepted_steps"]),
+                        "attempts": int(rec["attempts"]),
+                        "energy": _finite_or_none(rec["energy"]),
+                        "gradRms": _finite_or_none(rec["gradient_rms"]),
+                        "gradMax": _finite_or_none(rec["gradient_max"]),
+                        "targetCurvature": _finite_or_none(rec["target_curvature"]),
+                        "targetOverlap": _finite_or_none(rec["target_overlap"]),
+                        "trustRadius": _finite_or_none(rec["trust_radius"]),
+                        "coordinates": (
+                            obs.coordinates.ravel() / BOHR_PER_ANGSTROM
+                        ).tolist(),
+                    }
+                )
+
+            options = SaddleOptions(
+                project_rigid_motions=True,
+                max_attempts=max(1, min(int(max_steps), 100)),
+            )
+            saddle_res = correct_saddle(
+                coords_bohr,
+                energy_gradient=energy_gradient,
+                hessian=numerical_hessian,
+                options=options,
+                progress=on_progress,
+            )
+
+        elapsed = time.perf_counter() - started
+        rec = saddle_res.receipt
+        if not rec.get("has_valid_state", False) or saddle_res.gradient is None:
+            raise RuntimeError(
+                saddle_res.detail
+                or "Transition state optimization failed before a valid state."
+            )
+
+        final_coords_bohr = np.asarray(saddle_res.coordinates, dtype=np.float64)
+        final_forces = -np.asarray(saddle_res.gradient, dtype=np.float64)
+        max_force_atom = float(np.max(np.linalg.norm(final_forces, axis=1)))
+
+        vibrations_payload: dict[str, Any] | None = None
+        imaginary_count = 0
+        imaginary_mode_index = -1
+        imaginary_freq_cm1: float | None = None
+        if saddle_res.hessian is not None:
+            raw_h = np.asarray(saddle_res.hessian, dtype=np.float64)
+            asymmetry = float(np.max(np.abs(raw_h - raw_h.T)))
+            sym_h = 0.5 * (raw_h + raw_h.T)
+            analysis = gqc.analyze_harmonic_modes(
+                sym_h,
+                coordinates=final_coords_bohr,
+                masses=masses,
+                hessian_units="hartree/bohr^2",
+                coordinate_units="bohr",
+                mass_units="dalton",
+                symmetrize=False,
+            )
+            modes = []
+            for idx, (freq, mode) in enumerate(
+                zip(analysis.frequencies_cm1, analysis.cartesian_modes, strict=True)
+            ):
+                freq_val = float(freq)
+                if freq_val < -10.0:
+                    imaginary_count += 1
+                    if imaginary_mode_index < 0 or (
+                        imaginary_freq_cm1 is not None and freq_val < imaginary_freq_cm1
+                    ):
+                        imaginary_mode_index = idx
+                        imaginary_freq_cm1 = freq_val
+                modes.append(
+                    {
+                        "frequencyCm1": freq_val,
+                        "displacements": [float(v) for v in mode.ravel()],
+                    }
+                )
+            stationary = max_force_atom <= 1.0e-3
+            vibrations_payload = {
+                "temperatureK": temperature_k,
+                "stepBohr": step_bohr,
+                "rigidCount": int(analysis.rigid_mode_count),
+                "asymmetry": asymmetry,
+                "stationary": stationary,
+                "maxForceEhBohr": max_force_atom,
+                "forceToleranceEhBohr": 1.0e-3,
+                "modes": modes,
+                "thermo": None,
+            }
+
+        diagnostics: dict[str, Any] = (
+            _format_diagnostics(last_result)
+            if last_result is not None
+            else {"electronicIterations": 0}
+        )
+        diagnostics["geometryEvaluations"] = evaluations
+
+        ts_payload: dict[str, Any] = {
+            "status": str(rec["status"]),
+            "stationaryVerified": bool(rec["stationary_verified"]),
+            "negativeCurvatures": int(rec["negative_curvatures"]),
+            "nearZeroCurvatures": int(rec["near_zero_curvatures"]),
+            "targetCurvature": _finite_or_none(rec["target_curvature"]),
+            "targetOverlap": _finite_or_none(rec["target_overlap"]),
+            "gradientRms": _finite_or_none(rec["gradient_rms"]),
+            "gradientMax": _finite_or_none(rec["gradient_max"]),
+            "trustRadius": _finite_or_none(rec["trust_radius"]),
+            "acceptedSteps": int(rec["accepted_steps"]),
+            "attempts": int(rec["attempts"]),
+            "hessianCalls": int(rec["hessian_calls"]),
+            "energyGradientCalls": int(rec["energy_gradient_calls"]),
+            "imaginaryCount": imaginary_count,
+            "imaginaryModeIndex": imaginary_mode_index,
+            "imaginaryFreqCm1": imaginary_freq_cm1,
+            "failure": str(saddle_res.detail or ""),
+            "trajectory": trajectory,
+        }
+        return {
+            "energy": float(rec["energy"]),
+            "iterations": int(rec["accepted_steps"]),
+            "residual": float(rec["gradient_max"]),
+            "optimized": True,
+            "task": "ts",
+            "coordinates": (final_coords_bohr.ravel() / BOHR_PER_ANGSTROM).tolist(),
+            "forces": final_forces.ravel().tolist(),
+            "diagnostics": diagnostics,
+            "orbitals": None,
+            "ts": ts_payload,
+            "vibrations": vibrations_payload,
+            "wasmSeconds": elapsed,
+            "backendSeconds": elapsed,
+            "serverDevice": self.device,
+        }
+
 
 class WebComputeHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer carrying ComputeEngine and security configuration."""
@@ -1022,6 +1227,8 @@ class WebComputeHandler(BaseHTTPRequestHandler):
                 result = self.server.engine.run_singlepoint(payload)
             elif path == "/optimize":
                 result = self.server.engine.run_optimize(payload)
+            elif path == "/ts":
+                result = self.server.engine.run_ts_opt(payload)
             elif path == "/vibrations":
                 result = self.server.engine.run_vibrations(payload)
             else:

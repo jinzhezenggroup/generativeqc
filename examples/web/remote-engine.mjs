@@ -146,6 +146,8 @@ export function serializeRemoteJob(job) {
     withForces: Boolean(job.withForces),
     optimize: Boolean(job.optimize),
   };
+  if (job.task) payload.task = job.task;
+  if (job.vibrationTemperature !== undefined) payload.temperature = job.vibrationTemperature;
   if (job.grid !== undefined) payload.grid = job.grid;
   if (job.auxiliaryBasis) payload.auxiliaryBasis = job.auxiliaryBasis;
   if (job.scfDensityFitting !== undefined) payload.scfDensityFitting = Boolean(job.scfDensityFitting);
@@ -165,8 +167,10 @@ export async function executeRemoteJob(baseUrl, job, options = {}) {
   let effectiveJob = job;
   let xtbPreOptMeta;
   const methodLower = String(job.method ?? "").toLowerCase();
+  const isTs = job.task === "ts";
   const shouldPreOpt = Boolean(
     job.optimize &&
+    !isTs &&
     job.xtbPreOptimize &&
     methodLower !== "gfn2-xtb" &&
     methodLower !== "gfn1-xtb",
@@ -214,7 +218,7 @@ export async function executeRemoteJob(baseUrl, job, options = {}) {
     onProgress?.({phase: "stage2-opt", count: 0});
   }
   const payload = serializeRemoteJob(effectiveJob);
-  const endpoint = effectiveJob.optimize ? "/optimize" : "/run";
+  const endpoint = isTs ? "/ts" : effectiveJob.optimize ? "/optimize" : "/run";
   const result = await requestJson(baseUrl, endpoint, {
     ...options,
     method: "POST",
@@ -223,7 +227,7 @@ export async function executeRemoteJob(baseUrl, job, options = {}) {
   if (!result || typeof result.energy !== "number" || !Array.isArray(result.coordinates)) {
     throw new Error("原生服务器返回的计算结果不完整。");
   }
-  if (effectiveJob.vibrationTemperature !== undefined) {
+  if (!isTs && effectiveJob.vibrationTemperature !== undefined) {
     try {
       const vibPayload = {
         ...payload,

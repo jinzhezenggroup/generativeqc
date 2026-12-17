@@ -59,6 +59,7 @@
 #include "runtime/resource_ledger.hpp"
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
+#include "runtime/web_solvation_hook.hpp"
 #include "scf/df_fock_capacity.hpp"
 #include "scf/df_source_capacity.hpp"
 #include "scf/df_value_storage.hpp"
@@ -3419,6 +3420,16 @@ class KsPreparedState final : public KsSingleOwnerPort {
       for (std::size_t c = 0; c < ncoord; ++c) gradient[c] += response[c];
     }
     molecule::add_nuclear_repulsion_gradient(system_, gradient);
+#ifdef __EMSCRIPTEN__
+    if (runtime::web_solvation::active_ao()) {
+      std::vector<double> d_total = frame.density[0];
+      if (frame.density.size() == 2) {
+        for (std::size_t i = 0; i < d_total.size(); ++i) d_total[i] += frame.density[1][i];
+      }
+      runtime::web_solvation::add_ao_gradient(d_total.data(), fock_.one_electron().nbf,
+                                              gradient.data(), gradient.size());
+    }
+#endif
     dft::CudaKsFinalStateToken current;
     status = final_state_token(current, detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS || current != token)

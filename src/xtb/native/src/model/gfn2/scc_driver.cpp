@@ -1,6 +1,7 @@
-#include "runtime/bounded_workspace.hpp"
-
 #include "model/gfn2/scc_driver.hpp"
+
+#include "runtime/bounded_workspace.hpp"
+#include "runtime/web_solvation_hook.hpp"
 // xtbloom's CUDA/MKL additional permission is in CUDA_MKL_LINKING_EXCEPTION.
 
 #include <algorithm>
@@ -2165,6 +2166,12 @@ generativeqc_xtb_status_t evaluate_scc_energy_system(const SccDriverPlanData& da
     error = "SCC driver complete internal energy overflowed";
     return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
   }
+#ifdef __EMSCRIPTEN__
+  if (generativeqc::runtime::web_solvation::active_xtb()) {
+    internal_energy += generativeqc::runtime::web_solvation::evaluate_xtb(
+        workspace.atomic_charges + atom_begin, static_cast<std::size_t>(atoms), nullptr);
+  }
+#endif
   const double entropy = workspace.thermodynamics.entropies[system];
   double free_energy = 0.0;
   if (!::generativeqc::xtb::generated::compose_gfn2_scc_free_energy(
@@ -2456,6 +2463,14 @@ generativeqc_xtb_status_t prepare_system_potentials_and_hamiltonian(
       }
     }
   }
+#ifdef __EMSCRIPTEN__
+  if (workspace.active_systems[system] == 1u &&
+      generativeqc::runtime::web_solvation::active_xtb()) {
+    generativeqc::runtime::web_solvation::evaluate_xtb(workspace.atomic_charges + atom_begin,
+                                                       static_cast<std::size_t>(atoms),
+                                                       workspace.atomic_potentials + qat_base);
+  }
+#endif
 
   /* Uniform external electric field: vat_i = -E . r_i enters the charge-channel
    * scalar atom potential and vdp_alpha = -E_alpha the charge-channel dipolar

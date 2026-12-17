@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "api/handles.hpp"
+#include "cpcm.hpp"
 #include "dft/ao_grid.hpp"
 #include "dft/grid.hpp"
 #include "dft/xc.hpp"
@@ -26,15 +27,22 @@
 #include "generativeqc/geometry_optimizer.hpp"
 #include "generativeqc/ks.hpp"
 #include "generativeqc/warm_seed.h"
+#include "geometry/saddle_optimizer.hpp"
+#include "integrals/s_integrals.hpp"
 #include "methods/generated_method_manifest.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "runtime/web_phase_profile.hpp"
+#include "runtime/web_solvation_hook.hpp"
 #include "runtime/web_threads.hpp"
 #include "scf/density_fitting.hpp"
+#include "scf/fock_build.hpp"
 #include "scf/solver/orbital_preview.hpp"
+#include "solver/orbital_stability.hpp"
+#include "tddft.hpp"
 #include "tensor/cpu_linalg.hpp"
 #include "vibrations.hpp"
+#include "wavefunction_kit.hpp"
 
 namespace {
 
@@ -44,6 +52,7 @@ std::string last_error;
 std::string last_diagnostics;
 std::string last_orbital_basis;
 std::string last_xc_basis;
+std::string last_stability_json;
 
 struct WebXcSession {
   std::optional<generativeqc::dft::AoBasis> basis;
@@ -61,12 +70,19 @@ struct SolverOverrides {
 };
 SolverOverrides solver_overrides;
 
+struct SolvationConfig {
+  double dielectric = 1.0;
+  std::string solvent = "none";
+};
+SolvationConfig solvation_config;
+
 struct CentralForceSnapshot {
   std::string method;
   std::string basis;
   int charge = 0;
   unsigned multiplicity = 0;
   unsigned grid_level = 0;
+  double dielectric = 1.0;
   std::vector<int> numbers;
   std::vector<double> coordinates_bohr;
   std::vector<double> forces;
@@ -232,8 +248,46 @@ struct OrbitalSnapshot {
   std::optional<web_properties::ElectronicProperties> properties;
   mutable std::vector<web_properties::HermitePair> esp_pairs;
   mutable bool esp_pairs_built = false;
+  std::string method_name;
+  unsigned grid_level = 3;
+  std::optional<generativeqc::core::System> auxiliary_system;
 };
 std::optional<OrbitalSnapshot> last_orbitals;
+std::optional<web_spectra::TddftResult> last_tddft;
+
+struct Cdft3StateSnapshot {
+  std::vector<std::size_t> occupied_np1;
+  std::vector<generativeqc::scf::reference::EigenResult> channels_np1;
+  std::vector<std::size_t> occupied_nm1;
+  std::vector<generativeqc::scf::reference::EigenResult> channels_nm1;
+};
+std::optional<Cdft3StateSnapshot> last_cdft_3state;
+
+struct CapturedOrbitalChannels {
+  std::vector<std::size_t> occupied;
+  std::vector<generativeqc::scf::reference::EigenResult> channels;
+};
+thread_local std::optional<CapturedOrbitalChannels> tls_cdft_capture;
+
+void capture_cdft_orbitals(const generativeqc::core::System& /*system*/,
+                           std::span<const std::size_t> occupied,
+                           std::span<generativeqc::scf::reference::EigenResult> channels) {
+  CapturedOrbitalChannels cap;
+  cap.occupied.assign(occupied.begin(), occupied.end());
+  cap.channels.assign(std::make_move_iterator(channels.begin()),
+                      std::make_move_iterator(channels.end()));
+  tls_cdft_capture.emplace(std::move(cap));
+}
+
+/** Map a restricted method name to its matching unrestricted variant when N+-1 is open-shell. */
+std::string cdft_method_for_multiplicity(std::string_view method, unsigned multiplicity) {
+  if (multiplicity <= 1u) return std::string(method);
+  if (method == "rhf") return "uhf";
+  if (method.size() > 4 && method.ends_with("-rks")) {
+    return std::string(method.substr(0, method.size() - 4)) + "-uks";
+  }
+  return std::string(method);
+}
 
 thread_local std::optional<std::array<double, 3>> tls_vibration_dipole;
 
@@ -1387,6 +1441,24 @@ class Model {
     // captures the validated density via warm_seed, destroys the coarse batch to
     // keep peak memory bounded, then runs the full target grid and exact target
     // tolerances. Any coarse failure falls back cleanly.
+    std::optional<web_cpcm::CpcmSession> cpcm;
+    std::optional<generativeqc::runtime::web_solvation::AoScope> ao_solv_scope;
+    std::optional<generativeqc::runtime::web_solvation::XtbScope> xtb_solv_scope;
+    if (solvation_config.dielectric > 1.0) {
+      std::vector<int> atomic_numbers;
+      atomic_numbers.reserve(local_atoms.size());
+      for (const auto& atom : local_atoms) atomic_numbers.push_back(atom.atomic_number);
+      if (xtb) {
+        cpcm.emplace(atomic_numbers, xyz, solvation_config.dielectric, solvation_config.solvent,
+                     "cpcm-xtb", nullptr);
+        xtb_solv_scope.emplace(cpcm->xtb_callbacks());
+      } else {
+        cpcm.emplace(atomic_numbers, xyz, solvation_config.dielectric, solvation_config.solvent,
+                     mean_field ? "cpcm-scf" : "cpcm-hf-ref", &system.get()->data);
+        ao_solv_scope.emplace(cpcm->ao_callbacks());
+      }
+    }
+
     const bool nonlocal_vv10 =
         named != nullptr && (named->name.find("-v-") != std::string_view::npos ||
                              named->name.find("vv10") != std::string_view::npos ||
@@ -1398,8 +1470,16 @@ class Model {
         !(local_atoms.size() <= 3 && (basis_ == "sto-3g" || basis_ == "STO-3G")) &&
         (solver_overrides.max_scf_iterations == 0 || solver_overrides.max_scf_iterations > 25);
     if (allow_two_stage) {
-      auto two_stage = try_two_stage_ks(local_context, system, options, *named, forces);
-      if (two_stage) return std::move(*two_stage);
+      auto two_stage =
+          try_two_stage_ks(local_context, system, options, *named, forces, cpcm ? &*cpcm : nullptr);
+      if (two_stage) {
+        if (last_orbitals) {
+          last_orbitals->method_name = method_;
+          last_orbitals->grid_level = grid_level_;
+          if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
+        }
+        return std::move(*two_stage);
+      }
     }
 
     generativeqc::KsGrid grid;
@@ -1421,6 +1501,11 @@ class Model {
     job_progress::report(job_progress::Phase::Electronic);
     auto result = calculation.execute(properties);
     job_progress::report(job_progress::Phase::Results);
+    if (last_orbitals) {
+      last_orbitals->method_name = method_;
+      last_orbitals->grid_level = grid_level_;
+      if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
+    }
     std::ostringstream diagnostic;
     diagnostic << std::setprecision(17) << "{\"electronicIterations\":" << result.iterations;
     if (result.physical_residual_rms) {
@@ -1431,6 +1516,7 @@ class Model {
     if (result.correlation) append_correlation(diagnostic, *result.correlation);
     if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
     append_webgpu_xc(diagnostic);
+    if (cpcm) web_cpcm::append_solvation(diagnostic, cpcm->summary());
     {
       const auto& p = generativeqc::runtime::web_phase_profile::active();
       diagnostic << ",\"phaseProfile\":{\"prepMs\":" << (p.prep_seconds * 1000.0)
@@ -1457,11 +1543,10 @@ class Model {
   /** Execute a two-stage coarse (grid_level=1) -> target (grid_level_) KS solve.
    * Returns std::nullopt to fall back to ordinary single-stage preparation if the
    * method/system does not admit batch warm seeds or coarse pre-convergence fails. */
-  std::optional<CalculationResult> try_two_stage_ks(generativeqc::Context& local_context,
-                                                    const generativeqc::System& system,
-                                                    generativeqc_method_descriptor options,
-                                                    const named_ks::Method& named,
-                                                    bool forces) const {
+  std::optional<CalculationResult> try_two_stage_ks(
+      generativeqc::Context& local_context, const generativeqc::System& system,
+      generativeqc_method_descriptor options, const named_ks::Method& named, bool forces,
+      const web_cpcm::CpcmSession* cpcm = nullptr) const {
     const generativeqc_system* systems[]{system.get()};
     const std::string name_copy(named.name);
     const generativeqc_named_ks_descriptor named_desc{sizeof(named_desc), GENERATIVEQC_ABI_VERSION,
@@ -1653,6 +1738,7 @@ class Model {
     }
     if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
     append_webgpu_xc(diagnostic);
+    if (cpcm) web_cpcm::append_solvation(diagnostic, cpcm->summary());
     diagnostic << '}';
     last_diagnostics = diagnostic.str();
 
@@ -1675,11 +1761,16 @@ class Model {
     explicit WarmOptimizeSession(const Model& model, bool tight_tolerances = false)
         : context_({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0,
                     GENERATIVEQC_BACKEND_CPU_REFERENCE}),
-          atom_count_(model.atoms_.size()) {
+          atom_count_(model.atoms_.size()),
+          method_name_(model.method_),
+          grid_level_(model.grid_level_) {
       const bool xtb = is_xtb_method(model.method_);
+      is_xtb_ = xtb;
       const auto* named = web_ks_method(model.method_);
       std::vector<generativeqc_atom> local_atoms = model.atoms_;
+      atomic_numbers_.reserve(local_atoms.size());
       for (std::size_t atom = 0; atom < local_atoms.size(); ++atom) {
+        atomic_numbers_.push_back(local_atoms[atom].atomic_number);
         local_atoms[atom].x = model.coordinates[atom * 3];
         local_atoms[atom].y = model.coordinates[atom * 3 + 1];
         local_atoms[atom].z = model.coordinates[atom * 3 + 2];
@@ -1713,6 +1804,7 @@ class Model {
         return generativeqc::System(context_, local_atoms, model.basis_, model.charge_,
                                     model.multiplicity_);
       }();
+      if (!xtb) ao_system_template_ = system.get()->data;
       auto options = generativeqc::default_method_descriptor(
           named ? (named->spin == 2 ? "pbe-uks" : "pbe-rks") : model.method_);
       if (xtb) {
@@ -1776,6 +1868,7 @@ class Model {
           options.density_fitting_auxiliary_basis = nullptr;
         }
       }
+      if (auxiliary_system) aux_template_ = auxiliary_system->get()->data;
       const generativeqc_system* systems[]{system.get()};
       generativeqc_status status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
       if (named) {
@@ -1823,6 +1916,65 @@ class Model {
     [[nodiscard]] bool active() const noexcept { return batch_ != nullptr; }
     [[nodiscard]] std::size_t warm_start_steps() const noexcept { return warm_start_steps_; }
 
+    /** Capture an immutable read-only density warm-seed snapshot for concurrent worker sessions. */
+    [[nodiscard]] generativeqc_warm_seed_snapshot* capture_seed() const noexcept {
+      if (!batch_) return nullptr;
+      generativeqc_warm_seed_capacity_v1 cap{sizeof(cap), GENERATIVEQC_ABI_VERSION, 0, 0, 0, 0};
+      if (generativeqc_batch_query_warm_seed_capacity_v1(batch_, &cap) !=
+              GENERATIVEQC_STATUS_SUCCESS ||
+          cap.total_bytes == 0) {
+        return nullptr;
+      }
+      generativeqc_warm_seed_snapshot_info_v1 info{
+          sizeof(info), GENERATIVEQC_ABI_VERSION, 0, 0, 0, 0};
+      generativeqc_warm_seed_snapshot* snap = nullptr;
+      if (generativeqc_batch_capture_warm_seeds_v1(batch_, cap.total_bytes, &info, &snap) !=
+          GENERATIVEQC_STATUS_SUCCESS) {
+        return nullptr;
+      }
+      return snap;
+    }
+
+    /** Restore an immutable density warm-seed snapshot into this worker session. */
+    void restore_seed(const generativeqc_warm_seed_snapshot* snap) noexcept {
+      if (!batch_ || !snap) return;
+      (void)generativeqc_batch_restore_warm_seeds_v1(batch_, snap);
+    }
+
+    /** Conservative per-worker RAM estimate (bytes) used to bound outer displacement parallelism
+     * within the browser's WASM linear-memory ceiling without starving large-molecule inner
+     * threads. */
+    [[nodiscard]] std::size_t estimated_session_bytes() const noexcept {
+      auto count_aos = [](const std::optional<generativeqc::core::System>& sys) -> std::size_t {
+        if (!sys) return 0;
+        const bool sph = (sys->basis_representation == generativeqc::core::kSphericalBasis);
+        std::size_t total = 0;
+        for (const auto& sh : sys->shells) {
+          const auto l = static_cast<std::size_t>(sh.angular_momentum);
+          total += sph ? (2 * l + 1) : ((l + 1) * (l + 2) / 2);
+        }
+        return total;
+      };
+      const std::size_t nbf = count_aos(ao_system_template_);
+      const std::size_t naux = count_aos(aux_template_);
+      // Medium/large bases (nbf > 64, e.g. C6H6 def2-svp nbf=114) saturate all inner WASM
+      // threads during SCF/RI-J/XC/forces and avoid redundant per-worker batch preparation
+      // (measured 45.9s at outer=1 vs 106.5s at outer=5 on C6H6 PBE/def2-svp RI-J).
+      if (nbf > 64) return 1ULL << 30;
+      std::size_t eri_bytes = 0;
+      if (naux > 0) {
+        const std::size_t three_center = nbf * nbf * naux * sizeof(double);
+        eri_bytes = (three_center > (160ULL << 20)) ? (2 * naux * naux * sizeof(double))
+                                                    : (2 * three_center);
+      } else {
+        const std::size_t nbf2 = nbf * nbf;
+        eri_bytes = std::min<std::size_t>(128ULL << 20, (nbf2 * nbf2 / 8) * sizeof(double));
+      }
+      const std::size_t dense_bytes = nbf * nbf * 16 * sizeof(double);
+      const std::size_t grid_bytes = atom_count_ * 200000ULL;
+      return eri_bytes + dense_bytes + grid_bytes + (16ULL << 20);
+    }
+
     generativeqc::geometry::EnergyForces evaluate(
         std::span<const double> point, bool capture_outputs = true,
         orbital_preview::Capture::Consume custom_capture = nullptr) {
@@ -1844,6 +1996,27 @@ class Model {
                                                      0,
                                                      0,
                                                      0};
+      std::optional<web_cpcm::CpcmSession> cpcm;
+      std::optional<generativeqc::runtime::web_solvation::AoScope> ao_solv_scope;
+      std::optional<generativeqc::runtime::web_solvation::XtbScope> xtb_solv_scope;
+      if (solvation_config.dielectric > 1.0) {
+        if (is_xtb_) {
+          cpcm.emplace(atomic_numbers_, point, solvation_config.dielectric,
+                       solvation_config.solvent, "cpcm-xtb", nullptr);
+          xtb_solv_scope.emplace(cpcm->xtb_callbacks());
+        } else if (ao_system_template_) {
+          auto moved_sys = *ao_system_template_;
+          for (std::size_t a = 0; a < moved_sys.atoms.size(); ++a) {
+            moved_sys.atoms[a].position[0] = point[3 * a + 0];
+            moved_sys.atoms[a].position[1] = point[3 * a + 1];
+            moved_sys.atoms[a].position[2] = point[3 * a + 2];
+          }
+          cpcm.emplace(atomic_numbers_, point, solvation_config.dielectric,
+                       solvation_config.solvent, mean_field_ ? "cpcm-scf" : "cpcm-hf-ref",
+                       &moved_sys);
+          ao_solv_scope.emplace(cpcm->ao_callbacks());
+        }
+      }
       if (capture_outputs) last_orbitals.reset();
       const auto sink = custom_capture ? custom_capture
                                        : (capture_outputs && mean_field_ ? save_orbitals : nullptr);
@@ -1907,8 +2080,20 @@ class Model {
           GENERATIVEQC_STATUS_SUCCESS) {
         append_correlation(diagnostic, corr);
       }
-      if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+      if (last_orbitals) {
+        last_orbitals->method_name = method_name_;
+        last_orbitals->grid_level = grid_level_;
+        if (aux_template_ && aux_template_->atoms.size() == last_orbitals->system.atoms.size()) {
+          auto aux_copy = *aux_template_;
+          for (std::size_t a = 0; a < aux_copy.atoms.size(); ++a) {
+            aux_copy.atoms[a].position = last_orbitals->system.atoms[a].position;
+          }
+          last_orbitals->auxiliary_system = std::move(aux_copy);
+        }
+        append_orbitals(diagnostic, *last_orbitals);
+      }
       append_webgpu_xc(diagnostic);
+      if (cpcm) web_cpcm::append_solvation(diagnostic, cpcm->summary());
       diagnostic << '}';
       last_diagnostics = diagnostic.str();
       return generativeqc::geometry::EnergyForces{item.energy, std::move(forces)};
@@ -1918,8 +2103,14 @@ class Model {
     generativeqc::Context context_;
     generativeqc_batch* batch_{nullptr};
     std::size_t atom_count_{0};
+    std::string method_name_;
+    unsigned grid_level_{3};
+    std::optional<generativeqc::core::System> aux_template_;
     bool mean_field_{false};
+    bool is_xtb_{false};
     std::size_t warm_start_steps_{0};
+    std::vector<int> atomic_numbers_;
+    std::optional<generativeqc::core::System> ao_system_template_;
   };
 
   std::vector<double> coordinates;
@@ -1941,7 +2132,9 @@ int guarded(Job job, bool clear_result = true) noexcept {
     if (clear_result) {
       last_diagnostics.clear();
       last_orbitals.reset();
+      last_tddft.reset();
       last_central_forces.reset();
+      last_cdft_3state.reset();
     }
     job();
     return 0;
@@ -1952,7 +2145,9 @@ int guarded(Job job, bool clear_result = true) noexcept {
   }
   if (clear_result) {
     last_orbitals.reset();
+    last_tddft.reset();
     last_central_forces.reset();
+    last_cdft_3state.reset();
   }
   return 1;
 }
@@ -2070,6 +2265,25 @@ extern "C" void gqc_web_set_options(unsigned max_scf_iterations, double energy_t
   solver_overrides.max_opt_steps = max_opt_steps > 0 ? std::min(max_opt_steps, 500u) : 60u;
 }
 
+static bool vib_acceleration_enabled = true;
+
+/** Enable (nonzero, default) or disable (0, brute-force 6N reference) point-group
+ * symmetry and translational invariance reduction in vibrations & TS Hessians. */
+extern "C" void gqc_web_set_vib_acceleration(int enabled) {
+  vib_acceleration_enabled = (enabled != 0);
+}
+
+/** Configure optional per-job C-PCM implicit solvation (dielectric <= 1.0 selects gas phase). */
+extern "C" void gqc_web_set_solvation(double dielectric, const char* solvent_name) {
+  if (std::isfinite(dielectric) && dielectric > 1.0 && dielectric <= 1e6) {
+    solvation_config.dielectric = dielectric;
+    solvation_config.solvent = (solvent_name && *solvent_name) ? solvent_name : "custom";
+  } else {
+    solvation_config.dielectric = 1.0;
+    solvation_config.solvent = "none";
+  }
+}
+
 /** Wire units: input Å, output Hartree and Hartree/Bohr. Pointers are Worker-owned. */
 extern "C" int gqc_web_run(const int* numbers, const double* xyz, unsigned count, int charge,
                            unsigned multiplicity, const char* method, const char* basis,
@@ -2092,6 +2306,7 @@ extern "C" int gqc_web_run(const int* numbers, const double* xyz, unsigned count
                                                  charge,
                                                  multiplicity,
                                                  grid_level,
+                                                 solvation_config.dielectric,
                                                  {numbers, numbers + count},
                                                  model.coordinates,
                                                  *result.forces};
@@ -2195,6 +2410,7 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
                                                charge,
                                                multiplicity,
                                                grid_level,
+                                               solvation_config.dielectric,
                                                {numbers, numbers + count},
                                                result.coordinates,
                                                final_forces};
@@ -2225,6 +2441,299 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
   });
 }
 
+namespace {
+
+const char* saddle_status_name(generativeqc::geometry::saddle::Status status) noexcept {
+  using Status = generativeqc::geometry::saddle::Status;
+  switch (status) {
+    case Status::first_order_saddle:
+      return "first_order_saddle";
+    case Status::stationary_other_index:
+      return "other_index";
+    case Status::stationary_ambiguous_curvature:
+      return "ambiguous_curvature";
+    case Status::attempt_limit:
+      return "attempt_limit";
+    case Status::target_not_negative:
+      return "target_not_negative";
+    case Status::mode_tracking_lost:
+      return "mode_tracking_lost";
+    case Status::trust_radius_exhausted:
+      return "trust_exhausted";
+    case Status::evaluation_failed:
+      return "evaluation_failed";
+    case Status::hessian_failed:
+      return "hessian_failed";
+    case Status::cancelled:
+      return "cancelled";
+  }
+  return "evaluation_failed";
+}
+
+void write_json_string(std::ostream& out, std::string_view text) {
+  out << '"';
+  for (const char ch : text) {
+    if (ch == '"' || ch == '\\')
+      out << '\\' << ch;
+    else if (ch == '\n')
+      out << "\\n";
+    else if (ch == '\r')
+      out << "\\r";
+    else if (ch == '\t')
+      out << "\\t";
+    else if (static_cast<unsigned char>(ch) >= 0x20)
+      out << ch;
+  }
+  out << '"';
+}
+
+}  // namespace
+
+/** First-order transition state optimization via native saddle_optimizer.hpp
+ * (P-RFO mode-tracking trust-radius corrector with rigid-motion projection)
+ * followed by harmonic vibrational verification on the converged Hessian. */
+extern "C" int gqc_web_ts_opt(const int* numbers, const double* xyz, unsigned count, int charge,
+                              unsigned multiplicity, const char* method, const char* basis,
+                              unsigned grid_level, const double* basis_data, unsigned basis_size,
+                              const double* auxiliary_data, unsigned auxiliary_size,
+                              double temperature, double* summary, double* optimized_xyz) {
+  return guarded([&] {
+    job_progress::Capture progress(forward_job_progress);
+    const double temp_k = (std::isfinite(temperature) && temperature > 0.0) ? temperature : 298.15;
+    Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
+                {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+    Model::WarmOptimizeSession warm_session(model, true);
+
+    generativeqc::geometry::saddle::Options options;
+    options.project_rigid_motions = true;
+    const unsigned cap = solver_overrides.max_opt_steps > 0 ? solver_overrides.max_opt_steps : 60u;
+    options.max_attempts = std::min<std::size_t>(std::max<unsigned>(cap, 1u), 100u);
+
+    const std::size_t dim = model.coordinates.size();
+    constexpr double fd_step = web_vibrations::step_bohr;
+    std::ostringstream evaluations;
+    std::ostringstream trajectory;
+    evaluations << std::setprecision(17);
+    trajectory << std::setprecision(17);
+    bool eval_comma = false;
+    bool traj_comma = false;
+    std::size_t progress_count = 0;
+    std::vector<double> last_eval_coords;
+    std::vector<double> last_eval_forces;
+    const bool ts_parallel_displacements = is_xtb_method(method);
+
+    auto eval_energy_grad =
+        [&](std::span<const double> point) -> generativeqc::geometry::saddle::Evaluation {
+      generativeqc::geometry::EnergyForces ef;
+      if (warm_session.active()) {
+        ef = warm_session.evaluate(point, false);
+      } else {
+        auto evaluation = model.evaluate(point, true, false);
+        if (!evaluation.forces)
+          throw std::runtime_error("Analytic forces are required for TS optimization.");
+        ef = {evaluation.energy, std::move(*evaluation.forces)};
+      }
+      last_eval_coords.assign(point.begin(), point.end());
+      last_eval_forces = ef.forces;
+      std::vector<double> grad(dim);
+      for (std::size_t i = 0; i < dim; ++i) grad[i] = -ef.forces[i];
+      if (eval_comma) evaluations << ',';
+      eval_comma = true;
+      evaluations << '[';
+      number(evaluations, ef.energy);
+      evaluations << ',';
+      number(evaluations, generativeqc::geometry::maximum_atomic_norm(ef.forces));
+      evaluations << ']';
+      return {ef.energy, std::move(grad)};
+    };
+
+    auto eval_hessian = [&](std::span<const double> point) -> std::vector<double> {
+      std::span<const double> central_forces;
+      if (last_eval_coords.size() == point.size() && last_eval_forces.size() == point.size()) {
+        bool same = true;
+        for (std::size_t i = 0; i < point.size(); ++i) {
+          if (std::abs(point[i] - last_eval_coords[i]) > 1e-12) {
+            same = false;
+            break;
+          }
+        }
+        if (same) central_forces = last_eval_forces;
+      }
+      const unsigned max_hw = generativeqc::runtime::web_threads::max_web_threads();
+      unsigned outer_workers = 1U;
+      if (ts_parallel_displacements) {
+        outer_workers = max_hw;
+      } else if (max_hw > 1U && warm_session.active()) {
+        constexpr std::size_t outer_budget_bytes = 512ULL << 20;
+        const std::size_t per_worker =
+            std::max<std::size_t>(warm_session.estimated_session_bytes(), 16ULL << 20);
+        outer_workers = static_cast<unsigned>(
+            std::clamp<std::size_t>(outer_budget_bytes / per_worker, 1U, max_hw));
+      }
+      struct SeedGuard {
+        generativeqc_warm_seed_snapshot* ptr = nullptr;
+        ~SeedGuard() {
+          if (ptr) generativeqc_warm_seed_snapshot_destroy(ptr);
+        }
+      } seed_guard{(!ts_parallel_displacements && outer_workers > 1U) ? warm_session.capture_seed()
+                                                                      : nullptr};
+      std::vector<std::unique_ptr<Model::WarmOptimizeSession>> worker_sessions;
+      if (!ts_parallel_displacements && outer_workers > 1U) worker_sessions.resize(outer_workers);
+
+      web_vibrations::FdHessianOptions fd_opts;
+      fd_opts.step = fd_step;
+      fd_opts.charge = charge;
+      fd_opts.allow_symmetry = vib_acceleration_enabled;
+      fd_opts.max_parallel_displacements = outer_workers;
+      fd_opts.want_dipole_grad = false;
+      return web_vibrations::compute_raw_fd_hessian(
+          {numbers, count}, point, central_forces, fd_opts,
+          [&](unsigned tid, std::span<const double> displaced) -> std::vector<double> {
+            if (!ts_parallel_displacements && warm_session.active()) {
+              if (tid == 0U || outer_workers <= 1U) {
+                return warm_session.evaluate(displaced, false).forces;
+              }
+              auto& slot = worker_sessions[tid];
+              if (!slot) {
+                slot = std::make_unique<Model::WarmOptimizeSession>(model, true);
+                if (seed_guard.ptr) slot->restore_seed(seed_guard.ptr);
+              }
+              if (slot->active()) return slot->evaluate(displaced, false).forces;
+            }
+            auto ev = model.evaluate(displaced, true, false);
+            if (!ev.forces || ev.forces->size() != dim)
+              throw std::runtime_error("Incomplete force vector during TS Hessian build.");
+            return std::move(*ev.forces);
+          });
+    };
+
+    auto on_progress = [&](const generativeqc::geometry::saddle::Result& state) {
+      forward_job_progress(job_progress::Phase::Geometry, ++progress_count);
+      if (!state.has_valid_state) return;
+      if (traj_comma) trajectory << ',';
+      traj_comma = true;
+      trajectory << "{\"step\":" << state.accepted_steps << ",\"attempts\":" << state.attempts
+                 << ",\"energy\":";
+      number(trajectory, state.energy);
+      trajectory << ",\"gradRms\":";
+      number(trajectory, state.gradient_rms);
+      trajectory << ",\"gradMax\":";
+      number(trajectory, state.gradient_max);
+      trajectory << ",\"targetCurvature\":";
+      number(trajectory, state.target_curvature);
+      trajectory << ",\"targetOverlap\":";
+      number(trajectory, state.target_overlap);
+      trajectory << ",\"trustRadius\":";
+      number(trajectory, state.trust_radius);
+      trajectory << ",\"coordinates\":[";
+      for (std::size_t i = 0; i < state.coordinates.size(); ++i) {
+        if (i) trajectory << ',';
+        number(trajectory, state.coordinates[i] / bohr_per_angstrom);
+      }
+      trajectory << "]}";
+    };
+
+    const auto result = generativeqc::geometry::saddle::correct(
+        model.coordinates, options, eval_energy_grad, eval_hessian, {}, on_progress);
+
+    if (!result.has_valid_state) {
+      throw std::runtime_error(result.failure.empty()
+                                   ? "Transition state optimization failed before a valid state."
+                                   : result.failure);
+    }
+
+    // Populate canonical orbitals, electronic properties, and central force cache at final TS.
+    std::vector<double> final_forces(dim, 0.0);
+    for (std::size_t i = 0; i < dim; ++i) final_forces[i] = -result.gradient[i];
+    try {
+      if (warm_session.active()) {
+        auto final_ef = warm_session.evaluate(result.coordinates, true);
+        final_forces = std::move(final_ef.forces);
+      } else {
+        auto final_ev = model.evaluate(result.coordinates, true, true);
+        if (final_ev.forces) final_forces = std::move(*final_ev.forces);
+      }
+    } catch (...) {
+      // Keep saddle corrector's verified state if optional orbital capture fails.
+      if (last_diagnostics.empty() || last_diagnostics.back() != '}') {
+        last_diagnostics = "{\"electronicIterations\":0}";
+      }
+    }
+
+    // Harmonic vibrational analysis directly on the converged raw Hessian (zero extra 6N work).
+    std::ostringstream vib_json;
+    vib_json << std::setprecision(17);
+    web_vibrations::HarmonicSummary harm_summary;
+    bool has_vib = false;
+    if (result.hessian.size() == dim * dim) {
+      try {
+        const double max_force_atom = generativeqc::geometry::maximum_atomic_norm(final_forces);
+        harm_summary = web_vibrations::write_modes_from_hessian(
+            vib_json, {numbers, count}, result.coordinates, temp_k, result.hessian, max_force_atom,
+            multiplicity);
+        has_vib = true;
+      } catch (...) {
+        has_vib = false;
+      }
+    }
+
+    summary[0] = result.energy;
+    summary[1] = static_cast<double>(result.accepted_steps);
+    summary[2] = result.gradient_max;
+    std::ranges::transform(result.coordinates, optimized_xyz,
+                           [](double value) { return value / bohr_per_angstrom; });
+    std::ranges::copy(final_forces, optimized_xyz + dim);
+    last_central_forces = CentralForceSnapshot{method,
+                                               basis,
+                                               charge,
+                                               multiplicity,
+                                               grid_level,
+                                               solvation_config.dielectric,
+                                               {numbers, numbers + count},
+                                               result.coordinates,
+                                               final_forces};
+
+    if (last_diagnostics.empty() || last_diagnostics.back() != '}') {
+      last_diagnostics = "{\"electronicIterations\":0}";
+    }
+    last_diagnostics.pop_back();
+    std::ostringstream ts_out;
+    ts_out << std::setprecision(17);
+    ts_out << ",\"geometryEvaluations\":[" << evaluations.str() << "]";
+    ts_out << ",\"ts\":{\"status\":" << '"' << saddle_status_name(result.status) << '"'
+           << ",\"stationaryVerified\":" << (result.stationary_verified ? "true" : "false")
+           << ",\"negativeCurvatures\":" << result.negative_curvatures
+           << ",\"nearZeroCurvatures\":" << result.near_zero_curvatures << ",\"targetCurvature\":";
+    number(ts_out, result.target_curvature);
+    ts_out << ",\"targetOverlap\":";
+    number(ts_out, result.target_overlap);
+    ts_out << ",\"gradientRms\":";
+    number(ts_out, result.gradient_rms);
+    ts_out << ",\"gradientMax\":";
+    number(ts_out, result.gradient_max);
+    ts_out << ",\"trustRadius\":";
+    number(ts_out, result.trust_radius);
+    ts_out << ",\"acceptedSteps\":" << result.accepted_steps << ",\"attempts\":" << result.attempts
+           << ",\"hessianCalls\":" << result.hessian_calls
+           << ",\"energyGradientCalls\":" << result.energy_gradient_calls
+           << ",\"imaginaryCount\":" << harm_summary.imaginary_count
+           << ",\"imaginaryModeIndex\":" << harm_summary.imaginary_mode_index
+           << ",\"imaginaryFreqCm1\":";
+    if (harm_summary.imaginary_mode_index >= 0)
+      number(ts_out, harm_summary.imaginary_freq_cm1);
+    else
+      ts_out << "null";
+    ts_out << ",\"failure\":";
+    write_json_string(ts_out, result.failure);
+    ts_out << ",\"trajectory\":[" << trajectory.str() << "]}";
+    if (has_vib) {
+      ts_out << ",\"tsVibrations\":" << vib_json.str();
+    }
+    ts_out << '}';
+    last_diagnostics += ts_out.str();
+  });
+}
+
 /** Analyze the supplied geometry in Å and return mode-major Cartesian data
  * through the diagnostics buffer, preserving the previous orbital snapshot. */
 extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigned count, int charge,
@@ -2238,12 +2747,42 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
         job_progress::Capture forward_scf(forward_vibration_scf_progress);
         Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                     {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
-        Model::WarmOptimizeSession warm_session(model, true);
+        // Choose memory-bounded outer displacement parallelism:
+        // - xTB runs independent thread-local Model::evaluate across all WASM workers.
+        // - DFT/HF runs per-worker WarmOptimizeSession instances (seeded with the immutable
+        //   central density snapshot when available) up to a 512 MiB workspace cap, falling
+        //   back to 1 outer worker + full inner parallelism for large bases (nbf >= 250).
+        const bool xtb = is_xtb_method(method);
+        const unsigned max_hw = generativeqc::runtime::web_threads::max_web_threads();
+        std::unique_ptr<Model::WarmOptimizeSession> primary_session;
+        unsigned outer_workers = 1U;
+        if (xtb) {
+          outer_workers = max_hw;
+        } else {
+          primary_session = std::make_unique<Model::WarmOptimizeSession>(model, true);
+          if (max_hw > 1U && primary_session->active()) {
+            constexpr std::size_t outer_budget_bytes = 512ULL << 20;
+            const std::size_t per_worker =
+                std::max<std::size_t>(primary_session->estimated_session_bytes(), 16ULL << 20);
+            outer_workers = static_cast<unsigned>(
+                std::clamp<std::size_t>(outer_budget_bytes / per_worker, 1U, max_hw));
+          }
+        }
+        std::vector<std::unique_ptr<Model::WarmOptimizeSession>> worker_sessions;
+        if (!xtb && outer_workers > 1U) worker_sessions.resize(outer_workers);
+        struct SeedGuard {
+          generativeqc_warm_seed_snapshot* ptr = nullptr;
+          ~SeedGuard() {
+            if (ptr) generativeqc_warm_seed_snapshot_destroy(ptr);
+          }
+        } seed_guard;
+
         std::span<const double> precomputed_central;
         if (last_central_forces && last_central_forces->method == method &&
             last_central_forces->basis == basis && last_central_forces->charge == charge &&
             last_central_forces->multiplicity == multiplicity &&
             last_central_forces->grid_level == grid_level &&
+            last_central_forces->dielectric == solvation_config.dielectric &&
             last_central_forces->numbers.size() == count &&
             std::equal(numbers, numbers + count, last_central_forces->numbers.begin()) &&
             last_central_forces->coordinates_bohr.size() == model.coordinates.size()) {
@@ -2256,15 +2795,36 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
           }
           if (same_geometry) precomputed_central = last_central_forces->forces;
         }
+        // When central forces were not cached, write_modes evaluates xyz on tid == 0 BEFORE
+        // spawning parallel workers; capture that central density snapshot once for all workers.
+        bool awaiting_central_seed = (!xtb && outer_workers > 1U && precomputed_central.empty() &&
+                                      primary_session && primary_session->active());
+
         std::ostringstream diagnostic;
         diagnostic << std::setprecision(17);
         web_vibrations::write_modes(
             diagnostic, {numbers, count}, model.coordinates, temperature,
-            [&](std::span<const double> point) -> web_vibrations::ForceDipole {
+            [&](unsigned tid, std::span<const double> point) -> web_vibrations::ForceDipole {
               tls_vibration_dipole.reset();
-              if (warm_session.active()) {
-                auto evaluated = warm_session.evaluate(point, false, capture_vibration_dipole);
-                return {std::move(evaluated.forces), tls_vibration_dipole};
+              if (!xtb && primary_session && primary_session->active()) {
+                if (tid == 0U || outer_workers <= 1U) {
+                  auto evaluated =
+                      primary_session->evaluate(point, false, capture_vibration_dipole);
+                  if (awaiting_central_seed) {
+                    awaiting_central_seed = false;
+                    seed_guard.ptr = primary_session->capture_seed();
+                  }
+                  return {std::move(evaluated.forces), tls_vibration_dipole};
+                }
+                auto& slot = worker_sessions[tid];
+                if (!slot) {
+                  slot = std::make_unique<Model::WarmOptimizeSession>(model, true);
+                  if (seed_guard.ptr) slot->restore_seed(seed_guard.ptr);
+                }
+                if (slot->active()) {
+                  auto evaluated = slot->evaluate(point, false, capture_vibration_dipole);
+                  return {std::move(evaluated.forces), tls_vibration_dipole};
+                }
               }
               orbital_preview::Capture dipole_capture(capture_vibration_dipole);
               auto evaluation = model.evaluate(point, true, false);
@@ -2275,7 +2835,7 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
             [](std::size_t completed) {
               forward_job_progress(job_progress::Phase::Vibrations, completed);
             },
-            precomputed_central, multiplicity);
+            precomputed_central, multiplicity, charge, vib_acceleration_enabled, outer_workers);
         last_diagnostics = diagnostic.str();
       },
       false);
@@ -2379,7 +2939,8 @@ extern "C" int gqc_web_evaluate_esp_points(const double* points_bohr, unsigned p
 
 /** Evaluate a 2D real-space plane slice r(i, j) = origin + i * u + j * v (Bohr),
  * stored row-major as output[j * nx + i], parallelized across WASM threads.
- * field_kind: 0 = rho(r), 1 = ELF(r), 2 = LOL(r), 3 = ESP V(r), 4 = MO psi_k(r). */
+ * field_kind: 0 = rho(r), 1 = ELF(r), 2 = LOL(r), 3 = ESP V(r), 4 = MO psi_k(r),
+ *             5 = Laplacian nabla^2 rho(r). */
 extern "C" int gqc_web_sample_plane(const double* origin, const double* u_vec, const double* v_vec,
                                     unsigned nx, unsigned ny, unsigned field_kind,
                                     unsigned orbital_index, double* output) {
@@ -2388,7 +2949,7 @@ extern "C" int gqc_web_sample_plane(const double* origin, const double* u_vec, c
         if (!last_orbitals || last_orbitals->channels.empty())
           throw std::invalid_argument("No wavefunction is available for 2D plane sampling.");
         if (!origin || !u_vec || !v_vec || !output || nx < 2 || ny < 2 || nx > 512 || ny > 512 ||
-            field_kind > 4)
+            field_kind > 5)
           throw std::invalid_argument("Invalid 2D plane grid or field kind.");
         for (int k = 0; k < 3; ++k) {
           if (!std::isfinite(origin[k]) || !std::isfinite(u_vec[k]) || !std::isfinite(v_vec[k]))
@@ -2491,8 +3052,8 @@ extern "C" int gqc_web_sample_plane(const double* origin, const double* u_vec, c
                   last_orbitals->channels[1].vectors[ao * nao + mo];
         }
 
-        const unsigned order = (field_kind == 0) ? 0u : 1u;
-        const std::size_t njets = (order == 0u) ? 1u : 4u;
+        const unsigned order = (field_kind == 0) ? 0u : ((field_kind == 5) ? 2u : 1u);
+        const std::size_t njets = (order == 0u) ? 1u : ((order == 2u) ? 10u : 4u);
         // Spin-polarized UEG kinetic energy constant: 3/10 * (6 pi^2)^(2/3).
         // For closed-shell (rho_a = rho_b = rho/2), 2 * D0_a = 3/10 * (3 pi^2)^(2/3) * rho^(5/3).
         const double k_cf_spin =
@@ -2535,6 +3096,29 @@ extern "C" int gqc_web_sample_plane(const double* origin, const double* u_vec, c
                   const double rho_b = nocc_b > 0 ? mo_b.row(pr).squaredNorm() : 0.0;
                   output[begin + p] = rho_a + rho_b;
                 }
+              }
+            } else if (field_kind == 5) {
+              // Exact analytical electron density Laplacian:
+              // nabla^2 rho = sum_i 2 * w_i * (|nabla psi_i|^2 + psi_i * (dxx + dyy + dzz) psi_i).
+              const auto c_idx = static_cast<Eigen::Index>(count);
+              for (std::size_t p = 0; p < count; ++p) {
+                const auto pr = static_cast<Eigen::Index>(p);
+                auto eval_lap = [&](const Eigen::MatrixXd& mo, std::size_t nocc, double w) {
+                  if (nocc == 0) return 0.0;
+                  const auto psi = mo.row(pr);
+                  const auto dx = mo.row(c_idx + pr);
+                  const auto dy = mo.row(2 * c_idx + pr);
+                  const auto dz = mo.row(3 * c_idx + pr);
+                  const auto dxx = mo.row(4 * c_idx + pr);
+                  const auto dyy = mo.row(7 * c_idx + pr);
+                  const auto dzz = mo.row(9 * c_idx + pr);
+                  return 2.0 * w *
+                         (dx.squaredNorm() + dy.squaredNorm() + dz.squaredNorm() + psi.dot(dxx) +
+                          psi.dot(dyy) + psi.dot(dzz));
+                };
+                double lap = eval_lap(mo_a, nocc_a, restricted ? 2.0 : 1.0);
+                if (!restricted) lap += eval_lap(mo_b, nocc_b, 1.0);
+                output[begin + p] = std::isfinite(lap) ? lap : 0.0;
               }
             } else {
               const auto c_idx = static_cast<Eigen::Index>(count);
@@ -2711,6 +3295,203 @@ extern "C" int gqc_web_sample_nci_grid(const double* origin, const double* step,
             }
           }
         });
+      },
+      false);
+}
+
+/** Compute exact Mayer and Wiberg (Lowdin orthogonalized) bond orders and atomic valences
+ * from the last converged wavefunction, returning JSON via last_diagnostics. */
+extern "C" int gqc_web_bond_orders() {
+  return guarded(
+      [&] {
+        if (!last_orbitals || last_orbitals->channels.empty())
+          throw std::invalid_argument("No wavefunction is available for bond-order analysis.");
+        const auto res = web_multiwfn::compute_bond_orders(
+            last_orbitals->system, last_orbitals->occupied, last_orbitals->channels);
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_multiwfn::write_bond_orders_json(out, res);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Compute Hirshfeld, ADCH (exact dipole-preserving), CHELPG, and RESP atomic charges
+ * from the last converged wavefunction, returning JSON via last_diagnostics. */
+extern "C" int gqc_web_advanced_charges() {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty() ||
+            last_orbitals->p_total.size() == 0)
+          throw std::invalid_argument("No spatial wavefunction is available for advanced charges.");
+        if (!last_orbitals->esp_pairs_built) {
+          last_orbitals->esp_pairs = web_properties::build_hermite_esp_pairs(
+              *last_orbitals->basis, last_orbitals->p_total);
+          last_orbitals->esp_pairs_built = true;
+        }
+        const auto res = web_multiwfn::compute_advanced_charges(
+            last_orbitals->system, *last_orbitals->basis, last_orbitals->p_total,
+            last_orbitals->esp_pairs, last_orbitals->occupied, last_orbitals->channels);
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_multiwfn::write_advanced_charges_json(out, res);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Run QTAIM electron-density topology analysis (BCP/RCP search, local energy densities,
+ * Espinosa H-bond energy, and bond-path tracing), returning JSON via last_diagnostics. */
+extern "C" int gqc_web_qtaim() {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
+          throw std::invalid_argument("No spatial wavefunction is available for QTAIM analysis.");
+        const auto res =
+            web_multiwfn::compute_qtaim(last_orbitals->system, *last_orbitals->basis,
+                                        last_orbitals->occupied, last_orbitals->channels);
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_multiwfn::write_qtaim_json(out, res);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Sample 3D IGMH (Independent Gradient Model based on Hirshfeld partition) inter-fragment
+ * delta_g^inter and sign(lambda_2)*rho on a z-fastest Bohr grid, writing per-atom % stats
+ * JSON into last_diagnostics. */
+extern "C" int gqc_web_igmh(const int* frag_a_flags, unsigned atom_count, const double* origin,
+                            const double* step, unsigned nx, unsigned ny, unsigned nz,
+                            double* out_dg_inter, double* out_sign_lambda2_rho) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
+          throw std::invalid_argument("No spatial wavefunction is available for IGMH analysis.");
+        if (!frag_a_flags || atom_count != last_orbitals->system.atoms.size())
+          throw std::invalid_argument("IGMH fragment flag length does not match atom count.");
+        if (!origin || !step || !out_dg_inter || !out_sign_lambda2_rho ||
+            std::min({nx, ny, nz}) < 2 || std::max({nx, ny, nz}) > 96)
+          throw std::invalid_argument("Invalid IGMH grid dimensions or buffers.");
+        const std::size_t total = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) * nz;
+        if (total > 512000u) throw std::invalid_argument("IGMH grid exceeds 512,000 point limit.");
+        for (int k = 0; k < 3; ++k) {
+          if (!std::isfinite(origin[k]) || !std::isfinite(step[k]) || step[k] <= 0.0)
+            throw std::invalid_argument("Invalid IGMH grid origin or step.");
+        }
+        const auto stats = web_multiwfn::compute_igmh_grid(
+            last_orbitals->system, *last_orbitals->basis, last_orbitals->occupied,
+            last_orbitals->channels, std::span<const int>{frag_a_flags, atom_count}, origin, step,
+            nx, ny, nz, out_dg_inter, out_sign_lambda2_rho);
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_multiwfn::write_igmh_stats_json(out, stats);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Run Conceptual DFT (CDFT) reactivity analysis in Instant FMO mode (exact_3state == 0)
+ * or Exact 3-State Finite-Difference mode (exact_3state == 1, computing N+1 anion and
+ * N-1 cation singlepoints), returning JSON via last_diagnostics. */
+extern "C" int gqc_web_cdft(int exact_3state, const int* numbers, const double* xyz, unsigned count,
+                            int charge, unsigned multiplicity, const char* method,
+                            const char* basis, unsigned grid_level, const double* basis_data,
+                            unsigned basis_size, const double* auxiliary_data,
+                            unsigned auxiliary_size, double energy_n_ha) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
+          throw std::invalid_argument("No spatial wavefunction is available for CDFT analysis.");
+        if (!exact_3state) {
+          const auto res =
+              web_multiwfn::compute_cdft_fmo(last_orbitals->system, *last_orbitals->basis,
+                                             last_orbitals->occupied, last_orbitals->channels);
+          std::ostringstream out;
+          out << std::setprecision(15);
+          web_multiwfn::write_cdft_json(out, res);
+          last_diagnostics = out.str();
+          return;
+        }
+        if (!numbers || !xyz || !count || !method || !basis)
+          throw std::invalid_argument("Exact 3-state CDFT requires geometry, method, and basis.");
+        int total_z = 0;
+        for (unsigned i = 0; i < count; ++i) total_z += numbers[i];
+        if (total_z - (charge + 1) < 1)
+          throw std::invalid_argument("N-1 cation state has fewer than 1 electron.");
+        const unsigned alt_mult = (multiplicity <= 1u) ? 2u : (multiplicity - 1u);
+        const std::string alt_method = cdft_method_for_multiplicity(method, alt_mult);
+
+        // N+1 anion singlepoint (charge - 1) without overwriting last_orbitals.
+        tls_cdft_capture.reset();
+        double e_np1 = 0.0;
+        {
+          Model m_np1(numbers, xyz, count, charge - 1, alt_mult, alt_method.c_str(), basis,
+                      grid_level, {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+          orbital_preview::Capture capture(capture_cdft_orbitals);
+          e_np1 = m_np1.evaluate(m_np1.coordinates, false, false).energy;
+        }
+        if (!tls_cdft_capture)
+          throw std::runtime_error("Failed to capture N+1 anion orbitals for exact 3-state CDFT.");
+        auto cap_np1 = std::move(*tls_cdft_capture);
+
+        // N-1 cation singlepoint (charge + 1) without overwriting last_orbitals.
+        tls_cdft_capture.reset();
+        double e_nm1 = 0.0;
+        {
+          Model m_nm1(numbers, xyz, count, charge + 1, alt_mult, alt_method.c_str(), basis,
+                      grid_level, {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+          orbital_preview::Capture capture(capture_cdft_orbitals);
+          e_nm1 = m_nm1.evaluate(m_nm1.coordinates, false, false).energy;
+        }
+        if (!tls_cdft_capture)
+          throw std::runtime_error("Failed to capture N-1 cation orbitals for exact 3-state CDFT.");
+        auto cap_nm1 = std::move(*tls_cdft_capture);
+
+        const auto res = web_multiwfn::compute_cdft_3state(
+            last_orbitals->system, *last_orbitals->basis, energy_n_ha, e_np1, e_nm1,
+            last_orbitals->occupied, last_orbitals->channels, cap_np1.occupied, cap_np1.channels,
+            cap_nm1.occupied, cap_nm1.channels);
+        Cdft3StateSnapshot snap;
+        snap.occupied_np1 = std::move(cap_np1.occupied);
+        snap.channels_np1 = std::move(cap_np1.channels);
+        snap.occupied_nm1 = std::move(cap_nm1.occupied);
+        snap.channels_nm1 = std::move(cap_nm1.channels);
+        last_cdft_3state.emplace(std::move(snap));
+
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_multiwfn::write_cdft_json(out, res);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Sample 3D Dual Descriptor Delta_f(r) on a z-fastest orthogonal Bohr grid.
+ * use_3state == 1 uses exact rho(N+1) - 2 rho(N) + rho(N-1) if 3-state CDFT was run. */
+extern "C" int gqc_web_sample_dual_descriptor(int use_3state, unsigned nx, unsigned ny, unsigned nz,
+                                              const double* grid, double* output,
+                                              unsigned capacity) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
+          throw std::invalid_argument("No spatial wavefunction is available for Dual Descriptor.");
+        if (!grid || !output || std::min({nx, ny, nz}) < 2 || std::max({nx, ny, nz}) > 64 ||
+            capacity != nx * ny * nz ||
+            !std::ranges::all_of(std::span{grid, 4}, [](double v) { return std::isfinite(v); }) ||
+            grid[3] <= 0)
+          throw std::invalid_argument("Invalid Dual Descriptor grid.");
+        if (use_3state && last_cdft_3state) {
+          web_multiwfn::sample_dual_descriptor_3state(
+              *last_orbitals->basis, last_orbitals->occupied, last_orbitals->channels,
+              last_cdft_3state->occupied_np1, last_cdft_3state->channels_np1,
+              last_cdft_3state->occupied_nm1, last_cdft_3state->channels_nm1, nx, ny, nz, grid,
+              output, capacity);
+        } else {
+          web_multiwfn::sample_dual_descriptor_fmo(*last_orbitals->basis, last_orbitals->occupied,
+                                                   last_orbitals->channels, nx, ny, nz, grid,
+                                                   output, capacity);
+        }
       },
       false);
 }
@@ -3149,6 +3930,411 @@ extern "C" int gqc_web_xc_eval_cpu_reference(unsigned functional_id, const doubl
         out_summary_f64[1] = xc.electrons;
       },
       false);
+}
+
+/** Run closed-shell TD-DFT / CIS (TDA or full RPA, Singlet or Triplet) on the cached SCF state.
+ * Writes complete UV-Vis / ECD / NTO / Hole-Electron JSON into last_diagnostics and retains
+ * NTO AO vectors in last_tddft for on-demand 3D cube rendering. */
+extern "C" int gqc_web_run_tddft(unsigned n_roots, int use_rpa, int triplet) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.size() != 1)
+          throw std::invalid_argument(
+              "TD-DFT requires a converged closed-shell RHF or RKS ground-state calculation "
+              "(through-f basis).");
+        const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
+                                                               last_orbitals->grid_level);
+        const generativeqc::core::System* aux =
+            last_orbitals->auxiliary_system ? &(*last_orbitals->auxiliary_system) : nullptr;
+        web_spectra::ResponseOperator op(last_orbitals->system, *last_orbitals->basis,
+                                         last_orbitals->occupied[0], last_orbitals->channels[0],
+                                         spec, aux, true);
+        auto res = web_spectra::solve_tddft(op, n_roots, use_rpa != 0, triplet != 0);
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_spectra::write_tddft_json(out, res);
+        last_tddft.emplace(std::move(res));
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Sample a Hole (kind=0) or Particle (kind=1) Natural Transition Orbital (NTO) from last_tddft
+ * onto a z-fastest orthogonal grid in Bohr for 3D WebGL2 isosurface visualization. */
+extern "C" int gqc_web_sample_nto(unsigned state_index, unsigned kind, unsigned pair_index,
+                                  unsigned nx, unsigned ny, unsigned nz, const double* grid,
+                                  double* output, unsigned capacity) {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || !last_tddft)
+          throw std::invalid_argument("No TD-DFT NTO state is available.");
+        if (state_index >= last_tddft->states.size())
+          throw std::invalid_argument("Invalid excited-state index.");
+        const auto& st = last_tddft->states[state_index];
+        if (pair_index >= st.ntos.size() || kind > 1)
+          throw std::invalid_argument("Invalid NTO pair or kind (0=hole, 1=particle).");
+        if (!grid || !output || std::min({nx, ny, nz}) < 2 || std::max({nx, ny, nz}) > 64 ||
+            capacity != nx * ny * nz ||
+            !std::ranges::all_of(std::span{grid, 4},
+                                 [](double value) { return std::isfinite(value); }) ||
+            grid[3] <= 0.0)
+          throw std::invalid_argument("Invalid NTO grid.");
+        const auto& coeffs =
+            (kind == 0) ? st.ntos[pair_index].hole_ao : st.ntos[pair_index].particle_ao;
+        web_spectra::sample_nto_grid(*last_orbitals->basis, coeffs, nx, ny, nz, grid, output,
+                                     capacity);
+      },
+      false);
+}
+
+/** Compute exact analytic CPHF/CPKS static electric dipole polarizability tensor (Bohr^3 & Ang^3)
+ * on the cached closed-shell RHF/RKS ground-state calculation. */
+extern "C" int gqc_web_run_polarizability() {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.size() != 1)
+          throw std::invalid_argument(
+              "Static polarizability requires a converged closed-shell RHF or RKS calculation.");
+        const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
+                                                               last_orbitals->grid_level);
+        const generativeqc::core::System* aux =
+            last_orbitals->auxiliary_system ? &(*last_orbitals->auxiliary_system) : nullptr;
+        web_spectra::ResponseOperator op(last_orbitals->system, *last_orbitals->basis,
+                                         last_orbitals->occupied[0], last_orbitals->channels[0],
+                                         spec, aux, true);
+        const auto res = web_spectra::solve_static_polarizability(op);
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_spectra::write_polarizability_json(out, res);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Compute first-principles Becke-IGAIM / CSGT Quantum Mechanical NMR nuclear shielding tensors
+ * and chemical shifts on the cached closed-shell RHF/RKS ground-state calculation. */
+extern "C" int gqc_web_run_nmr() {
+  return guarded(
+      [&] {
+        if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.size() != 1)
+          throw std::invalid_argument(
+              "NMR shielding requires a converged closed-shell RHF or RKS calculation.");
+        const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
+                                                               last_orbitals->grid_level);
+        const generativeqc::core::System* aux =
+            last_orbitals->auxiliary_system ? &(*last_orbitals->auxiliary_system) : nullptr;
+        // Pure DFT NMR does not need the XC kernel (A-B is diagonal), only the quadrature grid.
+        web_spectra::ResponseOperator op(last_orbitals->system, *last_orbitals->basis,
+                                         last_orbitals->occupied[0], last_orbitals->channels[0],
+                                         spec, aux, false);
+        const auto res = web_spectra::solve_nmr_shielding(op);
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_spectra::write_nmr_json(out, res);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+namespace {
+struct DisplacedOrbitals {
+  generativeqc::core::System system;
+  std::size_t nocc{0};
+  generativeqc::scf::reference::EigenResult channel;
+};
+thread_local std::optional<DisplacedOrbitals> tls_raman_orbitals;
+
+void capture_raman_orbitals(const generativeqc::core::System& system,
+                            std::span<const std::size_t> occupied,
+                            std::span<generativeqc::scf::reference::EigenResult> channels) {
+  if (channels.size() != 1 || occupied.size() != 1) return;
+  tls_raman_orbitals = DisplacedOrbitals{system, occupied[0], channels[0]};
+}
+}  // namespace
+
+/** Compute Raman scattering activities S_k (Ang^4/amu) and natural-light depolarization ratios
+ * along mass-weighted vibrational normal modes L_k = M^(-1/2) q_k (in amu^(-1/2)) using central
+ * finite differences of exact CPHF/CPKS static polarizability tensors. */
+extern "C" int gqc_web_run_raman(const int* numbers, const double* xyz, unsigned count, int charge,
+                                 unsigned multiplicity, const char* method, const char* basis,
+                                 unsigned grid_level, const double* basis_data, unsigned basis_size,
+                                 const double* auxiliary_data, unsigned auxiliary_size,
+                                 const double* mode_freqs, const double* mode_displacements,
+                                 unsigned mode_count) {
+  return guarded(
+      [&] {
+        if (!numbers || !xyz || !count || !method || !basis || !mode_freqs || !mode_displacements ||
+            !mode_count)
+          throw std::invalid_argument("Invalid Raman calculation arguments.");
+        if (multiplicity != 1)
+          throw std::invalid_argument(
+              "Raman activity currently requires closed-shell singlet SCF.");
+        const auto spec = web_spectra::resolve_response_method(method, grid_level);
+        Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
+                    {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+        const std::size_t dim = static_cast<std::size_t>(count) * 3;
+        constexpr double h_q = 0.01;  // Bohr * amu^(1/2)
+
+        // Optional auxiliary system template if DF was requested.
+        std::optional<generativeqc::core::System> aux_template;
+        if (last_orbitals && last_orbitals->auxiliary_system &&
+            last_orbitals->auxiliary_system->atoms.size() == count) {
+          aux_template = last_orbitals->auxiliary_system;
+        }
+
+        auto eval_alpha_at =
+            [&](const std::vector<double>& coords_bohr) -> std::array<std::array<double, 3>, 3> {
+          tls_raman_orbitals.reset();
+          orbital_preview::Capture capture(capture_raman_orbitals);
+          (void)model.evaluate(coords_bohr, false, false);
+          if (!tls_raman_orbitals)
+            throw std::runtime_error(
+                "Failed to capture displaced closed-shell orbitals for Raman.");
+          generativeqc::dft::AoBasis ao_basis(tls_raman_orbitals->system);
+          std::optional<generativeqc::core::System> local_aux;
+          if (aux_template) {
+            local_aux = *aux_template;
+            for (std::size_t a = 0; a < count; ++a)
+              local_aux->atoms[a].position = tls_raman_orbitals->system.atoms[a].position;
+          }
+          web_spectra::ResponseOperator op(tls_raman_orbitals->system, ao_basis,
+                                           tls_raman_orbitals->nocc, tls_raman_orbitals->channel,
+                                           spec, local_aux ? &(*local_aux) : nullptr, true);
+          return web_spectra::solve_static_polarizability(op).tensor_bohr3;
+        };
+
+        std::vector<web_spectra::RamanModeResult> raman_modes;
+        raman_modes.reserve(mode_count);
+        std::vector<double> plus_coords(dim), minus_coords(dim);
+        for (unsigned m = 0; m < mode_count; ++m) {
+          const double* disp = mode_displacements + static_cast<std::size_t>(m) * dim;
+          for (std::size_t c = 0; c < dim; ++c) {
+            plus_coords[c] = model.coordinates[c] + h_q * disp[c];
+            minus_coords[c] = model.coordinates[c] - h_q * disp[c];
+          }
+          const auto a_plus = eval_alpha_at(plus_coords);
+          const auto a_minus = eval_alpha_at(minus_coords);
+          raman_modes.push_back(
+              web_spectra::compute_raman_mode(m, mode_freqs[m], a_plus, a_minus, h_q));
+        }
+        std::ostringstream out;
+        out << std::setprecision(15);
+        web_spectra::write_raman_json(out, raman_modes);
+        last_diagnostics = out.str();
+      },
+      false);
+}
+
+/** Run Seeger-Pople orbital stability analysis (RHF internal + external RHF->UHF,
+ * or UHF internal) on the last converged wavefunction using exact shell-direct J/K.
+ * Returns a JSON payload describing lowest eigenvalues and stability status. */
+extern "C" const char* gqc_web_check_stability() {
+  try {
+    if (!last_orbitals || last_orbitals->channels.empty()) {
+      throw std::invalid_argument("No converged wavefunction is available for stability analysis.");
+    }
+    const std::size_t n = last_orbitals->channels[0].values.size();
+    if (n == 0 || n > 160) {
+      throw std::invalid_argument(
+          "Wavefunction stability check in browser WASM is bounded to nbf <= 160.");
+    }
+    const auto build_sym_transition = [n](std::span<const double> c_mat, std::size_t nocc,
+                                          std::size_t nvir, std::span<const double> x_ov) {
+      std::vector<double> t_mat(n * nocc, 0.0);
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        for (std::size_t i = 0; i < nocc; ++i) {
+          double sum = 0.0;
+          for (std::size_t a = 0; a < nvir; ++a) {
+            sum += c_mat[mu * n + (nocc + a)] * x_ov[i * nvir + a];
+          }
+          t_mat[mu * nocc + i] = sum;
+        }
+      }
+      std::vector<double> d_mat(n * n, 0.0);
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        for (std::size_t nu = mu; nu < n; ++nu) {
+          double sum = 0.0;
+          for (std::size_t i = 0; i < nocc; ++i) {
+            sum +=
+                c_mat[mu * n + i] * t_mat[nu * nocc + i] + t_mat[mu * nocc + i] * c_mat[nu * n + i];
+          }
+          d_mat[mu * n + nu] = sum;
+          d_mat[nu * n + mu] = sum;
+        }
+      }
+      return d_mat;
+    };
+    const auto project_ov = [n](std::span<const double> c_mat, std::span<const double> ao_mat,
+                                std::size_t nocc, std::size_t nvir) {
+      std::vector<double> tmp(n * nvir, 0.0);
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        for (std::size_t a = 0; a < nvir; ++a) {
+          double sum = 0.0;
+          for (std::size_t nu = 0; nu < n; ++nu) {
+            sum += ao_mat[mu * n + nu] * c_mat[nu * n + (nocc + a)];
+          }
+          tmp[mu * nvir + a] = sum;
+        }
+      }
+      std::vector<double> out(nocc * nvir, 0.0);
+      for (std::size_t i = 0; i < nocc; ++i) {
+        for (std::size_t a = 0; a < nvir; ++a) {
+          double sum = 0.0;
+          for (std::size_t mu = 0; mu < n; ++mu) {
+            sum += c_mat[mu * n + i] * tmp[mu * nvir + a];
+          }
+          out[i * nvir + a] = sum;
+        }
+      }
+      return out;
+    };
+    const auto status_name = [](generativeqc::scf::OrbitalStabilityStatus st) -> const char* {
+      if (st == generativeqc::scf::OrbitalStabilityStatus::CertifiedStable) return "stable";
+      if (st == generativeqc::scf::OrbitalStabilityStatus::Unstable) return "unstable";
+      return "inconclusive";
+    };
+    const auto write_result = [&](std::ostringstream& out,
+                                  const generativeqc::scf::UhfStabilityResult& r) {
+      out << "{\"status\":\"" << status_name(r.status) << "\",\"lowestEigenvalue\":";
+      number(out, r.lowest_eigenvalue);
+      out << ",\"residualNorm\":";
+      number(out, r.residual_norm);
+      out << ",\"rotationDim\":" << r.total_rotation_dim
+          << ",\"fullSpaceCertified\":" << (r.full_space_certified ? "true" : "false") << '}';
+    };
+
+    generativeqc::integrals::CoulombShellStream stream(last_orbitals->system, 1.0e-12,
+                                                       16u * 1024u * 1024u);
+    generativeqc::scf::UhfStabilityOptions opts{};
+    opts.max_subspace_directions = 48;
+    opts.max_davidson_iterations = 40;
+
+    std::ostringstream out;
+    out << std::setprecision(12);
+    if (last_orbitals->channels.size() == 1) {
+      const auto& ch = last_orbitals->channels[0];
+      const std::size_t nocc = last_orbitals->occupied[0];
+      const std::size_t nvir = n - nocc;
+      generativeqc::scf::UhfStabilityResult internal_res{};
+      generativeqc::scf::UhfStabilityResult external_res{};
+      if (nocc == 0 || nvir == 0) {
+        internal_res.status = generativeqc::scf::OrbitalStabilityStatus::CertifiedStable;
+        internal_res.full_space_certified = true;
+        external_res = internal_res;
+      } else {
+        std::vector<double> diag(nocc * nvir, 0.0);
+        for (std::size_t i = 0; i < nocc; ++i) {
+          for (std::size_t a = 0; a < nvir; ++a) {
+            diag[i * nvir + a] = ch.values[nocc + a] - ch.values[i];
+          }
+        }
+        auto spec_int = generativeqc::scf::make_hf_fock_spec(
+            generativeqc::scf::FockSpin::Restricted, generativeqc::scf::FockApproximation::Exact);
+        spec_int.derivative_order = 0;
+        const auto strat_int =
+            generativeqc::scf::resolve_fock_build(spec_int, generativeqc::scf::FockBackend::Cpu);
+        auto spec_ext = spec_int;
+        spec_ext.coulomb.present = false;
+        const auto strat_ext =
+            generativeqc::scf::resolve_fock_build(spec_ext, generativeqc::scf::FockBackend::Cpu);
+
+        const auto int_action = [&](std::span<const double> x) {
+          const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_int, stream, d_trial);
+          const auto j_ov = project_ov(ch.vectors, jk.coulomb, nocc, nvir);
+          const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
+          std::vector<double> y(x.size(), 0.0);
+          for (std::size_t p = 0; p < x.size(); ++p) {
+            y[p] = diag[p] * x[p] + 2.0 * j_ov[p] - k_ov[p];
+          }
+          return y;
+        };
+        const auto ext_action = [&](std::span<const double> x) {
+          const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_ext, stream, d_trial);
+          const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
+          std::vector<double> y(x.size(), 0.0);
+          for (std::size_t p = 0; p < x.size(); ++p) {
+            y[p] = diag[p] * x[p] - k_ov[p];
+          }
+          return y;
+        };
+        internal_res = generativeqc::scf::check_internal_stability_operator(diag, int_action, opts);
+        external_res = generativeqc::scf::check_internal_stability_operator(diag, ext_action, opts);
+      }
+      out << "{\"kind\":\"rhf\",\"nbf\":" << n << ",\"internal\":";
+      write_result(out, internal_res);
+      out << ",\"external\":";
+      write_result(out, external_res);
+      out << '}';
+    } else {
+      const auto& ca = last_orbitals->channels[0];
+      const auto& cb = last_orbitals->channels[1];
+      const std::size_t nocca = last_orbitals->occupied[0];
+      const std::size_t noccb = last_orbitals->occupied[1];
+      const std::size_t nvira = n - nocca;
+      const std::size_t nvirb = n - noccb;
+      const std::size_t dima = nocca * nvira;
+      const std::size_t dimb = noccb * nvirb;
+      generativeqc::scf::UhfStabilityResult internal_res{};
+      if (dima + dimb == 0) {
+        internal_res.status = generativeqc::scf::OrbitalStabilityStatus::CertifiedStable;
+        internal_res.full_space_certified = true;
+      } else {
+        std::vector<double> diag(dima + dimb, 0.0);
+        for (std::size_t i = 0; i < nocca; ++i)
+          for (std::size_t a = 0; a < nvira; ++a)
+            diag[i * nvira + a] = ca.values[nocca + a] - ca.values[i];
+        for (std::size_t i = 0; i < noccb; ++i)
+          for (std::size_t a = 0; a < nvirb; ++a)
+            diag[dima + i * nvirb + a] = cb.values[noccb + a] - cb.values[i];
+        auto spec_uhf = generativeqc::scf::make_hf_fock_spec(
+            generativeqc::scf::FockSpin::Unrestricted, generativeqc::scf::FockApproximation::Exact);
+        spec_uhf.derivative_order = 0;
+        const auto strat_uhf =
+            generativeqc::scf::resolve_fock_build(spec_uhf, generativeqc::scf::FockBackend::Cpu);
+        const auto uhf_action = [&](std::span<const double> x) {
+          const auto da = dima ? build_sym_transition(ca.vectors, nocca, nvira, x.subspan(0, dima))
+                               : std::vector<double>(n * n, 0.0);
+          const auto db =
+              dimb ? build_sym_transition(cb.vectors, noccb, nvirb, x.subspan(dima, dimb))
+                   : std::vector<double>(n * n, 0.0);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, stream, da, db);
+          std::vector<double> y(x.size(), 0.0);
+          if (dima) {
+            const auto ja = project_ov(ca.vectors, jk.coulomb, nocca, nvira);
+            const auto ka = project_ov(ca.vectors, jk.exchange_alpha, nocca, nvira);
+            for (std::size_t p = 0; p < dima; ++p) y[p] = diag[p] * x[p] + ja[p] - ka[p];
+          }
+          if (dimb) {
+            const auto jb = project_ov(cb.vectors, jk.coulomb, noccb, nvirb);
+            const auto kb = project_ov(cb.vectors, jk.exchange_beta, noccb, nvirb);
+            for (std::size_t p = 0; p < dimb; ++p) {
+              y[dima + p] = diag[dima + p] * x[dima + p] + jb[p] - kb[p];
+            }
+          }
+          return y;
+        };
+        internal_res = generativeqc::scf::check_internal_stability_operator(diag, uhf_action, opts);
+      }
+      out << "{\"kind\":\"uhf\",\"nbf\":" << n << ",\"internal\":";
+      write_result(out, internal_res);
+      out << '}';
+    }
+    last_stability_json = out.str();
+  } catch (const std::exception& error) {
+    last_error = error.what();
+    last_stability_json = "{\"error\":";
+    std::ostringstream esc;
+    esc << "{\"error\":\"";
+    for (const char ch : last_error) {
+      if (ch == '"' || ch == '\\') esc << '\\';
+      esc << (ch == '\n' || ch == '\r' ? ' ' : ch);
+    }
+    esc << "\"}";
+    last_stability_json = esc.str();
+  }
+  return last_stability_json.c_str();
 }
 
 /** The returned pointer stays valid until the next call into this Worker instance. */

@@ -32,6 +32,7 @@
 #include "model/gfn2/h0.hpp"
 #include "model/gfn2/spin.hpp"
 #include "model/gfn2/wavefunction.hpp"
+#include "runtime/web_solvation_hook.hpp"
 #include "solver/cpu/johnson_broyden.hpp"
 
 namespace generativeqc::xtb::detail::gfn1 {
@@ -850,6 +851,11 @@ generativeqc_xtb_status_t evaluate_potentials(PreparedGfn1State& state, std::int
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
     }
   }
+#ifdef __EMSCRIPTEN__
+  if (generativeqc::runtime::web_solvation::active_xtb()) {
+    generativeqc::runtime::web_solvation::evaluate_xtb(qat_in, nat, state.v_es3_at.data());
+  }
+#endif
 
   std::fill(state.v_spin_sh.begin(), state.v_spin_sh.end(), 0.0);
   if (nspin == 2) {
@@ -950,7 +956,14 @@ generativeqc_xtb_status_t evaluate_electronic_free_energy(const PreparedGfn1Stat
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
   }
 
-  const double internal_energy = core_energy + es2_energy + es3_energy + spin_energy;
+  double cpcm_energy = 0.0;
+#ifdef __EMSCRIPTEN__
+  if (generativeqc::runtime::web_solvation::active_xtb()) {
+    cpcm_energy =
+        generativeqc::runtime::web_solvation::evaluate_xtb(state.qat_raw.data(), nat, nullptr);
+  }
+#endif
+  const double internal_energy = core_energy + es2_energy + es3_energy + spin_energy + cpcm_energy;
   if (!generated::compose_gfn2_scc_free_energy(temperature, entropy, internal_energy,
                                                free_energy)) {
     error = "GFN1-xTB electronic free-energy composition overflowed";
@@ -1403,6 +1416,12 @@ Gfn1CpuResult Gfn1CpuExecutionCache::execute(const Gfn1CpuRequest& request) {
       return out;
     }
     for (std::size_t i = 0; i < 3u * nat; ++i) st.grad_total[i] += st.grad_component[i];
+#ifdef __EMSCRIPTEN__
+    if (generativeqc::runtime::web_solvation::active_xtb()) {
+      generativeqc::runtime::web_solvation::add_xtb_gradient(
+          st.qat_raw.data(), nat, st.grad_total.data(), st.grad_total.size());
+    }
+#endif
 
     out.forces.resize(3u * nat);
     for (std::size_t i = 0; i < 3u * nat; ++i) {

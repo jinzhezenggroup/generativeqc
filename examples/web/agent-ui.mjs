@@ -1,7 +1,8 @@
-/** Collapsible AI Copilot Drawer & BYOK Settings Dialog UI controller.
+/** Collapsible AI Copilot Drawer, Persistent Chat History, QC Skills Modal & BYOK Settings UI.
  *
- * Keeps all Copilot DOM wiring, XSS-safe markdown rendering, inline tool-call
- * cards, heavy-calculation confirmation prompts, and BYOK provider configuration
+ * Keeps all Copilot DOM wiring, XSS-safe markdown rendering, multi-thread
+ * localStorage chat persistence, on-demand QC skills management, inline
+ * tool-call cards, confirmation prompts, and BYOK provider configuration
  * cleanly separated from ``app.mjs``.
  */
 
@@ -17,6 +18,28 @@ import {
   saveAgentConfig,
   testAgentConnection,
 } from "./agent.mjs";
+import {
+  createThread,
+  deleteThread,
+  deriveThreadTitle,
+  filterThreads,
+  formatThreadAsMarkdown,
+  loadActiveThreadId,
+  loadAgentThreads,
+  renameThread,
+  saveActiveThreadId,
+  saveAgentThreads,
+  upsertThread,
+} from "./agent-history.mjs";
+import {
+  deleteCustomSkill,
+  formatSkillsPromptIndex,
+  getAllQcSkills,
+  setSkillEnabled,
+  upsertCustomSkill,
+} from "./agent-skills.mjs";
+
+export const AGENT_DRAWER_PREF_KEY = "gqc.agentDrawerPref";
 
 const byId = id => document.getElementById(id);
 
@@ -156,6 +179,15 @@ function summarizeToolResult(name, status, result) {
       : (Array.isArray(result.methods) ? result.methods.length : 0);
     return `${count} methods`;
   }
+  if (name === "list_qc_skills" && Array.isArray(result.skills)) {
+    return `${result.skills.length} skills`;
+  }
+  if (name === "load_qc_skill" && result.title) {
+    return result.title;
+  }
+  if (name === "edit_geometry_and_symmetry" && result.action) {
+    return result.pointGroup ? `${result.action} (${result.pointGroup})` : result.action;
+  }
   if (name === "configure_calculation" && result.method) {
     return `${result.method}${result.basis ? ` / ${result.basis}` : ""}`;
   }
@@ -175,13 +207,26 @@ function summarizeToolResult(name, status, result) {
   return "ok";
 }
 
-/** Initialize and bind the AI Copilot drawer and BYOK configuration modal. */
-export function initAgentUi({tools, getSnapshot, getLang, tr}) {
+function triggerMarkdownDownload(filename, text) {
+  const blob = new Blob([text], {type: "text/markdown;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Initialize and bind the AI Copilot drawer, persistent chat history, QC skills modal & BYOK settings. */
+export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
   const toggleBtn = byId("toggle-agent");
   const drawer = byId("agent-drawer");
   const backdrop = byId("agent-backdrop");
   const closeBtn = byId("agent-close");
   const settingsBtn = byId("agent-open-settings");
+  const skillsBtn = byId("agent-open-skills");
+  const threadsBtn = byId("agent-toggle-threads");
+  const newChatBtn = byId("agent-new-chat");
   const clearBtn = byId("agent-clear");
   const configBanner = byId("agent-config-banner");
   const configBannerBtn = byId("agent-banner-setup");
@@ -193,6 +238,15 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   const inputEl = byId("agent-input");
   const sendBtn = byId("agent-send");
   const stopBtn = byId("agent-stop");
+
+  // Chat history panel elements
+  const threadsPanel = byId("agent-threads-panel");
+  const threadsSearch = byId("agent-threads-search");
+  const threadsList = byId("agent-threads-list");
+  const threadsEmpty = byId("agent-threads-empty");
+  const threadsCountBadge = byId("agent-threads-count");
+  const exportMdBtn = byId("agent-export-md");
+  const clearAllThreadsBtn = byId("agent-threads-clear-all");
 
   // Settings dialog elements
   const dialog = byId("agent-settings-dialog");
@@ -213,15 +267,38 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   const saveBtn = byId("agent-save-settings");
   const settingsStatus = byId("agent-settings-status");
 
+  // Skills dialog elements
+  const skillsDialog = byId("agent-skills-dialog");
+  const skillsCloseBtn = byId("agent-skills-close");
+  const skillsListEl = byId("agent-skills-list");
+  const skillForm = byId("agent-skill-form");
+  const skillEditIdInput = byId("agent-skill-edit-id");
+  const skillTitleInput = byId("agent-skill-title");
+  const skillSummaryInput = byId("agent-skill-summary");
+  const skillTagsInput = byId("agent-skill-tags");
+  const skillContentInput = byId("agent-skill-content");
+  const skillResetBtn = byId("agent-skill-reset");
+  const skillStatusEl = byId("agent-skill-status");
+
   if (!drawer || !toggleBtn || !form) {
-    return {refreshLabels: () => {}, isOpen: () => false, setOpen: () => {}};
+    return {
+      refreshLabels: () => {},
+      isOpen: () => false,
+      setOpen: () => {},
+      openAndSend: () => {},
+      openSkillsModal: () => {},
+      newThread: () => {},
+    };
   }
 
   let config = loadAgentConfig();
+  let threads = loadAgentThreads();
+  let activeThread = null;
   let conversation = []; // OpenAI-format messages (user, assistant, tool)
   let running = false;
   let activeAbort = null;
   let drawerOpen = false;
+  let threadsPanelOpen = false;
   let pendingConfirmResolve = null;
   const activeContinueButtons = new Set();
 
@@ -230,6 +307,305 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
       btn.disabled = true;
     }
     activeContinueButtons.clear();
+  }
+
+  function currentFormulaSafe() {
+    try {
+      return String(getFormula?.() || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function persistCurrentThread() {
+    if (!activeThread || !conversation.length) return;
+    const firstUser = conversation.find(m => m.role === "user")?.content ?? "";
+    const formula = activeThread.formula || currentFormulaSafe();
+    const title = activeThread.customTitle
+      ? activeThread.title
+      : deriveThreadTitle(firstUser, formula);
+    activeThread = {
+      ...activeThread,
+      title,
+      formula,
+      updatedAt: Date.now(),
+      messages: conversation.slice(),
+    };
+    threads = saveAgentThreads(upsertThread(threads, activeThread));
+    saveActiveThreadId(activeThread.id);
+    renderThreadsList();
+  }
+
+  function renderConversationMessages() {
+    messagesEl.replaceChildren();
+    const toolResultById = new Map();
+    for (const msg of conversation) {
+      if (msg.role === "tool" && msg.tool_call_id) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(msg.content);
+        } catch {
+          parsed = {raw: msg.content};
+        }
+        toolResultById.set(msg.tool_call_id, parsed);
+      }
+    }
+    for (const msg of conversation) {
+      if (msg.role === "user") {
+        appendUserBubble(msg.content, {scroll: false});
+      } else if (msg.role === "assistant") {
+        const hasReasoning = typeof msg.reasoning === "string" && msg.reasoning.trim().length > 0;
+        if (msg.content || hasReasoning) {
+          const {bubble, body} = createAssistantBubble({scroll: false});
+          if (hasReasoning) {
+            const card = createReasoningCard({
+              text: msg.reasoning,
+              thinkingMs: msg.thinkingMs,
+              open: false,
+              done: true,
+            });
+            bubble.insertBefore(card.details, body);
+          }
+          if (msg.content) {
+            body.replaceChildren(renderSafeMarkdown(msg.content));
+          }
+        }
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tc of msg.tool_calls) {
+            const name = tc.function?.name || "tool";
+            let args = {};
+            try {
+              args = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+            } catch {
+              args = {raw: tc.function?.arguments || ""};
+            }
+            const card = createToolCard(name, args, {scroll: false});
+            const res = toolResultById.get(tc.id);
+            const status = res?.declined ? "declined" : res?.error ? "error" : "ok";
+            card.update(status, res ?? {ok: true}, {scroll: false});
+          }
+        }
+      }
+    }
+    scrollMessagesToBottom();
+    syncHeaderAndBanner();
+  }
+
+  function loadThreadIntoView(thread) {
+    if (running) activeAbort?.abort();
+    if (!thread) {
+      activeThread = createThread({formula: currentFormulaSafe()});
+      conversation = [];
+      saveActiveThreadId(null);
+    } else {
+      activeThread = {...thread, customTitle: Boolean(thread.title)};
+      conversation = Array.isArray(thread.messages) ? thread.messages.slice() : [];
+      saveActiveThreadId(thread.id);
+    }
+    renderConversationMessages();
+    invalidateContinueButtons();
+    renderThreadsList();
+  }
+
+  function startNewThread() {
+    if (running) activeAbort?.abort();
+    invalidateContinueButtons();
+    activeThread = createThread({formula: currentFormulaSafe()});
+    activeThread.customTitle = false;
+    conversation = [];
+    saveActiveThreadId(null);
+    setThreadsPanelOpen(false);
+    renderConversationMessages();
+    renderThreadsList();
+    inputEl?.focus();
+  }
+
+  function setThreadsPanelOpen(open) {
+    threadsPanelOpen = Boolean(open);
+    if (threadsPanel) threadsPanel.hidden = !threadsPanelOpen;
+    if (threadsBtn) threadsBtn.setAttribute("aria-expanded", String(threadsPanelOpen));
+    if (threadsPanelOpen) {
+      renderThreadsList();
+      threadsSearch?.focus();
+    }
+  }
+
+  function renderThreadsList() {
+    if (threadsCountBadge) {
+      threadsCountBadge.textContent = String(threads.length);
+      threadsCountBadge.hidden = threads.length === 0;
+    }
+    if (exportMdBtn) exportMdBtn.disabled = conversation.length === 0;
+    if (clearAllThreadsBtn) clearAllThreadsBtn.disabled = threads.length === 0;
+    if (!threadsList) return;
+    const q = threadsSearch?.value || "";
+    const items = filterThreads(threads, q);
+    threadsList.replaceChildren();
+    if (threadsEmpty) threadsEmpty.hidden = items.length > 0;
+
+    for (const thread of items) {
+      const row = document.createElement("div");
+      row.className = "agent-thread-item";
+      row.dataset.active = String(activeThread?.id === thread.id);
+      row.dataset.threadId = thread.id;
+
+      const selectBtn = document.createElement("button");
+      selectBtn.type = "button";
+      selectBtn.className = "agent-thread-select";
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "agent-thread-title";
+      titleSpan.textContent = thread.title || tr("agentUntitledThread");
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "agent-thread-meta";
+      const msgCount = (thread.messages || []).filter(m => m.role === "user" || (m.role === "assistant" && m.content)).length;
+      const dateStr = new Date(thread.updatedAt).toLocaleDateString(getLang() === "zh" ? "zh-CN" : "en-US", {
+        month: "short",
+        day: "numeric",
+      });
+      metaSpan.textContent = [thread.formula, tr("agentThreadMsgCount", {count: msgCount}), dateStr]
+        .filter(Boolean)
+        .join(" · ");
+      selectBtn.append(titleSpan, metaSpan);
+      selectBtn.addEventListener("click", () => {
+        loadThreadIntoView(thread);
+        setThreadsPanelOpen(false);
+      });
+
+      const ops = document.createElement("div");
+      ops.className = "agent-thread-ops";
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "quiet icon-btn agent-thread-op";
+      renameBtn.title = tr("agentRenameThread");
+      renameBtn.setAttribute("aria-label", tr("agentRenameThread"));
+      renameBtn.textContent = "✎";
+      renameBtn.addEventListener("click", evt => {
+        evt.stopPropagation();
+        const nextTitle = globalThis.prompt?.(tr("agentRenamePrompt"), thread.title || "");
+        if (!nextTitle || !nextTitle.trim()) return;
+        threads = saveAgentThreads(renameThread(threads, thread.id, nextTitle));
+        if (activeThread?.id === thread.id) {
+          activeThread = {...activeThread, title: nextTitle.trim(), customTitle: true};
+        }
+        renderThreadsList();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "quiet icon-btn agent-thread-op danger";
+      delBtn.title = tr("agentDeleteThread");
+      delBtn.setAttribute("aria-label", tr("agentDeleteThread"));
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", evt => {
+        evt.stopPropagation();
+        threads = saveAgentThreads(deleteThread(threads, thread.id));
+        if (activeThread?.id === thread.id) {
+          if (threads.length) loadThreadIntoView(threads[0]);
+          else startNewThread();
+        } else {
+          renderThreadsList();
+        }
+      });
+
+      ops.append(renameBtn, delBtn);
+      row.append(selectBtn, ops);
+      threadsList.append(row);
+    }
+  }
+
+  function resetSkillForm() {
+    if (skillEditIdInput) skillEditIdInput.value = "";
+    if (skillTitleInput) skillTitleInput.value = "";
+    if (skillSummaryInput) skillSummaryInput.value = "";
+    if (skillTagsInput) skillTagsInput.value = "";
+    if (skillContentInput) skillContentInput.value = "";
+    if (skillStatusEl) skillStatusEl.textContent = "";
+  }
+
+  function renderSkillsDialog() {
+    if (!skillsListEl) return;
+    const isZh = getLang() === "zh";
+    const allSkills = getAllQcSkills({includeDisabled: true});
+    skillsListEl.replaceChildren();
+
+    for (const skill of allSkills) {
+      const card = document.createElement("div");
+      card.className = "agent-skill-card";
+      card.dataset.skillId = skill.id;
+      card.dataset.enabled = String(skill.enabled);
+
+      const head = document.createElement("div");
+      head.className = "agent-skill-head";
+
+      const toggleLabel = document.createElement("label");
+      toggleLabel.className = "agent-skill-toggle";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = skill.enabled;
+      checkbox.addEventListener("change", () => {
+        setSkillEnabled(skill.id, checkbox.checked);
+        card.dataset.enabled = String(checkbox.checked);
+      });
+      const titleStrong = document.createElement("strong");
+      titleStrong.textContent = isZh ? skill.titleZh : skill.titleEn;
+      const badge = document.createElement("span");
+      badge.className = "agent-skill-badge";
+      badge.textContent = skill.builtin ? tr("agentSkillBuiltinBadge") : tr("agentSkillCustomBadge");
+      toggleLabel.append(checkbox, titleStrong, badge);
+
+      const headOps = document.createElement("div");
+      headOps.className = "agent-skill-ops";
+      if (!skill.builtin) {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "quiet";
+        editBtn.textContent = tr("agentSkillEditButton");
+        editBtn.addEventListener("click", () => {
+          if (skillEditIdInput) skillEditIdInput.value = skill.id;
+          if (skillTitleInput) skillTitleInput.value = skill.titleEn;
+          if (skillSummaryInput) skillSummaryInput.value = skill.summaryEn;
+          if (skillTagsInput) skillTagsInput.value = (skill.tags || []).join(", ");
+          if (skillContentInput) skillContentInput.value = skill.contentEn;
+          skillTitleInput?.focus();
+        });
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "quiet danger";
+        delBtn.textContent = tr("agentSkillDeleteButton");
+        delBtn.addEventListener("click", () => {
+          deleteCustomSkill(skill.id);
+          renderSkillsDialog();
+          if (skillStatusEl) {
+            skillStatusEl.dataset.error = "false";
+            skillStatusEl.textContent = tr("agentSkillDeletedStatus");
+          }
+        });
+        headOps.append(editBtn, delBtn);
+      }
+      head.append(toggleLabel, headOps);
+
+      const summaryP = document.createElement("p");
+      summaryP.className = "input-detail agent-skill-summary";
+      summaryP.textContent = isZh ? skill.summaryZh : skill.summaryEn;
+
+      const preview = document.createElement("details");
+      preview.className = "agent-skill-preview";
+      const previewSummary = document.createElement("summary");
+      previewSummary.textContent = `${tr("agentSkillPreviewLabel")} (${skill.id})`;
+      const previewBody = document.createElement("div");
+      previewBody.className = "agent-skill-body";
+      previewBody.replaceChildren(renderSafeMarkdown(isZh ? skill.contentZh : skill.contentEn));
+      preview.append(previewSummary, previewBody);
+
+      card.append(head, summaryP, preview);
+      skillsListEl.append(card);
+    }
+  }
+
+  function openSkillsModal() {
+    resetSkillForm();
+    renderSkillsDialog();
+    skillsDialog?.showModal?.();
   }
 
   function refreshProviderOptionLabels() {
@@ -291,17 +667,27 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     if (sendBtn) sendBtn.disabled = running;
     if (stopBtn) stopBtn.hidden = !running;
     if (inputEl) inputEl.disabled = running;
+    if (exportMdBtn) exportMdBtn.disabled = conversation.length === 0;
   }
 
-  function setOpen(open) {
+  function setOpen(open, {persist = true, focus = true} = {}) {
     drawerOpen = Boolean(open);
     drawer.hidden = !drawerOpen;
     if (backdrop) backdrop.hidden = !drawerOpen;
     document.body.dataset.agentOpen = drawerOpen ? "true" : "false";
     toggleBtn.setAttribute("aria-expanded", drawerOpen ? "true" : "false");
+    if (persist) {
+      try {
+        localStorage.setItem(AGENT_DRAWER_PREF_KEY, drawerOpen ? "open" : "closed");
+      } catch {
+        // Ignore private browsing storage restrictions.
+      }
+    }
     if (drawerOpen) {
       syncHeaderAndBanner();
-      inputEl?.focus();
+      if (focus) inputEl?.focus();
+    } else {
+      setThreadsPanelOpen(false);
     }
   }
 
@@ -309,7 +695,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  function appendUserBubble(text) {
+  function appendUserBubble(text, {scroll = true} = {}) {
     const bubble = document.createElement("div");
     bubble.className = "agent-msg agent-msg-user";
     const body = document.createElement("div");
@@ -317,18 +703,95 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     body.textContent = text;
     bubble.append(body);
     messagesEl.append(bubble);
-    scrollMessagesToBottom();
+    if (scroll) scrollMessagesToBottom();
     return bubble;
   }
 
-  function createAssistantBubble() {
+  function createThinkDots() {
+    const wrap = document.createElement("span");
+    wrap.className = "agent-think-dots";
+    wrap.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 3; i++) {
+      const dot = document.createElement("span");
+      wrap.append(dot);
+    }
+    return wrap;
+  }
+
+  function createThinkingPill() {
+    const el = document.createElement("div");
+    el.className = "agent-thinking-indicator";
+    el.setAttribute("role", "status");
+    const dots = createThinkDots();
+    const label = document.createElement("span");
+    label.className = "agent-thinking-label";
+    label.textContent = tr("agentThinkingLive", {seconds: "0.0"});
+    el.append(dots, label);
+    return {
+      el,
+      setElapsed(secStr) {
+        label.textContent = tr("agentThinkingLive", {seconds: secStr});
+      },
+    };
+  }
+
+  function createReasoningCard({text = "", thinkingMs = null, open = true, done = false} = {}) {
+    const details = document.createElement("details");
+    details.className = "agent-reasoning";
+    details.open = Boolean(open);
+    details.dataset.done = done ? "true" : "false";
+    const summary = document.createElement("summary");
+    summary.className = "agent-reasoning-summary";
+    const dots = createThinkDots();
+    const label = document.createElement("span");
+    label.className = "agent-reasoning-label";
+    if (done) {
+      label.textContent = Number.isFinite(thinkingMs) && thinkingMs > 0
+        ? tr("agentThoughtFor", {seconds: (thinkingMs / 1000).toFixed(1)})
+        : tr("agentReasoningLabel");
+      dots.hidden = true;
+    } else {
+      label.textContent = tr("agentThinkingLive", {seconds: "0.0"});
+    }
+    const chevron = document.createElement("span");
+    chevron.className = "agent-reasoning-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.textContent = "▾";
+    summary.append(dots, label, chevron);
+
+    const body = document.createElement("div");
+    body.className = "agent-reasoning-body";
+    body.textContent = text;
+    details.append(summary, body);
+    return {
+      details,
+      body,
+      setElapsed(secStr) {
+        if (details.dataset.done !== "true") {
+          label.textContent = tr("agentThinkingLive", {seconds: secStr});
+        }
+      },
+      setText(nextText) {
+        body.textContent = nextText;
+        body.scrollTop = body.scrollHeight;
+      },
+      finish(secStr) {
+        details.dataset.done = "true";
+        details.open = false;
+        dots.hidden = true;
+        label.textContent = tr("agentThoughtFor", {seconds: secStr});
+      },
+    };
+  }
+
+  function createAssistantBubble({scroll = true} = {}) {
     const bubble = document.createElement("div");
     bubble.className = "agent-msg agent-msg-assistant";
     const body = document.createElement("div");
     body.className = "agent-msg-body";
     bubble.append(body);
     messagesEl.append(bubble);
-    scrollMessagesToBottom();
+    if (scroll) scrollMessagesToBottom();
     return {bubble, body};
   }
 
@@ -340,7 +803,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     scrollMessagesToBottom();
   }
 
-  function createToolCard(name, args) {
+  function createToolCard(name, args, {scroll = true} = {}) {
     const details = document.createElement("details");
     details.className = "agent-tool-card";
     details.dataset.status = "running";
@@ -357,13 +820,13 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     pre.textContent = JSON.stringify({args}, null, 2);
     details.append(summary, pre);
     messagesEl.append(details);
-    scrollMessagesToBottom();
+    if (scroll) scrollMessagesToBottom();
     return {
-      update(status, result) {
+      update(status, result, {scroll: doScroll = true} = {}) {
         details.dataset.status = status;
         statusSpan.textContent = summarizeToolResult(name, status, result);
         pre.textContent = JSON.stringify({args, result}, null, 2);
-        scrollMessagesToBottom();
+        if (doScroll) scrollMessagesToBottom();
       },
     };
   }
@@ -444,14 +907,46 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
 
     let currentBubble = null;
     let currentText = "";
+    let currentReasoning = "";
+    let thinkingPill = null;
+    let reasoningCard = null;
+    let thinkStarted = 0;
+    let thinkTimer = null;
+    let thinkingFinished = false;
     let anyToolExecuted = false;
     const toolCards = new Map();
+
+    const stopThinkTimer = () => {
+      if (thinkTimer !== null) {
+        clearInterval(thinkTimer);
+        thinkTimer = null;
+      }
+    };
+
+    const elapsedSecondsStr = () => Math.max(0.1, (performance.now() - thinkStarted) / 1000).toFixed(1);
+
+    const finishThinkingVisual = (overrideMs = null) => {
+      if (thinkingFinished) return;
+      thinkingFinished = true;
+      stopThinkTimer();
+      const secStr = Number.isFinite(overrideMs) && overrideMs > 0
+        ? Math.max(0.1, overrideMs / 1000).toFixed(1)
+        : elapsedSecondsStr();
+      if (thinkingPill) {
+        thinkingPill.el.remove();
+        thinkingPill = null;
+      }
+      if (reasoningCard) {
+        reasoningCard.finish(secStr);
+      }
+    };
 
     try {
       const res = await runAgentTurn({
         config,
         messages: requestHistory,
         getSnapshot,
+        getSkillsIndex: lang => formatSkillsPromptIndex(getAllQcSkills({includeDisabled: false}), lang),
         tools,
         lang: getLang(),
         maxSteps: config.maxSteps,
@@ -459,21 +954,66 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
         requireConfirmation: promptInlineConfirmation,
         onEvent(evt) {
           if (evt.type === "assistant-start") {
-            currentBubble = null;
+            stopThinkTimer();
+            currentBubble = createAssistantBubble();
             currentText = "";
+            currentReasoning = "";
+            reasoningCard = null;
+            thinkingFinished = false;
+            thinkStarted = performance.now();
+            thinkingPill = createThinkingPill();
+            currentBubble.bubble.insertBefore(thinkingPill.el, currentBubble.body);
+            thinkTimer = setInterval(() => {
+              const secStr = ((performance.now() - thinkStarted) / 1000).toFixed(1);
+              thinkingPill?.setElapsed(secStr);
+              reasoningCard?.setElapsed(secStr);
+            }, 100);
+            scrollMessagesToBottom();
+          } else if (evt.type === "reasoning-delta") {
+            if (!currentBubble) currentBubble = createAssistantBubble();
+            currentReasoning += evt.delta;
+            if (!reasoningCard) {
+              if (thinkingPill) {
+                thinkingPill.el.remove();
+                thinkingPill = null;
+              }
+              reasoningCard = createReasoningCard({text: currentReasoning, open: true, done: false});
+              reasoningCard.setElapsed(((performance.now() - thinkStarted) / 1000).toFixed(1));
+              currentBubble.bubble.insertBefore(reasoningCard.details, currentBubble.body);
+            } else {
+              reasoningCard.setText(currentReasoning);
+            }
+            scrollMessagesToBottom();
           } else if (evt.type === "text-delta") {
             if (!currentBubble) currentBubble = createAssistantBubble();
+            finishThinkingVisual();
             currentText += evt.delta;
             currentBubble.body.textContent = currentText;
             scrollMessagesToBottom();
           } else if (evt.type === "assistant-done") {
+            finishThinkingVisual(evt.thinkingMs);
+            if (evt.reasoning && !reasoningCard && currentBubble) {
+              reasoningCard = createReasoningCard({
+                text: evt.reasoning,
+                thinkingMs: evt.thinkingMs,
+                open: false,
+                done: true,
+              });
+              currentBubble.bubble.insertBefore(reasoningCard.details, currentBubble.body);
+            }
             if (evt.content) {
               if (!currentBubble) currentBubble = createAssistantBubble();
               currentBubble.body.replaceChildren(renderSafeMarkdown(evt.content));
               scrollMessagesToBottom();
+            } else if (!evt.reasoning && !currentReasoning && currentBubble) {
+              // Silent tool-only step without reasoning or text: remove placeholder bubble cleanly.
+              currentBubble.bubble.remove();
             }
             currentBubble = null;
             currentText = "";
+            currentReasoning = "";
+            reasoningCard = null;
+            thinkingPill = null;
           } else if (evt.type === "tool-start") {
             anyToolExecuted = true;
             toolCards.set(evt.callId, createToolCard(evt.name, evt.args));
@@ -485,15 +1025,22 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
         },
       });
       conversation.push(...res.turnMessages);
+      persistCurrentThread();
       return {ok: true, anyToolExecuted};
     } catch (err) {
+      finishThinkingVisual();
+      if (currentBubble && !currentText && !currentReasoning) {
+        currentBubble.bubble.remove();
+      }
       if (err?.name === "AbortError") {
         appendErrorNotice(tr("agentStopped"));
       } else {
         appendErrorNotice(tr("agentErrorPrefix", {message: err?.message || String(err)}));
       }
+      persistCurrentThread();
       return {ok: false, anyToolExecuted};
     } finally {
+      stopThinkTimer();
       running = false;
       activeAbort = null;
       if (pendingConfirmResolve) pendingConfirmResolve(false);
@@ -510,6 +1057,8 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
     const trimmed = String(text ?? "").trim();
     if (!trimmed || running) return;
     if (!isAgentConfigured(config)) {
+      // Preserve the drafted prompt in the input box so the user can hit Send immediately after configuring BYOK.
+      if (inputEl && !inputEl.value.trim()) inputEl.value = trimmed;
       syncSettingsFormFromConfig();
       if (settingsStatus) {
         settingsStatus.textContent = tr("agentNeedConfigHint");
@@ -519,12 +1068,25 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
       return;
     }
 
+    if (!activeThread) {
+      activeThread = createThread({formula: currentFormulaSafe()});
+      activeThread.customTitle = false;
+    }
     invalidateContinueButtons();
     const userMsg = {role: "user", content: trimmed};
     conversation.push(userMsg);
     appendUserBubble(trimmed);
+    persistCurrentThread();
     if (inputEl) inputEl.value = "";
     await executeTurnLoop(conversation.slice());
+  }
+
+  function openAndSend(text) {
+    const trimmed = String(text ?? "").trim();
+    setOpen(true, {persist: true, focus: !trimmed});
+    if (trimmed) {
+      void sendPrompt(trimmed);
+    }
   }
 
   function readFormConfig() {
@@ -541,9 +1103,53 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   }
 
   // Event bindings
-  toggleBtn.addEventListener("click", () => setOpen(!drawerOpen));
-  closeBtn?.addEventListener("click", () => setOpen(false));
-  backdrop?.addEventListener("click", () => setOpen(false));
+  toggleBtn.addEventListener("click", () => setOpen(!drawerOpen, {persist: true}));
+  closeBtn?.addEventListener("click", () => setOpen(false, {persist: true}));
+  backdrop?.addEventListener("click", () => setOpen(false, {persist: true}));
+  threadsBtn?.addEventListener("click", () => setThreadsPanelOpen(!threadsPanelOpen));
+  newChatBtn?.addEventListener("click", startNewThread);
+  threadsSearch?.addEventListener("input", renderThreadsList);
+  exportMdBtn?.addEventListener("click", () => {
+    if (!activeThread || !conversation.length) return;
+    const md = formatThreadAsMarkdown({...activeThread, messages: conversation}, getLang());
+    const safeSlug = (activeThread.title || "copilot-chat").replace(/[^\w\u4e00-\u9fff-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "copilot-chat";
+    triggerMarkdownDownload(`generativeqc-${safeSlug}.md`, md);
+  });
+  clearAllThreadsBtn?.addEventListener("click", () => {
+    threads = saveAgentThreads([]);
+    startNewThread();
+  });
+
+  skillsBtn?.addEventListener("click", openSkillsModal);
+  skillsCloseBtn?.addEventListener("click", () => skillsDialog?.close?.());
+  skillsDialog?.addEventListener("click", event => {
+    if (event.target === skillsDialog) skillsDialog.close();
+  });
+  skillResetBtn?.addEventListener("click", resetSkillForm);
+  skillForm?.addEventListener("submit", event => {
+    event.preventDefault();
+    try {
+      const saved = upsertCustomSkill({
+        id: skillEditIdInput?.value || "",
+        title: skillTitleInput?.value || "",
+        summary: skillSummaryInput?.value || "",
+        tags: skillTagsInput?.value || "custom",
+        content: skillContentInput?.value || "",
+      });
+      resetSkillForm();
+      renderSkillsDialog();
+      if (skillStatusEl && saved) {
+        skillStatusEl.dataset.error = "false";
+        skillStatusEl.textContent = tr("agentSkillSavedStatus", {title: saved.titleEn});
+      }
+    } catch (err) {
+      if (skillStatusEl) {
+        skillStatusEl.dataset.error = "true";
+        skillStatusEl.textContent = err?.message || String(err);
+      }
+    }
+  });
+
   settingsBtn?.addEventListener("click", () => {
     syncSettingsFormFromConfig();
     if (settingsStatus) settingsStatus.textContent = "";
@@ -657,9 +1263,10 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   clearBtn?.addEventListener("click", () => {
     if (running) activeAbort?.abort();
     invalidateContinueButtons();
-    conversation = [];
-    messagesEl.replaceChildren();
-    syncHeaderAndBanner();
+    if (activeThread) {
+      threads = saveAgentThreads(deleteThread(threads, activeThread.id));
+    }
+    startNewThread();
   });
 
   stopBtn?.addEventListener("click", () => {
@@ -687,21 +1294,48 @@ export function initAgentUi({tools, getSnapshot, getLang, tr}) {
   });
 
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && drawerOpen && !dialog?.open) {
+    if (event.key === "Escape" && drawerOpen && !dialog?.open && !skillsDialog?.open) {
       event.preventDefault();
-      setOpen(false);
+      setOpen(false, {persist: true});
     }
   });
+
+  // Restore the most recent active thread automatically across page reload.
+  const savedActiveId = loadActiveThreadId();
+  const initialThread = (savedActiveId && threads.find(t => t.id === savedActiveId)) || threads[0] || null;
+  if (initialThread && initialThread.messages.length) {
+    loadThreadIntoView(initialThread);
+  } else {
+    activeThread = createThread({formula: currentFormulaSafe()});
+    activeThread.customTitle = false;
+    renderThreadsList();
+  }
 
   syncSettingsFormFromConfig();
   syncHeaderAndBanner();
 
+  // Wide desktop smart-open (>= 1440px) only on first visit when user has never toggled/closed it.
+  let savedPref = null;
+  try {
+    savedPref = localStorage.getItem(AGENT_DRAWER_PREF_KEY);
+  } catch {
+    savedPref = null;
+  }
+  if (globalThis.innerWidth >= 1440 && (savedPref === null || savedPref === "open")) {
+    setOpen(true, {persist: false, focus: false});
+  }
+
   return {
     isOpen: () => drawerOpen,
     setOpen,
+    openAndSend,
+    openSkillsModal,
+    newThread: startNewThread,
     refreshLabels: () => {
       refreshProviderOptionLabels();
       syncHeaderAndBanner();
+      renderThreadsList();
+      if (skillsDialog?.open) renderSkillsDialog();
     },
   };
 }

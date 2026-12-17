@@ -1,0 +1,662 @@
+/**
+ * Resident-VRAM WebGPU 1.0 MLIP Execution Engine for TensorIR WGSL Bundles.
+ *
+ * Executes compiled Array-API -> TensorIR -> WGSL dynamic-extent MLIP graphs
+ * (forward energy + reverse-mode AD analytic forces F = -dE/dR) directly on
+ * the GPU with zero intermediate CPU readbacks:
+ *   - Unpacks the exact same external ``weights.bin`` shard blob used by the
+ *     WASM CPU runtime into a read-only GPU ``weights_arena`` buffer ONCE on load.
+ *   - Builds the molecular neighbor graph (src_idx, dst_idx) on CPU (< 0.5 ms),
+ *     packs lifetime-reused mutable ``work_arena`` offsets for runtime (N, E),
+ *     uploads tiny per-evaluation inputs, and executes the entire forward +
+ *     backward WGSL pipeline in ONE ``device.queue.submit()`` (or bounded
+ *     watchdog-safe chunks on mobile/iOS Metal).
+ *   - Reads back ONLY scalar energy (Dekker DS vec2<f32> -> FP64) and
+ *     forces[3 * N] (f32 -> FP64) in Hartree / (Hartree/Bohr).
+ *   - Rejects software fallback adapters (isFallbackAdapter === true) and fails
+ *     closed cleanly so callers fall back to WASM-MT / WASM-ST CPU seamlessly.
+ */
+
+import {acquireWebGpuDevice, formatWebGpuAdapterLabel} from "./webgpu.mjs";
+
+const EV_PER_HARTREE = 27.211386245988;
+const ANGSTROM_PER_BOHR = 0.529177210903;
+const HARTREE_PER_EV = 1 / EV_PER_HARTREE;
+const FORCE_EV_ANG_TO_HARTREE_BOHR = ANGSTROM_PER_BOHR / EV_PER_HARTREE;
+
+const PERIODIC_SYMBOLS = [
+  "",
+  "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+  "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
+  "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+  "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr",
+  "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn",
+  "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd",
+  "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb",
+  "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
+  "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th",
+  "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm",
+  "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+  "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+];
+
+const BUF_USAGE = {
+  MAP_READ: 0x0001,
+  COPY_SRC: 0x0004,
+  COPY_DST: 0x0008,
+  UNIFORM: 0x0040,
+  STORAGE: 0x0080,
+};
+const MAP_READ = 0x0001;
+const SHADER_STAGE_COMPUTE = 0x0004;
+const WGSL_MODULE_MARKER = "// === GQC_WGSL_MODULE:";
+const UNIFORM_STRIDE_BYTES = 256; // WebGPU 1.0 minUniformBufferOffsetAlignment
+
+/** Exact IEEE-754 binary16 -> binary32 conversion matching cpu_resident_runtime.hpp. */
+export function fp16BitsToF32(h) {
+  const sign = (h & 0x8000) << 16;
+  const exp = (h >> 10) & 0x1f;
+  const frac = h & 0x03ff;
+  let bits = 0;
+  if (exp === 0) {
+    if (frac === 0) {
+      bits = sign;
+    } else {
+      let m = frac;
+      let e = -14;
+      while ((m & 0x0400) === 0) {
+        m <<= 1;
+        e -= 1;
+      }
+      m &= 0x03ff;
+      bits = sign | ((e + 127) << 23) | (m << 13);
+    }
+  } else if (exp === 31) {
+    bits = sign | 0x7f800000 | (frac << 13);
+  } else {
+    bits = sign | ((exp + 112) << 23) | (frac << 13);
+  }
+  const tmp = new ArrayBuffer(4);
+  new Uint32Array(tmp)[0] = bits >>> 0;
+  return new Float32Array(tmp)[0];
+}
+
+/** Split combined kernels.wgsl text into {main, atomic?} WGSL module strings. */
+export function splitMlipWgslModules(wgslSource) {
+  const modules = {};
+  const lines = String(wgslSource ?? "").split("\n");
+  let current = null;
+  let buf = [];
+  for (const line of lines) {
+    if (line.startsWith(WGSL_MODULE_MARKER)) {
+      if (current) modules[current] = buf.join("\n").trim() + "\n";
+      const rest = line.slice(WGSL_MODULE_MARKER.length).replace(/===\s*$/, "").trim();
+      current = rest || "main";
+      buf = [];
+    } else {
+      buf.push(line);
+    }
+  }
+  if (current) modules[current] = buf.join("\n").trim() + "\n";
+  if (!modules.main) {
+    modules.main = String(wgslSource ?? "");
+  }
+  return modules;
+}
+
+/** Unpack shared CPU/WASM weights.bin bytes into the 4-byte-aligned GPU weights_arena words. */
+export function unpackWeightsToGpuWords(plan, weightsBytes) {
+  if (!plan || !weightsBytes) {
+    throw new Error("WebGPU MLIP weight unpacking requires plan and weightsBytes.");
+  }
+  if (plan.weights_blob_bytes > 0 && weightsBytes.byteLength !== plan.weights_blob_bytes) {
+    throw new Error(
+      `MLIP weights.bin size mismatch for WebGPU: plan expects ${plan.weights_blob_bytes}, got ${weightsBytes.byteLength}.`,
+    );
+  }
+  const words = new Uint32Array(Math.max(4, plan.weights_arena_words));
+  const f32View = new Float32Array(words.buffer);
+  const i32View = new Int32Array(words.buffer);
+  const dv = new DataView(weightsBytes.buffer, weightsBytes.byteOffset, weightsBytes.byteLength);
+  const u8 = weightsBytes;
+
+  for (const copy of plan.weights_copies ?? []) {
+    const {arena_word_offset: dstOff, blob_byte_offset: srcOff, src_dtype: srcDt, dst_dtype: dstDt, count} = copy;
+    if (count <= 0) continue;
+    if (srcDt === "float32" && dstDt === "f32") {
+      for (let k = 0; k < count; k++) {
+        f32View[dstOff + k] = dv.getFloat32(srcOff + k * 4, true);
+      }
+    } else if (srcDt === "float16" && dstDt === "f32") {
+      for (let k = 0; k < count; k++) {
+        f32View[dstOff + k] = fp16BitsToF32(dv.getUint16(srcOff + k * 2, true));
+      }
+    } else if (srcDt === "float64" && dstDt === "ds_f32") {
+      for (let k = 0; k < count; k++) {
+        const val = dv.getFloat64(srcOff + k * 8, true);
+        const hi = Math.fround(val);
+        const lo = Math.fround(val - hi);
+        f32View[dstOff + k * 2] = hi;
+        f32View[dstOff + k * 2 + 1] = lo;
+      }
+    } else if (srcDt === "int64" && dstDt === "i32") {
+      for (let k = 0; k < count; k++) {
+        // Read low 32-bit signed word (little-endian int64 indices fit in i32).
+        const lo32 = dv.getInt32(srcOff + k * 8, true);
+        i32View[dstOff + k] = lo32;
+      }
+    } else if (srcDt === "bool" && dstDt === "u32") {
+      for (let k = 0; k < count; k++) {
+        words[dstOff + k] = u8[srcOff + k] ? 1 : 0;
+      }
+    } else {
+      throw new Error(`Unsupported WebGPU MLIP weight conversion ${srcDt} -> ${dstDt}.`);
+    }
+  }
+  return words;
+}
+
+/** Deterministic first-fit interval packer for mutable GPU work_arena slots (4-word aligned). */
+export function packWorkArenaSlots(plan, symExtents) {
+  const slots = plan.work_slots ?? [];
+  const offsets = new Uint32Array(slots.length);
+  const wordCounts = new Uint32Array(slots.length);
+  const live = [];
+  let peak = 0;
+
+  for (let i = 0; i < slots.length; i++) {
+    const sp = slots[i];
+    const ext = sp.sym_id < 0 ? 1 : symExtents[sp.sym_id];
+    const rawWords = ext * sp.words_per_unit;
+    wordCounts[i] = rawWords;
+    if (rawWords === 0) {
+      offsets[i] = 0;
+      continue;
+    }
+    const aligned = (rawWords + 3) & ~3;
+    // Retire intervals whose last_step < sp.first_step.
+    let w = 0;
+    for (let k = 0; k < live.length; k++) {
+      if (live[k].last >= sp.first_step) live[w++] = live[k];
+    }
+    live.length = w;
+    live.sort((a, b) => a.begin - b.begin);
+    let cursor = 0;
+    for (let k = 0; k < live.length; k++) {
+      if (live[k].begin >= cursor && live[k].begin - cursor >= aligned) break;
+      if (live[k].end > cursor) cursor = live[k].end;
+    }
+    offsets[i] = cursor;
+    const end = cursor + aligned;
+    if (end > peak) peak = end;
+    live.push({begin: cursor, end, last: sp.last_step});
+  }
+
+  return {offsets, wordCounts, peakWords: Math.max(4, peak)};
+}
+
+function evalSymDim(desc, symExtents) {
+  return desc.sym_id < 0 ? desc.factor : desc.factor * symExtents[desc.sym_id];
+}
+
+function detectMobileLimits(deviceHandle, env = globalThis.navigator ?? {}) {
+  const ua = String(env.userAgent ?? "");
+  const isIosOrMobile =
+    /iPhone|iPad|iPod|Android|Mobile/i.test(ua) ||
+    (/Macintosh/i.test(ua) && Number(env.maxTouchPoints ?? 0) > 1);
+  const maxStorage = deviceHandle.limits?.maxStorageBufferBindingSize ?? 128 * 1024 * 1024;
+  const maxBuf = deviceHandle.limits?.maxBufferSize ?? maxStorage;
+  const isMobile = isIosOrMobile || maxBuf <= 256 * 1024 * 1024;
+  return {
+    isMobile,
+    maxArenaBytes: Math.min(maxStorage, maxBuf, isMobile ? 48 * 1024 * 1024 : 512 * 1024 * 1024),
+    maxWorkgroups: deviceHandle.limits?.maxComputeWorkgroupsPerDimension ?? 65535,
+    maxDispatchesPerSubmit: isMobile ? 32 : 0, // 0 = single submit on desktop
+  };
+}
+
+function buildZToTypeTable(elements) {
+  const symToIdx = new Map();
+  for (let i = 0; i < (elements?.length ?? 0); i++) symToIdx.set(elements[i], i);
+  const table = new Int32Array(PERIODIC_SYMBOLS.length).fill(-1);
+  for (let z = 1; z < PERIODIC_SYMBOLS.length; z++) {
+    const idx = symToIdx.get(PERIODIC_SYMBOLS[z]);
+    if (idx !== undefined) table[z] = idx;
+  }
+  return table;
+}
+
+function clampInt(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Create a live Resident-VRAM WebGPU MLIP runtime from a verified bundle
+ * containing ``webgpuPlan`` and ``webgpuWgsl``.
+ *
+ * Returns ``null`` (fail-closed) if WebGPU is unavailable, only a software
+ * fallback adapter is present, or required buffers exceed device limits.
+ */
+export async function createWebGpuMlipRuntime(bundle, options = {}) {
+  const {manifest, weightsBytes, webgpuPlan: plan, webgpuWgsl: wgslSource} = bundle ?? {};
+  if (!manifest || !plan || !wgslSource || !weightsBytes) return null;
+  if (plan.format !== "gqc-webgpu-tensorir-v1") return null;
+
+  let ownsDevice = false;
+  let handle = options.deviceHandle ?? null;
+  if (!handle) {
+    handle = await acquireWebGpuDevice({
+      gpu: options.gpu,
+      allowFallbackAdapter: Boolean(options.allowFallbackAdapter),
+    });
+    ownsDevice = Boolean(handle);
+  }
+  if (!handle?.device || handle.lost) return null;
+
+  const device = handle.device;
+  const profile = detectMobileLimits(handle, options.navigator);
+  const weightsWords = unpackWeightsToGpuWords(plan, weightsBytes);
+  const weightsBytesLen = weightsWords.byteLength;
+  if (weightsBytesLen > profile.maxArenaBytes) {
+    if (ownsDevice) handle.destroy();
+    return null;
+  }
+
+  const modulesSrc = splitMlipWgslModules(wgslSource);
+  const mainModule = device.createShaderModule({
+    label: `gqc-mlip-${manifest.model_id}-main`,
+    code: modulesSrc.main,
+  });
+  const atomicModule =
+    plan.has_atomic_module && modulesSrc.atomic
+      ? device.createShaderModule({
+          label: `gqc-mlip-${manifest.model_id}-atomic`,
+          code: modulesSrc.atomic,
+        })
+      : null;
+
+  const bindGroupLayout = device.createBindGroupLayout({
+    label: "gqc-mlip-bgl",
+    entries: [
+      {
+        binding: 0,
+        visibility: SHADER_STAGE_COMPUTE,
+        buffer: {type: "uniform", hasDynamicOffset: true, minBindingSize: 48},
+      },
+      {binding: 1, visibility: SHADER_STAGE_COMPUTE, buffer: {type: "read-only-storage"}},
+      {binding: 2, visibility: SHADER_STAGE_COMPUTE, buffer: {type: "storage"}},
+      {binding: 3, visibility: SHADER_STAGE_COMPUTE, buffer: {type: "read-only-storage"}},
+    ],
+  });
+  const pipelineLayout = device.createPipelineLayout({
+    label: "gqc-mlip-pl",
+    bindGroupLayouts: [bindGroupLayout],
+  });
+
+  // Compile unique entry-point pipelines once on instantiation.
+  const pipelines = new Map();
+  let computeDispatchCount = 0;
+  for (const disp of plan.dispatches) {
+    if (disp.kind === "clear_slot") continue;
+    computeDispatchCount += 1;
+    const key = `${disp.module}:${disp.entry_point}`;
+    if (pipelines.has(key)) continue;
+    const mod = disp.module === "atomic" ? atomicModule : mainModule;
+    if (!mod) throw new Error(`Missing WGSL module ${disp.module} for ${disp.entry_point}.`);
+    pipelines.set(
+      key,
+      device.createComputePipeline({
+        label: `gqc-mlip-${disp.entry_point}`,
+        layout: pipelineLayout,
+        compute: {module: mod, entryPoint: disp.entry_point},
+      }),
+    );
+  }
+
+  // Allocate persistent weights_arena, slot_meta, and per-dispatch dynamic uniform slab.
+  const weightsBuf = device.createBuffer({
+    label: "gqc-mlip-weights",
+    size: weightsBytesLen,
+    usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
+  });
+  device.queue.writeBuffer(weightsBuf, 0, weightsWords.buffer, weightsWords.byteOffset, weightsBytesLen);
+
+  const nSyms = (plan.symbols ?? []).length;
+  const nSlots = (plan.work_slots ?? []).length;
+  const slotMetaLen = Math.max(4, nSyms + nSlots);
+  const slotMetaBuf = device.createBuffer({
+    label: "gqc-mlip-slot-meta",
+    size: slotMetaLen * 4,
+    usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
+  });
+
+  const stepUniformBytes = Math.max(UNIFORM_STRIDE_BYTES, computeDispatchCount * UNIFORM_STRIDE_BYTES);
+  const stepParamsBuf = device.createBuffer({
+    label: "gqc-mlip-step-params",
+    size: stepUniformBytes,
+    usage: BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST,
+  });
+  const stepParamsCpu = new Uint32Array(stepUniformBytes >>> 2);
+  const f32BitsBuf = new ArrayBuffer(4);
+  const f32BitsF = new Float32Array(f32BitsBuf);
+  const f32BitsU = new Uint32Array(f32BitsBuf);
+
+  let workBuf = null;
+  let workCapWords = 0;
+  let bindGroup = null;
+  let readbackBuf = null;
+  let readbackCapBytes = 0;
+  let destroyed = false;
+
+  const ensureWorkArena = neededWords => {
+    const targetWords = Math.max(16, neededWords);
+    const neededBytes = targetWords * 4;
+    if (neededBytes > profile.maxArenaBytes) {
+      throw new Error(
+        `WebGPU MLIP work_arena (${neededBytes} B) exceeds device limit (${profile.maxArenaBytes} B).`,
+      );
+    }
+    if (workBuf && workCapWords >= targetWords) return;
+    workBuf?.destroy?.();
+    // Round up capacity cleanly to avoid reallocating on minor neighbor-count changes.
+    const allocWords = Math.min(
+      profile.maxArenaBytes >>> 2,
+      Math.max(targetWords, Math.ceil(targetWords * 1.25)),
+    );
+    workBuf = device.createBuffer({
+      label: "gqc-mlip-work",
+      size: allocWords * 4,
+      usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST | BUF_USAGE.COPY_SRC,
+    });
+    workCapWords = allocWords;
+    bindGroup = device.createBindGroup({
+      label: "gqc-mlip-bg",
+      layout: bindGroupLayout,
+      entries: [
+        {binding: 0, resource: {buffer: stepParamsBuf, offset: 0, size: 48}},
+        {binding: 1, resource: {buffer: weightsBuf}},
+        {binding: 2, resource: {buffer: workBuf}},
+        {binding: 3, resource: {buffer: slotMetaBuf}},
+      ],
+    });
+  };
+
+  const ensureReadback = neededBytes => {
+    const aligned = Math.max(16, Math.ceil(neededBytes / 16) * 16);
+    if (readbackBuf && readbackCapBytes >= aligned) return;
+    readbackBuf?.destroy?.();
+    readbackBuf = device.createBuffer({
+      label: "gqc-mlip-readback",
+      size: aligned,
+      usage: BUF_USAGE.MAP_READ | BUF_USAGE.COPY_DST,
+    });
+    readbackCapBytes = aligned;
+  };
+
+  const zToType = buildZToTypeTable(manifest.elements);
+  const rcut = Number(manifest.rcut_angstrom ?? 6.0);
+  const rcut2 = rcut * rcut;
+  const chargeOffset = Number(manifest.charge_offset ?? 0);
+  const maxChargeBin = Number(manifest.max_charge_bin ?? 0);
+  const maxSpinBin = Number(manifest.max_spin_bin ?? 0);
+
+  const energyOut = plan.outputs?.energy;
+  const forcesOut = plan.outputs?.forces;
+  if (!energyOut || !forcesOut) {
+    weightsBuf.destroy();
+    slotMetaBuf.destroy();
+    stepParamsBuf.destroy();
+    if (ownsDevice) handle.destroy();
+    throw new Error("WebGPU MLIP plan is missing required energy/forces outputs.");
+  }
+
+  const adapterLabel = formatWebGpuAdapterLabel(handle.info);
+
+  async function evaluateBohr(numbers, coordsBohr, charge = 0, multiplicity = 1) {
+    if (destroyed) throw new Error("WebGPU MLIP runtime has been destroyed.");
+    if (handle.lost) throw new Error("WebGPU device lost during MLIP evaluation.");
+    const t0 = performance.now();
+    const nAtoms = numbers.length;
+    if (nAtoms <= 0) throw new Error("Empty molecule.");
+
+    const atype = new Int32Array(nAtoms);
+    const coordsF32 = new Float32Array(nAtoms * 3);
+    const coordsAng = new Float64Array(nAtoms * 3);
+    for (let i = 0; i < nAtoms; i++) {
+      const z = numbers[i];
+      if (z <= 0 || z >= zToType.length || zToType[z] < 0) {
+        throw new Error(`Atomic number Z=${z} is not supported by ${manifest.display_name}.`);
+      }
+      atype[i] = zToType[z];
+      const ax = coordsBohr[i * 3 + 0] * ANGSTROM_PER_BOHR;
+      const ay = coordsBohr[i * 3 + 1] * ANGSTROM_PER_BOHR;
+      const az = coordsBohr[i * 3 + 2] * ANGSTROM_PER_BOHR;
+      coordsAng[i * 3 + 0] = ax;
+      coordsAng[i * 3 + 1] = ay;
+      coordsAng[i * 3 + 2] = az;
+      coordsF32[i * 3 + 0] = ax;
+      coordsF32[i * 3 + 1] = ay;
+      coordsF32[i * 3 + 2] = az;
+    }
+
+    // Build directed neighbor graph (all pairs i != j with r_ij < rcut), matching mlip_eval().
+    const srcList = [];
+    const dstList = [];
+    for (let i = 0; i < nAtoms; i++) {
+      const xi = coordsAng[i * 3 + 0];
+      const yi = coordsAng[i * 3 + 1];
+      const zi = coordsAng[i * 3 + 2];
+      for (let j = 0; j < nAtoms; j++) {
+        if (i === j) continue;
+        const dx = coordsAng[j * 3 + 0] - xi;
+        const dy = coordsAng[j * 3 + 1] - yi;
+        const dz = coordsAng[j * 3 + 2] - zi;
+        if (dx * dx + dy * dy + dz * dz < rcut2) {
+          srcList.push(j);
+          dstList.push(i);
+        }
+      }
+    }
+    const nEdges = srcList.length;
+    const symExtents = [nAtoms, nEdges];
+
+    const {offsets: slotOffsets, wordCounts: slotWords, peakWords} = packWorkArenaSlots(plan, symExtents);
+    ensureWorkArena(peakWords);
+
+    // Upload slot_meta = [N, E, ..., work_word_offset[0..nSlots-1]].
+    const slotMetaCpu = new Uint32Array(slotMetaLen);
+    for (let s = 0; s < nSyms; s++) slotMetaCpu[s] = symExtents[s] >>> 0;
+    for (let s = 0; s < nSlots; s++) slotMetaCpu[nSyms + s] = slotOffsets[s] >>> 0;
+    device.queue.writeBuffer(slotMetaBuf, 0, slotMetaCpu.buffer, 0, slotMetaLen * 4);
+
+    // Upload dynamic molecular inputs into their packed work_arena slots.
+    const writeInput = (name, typedArr) => {
+      const desc = plan.inputs?.[name];
+      if (!desc || typedArr.byteLength === 0) return;
+      const byteOff = slotOffsets[desc.slot] * 4;
+      device.queue.writeBuffer(workBuf, byteOff, typedArr.buffer, typedArr.byteOffset, typedArr.byteLength);
+    };
+    writeInput("coords", coordsF32);
+    writeInput("atype", atype);
+    if (nEdges > 0) {
+      writeInput("src_idx", Int32Array.from(srcList));
+      writeInput("dst_idx", Int32Array.from(dstList));
+      if (plan.inputs?.edge_mask) {
+        const mask = new Uint32Array(nEdges);
+        mask.fill(1);
+        writeInput("edge_mask", mask);
+      }
+    }
+    if (plan.inputs?.charge_idx) {
+      const cbin = clampInt(Math.round(Number(charge)) + chargeOffset, 0, maxChargeBin);
+      writeInput("charge_idx", new Int32Array([cbin]));
+    }
+    if (plan.inputs?.spin_idx) {
+      const sbin = clampInt(Math.round(Number(multiplicity)), 0, maxSpinBin);
+      writeInput("spin_idx", new Int32Array([sbin]));
+    }
+
+    // Populate all per-dispatch uniform parameter blocks into one slab.
+    const encodedOps = [];
+    let uIdx = 0;
+    for (const disp of plan.dispatches) {
+      if (disp.kind === "clear_slot") {
+        const nWords = slotWords[disp.slot];
+        if (nWords > 0) {
+          encodedOps.push({kind: "clear", byteOff: slotOffsets[disp.slot] * 4, byteLen: nWords * 4});
+        }
+        continue;
+      }
+      const base = (uIdx * UNIFORM_STRIDE_BYTES) >>> 2;
+      const dynOff = uIdx * UNIFORM_STRIDE_BYTES;
+      uIdx += 1;
+      if (disp.kind === "gemm_f32") {
+        const batch = evalSymDim(disp.batch, symExtents);
+        const m = evalSymDim(disp.m, symExtents);
+        const n = evalSymDim(disp.n, symExtents);
+        const k = evalSymDim(disp.k, symExtents);
+        if (batch <= 0 || m <= 0 || n <= 0) continue;
+        const aOff = disp.a_is_weight ? disp.a_ref : slotOffsets[disp.a_ref];
+        const bOff = disp.b_is_weight ? disp.b_ref : slotOffsets[disp.b_ref];
+        const cOff = slotOffsets[disp.c_slot];
+        const flags =
+          (disp.trans_a ? 1 : 0) |
+          (disp.trans_b ? 2 : 0) |
+          (disp.a_is_weight ? 4 : 0) |
+          (disp.b_is_weight ? 8 : 0);
+        f32BitsF[0] = disp.alpha;
+        stepParamsCpu[base + 0] = aOff >>> 0;
+        stepParamsCpu[base + 1] = bOff >>> 0;
+        stepParamsCpu[base + 2] = cOff >>> 0;
+        stepParamsCpu[base + 3] = flags >>> 0;
+        stepParamsCpu[base + 4] = batch >>> 0;
+        stepParamsCpu[base + 5] = m >>> 0;
+        stepParamsCpu[base + 6] = n >>> 0;
+        stepParamsCpu[base + 7] = k >>> 0;
+        stepParamsCpu[base + 8] = f32BitsU[0] >>> 0;
+        stepParamsCpu[base + 9] = 0;
+        const wx = Math.ceil(n / 32);
+        const wy = Math.ceil(m / 32);
+        const wz = batch;
+        encodedOps.push({
+          kind: "dispatch",
+          pipe: pipelines.get(`${disp.module}:${disp.entry_point}`),
+          dynOff,
+          wx,
+          wy,
+          wz,
+        });
+      } else {
+        const total = evalSymDim(disp.total, symExtents);
+        if (total <= 0) continue;
+        const wgSize = disp.workgroup_size ?? 128;
+        const totalWg = Math.ceil(total / wgSize);
+        const gridX = Math.min(totalWg, profile.maxWorkgroups);
+        const gridY = Math.ceil(totalWg / gridX);
+        stepParamsCpu[base + 0] = total >>> 0;
+        stepParamsCpu[base + 1] = gridX >>> 0;
+        stepParamsCpu[base + 2] = 0; // runtime zero_mask for Dekker fp_barrier
+        stepParamsCpu[base + 3] = 0;
+        encodedOps.push({
+          kind: "dispatch",
+          pipe: pipelines.get(`${disp.module}:${disp.entry_point}`),
+          dynOff,
+          wx: gridX,
+          wy: gridY,
+          wz: 1,
+        });
+      }
+    }
+    if (uIdx > 0) {
+      device.queue.writeBuffer(
+        stepParamsBuf,
+        0,
+        stepParamsCpu.buffer,
+        0,
+        uIdx * UNIFORM_STRIDE_BYTES,
+      );
+    }
+
+    const energyBytes = energyOut.words_per_elem * 4;
+    const forcesBytes = nAtoms * 3 * forcesOut.words_per_elem * 4;
+    const forcesRbOff = Math.ceil(energyBytes / 16) * 16;
+    const totalRbBytes = forcesRbOff + forcesBytes;
+    ensureReadback(totalRbBytes);
+
+    // Submit all dispatches in ONE command buffer on desktop (or bounded chunks on mobile/iOS).
+    const chunkCap = profile.maxDispatchesPerSubmit;
+    let enc = device.createCommandEncoder({label: "gqc-mlip-eval"});
+    let opsInChunk = 0;
+    for (const op of encodedOps) {
+      if (op.kind === "clear") {
+        enc.clearBuffer(workBuf, op.byteOff, op.byteLen);
+      } else {
+        const pass = enc.beginComputePass();
+        pass.setPipeline(op.pipe);
+        pass.setBindGroup(0, bindGroup, [op.dynOff]);
+        pass.dispatchWorkgroups(op.wx, op.wy, op.wz);
+        pass.end();
+      }
+      opsInChunk += 1;
+      if (chunkCap > 0 && opsInChunk >= chunkCap) {
+        device.queue.submit([enc.finish()]);
+        enc = device.createCommandEncoder({label: "gqc-mlip-eval-chunk"});
+        opsInChunk = 0;
+      }
+    }
+    enc.copyBufferToBuffer(workBuf, slotOffsets[energyOut.slot] * 4, readbackBuf, 0, energyBytes);
+    enc.copyBufferToBuffer(workBuf, slotOffsets[forcesOut.slot] * 4, readbackBuf, forcesRbOff, forcesBytes);
+    device.queue.submit([enc.finish()]);
+
+    await readbackBuf.mapAsync(MAP_READ, 0, totalRbBytes);
+    let energyEv = 0;
+    const forces = new Array(nAtoms * 3);
+    try {
+      const mapped = readbackBuf.getMappedRange(0, totalRbBytes);
+      const eF32 = new Float32Array(mapped, 0, energyOut.words_per_elem);
+      energyEv = energyOut.dtype === "float64" ? eF32[0] + eF32[1] : eF32[0];
+      const fF32 = new Float32Array(mapped, forcesRbOff, nAtoms * 3 * forcesOut.words_per_elem);
+      if (forcesOut.dtype === "float64") {
+        for (let i = 0; i < nAtoms * 3; i++) {
+          forces[i] = (fF32[i * 2] + fF32[i * 2 + 1]) * FORCE_EV_ANG_TO_HARTREE_BOHR;
+        }
+      } else {
+        for (let i = 0; i < nAtoms * 3; i++) {
+          forces[i] = fF32[i] * FORCE_EV_ANG_TO_HARTREE_BOHR;
+        }
+      }
+    } finally {
+      readbackBuf.unmap();
+    }
+
+    if (!Number.isFinite(energyEv)) {
+      throw new Error("WebGPU MLIP evaluation produced non-finite energy.");
+    }
+    return {
+      energy: energyEv * HARTREE_PER_EV,
+      energyEv,
+      forces,
+      elapsedMs: performance.now() - t0,
+    };
+  }
+
+  return {
+    manifest,
+    backend: "webgpu",
+    adapterLabel,
+    isAsync: true,
+    cacheHit: Boolean(bundle.cacheHit),
+    sourceUrl: bundle.sourceUrl,
+    evaluate: evaluateBohr,
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      weightsBuf.destroy();
+      slotMetaBuf.destroy();
+      stepParamsBuf.destroy();
+      workBuf?.destroy?.();
+      readbackBuf?.destroy?.();
+      if (ownsDevice) handle.destroy();
+    },
+  };
+}

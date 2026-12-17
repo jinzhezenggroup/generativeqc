@@ -27,7 +27,9 @@ export function execute(module, job) {
   const basisBytes = basisData?.byteLength ?? 0;
   const auxiliaryBytes = job.auxiliaryData?.byteLength ?? 0;
   const vectorBytes = count * 3 * 8;
-  if (!count || basisBytes + auxiliaryBytes + count * 4 + (job.optimize ? 3 : 2) * vectorBytes >= 536870912 || job.coordinates.length !== count * 3 ||
+  const isTs = job.task === "ts";
+  const isOpt = Boolean(job.optimize) || isTs;
+  if (!count || basisBytes + auxiliaryBytes + count * 4 + (isOpt ? 3 : 2) * vectorBytes >= 536870912 || job.coordinates.length !== count * 3 ||
       !Number.isInteger(job.charge) || job.charge < -0x80000000 || job.charge > 0x7fffffff ||
       !Number.isInteger(job.multiplicity) || job.multiplicity < 1 || job.multiplicity > 0xffffffff ||
       !Number.isInteger(grid) || grid < 0 || grid > 9) {
@@ -39,7 +41,7 @@ export function execute(module, job) {
     const method = string(job.method);
     const basis = string(job.basis);
     const summary = allocate(3 * 8);
-    const output = allocate(vectorBytes * (job.optimize ? 2 : 1));
+    const output = allocate(vectorBytes * (isOpt ? 2 : 1));
     module.HEAP32.set(job.numbers, numbers / 4);
     module.HEAPF64.set(job.coordinates, xyz / 8);
     const template = basisBytes ? allocate(basisBytes) : 0;
@@ -55,20 +57,45 @@ export function execute(module, job) {
         Number.isInteger(solver.maxOptSteps) && solver.maxOptSteps > 0 ? solver.maxOptSteps : 0,
       );
     }
+    const solvationConfig = job.solvation;
+    if (typeof module._gqc_web_set_solvation === "function") {
+      if (solvationConfig?.active && Number.isFinite(solvationConfig.dielectric) && solvationConfig.dielectric > 1.0) {
+        const solventName = string(typeof solvationConfig.id === "string" && solvationConfig.id ? solvationConfig.id : "custom");
+        module._gqc_web_set_solvation(solvationConfig.dielectric, solventName);
+      } else {
+        module._gqc_web_set_solvation(1.0, 0);
+      }
+    }
     const args = [numbers, xyz, count, job.charge, job.multiplicity, method, basis, grid,
       template, basisData?.length ?? 0, auxiliary, job.auxiliaryData?.length ?? 0];
-    const status = job.optimize ? module._gqc_web_optimize(...args, summary, output)
-      : module._gqc_web_run(...args, Number(job.withForces), summary, output);
+    let status;
+    if (isTs) {
+      if (typeof module._gqc_web_ts_opt !== "function") {
+        throw new Error("Transition state optimization is unavailable in this WASM build.");
+      }
+      const tsTemp = Number.isFinite(job.vibrationTemperature) && job.vibrationTemperature > 0
+        ? job.vibrationTemperature : 298.15;
+      status = module._gqc_web_ts_opt(...args, tsTemp, summary, output);
+    } else if (job.optimize) {
+      status = module._gqc_web_optimize(...args, summary, output);
+    } else {
+      status = module._gqc_web_run(...args, Number(job.withForces), summary, output);
+    }
     if (status) throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
     const [energy, iterations, residual] = module.HEAPF64.slice(summary / 8, summary / 8 + 3);
     const array = (offset = 0) => Array.from(module.HEAPF64.slice(output / 8 + offset, output / 8 + offset + count * 3));
-    const {orbitals, properties, trajectory, ...diagnostics} = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
-    const result = {energy, iterations, residual, optimized: job.optimize,
-      coordinates: job.optimize ? array() : job.coordinates,
-      forces: job.optimize ? array(count * 3) : job.withForces ? array() : null,
+    const {orbitals, properties, trajectory, ts, tsVibrations, solvation, ...diagnostics} =
+      JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+    const result = {energy, iterations, residual, optimized: isOpt,
+      task: isTs ? "ts" : (job.optimize ? "optimize" : "singlepoint"),
+      coordinates: isOpt ? array() : job.coordinates,
+      forces: isOpt ? array(count * 3) : job.withForces ? array() : null,
       diagnostics, orbitals, properties,
-      ...(Array.isArray(trajectory) && trajectory.length ? {trajectory} : {})};
-    if (job.vibrationTemperature !== undefined) {
+      ...(Array.isArray(trajectory) && trajectory.length ? {trajectory} : {}),
+      ...(ts ? {ts} : {}),
+      ...(tsVibrations ? {vibrations: tsVibrations} : {}),
+      ...(solvation ? {solvation} : {})};
+    if (!isTs && job.vibrationTemperature !== undefined) {
       try {
         module.HEAPF64.set(result.coordinates, xyz / 8);
         if (module._gqc_web_vibrations(...args, job.vibrationTemperature)) {
@@ -81,6 +108,7 @@ export function execute(module, job) {
     }
     return {...result, wasmSeconds: (performance.now() - started) / 1000};
   } finally {
+    if (typeof module._gqc_web_set_solvation === "function") module._gqc_web_set_solvation(1.0, 0);
     if (typeof module._gqc_web_set_options === "function") module._gqc_web_set_options(0, 0, 0, 0);
     for (const pointer of pointers.reverse()) module._free(pointer);
   }
@@ -200,14 +228,15 @@ export function evaluateEspPoints(module, positionsAngstrom) {
 }
 
 /** Sample a 2D real-space plane slice r(i, j) = origin + i*uStep + j*vStep (Å)
- * for fieldKind: 0=rho, 1=ELF, 2=LOL, 3=ESP, 4=MO(orbitalIndex). Returns Float64Array(nx * ny). */
+ * for fieldKind: 0=rho, 1=ELF, 2=LOL, 3=ESP, 4=MO(orbitalIndex), 5=Laplacian(nabla^2 rho).
+ * Returns Float64Array(nx * ny). */
 export function samplePlane(module, {origin, uStep, vStep, nx, ny}, fieldKind = 1, orbitalIndex = 0) {
   const angstromPerBohr = .529177210903;
   if (typeof module._gqc_web_sample_plane !== "function") {
     throw new Error("2D real-space plane sampling is unavailable in this WASM build.");
   }
   if (!Number.isInteger(nx) || !Number.isInteger(ny) || nx < 2 || ny < 2 || nx > 512 || ny > 512 ||
-      !Number.isInteger(fieldKind) || fieldKind < 0 || fieldKind > 4) {
+      !Number.isInteger(fieldKind) || fieldKind < 0 || fieldKind > 5) {
     throw new Error("Invalid 2D plane dimensions or field kind.");
   }
   const count = nx * ny;
@@ -279,4 +308,340 @@ export function sampleNciGrid(module, {origin, step, sizes}) {
     module._free(stepPtr);
     module._free(originPtr);
   }
+}
+
+/** Run first-principles TD-DFT / CIS (TDA or full RPA, Singlet or Triplet) on the cached closed-shell SCF state. */
+export function runTddft(module, {nRoots = 6, rpa = true, triplet = false} = {}) {
+  if (typeof module._gqc_web_run_tddft !== "function") {
+    throw new Error("TD-DFT is unavailable in this WASM build.");
+  }
+  const roots = Math.max(1, Math.min(20, Math.round(Number(nRoots) || 6)));
+  const started = performance.now();
+  if (module._gqc_web_run_tddft(roots, Number(Boolean(rpa)), Number(Boolean(triplet)))) {
+    throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+  }
+  const parsed = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+  return {...parsed, wasmSeconds: (performance.now() - started) / 1000};
+}
+
+/** Sample a Hole (kind=0) or Particle (kind=1) NTO from the last TD-DFT run on an orthogonal 3D grid. */
+export function sampleNto(module, {numbers, coordinates}, stateIndex, kind = 0, pairIndex = 0,
+    {origin, step, sizes} = orbitalGrid(coordinates)) {
+  const angstromPerBohr = .529177210903;
+  const count = sizes.reduce((product, size) => product * size, 1);
+  if (typeof module._gqc_web_sample_nto !== "function") {
+    throw new Error("NTO sampling is unavailable in this WASM build.");
+  }
+  if (sizes.length !== 3 || sizes.some(size => !Number.isInteger(size) || size < 2 || size > 64) ||
+      !Number.isInteger(stateIndex) || stateIndex < 0 || (kind !== 0 && kind !== 1)) {
+    throw new Error("Invalid NTO index or grid dimensions.");
+  }
+  const grid = module._malloc(4 * 8);
+  if (!grid) throw new Error("WASM memory limit reached.");
+  let output;
+  try {
+    output = module._malloc(count * 8);
+    if (!output) throw new Error("WASM memory limit reached.");
+    module.HEAPF64.set([...origin, step].map(value => value / angstromPerBohr), grid / 8);
+    if (module._gqc_web_sample_nto(stateIndex, kind, pairIndex, ...sizes, grid, output, count)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    const values = module.HEAPF64.slice(output / 8, output / 8 + count);
+    let maximum = 0, minimum = 0;
+    for (const value of values) {
+      if (!Number.isFinite(value)) throw new Error("Invalid sampled NTO value.");
+      maximum = Math.max(value, maximum); minimum = Math.min(value, minimum);
+    }
+    if (maximum === 0 && minimum === 0) throw new Error("The NTO is zero on this preview grid.");
+    return {numbers, coordinates, origin, sizes, axes: [[step, 0, 0], [0, step, 0], [0, 0, step]],
+      values, maximum, minimum};
+  } finally {
+    if (output) module._free(output);
+    module._free(grid);
+  }
+}
+
+/** Compute exact analytic CPHF/CPKS static dipole polarizability tensor on the cached closed-shell SCF state. */
+export function runPolarizability(module) {
+  if (typeof module._gqc_web_run_polarizability !== "function") {
+    throw new Error("Polarizability is unavailable in this WASM build.");
+  }
+  const started = performance.now();
+  if (module._gqc_web_run_polarizability()) {
+    throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+  }
+  const parsed = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+  return {...parsed, wasmSeconds: (performance.now() - started) / 1000};
+}
+
+/** Compute Becke-IGAIM / CSGT Quantum Mechanical NMR shielding tensors on the cached closed-shell SCF state. */
+export function runNmr(module) {
+  if (typeof module._gqc_web_run_nmr !== "function") {
+    throw new Error("NMR shielding is unavailable in this WASM build.");
+  }
+  const started = performance.now();
+  if (module._gqc_web_run_nmr()) {
+    throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+  }
+  const parsed = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+  return {...parsed, wasmSeconds: (performance.now() - started) / 1000};
+}
+
+/** Compute Raman scattering activities S_k (Å⁴/amu) and depolarization ratios along vibrational normal modes. */
+export function runRaman(module, job, modes) {
+  if (typeof module._gqc_web_run_raman !== "function") {
+    throw new Error("Raman activity is unavailable in this WASM build.");
+  }
+  if (!Array.isArray(modes) || !modes.length) {
+    throw new Error("No vibrational modes available for Raman calculation.");
+  }
+  const started = performance.now();
+  const pointers = [];
+  const allocate = size => {
+    const pointer = module._malloc(size);
+    if (!pointer) throw new Error("WASM memory limit reached.");
+    pointers.push(pointer);
+    return pointer;
+  };
+  const string = value => {
+    const bytes = encoder.encode(value + "\0");
+    const pointer = allocate(bytes.length);
+    module.HEAPU8.set(bytes, pointer);
+    return pointer;
+  };
+  const count = job.numbers.length;
+  const dim = count * 3;
+  const modeCount = modes.length;
+  const grid = job.grid ?? 3;
+  try {
+    const numbers = allocate(count * 4);
+    const xyz = allocate(dim * 8);
+    const method = string(job.method);
+    const basis = string(job.basis);
+    const basisBytes = job.basisData?.byteLength ?? 0;
+    const auxiliaryBytes = job.auxiliaryData?.byteLength ?? 0;
+    const template = basisBytes ? allocate(basisBytes) : 0;
+    const auxiliary = auxiliaryBytes ? allocate(auxiliaryBytes) : 0;
+    const freqsPtr = allocate(modeCount * 8);
+    const dispPtr = allocate(modeCount * dim * 8);
+
+    module.HEAP32.set(job.numbers, numbers / 4);
+    module.HEAPF64.set(job.coordinates, xyz / 8);
+    if (template) module.HEAPF64.set(job.basisData, template / 8);
+    if (auxiliary) module.HEAPF64.set(job.auxiliaryData, auxiliary / 8);
+    const freqs = new Float64Array(modeCount);
+    const disps = new Float64Array(modeCount * dim);
+    for (let m = 0; m < modeCount; ++m) {
+      freqs[m] = modes[m].frequencyCm1;
+      disps.set(modes[m].displacements, m * dim);
+    }
+    module.HEAPF64.set(freqs, freqsPtr / 8);
+    module.HEAPF64.set(disps, dispPtr / 8);
+
+    const status = module._gqc_web_run_raman(
+      numbers, xyz, count, job.charge, job.multiplicity, method, basis, grid,
+      template, job.basisData?.length ?? 0, auxiliary, job.auxiliaryData?.length ?? 0,
+      freqsPtr, dispPtr, modeCount,
+    );
+    if (status) throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    const parsed = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+    return {...parsed, wasmSeconds: (performance.now() - started) / 1000};
+  } finally {
+    for (const pointer of pointers.reverse()) module._free(pointer);
+  }
+}
+
+/** Compute exact Mayer and Wiberg (Lowdin orthogonalized) bond orders & atomic valences. */
+export function runBondOrders(module) {
+  if (typeof module._gqc_web_bond_orders !== "function") {
+    throw new Error("Bond-order analysis is unavailable in this WASM build.");
+  }
+  if (module._gqc_web_bond_orders()) {
+    throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+  }
+  return JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+}
+
+/** Compute Hirshfeld, ADCH (exact dipole-preserving), CHELPG, and RESP atomic charges. */
+export function runAdvancedCharges(module) {
+  if (typeof module._gqc_web_advanced_charges !== "function") {
+    throw new Error("Advanced atomic charge analysis is unavailable in this WASM build.");
+  }
+  if (module._gqc_web_advanced_charges()) {
+    throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+  }
+  return JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+}
+
+/** Run QTAIM electron-density topology analysis (BCP/RCP, local energies, Espinosa E_HB, bond paths). */
+export function runQtaim(module) {
+  if (typeof module._gqc_web_qtaim !== "function") {
+    throw new Error("QTAIM topology analysis is unavailable in this WASM build.");
+  }
+  if (module._gqc_web_qtaim()) {
+    throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+  }
+  return JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+}
+
+/** Sample 3D IGMH (Independent Gradient Model based on Hirshfeld partition) on a z-fastest Å grid. */
+export function sampleIgmh(module, fragAFlags, {origin, step, sizes}) {
+  const angstromPerBohr = .529177210903;
+  if (typeof module._gqc_web_igmh !== "function") {
+    throw new Error("IGMH analysis is unavailable in this WASM build.");
+  }
+  const [nx, ny, nz] = sizes;
+  const count = nx * ny * nz;
+  const atomCount = fragAFlags?.length ?? 0;
+  if (!atomCount || sizes.length !== 3 || Math.min(nx, ny, nz) < 2 || Math.max(nx, ny, nz) > 96 ||
+      count > 512000) {
+    throw new Error("Invalid IGMH fragment flags or grid dimensions.");
+  }
+  const flagsPtr = module._malloc(atomCount * 4);
+  const originPtr = module._malloc(3 * 8);
+  const stepPtr = module._malloc(3 * 8);
+  const dgPtr = module._malloc(count * 8);
+  const signPtr = module._malloc(count * 8);
+  if (!flagsPtr || !originPtr || !stepPtr || !dgPtr || !signPtr) {
+    if (signPtr) module._free(signPtr);
+    if (dgPtr) module._free(dgPtr);
+    if (stepPtr) module._free(stepPtr);
+    if (originPtr) module._free(originPtr);
+    if (flagsPtr) module._free(flagsPtr);
+    throw new Error("WASM memory limit reached.");
+  }
+  try {
+    module.HEAP32.set(fragAFlags, flagsPtr / 4);
+    module.HEAPF64.set(origin.map(val => val / angstromPerBohr), originPtr / 8);
+    module.HEAPF64.set(step.map(val => val / angstromPerBohr), stepPtr / 8);
+    if (module._gqc_web_igmh(flagsPtr, atomCount, originPtr, stepPtr, nx, ny, nz, dgPtr, signPtr)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    const stats = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+    return {
+      origin,
+      step,
+      sizes,
+      dgInter: module.HEAPF64.slice(dgPtr / 8, dgPtr / 8 + count),
+      signLambda2Rho: module.HEAPF64.slice(signPtr / 8, signPtr / 8 + count),
+      stats,
+    };
+  } finally {
+    module._free(signPtr);
+    module._free(dgPtr);
+    module._free(stepPtr);
+    module._free(originPtr);
+    module._free(flagsPtr);
+  }
+}
+
+/** Run Conceptual DFT (CDFT) reactivity analysis in FMO mode (exact3State=false)
+ * or exact 3-state finite-difference mode (exact3State=true, computing N+1 and N-1). */
+export function runCdft(module, exact3State = false, job = null, energyNHa = 0) {
+  if (typeof module._gqc_web_cdft !== "function") {
+    throw new Error("CDFT reactivity analysis is unavailable in this WASM build.");
+  }
+  if (!exact3State) {
+    if (module._gqc_web_cdft(0, 0, 0, 0, 0, 1, 0, 0, 3, 0, 0, 0, 0, 0)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    return JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+  }
+  if (!job?.numbers?.length || !job?.coordinates?.length) {
+    throw new Error("Exact 3-state CDFT requires the current molecule geometry and method.");
+  }
+  const pointers = [];
+  const allocate = size => {
+    const p = module._malloc(size);
+    if (!p) throw new Error("WASM memory limit reached.");
+    pointers.push(p);
+    return p;
+  };
+  const writeStr = val => {
+    const bytes = encoder.encode((val ?? "") + "\0");
+    const p = allocate(bytes.length);
+    module.HEAPU8.set(bytes, p);
+    return p;
+  };
+  try {
+    const count = job.numbers.length;
+    const numbers = allocate(count * 4);
+    const xyz = allocate(count * 3 * 8);
+    const method = writeStr(job.method);
+    const basis = writeStr(job.basis);
+    module.HEAP32.set(job.numbers, numbers / 4);
+    module.HEAPF64.set(job.coordinates, xyz / 8);
+    const basisData = job.basisData;
+    const basisPtr = basisData?.byteLength ? allocate(basisData.byteLength) : 0;
+    if (basisPtr) module.HEAPF64.set(basisData, basisPtr / 8);
+    const auxData = job.auxiliaryData;
+    const auxPtr = auxData?.byteLength ? allocate(auxData.byteLength) : 0;
+    if (auxPtr) module.HEAPF64.set(auxData, auxPtr / 8);
+    const grid = job.grid ?? 3;
+    if (module._gqc_web_cdft(
+      1, numbers, xyz, count, job.charge ?? 0, job.multiplicity ?? 1, method, basis, grid,
+      basisPtr, basisData?.length ?? 0, auxPtr, auxData?.length ?? 0, energyNHa,
+    )) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    return JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+  } finally {
+    for (const p of pointers.reverse()) module._free(p);
+  }
+}
+
+/** Sample 3D Dual Descriptor Delta_f(r) on a z-fastest Å grid. */
+export function sampleDualDescriptor(module, {numbers, coordinates}, use3State = false,
+    {origin, step, sizes} = orbitalGrid(coordinates)) {
+  const angstromPerBohr = .529177210903;
+  if (typeof module._gqc_web_sample_dual_descriptor !== "function") {
+    throw new Error("3D Dual Descriptor sampling is unavailable in this WASM build.");
+  }
+  const count = sizes.reduce((p, s) => p * s, 1);
+  if (sizes.length !== 3 || sizes.some(s => !Number.isInteger(s) || s < 2 || s > 64)) {
+    throw new Error("Invalid Dual Descriptor grid dimensions.");
+  }
+  const grid = module._malloc(4 * 8);
+  if (!grid) throw new Error("WASM memory limit reached.");
+  let output;
+  try {
+    output = module._malloc(count * 8);
+    if (!output) throw new Error("WASM memory limit reached.");
+    module.HEAPF64.set([...origin, step].map(v => v / angstromPerBohr), grid / 8);
+    if (module._gqc_web_sample_dual_descriptor(use3State ? 1 : 0, ...sizes, grid, output, count)) {
+      throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
+    }
+    const values = module.HEAPF64.slice(output / 8, output / 8 + count);
+    let minimum = Infinity, maximum = -Infinity;
+    for (const v of values) {
+      if (v < minimum) minimum = v;
+      if (v > maximum) maximum = v;
+    }
+    return {
+      numbers,
+      coordinates,
+      origin,
+      sizes,
+      axes: [[step, 0, 0], [0, step, 0], [0, 0, step]],
+      values,
+      minimum,
+      maximum,
+      use3State: Boolean(use3State),
+    };
+  } finally {
+    if (output) module._free(output);
+    module._free(grid);
+  }
+}
+
+/** Run Seeger-Pople orbital stability analysis (RHF internal/external or UHF internal)
+ * on the last converged wavefunction in WASM. */
+export function checkWavefunctionStability(module) {
+  if (typeof module._gqc_web_check_stability !== "function") {
+    throw new Error("Wavefunction stability analysis is unavailable in this WASM build.");
+  }
+  const raw = module.UTF8ToString(module._gqc_web_check_stability());
+  const parsed = JSON.parse(raw);
+  if (parsed?.error) throw new Error(parsed.error);
+  return parsed;
 }

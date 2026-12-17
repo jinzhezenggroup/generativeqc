@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <generativeqc/geometry_optimizer.hpp>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <ostream>
@@ -161,6 +162,718 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
   out << '}';
 }
 
+/** Options controlling finite-difference Hessian & dipole-gradient construction. */
+struct FdHessianOptions {
+  double step = step_bohr;
+  int charge = 0;
+  bool allow_symmetry = true;
+  unsigned max_parallel_displacements = 1U;
+  bool want_dipole_grad = true;
+  double symmetry_asymmetry_gate = 1e-4;
+};
+
+/** Assembled finite-difference Hessian, optional dipole gradient, and work receipt. */
+struct FdHessianResult {
+  Eigen::MatrixXd hessian;
+  Eigen::Matrix<double, 3, Eigen::Dynamic> dipole_grad;
+  bool has_ir_intensities = false;
+  double asymmetry = 0.0;
+  std::size_t evaluated_displacements = 0;
+  std::size_t full_displacements = 0;
+  std::size_t symmetry_order = 1;
+  bool used_symmetry_reduction = false;
+  bool used_translation_reduction = false;
+};
+
+namespace detail {
+
+struct SymmetryOp {
+  Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+  std::vector<int> perm;
+};
+
+inline Eigen::Matrix3d rotation_matrix(const Eigen::Vector3d& axis, double angle) {
+  const double c = std::cos(angle);
+  const double s = std::sin(angle);
+  const double t = 1.0 - c;
+  const double x = axis.x(), y = axis.y(), z = axis.z();
+  Eigen::Matrix3d R;
+  R << c + x * x * t, x * y * t - z * s, x * z * t + y * s, y * x * t + z * s, c + y * y * t,
+      y * z * t - x * s, z * x * t - y * s, z * y * t + x * s, c + z * z * t;
+  return R;
+}
+
+inline Eigen::Vector3d orthogonal_unit(const Eigen::Vector3d& u) {
+  Eigen::Vector3d ref = Eigen::Vector3d::UnitX();
+  if (std::abs(u.x()) > 0.7) ref = Eigen::Vector3d::UnitY();
+  Eigen::Vector3d v = ref - ref.dot(u) * u;
+  return v.normalized();
+}
+
+/** Detect exact molecular point-group operations (R, perm) in the center-of-mass frame
+ * satisfying ||R r_i - r_{perm[i]}|| < 1e-6 Bohr and Z_i == Z_{perm[i]}.
+ * Uses finite group closure capped at |G| <= 120 (covers up to Ih and finite D4h subgroup
+ * for linear molecules) so Hessian reconstruction is mathematically exact. */
+inline std::vector<SymmetryOp> detect_exact_symmetry(
+    std::span<const int> numbers, std::span<const double> xyz, const Eigen::Vector3d& center,
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>& inertia_eigen,
+    Eigen::Index rotation_count) {
+  using Eigen::Matrix3d;
+  using Eigen::Vector3d;
+  constexpr double sym_tol = 1e-6;
+  constexpr std::size_t max_group_order = 120;
+  const std::size_t natoms = numbers.size();
+
+  SymmetryOp identity;
+  identity.R = Matrix3d::Identity();
+  identity.perm.resize(natoms);
+  for (std::size_t i = 0; i < natoms; ++i) identity.perm[i] = static_cast<int>(i);
+  if (natoms <= 1) return {identity};
+
+  std::vector<Vector3d> centered(natoms);
+  std::vector<double> radii(natoms);
+  for (std::size_t i = 0; i < natoms; ++i) {
+    centered[i] = Eigen::Map<const Vector3d>(xyz.data() + 3 * i) - center;
+    radii[i] = centered[i].norm();
+  }
+
+  auto verify_op = [&](const Matrix3d& R, std::vector<int>& perm) -> bool {
+    if ((R.transpose() * R - Matrix3d::Identity()).cwiseAbs().maxCoeff() > 1e-8) return false;
+    perm.assign(natoms, -1);
+    std::vector<bool> used(natoms, false);
+    for (std::size_t i = 0; i < natoms; ++i) {
+      const Vector3d mapped = R * centered[i];
+      int best = -1;
+      double best_dist = sym_tol;
+      for (std::size_t j = 0; j < natoms; ++j) {
+        if (used[j] || numbers[j] != numbers[i]) continue;
+        const double dist = (mapped - centered[j]).norm();
+        if (dist < best_dist) {
+          best_dist = dist;
+          best = static_cast<int>(j);
+        }
+      }
+      if (best < 0) return false;
+      perm[i] = best;
+      used[static_cast<std::size_t>(best)] = true;
+    }
+    return true;
+  };
+
+  std::vector<Vector3d> axes;
+  auto add_axis = [&](const Vector3d& raw) {
+    const double nrm = raw.norm();
+    if (nrm < 1e-8) return;
+    Vector3d u = raw / nrm;
+    // Canonicalize sign so +u and -u deduplicate cleanly.
+    for (int k = 0; k < 3; ++k) {
+      if (std::abs(u[k]) > 1e-6) {
+        if (u[k] < 0.0) u = -u;
+        break;
+      }
+    }
+    for (const auto& existing : axes) {
+      if ((existing - u).norm() < 1e-5) return;
+    }
+    axes.push_back(u);
+  };
+
+  const bool is_linear = (rotation_count == 2);
+  Vector3d linear_axis = Vector3d::UnitZ();
+  if (is_linear) {
+    double max_r = 0.0;
+    for (std::size_t i = 0; i < natoms; ++i) {
+      if (radii[i] > max_r) {
+        max_r = radii[i];
+        linear_axis = centered[i] / radii[i];
+      }
+    }
+    const Vector3d v1 = orthogonal_unit(linear_axis);
+    const Vector3d v2 = linear_axis.cross(v1).normalized();
+    add_axis(linear_axis);
+    add_axis(v1);
+    add_axis(v2);
+    add_axis((v1 + v2).normalized());
+  } else {
+    if (inertia_eigen.info() == Eigen::Success) {
+      for (int c = 0; c < 3; ++c) add_axis(inertia_eigen.eigenvectors().col(c));
+    }
+    for (std::size_t i = 0; i < natoms; ++i) add_axis(centered[i]);
+    for (std::size_t i = 0; i < natoms; ++i) {
+      for (std::size_t j = i + 1; j < natoms; ++j) {
+        if (numbers[i] != numbers[j] || std::abs(radii[i] - radii[j]) > 1e-4) continue;
+        add_axis(centered[i] - centered[j]);
+        add_axis(centered[i] + centered[j]);
+        add_axis(centered[i].cross(centered[j]));
+      }
+    }
+    if (natoms <= 24) {
+      for (std::size_t i = 0; i < natoms; ++i) {
+        for (std::size_t j = i + 1; j < natoms; ++j) {
+          if (numbers[i] != numbers[j] || std::abs(radii[i] - radii[j]) > 1e-4) continue;
+          for (std::size_t k = j + 1; k < natoms; ++k) {
+            if (numbers[k] != numbers[i] || std::abs(radii[k] - radii[i]) > 1e-4) continue;
+            add_axis((centered[j] - centered[i]).cross(centered[k] - centered[i]));
+            add_axis(centered[i] + centered[j] + centered[k]);
+          }
+        }
+      }
+    }
+  }
+
+  std::vector<SymmetryOp> group;
+  group.push_back(identity);
+  std::vector<SymmetryOp> generators;
+
+  auto contains_matrix = [&](const Matrix3d& R) -> bool {
+    for (const auto& op : group) {
+      if ((op.R - R).norm() < 1e-5) return true;
+    }
+    return false;
+  };
+
+  auto try_add_generator = [&](const Matrix3d& R) {
+    if (group.size() >= max_group_order || contains_matrix(R)) return;
+    std::vector<int> perm;
+    if (verify_op(R, perm)) {
+      SymmetryOp op{R, std::move(perm)};
+      generators.push_back(op);
+      group.push_back(std::move(op));
+    }
+  };
+
+  // Inversion -I.
+  try_add_generator(-Matrix3d::Identity());
+
+  for (const auto& axis : axes) {
+    const Matrix3d refl = Matrix3d::Identity() - 2.0 * axis * axis.transpose();
+    try_add_generator(refl);
+    if (is_linear && std::abs(axis.dot(linear_axis)) > 1.0 - 1e-5) {
+      // Finite D4h/C4v subgroup along the linear axis gives exact perpendicular axis collapse.
+      try_add_generator(rotation_matrix(axis, std::numbers::pi));
+      try_add_generator(rotation_matrix(axis, 0.5 * std::numbers::pi));
+      continue;
+    }
+    for (const int order : {2, 3, 4, 5, 6}) {
+      const double angle = 2.0 * std::numbers::pi / static_cast<double>(order);
+      const Matrix3d rot = rotation_matrix(axis, angle);
+      try_add_generator(rot);
+      if (order == 4 || order == 6) try_add_generator(refl * rot);
+    }
+  }
+
+  // BFS finite group closure under composition, re-verifying every element directly.
+  for (std::size_t idx = 0; idx < group.size() && group.size() < max_group_order; ++idx) {
+    const Matrix3d cur_R = group[idx].R;
+    for (const auto& gen : generators) {
+      if (group.size() >= max_group_order) break;
+      const Matrix3d prod = cur_R * gen.R;
+      if (contains_matrix(prod)) continue;
+      std::vector<int> perm;
+      if (verify_op(prod, perm)) {
+        group.push_back(SymmetryOp{prod, std::move(perm)});
+      }
+    }
+  }
+  return group;
+}
+
+enum class AxisEvalMode { PlusMinus, PlusOnly, MappedFromAxis };
+
+struct AxisPlan {
+  AxisEvalMode mode = AxisEvalMode::PlusMinus;
+  int op_idx = -1;     // flip op for PlusOnly, mapping op for MappedFromAxis
+  int src_axis = -1;   // earlier axis m < k for MappedFromAxis
+  double sign = 1.0;   // +1 or -1 such that op.R * e_m = sign * e_k
+  int plus_task = -1;  // index in displacement task list
+  int minus_task = -1;
+};
+
+struct OrbitPlan {
+  int representative = -1;
+  std::vector<int> members;
+  std::vector<int> member_op_idx;  // group[member_op_idx[m]].perm[rep] == members[m]
+  Eigen::Matrix3d frame = Eigen::Matrix3d::Identity();
+  std::array<AxisPlan, 3> axes;
+  bool skipped_by_translation = false;
+  std::size_t displacement_count = 0;
+};
+
+struct DisplacementTask {
+  int atom = 0;
+  Eigen::Vector3d delta_bohr = Eigen::Vector3d::Zero();
+};
+
+/** Build an optimal orthonormal local displacement frame E_r = [e0, e1, e2] aligned
+ * to site-symmetry mirror normals and rotation axes fixing representative atom r. */
+inline Eigen::Matrix3d choose_site_frame(int rep, const std::vector<SymmetryOp>& group) {
+  using Eigen::Matrix3d;
+  using Eigen::Vector3d;
+  std::vector<Vector3d> mirror_normals;
+  std::vector<Vector3d> c2_axes;
+  std::vector<Vector3d> rot_axes;
+
+  auto push_unique = [](std::vector<Vector3d>& list, const Vector3d& raw) {
+    const double nrm = raw.norm();
+    if (nrm < 1e-8) return;
+    Vector3d u = raw / nrm;
+    for (const auto& existing : list) {
+      if (std::abs(existing.dot(u)) > 1.0 - 1e-5) return;
+    }
+    list.push_back(u);
+  };
+
+  for (const auto& op : group) {
+    if (op.perm[static_cast<std::size_t>(rep)] != rep) continue;
+    const double det = op.R.determinant();
+    const double tr = op.R.trace();
+    if (det < 0.0 && std::abs(tr - 1.0) < 1e-5) {
+      // Pure reflection: eigenvector with eigenvalue -1 is any nonzero column of (I - R).
+      const Matrix3d m = Matrix3d::Identity() - op.R;
+      for (int c = 0; c < 3; ++c) {
+        if (m.col(c).norm() > 1e-5) {
+          push_unique(mirror_normals, m.col(c));
+          break;
+        }
+      }
+    } else if (det > 0.0 && std::abs(tr + 1.0) < 1e-5) {
+      // C2 rotation: eigenvector with eigenvalue +1 is any nonzero column of (I + R).
+      const Matrix3d p = Matrix3d::Identity() + op.R;
+      for (int c = 0; c < 3; ++c) {
+        if (p.col(c).norm() > 1e-5) {
+          push_unique(c2_axes, p.col(c));
+          break;
+        }
+      }
+    } else if (det > 0.0 && std::abs(tr - 3.0) > 1e-5) {
+      // Higher-order proper rotation: axial vector of (R - R^T).
+      Vector3d ax(op.R(2, 1) - op.R(1, 2), op.R(0, 2) - op.R(2, 0), op.R(1, 0) - op.R(0, 1));
+      push_unique(rot_axes, ax);
+    }
+  }
+
+  auto make_frame = [](const Vector3d& e0, const Vector3d& e1) {
+    Matrix3d E;
+    const Vector3d u0 = e0.normalized();
+    const Vector3d u1 = (e1 - e1.dot(u0) * u0).normalized();
+    const Vector3d u2 = u0.cross(u1).normalized();
+    E.col(0) = u0;
+    E.col(1) = u1;
+    E.col(2) = u2;
+    return E;
+  };
+
+  // Prefer two orthogonal reflection normals (e.g., C2v site in C6H6 / C2H4 / H2O-O).
+  for (std::size_t i = 0; i < mirror_normals.size(); ++i) {
+    for (std::size_t j = i + 1; j < mirror_normals.size(); ++j) {
+      if (std::abs(mirror_normals[i].dot(mirror_normals[j])) < 1e-5) {
+        return make_frame(mirror_normals[i], mirror_normals[j]);
+      }
+    }
+  }
+  // One reflection normal + orthogonal C2 or higher rotation axis.
+  if (!mirror_normals.empty()) {
+    const Vector3d n = mirror_normals[0];
+    for (const auto& a : c2_axes) {
+      if (std::abs(n.dot(a)) < 1e-5) return make_frame(n, a.cross(n));
+    }
+    for (const auto& a : rot_axes) {
+      if (std::abs(n.dot(a)) < 1e-5) return make_frame(n, a.cross(n));
+    }
+    return make_frame(n, orthogonal_unit(n));
+  }
+  // Pure C2 axis: both perpendicular directions are flipped by C2.
+  if (!c2_axes.empty()) {
+    const Vector3d a = c2_axes[0];
+    const Vector3d e0 = orthogonal_unit(a);
+    return make_frame(e0, a.cross(e0));
+  }
+  return Matrix3d::Identity();
+}
+
+}  // namespace detail
+
+/** Compute the Cartesian Hessian (Hartree/Bohr^2) and optional dipole gradient (e) by
+ * central finite differences with exact point-group orbit reduction, site-symmetry
+ * displacement reduction, and singleton-orbit translational invariance.
+ * Fails closed to full 6N central finite differences if reconstructed asymmetry exceeds
+ * options.symmetry_asymmetry_gate. */
+template <typename Force, typename Progress>
+FdHessianResult compute_fd_hessian(
+    std::span<const int> numbers, std::span<const double> xyz,
+    std::span<const double> central_forces, const Eigen::Vector3d& center,
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>& inertia_eigen,
+    Eigen::Index rotation_count, const FdHessianOptions& options, Force&& force,
+    Progress&& progress) {
+  using Eigen::Index;
+  using Eigen::Matrix3d;
+  using Eigen::MatrixXd;
+  using Eigen::Vector3d;
+  using Eigen::VectorXd;
+
+  const std::size_t natoms = numbers.size();
+  const std::size_t size = xyz.size();
+  const auto dimension = static_cast<Index>(size);
+  const std::size_t full_displacements = 2 * size;
+  const double step = options.step;
+
+  auto eval_displacement = [&](unsigned tid, std::span<const double> point) -> ForceDipole {
+    if constexpr (std::is_invocable_v<Force, unsigned, std::span<const double>>) {
+      auto raw = force(tid, point);
+      if constexpr (std::is_same_v<std::decay_t<decltype(raw)>, ForceDipole>) {
+        return raw;
+      } else {
+        return ForceDipole{std::move(raw), std::nullopt};
+      }
+    } else {
+      (void)tid;
+      auto raw = force(point);
+      if constexpr (std::is_same_v<std::decay_t<decltype(raw)>, ForceDipole>) {
+        return raw;
+      } else {
+        return ForceDipole{std::move(raw), std::nullopt};
+      }
+    }
+  };
+
+  auto run_plan = [&](bool use_symmetry) -> FdHessianResult {
+    FdHessianResult out;
+    out.hessian = MatrixXd::Zero(dimension, dimension);
+    out.dipole_grad = Eigen::Matrix<double, 3, Eigen::Dynamic>::Zero(3, dimension);
+    out.has_ir_intensities = options.want_dipole_grad;
+    out.full_displacements = full_displacements;
+
+    std::vector<detail::SymmetryOp> group;
+    if (use_symmetry) {
+      group = detail::detect_exact_symmetry(numbers, xyz, center, inertia_eigen, rotation_count);
+    } else {
+      detail::SymmetryOp id;
+      id.R = Matrix3d::Identity();
+      id.perm.resize(natoms);
+      for (std::size_t i = 0; i < natoms; ++i) id.perm[i] = static_cast<int>(i);
+      group.push_back(std::move(id));
+    }
+    out.symmetry_order = group.size();
+
+    // Partition atoms into symmetry orbits.
+    std::vector<bool> assigned(natoms, false);
+    std::vector<detail::OrbitPlan> orbits;
+    for (std::size_t a = 0; a < natoms; ++a) {
+      if (assigned[a]) continue;
+      detail::OrbitPlan orbit;
+      orbit.representative = static_cast<int>(a);
+      orbit.members.push_back(static_cast<int>(a));
+      orbit.member_op_idx.push_back(0);
+      assigned[a] = true;
+      for (std::size_t op_i = 0; op_i < group.size(); ++op_i) {
+        const int mapped = group[op_i].perm[a];
+        if (!assigned[static_cast<std::size_t>(mapped)]) {
+          assigned[static_cast<std::size_t>(mapped)] = true;
+          orbit.members.push_back(mapped);
+          orbit.member_op_idx.push_back(static_cast<int>(op_i));
+        }
+      }
+      orbit.frame = use_symmetry ? detail::choose_site_frame(orbit.representative, group)
+                                 : Matrix3d::Identity();
+
+      // Plan the 3 local displacement axes for this orbit representative.
+      for (int k = 0; k < 3; ++k) {
+        auto& ap = orbit.axes[static_cast<std::size_t>(k)];
+        ap.mode = detail::AxisEvalMode::PlusMinus;
+        const Vector3d ek = orbit.frame.col(k);
+        if (use_symmetry && group.size() > 1) {
+          // 1) Check if an earlier axis m < k maps exactly onto +/-e_k via site symmetry.
+          bool mapped = false;
+          for (int m = 0; m < k && !mapped; ++m) {
+            const Vector3d em = orbit.frame.col(m);
+            for (std::size_t op_i = 0; op_i < group.size(); ++op_i) {
+              if (group[op_i].perm[static_cast<std::size_t>(orbit.representative)] !=
+                  orbit.representative)
+                continue;
+              const Vector3d rem = group[op_i].R * em;
+              if ((rem - ek).norm() < 1e-6) {
+                ap.mode = detail::AxisEvalMode::MappedFromAxis;
+                ap.op_idx = static_cast<int>(op_i);
+                ap.src_axis = m;
+                ap.sign = 1.0;
+                mapped = true;
+                break;
+              }
+              if ((rem + ek).norm() < 1e-6) {
+                ap.mode = detail::AxisEvalMode::MappedFromAxis;
+                ap.op_idx = static_cast<int>(op_i);
+                ap.src_axis = m;
+                ap.sign = -1.0;
+                mapped = true;
+                break;
+              }
+            }
+          }
+          if (mapped) continue;
+          // 2) Check if a site-symmetry op flips e_k -> -e_k (requires only +step).
+          for (std::size_t op_i = 0; op_i < group.size(); ++op_i) {
+            if (group[op_i].perm[static_cast<std::size_t>(orbit.representative)] !=
+                orbit.representative)
+              continue;
+            if ((group[op_i].R * ek + ek).norm() < 1e-6) {
+              ap.mode = detail::AxisEvalMode::PlusOnly;
+              ap.op_idx = static_cast<int>(op_i);
+              break;
+            }
+          }
+        }
+      }
+      orbit.displacement_count = 0;
+      for (const auto& ap : orbit.axes) {
+        if (ap.mode == detail::AxisEvalMode::PlusMinus)
+          orbit.displacement_count += 2;
+        else if (ap.mode == detail::AxisEvalMode::PlusOnly)
+          orbit.displacement_count += 1;
+      }
+      orbits.push_back(std::move(orbit));
+    }
+
+    // Eliminate one singleton orbit via exact translational invariance (sum_A H_{B,A} = 0,
+    // sum_A dmu/dR_A = Q_tot * I_3) whenever total force conservation holds at the center.
+    bool net_force_conserved = false;
+    if (use_symmetry && natoms >= 2 && orbits.size() >= 2 && central_forces.size() == size) {
+      Vector3d net_force = Vector3d::Zero();
+      for (std::size_t a = 0; a < natoms; ++a) {
+        net_force += Eigen::Map<const Vector3d>(central_forces.data() + 3 * a);
+      }
+      net_force_conserved = net_force.norm() < 1e-5;
+    }
+
+    int skipped_singleton_atom = -1;
+    if (net_force_conserved) {
+      int best_orbit = -1;
+      std::size_t best_savings = 0;
+      for (std::size_t oi = 0; oi < orbits.size(); ++oi) {
+        if (orbits[oi].members.size() != 1) continue;
+        // Tie-break toward higher orbit index so C1 molecules skip the last atom.
+        if (best_orbit < 0 || orbits[oi].displacement_count >= best_savings) {
+          best_orbit = static_cast<int>(oi);
+          best_savings = orbits[oi].displacement_count;
+        }
+      }
+      if (best_orbit >= 0) {
+        orbits[static_cast<std::size_t>(best_orbit)].skipped_by_translation = true;
+        skipped_singleton_atom = orbits[static_cast<std::size_t>(best_orbit)].representative;
+        out.used_translation_reduction = true;
+      }
+    }
+
+    // Flatten displacement tasks for all evaluated orbits.
+    std::vector<detail::DisplacementTask> tasks;
+    for (auto& orbit : orbits) {
+      if (orbit.skipped_by_translation) continue;
+      for (int k = 0; k < 3; ++k) {
+        auto& ap = orbit.axes[static_cast<std::size_t>(k)];
+        const Vector3d ek = orbit.frame.col(k);
+        if (ap.mode == detail::AxisEvalMode::PlusMinus) {
+          ap.plus_task = static_cast<int>(tasks.size());
+          tasks.push_back({orbit.representative, step * ek});
+          ap.minus_task = static_cast<int>(tasks.size());
+          tasks.push_back({orbit.representative, -step * ek});
+        } else if (ap.mode == detail::AxisEvalMode::PlusOnly) {
+          ap.plus_task = static_cast<int>(tasks.size());
+          tasks.push_back({orbit.representative, step * ek});
+        }
+      }
+    }
+
+    out.evaluated_displacements = tasks.size();
+    out.used_symmetry_reduction =
+        use_symmetry && (tasks.size() < full_displacements) && (group.size() > 1);
+
+    auto report_scaled_progress = [&](std::size_t completed) {
+      if (tasks.empty()) {
+        progress(full_displacements);
+        return;
+      }
+      const std::size_t scaled = std::max<std::size_t>(
+          1, (completed * full_displacements + tasks.size() / 2) / tasks.size());
+      progress(std::min(scaled, full_displacements));
+    };
+
+    std::vector<ForceDipole> results(tasks.size());
+    const unsigned nthreads =
+        options.max_parallel_displacements > 1U
+            ? std::min(options.max_parallel_displacements,
+                       generativeqc::runtime::web_threads::worker_count(tasks.size()))
+            : 1U;
+    if (nthreads <= 1U) {
+      std::vector<double> displaced(xyz.begin(), xyz.end());
+      for (std::size_t t = 0; t < tasks.size(); ++t) {
+        const auto a = static_cast<std::size_t>(tasks[t].atom);
+        for (int c = 0; c < 3; ++c) displaced[3 * a + c] = xyz[3 * a + c] + tasks[t].delta_bohr[c];
+        auto res = eval_displacement(0U, displaced);
+        for (int c = 0; c < 3; ++c) displaced[3 * a + c] = xyz[3 * a + c];
+        if (res.forces.size() != size)
+          throw std::runtime_error("Incomplete force vector for a displaced geometry.");
+        results[t] = std::move(res);
+        report_scaled_progress(t + 1);
+      }
+    } else {
+      std::atomic<std::size_t> completed{0};
+      generativeqc::runtime::web_threads::run_parallel(
+          nthreads, [&](unsigned tid, unsigned total_workers) {
+            std::vector<double> displaced(xyz.begin(), xyz.end());
+            for (std::size_t t = tid; t < tasks.size(); t += total_workers) {
+              const auto a = static_cast<std::size_t>(tasks[t].atom);
+              for (int c = 0; c < 3; ++c)
+                displaced[3 * a + c] = xyz[3 * a + c] + tasks[t].delta_bohr[c];
+              auto res = eval_displacement(tid, displaced);
+              for (int c = 0; c < 3; ++c) displaced[3 * a + c] = xyz[3 * a + c];
+              if (res.forces.size() != size)
+                throw std::runtime_error("Incomplete force vector for a displaced geometry.");
+              results[t] = std::move(res);
+              const auto done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
+              // Only tid == 0 touches Emscripten's main-worker JS progress hook.
+              if (tid == 0U) report_scaled_progress(done);
+            }
+          });
+      progress(full_displacements);
+    }
+
+    const double q_tot = static_cast<double>(options.charge);
+    const Vector3d q_com = q_tot * center;
+
+    // Reconstruct Hessian columns and dipole derivatives for every evaluated orbit and its members.
+    for (const auto& orbit : orbits) {
+      if (orbit.skipped_by_translation) continue;
+      const int rep = orbit.representative;
+      std::array<VectorXd, 3> h_dir;
+      std::array<Vector3d, 3> d_dir{Vector3d::Zero(), Vector3d::Zero(), Vector3d::Zero()};
+      for (int k = 0; k < 3; ++k) {
+        const auto& ap = orbit.axes[static_cast<std::size_t>(k)];
+        h_dir[static_cast<std::size_t>(k)] = VectorXd::Zero(dimension);
+        if (ap.mode == detail::AxisEvalMode::PlusMinus) {
+          const auto& plus = results[static_cast<std::size_t>(ap.plus_task)];
+          const auto& minus = results[static_cast<std::size_t>(ap.minus_task)];
+          h_dir[static_cast<std::size_t>(k)] =
+              (Eigen::Map<const VectorXd>(minus.forces.data(), dimension) -
+               Eigen::Map<const VectorXd>(plus.forces.data(), dimension)) /
+              (2.0 * step);
+          if (out.has_ir_intensities) {
+            if (plus.dipole_au && minus.dipole_au) {
+              const Vector3d mp((*plus.dipole_au)[0], (*plus.dipole_au)[1], (*plus.dipole_au)[2]);
+              const Vector3d mm((*minus.dipole_au)[0], (*minus.dipole_au)[1],
+                                (*minus.dipole_au)[2]);
+              d_dir[static_cast<std::size_t>(k)] = (mp - mm) / (2.0 * step);
+            } else {
+              out.has_ir_intensities = false;
+            }
+          }
+        } else if (ap.mode == detail::AxisEvalMode::PlusOnly) {
+          const auto& plus = results[static_cast<std::size_t>(ap.plus_task)];
+          const auto& op = group[static_cast<std::size_t>(ap.op_idx)];
+          VectorXd f_minus(dimension);
+          for (std::size_t i = 0; i < natoms; ++i) {
+            const Vector3d fi = Eigen::Map<const Vector3d>(plus.forces.data() + 3 * i);
+            f_minus.segment<3>(3 * op.perm[i]) = op.R * fi;
+          }
+          h_dir[static_cast<std::size_t>(k)] =
+              (f_minus - Eigen::Map<const VectorXd>(plus.forces.data(), dimension)) / (2.0 * step);
+          if (out.has_ir_intensities) {
+            if (plus.dipole_au) {
+              const Vector3d mp((*plus.dipole_au)[0], (*plus.dipole_au)[1], (*plus.dipole_au)[2]);
+              // Rotate COM-referenced dipole: mu(-delta) - Q*com = R * (mu(+delta) - Q*com).
+              const Vector3d mm = q_com + op.R * (mp - q_com);
+              d_dir[static_cast<std::size_t>(k)] = (mp - mm) / (2.0 * step);
+            } else {
+              out.has_ir_intensities = false;
+            }
+          }
+        } else {
+          // MappedFromAxis: op.R * e_{src} = sign * e_k with op.perm[rep] == rep.
+          const auto& op = group[static_cast<std::size_t>(ap.op_idx)];
+          const auto& src_h = h_dir[static_cast<std::size_t>(ap.src_axis)];
+          auto& dst_h = h_dir[static_cast<std::size_t>(k)];
+          for (std::size_t i = 0; i < natoms; ++i) {
+            dst_h.segment<3>(3 * op.perm[i]) = ap.sign * (op.R * src_h.segment<3>(3 * i));
+          }
+          if (out.has_ir_intensities) {
+            d_dir[static_cast<std::size_t>(k)] =
+                ap.sign * (op.R * d_dir[static_cast<std::size_t>(ap.src_axis)]);
+          }
+        }
+      }
+
+      // Convert directional columns into Cartesian 3x3 blocks for the representative atom.
+      const Matrix3d Et = orbit.frame.transpose();
+      for (std::size_t i = 0; i < natoms; ++i) {
+        Matrix3d M;
+        M.col(0) = h_dir[0].segment<3>(3 * static_cast<Index>(i));
+        M.col(1) = h_dir[1].segment<3>(3 * static_cast<Index>(i));
+        M.col(2) = h_dir[2].segment<3>(3 * static_cast<Index>(i));
+        out.hessian.block<3, 3>(3 * static_cast<Index>(i), 3 * rep) = M * Et;
+      }
+      if (out.has_ir_intensities) {
+        Matrix3d N_dip;
+        N_dip.col(0) = d_dir[0];
+        N_dip.col(1) = d_dir[1];
+        N_dip.col(2) = d_dir[2];
+        out.dipole_grad.block<3, 3>(0, 3 * rep) = N_dip * Et;
+      }
+
+      // Reconstruct every symmetry-equivalent member a = op.perm[rep] via H_{p[i], a} = R H_{i, r}
+      // R^T.
+      for (std::size_t mi = 1; mi < orbit.members.size(); ++mi) {
+        const int member = orbit.members[mi];
+        const auto& op = group[static_cast<std::size_t>(orbit.member_op_idx[mi])];
+        const Matrix3d Rt = op.R.transpose();
+        for (std::size_t i = 0; i < natoms; ++i) {
+          out.hessian.block<3, 3>(3 * op.perm[i], 3 * member) =
+              op.R * out.hessian.block<3, 3>(3 * static_cast<Index>(i), 3 * rep) * Rt;
+        }
+        if (out.has_ir_intensities) {
+          out.dipole_grad.block<3, 3>(0, 3 * member) =
+              op.R * out.dipole_grad.block<3, 3>(0, 3 * rep) * Rt;
+        }
+      }
+    }
+
+    // Reconstruct the skipped singleton atom via exact translational invariance.
+    if (skipped_singleton_atom >= 0) {
+      const Index s = 3 * skipped_singleton_atom;
+      for (std::size_t i = 0; i < natoms; ++i) {
+        Matrix3d sum = Matrix3d::Zero();
+        for (std::size_t j = 0; j < natoms; ++j) {
+          if (static_cast<int>(j) == skipped_singleton_atom) continue;
+          sum += out.hessian.block<3, 3>(3 * static_cast<Index>(i), 3 * static_cast<Index>(j));
+        }
+        out.hessian.block<3, 3>(3 * static_cast<Index>(i), s) = -sum;
+      }
+      if (out.has_ir_intensities) {
+        Matrix3d sum_dip = Matrix3d::Zero();
+        for (std::size_t j = 0; j < natoms; ++j) {
+          if (static_cast<int>(j) == skipped_singleton_atom) continue;
+          sum_dip += out.dipole_grad.block<3, 3>(0, 3 * static_cast<Index>(j));
+        }
+        out.dipole_grad.block<3, 3>(0, s) = q_tot * Matrix3d::Identity() - sum_dip;
+      }
+    }
+
+    if (out.hessian.allFinite()) {
+      out.asymmetry = (out.hessian - out.hessian.transpose()).cwiseAbs().maxCoeff();
+    } else {
+      out.asymmetry = std::numeric_limits<double>::infinity();
+    }
+    return out;
+  };
+
+  auto result = run_plan(options.allow_symmetry);
+  // Fail-closed gate: if symmetry or translational reconstruction broke Hessian symmetry
+  // (e.g., coarse non-rotationally-invariant DFT quadrature grid), fall back cleanly to full 6N.
+  if (options.allow_symmetry &&
+      (result.used_symmetry_reduction || result.used_translation_reduction) &&
+      (!result.hessian.allFinite() || result.asymmetry > options.symmetry_asymmetry_gate)) {
+    result = run_plan(false);
+  }
+  return result;
+}
+
 /** A complete energy Hessian from paired force evaluations at +/-step_bohr.
  * Work in the mass-weighted complement of all rigid modes, rather than
  * deleting the five or six smallest eigenvalues (which could be imaginary).
@@ -169,8 +882,9 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
 template <typename Force, typename Progress>
 void write_modes(std::ostream& out, std::span<const int> numbers, std::span<const double> xyz,
                  double temperature, Force&& force, Progress&& progress,
-                 std::span<const double> precomputed_central_force = {},
-                 unsigned multiplicity = 1) {
+                 std::span<const double> precomputed_central_force = {}, unsigned multiplicity = 1,
+                 int charge = 0, bool allow_symmetry = true,
+                 unsigned max_parallel_displacements = 1U) {
   using Eigen::Index;
   using Eigen::Matrix3d;
   using Eigen::MatrixXd;
@@ -223,23 +937,31 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   const Index rigid_count = 3 + rotation_count;
   constexpr double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
   double max_force = 0.;  // Translation invariance makes the isolated atom's force zero.
-  auto eval_displacement = [&](std::span<const double> point) -> ForceDipole {
-    auto raw = force(point);
-    if constexpr (std::is_same_v<std::decay_t<decltype(raw)>, ForceDipole>) {
-      return raw;
-    } else {
-      return ForceDipole{std::move(raw), std::nullopt};
-    }
-  };
+  std::vector<double> central_forces_storage;
+  std::span<const double> central_forces_view;
   if (dimension != rigid_count) {
     if (precomputed_central_force.size() == size) {
       max_force = generativeqc::geometry::maximum_atomic_norm(precomputed_central_force);
+      central_forces_view = precomputed_central_force;
     } else {
       progress(0);
-      const auto central = eval_displacement(xyz);
-      if (central.forces.size() != size)
+      auto eval_center = [&] {
+        if constexpr (std::is_invocable_v<Force, unsigned, std::span<const double>>) {
+          return force(0U, xyz);
+        } else {
+          return force(xyz);
+        }
+      };
+      auto raw = eval_center();
+      if constexpr (std::is_same_v<std::decay_t<decltype(raw)>, ForceDipole>) {
+        central_forces_storage = std::move(raw.forces);
+      } else {
+        central_forces_storage = std::move(raw);
+      }
+      if (central_forces_storage.size() != size)
         throw std::runtime_error("Incomplete force vector for the central geometry.");
-      max_force = generativeqc::geometry::maximum_atomic_norm(central.forces);
+      max_force = generativeqc::geometry::maximum_atomic_norm(central_forces_storage);
+      central_forces_view = central_forces_storage;
     }
   }
   const bool stationary = max_force <= force_tolerance;
@@ -251,7 +973,8 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   out << ",\"forceToleranceEhBohr\":" << force_tolerance;
   std::vector<double> frequencies;
   if (dimension == rigid_count) {
-    out << ",\"asymmetry\":0,\"modes\":[],\"thermo\":";
+    out << ",\"asymmetry\":0,\"evaluatedDisplacements\":0,\"fullDisplacements\":0"
+        << ",\"symmetryOrder\":1,\"hessianMethod\":\"none\",\"modes\":[],\"thermo\":";
     write_thermo(out, frequencies, temperature, total_mass, principal_moments, rotation_count,
                  multiplicity);
     out << '}';
@@ -263,79 +986,20 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   const MatrixXd complement =
       Eigen::HouseholderQR<MatrixXd>(rigid).householderQ() *
       MatrixXd::Identity(dimension, dimension).rightCols(dimension - rigid_count);
-  MatrixXd hessian(dimension, dimension);
-  Eigen::Matrix<double, 3, Eigen::Dynamic> dipole_grad =
-      Eigen::Matrix<double, 3, Eigen::Dynamic>::Zero(3, dimension);
-  bool has_ir_intensities = true;
-  const std::size_t total_displacements = static_cast<std::size_t>(2 * dimension);
-  const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(total_displacements);
-  if (nthreads <= 1U) {
-    std::vector<double> displaced(xyz.begin(), xyz.end());
-    for (Index column = 0; column < dimension; ++column) {
-      displaced[column] = xyz[column] + step_bohr;
-      const auto plus = eval_displacement(displaced);
-      progress(2 * column + 1);
-      displaced[column] = xyz[column] - step_bohr;
-      const auto minus = eval_displacement(displaced);
-      progress(2 * column + 2);
-      displaced[column] = xyz[column];
-      if (plus.forces.size() != size || minus.forces.size() != size)
-        throw std::runtime_error("Incomplete force vector for a displaced geometry.");
-      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.forces.data(), dimension) -
-                             Eigen::Map<const VectorXd>(plus.forces.data(), dimension)) /
-                            (2 * step_bohr);
-      if (plus.dipole_au && minus.dipole_au) {
-        for (int axis = 0; axis < 3; ++axis) {
-          dipole_grad(axis, column) =
-              ((*plus.dipole_au)[axis] - (*minus.dipole_au)[axis]) / (2 * step_bohr);
-        }
-      } else {
-        has_ir_intensities = false;
-      }
-    }
-  } else {
-    // Evaluate independent +/-step_bohr displaced force vectors in parallel,
-    // then assemble the Hessian deterministically in canonical column order.
-    std::vector<ForceDipole> displaced_results(total_displacements);
-    std::atomic<std::size_t> completed{0};
-    generativeqc::runtime::web_threads::run_parallel(
-        nthreads, [&](unsigned tid, unsigned total_workers) {
-          std::vector<double> displaced(xyz.begin(), xyz.end());
-          for (std::size_t task = tid; task < total_displacements; task += total_workers) {
-            const Index column = static_cast<Index>(task / 2);
-            const double delta = (task % 2 == 0) ? step_bohr : -step_bohr;
-            displaced[column] = xyz[column] + delta;
-            auto result = eval_displacement(displaced);
-            displaced[column] = xyz[column];
-            if (result.forces.size() != size)
-              throw std::runtime_error("Incomplete force vector for a displaced geometry.");
-            displaced_results[task] = std::move(result);
-            const auto done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
-            // Only tid == 0 touches Emscripten's main-worker JS progress hook.
-            if (tid == 0U) progress(done);
-          }
-        });
-    progress(total_displacements);
-    for (Index column = 0; column < dimension; ++column) {
-      const auto& plus = displaced_results[2 * column];
-      const auto& minus = displaced_results[2 * column + 1];
-      hessian.col(column) = (Eigen::Map<const VectorXd>(minus.forces.data(), dimension) -
-                             Eigen::Map<const VectorXd>(plus.forces.data(), dimension)) /
-                            (2 * step_bohr);
-      if (plus.dipole_au && minus.dipole_au) {
-        for (int axis = 0; axis < 3; ++axis) {
-          dipole_grad(axis, column) =
-              ((*plus.dipole_au)[axis] - (*minus.dipole_au)[axis]) / (2 * step_bohr);
-        }
-      } else {
-        has_ir_intensities = false;
-      }
-    }
-  }
-  if (!hessian.allFinite()) throw std::runtime_error("Nonfinite finite-difference Hessian.");
-  if (!dipole_grad.allFinite()) has_ir_intensities = false;
-  const double asymmetry = (hessian - hessian.transpose()).cwiseAbs().maxCoeff();
-  hessian = (0.5 * hessian + 0.5 * hessian.transpose()).eval();
+
+  FdHessianOptions fd_opts;
+  fd_opts.step = step_bohr;
+  fd_opts.charge = charge;
+  fd_opts.allow_symmetry = allow_symmetry;
+  fd_opts.max_parallel_displacements = max_parallel_displacements;
+  fd_opts.want_dipole_grad = true;
+  auto fd =
+      compute_fd_hessian(numbers, xyz, central_forces_view, center, inertia_eigen, rotation_count,
+                         fd_opts, std::forward<Force>(force), std::forward<Progress>(progress));
+  if (!fd.hessian.allFinite()) throw std::runtime_error("Nonfinite finite-difference Hessian.");
+  if (!fd.dipole_grad.allFinite()) fd.has_ir_intensities = false;
+  const double asymmetry = fd.asymmetry;
+  MatrixXd hessian = (0.5 * fd.hessian + 0.5 * fd.hessian.transpose()).eval();
   const VectorXd inverse_masses = root_mass.cwiseInverse();
   const auto inverse = inverse_masses.asDiagonal();
   const MatrixXd reduced = complement.transpose() * inverse * hessian * inverse * complement;
@@ -346,9 +1010,14 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   const double to_cm1 =
       std::sqrt(4.3597447222060e-18 / (1.66053906892e-27 * std::pow(5.29177210544e-11, 2))) /
       (2 * std::numbers::pi * 299792458.0 * 100);
+  const char* hessian_method =
+      (fd.used_symmetry_reduction || fd.used_translation_reduction) ? "symmetry-fd" : "full-fd";
   out << ",\"asymmetry\":";
   write_number(out, asymmetry);
-  out << ",\"hasIrIntensities\":" << (has_ir_intensities ? "true" : "false") << ",\"modes\":[";
+  out << ",\"evaluatedDisplacements\":" << fd.evaluated_displacements
+      << ",\"fullDisplacements\":" << fd.full_displacements
+      << ",\"symmetryOrder\":" << fd.symmetry_order << ",\"hessianMethod\":\"" << hessian_method
+      << "\",\"hasIrIntensities\":" << (fd.has_ir_intensities ? "true" : "false") << ",\"modes\":[";
   for (Index mode = 0; mode < modes.cols(); ++mode) {
     const double eigenvalue = eigen.eigenvalues()[mode];
     const double frequency = std::copysign(std::sqrt(std::abs(eigenvalue)) * to_cm1, eigenvalue);
@@ -356,8 +1025,8 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
     if (mode) out << ',';
     out << "{\"frequencyCm1\":";
     write_number(out, frequency);
-    if (has_ir_intensities) {
-      const Vector3d dmu_dq = dipole_grad * modes.col(mode);
+    if (fd.has_ir_intensities) {
+      const Vector3d dmu_dq = fd.dipole_grad * modes.col(mode);
       const double intensity = ir_intensity_km_mol_per_au2_amu * dmu_dq.squaredNorm();
       out << ",\"irIntensityKmMol\":";
       write_number(out, intensity);
@@ -376,6 +1045,192 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   else
     out << "null";
   out << '}';
+}
+
+struct HarmonicSummary {
+  std::size_t imaginary_count = 0;
+  int imaginary_mode_index = -1;
+  double imaginary_freq_cm1 = 0.0;
+};
+
+/** Diagonalize an already-computed raw Cartesian Hessian (Hartree/Bohr^2) in the
+ * mass-weighted complement of rigid motions, emitting the exact same JSON schema
+ * as write_modes without redundant force evaluations. */
+inline HarmonicSummary write_modes_from_hessian(std::ostream& out, std::span<const int> numbers,
+                                                std::span<const double> xyz, double temperature,
+                                                std::span<const double> raw_hessian,
+                                                double max_force, unsigned multiplicity = 1) {
+  using Eigen::Index;
+  using Eigen::Matrix3d;
+  using Eigen::MatrixXd;
+  using Eigen::Vector3d;
+  using Eigen::VectorXd;
+  HarmonicSummary summary;
+  const auto size = xyz.size();
+  const auto dimension = static_cast<Index>(size);
+  if (!size || raw_hessian.size() != size * size)
+    throw std::invalid_argument("Invalid Hessian dimensions for harmonic analysis.");
+  VectorXd root_mass(dimension);
+  Vector3d center = Vector3d::Zero();
+  double total_mass = 0;
+  for (Index offset = 0; offset < dimension; offset += 3) {
+    const double weight = mass(numbers[offset / 3]);
+    root_mass.segment<3>(offset).setConstant(std::sqrt(weight));
+    center += weight * Eigen::Map<const Vector3d>(xyz.data() + offset);
+    total_mass += weight;
+  }
+  center /= total_mass;
+  Matrix3d inertia = Matrix3d::Zero();
+  MatrixXd rotations(dimension, 3);
+  MatrixXd translations = MatrixXd::Zero(dimension, 3);
+  for (Index offset = 0; offset < dimension; offset += 3) {
+    const double weight = root_mass[offset] * root_mass[offset];
+    const Vector3d centered = Eigen::Map<const Vector3d>(xyz.data() + offset) - center;
+    inertia +=
+        weight * (centered.squaredNorm() * Matrix3d::Identity() - centered * centered.transpose());
+    translations.block<3, 3>(offset, 0).diagonal().setConstant(root_mass[offset] /
+                                                               std::sqrt(total_mass));
+    for (Index axis = 0; axis < 3; ++axis)
+      rotations.block<3, 1>(offset, axis) =
+          root_mass[offset] * Vector3d::Unit(axis).cross(centered);
+  }
+  const Eigen::SelfAdjointEigenSolver<Matrix3d> inertia_eigen(inertia);
+  std::array<double, 3> principal_moments{0., 0., 0.};
+  if (inertia_eigen.info() == Eigen::Success) {
+    for (int axis = 0; axis < 3; ++axis)
+      principal_moments[axis] = std::max(0., inertia_eigen.eigenvalues()[axis]);
+  }
+  rotations -= (translations * (translations.transpose() * rotations)).eval();
+  Eigen::JacobiSVD<MatrixXd> rotation_svd(rotations, Eigen::ComputeThinU);
+  const auto singular = rotation_svd.singularValues();
+  const Index rotation_count =
+      numbers.size() == 1 ? 0 : (singular.array() > 1e-8 * singular[0]).count();
+  const Index rigid_count = 3 + rotation_count;
+  constexpr double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
+  const bool stationary = max_force <= force_tolerance;
+  out << "{\"temperatureK\":";
+  write_number(out, temperature);
+  out << ",\"stepBohr\":" << step_bohr << ",\"rigidCount\":" << rigid_count
+      << ",\"stationary\":" << (stationary ? "true" : "false") << ",\"maxForceEhBohr\":";
+  write_number(out, max_force);
+  out << ",\"forceToleranceEhBohr\":" << force_tolerance;
+  std::vector<double> frequencies;
+  if (dimension <= rigid_count) {
+    out << ",\"asymmetry\":0,\"hasIrIntensities\":false,\"modes\":[],\"thermo\":null}";
+    return summary;
+  }
+  MatrixXd rigid(dimension, rigid_count);
+  rigid.leftCols(3) = translations;
+  rigid.rightCols(rotation_count) = rotation_svd.matrixU().leftCols(rotation_count);
+  const MatrixXd complement =
+      Eigen::HouseholderQR<MatrixXd>(rigid).householderQ() *
+      MatrixXd::Identity(dimension, dimension).rightCols(dimension - rigid_count);
+  MatrixXd hessian(dimension, dimension);
+  for (Index row = 0; row < dimension; ++row)
+    for (Index col = 0; col < dimension; ++col)
+      hessian(row, col) = raw_hessian[static_cast<std::size_t>(row) * size + col];
+  const double asymmetry = (hessian - hessian.transpose()).cwiseAbs().maxCoeff();
+  hessian = (0.5 * hessian + 0.5 * hessian.transpose()).eval();
+  const VectorXd inverse_masses = root_mass.cwiseInverse();
+  const auto inverse = inverse_masses.asDiagonal();
+  const MatrixXd reduced = complement.transpose() * inverse * hessian * inverse * complement;
+  const Eigen::SelfAdjointEigenSolver<MatrixXd> eigen(reduced);
+  if (eigen.info() != Eigen::Success || !eigen.eigenvalues().allFinite())
+    throw std::runtime_error("Vibrational eigensolver did not converge.");
+  const MatrixXd modes = inverse * complement * eigen.eigenvectors();
+  const double to_cm1 =
+      std::sqrt(4.3597447222060e-18 / (1.66053906892e-27 * std::pow(5.29177210544e-11, 2))) /
+      (2 * std::numbers::pi * 299792458.0 * 100);
+  out << ",\"asymmetry\":";
+  write_number(out, asymmetry);
+  out << ",\"hasIrIntensities\":false,\"modes\":[";
+  for (Index mode = 0; mode < modes.cols(); ++mode) {
+    const double eigenvalue = eigen.eigenvalues()[mode];
+    const double frequency = std::copysign(std::sqrt(std::abs(eigenvalue)) * to_cm1, eigenvalue);
+    frequencies.push_back(frequency);
+    if (frequency < -10.0) {
+      ++summary.imaginary_count;
+      if (summary.imaginary_mode_index < 0 || frequency < summary.imaginary_freq_cm1) {
+        summary.imaginary_mode_index = static_cast<int>(mode);
+        summary.imaginary_freq_cm1 = frequency;
+      }
+    }
+    if (mode) out << ',';
+    out << "{\"frequencyCm1\":";
+    write_number(out, frequency);
+    out << ",\"displacements\":[";
+    for (Index row = 0; row < dimension; ++row) {
+      if (row) out << ',';
+      write_number(out, modes(row, mode));
+    }
+    out << "]}";
+  }
+  out << "],\"thermo\":";
+  if (stationary && summary.imaginary_count == 0)
+    write_thermo(out, frequencies, temperature, total_mass, principal_moments, rotation_count,
+                 multiplicity);
+  else
+    out << "null";
+  out << '}';
+  return summary;
+}
+
+/** Build a symmetrized row-major Cartesian Hessian (Hartree/Bohr^2) for transition-state
+ * optimization using the same exact point-group + translational FD reduction. */
+template <typename Force>
+std::vector<double> compute_raw_fd_hessian(std::span<const int> numbers,
+                                           std::span<const double> xyz,
+                                           std::span<const double> central_forces,
+                                           const FdHessianOptions& options, Force&& force) {
+  using Eigen::Index;
+  using Eigen::Matrix3d;
+  using Eigen::MatrixXd;
+  using Eigen::Vector3d;
+  using Eigen::VectorXd;
+  const std::size_t size = xyz.size();
+  const auto dimension = static_cast<Index>(size);
+  VectorXd root_mass(dimension);
+  Vector3d center = Vector3d::Zero();
+  double total_mass = 0.0;
+  for (Index offset = 0; offset < dimension; offset += 3) {
+    const double weight = mass(static_cast<unsigned>(numbers[offset / 3]));
+    root_mass.segment<3>(offset).setConstant(std::sqrt(weight));
+    center += weight * Eigen::Map<const Vector3d>(xyz.data() + offset);
+    total_mass += weight;
+  }
+  center /= total_mass;
+  Matrix3d inertia = Matrix3d::Zero();
+  MatrixXd rotations(dimension, 3);
+  MatrixXd translations = MatrixXd::Zero(dimension, 3);
+  for (Index offset = 0; offset < dimension; offset += 3) {
+    const double weight = root_mass[offset] * root_mass[offset];
+    const Vector3d centered = Eigen::Map<const Vector3d>(xyz.data() + offset) - center;
+    inertia +=
+        weight * (centered.squaredNorm() * Matrix3d::Identity() - centered * centered.transpose());
+    translations.block<3, 3>(offset, 0).diagonal().setConstant(root_mass[offset] /
+                                                               std::sqrt(total_mass));
+    for (Index axis = 0; axis < 3; ++axis)
+      rotations.block<3, 1>(offset, axis) =
+          root_mass[offset] * Vector3d::Unit(axis).cross(centered);
+  }
+  const Eigen::SelfAdjointEigenSolver<Matrix3d> inertia_eigen(inertia);
+  rotations -= (translations * (translations.transpose() * rotations)).eval();
+  Eigen::JacobiSVD<MatrixXd> rotation_svd(rotations, Eigen::ComputeThinU);
+  const auto singular = rotation_svd.singularValues();
+  const Index rotation_count =
+      numbers.size() == 1 ? 0 : (singular.array() > 1e-8 * singular[0]).count();
+
+  auto fd = compute_fd_hessian(numbers, xyz, central_forces, center, inertia_eigen, rotation_count,
+                               options, std::forward<Force>(force), [](std::size_t) {});
+  if (!fd.hessian.allFinite()) throw std::runtime_error("Nonfinite finite-difference TS Hessian.");
+  MatrixXd sym = (0.5 * fd.hessian + 0.5 * fd.hessian.transpose()).eval();
+  std::vector<double> raw(size * size, 0.0);
+  for (Index row = 0; row < dimension; ++row) {
+    for (Index col = 0; col < dimension; ++col) {
+      raw[static_cast<std::size_t>(row) * size + static_cast<std::size_t>(col)] = sym(row, col);
+    }
+  }
+  return raw;
 }
 
 }  // namespace web_vibrations

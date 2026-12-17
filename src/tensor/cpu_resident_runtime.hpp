@@ -15,11 +15,166 @@
 #include <new>
 #include <vector>
 
+#ifdef GENERATIVEQC_CPU_RESIDENT_THREADS
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
+#endif
+
 #ifdef GENERATIVEQC_CPU_RESIDENT_USE_EIGEN
 #include <Eigen/Core>
 #endif
 
 namespace generativeqc_tensor_cpu_resident {
+
+#ifdef GENERATIVEQC_CPU_RESIDENT_THREADS
+// Persistent lightweight thread pool for WASM-MT / native multi-threaded MLIP
+// execution. Amortizes worker startup across evaluations and keeps dispatch
+// overhead to tens of microseconds while preventing nested oversubscription.
+class ResidentThreadPool {
+ public:
+  static ResidentThreadPool& instance() {
+    static ResidentThreadPool pool;
+    return pool;
+  }
+
+  unsigned thread_count() const noexcept { return static_cast<unsigned>(workers_.size() + 1u); }
+
+  template <class Fn>
+  void parallel_for(std::int64_t total, std::int64_t grain, Fn&& fn) noexcept {
+    const unsigned nthreads = thread_count();
+    if (total <= grain || nthreads <= 1u || in_worker_) {
+      fn(0, total);
+      return;
+    }
+    const std::int64_t max_chunks = std::max<std::int64_t>(1, (total + grain - 1) / grain);
+    const unsigned active = static_cast<unsigned>(std::min<std::int64_t>(nthreads, max_chunks));
+    if (active <= 1u) {
+      fn(0, total);
+      return;
+    }
+    std::function<void(std::int64_t, std::int64_t)> task = [&fn](std::int64_t a, std::int64_t b) {
+      fn(a, b);
+    };
+    {
+      std::unique_lock<std::mutex> lock(mu_);
+      task_ = &task;
+      total_ = total;
+      active_ = active;
+      remaining_.store(active - 1u, std::memory_order_release);
+      ++generation_;
+    }
+    cv_start_.notify_all();
+    // Calling thread executes chunk 0 while worker threads execute chunks 1..active-1.
+    const std::int64_t c0 = 0;
+    const std::int64_t c1 = total / active;
+    if (c1 > c0) fn(c0, c1);
+    {
+      std::unique_lock<std::mutex> lock(mu_);
+      cv_done_.wait(lock, [&] { return remaining_.load(std::memory_order_acquire) == 0u; });
+      task_ = nullptr;
+    }
+  }
+
+ private:
+  ResidentThreadPool() {
+    unsigned hw = std::thread::hardware_concurrency();
+    if (hw == 0u) hw = 4u;
+    const unsigned target = std::min<unsigned>(8u, hw);
+    workers_.reserve(target > 1u ? target - 1u : 0u);
+    for (unsigned wid = 1u; wid < target; ++wid) {
+      workers_.emplace_back([this, wid] { worker_loop(wid); });
+    }
+  }
+
+  ~ResidentThreadPool() {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      stop_ = true;
+      ++generation_;
+    }
+    cv_start_.notify_all();
+    for (auto& t : workers_) {
+      if (t.joinable()) t.join();
+    }
+  }
+
+  void worker_loop(unsigned wid) noexcept {
+    in_worker_ = true;
+    std::uint64_t seen = 0;
+    for (;;) {
+      std::function<void(std::int64_t, std::int64_t)>* task = nullptr;
+      std::int64_t total = 0;
+      unsigned active = 0;
+      {
+        std::unique_lock<std::mutex> lock(mu_);
+        cv_start_.wait(lock, [&] { return generation_ != seen || stop_; });
+        if (stop_) return;
+        seen = generation_;
+        task = task_;
+        total = total_;
+        active = active_;
+      }
+      if (task && wid < active) {
+        const std::int64_t begin = (total * wid) / active;
+        const std::int64_t end = (total * (wid + 1u)) / active;
+        if (end > begin) (*task)(begin, end);
+        if (remaining_.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+          std::lock_guard<std::mutex> lock(mu_);
+          cv_done_.notify_one();
+        }
+      }
+    }
+  }
+
+  static inline thread_local bool in_worker_ = false;
+  std::mutex mu_;
+  std::condition_variable cv_start_;
+  std::condition_variable cv_done_;
+  std::vector<std::thread> workers_;
+  std::function<void(std::int64_t, std::int64_t)>* task_ = nullptr;
+  std::int64_t total_ = 0;
+  unsigned active_ = 0;
+  std::atomic<unsigned> remaining_{0};
+  std::uint64_t generation_ = 0;
+  bool stop_ = false;
+};
+
+inline unsigned resident_thread_count() noexcept {
+  return ResidentThreadPool::instance().thread_count();
+}
+
+inline void record_parallel_error(int* error, int local_err) noexcept {
+  if (!local_err || !error) return;
+  static std::mutex err_mu;
+  std::lock_guard<std::mutex> lock(err_mu);
+  if (*error == 0) *error = local_err;
+}
+
+template <class Fn>
+inline void run_indexed_loop(std::int64_t total, int* error, Fn&& body) noexcept {
+  // Amortize Emscripten pthread futex wakeup (~50-150 us) by staying serial on
+  // small elementwise tensors (e.g. <= 10-atom molecules).
+  ResidentThreadPool::instance().parallel_for(total, 16384, [&](std::int64_t z0, std::int64_t z1) {
+    int local_err = 0;
+    for (std::int64_t z = z0; z < z1; ++z) {
+      body(z, &local_err);
+    }
+    if (local_err) record_parallel_error(error, local_err);
+  });
+}
+#else
+inline unsigned resident_thread_count() noexcept { return 1u; }
+
+template <class Fn>
+inline void run_indexed_loop(std::int64_t total, int* error, Fn&& body) noexcept {
+  for (std::int64_t z = 0; z < total; ++z) {
+    body(z, error);
+  }
+}
+#endif
 
 struct BlobCopy {
   std::size_t arena_offset;
@@ -235,30 +390,58 @@ inline void gemm_rowmajor_ptrs(unsigned char* arena_a, std::size_t off_a, unsign
   const T* A = start_typed_array<T>(arena_a, off_a, static_cast<std::size_t>(batch * stride_a));
   const T* B = start_typed_array<T>(arena_b, off_b, static_cast<std::size_t>(batch * stride_b));
   T* C = ::new (static_cast<void*>(arena_c + off_c)) T[static_cast<std::size_t>(total)];
-  for (std::int64_t b = 0; b < batch; ++b) {
-    MutMap cm(C + b * stride_c, static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(n));
+  const auto run_batch_item = [&](std::int64_t b, std::int64_t m0, std::int64_t m1) {
+    const std::int64_t m_len = m1 - m0;
+    if (m_len <= 0) return;
+    MutMap cm(C + b * stride_c + m0 * n, static_cast<Eigen::Index>(m_len),
+              static_cast<Eigen::Index>(n));
     if (k == 0) {
       cm.setZero();
-      continue;
+      return;
     }
     if constexpr (!TransA && !TransB) {
-      ConstMap am(A + b * stride_a, static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(k));
+      ConstMap am(A + b * stride_a + m0 * k, static_cast<Eigen::Index>(m_len),
+                  static_cast<Eigen::Index>(k));
       ConstMap bm(B + b * stride_b, static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(n));
       cm.noalias() = alpha * (am * bm);
     } else if constexpr (!TransA && TransB) {
-      ConstMap am(A + b * stride_a, static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(k));
+      ConstMap am(A + b * stride_a + m0 * k, static_cast<Eigen::Index>(m_len),
+                  static_cast<Eigen::Index>(k));
       ConstMap bm(B + b * stride_b, static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(k));
       cm.noalias() = alpha * (am * bm.transpose());
     } else if constexpr (TransA && !TransB) {
       ConstMap am(A + b * stride_a, static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(m));
       ConstMap bm(B + b * stride_b, static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(n));
-      cm.noalias() = alpha * (am.transpose() * bm);
+      cm.noalias() =
+          alpha * (am.middleCols(static_cast<Eigen::Index>(m0), static_cast<Eigen::Index>(m_len))
+                       .transpose() *
+                   bm);
     } else {
       ConstMap am(A + b * stride_a, static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(m));
       ConstMap bm(B + b * stride_b, static_cast<Eigen::Index>(n), static_cast<Eigen::Index>(k));
-      cm.noalias() = alpha * (am.transpose() * bm.transpose());
+      cm.noalias() =
+          alpha * (am.middleCols(static_cast<Eigen::Index>(m0), static_cast<Eigen::Index>(m_len))
+                       .transpose() *
+                   bm.transpose());
     }
+  };
+#ifdef GENERATIVEQC_CPU_RESIDENT_THREADS
+  // Threshold on multiply-accumulate count (m*n*k) so small-molecule GEMMs stay
+  // single-threaded without paying Emscripten pthread futex wakeup latency.
+  const std::int64_t macs = batch * m * n * k;
+  if (batch > 1 && macs >= 131072) {
+    ResidentThreadPool::instance().parallel_for(batch, 1, [&](std::int64_t b0, std::int64_t b1) {
+      for (std::int64_t b = b0; b < b1; ++b) run_batch_item(b, 0, m);
+    });
+  } else if (batch == 1 && m >= 16 && macs >= 524288) {
+    ResidentThreadPool::instance().parallel_for(
+        m, 8, [&](std::int64_t m0, std::int64_t m1) { run_batch_item(0, m0, m1); });
+  } else {
+    for (std::int64_t b = 0; b < batch; ++b) run_batch_item(b, 0, m);
   }
+#else
+  for (std::int64_t b = 0; b < batch; ++b) run_batch_item(b, 0, m);
+#endif
   for (std::int64_t idx = 0; idx < total; ++idx) {
     check_finite(C[idx], error, step);
   }

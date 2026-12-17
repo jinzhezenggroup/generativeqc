@@ -5,6 +5,7 @@ import {
   AGENT_PROVIDER_PRESETS,
   buildAgentSystemPrompt,
   clearAgentApiKey,
+  createThinkTagSplitter,
   defaultAgentConfig,
   fetchAvailableModels,
   getAgentProviderPreset,
@@ -29,6 +30,32 @@ import {
   measureGeometry,
   registerExternalAgentBridge,
 } from "./agent-tools.mjs";
+import {
+  AGENT_MAX_THREADS,
+  createThread,
+  deleteThread,
+  deriveThreadTitle,
+  filterThreads,
+  formatThreadAsMarkdown,
+  loadActiveThreadId,
+  loadAgentThreads,
+  renameThread,
+  saveActiveThreadId,
+  saveAgentThreads,
+  upsertThread,
+} from "./agent-history.mjs";
+import {
+  AGENT_CUSTOM_SKILLS_KEY,
+  BUILTIN_QC_SKILLS,
+  deleteCustomSkill,
+  formatSkillsPromptIndex,
+  getAllQcSkills,
+  listQcSkillsIndex,
+  loadQcSkillContent,
+  setSkillEnabled,
+  upsertCustomSkill,
+} from "./agent-skills.mjs";
+import {filterCommands, scoreCommandMatch} from "./command-palette.mjs";
 import {translations} from "./i18n.mjs";
 
 function makeMemoryStorage() {
@@ -268,6 +295,14 @@ assert.match(mdReport, /6\.4500 eV/);
     highlightAtoms: async idx => ({ok: true, highlighted: idx}),
     getHistoryRecords: async () => [],
     exportReport: async fmt => ({format: fmt, content: "report"}),
+    editGeometryAndSymmetry: async args => ({ok: true, action: args.action, pointGroup: "C2v"}),
+    runExcitedStates: async args => ({ok: true, model: args.method === "tda" ? "TDA" : "TD-DFT (RPA)", states: [{state: 1, energyEv: 7.42, oscillatorStrength: 0.041}]}),
+    runSpectroscopyProperties: async args => ({ok: true, property: args.property, isotropicBohr3: 9.75}),
+    runMultiwfnAnalysis: async args => ({ok: true, analysis: args.analysis, pairs: [{atoms: [1, 2], mayer: 0.96}]}),
+    runReactionPath: async args => {
+      if (args.kind === "irc" && !args._hasTs) throw new Error("IRC requires a converged transition state with an imaginary mode.");
+      return {ok: true, kind: args.kind, forwardBarrierKcalMol: 32.1};
+    },
   };
   const tools = createWorkbenchTools(controller);
 
@@ -282,11 +317,45 @@ assert.match(mdReport, /6\.4500 eV/);
   };
   const bridge = registerExternalAgentBridge(tools, controller, fakeGlobal);
   assert.equal(fakeGlobal.gqcAgent, bridge);
-  assert.equal(bridge.listTools().length, 10);
-  assert.equal(webMcpRegistered.length, 10);
+  assert.equal(bridge.listTools().length, 17);
+  assert.equal(webMcpRegistered.length, 17);
   assert.ok(webMcpRegistered.includes("generativeqc_run_calculation"));
+  assert.ok(webMcpRegistered.includes("generativeqc_list_qc_skills"));
+  assert.ok(webMcpRegistered.includes("generativeqc_load_qc_skill"));
+  assert.ok(webMcpRegistered.includes("generativeqc_edit_geometry_and_symmetry"));
+  assert.ok(webMcpRegistered.includes("generativeqc_run_excited_states"));
+  assert.ok(webMcpRegistered.includes("generativeqc_run_spectroscopy_properties"));
+  assert.ok(webMcpRegistered.includes("generativeqc_run_multiwfn_analysis"));
+  assert.ok(webMcpRegistered.includes("generativeqc_run_reaction_path"));
   const directMeasure = await bridge.callTool("measure_geometry", {atom_indices: [1, 2]});
   assert.equal(directMeasure.kind, "distance");
+  const directSkillList = await bridge.callTool("list_qc_skills", {});
+  assert.equal(directSkillList.count, 6);
+  const directSkillLoad = await bridge.callTool("load_qc_skill", {skill_id: "ts-neb-irc-workflow"});
+  assert.match(directSkillLoad.instructions, /IRC/);
+  const directSym = await bridge.callTool("edit_geometry_and_symmetry", {action: "detect_symmetry"});
+  assert.equal(directSym.pointGroup, "C2v");
+  const cfgProps = bridge.listTools().find(t => t.name === "configure_calculation")?.parameters?.properties ?? {};
+  const cfgSchema = cfgProps.accuracy_preset?.enum ?? [];
+  assert.ok(cfgSchema.includes("mlip"), "configure_calculation must expose 'mlip' AI Fast preset");
+  assert.ok(cfgProps.solvent?.enum?.includes("water") && cfgProps.solvent?.enum?.includes("custom"), "configure_calculation must expose C-PCM solvents");
+  assert.ok(cfgProps.task?.enum?.includes("ts"), "configure_calculation must expose 'ts' task hint");
+  const runModes = bridge.listTools().find(t => t.name === "run_calculation")?.parameters?.properties?.mode?.enum ?? [];
+  assert.ok(runModes.includes("ts"), "run_calculation must support mode='ts'");
+  const editActions = bridge.listTools().find(t => t.name === "edit_geometry_and_symmetry")?.parameters?.properties?.action?.enum ?? [];
+  assert.ok(editActions.includes("open_builder_studio") && editActions.includes("open_diagram_si") && editActions.includes("open_reaction_dialog") && editActions.includes("check_stability"));
+  const reportFormats = bridge.listTools().find(t => t.name === "export_report")?.parameters?.properties?.format?.enum ?? [];
+  assert.ok(reportFormats.includes("gqc_json") && reportFormats.includes("share_url"));
+  const tddftRes = await bridge.callTool("run_excited_states", {n_roots: 4, method: "rpa", spin: "singlet"});
+  assert.equal(tddftRes.ok, true);
+  assert.equal(tddftRes.states[0].energyEv, 7.42);
+  const polRes = await bridge.callTool("run_spectroscopy_properties", {property: "polarizability"});
+  assert.equal(polRes.isotropicBohr3, 9.75);
+  const mwfnRes = await bridge.callTool("run_multiwfn_analysis", {analysis: "bond_orders"});
+  assert.equal(mwfnRes.pairs[0].mayer, 0.96);
+  const nebRes = await bridge.callTool("run_reaction_path", {kind: "neb", preset: "hcn-hnc", images: 5, max_iter: 10});
+  assert.equal(nebRes.forwardBarrierKcalMol, 32.1);
+  await assert.rejects(() => bridge.callTool("run_reaction_path", {kind: "irc"}), /imaginary mode/i);
 
   let turnCall = 0;
   const confirmedCalls = [];
@@ -357,12 +426,244 @@ assert.match(mdReport, /6\.4500 eV/);
   assert.equal(limited.steps, 1);
 }
 
-// 7. System prompt includes snapshot + EN/ZH i18n parity check for all agent* keys.
-assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "zh"), /H₂O/);
-assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "en"), /H₂O/);
+// 7. System prompt includes snapshot + progressive-disclosure QC skills index + EN/ZH i18n parity check.
+const skillsIndexPrompt = formatSkillsPromptIndex(BUILTIN_QC_SKILLS, "en");
+assert.match(skillsIndexPrompt, /method-basis-selection/);
+assert.match(skillsIndexPrompt, /troubleshooting/);
+assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "zh", skillsIndexPrompt), /H₂O/);
+assert.match(buildAgentSystemPrompt({molecule: {formula: "H₂O"}}, "en", skillsIndexPrompt), /ts-neb-irc-workflow/);
 const zhAgentKeys = Object.keys(translations.zh).filter(k => k.startsWith("agent")).sort();
 const enAgentKeys = Object.keys(translations.en).filter(k => k.startsWith("agent")).sort();
-assert.ok(zhAgentKeys.length >= 35);
+assert.ok(zhAgentKeys.length >= 60);
 assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must match exactly");
+
+// 8. Multi-thread persistent AI chat history: CRUD, search, quota pruning, Markdown export.
+{
+  const histStore = makeMemoryStorage();
+  assert.equal(deriveThreadTitle("Analyze HOMO orbital", "H₂O"), "H₂O · Analyze HOMO orbital");
+  assert.equal(deriveThreadTitle("H₂O vibrational frequencies", "H₂O"), "H₂O vibrational frequencies");
+
+  const t1 = createThread({
+    id: "t-water",
+    formula: "H₂O",
+    now: 1000,
+    messages: [
+      {role: "user", content: "Optimize water and show HOMO"},
+      {
+        role: "assistant",
+        content: "| Prop | Value |\n| --- | --- |\n| Energy | -76.33 Eh |",
+        tool_calls: [{id: "tc1", type: "function", function: {name: "run_calculation", arguments: '{"mode":"optimize"}'}}],
+      },
+      {role: "tool", tool_call_id: "tc1", name: "run_calculation", content: '{"energyEh":-76.33}'},
+    ],
+  });
+  const t2 = createThread({
+    id: "t-benzene",
+    formula: "C₆H₆",
+    now: 2000,
+    messages: [{role: "user", content: "Check benzene D6h symmetry"}],
+  });
+  let list = saveAgentThreads(upsertThread(upsertThread([], t1), t2), histStore);
+  saveActiveThreadId("t-benzene", histStore);
+  assert.equal(loadActiveThreadId(histStore), "t-benzene");
+
+  const reloaded = loadAgentThreads(histStore);
+  assert.equal(reloaded.length, 2);
+  assert.equal(reloaded[0].id, "t-benzene", "Most recent thread should sort first");
+  assert.equal(filterThreads(reloaded, "homo").length, 1);
+  assert.equal(filterThreads(reloaded, "C₆H₆").length, 1);
+
+  list = saveAgentThreads(renameThread(reloaded, "t-water", "Water Orbital Study"), histStore);
+  assert.equal(list.find(t => t.id === "t-water")?.title, "Water Orbital Study");
+
+  const md = formatThreadAsMarkdown(list.find(t => t.id === "t-water"), "en");
+  assert.match(md, /# Water Orbital Study/);
+  assert.match(md, /\| Energy \| -76\.33 Eh \|/);
+  assert.match(md, /run_calculation/);
+
+  list = saveAgentThreads(deleteThread(list, "t-benzene"), histStore);
+  assert.equal(list.length, 1);
+
+  // Max-thread cap (50) check.
+  let many = [];
+  for (let i = 0; i < AGENT_MAX_THREADS + 12; i++) {
+    many = upsertThread(many, createThread({id: `bulk-${i}`, now: 5000 + i, messages: [{role: "user", content: `Prompt ${i}`}]}));
+  }
+  const capped = saveAgentThreads(many, histStore);
+  assert.equal(capped.length, AGENT_MAX_THREADS);
+  assert.equal(capped[0].id, `bulk-${AGENT_MAX_THREADS + 11}`);
+}
+
+// 9. On-demand QC Skills: 6 built-in skills, toggle enable/disable, custom skill CRUD.
+{
+  const skillStore = makeMemoryStorage();
+  assert.equal(BUILTIN_QC_SKILLS.length, 6);
+  const expectedIds = [
+    "method-basis-selection",
+    "ts-neb-irc-workflow",
+    "wavefunction-analysis",
+    "thermo-solvation",
+    "spectra-excited",
+    "troubleshooting",
+  ];
+  assert.deepEqual(BUILTIN_QC_SKILLS.map(s => s.id), expectedIds);
+  for (const s of BUILTIN_QC_SKILLS) {
+    assert.equal(/[\u4e00-\u9fff]/.test(s.titleEn + s.summaryEn + s.contentEn), false, `EN skill ${s.id} leaked CJK`);
+  }
+
+  // Toggle off a built-in skill and verify it disappears from enabled index & load.
+  setSkillEnabled("troubleshooting", false, skillStore);
+  assert.equal(listQcSkillsIndex({lang: "en", store: skillStore}).count, 5);
+  assert.ok(loadQcSkillContent("troubleshooting", {lang: "en", store: skillStore}).error);
+  setSkillEnabled("troubleshooting", true, skillStore);
+  assert.equal(listQcSkillsIndex({lang: "en", store: skillStore}).count, 6);
+
+  // Custom skill CRUD persisted in gqc.agentCustomSkills.
+  const created = upsertCustomSkill({
+    title: "Catalysis Group SOP",
+    summary: "Standard Pd-catalyst DFT workflow",
+    tags: "catalysis, pd",
+    content: "1. Optimize at PBE-D3(BJ)/def2-SVP.\n2. Single-point at wB97M-V/def2-TZVP.",
+  }, skillStore);
+  assert.ok(created && created.id.startsWith("custom-"));
+  assert.ok(skillStore.getItem(AGENT_CUSTOM_SKILLS_KEY)?.includes("Catalysis Group SOP"));
+  assert.equal(getAllQcSkills({store: skillStore}).length, 7);
+  const loadedCustom = loadQcSkillContent(created.id, {lang: "en", store: skillStore});
+  assert.match(loadedCustom.instructions, /def2-TZVP/);
+  assert.equal(deleteCustomSkill("method-basis-selection", skillStore), false, "Built-in skills cannot be deleted");
+  assert.equal(deleteCustomSkill(created.id, skillStore), true);
+  assert.equal(getAllQcSkills({store: skillStore}).length, 6);
+}
+
+// 10. Quick Command Palette fuzzy matching & ranking.
+{
+  const cmds = [
+    {id: "opt", category: "Tools", label: "Run Geometry Optimization", keywords: ["optimize", "opt", "优化"]},
+    {id: "skills", category: "AI", label: "Open QC Skills Library", keywords: ["skills", "sop", "技能"]},
+    {id: "benz", category: "Molecule", label: "Benzene C6H6", keywords: ["benzene", "苯"]},
+    {id: "disabled", category: "Tools", label: "Disabled Action", disabled: true},
+  ];
+  assert.equal(filterCommands(cmds, "").length, 3, "Disabled commands must be filtered out");
+  assert.equal(filterCommands(cmds, "skill")[0].id, "skills");
+  assert.equal(filterCommands(cmds, "苯")[0].id, "benz");
+  assert.equal(filterCommands(cmds, "geo opt")[0].id, "opt");
+  assert.ok(scoreCommandMatch("opt", cmds[0]) > scoreCommandMatch("rgo", cmds[0]));
+  assert.equal(filterCommands(cmds, "zzzz-no-match").length, 0);
+}
+
+// 11. Streaming reasoning capture (reasoning_content, reasoning, split <think> tags),
+// wire-message stripping, and chat-history reasoning persistence.
+{
+  // (a) Direct chunk-split <think>...</think> splitter test.
+  let splitReason = "";
+  let splitAnswer = "";
+  const splitter = createThinkTagSplitter({
+    onReasoning: d => { splitReason += d; },
+    onContent: d => { splitAnswer += d; },
+  });
+  for (const ch of ["<thi", "nk>Step 1: check ", "spin.\n</thi", "nk>\n\nFinal answer."]) {
+    splitter.push(ch);
+  }
+  splitter.flush();
+  assert.equal(splitReason, "Step 1: check spin.\n");
+  assert.equal(splitAnswer, "Final answer.");
+
+  // (b) SSE delta.reasoning_content (DeepSeek / Qwen / ModelScope).
+  const r1Deltas = [];
+  const c1Deltas = [];
+  const resR1 = await streamChatCompletion(
+    {baseUrl: "https://api.example.com/v1", model: "deepseek-reasoner", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "Explain water geometry"}]},
+    {
+      fetch: async () => makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {reasoning_content: "Check H-O-H "}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {reasoning_content: "angle ~104.5 deg."}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {content: "Water is bent."}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+      onReasoningDelta: d => r1Deltas.push(d),
+      onDelta: d => c1Deltas.push(d),
+    },
+  );
+  assert.equal(r1Deltas.join(""), "Check H-O-H angle ~104.5 deg.");
+  assert.equal(resR1.reasoning, "Check H-O-H angle ~104.5 deg.");
+  assert.equal(c1Deltas.join(""), "Water is bent.");
+  assert.equal(resR1.content, "Water is bent.");
+
+  // (c) SSE delta.reasoning (OpenRouter / Ollama).
+  const resOr = await streamChatCompletion(
+    {baseUrl: "https://api.example.com/v1", model: "qwen3", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "Hi"}]},
+    {
+      fetch: async () => makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {reasoning: "Thinking via OpenRouter."}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {content: "Hello!"}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]),
+    },
+  );
+  assert.equal(resOr.reasoning, "Thinking via OpenRouter.");
+  assert.equal(resOr.content, "Hello!");
+
+  // (d) Non-streaming JSON fallback with message.reasoning_content & <think> tag.
+  const resJson = await streamChatCompletion(
+    {baseUrl: "https://api.example.com/v1", model: "mock", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "Test"}]},
+    {
+      stream: false,
+      fetch: async () => new Response(JSON.stringify({
+        model: "mock",
+        choices: [{message: {role: "assistant", reasoning_content: "Part A. ", content: "<think>Part B.</think>\nDone."}}],
+      }), {status: 200, headers: {"Content-Type": "application/json"}}),
+    },
+  );
+  assert.equal(resJson.reasoning, "Part A. Part B.");
+  assert.equal(resJson.content, "Done.");
+
+  // (e) runAgentTurn emits reasoning-delta, stores reasoning in turnMessages, and strips it from outgoing wire payloads.
+  let sentBody = null;
+  const turnEvts = [];
+  const turnRes = await runAgentTurn({
+    config: {baseUrl: "https://api.example.com/v1", model: "deepseek-reasoner", apiKey: "sk-1"},
+    messages: [
+      {role: "user", content: "Prior question"},
+      {role: "assistant", content: "Prior answer", reasoning: "Client-only thought", thinkingMs: 1200},
+      {role: "user", content: "Next question"},
+    ],
+    getSnapshot: () => ({}),
+    tools: [],
+    onEvent: e => turnEvts.push(e),
+    fetch: async (_url, init) => {
+      sentBody = JSON.parse(init.body);
+      return makeSseResponse([
+        `data: ${JSON.stringify({choices: [{delta: {reasoning_content: "Deep analysis."}}]})}\n\n`,
+        `data: ${JSON.stringify({choices: [{delta: {content: "Concise reply."}}]})}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+    },
+  });
+  assert.equal(sentBody.messages.some(m => "reasoning" in m || "thinkingMs" in m), false, "Wire API payload must not include client-only reasoning metadata");
+  assert.ok(turnEvts.some(e => e.type === "reasoning-delta" && e.delta === "Deep analysis."));
+  assert.equal(turnRes.turnMessages[0].reasoning, "Deep analysis.");
+  assert.equal(turnRes.turnMessages[0].content, "Concise reply.");
+
+  // (f) agent-history.mjs persists reasoning + thinkingMs and exports <details> in Markdown.
+  const rStore = makeMemoryStorage();
+  const rThread = createThread({
+    id: "t-reason",
+    formula: "H₂O",
+    messages: [
+      {role: "user", content: "Explain dipole"},
+      {role: "assistant", content: "Water has a 1.85 D dipole.", reasoning: "Lone pairs on O break symmetry.", thinkingMs: 2400},
+    ],
+  });
+  saveAgentThreads([rThread], rStore);
+  const [loadedR] = loadAgentThreads(rStore);
+  assert.equal(loadedR.messages[1].reasoning, "Lone pairs on O break symmetry.");
+  assert.equal(loadedR.messages[1].thinkingMs, 2400);
+  const rMd = formatThreadAsMarkdown(loadedR, "en");
+  assert.match(rMd, /<details><summary>Reasoning \(2\.4 s\)<\/summary>/);
+  assert.match(rMd, /Lone pairs on O break symmetry\./);
+}
 
 console.log("agent-unit-test passed");
