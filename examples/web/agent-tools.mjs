@@ -1,0 +1,558 @@
+/** Structured Workbench Tool Registry, geometry math, ΔE comparisons, and WebMCP bridge.
+ *
+ * Pure ES module with zero DOM dependencies: binds to a thin ``controller``
+ * facade provided by ``app.mjs`` so every tool is independently unit-testable
+ * in Node.js and reusable by both the built-in BYOK Copilot and external
+ * browser agents (``window.gqcAgent`` / ``navigator.modelContext``).
+ */
+
+import {elements} from "./molecule.mjs";
+
+export const EV_PER_HARTREE = 27.211386245988;
+export const KCAL_PER_HARTREE = 627.5094740631;
+export const KJ_PER_HARTREE = 2625.4996394799;
+
+function vecSub(a, b) {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function vecDot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function vecCross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function vecNorm(a) {
+  return Math.hypot(a[0], a[1], a[2]);
+}
+
+function atomCoord(coordinates, oneBasedIndex) {
+  const idx = Number(oneBasedIndex) - 1;
+  const base = idx * 3;
+  return [coordinates[base], coordinates[base + 1], coordinates[base + 2]];
+}
+
+/** Measure exact bond length (2 atoms), angle (3 atoms), or IUPAC dihedral (4 atoms).
+ * Atom indices are 1-based to match XYZ tables and GaussView/Workbench labels. */
+export function measureGeometry(numbers, coordinates, atomIndices) {
+  if (!Array.isArray(numbers) || !numbers.length || !coordinates?.length) {
+    throw new Error("No molecule is currently loaded.");
+  }
+  if (!Array.isArray(atomIndices) || atomIndices.length < 2 || atomIndices.length > 4) {
+    throw new Error("atom_indices must contain 2 (distance), 3 (angle), or 4 (dihedral) 1-based atom indices.");
+  }
+  const nAtoms = numbers.length;
+  const indices = atomIndices.map(v => Number(v));
+  const seen = new Set();
+  for (const idx of indices) {
+    if (!Number.isInteger(idx) || idx < 1 || idx > nAtoms) {
+      throw new Error(`Atom index ${idx} is out of range (1..${nAtoms}).`);
+    }
+    if (seen.has(idx)) {
+      throw new Error(`Duplicate atom index ${idx} in measurement.`);
+    }
+    seen.add(idx);
+  }
+  const labels = indices.map(i => `${elements[numbers[i - 1]] || `Z${numbers[i - 1]}`}${i}`);
+  const pts = indices.map(i => atomCoord(coordinates, i));
+
+  if (indices.length === 2) {
+    const dist = vecNorm(vecSub(pts[1], pts[0]));
+    return {
+      kind: "distance",
+      atoms: labels,
+      indices,
+      value: Number(dist.toFixed(6)),
+      unit: "Å",
+    };
+  }
+  if (indices.length === 3) {
+    const u = vecSub(pts[0], pts[1]);
+    const v = vecSub(pts[2], pts[1]);
+    const denom = vecNorm(u) * vecNorm(v);
+    if (denom < 1e-12) throw new Error("Degenerate bond angle (overlapping atoms).");
+    const cosTheta = Math.max(-1, Math.min(1, vecDot(u, v) / denom));
+    const deg = Math.acos(cosTheta) * (180 / Math.PI);
+    return {
+      kind: "angle",
+      atoms: labels,
+      indices,
+      value: Number(deg.toFixed(4)),
+      unit: "deg",
+    };
+  }
+  // 4-atom IUPAC dihedral (a-b-c-d).
+  const b1 = vecSub(pts[1], pts[0]);
+  const b2 = vecSub(pts[2], pts[1]);
+  const b3 = vecSub(pts[3], pts[2]);
+  const b2Len = vecNorm(b2);
+  if (b2Len < 1e-12) throw new Error("Degenerate dihedral (overlapping central atoms).");
+  const b2Hat = [b2[0] / b2Len, b2[1] / b2Len, b2[2] / b2Len];
+  const n1 = vecCross(b1, b2);
+  const n2 = vecCross(b2, b3);
+  if (vecNorm(n1) < 1e-12 || vecNorm(n2) < 1e-12) {
+    throw new Error("Degenerate dihedral (collinear bond vectors).");
+  }
+  const m1 = vecCross(n1, b2Hat);
+  const x = vecDot(n1, n2);
+  const y = vecDot(m1, n2);
+  const deg = Math.atan2(y, x) * (180 / Math.PI);
+  return {
+    kind: "dihedral",
+    atoms: labels,
+    indices,
+    value: Number(deg.toFixed(4)),
+    unit: "deg",
+  };
+}
+
+/** Classify whether a requested calculation should trigger confirmation in "smart" approval mode. */
+export function estimateCalculationCost(args = {}, snapshot = {}) {
+  const method = String(args.method || snapshot.config?.method || "").toLowerCase();
+  const basis = String(args.basis || snapshot.config?.basis || "").toLowerCase();
+  const nAtoms = Number(snapshot.molecule?.atomCount ?? 0);
+  const optimize = args.mode === "optimize" || Boolean(args.optimize);
+  const vibrations = Boolean(args.with_vibrations ?? snapshot.config?.withVibrations);
+  const isRemote = snapshot.backend?.mode === "remote";
+
+  const isFastSurrogate = method.startsWith("dpa4-") || method.includes("gfn1") || method.includes("xtb");
+  const isPostHf = method.includes("ccsd") || method.includes("mp2");
+  const isLargeBasis = basis.includes("tzv") || basis.includes("aug-") || basis.includes("pvtz");
+
+  if (isFastSurrogate) {
+    if (vibrations && nAtoms > 15) {
+      return {confirm: true, reason: `Vibrational analysis on ${nAtoms} atoms with ${method} requires ${6 * nAtoms} gradient evaluations.`};
+    }
+    return {confirm: false, reason: ""};
+  }
+  if (isRemote && nAtoms <= 20 && !isPostHf && !vibrations) {
+    return {confirm: false, reason: ""};
+  }
+  if (isPostHf) {
+    return {confirm: true, reason: `Correlated post-HF method (${method}${basis ? `/${basis}` : ""}) can take substantial compute time.`};
+  }
+  if (vibrations && nAtoms > 4) {
+    return {confirm: true, reason: `Numerical vibrations on ${nAtoms} atoms (${method}${basis ? `/${basis}` : ""}) require ${6 * nAtoms} force evaluations.`};
+  }
+  if (optimize && (nAtoms > 6 || isLargeBasis)) {
+    return {confirm: true, reason: `Geometry optimization on ${nAtoms} atoms with ${method}${basis ? `/${basis}` : ""} may take several seconds to minutes in WASM.`};
+  }
+  if (nAtoms > 10 || (isLargeBasis && nAtoms > 5)) {
+    return {confirm: true, reason: `Quantum chemistry calculation on ${nAtoms} atoms with ${method}${basis ? `/${basis}` : ""} may be slow in browser WASM.`};
+  }
+  return {confirm: false, reason: ""};
+}
+
+/** Compare energies across saved or recent history runs and compute relative ΔE values. */
+export function compareHistoryRuns(records, {runIds = null, referenceId = null, limit = 10} = {}) {
+  const list = Array.isArray(records) ? records : [];
+  let selected = list.filter(rec => Number.isFinite(rec?.energy));
+  if (Array.isArray(runIds) && runIds.length) {
+    const wanted = new Set(runIds.map(String));
+    selected = selected.filter(rec => wanted.has(String(rec.id)));
+  } else {
+    selected = selected.slice(0, Math.max(1, Math.min(20, Number(limit) || 10)));
+  }
+  if (!selected.length) {
+    return {count: 0, referenceId: null, entries: [], note: "No completed calculations with finite energies found in history."};
+  }
+  let ref = referenceId
+    ? selected.find(r => String(r.id) === String(referenceId))
+    : null;
+  if (!ref) {
+    ref = selected.reduce((best, cur) => (cur.energy < best.energy ? cur : best), selected[0]);
+  }
+  const entries = selected.map(rec => {
+    const dEh = rec.energy - ref.energy;
+    return {
+      id: rec.id ?? null,
+      title: rec.title || rec.formula || "Untitled",
+      formula: rec.formula || "",
+      method: rec.method || "",
+      basis: rec.basis || "(built-in)",
+      charge: rec.charge ?? 0,
+      multiplicity: rec.multiplicity ?? 1,
+      energyEh: Number(rec.energy.toFixed(8)),
+      deltaEh: Number(dEh.toFixed(8)),
+      deltaEv: Number((dEh * EV_PER_HARTREE).toFixed(5)),
+      deltaKcalMol: Number((dEh * KCAL_PER_HARTREE).toFixed(3)),
+      deltaKjMol: Number((dEh * KJ_PER_HARTREE).toFixed(3)),
+      gapEv: Number.isFinite(rec.gapEv) ? Number(rec.gapEv.toFixed(4)) : null,
+      imaginaryModes: rec.imaginaryCount ?? null,
+      isReference: rec === ref,
+    };
+  });
+  return {
+    count: entries.length,
+    referenceId: ref.id ?? null,
+    referenceTitle: ref.title || ref.formula || "Reference",
+    referenceEnergyEh: Number(ref.energy.toFixed(8)),
+    entries,
+  };
+}
+
+/** Generate a clean Markdown summary report grounded in the active workbench snapshot. */
+export function formatMarkdownReport(snapshot, citationText = "", lang = "zh") {
+  const isZh = lang === "zh";
+  const mol = snapshot?.molecule;
+  const res = snapshot?.lastResult;
+  const lines = [];
+  lines.push(isZh ? "# GenerativeQC 计算摘要报告" : "# GenerativeQC Calculation Report");
+  lines.push("");
+  if (mol) {
+    lines.push(isZh
+      ? `- **分子**: ${mol.formula || "未知"}（${mol.atomCount} 原子，电荷 ${mol.charge}，自旋多重度 ${mol.multiplicity}${mol.pointGroup ? `，点群 ${mol.pointGroup}` : ""}）`
+      : `- **Molecule**: ${mol.formula || "Unknown"} (${mol.atomCount} atoms, charge ${mol.charge}, multiplicity ${mol.multiplicity}${mol.pointGroup ? `, point group ${mol.pointGroup}` : ""})`);
+  }
+  if (res) {
+    const level = res.basis ? `${res.method}/${res.basis}` : res.method;
+    lines.push(isZh ? `- **计算水平**: \`${level}\`` : `- **Level of theory**: \`${level}\``);
+    lines.push(isZh
+      ? `- **总能量**: \`${res.energyEh.toFixed(8)} Eh\` (\`${(res.energyEh * EV_PER_HARTREE).toFixed(4)} eV\`)`
+      : `- **Total energy**: \`${res.energyEh.toFixed(8)} Eh\` (\`${(res.energyEh * EV_PER_HARTREE).toFixed(4)} eV\`)`);
+    if (Number.isFinite(res.homoLumoGapEv)) {
+      lines.push(isZh
+        ? `- **HOMO–LUMO 能隙**: \`${res.homoLumoGapEv.toFixed(4)} eV\``
+        : `- **HOMO–LUMO gap**: \`${res.homoLumoGapEv.toFixed(4)} eV\``);
+    }
+    if (Number.isFinite(res.dipoleDebye)) {
+      lines.push(isZh
+        ? `- **偶极矩**: \`${res.dipoleDebye.toFixed(4)} D\``
+        : `- **Dipole moment**: \`${res.dipoleDebye.toFixed(4)} D\``);
+    }
+    if (res.vibrations) {
+      lines.push(isZh
+        ? `- **振动分析**: ${res.vibrations.modeCount} 个简正模式，${res.vibrations.imaginaryCount} 个虚频`
+        : `- **Vibrations**: ${res.vibrations.modeCount} normal modes, ${res.vibrations.imaginaryCount} imaginary`);
+    }
+  } else {
+    lines.push(isZh ? "- **结果**: 尚未运行计算。" : "- **Result**: No calculation has completed yet.");
+  }
+  if (citationText) {
+    lines.push("");
+    lines.push(isZh ? "## 参考文献" : "## References");
+    lines.push(citationText.trim());
+  }
+  return lines.join("\n");
+}
+
+/** Build the structured OpenAI-compatible Workbench Tool Registry bound to ``controller``. */
+export function createWorkbenchTools(controller) {
+  return [
+    {
+      name: "get_workbench_state",
+      description: "Read the live state of GenerativeQC Browser Workbench including current molecule, XYZ coordinates, active method/basis configuration, latest calculation results, and saved history count.",
+      parameters: {
+        type: "object",
+        properties: {
+          include_xyz: {
+            type: "boolean",
+            description: "Include the full XYZ coordinate block in the response (default true).",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        return await controller.getState({includeXyz: args.include_xyz !== false});
+      },
+    },
+    {
+      name: "set_molecule",
+      description: "Load a molecule into the 3D workbench from a built-in preset name (water, methane, ammonia, oh, ethanol, benzene), a SMILES string (converted to 3D via OpenChemLib), or an XYZ coordinate block.",
+      parameters: {
+        type: "object",
+        properties: {
+          preset: {
+            type: "string",
+            description: "Built-in preset molecule ID: water, methane, ammonia, oh, ethanol, or benzene.",
+          },
+          smiles: {
+            type: "string",
+            description: "SMILES string to convert to 3D coordinates (e.g. 'CCO', 'c1ccccc1', 'CC(=O)O').",
+          },
+          xyz: {
+            type: "string",
+            description: "Complete XYZ coordinate block in Angstroms.",
+          },
+          charge: {
+            type: "integer",
+            description: "Optional net molecular charge override.",
+          },
+          multiplicity: {
+            type: "integer",
+            minimum: 1,
+            description: "Optional spin multiplicity override (1=singlet, 2=doublet, 3=triplet).",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        return await controller.setMolecule(args);
+      },
+    },
+    {
+      name: "measure_geometry",
+      description: "Compute exact interatomic distance (2 atoms, Å), bond angle (3 atoms, deg), or IUPAC dihedral angle (4 atoms, deg) on the currently loaded molecule using 1-based atom indices.",
+      parameters: {
+        type: "object",
+        properties: {
+          atom_indices: {
+            type: "array",
+            items: {type: "integer", minimum: 1},
+            minItems: 2,
+            maxItems: 4,
+            description: "1-based atom indices: [i, j] for distance, [i, j, k] for angle, [i, j, k, l] for dihedral.",
+          },
+        },
+        required: ["atom_indices"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        const mol = await controller.getMoleculeGeometry();
+        return measureGeometry(mol.numbers, mol.coordinates, args.atom_indices);
+      },
+    },
+    {
+      name: "list_available_methods",
+      description: "Query supported quantum chemistry methods, DFT functionals, MLIPs (DPA4-OMol25), and basis sets available in the active backend so you never guess unsupported names.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Optional case-insensitive filter substring (e.g. 'pbe', 'b3lyp', 'dpa4', 'xtb', 'ccsd').",
+          },
+          category: {
+            type: "string",
+            enum: ["all", "mlip", "semiempirical", "dft", "wavefunction"],
+            description: "Optional method category filter.",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            maximum: 60,
+            description: "Maximum number of methods to return (default 25).",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        return await controller.listMethods(args);
+      },
+    },
+    {
+      name: "configure_calculation",
+      description: "Configure workbench calculation settings (accuracy preset, method, basis set, charge, spin multiplicity, RI/DF density fitting, analytic forces, vibrational analysis, DFT grid).",
+      parameters: {
+        type: "object",
+        properties: {
+          accuracy_preset: {
+            type: "string",
+            enum: ["low", "medium", "high", "xhigh", "custom"],
+            description: "Optional named accuracy preset.",
+          },
+          method: {
+            type: "string",
+            description: "Method ID (e.g. 'pbe', 'b3lyp', 'wb97m-v', 'r2scan-3c', 'gfn1-xtb', 'dpa4-nano-omol25', 'dpa4-mini-omol25', 'dpa4-neo-omol25').",
+          },
+          basis: {
+            type: "string",
+            description: "Basis set ID (e.g. 'sto-3g', 'def2-svp', 'def2-tzvp', '6-31g*', 'cc-pvdz'). Ignored for built-in-basis methods like GFN1-xTB, r2SCAN-3c, or DPA4.",
+          },
+          charge: {type: "integer"},
+          multiplicity: {type: "integer", minimum: 1},
+          with_forces: {type: "boolean"},
+          with_vibrations: {type: "boolean"},
+          temperature_k: {type: "number", minimum: 1},
+          scf_df: {type: "boolean", description: "Enable RI/DF density fitting for SCF when supported."},
+          grid: {type: "integer", minimum: 0, maximum: 9, description: "DFT quadrature grid level (0-9)."},
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        return await controller.configureCalculation(args);
+      },
+    },
+    {
+      name: "run_calculation",
+      description: "Execute a real single-point or geometry optimization calculation in the active workbench engine (WASM/WebGPU, DPA4 MLIP, or connected local server) and return the converged numerical results.",
+      mutatesCompute: true,
+      needsConfirmation: (args, snapshot) => estimateCalculationCost(args, snapshot),
+      parameters: {
+        type: "object",
+        properties: {
+          mode: {
+            type: "string",
+            enum: ["single_point", "optimize"],
+            description: "Run either a single-point energy/properties evaluation or a geometry optimization.",
+          },
+          with_forces: {
+            type: "boolean",
+            description: "Optional override to compute analytic forces during a single-point run.",
+          },
+          with_vibrations: {
+            type: "boolean",
+            description: "Optional override to compute harmonic frequencies and thermochemistry.",
+          },
+        },
+        required: ["mode"],
+        additionalProperties: false,
+      },
+      async execute(args = {}, ctx = {}) {
+        return await controller.runCalculation(args, ctx.signal);
+      },
+    },
+    {
+      name: "visualize_result",
+      description: "Update the 3D molecular viewport and results dock to display a molecular orbital (HOMO/LUMO/index), electron density, spin density, electrostatic potential (ESP) surface, dipole arrow, partial-charge coloring, force vectors, or normal-mode vibration animation.",
+      parameters: {
+        type: "object",
+        properties: {
+          view: {
+            type: "string",
+            enum: ["orbital", "density", "spin", "esp", "vibration", "stop_vibration", "dipole", "charges", "clear_surface"],
+            description: "Visualization action to activate in the 3D viewport.",
+          },
+          orbital: {
+            type: "string",
+            description: "When view='orbital': 'HOMO', 'LUMO', 'HOMO-1', 'LUMO+1', or a 1-based MO index string like '5'.",
+          },
+          spin: {
+            type: "string",
+            enum: ["alpha", "beta"],
+            description: "Spin channel for unrestricted orbitals (default 'alpha').",
+          },
+          mode_index: {
+            type: "integer",
+            minimum: 1,
+            description: "When view='vibration': 1-based vibrational mode index to animate.",
+          },
+        },
+        required: ["view"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        return await controller.visualizeResult(args);
+      },
+    },
+    {
+      name: "highlight_atoms",
+      description: "Highlight specific 1-based atom indices in the 3D molecular viewer (or clear selection with an empty array) to draw the user's attention to an active site or functional group.",
+      parameters: {
+        type: "object",
+        properties: {
+          atom_indices: {
+            type: "array",
+            items: {type: "integer", minimum: 1},
+            description: "1-based atom indices to highlight in the 3D viewer. Pass [] to clear.",
+          },
+        },
+        required: ["atom_indices"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        return await controller.highlightAtoms(args.atom_indices ?? []);
+      },
+    },
+    {
+      name: "compare_history",
+      description: "Read saved/recent calculation history and compute relative energy differences (ΔE in Eh, eV, kcal/mol, kJ/mol) across isomers, conformers, or methods.",
+      parameters: {
+        type: "object",
+        properties: {
+          run_ids: {
+            type: "array",
+            items: {type: "string"},
+            description: "Optional list of history record IDs to compare. Omit to compare recent runs.",
+          },
+          reference_id: {
+            type: "string",
+            description: "Optional reference record ID for ΔE=0. Defaults to the lowest-energy entry.",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            maximum: 20,
+            description: "Maximum recent runs to include when run_ids is omitted (default 10).",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        const records = await controller.getHistoryRecords();
+        return compareHistoryRuns(records, {
+          runIds: args.run_ids,
+          referenceId: args.reference_id,
+          limit: args.limit,
+        });
+      },
+    },
+    {
+      name: "export_report",
+      description: "Generate a structured summary report (Markdown, XYZ coordinates, or BibTeX citation) for the active molecule and latest calculation result.",
+      parameters: {
+        type: "object",
+        properties: {
+          format: {
+            type: "string",
+            enum: ["markdown", "xyz", "bibtex"],
+            description: "Output report format.",
+          },
+        },
+        required: ["format"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        return await controller.exportReport(args.format || "markdown");
+      },
+    },
+  ];
+}
+
+/** Expose the same Workbench Tool Registry to external browser agents via
+ * ``window.gqcAgent`` and (when supported) the WebMCP ``navigator.modelContext`` API. */
+export function registerExternalAgentBridge(tools, controller, targetGlobal = globalThis) {
+  const toolMap = new Map(tools.map(t => [t.name, t]));
+  const bridge = Object.freeze({
+    version: "1.0",
+    listTools: () => tools.map(t => ({
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    })),
+    getState: opts => controller.getState(opts),
+    callTool: async (name, args = {}) => {
+      const tool = toolMap.get(name);
+      if (!tool) throw new Error(`Unknown workbench tool: ${name}`);
+      return await tool.execute(args, {});
+    },
+  });
+
+  if (targetGlobal && typeof targetGlobal === "object") {
+    targetGlobal.gqcAgent = bridge;
+  }
+
+  // Opt-in WebMCP registration when the browser exposes navigator.modelContext.
+  const modelContext = targetGlobal?.navigator?.modelContext;
+  if (modelContext && typeof modelContext.registerTool === "function") {
+    for (const tool of tools) {
+      try {
+        modelContext.registerTool({
+          name: `generativeqc_${tool.name}`,
+          description: tool.description,
+          inputSchema: tool.parameters,
+          execute: async args => await tool.execute(args ?? {}, {}),
+        });
+      } catch {
+        // Ignore duplicate or unsupported WebMCP registrations cleanly.
+      }
+    }
+  }
+  return bridge;
+}

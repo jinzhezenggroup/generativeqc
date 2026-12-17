@@ -44,6 +44,10 @@
       <span class="tag top-tag" id="engine-tag">CPU / WASM32 SIMD / FP64</span>
     </div>
     <div class="top-right">
+      <button type="button" id="toggle-agent" class="quiet agent-toggle" aria-expanded="false" aria-controls="agent-drawer" title="打开 BYOK AI 助手抽屉" data-i18n-title="agentToggleTitle">
+        <svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.2 3.1L12.3 6.5 9.2 7.7 8 10.8 6.8 7.7 3.7 6.5l3.1-1.2L8 2.2z"/><path d="M12.5 10.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z"/></svg>
+        <span class="btn-label" data-i18n="agentToggleLabel">AI 助手</span>
+      </button>
       <button type="button" id="open-citation" class="quiet" title="查看论文引用与 BibTeX" data-i18n="citeButton" data-i18n-title="citeButtonTitle">引用</button>
       <button type="button" id="theme-toggle" class="quiet icon-btn theme-toggle" aria-label="切换浅色 / 深色主题" title="切换浅色 / 深色主题" data-i18n-aria="themeToggleTitle" data-i18n-title="themeToggleTitle">
         <svg class="ico ico-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><line x1="8" y1="1.8" x2="8" y2="3.2"/><line x1="8" y1="12.8" x2="8" y2="14.2"/><line x1="1.8" y1="8" x2="3.2" y2="8"/><line x1="12.8" y1="8" x2="14.2" y2="8"/><line x1="3.6" y1="3.6" x2="4.6" y2="4.6"/><line x1="11.4" y1="11.4" x2="12.4" y2="12.4"/><line x1="12.4" y1="3.6" x2="11.4" y2="4.6"/><line x1="4.6" y1="11.4" x2="3.6" y2="12.4"/></svg>
@@ -75,6 +79,39 @@
       <button type="button" id="history-export" class="quiet" data-i18n="historyExportAll">导出 JSON ⤓</button>
       <button type="button" id="history-clear-all" class="quiet danger" data-i18n="historyClearAll">清空全部</button>
     </div>
+  </aside>
+  <div id="agent-backdrop" class="agent-backdrop" hidden></div>
+  <aside id="agent-drawer" class="agent-drawer" aria-label="AI 计算化学助手" data-i18n-aria="agentDrawerAria" hidden>
+    <div class="agent-drawer-head">
+      <div class="agent-drawer-title-group">
+        <h2 id="agent-drawer-title" data-i18n="agentDrawerTitle">AI 助手</h2>
+        <span id="agent-provider-badge" class="agent-provider-badge" data-configured="false" data-i18n="agentNotConfiguredBadge">未配置 Key</span>
+      </div>
+      <div class="agent-drawer-actions">
+        <button type="button" id="agent-open-settings" class="quiet" data-i18n="agentSettingsButton">配置 API</button>
+        <button type="button" id="agent-clear" class="quiet" data-i18n="agentClearButton">清空</button>
+        <button type="button" id="agent-close" class="quiet icon-btn" aria-label="关闭 AI 助手" data-i18n-aria="close" data-i18n-title="close" title="关闭"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></button>
+      </div>
+    </div>
+    <div id="agent-config-banner" class="agent-config-banner">
+      <p data-i18n="agentBannerText">BYOK 模式：API Key 仅保存在本机浏览器并直连你配置的 OpenAI 兼容服务（支持 DeepSeek、ModelScope、OpenRouter、OpenAI、本地 Ollama 等）。</p>
+      <button type="button" id="agent-banner-setup" class="primary" data-i18n="agentBannerSetup">配置 BYOK / Ollama</button>
+    </div>
+    <div id="agent-quick-prompts" class="agent-quick-prompts">
+      <button type="button" class="quiet agent-chip" data-agent-prompt-key="agentQuickOptFreq" data-i18n="agentQuickOptFreqLabel">优化并查虚频</button>
+      <button type="button" class="quiet agent-chip" data-agent-prompt-key="agentQuickRecommend" data-i18n="agentQuickRecommendLabel">推荐方法与基组</button>
+      <button type="button" class="quiet agent-chip" data-agent-prompt-key="agentQuickOrbitals" data-i18n="agentQuickOrbitalsLabel">解读轨道 / HOMO</button>
+      <button type="button" class="quiet agent-chip" data-agent-prompt-key="agentQuickCompare" data-i18n="agentQuickCompareLabel">对比历史能量差</button>
+    </div>
+    <div id="agent-messages" class="agent-messages" aria-live="polite"></div>
+    <p id="agent-empty" class="input-detail agent-empty" data-i18n="agentEmptyHint">可以直接指挥助手建模、选方法、跑计算并联动 3D 轨道/振动展示，例如：“构建乙醇分子，先用 DPA4-Nano 优化并检查虚频，再切 PBE/def2-SVP 看 HOMO 轨道。”</p>
+    <form id="agent-form" class="agent-form">
+      <textarea id="agent-input" rows="2" placeholder="输入化学问题或操作指令（Enter 发送，Shift+Enter 换行）…" data-i18n-placeholder="agentInputPlaceholder"></textarea>
+      <div class="agent-form-actions">
+        <button type="button" id="agent-stop" class="quiet danger" hidden data-i18n="stop">停止</button>
+        <button type="submit" id="agent-send" class="primary" data-i18n="agentSendButton">发送 ↗</button>
+      </div>
+    </form>
   </aside>
   <div class="app-shell">
   <main>
@@ -649,6 +686,70 @@
       <progress id="conf-progress" class="scan-progress" hidden></progress>
       <p id="conf-status" class="input-detail scan-status" aria-live="polite"></p>
       <div id="conf-table-box" class="conf-table-box" hidden></div>
+    </div>
+  </dialog>
+  <dialog id="agent-settings-dialog" class="engine-dialog agent-settings-dialog" aria-labelledby="agent-settings-title">
+    <div class="sketcher-head">
+      <h2 id="agent-settings-title" data-i18n="agentSettingsTitle">AI 助手 API 设置（BYOK）</h2>
+      <button type="button" id="agent-settings-close" class="quiet icon-btn" aria-label="关闭" data-i18n-aria="close" data-i18n-title="close" title="关闭"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></button>
+    </div>
+    <p class="input-detail" data-i18n="agentSettingsNote">纯浏览器直连：Key 不会上传至 GenerativeQC 服务器。支持任意 OpenAI 兼容接口或本地 Ollama。</p>
+    <div class="agent-settings-grid">
+      <label>
+        <span data-i18n="agentProviderLabel">服务商预设</span>
+        <select id="agent-provider"></select>
+      </label>
+      <label>
+        <span data-i18n="agentBaseUrlLabel">API Base URL（HTTPS 或本地 localhost）</span>
+        <input id="agent-base-url" type="url" spellcheck="false" placeholder="https://api.deepseek.com/v1">
+      </label>
+      <label>
+        <span data-i18n="agentModelLabel">模型名称</span>
+        <div class="agent-key-row">
+          <input id="agent-model" type="text" list="agent-model-list" spellcheck="false" placeholder="deepseek-chat">
+          <datalist id="agent-model-list"></datalist>
+          <button type="button" id="agent-fetch-models" class="quiet" data-i18n="agentFetchModelsButton">拉取模型</button>
+        </div>
+      </label>
+      <label>
+        <span data-i18n="agentApiKeyLabel">API Key（本地 Ollama 可留空）</span>
+        <div class="agent-key-row">
+          <input id="agent-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
+          <button type="button" id="agent-toggle-key" class="quiet" aria-pressed="false" data-i18n="agentToggleKey">显示</button>
+        </div>
+      </label>
+      <div class="agent-settings-two">
+        <label>
+          <span data-i18n="agentKeyStorageLabel">Key 保存方式</span>
+          <select id="agent-key-storage">
+            <option value="local" data-i18n="agentStorageLocal">本机持久 (localStorage)</option>
+            <option value="session" data-i18n="agentStorageSession">仅本次标签页 (sessionStorage)</option>
+          </select>
+        </label>
+        <label>
+          <span data-i18n="agentApprovalLabel">执行计算确认策略</span>
+          <select id="agent-approval-mode">
+            <option value="smart" data-i18n="agentApprovalSmart">智能（轻量自动，重计算先确认）</option>
+            <option value="always" data-i18n="agentApprovalAlways">每次运行计算前都确认</option>
+            <option value="auto" data-i18n="agentApprovalAuto">全自动执行</option>
+          </select>
+        </label>
+      </div>
+      <div class="agent-settings-two">
+        <label>
+          <span data-i18n="agentMaxStepsLabel">单轮最大工具步数</span>
+          <input id="agent-max-steps" type="number" min="1" max="20" step="1" value="8">
+        </label>
+        <div class="agent-docs-wrap">
+          <a id="agent-provider-docs" class="file-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer" data-i18n="agentGetKeyLink">获取 API Key ↗</a>
+        </div>
+      </div>
+    </div>
+    <p id="agent-settings-status" class="input-detail" aria-live="polite"></p>
+    <div class="agent-settings-actions">
+      <button type="button" id="agent-test-connection" class="quiet" data-i18n="agentTestButton">测试连接</button>
+      <button type="button" id="agent-clear-key" class="quiet danger" data-i18n="agentClearKeyButton">清除 Key</button>
+      <button type="button" id="agent-save-settings" class="primary" data-i18n="agentSaveButton">保存设置</button>
     </div>
   </dialog>
   <script>

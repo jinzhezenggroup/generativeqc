@@ -1,0 +1,652 @@
+/** Collapsible AI Copilot Drawer & BYOK Settings Dialog UI controller.
+ *
+ * Keeps all Copilot DOM wiring, XSS-safe markdown rendering, inline tool-call
+ * cards, heavy-calculation confirmation prompts, and BYOK provider configuration
+ * cleanly separated from ``app.mjs``.
+ */
+
+import {
+  AGENT_PROVIDER_PRESETS,
+  clearAgentApiKey,
+  fetchAvailableModels,
+  getAgentProviderPreset,
+  isAgentConfigured,
+  loadAgentConfig,
+  runAgentTurn,
+  saveAgentConfig,
+  testAgentConnection,
+} from "./agent.mjs";
+
+const byId = id => document.getElementById(id);
+
+/** Render lightweight Markdown safely into DOM nodes without ever using innerHTML. */
+export function renderSafeMarkdown(text, doc = document) {
+  const frag = doc.createDocumentFragment();
+  const raw = String(text ?? "").replace(/\r\n/g, "\n");
+  const fenceParts = raw.split(/```/);
+
+  const appendInline = (parent, line) => {
+    // Tokenize inline `code` and **bold** spans safely.
+    const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+    let last = 0;
+    let match;
+    while ((match = tokenRe.exec(line)) !== null) {
+      if (match.index > last) {
+        parent.append(doc.createTextNode(line.slice(last, match.index)));
+      }
+      const tok = match[0];
+      if (tok.startsWith("`")) {
+        const code = doc.createElement("code");
+        code.textContent = tok.slice(1, -1);
+        parent.append(code);
+      } else {
+        const strong = doc.createElement("strong");
+        strong.textContent = tok.slice(2, -2);
+        parent.append(strong);
+      }
+      last = match.index + tok.length;
+    }
+    if (last < line.length) {
+      parent.append(doc.createTextNode(line.slice(last)));
+    }
+  };
+
+  for (let i = 0; i < fenceParts.length; i++) {
+    const part = fenceParts[i];
+    if (i % 2 === 1) {
+      const newlineIdx = part.indexOf("\n");
+      const codeBody = newlineIdx >= 0 ? part.slice(newlineIdx + 1) : part;
+      const pre = doc.createElement("pre");
+      const code = doc.createElement("code");
+      code.textContent = codeBody.replace(/\n$/, "");
+      pre.append(code);
+      frag.append(pre);
+      continue;
+    }
+    const lines = part.split("\n");
+    let ul = null;
+    const flushList = () => {
+      if (ul) {
+        frag.append(ul);
+        ul = null;
+      }
+    };
+    const splitTableRow = rowLine => rowLine.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+    const isTableSeparator = rowLine => /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(rowLine);
+
+    for (let liIdx = 0; liIdx < lines.length; liIdx++) {
+      const line = lines[liIdx];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        flushList();
+        continue;
+      }
+      // GitHub-flavored pipe table: header row + separator row + 0..N data rows.
+      if (trimmed.includes("|") && liIdx + 1 < lines.length && isTableSeparator(lines[liIdx + 1])) {
+        flushList();
+        const table = doc.createElement("table");
+        table.className = "agent-md-table";
+        const thead = doc.createElement("thead");
+        const headRow = doc.createElement("tr");
+        for (const cellText of splitTableRow(trimmed)) {
+          const th = doc.createElement("th");
+          appendInline(th, cellText);
+          headRow.append(th);
+        }
+        thead.append(headRow);
+        table.append(thead);
+        const tbody = doc.createElement("tbody");
+        liIdx += 2;
+        while (liIdx < lines.length && lines[liIdx].trim().includes("|")) {
+          const trEl = doc.createElement("tr");
+          for (const cellText of splitTableRow(lines[liIdx])) {
+            const td = doc.createElement("td");
+            appendInline(td, cellText);
+            trEl.append(td);
+          }
+          tbody.append(trEl);
+          liIdx += 1;
+        }
+        liIdx -= 1;
+        table.append(tbody);
+        frag.append(table);
+        continue;
+      }
+      const heading = trimmed.match(/^(#{1,3})\s+(.*)$/);
+      if (heading) {
+        flushList();
+        const h = doc.createElement("p");
+        h.className = "agent-md-heading";
+        appendInline(h, heading[2]);
+        frag.append(h);
+        continue;
+      }
+      const bullet = trimmed.match(/^[-*•]\s+(.*)$/);
+      if (bullet) {
+        if (!ul) ul = doc.createElement("ul");
+        const li = doc.createElement("li");
+        appendInline(li, bullet[1]);
+        ul.append(li);
+        continue;
+      }
+      flushList();
+      const p = doc.createElement("p");
+      appendInline(p, line);
+      frag.append(p);
+    }
+    flushList();
+  }
+  return frag;
+}
+
+function summarizeToolResult(name, status, result) {
+  if (status === "declined") return "declined";
+  if (status === "error" || result?.error) return `error: ${String(result?.error || "failed").slice(0, 100)}`;
+  if (!result || typeof result !== "object") return "ok";
+  if (name === "set_molecule" && result.formula) {
+    return `${result.formula} (${result.atomCount} atoms)`;
+  }
+  if (name === "measure_geometry" && result.value !== undefined) {
+    return `${result.atoms?.join("-") || result.kind}: ${result.value} ${result.unit}`;
+  }
+  if (name === "list_available_methods" && Array.isArray(result.methods)) {
+    return `${result.methods.length} methods`;
+  }
+  if (name === "configure_calculation" && result.method) {
+    return `${result.method}${result.basis ? ` / ${result.basis}` : ""}`;
+  }
+  if (name === "run_calculation" && Number.isFinite(result.energyEh)) {
+    const vib = result.vibrations ? `, ${result.vibrations.imaginaryCount} imag` : "";
+    return `${result.energyEh.toFixed(6)} Eh${vib}`;
+  }
+  if (name === "visualize_result" && result.view) {
+    return result.label || result.view;
+  }
+  if (name === "compare_history") {
+    return `${result.count ?? 0} runs`;
+  }
+  if (name === "get_workbench_state" && result.molecule) {
+    return `${result.molecule.formula || "molecule"} (${result.molecule.atomCount} atoms)`;
+  }
+  return "ok";
+}
+
+/** Initialize and bind the AI Copilot drawer and BYOK configuration modal. */
+export function initAgentUi({tools, getSnapshot, getLang, tr}) {
+  const toggleBtn = byId("toggle-agent");
+  const drawer = byId("agent-drawer");
+  const backdrop = byId("agent-backdrop");
+  const closeBtn = byId("agent-close");
+  const settingsBtn = byId("agent-open-settings");
+  const clearBtn = byId("agent-clear");
+  const configBanner = byId("agent-config-banner");
+  const configBannerBtn = byId("agent-banner-setup");
+  const providerBadge = byId("agent-provider-badge");
+  const messagesEl = byId("agent-messages");
+  const emptyEl = byId("agent-empty");
+  const quickChipsEl = byId("agent-quick-prompts");
+  const form = byId("agent-form");
+  const inputEl = byId("agent-input");
+  const sendBtn = byId("agent-send");
+  const stopBtn = byId("agent-stop");
+
+  // Settings dialog elements
+  const dialog = byId("agent-settings-dialog");
+  const dialogClose = byId("agent-settings-close");
+  const providerSelect = byId("agent-provider");
+  const baseUrlInput = byId("agent-base-url");
+  const modelInput = byId("agent-model");
+  const modelDatalist = byId("agent-model-list");
+  const fetchModelsBtn = byId("agent-fetch-models");
+  const apiKeyInput = byId("agent-api-key");
+  const toggleKeyBtn = byId("agent-toggle-key");
+  const keyStorageSelect = byId("agent-key-storage");
+  const approvalSelect = byId("agent-approval-mode");
+  const maxStepsInput = byId("agent-max-steps");
+  const providerDocsLink = byId("agent-provider-docs");
+  const testBtn = byId("agent-test-connection");
+  const clearKeyBtn = byId("agent-clear-key");
+  const saveBtn = byId("agent-save-settings");
+  const settingsStatus = byId("agent-settings-status");
+
+  if (!drawer || !toggleBtn || !form) {
+    return {refreshLabels: () => {}, isOpen: () => false, setOpen: () => {}};
+  }
+
+  let config = loadAgentConfig();
+  let conversation = []; // OpenAI-format messages (user, assistant, tool)
+  let running = false;
+  let activeAbort = null;
+  let drawerOpen = false;
+  let pendingConfirmResolve = null;
+
+  function refreshProviderOptionLabels() {
+    if (!providerSelect) return;
+    const isZh = getLang() === "zh";
+    if (!providerSelect.options.length) {
+      for (const preset of AGENT_PROVIDER_PRESETS) {
+        const opt = document.createElement("option");
+        opt.value = preset.id;
+        opt.textContent = isZh ? (preset.labelZh || preset.label) : preset.label;
+        providerSelect.append(opt);
+      }
+      return;
+    }
+    for (const opt of providerSelect.options) {
+      const preset = getAgentProviderPreset(opt.value);
+      opt.textContent = isZh ? (preset.labelZh || preset.label) : preset.label;
+    }
+  }
+  refreshProviderOptionLabels();
+
+  function syncSettingsFormFromConfig() {
+    if (!providerSelect) return;
+    providerSelect.value = config.provider;
+    baseUrlInput.value = config.baseUrl;
+    modelInput.value = config.model;
+    apiKeyInput.value = config.apiKey;
+    keyStorageSelect.value = config.keyStorage;
+    approvalSelect.value = config.approvalMode;
+    maxStepsInput.value = String(config.maxSteps);
+    syncProviderDocsLink(config.provider);
+  }
+
+  function syncProviderDocsLink(providerId) {
+    if (!providerDocsLink) return;
+    const preset = getAgentProviderPreset(providerId);
+    if (preset.docsUrl) {
+      providerDocsLink.href = preset.docsUrl;
+      providerDocsLink.hidden = false;
+    } else {
+      providerDocsLink.hidden = true;
+    }
+  }
+
+  function syncHeaderAndBanner() {
+    const configured = isAgentConfigured(config);
+    if (configBanner) configBanner.hidden = configured;
+    if (providerBadge) {
+      if (configured) {
+        const preset = getAgentProviderPreset(config.provider);
+        providerBadge.textContent = `${preset.id === "custom" ? "Custom" : preset.id} · ${config.model}`;
+        providerBadge.dataset.configured = "true";
+      } else {
+        providerBadge.textContent = tr("agentNotConfiguredBadge");
+        providerBadge.dataset.configured = "false";
+      }
+    }
+    if (emptyEl) emptyEl.hidden = conversation.length > 0;
+    if (sendBtn) sendBtn.disabled = running;
+    if (stopBtn) stopBtn.hidden = !running;
+    if (inputEl) inputEl.disabled = running;
+  }
+
+  function setOpen(open) {
+    drawerOpen = Boolean(open);
+    drawer.hidden = !drawerOpen;
+    if (backdrop) backdrop.hidden = !drawerOpen;
+    document.body.dataset.agentOpen = drawerOpen ? "true" : "false";
+    toggleBtn.setAttribute("aria-expanded", drawerOpen ? "true" : "false");
+    if (drawerOpen) {
+      syncHeaderAndBanner();
+      inputEl?.focus();
+    }
+  }
+
+  function scrollMessagesToBottom() {
+    if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function appendUserBubble(text) {
+    const bubble = document.createElement("div");
+    bubble.className = "agent-msg agent-msg-user";
+    const body = document.createElement("div");
+    body.className = "agent-msg-body";
+    body.textContent = text;
+    bubble.append(body);
+    messagesEl.append(bubble);
+    scrollMessagesToBottom();
+    return bubble;
+  }
+
+  function createAssistantBubble() {
+    const bubble = document.createElement("div");
+    bubble.className = "agent-msg agent-msg-assistant";
+    const body = document.createElement("div");
+    body.className = "agent-msg-body";
+    bubble.append(body);
+    messagesEl.append(bubble);
+    scrollMessagesToBottom();
+    return {bubble, body};
+  }
+
+  function appendErrorNotice(text) {
+    const note = document.createElement("div");
+    note.className = "agent-msg agent-msg-error";
+    note.textContent = text;
+    messagesEl.append(note);
+    scrollMessagesToBottom();
+  }
+
+  function createToolCard(name, args) {
+    const details = document.createElement("details");
+    details.className = "agent-tool-card";
+    details.dataset.status = "running";
+    const summary = document.createElement("summary");
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "agent-tool-name";
+    nameSpan.textContent = name;
+    const statusSpan = document.createElement("span");
+    statusSpan.className = "agent-tool-summary";
+    statusSpan.textContent = tr("agentToolRunning");
+    summary.append(nameSpan, statusSpan);
+    const pre = document.createElement("pre");
+    pre.className = "agent-tool-payload";
+    pre.textContent = JSON.stringify({args}, null, 2);
+    details.append(summary, pre);
+    messagesEl.append(details);
+    scrollMessagesToBottom();
+    return {
+      update(status, result) {
+        details.dataset.status = status;
+        statusSpan.textContent = summarizeToolResult(name, status, result);
+        pre.textContent = JSON.stringify({args, result}, null, 2);
+        scrollMessagesToBottom();
+      },
+    };
+  }
+
+  function promptInlineConfirmation({name, args, reason}) {
+    return new Promise(resolve => {
+      const card = document.createElement("div");
+      card.className = "agent-confirm-card";
+      const title = document.createElement("p");
+      title.className = "agent-confirm-title";
+      title.textContent = tr("agentConfirmTitle", {tool: name});
+      const detail = document.createElement("p");
+      detail.className = "agent-confirm-reason";
+      detail.textContent = reason === "approval_mode_always"
+        ? tr("agentConfirmAlwaysReason", {args: JSON.stringify(args)})
+        : reason;
+      const actions = document.createElement("div");
+      actions.className = "agent-confirm-actions";
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "primary";
+      approveBtn.textContent = tr("agentConfirmApprove");
+      const declineBtn = document.createElement("button");
+      declineBtn.type = "button";
+      declineBtn.className = "quiet";
+      declineBtn.textContent = tr("agentConfirmDecline");
+
+      const finish = approved => {
+        pendingConfirmResolve = null;
+        approveBtn.disabled = true;
+        declineBtn.disabled = true;
+        card.dataset.decision = approved ? "approved" : "declined";
+        resolve(approved);
+      };
+      pendingConfirmResolve = finish;
+      approveBtn.addEventListener("click", () => finish(true));
+      declineBtn.addEventListener("click", () => finish(false));
+      actions.append(approveBtn, declineBtn);
+      card.append(title, detail, actions);
+      messagesEl.append(card);
+      scrollMessagesToBottom();
+    });
+  }
+
+  async function sendPrompt(text) {
+    const trimmed = String(text ?? "").trim();
+    if (!trimmed || running) return;
+    if (!isAgentConfigured(config)) {
+      syncSettingsFormFromConfig();
+      if (settingsStatus) {
+        settingsStatus.textContent = tr("agentNeedConfigHint");
+        settingsStatus.dataset.error = "true";
+      }
+      dialog?.showModal?.();
+      return;
+    }
+
+    const priorMessages = conversation.slice();
+    const userMsg = {role: "user", content: trimmed};
+    conversation.push(userMsg);
+    appendUserBubble(trimmed);
+    if (inputEl) inputEl.value = "";
+    running = true;
+    activeAbort = new AbortController();
+    syncHeaderAndBanner();
+
+    let currentBubble = null;
+    let currentText = "";
+    const toolCards = new Map();
+
+    try {
+      const res = await runAgentTurn({
+        config,
+        messages: [...priorMessages, userMsg],
+        getSnapshot,
+        tools,
+        lang: getLang(),
+        maxSteps: config.maxSteps,
+        signal: activeAbort.signal,
+        requireConfirmation: promptInlineConfirmation,
+        onEvent(evt) {
+          if (evt.type === "assistant-start") {
+            currentBubble = null;
+            currentText = "";
+          } else if (evt.type === "text-delta") {
+            if (!currentBubble) currentBubble = createAssistantBubble();
+            currentText += evt.delta;
+            currentBubble.body.textContent = currentText;
+            scrollMessagesToBottom();
+          } else if (evt.type === "assistant-done") {
+            if (evt.content) {
+              if (!currentBubble) currentBubble = createAssistantBubble();
+              currentBubble.body.replaceChildren(renderSafeMarkdown(evt.content));
+              scrollMessagesToBottom();
+            }
+            currentBubble = null;
+            currentText = "";
+          } else if (evt.type === "tool-start") {
+            toolCards.set(evt.callId, createToolCard(evt.name, evt.args));
+          } else if (evt.type === "tool-done") {
+            toolCards.get(evt.callId)?.update(evt.status, evt.result);
+          } else if (evt.type === "step-limit") {
+            appendErrorNotice(tr("agentStepLimitReached", {steps: evt.maxSteps}));
+          }
+        },
+      });
+      conversation.push(...res.turnMessages);
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        appendErrorNotice(tr("agentStopped"));
+      } else {
+        appendErrorNotice(tr("agentErrorPrefix", {message: err?.message || String(err)}));
+      }
+    } finally {
+      running = false;
+      activeAbort = null;
+      if (pendingConfirmResolve) pendingConfirmResolve(false);
+      syncHeaderAndBanner();
+    }
+  }
+
+  function readFormConfig() {
+    return {
+      provider: providerSelect.value,
+      baseUrl: baseUrlInput.value.trim(),
+      model: modelInput.value.trim(),
+      apiKey: apiKeyInput.value.trim(),
+      keyStorage: keyStorageSelect.value,
+      approvalMode: approvalSelect.value,
+      maxSteps: Number(maxStepsInput.value) || 8,
+      temperature: config.temperature ?? 0.2,
+    };
+  }
+
+  // Event bindings
+  toggleBtn.addEventListener("click", () => setOpen(!drawerOpen));
+  closeBtn?.addEventListener("click", () => setOpen(false));
+  backdrop?.addEventListener("click", () => setOpen(false));
+  settingsBtn?.addEventListener("click", () => {
+    syncSettingsFormFromConfig();
+    if (settingsStatus) settingsStatus.textContent = "";
+    dialog?.showModal?.();
+  });
+  configBannerBtn?.addEventListener("click", () => {
+    syncSettingsFormFromConfig();
+    if (settingsStatus) settingsStatus.textContent = "";
+    dialog?.showModal?.();
+  });
+  dialogClose?.addEventListener("click", () => dialog?.close?.());
+  dialog?.addEventListener("click", event => {
+    if (event.target === dialog) dialog.close();
+  });
+
+  providerSelect?.addEventListener("change", () => {
+    const preset = getAgentProviderPreset(providerSelect.value);
+    if (preset.id !== "custom") {
+      baseUrlInput.value = preset.baseUrl;
+      modelInput.value = preset.defaultModel;
+    }
+    syncProviderDocsLink(preset.id);
+    if (settingsStatus) settingsStatus.textContent = "";
+  });
+
+  toggleKeyBtn?.addEventListener("click", () => {
+    if (!apiKeyInput) return;
+    const masked = apiKeyInput.type === "password";
+    apiKeyInput.type = masked ? "text" : "password";
+    toggleKeyBtn.setAttribute("aria-pressed", masked ? "true" : "false");
+  });
+
+  clearKeyBtn?.addEventListener("click", () => {
+    clearAgentApiKey();
+    apiKeyInput.value = "";
+    config = {...config, apiKey: ""};
+    syncHeaderAndBanner();
+    if (settingsStatus) {
+      settingsStatus.dataset.error = "false";
+      settingsStatus.textContent = tr("agentKeyCleared");
+    }
+  });
+
+  fetchModelsBtn?.addEventListener("click", async () => {
+    const candidate = readFormConfig();
+    if (settingsStatus) {
+      settingsStatus.dataset.error = "false";
+      settingsStatus.textContent = tr("agentFetchingModels");
+    }
+    fetchModelsBtn.disabled = true;
+    try {
+      const ids = await fetchAvailableModels(candidate);
+      if (modelDatalist) {
+        modelDatalist.replaceChildren();
+        for (const id of ids) {
+          const opt = document.createElement("option");
+          opt.value = id;
+          modelDatalist.append(opt);
+        }
+      }
+      if (ids.length && (!modelInput.value.trim() || !ids.includes(modelInput.value.trim()))) {
+        modelInput.value = ids[0];
+      }
+      if (settingsStatus) {
+        settingsStatus.dataset.error = "false";
+        settingsStatus.textContent = tr("agentFetchModelsOk", {count: ids.length});
+      }
+    } catch (err) {
+      if (settingsStatus) {
+        settingsStatus.dataset.error = "true";
+        settingsStatus.textContent = tr("agentFetchModelsFailed", {message: err?.message || String(err)});
+      }
+    } finally {
+      fetchModelsBtn.disabled = false;
+    }
+  });
+
+  testBtn?.addEventListener("click", async () => {
+    const candidate = readFormConfig();
+    if (settingsStatus) {
+      settingsStatus.dataset.error = "false";
+      settingsStatus.textContent = tr("agentTestingConnection");
+    }
+    testBtn.disabled = true;
+    try {
+      const res = await testAgentConnection(candidate);
+      if (settingsStatus) {
+        settingsStatus.dataset.error = "false";
+        settingsStatus.textContent = tr("agentTestOk", {
+          model: res.model,
+          ms: Math.round(res.latencyMs),
+        });
+      }
+    } catch (err) {
+      if (settingsStatus) {
+        settingsStatus.dataset.error = "true";
+        settingsStatus.textContent = tr("agentTestFailed", {message: err?.message || String(err)});
+      }
+    } finally {
+      testBtn.disabled = false;
+    }
+  });
+
+  saveBtn?.addEventListener("click", () => {
+    const next = readFormConfig();
+    config = saveAgentConfig(next);
+    syncHeaderAndBanner();
+    dialog?.close?.();
+  });
+
+  clearBtn?.addEventListener("click", () => {
+    if (running) activeAbort?.abort();
+    conversation = [];
+    messagesEl.replaceChildren();
+    syncHeaderAndBanner();
+  });
+
+  stopBtn?.addEventListener("click", () => {
+    activeAbort?.abort();
+    if (pendingConfirmResolve) pendingConfirmResolve(false);
+  });
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    sendPrompt(inputEl.value);
+  });
+
+  inputEl?.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      sendPrompt(inputEl.value);
+    }
+  });
+
+  quickChipsEl?.addEventListener("click", event => {
+    const chip = event.target.closest("[data-agent-prompt-key]");
+    if (!chip || running) return;
+    const promptKey = chip.dataset.agentPromptKey;
+    sendPrompt(tr(promptKey));
+  });
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && drawerOpen && !dialog?.open) {
+      event.preventDefault();
+      setOpen(false);
+    }
+  });
+
+  syncSettingsFormFromConfig();
+  syncHeaderAndBanner();
+
+  return {
+    isOpen: () => drawerOpen,
+    setOpen,
+    refreshLabels: () => {
+      refreshProviderOptionLabels();
+      syncHeaderAndBanner();
+    },
+  };
+}

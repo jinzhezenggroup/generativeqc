@@ -122,6 +122,25 @@ no backend server or Python runtime.
 
     Pass `--weight-dtype float16` to halve the downloaded `weights.bin` payload
     (dequantized to FP32 at load time inside WASM linear memory).
+- **BYOK AI Copilot & Structured Workbench Tools (`window.gqcAgent` / WebMCP)**:
+  - Click **AI Copilot** (`AI 助手`) in the top bar to open the collapsible
+    right-hand assistant drawer powered by any user-configured OpenAI-compatible
+    API (Bring Your Own Key — presets for DeepSeek, ModelScope, SiliconFlow,
+    Zhipu, DashScope, OpenRouter, OpenAI, Gemini, Groq, local Ollama without an
+    API key, or any custom HTTPS/localhost endpoint). API keys stay strictly in
+    the user's browser (`localStorage` or tab-only `sessionStorage`) and connect
+    directly from the browser with zero server relay.
+  - Rather than scraping the DOM, the Copilot interacts with the workbench
+    through 10 structured JSON-Schema tools (`get_workbench_state`,
+    `set_molecule`, `measure_geometry`, `list_available_methods`,
+    `configure_calculation`, `run_calculation`, `visualize_result`,
+    `highlight_atoms`, `compare_history`, `export_report`) with live workbench
+    snapshot injection, per-turn tool-step caps, and configurable confirmation
+    gates (`smart` auto-runs fast surrogate/small calculations while confirming
+    heavy post-HF/large DFT jobs).
+  - The same tool registry is exposed to external browser agents via
+    `window.gqcAgent` and automatically registered with
+    `navigator.modelContext` (WebMCP) when supported by the browser.
 
 ## Resource and capability boundaries
 
