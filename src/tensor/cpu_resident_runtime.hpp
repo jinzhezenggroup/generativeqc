@@ -79,10 +79,16 @@ class ResidentThreadPool {
   }
 
  private:
+#ifndef GENERATIVEQC_CPU_RESIDENT_MAX_THREADS
+#define GENERATIVEQC_CPU_RESIDENT_MAX_THREADS 8u
+#endif
+
   ResidentThreadPool() {
     unsigned hw = std::thread::hardware_concurrency();
     if (hw == 0u) hw = 4u;
-    const unsigned target = std::min<unsigned>(8u, hw);
+    const unsigned cap =
+        std::max<unsigned>(1u, static_cast<unsigned>(GENERATIVEQC_CPU_RESIDENT_MAX_THREADS));
+    const unsigned target = std::min<unsigned>(cap, hw);
     workers_.reserve(target > 1u ? target - 1u : 0u);
     for (unsigned wid = 1u; wid < target; ++wid) {
       workers_.emplace_back([this, wid] { worker_loop(wid); });

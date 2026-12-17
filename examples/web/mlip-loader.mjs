@@ -2098,11 +2098,43 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
     try {
       const gpuRt = await createWebGpuMlipRuntime(bundle, options);
       if (gpuRt) {
+        let cpuFallbackPromise = null;
+        let cpuFallbackRt = null;
+        const getCpuFallback = async () => {
+          if (cpuFallbackRt) return cpuFallbackRt;
+          if (!cpuFallbackPromise) {
+            cpuFallbackPromise = instantiateMlipRuntime(bundle, {
+              ...options,
+              preferWebGpu: false,
+              forceBackend: null,
+            }).then(rt => {
+              cpuFallbackRt = rt;
+              return rt;
+            });
+          }
+          return cpuFallbackPromise;
+        };
+        const evalWithFallback = async (numbers, pos, charge, multiplicity) => {
+          try {
+            return await gpuRt.evaluate(numbers, pos, charge, multiplicity);
+          } catch (err) {
+            if (forceBackend === "webgpu") throw err;
+            const msg = String(err?.message ?? err);
+            // Fail closed to 2 GiB WASM-MT/ST if a large molecule exceeds the GPU's
+            // storage-buffer limit (e.g. mobile 128 MiB cap) or the GPU device is lost.
+            if (/exceeds device limit|device was lost|out of memory/i.test(msg)) {
+              const fb = await getCpuFallback();
+              return fb.evaluate(numbers, pos, charge, multiplicity);
+            }
+            throw err;
+          }
+        };
         return {
           ...gpuRt,
           threads: 0,
+          evaluate: evalWithFallback,
           optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-            const evalFn = pos => gpuRt.evaluate(numbers, pos, charge, multiplicity);
+            const evalFn = pos => evalWithFallback(numbers, pos, charge, multiplicity);
             if (opts.optimizer === "lbfgs") {
               return runLbfgsOptimizationAsync(coordsBohr, evalFn, opts);
             }
@@ -2131,9 +2163,13 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
             return runNumericalVibrationsAsync(
               numbers,
               coordsBohr,
-              pos => gpuRt.evaluate(numbers, pos, charge, multiplicity),
+              pos => evalWithFallback(numbers, pos, charge, multiplicity),
               opts,
             );
+          },
+          destroy() {
+            gpuRt.destroy();
+            cpuFallbackRt?.destroy?.();
           },
         };
       }

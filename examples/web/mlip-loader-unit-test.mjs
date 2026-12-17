@@ -35,6 +35,7 @@ import {
   createWebGpuMlipRuntime,
   fp16BitsToF32,
   packWorkArenaSlots,
+  partitionWgslModuleForEntryPoints,
   splitMlipWgslModules,
   unpackWeightsToGpuWords,
 } from "./mlip-webgpu.mjs";
@@ -497,10 +498,29 @@ if (process.env.GQC_MLIP_BUNDLE_DIR) {
   assert.equal(fp16BitsToF32(0x7bff), 65504);
   assert.ok(Math.abs(fp16BitsToF32(0x0001) - 5.960464477539063e-8) < 1e-14);
 
-  // WGSL module splitting.
+  // WGSL module splitting and per-chunk helper extraction.
   const mods = splitMlipWgslModules(new TextDecoder().decode(gpuWgslBytes));
   assert.ok(mods.main.includes("fn main()"));
   assert.ok(mods.atomic.includes("fn scatter()"));
+  const synthWgsl = [
+    "struct StepParams { u0: u32 };",
+    "var<workgroup> sh_a: array<f32, 4>;",
+    "@compute @workgroup_size(16, 16, 1)\nfn gqc_gemm_f32() { _ = sh_a[0]; }",
+    "fn read_0(z: u32) -> f32 { return f32(z); }",
+    "fn read_1(z: u32) -> f32 { return read_0(z) + 1.0; }",
+    "fn eval_2(z: u32) -> f32 { return read_1(z) * 2.0; }",
+    "@compute @workgroup_size(128, 1, 1)\nfn gqc_step_2() { _ = eval_2(0u); }",
+    "@compute @workgroup_size(128, 1, 1)\nfn gqc_step_3() { _ = read_0(0u); }",
+  ].join("\n\n");
+  const partChunks = partitionWgslModuleForEntryPoints(synthWgsl, ["gqc_gemm_f32", "gqc_step_2", "gqc_step_3"], 1);
+  assert.equal(partChunks.length, 3);
+  const gemmChunk = partChunks.find(c => c.entryPoints.includes("gqc_gemm_f32"));
+  const step2Chunk = partChunks.find(c => c.entryPoints.includes("gqc_step_2"));
+  const step3Chunk = partChunks.find(c => c.entryPoints.includes("gqc_step_3"));
+  assert.ok(gemmChunk.code.includes("var<workgroup> sh_a"));
+  assert.ok(!step2Chunk.code.includes("var<workgroup> sh_a"));
+  assert.ok(step2Chunk.code.includes("fn read_0") && step2Chunk.code.includes("fn read_1") && step2Chunk.code.includes("fn eval_2"));
+  assert.ok(step3Chunk.code.includes("fn read_0") && !step3Chunk.code.includes("fn eval_2"));
 
   // Weight unpacking: float32, float16 -> f32, and float64 -> Dekker DS vec2<f32>.
   const wBlob = new ArrayBuffer(20);

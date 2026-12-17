@@ -199,6 +199,141 @@ function evalSymDim(desc, symExtents) {
   return desc.sym_id < 0 ? desc.factor : desc.factor * symExtents[desc.sym_id];
 }
 
+/**
+ * Partition a large multi-entry-point WGSL module into small per-chunk WGSL
+ * shader modules (~16 entry points each, with only reachable ``read_*`` helpers)
+ * so Tint/Dawn compiles pipelines in O(N) instead of O(N^2) AST walks.
+ *
+ * Returns an array of ``{label, code, entryPoints}`` chunks. Falls back cleanly
+ * to a single monolithic chunk if the module is small or uses non-standard layout.
+ */
+export function partitionWgslModuleForEntryPoints(wgslSource, entryPoints, chunkSize = 16) {
+  const uniqueEntries = Array.from(new Set(entryPoints));
+  if (uniqueEntries.length <= chunkSize) {
+    return [{label: "all", code: wgslSource, entryPoints: uniqueEntries}];
+  }
+  const lines = String(wgslSource ?? "").split("\n");
+  const preambleLines = [];
+  const helperFns = new Map();
+  const helperOrder = new Map();
+  const computeFns = new Map();
+
+  let inPreamble = true;
+  let pendingPrefix = [];
+  let i = 0;
+  let helperSeq = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith("var<workgroup>")) {
+      inPreamble = false;
+      pendingPrefix.push(line);
+      i += 1;
+      continue;
+    }
+    const helperMatch = !trimmed.startsWith("//") && /^fn\s+((?:read|eval)_\d+)\s*\(/.exec(trimmed);
+    const isCompute = trimmed.startsWith("@compute");
+    if (helperMatch || isCompute) {
+      inPreamble = false;
+      const blockLines = pendingPrefix.length ? [...pendingPrefix] : [];
+      pendingPrefix = [];
+      let depth = 0;
+      let sawBrace = false;
+      let entryName = helperMatch ? helperMatch[1] : null;
+      while (i < lines.length) {
+        const cur = lines[i];
+        blockLines.push(cur);
+        if (!entryName) {
+          const fnMatch = /^\s*fn\s+([A-Za-z0-9_]+)\s*\(/.exec(cur);
+          if (fnMatch) entryName = fnMatch[1];
+        }
+        for (let c = 0; c < cur.length; c++) {
+          const ch = cur.charCodeAt(c);
+          if (ch === 123) { depth += 1; sawBrace = true; } // '{'
+          else if (ch === 125) { depth -= 1; } // '}'
+        }
+        i += 1;
+        if (sawBrace && depth <= 0) break;
+      }
+      if (helperMatch) {
+        helperFns.set(helperMatch[1], blockLines.join("\n"));
+        helperOrder.set(helperMatch[1], helperSeq++);
+      } else if (entryName) {
+        computeFns.set(entryName, blockLines.join("\n"));
+      }
+      continue;
+    }
+    if (inPreamble) {
+      preambleLines.push(line);
+    }
+    i += 1;
+  }
+
+  // Verify every requested entry point was cleanly extracted; otherwise fall back safely.
+  for (const ep of uniqueEntries) {
+    if (!computeFns.has(ep)) {
+      return [{label: "all", code: wgslSource, entryPoints: uniqueEntries}];
+    }
+  }
+
+  // Pre-index direct helper references (read_* / eval_*) for fast transitive closure.
+  const helperDeps = new Map();
+  const helperRefRe = /\b((?:read|eval)_\d+)\b/g;
+  for (const [name, body] of helperFns.entries()) {
+    const deps = [];
+    for (const m of body.matchAll(helperRefRe)) {
+      if (m[1] !== name && helperFns.has(m[1])) deps.push(m[1]);
+    }
+    helperDeps.set(name, deps);
+  }
+
+  const preamble = preambleLines.join("\n").trimEnd();
+  const chunks = [];
+  const remaining = [];
+  for (const ep of uniqueEntries) {
+    // Isolate workgroup-memory GEMM kernel in its own tiny module (0 workgroup bytes for all other chunks).
+    if (computeFns.get(ep).includes("var<workgroup>")) {
+      chunks.push({label: ep, entryPoints: [ep]});
+    } else {
+      remaining.push(ep);
+    }
+  }
+  for (let off = 0; off < remaining.length; off += chunkSize) {
+    chunks.push({label: `c${chunks.length}`, entryPoints: remaining.slice(off, off + chunkSize)});
+  }
+
+  return chunks.map(chunk => {
+    const neededHelpers = new Set();
+    const stack = [];
+    for (const ep of chunk.entryPoints) {
+      for (const m of computeFns.get(ep).matchAll(helperRefRe)) {
+        if (helperFns.has(m[1]) && !neededHelpers.has(m[1])) {
+          neededHelpers.add(m[1]);
+          stack.push(m[1]);
+        }
+      }
+    }
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const dep of helperDeps.get(cur) ?? []) {
+        if (!neededHelpers.has(dep)) {
+          neededHelpers.add(dep);
+          stack.push(dep);
+        }
+      }
+    }
+    const sortedHelpers = Array.from(neededHelpers).sort((a, b) => helperOrder.get(a) - helperOrder.get(b));
+    const parts = [preamble];
+    for (const h of sortedHelpers) parts.push(helperFns.get(h));
+    for (const ep of chunk.entryPoints) parts.push(computeFns.get(ep));
+    return {
+      label: chunk.label,
+      code: parts.join("\n\n") + "\n",
+      entryPoints: chunk.entryPoints,
+    };
+  });
+}
+
 function detectMobileLimits(deviceHandle, env = globalThis.navigator ?? {}) {
   const ua = String(env.userAgent ?? "");
   const isIosOrMobile =
@@ -206,10 +341,14 @@ function detectMobileLimits(deviceHandle, env = globalThis.navigator ?? {}) {
     (/Macintosh/i.test(ua) && Number(env.maxTouchPoints ?? 0) > 1);
   const maxStorage = deviceHandle.limits?.maxStorageBufferBindingSize ?? 128 * 1024 * 1024;
   const maxBuf = deviceHandle.limits?.maxBufferSize ?? maxStorage;
-  const isMobile = isIosOrMobile || maxBuf <= 256 * 1024 * 1024;
+  // Only classify as mobile from buffer limits when strictly below 128 MiB;
+  // desktop WebGPU devices default to 256 MiB unless higher limits are requested.
+  const isMobile = isIosOrMobile || maxBuf < 128 * 1024 * 1024;
   return {
     isMobile,
-    maxArenaBytes: Math.min(maxStorage, maxBuf, isMobile ? 48 * 1024 * 1024 : 512 * 1024 * 1024),
+    // Mobile/iOS stays <= 128 MiB (WebGPU 1.0 spec default, < 9% of Safari's tab budget);
+    // desktop GPUs scale up to min(adapter limit, 1 GiB) so 94-atom DPA4-Neo fits in VRAM.
+    maxArenaBytes: Math.min(maxStorage, maxBuf, isMobile ? 128 * 1024 * 1024 : 1024 * 1024 * 1024),
     maxWorkgroups: deviceHandle.limits?.maxComputeWorkgroupsPerDimension ?? 65535,
     maxDispatchesPerSubmit: isMobile ? 32 : 0, // 0 = single submit on desktop
   };
@@ -248,6 +387,12 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
     handle = await acquireWebGpuDevice({
       gpu: options.gpu,
       allowFallbackAdapter: Boolean(options.allowFallbackAdapter),
+      // Request up to 1 GiB storage/buffer bindings (clamped safely to adapter
+      // limits inside acquireWebGpuDevice) so 94+ atom DPA4-Neo work_arenas fit on desktop GPUs.
+      requiredLimits: {
+        maxStorageBufferBindingSize: 1024 * 1024 * 1024,
+        maxBufferSize: 1024 * 1024 * 1024,
+      },
     });
     ownsDevice = Boolean(handle);
   }
@@ -263,18 +408,6 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
   }
 
   const modulesSrc = splitMlipWgslModules(wgslSource);
-  const mainModule = device.createShaderModule({
-    label: `gqc-mlip-${manifest.model_id}-main`,
-    code: modulesSrc.main,
-  });
-  const atomicModule =
-    plan.has_atomic_module && modulesSrc.atomic
-      ? device.createShaderModule({
-          label: `gqc-mlip-${manifest.model_id}-atomic`,
-          code: modulesSrc.atomic,
-        })
-      : null;
-
   const bindGroupLayout = device.createBindGroupLayout({
     label: "gqc-mlip-bgl",
     entries: [
@@ -293,24 +426,65 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
     bindGroupLayouts: [bindGroupLayout],
   });
 
-  // Compile unique entry-point pipelines once on instantiation.
-  const pipelines = new Map();
+  // Collect unique entry points per module and compile via chunked ShaderModules + async pipelines.
+  const entriesByModule = new Map();
   let computeDispatchCount = 0;
   for (const disp of plan.dispatches) {
     if (disp.kind === "clear_slot") continue;
     computeDispatchCount += 1;
-    const key = `${disp.module}:${disp.entry_point}`;
-    if (pipelines.has(key)) continue;
-    const mod = disp.module === "atomic" ? atomicModule : mainModule;
-    if (!mod) throw new Error(`Missing WGSL module ${disp.module} for ${disp.entry_point}.`);
-    pipelines.set(
-      key,
-      device.createComputePipeline({
-        label: `gqc-mlip-${disp.entry_point}`,
-        layout: pipelineLayout,
-        compute: {module: mod, entryPoint: disp.entry_point},
-      }),
-    );
+    let set = entriesByModule.get(disp.module);
+    if (!set) {
+      set = new Set();
+      entriesByModule.set(disp.module, set);
+    }
+    set.add(disp.entry_point);
+  }
+
+  const pipelines = new Map();
+  const useAsyncPipeline = typeof device.createComputePipelineAsync === "function";
+  const compileJobs = [];
+  for (const [modName, epSet] of entriesByModule.entries()) {
+    const src = modulesSrc[modName];
+    if (!src) throw new Error(`Missing WGSL module ${modName}.`);
+    const chunks = partitionWgslModuleForEntryPoints(src, Array.from(epSet), 16);
+    for (const chunk of chunks) {
+      const mod = device.createShaderModule({
+        label: `gqc-mlip-${manifest.model_id}-${modName}-${chunk.label}`,
+        code: chunk.code,
+      });
+      for (const ep of chunk.entryPoints) {
+        compileJobs.push({key: `${modName}:${ep}`, ep, mod});
+      }
+    }
+  }
+  if (useAsyncPipeline) {
+    const batchSize = 64;
+    for (let off = 0; off < compileJobs.length; off += batchSize) {
+      const slice = compileJobs.slice(off, off + batchSize);
+      const built = await Promise.all(
+        slice.map(job =>
+          device.createComputePipelineAsync({
+            label: `gqc-mlip-${job.ep}`,
+            layout: pipelineLayout,
+            compute: {module: job.mod, entryPoint: job.ep},
+          }),
+        ),
+      );
+      for (let k = 0; k < slice.length; k++) {
+        pipelines.set(slice[k].key, built[k]);
+      }
+    }
+  } else {
+    for (const job of compileJobs) {
+      pipelines.set(
+        job.key,
+        device.createComputePipeline({
+          label: `gqc-mlip-${job.ep}`,
+          layout: pipelineLayout,
+          compute: {module: job.mod, entryPoint: job.ep},
+        }),
+      );
+    }
   }
 
   // Allocate persistent weights_arena, slot_meta, and per-dispatch dynamic uniform slab.

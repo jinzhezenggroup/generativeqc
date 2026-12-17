@@ -783,11 +783,15 @@ def compile_dpa4_wasm_bundle(
             str(tensor_include_dir),
         ]
     )
+    pool_n = max(1, min(16, int(pthread_pool_size))) if threaded else 1
     if threaded:
         cmd.extend(
             [
                 "-pthread",
                 "-DGENERATIVEQC_CPU_RESIDENT_THREADS",
+                # Spawn at most pool_n worker threads (+1 calling thread) so
+                # synchronous calls never oversubscribe Emscripten's pthread pool.
+                f"-DGENERATIVEQC_CPU_RESIDENT_MAX_THREADS={pool_n + 1}u",
             ]
         )
     if eigen_include_dir is not None:
