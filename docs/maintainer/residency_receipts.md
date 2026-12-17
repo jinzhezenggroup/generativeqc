@@ -178,20 +178,24 @@ is 262,144, configurable up to 1,048,576. Graph traversal additionally limits th
 total nodes per definition (`--graph-node-limit`, at most 4096) and nesting depth
 (`--graph-depth-limit`, at most 16); both bounds are independently pinned.
 
-### qz single-GPU Job allocation proof
+### Batch job allocation proof
 
 The prepared collector also accepts an explicit batch Job receipt. Never set a
 synthetic `SLURM_JOB_ID` on batch. The default Slurm route retains its existing
-single-visible-device checks. qz currently requires one running Job instance,
+single-visible-device checks. The adapter currently requires one running Job instance,
 one full GPU, and CUDA 12.9 runtime with a compatible driver; Notebook and MIG
 allocations are rejected by this adapter.
 
-On the operator host with the optional Inspire SDK, retain a live snapshot:
+Use a trusted, locally installed client factory on the operator host. It must
+accept the selected account as a keyword argument and return a context-managed
+client for the job and instance queries. Keep credentials outside the checkout
+and disable automatic environment-file loading. Keep the snapshot private.
 
 ```bash
-python benchmarks/qualify_residency_batch.py --no-env-file --account batch \
+python benchmarks/qualify_residency_batch.py --no-env-file --account '<local account>' \
+  --client-factory '<local module>:<factory>' \
   --workspace '<selected workspace>' --job '<your running Job>' \
-  --python /opt/generativeqc-reuse/venv/bin/python --output allocation.json
+  --python '<absolute interpreter path>' --output allocation.json
 ```
 
 The command only reads the selected Job, its instances, and a bounded container
@@ -210,8 +214,8 @@ separately from the collector DSO; graph/source handles must identify that same
 native library. A platform label or Boolean bypass is not an allocation proof.
 
 Copy the reviewed receipt to the same project shared path without changing its
-bytes. Add `--qz-receipt /absolute/path/allocation.json` and the independently
-retained `--qz-receipt-sha256 <digest printed by snapshot>` to **both** `--pin`
+bytes. Add `--batch-receipt /absolute/path/allocation.json` and the independently
+retained `--batch-receipt-sha256 <digest printed by snapshot>` to **both** `--pin`
 and `--capture` above. The prepared contract schema is
 `generativeqc.cupti-prepared.v2`; contracts from an earlier schema must be
 pinned again. The receipt must be no older than two hours at pinning and
@@ -230,8 +234,8 @@ An intact capture still exits **2 / INCOMPLETE** and does not assert zero round
 trips, full payload lineage, complete implicit waits, or an endpoint speedup.
 
 The optional DF compatibility test accepts the same proof through
-`GENERATIVEQC_QZ_ALLOCATION_RECEIPT` and
-`GENERATIVEQC_QZ_ALLOCATION_SHA256`; its real host-staged compatibility counters,
+`GENERATIVEQC_BATCH_ALLOCATION_RECEIPT` and
+`GENERATIVEQC_BATCH_ALLOCATION_SHA256`; its real host-staged compatibility counters,
 independent fixture comparisons, and INCOMPLETE verdict remain required.
 Host negative controls are in `tests/python/test_cupti_batch_receipts.py`.
 

@@ -48,3 +48,7 @@ __pycache__/
 /benchmarks/results/**/*.tar.zst
 /benchmarks/results/**/*.7z
 /docs/_build/
+
+# Private scheduler proofs stay alongside local runs only.
+*.allocation.json
+allocation.json

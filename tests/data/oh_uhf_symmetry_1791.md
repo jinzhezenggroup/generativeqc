@@ -51,7 +51,7 @@ capsule. `sccache 0.16.0` wrapped all 213 compile commands per build. Scalar
 had 213 misses; OpenBLAS added 212 misses and one hit, with no compile failures.
 The fixture retains the before/after statistics and command hashes.
 
-The dedicated qz regression passed all 14 tests, including molecular
+The dedicated validation regression passed all 14 tests, including molecular
 Hamiltonian mutation and occupied-to-virtual promotion rejection. This verifies
 the restricted diagnostic; it does not resolve the determinant policy.
 

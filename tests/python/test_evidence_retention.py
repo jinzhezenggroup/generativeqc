@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import lzma
 import runpy
 import subprocess
 import typing
@@ -198,6 +199,61 @@ def publication_inputs(tmp_path: typing.Any) -> typing.Any:
         },
         "archives": [],
     }
+
+
+@pytest.mark.parametrize("format_name", ["manifest", "json", "jsonl.gz", "json.xz"])
+def test_private_receipts_do_not_reach_publication(
+    tmp_path: Path, format_name: str
+) -> None:
+    spec = publication_inputs(tmp_path)
+    marker = "synthetic-private-value"
+    if format_name == "manifest":
+        spec["reproduction"]["command"].append("--batch-job-name=" + marker)
+    else:
+        name = "details." + format_name
+        data = json.dumps(
+            {"items": [{"allocation": {"batch_session": marker}}]}
+        ).encode()
+        if format_name.endswith(".gz"):
+            data = gzip.compress(b"{}\n" + data)
+        elif format_name.endswith(".xz"):
+            data = lzma.compress(data)
+        (tmp_path / name).write_bytes(data)
+        spec["files"].append({"path": name, "role": "summary"})
+    output = tmp_path / "published"
+    with pytest.raises(ValueError, match="private allocation") as error:
+        publish(tmp_path, spec, output)
+    assert marker not in str(error.value)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"private_allocation": {"hostname": "synthetic-worker"}},
+        {"job_identity": {"scheduler": "batch_job", "id": "synthetic-job"}},
+        {"allocation": {"kind": "batch", "project": "synthetic-project"}},
+        {"proof": {"platform": "batch", "allocation": {}}},
+    ],
+)
+def test_local_proof_is_never_published(tmp_path: Path, metadata: dict) -> None:
+    spec = publication_inputs(tmp_path)
+    (tmp_path / "details.json").write_text(json.dumps(metadata))
+    spec["files"].append({"path": "details.json", "role": "summary"})
+    output = tmp_path / "published"
+    with pytest.raises(ValueError, match="private allocation"):
+        publish(tmp_path, spec, output)
+    assert not output.exists()
+
+
+def test_truncated_summary_fails_before_publication(tmp_path: Path) -> None:
+    spec = publication_inputs(tmp_path)
+    (tmp_path / "details.json.gz").write_bytes(gzip.compress(b"{}")[:-4])
+    spec["files"].append({"path": "details.json.gz", "role": "summary"})
+    output = tmp_path / "published"
+    with pytest.raises(ValueError, match="cannot inspect"):
+        publish(tmp_path, spec, output)
+    assert not output.exists()
 
 
 def test_publication_selects_exact_bytes_and_never_overwrites(

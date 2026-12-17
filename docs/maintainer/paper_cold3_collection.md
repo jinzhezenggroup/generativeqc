@@ -28,7 +28,7 @@ Create a JSON configuration with these fields:
 | `arm_environment` | Explicit per-engine library/runtime environment |
 | `deadline_seconds` | Finite monotonic parent budget |
 | `process_timeout_seconds` | Finite child budget, also bounded by remaining parent time |
-| `qz_job_name` | Optional actual qz owner when not using Slurm/LSF |
+| `batch_job_name` | Optional actual batch owner when not using Slurm/LSF |
 
 ```bash
 python -m benchmarks.readme_cold_repeats \
@@ -60,11 +60,11 @@ screening and correction policies remain those of the endpoint producer.
 
 ## Allocation metadata and historical compatibility
 
-Slurm/LSF declarations retain their actual owner fields. A qz launcher binds
-`qz_job_name` to `GQC_BATCH_JOB_NAME` and `GQC_BATCH_PROJECT`. Both existing worker forms
+Slurm/LSF declarations retain their actual owner fields. A batch launcher binds
+`batch_job_name` to `GQC_BATCH_JOB_NAME` and `GQC_BATCH_PROJECT`. Both existing worker forms
 are explicit: UUID batch pods (`job-<uuid>-worker-<rank>`) and legacy notebook
-prefixes (`<job-name>--...`). Unbound hosts and mixed qz/Slurm owners are rejected.
-Qz never fabricates a Slurm ID and still requires a separate platform receipt.
+prefixes (`<job-name>--...`). Unbound hosts and mixed batch/Slurm owners are rejected.
+The launcher never fabricates a Slurm ID and still requires a separate platform receipt.
 
 The measured H100 and RTX recorder overlays differed only in that hostname
 check; their three-process controller was identical. The common recorder retains

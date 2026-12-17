@@ -19,7 +19,7 @@ from tools.capture_prepared_allocations import digest
 from tools.cupti_graph_inventory import GraphInventory
 from tools.cupti_residency_capture import CuptiCapture
 from tools.cupti_source_capture import SourceInventory
-from tools.residency_allocation import SCHEMA, validate_qz
+from tools.residency_allocation import SCHEMA, validate_batch
 
 
 @pytest.fixture
@@ -73,13 +73,13 @@ def check(receipt: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         },
     }
     options.update(kwargs)
-    return validate_qz(receipt, **options)
+    return validate_batch(receipt, **options)
 
 
-def test_qz_binds_api_container_and_native_uuid(receipt: dict[str, Any]) -> None:
+def test_batch_binds_api_container_and_native_uuid(receipt: dict[str, Any]) -> None:
     result = check(receipt)
     assert result["allocation"]["workload_id"] == "job-test"
-    assert result["platform"] == "qz"
+    assert result["platform"] == "batch"
     assert result["cuda_visible_devices"] == "0"
 
 
@@ -295,8 +295,8 @@ def constructor_environment(
         proof_path.write_text(json.dumps(receipt))
         return {
             "native_library": native_path,
-            "qz_receipt": proof_path,
-            "qz_receipt_sha256": digest(proof_path),
+            "batch_receipt": proof_path,
+            "batch_receipt_sha256": digest(proof_path),
         }
 
     def construct(kind: str, **kwargs: Any) -> Any:
@@ -315,7 +315,7 @@ def constructor_environment(
 
 
 @pytest.mark.parametrize("kind", ["activity", "graph", "source"])
-def test_real_constructor_accepts_verified_qz_without_slurm(
+def test_real_constructor_accepts_verified_batch_without_slurm(
     constructor_environment: Any, kind: str
 ) -> None:
     env = constructor_environment
@@ -355,9 +355,9 @@ def test_real_constructor_rejects_bad_proof_before_enabling_cupti(
         receipt["schema"] = "old"
     options = env.options()
     if fault == "missing":
-        options["qz_receipt"] = None
+        options["batch_receipt"] = None
     elif fault == "hash":
-        options["qz_receipt_sha256"] = "0" * 64
+        options["batch_receipt_sha256"] = "0" * 64
     elif fault == "gpu":
         env.state["uuid"] = "GPU-other"
     elif fault == "container":
@@ -373,9 +373,9 @@ def test_real_constructor_rejects_bad_proof_before_enabling_cupti(
     elif fault.startswith("bool_"):
         options[
             {
-                "bool_receipt": "qz_receipt",
+                "bool_receipt": "batch_receipt",
                 "bool_native": "native_library",
-                "bool_hash": "qz_receipt_sha256",
+                "bool_hash": "batch_receipt_sha256",
             }[fault]
         ] = True
     elif fault == "native_handle":
@@ -402,7 +402,7 @@ def test_self_reported_platform_is_not_a_constructor_authorization(
 ) -> None:
     env = constructor_environment
     with pytest.raises(TypeError):
-        env.construct("activity", platform="qz")
+        env.construct("activity", platform="batch")
     assert not env.state["enabled"]
 
 
@@ -418,7 +418,7 @@ def test_receipt_hash_and_identity_use_one_byte_snapshot(
     replacement["api"]["job"]["project_id"] = "unreviewed-project"
 
     def replace_during_native_probe(_: Any) -> str:
-        options["qz_receipt"].write_text(json.dumps(replacement))
+        options["batch_receipt"].write_text(json.dumps(replacement))
         return env.state["uuid"]
 
     monkeypatch.setattr(
@@ -426,12 +426,12 @@ def test_receipt_hash_and_identity_use_one_byte_snapshot(
     )
     _, proof = residency_allocation.allocation_identity(
         options["native_library"],
-        options["qz_receipt"],
-        options["qz_receipt_sha256"],
+        options["batch_receipt"],
+        options["batch_receipt_sha256"],
     )
     assert proof["allocation"] == receipt["allocation"]
-    assert proof["receipt_sha256"] == options["qz_receipt_sha256"]
-    assert digest(options["qz_receipt"]) != proof["receipt_sha256"]
+    assert proof["receipt_sha256"] == options["batch_receipt_sha256"]
+    assert digest(options["batch_receipt"]) != proof["receipt_sha256"]
 
 
 @pytest.mark.parametrize("kind", ["activity", "graph", "source"])
@@ -479,7 +479,7 @@ def test_one_snapshot_parser_still_rejects_duplicate_keys(
 ) -> None:
     env = constructor_environment
     options = env.options()
-    proof_path = options["qz_receipt"]
+    proof_path = options["batch_receipt"]
     proof_path.write_text('{"schema":"first","schema":"second"}')
     with pytest.raises(InvalidReceipt, match="duplicate JSON field"):
         residency_allocation.allocation_identity(

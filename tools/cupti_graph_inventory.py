@@ -81,14 +81,14 @@ class GraphInventory:
         depth_limit: int = 16,
         callback_name: str = "generativeqc_cupti_graph_observe_v1",
         native_library: Path | None = None,
-        qz_receipt: Path | None = None,
-        qz_receipt_sha256: str | None = None,
+        batch_receipt: Path | None = None,
+        batch_receipt_sha256: str | None = None,
     ) -> None:
         require_cupti_allocation(
             path,
             native_library=native_library,
-            qz_receipt=qz_receipt,
-            qz_receipt_sha256=qz_receipt_sha256,
+            batch_receipt=batch_receipt,
+            batch_receipt_sha256=batch_receipt_sha256,
             native=native,
         )
         for value, limit, label in (

@@ -57,8 +57,8 @@ def contract(arguments: argparse.Namespace) -> dict[str, Any]:
     """Check actual source/artifacts and scheduler-assigned GPU before work."""
     uuid, allocation = allocation_identity(
         arguments.library,
-        getattr(arguments, "qz_receipt", None),
-        getattr(arguments, "qz_receipt_sha256", None),
+        getattr(arguments, "batch_receipt", None),
+        getattr(arguments, "batch_receipt_sha256", None),
     )
     manifest = load(arguments.source_manifest)
     verify_source(ROOT, manifest)
@@ -207,10 +207,10 @@ def capture(arguments: argparse.Namespace, expected: dict[str, Any]) -> int:
     allocation_options = (
         {
             "native_library": arguments.library,
-            "qz_receipt": arguments.qz_receipt,
-            "qz_receipt_sha256": arguments.qz_receipt_sha256,
+            "batch_receipt": arguments.batch_receipt,
+            "batch_receipt_sha256": arguments.batch_receipt_sha256,
         }
-        if getattr(arguments, "qz_receipt", None) is not None
+        if getattr(arguments, "batch_receipt", None) is not None
         else {}
     )
     profiler = CuptiCapture(
@@ -357,8 +357,8 @@ def main(argv: list[str] | None = None) -> int:
     ):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--toolchain")
-    parser.add_argument("--qz-receipt", type=Path)
-    parser.add_argument("--qz-receipt-sha256")
+    parser.add_argument("--batch-receipt", type=Path)
+    parser.add_argument("--batch-receipt-sha256")
     parser.add_argument(
         "--work-ratchet",
         type=Path,

@@ -271,7 +271,7 @@ def _hf_diffuse_basis() -> tuple[Shell, ...]:
                     ),
                 )
             )
-    # qz qualification found the explicit 0.02 bohr^-2 Gaussian branch stable.
+    # Device qualification found the explicit 0.02 bohr^-2 Gaussian branch stable.
     # The exact exponent is part of the serialized Shell identity; no augmented
     # basis name is invented.
     shells.extend(
@@ -348,7 +348,7 @@ def cases() -> tuple[Case, ...]:
             basis=_hf_diffuse_basis(),
             representation="spherical",
             role="holdout",
-            tags=("rks", "diffuse", "qz-stable"),
+            tags=("rks", "diffuse", "device-stable"),
         ),
         Case(
             "lih_small_gap_holdout_rks",
@@ -356,7 +356,7 @@ def cases() -> tuple[Case, ...]:
             "pbe-rks",
             (("Li", (0.0, 0.0, -2.5)), ("H", (0.0, 0.0, 2.5))),
             role="holdout",
-            tags=("rks", "stretched", "small-gap", "qz-stable"),
+            tags=("rks", "stretched", "small-gap", "device-stable"),
         ),
         Case(
             "water_changed_geometry",

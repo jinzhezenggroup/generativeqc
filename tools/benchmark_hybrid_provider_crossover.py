@@ -104,12 +104,12 @@ def source_identity() -> dict[str, Any]:
 
 def finite_job_identity() -> dict[str, str]:
     slurm = os.environ.get("SLURM_JOB_ID")
-    inspire = os.environ.get("GENERATIVEQC_2054_FINITE_JOB")
-    if slurm and not inspire:
+    batch = os.environ.get("GENERATIVEQC_2054_FINITE_JOB")
+    if slurm and not batch:
         return {"scheduler": "slurm", "id": slurm}
-    if inspire and not slurm:
-        return {"scheduler": "batch_job", "id": inspire}
-    raise RuntimeError("one finite Slurm or Inspire GPU Job identity is required")
+    if batch and not slurm:
+        return {"scheduler": "batch_job", "id": batch}
+    raise RuntimeError("one finite Slurm or batch GPU Job identity is required")
 
 
 def frozen_problem(case: Case, *, auxiliary: str, budget: int) -> dict[str, Any]:

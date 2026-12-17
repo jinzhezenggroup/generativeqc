@@ -1,6 +1,6 @@
-"""Retain a live qz single-GPU Job observation before native qualification.
+"""Retain a private single-GPU job observation before native qualification.
 
-Run on the operator host with the optional Inspire SDK, never in production.
+Run on the operator host with a trusted local client factory.
 This reads platform identity and a bounded container probe. It does not submit,
 stop, or change a workload, access counters, or claim scientific acceptance.
 """
@@ -13,6 +13,7 @@ import json
 import shlex
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ if str(ROOT) not in sys.path:
 from benchmarks._retention import raw_output_path
 from tools.audit_replay_allocations import _require
 from tools.capture_prepared_allocations import write_new
-from tools.residency_allocation import SCHEMA, validate_qz
+from tools.residency_allocation import SCHEMA, validate_batch
 
 PROBE = """import json,os,socket,subprocess
 uuid=os.environ.get('NVIDIA_VISIBLE_DEVICES','')
@@ -40,7 +41,7 @@ def snapshot(client: Any, name: str, workspace: str, python: str) -> dict[str, A
     before = client.jobs.get(name, workspace=workspace)
     _require(before.status == "RUNNING", "batch job must be RUNNING")
     instances = client.jobs.instances(before.ref)
-    _require(len(instances) == 1, "requires one qz instance")
+    _require(len(instances) == 1, "requires one batch instance")
     instance = instances[0]
     probe = client.jobs.exec(
         before.ref,
@@ -52,7 +53,7 @@ def snapshot(client: Any, name: str, workspace: str, python: str) -> dict[str, A
     )
     _require(
         probe.completed and probe.returncode == 0 and not probe.truncated,
-        "qz container probe failed",
+        "batch container probe failed",
     )
     observation = json.loads(probe.stdout or probe.output)
     after = client.jobs.get(before.ref)
@@ -64,7 +65,7 @@ def snapshot(client: Any, name: str, workspace: str, python: str) -> dict[str, A
             rows[0].raw.get(key) == instance.raw.get(key)
             for key in ("name", "node", "instance_status")
         ),
-        "qz assignment changed during observation",
+        "batch assignment changed during observation",
     )
     raw = after.raw
     job = {
@@ -105,7 +106,7 @@ def snapshot(client: Any, name: str, workspace: str, python: str) -> dict[str, A
         "allocation": allocation,
         "api": {"job": job, "instance": selected},
     }
-    validate_qz(
+    validate_batch(
         receipt,
         uuid=fields[0],
         hostname=observation["hostname"],
@@ -117,7 +118,10 @@ def snapshot(client: Any, name: str, workspace: str, python: str) -> dict[str, A
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--account", required=True, choices=("qz",))
+    parser.add_argument("--account", required=True)
+    parser.add_argument(
+        "--client-factory", required=True, help="trusted local module:factory"
+    )
     parser.add_argument("--no-env-file", required=True, action="store_true")
     parser.add_argument("--job", required=True)
     parser.add_argument("--workspace", required=True)
@@ -127,10 +131,15 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=raw_output_path)
     args = parser.parse_args()
     _require(args.python.startswith("/"), "remote interpreter must be absolute")
-    # SDK config loading does not load a dotenv file; never bootstrap the CLI.
-    from inspire.sdk import InspireClient
-
-    with InspireClient(account=args.account) as client:
+    module, separator, name = args.client_factory.partition(":")
+    if (
+        not separator
+        or not name.isidentifier()
+        or not all(part.isidentifier() for part in module.split("."))
+    ):
+        parser.error("expected a local client factory in module:factory form")
+    factory = getattr(import_module(module), name)
+    with factory(account=args.account) as client:
         receipt = snapshot(client, args.job, args.workspace, args.python)
     write_new(args.output, receipt)
     print(

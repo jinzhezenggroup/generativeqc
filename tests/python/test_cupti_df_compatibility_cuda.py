@@ -33,8 +33,8 @@ from tools.residency_allocation import allocation_identity
 def capture_case(name: str, output: Path) -> None:
     """Capture real calls, preserve journals, then compare source and fixture work."""
     library = Path(os.environ["GENERATIVEQC_LIBRARY"]).resolve(strict=True)
-    receipt = os.environ.get("GENERATIVEQC_QZ_ALLOCATION_RECEIPT")
-    receipt_hash = os.environ.get("GENERATIVEQC_QZ_ALLOCATION_SHA256")
+    receipt = os.environ.get("GENERATIVEQC_BATCH_ALLOCATION_RECEIPT")
+    receipt_hash = os.environ.get("GENERATIVEQC_BATCH_ALLOCATION_SHA256")
     _, allocation = allocation_identity(
         library, Path(receipt) if receipt else None, receipt_hash
     )
@@ -49,8 +49,8 @@ def capture_case(name: str, output: Path) -> None:
     allocation_options = (
         {
             "native_library": library,
-            "qz_receipt": Path(receipt),
-            "qz_receipt_sha256": receipt_hash,
+            "batch_receipt": Path(receipt),
+            "batch_receipt_sha256": receipt_hash,
         }
         if receipt
         else {}

@@ -1,5 +1,5 @@
 """GPU triples-tiles validation for #150 B.
-Run on batch (inspire) with access to NVCC and CUDA.
+Run on a batch worker with access to NVCC and CUDA.
 
 Usage (on batch):
   export SCRATCH=/path/to/scratch/issue-150-b

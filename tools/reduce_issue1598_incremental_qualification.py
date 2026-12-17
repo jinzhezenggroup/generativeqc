@@ -557,6 +557,27 @@ def _ks_acceptance(
     return {"energy_error": energy_error, "force_error": force_error, "gate": True}
 
 
+def _ks_allocation(record: dict[str, Any], path: Path) -> dict[str, Any]:
+    """Compare private identities locally, including pre-split records."""
+    if "allocation_proof" not in record:
+        allocation = record.get("allocation")
+    else:
+        if record["allocation_proof"] != "private" or "allocation" in record:
+            raise ValueError("ambiguous KS allocation identity")
+        try:
+            proof = json.loads(path.with_suffix(".allocation.json").read_bytes())
+        except (OSError, UnicodeError, ValueError):
+            raise ValueError(
+                "missing or invalid private KS allocation identity"
+            ) from None
+        allocation = (
+            proof.get("private_allocation") if isinstance(proof, dict) else None
+        )
+    if not isinstance(allocation, dict) or not any(allocation.values()):
+        raise ValueError("missing KS allocation identity")
+    return allocation
+
+
 def _ks_rows(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rows: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -643,7 +664,7 @@ def _ks_rows(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             library,
             source,
             device,
-            record["allocation"],
+            _ks_allocation(record, path),
             harness,
             shared_environment,
         )

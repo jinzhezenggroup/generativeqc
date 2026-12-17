@@ -23,6 +23,23 @@ ROOT = Path(__file__).resolve().parents[2]
 CAPSULE = ROOT / "benchmarks/results/issue1598-incremental-direct-jk-20261011"
 
 
+def test_private_allocation_is_required_and_unambiguous(tmp_path: Path) -> None:
+    path = tmp_path / "sample.json"
+    record = {"allocation_proof": "private"}
+    with pytest.raises(ValueError, match="identity"):
+        reducer._ks_allocation(record, path)
+    proof = path.with_suffix(".allocation.json")
+    proof.write_text('{"private_allocation": {}}')
+    with pytest.raises(ValueError, match="identity"):
+        reducer._ks_allocation(record, path)
+    allocation = {"hostname": "synthetic-worker"}
+    proof.write_text(json.dumps({"private_allocation": allocation}))
+    assert reducer._ks_allocation(record, path) == allocation
+    with pytest.raises(ValueError, match="ambiguous"):
+        reducer._ks_allocation({**record, "allocation": allocation}, path)
+    assert reducer._ks_allocation({"allocation": allocation}, path) == allocation
+
+
 def _ks_identity(atoms: int, mode: str = "off") -> dict:
     raw = (
         ROOT

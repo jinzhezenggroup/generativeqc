@@ -102,8 +102,8 @@ prepared-plan execute-only, excluding preparation/calculator setup; +41% is
 not a complete cold endpoint claim. Warm fixed-density E/F regression remains
 negative evidence, not proof that every population or complete cold route loses.
 
-Build provenance supplied by the campaign owner: Inspire notebook
-`issue-1598-dijk-20261011`, RTX 4090, CUDA 12.9, with
+The campaign owner reported a build using
+RTX 4090, CUDA 12.9, with
 `-Xptxas --disable-optimizer-constants` to bypass the nvlink failure.
 The retained library/source hashes bind the measured artifact, but retained
 receipts do not independently reconstruct compiler commands or certify this

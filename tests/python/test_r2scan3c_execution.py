@@ -55,9 +55,11 @@ def _cuda_evidence(name: str, payload: typing.Any) -> None:
 
 def _real_cuda_allocation() -> str:
     allocation = os.environ.get("SLURM_JOB_ID") or os.environ.get(
-        "GENERATIVEQC_QZ_WORKLOAD"
+        "GENERATIVEQC_BATCH_WORKLOAD"
     )
-    assert allocation, "real GPU tests require a Slurm allocation or qz workload name"
+    assert allocation, (
+        "real GPU tests require a Slurm allocation or batch workload name"
+    )
     return allocation
 
 
