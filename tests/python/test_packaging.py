@@ -431,8 +431,28 @@ def test_project_metadata_declares_cpu_and_cuda_wheel_variants() -> None:
                 dist_info = prepare_metadata_for_build_wheel(directory)
                 metadata_text = (Path(directory) / dist_info / "METADATA").read_text()
             assert f"Version: {expected_version}\n" in metadata_text
-            has_nvidia = "Requires-Dist: nvidia-cublas-cu12" in metadata_text
-            assert has_nvidia is expect_nvidia
+            requires_dist = [
+                line.removeprefix("Requires-Dist:").strip()
+                for line in metadata_text.splitlines()
+                if line.startswith("Requires-Dist:")
+            ]
+            base_requires = [
+                req
+                for req in requires_dist
+                if "extra ==" not in req and "extra==" not in req
+            ]
+            cuda_extra_requires = [
+                req
+                for req in requires_dist
+                if 'extra == "cuda"' in req or "extra == 'cuda'" in req
+            ]
+            has_base_nvidia = any(
+                req.startswith("nvidia-cublas-cu12") for req in base_requires
+            )
+            assert has_base_nvidia is expect_nvidia
+            assert any(
+                req.startswith("nvidia-cublas-cu12") for req in cuda_extra_requires
+            )
     finally:
         os.chdir(previous_cwd)
         if previous_cuda is None:
