@@ -26,13 +26,16 @@
 #include "generativeqc/geometry_optimizer.hpp"
 #include "generativeqc/ks.hpp"
 #include "generativeqc/warm_seed.h"
+#include "integrals/s_integrals.hpp"
 #include "methods/generated_method_manifest.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "runtime/web_phase_profile.hpp"
 #include "runtime/web_threads.hpp"
 #include "scf/density_fitting.hpp"
+#include "scf/fock_build.hpp"
 #include "scf/solver/orbital_preview.hpp"
+#include "solver/orbital_stability.hpp"
 #include "tensor/cpu_linalg.hpp"
 #include "vibrations.hpp"
 
@@ -44,6 +47,7 @@ std::string last_error;
 std::string last_diagnostics;
 std::string last_orbital_basis;
 std::string last_xc_basis;
+std::string last_stability_json;
 
 struct WebXcSession {
   std::optional<generativeqc::dft::AoBasis> basis;
@@ -3149,6 +3153,218 @@ extern "C" int gqc_web_xc_eval_cpu_reference(unsigned functional_id, const doubl
         out_summary_f64[1] = xc.electrons;
       },
       false);
+}
+
+/** Run Seeger-Pople orbital stability analysis (RHF internal + external RHF->UHF,
+ * or UHF internal) on the last converged wavefunction using exact shell-direct J/K.
+ * Returns a JSON payload describing lowest eigenvalues and stability status. */
+extern "C" const char* gqc_web_check_stability() {
+  try {
+    if (!last_orbitals || last_orbitals->channels.empty()) {
+      throw std::invalid_argument("No converged wavefunction is available for stability analysis.");
+    }
+    const std::size_t n = last_orbitals->channels[0].values.size();
+    if (n == 0 || n > 160) {
+      throw std::invalid_argument(
+          "Wavefunction stability check in browser WASM is bounded to nbf <= 160.");
+    }
+    const auto build_sym_transition = [n](std::span<const double> c_mat, std::size_t nocc,
+                                          std::size_t nvir, std::span<const double> x_ov) {
+      std::vector<double> t_mat(n * nocc, 0.0);
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        for (std::size_t i = 0; i < nocc; ++i) {
+          double sum = 0.0;
+          for (std::size_t a = 0; a < nvir; ++a) {
+            sum += c_mat[mu * n + (nocc + a)] * x_ov[i * nvir + a];
+          }
+          t_mat[mu * nocc + i] = sum;
+        }
+      }
+      std::vector<double> d_mat(n * n, 0.0);
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        for (std::size_t nu = mu; nu < n; ++nu) {
+          double sum = 0.0;
+          for (std::size_t i = 0; i < nocc; ++i) {
+            sum +=
+                c_mat[mu * n + i] * t_mat[nu * nocc + i] + t_mat[mu * nocc + i] * c_mat[nu * n + i];
+          }
+          d_mat[mu * n + nu] = sum;
+          d_mat[nu * n + mu] = sum;
+        }
+      }
+      return d_mat;
+    };
+    const auto project_ov = [n](std::span<const double> c_mat, std::span<const double> ao_mat,
+                                std::size_t nocc, std::size_t nvir) {
+      std::vector<double> tmp(n * nvir, 0.0);
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        for (std::size_t a = 0; a < nvir; ++a) {
+          double sum = 0.0;
+          for (std::size_t nu = 0; nu < n; ++nu) {
+            sum += ao_mat[mu * n + nu] * c_mat[nu * n + (nocc + a)];
+          }
+          tmp[mu * nvir + a] = sum;
+        }
+      }
+      std::vector<double> out(nocc * nvir, 0.0);
+      for (std::size_t i = 0; i < nocc; ++i) {
+        for (std::size_t a = 0; a < nvir; ++a) {
+          double sum = 0.0;
+          for (std::size_t mu = 0; mu < n; ++mu) {
+            sum += c_mat[mu * n + i] * tmp[mu * nvir + a];
+          }
+          out[i * nvir + a] = sum;
+        }
+      }
+      return out;
+    };
+    const auto status_name = [](generativeqc::scf::OrbitalStabilityStatus st) -> const char* {
+      if (st == generativeqc::scf::OrbitalStabilityStatus::CertifiedStable) return "stable";
+      if (st == generativeqc::scf::OrbitalStabilityStatus::Unstable) return "unstable";
+      return "inconclusive";
+    };
+    const auto write_result = [&](std::ostringstream& out,
+                                  const generativeqc::scf::UhfStabilityResult& r) {
+      out << "{\"status\":\"" << status_name(r.status) << "\",\"lowestEigenvalue\":";
+      number(out, r.lowest_eigenvalue);
+      out << ",\"residualNorm\":";
+      number(out, r.residual_norm);
+      out << ",\"rotationDim\":" << r.total_rotation_dim
+          << ",\"fullSpaceCertified\":" << (r.full_space_certified ? "true" : "false") << '}';
+    };
+
+    generativeqc::integrals::CoulombShellStream stream(last_orbitals->system, 1.0e-12,
+                                                       16u * 1024u * 1024u);
+    generativeqc::scf::UhfStabilityOptions opts{};
+    opts.max_subspace_directions = 48;
+    opts.max_davidson_iterations = 40;
+
+    std::ostringstream out;
+    out << std::setprecision(12);
+    if (last_orbitals->channels.size() == 1) {
+      const auto& ch = last_orbitals->channels[0];
+      const std::size_t nocc = last_orbitals->occupied[0];
+      const std::size_t nvir = n - nocc;
+      generativeqc::scf::UhfStabilityResult internal_res{};
+      generativeqc::scf::UhfStabilityResult external_res{};
+      if (nocc == 0 || nvir == 0) {
+        internal_res.status = generativeqc::scf::OrbitalStabilityStatus::CertifiedStable;
+        internal_res.full_space_certified = true;
+        external_res = internal_res;
+      } else {
+        std::vector<double> diag(nocc * nvir, 0.0);
+        for (std::size_t i = 0; i < nocc; ++i) {
+          for (std::size_t a = 0; a < nvir; ++a) {
+            diag[i * nvir + a] = ch.values[nocc + a] - ch.values[i];
+          }
+        }
+        auto spec_int = generativeqc::scf::make_hf_fock_spec(
+            generativeqc::scf::FockSpin::Restricted, generativeqc::scf::FockApproximation::Exact);
+        spec_int.derivative_order = 0;
+        const auto strat_int =
+            generativeqc::scf::resolve_fock_build(spec_int, generativeqc::scf::FockBackend::Cpu);
+        auto spec_ext = spec_int;
+        spec_ext.coulomb.present = false;
+        const auto strat_ext =
+            generativeqc::scf::resolve_fock_build(spec_ext, generativeqc::scf::FockBackend::Cpu);
+
+        const auto int_action = [&](std::span<const double> x) {
+          const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_int, stream, d_trial);
+          const auto j_ov = project_ov(ch.vectors, jk.coulomb, nocc, nvir);
+          const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
+          std::vector<double> y(x.size(), 0.0);
+          for (std::size_t p = 0; p < x.size(); ++p) {
+            y[p] = diag[p] * x[p] + 2.0 * j_ov[p] - k_ov[p];
+          }
+          return y;
+        };
+        const auto ext_action = [&](std::span<const double> x) {
+          const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_ext, stream, d_trial);
+          const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
+          std::vector<double> y(x.size(), 0.0);
+          for (std::size_t p = 0; p < x.size(); ++p) {
+            y[p] = diag[p] * x[p] - k_ov[p];
+          }
+          return y;
+        };
+        internal_res = generativeqc::scf::check_internal_stability_operator(diag, int_action, opts);
+        external_res = generativeqc::scf::check_internal_stability_operator(diag, ext_action, opts);
+      }
+      out << "{\"kind\":\"rhf\",\"nbf\":" << n << ",\"internal\":";
+      write_result(out, internal_res);
+      out << ",\"external\":";
+      write_result(out, external_res);
+      out << '}';
+    } else {
+      const auto& ca = last_orbitals->channels[0];
+      const auto& cb = last_orbitals->channels[1];
+      const std::size_t nocca = last_orbitals->occupied[0];
+      const std::size_t noccb = last_orbitals->occupied[1];
+      const std::size_t nvira = n - nocca;
+      const std::size_t nvirb = n - noccb;
+      const std::size_t dima = nocca * nvira;
+      const std::size_t dimb = noccb * nvirb;
+      generativeqc::scf::UhfStabilityResult internal_res{};
+      if (dima + dimb == 0) {
+        internal_res.status = generativeqc::scf::OrbitalStabilityStatus::CertifiedStable;
+        internal_res.full_space_certified = true;
+      } else {
+        std::vector<double> diag(dima + dimb, 0.0);
+        for (std::size_t i = 0; i < nocca; ++i)
+          for (std::size_t a = 0; a < nvira; ++a)
+            diag[i * nvira + a] = ca.values[nocca + a] - ca.values[i];
+        for (std::size_t i = 0; i < noccb; ++i)
+          for (std::size_t a = 0; a < nvirb; ++a)
+            diag[dima + i * nvirb + a] = cb.values[noccb + a] - cb.values[i];
+        auto spec_uhf = generativeqc::scf::make_hf_fock_spec(
+            generativeqc::scf::FockSpin::Unrestricted, generativeqc::scf::FockApproximation::Exact);
+        spec_uhf.derivative_order = 0;
+        const auto strat_uhf =
+            generativeqc::scf::resolve_fock_build(spec_uhf, generativeqc::scf::FockBackend::Cpu);
+        const auto uhf_action = [&](std::span<const double> x) {
+          const auto da = dima ? build_sym_transition(ca.vectors, nocca, nvira, x.subspan(0, dima))
+                               : std::vector<double>(n * n, 0.0);
+          const auto db =
+              dimb ? build_sym_transition(cb.vectors, noccb, nvirb, x.subspan(dima, dimb))
+                   : std::vector<double>(n * n, 0.0);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, stream, da, db);
+          std::vector<double> y(x.size(), 0.0);
+          if (dima) {
+            const auto ja = project_ov(ca.vectors, jk.coulomb, nocca, nvira);
+            const auto ka = project_ov(ca.vectors, jk.exchange_alpha, nocca, nvira);
+            for (std::size_t p = 0; p < dima; ++p) y[p] = diag[p] * x[p] + ja[p] - ka[p];
+          }
+          if (dimb) {
+            const auto jb = project_ov(cb.vectors, jk.coulomb, noccb, nvirb);
+            const auto kb = project_ov(cb.vectors, jk.exchange_beta, noccb, nvirb);
+            for (std::size_t p = 0; p < dimb; ++p) {
+              y[dima + p] = diag[dima + p] * x[dima + p] + jb[p] - kb[p];
+            }
+          }
+          return y;
+        };
+        internal_res = generativeqc::scf::check_internal_stability_operator(diag, uhf_action, opts);
+      }
+      out << "{\"kind\":\"uhf\",\"nbf\":" << n << ",\"internal\":";
+      write_result(out, internal_res);
+      out << '}';
+    }
+    last_stability_json = out.str();
+  } catch (const std::exception& error) {
+    last_error = error.what();
+    last_stability_json = "{\"error\":";
+    std::ostringstream esc;
+    esc << "{\"error\":\"";
+    for (const char ch : last_error) {
+      if (ch == '"' || ch == '\\') esc << '\\';
+      esc << (ch == '\n' || ch == '\r' ? ' ' : ch);
+    }
+    esc << "\"}";
+    last_stability_json = esc.str();
+  }
+  return last_stability_json.c_str();
 }
 
 /** The returned pointer stays valid until the next call into this Worker instance. */

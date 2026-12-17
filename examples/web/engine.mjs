@@ -280,3 +280,15 @@ export function sampleNciGrid(module, {origin, step, sizes}) {
     module._free(originPtr);
   }
 }
+
+/** Run Seeger-Pople orbital stability analysis (RHF internal/external or UHF internal)
+ * on the last converged wavefunction in WASM. */
+export function checkWavefunctionStability(module) {
+  if (typeof module._gqc_web_check_stability !== "function") {
+    throw new Error("Wavefunction stability analysis is unavailable in this WASM build.");
+  }
+  const raw = module.UTF8ToString(module._gqc_web_check_stability());
+  const parsed = JSON.parse(raw);
+  if (parsed?.error) throw new Error(parsed.error);
+  return parsed;
+}

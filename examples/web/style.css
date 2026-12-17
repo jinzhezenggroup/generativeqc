@@ -556,7 +556,7 @@ textarea {
 .accuracy-presets { display: grid; gap: 0.32rem; }
 .preset-bar {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--edge);
@@ -567,8 +567,8 @@ textarea {
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
-  padding: 0.34rem 0.2rem;
-  font-size: 0.73rem;
+  padding: 0.36rem 0.28rem;
+  font-size: 0.74rem;
   font-weight: 650;
   color: var(--muted);
   white-space: nowrap;
@@ -1497,12 +1497,13 @@ pre {
 .mlip-controls {
   display: grid;
   gap: 0.4rem;
-  margin: 0.2rem 0 0.65rem;
+  margin: 0;
   padding: 0.55rem 0.65rem;
   border: 1px solid var(--edge);
   border-radius: 11px;
   background: var(--surface-2);
 }
+.mlip-preopt-option { margin-left: 1.15rem; font-size: 0.75rem; color: var(--accent-ink); }
 .mlip-row { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
 .mlip-mirror-label {
   display: flex;
@@ -1713,11 +1714,248 @@ pre {
 .dos-controls label { display: inline-flex; align-items: center; gap: 0.3rem; }
 .dos-controls input[type="range"] { width: 72px; }
 
+.geom-slider { flex: 1 1 110px; min-width: 90px; accent-color: var(--accent); cursor: pointer; }
+.builder-studio-dialog {
+  width: min(860px, calc(100vw - 24px));
+  max-height: 92vh;
+  padding: 1rem 1.05rem;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+  overflow-y: auto;
+}
+.builder-studio-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(2px); }
+.studio-tabs { margin: 0.65rem 0 0.7rem; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.studio-panel { display: grid; gap: 0.55rem; }
+.studio-panel[hidden] { display: none; }
+.sketch2d-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem; }
+.sketch2d-group { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.sketch2d-palette-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+.sketch2d-bar .quiet, .sketch2d-palette-strip .quiet { padding: 0.26rem 0.52rem; font-size: 0.76rem; min-height: 28px; }
+.sketch2d-bar .quiet[aria-pressed="true"], .sketch2d-palette-strip .quiet[aria-pressed="true"] {
+  background: var(--accent-solid);
+  color: #fff;
+  border-color: var(--accent-solid);
+}
+.sketch2d-canvas-wrap {
+  width: 100%;
+  height: 310px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.sketch2d-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.sketch2d-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.sketch2d-info { margin: 0; font-family: ui-monospace, monospace; font-size: 0.75rem; color: var(--accent-ink); }
+.studio-card {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.studio-card h3 { margin: 0; font-size: 0.86rem; color: var(--ink); }
+.studio-inline-row { display: flex; flex-wrap: wrap; align-items: end; gap: 0.55rem; }
+.studio-field { display: grid; gap: 0.22rem; flex: 1 1 240px; font-size: 0.76rem; font-weight: 650; color: var(--muted); }
+.studio-field-compact { display: grid; gap: 0.22rem; width: 11rem; font-size: 0.76rem; font-weight: 650; color: var(--muted); }
+.studio-field input, .studio-field-compact input { width: 100%; padding: 0.36rem 0.5rem; }
+.studio-readout { font-family: ui-monospace, monospace; font-size: 0.82rem; font-weight: 700; color: var(--accent-ink); padding: 0.32rem 0.55rem; border-radius: 8px; background: var(--surface); border: 1px solid var(--edge); }
+.studio-slider-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.studio-slider-row input[type="number"] { width: 5.5rem; padding: 0.32rem 0.45rem; }
+.complex-top-grid { display: grid; grid-template-columns: 1fr 8.5rem auto; gap: 0.5rem; align-items: end; }
+.complex-top-grid label { display: grid; gap: 0.22rem; font-size: 0.76rem; font-weight: 650; color: var(--muted); }
+.complex-top-grid select, .complex-top-grid input { width: 100%; padding: 0.36rem 0.48rem; }
+.complex-custom-xyz { width: 100%; padding: 0.45rem 0.55rem; font: 0.78rem/1.45 ui-monospace, monospace; }
+.complex-sliders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem; }
+.complex-sliders label { display: grid; gap: 0.2rem; font-size: 0.75rem; font-weight: 650; color: var(--muted); }
+.complex-sliders strong { color: var(--accent-ink); font-family: ui-monospace, monospace; }
+.complex-sliders input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+/* ---- Wave 6D: Share Banner, Smart Diagnostics, Wavefunction Stability & Reaction Diagram / SI ---- */
+.share-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.48rem 0.9rem;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.qc-diag-panel {
+  display: grid;
+  gap: 0.36rem;
+  margin: 0.45rem 0;
+}
+.diag-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.44rem 0.58rem;
+  border-radius: 9px;
+  border: 1px solid var(--edge);
+  background: var(--surface-2);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.diag-card[data-severity="error"] {
+  border-color: var(--danger, #c43d33);
+  background: color-mix(in srgb, var(--danger, #c43d33) 10%, var(--surface-2));
+  color: var(--ink);
+}
+.diag-card[data-severity="warning"] {
+  border-color: var(--warn, #c47f17);
+  background: color-mix(in srgb, var(--warn, #c47f17) 10%, var(--surface-2));
+  color: var(--ink);
+}
+.diag-card[data-severity="info"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.diag-msg { flex: 1; min-width: 11rem; }
+.diag-fix-btn { font-size: 0.73rem; padding: 0.24rem 0.54rem; white-space: nowrap; }
+
+.stability-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  margin-top: 0.55rem;
+  padding: 0.42rem 0.58rem;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.stability-status { margin: 0; min-height: 0; font-family: ui-monospace, monospace; font-size: 0.74rem; }
+.stability-status[data-unstable="true"] { color: var(--danger, #c43d33); font-weight: 700; }
+
+.diagram-dialog {
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+  width: min(95vw, 940px);
+  max-width: none;
+  max-height: 92vh;
+  overflow: auto;
+  padding: 1rem 1.1rem;
+}
+.diagram-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(3px); }
+.diagram-toolbar, .diagram-export-bar, .si-controls-row, .archive-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.55rem;
+}
+.diagram-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.45rem 0.6rem;
+  margin-bottom: 0.55rem;
+}
+.diagram-controls-grid label, .si-controls-row label {
+  display: grid;
+  gap: 0.16rem;
+  font-size: 0.73rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+.diagram-controls-grid input, .diagram-controls-grid select,
+.diagram-add-row input, .diagram-add-row select,
+.si-controls-row select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.3rem 0.44rem;
+  font-size: 0.76rem;
+}
+.diagram-title-field { grid-column: 1 / -1; }
+.diagram-add-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.9fr) minmax(150px, 1.3fr) minmax(120px, 1fr) auto auto;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.55rem;
+}
+.diagram-ts-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.diagram-svg-box { margin-bottom: 0.5rem; overflow-x: auto; }
+.diagram-svg-box svg { width: 100%; max-width: 760px; height: auto; margin: 0 auto; display: block; }
+.diagram-kinetics-box, .diagram-states-list {
+  margin-top: 0.5rem;
+  overflow-x: auto;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 0.45rem 0.55rem;
+}
+.diagram-kinetics-box table, .diagram-states-list table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+.diagram-kinetics-box caption, .diagram-states-list caption {
+  text-align: left;
+  font-weight: 700;
+  color: var(--accent-ink);
+  margin-bottom: 0.28rem;
+}
+.diagram-kinetics-box th, .diagram-kinetics-box td,
+.diagram-states-list th, .diagram-states-list td {
+  padding: 0.24rem 0.4rem;
+  border-bottom: 1px solid var(--edge);
+  text-align: right;
+  white-space: nowrap;
+}
+.diagram-kinetics-box th:first-child, .diagram-kinetics-box td:first-child,
+.diagram-kinetics-box th:nth-child(2), .diagram-kinetics-box td:nth-child(2),
+.diagram-states-list th:first-child, .diagram-states-list td:first-child,
+.diagram-states-list th:nth-child(2), .diagram-states-list td:nth-child(2) { text-align: left; }
+.si-preview { max-height: 22rem; font-size: 0.74rem; line-height: 1.45; white-space: pre; }
+.archive-bar {
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--edge);
+}
+.archive-bar-title { font-size: 0.76rem; font-weight: 700; color: var(--accent-ink); margin-right: auto; }
+
+@media (max-width: 680px) {
+  .diagram-add-row { grid-template-columns: 1fr 1fr; }
+}
 @media (max-width: 560px) {
   .mlip-mirror-label select, .mlip-custom-url,
-  .thermo-grid input, .thermo-grid select, .dos-controls select { font-size: 16px; }
+  .thermo-grid input, .thermo-grid select, .dos-controls select,
+  .builder-studio-dialog input:not([type="checkbox"]):not([type="range"]),
+  .builder-studio-dialog select,
+  .builder-studio-dialog textarea,
+  .diagram-controls-grid input, .diagram-controls-grid select,
+  .diagram-add-row input, .diagram-add-row select,
+  .si-controls-row select { font-size: 16px; }
   .thermo-grid { grid-template-columns: 1fr; }
   .esp-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .builder-studio-dialog { width: calc(100vw - 12px); max-height: 94dvh; padding: 0.72rem; border-radius: 14px; }
+  .sketch2d-canvas-wrap { height: 240px; }
+  .complex-top-grid, .complex-sliders { grid-template-columns: 1fr; }
+  .diagram-dialog { width: calc(100vw - 12px); padding: 0.75rem; border-radius: 14px; }
+  .diagram-controls-grid, .diagram-add-row { grid-template-columns: 1fr; }
 }
 @media (max-width: 440px) {
   .brand-title { display: none; }

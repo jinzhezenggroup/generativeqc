@@ -113,12 +113,63 @@ function buildPhenylLocal() {
 const TET_COS = 1 / 3;
 const TET_SIN = Math.sqrt(8 / 9);
 
+function buildMethoxyLocal() {
+  // O at origin, incoming bond along -Z; C tilted 112 deg from -Z (68 deg from +Z).
+  const oc = 1.42;
+  const ch = 1.09;
+  const tilt = 68 * DEG;
+  const cPos = [oc * Math.sin(tilt), 0, oc * Math.cos(tilt)];
+  // Build local frame along O -> C so the 3 methyl H atoms are staggered away from -Z.
+  const w = unit3(cPos);
+  const v = [0, 1, 0];
+  const u = cross3(v, w);
+  const atoms = [[8, 0, 0, 0], [6, ...cPos]];
+  for (let k = 0; k < 3; ++k) {
+    const phi = (k * 120) * DEG;
+    const dir = add3(
+      scale3(w, TET_COS),
+      add3(scale3(u, TET_SIN * Math.cos(phi)), scale3(v, TET_SIN * Math.sin(phi))),
+    );
+    atoms.push([1, ...add3(cPos, scale3(dir, ch))]);
+  }
+  return atoms;
+}
+
+function buildTertButylLocal() {
+  // Central C at origin; 3 methyl carbons tetrahedral along +Z; each methyl staggered 60 deg.
+  const cc = 1.53;
+  const ch = 1.09;
+  const atoms = [[6, 0, 0, 0]];
+  for (let k = 0; k < 3; ++k) {
+    const phi = k * 120 * DEG;
+    const cDir = [TET_SIN * Math.cos(phi), TET_SIN * Math.sin(phi), TET_COS];
+    const cPos = scale3(cDir, cc);
+    atoms.push([6, ...cPos]);
+    // Local orthonormal frame for this methyl with w = cDir, u pointing radially outward from +Z.
+    const w = cDir;
+    const radial = unit3(sub3([Math.cos(phi), Math.sin(phi), 0], scale3(w, dot3([Math.cos(phi), Math.sin(phi), 0], w))));
+    const u = radial ?? [1, 0, 0];
+    const v = cross3(w, u);
+    for (let h = 0; h < 3; ++h) {
+      // Staggered at 0, 120, 240 deg relative to outward radial direction -> zero H-H clashes.
+      const hPhi = h * 120 * DEG;
+      const hDir = add3(
+        scale3(w, TET_COS),
+        add3(scale3(u, TET_SIN * Math.cos(hPhi)), scale3(v, TET_SIN * Math.sin(hPhi))),
+      );
+      atoms.push([1, ...add3(cPos, scale3(hDir, ch))]);
+    }
+  }
+  return atoms;
+}
+
 /** Built-in GaussView-style 3D fragments.
  * Each entry defines local [Z, x, y, z] atoms with atom 0 at the origin and
  * the incoming bond from the parent approaching along -Z. */
 export const FRAGMENTS = {
   methyl: {
     id: "methyl",
+    label: "-CH₃",
     atoms: [
       [6, 0, 0, 0],
       [1, 1.09 * TET_SIN, 0, 1.09 * TET_COS],
@@ -128,6 +179,7 @@ export const FRAGMENTS = {
   },
   hydroxyl: {
     id: "hydroxyl",
+    label: "-OH",
     atoms: [
       [8, 0, 0, 0],
       [1, 0.96 * Math.sin(75.5 * DEG), 0, 0.96 * Math.cos(75.5 * DEG)],
@@ -135,6 +187,7 @@ export const FRAGMENTS = {
   },
   amino: {
     id: "amino",
+    label: "-NH₂",
     atoms: [
       [7, 0, 0, 0],
       [1, 1.01 * TET_SIN * Math.cos(60 * DEG), 1.01 * TET_SIN * Math.sin(60 * DEG), 1.01 * TET_COS],
@@ -143,6 +196,7 @@ export const FRAGMENTS = {
   },
   carboxyl: {
     id: "carboxyl",
+    label: "-COOH",
     atoms: [
       [6, 0, 0, 0],
       [8, 1.21 * Math.sin(60 * DEG), 0, 1.21 * Math.cos(60 * DEG)],
@@ -152,6 +206,7 @@ export const FRAGMENTS = {
   },
   formyl: {
     id: "formyl",
+    label: "-CHO",
     atoms: [
       [6, 0, 0, 0],
       [8, 1.21 * Math.sin(60 * DEG), 0, 1.21 * Math.cos(60 * DEG)],
@@ -160,23 +215,174 @@ export const FRAGMENTS = {
   },
   nitro: {
     id: "nitro",
+    label: "-NO₂",
     atoms: [
       [7, 0, 0, 0],
       [8, 1.22 * Math.sin(62 * DEG), 0, 1.22 * Math.cos(62 * DEG)],
       [8, -1.22 * Math.sin(62 * DEG), 0, 1.22 * Math.cos(62 * DEG)],
     ],
   },
+  trifluoromethyl: {
+    id: "trifluoromethyl",
+    label: "-CF₃",
+    atoms: [
+      [6, 0, 0, 0],
+      [9, 1.34 * TET_SIN, 0, 1.34 * TET_COS],
+      [9, -0.5 * 1.34 * TET_SIN, (Math.sqrt(3) / 2) * 1.34 * TET_SIN, 1.34 * TET_COS],
+      [9, -0.5 * 1.34 * TET_SIN, -(Math.sqrt(3) / 2) * 1.34 * TET_SIN, 1.34 * TET_COS],
+    ],
+  },
+  cyano: {
+    id: "cyano",
+    label: "-CN",
+    atoms: [
+      [6, 0, 0, 0],
+      [7, 0, 0, 1.157],
+    ],
+  },
+  methoxy: {
+    id: "methoxy",
+    label: "-OCH₃",
+    atoms: buildMethoxyLocal(),
+  },
+  ethynyl: {
+    id: "ethynyl",
+    label: "-C≡CH",
+    atoms: [
+      [6, 0, 0, 0],
+      [6, 0, 0, 1.203],
+      [1, 0, 0, 2.268],
+    ],
+  },
+  tert_butyl: {
+    id: "tert_butyl",
+    label: "-tBu",
+    atoms: buildTertButylLocal(),
+  },
   phenyl: {
     id: "phenyl",
+    label: "-Ph",
     atoms: buildPhenylLocal(),
   },
   cyclohexyl: {
     id: "cyclohexyl",
+    label: "-Cy",
     atoms: buildCyclohexylLocal(),
   },
 };
 
 export const FRAGMENT_IDS = Object.keys(FRAGMENTS);
+
+/** Build idealized coordination-complex 3D templates (tetrahedral, square-planar, octahedral). */
+function buildOctahedralFeco6() {
+  const numbers = [26];
+  const coordinates = [0, 0, 0];
+  const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  for (const [dx, dy, dz] of dirs) {
+    numbers.push(6, 8);
+    coordinates.push(1.90 * dx, 1.90 * dy, 1.90 * dz, 3.04 * dx, 3.04 * dy, 3.04 * dz);
+  }
+  return {numbers, coordinates};
+}
+
+function buildOctahedralConh3_6() {
+  const numbers = [27];
+  const coordinates = [0, 0, 0];
+  const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const nh = 1.02;
+  for (const dir of dirs) {
+    const nPos = scale3(dir, 1.96);
+    numbers.push(7);
+    coordinates.push(...nPos);
+    const {u, v, w} = frameFromDirection(dir);
+    for (let h = 0; h < 3; ++h) {
+      const phi = h * 120 * DEG;
+      const hDir = add3(scale3(w, TET_COS), add3(scale3(u, TET_SIN * Math.cos(phi)), scale3(v, TET_SIN * Math.sin(phi))));
+      numbers.push(1);
+      coordinates.push(...add3(nPos, scale3(hDir, nh)));
+    }
+  }
+  return {numbers, coordinates};
+}
+
+export const COORDINATION_TEMPLATES = Object.freeze({
+  tetrahedral_ch4: Object.freeze({
+    id: "tetrahedral_ch4",
+    labelZh: "四面体 CH₄",
+    labelEn: "Tetrahedral CH₄",
+    charge: 0,
+    multiplicity: 1,
+    numbers: [6, 1, 1, 1, 1],
+    coordinates: [
+      0, 0, 0,
+      0.6293, 0.6293, 0.6293,
+      -0.6293, -0.6293, 0.6293,
+      -0.6293, 0.6293, -0.6293,
+      0.6293, -0.6293, -0.6293,
+    ],
+  }),
+  square_planar_ptcl4: Object.freeze({
+    id: "square_planar_ptcl4",
+    labelZh: "平面四方 [PtCl₄]²⁻",
+    labelEn: "Square-Planar [PtCl₄]²⁻",
+    charge: -2,
+    multiplicity: 1,
+    numbers: [78, 17, 17, 17, 17],
+    coordinates: [
+      0, 0, 0,
+      2.32, 0, 0,
+      -2.32, 0, 0,
+      0, 2.32, 0,
+      0, -2.32, 0,
+    ],
+  }),
+  octahedral_feco6: Object.freeze({
+    id: "octahedral_feco6",
+    labelZh: "八面体 [Fe(CO)₆]²⁺",
+    labelEn: "Octahedral [Fe(CO)₆]²⁺",
+    charge: 2,
+    multiplicity: 1,
+    ...buildOctahedralFeco6(),
+  }),
+  octahedral_conh3_6: Object.freeze({
+    id: "octahedral_conh3_6",
+    labelZh: "八面体 [Co(NH₃)₆]³⁺",
+    labelEn: "Octahedral [Co(NH₃)₆]³⁺",
+    charge: 3,
+    multiplicity: 1,
+    ...buildOctahedralConh3_6(),
+  }),
+});
+
+export const COORDINATION_TEMPLATE_IDS = Object.keys(COORDINATION_TEMPLATES);
+
+export function buildCoordinationTemplate(templateId) {
+  const tpl = COORDINATION_TEMPLATES[templateId];
+  if (!tpl) throw new Error(`Unknown coordination template: ${templateId}`);
+  return {
+    id: tpl.id,
+    labelZh: tpl.labelZh,
+    labelEn: tpl.labelEn,
+    charge: tpl.charge,
+    multiplicity: tpl.multiplicity,
+    numbers: tpl.numbers.slice(),
+    coordinates: tpl.coordinates.slice(),
+  };
+}
+
+/** Replace the atomic number of a single atom in a 3D model cleanly. */
+export function replaceElement(model, index, atomicNumber) {
+  if (!model || !Array.isArray(model.numbers) || index < 0 || index >= model.numbers.length) {
+    throw new Error("Invalid atom index for element replacement.");
+  }
+  const z = Number(atomicNumber);
+  if (!Number.isInteger(z) || z < 1 || z > 118) {
+    throw new Error(`Invalid atomic number: ${atomicNumber}`);
+  }
+  const numbers = model.numbers.slice();
+  numbers[index] = z;
+  return {numbers, coordinates: model.coordinates.slice()};
+}
 
 /** Infer single-bond adjacency lists from covalent radii (matching molecule.mjs). */
 export function inferAdjacency(numbers, coordinates) {
@@ -242,6 +448,7 @@ export function attachFragment(model, fragmentId, targetIndex, fallbackPoint = [
   let dir;
   let capStandalone = false;
 
+  let parentIdx = -1;
   if (targetIndex === undefined || targetIndex < 0 || targetIndex >= numbers.length) {
     origin = [...fallbackPoint];
     dir = [0, 0, 1];
@@ -258,15 +465,53 @@ export function attachFragment(model, fragmentId, targetIndex, fallbackPoint = [
       origin = add3(pPos, scale3(dir, bondLen));
       numbers.splice(targetIndex, 1);
       coordinates.splice(3 * targetIndex, 3);
+      parentIdx = parent > targetIndex ? parent - 1 : parent;
     } else {
       const pPos = coordinates.slice(3 * targetIndex, 3 * targetIndex + 3);
       dir = openBondDirection(numbers, coordinates, targetIndex);
       const bondLen = covalentRadius(numbers[targetIndex]) + covalentRadius(rootZ);
       origin = add3(pPos, scale3(dir, bondLen));
+      parentIdx = targetIndex;
     }
   }
 
-  const {u, v, w} = frameFromDirection(dir);
+  const baseFrame = frameFromDirection(dir);
+  // Choose twist angle around `dir` that maximizes minimum clearance from existing non-parent atoms.
+  let bestTwist = 0;
+  if (numbers.length > 1 && spec.atoms.length > 1) {
+    let bestMinDist = -1;
+    for (let step = 0; step < 12; ++step) {
+      const theta = step * 30 * DEG;
+      const c = Math.cos(theta), s = Math.sin(theta);
+      const u = add3(scale3(baseFrame.u, c), scale3(baseFrame.v, s));
+      const v = add3(scale3(baseFrame.u, -s), scale3(baseFrame.v, c));
+      const w = baseFrame.w;
+      let minDist = Infinity;
+      for (let fi = 1; fi < spec.atoms.length; ++fi) {
+        const [, lx, ly, lz] = spec.atoms[fi];
+        const px = origin[0] + lx * u[0] + ly * v[0] + lz * w[0];
+        const py = origin[1] + lx * u[1] + ly * v[1] + lz * w[1];
+        const pz = origin[2] + lx * u[2] + ly * v[2] + lz * w[2];
+        for (let ej = 0; ej < numbers.length; ++ej) {
+          if (ej === parentIdx) continue;
+          const d = Math.hypot(
+            px - coordinates[3 * ej],
+            py - coordinates[3 * ej + 1],
+            pz - coordinates[3 * ej + 2],
+          );
+          if (d < minDist) minDist = d;
+        }
+      }
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestTwist = theta;
+      }
+    }
+  }
+  const cT = Math.cos(bestTwist), sT = Math.sin(bestTwist);
+  const u = add3(scale3(baseFrame.u, cT), scale3(baseFrame.v, sT));
+  const v = add3(scale3(baseFrame.u, -sT), scale3(baseFrame.v, cT));
+  const w = baseFrame.w;
   for (const [z, lx, ly, lz] of spec.atoms) {
     const pos = [
       origin[0] + lx * u[0] + ly * v[0] + lz * w[0],
@@ -428,4 +673,216 @@ export function setDihedralAngle(model, i, j, k, l, targetDegrees) {
     coords[3 * idx + 2] = rotated[2];
   }
   return {numbers: model.numbers.slice(), coordinates: coords};
+}
+
+// ---- 2-Molecule Complex / Reaction Guess Assembler ----
+
+function buildBenzenePreset() {
+  const R = 1.397, ch = 1.087;
+  const numbers = [], coordinates = [];
+  for (let k = 0; k < 6; ++k) {
+    const phi = k * Math.PI / 3;
+    numbers.push(6);
+    coordinates.push(R * Math.cos(phi), R * Math.sin(phi), 0);
+  }
+  for (let k = 0; k < 6; ++k) {
+    const phi = k * Math.PI / 3;
+    numbers.push(1);
+    coordinates.push((R + ch) * Math.cos(phi), (R + ch) * Math.sin(phi), 0);
+  }
+  return {numbers, coordinates};
+}
+
+export const COMPLEX_PRESETS = Object.freeze({
+  water: Object.freeze({
+    id: "water", labelZh: "水 H₂O", labelEn: "Water (H₂O)", charge: 0, multiplicity: 1,
+    numbers: [8, 1, 1],
+    coordinates: [0, 0.1173, 0, -0.7572, -0.4692, 0, 0.7572, -0.4692, 0],
+  }),
+  ammonia: Object.freeze({
+    id: "ammonia", labelZh: "氨 NH₃", labelEn: "Ammonia (NH₃)", charge: 0, multiplicity: 1,
+    numbers: [7, 1, 1, 1],
+    coordinates: [0, 0, 0.112, 0, 0.938, -0.262, 0.812, -0.469, -0.262, -0.812, -0.469, -0.262],
+  }),
+  fluoride: Object.freeze({
+    id: "fluoride", labelZh: "氟离子 F⁻", labelEn: "Fluoride (F⁻)", charge: -1, multiplicity: 1,
+    numbers: [9],
+    coordinates: [0, 0, 0],
+  }),
+  chloride: Object.freeze({
+    id: "chloride", labelZh: "氯离子 Cl⁻", labelEn: "Chloride (Cl⁻)", charge: -1, multiplicity: 1,
+    numbers: [17],
+    coordinates: [0, 0, 0],
+  }),
+  hf: Object.freeze({
+    id: "hf", labelZh: "氟化氢 HF", labelEn: "Hydrogen fluoride (HF)", charge: 0, multiplicity: 1,
+    numbers: [9, 1],
+    coordinates: [-0.46, 0, 0, 0.46, 0, 0],
+  }),
+  methane: Object.freeze({
+    id: "methane", labelZh: "甲烷 CH₄", labelEn: "Methane (CH₄)", charge: 0, multiplicity: 1,
+    numbers: [6, 1, 1, 1, 1],
+    coordinates: [
+      0, 0, 0,
+      0.6293, 0.6293, 0.6293,
+      -0.6293, -0.6293, 0.6293,
+      -0.6293, 0.6293, -0.6293,
+      0.6293, -0.6293, -0.6293,
+    ],
+  }),
+  fluoromethane: Object.freeze({
+    id: "fluoromethane", labelZh: "一氟甲烷 CH₃F", labelEn: "Fluoromethane (CH₃F)", charge: 0, multiplicity: 1,
+    numbers: [6, 9, 1, 1, 1],
+    coordinates: [
+      0, 0, 0,
+      1.385, 0, 0,
+      -0.363, 1.028, 0,
+      -0.363, -0.514, 0.890,
+      -0.363, -0.514, -0.890,
+    ],
+  }),
+  benzene: Object.freeze({
+    id: "benzene", labelZh: "苯 C₆H₆", labelEn: "Benzene (C₆H₆)", charge: 0, multiplicity: 1,
+    ...buildBenzenePreset(),
+  }),
+  ethene: Object.freeze({
+    id: "ethene", labelZh: "乙烯 C₂H₄", labelEn: "Ethene (C₂H₄)", charge: 0, multiplicity: 1,
+    numbers: [6, 6, 1, 1, 1, 1],
+    coordinates: [
+      -0.6695, 0, 0,
+      0.6695, 0, 0,
+      -1.2342, 0.9288, 0,
+      -1.2342, -0.9288, 0,
+      1.2342, 0.9288, 0,
+      1.2342, -0.9288, 0,
+    ],
+  }),
+  butadiene: Object.freeze({
+    id: "butadiene", labelZh: "s-顺-1,3-丁二烯", labelEn: "s-cis-1,3-Butadiene", charge: 0, multiplicity: 1,
+    numbers: [6, 6, 6, 6, 1, 1, 1, 1, 1, 1],
+    coordinates: [
+      -0.735, -0.680, 0,
+      0.735, -0.680, 0,
+      -1.405, 0.480, 0,
+      1.405, 0.480, 0,
+      -1.275, -1.622, 0,
+      1.275, -1.622, 0,
+      -2.488, 0.480, 0,
+      -0.865, 1.422, 0,
+      2.488, 0.480, 0,
+      0.865, 1.422, 0,
+    ],
+  }),
+  co2: Object.freeze({
+    id: "co2", labelZh: "二氧化碳 CO₂", labelEn: "Carbon dioxide (CO₂)", charge: 0, multiplicity: 1,
+    numbers: [6, 8, 8],
+    coordinates: [0, 0, 0, -1.162, 0, 0, 1.162, 0, 0],
+  }),
+});
+
+export const COMPLEX_PRESET_IDS = Object.keys(COMPLEX_PRESETS);
+
+export function getComplexPreset(presetId) {
+  const p = COMPLEX_PRESETS[presetId];
+  if (!p) throw new Error(`Unknown complex preset: ${presetId}`);
+  return {
+    id: p.id,
+    labelZh: p.labelZh,
+    labelEn: p.labelEn,
+    charge: p.charge,
+    multiplicity: p.multiplicity,
+    numbers: p.numbers.slice(),
+    coordinates: p.coordinates.slice(),
+  };
+}
+
+function geometricCentroid(coordinates) {
+  const n = Math.floor(coordinates.length / 3);
+  if (!n) return [0, 0, 0];
+  let cx = 0, cy = 0, cz = 0;
+  for (let i = 0; i < n; ++i) {
+    cx += coordinates[3 * i];
+    cy += coordinates[3 * i + 1];
+    cz += coordinates[3 * i + 2];
+  }
+  return [cx / n, cy / n, cz / n];
+}
+
+/** Rigidly rotate a molecule around its own geometric centroid by Euler angles
+ * (rx, ry, rz in degrees, Z * Y * X) and translate by (dx, dy, dz in Å). */
+export function transformMoleculePose(model, {dx = 0, dy = 0, dz = 0, rx = 0, ry = 0, rz = 0} = {}) {
+  const n = model.numbers.length;
+  const c = geometricCentroid(model.coordinates);
+  const cx = Math.cos(rx * DEG), sx = Math.sin(rx * DEG);
+  const cy = Math.cos(ry * DEG), sy = Math.sin(ry * DEG);
+  const cz = Math.cos(rz * DEG), sz = Math.sin(rz * DEG);
+  // R = Rz * Ry * Rx
+  const r00 = cz * cy, r01 = cz * sy * sx - sz * cx, r02 = cz * sy * cx + sz * sx;
+  const r10 = sz * cy, r11 = sz * sy * sx + cz * cx, r12 = sz * sy * cx - cz * sx;
+  const r20 = -sy, r21 = cy * sx, r22 = cy * cx;
+  const coords = new Array(3 * n);
+  for (let i = 0; i < n; ++i) {
+    const x = model.coordinates[3 * i] - c[0];
+    const y = model.coordinates[3 * i + 1] - c[1];
+    const z = model.coordinates[3 * i + 2] - c[2];
+    coords[3 * i] = c[0] + r00 * x + r01 * y + r02 * z + dx;
+    coords[3 * i + 1] = c[1] + r10 * x + r11 * y + r12 * z + dy;
+    coords[3 * i + 2] = c[2] + r20 * x + r21 * y + r22 * z + dz;
+  }
+  return {numbers: model.numbers.slice(), coordinates: coords};
+}
+
+/** Suggest a clean non-overlapping initial 6-DOF pose placing guest alongside host along +X. */
+export function suggestComplexOffset(host, guest, gap = 2.4) {
+  const hc = geometricCentroid(host?.coordinates ?? []);
+  const gc = geometricCentroid(guest?.coordinates ?? []);
+  let hostMaxX = 0;
+  for (let i = 0; i < (host?.numbers?.length ?? 0); ++i) {
+    const x = host.coordinates[3 * i] - hc[0];
+    if (x > hostMaxX) hostMaxX = x;
+  }
+  let guestMinX = 0;
+  for (let i = 0; i < (guest?.numbers?.length ?? 0); ++i) {
+    const x = guest.coordinates[3 * i] - gc[0];
+    if (x < guestMinX) guestMinX = x;
+  }
+  const dx = Math.round((hostMaxX - guestMinX + gap) * 10) / 10;
+  return {dx: Math.max(2.0, dx), dy: 0, dz: 0, rx: 0, ry: 0, rz: 0};
+}
+
+/** Assemble two molecules into one non-covalent complex or reaction-guess structure.
+ * Guest is centered at host's centroid, rotated by (rx, ry, rz) deg around its own
+ * centroid, and shifted by (dx, dy, dz) Å. Preserves all internal distances rigidly. */
+export function assembleComplex(host, guest, pose = {}, {hostCharge = 0, guestCharge = 0} = {}) {
+  if (!host?.numbers?.length) throw new Error("Host molecule is empty.");
+  if (!guest?.numbers?.length) throw new Error("Guest molecule is empty.");
+  const hc = geometricCentroid(host.coordinates);
+  const gc = geometricCentroid(guest.coordinates);
+  const recenteredGuest = {
+    numbers: guest.numbers,
+    coordinates: guest.coordinates.map((v, idx) => v - gc[idx % 3] + hc[idx % 3]),
+  };
+  const placed = transformMoleculePose(recenteredGuest, pose);
+  const numbers = [...host.numbers, ...placed.numbers];
+  const coordinates = [...host.coordinates, ...placed.coordinates];
+  let minIntermolecularDistance = Infinity;
+  for (let i = 0; i < host.numbers.length; ++i) {
+    const hx = host.coordinates[3 * i], hy = host.coordinates[3 * i + 1], hz = host.coordinates[3 * i + 2];
+    for (let j = 0; j < placed.numbers.length; ++j) {
+      const d = Math.hypot(
+        placed.coordinates[3 * j] - hx,
+        placed.coordinates[3 * j + 1] - hy,
+        placed.coordinates[3 * j + 2] - hz,
+      );
+      if (d < minIntermolecularDistance) minIntermolecularDistance = d;
+    }
+  }
+  return {
+    numbers,
+    coordinates,
+    charge: (Number(hostCharge) || 0) + (Number(guestCharge) || 0),
+    hostCount: host.numbers.length,
+    guestCount: placed.numbers.length,
+    minIntermolecularDistance,
+  };
 }
