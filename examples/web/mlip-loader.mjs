@@ -1107,6 +1107,7 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
   let finalCoordsBohr;
   let finalForces;
   let geometryEvaluations;
+  let trajectory;
 
   if (job.optimize) {
     onProgress("geometry", 0);
@@ -1121,6 +1122,12 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
     finalCoordsBohr = opt.coordinates;
     finalForces = opt.forces;
     geometryEvaluations = opt.evaluationsList;
+    trajectory = (opt.steps ?? []).slice(0, 500).map(frame => ({
+      step: frame.step,
+      energy: frame.energy,
+      maxForce: frame.maxForce,
+      coordinates: frame.coordinates.map(v => v * ANGSTROM_PER_BOHR),
+    }));
   } else {
     onProgress("forces", 0);
     const ev = runtime.evaluate(job.numbers, coordsBohr, job.charge, job.multiplicity);
@@ -1146,6 +1153,7 @@ export function runMlipJob(runtime, job, onProgress = () => {}) {
     },
     orbitals: null,
     properties: null,
+    ...(trajectory?.length ? {trajectory} : {}),
   };
 
   if (job.vibrationTemperature !== undefined) {

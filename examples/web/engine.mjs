@@ -62,10 +62,12 @@ export function execute(module, job) {
     if (status) throw new Error(module.UTF8ToString(module._gqc_web_last_error()));
     const [energy, iterations, residual] = module.HEAPF64.slice(summary / 8, summary / 8 + 3);
     const array = (offset = 0) => Array.from(module.HEAPF64.slice(output / 8 + offset, output / 8 + offset + count * 3));
-    const {orbitals, properties, ...diagnostics} = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
+    const {orbitals, properties, trajectory, ...diagnostics} = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
     const result = {energy, iterations, residual, optimized: job.optimize,
       coordinates: job.optimize ? array() : job.coordinates,
-      forces: job.optimize ? array(count * 3) : job.withForces ? array() : null, diagnostics, orbitals, properties};
+      forces: job.optimize ? array(count * 3) : job.withForces ? array() : null,
+      diagnostics, orbitals, properties,
+      ...(Array.isArray(trajectory) && trajectory.length ? {trajectory} : {})};
     if (job.vibrationTemperature !== undefined) {
       try {
         module.HEAPF64.set(result.coordinates, xyz / 8);

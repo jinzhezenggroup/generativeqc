@@ -88,6 +88,19 @@ no backend server or Python runtime.
   - Hardware-accelerated WebGL2 3D rendering of atoms, inferred bonds, force
     vectors, and signed translucent Marching-Tetrahedra isosurfaces, with
     automatic fallback and manual toggle to a 2D Canvas viewer.
+  - **Publication-grade 3D rendering & figure export**: switch between
+    **Ball & Stick**, **Stick**, and **Space-Filling CPK** (van der Waals radii)
+    representations and **Theme**, **White**, or **Transparent** backgrounds in
+    both WebGL2 and 2D modes; pin live 3D bond-length, angle, and dihedral
+    annotations directly on the molecule; and export 2× HiDPI publication PNGs
+    preserving the selected background (including true alpha transparency) and
+    pinned annotations.
+  - **Optimization & multi-frame `.xyz` trajectory player**: geometry
+    optimizations (WASM DFT/xTB, MLIP, and `generativeqc-serve`) and imported
+    multi-frame `.xyz` files open an interactive trajectory bar with play/pause,
+    frame stepping, scrubbing, `0.5×` / `1×` / `2×` speed control, relative
+    energy (`ΔE`, kcal/mol) readout, one-click **Use Frame**, and multi-frame
+    `.xyz` export.
   - Bilingual Chinese (`zh-CN`) and English (`en`) interface.
 - **Lazy-loaded external-weight MLIPs (DPA4-OMol / OMol25)**:
   - The workbench lists OMol25-trained DPA4 large atomistic models

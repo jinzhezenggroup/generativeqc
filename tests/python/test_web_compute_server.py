@@ -145,6 +145,12 @@ def test_pbe_ri_df_optimize_and_vibrations() -> None:
         bond_ang = abs(opt_res["coordinates"][5] - opt_res["coordinates"][2])
         assert 0.70 < bond_ang < 0.73
         assert len(opt_res["diagnostics"]["geometryEvaluations"]) >= 2
+        traj = opt_res["trajectory"]
+        assert isinstance(traj, list) and len(traj) >= 2
+        assert traj[0]["step"] == 0
+        assert len(traj[0]["coordinates"]) == 6
+        assert abs(traj[-1]["coordinates"][5] - opt_res["coordinates"][5]) < 1e-5
+        assert traj[-1]["energy"] <= traj[0]["energy"]
 
         # Vibrational analysis at optimized H2 geometry.
         vib_payload = {

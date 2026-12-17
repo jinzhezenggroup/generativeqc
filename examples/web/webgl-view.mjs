@@ -427,8 +427,8 @@ export function createWebGLRenderer() {
             0.5 * (bond.start[1] + bond.end[1]),
             0.5 * (bond.start[2] + bond.end[2]),
           ];
-          const cA = hexToRgb(bond.colorA).map(v => 0.55 * v + 0.30);
-          const cB = hexToRgb(bond.colorB).map(v => 0.55 * v + 0.30);
+          const cA = bond.exactColor ? hexToRgb(bond.colorA) : hexToRgb(bond.colorA).map(v => 0.55 * v + 0.30);
+          const cB = bond.exactColor ? hexToRgb(bond.colorB) : hexToRgb(bond.colorB).map(v => 0.55 * v + 0.30);
           pushCyl(bond.start, mid, bond.radius, cA);
           pushCyl(mid, bond.end, bond.radius, cB);
         }
@@ -436,7 +436,9 @@ export function createWebGLRenderer() {
           pushCyl(arrow.start, arrow.shaftEnd, arrow.radius, hexToRgb(arrow.color ?? "#d5f0a8"));
         }
         const selRgb = hexToRgb("#f2d371");
-        for (const seg of selectionLines) pushCyl(seg.start, seg.end, seg.radius, selRgb);
+        for (const seg of selectionLines) {
+          pushCyl(seg.start, seg.end, seg.radius, seg.color ? hexToRgb(seg.color) : selRgb);
+        }
         drawInstanced(cylinder, buf, idx);
       }
 
