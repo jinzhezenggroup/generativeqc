@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import os
 import signal
 import subprocess
@@ -317,81 +316,6 @@ def test_launcher_preserves_existing_scheduler_receipt(
     else:
         assert receipt.read_text() == "unique prior allocation"
     assert not (root / "missing").exists()
-
-
-@pytest.mark.parametrize("exit_code", [0, 42])
-def test_launcher_records_exact_benchmark_exit(tmp_path: Path, exit_code: int) -> None:
-    root = _campaign_root(tmp_path)
-    process = _launcher(root, exit_code)
-    _finish(process)
-    assert process.returncode == exit_code
-    directory = root / "measurements/none/wb97m-v/96"
-    assert json.loads((directory / "reference.outcome").read_text()) == {
-        "exit_code": exit_code,
-        "time_limit_seconds": None,
-    }
-    assert (directory / "reference.log").read_text() == "synthetic benchmark log\n"
-    assert (directory / "reference.json").is_file()
-
-
-def test_concurrent_launchers_have_one_population_owner(tmp_path: Path) -> None:
-    root = _campaign_root(tmp_path)
-    processes = [_launcher(root), _launcher(root)]
-    for process in processes:
-        _finish(process)
-    assert sorted(process.returncode for process in processes) == [0, 1]
-    assert (root / "calls").read_text().splitlines() == ["called"]
-
-
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "none",
-        "direct-fails",
-        "df-fails",
-        "log",
-        "launcher",
-        "log-device",
-        "launcher-device",
-    ],
-)
-def test_documented_launch_preserves_logs_and_reports_both_jobs(
-    tmp_path: Path, fault: str
-) -> None:
-    root = _campaign_root(tmp_path)
-    stub = tmp_path / "srun"
-    stub.write_text(
-        '#!/bin/bash\nmode="${!#}"\nprintf "%s\\n" "$mode" >> "$README_GPU4PYSCF96_ROOT/jobs"\n[[ "$mode" != "${FAIL_MODE:-}" ]]\n'
-    )
-    stub.chmod(0o755)
-    sentinel = root / ("reproduce.sh" if fault.startswith("launcher") else "direct.log")
-    if fault.endswith("-device"):
-        sentinel.symlink_to("/dev/null")
-    elif fault in ("log", "launcher"):
-        sentinel.write_text("unique prior evidence")
-    readme = (PUBLICATION / "README.md").read_text()
-    snippet = readme.split("```bash\n")[1].split("```")[0]
-    snippet = snippet.replace("/path/to/campaign", str(root))
-    result = subprocess.run(
-        ["bash", "-c", snippet],
-        cwd=PUBLICATION.parents[2],
-        env={
-            **os.environ,
-            "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "FAIL_MODE": {"direct-fails": "none", "df-fails": "cuda"}.get(fault, ""),
-        },
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert (result.returncode == 0) == (fault == "none"), result.stderr
-    if fault.endswith("-device"):
-        assert sentinel.is_symlink()
-    elif fault in ("log", "launcher"):
-        assert sentinel.read_text() == "unique prior evidence"
-    if fault in ("none", "direct-fails", "df-fails"):
-        assert sorted((root / "jobs").read_text().splitlines()) == ["cuda", "none"]
 
 
 def test_retention_rejects_concurrent_different_file(

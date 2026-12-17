@@ -23,7 +23,7 @@ remain authoritative. No grid, recurrence, precision or stopping rule changes.
 The trial uses source `87bbc0b4f20f7696cfd22974bbe5b207e7d69c38`, native identity
 `d60aea30bf2891a8d5c6976f59ee7f8a3505cd83af5c123dde48093e4b3ea604`, core SHA256
 `4702ac35b5fada834aa15d0569a4f750d1dc756dbca731090ed5b5c6f49d64a9` and one
-H100 80 GB, GPU UUID `GPU-4b9a1102-bbb3-758f-43b5-a81e9594e892`.
+H100 80 GB, GPU UUID `GPU-00000000-0000-0000-0000-000000000010`.
 
 Three rotating fresh-process OFF/1024/GPU4PySCF rounds retain all nine processes
 and 36 complete energy/analytic-force calls. Actual force tiles are 256/1024;
@@ -70,7 +70,7 @@ is inferred from those host probes. The independent selector evidence does not s
 
 The source `db0788b2032ba99029d1e7a7a995380777d4981f`, native identity
 `0ee40c0ab15addfe978f93ae293c6ea5fd0cacec4147161b283ee5159134a73e`, was built
-and qualified on one H100 `GPU-a21ed680-6184-b931-377d-81ff7cf9f52e`. All180
+and qualified on one H100 `GPU-00000000-0000-0000-0000-000000000011`. All180
 fresh processes /720 complete E/F calls in the unchanged original30 matrix pass
 the original40 independent dense/CPU-spot numerical references. WB96 Direct
 observes automatic prepared force1024 /SCF256 in every cold/warm sample, without

@@ -4,7 +4,7 @@
 counts into an engineering time estimate using **caller-supplied measured rates**.
 It is an offline tool: it does not import the runtime, compile code, or probe CUDA.
 It does not select production defaults. Measured
-[RTX 5090 FP64 family profiles](../../benchmarks/results/cuda-timing-rtx5090-20261004/README.md)
+RTX 5090 FP64 family profiles
 are available for explicit use within their recorded workload and launch regime.
 The original v1 calibration and formula remain supported.
 
@@ -191,7 +191,7 @@ exit. These gates qualify this probe domain;
 they do not qualify register-pressure, spill-heavy, cache-resident, tensor-core,
 other-precision, concurrent-stream, or complete chemistry workloads.
 
-The retained [measurement and qualification bundle](../../benchmarks/results/cuda-timing-rtx5090-20261004/README.md)
+The retained measurement and qualification bundle
 contains source/compiler/binary hashes, PTXAS resources, Slurm allocation identity,
 device clock/power snapshots, all work counts, raw wall/event samples, and scored
 holdouts. It can be refitted on a CPU without CUDA or Slurm:
@@ -212,7 +212,7 @@ this comparison measures the complete calibration methods, not just the formulas
 occupancy threshold from a fixed 0.001 search, geometric-mean achieved rates,
 and a training-derived band rounded up to 0.05 with a 0.10 minimum. Its original
 20%/35%/50% gates and
-[retained calibration](../../benchmarks/results/cuda-timing-rtx5090-20261003/README.md)
+retained calibration
 remain replayable. Architecture and SM count alone do not establish compatibility
 for either version's workload or software/clock regime.
 

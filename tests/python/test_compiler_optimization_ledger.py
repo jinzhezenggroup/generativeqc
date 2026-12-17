@@ -75,7 +75,7 @@ def test_repository_ledger_is_complete() -> None:
         "groups": 8,
         "mechanisms": 31,
         "adoption_cells": 64,
-        "benchmark_qualified": 2,
+        "benchmark_qualified": 0,
         "negative_evidence": 3,
     }
 
@@ -154,20 +154,32 @@ def test_benchmark_qualified_requires_retained_evidence() -> None:
         ledger.validate(payload)
 
 
-def test_benchmark_qualified_requires_positive_regression_budget() -> None:
+def test_benchmark_qualified_requires_positive_regression_budget(
+    tmp_path: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample = tmp_path / "benchmarks/results/sample/README.md"
+    sample.parent.mkdir(parents=True)
+    sample.write_text("# sample\n", encoding="utf-8")
+    monkeypatch.setattr(ledger, "ROOT", tmp_path)
     payload = _payload()
     row = _qualify_one_cell(payload)
-    row["evidence"] = ["benchmarks/results/cuda-ownership/df/README.md"]
+    row["evidence"] = ["benchmarks/results/sample/README.md"]
     row["max_regression_percent"] = 0.0
     with pytest.raises(ledger.LedgerError, match="max_regression_percent"):
         ledger.validate(payload)
 
 
-def test_benchmark_qualified_cells_are_counted() -> None:
+def test_benchmark_qualified_cells_are_counted(
+    tmp_path: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample = tmp_path / "benchmarks/results/sample/README.md"
+    sample.parent.mkdir(parents=True)
+    sample.write_text("# sample\n", encoding="utf-8")
+    monkeypatch.setattr(ledger, "ROOT", tmp_path)
     payload = _payload()
     baseline = ledger.validate(payload)["benchmark_qualified"]
     row = _qualify_one_cell(payload)
-    row["evidence"] = ["benchmarks/results/cuda-ownership/df/README.md"]
+    row["evidence"] = ["benchmarks/results/sample/README.md"]
     row["max_regression_percent"] = 2.0
     assert ledger.validate(payload)["benchmark_qualified"] == baseline + 1
 

@@ -216,7 +216,7 @@ integral-kernel claims.
 
 ## RTX 5090 evidence and disposition
 
-The [archived acceptance record](../../benchmarks/results/one-electron-derivatives-rtx5090/validation-summary.json)
+The archived acceptance record
 pins source, binary, compiler and Slurm identities. All 56 symbolic/emitted CPU
 tests and 13 native tests passed. Enabled GPU tiers passed 25 derivative tests,
 four screening/finite-difference tests, 41 checkpoint tests and 14 resource

@@ -139,10 +139,17 @@ def _validate_contract(payload: dict[str, Any]) -> Path:
     # admit files retained outside the checkout when the whole root escapes.
     try:
         repository_root = ROOT.resolve(strict=True)
-        evidence_root = (repository_root / evidence_root_text).resolve(strict=True)
-        evidence_root.relative_to(repository_root)
-        if not evidence_root.is_dir():
-            raise ValueError("evidence root is not a directory")
+        raw_root = repository_root / evidence_root_text
+        if raw_root.exists() or raw_root.is_symlink():
+            evidence_root = raw_root.resolve(strict=True)
+            evidence_root.relative_to(repository_root)
+            if not evidence_root.is_dir():
+                raise ValueError("evidence root is not a directory")
+        else:
+            # Allow an absent benchmarks/results directory when no adoption row
+            # currently claims benchmark-qualified status; any benchmark-qualified
+            # row still fails closed in _validate_evidence_paths().
+            evidence_root = raw_root
     except (OSError, RuntimeError, ValueError) as exc:
         raise LedgerError(
             "benchmark evidence root must be a directory inside the repository"

@@ -40,7 +40,7 @@ resource occupancy.
 
 Example from a configured checkout (set the Python environment first, supplying
 exported workload profile JSONs such as those described in
-[issue395-df-work](../../benchmarks/results/issue395-df-work/README.md)):
+issue395-df-work):
 
 ```bash
 python tools/benchmark_df_derivatives.py \
@@ -81,7 +81,7 @@ s/p/d entries and auxiliary-f `003/103/113/203/213` on every probed CUDA target.
 Exact target/class tuning takes precedence; the existing sm_120 mapping is
 unchanged. The sm_90 exact-target profile keeps those 23 rows and adds the
 four-root auxiliary-g classes `004/104/114/204` as Rys/compact (H100 evidence in
-[h100-df-aux-g-rys-20261118](../../benchmarks/results/h100-df-aux-g-rys-20261118/README.md));
+h100-df-aux-g-rys-20261118);
 five-root `214/224/223` and other targets keep polynomial auxiliary-g execution. These five auxiliary-f classes require only the qualified three/four-root
 DF quadrature. The five-root `223` class, other missing classes, an unprobed
 target and explicit `legacy` retain polynomial execution. A portable mapping
@@ -170,7 +170,7 @@ runtime errors; full product identity is queried only where a separate retained
 compatibility boundary still requires it.
 
 The [decision note](../../.agents/notes/implemented/performance/2026-09-19-df-work-admission.md)
-and [evidence](../../benchmarks/results/issue445-df-work-admission/README.md)
+and evidence
 retain small-system losses, holdouts, rejected query overhead, numerical gates
 and the measured domain. `benchmarks.df_admission_probe` compares existing
 controls against an independent full-force reference; it never edits this
@@ -233,7 +233,7 @@ compare actual executed/skipped work rather than assuming identical task visits.
 The [headroom decision](../../.agents/notes/implemented/performance/2026-10-26-df-screening-headroom.md)
 explains why the small norm allocation takes priority over the final columns.
 
-The [qualification](../../benchmarks/results/df-source-screening-20261004/README.md)
+The qualification
 records full endpoints, independent references, work conservation, changed
 geometries and constrained-memory fallbacks.
 
@@ -299,7 +299,7 @@ product-name whitelist.
 
 Qualification and rejected alternatives are retained in the
 [decision note](../../.agents/notes/implemented/performance/2026-09-16-df-tuning-and-projection.md)
-and [evidence bundle](../../benchmarks/results/issue404-407-df/README.md).
+and evidence bundle.
 
 The [auxiliary-f qualification](../../.agents/notes/implemented/performance/2026-09-19-df-auxiliary-f-rys.md)
 adds these classes without changing the separate workload-based consumer or

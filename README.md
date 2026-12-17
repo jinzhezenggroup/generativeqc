@@ -94,12 +94,9 @@ warm timings reuse prepared state at the same geometry.
 
 [![RTX 5090: cold and warm times for HF/DFT energies and analytic forces](assets/paper-hfdft-cold3-rtx5090.svg)](assets/paper-hfdft-cold3-rtx5090.svg)
 
-The [RTX 5090 report](benchmarks/results/paper-hfdft-cold3-20261115/README.md)
-and [H100 report](benchmarks/results/paper-hfdft-cold3-20261120/README.md) ([plot](assets/paper-hfdft-cold3-20261120-h100.svg)) include
-recorded revisions, timing tables, and independent energy and force checks,
-including cases that missed the accuracy thresholds. See the
-[benchmark archive](benchmarks/results/README.md) for other workloads,
-including the [DF-CCSD(T)/CBS alkane series](benchmarks/results/cbs-routine-standard-20261025/README.md).
+The RTX 5090 and H100 benchmark plots ([H100 plot](assets/paper-hfdft-cold3-20261120-h100.svg))
+summarize recorded cold and warm HF/DFT energy-and-force comparisons,
+including cases that missed the accuracy thresholds.
 
 ## Methods
 

@@ -39,8 +39,7 @@ def test_force_capacity_override_rejects_invalid_before_gpu_work(
 def target() -> SimpleNamespace:
     """Use the full diffuse/f-shell snapshot, never a renamed small basis."""
     basis = load_basis(
-        Path(__file__).parents[2]
-        / "benchmarks/results/omol25-wb97mv-20261001/def2-tzvpd-ho.json"
+        Path(__file__).parents[2] / "tests/data/basis/def2-tzvpd-ho.json"
     )
     return SimpleNamespace(
         _basis_metadata=[{"orbital": basis.identity}],

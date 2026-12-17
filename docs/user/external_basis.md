@@ -227,7 +227,7 @@ refinement; the HF gates are 1e-8 Eh and 1e-7 Eh/Bohr.
 `tools/validate_external_basis.py` records public CPU/CUDA cold, prepared, warm,
 changed-geometry and ragged batch evidence, with complete basis identities and
 actual backend labels. CUDA runs require a finite Slurm GPU allocation. See
-[archived evidence](../../benchmarks/results/external-basis-169/README.md).
+archived evidence.
 
 Higher-l work must add each needed value/derivative/backend route and
 independent conventions tests before extending the corresponding capability

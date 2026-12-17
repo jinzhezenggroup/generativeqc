@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from test_readme_defaults import receipt
 
-from benchmarks.readme_cold_repeats import SCHEMA, aggregate, population_order
+from benchmarks.readme_cold_repeats import aggregate, population_order
 from benchmarks.readme_defaults import allocation_metadata
 
 
@@ -74,7 +74,12 @@ def test_no_complete_summary_for_a_partial_or_mixed_campaign(change: str) -> Non
 def test_qz_never_fabricates_slurm_and_rejects_unbound_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in ("SLURM_JOB_ID", "LSB_JOBID", "GQC_BATCH_JOB_NAME", "GQC_BATCH_PROJECT"):
+    for name in (
+        "SLURM_JOB_ID",
+        "LSB_JOBID",
+        "GQC_BATCH_JOB_NAME",
+        "GQC_BATCH_PROJECT",
+    ):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError, match="real GPU work"):
         allocation_metadata("test-job")
@@ -115,17 +120,6 @@ def test_both_recorded_qz_host_conventions_are_supported(
     ):
         monkeypatch.setattr("socket.gethostname", lambda hostname=hostname: hostname)
         assert allocation_metadata("bound-job")["platform_receipt_required"] is True
-
-
-@pytest.mark.parametrize("device", ["h100", "rtx5090"])
-def test_original_v1_cohorts_keep_every_aggregate_value(device: str) -> None:
-    from benchmarks.paper_hfdft_replay import DEFAULT, populations, read_xz
-
-    payload = read_xz((DEFAULT / device / "samples.json.xz").read_bytes())
-    assert SCHEMA == "generativeqc.readme-cold-repeats.v1"
-    actual = {tuple(row["key"]): row for row in aggregate(payload["records"])}
-    expected = {tuple(row["key"]): row for row in populations(payload["records"])}
-    assert actual == expected
 
 
 @pytest.mark.parametrize("fail_first", [False, True])

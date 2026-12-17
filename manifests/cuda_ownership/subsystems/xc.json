@@ -3,7 +3,6 @@
   "evidence": [
     "docs/developer/xc_expressions.md",
     "docs/developer/xc_contractions.md",
-    "benchmarks/results/xc-contractions/README.md",
     "docs/developer/xc_scf_domain.md",
     "tests/python/test_spatial_density_cuda.py",
     "tests/python/test_dft_cuda.py",
@@ -17,8 +16,7 @@
     "tests/python/test_dft_df_public.py",
     "tests/python/test_libxc_native_cuda_forces.py",
     "docs/developer/custom_xc_expressions.md",
-    "tests/python/test_xc_user_expression_scf.py",
-    "benchmarks/results/automatic-native-cuda-20261027/README.md"
+    "tests/python/test_xc_user_expression_scf.py"
   ],
   "generated_capability": "audited scalar XC derivatives and compact native CPU LDA/GGA E/V, spin response and fixed-D geometric partials; compiler-owned AO/feature policies feed prepared CUDA contractions; MethodIR-derived same-spin full-range exchange weights, GGA/meta-GGA geometry and tau pullbacks, and complete plan-source reduction support admitted CUDA RKS/UKS global-hybrid forces; qualified all-electron strict-FP64 density-fitted semilocal and full-range global-hybrid stationary forces reuse the common prepared Fock derivative provider; structural automatic LDA/GGA/tau-MGGA RKS/UKS profiles share canonical point derivatives and all seven native stationary sources, with executed source/object/binary/resource receipts; explicitly compiled user polynomials bind a local point producer to the same prepared SCF and staged stationary consumers on sm_120",
   "missing_capability": "Range-separated/nonlocal DF, ECP-hybrid DF and mixed-precision DF forces remain outside this contract. Whole-KS DF resource-plan admission and broader endpoint performance qualification remain separate gates. Global-hybrid wrappers currently require first-use NVCC rather than packaged AOT. Automatic force admission is restricted to all-electron s/p, direct J, strict FP64, device-fused execution and three partition iterations; empty-spin UKS, higher angular momentum and Hessian/HVP are not promoted.",

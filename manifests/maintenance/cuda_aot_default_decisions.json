@@ -2,13 +2,13 @@
   "schema": "generativeqc.cuda-aot-default-decisions",
   "schema_version": 1,
   "retained_baseline": {
-    "manifest": "benchmarks/results/cuda-aot-policy-20261115/production-shell-classes.json.xz",
-    "sha256": "facc32fd14c7a97fcc15ce473446ec87b840f21f03cb9d16b469168def4e7ec6",
-    "uncompressed_sha256": "a5df01c89d396a8b9411654cd47d464cc8a4fee3fd04fc655a76bce86de9638b",
-    "source_commit": "44f34575f0c91b846c7265e5c388f068de09826c",
+    "manifest": "manifests/maintenance/cuda_aot_baseline/production-shell-classes.json.xz",
+    "sha256": "a0735f69e668184715714acae4dfe235f7903f02708b89b4fb1de5531698339c",
+    "uncompressed_sha256": "0b8e367ec3387a07a15f6f922de3c7e9aa0019a9362e34e2fc78f581196a0890",
+    "source_commit": "a9aab9f51891ee8f12f2b69b1279070f165e63dd",
     "status": "retained-existing-defaults-not-renewed-qualification",
-    "effective_policies": "benchmarks/results/cuda-aot-policy-20261115/effective-defaults.json.xz",
-    "effective_policies_sha256": "f45da58733197c62acfb5a330fc0599df426b6119ffc8fe9aed1d3aefa5a68ed"
+    "effective_policies": "manifests/maintenance/cuda_aot_baseline/effective-defaults.json.xz",
+    "effective_policies_sha256": "508887d68c4e657b8ea2981b860333d3e2be7ded4e0b0f2e02177cc612245f60"
   },
   "promotions": []
 }

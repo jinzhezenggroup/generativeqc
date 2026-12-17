@@ -1,65 +1,7 @@
 {
   "benchmark_results_max_bytes": 20604647,
   "change_review_max_bytes": 2097152,
-  "exceptions": {
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-cbs-smoke.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact compact integration receipt for tree 933cd35d94e13b3549139d4c27ef0e08eb4aca20: preserves the CPU water-algebra oracle/reuse 2-pass outcome and native/public API checker results. This is host integration evidence, not a fresh integrated-head CUDA qualification.",
-      "sha256": "0fb50aab08e1b27132fe288e598105a23ebcb3faf2b8f187eeea834b2d0602af"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-host-portability.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact compact host-portability receipt preserving 4 passed, 1 skipped and 23 deselected. The skipped Clang case must remain visible; this receipt cannot be relabelled as a two-compiler pass or as GPU qualification.",
-      "sha256": "603bf54f23b9c7d2a4f75b2745b7ec9a0f99e43d7494f8a18307dc947405f010"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/integrated-host-smoke.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Lossless 24122-byte compressed build/native-test receipt for the explicit integration tree: retains ccache 4.5.1, compiler warnings, library/native-gradient links and the original gradient-executable completion. It distinguishes an actually rebuilt host library from the earlier pinned GPU binary. This exact frozen receipt is admitted; compiler objects, binaries and future build logs are not.",
-      "sha256": "bbf56956b148da2362cdf76738984301d94d787182777f687c0d8e547404a74a"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-live-capacity-native.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact 57-byte compressed completion receipt from the native MP2 gradient executable used for the pinned live-reference-capacity qualification. Test scope and source identity are documented separately; retaining this original outcome does not imply new device allocation-refusal coverage.",
-      "sha256": "3dc4c2c31e0f0ba7a15bfdbdb98af387a79c54e90353fdf949a23b0e89820221"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-qualified-contracts.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact compact pinned-source contract-suite receipt preserving the original 73 passed and 39 subtests. Retain the authentic aggregate outcome beside source/library and numerical records rather than manufacturing a passing flag or extending its scope to later integration.",
-      "sha256": "cd9f3ed11ce8f726414d8cb5bb12f74a52786218183b7615f3b35010c7af0fa3"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-qualified-cpu.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact compact pinned-source CPU acceptance receipt preserving 68 passed, 4 skipped and 31 deselected. The original skips and selection limits remain auditable; the receipt does not qualify the expensive opt-in physical H2 CPU force replay.",
-      "sha256": "2447b38f9a1d52e38db1480684a5a44e6f95087665b9c6a5398b240dc934ff8a"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-qualified-gpu-focused.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact compact focused Slurm CUDA acceptance receipt preserving 28 passed and 42 deselected for the pinned c6a489ac implementation. Numerical/source/library records are retained separately; this outcome excludes the disabled-source F-shell timeout and is not integrated-head GPU qualification.",
-      "sha256": "5077119b06badcc9875afe44c4c6f7edb3cd56ca28878a46f1315a14072b2dc9"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-qualified-gpu-legacy-timeout.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact compact failed Slurm step 7883.0 receipt preserving the disabled-source F-shell time-limit termination. Keeping the negative outcome prevents the separate focused CUDA pass from being misrepresented as a complete combined-suite pass.",
-      "sha256": "0ad8778525c05ff48232583b8fe662f00066b9dd81e5920ea5b1077c6ff417e2"
-    },
-    "benchmarks/results/ccsdt-cbs-native-reuse-20261012/reuse-tight-budget-gpu.log.gz": {
-      "owner": "ccsdt-cbs-native-reuse-20261012",
-      "reason": "Exact compact tight-budget CUDA receipt preserving GPU/toolkit identity and 1 passed, 44 deselected. The matching retained journal establishes resource-only source fallback with zero optional MO cache; this receipt is not evidence for every cache-construction allocation-refusal scenario.",
-      "sha256": "84b6e7007370c23bc6fa68e77ed0f09251cae86128f3d1918589bb30d01103fd"
-    },
-    "benchmarks/results/paper-hfdft-cold3-20261115/h100/timings.csv": {
-      "owner": "paper-hfdft-cold3-20261115",
-      "reason": "Exact human-readable original process timing table for the approved PR3093 figure. Complete original scientific records are separately retained without filtering. This paired publication needs both reviewable CSV tables and machine-verifiable raw records; this exception applies only to the incoming review-byte budget, never to the hard file cap, aggregate guard or scientific gates.",
-      "sha256": "ddfeb6f5159c8a531919debc1d9b9720cb2d46775c34e7dfb2eda2620abb905e",
-      "review_change": true
-    },
-    "benchmarks/results/paper-hfdft-cold3-20261115/rtx5090/timings.csv": {
-      "owner": "paper-hfdft-cold3-20261115",
-      "reason": "Exact human-readable original process timing table for the approved PR3093 figure. Complete original scientific records are separately retained without filtering. This paired publication needs both reviewable CSV tables and machine-verifiable raw records; this exception applies only to the incoming review-byte budget, never to the hard file cap, aggregate guard or scientific gates.",
-      "sha256": "4815e7d17bfe0472b97b15b6d61f8c232539b144f60746952f3d1ee7a942e0fe",
-      "review_change": true
-    }
-  },
+  "exceptions": {},
   "legacy_large_review_path": "benchmarks/legacy-evidence-review.json",
   "legacy_large_review_threshold_bytes": 131072,
   "review_size_bytes": 1048576,

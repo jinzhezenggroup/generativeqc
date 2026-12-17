@@ -103,7 +103,7 @@ test that parameter and core-count mappings follow their physical atoms.
 Na has a nonzero local residual; K has a zero local residual and nonzero
 nonlocal projectors. Effective ionic charges supply the Coulomb tails once.
 
-See [the mixed-center qualification](../../benchmarks/results/ecp-multicenter-171/README.md)
+See the mixed-center qualification
 for exact parameters, geometries, acceptance gates and reproduction. This
 bounded evidence does not establish general mixed-family coverage or new
 methods, angular limits or resource inventories.
@@ -129,7 +129,7 @@ Run `pytest tests/python/test_ecp_dft.py`; enable GPU cases only with
 (or `--device cuda`) records source/library identities and eight independently
 checked energy endpoints. See the
 [decision note](../../.agents/notes/implemented/numerics/2026-09-18-ecp-dft-energy.md)
-and [retained evidence](../../benchmarks/results/ecp-dft-171/README.md).
+and retained evidence.
 
 ## Stuttgart RLC parameter qualification
 
@@ -169,7 +169,7 @@ The report binds parameter, fixture, driver and native-library identities to
 matrix/energy/force errors, resource bounds and device observations. Timings
 describe single synchronous calls and do not establish a speedup.
 See the [qualification decision](../../.agents/notes/implemented/numerics/2026-09-18-ecp-stuttgart-rlc.md)
-and [retained evidence](../../benchmarks/results/ecp-stuttgart-171/README.md).
+and retained evidence.
 
 ## Bounded heavy-element parameter qualification
 
@@ -432,7 +432,7 @@ This qualification adds physical parameter-family coverage to the complete DFT
 force contract. It does not extend angular, method, ECP-format or resource limits,
 and does not establish arbitrary Stuttgart chemistry or basis/grid convergence.
 See the [Stuttgart DFT qualification decision](../../.agents/notes/implemented/numerics/2026-09-20-stuttgart-dft-forces.md)
-and [retained endpoint evidence](../../benchmarks/results/ecp-stuttgart-dft-171/README.md).
+and retained endpoint evidence.
 
 ## CUDA semilocal force qualification
 

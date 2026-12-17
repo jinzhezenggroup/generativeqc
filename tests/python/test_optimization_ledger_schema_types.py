@@ -22,6 +22,6 @@ def test_integer_version_preserves_valid_inventory() -> None:
         "groups": 8,
         "mechanisms": 31,
         "adoption_cells": 64,
-        "benchmark_qualified": 2,
+        "benchmark_qualified": 0,
         "negative_evidence": 3,
     }
