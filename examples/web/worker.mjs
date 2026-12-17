@@ -1,4 +1,23 @@
-import {evaluateEspPoints, execute, readCatalog, sampleDensity, sampleNciGrid, samplePlane} from "./engine.mjs";
+import {
+  checkWavefunctionStability,
+  evaluateEspPoints,
+  execute,
+  readCatalog,
+  runAdvancedCharges,
+  runBondOrders,
+  runCdft,
+  runNmr,
+  runPolarizability,
+  runQtaim,
+  runRaman,
+  runTddft,
+  sampleDensity,
+  sampleDualDescriptor,
+  sampleIgmh,
+  sampleNciGrid,
+  sampleNto,
+  samplePlane,
+} from "./engine.mjs";
 import {packBasis, parseBasis} from "./basis.mjs";
 import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
@@ -7,11 +26,14 @@ import {createOrbitalSampler} from "./orbital-sampler.mjs";
 import {readOrbitalBasis} from "./webgpu-orbitals.mjs";
 import {createWebGpuXcSyncClient} from "./webgpu-xc-worker.mjs";
 import {
+  MLIP_PREOPT_PRIORITY,
   buildMlipCatalogEntries,
   clearMlipCache,
+  findCachedMlipModelId,
   getMlipPreset,
   instantiateMlipRuntime,
   isMlipMethod,
+  loadCachedMlipBundle,
   loadMlipBundleFromFiles,
   loadMlipBundleFromMirrors,
   runMlipJob,
@@ -356,13 +378,38 @@ async function loadRemoteMlipWithFallback(modelId, mirror = "auto", customUrl = 
   const {bundle, mirror: resolvedMirror} = await loadMlipBundleFromMirrors(preset, {
     mirror,
     customUrl,
+    preferWebGpu: webgpuAccelEnabled,
     onProgress: evt => onProgress({...evt, modelId}),
   });
   onProgress({stage: "instantiate", loaded: 1, total: 1, cacheHit: bundle.cacheHit, mirror: resolvedMirror, modelId});
-  const runtime = await instantiateMlipRuntime(bundle);
+  const runtime = await instantiateMlipRuntime(bundle, {preferWebGpu: webgpuAccelEnabled});
   mlipRuntimes.get(modelId)?.destroy();
   mlipRuntimes.set(modelId, runtime);
   return {runtime, mirror: resolvedMirror};
+}
+
+/** Resolve an already-loaded or offline-cached DPA4-OMol25 runtime for DFT pre-optimization.
+ * Strictly never triggers network fetches; returns null if no DPA4 model is locally cached. */
+async function resolveCachedMlipPreOptRuntime() {
+  for (const modelId of MLIP_PREOPT_PRIORITY) {
+    const existing = mlipRuntimes.get(modelId);
+    if (existing) return {modelId, runtime: existing};
+  }
+  const cachedId = await findCachedMlipModelId();
+  if (!cachedId) return null;
+  const bundle = await loadCachedMlipBundle(cachedId);
+  if (!bundle) return null;
+  const runtime = await instantiateMlipRuntime(bundle);
+  mlipRuntimes.get(cachedId)?.destroy();
+  mlipRuntimes.set(cachedId, runtime);
+  self.postMessage({
+    type: "mlip-loaded",
+    modelId: cachedId,
+    manifest: runtime.manifest,
+    source: "cache",
+    cacheHit: true,
+  });
+  return {modelId: cachedId, runtime};
 }
 
 function getOrbitalSampler() {
@@ -394,7 +441,13 @@ self.onmessage = async event => {
     return;
   }
   if (data.type === "webgpu-config") {
-    webgpuAccelEnabled = Boolean(data.enabled);
+    const nextEnabled = Boolean(data.enabled);
+    if (nextEnabled !== webgpuAccelEnabled) {
+      webgpuAccelEnabled = nextEnabled;
+      // Release cached MLIP runtimes so the next job honours the updated WebGPU toggle.
+      for (const rt of new Set(mlipRuntimes.values())) rt.destroy();
+      mlipRuntimes.clear();
+    }
     syncWebGpuXcModuleState();
     return;
   }
@@ -538,10 +591,172 @@ self.onmessage = async event => {
     }
     return;
   }
+  if (data.type === "tddft") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const result = runTddft(module, {
+        nRoots: data.nRoots ?? 6,
+        rpa: data.rpa !== false,
+        triplet: Boolean(data.triplet),
+      });
+      self.postMessage({type: "tddft", id: data.id, result});
+    } catch (error) {
+      self.postMessage({type: "tddft-error", id: data.id, message: error?.message || String(error)});
+    }
+    return;
+  }
+  if (data.type === "nto") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const volume = sampleNto(module, orbitalSource, data.stateIndex, data.kind ?? 0, data.pairIndex ?? 0);
+      const elapsedMs = performance.now() - started;
+      self.postMessage({
+        type: "nto",
+        id: data.id,
+        stateIndex: data.stateIndex,
+        kind: data.kind ?? 0,
+        volume,
+        elapsedMs,
+      }, [volume.values.buffer]);
+    } catch (error) {
+      self.postMessage({type: "nto-error", id: data.id, message: error?.message || String(error)});
+    }
+    return;
+  }
+  if (data.type === "polarizability") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const result = runPolarizability(module);
+      self.postMessage({type: "polarizability", id: data.id, result});
+    } catch (error) {
+      self.postMessage({type: "polarizability-error", id: data.id, message: error?.message || String(error)});
+    }
+    return;
+  }
+  if (data.type === "nmr") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const result = runNmr(module);
+      self.postMessage({type: "nmr", id: data.id, result});
+    } catch (error) {
+      self.postMessage({type: "nmr-error", id: data.id, message: error?.message || String(error)});
+    }
+    return;
+  }
+  if (data.type === "raman") {
+    try {
+      let ramanJob = data.job;
+      if (ramanJob?.auxiliaryBasis && !ramanJob.auxiliaryData) {
+        const basis = await loadFittingBasis(ramanJob.auxiliaryBasis);
+        ramanJob = {...ramanJob, auxiliaryData: packBasis(basis, ramanJob.numbers).data};
+      }
+      const result = runRaman(module, ramanJob, data.modes);
+      self.postMessage({type: "raman", id: data.id, result});
+    } catch (error) {
+      self.postMessage({type: "raman-error", id: data.id, message: error?.message || String(error)});
+    }
+    return;
+  }
+  if (data.type === "bond-orders") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const result = runBondOrders(module);
+      self.postMessage({type: "bond-orders", id: data.id, result, elapsedMs: performance.now() - started});
+    } catch (error) {
+      self.postMessage({type: "bond-orders-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "advanced-charges") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const result = runAdvancedCharges(module);
+      self.postMessage({type: "advanced-charges", id: data.id, result, elapsedMs: performance.now() - started});
+    } catch (error) {
+      self.postMessage({type: "advanced-charges-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "qtaim") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const result = runQtaim(module);
+      self.postMessage({type: "qtaim", id: data.id, result, elapsedMs: performance.now() - started});
+    } catch (error) {
+      self.postMessage({type: "qtaim-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "sample-igmh") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const flags = data.fragAFlags instanceof Int32Array
+        ? data.fragAFlags : new Int32Array(data.fragAFlags);
+      const igmhData = sampleIgmh(module, flags, data.gridSpec);
+      self.postMessage({
+        type: "igmh",
+        id: data.id,
+        igmhData,
+        elapsedMs: performance.now() - started,
+      }, [igmhData.dgInter.buffer, igmhData.signLambda2Rho.buffer]);
+    } catch (error) {
+      self.postMessage({type: "igmh-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "cdft") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      let job = data.job ?? null;
+      if (data.exact3State && job?.auxiliaryBasis && !job.auxiliaryData) {
+        const basis = await loadFittingBasis(job.auxiliaryBasis);
+        job = {...job, auxiliaryData: packBasis(basis, job.numbers).data};
+      }
+      const result = runCdft(module, Boolean(data.exact3State), job, data.energyNHa ?? 0);
+      self.postMessage({type: "cdft", id: data.id, result, elapsedMs: performance.now() - started});
+    } catch (error) {
+      self.postMessage({type: "cdft-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "sample-dual-descriptor") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const volume = sampleDualDescriptor(module, orbitalSource, Boolean(data.use3State));
+      self.postMessage({
+        type: "dual-descriptor",
+        id: data.id,
+        volume,
+        elapsedMs: performance.now() - started,
+      }, [volume.values.buffer]);
+    } catch (error) {
+      self.postMessage({type: "dual-descriptor-error", id: data.id, message: error.message});
+    }
+    return;
+  }
+  if (data.type === "stability") {
+    try {
+      if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
+      const started = performance.now();
+      const stability = checkWavefunctionStability(module);
+      const elapsedMs = performance.now() - started;
+      self.postMessage({type: "stability", id: data.id, jobId: data.jobId, stability, elapsedMs});
+    } catch (error) {
+      self.postMessage({type: "stability-error", id: data.id, jobId: data.jobId, message: error.message});
+    }
+    return;
+  }
   if (data.type === "mlip-load-local") {
     try {
       const bundle = await loadMlipBundleFromFiles(data.files);
-      const runtime = await instantiateMlipRuntime(bundle);
+      const runtime = await instantiateMlipRuntime(bundle, {preferWebGpu: webgpuAccelEnabled});
       const targetId = data.modelId || bundle.manifest.model_id;
       mlipRuntimes.get(targetId)?.destroy();
       mlipRuntimes.set(targetId, runtime);
@@ -553,6 +768,9 @@ self.onmessage = async event => {
         type: "mlip-loaded",
         modelId: targetId,
         manifest: bundle.manifest,
+        backend: runtime.backend,
+        threads: runtime.threads,
+        adapter: runtime.adapterLabel,
         source: "local",
         cacheHit: false,
       });
@@ -573,6 +791,9 @@ self.onmessage = async event => {
         type: "mlip-loaded",
         modelId: data.modelId,
         manifest: runtime.manifest,
+        backend: runtime.backend,
+        threads: runtime.threads,
+        adapter: runtime.adapterLabel,
         source: mirror,
         cacheHit: runtime.cacheHit,
       });
@@ -613,11 +834,14 @@ self.onmessage = async event => {
           type: "mlip-loaded",
           modelId,
           manifest: runtime.manifest,
+          backend: runtime.backend,
+          threads: runtime.threads,
+          adapter: runtime.adapterLabel,
           source: loaded.mirror,
           cacheHit: runtime.cacheHit,
         });
       }
-      const result = runMlipJob(runtime, data.job, (phase, count) => publish(phase, count));
+      const result = await runMlipJob(runtime, data.job, (phase, count) => publish(phase, count));
       self.postMessage({type: "result", id: data.id, result});
     } catch (error) {
       self.postMessage({type: "error", id: data.id, message: error?.message || String(error)});
@@ -631,57 +855,138 @@ self.onmessage = async event => {
     let xtbTrajectory = null;
     const shouldPreOpt = Boolean(
       data.job.optimize &&
+      data.job.task !== "ts" &&
       data.job.xtbPreOptimize &&
       !isBuiltinBasisMethod(data.job.method),
     );
     if (shouldPreOpt) {
-      publish("xtb-preopt", 0);
-      let preOptLastEval = 0;
-      module.onJobProgress = (code, count) => {
-        // Phase 5 is Geometry evaluation inside native geometry::minimize.
-        if (code === 5 && count !== preOptLastEval) {
-          preOptLastEval = count;
-          publish("xtb-preopt", count);
+      let preOptCompleted = false;
+      let mlipFallbackReason = "";
+      if (data.job.preOptEngine !== "xtb") {
+        let cachedMlip = null;
+        try {
+          cachedMlip = await resolveCachedMlipPreOptRuntime();
+        } catch (cacheErr) {
+          mlipFallbackReason = cacheErr?.message || String(cacheErr);
         }
-      };
-      try {
-        const preOptResult = execute(module, {
-          numbers: data.job.numbers,
-          coordinates: data.job.coordinates,
-          charge: data.job.charge,
-          multiplicity: data.job.multiplicity,
-          method: "gfn2-xtb",
-          basis: "",
-          withForces: false,
-          optimize: true,
-          solverOptions: {maxOptSteps: 30},
-        });
-        if (
-          Array.isArray(preOptResult.coordinates) &&
-          preOptResult.coordinates.length === data.job.coordinates.length &&
-          preOptResult.coordinates.every(Number.isFinite)
-        ) {
-          stage2Job = {...data.job, coordinates: preOptResult.coordinates};
-          if (Array.isArray(preOptResult.trajectory) && preOptResult.trajectory.length > 1) {
-            xtbTrajectory = preOptResult.trajectory.map(frame => ({...frame, stage: "xtb"}));
+        if (cachedMlip) {
+          const shortLabel = (getMlipPreset(cachedMlip.modelId)?.label || cachedMlip.modelId)
+            .replace(/\s*\(OMol25\)$/i, "");
+          publish("mlip-preopt", 0, shortLabel);
+          try {
+            const preOptResult = await runMlipJob(
+              cachedMlip.runtime,
+              {
+                numbers: data.job.numbers,
+                coordinates: data.job.coordinates,
+                charge: data.job.charge,
+                multiplicity: data.job.multiplicity,
+                method: cachedMlip.modelId,
+                basis: "",
+                withForces: false,
+                optimize: true,
+                solverOptions: {maxOptSteps: 30, optForceTolerance: 3e-4},
+              },
+              (phase, count) => {
+                if (phase === "geometry") publish("mlip-preopt", count, shortLabel);
+              },
+            );
+            if (
+              Array.isArray(preOptResult.coordinates) &&
+              preOptResult.coordinates.length === data.job.coordinates.length &&
+              preOptResult.coordinates.every(Number.isFinite)
+            ) {
+              stage2Job = {...data.job, coordinates: preOptResult.coordinates};
+              if (Array.isArray(preOptResult.trajectory) && preOptResult.trajectory.length > 1) {
+                xtbTrajectory = preOptResult.trajectory.map(frame => ({...frame, stage: "mlip"}));
+              }
+              xtbPreOptMeta = {
+                status: "completed",
+                engine: "mlip",
+                modelId: cachedMlip.modelId,
+                label: `${shortLabel} (cached)`,
+                steps: preOptResult.iterations,
+                energy: preOptResult.energy,
+                maxForce: preOptResult.residual,
+                seconds: preOptResult.wasmSeconds,
+              };
+              preOptCompleted = true;
+            } else {
+              mlipFallbackReason = `${shortLabel} returned non-finite coordinates.`;
+              publish("mlip-preopt-fallback", 0, shortLabel);
+            }
+          } catch (mlipPreOptErr) {
+            // Fail-closed fallback: any MLIP pre-opt error falls back cleanly to GFN2-xTB.
+            mlipFallbackReason = mlipPreOptErr?.message || String(mlipPreOptErr);
+            publish("mlip-preopt-fallback", 0, shortLabel);
           }
-          xtbPreOptMeta = {
-            status: "completed",
-            steps: preOptResult.iterations,
-            energy: preOptResult.energy,
-            maxForce: preOptResult.residual,
-            seconds: preOptResult.wasmSeconds,
-          };
-        } else {
-          xtbPreOptMeta = {status: "skipped", reason: "GFN2-xTB returned non-finite coordinates."};
-          publish("xtb-preopt-fallback", 0, xtbPreOptMeta.reason);
         }
-      } catch (preOptError) {
-        // Safety fallback: unsupported elements/spin or xTB failure never blocks Stage 2 DFT.
-        xtbPreOptMeta = {status: "skipped", reason: preOptError?.message || String(preOptError)};
-        publish("xtb-preopt-fallback", 0, xtbPreOptMeta.reason);
-      } finally {
-        module.onJobProgress = undefined;
+      }
+      if (!preOptCompleted) {
+        publish("xtb-preopt", 0);
+        let preOptLastEval = 0;
+        module.onJobProgress = (code, count) => {
+          // Phase 5 is Geometry evaluation inside native geometry::minimize.
+          if (code === 5 && count !== preOptLastEval) {
+            preOptLastEval = count;
+            publish("xtb-preopt", count);
+          }
+        };
+        try {
+          const preOptResult = execute(module, {
+            numbers: data.job.numbers,
+            coordinates: data.job.coordinates,
+            charge: data.job.charge,
+            multiplicity: data.job.multiplicity,
+            method: "gfn2-xtb",
+            basis: "",
+            withForces: false,
+            optimize: true,
+            ...(data.job.solvation ? {solvation: data.job.solvation} : {}),
+            solverOptions: {maxOptSteps: 30},
+          });
+          if (
+            Array.isArray(preOptResult.coordinates) &&
+            preOptResult.coordinates.length === data.job.coordinates.length &&
+            preOptResult.coordinates.every(Number.isFinite)
+          ) {
+            stage2Job = {...data.job, coordinates: preOptResult.coordinates};
+            if (Array.isArray(preOptResult.trajectory) && preOptResult.trajectory.length > 1) {
+              xtbTrajectory = preOptResult.trajectory.map(frame => ({...frame, stage: "xtb"}));
+            }
+            xtbPreOptMeta = {
+              status: "completed",
+              engine: "xtb",
+              label: "GFN2-xTB",
+              steps: preOptResult.iterations,
+              energy: preOptResult.energy,
+              maxForce: preOptResult.residual,
+              seconds: preOptResult.wasmSeconds,
+              ...(mlipFallbackReason ? {mlipFallbackReason} : {}),
+            };
+          } else {
+            xtbPreOptMeta = {
+              status: "skipped",
+              engine: "xtb",
+              label: "GFN2-xTB",
+              reason: "GFN2-xTB returned non-finite coordinates.",
+              ...(mlipFallbackReason ? {mlipFallbackReason} : {}),
+            };
+            publish("xtb-preopt-fallback", 0, xtbPreOptMeta.reason);
+          }
+        } catch (preOptError) {
+          // Safety fallback: unsupported elements/spin or xTB failure never blocks Stage 2 DFT.
+          xtbPreOptMeta = {
+            status: "skipped",
+            engine: "xtb",
+            label: "GFN2-xTB",
+            reason: preOptError?.message || String(preOptError),
+            ...(mlipFallbackReason ? {mlipFallbackReason} : {}),
+          };
+          publish("xtb-preopt-fallback", 0, xtbPreOptMeta.reason);
+        } finally {
+          module.onJobProgress = undefined;
+        }
       }
       publish("stage2-opt", 0);
     }
@@ -690,7 +995,7 @@ self.onmessage = async event => {
       const basis = await loadFittingBasis(stage2Job.auxiliaryBasis);
       stage2Job = {...stage2Job, auxiliaryData: packBasis(basis, stage2Job.numbers).data};
     }
-    if (stage2Job.integralScratch !== false && !stage2Job.optimize && !stage2Job.auxiliaryBasis &&
+    if (stage2Job.integralScratch !== false && !stage2Job.optimize && stage2Job.task !== "ts" && !stage2Job.auxiliaryBasis &&
         stage2Job.vibrationTemperature === undefined && !isBuiltinBasisMethod(stage2Job.method)) {
       scratch = await openEriScratch();
       module.eriScratch = scratch;

@@ -21,6 +21,7 @@
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
+#include "runtime/web_solvation_hook.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/initial_guess/density.hpp"
 #include "scf/mean_field.hpp"
@@ -203,11 +204,26 @@ SpinEvaluation evaluate(PrimaryPlan& plan, const PreparedFockPlan* long_range_co
       out.fock.beta[i] += nonlocal.potential[1][i];
     }
   }
+  double cpcm_energy = 0.0;
+#ifdef __EMSCRIPTEN__
+  if (runtime::web_solvation::active_ao()) {
+    Matrix total_density(alpha.size());
+    for (std::size_t i = 0; i < alpha.size(); ++i) total_density[i] = alpha[i] + beta[i];
+    Matrix v_cpcm(alpha.size(), 0.0);
+    double cpcm_nuc_energy = 0.0;
+    runtime::web_solvation::evaluate_ao(total_density.data(), ints.nbf, v_cpcm.data(), cpcm_energy,
+                                        cpcm_nuc_energy);
+    for (std::size_t i = 0; i < alpha.size(); ++i) {
+      out.fock.alpha[i] += v_cpcm[i];
+      out.fock.beta[i] += v_cpcm[i];
+    }
+  }
+#endif
   if (nonlocal_correlation)
     runtime::sample_cpu_capacity(runtime::add_capacity(
         nonlocal.owned_numeric_bytes, runtime::vector_capacities(out.fock.alpha, out.fock.beta)));
-  out.components = {ints.nuclear_repulsion, dot(alpha, ints.hcore) + dot(beta, ints.hcore),
-                    primary_energy.coulomb,
+  out.components = {ints.nuclear_repulsion + cpcm_energy,
+                    dot(alpha, ints.hcore) + dot(beta, ints.hcore), primary_energy.coulomb,
                     xc.energy + (nonlocal_correlation ? nonlocal.energy : 0.0), exact_exchange};
   if (!std::isfinite(out.components.total())) throw std::runtime_error("nonfinite UKS energy");
   return out;

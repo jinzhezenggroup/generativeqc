@@ -60,6 +60,22 @@ def main(argv: list[str] | None = None) -> int:
         help="Invoke Emscripten (em++) to emit <model-id>.wasm and <model-id>.mjs",
     )
     parser.add_argument(
+        "--threads",
+        action="store_true",
+        help="Also compile multi-threaded WASM-MT (<model-id>_mt.wasm + <model-id>_mt.mjs)",
+    )
+    parser.add_argument(
+        "--pthread-pool-size",
+        type=int,
+        default=4,
+        help="Emscripten pthread pool size when --threads is enabled (default: 4)",
+    )
+    parser.add_argument(
+        "--webgpu",
+        action="store_true",
+        help="Also emit WebGPU 1.0 WGSL compute kernels (kernels.wgsl + webgpu_plan.json)",
+    )
+    parser.add_argument(
         "--eigen-include",
         default=None,
         help="Path to Eigen headers (enables SIMD128 Eigen GEMM in WASM)",
@@ -85,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
         weight_storage_dtype=args.weight_dtype,
         shard_mb=args.shard_mb,
         compile_wasm=args.compile_wasm,
+        compile_wasm_mt=args.threads,
+        pthread_pool_size=args.pthread_pool_size,
+        export_webgpu=args.webgpu,
         eigen_include_dir=Path(args.eigen_include) if args.eigen_include else None,
         emxx=args.emxx,
         huggingface_base_url=args.hf_url,

@@ -342,6 +342,28 @@ export function preparePlaneDisplay(values, fieldKind) {
       title: "ESP V(r)",
     };
   }
+  if (fieldKind === 5) {
+    // Electron density Laplacian nabla^2 rho(r): spans orders of magnitude with both signs.
+    // Smooth symmetric asinh(v / 0.15) transform resolves both covalent valence-shell charge
+    // concentrations (nabla^2 rho < 0, solid contours) and depletion regions (> 0, dashed contours).
+    const scale = 0.15;
+    const bound = 3.2;
+    for (let i = 0; i < n; ++i) {
+      const v = values[i];
+      mapped[i] = Number.isFinite(v) ? Math.max(-bound, Math.min(bound, Math.asinh(v / scale))) : 0;
+    }
+    const rawLevels = [-2.0, -0.8, -0.4, -0.2, -0.08, 0.0, 0.08, 0.2, 0.4, 0.8, 2.0];
+    return {
+      mapped,
+      min: -bound,
+      max: bound,
+      colormap: "rdbu",
+      solidNegative: true,
+      levels: rawLevels.map(v => Math.asinh(v / scale)),
+      unit: "asinh(∇²ρ/0.15)",
+      title: "∇²ρ(r)",
+    };
+  }
   // fieldKind === 4: MO amplitude (diverging ±maxAbs).
   let maxAbs = 0;
   for (let i = 0; i < n; ++i) {
@@ -434,8 +456,11 @@ export function renderPlaneCanvas(canvas, planeSpec, rawValues, fieldKind, {
       if (colormap === "rdbu") {
         ctx.strokeStyle = Math.abs(level) < 1e-9
           ? "rgba(30,41,59,0.55)"
-          : level > 0 ? "rgba(127,29,29,0.62)" : "rgba(12,74,110,0.62)";
-        ctx.setLineDash(level < 0 ? [4, 3] : []);
+          : level > 0 ? "rgba(127,29,29,0.65)" : "rgba(12,74,110,0.72)";
+        // For Laplacian (solidNegative = true), Bader/Multiwfn convention draws negative
+        // charge-concentration contours SOLID and positive charge-depletion contours DASHED.
+        const dashed = display.solidNegative ? level > 1e-9 : level < -1e-9;
+        ctx.setLineDash(dashed ? [4, 3] : []);
       } else {
         ctx.strokeStyle = "rgba(255,255,255,0.42)";
         ctx.setLineDash([]);

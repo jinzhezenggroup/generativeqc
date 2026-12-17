@@ -403,3 +403,34 @@ def test_cli_token_connect_url_and_open_flag(
     stdout = capsys.readouterr().out
     assert "One-click Web Workbench connect:" in stdout
     assert opened[0] in stdout
+
+
+def test_ts_optimization_hcn_hnc() -> None:
+    """POST /ts converges the HCN <-> HNC triangular transition state with 1 imaginary mode."""
+    with _running_server() as port:
+        # Near-saddle cyclic guess for HCN <-> HNC isomerization (Å).
+        ts_payload = {
+            "numbers": [6, 7, 1],
+            "coordinates": [-0.59, 0.0, 0.0, 0.59, 0.0, 0.0, 0.15, 1.15, 0.0],
+            "charge": 0,
+            "multiplicity": 1,
+            "method": "gfn2-xtb",
+            "basis": "",
+            "task": "ts",
+            "solverOptions": {"maxOptSteps": 40},
+        }
+        status, _, res = _request(port, "/ts", method="POST", body=ts_payload)
+        assert status == 200
+        assert res is not None
+        assert res["optimized"] is True
+        assert res["task"] == "ts"
+        ts = res["ts"]
+        assert ts["status"] == "first_order_saddle"
+        assert ts["stationaryVerified"] is True
+        assert ts["negativeCurvatures"] == 1
+        assert ts["gradientMax"] < 4.5e-4
+        assert ts["imaginaryCount"] == 1
+        assert ts["imaginaryFreqCm1"] is not None
+        assert -1800.0 < ts["imaginaryFreqCm1"] < -500.0
+        assert res["vibrations"] is not None
+        assert len(res["vibrations"]["modes"]) == 3

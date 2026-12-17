@@ -34,6 +34,9 @@ export function makeJobLog(job, {result, duration, state, error}) {
     );
   }
   if (job.grid !== undefined) lines.push(`DFT quadrature level: ${job.grid}`);
+  if (job.solvation?.active) {
+    lines.push(`Implicit solvation (C-PCM): ${job.solvation.id} (dielectric = ${job.solvation.dielectric})`);
+  }
   if (job.vibrationTemperature !== undefined) lines.push(`Vibrational analysis temperature: ${job.vibrationTemperature} K`);
   if (job.auxiliaryBasis) {
     lines.push(job.scfDensityFitting
@@ -88,13 +91,17 @@ export function makeJobLog(job, {result, duration, state, error}) {
     );
   }
   if (xtbPreOpt) {
+    const preOptLabel = xtbPreOpt.label || "GFN2-xTB";
     if (xtbPreOpt.status === "completed") {
       lines.push(
-        `Stage 1 GFN2-xTB pre-optimization: completed in ${xtbPreOpt.steps} steps ` +
+        `Stage 1 ${preOptLabel} pre-optimization: completed in ${xtbPreOpt.steps} steps ` +
         `(max force ${sci(xtbPreOpt.maxForce)} Eh/Bohr, ${fixed(xtbPreOpt.seconds)} s)`,
       );
+      if (xtbPreOpt.mlipFallbackReason) {
+        lines.push(`  (fell back from cached MLIP pre-optimization: ${xtbPreOpt.mlipFallbackReason})`);
+      }
     } else {
-      lines.push(`Stage 1 GFN2-xTB pre-optimization: skipped (${xtbPreOpt.reason || "fallback to direct optimization"})`);
+      lines.push(`Stage 1 ${preOptLabel} pre-optimization: skipped (${xtbPreOpt.reason || "fallback to direct optimization"})`);
     }
   }
   if (integralScratch) {
@@ -103,6 +110,14 @@ export function makeJobLog(job, {result, duration, state, error}) {
     if (integralScratch.failures) lines.push("Local integral scratch I/O failed; missing blocks were recomputed.");
   }
   lines.push("", `Final total energy (Eh): ${fixed(result.energy)}`, `Final electronic iterations: ${electronicIterations}`);
+  const solv = result.solvation ?? result.diagnostics?.solvation;
+  if (solv) {
+    lines.push(
+      `Implicit solvation (${solv.model}): ${solv.solvent} (epsilon = ${solv.dielectric})`,
+      `Solvation polarization energy dG_solv: ${solv.energyKcalMol.toFixed(4)} kcal/mol (${fixed(solv.energyHartree)} Eh)`,
+      `Cavity area: ${solv.areaAng2.toFixed(2)} A^2   Cavity volume: ${solv.volumeAng3.toFixed(2)} A^3   Surface charge Q_surf: ${solv.surfaceCharge.toFixed(5)} e (${solv.tesseraCount} tesserae)`,
+    );
+  }
   if (!result.optimized) lines.push(`Method convergence RMS: ${sci(result.residual)}`);
   if (scfPhysicalRms != null) lines.push(`Physical SCF residual RMS (FDS-SDF): ${sci(scfPhysicalRms)}`);
   if (ks) {

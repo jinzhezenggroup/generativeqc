@@ -41,7 +41,7 @@ target_link_options(generativeqc_web PRIVATE
   --no-entry -O3 -fwasm-exceptions -msimd128
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
   -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_set_webgpu_xc_enabled','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_sample_plane','_gqc_web_sample_nci_grid','_gqc_web_orbital_basis_json','_gqc_web_xc_prepare','_gqc_web_xc_basis_json','_gqc_web_xc_grid_points_ptr','_gqc_web_xc_grid_weights_ptr','_gqc_web_xc_eval_ao_reference','_gqc_web_xc_eval_points','_gqc_web_xc_eval_points_f64','_gqc_web_xc_eval_cpu_reference']"
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_ts_opt','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_set_vib_acceleration','_gqc_web_set_solvation','_gqc_web_set_webgpu_xc_enabled','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_sample_plane','_gqc_web_sample_nci_grid','_gqc_web_bond_orders','_gqc_web_advanced_charges','_gqc_web_qtaim','_gqc_web_igmh','_gqc_web_cdft','_gqc_web_sample_dual_descriptor','_gqc_web_orbital_basis_json','_gqc_web_check_stability','_gqc_web_xc_prepare','_gqc_web_xc_basis_json','_gqc_web_xc_grid_points_ptr','_gqc_web_xc_grid_weights_ptr','_gqc_web_xc_eval_ao_reference','_gqc_web_xc_eval_points','_gqc_web_xc_eval_points_f64','_gqc_web_xc_eval_cpu_reference','_gqc_web_run_tddft','_gqc_web_sample_nto','_gqc_web_run_polarizability','_gqc_web_run_nmr','_gqc_web_run_raman']"
   "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF32','HEAPF64']")
 if(GENERATIVEQC_WEB_THREADS)
   # Multithreaded builds use mimalloc (lock-free per-thread heaps) so concurrent
@@ -100,10 +100,10 @@ endforeach()
 file(WRITE "${GENERATIVEQC_WEB_SITE_DIR}/openchemlib-9.21.0/package.json" "{\"type\":\"module\"}\n")
 
 set(GENERATIVEQC_WEB_SHELL_ASSETS
-    index.html style.css manifest.webmanifest app.mjs agent.mjs agent-tools.mjs agent-ui.mjs builder.mjs charts.mjs citation.mjs history-store.mjs i18n.mjs interop-formats.mjs molecule.mjs pub-view.mjs trajectory.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
-    smiles.mjs smiles-worker.mjs methods.mjs mlip-loader.mjs presets.mjs properties.mjs pwa-update.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs thermo.mjs wasm-package.mjs wavefunction-analysis.mjs remote-engine.mjs
-    symmetry.mjs scan-conformers.mjs
-    webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs webgpu-rij.mjs webgpu-xc.mjs webgpu-xc-worker.mjs orbital-sampler.mjs realspace.mjs)
+    index.html style.css manifest.webmanifest app.mjs agent.mjs agent-history.mjs agent-skills.mjs agent-tools.mjs agent-ui.mjs builder.mjs sketcher2d.mjs charts.mjs citation.mjs command-palette.mjs history-store.mjs i18n.mjs interop-formats.mjs molecule.mjs multiwfn-kit.mjs pub-view.mjs trajectory.mjs webgl-view.mjs marching-cubes.mjs cube.mjs engine.mjs worker.mjs
+    smiles.mjs smiles-worker.mjs methods.mjs mlip-loader.mjs mlip-opt.mjs mlip-webgpu.mjs presets.mjs properties.mjs pwa-update.mjs job-log.mjs basis.mjs orbitals.mjs eri-scratch.mjs thermo.mjs wasm-package.mjs wavefunction-analysis.mjs remote-engine.mjs
+    symmetry.mjs scan-conformers.mjs reaction-path.mjs reaction-diagram.mjs si-export.mjs qc-diagnostics.mjs realspace.mjs solvation.mjs spectra-excited.mjs
+    webgpu.mjs webgpu-orbitals.mjs webgpu-compute.mjs webgpu-rij.mjs webgpu-xc.mjs webgpu-xc-worker.mjs orbital-sampler.mjs)
 set(_gqc_sw_digest_input "")
 foreach(asset ${GENERATIVEQC_WEB_SHELL_ASSETS})
   configure_file("${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/${asset}" COPYONLY)

@@ -1,4 +1,4 @@
-/** Transparent accuracy preset tiers (Low / Medium / High / XHigh + Custom)
+/** Transparent accuracy preset tiers (AI Fast / Low / Medium / High / XHigh + Custom)
  * with explicit chemical domain guards and browser resource advisories.
  *
  * Every preset resolves to real, runnable methods and basis sets in the active
@@ -10,10 +10,20 @@
 
 import {chooseMethod, formatMethodLabel, isPureDftMethod, recommendedAuxiliaryBasis} from "./methods.mjs";
 import {extraBases, isAuxiliaryBasis} from "./basis.mjs";
+import {getMlipPreset, isMlipMethod, MLIP_PREOPT_PRIORITY} from "./mlip-loader.mjs";
 
-export const ACCURACY_PRESET_ORDER = ["low", "medium", "high", "xhigh", "custom"];
+export const ACCURACY_PRESET_ORDER = ["mlip", "low", "medium", "high", "xhigh", "custom"];
 
 export const ACCURACY_PRESETS = Object.freeze({
+  mlip: Object.freeze({
+    id: "mlip",
+    labelZh: "AI 快算",
+    labelEn: "AI Fast",
+    grid: 1,
+    optForceTol: 3e-4,
+    useXtbPreOpt: false,
+    defaultMlipId: "dpa4-neo-omol25",
+  }),
   low: Object.freeze({
     id: "low",
     labelZh: "极速",
@@ -95,6 +105,7 @@ function pickAvailableBasis(basisMap, candidates) {
 
 function dispersionLabel(methodId, en) {
   const id = String(methodId ?? "").toLowerCase();
+  if (isMlipMethod(id)) return en ? "Trained on ωB97M-V (VV10)" : "训练自 ωB97M-V（含 VV10）";
   if (id === "gfn2-xtb") return en ? "D4 (built-in)" : "D4（内置）";
   if (id === "gfn1-xtb") return en ? "D3(BJ) (built-in)" : "D3(BJ)（内置）";
   if (id === "r2scan-3c") return en ? "D4 + gCP (built-in)" : "D4 + gCP（内置）";
@@ -102,6 +113,12 @@ function dispersionLabel(methodId, en) {
   if (id.includes("-d4")) return "D4";
   if (id === "wb97m-v" || id === "wb97x-v" || id === "b97m-v") return en ? "VV10 (nonlocal)" : "VV10（非局域）";
   return en ? "none" : "无";
+}
+
+function shortMlipDisplayName(modelId) {
+  const preset = getMlipPreset(modelId);
+  if (!preset) return formatMethodLabel(modelId);
+  return preset.label.replace(/\s*\(OMol25\)$/i, "");
 }
 
 function formatBasisDisplay(basis) {
@@ -124,11 +141,11 @@ function formatBasisDisplay(basis) {
 }
 
 /** Resolve a transparent accuracy preset for the current molecule, spin, task,
- * compute backend, and loaded catalog.
+ * compute backend, cached MLIP availability, and loaded catalog.
  *
  * Returns {
  *   presetId, method, basis, dispersion, dfMode, auxBasis, grid, optForceTol,
- *   useXtbPreOpt, summaryText, domainNote, sizeWarning
+ *   useXtbPreOpt, preOptEngine, preOptMethod, summaryText, domainNote, sizeWarning
  * }.
  */
 export function resolveAccuracyPreset({
@@ -141,6 +158,8 @@ export function resolveAccuracyPreset({
   catalog = new Map(),
   bases = [],
   lang = "zh",
+  cachedMlipId = null,
+  preOptEngine = "auto",
 } = {}) {
   const en = lang === "en";
   const normalizedId = ACCURACY_PRESET_ORDER.includes(presetId) ? presetId : "custom";
@@ -155,6 +174,8 @@ export function resolveAccuracyPreset({
       grid: null,
       optForceTol: null,
       useXtbPreOpt: null,
+      preOptEngine: null,
+      preOptMethod: null,
       summaryText: "",
       domainNote: "",
       sizeWarning: "",
@@ -168,6 +189,8 @@ export function resolveAccuracyPreset({
   const isAnion = Number.isFinite(charge) && charge < 0;
   const isWasm = computeBackend !== "remote";
   const tier = ACCURACY_PRESETS[normalizedId];
+  const validCachedMlipId = isMlipMethod(cachedMlipId) ? String(cachedMlipId).toLowerCase() : null;
+  const requestedPreOptEngine = ["auto", "xtb", "mlip"].includes(preOptEngine) ? preOptEngine : "auto";
 
   let method;
   let basis;
@@ -178,6 +201,55 @@ export function resolveAccuracyPreset({
   const grid = tier.grid;
   const optForceTol = tier.optForceTol;
   const useXtbPreOpt = tier.useXtbPreOpt;
+
+  if (normalizedId === "mlip") {
+    const candidates = [
+      tier.defaultMlipId,
+      ...MLIP_PREOPT_PRIORITY.filter(id => id !== tier.defaultMlipId),
+    ];
+    const picked = pickRunnableMethod(catalogMap, multiplicity, candidates);
+    method = picked.id;
+    basis = "";
+    dfMode = "none";
+    auxBasis = null;
+
+    const mlipPreset = getMlipPreset(method);
+    const shortName = shortMlipDisplayName(method);
+    const sizeMb = mlipPreset?.approxSizeMb ?? 5.8;
+    const isCached = validCachedMlipId === method;
+    const cacheTag = en
+      ? (isCached ? `${sizeMb} MB cached` : `${sizeMb} MB on-demand cache`)
+      : (isCached ? `${sizeMb} MB 已缓存` : `${sizeMb} MB 按需缓存`);
+    const summaryText = en
+      ? `${shortName} (OMol25 · ~ωB97M-V/def2-TZVPD · ${cacheTag}) · Opt tol ${optForceTol.toExponential(0)}`
+      : `${shortName} (OMol25 · ~ωB97M-V/def2-TZVPD · ${cacheTag}) · 力阈值 ${optForceTol.toExponential(0)}`;
+
+    domainNote = en
+      ? `DPA4-OMol25 provides fast energy, forces, geometry optimization, and harmonic frequencies across H–Og (first run downloads ${sizeMb} MB from mirror and caches offline, CC-BY-NC-4.0). It does not output wavefunctions, orbitals, or ESP — switch to Medium (DFT) after optimizing to inspect orbitals or ESP.`
+      : `DPA4-OMol25 支持 H–Og 全元素快速能量、解析力、结构优化与谐振频率（首次运行从镜像站按需下载 ${sizeMb} MB 并离线缓存，协议 CC-BY-NC-4.0）；不输出波函数、分子轨道或静电势——优化完结构后可切至「标准 (DFT)」查看轨道与 ESP。`;
+    if (!isWasm) {
+      domainNote += en
+        ? " Note: DPA4-OMol25 runs locally in browser WASM rather than on the remote native server and will execute in browser WASM automatically."
+        : " 提示：当前已连接远程原生服务器，但 DPA4-OMol25 在本地浏览器 WASM 中推理，提交时将自动回退至浏览器 WASM 执行。";
+    }
+
+    return {
+      presetId: "mlip",
+      method,
+      basis,
+      dispersion: dispersionLabel(method, en),
+      dfMode,
+      auxBasis,
+      grid,
+      optForceTol,
+      useXtbPreOpt: false,
+      preOptEngine: "none",
+      preOptMethod: null,
+      summaryText,
+      domainNote,
+      sizeWarning,
+    };
+  }
 
   if (normalizedId === "low") {
     const picked = pickRunnableMethod(catalogMap, multiplicity, ["gfn2-xtb", "gfn1-xtb"]);
@@ -269,6 +341,17 @@ export function resolveAccuracyPreset({
     }
   }
 
+  // Use cached DPA4-OMol25 for DFT pre-optimization only when already cached locally
+  // and not disabled by preOptEngine === "xtb" (zero unexpected network downloads).
+  const useCachedMlipPreOpt = Boolean(
+    useXtbPreOpt &&
+    isWasm &&
+    validCachedMlipId &&
+    requestedPreOptEngine !== "xtb",
+  );
+  const resolvedPreOptEngine = !useXtbPreOpt ? "none" : (useCachedMlipPreOpt ? "mlip" : "xtb");
+  const preOptMethod = !useXtbPreOpt ? null : (useCachedMlipPreOpt ? validCachedMlipId : "gfn2-xtb");
+
   const dispersion = dispersionLabel(method, en);
   const parts = [formatMethodLabel(method)];
   parts.push(basis ? formatBasisDisplay(basis) : (en ? "Built-in basis" : "内置基组"));
@@ -280,7 +363,12 @@ export function resolveAccuracyPreset({
   }
   parts.push(en ? `Opt tol ${optForceTol.toExponential(0)}` : `力阈值 ${optForceTol.toExponential(0)}`);
   if (useXtbPreOpt && (task === "optimize" || task === "all" || task === "singlepoint")) {
-    parts.push(en ? "GFN2-xTB pre-opt" : "GFN2-xTB 预优化");
+    if (useCachedMlipPreOpt) {
+      const mlipName = shortMlipDisplayName(validCachedMlipId);
+      parts.push(en ? `${mlipName} (cached) pre-opt` : `${mlipName}（已缓存）预优化`);
+    } else {
+      parts.push(en ? "GFN2-xTB pre-opt" : "GFN2-xTB 预优化");
+    }
   }
 
   return {
@@ -293,6 +381,8 @@ export function resolveAccuracyPreset({
     grid,
     optForceTol,
     useXtbPreOpt,
+    preOptEngine: resolvedPreOptEngine,
+    preOptMethod,
     summaryText: parts.join(" · "),
     domainNote,
     sizeWarning,

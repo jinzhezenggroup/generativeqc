@@ -7,6 +7,7 @@
  */
 
 import {elements} from "./molecule.mjs";
+import {listQcSkillsIndex, loadQcSkillContent} from "./agent-skills.mjs";
 
 export const EV_PER_HARTREE = 27.211386245988;
 export const KCAL_PER_HARTREE = 627.5094740631;
@@ -117,8 +118,8 @@ export function estimateCalculationCost(args = {}, snapshot = {}) {
   const method = String(args.method || snapshot.config?.method || "").toLowerCase();
   const basis = String(args.basis || snapshot.config?.basis || "").toLowerCase();
   const nAtoms = Number(snapshot.molecule?.atomCount ?? 0);
-  const optimize = args.mode === "optimize" || Boolean(args.optimize);
-  const vibrations = Boolean(args.with_vibrations ?? snapshot.config?.withVibrations);
+  const optimize = args.mode === "optimize" || args.mode === "ts" || Boolean(args.optimize);
+  const vibrations = Boolean(args.with_vibrations ?? snapshot.config?.withVibrations) || args.mode === "ts";
   const isRemote = snapshot.backend?.mode === "remote";
 
   const isFastSurrogate = method.startsWith("dpa4-") || method.includes("gfn1") || method.includes("xtb");
@@ -348,14 +349,14 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "configure_calculation",
-      description: "Configure workbench calculation settings (accuracy preset, method, basis set, charge, spin multiplicity, RI/DF density fitting, analytic forces, vibrational analysis, DFT grid).",
+      description: "Configure workbench calculation settings (accuracy preset, method, basis set, implicit C-PCM solvent, task hint, charge, spin multiplicity, RI/DF density fitting, analytic forces, vibrational analysis, DFT grid).",
       parameters: {
         type: "object",
         properties: {
           accuracy_preset: {
             type: "string",
-            enum: ["low", "medium", "high", "xhigh", "custom"],
-            description: "Optional named accuracy preset.",
+            enum: ["mlip", "low", "medium", "high", "xhigh", "custom"],
+            description: "Optional named accuracy preset (mlip = AI Fast DPA4-OMol25, low = GFN2-xTB, medium = r2SCAN-3c, high = B3LYP-D3/def2-TZVP, xhigh = wB97M-V/def2-TZVPP, custom).",
           },
           method: {
             type: "string",
@@ -364,6 +365,26 @@ export function createWorkbenchTools(controller) {
           basis: {
             type: "string",
             description: "Basis set ID (e.g. 'sto-3g', 'def2-svp', 'def2-tzvp', '6-31g*', 'cc-pvdz'). Ignored for built-in-basis methods like GFN1-xTB, r2SCAN-3c, or DPA4.",
+          },
+          solvent: {
+            type: "string",
+            enum: [
+              "vacuum", "none", "water", "dmso", "acetonitrile", "methanol", "ethanol",
+              "acetone", "dcm", "thf", "chloroform", "diethyl-ether", "toluene",
+              "benzene", "cyclohexane", "hexane", "custom",
+            ],
+            description: "Implicit C-PCM solvent environment ('vacuum'/'none' for gas phase, built-in solvents like 'water'/'acetonitrile'/'dmso'/'thf', or 'custom' with solvent_eps).",
+          },
+          solvent_eps: {
+            type: "number",
+            minimum: 1.001,
+            maximum: 1000000,
+            description: "Custom static dielectric constant ε when solvent='custom' (e.g. 78.36).",
+          },
+          task: {
+            type: "string",
+            enum: ["energy", "opt", "freq", "opt_freq", "ts"],
+            description: "Optional calculation task hint ('freq'/'opt_freq' enables harmonic vibrations; use run_calculation mode='ts' to launch transition-state saddle optimization).",
           },
           charge: {type: "integer"},
           multiplicity: {type: "integer", minimum: 1},
@@ -381,7 +402,7 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "run_calculation",
-      description: "Execute a real single-point or geometry optimization calculation in the active workbench engine (WASM/WebGPU, DPA4 MLIP, or connected local server) and return the converged numerical results.",
+      description: "Execute a real single-point, geometry optimization, or first-order transition-state (TS) saddle optimization calculation in the active workbench engine (WASM/WebGPU, DPA4 MLIP, or connected local server) and return the converged numerical results.",
       mutatesCompute: true,
       needsConfirmation: (args, snapshot) => estimateCalculationCost(args, snapshot),
       parameters: {
@@ -389,8 +410,8 @@ export function createWorkbenchTools(controller) {
         properties: {
           mode: {
             type: "string",
-            enum: ["single_point", "optimize"],
-            description: "Run either a single-point energy/properties evaluation or a geometry optimization.",
+            enum: ["single_point", "optimize", "ts"],
+            description: "Run a single-point energy evaluation, minimum geometry optimization, or transition-state (TS) first-order saddle optimization with harmonic imaginary-mode verification.",
           },
           with_forces: {
             type: "boolean",
@@ -495,14 +516,14 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "export_report",
-      description: "Generate a structured summary report (Markdown, XYZ coordinates, or BibTeX citation) for the active molecule and latest calculation result.",
+      description: "Generate a structured summary report (Markdown, XYZ coordinates, BibTeX citation, .gqc.json project archive, or compressed #share= URL) for the active molecule and latest calculation result.",
       parameters: {
         type: "object",
         properties: {
           format: {
             type: "string",
-            enum: ["markdown", "xyz", "bibtex"],
-            description: "Output report format.",
+            enum: ["markdown", "xyz", "bibtex", "gqc_json", "share_url"],
+            description: "Output report or archive format.",
           },
         },
         required: ["format"],
@@ -510,6 +531,255 @@ export function createWorkbenchTools(controller) {
       },
       async execute(args = {}) {
         return await controller.exportReport(args.format || "markdown");
+      },
+    },
+    {
+      name: "list_qc_skills",
+      description: "List available on-demand computational chemistry workflow skills (both built-in GenerativeQC SOPs and user custom skills). Call load_qc_skill on a relevant skill ID to read full actionable instructions.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Optional filter keyword (e.g. 'ts', 'solvation', 'scf', 'basis', 'nci', 'tddft').",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.listQcSkills === "function") {
+          return await controller.listQcSkills(args);
+        }
+        return listQcSkillsIndex({lang: controller.getLang?.() ?? "zh", query: args.query ?? ""});
+      },
+    },
+    {
+      name: "load_qc_skill",
+      description: "Load full step-by-step computational chemistry instructions for one enabled skill ID returned by list_qc_skills or listed in the system prompt.",
+      parameters: {
+        type: "object",
+        properties: {
+          skill_id: {
+            type: "string",
+            description: "Skill ID to load (e.g. 'method-basis-selection', 'ts-neb-irc-workflow', 'wavefunction-analysis', 'thermo-solvation', 'spectra-excited', 'troubleshooting', or a custom skill ID).",
+          },
+        },
+        required: ["skill_id"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.loadQcSkill === "function") {
+          return await controller.loadQcSkill(args.skill_id);
+        }
+        return loadQcSkillContent(args.skill_id, {lang: controller.getLang?.() ?? "zh"});
+      },
+    },
+    {
+      name: "edit_geometry_and_symmetry",
+      description: "Detect or enforce molecular point-group symmetry, automatically add/remove hydrogens, clean 3D geometry with MMFF94, run Seeger-Pople wavefunction stability check, or open Studio dialogs (1D PES scan, conformer search, CI-NEB/IRC reaction path, offline 2D/3D/Complex builder, Reaction Diagram & SI studio).",
+      parameters: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: [
+              "detect_symmetry",
+              "symmetrize",
+              "add_hydrogens",
+              "remove_hydrogens",
+              "clean_geometry",
+              "open_scan_dialog",
+              "open_conformers",
+              "open_reaction_dialog",
+              "open_builder_studio",
+              "open_diagram_si",
+              "check_stability",
+            ],
+            description: "Geometry, symmetry, stability, or studio dialog operation to execute.",
+          },
+          tab: {
+            type: "string",
+            enum: ["sketch2d", "geom3d", "complex", "diagram", "si", "neb", "irc"],
+            description: "Optional sub-tab when action is 'open_builder_studio', 'open_diagram_si', or 'open_reaction_dialog'.",
+          },
+          tolerance_angstrom: {
+            type: "number",
+            minimum: 0.001,
+            maximum: 0.5,
+            description: "Optional symmetry tolerance in Angstroms for detect_symmetry/symmetrize (default 0.08).",
+          },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.editGeometryAndSymmetry !== "function") {
+          throw new Error("Geometry & symmetry editing is not available in this controller.");
+        }
+        return await controller.editGeometryAndSymmetry(args);
+      },
+    },
+    {
+      name: "run_excited_states",
+      description: "Run closed-shell TD-DFT / TDA / RPA / CIS excited-state analysis (UV-Vis absorption, ECD rotatory strengths, Hole-Electron Sr/D/t metrics, and NTO weights) on the currently converged local SCF/DFT ground state.",
+      mutatesCompute: true,
+      parameters: {
+        type: "object",
+        properties: {
+          n_roots: {
+            type: "integer",
+            minimum: 1,
+            maximum: 20,
+            description: "Number of excited-state roots to compute (default 6).",
+          },
+          method: {
+            type: "string",
+            enum: ["rpa", "tda", "cis"],
+            description: "Response formalism: full TD-DFT/TDHF ('rpa', default) or Tamm-Dancoff / CIS ('tda'/'cis').",
+          },
+          spin: {
+            type: "string",
+            enum: ["singlet", "triplet"],
+            description: "Excited-state spin manifold (default 'singlet').",
+          },
+        },
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.runExcitedStates !== "function") {
+          throw new Error("Excited-state TD-DFT analysis is not available in this controller.");
+        }
+        return await controller.runExcitedStates(args);
+      },
+    },
+    {
+      name: "run_spectroscopy_properties",
+      description: "Compute first-principles linear-response spectroscopy properties on the converged closed-shell local SCF/DFT state: analytic CPHF/CPKS static dipole polarizability ('polarizability'), Raman scattering activities & depolarization ratios ('raman', requires vibrations), or Becke-IGAIM/CSGT QM NMR nuclear shieldings & chemical shifts ('nmr').",
+      mutatesCompute: true,
+      parameters: {
+        type: "object",
+        properties: {
+          property: {
+            type: "string",
+            enum: ["polarizability", "raman", "nmr"],
+            description: "Spectroscopy property to compute.",
+          },
+        },
+        required: ["property"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.runSpectroscopyProperties !== "function") {
+          throw new Error("Spectroscopy response analysis is not available in this controller.");
+        }
+        return await controller.runSpectroscopyProperties(args);
+      },
+    },
+    {
+      name: "run_multiwfn_analysis",
+      description: "Run Multiwfn-grade wavefunction analysis on the converged local SCF/DFT state: exact Mayer & Wiberg bond orders ('bond_orders'), Hirshfeld/ADCH/CHELPG/RESP atomic charges ('charges'), QTAIM electron-density topology BCP/RCP/bond paths & Espinosa H-bond energy ('qtaim'), IGMH inter-fragment weak interaction analysis ('igmh'), or Conceptual DFT Fukui & Dual Descriptor reactivity indices ('cdft').",
+      mutatesCompute: true,
+      parameters: {
+        type: "object",
+        properties: {
+          analysis: {
+            type: "string",
+            enum: ["bond_orders", "charges", "qtaim", "igmh", "cdft"],
+            description: "Wavefunction analysis module to execute.",
+          },
+          charge_scheme: {
+            type: "string",
+            enum: ["all", "hirshfeld", "adch", "chelpg", "resp"],
+            description: "When analysis='charges': optional focus scheme (default 'all').",
+          },
+          frag_a_range: {
+            type: "string",
+            description: "When analysis='igmh': optional 1-based atom index specification for Fragment A (e.g. '1-3' or '1,2,3'); omit to auto-detect fragments.",
+          },
+          cdft_mode: {
+            type: "string",
+            enum: ["fmo", "3state"],
+            description: "When analysis='cdft': Frontier-Orbital approximation ('fmo', default) or exact 3-state finite difference ('3state').",
+          },
+        },
+        required: ["analysis"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.runMultiwfnAnalysis !== "function") {
+          throw new Error("Multiwfn wavefunction analysis is not available in this controller.");
+        }
+        return await controller.runMultiwfnAnalysis(args);
+      },
+    },
+    {
+      name: "run_reaction_path",
+      description: "Run IDPP + CI-NEB transition-state path search ('neb') between reactant and product XYZ geometries (or a built-in reaction preset), OR trace forward/backward mass-weighted RK2 Intrinsic Reaction Coordinate ('irc') from a converged transition state with an imaginary vibrational mode.",
+      mutatesCompute: true,
+      needsConfirmation: (args, snapshot) => {
+        const nAtoms = Number(snapshot.molecule?.atomCount ?? 0);
+        const isNeb = args.kind === "neb";
+        return {
+          confirm: nAtoms > 8 || (isNeb && Number(args.max_iter ?? 20) > 25),
+          reason: isNeb
+            ? `CI-NEB path search (${args.images ?? 7} images × up to ${args.max_iter ?? 20} iterations) evaluates multiple molecular forces.`
+            : `Mass-weighted IRC path tracing (${args.max_steps ?? 20} steps/branch) evaluates sequential forces along both reaction branches.`,
+        };
+      },
+      parameters: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["neb", "irc"],
+            description: "'neb' for CI-NEB barrier/TS search, or 'irc' for forward/backward IRC path verification from a TS.",
+          },
+          preset: {
+            type: "string",
+            enum: ["hcn-hnc", "ch3nc-ch3cn", "sn2-f-ch3f"],
+            description: "When kind='neb': optional built-in reaction preset populating reactant & product XYZ.",
+          },
+          reactant_xyz: {
+            type: "string",
+            description: "When kind='neb': reactant XYZ block in Angstroms.",
+          },
+          product_xyz: {
+            type: "string",
+            description: "When kind='neb': product XYZ block in Angstroms.",
+          },
+          images: {
+            type: "integer",
+            minimum: 5,
+            maximum: 15,
+            description: "When kind='neb': number of NEB images including endpoints (default 7).",
+          },
+          max_iter: {
+            type: "integer",
+            minimum: 5,
+            maximum: 80,
+            description: "When kind='neb': maximum CI-NEB iterations (default 20).",
+          },
+          max_steps: {
+            type: "integer",
+            minimum: 5,
+            maximum: 60,
+            description: "When kind='irc': maximum mass-weighted RK2 steps per branch (default 20).",
+          },
+          step_size: {
+            type: "number",
+            minimum: 0.02,
+            maximum: 0.25,
+            description: "When kind='irc': mass-weighted step size in amu^(1/2)·Bohr (default 0.10).",
+          },
+        },
+        required: ["kind"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        if (typeof controller.runReactionPath !== "function") {
+          throw new Error("Reaction path workflows (CI-NEB / IRC) are not available in this controller.");
+        }
+        return await controller.runReactionPath(args);
       },
     },
   ];

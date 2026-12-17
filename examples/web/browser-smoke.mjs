@@ -104,7 +104,7 @@ async function checkThreadedFallback() {
     await page.route("**/generativeqc_web_mt.mjs", route => route.abort());
     await page.goto(url.href);
     await page.waitForSelector('#engine[data-state="ready"]');
-    assert.equal(await page.locator("#engine-tag").textContent(), "CPU / WASM32 SIMD / FP64");
+    assert.equal(await page.locator("#engine-tag").textContent(), "WASM · FP64");
     await page.locator("#run").click();
     await page.waitForFunction(() => {
       const status = document.querySelector("#job-status");
@@ -722,7 +722,7 @@ try {
   // When served with COOP/COEP headers and a packaged threaded variant, verify pthreads activation.
   const isolated = await page.evaluate(() => self.crossOriginIsolated);
   if (isolated && packaged) {
-    assert.match(await page.locator("#engine-tag").textContent(), /线程/);
+    assert.match(await page.locator("#engine-tag").textContent(), /WASM-MT.*\d+T/);
   }
   // Optional SCF density fitting, manual XYZ undo/redo, and basis load retry.
   await clickPreset(page, "water");
@@ -760,14 +760,28 @@ try {
   assert.equal(await page.locator("#xyz").inputValue(), "H 0 0 0\nH 0 0 0.74");
   // Transparent accuracy presets collapse method details progressively, expand on click, and revert to Custom on manual edit.
   await clickPreset(page, "water");
+  await page.locator('[data-accuracy-preset="mlip"]').click();
+  assert.equal(await page.locator('[data-accuracy-preset="mlip"]').getAttribute("aria-checked"), "true");
+  assert.equal(await page.locator("#method-advanced-drawer").isHidden(), true, "AI Fast preset should collapse basis/DF drawer");
+  assert.equal(await page.locator("#mlip-controls").isVisible(), true, "AI Fast preset must reveal MLIP mirror/download strip");
+  assert.equal(await page.locator("#method").inputValue(), "dpa4-neo-omol25");
+  assert.equal(await page.locator("#use-xtb-preopt").isChecked(), false);
+  assert.match(await page.locator("#accuracy-preset-summary").textContent(), /DPA4-Neo/);
+  assert.match(await page.locator("#accuracy-preset-note").textContent(), /CC-BY-NC-4\.0/);
+  await page.locator("#lang-toggle").click();
+  assert.doesNotMatch(await page.locator("#accuracy-preset-summary").textContent(), /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(await page.locator("#accuracy-preset-note").textContent(), /[\u4e00-\u9fff]/);
+  await page.locator("#lang-toggle").click();
   await page.locator('[data-accuracy-preset="low"]').click();
   assert.equal(await page.locator('[data-accuracy-preset="low"]').getAttribute("aria-checked"), "true");
+  assert.equal(await page.locator("#mlip-controls").isHidden(), true, "leaving AI Fast preset must hide MLIP controls");
   assert.equal(await page.locator("#method-advanced-drawer").isHidden(), true, "named preset should collapse verbose method controls");
   assert.equal(await page.locator("#preset-config-toggle").isVisible(), true);
   assert.equal(await page.locator("#method").inputValue(), "gfn2-xtb");
   assert.equal(await page.locator("#use-xtb-preopt").isChecked(), false);
   await page.locator('[data-accuracy-preset="medium"]').click();
   assert.equal(await page.locator("#method").inputValue(), "r2scan-3c");
+  assert.equal(await page.locator("#mlip-controls").isHidden(), true);
   assert.equal(await page.locator("#use-xtb-preopt").isChecked(), true);
   assert.equal(await page.locator("#use-scf-df").isChecked(), true);
   assert.equal(await page.locator("#accuracy-preset-summary").isVisible(), true);
@@ -881,6 +895,7 @@ try {
   await page.locator("#scan-steps").fill("4");
   await page.locator("#scan-run").click();
   await page.waitForSelector("#scan-chart-box svg [data-scan-index='3']", {timeout: 30_000});
+  assert.equal(await page.locator("#scan-send-peak-ts").isEnabled(), true);
   assert.equal(await page.locator("#scan-export-xyz").isEnabled(), true);
   assert.equal(await page.locator("#scan-export-csv").isEnabled(), true);
   await page.locator("#scan-chart-box [data-scan-index='0']").click();
@@ -893,6 +908,59 @@ try {
   await page.locator("#conf-table-box .conf-table tbody tr").first().click();
   await page.locator("#scan-dialog-close").click();
   await page.waitForFunction(() => document.querySelector("#scan-conformer-dialog")?.open === false);
+  // Verify Reaction Path dialog: HCN <-> HNC CI-NEB -> One-click Refine Peak as TS -> Verified Saddle Banner -> IRC!
+  await page.locator("#open-reaction-dialog").click();
+  await page.waitForFunction(() => document.querySelector("#reaction-path-dialog")?.open === true);
+  await page.locator('[data-rxn-preset="hcn-hnc"]').click();
+  await page.locator("#neb-images").fill("5");
+  await page.locator("#neb-max-iter").fill("10");
+  await page.locator("#neb-run").click();
+  await page.waitForSelector("#neb-chart-box svg [data-rxn-index='4']", {timeout: 30_000});
+  await page.waitForFunction(() => !document.querySelector("#neb-run").disabled, undefined, {timeout: 30_000});
+  assert.equal(await page.locator("#neb-refine-ts").isEnabled(), true);
+  await page.locator("#neb-refine-ts").click();
+  await page.waitForFunction(() => document.querySelector("#reaction-path-dialog")?.open === false);
+  await converged();
+  await page.waitForSelector("#ts-result-banner:not([hidden])");
+  assert.equal(await page.locator("#ts-result-banner").getAttribute("data-verified"), "true");
+  assert.match(await page.locator("#ts-imag-freq").textContent(), /i cm⁻¹/);
+  await page.locator("#ts-run-irc").click();
+  await page.waitForFunction(() => document.querySelector("#reaction-path-dialog")?.open === true);
+  await page.locator("#irc-steps").fill("8");
+  await page.locator("#irc-run").click();
+  await page.waitForSelector("#irc-chart-box svg [data-rxn-index='0']", {timeout: 30_000});
+  await page.waitForFunction(() => !document.querySelector("#irc-run").disabled, undefined, {timeout: 30_000});
+  assert.equal(await page.locator("#irc-export-xyz").isEnabled(), true);
+  await page.locator("#rxn-dialog-close").click();
+  await page.waitForFunction(() => document.querySelector("#reaction-path-dialog")?.open === false);
+
+  // Offline 2D Sketcher + 3D Builder Studio modal: Benzene stamp -> 3D (12 atoms), bond slider, 2-molecule complex.
+  await page.locator("#open-builder-studio").click();
+  await page.waitForFunction(() => document.querySelector("#builder-studio-dialog")?.open === true);
+  await page.locator('[data-s2d-ring="benzene"]').click();
+  assert.match(await page.locator("#sketch2d-info").textContent(), /C6H6/);
+  await page.locator("#sketch2d-send-3d").click();
+  await page.waitForFunction(() => document.querySelector("#builder-studio-dialog")?.open === false);
+  const benzeneXyz = await page.locator("#xyz").inputValue();
+  assert.match(benzeneXyz, /^12\n/, "2D Benzene must send 12 atoms (6 C + 6 H) to 3D canvas");
+  assert.equal((benzeneXyz.match(/^C\s+/gm) ?? []).length, 6);
+  assert.equal((benzeneXyz.match(/^H\s+/gm) ?? []).length, 6);
+  // Re-open Studio: test 3D bond slider and 2-molecule complex assembler (water + F-).
+  await clickPreset(page, "water");
+  await page.locator("#open-builder-studio").click();
+  await page.waitForFunction(() => document.querySelector("#builder-studio-dialog")?.open === true);
+  await page.locator('[data-builder-tab="geom3d"]').click();
+  await page.locator("#studio-geom-atoms").fill("1 2");
+  await page.locator("#studio-geom-value").fill("1.35");
+  await page.locator("#studio-geom-value").dispatchEvent("change");
+  assert.match(await page.locator("#studio-geom-readout").textContent(), /1\.350/);
+  await page.locator('[data-builder-tab="complex"]').click();
+  await page.locator("#complex-guest-preset").selectOption("fluoride");
+  assert.equal(await page.locator("#complex-guest-charge").inputValue(), "-1");
+  await page.locator("#complex-merge").click();
+  await page.waitForFunction(() => document.querySelector("#builder-studio-dialog")?.open === false);
+  assert.match(await page.locator("#xyz").inputValue(), /^4\n/, "Water + F- complex must have 4 atoms");
+  assert.equal(await page.locator("#charge").inputValue(), "-1", "Water + F- net charge must be -1");
   await clickPreset(page, "water");
   await page.locator("#method").selectOption("pbe");
   await page.setViewportSize({width: 390, height: 844});
@@ -939,9 +1007,11 @@ try {
     const tools = window.gqcAgent?.listTools?.() ?? [];
     const dist = await window.gqcAgent?.callTool?.("measure_geometry", {atom_indices: [1, 2]});
     const methods = await window.gqcAgent?.callTool?.("list_available_methods", {});
-    return {toolCount: tools.length, dist, methods};
+    const skills = await window.gqcAgent?.callTool?.("list_qc_skills", {});
+    return {toolCount: tools.length, dist, methods, skillCount: skills?.count ?? 0};
   });
-  assert.equal(agentBridgeCheck.toolCount, 10, `expected 10 workbench agent tools: ${JSON.stringify(agentBridgeCheck)}`);
+  assert.equal(agentBridgeCheck.toolCount, 17, `expected 17 workbench agent tools: ${JSON.stringify(agentBridgeCheck)}`);
+  assert.equal(agentBridgeCheck.skillCount, 6, `expected 6 built-in QC skills: ${JSON.stringify(agentBridgeCheck)}`);
   assert.equal(agentBridgeCheck.dist?.kind, "distance");
   assert.ok(agentBridgeCheck.dist?.value > 0.5 && agentBridgeCheck.dist?.value < 3.0);
   assert.ok(agentBridgeCheck.methods?.totalRunnable > 25, `expected full method catalog (>25 runnable): ${JSON.stringify(agentBridgeCheck.methods?.categoryCounts)}`);

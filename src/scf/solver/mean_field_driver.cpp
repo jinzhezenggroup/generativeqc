@@ -11,6 +11,7 @@
 #include "runtime/host_component_trace.hpp"
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
+#include "runtime/web_solvation_hook.hpp"
 #include "scf/fock_prepared.hpp"
 #include "scf/gradient/hf_gradient.hpp"
 #include "scf/initial_guess/density.hpp"
@@ -163,13 +164,43 @@ class ExactIncrementalDirectJk {
 };
 
 std::pair<Matrix, Matrix> build_uhf_focks(const PreparedFockPlan& plan, const Matrix& hcore,
-                                          const Matrix& alpha_density, const Matrix& beta_density) {
+                                          const Matrix& alpha_density, const Matrix& beta_density,
+                                          double* cpcm_nuc_energy = nullptr) {
   auto fock = assemble_fock(plan.strategy(), hcore, plan.build(alpha_density, beta_density));
+  if (cpcm_nuc_energy) *cpcm_nuc_energy = 0.0;
+#ifdef __EMSCRIPTEN__
+  if (runtime::web_solvation::active_ao()) {
+    const std::size_t n = plan.one_electron().nbf;
+    Matrix total(alpha_density.size());
+    for (std::size_t i = 0; i < total.size(); ++i) total[i] = alpha_density[i] + beta_density[i];
+    Matrix v_cpcm(total.size(), 0.0);
+    double e_pol = 0.0;
+    double e_nuc_pol = 0.0;
+    runtime::web_solvation::evaluate_ao(total.data(), n, v_cpcm.data(), e_pol, e_nuc_pol);
+    for (std::size_t i = 0; i < total.size(); ++i) {
+      fock.alpha[i] += v_cpcm[i];
+      fock.beta[i] += v_cpcm[i];
+    }
+    if (cpcm_nuc_energy) *cpcm_nuc_energy = e_nuc_pol;
+  }
+#endif
   return {std::move(fock.alpha), std::move(fock.beta)};
 }
 
-Matrix build_fock(const PreparedFockPlan& plan, const Matrix& hcore, const Matrix& density) {
-  return assemble_fock(plan.strategy(), hcore, plan.build(density)).alpha;
+Matrix build_fock(const PreparedFockPlan& plan, const Matrix& hcore, const Matrix& density,
+                  double* cpcm_nuc_energy = nullptr) {
+  Matrix fock = assemble_fock(plan.strategy(), hcore, plan.build(density)).alpha;
+  if (cpcm_nuc_energy) *cpcm_nuc_energy = 0.0;
+#ifdef __EMSCRIPTEN__
+  if (runtime::web_solvation::active_ao()) {
+    double e_pol = 0.0;
+    double e_nuc_pol = 0.0;
+    runtime::web_solvation::evaluate_ao(density.data(), plan.one_electron().nbf, fock.data(), e_pol,
+                                        e_nuc_pol);
+    if (cpcm_nuc_energy) *cpcm_nuc_energy = e_nuc_pol;
+  }
+#endif
+  return fock;
 }
 
 /** Substitute only the provider of this actual matrix. Iterative matrices may
@@ -201,13 +232,23 @@ void finalize_scf(const PreparedFockPlan& plan, const integrals::IntegralData& i
   EigenResult orbitals = diagonalize(plan, final_fock, ints, orthogonalizer,
                                      PreparedFockPlan::EigenUse::Finalization, target_eigen);
   density = density_from_orbitals(orbitals.vectors, n, occupied);
-  final_fock = build_fock(plan, ints.hcore, density);
-  result.energy = electronic_energy(density, ints.hcore, final_fock) + ints.nuclear_repulsion;
+  double cpcm_nuc_energy = 0.0;
+  final_fock = build_fock(plan, ints.hcore, density, &cpcm_nuc_energy);
+  result.energy =
+      electronic_energy(density, ints.hcore, final_fock) + ints.nuclear_repulsion + cpcm_nuc_energy;
   if (compute_forces) {
     runtime::web_job_progress::report(runtime::web_job_progress::Phase::Forces);
     const Matrix weighted = reference::physical_weighted_density(density, final_fock, n, 2.0);
     result.forces =
         gradient::analytic_forces(ints, density, weighted, plan.energy_derivative(density));
+#ifdef __EMSCRIPTEN__
+    if (runtime::web_solvation::active_ao()) {
+      std::vector<double> cpcm_grad(result.forces.size(), 0.0);
+      runtime::web_solvation::add_ao_gradient(density.data(), n, cpcm_grad.data(),
+                                              cpcm_grad.size());
+      for (std::size_t i = 0; i < result.forces.size(); ++i) result.forces[i] -= cpcm_grad[i];
+    }
+#endif
   }
   result.density = density;
   orbital_preview::record(plan.system(), {occupied}, [&] {
@@ -274,6 +315,17 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
     alpha_fock = std::move(selected.state->fock[0]);
     beta_fock = std::move(selected.state->fock[1]);
     result.energy = selected.state->diagnostic.energy;
+#ifdef __EMSCRIPTEN__
+    if (runtime::web_solvation::active_ao()) {
+      Matrix total(alpha_density.size());
+      for (std::size_t i = 0; i < total.size(); ++i) total[i] = alpha_density[i] + beta_density[i];
+      Matrix unused_v(total.size(), 0.0);
+      double e_pol = 0.0;
+      double e_nuc_pol = 0.0;
+      runtime::web_solvation::evaluate_ao(total.data(), n, unused_v.data(), e_pol, e_nuc_pol);
+      result.energy += e_nuc_pol;
+    }
+#endif
     if (!options.export_physical_reference) {
       orbital_preview::record(plan.system(), {alpha_occupied, beta_occupied}, [&] {
         return std::array{std::move(selected.state->orbitals[0]),
@@ -307,16 +359,28 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
       result.forces = gradient::analytic_uhf_forces(
           ints, alpha_density, beta_density, selected.state->weighted_density[0],
           selected.state->weighted_density[1], plan.energy_derivative(alpha_density, beta_density));
+#ifdef __EMSCRIPTEN__
+      if (runtime::web_solvation::active_ao()) {
+        Matrix total(alpha_density.size());
+        for (std::size_t i = 0; i < total.size(); ++i)
+          total[i] = alpha_density[i] + beta_density[i];
+        std::vector<double> cpcm_grad(result.forces.size(), 0.0);
+        runtime::web_solvation::add_ao_gradient(total.data(), n, cpcm_grad.data(),
+                                                cpcm_grad.size());
+        for (std::size_t i = 0; i < result.forces.size(); ++i) result.forces[i] -= cpcm_grad[i];
+      }
+#endif
     }
   } else {
     alpha_density = density_from_orbitals(alpha_orbitals.vectors, n, alpha_occupied, 1.0);
     beta_density = density_from_orbitals(beta_orbitals.vectors, n, beta_occupied, 1.0);
+    double cpcm_nuc_energy = 0.0;
     std::tie(alpha_fock, beta_fock) =
-        build_uhf_focks(plan, ints.hcore, alpha_density, beta_density);
+        build_uhf_focks(plan, ints.hcore, alpha_density, beta_density, &cpcm_nuc_energy);
     ++physical_fock_builds;
     result.energy =
         uhf_electronic_energy(alpha_density, beta_density, ints.hcore, alpha_fock, beta_fock) +
-        ints.nuclear_repulsion;
+        ints.nuclear_repulsion + cpcm_nuc_energy;
     orbital_preview::record(plan.system(), {alpha_occupied, beta_occupied}, [&] {
       return std::array{diagonalize(plan, alpha_fock, ints, orthogonalizer,
                                     PreparedFockPlan::EigenUse::Finalization, target_eigen),
@@ -390,9 +454,17 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
         Matrix fock =
             assemble_fock(plan.strategy(), ints.hcore, incremental_jk.build(current_density)).alpha;
         if (cuda_df) preserve_fock_symmetry(fock, n);
+        double cpcm_nuc_energy = 0.0;
+#ifdef __EMSCRIPTEN__
+        if (runtime::web_solvation::active_ao()) {
+          double e_pol = 0.0;
+          runtime::web_solvation::evaluate_ao(current_density.data(), n, fock.data(), e_pol,
+                                              cpcm_nuc_energy);
+        }
+#endif
         const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
-        const double energy =
-            electronic_energy(current_density, ints.hcore, fock) + ints.nuclear_repulsion;
+        const double energy = electronic_energy(current_density, ints.hcore, fock) +
+                              ints.nuclear_repulsion + cpcm_nuc_energy;
         Matrix residual = n >= 16 ? cpu_commutator_residual(fock, current_density, ints.overlap, n)
                                   : commutator_residual(fock, current_density, ints.overlap, n);
         const Matrix effective_fock = diis.update(fock, residual);
@@ -525,10 +597,25 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
           preserve_fock_symmetry(alpha_fock, n);
           preserve_fock_symmetry(beta_fock, n);
         }
+        double cpcm_nuc_energy = 0.0;
+#ifdef __EMSCRIPTEN__
+        if (runtime::web_solvation::active_ao()) {
+          Matrix total(state.alpha.size());
+          for (std::size_t i = 0; i < total.size(); ++i) total[i] = state.alpha[i] + state.beta[i];
+          Matrix v_cpcm(total.size(), 0.0);
+          double e_pol = 0.0;
+          runtime::web_solvation::evaluate_ao(total.data(), n, v_cpcm.data(), e_pol,
+                                              cpcm_nuc_energy);
+          for (std::size_t i = 0; i < total.size(); ++i) {
+            alpha_fock[i] += v_cpcm[i];
+            beta_fock[i] += v_cpcm[i];
+          }
+        }
+#endif
         ++result.fock_builds;
         const double energy =
             uhf_electronic_energy(state.alpha, state.beta, ints.hcore, alpha_fock, beta_fock) +
-            ints.nuclear_repulsion;
+            ints.nuclear_repulsion + cpcm_nuc_energy;
         const Matrix alpha_residual =
             n >= 16 ? cpu_commutator_residual(alpha_fock, state.alpha, ints.overlap, n)
                     : commutator_residual(alpha_fock, state.alpha, ints.overlap, n);

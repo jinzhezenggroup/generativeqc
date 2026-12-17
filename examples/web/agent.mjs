@@ -275,14 +275,16 @@ export function isAgentConfigured(config) {
   return true;
 }
 
-/** Build the compact computational-chemistry system prompt with a live workbench snapshot. */
-export function buildAgentSystemPrompt(snapshot, lang = "zh") {
+/** Build the compact computational-chemistry system prompt with a live workbench snapshot
+ * and an optional tiny progressive-disclosure QC skills index. */
+export function buildAgentSystemPrompt(snapshot, lang = "zh", skillsIndexText = "") {
   const isZh = lang === "zh";
   const snapshotJson = JSON.stringify(snapshot ?? {}, null, 2);
+  const skillsSection = String(skillsIndexText ?? "").trim();
   if (isZh) {
     return [
       "你是集成在 GenerativeQC Browser Workbench 中的计算化学与量子化学 AI 助手。",
-      "你可以通过提供的工具直接读取工作台状态、构建/修改分子、查询可用方法与基组、运行真实计算（浏览器 WASM/WebGPU、DPA4-OMol25 机器学习势或本地原生引擎）、切换 3D 轨道/ESP/振动可视化、比较历史记录并生成规范报告。",
+      "你可以通过提供的工具直接读取工作台状态、构建/修改分子、查询可用方法与基组、执行对称性/加删氢/构型清理、按需加载计算化学技能 SOP、运行真实计算（浏览器 WASM/WebGPU、DPA4-OMol25 机器学习势或本地原生引擎）、切换 3D 轨道/ESP/振动可视化、比较历史记录并生成规范报告。",
       "",
       "工作原则：",
       "1. 严禁编造计算结果、能量、频率或不存在的方法/基组名。不确定支持哪些方法时，先调用 list_available_methods。",
@@ -291,6 +293,7 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh") {
       "4. 讲解 HOMO/LUMO 轨道、静电势 (ESP) 或简正振动模式时，主动调用 visualize_result 联动 3D 画布，让用户边看边懂。",
       "5. 若用户要求多步流程（例如先用 DPA4-Nano 优化并检查虚频，再切 DFT 算单点），按步骤调用工具，确认前一步结果后再继续。",
       "6. 如果用户拒绝了某次高耗时计算确认，尊重用户决定并给出替代方案（如改用更轻量的 DPA4-Nano、GFN1-xTB 或更小基组）。",
+      ...(skillsSection ? ["", skillsSection] : []),
       "",
       "当前工作台实时快照（只读）：",
       "```json",
@@ -300,7 +303,7 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh") {
   }
   return [
     "You are the computational & quantum chemistry AI Copilot inside GenerativeQC Browser Workbench.",
-    "You can use your tools to inspect workbench state, build/load molecules, query supported methods/basis sets, execute real calculations (browser WASM/WebGPU, DPA4-OMol25 MLIPs, or connected local native server), control 3D orbital/ESP/vibration visualizations, compare saved history runs, and export reports.",
+    "You can use your tools to inspect workbench state, build/load molecules, query supported methods/basis sets, edit geometry/symmetry, load on-demand QC workflow skills, execute real calculations (browser WASM/WebGPU, DPA4-OMol25 MLIPs, or connected local native server), control 3D orbital/ESP/vibration visualizations, compare saved history runs, and export reports.",
     "",
     "Operating guidelines:",
     "1. Never fabricate energies, frequencies, forces, or unsupported method/basis names. Call list_available_methods when unsure.",
@@ -309,6 +312,7 @@ export function buildAgentSystemPrompt(snapshot, lang = "zh") {
     "4. When explaining HOMO/LUMO orbitals, ESP maps, or vibrational modes, call visualize_result so the 3D viewport updates alongside your explanation.",
     "5. For multi-step workflows (e.g., optimize with DPA4-Nano, verify zero imaginary frequencies, then run DFT single-point), execute step by step and inspect each result before proceeding.",
     "6. If the user declines a heavy-calculation confirmation, respect it and suggest a lighter alternative (e.g. DPA4-Nano, GFN1-xTB, or a smaller basis).",
+    ...(skillsSection ? ["", skillsSection] : []),
     "",
     "Live workbench snapshot (read-only):",
     "```json",
@@ -355,7 +359,98 @@ async function readHttpError(response) {
   return new Error(snippet ? `HTTP ${response.status}: ${snippet}` : `HTTP ${response.status} ${response.statusText || ""}`.trim());
 }
 
-/** Stream one OpenAI-compatible /chat/completions response, supporting both SSE and JSON fallback. */
+/** Create a streaming splitter that separates inline `<think>...</think>` blocks
+ * from normal answer content, safely handling tag boundaries split across chunks. */
+export function createThinkTagSplitter({onContent = () => {}, onReasoning = () => {}} = {}) {
+  const OPEN_TAG = "<think>";
+  const CLOSE_TAG = "</think>";
+  let inThink = false;
+  let pending = "";
+  let emittedContent = false;
+
+  const partialSuffixLen = (text, tag) => {
+    const lower = text.toLowerCase();
+    const maxCheck = Math.min(text.length, tag.length - 1);
+    for (let len = maxCheck; len >= 1; len--) {
+      if (lower.endsWith(tag.slice(0, len))) return len;
+    }
+    return 0;
+  };
+
+  const emitAnswer = text => {
+    if (!text) return;
+    let clean = text;
+    if (!emittedContent) {
+      clean = clean.replace(/^\n+/, "");
+      if (!clean) return;
+    }
+    emittedContent = true;
+    onContent(clean);
+  };
+
+  return {
+    push(chunk) {
+      if (typeof chunk !== "string" || !chunk.length) return;
+      pending += chunk;
+      while (pending.length) {
+        const lower = pending.toLowerCase();
+        if (!inThink) {
+          const idx = lower.indexOf(OPEN_TAG);
+          if (idx >= 0) {
+            if (idx > 0) emitAnswer(pending.slice(0, idx));
+            pending = pending.slice(idx + OPEN_TAG.length);
+            inThink = true;
+            continue;
+          }
+          const keep = partialSuffixLen(pending, OPEN_TAG);
+          const safeLen = pending.length - keep;
+          if (safeLen > 0) {
+            emitAnswer(pending.slice(0, safeLen));
+            pending = pending.slice(safeLen);
+          }
+          break;
+        } else {
+          const idx = lower.indexOf(CLOSE_TAG);
+          if (idx >= 0) {
+            if (idx > 0) onReasoning(pending.slice(0, idx));
+            pending = pending.slice(idx + CLOSE_TAG.length);
+            inThink = false;
+            continue;
+          }
+          const keep = partialSuffixLen(pending, CLOSE_TAG);
+          const safeLen = pending.length - keep;
+          if (safeLen > 0) {
+            onReasoning(pending.slice(0, safeLen));
+            pending = pending.slice(safeLen);
+          }
+          break;
+        }
+      }
+    },
+    flush() {
+      if (!pending.length) return;
+      const tail = pending;
+      pending = "";
+      if (inThink) onReasoning(tail);
+      else emitAnswer(tail);
+    },
+  };
+}
+
+/** Extract provider-specific reasoning delta text (DeepSeek, Qwen/ModelScope, OpenRouter, Ollama). */
+function extractReasoningField(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  if (typeof obj.reasoning_content === "string" && obj.reasoning_content.length) {
+    return obj.reasoning_content;
+  }
+  if (typeof obj.reasoning === "string" && obj.reasoning.length) {
+    return obj.reasoning;
+  }
+  return "";
+}
+
+/** Stream one OpenAI-compatible /chat/completions response, supporting SSE, reasoning streams,
+ * inline `<think>...</think>` tags, and non-streaming JSON fallback. */
 export async function streamChatCompletion(config, {messages, tools = []}, options = {}) {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") {
@@ -393,13 +488,33 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
     throw await readHttpError(response);
   }
 
+  let content = "";
+  let reasoning = "";
+  const emitContent = text => {
+    content += text;
+    options.onDelta?.(text);
+  };
+  const emitReasoning = text => {
+    reasoning += text;
+    options.onReasoningDelta?.(text);
+  };
+  const splitter = createThinkTagSplitter({
+    onContent: emitContent,
+    onReasoning: emitReasoning,
+  });
+
   const contentType = String(response.headers?.get?.("content-type") ?? "").toLowerCase();
   const isSse = contentType.includes("text/event-stream");
   if (!isSse || !response.body || typeof response.body.getReader !== "function") {
     const json = await response.json();
     const msg = json?.choices?.[0]?.message ?? {};
-    const content = typeof msg.content === "string" ? msg.content : "";
-    if (content) options.onDelta?.(content);
+    const rawReasoning = extractReasoningField(msg);
+    if (rawReasoning) emitReasoning(rawReasoning);
+    const rawContent = typeof msg.content === "string" ? msg.content : "";
+    if (rawContent) {
+      splitter.push(rawContent);
+      splitter.flush();
+    }
     const toolCalls = Array.isArray(msg.tool_calls)
       ? msg.tool_calls.map((tc, i) => ({
         id: tc.id || `call_${i}`,
@@ -414,6 +529,7 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
       : [];
     return {
       content,
+      reasoning,
       toolCalls,
       usage: json?.usage ?? null,
       model: json?.model ?? body.model,
@@ -423,7 +539,6 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
-  let content = "";
   let resolvedModel = body.model;
   let usage = null;
   const toolAcc = new Map();
@@ -444,9 +559,10 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
     const choice = chunk.choices?.[0];
     if (!choice) return;
     const delta = choice.delta ?? choice.message ?? {};
+    const reasoningChunk = extractReasoningField(delta);
+    if (reasoningChunk) emitReasoning(reasoningChunk);
     if (typeof delta.content === "string" && delta.content.length) {
-      content += delta.content;
-      options.onDelta?.(delta.content);
+      splitter.push(delta.content);
     }
     if (delta.tool_calls) {
       mergeToolCallDeltas(toolAcc, delta.tool_calls);
@@ -463,6 +579,7 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
       for (const line of lines) processLine(line);
     }
     if (buffer.trim()) processLine(buffer);
+    splitter.flush();
   } finally {
     reader.releaseLock();
   }
@@ -470,7 +587,7 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
   const toolCalls = [...toolAcc.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, entry]) => entry);
-  return {content, toolCalls, usage, model: resolvedModel};
+  return {content, reasoning, toolCalls, usage, model: resolvedModel};
 }
 
 /** Fetch live model IDs from the configured OpenAI-compatible /models endpoint. */
@@ -532,6 +649,7 @@ export async function runAgentTurn({
   config,
   messages,
   getSnapshot,
+  getSkillsIndex,
   tools = [],
   lang = "zh",
   maxSteps = config?.maxSteps ?? AGENT_DEFAULT_MAX_STEPS,
@@ -554,18 +672,34 @@ export async function runAgentTurn({
   const stepCap = Math.max(1, Math.min(AGENT_MAX_STEPS_CEILING, Number(maxSteps) || AGENT_DEFAULT_MAX_STEPS));
   const approvalMode = config?.approvalMode || "smart";
 
+  // Strip client-only UI metadata (e.g. reasoning, thinkingMs) before sending history to strict OpenAI APIs.
+  const toWireMessage = m => {
+    const base = {role: m.role, content: m.content ?? ""};
+    if (m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      base.tool_calls = m.tool_calls;
+    }
+    if (m.role === "tool") {
+      if (m.tool_call_id) base.tool_call_id = m.tool_call_id;
+      if (m.name) base.name = m.name;
+    }
+    return base;
+  };
+
   for (let step = 0; step < stepCap; step++) {
     if (signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
     const snapshot = typeof getSnapshot === "function" ? await getSnapshot() : {};
-    const systemPrompt = buildAgentSystemPrompt(snapshot, lang);
+    const skillsIndexText = typeof getSkillsIndex === "function" ? await getSkillsIndex(lang) : "";
+    const systemPrompt = buildAgentSystemPrompt(snapshot, lang, skillsIndexText);
     const requestMessages = [
       {role: "system", content: systemPrompt},
-      ...messages,
-      ...turnMessages,
+      ...messages.map(toWireMessage),
+      ...turnMessages.map(toWireMessage),
     ];
 
+    const stepStarted = performance.now();
+    let thinkingDoneMs = null;
     onEvent({type: "assistant-start", step});
     const completion = await streamChatCompletion(
       config,
@@ -574,13 +708,21 @@ export async function runAgentTurn({
         fetch: fetchImpl,
         signal,
         stream: true,
-        onDelta: delta => onEvent({type: "text-delta", step, delta}),
+        onReasoningDelta: delta => onEvent({type: "reasoning-delta", step, delta}),
+        onDelta: delta => {
+          if (thinkingDoneMs === null) {
+            thinkingDoneMs = Math.max(0, performance.now() - stepStarted);
+          }
+          onEvent({type: "text-delta", step, delta});
+        },
       },
     );
 
+    const thinkingMs = Math.round(thinkingDoneMs ?? Math.max(0, performance.now() - stepStarted));
     const assistantMsg = {
       role: "assistant",
       content: completion.content || "",
+      ...(completion.reasoning ? {reasoning: completion.reasoning, thinkingMs} : {}),
       ...(completion.toolCalls.length ? {tool_calls: completion.toolCalls} : {}),
     };
     turnMessages.push(assistantMsg);
@@ -588,6 +730,8 @@ export async function runAgentTurn({
       type: "assistant-done",
       step,
       content: assistantMsg.content,
+      reasoning: completion.reasoning || "",
+      thinkingMs,
       toolCalls: completion.toolCalls,
       model: completion.model,
     });
