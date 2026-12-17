@@ -29,8 +29,11 @@
 #include "methods/generated_method_manifest.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "runtime/web_job_progress.hpp"
+#include "runtime/web_phase_profile.hpp"
 #include "runtime/web_threads.hpp"
+#include "scf/density_fitting.hpp"
 #include "scf/solver/orbital_preview.hpp"
+#include "tensor/cpu_linalg.hpp"
 #include "vibrations.hpp"
 
 namespace {
@@ -151,6 +154,39 @@ EM_JS(int, em_webgpu_xc_pass_b_ds,
                    ? 1
                    : 0;
       });
+
+EM_JS(int, em_webgpu_rij_prepare,
+      (unsigned n_pairs, unsigned naux, unsigned max_chunk_pairs, const float* r_ds_f32), {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.rijPrepare) return 0;
+        return bridge.rijPrepare(n_pairs, naux, max_chunk_pairs, r_ds_f32) ? 1 : 0;
+      });
+
+EM_JS(int, em_webgpu_rij_upload_chunk_ds,
+      (unsigned pair_offset, unsigned pair_count, unsigned naux, const float* chunk_ds_f32), {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.rijUploadChunkDs) return 0;
+        return bridge.rijUploadChunkDs(pair_offset, pair_count, naux, chunk_ds_f32) ? 1 : 0;
+      });
+
+EM_JS(int, em_webgpu_rij_finish_upload, (), {
+  var bridge = Module['__gqcWebGpuXcBridge'];
+  if (!bridge || !bridge.rijFinishUpload) return 0;
+  return bridge.rijFinishUpload() ? 1 : 0;
+});
+
+EM_JS(int, em_webgpu_rij_contract,
+      (const float* d_pair_f32, unsigned n_pairs, float* out_j_pair_f32), {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.rijContract) return 0;
+        return bridge.rijContract(d_pair_f32, n_pairs, out_j_pair_f32) ? 1 : 0;
+      });
+
+EM_JS(unsigned, em_webgpu_rij_max_chunk_floats, (), {
+  var bridge = Module['__gqcWebGpuXcBridge'];
+  if (!bridge || !bridge.rijMaxChunkFloats) return 0;
+  return bridge.rijMaxChunkFloats() >>> 0;
+});
 
 void forward_job_progress(job_progress::Phase phase, std::size_t count) noexcept {
   publish_job_progress(static_cast<int>(phase), static_cast<unsigned>(count));
@@ -575,7 +611,7 @@ bool webgpu_rks_xc_callback(const generativeqc::dft::AoBasis& basis,
       // s_d <= 5e-3, taking a fresh DS anchor when SCF steps tighten past 2e-5
       // (while s_d > 2e-5) and once more past 5e-7 (while s_d > 2e-6), so final
       // converged density and analytic forces match pure FP64 to < 1e-11 Ha and
-      // < 1e-10 Ha/Bohr at negligible cost (+1 DS call = ~0.5 s).
+      // ~1e-10 Ha/Bohr at negligible cost.
       constexpr double kDeltaThreshold = 5.0e-3;
       constexpr double kShrinkTier1Step = 2.0e-5;
       constexpr double kShrinkTier2Step = 5.0e-7;
@@ -842,6 +878,242 @@ void append_webgpu_xc(std::ostream& out) {
   }
 }
 
+struct WebGpuRijSession {
+  std::uint64_t sig{0};
+  std::size_t nbf{0};
+  std::size_t naux{0};
+  bool ready{false};
+  bool unavailable{false};
+  std::vector<std::uint32_t> packed_ao_pairs;
+  std::vector<double> anchor_density;
+  std::vector<double> anchor_coulomb;
+  std::vector<double> prev_density;
+
+  void clear() noexcept {
+    sig = 0;
+    nbf = 0;
+    naux = 0;
+    ready = false;
+    unavailable = false;
+    packed_ao_pairs.clear();
+    anchor_density.clear();
+    anchor_coulomb.clear();
+    prev_density.clear();
+  }
+};
+WebGpuRijSession webgpu_rij_session;
+
+std::uint64_t compute_webgpu_rij_signature(
+    const generativeqc::scf::StreamedCoulombDfScfState& state) noexcept {
+  const auto mix = [](std::uint64_t h, std::uint64_t v) noexcept {
+    h ^= v;
+    return h * 1099511628211ULL;
+  };
+  const auto mix_d = [&](std::uint64_t h, double d) noexcept {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &d, sizeof(bits));
+    return mix(h, bits);
+  };
+  std::uint64_t h = 1469598103934665603ULL;
+  h = mix(h, state.integrals.nbf);
+  h = mix(h, state.integrals.naux);
+  h = mix(h, state.integrals.orbital_system.atoms.size());
+  h = mix(h, state.integrals.orbital_system.shells.size());
+  h = mix(h, state.integrals.auxiliary_system.shells.size());
+  for (const auto& atom : state.integrals.orbital_system.atoms) {
+    h = mix(h, static_cast<std::uint64_t>(atom.atomic_number));
+    for (double c : atom.position) h = mix_d(h, c);
+  }
+  const std::size_t nmetric = state.integrals.metric.size();
+  if (nmetric > 0) {
+    const std::size_t step = std::max<std::size_t>(1, nmetric / 64);
+    for (std::size_t i = 0; i < nmetric; i += step) h = mix_d(h, state.integrals.metric[i]);
+    h = mix_d(h, state.integrals.metric.back());
+  }
+  return h == 0 ? 1ULL : h;
+}
+
+/** Resident-VRAM WebGPU Metric-Orthonormalized Screened FP32 Incremental RI-J callback.
+ *
+ * Streams the Cauchy-Schwarz-screened upper-triangular 3-center matrix
+ * A[nPairs, naux] in Dekker double-single chunks ONCE per geometry, multiplies
+ * B = f32(A_ds * R_ds) on GPU to eliminate Coulomb-metric kappa(M) amplification,
+ * and evaluates incremental updates J[D] = J[D_ref] + J[ΔD] in a SINGLE GPU
+ * round-trip (q = B^T ΔD -> ΔJ = B q). Geometric shrinking exact FP64 anchors
+ * keep FP32 delta error < 1e-5 * step_d during DIIS and < 1e-12 Ha at convergence. */
+bool webgpu_rij_callback(const generativeqc::scf::StreamedCoulombDfScfState& state,
+                         const std::vector<double>& total_density,
+                         generativeqc::scf::ExternalRijExactAnchorEval exact_eval,
+                         std::vector<double>& out_coulomb) noexcept {
+  if (!webgpu_xc_enabled || !exact_eval.fn) return false;
+  try {
+    const std::size_t nbf = state.integrals.nbf;
+    const std::size_t naux = state.integrals.naux;
+    const std::size_t n2 = nbf * nbf;
+    const auto& root = state.metric_factor.inverse_square_root;
+    if (nbf == 0 || nbf > 65535 || naux == 0 || total_density.size() != n2 ||
+        root.size() != naux * naux) {
+      return false;
+    }
+
+    const std::uint64_t sig = compute_webgpu_rij_signature(state);
+    if (webgpu_rij_session.sig != sig || webgpu_rij_session.nbf != nbf ||
+        webgpu_rij_session.naux != naux) {
+      webgpu_rij_session.clear();
+      webgpu_rij_session.sig = sig;
+      webgpu_rij_session.nbf = nbf;
+      webgpu_rij_session.naux = naux;
+
+      const unsigned max_chunk_floats = em_webgpu_rij_max_chunk_floats();
+      const std::size_t max_chunk_pairs = max_chunk_floats / (2 * naux);
+      if (max_chunk_pairs == 0) {
+        webgpu_rij_session.unavailable = true;
+        return false;
+      }
+
+      const auto prep_t0 = std::chrono::steady_clock::now();
+      auto pair_list = generativeqc::integrals::collect_screened_df_pairs(state.integrals, 1.0e-10);
+      const std::size_t n_pairs = pair_list.packed_ao_pairs.size();
+      if (n_pairs == 0 || n_pairs > std::numeric_limits<unsigned>::max() ||
+          naux > std::numeric_limits<unsigned>::max()) {
+        webgpu_rij_session.unavailable = true;
+        return false;
+      }
+
+      // Split Coulomb metric root R = M^(-1/2) into Dekker double-single [hi, lo].
+      std::vector<float> r_ds_f32(2 * naux * naux);
+      for (std::size_t i = 0; i < naux * naux; ++i) {
+        const double val = root[i];
+        const float hi = static_cast<float>(val);
+        const float lo = static_cast<float>(val - static_cast<double>(hi));
+        r_ds_f32[2 * i] = hi;
+        r_ds_f32[2 * i + 1] = lo;
+      }
+
+      // Check WebGPU VRAM budget & upload R_ds BEFORE evaluating any three-center integrals!
+      if (!em_webgpu_rij_prepare(static_cast<unsigned>(n_pairs), static_cast<unsigned>(naux),
+                                 static_cast<unsigned>(std::min(n_pairs, max_chunk_pairs)),
+                                 r_ds_f32.data())) {
+        webgpu_rij_session.unavailable = true;
+        return false;
+      }
+
+      struct UploadCtx {
+        unsigned naux;
+      } upload_ctx{static_cast<unsigned>(naux)};
+      const bool streamed_ok =
+          generativeqc::integrals::stream_screened_df_three_center_ds(
+              state.integrals, pair_list, static_cast<std::size_t>(max_chunk_floats),
+              [](void* raw_ctx, std::size_t pair_offset, std::size_t pair_count,
+                 const float* chunk_ds_f32) noexcept -> bool {
+                const auto* ctx = static_cast<const UploadCtx*>(raw_ctx);
+                return em_webgpu_rij_upload_chunk_ds(static_cast<unsigned>(pair_offset),
+                                                     static_cast<unsigned>(pair_count), ctx->naux,
+                                                     chunk_ds_f32) != 0;
+              },
+              &upload_ctx, 1.0e-11) &&
+          (em_webgpu_rij_finish_upload() != 0);
+      generativeqc::runtime::web_phase_profile::active().rij_gpu_prep_seconds +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - prep_t0).count();
+      if (!streamed_ok) {
+        webgpu_rij_session.unavailable = true;
+        return false;
+      }
+
+      webgpu_rij_session.packed_ao_pairs = std::move(pair_list.packed_ao_pairs);
+      webgpu_rij_session.ready = true;
+    }
+
+    if (webgpu_rij_session.unavailable || !webgpu_rij_session.ready) return false;
+
+    const bool has_anchor = webgpu_rij_session.anchor_density.size() == n2 &&
+                            webgpu_rij_session.anchor_coulomb.size() == n2;
+    double s_d = std::numeric_limits<double>::infinity();
+    double step_d = std::numeric_limits<double>::infinity();
+    if (has_anchor) {
+      s_d = 0.0;
+      for (std::size_t i = 0; i < n2; ++i) {
+        s_d = std::max(s_d, std::abs(total_density[i] - webgpu_rij_session.anchor_density[i]));
+      }
+      if (webgpu_rij_session.prev_density.size() == n2) {
+        step_d = 0.0;
+        for (std::size_t i = 0; i < n2; ++i) {
+          step_d =
+              std::max(step_d, std::abs(total_density[i] - webgpu_rij_session.prev_density[i]));
+        }
+      }
+    }
+
+    if (has_anchor && s_d == 0.0) {
+      out_coulomb = webgpu_rij_session.anchor_coulomb;
+      return true;
+    }
+
+    // Geometric shrinking exact FP64 CPU anchor refresh:
+    // Refresh whenever the SCF step shrinks 20x below the anchor distance
+    // (step_d <= 0.05 * s_d while s_d > 5e-6). Because orthonormalized B has
+    // FP32 contraction error ~3e-7 * s_d, this bounds relative error against
+    // the active DIIS step to <= 6e-6 * step_d with only ~4 exact CPU anchors
+    // across an entire 20-35 iteration SCF, achieving < 1e-12 Ha at convergence.
+    constexpr double kRijShrinkRatio = 0.05;
+    constexpr double kRijMinAnchorDist = 5.0e-6;
+    const bool needs_anchor =
+        !has_anchor || (step_d <= kRijShrinkRatio * s_d && s_d > kRijMinAnchorDist);
+    if (needs_anchor) {
+      std::vector<double> exact_j;
+      if (!exact_eval.fn(exact_eval.ctx, total_density, exact_j) || exact_j.size() != n2) {
+        return false;
+      }
+      webgpu_rij_session.anchor_density = total_density;
+      webgpu_rij_session.anchor_coulomb = exact_j;
+      webgpu_rij_session.prev_density = total_density;
+      out_coulomb = std::move(exact_j);
+      return true;
+    }
+
+    // Single-round-trip incremental Delta-FP32 WebGPU RI-J:
+    //   q = B^T * (ΔD_pair / s_d)  ->  ΔJ_pair = s_d * (B * q)
+    const std::size_t n_pairs = webgpu_rij_session.packed_ao_pairs.size();
+    const double inv_sd = 1.0 / s_d;
+    std::vector<float> d_pair_f32(n_pairs);
+    for (std::size_t k = 0; k < n_pairs; ++k) {
+      const std::uint32_t packed = webgpu_rij_session.packed_ao_pairs[k];
+      const std::size_t mu = packed >> 16;
+      const std::size_t nu = packed & 0xffffU;
+      const double dd =
+          (mu == nu)
+              ? (total_density[mu * nbf + nu] - webgpu_rij_session.anchor_density[mu * nbf + nu])
+              : ((total_density[mu * nbf + nu] - webgpu_rij_session.anchor_density[mu * nbf + nu]) +
+                 (total_density[nu * nbf + mu] - webgpu_rij_session.anchor_density[nu * nbf + mu]));
+      d_pair_f32[k] = static_cast<float>(dd * inv_sd);
+    }
+
+    std::vector<float> j_pair_f32(n_pairs, 0.0f);
+    if (!em_webgpu_rij_contract(d_pair_f32.data(), static_cast<unsigned>(n_pairs),
+                                j_pair_f32.data())) {
+      webgpu_rij_session.ready = false;
+      return false;
+    }
+
+    out_coulomb = webgpu_rij_session.anchor_coulomb;
+    for (std::size_t k = 0; k < n_pairs; ++k) {
+      const double dj = s_d * static_cast<double>(j_pair_f32[k]);
+      if (!std::isfinite(dj)) return false;
+      const std::uint32_t packed = webgpu_rij_session.packed_ao_pairs[k];
+      const std::size_t mu = packed >> 16;
+      const std::size_t nu = packed & 0xffffU;
+      out_coulomb[mu * nbf + nu] += dj;
+      if (mu != nu) out_coulomb[nu * nbf + mu] += dj;
+    }
+
+    webgpu_rij_session.prev_density = total_density;
+    return true;
+  } catch (...) {
+    webgpu_rij_session.ready = false;
+    return false;
+  }
+}
+
 class WebGpuXcJobScope {
  public:
   WebGpuXcJobScope() noexcept {
@@ -853,12 +1125,21 @@ class WebGpuXcJobScope {
     webgpu_xc_job_seconds = 0.0;
     webgpu_xc_job_mode.clear();
     webgpu_xc_anchor.clear();
+    webgpu_rij_session.anchor_density.clear();
+    webgpu_rij_session.anchor_coulomb.clear();
+    webgpu_rij_session.prev_density.clear();
     previous_ = generativeqc::dft::set_external_fp32_rks_xc_callback(
         webgpu_xc_enabled ? &webgpu_rks_xc_callback : nullptr);
+    generativeqc::scf::set_external_streamed_rij_callback(webgpu_xc_enabled ? &webgpu_rij_callback
+                                                                            : nullptr);
   }
   ~WebGpuXcJobScope() {
     (void)generativeqc::dft::set_external_fp32_rks_xc_callback(previous_);
+    generativeqc::scf::set_external_streamed_rij_callback(nullptr);
     webgpu_xc_anchor.clear();
+    webgpu_rij_session.anchor_density.clear();
+    webgpu_rij_session.anchor_coulomb.clear();
+    webgpu_rij_session.prev_density.clear();
   }
   WebGpuXcJobScope(const WebGpuXcJobScope&) = delete;
   WebGpuXcJobScope& operator=(const WebGpuXcJobScope&) = delete;
@@ -982,7 +1263,10 @@ class Model {
    * atoms and context state when capture_outputs is false). */
   CalculationResult evaluate(std::span<const double> xyz, bool forces,
                              bool capture_outputs = true) const {
-    if (capture_outputs) job_progress::report(job_progress::Phase::Preparation);
+    if (capture_outputs) {
+      generativeqc::runtime::web_phase_profile::active().reset();
+      job_progress::report(job_progress::Phase::Preparation);
+    }
     std::vector<generativeqc_atom> local_atoms = atoms_;
     for (std::size_t atom = 0; atom < local_atoms.size(); ++atom) {
       local_atoms[atom].x = xyz[atom * 3];
@@ -1120,9 +1404,13 @@ class Model {
 
     generativeqc::KsGrid grid;
     grid.radial_points = grid_level_;
-    auto calculation = named ? generativeqc::prepare_named_ks(local_context, system, options,
-                                                              std::string(named->name), grid)
-                             : generativeqc::Calculation(local_context, system, options);
+    auto calculation = [&] {
+      generativeqc::runtime::web_phase_profile::ScopedTimer prep_timer(
+          generativeqc::runtime::web_phase_profile::active().prep_seconds);
+      return named ? generativeqc::prepare_named_ks(local_context, system, options,
+                                                    std::string(named->name), grid)
+                   : generativeqc::Calculation(local_context, system, options);
+    }();
     if (forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
       throw std::invalid_argument(
           "Analytic forces are unavailable for this method, basis and geometry. Try an energy-only "
@@ -1143,6 +1431,24 @@ class Model {
     if (result.correlation) append_correlation(diagnostic, *result.correlation);
     if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
     append_webgpu_xc(diagnostic);
+    {
+      const auto& p = generativeqc::runtime::web_phase_profile::active();
+      diagnostic << ",\"phaseProfile\":{\"prepMs\":" << (p.prep_seconds * 1000.0)
+                 << ",\"rijPrepMs\":" << (p.rij_prep_seconds * 1000.0)
+                 << ",\"rijGpuPrepMs\":" << (p.rij_gpu_prep_seconds * 1000.0)
+                 << ",\"rijBuildMs\":" << (p.rij_build_seconds * 1000.0)
+                 << ",\"rijPass1Ms\":" << (p.rij_pass1_seconds * 1000.0)
+                 << ",\"rijMetricMs\":" << (p.rij_metric_seconds * 1000.0)
+                 << ",\"rijPass2Ms\":" << (p.rij_pass2_seconds * 1000.0)
+                 << ",\"rijCalls\":" << p.rij_calls << ",\"rijGpuCalls\":" << p.rij_gpu_calls
+                 << ",\"rijNbf\":" << p.rij_nbf << ",\"rijNaux\":" << p.rij_naux
+                 << ",\"rijScreenedShellPairs\":" << p.rij_screened_shell_pairs
+                 << ",\"rijScreenedAoPairs\":" << p.rij_screened_ao_pairs
+                 << ",\"eigMs\":" << (p.eig_seconds * 1000.0) << ",\"eigCalls\":" << p.eig_calls
+                 << ",\"gemmMs\":" << (p.gemm_seconds * 1000.0) << ",\"gemmCalls\":" << p.gemm_calls
+                 << ",\"xcTotalMs\":" << (p.xc_total_seconds * 1000.0)
+                 << ",\"xcCalls\":" << p.xc_calls << '}';
+    }
     diagnostic << '}';
     last_diagnostics = diagnostic.str();
     return result;
@@ -1745,6 +2051,7 @@ extern "C" void gqc_web_set_webgpu_xc_enabled(int enabled) {
   if (!webgpu_xc_enabled) {
     webgpu_xc_prepared_sig = 0;
     webgpu_xc_prepared_need_grad = false;
+    webgpu_rij_session.clear();
   }
 }
 

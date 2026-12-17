@@ -426,6 +426,7 @@ try {
           webgpuXcMs: +((gpu.diagnostics?.webgpuXcSeconds ?? 0) * 1000).toFixed(1),
           webgpuXcMode: gpu.diagnostics?.webgpuXcMode ?? null,
           webgpuAdapter: gpu.diagnostics?.webgpuAdapter ?? null,
+          phaseProfile: gpu.diagnostics?.phaseProfile ?? null,
           energyCpuHa: cpu ? +cpu.energy.toFixed(11) : null,
           energyGpuHa: +gpu.energy.toFixed(11),
           absDeltaEHa: dE !== null ? +dE.toExponential(2) : null,

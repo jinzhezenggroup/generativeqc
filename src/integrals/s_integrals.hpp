@@ -318,6 +318,39 @@ struct StreamedCoulombDfData {
     const StreamedCoulombDfData& state, std::span<const double> coeffs_public,
     double screening_scale = 1.0);
 
+#ifdef __EMSCRIPTEN__
+/** Compact Cauchy-Schwarz-screened upper-triangular public AO-pair schedule
+ * for chunked FP32 three-center upload into WebGPU VRAM. */
+struct ScreenedDfPairList {
+  struct ShellPair {
+    std::size_t si{};
+    std::size_t sj{};
+    std::size_t pair_idx{};
+    std::size_t pair_offset{};
+    std::size_t pair_count{};
+  };
+  std::vector<ShellPair> shell_pairs;
+  // Packed (mu << 16) | nu for each screened public AO pair (mu <= nu).
+  std::vector<std::uint32_t> packed_ao_pairs;
+};
+
+[[nodiscard]] ScreenedDfPairList collect_screened_df_pairs(const StreamedCoulombDfData& state,
+                                                           double pair_tolerance = 1.0e-10);
+
+using ScreenedDfChunkSink = bool (*)(void* ctx, std::size_t pair_offset, std::size_t pair_count,
+                                     const float* chunk_ds_f32) noexcept;
+
+/** Stream Cauchy-Schwarz-screened public three-center integrals A[pair, P]
+ * in bounded Dekker double-single [hi, lo] chunks (<= max_chunk_floats floats)
+ * using per-atom point-Coulomb far-field reuse and 12-thread WASM parallelism.
+ * Never allocates full A on WASM32 heap; the WebGPU worker orthonormalizes each
+ * chunk B_chunk = f32(A_chunk_ds * R_ds) directly into persistent GPU VRAM. */
+bool stream_screened_df_three_center_ds(const StreamedCoulombDfData& state,
+                                        const ScreenedDfPairList& pairs,
+                                        std::size_t max_chunk_floats, ScreenedDfChunkSink sink,
+                                        void* sink_ctx, double triple_tolerance = 1.0e-11);
+#endif
+
 /**
  * Evaluate normalized two- and three-center F12 geminal density-fitting integrals
  * (and optional nuclear derivatives) using the six-Gaussian Slater geminal fit (#3198).

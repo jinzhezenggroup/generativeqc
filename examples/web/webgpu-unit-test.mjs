@@ -65,6 +65,14 @@ import {
   WEBGPU_XC_CTRL_BYTES,
 } from "./webgpu-xc-worker.mjs";
 import {
+  RIJ_GAMMA_F32_WGSL,
+  RIJ_ORTHO_CHUNK_DS_WGSL,
+  RIJ_POT_F32_WGSL,
+  RIJ_REDUCE_STRIPES_F32_WGSL,
+  rijContractionReference,
+  WebGpuResidentRijEngine,
+} from "./webgpu-rij.mjs";
+import {
   AO_EVAL_TILE_DS_WGSL,
   AO_EVAL_TILE_WGSL,
   detectWebGpuXcProfile,
@@ -166,6 +174,10 @@ validateWgslShader("XC_FEATURES_FACTOR_DS_WGSL", XC_FEATURES_FACTOR_DS_WGSL, {en
 validateWgslShader("XC_WEIGHT_GGA_DS_WGSL", XC_WEIGHT_GGA_DS_WGSL, {entryPoint: "xc_weight_gga_ds", expectedBindings: 4});
 validateWgslShader("XC_WEIGHT_TAU_DS_WGSL", XC_WEIGHT_TAU_DS_WGSL, {entryPoint: "xc_weight_tau_ds", expectedBindings: 4});
 validateWgslShader("XC_SYMMETRIZE_VXC_DS_WGSL", XC_SYMMETRIZE_VXC_DS_WGSL, {entryPoint: "xc_symmetrize_vxc_ds", expectedBindings: 4});
+validateWgslShader("RIJ_ORTHO_CHUNK_DS_WGSL", RIJ_ORTHO_CHUNK_DS_WGSL, {entryPoint: "rij_ortho_chunk_ds", expectedBindings: 4, expectBarrier: true});
+validateWgslShader("RIJ_GAMMA_F32_WGSL", RIJ_GAMMA_F32_WGSL, {entryPoint: "rij_gamma_f32", expectedBindings: 4});
+validateWgslShader("RIJ_REDUCE_STRIPES_F32_WGSL", RIJ_REDUCE_STRIPES_F32_WGSL, {entryPoint: "rij_reduce_stripes_f32", expectedBindings: 3});
+validateWgslShader("RIJ_POT_F32_WGSL", RIJ_POT_F32_WGSL, {entryPoint: "rij_pot_f32", expectedBindings: 4, expectBarrier: true});
 
 // Verify CCA Cartesian index bijection for l <= 3.
 for (let l = 0; l <= 3; l++) {
@@ -178,7 +190,7 @@ for (let l = 0; l <= 3; l++) {
   }
   assert.equal(seen.size, cartesianCount(l), `Cartesian index bijection failed for l=${l}`);
 }
-console.log("  OK: 25 WGSL kernels (7 compute/orbital + 10 FP32 resident-XC + 8 Dekker-DS resident-XC) and l<=3 CCA index tables validated.");
+console.log("  OK: 29 WGSL kernels (7 compute/orbital + 10 FP32 XC + 8 Dekker-DS XC + 4 RI-J) and l<=3 CCA index tables validated.");
 
 // ---------------------------------------------------------------------------
 // 2. WebGPU Capability Probing, Device Acquisition & Graceful Fallback Tests
@@ -674,6 +686,59 @@ function createMockWebGpuDeviceHandle({maxStorageBufferBindingSize = 16 * 1024 *
         }
         output[idx] = psi;
       }
+    } else if (entryPoint === "rij_ortho_chunk_ds") {
+      const p = new Uint32Array(byBinding.get(0));
+      const pairOffset = p[0], pairCount = p[1], naux = p[2];
+      const aDs = new Float32Array(byBinding.get(1));
+      const rDs = new Float32Array(byBinding.get(2));
+      const bMat = new Float32Array(byBinding.get(3));
+      for (let r = 0; r < pairCount; r++) {
+        for (let c = 0; c < naux; c++) {
+          let sum = 0;
+          for (let k = 0; k < naux; k++) {
+            const aIdx = 2 * (r * naux + k);
+            const rIdx = 2 * (k * naux + c);
+            sum += (aDs[aIdx] + aDs[aIdx + 1]) * (rDs[rIdx] + rDs[rIdx + 1]);
+          }
+          bMat[(pairOffset + r) * naux + c] = Math.fround(sum);
+        }
+      }
+    } else if (entryPoint === "rij_gamma_f32") {
+      const p = new Uint32Array(byBinding.get(0));
+      const nPairs = p[0], naux = p[1], nStripes = p[2];
+      const bMat = new Float32Array(byBinding.get(1));
+      const dPair = new Float32Array(byBinding.get(2));
+      const partials = new Float32Array(byBinding.get(3));
+      const chunk = Math.ceil(nPairs / nStripes);
+      for (let s = 0; s < nStripes; s++) {
+        const k0 = s * chunk, k1 = Math.min(nPairs, k0 + chunk);
+        for (let q = 0; q < naux; q++) {
+          let acc = 0;
+          for (let k = k0; k < k1; k++) acc += bMat[k * naux + q] * dPair[k];
+          partials[s * naux + q] = Math.fround(acc);
+        }
+      }
+    } else if (entryPoint === "rij_reduce_stripes_f32") {
+      const p = new Uint32Array(byBinding.get(0));
+      const naux = p[0], nStripes = p[1];
+      const partials = new Float32Array(byBinding.get(1));
+      const qVec = new Float32Array(byBinding.get(2));
+      for (let q = 0; q < naux; q++) {
+        let acc = 0;
+        for (let s = 0; s < nStripes; s++) acc += partials[s * naux + q];
+        qVec[q] = Math.fround(acc);
+      }
+    } else if (entryPoint === "rij_pot_f32") {
+      const p = new Uint32Array(byBinding.get(0));
+      const nPairs = p[0], naux = p[1];
+      const bMat = new Float32Array(byBinding.get(1));
+      const qVec = new Float32Array(byBinding.get(2));
+      const jPair = new Float32Array(byBinding.get(3));
+      for (let k = 0; k < nPairs; k++) {
+        let acc = 0;
+        for (let q = 0; q < naux; q++) acc += bMat[k * naux + q] * qVec[q];
+        jPair[k] = Math.fround(acc);
+      }
     } else {
       throw new Error(`Mock GPU does not implement entryPoint=${entryPoint}`);
     }
@@ -715,10 +780,17 @@ function createMockWebGpuDeviceHandle({maxStorageBufferBindingSize = 16 * 1024 *
       };
     },
     queue: {
-      writeBuffer(buffer, offset, data) {
-        const src = ArrayBuffer.isView(data)
-          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-          : new Uint8Array(data);
+      writeBuffer(buffer, offset, data, dataOffset = 0, size) {
+        let src;
+        if (ArrayBuffer.isView(data)) {
+          const elemBytes = data.BYTES_PER_ELEMENT || 1;
+          const byteOff = data.byteOffset + dataOffset * elemBytes;
+          const byteLen = size !== undefined ? size * elemBytes : data.byteLength - dataOffset * elemBytes;
+          src = new Uint8Array(data.buffer, byteOff, byteLen);
+        } else {
+          const byteLen = size !== undefined ? size : data.byteLength - dataOffset;
+          src = new Uint8Array(data, dataOffset, byteLen);
+        }
         new Uint8Array(buffer._data, offset, src.byteLength).set(src);
       },
       submit(commandBuffers) {
@@ -992,8 +1064,9 @@ for (const tc of parityCases) {
   );
   assert.equal(desktopProf.isMobile, false);
   assert.equal(desktopProf.maxVramCacheBytes, 192 * 1024 * 1024);
+  assert.equal(desktopProf.maxRijVramBytes, 512 * 1024 * 1024);
   assert.equal(desktopProf.maxTilesPerSubmit, 0);
-  assert.equal(desktopProf.dsTilePoints, 1024);
+  assert.equal(desktopProf.dsTilePoints, 2048);
   assert.equal(desktopProf.dsMaxTilesPerSubmit, 0);
 
   const iphoneProf = detectWebGpuXcProfile(
@@ -1002,9 +1075,52 @@ for (const tc of parityCases) {
   );
   assert.equal(iphoneProf.isMobile, true);
   assert.equal(iphoneProf.maxVramCacheBytes, 48 * 1024 * 1024);
+  assert.equal(iphoneProf.maxRijVramBytes, 0);
   assert.equal(iphoneProf.maxTilesPerSubmit, 4);
   assert.equal(iphoneProf.dsTilePoints, 512);
   assert.equal(iphoneProf.dsMaxTilesPerSubmit, 2);
+
+  // Verify RI-J VRAM fail-closed gate, metric orthonormalization, and 1-RT PSD symmetry.
+  {
+    const tinyHandle = createMockWebGpuDeviceHandle({maxStorageBufferBindingSize: 64 * 1024});
+    const rij = new WebGpuResidentRijEngine(tinyHandle, {maxVramBytes: 64 * 1024});
+    const rDummy = new Float32Array(2 * 100 * 100);
+    const tooBig = rij.prepare(1000, 100, 200, rDummy); // > 64 KB
+    assert.equal(tooBig.ok, false);
+    assert.equal(tooBig.reason, "exceeds-vram-limit");
+    const mobileRij = new WebGpuResidentRijEngine(tinyHandle, {maxVramBytes: 0});
+    assert.equal(mobileRij.prepare(10, 10, 10, new Float32Array(200)).ok, false);
+    // Full mock lifecycle: prepare -> uploadChunkDs -> finishUpload -> 1-RT evalContract parity.
+    const nPairs = 17, naux = 11;
+    const aF64 = Float64Array.from({length: nPairs * naux}, () => rng());
+    const rF64 = Float64Array.from({length: naux * naux}, () => rng());
+    const dF32 = Float32Array.from({length: nPairs}, () => rng());
+    const aDs = splitFloat64ArrayToDs(aF64);
+    const rDs = splitFloat64ArrayToDs(rF64);
+    const smallPrep = rij.prepare(nPairs, naux, 10, rDs);
+    assert.equal(smallPrep.ok, true);
+    rij.uploadChunkDs(0, 10, aDs.subarray(0, 2 * 10 * naux));
+    rij.uploadChunkDs(10, 7, aDs.subarray(2 * 10 * naux));
+    await rij.finishUpload();
+    assert.equal(rij.state.staging, null, "finishUpload must release temporary staging VRAM");
+    const mockRes = await rij.evalContract(dF32);
+    rij.destroy();
+    mobileRij.destroy();
+
+    const {qF32, jPair} = rijContractionReference(aF64, rF64, dF32, nPairs, naux);
+    let maxMockErr = 0, maxJ = 0;
+    for (let k = 0; k < nPairs; k++) {
+      maxMockErr = Math.max(maxMockErr, Math.abs(mockRes.jPairF32[k] - jPair[k]));
+      maxJ = Math.max(maxJ, Math.abs(jPair[k]));
+    }
+    assert.ok(maxMockErr / Math.max(1, maxJ) < 1e-6, `Mock 1-RT RI-J err=${maxMockErr}`);
+    // Positive semidefinite identity: <d, B B^T d> == ||B^T d||^2 == ||q||^2.
+    let qNorm2 = 0, dDotJ = 0;
+    for (let p = 0; p < naux; p++) qNorm2 += qF32[p] * qF32[p];
+    for (let k = 0; k < nPairs; k++) dDotJ += dF32[k] * jPair[k];
+    assert.ok(qNorm2 > 0);
+    assert.ok(Math.abs(qNorm2 - dDotJ) / qNorm2 < 1e-6, `RI-J PSD identity err=${Math.abs(qNorm2 - dDotJ)}`);
+  }
 
   const ipadDesktopUaProf = detectWebGpuXcProfile(
     {adapter: {limits: {maxBufferSize: 1024 * 1024 * 1024}}},

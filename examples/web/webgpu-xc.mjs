@@ -1786,17 +1786,23 @@ export function detectWebGpuXcProfile(deviceHandle, {
       dsTilePoints: 512,
       maxVramCacheBytes: 48 * 1024 * 1024,
       maxMemoryBytes: 128 * 1024 * 1024,
+      maxRijVramBytes: 0,
       maxTilesPerSubmit: 4,
       dsMaxTilesPerSubmit: 2,
       sharedBufferBytes: 8 * 1024 * 1024,
     });
   }
+  const maxBuf =
+    typeof rawAdapterMaxBuffer === "number" && Number.isFinite(rawAdapterMaxBuffer) && rawAdapterMaxBuffer > 0
+      ? rawAdapterMaxBuffer
+      : 512 * 1024 * 1024;
   return Object.freeze({
     isMobile: false,
     tilePoints: 2048,
-    dsTilePoints: 1024,
+    dsTilePoints: 2048,
     maxVramCacheBytes: 192 * 1024 * 1024,
     maxMemoryBytes: 384 * 1024 * 1024,
+    maxRijVramBytes: Math.min(512 * 1024 * 1024, Math.floor(maxBuf * 0.5)),
     maxTilesPerSubmit: 0,
     dsMaxTilesPerSubmit: 0,
     sharedBufferBytes: 16 * 1024 * 1024,

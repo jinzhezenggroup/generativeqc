@@ -27,6 +27,7 @@
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
+#include "runtime/web_phase_profile.hpp"
 #include "runtime/web_threads.hpp"
 #include "tensor/cpu_linalg.hpp"
 #include "xc_cpu_generated.hpp"
@@ -1769,6 +1770,11 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
                                    int in_gpu_functional_id
 #endif
                                    ) try {
+#ifdef __EMSCRIPTEN__
+  auto& xc_prof = runtime::web_phase_profile::active();
+  ++xc_prof.xc_calls;
+  runtime::web_phase_profile::ScopedTimer xc_timer(xc_prof.xc_total_seconds);
+#endif
   const std::size_t n = basis.nao;
   validate_density_matrix(basis, grid, density, tile_points);
   const bool need_first = (ingredient_mask & 14U) != 0;

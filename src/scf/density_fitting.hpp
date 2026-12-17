@@ -227,6 +227,26 @@ struct DensityFittingUhfGradient {
 [[nodiscard]] std::vector<double> build_streamed_density_fitting_coulomb(
     const StreamedCoulombDfScfState& state, const std::vector<double>& total_density);
 
+#ifdef __EMSCRIPTEN__
+/** Exact FP64 CPU fallback anchor callback passed to an external WebGPU RI-J
+ * accelerator so it can build exact FP64 anchors while contracting deltas on GPU. */
+struct ExternalRijExactAnchorEval {
+  bool (*fn)(const void* ctx, const std::vector<double>& density,
+             std::vector<double>& out_coulomb) noexcept {};
+  const void* ctx{};
+};
+
+/** Optional Emscripten-only callback for Resident-VRAM WebGPU Screened FP32
+ * Incremental RI-J. Returns true on success; false fails closed cleanly to the
+ * built-in CPU streaming MARI-J path. */
+using ExternalStreamedRijCallback = bool (*)(const StreamedCoulombDfScfState& state,
+                                             const std::vector<double>& total_density,
+                                             ExternalRijExactAnchorEval exact_eval,
+                                             std::vector<double>& out_coulomb) noexcept;
+
+void set_external_streamed_rij_callback(ExternalStreamedRijCallback callback) noexcept;
+#endif
+
 /** Evaluate streamed matrix-free pure-Coulomb DF nuclear gradient in O(N_bf^2 + N_aux^2) RAM. */
 [[nodiscard]] std::vector<double> build_streamed_pure_coulomb_df_weighted_derivative(
     const StreamedCoulombDfScfState& state, const std::vector<double>& total_density,

@@ -68,6 +68,7 @@ const SHELL_ASSETS = [
   "./webgpu.mjs",
   "./webgpu-compute.mjs",
   "./webgpu-orbitals.mjs",
+  "./webgpu-rij.mjs",
   "./webgpu-xc.mjs",
   "./webgpu-xc-worker.mjs",
   "./worker.mjs",

@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "molecule/basis.hpp"
+#include "runtime/resource_usage.hpp"
+#include "runtime/web_phase_profile.hpp"
 #include "runtime/web_threads.hpp"
 #include "scf/cuda_density_fitting_eigen.hpp"
 #include "scf/cuda_density_fitting_final_state.hpp"
@@ -1395,6 +1397,10 @@ StreamedCoulombDfScfState prepare_streamed_coulomb_df_scf(const core::System& or
                                                           const core::System& auxiliary_system,
                                                           double relative_threshold,
                                                           double screening_tolerance) {
+#ifdef __EMSCRIPTEN__
+  runtime::web_phase_profile::ScopedTimer rij_prep_timer(
+      runtime::web_phase_profile::active().rij_prep_seconds);
+#endif
   StreamedCoulombDfScfState state;
   state.integrals =
       integrals::prepare_streamed_coulomb_df(orbital_system, auxiliary_system, screening_tolerance);
@@ -1421,11 +1427,53 @@ StreamedCoulombDfScfState prepare_streamed_coulomb_df_scf(const core::System& or
       }
     }
   }
+#ifdef __EMSCRIPTEN__
+  {
+    auto& prof = runtime::web_phase_profile::active();
+    prof.rij_nbf = state.integrals.nbf;
+    prof.rij_naux = state.integrals.naux;
+    const auto& shells = orbital_system.shells;
+    const std::size_t nsh = shells.size();
+    const double max_aux = state.integrals.max_auxiliary_shell_bound;
+    const double tol = std::max(1.0e-12, screening_tolerance);
+    std::size_t kept_sh = 0, kept_ao = 0, pidx = 0;
+    for (std::size_t i = 0; i < nsh; ++i) {
+      const std::size_t ni =
+          molecule::shell_ao_count(shells[i].angular_momentum, orbital_system.basis_representation);
+      for (std::size_t j = i; j < nsh; ++j, ++pidx) {
+        const std::size_t nj = molecule::shell_ao_count(shells[j].angular_momentum,
+                                                        orbital_system.basis_representation);
+        if (pidx < state.integrals.orbital_pair_bounds.size() &&
+            state.integrals.orbital_pair_bounds[pidx] * max_aux >= tol) {
+          ++kept_sh;
+          kept_ao += (i == j) ? (ni * (ni + 1)) / 2 : (ni * nj);
+        }
+      }
+    }
+    prof.rij_screened_shell_pairs = kept_sh;
+    prof.rij_screened_ao_pairs = kept_ao;
+  }
+#endif
   return state;
 }
 
+#ifdef __EMSCRIPTEN__
+namespace {
+ExternalStreamedRijCallback g_external_streamed_rij_callback = nullptr;
+}  // namespace
+
+void set_external_streamed_rij_callback(ExternalStreamedRijCallback callback) noexcept {
+  g_external_streamed_rij_callback = callback;
+}
+#endif
+
 std::vector<double> build_streamed_density_fitting_coulomb(
     const StreamedCoulombDfScfState& state, const std::vector<double>& total_density) {
+#ifdef __EMSCRIPTEN__
+  auto& web_prof = runtime::web_phase_profile::active();
+  ++web_prof.rij_calls;
+  runtime::web_phase_profile::ScopedTimer rij_build_timer(web_prof.rij_build_seconds);
+#endif
   const std::size_t nbf = state.integrals.nbf;
   const std::size_t naux = state.integrals.naux;
   const std::size_t matrix_elements =
@@ -1450,8 +1498,12 @@ std::vector<double> build_streamed_density_fitting_coulomb(
     using Clock = std::chrono::steady_clock;
     const auto t0 = profile_enabled ? Clock::now() : Clock::time_point{};
     // Pass 1: gamma = A^T * D in O(N_aux) RAM.
-    const std::vector<double> raw_charge =
-        integrals::streamed_df_coulomb_gamma(state.integrals, density, screening_scale);
+    const std::vector<double> raw_charge = [&]() {
+#ifdef __EMSCRIPTEN__
+      runtime::web_phase_profile::ScopedTimer p1_timer(web_prof.rij_pass1_seconds);
+#endif
+      return integrals::streamed_df_coulomb_gamma(state.integrals, density, screening_scale);
+    }();
     const auto t1 = profile_enabled ? Clock::now() : Clock::time_point{};
 
     // Apply M^+ = R * R^T in factored form (q = R^T * gamma, c = R * q) so
@@ -1459,28 +1511,38 @@ std::vector<double> build_streamed_density_fitting_coulomb(
     const auto& root = state.metric_factor.inverse_square_root;
     std::vector<double> charge(naux, 0.0);
     std::vector<double> coeffs(naux, 0.0);
-    if (naux >= 16 && tensor::cpu_dense_provider_available()) {
-      const auto plan = df_dense_plan(false);
-      tensor::cpu_gemv('T', naux, naux, root.data(), raw_charge.data(), charge.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemv('N', naux, naux, root.data(), charge.data(), coeffs.data(), 1.0, 0.0, plan);
-    } else {
-      for (std::size_t q = 0; q < naux; ++q) {
-        double s = 0.0;
-        for (std::size_t p = 0; p < naux; ++p) s += root[index(p, q, naux)] * raw_charge[p];
-        charge[q] = s;
-      }
-      for (std::size_t p = 0; p < naux; ++p) {
-        double s = 0.0;
-        for (std::size_t q = 0; q < naux; ++q) s += root[index(p, q, naux)] * charge[q];
-        coeffs[p] = s;
+    {
+#ifdef __EMSCRIPTEN__
+      runtime::web_phase_profile::ScopedTimer m_timer(web_prof.rij_metric_seconds);
+#endif
+      if (naux >= 16 && tensor::cpu_dense_provider_available()) {
+        const auto plan = df_dense_plan(false);
+        tensor::cpu_gemv('T', naux, naux, root.data(), raw_charge.data(), charge.data(), 1.0, 0.0,
+                         plan);
+        tensor::cpu_gemv('N', naux, naux, root.data(), charge.data(), coeffs.data(), 1.0, 0.0,
+                         plan);
+      } else {
+        for (std::size_t q = 0; q < naux; ++q) {
+          double s = 0.0;
+          for (std::size_t p = 0; p < naux; ++p) s += root[index(p, q, naux)] * raw_charge[p];
+          charge[q] = s;
+        }
+        for (std::size_t p = 0; p < naux; ++p) {
+          double s = 0.0;
+          for (std::size_t q = 0; q < naux; ++q) s += root[index(p, q, naux)] * charge[q];
+          coeffs[p] = s;
+        }
       }
     }
     const auto t2 = profile_enabled ? Clock::now() : Clock::time_point{};
 
     // Pass 2: J = A * c in O(N_bf^2) RAM.
-    std::vector<double> potential =
-        integrals::streamed_df_coulomb_potential(state.integrals, coeffs, screening_scale);
+    std::vector<double> potential = [&]() {
+#ifdef __EMSCRIPTEN__
+      runtime::web_phase_profile::ScopedTimer p2_timer(web_prof.rij_pass2_seconds);
+#endif
+      return integrals::streamed_df_coulomb_potential(state.integrals, coeffs, screening_scale);
+    }();
     if (profile_enabled) {
       const auto t3 = Clock::now();
       const double p1_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -1494,6 +1556,31 @@ std::vector<double> build_streamed_density_fitting_coulomb(
     }
     return potential;
   };
+
+#ifdef __EMSCRIPTEN__
+  if (g_external_streamed_rij_callback && !runtime::cpu_resource_observation.active && nbf >= 128 &&
+      naux >= 256) {
+    const auto exact_ctx = [&](const std::vector<double>& d,
+                               std::vector<double>& out_j) noexcept -> bool {
+      try {
+        out_j = eval_direct(d, 1.0, "gpu-anchor", 1.0);
+        return out_j.size() == matrix_elements;
+      } catch (...) {
+        return false;
+      }
+    };
+    const ExternalRijExactAnchorEval exact_eval{
+        [](const void* raw_ctx, const std::vector<double>& d, std::vector<double>& out_j) noexcept
+            -> bool { return (*static_cast<const decltype(exact_ctx)*>(raw_ctx))(d, out_j); },
+        &exact_ctx};
+    std::vector<double> gpu_coulomb;
+    if (g_external_streamed_rij_callback(state, total_density, exact_eval, gpu_coulomb) &&
+        gpu_coulomb.size() == matrix_elements) {
+      ++web_prof.rij_gpu_calls;
+      return gpu_coulomb;
+    }
+  }
+#endif
 
   // Full Incremental RI-J across mid-SCF and tail iterations:
   // - Mid-SCF (1e-3 < max_delta <= 0.35 * max_d): chains J[D] = J[D_ref] + J[D - D_ref]
