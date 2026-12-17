@@ -265,7 +265,10 @@ inline DfMdLayout layout(const core::System& system, bool auxiliary, std::size_t
     primitive.hermite_offset = states;
     primitive.response_offset = responses;
     const auto count = hermites(primitive.first_angular + primitive.second_angular);
-    transforms += primitive.first_count * primitive.second_count * count;
+    transforms =
+        add(transforms, multiply(multiply(static_cast<std::size_t>(primitive.first_count),
+                                          static_cast<std::size_t>(primitive.second_count)),
+                                 static_cast<std::size_t>(count)));
     states += count;
     responses += hermites(primitive.first_angular + primitive.second_angular + 1);
   }

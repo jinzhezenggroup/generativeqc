@@ -63,7 +63,6 @@ DEFAULT_ALLOW_ORIGINS: tuple[str, ...] = (
     DEFAULT_WEB_URL,
     "https://jinzhezenggroup.github.io",
 )
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Map web UI preset slugs / display names to native basis_pack selectors.
 WEB_BASIS_ALIASES = {
@@ -154,36 +153,73 @@ def _default_basis_dir() -> Path | None:
         return None
 
 
-def is_loopback_origin(origin: str) -> bool:
-    """Return True if *origin* is an HTTP(S) loopback origin on any port."""
+_CANONICAL_SCHEMES: dict[str, str] = {"http": "http", "https": "https"}
+_CANONICAL_LOOPBACK_HOSTS: dict[str, str] = {
+    "localhost": "localhost",
+    "127.0.0.1": "127.0.0.1",
+    "::1": "[::1]",
+}
+
+
+def _canonical_loopback_origin(origin: str) -> str | None:
+    """Return a canonical untainted loopback origin string, or None if invalid.
+
+    Rejects control characters and whitespace before calling `urlsplit` because
+    Python's `urllib.parse.urlsplit` strips ASCII CR/LF/TAB characters per
+    WHATWG URL parsing, which would otherwise allow CRLF response splitting if
+    the raw `origin` header were echoed back.
+    """
+    if not origin or any(ord(ch) < 0x21 or ord(ch) == 0x7F for ch in origin):
+        return None
     try:
         parsed = urllib.parse.urlsplit(origin)
-        _ = parsed.port  # Validates numeric port range when present.
+        port = parsed.port  # Validates numeric port range when present.
     except ValueError:
-        return False
-    if parsed.scheme not in {"http", "https"}:
-        return False
+        return None
+    scheme = _CANONICAL_SCHEMES.get(parsed.scheme)
+    if scheme is None:
+        return None
     if parsed.username is not None or parsed.password is not None:
-        return False
+        return None
     if parsed.path or parsed.query or parsed.fragment:
-        return False
-    return (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+        return None
+    host = _CANONICAL_LOOPBACK_HOSTS.get((parsed.hostname or "").lower())
+    if host is None:
+        return None
+    canonical = (
+        f"{scheme}://{host}:{int(port)}" if port is not None else f"{scheme}://{host}"
+    )
+    return canonical if origin.lower() == canonical else None
+
+
+def is_loopback_origin(origin: str) -> bool:
+    """Return True if *origin* is an HTTP(S) loopback origin on any port."""
+    return _canonical_loopback_origin(origin) is not None
 
 
 def resolve_cors_origin(
     origin: str | None, allow_origins: tuple[str, ...] | None
 ) -> str | None:
-    """Return the CORS `Access-Control-Allow-Origin` header value, or None."""
-    if not origin:
+    """Return the CORS `Access-Control-Allow-Origin` header value, or None.
+
+    Always returns either an allowlist constant or a canonically reconstructed
+    loopback origin rather than echoing the raw client `Origin` header, so
+    untrusted CR/LF characters can never reach HTTP response headers.
+    """
+    if not origin or "\r" in origin or "\n" in origin:
         return None
     if allow_origins is None:
-        if origin in DEFAULT_ALLOW_ORIGINS or is_loopback_origin(origin):
-            return origin
-        return None
+        for candidate in DEFAULT_ALLOW_ORIGINS:
+            if origin == candidate:
+                return candidate
+        return _canonical_loopback_origin(origin)
     if "*" in allow_origins:
         return "*"
-    if origin in allow_origins:
-        return origin
+    for candidate in allow_origins:
+        if "\r" in candidate or "\n" in candidate:
+            continue
+        if origin == candidate:
+            return candidate
     return None
 
 
@@ -1140,7 +1176,7 @@ class WebComputeHandler(BaseHTTPRequestHandler):
 
     def _send_cors_headers(self) -> None:
         allowed = self._cors_origin()
-        if allowed is not None:
+        if allowed is not None and "\r" not in allowed and "\n" not in allowed:
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
             # Required by Chrome/Edge Private Network Access (PNA) so HTTPS sites
