@@ -142,7 +142,9 @@ def test_tool_environment_cache_remains_success_only() -> None:
     assert "if:" not in _step("Verify wheel payload and CUDA linkage", section=cuda_job)
     aggregate = WORKFLOW.split("\n  pass:\n", 1)[1]
     assert (
-        "needs: [build_wheels, build_cpu_wheel, release_cpu_wheel, "
+        "needs: [cross_platform_plan, build_wheels, build_cpu_wheel, "
+        "build_cpu_wheel_aarch64, build_cpu_wheel_macos_arm64, "
+        "build_cpu_wheel_windows_amd64, release_cpu_wheel, "
         "release_cuda_wheel, publish_pypi]"
     ) in aggregate
     assert "if: always()" in aggregate

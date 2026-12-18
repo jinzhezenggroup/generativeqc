@@ -751,7 +751,7 @@ class NativeMolecularEvaluator {
     if (retained > limit || frame.coefficients.size() > limit - retained)
       throw std::length_error("occupied tracking exceeds --root-budget-bytes");
     auto available = (limit - retained - frame.coefficients.size()) * sizeof(double);
-    if (host_) available = std::min(available, host_->seed_bytes);
+    if (host_) available = std::min(available, static_cast<std::uint64_t>(host_->seed_bytes));
     generativeqc_warm_seed_snapshot_info_v1 info{};
     info.struct_size = sizeof(info);
     info.abi_version = GENERATIVEQC_ABI_VERSION;
