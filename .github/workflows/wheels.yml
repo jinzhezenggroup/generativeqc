@@ -607,12 +607,48 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Initialize MSVC x64 developer environment for Ninja + sccache
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installPath) { throw "Visual Studio C++ x64 toolset not found" }
+          $vcvars = Join-Path $installPath "VC\Auxiliary\Build\vcvars64.bat"
+          if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found at $vcvars" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name.ToUpperInvariant()] = $_.Value }
+          $beforePaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($entry in ($env:PATH -split ';')) {
+            if ($entry) { [void]$beforePaths.Add($entry.TrimEnd('\')) }
+          }
+          $lines = cmd.exe /d /c "call `"$vcvars`" >nul 2>&1 && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat exited with $LASTEXITCODE" }
+          foreach ($line in $lines) {
+            $idx = $line.IndexOf('=')
+            if ($idx -le 0) { continue }
+            $name = $line.Substring(0, $idx)
+            $val = $line.Substring($idx + 1)
+            if ($name.Equals('PROMPT', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($name.Equals('PATH', [System.StringComparison]::OrdinalIgnoreCase)) {
+              foreach ($entry in ($val -split ';')) {
+                if ($entry -and -not $beforePaths.Contains($entry.TrimEnd('\'))) {
+                  Add-Content -Path $env:GITHUB_PATH -Value $entry
+                }
+              }
+            } elseif (-not $before.ContainsKey($name.ToUpperInvariant()) -or $before[$name.ToUpperInvariant()] -ne $val) {
+              @("$name<<GQC_MSVC_ENV_EOF", $val, "GQC_MSVC_ENV_EOF") | Add-Content -Path $env:GITHUB_ENV
+            }
+          }
+
       - name: Install sccache, ninja, delvewheel, and OpenBLAS provider
         shell: bash
         run: |
           python -m pip install --disable-pip-version-check "sccache>=0.16.0" ninja delvewheel
           python -m venv build/wheel-openblas-provider
           build/wheel-openblas-provider/Scripts/python.exe -m pip install --disable-pip-version-check --no-deps "scipy-openblas32==0.3.34.0.0"
+          cl.exe 2>&1 | head -n 1 || true
+          ninja --version
+          sccache --version
 
       - name: Restore Windows amd64 sccache
         id: cpu_windows_sccache
@@ -634,6 +670,9 @@ jobs:
           CIBW_TEST_COMMAND: >-
             python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1; xtb=generativeqc.Calculator(method='gfn2-xtb', device='cpu'); xr=xtb.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert xr.energy < -0.5; from generativeqc import cuda_cli; assert cuda_cli.main(['status', '--json']) == 0"
           CIBW_ENVIRONMENT_WINDOWS: >-
+            CMAKE_GENERATOR=Ninja
+            CC=cl
+            CXX=cl
             CMAKE_BUILD_PARALLEL_LEVEL=4
             GENERATIVEQC_ENABLE_CUDA=OFF
             GENERATIVEQC_BUILD_CLI=OFF
@@ -645,6 +684,15 @@ jobs:
           package-dir: .
           output-dir: wheelhouse-cpu-windows
           extras: "uv"
+
+      - name: Flush Windows amd64 sccache stats
+        if: always()
+        shell: bash
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}/sccache-cpu-windows-amd64
+        run: |
+          sccache --show-stats || true
+          sccache --stop-server || true
 
       - name: Save Windows amd64 sccache
         if: ${{ always() && steps.cpu_windows_sccache.outputs.cache-primary-key != '' }}
