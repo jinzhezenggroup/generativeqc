@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(GenerativeQC VERSION 0.1.0 LANGUAGES CXX)
+project(GenerativeQC VERSION 0.1.1 LANGUAGES CXX)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 find_package(Threads REQUIRED)
