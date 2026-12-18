@@ -10782,9 +10782,12 @@ const agentController = {
       syncMethod();
     }
     if (typeof args.basis === "string" && args.basis.trim() && !isBuiltinBasisMethod(method.value)) {
-      const targetB = args.basis.trim().toLowerCase();
+      // Normalize Pople star aliases (e.g. 6-31G** -> 6-31g(d,p), 6-31G* -> 6-31g(d)).
+      const rawBasis = args.basis.trim().toLowerCase();
+      const targetB = rawBasis.replace(/\*\*$/, "(d,p)").replace(/\*$/, "(d)");
       const opts = [...basis.options];
       const matchOpt = opts.find(o => o.value.toLowerCase() === targetB || o.textContent.toLowerCase() === targetB)
+        ?? opts.find(o => o.value.toLowerCase() === rawBasis || o.textContent.toLowerCase() === rawBasis)
         ?? opts.find(o => o.textContent.toLowerCase().includes(targetB));
       if (!matchOpt) {
         throw new Error(`Basis '${args.basis}' not found in available basis options.`);

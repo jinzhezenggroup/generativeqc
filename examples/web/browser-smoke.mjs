@@ -121,6 +121,7 @@ async function checkPolarizedBasisAndPackedSolve() {
   try {
     await page.goto(url.href);
     await page.waitForSelector('#engine[data-state="ready"]');
+    await page.locator('[data-ui-mode="pro"]').click();
     await page.locator("#method").selectOption("b3lyp");
     await page.locator("#basis").selectOption({label: "6-31G(d,p)"});
     // Non-minimal polarized bases auto-enable RI/DF with a matched JK-fitting set.
@@ -515,6 +516,10 @@ try {
   assert.equal(await page.locator("#citation-bibtex-details").evaluate(el => el.open), true);
   assert.match(await page.locator("#citation-bibtex").textContent(), /@misc\{xu2026generativeqc,/);
 
+  // Switch from Simple mode to Pro mode to test expert controls (RI/DF, custom basis, Scan, NEB/IRC).
+  await page.locator('[data-ui-mode="pro"]').click();
+  assert.equal(await page.evaluate(() => document.querySelector("#workspace")?.classList.contains("workspace-simple-mode")), false, "Pro mode must reveal expert controls");
+
   await fillXyz(page, "H 0 0 0\nH 0 0 .74");
   await page.locator("#with-forces").uncheck();
   await page.locator("#basis").selectOption("cc-pvdz");
@@ -563,7 +568,8 @@ try {
   assert.equal(await page.locator("#sub-palette").isHidden(), true);
   await page.locator('[data-edit-mode="measure"]').click();
   const mBox = await page.locator("#molecule").boundingBox();
-  const hOffset = Math.min(mBox.width, mBox.height) * 0.2;
+  // Match molecule.mjs auto-fit framing: extent = 1.0 + 0.22 = 1.22, unit = min(w,h) * 0.36 / 1.22.
+  const hOffset = Math.min(mBox.width, mBox.height) * (0.36 / 1.22);
   await page.locator("#molecule").click({position: {x: mBox.width / 2 - hOffset, y: mBox.height / 2}});
   await page.locator("#molecule").click({position: {x: mBox.width / 2 + hOffset, y: mBox.height / 2}});
   assert.equal(await page.locator("#geom-editor").isVisible(), true);
@@ -732,9 +738,6 @@ try {
     assert.match(await page.locator("#engine-tag").textContent(), /WASM-MT.*\d+T/);
   }
   // Optional SCF density fitting, manual XYZ undo/redo, and basis load retry.
-  // Switch from Simple mode to Pro mode to test expert controls (RI/DF, Scan, NEB/IRC).
-  await page.locator('[data-ui-mode="pro"]').click();
-  assert.equal(await page.evaluate(() => document.querySelector("#workspace")?.classList.contains("workspace-simple-mode")), false, "Pro mode must reveal expert controls");
   await clickPreset(page, "water");
   await page.locator("#method").selectOption("pbe");
   await page.locator("#basis").selectOption("sto-3g");
