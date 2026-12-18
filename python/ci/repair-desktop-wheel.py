@@ -63,6 +63,11 @@ def main(argv: list[str] | None = None) -> int:
                 delocate_cmd,
                 "--require-archs",
                 delocate_archs,
+                # CMake pre-stages the private OpenBLAS support libs in
+                # generativeqc/.dylibs; use a distinct delocate subdirectory
+                # so delocate-wheel does not abort on the existing directory.
+                "--lib-sdir",
+                ".delocate-dylibs",
                 "-w",
                 str(dest_dir),
                 "-v",
