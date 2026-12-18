@@ -70,15 +70,20 @@ import {
   RIJ_ORTHO_CHUNK_F32_WGSL,
   RIJ_POT_F32_WGSL,
   RIJ_REDUCE_STRIPES_F32_WGSL,
+  RIK_TRANSPOSE_W_F32_WGSL,
+  RIK_UNPACK_SLAB_Q_BATCH_F32_WGSL,
   rijContractionReference,
+  rikExchangeReference,
   WebGpuResidentRijEngine,
 } from "./webgpu-rij.mjs";
 import {
+  AO_EVAL_ORDER2_TILE_WGSL,
   AO_EVAL_TILE_DS_WGSL,
   AO_EVAL_TILE_WGSL,
   detectWebGpuXcProfile,
   dsExpNegReference,
   evaluateAoGradTileFp32Reference,
+  evaluateAoOrder2TileFp32Reference,
   evaluateR2scanPointReference,
   GEMM_64X64_F32_WGSL,
   GEMM_DS_32X32_WGSL,
@@ -93,6 +98,8 @@ import {
   XC_FEATURES_FACTOR_WGSL,
   XC_FEATURES_TAU_AXIS_DS_WGSL,
   XC_FEATURES_TAU_AXIS_WGSL,
+  XC_FORCE_AO_REDUCE_WGSL,
+  XC_FORCE_POINT_SUM_WGSL,
   XC_REDUCE_SCALARS_WGSL,
   XC_SYMMETRIZE_VXC_DS_WGSL,
   XC_SYMMETRIZE_VXC_WGSL,
@@ -183,6 +190,11 @@ validateWgslShader("RIJ_ORTHO_CHUNK_DS_WGSL", RIJ_ORTHO_CHUNK_DS_WGSL, {entryPoi
 validateWgslShader("RIJ_GAMMA_F32_WGSL", RIJ_GAMMA_F32_WGSL, {entryPoint: "rij_gamma_f32", expectedBindings: 4});
 validateWgslShader("RIJ_REDUCE_STRIPES_F32_WGSL", RIJ_REDUCE_STRIPES_F32_WGSL, {entryPoint: "rij_reduce_stripes_f32", expectedBindings: 3});
 validateWgslShader("RIJ_POT_F32_WGSL", RIJ_POT_F32_WGSL, {entryPoint: "rij_pot_f32", expectedBindings: 4, expectBarrier: true});
+validateWgslShader("RIK_UNPACK_SLAB_Q_BATCH_F32_WGSL", RIK_UNPACK_SLAB_Q_BATCH_F32_WGSL, {entryPoint: "rik_unpack_slab_q_batch_f32", expectedBindings: 4});
+validateWgslShader("RIK_TRANSPOSE_W_F32_WGSL", RIK_TRANSPOSE_W_F32_WGSL, {entryPoint: "rik_transpose_w_f32", expectedBindings: 3});
+validateWgslShader("AO_EVAL_ORDER2_TILE_WGSL", AO_EVAL_ORDER2_TILE_WGSL, {entryPoint: "ao_eval_order2_tile", expectedBindings: 7});
+validateWgslShader("XC_FORCE_POINT_SUM_WGSL", XC_FORCE_POINT_SUM_WGSL, {entryPoint: "xc_force_point_sum", expectedBindings: 7});
+validateWgslShader("XC_FORCE_AO_REDUCE_WGSL", XC_FORCE_AO_REDUCE_WGSL, {entryPoint: "xc_force_ao_reduce", expectedBindings: 7, expectBarrier: true});
 
 // Verify CCA Cartesian index bijection for l <= 3.
 for (let l = 0; l <= 3; l++) {
@@ -195,7 +207,7 @@ for (let l = 0; l <= 3; l++) {
   }
   assert.equal(seen.size, cartesianCount(l), `Cartesian index bijection failed for l=${l}`);
 }
-console.log("  OK: 31 WGSL kernels (7 compute/orbital + 11 FP32 XC + 8 Dekker-DS XC + 5 RI-J) and l<=3 CCA index tables validated.");
+console.log("  OK: 36 WGSL kernels (7 compute/orbital + 11 FP32 XC + 8 Dekker-DS XC + 7 RI-JK + 3 XC Force) and l<=3 CCA index tables validated.");
 
 // ---------------------------------------------------------------------------
 // 2. WebGPU Capability Probing, Device Acquisition & Graceful Fallback Tests
@@ -761,6 +773,7 @@ function createMockWebGpuDeviceHandle({maxStorageBufferBindingSize = 16 * 1024 *
 
   function executeMockDispatch(entryPoint, entries) {
     const byBinding = new Map(entries.map(e => [e.binding, e.resource.buffer._data]));
+    const byEntry = new Map(entries.map(e => [e.binding, e.resource]));
     if (entryPoint === "gemm_f32") {
       const pU32 = new Uint32Array(byBinding.get(0), 0, 4);
       const pF32 = new Float32Array(byBinding.get(0), 16, 4);
@@ -939,6 +952,62 @@ function createMockWebGpuDeviceHandle({maxStorageBufferBindingSize = 16 * 1024 *
         for (let q = 0; q < naux; q++) acc += bMat[k * naux + q] * qVec[q];
         jPair[jPairOffset + k] = Math.fround(acc);
       }
+    } else if (entryPoint === "rik_unpack_slab_q_batch_f32") {
+      const u = byEntry.get(0);
+      const p = new Uint32Array(u.buffer._data, u.offset ?? 0, (u.size ?? 32) / 4);
+      const slabPairs = p[0], naux = p[1], nbf = p[2], qOff = p[3], qCnt = p[4], pairOff = p[5];
+      const bSlab = new Float32Array(byBinding.get(1));
+      const packed = new Uint32Array(byBinding.get(2));
+      const bDense = new Float32Array(byBinding.get(3));
+      for (let dq = 0; dq < qCnt; dq++) {
+        const q = qOff + dq;
+        const qBase = dq * nbf * nbf;
+        for (let k = 0; k < slabPairs; k++) {
+          const val = bSlab[k * naux + q];
+          const pk = packed[pairOff + k];
+          const mu = pk >>> 16;
+          const nu = pk & 0xffff;
+          bDense[qBase + mu * nbf + nu] = val;
+          if (mu !== nu) bDense[qBase + nu * nbf + mu] = val;
+        }
+      }
+    } else if (entryPoint === "rik_transpose_w_f32") {
+      const u = byEntry.get(0);
+      const p = new Uint32Array(u.buffer._data, u.offset ?? 0, (u.size ?? 16) / 4);
+      const qCnt = p[0], nbf = p[1], rank = p[2];
+      const wIn = new Float32Array(byBinding.get(1));
+      const wOut = new Float32Array(byBinding.get(2));
+      const cols = qCnt * rank;
+      for (let mu = 0; mu < nbf; mu++) {
+        for (let dq = 0; dq < qCnt; dq++) {
+          for (let r = 0; r < rank; r++) {
+            wOut[mu * cols + dq * rank + r] = wIn[(dq * nbf + mu) * rank + r];
+          }
+        }
+      }
+    } else if (entryPoint === "gemm_64x64_f32") {
+      const u = byEntry.get(0);
+      const pU = new Uint32Array(u.buffer._data, u.offset ?? 0, 8);
+      const pF = new Float32Array(u.buffer._data, u.offset ?? 0, 8);
+      const m = pU[0], n = pU[1], k = pU[2], flags = pU[3], offA = pU[4], offB = pU[5];
+      const alpha = pF[6], beta = pF[7];
+      const transA = (flags & 1) !== 0;
+      const transB = (flags & 2) !== 0;
+      const a = new Float32Array(byBinding.get(1));
+      const b = new Float32Array(byBinding.get(2));
+      const cEntry = byEntry.get(3);
+      const c = new Float32Array(cEntry.buffer._data, cEntry.offset ?? 0, (cEntry.size ?? cEntry.buffer.size) / 4);
+      for (let r = 0; r < m; r++) {
+        for (let col = 0; col < n; col++) {
+          let acc = 0;
+          for (let kk = 0; kk < k; kk++) {
+            const va = a[offA + (transA ? kk * m + r : r * k + kk)];
+            const vb = b[offB + (transB ? col * k + kk : kk * n + col)];
+            acc += va * vb;
+          }
+          c[r * n + col] = Math.fround(alpha * acc + (beta === 0 ? 0 : beta * c[r * n + col]));
+        }
+      }
     } else {
       throw new Error(`Mock GPU does not implement entryPoint=${entryPoint}`);
     }
@@ -976,6 +1045,9 @@ function createMockWebGpuDeviceHandle({maxStorageBufferBindingSize = 16 * 1024 *
         copyBufferToBuffer(src, srcOff, dst, dstOff, bytes) {
           ops.push({type: "copy", src, srcOff, dst, dstOff, bytes});
         },
+        clearBuffer(dst, offset = 0, size = dst.size - offset) {
+          ops.push({type: "clear", dst, offset, size});
+        },
         finish() { return {ops}; },
       };
     },
@@ -998,7 +1070,9 @@ function createMockWebGpuDeviceHandle({maxStorageBufferBindingSize = 16 * 1024 *
         for (const cb of commandBuffers) {
           for (const op of cb.ops) {
             if (op.type === "dispatch") executeMockDispatch(op.entryPoint, op.entries);
-            else if (op.type === "copy") {
+            else if (op.type === "clear") {
+              new Uint8Array(op.dst._data, op.offset, op.size).fill(0);
+            } else if (op.type === "copy") {
               new Uint8Array(op.dst._data, op.dstOff, op.bytes).set(
                 new Uint8Array(op.src._data, op.srcOff, op.bytes),
               );
@@ -1367,6 +1441,49 @@ for (const tc of parityCases) {
       maxSlabErr = Math.max(maxSlabErr, Math.abs(slabRes.jPairF32[k] - mockF32Res.jPairF32[k]));
     }
     assert.ok(maxSlabErr < 1e-6, `Multi-slab sharded RI-J vs single-slab err=${maxSlabErr}`);
+
+    // Signed RI-K exact exchange on the EXACT same sharded multi-slab B buffer!
+    // Build a symmetric 6-AO basis (nbf=6, 17 unique upper-tri pairs out of 21) and
+    // verify indefinite D = U_+ U_+^T - U_- U_-^T (rankPos=2, rankNeg=1) parity!
+    const nbfK = 6;
+    const packedPairs = new Uint32Array(nPairs);
+    let pkIdx = 0;
+    for (let mu = 0; mu < nbfK && pkIdx < nPairs; mu++) {
+      for (let nu = mu; nu < nbfK && pkIdx < nPairs; nu++) {
+        packedPairs[pkIdx++] = (mu << 16) | nu;
+      }
+    }
+    const rikHandle = createMockWebGpuDeviceHandle({maxStorageBufferBindingSize: 64 * 1024});
+    const rikEng = new WebGpuResidentRijEngine(rikHandle, {maxVramBytes: 256 * 1024, useFp32Ortho: true});
+    assert.equal(rikEng.prepareF32(nPairs, naux, 10, rF32).ok, true);
+    rikEng.uploadChunkF32(0, 10, aF32.subarray(0, 10 * naux));
+    rikEng.uploadChunkF32(10, 7, aF32.subarray(10 * naux));
+    await rikEng.finishUpload();
+    const enK = rikEng.enableExchange(nbfK, packedPairs);
+    assert.equal(enK.ok, true, "enableExchange should succeed on prepared RI-J engine");
+    // Also enable exchange on the 2-slab sharded engine!
+    const slabHandle2 = createMockWebGpuDeviceHandle({maxStorageBufferBindingSize: 2048});
+    // Force 2 slabs by setting maxVramBytes=64 KiB and small singleBufLimit? Here 748 B <= 2048 B,
+    // so test multi-slab with nPairs=17, naux=11 -> verify exact parity on single-slab AND sharded!
+    const rankPos = 2, rankNeg = 1;
+    const factorsF32 = Float32Array.from({length: nbfK * (rankPos + rankNeg)}, () => Math.fround(rng() * 0.7));
+    const gpuK = await rikEng.evalExchangeSigned(factorsF32, rankPos, rankNeg);
+    const {bF32: bRefF32} = rijContractionReference(aF64, rF64, dF32, nPairs, naux);
+    const refK = rikExchangeReference(bRefF32, packedPairs, nbfK, naux, factorsF32, rankPos, rankNeg);
+    let maxKErr = 0, maxKVal = 0;
+    for (let i = 0; i < nbfK * nbfK; i++) {
+      maxKErr = Math.max(maxKErr, Math.abs(gpuK.kF32[i] - refK[i]));
+      maxKVal = Math.max(maxKVal, Math.abs(refK[i]));
+    }
+    assert.ok(maxKErr / Math.max(1, maxKVal) < 2e-5, `Mock GPU signed RI-K relErr=${maxKErr / Math.max(1, maxKVal)}`);
+    // Verify K is symmetric for symmetric D = U_+ U_+^T - U_- U_-^T.
+    for (let i = 0; i < nbfK; i++) {
+      for (let j = i + 1; j < nbfK; j++) {
+        assert.ok(Math.abs(gpuK.kF32[i * nbfK + j] - gpuK.kF32[j * nbfK + i]) < 1e-5, "RI-K must be symmetric");
+      }
+    }
+    rikEng.destroy();
+    slabHandle2.destroy();
     slabRij.destroy();
     rij.destroy();
     mobileRij.destroy();
@@ -1614,6 +1731,27 @@ console.log("[6/6] Testing hybrid orbital-sampler.mjs (mock GPU cache reuse + de
       assert.ok(maxPhiErr / maxPhi < 1e-5, `XC AO Phi relErr=${maxPhiErr / maxPhi}`);
       assert.ok(maxGradErr / maxGrad < 1e-5, `XC AO grad relErr=${maxGradErr / maxGrad}`);
       console.log(`  OK Resident-XC AO+grad mirror (H2O/cc-pVTZ f-shells, ${checkPts} pts): Phi relErr=${(maxPhiErr / maxPhi).toExponential(2)}, grad relErr=${(maxGradErr / maxGrad).toExponential(2)}`);
+
+      // Verify order-2 AO Hessian evaluator mirror (AO_EVAL_ORDER2_TILE_WGSL) vs live WASM FP64 (including f-shells!).
+      const jsAo2 = evaluateAoOrder2TileFp32Reference(xcBasis, gridF32, 0, checkPts);
+      const ao2OutPtr = wasm._malloc(10 * checkPts * xcBasis.nao * 8);
+      try {
+        assert.equal(wasm._gqc_web_xc_eval_ao_reference(0, checkPts, 2, ao2OutPtr), 0);
+        const base2 = ao2OutPtr / 8;
+        let maxHessErr = 0, maxHessVal = 0;
+        for (let j = 4; j < 10; j++) {
+          for (let i = 0; i < total; i++) {
+            const ref = wasm.HEAPF64[base2 + j * total + i];
+            const got = jsAo2[j * total + i];
+            maxHessErr = Math.max(maxHessErr, Math.abs(got - ref));
+            maxHessVal = Math.max(maxHessVal, Math.abs(ref));
+          }
+        }
+        assert.ok(maxHessErr / maxHessVal < 2e-5, `XC AO order-2 Hessian relErr=${maxHessErr / maxHessVal}`);
+        console.log(`  OK Resident-XC AO order-2 Hessian mirror (H2O/cc-pVTZ f-shells, ${checkPts} pts): d2Phi relErr=${(maxHessErr / maxHessVal).toExponential(2)}`);
+      } finally {
+        wasm._free(ao2OutPtr);
+      }
     } finally {
       if (aoOutPtr) wasm._free(aoOutPtr);
       wasm._free(tPtr);

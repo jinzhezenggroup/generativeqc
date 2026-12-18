@@ -39,7 +39,7 @@
  *     immediately in finishUpload() after the one-time setup completes.
  */
 
-import {DEKKER_XC_DS_WGSL_HELPERS} from "./webgpu-xc.mjs";
+import {DEKKER_XC_DS_WGSL_HELPERS, GEMM_64X64_F32_WGSL} from "./webgpu-xc.mjs";
 
 const BUF_USAGE = {
   MAP_READ: 0x0001,
@@ -420,8 +420,141 @@ fn rij_pot_f32(
 }
 `;
 
+/**
+ * Unpack one Q-batch of screened symmetric upper-triangular B_slab[slab_pairs, naux]
+ * into dense symmetric matrices B_dense_batch[q_count, nbf, nbf] for tiled RI-K GEMM.
+ *
+ * Each unique (mu, nu) with mu <= nu appears at most once across all B slabs, so
+ * scattering to (dq, mu, nu) and (dq, nu, mu) is 100% race-free. Uses 16x16 workgroups
+ * with lid.x along dq for coalesced reads across the inner naux dimension of B_slab.
+ * Storage buffers: 3 (<= 8 WebGPU 1.0 minimum), workgroup memory: 0 B.
+ */
+export const RIK_UNPACK_SLAB_Q_BATCH_F32_WGSL = /* wgsl */ `
+struct RikUnpackParams {
+  slab_pairs: u32,
+  naux: u32,
+  nbf: u32,
+  q_offset: u32,
+  q_count: u32,
+  pair_offset: u32,
+  _pad0: u32,
+  _pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: RikUnpackParams;
+@group(0) @binding(1) var<storage, read> b_slab: array<f32>;
+@group(0) @binding(2) var<storage, read> packed_pairs: array<u32>;
+@group(0) @binding(3) var<storage, read_write> b_dense_batch: array<f32>;
+
+@compute @workgroup_size(16, 16, 1)
+fn rik_unpack_slab_q_batch_f32(
+  @builtin(workgroup_id) wg_id: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let dq: u32 = wg_id.x * 16u + lid.x;
+  let k: u32 = wg_id.y * 16u + lid.y;
+  if (dq >= params.q_count || k >= params.slab_pairs) {
+    return;
+  }
+  let q: u32 = params.q_offset + dq;
+  let val: f32 = b_slab[k * params.naux + q];
+  let packed: u32 = packed_pairs[params.pair_offset + k];
+  let mu: u32 = packed >> 16u;
+  let nu: u32 = packed & 0xffffu;
+  let nbf: u32 = params.nbf;
+  let q_base: u32 = dq * nbf * nbf;
+  b_dense_batch[q_base + mu * nbf + nu] = val;
+  if (mu != nu) {
+    b_dense_batch[q_base + nu * nbf + mu] = val;
+  }
+}
+`;
+
+/**
+ * Rearrange half-transformed RI-K tensor W[q_count, nbf, rank] -> W_t[nbf, q_count * rank]
+ * so the final exchange accumulation K += alpha * W_t * W_t^T is a single 64x64 tiled GEMM.
+ * Storage buffers: 2 (<= 8 WebGPU 1.0 minimum), workgroup memory: 0 B.
+ */
+export const RIK_TRANSPOSE_W_F32_WGSL = /* wgsl */ `
+struct RikTransposeParams {
+  q_count: u32,
+  nbf: u32,
+  rank: u32,
+  _pad: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: RikTransposeParams;
+@group(0) @binding(1) var<storage, read> w_in: array<f32>;
+@group(0) @binding(2) var<storage, read_write> w_out: array<f32>;
+
+@compute @workgroup_size(16, 16, 1)
+fn rik_transpose_w_f32(
+  @builtin(workgroup_id) wg_id: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let col: u32 = wg_id.x * 16u + lid.x;
+  let mu: u32 = wg_id.y * 16u + lid.y;
+  let cols: u32 = params.q_count * params.rank;
+  if (col >= cols || mu >= params.nbf) {
+    return;
+  }
+  let dq: u32 = col / params.rank;
+  let r: u32 = col - dq * params.rank;
+  w_out[mu * cols + col] = w_in[(dq * params.nbf + mu) * params.rank + r];
+}
+`;
+
 function align4(bytes) {
   return Math.max(4, Math.ceil(bytes / 4) * 4);
+}
+
+function align256(bytes) {
+  return Math.max(256, Math.ceil(bytes / 256) * 256);
+}
+
+/**
+ * Pure-JS reference mirror of signed-factor RI-K exchange:
+ *   K = sum_Q (B_Q U_+)(B_Q U_+)^T - sum_Q (B_Q U_-)(B_Q U_-)^T
+ * for unit-test verification against WebGPU RI-K shaders.
+ */
+export function rikExchangeReference(bF32, packedPairs, nbf, naux, factorsF32, rankPos, rankNeg = 0) {
+  const nPairs = packedPairs.length;
+  const kOut = new Float64Array(nbf * nbf);
+  const bq = new Float64Array(nbf * nbf);
+  const runSign = (rank, factorOff, sign) => {
+    if (rank <= 0) return;
+    const w = new Float64Array(nbf * rank);
+    for (let q = 0; q < naux; q++) {
+      bq.fill(0);
+      for (let p = 0; p < nPairs; p++) {
+        const pk = packedPairs[p];
+        const mu = pk >>> 16;
+        const nu = pk & 0xffff;
+        const val = bF32[p * naux + q];
+        bq[mu * nbf + nu] = val;
+        if (mu !== nu) bq[nu * nbf + mu] = val;
+      }
+      for (let mu = 0; mu < nbf; mu++) {
+        for (let r = 0; r < rank; r++) {
+          let sum = 0;
+          for (let nu = 0; nu < nbf; nu++) {
+            sum += bq[mu * nbf + nu] * factorsF32[factorOff + nu * rank + r];
+          }
+          w[mu * rank + r] = sum;
+        }
+      }
+      for (let mu = 0; mu < nbf; mu++) {
+        for (let nu = 0; nu < nbf; nu++) {
+          let acc = 0;
+          for (let r = 0; r < rank; r++) acc += w[mu * rank + r] * w[nu * rank + r];
+          kOut[mu * nbf + nu] += sign * acc;
+        }
+      }
+    }
+  };
+  runSign(rankPos, 0, 1.0);
+  runSign(rankNeg, nbf * rankPos, -1.0);
+  return kOut;
 }
 
 /**
@@ -477,7 +610,7 @@ export class WebGpuResidentRijEngine {
     this.useFp32Ortho = Boolean(useFp32Ortho);
     this.pipelines = new Map();
     this.state = null;
-    this.statsCounters = {prepares: 0, chunksUploaded: 0, contractCalls: 0};
+    this.statsCounters = {prepares: 0, chunksUploaded: 0, contractCalls: 0, exchangeCalls: 0};
   }
 
   _checkActive() {
@@ -496,6 +629,15 @@ export class WebGpuResidentRijEngine {
         entryPoint: "rij_reduce_stripes_f32",
       },
       rij_pot_f32: {code: RIJ_POT_F32_WGSL, entryPoint: "rij_pot_f32"},
+      rik_unpack_slab_q_batch_f32: {
+        code: RIK_UNPACK_SLAB_Q_BATCH_F32_WGSL,
+        entryPoint: "rik_unpack_slab_q_batch_f32",
+      },
+      rik_transpose_w_f32: {
+        code: RIK_TRANSPOSE_W_F32_WGSL,
+        entryPoint: "rik_transpose_w_f32",
+      },
+      gemm_64x64_f32: {code: GEMM_64X64_F32_WGSL, entryPoint: "gemm_64x64_f32"},
     };
     const spec = specs[name];
     if (!spec) throw new Error(`Unknown RI-J pipeline: ${name}`);
@@ -530,9 +672,18 @@ export class WebGpuResidentRijEngine {
     this.state.staging = null;
   }
 
+  _releaseExchange() {
+    if (!this.state?.exchange) return;
+    for (const buf of Object.values(this.state.exchange.buffers)) {
+      buf?.destroy?.();
+    }
+    this.state.exchange = null;
+  }
+
   release() {
     if (!this.state) return;
     this._releaseStaging();
+    this._releaseExchange();
     for (const slab of this.state.slabs ?? []) {
       slab.bBuf?.destroy?.();
       slab.gammaParamBuf?.destroy?.();
@@ -893,6 +1044,296 @@ export class WebGpuResidentRijEngine {
     const jPairF32 = await this._readbackF32(b.jPairReadback, jBytes);
     this.statsCounters.contractCalls++;
     return {jPairF32, elapsedMs: performance.now() - t0};
+  }
+
+  /**
+   * Enable Resident-VRAM WebGPU RI-K exact exchange on the ALREADY uploaded
+   * sharded B[nPairs, naux] slabs (zero duplicate B VRAM!).
+   *
+   * Uploads `packedAoPairsU32` (nPairs uint32s: `(mu << 16) | nu`) once and
+   * allocates a bounded Q-batch scratch buffer `B_dense_batch[qBatch, nbf, nbf]`
+   * (<= 16 MiB on mobile / <= 32 MiB on desktop) so Safari's 128 MiB binding cap
+   * and mobile VRAM limits are strictly respected.
+   */
+  enableExchange(nbf, packedAoPairsU32, {maxBatchesPerSubmit = 16} = {}) {
+    this._checkActive();
+    const st = this.state;
+    if (!st || !(nbf > 0) || !packedAoPairsU32 || packedAoPairsU32.length < st.nPairs) {
+      return {ok: false, reason: "not-prepared"};
+    }
+    this._releaseExchange();
+    const maxStorage = this.handle.limits?.maxStorageBufferBindingSize ?? 128 * 1024 * 1024;
+    const maxBuf = this.handle.limits?.maxBufferSize ?? maxStorage;
+    const maxWg = this.handle.limits?.maxComputeWorkgroupsPerDimension ?? 65535;
+    const singleBufLimit = Math.min(this.maxVramBytes, maxStorage, maxBuf);
+    for (const slab of st.slabs) {
+      if (Math.ceil(slab.pairCount / 16) > maxWg) {
+        return {ok: false, reason: "exceeds-workgroup-limit"};
+      }
+    }
+
+    const matBytes = nbf * nbf * 4;
+    const targetBatchBytes = Math.min(singleBufLimit, this.useFp32Ortho ? 16 * 1024 * 1024 : 32 * 1024 * 1024);
+    const qBatch = Math.max(1, Math.min(64, st.naux, Math.floor(targetBatchBytes / matBytes)));
+    const bDenseBytes = qBatch * matBytes;
+    const pairIndexBytes = st.nPairs * 4;
+    if (bDenseBytes > singleBufLimit || matBytes > singleBufLimit || pairIndexBytes > singleBufLimit) {
+      return {ok: false, reason: "exceeds-vram-limit"};
+    }
+
+    const numBatches = Math.ceil(st.naux / qBatch);
+    const unpackSlots = numBatches * st.slabs.length;
+    const unpackUniformBytes = align256(unpackSlots * 256);
+    // 2 sign passes (pos/neg) * (2 GEMM + 1 transpose) uniform slots per batch.
+    const opUniformBytes = align256(numBatches * 6 * 256);
+
+    const buffers = {
+      packedPairsBuf: this._makeBuffer(pairIndexBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rik-pairs"),
+      bDenseBatchBuf: this._makeBuffer(bDenseBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rik-b-dense"),
+      kBuf: this._makeBuffer(matBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_SRC | BUF_USAGE.COPY_DST, "rik-k"),
+      kReadbackBuf: this._makeBuffer(matBytes, BUF_USAGE.MAP_READ | BUF_USAGE.COPY_DST, "rik-k-rb"),
+      unpackUniformBuf: this._makeBuffer(unpackUniformBytes, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rik-unpack-u"),
+      opUniformBuf: this._makeBuffer(opUniformBytes, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rik-op-u"),
+      factorBuf: null,
+      wBuf: null,
+      wtBuf: null,
+    };
+
+    this.device.queue.writeBuffer(
+      buffers.packedPairsBuf,
+      0,
+      packedAoPairsU32.buffer,
+      packedAoPairsU32.byteOffset,
+      pairIndexBytes,
+    );
+
+    const unpackPipe = this._getPipeline("rik_unpack_slab_q_batch_f32");
+    const transposePipe = this._getPipeline("rik_transpose_w_f32");
+    const gemmPipe = this._getPipeline("gemm_64x64_f32");
+
+    // Pre-populate unpack uniforms & bind groups for all (batch, slab) pairs.
+    const unpackData = new Uint32Array((unpackSlots * 256) / 4);
+    const batchUnpacks = [];
+    let slot = 0;
+    for (let bIdx = 0; bIdx < numBatches; bIdx++) {
+      const qOffset = bIdx * qBatch;
+      const qCount = Math.min(qBatch, st.naux - qOffset);
+      const slabEntries = [];
+      for (const slab of st.slabs) {
+        const uOff = slot * 64; // 64 uint32s = 256 bytes
+        unpackData[uOff + 0] = slab.pairCount;
+        unpackData[uOff + 1] = st.naux;
+        unpackData[uOff + 2] = nbf;
+        unpackData[uOff + 3] = qOffset;
+        unpackData[uOff + 4] = qCount;
+        unpackData[uOff + 5] = slab.pairOffset;
+        const bg = this.device.createBindGroup({
+          layout: unpackPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: buffers.unpackUniformBuf, offset: slot * 256, size: 32}},
+            {binding: 1, resource: {buffer: slab.bBuf}},
+            {binding: 2, resource: {buffer: buffers.packedPairsBuf}},
+            {binding: 3, resource: {buffer: buffers.bDenseBatchBuf}},
+          ],
+        });
+        slabEntries.push({
+          bg,
+          wgX: Math.ceil(qCount / 16),
+          wgY: Math.ceil(slab.pairCount / 16),
+        });
+        slot++;
+      }
+      batchUnpacks.push({qOffset, qCount, slabEntries});
+    }
+    this.device.queue.writeBuffer(buffers.unpackUniformBuf, 0, unpackData);
+
+    st.exchange = {
+      nbf,
+      qBatch,
+      numBatches,
+      singleBufLimit,
+      maxBatchesPerSubmit: Math.max(1, this.useFp32Ortho ? Math.min(4, maxBatchesPerSubmit) : maxBatchesPerSubmit),
+      capRank: 0,
+      buffers,
+      unpackPipe,
+      transposePipe,
+      gemmPipe,
+      batchUnpacks,
+    };
+    return {ok: true, qBatch, numBatches, scratchBytes: bDenseBytes + 2 * matBytes};
+  }
+
+  _ensureExchangeRankBuffers(ex, totalRank) {
+    if (totalRank <= ex.capRank && ex.buffers.factorBuf) return true;
+    const newRank = Math.max(totalRank, Math.min(ex.nbf, Math.max(64, totalRank)));
+    const factorBytes = ex.nbf * newRank * 4;
+    const wBytes = ex.qBatch * ex.nbf * newRank * 4;
+    if (factorBytes > ex.singleBufLimit || wBytes > ex.singleBufLimit) return false;
+    ex.buffers.factorBuf?.destroy?.();
+    ex.buffers.wBuf?.destroy?.();
+    ex.buffers.wtBuf?.destroy?.();
+    ex.buffers.factorBuf = this._makeBuffer(factorBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rik-factor");
+    ex.buffers.wBuf = this._makeBuffer(wBytes, BUF_USAGE.STORAGE, "rik-w");
+    ex.buffers.wtBuf = this._makeBuffer(wBytes, BUF_USAGE.STORAGE, "rik-wt");
+    ex.capRank = newRank;
+    return true;
+  }
+
+  /**
+   * Evaluate exact-exchange matrix K[nbf, nbf] for any symmetric (including
+   * indefinite DIIS or Delta-D) matrix represented as D = U_+ U_+^T - U_- U_-^T:
+   *   K = sum_Q (B_Q U_+)(B_Q U_+)^T - sum_Q (B_Q U_-)(B_Q U_-)^T
+   *
+   * `factorsF32` packs row-major U_+ (nbf * rankPos) followed by U_- (nbf * rankNeg).
+   * Runs inside bounded command buffers (mobile Metal watchdog safe) with ONE readback.
+   */
+  async evalExchangeSigned(factorsF32, rankPos, rankNeg = 0) {
+    this._checkActive();
+    const st = this.state;
+    const ex = st?.exchange;
+    if (!ex) throw new Error("RI-K exchange not enabled on RI-J engine.");
+    const nbf = ex.nbf;
+    const rPos = Math.max(0, rankPos | 0);
+    const rNeg = Math.max(0, rankNeg | 0);
+    const totalRank = rPos + rNeg;
+    if (totalRank === 0) {
+      return {kF32: new Float32Array(nbf * nbf), elapsedMs: 0};
+    }
+    if (factorsF32.length < nbf * totalRank) {
+      throw new RangeError("RI-K factorsF32 shorter than nbf * (rankPos + rankNeg).");
+    }
+    if (!this._ensureExchangeRankBuffers(ex, totalRank)) {
+      throw new RangeError("RI-K rank scratch exceeds WebGPU single-buffer limit.");
+    }
+
+    const t0 = performance.now();
+    const b = ex.buffers;
+    this.device.queue.writeBuffer(
+      b.factorBuf,
+      0,
+      factorsF32.buffer,
+      factorsF32.byteOffset,
+      nbf * totalRank * 4,
+    );
+
+    // Pre-write all GEMM & transpose uniforms into opUniformBuf (256 B stride).
+    const opBytes = ex.numBatches * 6 * 256;
+    const opU32 = new Uint32Array(opBytes / 4);
+    const opF32 = new Float32Array(opU32.buffer);
+    const writeGemmSlot = (slotIdx, m, n, k, flags, offA, offB, alpha, beta) => {
+      const o = slotIdx * 64;
+      opU32[o + 0] = m;
+      opU32[o + 1] = n;
+      opU32[o + 2] = k;
+      opU32[o + 3] = flags;
+      opU32[o + 4] = offA;
+      opU32[o + 5] = offB;
+      opF32[o + 6] = alpha;
+      opF32[o + 7] = beta;
+    };
+    const writeTransSlot = (slotIdx, qCount, rank) => {
+      const o = slotIdx * 64;
+      opU32[o + 0] = qCount;
+      opU32[o + 1] = nbf;
+      opU32[o + 2] = rank;
+      opU32[o + 3] = 0;
+    };
+
+    const signPasses = [];
+    if (rPos > 0) signPasses.push({rank: rPos, factorOff: 0, alpha: 1.0, idx: 0});
+    if (rNeg > 0) signPasses.push({rank: rNeg, factorOff: nbf * rPos, alpha: -1.0, idx: 1});
+
+    for (let bIdx = 0; bIdx < ex.numBatches; bIdx++) {
+      const {qCount} = ex.batchUnpacks[bIdx];
+      for (const sp of signPasses) {
+        const baseSlot = bIdx * 6 + sp.idx * 3;
+        writeGemmSlot(baseSlot + 0, qCount * nbf, sp.rank, nbf, 0, 0, sp.factorOff, 1.0, 0.0);
+        writeTransSlot(baseSlot + 1, qCount, sp.rank);
+        writeGemmSlot(baseSlot + 2, nbf, nbf, qCount * sp.rank, 2, 0, 0, sp.alpha, 1.0);
+      }
+    }
+    this.device.queue.writeBuffer(b.opUniformBuf, 0, opU32);
+
+    const kBytes = nbf * nbf * 4;
+    let enc = this.device.createCommandEncoder({label: "rik-eval-enc-0"});
+    enc.clearBuffer(b.kBuf, 0, kBytes);
+    let batchesInEnc = 0;
+
+    for (let bIdx = 0; bIdx < ex.numBatches; bIdx++) {
+      const bu = ex.batchUnpacks[bIdx];
+      const denseBytes = bu.qCount * nbf * nbf * 4;
+      enc.clearBuffer(b.bDenseBatchBuf, 0, denseBytes);
+
+      const pUnpack = enc.beginComputePass();
+      pUnpack.setPipeline(ex.unpackPipe);
+      for (const se of bu.slabEntries) {
+        pUnpack.setBindGroup(0, se.bg);
+        pUnpack.dispatchWorkgroups(se.wgX, se.wgY, 1);
+      }
+      pUnpack.end();
+
+      for (const sp of signPasses) {
+        const baseSlot = bIdx * 6 + sp.idx * 3;
+        const g1Bg = this.device.createBindGroup({
+          layout: ex.gemmPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 0) * 256, size: 32}},
+            {binding: 1, resource: {buffer: b.bDenseBatchBuf}},
+            {binding: 2, resource: {buffer: b.factorBuf}},
+            {binding: 3, resource: {buffer: b.wBuf}},
+          ],
+        });
+        const tBg = this.device.createBindGroup({
+          layout: ex.transposePipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 1) * 256, size: 16}},
+            {binding: 1, resource: {buffer: b.wBuf}},
+            {binding: 2, resource: {buffer: b.wtBuf}},
+          ],
+        });
+        const g2Bg = this.device.createBindGroup({
+          layout: ex.gemmPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 2) * 256, size: 32}},
+            {binding: 1, resource: {buffer: b.wtBuf}},
+            {binding: 2, resource: {buffer: b.wtBuf}},
+            {binding: 3, resource: {buffer: b.kBuf}},
+          ],
+        });
+
+        const pGemm1 = enc.beginComputePass();
+        pGemm1.setPipeline(ex.gemmPipe);
+        pGemm1.setBindGroup(0, g1Bg);
+        pGemm1.dispatchWorkgroups(Math.ceil(sp.rank / 64), Math.ceil((bu.qCount * nbf) / 64), 1);
+        pGemm1.end();
+
+        const pTrans = enc.beginComputePass();
+        pTrans.setPipeline(ex.transposePipe);
+        pTrans.setBindGroup(0, tBg);
+        pTrans.dispatchWorkgroups(Math.ceil((bu.qCount * sp.rank) / 16), Math.ceil(nbf / 16), 1);
+        pTrans.end();
+
+        const pGemm2 = enc.beginComputePass();
+        pGemm2.setPipeline(ex.gemmPipe);
+        pGemm2.setBindGroup(0, g2Bg);
+        pGemm2.dispatchWorkgroups(Math.ceil(nbf / 64), Math.ceil(nbf / 64), 1);
+        pGemm2.end();
+      }
+
+      batchesInEnc++;
+      if (batchesInEnc >= ex.maxBatchesPerSubmit && bIdx + 1 < ex.numBatches) {
+        this.device.queue.submit([enc.finish()]);
+        enc = this.device.createCommandEncoder({label: `rik-eval-enc-${bIdx + 1}`});
+        batchesInEnc = 0;
+      }
+    }
+
+    enc.copyBufferToBuffer(b.kBuf, 0, b.kReadbackBuf, 0, kBytes);
+    this.device.queue.submit([enc.finish()]);
+
+    const kF32 = await this._readbackF32(b.kReadbackBuf, kBytes);
+    this.statsCounters.exchangeCalls++;
+    return {kF32, elapsedMs: performance.now() - t0};
   }
 
   destroy() {

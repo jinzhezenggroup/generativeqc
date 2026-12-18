@@ -612,6 +612,8 @@ class RksGgaGemm {
 thread_local bool g_xc_fp32_proposal_enabled = false;
 #ifdef __EMSCRIPTEN__
 ExternalFp32RksXcCallback g_external_fp32_rks_xc_callback = nullptr;
+ExternalFp32UksXcCallback g_external_fp32_uks_xc_callback = nullptr;
+ExternalWebGpuXcForceCallback g_external_webgpu_xc_force_callback = nullptr;
 #endif
 
 /** Self-contained L1-blocked 4x8 row-major FP32 GEMM (`C = beta * C + op(A) * B`).
@@ -1756,6 +1758,120 @@ bool run_external_rks_point_xc(const EvalType& eval,
     return false;
   }
 }
+
+template <class Evaluator, class InScalar, class OutScalar>
+bool run_external_uks_point_xc(const Evaluator& eval, bool need_first, bool need_tau,
+                               std::size_t npts, const InScalar* alpha_features,
+                               const InScalar* beta_features, const double* grid_weights,
+                               OutScalar* out_alpha_weights, OutScalar* out_beta_weights,
+                               double& out_energy, double& out_alpha_electrons,
+                               double& out_beta_electrons) noexcept {
+  try {
+    constexpr std::size_t kChunk = 512;
+    const std::size_t nchunks = (npts + kChunk - 1) / kChunk;
+    const unsigned nthreads = runtime::web_threads::worker_count(nchunks);
+    std::vector<double> thread_e(nthreads, 0.0);
+    std::vector<double> thread_na(nthreads, 0.0);
+    std::vector<double> thread_nb(nthreads, 0.0);
+    std::atomic<bool> failed{false};
+    const auto worker_body = [&](unsigned tid, unsigned total_workers) {
+      try {
+        double local_e = 0.0;
+        double local_na = 0.0;
+        double local_nb = 0.0;
+        for (std::size_t c = tid; c < nchunks; c += total_workers) {
+          if (failed.load(std::memory_order_relaxed)) return;
+          const std::size_t begin = c * kChunk;
+          const std::size_t end = std::min(begin + kChunk, npts);
+          for (std::size_t g = begin; g < end; ++g) {
+            const double w = grid_weights[g];
+            const InScalar* feat_ptr[2]{alpha_features + 5 * g, beta_features + 5 * g};
+            double rho[2]{0.0, 0.0};
+            double grad[2][3]{};
+            double tau[2]{0.0, 0.0};
+            for (unsigned spin = 0; spin < 2; ++spin) {
+              const double raw_r = static_cast<double>(feat_ptr[spin][0]);
+              rho[spin] = (std::isfinite(raw_r) && raw_r > 0.0) ? raw_r : 0.0;
+              if (need_first && rho[spin] > 0.0) {
+                grad[spin][0] = static_cast<double>(feat_ptr[spin][1]);
+                grad[spin][1] = static_cast<double>(feat_ptr[spin][2]);
+                grad[spin][2] = static_cast<double>(feat_ptr[spin][3]);
+              }
+              if (need_tau && rho[spin] > 0.0) {
+                const double raw_t = static_cast<double>(feat_ptr[spin][4]);
+                tau[spin] = (std::isfinite(raw_t) && raw_t > 0.0) ? raw_t : 0.0;
+              }
+            }
+            local_na += w * rho[0];
+            local_nb += w * rho[1];
+            const auto xc = eval(rho, grad, tau);
+            if (!std::isfinite(xc.energy)) {
+              failed.store(true, std::memory_order_relaxed);
+              return;
+            }
+            local_e += w * xc.energy;
+            OutScalar* out_ptr[2]{out_alpha_weights + 5 * g, out_beta_weights + 5 * g};
+            for (unsigned spin = 0; spin < 2; ++spin) {
+              const double vr = xc.rho[spin];
+              const double vgx = need_first ? xc.gradient[spin][0] : 0.0;
+              const double vgy = need_first ? xc.gradient[spin][1] : 0.0;
+              const double vgz = need_first ? xc.gradient[spin][2] : 0.0;
+              const double vk = need_tau ? xc.kinetic[spin] : 0.0;
+              if (!std::isfinite(vr) || !std::isfinite(vgx) || !std::isfinite(vgy) ||
+                  !std::isfinite(vgz) || !std::isfinite(vk)) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+              }
+              out_ptr[spin][0] = static_cast<OutScalar>(w * vr);
+              out_ptr[spin][1] = static_cast<OutScalar>(w * vgx);
+              out_ptr[spin][2] = static_cast<OutScalar>(w * vgy);
+              out_ptr[spin][3] = static_cast<OutScalar>(w * vgz);
+              out_ptr[spin][4] = static_cast<OutScalar>(w * vk);
+            }
+          }
+        }
+        thread_e[tid] = local_e;
+        thread_na[tid] = local_na;
+        thread_nb[tid] = local_nb;
+      } catch (...) {
+        failed.store(true, std::memory_order_relaxed);
+      }
+    };
+    if (nthreads > 1U) {
+      runtime::web_threads::run_parallel(nthreads, worker_body);
+    } else {
+      worker_body(0U, 1U);
+    }
+    if (failed.load(std::memory_order_relaxed)) return false;
+    out_energy = std::accumulate(thread_e.begin(), thread_e.end(), 0.0);
+    out_alpha_electrons = std::accumulate(thread_na.begin(), thread_na.end(), 0.0);
+    out_beta_electrons = std::accumulate(thread_nb.begin(), thread_nb.end(), 0.0);
+    return std::isfinite(out_energy) && std::isfinite(out_alpha_electrons) &&
+           std::isfinite(out_beta_electrons);
+  } catch (...) {
+    return false;
+  }
+}
+
+bool webgpu_xc_basis_supported(const AoBasis& basis) noexcept {
+  const std::size_t n = basis.nao;
+  const std::size_t expected_packed = 3 * basis.natom + 2 * basis.nprimitive + 16 * n;
+  if (basis.natom == 0 || basis.nprimitive == 0 || basis.packed.size() != expected_packed)
+    return false;
+  const double* aos = basis.packed.data() + 3 * basis.natom + 2 * basis.nprimitive;
+  for (std::size_t mu = 0; mu < n; ++mu) {
+    const double* rec = aos + 16 * mu;
+    const auto term_count = static_cast<unsigned>(rec[3]);
+    if (term_count > 3U) return false;
+    for (unsigned t = 0; t < term_count; ++t) {
+      const unsigned lx = static_cast<unsigned>(rec[4 + 4 * t]);
+      const unsigned ly = static_cast<unsigned>(rec[5 + 4 * t]);
+      const unsigned lz = static_cast<unsigned>(rec[6 + 4 * t]);
+      if (lx + ly + lz > 3U) return false;
+    }
+  }
+  return true;
+}
 #endif
 
 template <class Evaluator>
@@ -2287,6 +2403,12 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
                                        std::size_t tile_points, unsigned ingredient_mask,
                                        Evaluator&& evaluate, const char* method,
                                        bool allow_panel) try {
+#ifdef __EMSCRIPTEN__
+  auto& xc_prof = runtime::web_phase_profile::active();
+  ++xc_prof.xc_calls;
+  ++xc_prof.uks_xc_calls;
+  runtime::web_phase_profile::ScopedTimer xc_timer(xc_prof.xc_total_seconds);
+#endif
   validate_density_matrix(basis, grid, alpha_density, tile_points);
   validate_density_matrix(basis, grid, beta_density, tile_points);
   const bool need_first = (ingredient_mask & 14U) != 0;
@@ -2295,6 +2417,69 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
   SpinXcIntegral result;
   for (auto& potential : result.potential) potential.assign(n * n, 0.0);
   result.points = grid.point_count();
+#ifdef __EMSCRIPTEN__
+  ExternalUksXcAnchorCapture anchor_capture;
+  bool capture_cpu_anchor = false;
+  if (allow_panel && !runtime::cpu_resource_observation.active &&
+      g_external_fp32_uks_xc_callback != nullptr && n >= 64 && result.points >= 8192 &&
+      (ingredient_mask == 1U || ingredient_mask == 7U || ingredient_mask == 15U) &&
+      webgpu_xc_basis_supported(basis)) {
+    struct UksPointCtx {
+      const std::remove_reference_t<Evaluator>& eval;
+      bool need_first;
+      bool need_tau;
+    } point_ctx{evaluate, need_first, need_tau};
+    const ExternalUksPointXcEval point_eval{
+        [](const void* raw_ctx, std::size_t npts, const float* alpha_features_f32,
+           const float* beta_features_f32, const double* grid_weights, float* out_alpha_weights_f32,
+           float* out_beta_weights_f32, double& out_energy, double& out_alpha_electrons,
+           double& out_beta_electrons) noexcept -> bool {
+          const auto* ctx = static_cast<const UksPointCtx*>(raw_ctx);
+          return run_external_uks_point_xc(ctx->eval, ctx->need_first, ctx->need_tau, npts,
+                                           alpha_features_f32, beta_features_f32, grid_weights,
+                                           out_alpha_weights_f32, out_beta_weights_f32, out_energy,
+                                           out_alpha_electrons, out_beta_electrons);
+        },
+        [](const void* raw_ctx, std::size_t npts, const double* alpha_features_f64,
+           const double* beta_features_f64, const double* grid_weights,
+           double* out_alpha_weights_f64, double* out_beta_weights_f64, double& out_energy,
+           double& out_alpha_electrons, double& out_beta_electrons) noexcept -> bool {
+          const auto* ctx = static_cast<const UksPointCtx*>(raw_ctx);
+          return run_external_uks_point_xc(ctx->eval, ctx->need_first, ctx->need_tau, npts,
+                                           alpha_features_f64, beta_features_f64, grid_weights,
+                                           out_alpha_weights_f64, out_beta_weights_f64, out_energy,
+                                           out_alpha_electrons, out_beta_electrons);
+        },
+        &point_ctx};
+
+    const bool high_precision = !xc_fp32_proposal_enabled();
+    if (g_external_fp32_uks_xc_callback(basis, grid, alpha_density, beta_density, ingredient_mask,
+                                        high_precision, point_eval, result, &anchor_capture)) {
+      if (std::isfinite(result.energy) && std::isfinite(result.electrons[0]) &&
+          std::isfinite(result.electrons[1]) && result.potential[0].size() == n * n &&
+          result.potential[1].size() == n * n) {
+        return result;
+      }
+      result.energy = 0.0;
+      result.electrons = {0.0, 0.0};
+      for (auto& potential : result.potential) potential.assign(n * n, 0.0);
+    } else if (high_precision && anchor_capture.commit != nullptr) {
+      try {
+        for (unsigned spin = 0; spin < 2; ++spin) {
+          anchor_capture.features_f64[spin].assign(5 * result.points, 0.0);
+          anchor_capture.weights_f64[spin].assign(5 * result.points, 0.0);
+        }
+        capture_cpu_anchor = true;
+      } catch (...) {
+        for (unsigned spin = 0; spin < 2; ++spin) {
+          anchor_capture.features_f64[spin].clear();
+          anchor_capture.weights_f64[spin].clear();
+        }
+        anchor_capture.commit = nullptr;
+      }
+    }
+  }
+#endif
   const std::size_t max_points = std::min(tile_points, result.points);
   RksGgaGemm gemm;
   const bool panel_allowed_for_mask =
@@ -2469,6 +2654,25 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
       const auto xc = evaluate(rho, gradient, tau);
       const double weight = grid.weights()[begin + point];
       acc_energy += weight * xc.energy;
+#ifdef __EMSCRIPTEN__
+      if (capture_cpu_anchor) {
+        const std::size_t g = begin + point;
+        for (unsigned spin = 0; spin < 2; ++spin) {
+          double* f_dst = anchor_capture.features_f64[spin].data() + 5 * g;
+          double* w_dst = anchor_capture.weights_f64[spin].data() + 5 * g;
+          f_dst[0] = rho[spin];
+          f_dst[1] = need_first ? gradient[spin][0] : 0.0;
+          f_dst[2] = need_first ? gradient[spin][1] : 0.0;
+          f_dst[3] = need_first ? gradient[spin][2] : 0.0;
+          f_dst[4] = need_tau ? tau[spin] : 0.0;
+          w_dst[0] = weight * xc.rho[spin];
+          w_dst[1] = need_first ? weight * xc.gradient[spin][0] : 0.0;
+          w_dst[2] = need_first ? weight * xc.gradient[spin][1] : 0.0;
+          w_dst[3] = need_first ? weight * xc.gradient[spin][2] : 0.0;
+          w_dst[4] = need_tau ? weight * xc.kinetic[spin] : 0.0;
+        }
+      }
+#endif
       for (unsigned spin = 0; spin < 2; ++spin) {
         acc_electrons[spin] += weight * rho[spin];
         if (use_panel) {
@@ -2593,6 +2797,13 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
     if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
     if (!std::isfinite(result.energy))
       throw std::runtime_error(std::string("nonfinite ") + method + " UKS semilocal energy");
+#ifdef __EMSCRIPTEN__
+    if (capture_cpu_anchor && anchor_capture.commit != nullptr) {
+      anchor_capture.commit(anchor_capture.ctx, basis, grid, alpha_density, beta_density,
+                            ingredient_mask, std::move(anchor_capture.features_f64),
+                            std::move(anchor_capture.weights_f64), result);
+    }
+#endif
     return result;
   }
 #endif
@@ -2611,6 +2822,13 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
   if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
   if (!std::isfinite(result.energy))
     throw std::runtime_error(std::string("nonfinite ") + method + " UKS semilocal energy");
+#ifdef __EMSCRIPTEN__
+  if (capture_cpu_anchor && anchor_capture.commit != nullptr) {
+    anchor_capture.commit(anchor_capture.ctx, basis, grid, alpha_density, beta_density,
+                          ingredient_mask, std::move(anchor_capture.features_f64),
+                          std::move(anchor_capture.weights_f64), result);
+  }
+#endif
   return result;
 } catch (const std::bad_alloc&) {
   if (!allow_panel) throw;
@@ -2634,6 +2852,20 @@ ExternalFp32RksXcCallback set_external_fp32_rks_xc_callback(
     ExternalFp32RksXcCallback callback) noexcept {
   auto previous = g_external_fp32_rks_xc_callback;
   g_external_fp32_rks_xc_callback = callback;
+  return previous;
+}
+
+ExternalFp32UksXcCallback set_external_fp32_uks_xc_callback(
+    ExternalFp32UksXcCallback callback) noexcept {
+  auto previous = g_external_fp32_uks_xc_callback;
+  g_external_fp32_uks_xc_callback = callback;
+  return previous;
+}
+
+ExternalWebGpuXcForceCallback set_external_webgpu_xc_force_callback(
+    ExternalWebGpuXcForceCallback callback) noexcept {
+  auto previous = g_external_webgpu_xc_force_callback;
+  g_external_webgpu_xc_force_callback = callback;
   return previous;
 }
 #endif
@@ -3331,6 +3563,10 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
     const std::vector<std::vector<double>>& density, std::size_t tile_points, bool b3lyp,
     double exchange_scale, double correlation_scale, bool split,
     SemilocalPointEvaluator meta = nullptr, bool allow_panel = true) try {
+#ifdef __EMSCRIPTEN__
+  runtime::web_phase_profile::ScopedTimer xc_force_timer(
+      runtime::web_phase_profile::active().xc_force_seconds);
+#endif
   // Shared analytic AO/moving-grid/Becke geometry response; evaluate the
   // same generated point program as SCF. Meta-GGAs also differentiate
   // tau = 1/2 sum D_mu,nu grad(phi_mu).grad(phi_nu) using these Hessian jets.
@@ -3374,164 +3610,350 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
   const auto& weights = grid.weights();
   const auto& owners = grid.owners();
 
-  const std::size_t max_points = std::min(tile_points, npoints);
-  RksGgaGemm gemm;
-  // Optional GEMM panel projection P_j = (d_j Phi) * D for j in {0, x, y, z}.
-  // Computes both nonlinear features (rho, grad rho, tau) and the linear
-  // D*phi / D*grad(phi) contractions in 4 GEMMs per spin instead of 5 O(N^2)
-  // scalar loops per point. Stay strictly scalar under resource observation so
-  // cpu_stationary_xc_workspace_bytes remains an exact upper bound.
-  const std::size_t single_panel_bytes = gga_panel_bytes(n, max_points, 1);
-  const std::size_t grad_panel_bytes =
-      single_panel_bytes ? density.size() * 4 * single_panel_bytes : 0;
-  constexpr std::size_t kStationaryGradPanelBudget = 16U << 20;
-  const bool use_panel = allow_panel && !runtime::cpu_resource_observation.active &&
-                         grad_panel_bytes > 0 && grad_panel_bytes <= kStationaryGradPanelBudget &&
-                         gemm.prepare();
-  std::array<std::optional<double>, 2> projection_norm{};
-  if (use_panel)
-    for (std::size_t spin = 0; spin < density.size(); ++spin)
-      projection_norm[spin] = gga_projection_norm(density[spin], n);
-  const bool any_projected = use_panel && (projection_norm[0].has_value() ||
-                                           (density.size() == 2 && projection_norm[1].has_value()));
+#ifdef __EMSCRIPTEN__
+  bool used_webgpu_xc_force = false;
+  if (!split && !runtime::cpu_resource_observation.active &&
+      g_external_webgpu_xc_force_callback != nullptr && n >= 64 && npoints >= 8192 &&
+      webgpu_xc_basis_supported(basis)) {
+    struct ForcePointCtx {
+      bool b3lyp;
+      double exchange_scale;
+      double correlation_scale;
+      SemilocalPointEvaluator meta;
+    } force_ctx{b3lyp, exchange_scale, correlation_scale, meta};
+    const ExternalXcForcePointEval point_eval{
+        [](const void* raw_ctx, std::size_t npts, std::size_t spins,
+           const double* alpha_features_f64, const double* beta_features_f64,
+           const double* grid_weights, float* out_alpha_derivs_f32, float* out_beta_derivs_f32,
+           double* out_weight_sensitivity, double& out_energy) noexcept -> bool {
+          const auto* ctx = static_cast<const ForcePointCtx*>(raw_ctx);
+          try {
+            constexpr std::size_t kChunk = 512;
+            const std::size_t nchunks = (npts + kChunk - 1) / kChunk;
+            const unsigned nthreads = runtime::web_threads::worker_count(nchunks);
+            std::vector<double> thread_e(nthreads, 0.0);
+            std::atomic<bool> failed{false};
+            const double occ = (spins == 1) ? 0.5 : 1.0;
+            const auto worker_body = [&](unsigned tid, unsigned active) {
+              try {
+                double local_e = 0.0;
+                for (std::size_t c = tid; c < nchunks; c += active) {
+                  if (failed.load(std::memory_order_relaxed)) return;
+                  const std::size_t beg = c * kChunk;
+                  const std::size_t end = std::min(beg + kChunk, npts);
+                  for (std::size_t g = beg; g < end; ++g) {
+                    const double w = grid_weights[g];
+                    double rho[2]{0.0, 0.0};
+                    double grad_rho[2][3]{};
+                    double tau[2]{0.0, 0.0};
+                    const double* f_ptrs[2]{
+                        alpha_features_f64 + 5 * g,
+                        (spins == 2 ? beta_features_f64 : alpha_features_f64) + 5 * g};
+                    for (std::size_t s = 0; s < spins; ++s) {
+                      const double r_raw = f_ptrs[s][0];
+                      rho[s] = (std::isfinite(r_raw) && r_raw > 0.0) ? occ * r_raw : 0.0;
+                      if (rho[s] > 0.0) {
+                        for (unsigned ax = 0; ax < 3; ++ax)
+                          grad_rho[s][ax] = occ * f_ptrs[s][1 + ax];
+                        if (ctx->meta) {
+                          const double t_raw = f_ptrs[s][4];
+                          tau[s] = (std::isfinite(t_raw) && t_raw > 0.0) ? occ * t_raw : 0.0;
+                        }
+                      }
+                    }
+                    if (spins == 1) {
+                      rho[1] = rho[0];
+                      tau[1] = tau[0];
+                      for (unsigned ax = 0; ax < 3; ++ax) grad_rho[1][ax] = grad_rho[0][ax];
+                    }
+                    SemilocalPointValue xc{};
+                    if (ctx->meta) {
+                      xc = ctx->meta(rho, grad_rho, tau);
+                    } else if (ctx->b3lyp) {
+                      xc = evaluate_b3lyp_point(rho, grad_rho);
+                    } else {
+                      const auto gen = evaluate_generated_pbe_point(
+                          rho, grad_rho, ctx->exchange_scale, ctx->correlation_scale);
+                      if (!gen.valid) {
+                        failed.store(true, std::memory_order_relaxed);
+                        return;
+                      }
+                      xc.energy = gen.energy;
+                      for (unsigned s = 0; s < 2; ++s) {
+                        xc.rho[s] = gen.rho[s];
+                        for (unsigned ax = 0; ax < 3; ++ax)
+                          xc.gradient[s][ax] = gen.gradient[s][ax];
+                      }
+                    }
+                    if (!std::isfinite(xc.energy)) {
+                      failed.store(true, std::memory_order_relaxed);
+                      return;
+                    }
+                    local_e += w * xc.energy;
+                    out_weight_sensitivity[g] = xc.energy;
+                    const double w_occ = w * occ;
+                    float* dst_ptrs[2]{
+                        out_alpha_derivs_f32 + 5 * g,
+                        (spins == 2 ? out_beta_derivs_f32 : out_alpha_derivs_f32) + 5 * g};
+                    for (std::size_t s = 0; s < spins; ++s) {
+                      const double c_rho = 2.0 * (spins == 1 ? (xc.rho[0] + xc.rho[1]) : xc.rho[s]);
+                      const double cg0 = 2.0 * (spins == 1 ? (xc.gradient[0][0] + xc.gradient[1][0])
+                                                           : xc.gradient[s][0]);
+                      const double cg1 = 2.0 * (spins == 1 ? (xc.gradient[0][1] + xc.gradient[1][1])
+                                                           : xc.gradient[s][1]);
+                      const double cg2 = 2.0 * (spins == 1 ? (xc.gradient[0][2] + xc.gradient[1][2])
+                                                           : xc.gradient[s][2]);
+                      const double c_kin =
+                          2.0 * (spins == 1 ? (xc.kinetic[0] + xc.kinetic[1]) : xc.kinetic[s]);
+                      if (!std::isfinite(c_rho) || !std::isfinite(cg0) || !std::isfinite(cg1) ||
+                          !std::isfinite(cg2) || !std::isfinite(c_kin)) {
+                        failed.store(true, std::memory_order_relaxed);
+                        return;
+                      }
+                      dst_ptrs[s][0] = static_cast<float>(w_occ * c_rho);
+                      dst_ptrs[s][1] = static_cast<float>(w_occ * cg0);
+                      dst_ptrs[s][2] = static_cast<float>(w_occ * cg1);
+                      dst_ptrs[s][3] = static_cast<float>(w_occ * cg2);
+                      dst_ptrs[s][4] = static_cast<float>(w_occ * c_kin);
+                    }
+                  }
+                }
+                thread_e[tid] = local_e;
+              } catch (...) {
+                failed.store(true, std::memory_order_relaxed);
+              }
+            };
+            if (nthreads > 1U) {
+              runtime::web_threads::run_parallel(nthreads, worker_body);
+            } else {
+              worker_body(0U, 1U);
+            }
+            if (failed.load(std::memory_order_relaxed)) return false;
+            out_energy = std::accumulate(thread_e.begin(), thread_e.end(), 0.0);
+            return std::isfinite(out_energy);
+          } catch (...) {
+            return false;
+          }
+        },
+        &force_ctx};
 
-  const auto run_grad_tile = [&](std::size_t begin, std::size_t count, std::vector<double>& tile_ao,
-                                 std::vector<double>& local_density_phi,
-                                 std::vector<double>& local_density_jet,
-                                 std::vector<double>& grad_panels, double& acc_energy,
-                                 std::vector<double>& acc_gradient,
-                                 std::vector<double>& acc_components, bool sample_now) {
-    tile_ao.resize(host_xc_ao_tile_elements(n, count, 2));
-    if (sample_now) sample_owned();
-    basis.evaluate(points.data() + 3 * begin, count, 2, 0, n, tile_ao.data(), tile_ao.size());
+    double gpu_energy = 0.0;
+    std::vector<double> gpu_grad(ncoord, 0.0);
+    if (g_external_webgpu_xc_force_callback(basis, grid, density, point_eval, gpu_energy, gpu_grad,
+                                            weight_sensitivity) &&
+        std::isfinite(gpu_energy) && gpu_grad.size() == ncoord &&
+        std::all_of(gpu_grad.begin(), gpu_grad.end(), [](double v) { return std::isfinite(v); })) {
+      result.energy = gpu_energy;
+      result.gradient = std::move(gpu_grad);
+      ++runtime::web_phase_profile::active().xc_force_gpu_calls;
+      used_webgpu_xc_force = true;
+    } else {
+      std::fill(weight_sensitivity.begin(), weight_sensitivity.end(), 0.0);
+    }
+  }
+  if (!used_webgpu_xc_force) {
+#endif
 
-    const std::size_t panel_stride = count * n;
-    const std::size_t spin_stride = 4 * panel_stride;
-    if (any_projected) {
-      for (std::size_t spin = 0; spin < density.size(); ++spin) {
-        if (!projection_norm[spin]) continue;
-        double* spin_panel = grad_panels.data() + spin * spin_stride;
-        for (std::size_t j = 0; j < 4; ++j) {
-          const double* ao_plane = tile_ao.data() + j * panel_stride;
-          gemm('N', count, n, n, ao_plane, density[spin].data(), spin_panel + j * panel_stride,
-               0.0);
+    const std::size_t max_points = std::min(tile_points, npoints);
+    RksGgaGemm gemm;
+    // Optional GEMM panel projection P_j = (d_j Phi) * D for j in {0, x, y, z}.
+    // Computes both nonlinear features (rho, grad rho, tau) and the linear
+    // D*phi / D*grad(phi) contractions in 4 GEMMs per spin instead of 5 O(N^2)
+    // scalar loops per point. Stay strictly scalar under resource observation so
+    // cpu_stationary_xc_workspace_bytes remains an exact upper bound.
+    const std::size_t single_panel_bytes = gga_panel_bytes(n, max_points, 1);
+    const std::size_t grad_panel_bytes =
+        single_panel_bytes ? density.size() * 4 * single_panel_bytes : 0;
+    constexpr std::size_t kStationaryGradPanelBudget = 16U << 20;
+    const bool use_panel = allow_panel && !runtime::cpu_resource_observation.active &&
+                           grad_panel_bytes > 0 && grad_panel_bytes <= kStationaryGradPanelBudget &&
+                           gemm.prepare();
+    std::array<std::optional<double>, 2> projection_norm{};
+    if (use_panel)
+      for (std::size_t spin = 0; spin < density.size(); ++spin)
+        projection_norm[spin] = gga_projection_norm(density[spin], n);
+    const bool any_projected =
+        use_panel &&
+        (projection_norm[0].has_value() || (density.size() == 2 && projection_norm[1].has_value()));
+
+    const auto run_grad_tile = [&](std::size_t begin, std::size_t count,
+                                   std::vector<double>& tile_ao,
+                                   std::vector<double>& local_density_phi,
+                                   std::vector<double>& local_density_jet,
+                                   std::vector<double>& grad_panels, double& acc_energy,
+                                   std::vector<double>& acc_gradient,
+                                   std::vector<double>& acc_components, bool sample_now) {
+      tile_ao.resize(host_xc_ao_tile_elements(n, count, 2));
+      if (sample_now) sample_owned();
+      basis.evaluate(points.data() + 3 * begin, count, 2, 0, n, tile_ao.data(), tile_ao.size());
+
+      const std::size_t panel_stride = count * n;
+      const std::size_t spin_stride = 4 * panel_stride;
+      if (any_projected) {
+        for (std::size_t spin = 0; spin < density.size(); ++spin) {
+          if (!projection_norm[spin]) continue;
+          double* spin_panel = grad_panels.data() + spin * spin_stride;
+          for (std::size_t j = 0; j < 4; ++j) {
+            const double* ao_plane = tile_ao.data() + j * panel_stride;
+            gemm('N', count, n, n, ao_plane, density[spin].data(), spin_panel + j * panel_stride,
+                 0.0);
+          }
         }
       }
-    }
 
-    constexpr double eps = std::numeric_limits<double>::epsilon();
-    const double occupation = density.size() == 1 ? 0.5 : 1.0;
-    for (std::size_t local = 0; local < count; ++local) {
-      const std::size_t point = begin + local;
-      const auto owner = static_cast<std::size_t>(owners[point]);
-      if (owner >= atoms) throw std::invalid_argument("invalid stationary PBE grid owner");
-      std::array<const double*, 10> jet{};
-      for (std::size_t j = 0; j < jet.size(); ++j)
-        jet[j] = tile_ao.data() + (j * count + local) * n;
-      const std::array<const double*, 3> first{jet[1], jet[2], jet[3]};
-      double rho[2]{}, grad_rho[2][3]{}, tau[2]{};
-      for (std::size_t spin = 0; spin < density.size(); ++spin) {
-        std::array<double, 5> features{};
-        bool projected_ok = false;
-        if (any_projected && projection_norm[spin]) {
-          const double* spin_panel = grad_panels.data() + spin * spin_stride;
-          const double* p0 = spin_panel + local * n;
-          if (gga_projected_features(jet[0], first, p0, n, *projection_norm[spin], features)) {
-            projected_ok = true;
-            if (meta) {
-              double tau_val = 0.0;
-              double dphi_norm2 = 0.0;
-              for (unsigned axis = 0; axis < 3; ++axis) {
-                const double* dk = first[axis];
-                const double* pk = spin_panel + ((axis + 1) * count + local) * n;
-                for (std::size_t mu = 0; mu < n; ++mu) {
-                  tau_val += 0.5 * dk[mu] * pk[mu];
-                  dphi_norm2 += dk[mu] * dk[mu];
+      constexpr double eps = std::numeric_limits<double>::epsilon();
+      const double occupation = density.size() == 1 ? 0.5 : 1.0;
+      for (std::size_t local = 0; local < count; ++local) {
+        const std::size_t point = begin + local;
+        const auto owner = static_cast<std::size_t>(owners[point]);
+        if (owner >= atoms) throw std::invalid_argument("invalid stationary PBE grid owner");
+        std::array<const double*, 10> jet{};
+        for (std::size_t j = 0; j < jet.size(); ++j)
+          jet[j] = tile_ao.data() + (j * count + local) * n;
+        const std::array<const double*, 3> first{jet[1], jet[2], jet[3]};
+        double rho[2]{}, grad_rho[2][3]{}, tau[2]{};
+        for (std::size_t spin = 0; spin < density.size(); ++spin) {
+          std::array<double, 5> features{};
+          bool projected_ok = false;
+          if (any_projected && projection_norm[spin]) {
+            const double* spin_panel = grad_panels.data() + spin * spin_stride;
+            const double* p0 = spin_panel + local * n;
+            if (gga_projected_features(jet[0], first, p0, n, *projection_norm[spin], features)) {
+              projected_ok = true;
+              if (meta) {
+                double tau_val = 0.0;
+                double dphi_norm2 = 0.0;
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                  const double* dk = first[axis];
+                  const double* pk = spin_panel + ((axis + 1) * count + local) * n;
+                  for (std::size_t mu = 0; mu < n; ++mu) {
+                    tau_val += 0.5 * dk[mu] * pk[mu];
+                    dphi_norm2 += dk[mu] * dk[mu];
+                  }
                 }
-              }
-              const double tau_roundoff =
-                  32.0 * eps * static_cast<double>(n) * (*projection_norm[spin]) * dphi_norm2;
-              if (!std::isfinite(tau_roundoff) || !std::isfinite(tau_val) ||
-                  tau_val <= std::max(1.0e-100, tau_roundoff)) {
-                projected_ok = false;
-              } else {
-                features[4] = tau_val;
+                const double tau_roundoff =
+                    32.0 * eps * static_cast<double>(n) * (*projection_norm[spin]) * dphi_norm2;
+                if (!std::isfinite(tau_roundoff) || !std::isfinite(tau_val) ||
+                    tau_val <= std::max(1.0e-100, tau_roundoff)) {
+                  projected_ok = false;
+                } else {
+                  features[4] = tau_val;
+                }
               }
             }
           }
-        }
-        if (!projected_ok) {
-          features = rks_features(jet[0], first, n, density[spin], nullptr, meta ? 15U : 7U);
-        }
-        rho[spin] = occupation * features[0];
-        tau[spin] = occupation * features[4];
-        for (unsigned axis = 0; axis < 3; ++axis)
-          grad_rho[spin][axis] = occupation * features[axis + 1];
-      }
-      if (density.size() == 1) {
-        rho[1] = rho[0];
-        tau[1] = tau[0];
-        for (unsigned axis = 0; axis < 3; ++axis) grad_rho[1][axis] = grad_rho[0][axis];
-      }
-      const auto xc = [&]() -> SemilocalPointValue {
-        if (meta) return meta(rho, grad_rho, tau);
-        if (b3lyp) return evaluate_b3lyp_point(rho, grad_rho);
-        const auto generated =
-            evaluate_generated_pbe_point(rho, grad_rho, exchange_scale, correlation_scale);
-        if (!generated.valid) throw std::runtime_error("nonfinite stationary PBE response");
-        SemilocalPointValue response{};
-        response.energy = generated.energy;
-        for (unsigned spin = 0; spin < 2; ++spin) {
-          response.rho[spin] = generated.rho[spin];
+          if (!projected_ok) {
+            features = rks_features(jet[0], first, n, density[spin], nullptr, meta ? 15U : 7U);
+          }
+          rho[spin] = occupation * features[0];
+          tau[spin] = occupation * features[4];
           for (unsigned axis = 0; axis < 3; ++axis)
-            response.gradient[spin][axis] = generated.gradient[spin][axis];
+            grad_rho[spin][axis] = occupation * features[axis + 1];
         }
-        return response;
-      }();
-      if (!std::isfinite(xc.energy)) throw std::runtime_error("nonfinite stationary XC energy");
-      for (unsigned spin = 0; spin < 2; ++spin) {
-        if (!std::isfinite(xc.rho[spin]) || !std::isfinite(xc.kinetic[spin]))
-          throw std::runtime_error("nonfinite stationary XC feature response");
-        for (double component : xc.gradient[spin])
-          if (!std::isfinite(component))
-            throw std::runtime_error("nonfinite stationary XC gradient response");
-      }
-      const double weight = weights[point];
-      acc_energy += weight * xc.energy;
-      weight_sensitivity[point] = xc.energy;
+        if (density.size() == 1) {
+          rho[1] = rho[0];
+          tau[1] = tau[0];
+          for (unsigned axis = 0; axis < 3; ++axis) grad_rho[1][axis] = grad_rho[0][axis];
+        }
+        const auto xc = [&]() -> SemilocalPointValue {
+          if (meta) return meta(rho, grad_rho, tau);
+          if (b3lyp) return evaluate_b3lyp_point(rho, grad_rho);
+          const auto generated =
+              evaluate_generated_pbe_point(rho, grad_rho, exchange_scale, correlation_scale);
+          if (!generated.valid) throw std::runtime_error("nonfinite stationary PBE response");
+          SemilocalPointValue response{};
+          response.energy = generated.energy;
+          for (unsigned spin = 0; spin < 2; ++spin) {
+            response.rho[spin] = generated.rho[spin];
+            for (unsigned axis = 0; axis < 3; ++axis)
+              response.gradient[spin][axis] = generated.gradient[spin][axis];
+          }
+          return response;
+        }();
+        if (!std::isfinite(xc.energy)) throw std::runtime_error("nonfinite stationary XC energy");
+        for (unsigned spin = 0; spin < 2; ++spin) {
+          if (!std::isfinite(xc.rho[spin]) || !std::isfinite(xc.kinetic[spin]))
+            throw std::runtime_error("nonfinite stationary XC feature response");
+          for (double component : xc.gradient[spin])
+            if (!std::isfinite(component))
+              throw std::runtime_error("nonfinite stationary XC gradient response");
+        }
+        const double weight = weights[point];
+        acc_energy += weight * xc.energy;
+        weight_sensitivity[point] = xc.energy;
 
-      // The grid point follows owner O. At fixed global quadrature index,
-      // d(phi_mu)/dR_A = (delta_{A,O} - delta_{A,center(mu)}) grad_r(phi_mu).
-      // Differentiating grad_r(rho) additionally requires Hessian AO jets.
-      for (std::size_t spin = 0; spin < density.size(); ++spin) {
-        const double c_rho = 2.0 * (density.size() == 1 ? (xc.rho[0] + xc.rho[1]) : xc.rho[spin]);
-        const double c_grad[3]{
-            2.0 * (density.size() == 1 ? (xc.gradient[0][0] + xc.gradient[1][0])
-                                       : xc.gradient[spin][0]),
-            2.0 * (density.size() == 1 ? (xc.gradient[0][1] + xc.gradient[1][1])
-                                       : xc.gradient[spin][1]),
-            2.0 * (density.size() == 1 ? (xc.gradient[0][2] + xc.gradient[1][2])
-                                       : xc.gradient[spin][2]),
-        };
-        // kinetic is vtau/2; the two symmetric density legs cancel tau's 1/2,
-        // leaving vtau times Hessian(phi_mu) D grad(phi_nu).
-        const double c_kin =
-            2.0 * (density.size() == 1 ? (xc.kinetic[0] + xc.kinetic[1]) : xc.kinetic[spin]);
+        // The grid point follows owner O. At fixed global quadrature index,
+        // d(phi_mu)/dR_A = (delta_{A,O} - delta_{A,center(mu)}) grad_r(phi_mu).
+        // Differentiating grad_r(rho) additionally requires Hessian AO jets.
+        for (std::size_t spin = 0; spin < density.size(); ++spin) {
+          const double c_rho = 2.0 * (density.size() == 1 ? (xc.rho[0] + xc.rho[1]) : xc.rho[spin]);
+          const double c_grad[3]{
+              2.0 * (density.size() == 1 ? (xc.gradient[0][0] + xc.gradient[1][0])
+                                         : xc.gradient[spin][0]),
+              2.0 * (density.size() == 1 ? (xc.gradient[0][1] + xc.gradient[1][1])
+                                         : xc.gradient[spin][1]),
+              2.0 * (density.size() == 1 ? (xc.gradient[0][2] + xc.gradient[1][2])
+                                         : xc.gradient[spin][2]),
+          };
+          // kinetic is vtau/2; the two symmetric density legs cancel tau's 1/2,
+          // leaving vtau times Hessian(phi_mu) D grad(phi_nu).
+          const double c_kin =
+              2.0 * (density.size() == 1 ? (xc.kinetic[0] + xc.kinetic[1]) : xc.kinetic[spin]);
 
-        if (any_projected && projection_norm[spin]) {
-          const double* spin_panel = grad_panels.data() + spin * spin_stride;
-          const double* p0 = spin_panel + local * n;
-          const double* p1 = spin_panel + (count + local) * n;
-          const double* p2 = spin_panel + (2 * count + local) * n;
-          const double* p3 = spin_panel + (3 * count + local) * n;
-          const double w_occ = weight * occupation;
+          if (any_projected && projection_norm[spin]) {
+            const double* spin_panel = grad_panels.data() + spin * spin_stride;
+            const double* p0 = spin_panel + local * n;
+            const double* p1 = spin_panel + (count + local) * n;
+            const double* p2 = spin_panel + (2 * count + local) * n;
+            const double* p3 = spin_panel + (3 * count + local) * n;
+            const double w_occ = weight * occupation;
+            for (std::size_t mu = 0; mu < n; ++mu) {
+              const std::size_t center = ao_centers[mu];
+              if (center == owner && !split) continue;
+              const double dp = p0[mu];
+              const double dj0 = p1[mu];
+              const double dj1 = p2[mu];
+              const double dj2 = p3[mu];
+              for (unsigned axis = 0; axis < 3; ++axis) {
+                const double d_axis = jet[axis + 1][mu];
+                const double h0 = jet[hessian[axis][0]][mu];
+                const double h1 = jet[hessian[axis][1]][mu];
+                const double h2 = jet[hessian[axis][2]][mu];
+                const double derivative =
+                    c_rho * d_axis * dp + c_grad[0] * (h0 * dp + d_axis * dj0) +
+                    c_grad[1] * (h1 * dp + d_axis * dj1) + c_grad[2] * (h2 * dp + d_axis * dj2) +
+                    c_kin * (h0 * dj0 + h1 * dj1 + h2 * dj2);
+                const double contribution = w_occ * derivative;
+                if (split) {
+                  acc_components[3 * center + axis] -= contribution;
+                  acc_components[ncoord + 3 * owner + axis] += contribution;
+                }
+                if (center != owner) {
+                  acc_gradient[3 * owner + axis] += contribution;
+                  acc_gradient[3 * center + axis] -= contribution;
+                }
+              }
+            }
+            continue;
+          }
+
+          const auto& matrix = density[spin];
+          std::fill(local_density_phi.begin(), local_density_phi.end(), 0.0);
+          std::fill(local_density_jet.begin(), local_density_jet.end(), 0.0);
+          for (std::size_t mu = 0; mu < n; ++mu)
+            for (std::size_t nu = 0; nu < n; ++nu) {
+              const double d = occupation * matrix[mu * n + nu];
+              local_density_phi[mu] += d * jet[0][nu];
+              for (unsigned axis = 0; axis < 3; ++axis)
+                local_density_jet[3 * mu + axis] += d * jet[axis + 1][nu];
+            }
           for (std::size_t mu = 0; mu < n; ++mu) {
             const std::size_t center = ao_centers[mu];
             if (center == owner && !split) continue;
-            const double dp = p0[mu];
-            const double dj0 = p1[mu];
-            const double dj1 = p2[mu];
-            const double dj2 = p3[mu];
+            const double dp = local_density_phi[mu];
+            const double dj0 = local_density_jet[3 * mu + 0];
+            const double dj1 = local_density_jet[3 * mu + 1];
+            const double dj2 = local_density_jet[3 * mu + 2];
             for (unsigned axis = 0; axis < 3; ++axis) {
               const double d_axis = jet[axis + 1][mu];
               const double h0 = jet[hessian[axis][0]][mu];
@@ -3541,7 +3963,9 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
                                         c_grad[1] * (h1 * dp + d_axis * dj1) +
                                         c_grad[2] * (h2 * dp + d_axis * dj2) +
                                         c_kin * (h0 * dj0 + h1 * dj1 + h2 * dj2);
-              const double contribution = w_occ * derivative;
+              const double contribution = weight * derivative;
+              // Co-translated terms cancel in the total, but each independent
+              // source must still publish its own term, including owner AOs.
               if (split) {
                 acc_components[3 * center + axis] -= contribution;
                 acc_components[ncoord + 3 * owner + axis] += contribution;
@@ -3552,107 +3976,72 @@ static PbeStationaryXcDerivative stationary_gga_xc_derivative(
               }
             }
           }
-          continue;
-        }
-
-        const auto& matrix = density[spin];
-        std::fill(local_density_phi.begin(), local_density_phi.end(), 0.0);
-        std::fill(local_density_jet.begin(), local_density_jet.end(), 0.0);
-        for (std::size_t mu = 0; mu < n; ++mu)
-          for (std::size_t nu = 0; nu < n; ++nu) {
-            const double d = occupation * matrix[mu * n + nu];
-            local_density_phi[mu] += d * jet[0][nu];
-            for (unsigned axis = 0; axis < 3; ++axis)
-              local_density_jet[3 * mu + axis] += d * jet[axis + 1][nu];
-          }
-        for (std::size_t mu = 0; mu < n; ++mu) {
-          const std::size_t center = ao_centers[mu];
-          if (center == owner && !split) continue;
-          const double dp = local_density_phi[mu];
-          const double dj0 = local_density_jet[3 * mu + 0];
-          const double dj1 = local_density_jet[3 * mu + 1];
-          const double dj2 = local_density_jet[3 * mu + 2];
-          for (unsigned axis = 0; axis < 3; ++axis) {
-            const double d_axis = jet[axis + 1][mu];
-            const double h0 = jet[hessian[axis][0]][mu];
-            const double h1 = jet[hessian[axis][1]][mu];
-            const double h2 = jet[hessian[axis][2]][mu];
-            const double derivative = c_rho * d_axis * dp + c_grad[0] * (h0 * dp + d_axis * dj0) +
-                                      c_grad[1] * (h1 * dp + d_axis * dj1) +
-                                      c_grad[2] * (h2 * dp + d_axis * dj2) +
-                                      c_kin * (h0 * dj0 + h1 * dj1 + h2 * dj2);
-            const double contribution = weight * derivative;
-            // Co-translated terms cancel in the total, but each independent
-            // source must still publish its own term, including owner AOs.
-            if (split) {
-              acc_components[3 * center + axis] -= contribution;
-              acc_components[ncoord + 3 * owner + axis] += contribution;
-            }
-            if (center != owner) {
-              acc_gradient[3 * owner + axis] += contribution;
-              acc_gradient[3 * center + axis] -= contribution;
-            }
-          }
         }
       }
-    }
-  };
+    };
 
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
-  const std::size_t num_tiles = (npoints + tile_points - 1) / tile_points;
-  const std::size_t grad_ao_bytes = host_xc_ao_tile_elements(n, max_points, 2) * sizeof(double);
-  const std::size_t grad_thread_bytes =
-      grad_ao_bytes + (any_projected ? grad_panel_bytes : 0) + 4 * n * sizeof(double);
-  const unsigned grad_mem_cap = grad_thread_bytes > 0
-                                    ? static_cast<unsigned>(std::max<std::size_t>(
-                                          1, host_xc_parallel_scratch_budget() / grad_thread_bytes))
-                                    : 8U;
-  const bool parallel_work =
-      num_tiles > 1U && n > 0 && npoints >= (kHostXcParallelMinWork + n - 1) / n;
-  const unsigned web_nthreads =
-      parallel_work ? runtime::web_threads::worker_count(num_tiles, grad_mem_cap) : 1U;
-  if (web_nthreads > 1U) {
-    struct ThreadXcGradAccum {
-      double energy{0.0};
-      std::vector<double> gradient;
-      std::vector<double> components;
-    };
-    std::vector<ThreadXcGradAccum> accums(web_nthreads);
-    for (auto& acc : accums) {
-      acc.gradient.assign(ncoord, 0.0);
-      if (split) acc.components.assign(runtime::size_mul(3, ncoord), 0.0);
-    }
-    runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
-      auto& acc = accums[tid];
-      std::vector<double> local_ao, local_density_phi(n), local_density_jet(3 * n);
-      std::vector<double> local_panels;
-      if (any_projected) local_panels.resize(grad_panel_bytes / sizeof(double));
-      for (std::size_t tile = tid; tile < num_tiles; tile += active) {
-        const std::size_t begin = tile * tile_points;
-        const std::size_t count = std::min(tile_points, npoints - begin);
-        run_grad_tile(begin, count, local_ao, local_density_phi, local_density_jet, local_panels,
-                      acc.energy, acc.gradient, acc.components, false);
+    const std::size_t num_tiles = (npoints + tile_points - 1) / tile_points;
+    const std::size_t grad_ao_bytes = host_xc_ao_tile_elements(n, max_points, 2) * sizeof(double);
+    const std::size_t grad_thread_bytes =
+        grad_ao_bytes + (any_projected ? grad_panel_bytes : 0) + 4 * n * sizeof(double);
+    const unsigned grad_mem_cap =
+        grad_thread_bytes > 0 ? static_cast<unsigned>(std::max<std::size_t>(
+                                    1, host_xc_parallel_scratch_budget() / grad_thread_bytes))
+                              : 8U;
+    const bool parallel_work =
+        num_tiles > 1U && n > 0 && npoints >= (kHostXcParallelMinWork + n - 1) / n;
+    const unsigned web_nthreads =
+        parallel_work ? runtime::web_threads::worker_count(num_tiles, grad_mem_cap) : 1U;
+    if (web_nthreads > 1U) {
+      struct ThreadXcGradAccum {
+        double energy{0.0};
+        std::vector<double> gradient;
+        std::vector<double> components;
+      };
+      std::vector<ThreadXcGradAccum> accums(web_nthreads);
+      for (auto& acc : accums) {
+        acc.gradient.assign(ncoord, 0.0);
+        if (split) acc.components.assign(runtime::size_mul(3, ncoord), 0.0);
       }
-    });
-    for (const auto& acc : accums) {
-      result.energy += acc.energy;
-      for (std::size_t i = 0; i < ncoord; ++i) result.gradient[i] += acc.gradient[i];
-      if (split)
-        for (std::size_t i = 0; i < result.components.size(); ++i)
-          result.components[i] += acc.components[i];
-    }
-  } else
+      runtime::web_threads::run_parallel(web_nthreads, [&](unsigned tid, unsigned active) {
+        auto& acc = accums[tid];
+        std::vector<double> local_ao, local_density_phi(n), local_density_jet(3 * n);
+        std::vector<double> local_panels;
+        if (any_projected) local_panels.resize(grad_panel_bytes / sizeof(double));
+        for (std::size_t tile = tid; tile < num_tiles; tile += active) {
+          const std::size_t begin = tile * tile_points;
+          const std::size_t count = std::min(tile_points, npoints - begin);
+          run_grad_tile(begin, count, local_ao, local_density_phi, local_density_jet, local_panels,
+                        acc.energy, acc.gradient, acc.components, false);
+        }
+      });
+      for (const auto& acc : accums) {
+        result.energy += acc.energy;
+        for (std::size_t i = 0; i < ncoord; ++i) result.gradient[i] += acc.gradient[i];
+        if (split)
+          for (std::size_t i = 0; i < result.components.size(); ++i)
+            result.components[i] += acc.components[i];
+      }
+    } else
 #endif
-  {
-    std::vector<double> grad_panels;
-    if (any_projected) grad_panels.resize(grad_panel_bytes / sizeof(double));
-    for (std::size_t begin = 0; begin < npoints; begin += tile_points) {
-      const std::size_t count = std::min(tile_points, npoints - begin);
-      run_grad_tile(begin, count, ao, density_phi, density_jet, grad_panels, result.energy,
-                    result.gradient, result.components, true);
+    {
+      std::vector<double> grad_panels;
+      if (any_projected) grad_panels.resize(grad_panel_bytes / sizeof(double));
+      for (std::size_t begin = 0; begin < npoints; begin += tile_points) {
+        const std::size_t count = std::min(tile_points, npoints - begin);
+        run_grad_tile(begin, count, ao, density_phi, density_jet, grad_panels, result.energy,
+                      result.gradient, result.components, true);
+      }
     }
-  }
+#ifdef __EMSCRIPTEN__
+  }  // if (!used_webgpu_xc_force)
+#endif
   const auto partition = [&] {
+#ifdef __EMSCRIPTEN__
+    runtime::web_phase_profile::ScopedTimer becke_timer(
+        runtime::web_phase_profile::active().xc_force_becke_seconds);
+#endif
     runtime::CpuRetainedCapacity retained(runtime::vector_capacities(
         result.gradient, result.components, weight_sensitivity, ao, density_phi, density_jet));
     return grid.contract_weight_derivative(weight_sensitivity);

@@ -501,6 +501,11 @@ bool try_build_exchange_from_factors(const DensityFittingThreeCenter& three_cent
 std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center,
                                    const std::vector<double>& density,
                                    const DensityFittingOccupiedFactor* occupied = nullptr) {
+#ifdef __EMSCRIPTEN__
+  auto& rik_prof = runtime::web_phase_profile::active();
+  ++rik_prof.rik_calls;
+  runtime::web_phase_profile::ScopedTimer rik_timer(rik_prof.rik_build_seconds);
+#endif
   const std::size_t nbf = three_center.nbf;
   const std::size_t naux = three_center.naux;
   const std::size_t pairs = nbf * nbf;
@@ -1460,10 +1465,15 @@ StreamedCoulombDfScfState prepare_streamed_coulomb_df_scf(const core::System& or
 #ifdef __EMSCRIPTEN__
 namespace {
 ExternalStreamedRijCallback g_external_streamed_rij_callback = nullptr;
+ExternalStreamedRikCallback g_external_streamed_rik_callback = nullptr;
 }  // namespace
 
 void set_external_streamed_rij_callback(ExternalStreamedRijCallback callback) noexcept {
   g_external_streamed_rij_callback = callback;
+}
+
+void set_external_streamed_rik_callback(ExternalStreamedRikCallback callback) noexcept {
+  g_external_streamed_rik_callback = callback;
 }
 #endif
 
@@ -1558,8 +1568,9 @@ std::vector<double> build_streamed_density_fitting_coulomb(
   };
 
 #ifdef __EMSCRIPTEN__
-  if (g_external_streamed_rij_callback && !runtime::cpu_resource_observation.active && nbf >= 128 &&
-      naux >= 256) {
+  const std::size_t min_rij_nbf = state.supports_exchange ? 64U : 128U;
+  if (g_external_streamed_rij_callback && !runtime::cpu_resource_observation.active &&
+      nbf >= min_rij_nbf && naux >= 256) {
     const auto exact_ctx = [&](const std::vector<double>& d,
                                std::vector<double>& out_j) noexcept -> bool {
       try {
@@ -1646,9 +1657,228 @@ std::vector<double> build_streamed_density_fitting_coulomb(
   return result;
 }
 
+#ifdef __EMSCRIPTEN__
+std::vector<double> build_streamed_density_fitting_exchange(const StreamedCoulombDfScfState& state,
+                                                            const std::vector<double>& density) {
+  auto& web_prof = runtime::web_phase_profile::active();
+  ++web_prof.rik_calls;
+  runtime::web_phase_profile::ScopedTimer rik_build_timer(web_prof.rik_build_seconds);
+
+  const std::size_t nbf = state.integrals.nbf;
+  const std::size_t naux = state.integrals.naux;
+  const std::size_t matrix_elements =
+      checked_matrix_elements(nbf, "DF orbital dimension is invalid");
+  validate_density(density, matrix_elements);
+  if (state.metric_factor.dimension != naux ||
+      state.metric_factor.inverse_square_root.size() != naux * naux) {
+    throw std::invalid_argument("streamed DF metric factor is inconsistent");
+  }
+
+  // Exact bounded-RAM streamed FP64 CPU RI-K evaluator (used both as CPU fallback
+  // when WebGPU is unavailable and as exact FP64 anchor for GPU Delta-FP32 polish).
+  // Decomposes symmetric D = sum_r s_r u_r u_r^T (s_r in {+1, -1}) and streams
+  // Cauchy-Schwarz screened 3-center chunks in <= 48 MiB W_raw blocks so WASM32
+  // linear memory never explodes even on 33-56 atom Hybrid DFT on iOS Safari.
+  const auto eval_cpu_streamed_k = [&](const std::vector<double>& d_mat,
+                                       std::vector<double>& out_k) -> bool {
+    out_k.assign(matrix_elements, 0.0);
+    std::vector<double> d_sym(matrix_elements);
+    double d_max = 0.0;
+    for (std::size_t i = 0; i < nbf; ++i) {
+      for (std::size_t j = 0; j < nbf; ++j) {
+        const double v = 0.5 * (d_mat[i * nbf + j] + d_mat[j * nbf + i]);
+        d_sym[i * nbf + j] = v;
+        d_max = std::max(d_max, std::abs(v));
+      }
+    }
+    if (d_max == 0.0) return true;
+
+    const auto eig = tensor::cpu_symmetric_eigen(std::move(d_sym), nbf, df_dense_plan(false));
+    double max_eval = 0.0;
+    for (double ev : eig.values) max_eval = std::max(max_eval, std::abs(ev));
+    if (max_eval == 0.0) return true;
+    const double cutoff = 1.0e-14 * max_eval;
+
+    std::vector<std::size_t> pos_idx;
+    std::vector<std::size_t> neg_idx;
+    for (std::size_t p = 0; p < nbf; ++p) {
+      if (eig.values[p] > cutoff)
+        pos_idx.push_back(p);
+      else if (eig.values[p] < -cutoff)
+        neg_idx.push_back(p);
+    }
+    if (pos_idx.empty() && neg_idx.empty()) return true;
+
+    const auto pair_list = integrals::collect_screened_df_pairs(state.integrals, 1.0e-12);
+    if (pair_list.packed_ao_pairs.empty()) return true;
+
+    const auto& root = state.metric_factor.inverse_square_root;
+    // Keep W_raw / W_ortho <= 32 MiB each and tile per-thread GEMM stripes so
+    // streamed RI-JK never triggers wasm32 OOM even on 33-atom Hybrid DFT on iOS Safari.
+    constexpr std::size_t kMaxWBytes = 32ULL << 20;
+    const std::size_t bytes_per_mode = naux * nbf * sizeof(double);
+    const std::size_t max_blk_modes =
+        std::max<std::size_t>(1, bytes_per_mode > 0 ? kMaxWBytes / bytes_per_mode : 1);
+    const std::size_t max_chunk_floats = 3ULL * 1024ULL * 1024ULL;
+    const auto plan = df_dense_plan(true);
+
+    const auto accum_sign_group = [&](const std::vector<std::size_t>& mode_indices,
+                                      double sign) -> bool {
+      if (mode_indices.empty()) return true;
+      for (std::size_t m0 = 0; m0 < mode_indices.size(); m0 += max_blk_modes) {
+        const std::size_t blk = std::min(max_blk_modes, mode_indices.size() - m0);
+        // u_blk is row-major (nbf x blk).
+        std::vector<double> u_blk(nbf * blk);
+        for (std::size_t r = 0; r < blk; ++r) {
+          const std::size_t p = mode_indices[m0 + r];
+          const double s = std::sqrt(std::abs(eig.values[p]));
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            u_blk[mu * blk + r] = eig.vectors[mu * nbf + p] * s;
+          }
+        }
+
+        // w_raw[p, mu, r] has shape (naux x (nbf * blk)).
+        std::vector<double> w_raw(naux * nbf * blk, 0.0);
+        struct StreamCtx {
+          std::size_t nbf;
+          std::size_t naux;
+          std::size_t blk;
+          const std::uint32_t* pairs;
+          const double* u_blk;
+          double* w_raw;
+        } ctx{nbf, naux, blk, pair_list.packed_ao_pairs.data(), u_blk.data(), w_raw.data()};
+
+        const bool ok = integrals::stream_screened_df_three_center_ds(
+            state.integrals, pair_list, max_chunk_floats,
+            [](void* raw_ctx, std::size_t pair_offset, std::size_t pair_count,
+               const float* chunk_ds_f32) noexcept -> bool {
+              const auto* c = static_cast<const StreamCtx*>(raw_ctx);
+              const std::size_t nb = c->nbf;
+              const std::size_t na = c->naux;
+              const std::size_t bk = c->blk;
+              const std::size_t aux_stride = nb * bk;
+              const unsigned workers = runtime::web_threads::worker_count(na);
+              runtime::web_threads::run_parallel(workers, [&](unsigned tid, unsigned active) {
+                const std::size_t p_beg = (na * tid) / active;
+                const std::size_t p_end = (na * (tid + 1)) / active;
+                for (std::size_t k = 0; k < pair_count; ++k) {
+                  const std::uint32_t pk = c->pairs[pair_offset + k];
+                  const std::size_t mu = pk >> 16;
+                  const std::size_t nu = pk & 0xffffU;
+                  const double* u_mu = c->u_blk + mu * bk;
+                  const double* u_nu = c->u_blk + nu * bk;
+                  const float* row = chunk_ds_f32 + 2 * k * na;
+                  for (std::size_t p = p_beg; p < p_end; ++p) {
+                    const double val =
+                        static_cast<double>(row[2 * p]) + static_cast<double>(row[2 * p + 1]);
+                    if (val == 0.0) continue;
+                    double* dst_mu = c->w_raw + p * aux_stride + mu * bk;
+                    for (std::size_t r = 0; r < bk; ++r) dst_mu[r] += val * u_nu[r];
+                    if (mu != nu) {
+                      double* dst_nu = c->w_raw + p * aux_stride + nu * bk;
+                      for (std::size_t r = 0; r < bk; ++r) dst_nu[r] += val * u_mu[r];
+                    }
+                  }
+                }
+              });
+              return true;
+            },
+            &ctx, 1.0e-12);
+        if (!ok) return false;
+
+        // Orthonormalize along auxiliary axis: w_ortho[q, (mu, r)] = sum_p R[p, q] * w_raw[p, (mu,
+        // r)].
+        const std::size_t cols = nbf * blk;
+        std::vector<double> w_ortho(naux * cols, 0.0);
+        const unsigned gemm_workers = runtime::web_threads::worker_count(naux);
+        if (gemm_workers > 1U && naux >= 16) {
+          runtime::web_threads::run_parallel(gemm_workers, [&](unsigned tid, unsigned active) {
+            const std::size_t c_beg = (cols * tid) / active;
+            const std::size_t c_end = (cols * (tid + 1)) / active;
+            if (c_beg >= c_end) return;
+            constexpr std::size_t kColTile = 64;
+            const std::size_t max_tile = std::min(kColTile, c_end - c_beg);
+            std::vector<double> in_slice(naux * max_tile);
+            std::vector<double> out_slice(naux * max_tile, 0.0);
+            for (std::size_t c0 = c_beg; c0 < c_end; c0 += kColTile) {
+              const std::size_t c_cnt = std::min(kColTile, c_end - c0);
+              for (std::size_t p = 0; p < naux; ++p) {
+                std::copy_n(w_raw.data() + p * cols + c0, c_cnt, in_slice.data() + p * c_cnt);
+              }
+              tensor::cpu_gemm('T', 'N', naux, c_cnt, naux, root.data(), in_slice.data(),
+                               out_slice.data(), 1.0, 0.0, plan);
+              for (std::size_t q = 0; q < naux; ++q) {
+                std::copy_n(out_slice.data() + q * c_cnt, c_cnt, w_ortho.data() + q * cols + c0);
+              }
+            }
+          });
+        } else {
+          tensor::cpu_gemm('T', 'N', naux, cols, naux, root.data(), w_raw.data(), w_ortho.data(),
+                           1.0, 0.0, df_dense_plan(false));
+        }
+        std::vector<double>().swap(w_raw);
+
+        // Accumulate K += sign * sum_q W_q * W_q^T in parallel across q.
+        const unsigned k_workers = runtime::web_threads::worker_count(naux);
+        std::vector<std::vector<double>> local_k;
+        if (k_workers > 1U)
+          local_k.assign(k_workers - 1U, std::vector<double>(matrix_elements, 0.0));
+        runtime::web_threads::run_parallel(k_workers, [&](unsigned tid, unsigned active) {
+          const std::size_t q_beg = (naux * tid) / active;
+          const std::size_t q_end = (naux * (tid + 1)) / active;
+          double* target = (tid == 0) ? out_k.data() : local_k[tid - 1U].data();
+          for (std::size_t q = q_beg; q < q_end; ++q) {
+            const double* wq = w_ortho.data() + q * cols;
+            tensor::cpu_gemm('N', 'T', nbf, nbf, blk, wq, wq, target, sign, 1.0, plan);
+          }
+        });
+        for (const auto& lk : local_k) {
+          for (std::size_t i = 0; i < matrix_elements; ++i) out_k[i] += lk[i];
+        }
+      }
+      return true;
+    };
+
+    return accum_sign_group(pos_idx, 1.0) && accum_sign_group(neg_idx, -1.0);
+  };
+
+  if (g_external_streamed_rik_callback && !runtime::cpu_resource_observation.active && nbf >= 64 &&
+      naux >= 128) {
+    const auto exact_ctx = [&](const std::vector<double>& d,
+                               std::vector<double>& out_k) noexcept -> bool {
+      try {
+        return eval_cpu_streamed_k(d, out_k) && out_k.size() == matrix_elements;
+      } catch (...) {
+        return false;
+      }
+    };
+    const ExternalRikExactAnchorEval exact_eval{
+        [](const void* raw_ctx, const std::vector<double>& d, std::vector<double>& out_k) noexcept
+            -> bool { return (*static_cast<const decltype(exact_ctx)*>(raw_ctx))(d, out_k); },
+        &exact_ctx};
+    std::vector<double> gpu_exchange;
+    if (g_external_streamed_rik_callback(state, density, exact_eval, gpu_exchange) &&
+        gpu_exchange.size() == matrix_elements) {
+      ++web_prof.rik_gpu_calls;
+      return gpu_exchange;
+    }
+  }
+
+  std::vector<double> exchange;
+  if (!eval_cpu_streamed_k(density, exchange)) {
+    throw std::runtime_error("streamed DF exchange contraction failed");
+  }
+  return exchange;
+}
+#endif
+
 std::vector<double> build_streamed_pure_coulomb_df_weighted_derivative(
     const StreamedCoulombDfScfState& state, const std::vector<double>& total_density,
     double relative_threshold, double coulomb_coefficient) {
+#ifdef __EMSCRIPTEN__
+  runtime::web_phase_profile::ScopedTimer df_force_timer(
+      runtime::web_phase_profile::active().df_force_seconds);
+#endif
   if (!std::isfinite(coulomb_coefficient))
     throw std::invalid_argument("streamed DF gradient coefficient must be finite");
   const std::size_t nbf = state.integrals.nbf;

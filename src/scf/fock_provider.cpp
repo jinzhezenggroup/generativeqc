@@ -92,8 +92,14 @@ void CpuFockProviderView::validate(const ResolvedFockBuild& strategy) const {
             "DF value/response radial operator differs from the resolved provider");
     if (fitted_->streamed_coulomb) {
       const auto& streamed = *fitted_->streamed_coulomb;
+#ifdef __EMSCRIPTEN__
+      require((!exchange.present || streamed.supports_exchange) && strategy.spec.coulomb.present &&
+                  fitted_->range_omega == 0.0,
+              "streamed DF provider admits only full-range Coulomb or Emscripten RI-JK");
+#else
       require(!exchange.present && strategy.spec.coulomb.present && fitted_->range_omega == 0.0,
               "streamed DF provider admits only pure full-range Coulomb");
+#endif
       require(raw.naux > 0 && raw.metric.size() == metric && raw.three_center.empty() &&
                   b.nbf == nbf() && b.naux == raw.naux && b.values.empty() &&
                   b.effective_rank > 0 && b.effective_rank <= raw.naux &&
@@ -186,7 +192,12 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
       }
   };
   if (fitted_->streamed_coulomb) {
+#ifdef __EMSCRIPTEN__
+    require(!spec.exchange.present || fitted_->streamed_coulomb->supports_exchange,
+            "streamed DF provider does not support exchange");
+#else
     require(!spec.exchange.present, "streamed DF provider does not support exchange");
+#endif
     DirectJkMatrices result;
     result.nbf = nbf();
     result.coulomb_exchange_work = CoulombExchangeWork::empty();
@@ -202,6 +213,28 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
       symmetrize_square(result.coulomb, result.nbf);
       ++result.coulomb_exchange_work.coulomb_applications;
     }
+#ifdef __EMSCRIPTEN__
+    if (spec.exchange.present) {
+      if (spec.spin == FockSpin::Restricted) {
+        result.exchange_alpha =
+            build_streamed_density_fitting_exchange(*fitted_->streamed_coulomb, density);
+        if (is_symmetric_square(density, result.nbf))
+          symmetrize_square(result.exchange_alpha, result.nbf);
+        ++result.coulomb_exchange_work.exchange_applications;
+      } else {
+        result.exchange_alpha =
+            build_streamed_density_fitting_exchange(*fitted_->streamed_coulomb, density);
+        if (is_symmetric_square(density, result.nbf))
+          symmetrize_square(result.exchange_alpha, result.nbf);
+        ++result.coulomb_exchange_work.exchange_applications;
+        result.exchange_beta =
+            build_streamed_density_fitting_exchange(*fitted_->streamed_coulomb, beta);
+        if (is_symmetric_square(beta, result.nbf))
+          symmetrize_square(result.exchange_beta, result.nbf);
+        ++result.coulomb_exchange_work.exchange_applications;
+      }
+    }
+#endif
     return result;
   }
   const JkTermSelection terms{spec.coulomb.present, spec.exchange.present};
@@ -238,6 +271,29 @@ std::vector<double> CpuFockProviderView::derivative(FockBuildSpec spec,
     return result;
   }
   if (fitted_->streamed_coulomb) {
+#ifdef __EMSCRIPTEN__
+    if (spec.exchange.present && spec.exchange.coefficient != 0.0) {
+      require(fitted_->streamed_coulomb->supports_exchange &&
+                  fitted_->df_gradient_orbital.has_value() &&
+                  fitted_->df_gradient_auxiliary.has_value(),
+              "streamed DF exchange derivative requires retained orbital and auxiliary systems");
+      const auto raw_grad = integrals::build_density_fitting_integrals(
+          *fitted_->df_gradient_orbital, *fitted_->df_gradient_auxiliary, false,
+          fitted_->range_omega);
+      const JkCoefficients coeffs{spec.coulomb.present ? spec.coulomb.coefficient : 0.0,
+                                  spec.exchange.coefficient};
+      if (spec.spin == FockSpin::Restricted) {
+        return build_density_fitting_rhf_weighted_gradient(
+                   *fitted_->df_gradient_orbital, *fitted_->df_gradient_auxiliary, raw_grad,
+                   density, fitted_->metric_relative_threshold, coeffs, fitted_->range_omega)
+            .derivative;
+      }
+      return build_density_fitting_uhf_weighted_gradient(
+                 *fitted_->df_gradient_orbital, *fitted_->df_gradient_auxiliary, raw_grad, density,
+                 beta, fitted_->metric_relative_threshold, coeffs, fitted_->range_omega)
+          .derivative;
+    }
+#endif
     require(!spec.exchange.present || spec.exchange.coefficient == 0.0,
             "streamed DF derivative does not support exchange");
     const double coulomb_coeff = spec.coulomb.present ? spec.coulomb.coefficient : 0.0;

@@ -183,6 +183,7 @@ export async function createWebGpuXcResponder({
     const maxFloats = dataF32.length;
     const maxDoubles = dataF64.length;
     let queue = Promise.resolve();
+    let stagedRootF32 = null;
 
     const publishCapabilities = () => {
       let flags = CAP_FLAG_READY;
@@ -408,14 +409,57 @@ export async function createWebGpuXcResponder({
           return;
         }
 
-        if (op === "rijPrepare") {
-          const {nPairs, naux, maxChunkPairs} = msg;
-          const rFloats = 2 * naux * naux;
-          if (!Number.isInteger(rFloats) || rFloats <= 0 || rFloats > maxFloats) {
+        if (op === "rijRootStart") {
+          const {totalFloats} = msg;
+          if (!Number.isInteger(totalFloats) || totalFloats <= 0 || totalFloats > 32 * 1024 * 1024) {
+            stagedRootF32 = null;
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
             return;
           }
-          const rDsCopy = dataF32.slice(0, rFloats);
+          stagedRootF32 = new Float32Array(totalFloats);
+          finishRequest(reqId, STATUS_OK, {outFloats: 0});
+          return;
+        }
+
+        if (op === "rijRootChunk") {
+          const {offset, count} = msg;
+          if (
+            !stagedRootF32 ||
+            !Number.isInteger(offset) ||
+            !Number.isInteger(count) ||
+            offset < 0 ||
+            count <= 0 ||
+            count > maxFloats ||
+            offset + count > stagedRootF32.length
+          ) {
+            stagedRootF32 = null;
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          stagedRootF32.set(dataF32.subarray(0, count), offset);
+          finishRequest(reqId, STATUS_OK, {outFloats: 0});
+          return;
+        }
+
+        if (op === "rijPrepare") {
+          const {nPairs, naux, maxChunkPairs, useStagedRoot} = msg;
+          const rFloats = 2 * naux * naux;
+          let rDsCopy = null;
+          if (useStagedRoot) {
+            if (!stagedRootF32 || stagedRootF32.length !== rFloats) {
+              stagedRootF32 = null;
+              finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+              return;
+            }
+            rDsCopy = stagedRootF32;
+            stagedRootF32 = null;
+          } else {
+            if (!Number.isInteger(rFloats) || rFloats <= 0 || rFloats > maxFloats) {
+              finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+              return;
+            }
+            rDsCopy = dataF32.slice(0, rFloats);
+          }
           const prep = rijEngine.prepare(nPairs, naux, maxChunkPairs, rDsCopy);
           if (!prep.ok) {
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
@@ -426,13 +470,24 @@ export async function createWebGpuXcResponder({
         }
 
         if (op === "rijPrepareF32") {
-          const {nPairs, naux, maxChunkPairs} = msg;
+          const {nPairs, naux, maxChunkPairs, useStagedRoot} = msg;
           const rFloats = naux * naux;
-          if (!Number.isInteger(rFloats) || rFloats <= 0 || rFloats > maxFloats) {
-            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
-            return;
+          let rF32Copy = null;
+          if (useStagedRoot) {
+            if (!stagedRootF32 || stagedRootF32.length !== rFloats) {
+              stagedRootF32 = null;
+              finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+              return;
+            }
+            rF32Copy = stagedRootF32;
+            stagedRootF32 = null;
+          } else {
+            if (!Number.isInteger(rFloats) || rFloats <= 0 || rFloats > maxFloats) {
+              finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+              return;
+            }
+            rF32Copy = dataF32.slice(0, rFloats);
           }
-          const rF32Copy = dataF32.slice(0, rFloats);
           const prep = rijEngine.prepareF32(nPairs, naux, maxChunkPairs, rF32Copy);
           if (!prep.ok) {
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
@@ -489,6 +544,83 @@ export async function createWebGpuXcResponder({
           if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
           dataF32.set(res.jPairF32, 0);
           finishRequest(reqId, STATUS_OK, {outFloats: res.jPairF32.length, gpuMs: res.elapsedMs});
+          return;
+        }
+
+        if (op === "rikEnable") {
+          const {nbf, nPairs} = msg;
+          if (
+            !Number.isInteger(nbf) ||
+            nbf <= 0 ||
+            !Number.isInteger(nPairs) ||
+            nPairs <= 0 ||
+            nPairs > maxFloats ||
+            !rijEngine.state
+          ) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const pairsU32 = new Uint32Array(dataSab, 0, nPairs).slice();
+          const res = rijEngine.enableExchange(nbf, pairsU32);
+          if (!res.ok) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          finishRequest(reqId, STATUS_OK, {outFloats: 0});
+          return;
+        }
+
+        if (op === "rikEvalSigned") {
+          const {nbf, rankPos, rankNeg} = msg;
+          const totalRank = (rankPos | 0) + (rankNeg | 0);
+          const inCount = nbf * totalRank;
+          const outCount = nbf * nbf;
+          if (
+            !Number.isInteger(nbf) ||
+            nbf <= 0 ||
+            totalRank < 0 ||
+            inCount > maxFloats ||
+            outCount > maxFloats ||
+            !rijEngine.state?.exchange
+          ) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const factorsCopy = dataF32.slice(0, inCount);
+          const res = await rijEngine.evalExchangeSigned(factorsCopy, rankPos, rankNeg);
+          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          dataF32.set(res.kF32, 0);
+          finishRequest(reqId, STATUS_OK, {outFloats: res.kF32.length, gpuMs: res.elapsedMs});
+          return;
+        }
+
+        if (op === "xcForce") {
+          const {nao, npts, natom} = msg;
+          const dLen = nao * nao;
+          const wLen = 5 * npts;
+          const totalIn = dLen + wLen + npts;
+          const outDoubles = 3 * natom;
+          if (
+            !Number.isInteger(nao) ||
+            nao <= 0 ||
+            !Number.isInteger(npts) ||
+            npts <= 0 ||
+            !Number.isInteger(natom) ||
+            natom <= 0 ||
+            totalIn > maxFloats ||
+            outDoubles > maxDoubles ||
+            !engine.geometry
+          ) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const densCopy = dataF32.slice(0, dLen);
+          const derivsCopy = dataF32.slice(dLen, dLen + wLen);
+          const ownersCopy = new Uint32Array(dataSab, (dLen + wLen) * 4, npts).slice();
+          const res = await engine.evaluateXcForces(densCopy, derivsCopy, ownersCopy, {split: false});
+          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          dataF64.set(res.gradient, 0);
+          finishRequest(reqId, STATUS_OK, {outFloats: res.gradient.length, gpuMs: res.elapsedMs});
           return;
         }
 
@@ -759,10 +891,19 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
         return false;
       }
       const rFloats = 2 * naux * naux;
-      if (nPairs > maxFloats || rFloats > maxFloats) return false;
+      if (nPairs > maxFloats) return false;
       const srcOff = rDsPtr >>> 2;
-      dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + rFloats), 0);
-      return callSync({op: "rijPrepare", nPairs, naux, maxChunkPairs}) !== null;
+      if (rFloats <= maxFloats) {
+        dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + rFloats), 0);
+        return callSync({op: "rijPrepare", nPairs, naux, maxChunkPairs, useStagedRoot: false}) !== null;
+      }
+      if (callSync({op: "rijRootStart", totalFloats: rFloats}) === null) return false;
+      for (let off = 0; off < rFloats; off += maxFloats) {
+        const cnt = Math.min(maxFloats, rFloats - off);
+        dataF32.set(wasm.HEAPF32.subarray(srcOff + off, srcOff + off + cnt), 0);
+        if (callSync({op: "rijRootChunk", offset: off, count: cnt}) === null) return false;
+      }
+      return callSync({op: "rijPrepare", nPairs, naux, maxChunkPairs, useStagedRoot: true}) !== null;
     },
 
     rijPrepareF32(nPairs, naux, maxChunkPairs, rF32Ptr) {
@@ -772,10 +913,19 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
         return false;
       }
       const rFloats = naux * naux;
-      if (nPairs > maxFloats || rFloats > maxFloats) return false;
+      if (nPairs > maxFloats) return false;
       const srcOff = rF32Ptr >>> 2;
-      dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + rFloats), 0);
-      return callSync({op: "rijPrepareF32", nPairs, naux, maxChunkPairs}) !== null;
+      if (rFloats <= maxFloats) {
+        dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + rFloats), 0);
+        return callSync({op: "rijPrepareF32", nPairs, naux, maxChunkPairs, useStagedRoot: false}) !== null;
+      }
+      if (callSync({op: "rijRootStart", totalFloats: rFloats}) === null) return false;
+      for (let off = 0; off < rFloats; off += maxFloats) {
+        const cnt = Math.min(maxFloats, rFloats - off);
+        dataF32.set(wasm.HEAPF32.subarray(srcOff + off, srcOff + off + cnt), 0);
+        if (callSync({op: "rijRootChunk", offset: off, count: cnt}) === null) return false;
+      }
+      return callSync({op: "rijPrepareF32", nPairs, naux, maxChunkPairs, useStagedRoot: true}) !== null;
     },
 
     rijUploadChunkDs(pairOffset, pairCount, naux, chunkDsPtr) {
@@ -819,6 +969,55 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
 
     rijMaxChunkFloats() {
       return Math.min(maxFloats, 3 * 1024 * 1024); // <= 12 MiB per streaming DS chunk
+    },
+
+    rikEnable(nbf, packedPairsPtr, nPairs) {
+      if (closed || unhealthy || !isEnabled()) return false;
+      const wasm = getWasmModule?.();
+      if (!wasm || !Number.isInteger(nbf) || nbf <= 0 || !Number.isInteger(nPairs) || nPairs <= 0 || nPairs > maxFloats) {
+        return false;
+      }
+      const dataI32 = new Int32Array(dataSab, 0, nPairs);
+      const srcOff = packedPairsPtr >>> 2;
+      dataI32.set(wasm.HEAP32.subarray(srcOff, srcOff + nPairs), 0);
+      return callSync({op: "rikEnable", nbf, nPairs}) !== null;
+    },
+
+    rikEvalSigned(factorsPtr, nbf, rankPos, rankNeg, outKPtr) {
+      if (closed || unhealthy || !isEnabled()) return false;
+      const wasm = getWasmModule?.();
+      if (!wasm) return false;
+      const totalRank = (rankPos | 0) + (rankNeg | 0);
+      const inCount = nbf * totalRank;
+      const outCount = nbf * nbf;
+      if (inCount > maxFloats || outCount > maxFloats) return false;
+      if (inCount > 0) {
+        const srcOff = factorsPtr >>> 2;
+        dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + inCount), 0);
+      }
+      const reply = callSync({op: "rikEvalSigned", nbf, rankPos, rankNeg});
+      if (!reply || reply.outFloats !== outCount) return false;
+      wasm.HEAPF32.set(dataF32.subarray(0, outCount), outKPtr >>> 2);
+      return true;
+    },
+
+    xcForce(densityF32Ptr, nao, xcDerivsF32Ptr, ownersU32Ptr, npts, natom, outGradF64Ptr) {
+      if (closed || unhealthy || !isEnabled()) return false;
+      const wasm = getWasmModule?.();
+      if (!wasm) return false;
+      const dLen = nao * nao;
+      const wLen = 5 * npts;
+      const totalIn = dLen + wLen + npts;
+      const outDoubles = 3 * natom;
+      if (totalIn > maxFloats || outDoubles > maxDoubles) return false;
+      dataF32.set(wasm.HEAPF32.subarray(densityF32Ptr >>> 2, (densityF32Ptr >>> 2) + dLen), 0);
+      dataF32.set(wasm.HEAPF32.subarray(xcDerivsF32Ptr >>> 2, (xcDerivsF32Ptr >>> 2) + wLen), dLen);
+      const dataI32 = new Int32Array(dataSab, (dLen + wLen) * 4, npts);
+      dataI32.set(wasm.HEAP32.subarray(ownersU32Ptr >>> 2, (ownersU32Ptr >>> 2) + npts), 0);
+      const reply = callSync({op: "xcForce", nao, npts, natom});
+      if (!reply || reply.outFloats !== outDoubles) return false;
+      wasm.HEAPF64.set(dataF64.subarray(0, outDoubles), outGradF64Ptr >>> 3);
+      return true;
     },
 
     reset() {

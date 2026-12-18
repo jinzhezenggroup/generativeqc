@@ -1,4 +1,5 @@
 #include <emscripten.h>
+#include <emscripten/heap.h>
 
 #include <algorithm>
 #include <array>
@@ -229,6 +230,34 @@ EM_JS(unsigned, em_webgpu_rij_max_chunk_floats, (), {
   if (!bridge || !bridge.rijMaxChunkFloats) return 0;
   return bridge.rijMaxChunkFloats() >>> 0;
 });
+
+EM_JS(int, em_webgpu_rik_enable,
+      (unsigned nbf, const std::uint32_t* packed_pairs, unsigned n_pairs), {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.rikEnable) return 0;
+        return bridge.rikEnable(nbf, packed_pairs, n_pairs) ? 1 : 0;
+      });
+
+EM_JS(int, em_webgpu_rik_eval_signed,
+      (const float* factors_f32, unsigned nbf, unsigned rank_pos, unsigned rank_neg,
+       float* out_k_f32),
+      {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.rikEvalSigned) return 0;
+        return bridge.rikEvalSigned(factors_f32, nbf, rank_pos, rank_neg, out_k_f32) ? 1 : 0;
+      });
+
+EM_JS(int, em_webgpu_xc_force,
+      (const float* density_f32, unsigned nao, const float* xc_derivs_f32,
+       const std::uint32_t* owners_u32, unsigned npts, unsigned natom, double* out_grad_f64),
+      {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.xcForce) return 0;
+        return bridge.xcForce(density_f32, nao, xc_derivs_f32, owners_u32, npts, natom,
+                              out_grad_f64)
+                   ? 1
+                   : 0;
+      });
 
 void forward_job_progress(job_progress::Phase phase, std::size_t count) noexcept {
   publish_job_progress(static_cast<int>(phase), static_cast<unsigned>(count));
@@ -726,8 +755,8 @@ bool webgpu_rks_xc_callback(
       // an anchor, this never triggers back-to-back anchors (typically 3-4 total
       // across a 31-iter SCF) while bounding final closure error to < 1e-11 Ha.
       constexpr double kDeltaThreshold = 5.0e-3;
-      constexpr double kXcShrinkRatio = 0.05;
-      constexpr double kXcMinAnchorDist = 5.0e-7;
+      constexpr double kXcShrinkRatio = 0.1;
+      constexpr double kXcMinAnchorDist = 1.0e-7;
       const bool needs_shrink_reanchor = (step_d <= kXcShrinkRatio * s_d && s_d > kXcMinAnchorDist);
       const bool use_delta_fp32 =
           anchor_matches && std::isfinite(s_d) && s_d <= kDeltaThreshold && !needs_shrink_reanchor;
@@ -996,6 +1025,426 @@ bool webgpu_rks_xc_callback(
   }
 }
 
+struct WebGpuUksXcAnchor {
+  std::uint64_t sig{0};
+  std::size_t nao{0};
+  std::size_t npts{0};
+  unsigned ingredient_mask{0};
+  double energy_ref{0.0};
+  std::array<double, 2> electrons_ref{0.0, 0.0};
+  std::array<std::vector<double>, 2> density_ref;
+  std::array<std::vector<double>, 2> density_prev;
+  std::array<std::vector<double>, 2> features_ref;
+  std::array<std::vector<double>, 2> weights_ref;
+  std::array<std::vector<double>, 2> vxc_ref;
+
+  void clear() noexcept {
+    sig = 0;
+    nao = 0;
+    npts = 0;
+    ingredient_mask = 0;
+    energy_ref = 0.0;
+    electrons_ref = {0.0, 0.0};
+    for (unsigned s = 0; s < 2; ++s) {
+      density_ref[s].clear();
+      density_prev[s].clear();
+      features_ref[s].clear();
+      weights_ref[s].clear();
+      vxc_ref[s].clear();
+    }
+  }
+};
+WebGpuUksXcAnchor webgpu_uks_xc_anchor;
+
+void commit_cpu_uks_xc_anchor(void* /*ctx*/, const generativeqc::dft::AoBasis& basis,
+                              const generativeqc::dft::MolecularGrid& grid,
+                              const std::vector<double>& alpha_density,
+                              const std::vector<double>& beta_density, unsigned ingredient_mask,
+                              std::array<std::vector<double>, 2>&& features_f64,
+                              std::array<std::vector<double>, 2>&& weights_f64,
+                              const generativeqc::dft::SpinXcIntegral& integral) noexcept {
+  try {
+    const std::size_t nao = basis.nao;
+    const std::size_t npts = grid.point_count();
+    if (nao == 0 || npts == 0 || alpha_density.size() != nao * nao ||
+        beta_density.size() != nao * nao || features_f64[0].size() != 5 * npts ||
+        features_f64[1].size() != 5 * npts || weights_f64[0].size() != 5 * npts ||
+        weights_f64[1].size() != 5 * npts || integral.potential[0].size() != nao * nao ||
+        integral.potential[1].size() != nao * nao || !std::isfinite(integral.energy) ||
+        !std::isfinite(integral.electrons[0]) || !std::isfinite(integral.electrons[1])) {
+      return;
+    }
+    webgpu_uks_xc_anchor.sig = compute_webgpu_xc_signature(basis, grid);
+    webgpu_uks_xc_anchor.nao = nao;
+    webgpu_uks_xc_anchor.npts = npts;
+    webgpu_uks_xc_anchor.ingredient_mask = ingredient_mask;
+    webgpu_uks_xc_anchor.energy_ref = integral.energy;
+    webgpu_uks_xc_anchor.electrons_ref = integral.electrons;
+    webgpu_uks_xc_anchor.density_ref[0] = alpha_density;
+    webgpu_uks_xc_anchor.density_ref[1] = beta_density;
+    webgpu_uks_xc_anchor.density_prev[0] = alpha_density;
+    webgpu_uks_xc_anchor.density_prev[1] = beta_density;
+    webgpu_uks_xc_anchor.features_ref = std::move(features_f64);
+    webgpu_uks_xc_anchor.weights_ref = std::move(weights_f64);
+    webgpu_uks_xc_anchor.vxc_ref = integral.potential;
+  } catch (...) {
+    webgpu_uks_xc_anchor.clear();
+  }
+}
+
+bool webgpu_uks_xc_callback(
+    const generativeqc::dft::AoBasis& basis, const generativeqc::dft::MolecularGrid& grid,
+    const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
+    unsigned ingredient_mask, bool high_precision,
+    generativeqc::dft::ExternalUksPointXcEval point_eval,
+    generativeqc::dft::SpinXcIntegral& out_integral,
+    generativeqc::dft::ExternalUksXcAnchorCapture* anchor_capture) noexcept {
+  if (!webgpu_xc_enabled) return false;
+  auto fail_closed = [&](bool reset_prepared) noexcept {
+    if (reset_prepared) {
+      webgpu_xc_prepared_sig = 0;
+      webgpu_xc_prepared_need_grad = false;
+    }
+    ++webgpu_xc_cpu_fallback_calls;
+    return false;
+  };
+  try {
+    const auto started = std::chrono::steady_clock::now();
+    const std::size_t nao = basis.nao;
+    const std::size_t npts = grid.point_count();
+    const std::size_t n2 = nao * nao;
+    const bool need_grad = (ingredient_mask & 14U) != 0;
+    const bool need_tau = (ingredient_mask & 8U) != 0;
+    if (nao == 0 || npts == 0 || alpha_density.size() != n2 || beta_density.size() != n2 ||
+        nao > std::numeric_limits<unsigned>::max() || npts > std::numeric_limits<unsigned>::max()) {
+      return fail_closed(false);
+    }
+
+    const std::uint64_t sig = compute_webgpu_xc_signature(basis, grid);
+    if (sig != webgpu_xc_prepared_sig || (need_grad && !webgpu_xc_prepared_need_grad)) {
+      webgpu_xc_anchor.clear();
+      webgpu_uks_xc_anchor.clear();
+      const std::string basis_json = serialize_ao_basis_xc_json(basis, npts, 0, false);
+      const int prep_ok =
+          em_webgpu_xc_prepare(basis_json.c_str(), grid.points().data(), grid.weights().data(),
+                               static_cast<unsigned>(npts), need_grad ? 1 : 0);
+      if (!prep_ok) return fail_closed(true);
+      webgpu_xc_prepared_sig = sig;
+      webgpu_xc_prepared_need_grad = need_grad;
+    }
+
+    const std::vector<double>* densities[2]{&alpha_density, &beta_density};
+
+    if (high_precision) {
+      if (!point_eval.fn_f64) return fail_closed(false);
+
+      const bool anchor_matches = webgpu_uks_xc_anchor.sig == sig &&
+                                  webgpu_uks_xc_anchor.nao == nao &&
+                                  webgpu_uks_xc_anchor.npts == npts &&
+                                  webgpu_uks_xc_anchor.ingredient_mask == ingredient_mask &&
+                                  webgpu_uks_xc_anchor.density_ref[0].size() == n2 &&
+                                  webgpu_uks_xc_anchor.density_ref[1].size() == n2 &&
+                                  webgpu_uks_xc_anchor.features_ref[0].size() == 5 * npts &&
+                                  webgpu_uks_xc_anchor.features_ref[1].size() == 5 * npts &&
+                                  webgpu_uks_xc_anchor.weights_ref[0].size() == 5 * npts &&
+                                  webgpu_uks_xc_anchor.weights_ref[1].size() == 5 * npts &&
+                                  webgpu_uks_xc_anchor.vxc_ref[0].size() == n2 &&
+                                  webgpu_uks_xc_anchor.vxc_ref[1].size() == n2;
+
+      std::array<double, 2> s_spin{std::numeric_limits<double>::infinity(),
+                                   std::numeric_limits<double>::infinity()};
+      double s_d = std::numeric_limits<double>::infinity();
+      double step_d = std::numeric_limits<double>::infinity();
+      if (anchor_matches) {
+        s_spin = {0.0, 0.0};
+        for (unsigned s = 0; s < 2; ++s) {
+          for (std::size_t i = 0; i < n2; ++i) {
+            s_spin[s] = std::max(
+                s_spin[s], std::abs((*densities[s])[i] - webgpu_uks_xc_anchor.density_ref[s][i]));
+          }
+        }
+        s_d = std::max(s_spin[0], s_spin[1]);
+        if (webgpu_uks_xc_anchor.density_prev[0].size() == n2 &&
+            webgpu_uks_xc_anchor.density_prev[1].size() == n2) {
+          step_d = 0.0;
+          for (unsigned s = 0; s < 2; ++s) {
+            for (std::size_t i = 0; i < n2; ++i) {
+              step_d = std::max(
+                  step_d, std::abs((*densities[s])[i] - webgpu_uks_xc_anchor.density_prev[s][i]));
+            }
+          }
+        }
+      }
+
+      if (anchor_matches && s_d == 0.0) {
+        out_integral.energy = webgpu_uks_xc_anchor.energy_ref;
+        out_integral.electrons = webgpu_uks_xc_anchor.electrons_ref;
+        out_integral.potential = webgpu_uks_xc_anchor.vxc_ref;
+        out_integral.points = npts;
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        ++webgpu_xc_job_calls;
+        ++webgpu_xc_delta_polish_calls;
+        webgpu_xc_job_seconds += std::chrono::duration<double>(elapsed).count();
+        webgpu_xc_job_mode =
+            (em_webgpu_xc_ds_enabled() != 0) ? "gpu-uks-ds-delta" : "gpu-uks-fp64-anchor-delta";
+        return true;
+      }
+
+      constexpr double kDeltaThreshold = 5.0e-3;
+      constexpr double kXcShrinkRatio = 0.1;
+      constexpr double kXcMinAnchorDist = 1.0e-7;
+      const bool needs_shrink_reanchor = (step_d <= kXcShrinkRatio * s_d && s_d > kXcMinAnchorDist);
+      const bool use_delta_fp32 =
+          anchor_matches && std::isfinite(s_d) && s_d <= kDeltaThreshold && !needs_shrink_reanchor;
+
+      if (use_delta_fp32) {
+        std::array<std::vector<double>, 2> features_f64;
+        std::vector<float> delta_d_f32(n2);
+        std::vector<float> delta_feat_f32(5 * npts);
+        for (unsigned s = 0; s < 2; ++s) {
+          features_f64[s] = webgpu_uks_xc_anchor.features_ref[s];
+          if (s_spin[s] == 0.0) continue;
+          const double inv_s = 1.0 / s_spin[s];
+          for (std::size_t i = 0; i < n2; ++i) {
+            const double v = ((*densities[s])[i] - webgpu_uks_xc_anchor.density_ref[s][i]) * inv_s;
+            if (!std::isfinite(v)) return fail_closed(false);
+            delta_d_f32[i] = static_cast<float>(v);
+          }
+          std::fill(delta_feat_f32.begin(), delta_feat_f32.end(), 0.0f);
+          if (!em_webgpu_xc_pass_a(delta_d_f32.data(), static_cast<unsigned>(nao), nullptr, 0,
+                                   need_grad ? 1 : 0, need_tau ? 1 : 0, static_cast<unsigned>(npts),
+                                   delta_feat_f32.data())) {
+            return fail_closed(true);
+          }
+          for (std::size_t i = 0; i < 5 * npts; ++i) {
+            const double val =
+                features_f64[s][i] + s_spin[s] * static_cast<double>(delta_feat_f32[i]);
+            if (!std::isfinite(val)) return fail_closed(false);
+            features_f64[s][i] = val;
+          }
+        }
+
+        std::array<std::vector<double>, 2> xc_weights_f64{std::vector<double>(5 * npts, 0.0),
+                                                          std::vector<double>(5 * npts, 0.0)};
+        double energy = 0.0;
+        double elec_a = 0.0;
+        double elec_b = 0.0;
+        if (!point_eval.fn_f64(point_eval.ctx, npts, features_f64[0].data(), features_f64[1].data(),
+                               grid.weights().data(), xc_weights_f64[0].data(),
+                               xc_weights_f64[1].data(), energy, elec_a, elec_b)) {
+          return fail_closed(false);
+        }
+
+        std::vector<float> delta_w_f32(5 * npts);
+        std::vector<float> delta_vxc_f32(n2);
+        for (unsigned s = 0; s < 2; ++s) {
+          double s_gga = 0.0;
+          double s_tau = 0.0;
+          for (std::size_t g = 0; g < npts; ++g) {
+            for (std::size_t c = 0; c < 4; ++c) {
+              const double dw = std::abs(xc_weights_f64[s][5 * g + c] -
+                                         webgpu_uks_xc_anchor.weights_ref[s][5 * g + c]);
+              if (dw > s_gga) s_gga = dw;
+            }
+            if (need_tau) {
+              const double dwt = std::abs(xc_weights_f64[s][5 * g + 4] -
+                                          webgpu_uks_xc_anchor.weights_ref[s][5 * g + 4]);
+              if (dwt > s_tau) s_tau = dwt;
+            }
+          }
+          const double s_max = std::max(s_gga, s_tau);
+          out_integral.potential[s].resize(n2);
+          if (s_max == 0.0) {
+            out_integral.potential[s] = webgpu_uks_xc_anchor.vxc_ref[s];
+            continue;
+          }
+          const double inv_gga = s_gga > 0.0 ? 1.0 / s_gga : 0.0;
+          const double inv_tau = s_tau > 0.0 ? 1.0 / s_tau : 0.0;
+          std::fill(delta_w_f32.begin(), delta_w_f32.end(), 0.0f);
+          for (std::size_t g = 0; g < npts; ++g) {
+            for (std::size_t c = 0; c < 4; ++c) {
+              const double dw =
+                  xc_weights_f64[s][5 * g + c] - webgpu_uks_xc_anchor.weights_ref[s][5 * g + c];
+              delta_w_f32[5 * g + c] = static_cast<float>(dw * inv_gga);
+            }
+            if (need_tau) {
+              const double dwt =
+                  xc_weights_f64[s][5 * g + 4] - webgpu_uks_xc_anchor.weights_ref[s][5 * g + 4];
+              delta_w_f32[5 * g + 4] = static_cast<float>(dwt * inv_tau);
+            }
+          }
+          std::fill(delta_vxc_f32.begin(), delta_vxc_f32.end(), 0.0f);
+          if (!em_webgpu_xc_pass_b(delta_w_f32.data(), static_cast<unsigned>(npts),
+                                   static_cast<unsigned>(nao), need_grad ? 1 : 0, need_tau ? 1 : 0,
+                                   s_gga / s_max, s_tau / s_max, delta_vxc_f32.data())) {
+            return fail_closed(true);
+          }
+          for (std::size_t i = 0; i < n2; ++i) {
+            const double v =
+                webgpu_uks_xc_anchor.vxc_ref[s][i] + s_max * static_cast<double>(delta_vxc_f32[i]);
+            if (!std::isfinite(v)) return fail_closed(false);
+            out_integral.potential[s][i] = v;
+          }
+        }
+
+        if (!std::isfinite(energy) || !std::isfinite(elec_a) || !std::isfinite(elec_b)) {
+          return fail_closed(false);
+        }
+        out_integral.energy = energy;
+        out_integral.electrons = {elec_a, elec_b};
+        out_integral.points = npts;
+        webgpu_uks_xc_anchor.density_prev[0] = alpha_density;
+        webgpu_uks_xc_anchor.density_prev[1] = beta_density;
+
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        ++webgpu_xc_job_calls;
+        ++webgpu_xc_delta_polish_calls;
+        webgpu_xc_job_seconds += std::chrono::duration<double>(elapsed).count();
+        webgpu_xc_job_mode =
+            (em_webgpu_xc_ds_enabled() != 0) ? "gpu-uks-ds-delta" : "gpu-uks-fp64-anchor-delta";
+        return true;
+      }
+
+      // High-precision UKS anchor build (Desktop Dekker DS vs Mobile/iGPU CPU anchor capture).
+      if (em_webgpu_xc_ds_enabled() == 0) {
+        if (anchor_capture != nullptr) {
+          anchor_capture->ctx = nullptr;
+          anchor_capture->commit = &commit_cpu_uks_xc_anchor;
+        }
+        return fail_closed(false);
+      }
+
+      std::array<std::vector<double>, 2> features_f64{std::vector<double>(5 * npts, 0.0),
+                                                      std::vector<double>(5 * npts, 0.0)};
+      for (unsigned s = 0; s < 2; ++s) {
+        if (!em_webgpu_xc_pass_a_ds(densities[s]->data(), static_cast<unsigned>(nao), nullptr, 0,
+                                    need_grad ? 1 : 0, need_tau ? 1 : 0,
+                                    static_cast<unsigned>(npts), features_f64[s].data())) {
+          if (anchor_capture != nullptr) {
+            anchor_capture->ctx = nullptr;
+            anchor_capture->commit = &commit_cpu_uks_xc_anchor;
+          }
+          return fail_closed(false);
+        }
+      }
+
+      std::array<std::vector<double>, 2> xc_weights_f64{std::vector<double>(5 * npts, 0.0),
+                                                        std::vector<double>(5 * npts, 0.0)};
+      double energy = 0.0;
+      double elec_a = 0.0;
+      double elec_b = 0.0;
+      if (!point_eval.fn_f64(point_eval.ctx, npts, features_f64[0].data(), features_f64[1].data(),
+                             grid.weights().data(), xc_weights_f64[0].data(),
+                             xc_weights_f64[1].data(), energy, elec_a, elec_b)) {
+        return fail_closed(false);
+      }
+
+      std::array<std::vector<double>, 2> vxc_f64{std::vector<double>(n2, 0.0),
+                                                 std::vector<double>(n2, 0.0)};
+      for (unsigned s = 0; s < 2; ++s) {
+        if (!em_webgpu_xc_pass_b_ds(xc_weights_f64[s].data(), static_cast<unsigned>(npts),
+                                    static_cast<unsigned>(nao), need_grad ? 1 : 0, need_tau ? 1 : 0,
+                                    vxc_f64[s].data())) {
+          return fail_closed(true);
+        }
+        for (double v : vxc_f64[s]) {
+          if (!std::isfinite(v)) return fail_closed(false);
+        }
+      }
+      if (!std::isfinite(energy) || !std::isfinite(elec_a) || !std::isfinite(elec_b)) {
+        return fail_closed(false);
+      }
+
+      webgpu_uks_xc_anchor.sig = sig;
+      webgpu_uks_xc_anchor.nao = nao;
+      webgpu_uks_xc_anchor.npts = npts;
+      webgpu_uks_xc_anchor.ingredient_mask = ingredient_mask;
+      webgpu_uks_xc_anchor.energy_ref = energy;
+      webgpu_uks_xc_anchor.electrons_ref = {elec_a, elec_b};
+      webgpu_uks_xc_anchor.density_ref[0] = alpha_density;
+      webgpu_uks_xc_anchor.density_ref[1] = beta_density;
+      webgpu_uks_xc_anchor.density_prev[0] = alpha_density;
+      webgpu_uks_xc_anchor.density_prev[1] = beta_density;
+      webgpu_uks_xc_anchor.features_ref = std::move(features_f64);
+      webgpu_uks_xc_anchor.weights_ref = std::move(xc_weights_f64);
+      webgpu_uks_xc_anchor.vxc_ref = vxc_f64;
+
+      out_integral.energy = energy;
+      out_integral.electrons = {elec_a, elec_b};
+      out_integral.potential = std::move(vxc_f64);
+      out_integral.points = npts;
+
+      const auto elapsed = std::chrono::steady_clock::now() - started;
+      ++webgpu_xc_job_calls;
+      ++webgpu_xc_ds_anchor_calls;
+      webgpu_xc_job_seconds += std::chrono::duration<double>(elapsed).count();
+      webgpu_xc_job_mode = "gpu-uks-ds-anchor";
+      return true;
+    }
+
+    // Early-SCF UKS FP32 Proposal Path: Hybrid GPU Pass A (alpha & beta) ->
+    // exact 12T WASM FP64 spin-polarized point XC -> GPU Pass B (alpha & beta).
+    if (!point_eval.fn) return fail_closed(false);
+    std::array<std::vector<float>, 2> feat_f32{std::vector<float>(5 * npts, 0.0f),
+                                               std::vector<float>(5 * npts, 0.0f)};
+    std::vector<float> dens_f32(n2);
+    for (unsigned s = 0; s < 2; ++s) {
+      for (std::size_t i = 0; i < n2; ++i) {
+        const float v = static_cast<float>((*densities[s])[i]);
+        if (!std::isfinite(v)) return fail_closed(false);
+        dens_f32[i] = v;
+      }
+      if (!em_webgpu_xc_pass_a(dens_f32.data(), static_cast<unsigned>(nao), nullptr, 0,
+                               need_grad ? 1 : 0, need_tau ? 1 : 0, static_cast<unsigned>(npts),
+                               feat_f32[s].data())) {
+        return fail_closed(true);
+      }
+    }
+
+    std::array<std::vector<float>, 2> w_f32{std::vector<float>(5 * npts, 0.0f),
+                                            std::vector<float>(5 * npts, 0.0f)};
+    double energy = 0.0;
+    double elec_a = 0.0;
+    double elec_b = 0.0;
+    if (!point_eval.fn(point_eval.ctx, npts, feat_f32[0].data(), feat_f32[1].data(),
+                       grid.weights().data(), w_f32[0].data(), w_f32[1].data(), energy, elec_a,
+                       elec_b)) {
+      return fail_closed(false);
+    }
+
+    std::vector<float> vxc_f32(n2, 0.0f);
+    for (unsigned s = 0; s < 2; ++s) {
+      std::fill(vxc_f32.begin(), vxc_f32.end(), 0.0f);
+      if (!em_webgpu_xc_pass_b(w_f32[s].data(), static_cast<unsigned>(npts),
+                               static_cast<unsigned>(nao), need_grad ? 1 : 0, need_tau ? 1 : 0, 1.0,
+                               1.0, vxc_f32.data())) {
+        return fail_closed(true);
+      }
+      out_integral.potential[s].resize(n2);
+      for (std::size_t i = 0; i < n2; ++i) {
+        const double v = static_cast<double>(vxc_f32[i]);
+        if (!std::isfinite(v)) return fail_closed(false);
+        out_integral.potential[s][i] = v;
+      }
+    }
+    if (!std::isfinite(energy) || !std::isfinite(elec_a) || !std::isfinite(elec_b)) {
+      return fail_closed(false);
+    }
+    out_integral.energy = energy;
+    out_integral.electrons = {elec_a, elec_b};
+    out_integral.points = npts;
+
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    ++webgpu_xc_job_calls;
+    ++webgpu_xc_proposal_calls;
+    webgpu_xc_job_seconds += std::chrono::duration<double>(elapsed).count();
+    webgpu_xc_job_mode = "gpu-uks-hybrid";
+    return true;
+  } catch (...) {
+    return fail_closed(true);
+  }
+}
+
 void append_webgpu_xc(std::ostream& out) {
   if (webgpu_xc_job_calls == 0 && webgpu_xc_cpu_fallback_calls == 0) return;
   out << ",\"webgpuXcCalls\":" << webgpu_xc_job_calls << ",\"webgpuXcSeconds\":";
@@ -1009,6 +1458,18 @@ void append_webgpu_xc(std::ostream& out) {
   }
 }
 
+struct WebGpuRikAnchorSlot {
+  std::vector<double> anchor_density;
+  std::vector<double> anchor_exchange;
+  std::vector<double> prev_density;
+
+  void clear() noexcept {
+    anchor_density.clear();
+    anchor_exchange.clear();
+    prev_density.clear();
+  }
+};
+
 struct WebGpuRijSession {
   std::uint64_t sig{0};
   std::size_t nbf{0};
@@ -1016,10 +1477,20 @@ struct WebGpuRijSession {
   bool ready{false};
   bool unavailable{false};
   bool fp32_ortho{false};
+  bool rik_ready{false};
+  bool rik_unavailable{false};
   std::vector<std::uint32_t> packed_ao_pairs;
   std::vector<double> anchor_density;
   std::vector<double> anchor_coulomb;
   std::vector<double> prev_density;
+  std::array<WebGpuRikAnchorSlot, 2> rik_slots;
+
+  void clear_anchors() noexcept {
+    anchor_density.clear();
+    anchor_coulomb.clear();
+    prev_density.clear();
+    for (auto& slot : rik_slots) slot.clear();
+  }
 
   void clear() noexcept {
     sig = 0;
@@ -1028,10 +1499,10 @@ struct WebGpuRijSession {
     ready = false;
     unavailable = false;
     fp32_ortho = false;
+    rik_ready = false;
+    rik_unavailable = false;
     packed_ao_pairs.clear();
-    anchor_density.clear();
-    anchor_coulomb.clear();
-    prev_density.clear();
+    clear_anchors();
   }
 };
 WebGpuRijSession webgpu_rij_session;
@@ -1066,26 +1537,13 @@ std::uint64_t compute_webgpu_rij_signature(
   return h == 0 ? 1ULL : h;
 }
 
-/** Resident-VRAM WebGPU Metric-Orthonormalized Screened FP32 Incremental RI-J callback.
- *
- * Streams the Cauchy-Schwarz-screened upper-triangular 3-center matrix
- * A[nPairs, naux] in Dekker double-single chunks ONCE per geometry, multiplies
- * B = f32(A_ds * R_ds) on GPU to eliminate Coulomb-metric kappa(M) amplification,
- * and evaluates incremental updates J[D] = J[D_ref] + J[ΔD] in a SINGLE GPU
- * round-trip (q = B^T ΔD -> ΔJ = B q). Geometric shrinking exact FP64 anchors
- * keep FP32 delta error < 1e-5 * step_d during DIIS and < 1e-12 Ha at convergence. */
-bool webgpu_rij_callback(const generativeqc::scf::StreamedCoulombDfScfState& state,
-                         const std::vector<double>& total_density,
-                         generativeqc::scf::ExternalRijExactAnchorEval exact_eval,
-                         std::vector<double>& out_coulomb) noexcept {
-  if (!webgpu_xc_enabled || !exact_eval.fn) return false;
+bool ensure_webgpu_rij_prepared(
+    const generativeqc::scf::StreamedCoulombDfScfState& state) noexcept {
   try {
     const std::size_t nbf = state.integrals.nbf;
     const std::size_t naux = state.integrals.naux;
-    const std::size_t n2 = nbf * nbf;
     const auto& root = state.metric_factor.inverse_square_root;
-    if (nbf == 0 || nbf > 65535 || naux == 0 || total_density.size() != n2 ||
-        root.size() != naux * naux) {
+    if (nbf == 0 || nbf > 65535 || naux == 0 || root.size() != naux * naux) {
       return false;
     }
 
@@ -1201,7 +1659,32 @@ bool webgpu_rij_callback(const generativeqc::scf::StreamedCoulombDfScfState& sta
       webgpu_rij_session.ready = true;
     }
 
-    if (webgpu_rij_session.unavailable || !webgpu_rij_session.ready) return false;
+    return !webgpu_rij_session.unavailable && webgpu_rij_session.ready;
+  } catch (...) {
+    webgpu_rij_session.unavailable = true;
+    webgpu_rij_session.ready = false;
+    return false;
+  }
+}
+
+/** Resident-VRAM WebGPU Metric-Orthonormalized Screened FP32 Incremental RI-J callback.
+ *
+ * Streams the Cauchy-Schwarz-screened upper-triangular 3-center matrix
+ * A[nPairs, naux] in Dekker double-single chunks ONCE per geometry, multiplies
+ * B = f32(A_ds * R_ds) on GPU to eliminate Coulomb-metric kappa(M) amplification,
+ * and evaluates incremental updates J[D] = J[D_ref] + J[ΔD] in a SINGLE GPU
+ * round-trip (q = B^T ΔD -> ΔJ = B q). Geometric shrinking exact FP64 anchors
+ * keep FP32 delta error < 1e-5 * step_d during DIIS and < 1e-12 Ha at convergence. */
+bool webgpu_rij_callback(const generativeqc::scf::StreamedCoulombDfScfState& state,
+                         const std::vector<double>& total_density,
+                         generativeqc::scf::ExternalRijExactAnchorEval exact_eval,
+                         std::vector<double>& out_coulomb) noexcept {
+  if (!webgpu_xc_enabled || !exact_eval.fn) return false;
+  try {
+    const std::size_t nbf = state.integrals.nbf;
+    const std::size_t n2 = nbf * nbf;
+    if (nbf == 0 || total_density.size() != n2) return false;
+    if (!ensure_webgpu_rij_prepared(state)) return false;
 
     const bool has_anchor = webgpu_rij_session.anchor_density.size() == n2 &&
                             webgpu_rij_session.anchor_coulomb.size() == n2;
@@ -1291,6 +1774,345 @@ bool webgpu_rij_callback(const generativeqc::scf::StreamedCoulombDfScfState& sta
   }
 }
 
+/** Resident-VRAM WebGPU Sharded FP32 RI-K Exact Exchange callback.
+ *
+ * Reuses the EXACT same sharded orthonormalized B[nPairs, naux] VRAM tensor
+ * prepared for RI-J (zero duplicate 3-center VRAM or integral evaluation!).
+ *   - Early SCF proposal iterations (`xc_fp32_proposal_enabled()`): evaluates
+ *     K[D] directly on WebGPU via signed low-rank eigendecomposition D = U_+ U_+^T - U_- U_-^T.
+ *   - High-precision polish / final closure / HF: maintains a 2-slot spin-aware
+ *     anchor cache (RKS + UKS alpha/beta) with geometric shrinking exact FP64
+ *     anchors + pure-FP32 GPU Delta-K (`K[D] = K[D_ref] + s_d * K_gpu[(D - D_ref)/s_d]`),
+ *     delivering < 1e-11 Ha converged energy parity!
+ */
+bool webgpu_rik_callback(const generativeqc::scf::StreamedCoulombDfScfState& state,
+                         const std::vector<double>& density,
+                         generativeqc::scf::ExternalRikExactAnchorEval exact_eval,
+                         std::vector<double>& out_exchange) noexcept {
+  if (!webgpu_xc_enabled || !exact_eval.fn) return false;
+  try {
+    const std::size_t nbf = state.integrals.nbf;
+    const std::size_t n2 = nbf * nbf;
+    if (nbf == 0 || density.size() != n2) return false;
+    if (!ensure_webgpu_rij_prepared(state)) return false;
+
+    if (!webgpu_rij_session.rik_ready) {
+      if (webgpu_rij_session.rik_unavailable) return false;
+      const auto t0 = std::chrono::steady_clock::now();
+      const int ok = em_webgpu_rik_enable(
+          static_cast<unsigned>(nbf), webgpu_rij_session.packed_ao_pairs.data(),
+          static_cast<unsigned>(webgpu_rij_session.packed_ao_pairs.size()));
+      generativeqc::runtime::web_phase_profile::active().rik_gpu_prep_seconds +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      if (!ok) {
+        webgpu_rij_session.rik_unavailable = true;
+        return false;
+      }
+      webgpu_rij_session.rik_ready = true;
+    }
+
+    const auto eval_gpu_signed_k = [&](const std::vector<double>& sym_mat, double scale,
+                                       std::vector<float>& k_f32_out) -> bool {
+      std::vector<double> mat_copy = sym_mat;
+      const generativeqc::tensor::CpuLinalgPlan plan{
+          generativeqc::tensor::CpuLinalgProvider::automatic,
+          generativeqc::tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
+      const auto eig = generativeqc::tensor::cpu_symmetric_eigen(std::move(mat_copy), nbf, plan);
+      double max_ev = 0.0;
+      for (double ev : eig.values) max_ev = std::max(max_ev, std::abs(ev));
+      if (max_ev == 0.0) {
+        k_f32_out.assign(n2, 0.0f);
+        return true;
+      }
+      const double cut = 1.0e-8 * max_ev;
+      std::vector<std::size_t> pos_idx;
+      std::vector<std::size_t> neg_idx;
+      for (std::size_t p = 0; p < nbf; ++p) {
+        if (eig.values[p] > cut)
+          pos_idx.push_back(p);
+        else if (eig.values[p] < -cut)
+          neg_idx.push_back(p);
+      }
+      const std::size_t r_pos = pos_idx.size();
+      const std::size_t r_neg = neg_idx.size();
+      if (r_pos + r_neg == 0) {
+        k_f32_out.assign(n2, 0.0f);
+        return true;
+      }
+      const double inv_sqrt_scale = (scale > 0.0) ? (1.0 / std::sqrt(scale)) : 1.0;
+      std::vector<float> factors_f32(nbf * (r_pos + r_neg));
+      for (std::size_t r = 0; r < r_pos; ++r) {
+        const std::size_t p = pos_idx[r];
+        const double s = std::sqrt(eig.values[p]) * inv_sqrt_scale;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          factors_f32[mu * r_pos + r] = static_cast<float>(eig.vectors[mu * nbf + p] * s);
+        }
+      }
+      const std::size_t neg_off = nbf * r_pos;
+      for (std::size_t r = 0; r < r_neg; ++r) {
+        const std::size_t p = neg_idx[r];
+        const double s = std::sqrt(-eig.values[p]) * inv_sqrt_scale;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          factors_f32[neg_off + mu * r_neg + r] = static_cast<float>(eig.vectors[mu * nbf + p] * s);
+        }
+      }
+      k_f32_out.assign(n2, 0.0f);
+      return em_webgpu_rik_eval_signed(factors_f32.data(), static_cast<unsigned>(nbf),
+                                       static_cast<unsigned>(r_pos), static_cast<unsigned>(r_neg),
+                                       k_f32_out.data()) != 0;
+    };
+
+    // Fast path during early DFT FP32 proposal iterations: direct GPU FP32 K[D]
+    // with zero CPU streamed anchor wait!
+    if (generativeqc::dft::xc_fp32_proposal_enabled()) {
+      std::vector<double> d_sym(n2);
+      double d_max = 0.0;
+      for (std::size_t i = 0; i < nbf; ++i) {
+        for (std::size_t j = 0; j < nbf; ++j) {
+          const double v = 0.5 * (density[i * nbf + j] + density[j * nbf + i]);
+          d_sym[i * nbf + j] = v;
+          d_max = std::max(d_max, std::abs(v));
+        }
+      }
+      if (d_max == 0.0) {
+        out_exchange.assign(n2, 0.0);
+        return true;
+      }
+      std::vector<float> k_f32;
+      if (!eval_gpu_signed_k(d_sym, d_max, k_f32)) {
+        webgpu_rij_session.rik_ready = false;
+        return false;
+      }
+      out_exchange.resize(n2);
+      for (std::size_t i = 0; i < n2; ++i) {
+        const double v = d_max * static_cast<double>(k_f32[i]);
+        if (!std::isfinite(v)) return false;
+        out_exchange[i] = v;
+      }
+      return true;
+    }
+
+    // High-precision polish / final closure / HF path: select the best matching
+    // anchor slot (supports both RKS 1-spin and UKS 2-spin without thrashing).
+    auto max_diff = [&](const std::vector<double>& a, const std::vector<double>& b) noexcept {
+      if (a.size() != n2 || b.size() != n2) return std::numeric_limits<double>::infinity();
+      double md = 0.0;
+      for (std::size_t i = 0; i < n2; ++i) md = std::max(md, std::abs(a[i] - b[i]));
+      return md;
+    };
+    std::size_t slot_idx = 0;
+    const bool s0_valid = webgpu_rij_session.rik_slots[0].anchor_density.size() == n2;
+    const bool s1_valid = webgpu_rij_session.rik_slots[1].anchor_density.size() == n2;
+    if (s0_valid && s1_valid) {
+      const double d0 = max_diff(density, webgpu_rij_session.rik_slots[0].anchor_density);
+      const double d1 = max_diff(density, webgpu_rij_session.rik_slots[1].anchor_density);
+      slot_idx = (d1 < d0) ? 1 : 0;
+    } else if (s0_valid) {
+      const double d0 = max_diff(density, webgpu_rij_session.rik_slots[0].anchor_density);
+      // If a UKS beta density differs markedly from slot 0 (alpha), use slot 1.
+      slot_idx = (d0 > 0.15) ? 1 : 0;
+    }
+
+    auto& slot = webgpu_rij_session.rik_slots[slot_idx];
+    const bool has_anchor = slot.anchor_density.size() == n2 && slot.anchor_exchange.size() == n2;
+    const double s_d = has_anchor ? max_diff(density, slot.anchor_density)
+                                  : std::numeric_limits<double>::infinity();
+    const double step_d =
+        has_anchor ? max_diff(density, slot.prev_density) : std::numeric_limits<double>::infinity();
+
+    if (has_anchor && s_d == 0.0) {
+      out_exchange = slot.anchor_exchange;
+      return true;
+    }
+
+    const double rik_shrink_ratio = webgpu_rij_session.fp32_ortho ? 0.2 : 0.1;
+    const double rik_min_anchor_dist = webgpu_rij_session.fp32_ortho ? 2.0e-8 : 2.0e-7;
+    const bool needs_anchor = !has_anchor || s_d > 0.25 ||
+                              (step_d <= rik_shrink_ratio * s_d && s_d > rik_min_anchor_dist);
+    if (needs_anchor) {
+      std::vector<double> exact_k;
+      if (!exact_eval.fn(exact_eval.ctx, density, exact_k) || exact_k.size() != n2) {
+        return false;
+      }
+      slot.anchor_density = density;
+      slot.anchor_exchange = exact_k;
+      slot.prev_density = density;
+      out_exchange = std::move(exact_k);
+      return true;
+    }
+
+    // Delta-FP32 WebGPU RI-K: K[D] = K[D_ref] + s_d * K_gpu[(D - D_ref) / s_d].
+    std::vector<double> delta_d(n2);
+    for (std::size_t i = 0; i < nbf; ++i) {
+      for (std::size_t j = 0; j < nbf; ++j) {
+        const double d_ij = density[i * nbf + j] - slot.anchor_density[i * nbf + j];
+        const double d_ji = density[j * nbf + i] - slot.anchor_density[j * nbf + i];
+        delta_d[i * nbf + j] = 0.5 * (d_ij + d_ji);
+      }
+    }
+    std::vector<float> delta_k_f32;
+    if (!eval_gpu_signed_k(delta_d, s_d, delta_k_f32)) {
+      webgpu_rij_session.rik_ready = false;
+      return false;
+    }
+    out_exchange = slot.anchor_exchange;
+    for (std::size_t i = 0; i < n2; ++i) {
+      const double dk = s_d * static_cast<double>(delta_k_f32[i]);
+      if (!std::isfinite(dk)) return false;
+      out_exchange[i] += dk;
+    }
+    slot.prev_density = density;
+    return true;
+  } catch (...) {
+    webgpu_rij_session.rik_ready = false;
+    return false;
+  }
+}
+
+/** Resident-VRAM WebGPU DFT XC Analytic Force callback (RKS & UKS, LDA/GGA/mGGA).
+ *
+ * Computes exact FP64 point density features (reusing the converged SCF anchor
+ * + Delta-FP32 Pass A or Dekker DS Pass A) and exact 12T WASM FP64 point XC
+ * derivatives + weight_sensitivity, then offloads order-2 AO evaluation, 4x tiled
+ * P_j = (d_j Phi) * D GEMMs, and Knuth double-single force reductions to WebGPU.
+ * Leaves exact FP64 Becke partition weight derivatives on CPU. */
+bool webgpu_xc_force_callback(const generativeqc::dft::AoBasis& basis,
+                              const generativeqc::dft::MolecularGrid& grid,
+                              const std::vector<std::vector<double>>& density,
+                              generativeqc::dft::ExternalXcForcePointEval point_eval,
+                              double& out_energy, std::vector<double>& out_gradient,
+                              std::vector<double>& out_weight_sensitivity) noexcept {
+  if (!webgpu_xc_enabled || !point_eval.fn_f64) return false;
+  try {
+    const std::size_t spins = density.size();
+    const std::size_t nao = basis.nao;
+    const std::size_t npts = grid.point_count();
+    const std::size_t natom = basis.natom;
+    const std::size_t n2 = nao * nao;
+    if ((spins != 1 && spins != 2) || nao == 0 || npts == 0 || natom == 0 ||
+        nao > std::numeric_limits<unsigned>::max() || npts > std::numeric_limits<unsigned>::max() ||
+        natom > std::numeric_limits<unsigned>::max()) {
+      return false;
+    }
+    for (std::size_t s = 0; s < spins; ++s) {
+      if (density[s].size() != n2) return false;
+    }
+
+    const std::uint64_t sig = compute_webgpu_xc_signature(basis, grid);
+    if (sig != webgpu_xc_prepared_sig || !webgpu_xc_prepared_need_grad) {
+      const std::string basis_json = serialize_ao_basis_xc_json(basis, npts, 0, false);
+      if (!em_webgpu_xc_prepare(basis_json.c_str(), grid.points().data(), grid.weights().data(),
+                                static_cast<unsigned>(npts), 1)) {
+        return false;
+      }
+      webgpu_xc_prepared_sig = sig;
+      webgpu_xc_prepared_need_grad = true;
+    }
+
+    // Obtain high-precision (<= 1e-11) point features for each spin channel.
+    std::array<std::vector<double>, 2> features_f64;
+    const bool ds_enabled = em_webgpu_xc_ds_enabled() != 0;
+    for (std::size_t s = 0; s < spins; ++s) {
+      const std::vector<double>* ref_d = nullptr;
+      const std::vector<double>* ref_f = nullptr;
+      if (spins == 1 && webgpu_xc_anchor.sig == sig && webgpu_xc_anchor.nao == nao &&
+          webgpu_xc_anchor.npts == npts && (webgpu_xc_anchor.ingredient_mask & 14U) != 0 &&
+          webgpu_xc_anchor.density_ref.size() == n2 &&
+          webgpu_xc_anchor.features_ref.size() == 5 * npts) {
+        ref_d = &webgpu_xc_anchor.density_ref;
+        ref_f = &webgpu_xc_anchor.features_ref;
+      } else if (spins == 2 && webgpu_uks_xc_anchor.sig == sig && webgpu_uks_xc_anchor.nao == nao &&
+                 webgpu_uks_xc_anchor.npts == npts &&
+                 (webgpu_uks_xc_anchor.ingredient_mask & 14U) != 0 &&
+                 webgpu_uks_xc_anchor.density_ref[s].size() == n2 &&
+                 webgpu_uks_xc_anchor.features_ref[s].size() == 5 * npts) {
+        ref_d = &webgpu_uks_xc_anchor.density_ref[s];
+        ref_f = &webgpu_uks_xc_anchor.features_ref[s];
+      }
+
+      double s_d = std::numeric_limits<double>::infinity();
+      if (ref_d) {
+        s_d = 0.0;
+        for (std::size_t i = 0; i < n2; ++i) {
+          s_d = std::max(s_d, std::abs(density[s][i] - (*ref_d)[i]));
+        }
+      }
+
+      if (ref_f && s_d == 0.0) {
+        features_f64[s] = *ref_f;
+      } else if (ref_f && std::isfinite(s_d) && s_d <= 5.0e-3) {
+        const double inv_s = 1.0 / s_d;
+        std::vector<float> dd_f32(n2);
+        for (std::size_t i = 0; i < n2; ++i) {
+          dd_f32[i] = static_cast<float>((density[s][i] - (*ref_d)[i]) * inv_s);
+        }
+        std::vector<float> df_f32(5 * npts, 0.0f);
+        if (!em_webgpu_xc_pass_a(dd_f32.data(), static_cast<unsigned>(nao), nullptr, 0, 1, 1,
+                                 static_cast<unsigned>(npts), df_f32.data())) {
+          return false;
+        }
+        features_f64[s].resize(5 * npts);
+        for (std::size_t i = 0; i < 5 * npts; ++i) {
+          features_f64[s][i] = (*ref_f)[i] + s_d * static_cast<double>(df_f32[i]);
+        }
+      } else if (ds_enabled) {
+        features_f64[s].assign(5 * npts, 0.0);
+        if (!em_webgpu_xc_pass_a_ds(density[s].data(), static_cast<unsigned>(nao), nullptr, 0, 1, 1,
+                                    static_cast<unsigned>(npts), features_f64[s].data())) {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
+
+    std::array<std::vector<float>, 2> xc_derivs_f32;
+    xc_derivs_f32[0].assign(5 * npts, 0.0f);
+    if (spins == 2) xc_derivs_f32[1].assign(5 * npts, 0.0f);
+    out_weight_sensitivity.assign(npts, 0.0);
+    double energy = 0.0;
+    if (!point_eval.fn_f64(point_eval.ctx, npts, spins, features_f64[0].data(),
+                           spins == 2 ? features_f64[1].data() : nullptr, grid.weights().data(),
+                           xc_derivs_f32[0].data(), spins == 2 ? xc_derivs_f32[1].data() : nullptr,
+                           out_weight_sensitivity.data(), energy)) {
+      return false;
+    }
+
+    const auto& owners = grid.owners();
+    std::vector<std::uint32_t> owners_u32(npts);
+    for (std::size_t g = 0; g < npts; ++g) {
+      if (owners[g] >= natom) return false;
+      owners_u32[g] = static_cast<std::uint32_t>(owners[g]);
+    }
+
+    const std::size_t ncoord = 3 * natom;
+    out_gradient.assign(ncoord, 0.0);
+    std::vector<float> dens_f32(n2);
+    std::vector<double> spin_grad(ncoord, 0.0);
+    for (std::size_t s = 0; s < spins; ++s) {
+      for (std::size_t i = 0; i < n2; ++i) {
+        const float v = static_cast<float>(density[s][i]);
+        if (!std::isfinite(v)) return false;
+        dens_f32[i] = v;
+      }
+      std::fill(spin_grad.begin(), spin_grad.end(), 0.0);
+      if (!em_webgpu_xc_force(dens_f32.data(), static_cast<unsigned>(nao), xc_derivs_f32[s].data(),
+                              owners_u32.data(), static_cast<unsigned>(npts),
+                              static_cast<unsigned>(natom), spin_grad.data())) {
+        return false;
+      }
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        if (!std::isfinite(spin_grad[c])) return false;
+        out_gradient[c] += spin_grad[c];
+      }
+    }
+    out_energy = energy;
+    return std::isfinite(out_energy);
+  } catch (...) {
+    return false;
+  }
+}
+
 class WebGpuXcJobScope {
  public:
   WebGpuXcJobScope() noexcept {
@@ -1302,27 +2124,36 @@ class WebGpuXcJobScope {
     webgpu_xc_job_seconds = 0.0;
     webgpu_xc_job_mode.clear();
     webgpu_xc_anchor.clear();
-    webgpu_rij_session.anchor_density.clear();
-    webgpu_rij_session.anchor_coulomb.clear();
-    webgpu_rij_session.prev_density.clear();
+    webgpu_uks_xc_anchor.clear();
+    webgpu_rij_session.clear_anchors();
     previous_ = generativeqc::dft::set_external_fp32_rks_xc_callback(
         webgpu_xc_enabled ? &webgpu_rks_xc_callback : nullptr);
+    previous_uks_ = generativeqc::dft::set_external_fp32_uks_xc_callback(
+        webgpu_xc_enabled ? &webgpu_uks_xc_callback : nullptr);
+    previous_force_ = generativeqc::dft::set_external_webgpu_xc_force_callback(
+        webgpu_xc_enabled ? &webgpu_xc_force_callback : nullptr);
     generativeqc::scf::set_external_streamed_rij_callback(webgpu_xc_enabled ? &webgpu_rij_callback
+                                                                            : nullptr);
+    generativeqc::scf::set_external_streamed_rik_callback(webgpu_xc_enabled ? &webgpu_rik_callback
                                                                             : nullptr);
   }
   ~WebGpuXcJobScope() {
     (void)generativeqc::dft::set_external_fp32_rks_xc_callback(previous_);
+    (void)generativeqc::dft::set_external_fp32_uks_xc_callback(previous_uks_);
+    (void)generativeqc::dft::set_external_webgpu_xc_force_callback(previous_force_);
     generativeqc::scf::set_external_streamed_rij_callback(nullptr);
+    generativeqc::scf::set_external_streamed_rik_callback(nullptr);
     webgpu_xc_anchor.clear();
-    webgpu_rij_session.anchor_density.clear();
-    webgpu_rij_session.anchor_coulomb.clear();
-    webgpu_rij_session.prev_density.clear();
+    webgpu_uks_xc_anchor.clear();
+    webgpu_rij_session.clear_anchors();
   }
   WebGpuXcJobScope(const WebGpuXcJobScope&) = delete;
   WebGpuXcJobScope& operator=(const WebGpuXcJobScope&) = delete;
 
  private:
   generativeqc::dft::ExternalFp32RksXcCallback previous_{nullptr};
+  generativeqc::dft::ExternalFp32UksXcCallback previous_uks_{nullptr};
+  generativeqc::dft::ExternalWebGpuXcForceCallback previous_force_{nullptr};
 };
 
 /** Decode the browser's length-delimited template without relying on wasm32 struct packing. */
@@ -1656,7 +2487,15 @@ class Model {
                  << ",\"eigMs\":" << (p.eig_seconds * 1000.0) << ",\"eigCalls\":" << p.eig_calls
                  << ",\"gemmMs\":" << (p.gemm_seconds * 1000.0) << ",\"gemmCalls\":" << p.gemm_calls
                  << ",\"xcTotalMs\":" << (p.xc_total_seconds * 1000.0)
-                 << ",\"xcCalls\":" << p.xc_calls << '}';
+                 << ",\"xcCalls\":" << p.xc_calls << ",\"uksXcCalls\":" << p.uks_xc_calls
+                 << ",\"rikBuildMs\":" << (p.rik_build_seconds * 1000.0)
+                 << ",\"rikGpuPrepMs\":" << (p.rik_gpu_prep_seconds * 1000.0)
+                 << ",\"rikCalls\":" << p.rik_calls << ",\"rikGpuCalls\":" << p.rik_gpu_calls
+                 << ",\"xcForceMs\":" << (p.xc_force_seconds * 1000.0)
+                 << ",\"xcForceBeckeMs\":" << (p.xc_force_becke_seconds * 1000.0)
+                 << ",\"xcForceGpuCalls\":" << p.xc_force_gpu_calls
+                 << ",\"dfForceMs\":" << (p.df_force_seconds * 1000.0) << ",\"wasmHeapMb\":"
+                 << (static_cast<double>(emscripten_get_heap_size()) / (1024.0 * 1024.0)) << '}';
     }
     diagnostic << '}';
     last_diagnostics = diagnostic.str();
@@ -3825,10 +4664,10 @@ extern "C" int gqc_web_xc_eval_ao_reference(unsigned point_begin, unsigned point
           throw std::invalid_argument("No prepared XC session.");
         const auto& basis = *last_xc_session->basis;
         const auto& grid = *last_xc_session->grid;
-        if (order > 1 || point_begin > grid.point_count() ||
+        if (order > 2 || point_begin > grid.point_count() ||
             point_count > grid.point_count() - point_begin)
           throw std::invalid_argument("Invalid AO reference point slice.");
-        const std::size_t jets = order == 0 ? 1U : 4U;
+        const std::size_t jets = order == 0 ? 1U : (order == 1 ? 4U : 10U);
         basis.evaluate(grid.points().data() + 3 * static_cast<std::size_t>(point_begin),
                        point_count, order, 0, basis.nao, output,
                        jets * static_cast<std::size_t>(point_count) * basis.nao);

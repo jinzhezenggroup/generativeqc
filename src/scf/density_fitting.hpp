@@ -61,6 +61,9 @@ struct StreamedCoulombDfScfState {
   mutable std::vector<double> anchor_density;
   mutable std::vector<double> anchor_coulomb;
   mutable std::size_t incremental_updates{0};
+#ifdef __EMSCRIPTEN__
+  bool supports_exchange{false};
+#endif
 };
 
 /** Immutable integral state shared by all iterations of a DF SCF solve. */
@@ -245,6 +248,27 @@ using ExternalStreamedRijCallback = bool (*)(const StreamedCoulombDfScfState& st
                                              std::vector<double>& out_coulomb) noexcept;
 
 void set_external_streamed_rij_callback(ExternalStreamedRijCallback callback) noexcept;
+
+/** Exact FP64 CPU fallback anchor callback passed to an external WebGPU RI-K
+ * accelerator so it can build exact FP64 anchors while contracting deltas on GPU. */
+struct ExternalRikExactAnchorEval {
+  bool (*fn)(const void* ctx, const std::vector<double>& density,
+             std::vector<double>& out_exchange) noexcept {};
+  const void* ctx{};
+};
+
+/** Optional Emscripten-only callback for Resident-VRAM WebGPU Sharded FP32
+ * Incremental RI-K Exact Exchange (reusing the same screened B slabs as RI-J). */
+using ExternalStreamedRikCallback = bool (*)(const StreamedCoulombDfScfState& state,
+                                             const std::vector<double>& density,
+                                             ExternalRikExactAnchorEval exact_eval,
+                                             std::vector<double>& out_exchange) noexcept;
+
+void set_external_streamed_rik_callback(ExternalStreamedRikCallback callback) noexcept;
+
+/** Evaluate streamed matrix-free RI-K exchange K[D] in bounded O(N_bf^2 + N_aux^2) RAM. */
+[[nodiscard]] std::vector<double> build_streamed_density_fitting_exchange(
+    const StreamedCoulombDfScfState& state, const std::vector<double>& density);
 #endif
 
 /** Evaluate streamed matrix-free pure-Coulomb DF nuclear gradient in O(N_bf^2 + N_aux^2) RAM. */

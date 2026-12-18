@@ -477,16 +477,30 @@ struct PreparedFockPlan::Impl {
             !strategy.spec.exchange.present && strategy.spec.coulomb.present &&
             strategy.spec.coulomb.approximation == FockApproximation::DensityFitted &&
             fitted->range_omega == 0.0 && !materialize_df_derivatives;
+#ifdef __EMSCRIPTEN__
+        // On WebAssembly (32-bit linear memory, tight iOS Safari ceilings), full-range
+        // RI-JK hybrid DFT/HF (e.g. Ibuprofen B3LYP/6-31G(d), ~595 MiB per 3-center copy)
+        // would OOM if materialized densely. Streamed RI-JK keeps WASM RAM bounded while
+        // feeding both WebGPU RI-J and WebGPU RI-K from one sharded FP32 VRAM tensor.
+        const bool full_range_jk_df =
+            strategy.spec.exchange.present &&
+            strategy.spec.exchange.approximation == FockApproximation::DensityFitted &&
+            (!strategy.spec.coulomb.present ||
+             strategy.spec.coulomb.approximation == FockApproximation::DensityFitted) &&
+            fitted->range_omega == 0.0 && !materialize_df_derivatives &&
+            strategy.spec.derivative_order == 0;
+#endif
         bool use_streamed_coulomb = false;
+        bool streamed_with_exchange = false;
+        const auto resident_3c_exceeds = [](std::size_t nbf, std::size_t naux,
+                                            std::size_t limit_bytes) noexcept {
+          if (nbf == 0 || naux == 0) return false;
+          const std::size_t limit_doubles = limit_bytes / sizeof(double);
+          if (limit_doubles == 0 || nbf > limit_doubles / nbf) return true;
+          const std::size_t pairs = nbf * nbf;
+          return naux > limit_doubles / pairs;
+        };
         if (pure_coulomb_full_range_df) {
-          const auto resident_3c_exceeds = [](std::size_t nbf, std::size_t naux,
-                                              std::size_t limit_bytes) noexcept {
-            if (nbf == 0 || naux == 0) return false;
-            const std::size_t limit_doubles = limit_bytes / sizeof(double);
-            if (limit_doubles == 0 || nbf > limit_doubles / nbf) return true;
-            const std::size_t pairs = nbf * nbf;
-            return naux > limit_doubles / pairs;
-          };
 #ifdef __EMSCRIPTEN__
           std::size_t streamed_threshold = 160ULL << 20;
 #else
@@ -500,6 +514,17 @@ struct PreparedFockPlan::Impl {
             if (env[0] == '0' && env[1] == '\0') use_streamed_coulomb = false;
           }
         }
+#ifdef __EMSCRIPTEN__
+        else if (full_range_jk_df) {
+          std::size_t streamed_jk_threshold = 32ULL << 20;
+          if (budget > 0 && budget < streamed_jk_threshold) streamed_jk_threshold = budget;
+          if (resident_3c_exceeds(molecule::ao_count(system), molecule::ao_count(*auxiliary),
+                                  streamed_jk_threshold)) {
+            use_streamed_coulomb = true;
+            streamed_with_exchange = true;
+          }
+        }
+#endif
         fitted->metric_relative_threshold = strategy.metric_relative_threshold;
         if (use_streamed_coulomb) {
           const double streamed_tol = (strategy.screening_tolerance > 0.0)
@@ -507,6 +532,11 @@ struct PreparedFockPlan::Impl {
                                           : 1.0e-14;
           fitted->streamed_coulomb = prepare_streamed_coulomb_df_scf(
               system, *auxiliary, strategy.metric_relative_threshold, streamed_tol);
+#ifdef __EMSCRIPTEN__
+          fitted->streamed_coulomb->supports_exchange = streamed_with_exchange;
+#else
+          (void)streamed_with_exchange;
+#endif
           const auto& streamed = *fitted->streamed_coulomb;
           fitted->raw.nbf = streamed.integrals.nbf;
           fitted->raw.naux = streamed.integrals.naux;
