@@ -62,9 +62,19 @@ macro(generativeqc_register_host_generated_sources target)
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/_generated_split_hybrids.py"
       ARGS --method "${_method}" --output "${_host_point}" --value-only --host)
   endforeach()
+  # MSVC cl.exe and clang-cl both set MSVC=TRUE (while clang-cl also sets
+  # CMAKE_CXX_COMPILER_ID=Clang), so guard GCC/Clang-driver FP flags with
+  # if(MSVC) to avoid leaking -ffp-contract=off / -fno-fast-math to clang-cl.
+  if(MSVC)
+    set(_gqc_cxx_no_fp_contract "/fp:strict")
+    set(_gqc_cxx_no_fast_math "/fp:strict")
+  else()
+    set(_gqc_cxx_no_fp_contract "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
+    set(_gqc_cxx_no_fast_math "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-fno-fast-math>")
+  endif()
   # The continued minority-spin coordinate must match the device point's FP64 rounding.
   set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/methods/dft_method_preparation.cpp"
-    APPEND PROPERTY COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
+    APPEND PROPERTY COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}")
   set(_host_range_points "${CMAKE_CURRENT_BINARY_DIR}/generated/host_range_points.cpp")
   generativeqc_register_generated_sources(
     TARGET ${target}
@@ -72,7 +82,7 @@ macro(generativeqc_register_host_generated_sources target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_host_range_points.py"
     OUTPUTS "${_host_range_points}"
     ARGS --output "${_host_range_points}"
-    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
+    COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}")
   generativeqc_register_generated_sources(
     NAME generativeqc_gcp_scalar_codegen
     TARGET ${target}
@@ -258,7 +268,7 @@ macro(generativeqc_register_host_generated_sources target)
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/weighted_eri_cuda.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/weighted_eri_native.py"
       ARGS --output-directory "${GENERATIVEQC_STATIONARY_CPU_AOT_DIRECTORY}"
-      COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+      COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}"
       COMMENT "Generating packaged stationary CPU s/p/d derivative inventory")
   endif()
 
@@ -293,7 +303,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_cartesian_contraction_cuda.py"
     ARGS --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
          --enabled ${_generativeqc_stationary_dispatch_enabled}
-    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+    COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}"
     COMMENT "Packaging shared host full-range s/p/d/f primitive derivatives")
 
   set(_native_range_force_outputs "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_native_range_force.hpp")
@@ -313,7 +323,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/direct_cartesian_contraction_cuda.py"
     ARGS --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
          --enabled ${_generativeqc_stationary_dispatch_enabled}
-    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+    COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}"
     COMMENT "Packaging shared host range derivative for native forces")
 
   if(GENERATIVEQC_ENABLE_STATIONARY_CPU_FORCE_AOT)
@@ -329,8 +339,8 @@ macro(generativeqc_register_host_generated_sources target)
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cpu.py"
       ARGS cpu_force_reduction --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_cpu_force_reduction.cpp"
       COMPILE_OPTIONS
-        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-fno-fast-math>"
-        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+        "${_gqc_cxx_no_fast_math}"
+        "${_gqc_cxx_no_fp_contract}"
         "-I${CMAKE_CURRENT_SOURCE_DIR}/src/tensor"
       COMMENT "Generating bounded ordered CPU force reduction tiles")
   endif()
@@ -371,7 +381,7 @@ macro(generativeqc_register_host_generated_sources target)
       ARGS
         --output-directory "${GENERATIVEQC_RANGE_DERIVATIVE_CPU_AOT_DIRECTORY}"
         --radial-manifest "${CMAKE_CURRENT_SOURCE_DIR}/manifests/derivative_aot_radials.json"
-      COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+      COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}"
       COMMENT "Generating manifest-owned CPU SR/LR derivative programs")
   endif()
 
@@ -594,7 +604,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/libxc_work.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/spec.py"
     ARGS --output-directory "${GENERATIVEQC_LIBXC_SEMILOCAL_CPU_DIRECTORY}"
-    COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>"
+    COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}"
     COMMENT "Generating automatic Libxc CPU semilocal registry")
 
   generativeqc_register_generated_sources(
@@ -1047,8 +1057,13 @@ macro(generativeqc_register_host_generated_sources target)
     ARGS --gaussian-directory "${GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY}"
     COMMENT "Generating bounded analytic Gaussian ECP projectors and derivative shifts")
   target_include_directories(${target} PRIVATE "${GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY}")
-  set_source_files_properties(${GENERATIVEQC_ECP_GAUSSIAN_SOURCES} PROPERTIES
-    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-ffp-contract=off;-Wno-unused-parameter>")
+  if(MSVC)
+    set_source_files_properties(${GENERATIVEQC_ECP_GAUSSIAN_SOURCES} PROPERTIES
+      COMPILE_OPTIONS "/fp:strict;/bigobj;/wd4100")
+  else()
+    set_source_files_properties(${GENERATIVEQC_ECP_GAUSSIAN_SOURCES} PROPERTIES
+      COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off;-Wno-unused-parameter>")
+  endif()
 
   # Build-time dynamic-shape F12 C++/BLAS AOT headers (#3197).
   set(GENERATIVEQC_F12_GENERATED_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/f12")

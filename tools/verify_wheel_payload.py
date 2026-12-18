@@ -26,7 +26,41 @@ _CUDA_PROVIDER_PREFIXES = (
     "libcusparse.so",
     "libnvJitLink.so",
     "libcuda.so",
+    "cudart64_",
+    "cublas64_",
+    "cublasLt64_",
+    "cusolver64_",
+    "cusparse64_",
+    "nvJitLink_",
+    "nvcuda.dll",
 )
+_MACHO_MAGICS = (
+    b"\xcf\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+)
+
+
+def _detect_wheel_platform(wheel_name: str) -> str:
+    lower = wheel_name.lower()
+    if "macosx" in lower:
+        return "macos"
+    if "win_amd64" in lower or "win_arm64" in lower or "win32" in lower:
+        return "windows"
+    return "linux"
+
+
+def _has_platform_binary_magic(data: bytes, wheel_platform: str) -> bool:
+    if wheel_platform == "linux":
+        return data.startswith(b"\x7fELF")
+    if wheel_platform == "macos":
+        return len(data) >= 4 and data[:4] in _MACHO_MAGICS
+    if wheel_platform == "windows":
+        return data.startswith(b"MZ")
+    return False
+
+
 _FORBIDDEN_DT_NEEDED = (
     "libcudart.so.12",
     "libcublas.so.12",
@@ -151,21 +185,53 @@ def verify_wheel(
                 msg = f"License notice mismatch for {installed_notice}"
                 raise ValueError(msg)
 
-        if "generativeqc/lib/libgenerativeqc.so" not in names:
-            msg = "Missing generativeqc/lib/libgenerativeqc.so in wheel"
+        wheel_platform = _detect_wheel_platform(wheel_path.name)
+        if wheel_platform == "macos":
+            native_member = "generativeqc/lib/libgenerativeqc.dylib"
+            expected_magic_label = "Mach-O"
+        elif wheel_platform == "windows":
+            native_member = "generativeqc/bin/generativeqc.dll"
+            expected_magic_label = "PE"
+        else:
+            native_member = "generativeqc/lib/libgenerativeqc.so"
+            expected_magic_label = "ELF"
+
+        if native_member not in names:
+            msg = f"Missing {native_member} in wheel"
+            raise ValueError(msg)
+        if not _has_platform_binary_magic(
+            archive.read(native_member)[:4], wheel_platform
+        ):
+            msg = f"Expected {expected_magic_label} binary at {native_member}"
             raise ValueError(msg)
 
-        scripts = sorted(
-            item for item in names if item.endswith(".data/scripts/generativeqc")
-        )
-        if len(scripts) != 1:
-            msg = f"Expected 1 native CLI launcher script, found {scripts}"
-            raise ValueError(msg)
-        if not archive.read(scripts[0]).startswith(b"\x7fELF"):
-            msg = f"Expected ELF binary at {scripts[0]}"
-            raise ValueError(msg)
-        if not archive.read("generativeqc/bin/generativeqc").startswith(b"\x7fELF"):
-            msg = "Expected ELF binary at generativeqc/bin/generativeqc"
+        if wheel_platform in {"linux", "macos"}:
+            scripts = sorted(
+                item for item in names if item.endswith(".data/scripts/generativeqc")
+            )
+            if len(scripts) != 1:
+                msg = f"Expected 1 native CLI launcher script, found {scripts}"
+                raise ValueError(msg)
+            if not _has_platform_binary_magic(
+                archive.read(scripts[0])[:4], wheel_platform
+            ):
+                msg = f"Expected {expected_magic_label} binary at {scripts[0]}"
+                raise ValueError(msg)
+            if not _has_platform_binary_magic(
+                archive.read("generativeqc/bin/generativeqc")[:4], wheel_platform
+            ):
+                msg = (
+                    f"Expected {expected_magic_label} binary at "
+                    "generativeqc/bin/generativeqc"
+                )
+                raise ValueError(msg)
+        elif (
+            "generativeqc/bin/generativeqc.exe" in names
+            and not _has_platform_binary_magic(
+                archive.read("generativeqc/bin/generativeqc.exe")[:4], wheel_platform
+            )
+        ):
+            msg = "Expected PE binary at generativeqc/bin/generativeqc.exe"
             raise ValueError(msg)
 
         for header in ("generativeqc.h", "generated_method_ids.h"):
@@ -213,7 +279,7 @@ def verify_wheel(
                 )
                 raise ValueError(msg)
 
-        if check_elf:
+        if check_elf and wheel_platform == "linux":
             with tempfile.TemporaryDirectory() as directory:
                 temp_dir = pathlib.Path(directory)
                 native = temp_dir / "libgenerativeqc.so"
@@ -314,7 +380,13 @@ def main(argv: list[str] | None = None) -> int:
         "--wheel-dir",
         type=pathlib.Path,
         default=pathlib.Path("wheelhouse"),
-        help="Directory containing exactly one repaired .whl file.",
+        help="Directory containing exactly one repaired .whl file (unless --wheel is given).",
+    )
+    parser.add_argument(
+        "--wheel",
+        type=pathlib.Path,
+        default=None,
+        help="Explicit path to a single .whl file to verify.",
     )
     parser.add_argument(
         "--variant",
@@ -357,11 +429,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        wheels = sorted(args.wheel_dir.glob("*.whl"))
-        if len(wheels) != 1:
-            msg = f"Expected exactly 1 wheel in {args.wheel_dir}, found {wheels}"
-            raise ValueError(msg)
-        wheel = wheels[0]
+        if args.wheel is not None:
+            wheel = args.wheel
+            if not wheel.is_file():
+                msg = f"Wheel file not found: {wheel}"
+                raise ValueError(msg)
+        else:
+            wheels = sorted(args.wheel_dir.glob("*.whl"))
+            if len(wheels) != 1:
+                msg = f"Expected exactly 1 wheel in {args.wheel_dir}, found {wheels}"
+                raise ValueError(msg)
+            wheel = wheels[0]
         if args.expected_tag is not None:
             base = parse_cmake_version(args.repo_root / "CMakeLists.txt")
             if args.expected_tag != f"v{base}":

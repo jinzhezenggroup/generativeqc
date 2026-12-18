@@ -74,13 +74,56 @@ def pull_request_paths(base: str, head: str) -> list[str]:
     return [os.fsdecode(path) for path in changed.split(b"\0") if path]
 
 
-def main() -> None:
+CROSS_PLATFORM_CPU_WHEEL_FILES = frozenset(
+    {
+        ".github/workflows/wheels.yml",
+        "cmake/GenerativeQCCpuLinalg.cmake",
+        "cmake/GenerativeQCHostHessianAot.cmake",
+        "python/ci/install-ccache.sh",
+        "python/ci/prepare-wheel-build.sh",
+        "python/ci/repair-desktop-wheel.py",
+        "python/ci/repair-wheel.sh",
+        "tools/ci_select_wheel_matrix.py",
+        "tools/verify_wheel_payload.py",
+        "tools/xtb/resolve-openblas-wheel.py",
+        "tools/xtb/scipy_openblas32_manifest.json",
+        "tools/xtb/stage-openblas-wheel.py",
+    }
+)
+
+
+def requires_cross_platform_cpu_wheels(
+    event_name: str, ref: str = "", changed_paths: Iterable[str] = ()
+) -> bool:
+    """Run extra OS/arch CPU wheels on tags, weekly schedule, manual dispatch, and cross-platform PRs."""
+    if event_name in {"schedule", "workflow_dispatch"}:
+        return True
+    if event_name == "push":
+        return ref.startswith("refs/tags/v")
+    if event_name == "pull_request":
+        return any(path in CROSS_PLATFORM_CPU_WHEEL_FILES for path in changed_paths)
+    raise ValueError(f"unsupported wheel event: {event_name}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    import sys
+
+    args = sys.argv[1:] if argv is None else argv
     event_name = os.environ["GITHUB_EVENT_NAME"]
     changed_paths = (
         pull_request_paths(os.environ["GQC_PR_BASE_SHA"], os.environ["GQC_PR_HEAD_SHA"])
         if event_name == "pull_request"
         else []
     )
+    if "--cross-platform-cpu" in args:
+        ref = os.environ.get("GITHUB_REF", "")
+        enabled = requires_cross_platform_cpu_wheels(event_name, ref, changed_paths)
+        value = "true" if enabled else "false"
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            output.write(f"cross_platform_cpu={value}\n")
+        print(f"Cross-platform CPU wheels enabled: {value}")
+        return
+
     architectures = select_architectures(event_name, changed_paths)
     mode = "full" if architectures == FULL_ARCHITECTURES else "fast"
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:

@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import ctypes
-import fcntl
 import hashlib
 import importlib
 import importlib.metadata
@@ -52,6 +51,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+if sys.platform != "win32":
+    import fcntl
+else:
+    fcntl = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -1041,11 +1045,13 @@ def _exclusive_lock(lock_path: Path) -> Iterator[None]:
     """Acquire an exclusive advisory file lock for concurrent cache installs."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _extract_archive_safely(archive_path: Path, staging_dir: Path) -> None:

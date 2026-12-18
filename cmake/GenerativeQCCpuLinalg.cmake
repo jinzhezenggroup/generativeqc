@@ -323,51 +323,101 @@ function(generativeqc_configure_private_cpu_linalg target)
     if(NOT GENERATIVEQC_PYTHON_WHEEL)
       message(FATAL_ERROR "GENERATIVEQC_BUNDLE_XTB_OPENBLAS requires GENERATIVEQC_PYTHON_WHEEL=ON")
     endif()
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-      message(FATAL_ERROR "The shared LP64 wheel provider is currently qualified on Linux only")
-    endif()
     string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _cpu_lp64_processor)
-    if(_cpu_lp64_processor MATCHES "^(x86_64|amd64)$")
-      set(_cpu_lp64_arch x86_64)
-    elseif(_cpu_lp64_processor MATCHES "^(aarch64|arm64)$")
-      set(_cpu_lp64_arch aarch64)
-    else()
-      message(FATAL_ERROR "Unsupported LP64 wheel architecture: ${CMAKE_SYSTEM_PROCESSOR}")
-    endif()
-    execute_process(
-      COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/resolve-openblas-wheel.py"
-        --manifest "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/scipy_openblas32_manifest.json"
-        --platform linux
-        --architecture "${_cpu_lp64_arch}"
-      RESULT_VARIABLE _cpu_lp64_openblas_status
-      OUTPUT_VARIABLE _cpu_lp64_openblas_json
-      ERROR_VARIABLE _cpu_lp64_openblas_error
-      OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(NOT _cpu_lp64_openblas_status EQUAL 0)
-      message(FATAL_ERROR
-        "Failed to resolve the reviewed LP64 OpenBLAS provider:\n${_cpu_lp64_openblas_error}")
-    endif()
-    string(JSON _cpu_lp64_openblas_library GET "${_cpu_lp64_openblas_json}" provider_path)
-    string(JSON _cpu_lp64_openblas_prefix GET "${_cpu_lp64_openblas_json}" expected_config_prefix)
-    get_filename_component(_cpu_lp64_openblas_dir "${_cpu_lp64_openblas_library}" DIRECTORY)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      if(_cpu_lp64_processor MATCHES "^(x86_64|amd64)$")
+        set(_cpu_lp64_arch x86_64)
+      elseif(_cpu_lp64_processor MATCHES "^(aarch64|arm64)$")
+        set(_cpu_lp64_arch aarch64)
+      else()
+        message(FATAL_ERROR "Unsupported LP64 Linux wheel architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+      endif()
+      execute_process(
+        COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/resolve-openblas-wheel.py"
+          --manifest "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/scipy_openblas32_manifest.json"
+          --platform linux
+          --architecture "${_cpu_lp64_arch}"
+        RESULT_VARIABLE _cpu_lp64_openblas_status
+        OUTPUT_VARIABLE _cpu_lp64_openblas_json
+        ERROR_VARIABLE _cpu_lp64_openblas_error
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+      if(NOT _cpu_lp64_openblas_status EQUAL 0)
+        message(FATAL_ERROR
+          "Failed to resolve the reviewed LP64 OpenBLAS provider:\n${_cpu_lp64_openblas_error}")
+      endif()
+      string(JSON _cpu_lp64_openblas_library GET "${_cpu_lp64_openblas_json}" provider_path)
+      string(JSON _cpu_lp64_openblas_prefix GET "${_cpu_lp64_openblas_json}" expected_config_prefix)
+      get_filename_component(_cpu_lp64_openblas_dir "${_cpu_lp64_openblas_library}" DIRECTORY)
 
-    add_library(generativeqc_cpu_lp64_openblas_shim SHARED
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/tensor/cpu/openblas_lp64_shim.cpp)
-    target_link_libraries(generativeqc_cpu_lp64_openblas_shim PRIVATE "${_cpu_lp64_openblas_library}")
-    target_link_options(generativeqc_cpu_lp64_openblas_shim PRIVATE "LINKER:--no-as-needed")
-    set_target_properties(generativeqc_cpu_lp64_openblas_shim PROPERTIES
-      OUTPUT_NAME generativeqc_xtb_openblas_lp64_shim
-      CXX_VISIBILITY_PRESET hidden
-      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-      BUILD_RPATH "${_cpu_lp64_openblas_dir}"
-      INSTALL_RPATH "")
-    install(TARGETS generativeqc_cpu_lp64_openblas_shim
-      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    target_compile_definitions(${target} PRIVATE
-      GENERATIVEQC_XTB_CONFIGURED_WHEEL_OPENBLAS=1
-      "GENERATIVEQC_XTB_CONFIGURED_WHEEL_OPENBLAS_CONFIG_PREFIX=\"${_cpu_lp64_openblas_prefix}\"")
-    add_dependencies(${target} generativeqc_cpu_lp64_openblas_shim)
+      add_library(generativeqc_cpu_lp64_openblas_shim SHARED
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/tensor/cpu/openblas_lp64_shim.cpp)
+      target_link_libraries(generativeqc_cpu_lp64_openblas_shim PRIVATE "${_cpu_lp64_openblas_library}")
+      target_link_options(generativeqc_cpu_lp64_openblas_shim PRIVATE "LINKER:--no-as-needed")
+      set_target_properties(generativeqc_cpu_lp64_openblas_shim PROPERTIES
+        OUTPUT_NAME generativeqc_xtb_openblas_lp64_shim
+        CXX_VISIBILITY_PRESET hidden
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        BUILD_RPATH "${_cpu_lp64_openblas_dir}"
+        INSTALL_RPATH "")
+      install(TARGETS generativeqc_cpu_lp64_openblas_shim
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+      target_compile_definitions(${target} PRIVATE
+        GENERATIVEQC_XTB_CONFIGURED_WHEEL_OPENBLAS=1
+        "GENERATIVEQC_XTB_CONFIGURED_WHEEL_OPENBLAS_CONFIG_PREFIX=\"${_cpu_lp64_openblas_prefix}\"")
+      add_dependencies(${target} generativeqc_cpu_lp64_openblas_shim)
+    elseif(APPLE OR WIN32)
+      if(APPLE)
+        set(_cpu_lp64_platform macos)
+        if(_cpu_lp64_processor MATCHES "^(aarch64|arm64)$")
+          set(_cpu_lp64_arch arm64)
+        elseif(_cpu_lp64_processor MATCHES "^(x86_64|amd64)$")
+          set(_cpu_lp64_arch x86_64)
+        else()
+          message(FATAL_ERROR "Unsupported LP64 macOS wheel architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+        endif()
+      else()
+        set(_cpu_lp64_platform windows)
+        if(_cpu_lp64_processor MATCHES "^(x86_64|amd64)$")
+          set(_cpu_lp64_arch amd64)
+        elseif(_cpu_lp64_processor MATCHES "^(aarch64|arm64)$")
+          set(_cpu_lp64_arch arm64)
+        else()
+          message(FATAL_ERROR "Unsupported LP64 Windows wheel architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+        endif()
+      endif()
+      set(_cpu_lp64_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/private_openblas_stage")
+      execute_process(
+        COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/stage-openblas-wheel.py"
+          --manifest "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/scipy_openblas32_manifest.json"
+          --stage-dir "${_cpu_lp64_stage_dir}"
+          --platform "${_cpu_lp64_platform}"
+          --architecture "${_cpu_lp64_arch}"
+        RESULT_VARIABLE _cpu_lp64_stage_status
+        OUTPUT_VARIABLE _cpu_lp64_stage_json
+        ERROR_VARIABLE _cpu_lp64_stage_error
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+      if(NOT _cpu_lp64_stage_status EQUAL 0)
+        message(FATAL_ERROR
+          "Failed to stage the reviewed LP64 OpenBLAS provider:\n${_cpu_lp64_stage_error}")
+      endif()
+      string(JSON _cpu_lp64_openblas_prefix GET "${_cpu_lp64_stage_json}" expected_config_prefix)
+      string(JSON _cpu_lp64_openblas_filename GET "${_cpu_lp64_stage_json}" provider_install_name)
+      string(JSON _cpu_lp64_file_count LENGTH "${_cpu_lp64_stage_json}" files)
+      math(EXPR _cpu_lp64_last_index "${_cpu_lp64_file_count} - 1")
+      foreach(_idx RANGE 0 ${_cpu_lp64_last_index})
+        string(JSON _staged_path GET "${_cpu_lp64_stage_json}" files ${_idx} staged_path)
+        string(JSON _install_dest GET "${_cpu_lp64_stage_json}" files ${_idx} install_destination)
+        install(FILES "${_staged_path}" DESTINATION "${_install_dest}")
+      endforeach()
+      target_compile_definitions(${target} PRIVATE
+        GENERATIVEQC_XTB_CONFIGURED_WHEEL_OPENBLAS=1
+        "GENERATIVEQC_XTB_CONFIGURED_WHEEL_OPENBLAS_CONFIG_PREFIX=\"${_cpu_lp64_openblas_prefix}\""
+        "GENERATIVEQC_XTB_CONFIGURED_WHEEL_OPENBLAS_FILENAME=\"${_cpu_lp64_openblas_filename}\"")
+    else()
+      message(FATAL_ERROR "Unsupported LP64 wheel platform: ${CMAKE_SYSTEM_NAME}")
+    endif()
   elseif(GENERATIVEQC_XTB_CPU_LINALG_LIBRARY)
     target_compile_definitions(${target} PRIVATE
       "GENERATIVEQC_XTB_CONFIGURED_CPU_LINALG_RUNTIME=\"${GENERATIVEQC_XTB_CPU_LINALG_LIBRARY}\"")
