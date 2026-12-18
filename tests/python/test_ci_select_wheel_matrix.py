@@ -110,3 +110,27 @@ def test_wheel_workflow_keeps_release_and_pr_receipts_separate() -> None:
     ) in WORKFLOW
     assert "pull_request_target:" not in WORKFLOW
     assert "cancel-in-progress: false" in WORKFLOW
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "paths", "expected"),
+    [
+        ("push", "refs/tags/v0.2.0", [], True),
+        ("push", "refs/heads/master", [], False),
+        ("schedule", "refs/heads/master", [], True),
+        ("workflow_dispatch", "refs/heads/master", [], True),
+        ("pull_request", "refs/pull/1/merge", ["CMakeLists.txt"], False),
+        ("pull_request", "refs/pull/1/merge", ["pyproject.toml"], False),
+        ("pull_request", "refs/pull/1/merge", [".github/workflows/wheels.yml"], True),
+        (
+            "pull_request",
+            "refs/pull/1/merge",
+            ["tools/xtb/stage-openblas-wheel.py"],
+            True,
+        ),
+    ],
+)
+def test_cross_platform_cpu_wheel_gate(
+    event: str, ref: str, paths: list[str], expected: bool
+) -> None:
+    assert matrix.requires_cross_platform_cpu_wheels(event, ref, paths) is expected

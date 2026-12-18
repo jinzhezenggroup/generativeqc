@@ -1048,7 +1048,8 @@ macro(generativeqc_register_host_generated_sources target)
     COMMENT "Generating bounded analytic Gaussian ECP projectors and derivative shifts")
   target_include_directories(${target} PRIVATE "${GENERATIVEQC_ECP_GAUSSIAN_DIRECTORY}")
   set_source_files_properties(${GENERATIVEQC_ECP_GAUSSIAN_SOURCES} PROPERTIES
-    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang>:-ffp-contract=off;-Wno-unused-parameter>")
+    COMPILE_OPTIONS
+      "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off;-Wno-unused-parameter>;$<$<CXX_COMPILER_ID:MSVC>:/fp:strict;/bigobj>")
 
   # Build-time dynamic-shape F12 C++/BLAS AOT headers (#3197).
   set(GENERATIVEQC_F12_GENERATED_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/f12")

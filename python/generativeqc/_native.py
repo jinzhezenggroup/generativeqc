@@ -1801,6 +1801,23 @@ def _candidate_paths() -> typing.Iterator[Path]:
     root = Path(__file__).resolve().parents[2]
     yield root / "build" / "libgenerativeqc.so"
     yield root / "build" / "libgenerativeqc.dylib"
+    yield root / "build" / "generativeqc.dll"
+    yield root / "build" / "Release" / "generativeqc.dll"
+
+
+_WINDOWS_DLL_DIRECTORIES: list[typing.Any] = []
+
+
+def _register_windows_dll_directory(library_path: Path) -> None:
+    """Register sibling binary directories so Windows loads bundled OpenBLAS DLLs."""
+    if os.name != "nt":
+        return
+    add_dll_directory = getattr(os, "add_dll_directory", None)
+    if add_dll_directory is None:
+        return
+    directory = library_path.resolve().parent
+    if directory.is_dir():
+        _WINDOWS_DLL_DIRECTORIES.append(add_dll_directory(str(directory)))
 
 
 def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDLL:
@@ -1829,6 +1846,7 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
         if resolved_cuda is not None:
             selected_path = resolved_cuda
 
+    _register_windows_dll_directory(selected_path)
     library = ctypes.CDLL(str(selected_path))
 
     if device == "cuda":

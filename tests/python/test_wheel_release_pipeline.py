@@ -185,11 +185,27 @@ def test_verify_wheel_payload_enforces_cpu_and_cuda_boundaries(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
-    ("job_name", "dep_name"),
+    ("job_name", "dep_names"),
     [
-        ("release_cpu_wheel", "build_cpu_wheel"),
-        ("release_cuda_wheel", "build_wheels"),
-        ("publish_pypi", "build_cpu_wheel"),
+        (
+            "release_cpu_wheel",
+            (
+                "build_cpu_wheel",
+                "build_cpu_wheel_aarch64",
+                "build_cpu_wheel_macos_arm64",
+                "build_cpu_wheel_windows_amd64",
+            ),
+        ),
+        ("release_cuda_wheel", ("build_wheels",)),
+        (
+            "publish_pypi",
+            (
+                "build_cpu_wheel",
+                "build_cpu_wheel_aarch64",
+                "build_cpu_wheel_macos_arm64",
+                "build_cpu_wheel_windows_amd64",
+            ),
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -205,7 +221,7 @@ def test_verify_wheel_payload_enforces_cpu_and_cuda_boundaries(tmp_path: Path) -
 )
 def test_wheel_release_and_pypi_admission_matrices(
     job_name: str,
-    dep_name: str,
+    dep_names: tuple[str, ...],
     event: str,
     ref: str,
     dep_result: str,
@@ -216,7 +232,10 @@ def test_wheel_release_and_pypi_admission_matrices(
     values = {
         "github.event_name == 'push'": event == "push",
         "startsWith(github.ref, 'refs/tags/v')": ref.startswith("refs/tags/v"),
-        f"needs.{dep_name}.result == 'success'": dep_result == "success",
+        **{
+            f"needs.{dep_name}.result == 'success'": dep_result == "success"
+            for dep_name in dep_names
+        },
     }
     admitted = all(values[atom.strip()] for atom in expression.split("&&"))
     assert admitted is expected
@@ -233,3 +252,68 @@ def test_publish_pypi_uses_trusted_publishing_and_wheel_only_cpu_staging() -> No
     assert "--variant cpu" in job
     assert "--max-bytes 104857600" in job
     assert "--mode verify-tag-only" in job
+
+
+def test_verify_wheel_payload_supports_macos_arm64_and_windows_amd64(
+    tmp_path: Path,
+) -> None:
+    base_version = parse_cmake_version(ROOT / "CMakeLists.txt")
+    cpu_meta = resolve_wheel_metadata(ROOT, cuda=False)
+    dist_info = f"generativeqc-{base_version}.dist-info"
+    metadata_lines = [
+        "Metadata-Version: 2.4",
+        "Name: generativeqc",
+        f"Version: {base_version}",
+        *[f"Requires-Dist: {req}" for req in cpu_meta["dependencies"]],
+        "",
+    ]
+
+    def _write_common(archive: zipfile.ZipFile) -> None:
+        archive.writestr(f"{dist_info}/METADATA", "\n".join(metadata_lines))
+        for license_file in (
+            "LICENSE",
+            "LICENSES/implib-MIT.txt",
+            "THIRD_PARTY_NOTICES.md",
+        ):
+            archive.writestr(
+                f"{dist_info}/licenses/{license_file}",
+                (ROOT / license_file).read_bytes(),
+            )
+        for header in ("generativeqc.h", "generated_method_ids.h"):
+            archive.writestr(
+                f"generativeqc_compiler/assets/include/generativeqc/{header}",
+                (ROOT / "include/generativeqc" / header).read_bytes(),
+            )
+        for header in (
+            "generativeqc.h",
+            "generativeqc.hpp",
+            "generated_method_ids.h",
+            "ks_hessian.h",
+        ):
+            archive.writestr(
+                f"generativeqc/include/generativeqc/{header}",
+                (ROOT / "include/generativeqc" / header).read_bytes(),
+            )
+
+    mac_wheel = tmp_path / f"generativeqc-{base_version}-py3-none-macosx_14_0_arm64.whl"
+    with zipfile.ZipFile(mac_wheel, "w") as archive:
+        _write_common(archive)
+        archive.writestr("generativeqc/lib/libgenerativeqc.dylib", b"\xcf\xfa\xed\xfe")
+        archive.writestr(
+            f"generativeqc-{base_version}.data/scripts/generativeqc",
+            b"\xcf\xfa\xed\xfe",
+        )
+        archive.writestr("generativeqc/bin/generativeqc", b"\xcf\xfa\xed\xfe")
+    mac_ver, _, _ = verify_wheel(
+        mac_wheel, variant="cpu", repo_root=ROOT, check_elf=True
+    )
+    assert mac_ver == base_version
+
+    win_wheel = tmp_path / f"generativeqc-{base_version}-py3-none-win_amd64.whl"
+    with zipfile.ZipFile(win_wheel, "w") as archive:
+        _write_common(archive)
+        archive.writestr("generativeqc/bin/generativeqc.dll", b"MZ\x90\x00")
+    win_ver, _, _ = verify_wheel(
+        win_wheel, variant="cpu", repo_root=ROOT, check_elf=True
+    )
+    assert win_ver == base_version

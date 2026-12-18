@@ -494,7 +494,12 @@ if(GENERATIVEQC_CUDA_PROVIDER STREQUAL "cumetal")
 else()
   target_compile_definitions(generativeqc PRIVATE GENERATIVEQC_CUDA_PROVIDER_CUMETAL=0)
 endif()
-target_compile_options(generativeqc PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>)
+target_compile_options(generativeqc PRIVATE
+  $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic>
+  $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/bigobj;/permissive-;/utf-8>)
+if(WIN32)
+  target_compile_definitions(generativeqc PRIVATE NOMINMAX _USE_MATH_DEFINES)
+endif()
 
 if(GENERATIVEQC_ENABLE_CUDA)
   # A single real architecture may use that architecture's measured host-side

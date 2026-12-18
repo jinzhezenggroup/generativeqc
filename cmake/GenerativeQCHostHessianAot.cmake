@@ -52,7 +52,10 @@ function(generativeqc_add_host_hessian_aot target inventory)
   target_include_directories(${target} SYSTEM PRIVATE "${_directory}")
   target_compile_options(${target} PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>
-    $<$<CXX_COMPILER_ID:MSVC>:/fp:strict>)
+    $<$<CXX_COMPILER_ID:MSVC>:/fp:strict;/bigobj;/utf-8>)
+  if(WIN32)
+    target_compile_definitions(${target} PRIVATE NOMINMAX _USE_MATH_DEFINES)
+  endif()
   set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endfunction()
 
@@ -172,6 +175,9 @@ function(generativeqc_add_host_ks_response target leaves core)
   target_compile_features(${target} PUBLIC cxx_std_20)
   target_compile_options(${target} PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-fast-math;-ffp-contract=off>
-    $<$<CXX_COMPILER_ID:MSVC>:/fp:strict>)
+    $<$<CXX_COMPILER_ID:MSVC>:/fp:strict;/bigobj;/utf-8>)
+  if(WIN32)
+    target_compile_definitions(${target} PRIVATE NOMINMAX _USE_MATH_DEFINES)
+  endif()
   set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endfunction()

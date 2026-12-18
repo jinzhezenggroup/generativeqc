@@ -41,7 +41,8 @@ On the RTX 5090, the 96-atom Direct ωB97M-V case took 12.65 s warm versus
 
 ## Install
 
-Install the lightweight CPU wheel from PyPI, or add the `cuda` extra for Linux
+Install the lightweight CPU wheel from PyPI (Linux `x86_64`/`aarch64`, macOS
+Apple Silicon `arm64`, Windows `amd64`), or add the `cuda` extra for Linux
 NVIDIA GPUs (Ampere `sm_80` or newer):
 
 ```bash

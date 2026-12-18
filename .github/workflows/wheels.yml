@@ -28,7 +28,9 @@ on:
     paths:
       - "CMakeLists.txt"
       - ".github/workflows/wheels.yml"
+      - "cmake/GenerativeQCCpuLinalg.cmake"
       - "cmake/GenerativeQCCudaImplib.cmake"
+      - "cmake/GenerativeQCHostHessianAot.cmake"
       - "cmake/cuda_wheel_payload.ld"
       - "cmake/3rdparty/implib/**"
       - "pyproject.toml"
@@ -36,7 +38,9 @@ on:
       # Avoid triggering the expensive CUDA wheel for every CLI/CMake edit.
       - "src/cli/wheel_launcher.cpp"
       - "python/generativeqc/tune_cli.py"
+      - "python/ci/install-ccache.sh"
       - "python/ci/prepare-wheel-build.sh"
+      - "python/ci/repair-desktop-wheel.py"
       - ".github/actions/restore-wheel-ccache/**"
       - "tools/ci_cpu_ccache_snapshot.py"
       - "tools/ci_select_wheel_matrix.py"
@@ -44,6 +48,9 @@ on:
       - "tools/publish_github_release.py"
       - "tools/verify_wheel_payload.py"
       - "tools/wheel_metadata.py"
+      - "tools/xtb/resolve-openblas-wheel.py"
+      - "tools/xtb/scipy_openblas32_manifest.json"
+      - "tools/xtb/stage-openblas-wheel.py"
       - "python/ci/repair-wheel.sh"
       - "src/runtime/nvidia_host_api/**"
       - "tools/generate_cuda_implib.py"
@@ -61,6 +68,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  cross_platform_plan:
+    name: Decide cross-platform CPU wheel matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      cross_platform_cpu: ${{ steps.plan.outputs.cross_platform_cpu }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Evaluate cross-platform CPU wheel gate
+        id: plan
+        shell: bash
+        env:
+          GQC_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GQC_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci_select_wheel_matrix.py --cross-platform-cpu
+
   build_wheels:
     permissions:
       contents: read
@@ -383,13 +409,280 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  build_cpu_wheel_aarch64:
+    permissions:
+      contents: read
+      actions: read
+    name: Build CPU manylinux aarch64 wheel (PyPI)
+    needs: [cross_platform_plan]
+    if: needs.cross_platform_plan.outputs.cross_platform_cpu == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESSIONLEVEL: "6"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Restore CPU aarch64 ccache
+        id: cpu_aarch64_ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache-cpu-aarch64
+          key: ccache-cpu-wheel-v1-manylinux_aarch64-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'pyproject.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-cpu-wheel-v1-manylinux_aarch64-
+
+      - name: Restore cibuildwheel tool cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cibw-cache-aarch64
+          key: cibw-cpu-manylinux_aarch64-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            cibw-cpu-manylinux_aarch64-
+
+      - name: Build and test CPU aarch64 wheel
+        timeout-minutes: 75
+        uses: pypa/cibuildwheel@1828c10ab37f080699c7b81cea34097c684a7074 # v4.2
+        env:
+          CIBW_CACHE_PATH: ${{ runner.temp }}/cibw-cache-aarch64
+          CIBW_BUILD: cp311-manylinux_aarch64
+          CIBW_ARCHS_LINUX: aarch64
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          CIBW_TEST_COMMAND: >-
+            python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1; xtb=generativeqc.Calculator(method='gfn2-xtb', device='cpu'); xr=xtb.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert xr.energy < -0.5" && generativeqc --version && generativeqc methods --json >/dev/null && generativeqc-cuda status --json >/dev/null
+          CIBW_ENVIRONMENT: >-
+            CMAKE_BUILD_PARALLEL_LEVEL=3
+            GENERATIVEQC_ENABLE_CUDA=OFF
+            GENERATIVEQC_ENABLE_AOT_SHELLS=ON
+            GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=OFF
+            SKBUILD_BUILD_DIR=/tmp/gqc-cpu-aarch64-build
+            CCACHE_DIR=/host${{ runner.temp }}/ccache-cpu-aarch64
+            CCACHE_MAXSIZE=2G
+            CCACHE_COMPRESSIONLEVEL=6
+            CCACHE_BASEDIR=/tmp
+            CCACHE_COMPILERCHECK=content
+        with:
+          package-dir: .
+          output-dir: wheelhouse-cpu-aarch64
+          extras: "uv"
+
+      - name: Save CPU aarch64 ccache
+        if: ${{ always() && steps.cpu_aarch64_ccache.outputs.cache-primary-key != '' }}
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache-cpu-aarch64
+          key: ${{ steps.cpu_aarch64_ccache.outputs.cache-primary-key }}
+
+      - name: Verify CPU aarch64 wheel payload and PyPI budget
+        shell: bash
+        run: |
+          args=(
+            --wheel-dir wheelhouse-cpu-aarch64
+            --variant cpu
+            --max-bytes 104857600
+            --write-sha256
+          )
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--expected-tag "$GITHUB_REF_NAME")
+          fi
+          python3 tools/verify_wheel_payload.py "${args[@]}"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: generativeqc-cpu-wheel-manylinux_aarch64
+          path: |
+            wheelhouse-cpu-aarch64/*.whl
+            wheelhouse-cpu-aarch64/*.whl.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  build_cpu_wheel_macos_arm64:
+    permissions:
+      contents: read
+      actions: read
+    name: Build CPU macOS arm64 wheel (PyPI)
+    needs: [cross_platform_plan]
+    if: needs.cross_platform_plan.outputs.cross_platform_cpu == 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install native CLI build prerequisites, ccache, and OpenBLAS provider
+        run: |
+          brew install openssl@3 libarchive ccache
+          python3 -m pip install --disable-pip-version-check delocate
+          python3 -m venv build/wheel-openblas-provider
+          build/wheel-openblas-provider/bin/python -m pip install --disable-pip-version-check --no-deps "scipy-openblas32==0.3.34.0.0"
+
+      - name: Restore macOS arm64 ccache
+        id: cpu_macos_ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache-cpu-macos-arm64
+          key: ccache-cpu-wheel-v1-macos_arm64-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'pyproject.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-cpu-wheel-v1-macos_arm64-
+
+      - name: Build and test CPU macOS arm64 wheel
+        timeout-minutes: 75
+        uses: pypa/cibuildwheel@1828c10ab37f080699c7b81cea34097c684a7074 # v4.2
+        env:
+          CIBW_BUILD: cp311-macosx_arm64
+          CIBW_ARCHS_MACOS: arm64
+          CIBW_REPAIR_WHEEL_COMMAND_MACOS: "GQC_OPENBLAS_PROVIDER_PYTHON={package}/build/wheel-openblas-provider/bin/python GQC_DELOCATE_ARCHS={delocate_archs} python3 {package}/python/ci/repair-desktop-wheel.py {dest_dir} {wheel}"
+          CIBW_TEST_COMMAND: >-
+            python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1; xtb=generativeqc.Calculator(method='gfn2-xtb', device='cpu'); xr=xtb.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert xr.energy < -0.5" && generativeqc --version && generativeqc methods --json >/dev/null && generativeqc-cuda status --json >/dev/null
+          CIBW_ENVIRONMENT_MACOS: >-
+            MACOSX_DEPLOYMENT_TARGET=14.0
+            CMAKE_BUILD_PARALLEL_LEVEL=4
+            GENERATIVEQC_ENABLE_CUDA=OFF
+            GENERATIVEQC_ENABLE_AOT_SHELLS=ON
+            GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=OFF
+            OPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3
+            LibArchive_ROOT=/opt/homebrew/opt/libarchive
+            CCACHE_DIR=${{ runner.temp }}/ccache-cpu-macos-arm64
+            CCACHE_MAXSIZE=2G
+            CCACHE_COMPILERCHECK=content
+        with:
+          package-dir: .
+          output-dir: wheelhouse-cpu-macos
+          extras: "uv"
+
+      - name: Save macOS arm64 ccache
+        if: ${{ always() && steps.cpu_macos_ccache.outputs.cache-primary-key != '' }}
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache-cpu-macos-arm64
+          key: ${{ steps.cpu_macos_ccache.outputs.cache-primary-key }}
+
+      - name: Verify CPU macOS arm64 wheel payload and PyPI budget
+        shell: bash
+        run: |
+          args=(
+            --wheel-dir wheelhouse-cpu-macos
+            --variant cpu
+            --max-bytes 104857600
+            --write-sha256
+          )
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--expected-tag "$GITHUB_REF_NAME")
+          fi
+          python3 tools/verify_wheel_payload.py "${args[@]}"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: generativeqc-cpu-wheel-macosx_arm64
+          path: |
+            wheelhouse-cpu-macos/*.whl
+            wheelhouse-cpu-macos/*.whl.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  build_cpu_wheel_windows_amd64:
+    permissions:
+      contents: read
+      actions: read
+    name: Build CPU Windows amd64 wheel (PyPI)
+    needs: [cross_platform_plan]
+    if: needs.cross_platform_plan.outputs.cross_platform_cpu == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install sccache, ninja, delvewheel, and OpenBLAS provider
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check "sccache>=0.16.0" ninja delvewheel
+          python -m venv build/wheel-openblas-provider
+          build/wheel-openblas-provider/Scripts/python.exe -m pip install --disable-pip-version-check --no-deps "scipy-openblas32==0.3.34.0.0"
+
+      - name: Restore Windows amd64 sccache
+        id: cpu_windows_sccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache-cpu-windows-amd64
+          key: sccache-cpu-wheel-v1-windows_amd64-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'pyproject.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            sccache-cpu-wheel-v1-windows_amd64-
+
+      - name: Build and test CPU Windows amd64 wheel
+        timeout-minutes: 105
+        uses: pypa/cibuildwheel@1828c10ab37f080699c7b81cea34097c684a7074 # v4.2
+        env:
+          CIBW_BUILD: cp311-win_amd64
+          CIBW_ARCHS_WINDOWS: AMD64
+          GQC_OPENBLAS_PROVIDER_PYTHON: "${{ github.workspace }}/build/wheel-openblas-provider/Scripts/python.exe"
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: "python {package}/python/ci/repair-desktop-wheel.py {dest_dir} {wheel}"
+          CIBW_TEST_COMMAND: >-
+            python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1; xtb=generativeqc.Calculator(method='gfn2-xtb', device='cpu'); xr=xtb.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert xr.energy < -0.5; from generativeqc import cuda_cli; assert cuda_cli.main(['status', '--json']) == 0"
+          CIBW_ENVIRONMENT_WINDOWS: >-
+            CMAKE_BUILD_PARALLEL_LEVEL=4
+            GENERATIVEQC_ENABLE_CUDA=OFF
+            GENERATIVEQC_BUILD_CLI=OFF
+            GENERATIVEQC_ENABLE_AOT_SHELLS=ON
+            GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=OFF
+            SCCACHE_DIR=${{ runner.temp }}/sccache-cpu-windows-amd64
+            SCCACHE_CACHE_SIZE=2G
+        with:
+          package-dir: .
+          output-dir: wheelhouse-cpu-windows
+          extras: "uv"
+
+      - name: Save Windows amd64 sccache
+        if: ${{ always() && steps.cpu_windows_sccache.outputs.cache-primary-key != '' }}
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache-cpu-windows-amd64
+          key: ${{ steps.cpu_windows_sccache.outputs.cache-primary-key }}
+
+      - name: Verify CPU Windows amd64 wheel payload and PyPI budget
+        shell: bash
+        run: |
+          args=(
+            --wheel-dir wheelhouse-cpu-windows
+            --variant cpu
+            --max-bytes 104857600
+            --write-sha256
+          )
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--expected-tag "$GITHUB_REF_NAME")
+          fi
+          python tools/verify_wheel_payload.py "${args[@]}"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: generativeqc-cpu-wheel-win_amd64
+          path: |
+            wheelhouse-cpu-windows/*.whl
+            wheelhouse-cpu-windows/*.whl.sha256
+          if-no-files-found: error
+          compression-level: 0
+
   release_cpu_wheel:
-    name: Attach CPU wheel to Draft GitHub Release
-    needs: [build_cpu_wheel]
+    name: Attach CPU wheels to Draft GitHub Release
+    needs: [build_cpu_wheel, build_cpu_wheel_aarch64, build_cpu_wheel_macos_arm64, build_cpu_wheel_windows_amd64]
     if: >-
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/tags/v') &&
-      needs.build_cpu_wheel.result == 'success'
+      needs.build_cpu_wheel.result == 'success' &&
+      needs.build_cpu_wheel_aarch64.result == 'success' &&
+      needs.build_cpu_wheel_macos_arm64.result == 'success' &&
+      needs.build_cpu_wheel_windows_amd64.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -400,12 +693,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Download verified CPU wheel artifact
+      - name: Download verified CPU wheel artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: generativeqc-cpu-wheel-manylinux_x86_64
+          pattern: generativeqc-cpu-wheel-*
+          merge-multiple: true
           path: dist-cpu
-      - name: Re-verify CPU wheel and attach to Draft GitHub Release
+      - name: Re-verify CPU wheels and attach to Draft GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -414,17 +708,21 @@ jobs:
           shopt -s nullglob
           wheels=(dist-cpu/*.whl)
           checksums=(dist-cpu/*.whl.sha256)
-          [[ "${#wheels[@]}" -eq 1 && "${#checksums[@]}" -eq 1 ]]
-          python3 tools/verify_wheel_payload.py \
-            --wheel-dir dist-cpu \
-            --variant cpu \
-            --expected-tag "$GITHUB_REF_NAME" \
-            --max-bytes 104857600
-          python3 tools/publish_github_release.py \
-            --mode draft-release \
-            --checksum-file "${checksums[0]}" \
-            --asset "${wheels[0]}" \
-            --asset "${checksums[0]}"
+          [[ "${#wheels[@]}" -eq 4 && "${#checksums[@]}" -eq 4 ]]
+          for whl in "${wheels[@]}"; do
+            sha="${whl}.sha256"
+            [[ -f "$sha" ]]
+            python3 tools/verify_wheel_payload.py \
+              --wheel "$whl" \
+              --variant cpu \
+              --expected-tag "$GITHUB_REF_NAME" \
+              --max-bytes 104857600
+            python3 tools/publish_github_release.py \
+              --mode draft-release \
+              --checksum-file "$sha" \
+              --asset "$whl" \
+              --asset "$sha"
+          done
 
   release_cuda_wheel:
     name: Attach CUDA wheel to Draft GitHub Release
@@ -469,12 +767,15 @@ jobs:
             --asset "${checksums[0]}"
 
   publish_pypi:
-    name: Publish CPU wheel to PyPI (Trusted Publishing)
-    needs: [build_cpu_wheel]
+    name: Publish CPU wheels to PyPI (Trusted Publishing)
+    needs: [build_cpu_wheel, build_cpu_wheel_aarch64, build_cpu_wheel_macos_arm64, build_cpu_wheel_windows_amd64]
     if: >-
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/tags/v') &&
-      needs.build_cpu_wheel.result == 'success'
+      needs.build_cpu_wheel.result == 'success' &&
+      needs.build_cpu_wheel_aarch64.result == 'success' &&
+      needs.build_cpu_wheel_macos_arm64.result == 'success' &&
+      needs.build_cpu_wheel_windows_amd64.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
@@ -489,10 +790,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Download verified CPU wheel artifact
+      - name: Download verified CPU wheel artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: generativeqc-cpu-wheel-manylinux_x86_64
+          pattern: generativeqc-cpu-wheel-*
+          merge-multiple: true
           path: dist-cpu
       - name: Verify release tag and stage PyPI wheel-only payload
         shell: bash
@@ -501,18 +803,22 @@ jobs:
           shopt -s nullglob
           wheels=(dist-cpu/*.whl)
           checksums=(dist-cpu/*.whl.sha256)
-          [[ "${#wheels[@]}" -eq 1 && "${#checksums[@]}" -eq 1 ]]
-          python3 tools/publish_github_release.py \
-            --mode verify-tag-only \
-            --checksum-file "${checksums[0]}"
-          python3 tools/verify_wheel_payload.py \
-            --wheel-dir dist-cpu \
-            --variant cpu \
-            --expected-tag "$GITHUB_REF_NAME" \
-            --max-bytes 104857600
+          [[ "${#wheels[@]}" -eq 4 && "${#checksums[@]}" -eq 4 ]]
           mkdir -p dist-pypi
-          cp "${wheels[0]}" dist-pypi/
-      - name: Publish CPU wheel to PyPI
+          for whl in "${wheels[@]}"; do
+            sha="${whl}.sha256"
+            [[ -f "$sha" ]]
+            python3 tools/publish_github_release.py \
+              --mode verify-tag-only \
+              --checksum-file "$sha"
+            python3 tools/verify_wheel_payload.py \
+              --wheel "$whl" \
+              --variant cpu \
+              --expected-tag "$GITHUB_REF_NAME" \
+              --max-bytes 104857600
+            cp "$whl" dist-pypi/
+          done
+      - name: Publish CPU wheels to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist-pypi
@@ -521,7 +827,7 @@ jobs:
   pass:
     name: Pass building wheels
     timeout-minutes: 5
-    needs: [build_wheels, build_cpu_wheel, release_cpu_wheel, release_cuda_wheel, publish_pypi]
+    needs: [cross_platform_plan, build_wheels, build_cpu_wheel, build_cpu_wheel_aarch64, build_cpu_wheel_macos_arm64, build_cpu_wheel_windows_amd64, release_cpu_wheel, release_cuda_wheel, publish_pypi]
     runs-on: ubuntu-slim
     if: always()
     steps:
@@ -529,4 +835,4 @@ jobs:
         uses: re-actors/alls-green@05ac9388f0aebcb5727afa17fcccfecd6f8ec5fe # v1.2.2
         with:
           jobs: ${{ toJSON(needs) }}
-          allowed-skips: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && '' || 'release_cpu_wheel,release_cuda_wheel,publish_pypi' }}
+          allowed-skips: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && '' || 'build_cpu_wheel_aarch64,build_cpu_wheel_macos_arm64,build_cpu_wheel_windows_amd64,release_cpu_wheel,release_cuda_wheel,publish_pypi' }}

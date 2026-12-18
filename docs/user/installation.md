@@ -2,14 +2,18 @@
 
 ## Prebuilt packages
 
-For Linux x86_64 CPU-only installations from PyPI:
+For CPU-only installations from PyPI (prebuilt wheels cover Linux `x86_64`,
+Linux `aarch64`, macOS Apple Silicon `arm64`, and Windows `amd64`):
 
 ```bash
 pip install generativeqc
 ```
 
-PyPI distributes the lightweight CPU-only `manylinux_2_28_x86_64` wheel
-(`X.Y.Z`, without NVIDIA CUDA runtime dependencies).
+PyPI distributes lightweight CPU-only wheels (`X.Y.Z`, `< 100 MiB`, without
+NVIDIA CUDA runtime dependencies). On Linux and macOS the wheel also ships the
+native `generativeqc` C++ CLI; on Windows `pip install generativeqc` provides
+the full Python API plus `generativeqc-serve`, `generativeqc-tune`, and
+`generativeqc-cuda`.
 
 ### PyPI installation with CUDA (`generativeqc[cuda]`)
 
