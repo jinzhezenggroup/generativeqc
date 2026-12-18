@@ -44,9 +44,9 @@
   {
     "id": "def2-tzvpp",
     "version": "1",
-    "source": "https://www.basissetexchange.org/api/basis/def2-tzvpp/format/json/?elements=1-18",
-    "sourceSha256": "86011cf85bdabbfa7459b40741691f6f74b5bed722bf590445ab300722061916",
-    "assetSha256": "b17427e23cc731c9c41d9a1f6c2a72babc2facbf4cf157f7f6b45e5750607351"
+    "source": "https://www.basissetexchange.org/api/basis/def2-tzvpp/format/json/?elements=1-36",
+    "sourceSha256": "0c239ad7adbad154d213198aca854d8fa999ffb3f3d9f31fbb9e5f61cf2824b9",
+    "assetSha256": "c820940044b65947d0f5f0bf15eaf15d8b9d8f952ca3d8736b99734fe60c5a6f"
   },
   {
     "id": "cc-pvdz-rifit",
@@ -72,15 +72,36 @@
   {
     "id": "def2-universal-jfit",
     "version": "1",
-    "source": "data/basis_pack.json (Basis Set Exchange 0.11)",
-    "sourceSha256": "3f1886a144b7f619d6a672d211c68c4081ab19c656afa15159f4f9594285d3ab",
-    "assetSha256": "6c00e8b8d73b46cce474d760321b39b75eee31b855b9ed73c6481391e965f04f"
+    "source": "https://www.basissetexchange.org/api/basis/def2-universal-jfit/format/json/?elements=1-36",
+    "sourceSha256": "c16ee5e678b1cfd9a7780598e2056a1c3944641537cf058c8ff91aa459c6d84e",
+    "assetSha256": "fa56d0f07ac8123ae35b79d61b140b7f8a7857f1dc8db654ab96cd6d182cb944"
   },
   {
     "id": "def2-universal-jkfit",
     "version": "1",
-    "source": "data/basis_pack.json (Basis Set Exchange 0.11)",
-    "sourceSha256": "3f1886a144b7f619d6a672d211c68c4081ab19c656afa15159f4f9594285d3ab",
-    "assetSha256": "f1acdf1bc62a66ccd021eba67fbb9e10faf41479e40544380ed9359d7b57a109"
+    "source": "https://www.basissetexchange.org/api/basis/def2-universal-jkfit/format/json/?elements=1-36",
+    "sourceSha256": "15ebd914b859655f059dfc9c86de44e121a66ca5aeb57f577453f334702bec30",
+    "assetSha256": "466e64e257a80eeb16748becb56f5693a62acfac2da7d372cc50d58d3551cc1e"
+  },
+  {
+    "id": "def2-svp",
+    "version": "1",
+    "source": "https://www.basissetexchange.org/api/basis/def2-svp/format/json/?elements=1-36",
+    "sourceSha256": "4206afb3000d8b3b722d0327cc55b871c4c713eb479b855d787b70948734f35e",
+    "assetSha256": "c55d7c24b4c4d47866edf2500491c9e6705ced4a6caac9ddf1fc345fc3487bfb"
+  },
+  {
+    "id": "def2-tzvp",
+    "version": "1",
+    "source": "https://www.basissetexchange.org/api/basis/def2-tzvp/format/json/?elements=1-36",
+    "sourceSha256": "69d91e057b402d03f50779ddc3fee712853d2a302e8066745db796933bceb4b2",
+    "assetSha256": "4de5798ca2450a707a998b5e2c0c86bfecadc82431c99a1c47c47116a47463f6"
+  },
+  {
+    "id": "sto-3g",
+    "version": "1",
+    "source": "https://www.basissetexchange.org/api/basis/sto-3g/format/json/?elements=1-36",
+    "sourceSha256": "22ce59b9ec993c5b47b4349bb74f5efd372dab99afa4f427b374b8cdc3c0778b",
+    "assetSha256": "3c49d610a111780e09b1cac51f63f2c160d0537f7430816e852c5d48abb266ed"
   }
 ]

@@ -106,7 +106,16 @@ import {
 } from "./multiwfn-kit.mjs";
 import {makeJobLog} from "./job-log.mjs";
 import {PRIMARY_BIBTEX, PRIMARY_CITATION_TEXT, buildCitationMetadata} from "./citation.mjs";
-import {extraBases, buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice, packBasis, parseBasis} from "./basis.mjs";
+import {
+  extraBases,
+  extendedBuiltinBases,
+  buildBasisChoices,
+  isAuxiliaryBasis,
+  isExternalBasisChoice,
+  packBasis,
+  parseBasis,
+  validateBasisElementCoverage,
+} from "./basis.mjs";
 import {orbitalRows} from "./orbitals.mjs";
 import {
   checkServerHealth,
@@ -5493,7 +5502,8 @@ function submit(geometry, {task = null} = {}) {
     ...(mlipSelected ? {
       mlipConfig: {mirror: mlipMirror?.value || "auto", customUrl: mlipCustomUrl?.value.trim() || ""},
     } : {}),
-    ...(group.dft ? {grid: Number(grid.value)} : {})};
+    ...(group.dft ? {grid: Number(grid.value)} : {}),
+    lang: currentLang};
   if (isTs) {
     const kelvin = temperature.valueAsNumber;
     job.vibrationTemperature = Number.isFinite(kelvin) && kelvin > 0 ? kelvin : 298.15;
@@ -5536,6 +5546,20 @@ function submit(geometry, {task = null} = {}) {
     solverOptions.optForceTolerance = val;
   }
   if (Object.keys(solverOptions).length) job.solverOptions = solverOptions;
+  const coverageError = validateBasisElementCoverage({
+    methodId: selected.name,
+    methodFixedBasis: selected.basis || "",
+    basisId: basis.value,
+    basisLabel: extraBases.get(basis.value) ?? extendedBuiltinBases.get(String(basis.value ?? "").toLowerCase()) ?? basis.value,
+    numbers: model.numbers,
+    parsedBasis: usesExternalBasis() ? pickedBasis() : null,
+    isBuiltinMethod: isBuiltinBasisMethod(selected.name),
+    lang: currentLang,
+  });
+  if (coverageError) {
+    message(coverageError, true);
+    return;
+  }
   if (usesExternalBasis()) {
     const data = pickedBasis();
     if (!data) return;
@@ -7739,7 +7763,8 @@ async function downloadOfflinePack() {
       "./webgpu-xc-worker.mjs", "./worker.mjs",
       "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",
       "./basis-data/cc-pvdz.json", "./basis-data/cc-pvtz.json", "./basis-data/aug-cc-pvdz.json",
-      "./basis-data/def2-tzvpp.json", "./basis-data/cc-pvdz-rifit.json",
+      "./basis-data/def2-svp.json", "./basis-data/def2-tzvp.json", "./basis-data/def2-tzvpp.json", "./basis-data/sto-3g.json",
+      "./basis-data/cc-pvdz-rifit.json",
       "./basis-data/def2-svp-rifit.json", "./basis-data/def2-tzvp-rifit.json",
       "./basis-data/def2-universal-jfit.json", "./basis-data/def2-universal-jkfit.json",
     ];

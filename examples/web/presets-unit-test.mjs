@@ -127,7 +127,7 @@ for (const heavyMol of [feco5, ch3br]) {
   assert.equal(medHeavyZh.method, "pbe-d3(bj)");
   assert.equal(medHeavyZh.basis, "def2-svp");
   assert.equal(medHeavyZh.dfMode, "ri-j");
-  assert.equal(medHeavyZh.auxBasis, "def2-svp-rifit");
+  assert.equal(medHeavyZh.auxBasis, "def2-universal-jfit");
   assert.match(medHeavyZh.domainNote, /Z > 18/);
   assert.match(medHeavyZh.domainNote, /PBE-D3\(BJ\)\/def2-SVP/);
 

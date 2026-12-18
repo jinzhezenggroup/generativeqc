@@ -18,7 +18,13 @@ import {
   sampleNto,
   samplePlane,
 } from "./engine.mjs";
-import {packBasis, parseBasis} from "./basis.mjs";
+import {
+  BUILTIN_BASIS_MAX_Z,
+  extendedBuiltinBases,
+  packBasis,
+  parseBasis,
+  validateBasisElementCoverage,
+} from "./basis.mjs";
 import {isBuiltinBasisMethod} from "./methods.mjs";
 import {openEriScratch} from "./eri-scratch.mjs";
 import {loadWasmPackage} from "./wasm-package.mjs";
@@ -47,6 +53,7 @@ const fittingBases = new Set([
   "cc-pvdz-rifit",
 ]);
 const fittingData = new Map();
+const extendedOrbitalData = new Map();
 
 /** Load a pinned auxiliary fitting basis only when it is requested. */
 async function loadFittingBasis(name) {
@@ -57,6 +64,19 @@ async function loadFittingBasis(name) {
     fittingData.set(name, parseBasis(await response.text(), name));
   }
   return fittingData.get(name);
+}
+
+/** Auto-load H–Kr (Z=1..36) BSE orbital basis JSON when a built-in WASM basis (H–Ar only)
+ * is requested for a molecule containing Z > 18 elements (e.g., Fe in ferrocene). */
+async function loadExtendedOrbitalBasis(name) {
+  const key = String(name ?? "").trim().toLowerCase();
+  if (!extendedBuiltinBases.has(key)) return null;
+  if (!extendedOrbitalData.has(key)) {
+    const response = await fetch(new URL(`./basis-data/${key}.json`, import.meta.url));
+    if (!response.ok) throw new Error(`不能加载扩展基组 ${key} (HTTP ${response.status})。`);
+    extendedOrbitalData.set(key, parseBasis(await response.text(), extendedBuiltinBases.get(key)));
+  }
+  return extendedOrbitalData.get(key);
 }
 
 const progress = (stage, bytes = 0, total) => self.postMessage({type: "startup", stage, bytes, total});
@@ -990,10 +1010,65 @@ self.onmessage = async event => {
       }
       publish("stage2-opt", 0);
     }
+    // Seamless Z > 18 orbital basis fallback: when a built-in H–Ar basis (def2-svp, def2-tzvp,
+    // sto-3g) is requested for 4th-row / 1st-row transition metals (Z=19..36, e.g. Fe), load its
+    // full H–Kr BSE JSON asset and pass packed basisData directly into WASM.
+    if (
+      !stage2Job.basisData &&
+      !isBuiltinBasisMethod(stage2Job.method) &&
+      Array.isArray(stage2Job.numbers) &&
+      stage2Job.numbers.some(z => z > BUILTIN_BASIS_MAX_Z)
+    ) {
+      const normMethod = String(stage2Job.method ?? "").trim().toLowerCase();
+      const isBoundComposite = normMethod.startsWith("r2scan-3c");
+      const normBasis = String(stage2Job.basis ?? "").trim().toLowerCase();
+      if (!isBoundComposite && extendedBuiltinBases.has(normBasis)) {
+        const extBasis = await loadExtendedOrbitalBasis(normBasis);
+        const coverageErr = validateBasisElementCoverage({
+          methodId: stage2Job.method,
+          basisId: normBasis,
+          basisLabel: extendedBuiltinBases.get(normBasis),
+          numbers: stage2Job.numbers,
+          parsedBasis: extBasis,
+          lang: stage2Job.lang || "zh",
+        });
+        if (coverageErr) throw new Error(coverageErr);
+        const packed = packBasis(extBasis, stage2Job.numbers);
+        stage2Job = {
+          ...stage2Job,
+          basisData: packed.data,
+          basisRepresentation: packed.representation,
+          basisVersion: extBasis.version,
+        };
+      } else {
+        const coverageErr = validateBasisElementCoverage({
+          methodId: stage2Job.method,
+          methodFixedBasis: isBoundComposite ? "def2-mTZVPP" : "",
+          basisId: normBasis,
+          numbers: stage2Job.numbers,
+          lang: stage2Job.lang || "zh",
+        });
+        if (coverageErr) throw new Error(coverageErr);
+      }
+    }
     if (stage2Job.auxiliaryBasis) {
       publish("auxiliary");
-      const basis = await loadFittingBasis(stage2Job.auxiliaryBasis);
-      stage2Job = {...stage2Job, auxiliaryData: packBasis(basis, stage2Job.numbers).data};
+      let auxName = stage2Job.auxiliaryBasis;
+      let auxBasis = await loadFittingBasis(auxName);
+      const missingAux = stage2Job.numbers.some(z => !auxBasis.elements.has(z));
+      if (missingAux && auxName !== "def2-svp-rifit") {
+        // Fall back to Z=1..86 -rifit set when custom heavy-element (Z > 36) basis is used.
+        const fallbackAux = await loadFittingBasis("def2-svp-rifit");
+        if (!stage2Job.numbers.some(z => !fallbackAux.elements.has(z))) {
+          auxName = "def2-svp-rifit";
+          auxBasis = fallbackAux;
+        }
+      }
+      stage2Job = {
+        ...stage2Job,
+        auxiliaryBasis: auxName,
+        auxiliaryData: packBasis(auxBasis, stage2Job.numbers).data,
+      };
     }
     if (stage2Job.integralScratch !== false && !stage2Job.optimize && stage2Job.task !== "ts" && !stage2Job.auxiliaryBasis &&
         stage2Job.vibrationTemperature === undefined && !isBuiltinBasisMethod(stage2Job.method)) {
