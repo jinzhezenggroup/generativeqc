@@ -1797,10 +1797,14 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   const auto* factor = resolve_density_source(n, density, source, record);
 
 #ifdef __EMSCRIPTEN__
+  ExternalRksXcAnchorCapture anchor_capture;
+  bool capture_cpu_anchor = false;
   // Optional Resident-VRAM WebGPU offload for both early FP32 proposals
   // (`high_precision == false`) and mid/late polish + final closure
   // (`high_precision == true`, handled via Dekker Double-Single WebGPU anchor +
-  // exact-by-linearity Delta-FP32 polish). Fails closed to WASM CPU on any error.
+  // exact-by-linearity Delta-FP32 polish, or CPU FP64 exact anchor capture +
+  // GPU Delta-FP32 polish when GPU DS is disabled on mobile/iGPU devices).
+  // Fails closed to WASM CPU on any error.
   if (allow_panel && !runtime::cpu_resource_observation.active && !retained_features &&
       g_external_fp32_rks_xc_callback != nullptr && n >= 64 && result.points >= 8192 &&
       (ingredient_mask == 1U || ingredient_mask == 7U || ingredient_mask == 15U)) {
@@ -1855,8 +1859,8 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
 
       const bool high_precision = !xc_fp32_proposal_enabled();
       if (g_external_fp32_rks_xc_callback(basis, grid, density, factor, ingredient_mask,
-                                          in_gpu_functional_id, high_precision, point_eval,
-                                          result)) {
+                                          in_gpu_functional_id, high_precision, point_eval, result,
+                                          &anchor_capture)) {
         if (std::isfinite(result.energy) && std::isfinite(result.electrons) &&
             result.potential.size() == n * n) {
           return result;
@@ -1864,6 +1868,16 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
         result.energy = 0.0;
         result.electrons = 0.0;
         result.potential.assign(n * n, 0.0);
+      } else if (high_precision && anchor_capture.commit != nullptr) {
+        try {
+          anchor_capture.features_f64.assign(5 * result.points, 0.0);
+          anchor_capture.weights_f64.assign(5 * result.points, 0.0);
+          capture_cpu_anchor = true;
+        } catch (...) {
+          anchor_capture.features_f64.clear();
+          anchor_capture.weights_f64.clear();
+          anchor_capture.commit = nullptr;
+        }
       }
     }
   }
@@ -2092,6 +2106,23 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
       const double weight = grid.weights()[begin + point];
       acc_energy += weight * energy;
       acc_electrons += weight * total[0];
+#ifdef __EMSCRIPTEN__
+      if (capture_cpu_anchor) {
+        // Each tile owns a disjoint point range [begin, begin + count), so writing
+        // into the pre-sized FP64 anchor arrays is lock-free and race-free.
+        const std::size_t base = 5 * (begin + point);
+        anchor_capture.features_f64[base + 0] = total[0];
+        anchor_capture.features_f64[base + 1] = need_first ? total[1] : 0.0;
+        anchor_capture.features_f64[base + 2] = need_first ? total[2] : 0.0;
+        anchor_capture.features_f64[base + 3] = need_first ? total[3] : 0.0;
+        anchor_capture.features_f64[base + 4] = need_tau ? total[4] : 0.0;
+        anchor_capture.weights_f64[base + 0] = weight * rho_coefficient;
+        anchor_capture.weights_f64[base + 1] = need_first ? weight * gradient_coefficient[0] : 0.0;
+        anchor_capture.weights_f64[base + 2] = need_first ? weight * gradient_coefficient[1] : 0.0;
+        anchor_capture.weights_f64[base + 3] = need_first ? weight * gradient_coefficient[2] : 0.0;
+        anchor_capture.weights_f64[base + 4] = need_tau ? weight * kinetic_coefficient : 0.0;
+      }
+#endif
       if (use_panel) {
         const double wr = weight * rho_coefficient;
         s.w_rho[point] = wr;
@@ -2208,6 +2239,13 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
     if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
     if (!std::isfinite(result.energy))
       throw std::runtime_error(std::string("nonfinite ") + method + " RKS semilocal energy");
+#ifdef __EMSCRIPTEN__
+    if (capture_cpu_anchor && anchor_capture.commit != nullptr) {
+      anchor_capture.commit(anchor_capture.ctx, basis, grid, density, ingredient_mask,
+                            in_gpu_functional_id, std::move(anchor_capture.features_f64),
+                            std::move(anchor_capture.weights_f64), result);
+    }
+#endif
     return result;
   }
 #endif
@@ -2227,6 +2265,13 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
   if (result.points > 0) trace.number("mean_active_ao", active_ao_point_sum / result.points);
   if (!std::isfinite(result.energy))
     throw std::runtime_error(std::string("nonfinite ") + method + " RKS semilocal energy");
+#ifdef __EMSCRIPTEN__
+  if (capture_cpu_anchor && anchor_capture.commit != nullptr) {
+    anchor_capture.commit(anchor_capture.ctx, basis, grid, density, ingredient_mask,
+                          in_gpu_functional_id, std::move(anchor_capture.features_f64),
+                          std::move(anchor_capture.weights_f64), result);
+  }
+#endif
   return result;
 } catch (const std::bad_alloc&) {
   if (!allow_panel) throw;
@@ -2873,8 +2918,14 @@ SpinXcIntegral integrate_wb97mv_uks(const AoBasis& basis, const MolecularGrid& g
 XcIntegral integrate_r2scan_rks(const AoBasis& basis, const MolecularGrid& grid,
                                 const std::vector<double>& density, std::size_t tile_points,
                                 XcDensitySource source) {
+#ifdef __EMSCRIPTEN__
+  return integrate_semilocal_rks(basis, grid, density, tile_points, source, 15U,
+                                 evaluate_r2scan_point, "r2SCAN", nullptr, true, nullptr, nullptr,
+                                 3);
+#else
   return integrate_semilocal_rks(basis, grid, density, tile_points, source, 15U,
                                  evaluate_r2scan_point, "r2SCAN");
+#endif
 }
 
 SpinXcIntegral integrate_r2scan_uks(const AoBasis& basis, const MolecularGrid& grid,

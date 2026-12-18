@@ -28,9 +28,14 @@
  *   - Pass 3 uses a 2D workgroup grid (wx <= 65535, wy) so nPairs > 65535
  *     (e.g. 56-atom C18H38 with 70,069 screened pairs) stays within WebGPU's
  *     maxComputeWorkgroupsPerDimension = 65535.
- *   - Explicit VRAM budget check (`maxRijVramBytes`, 0 on mobile/iOS) fails
- *     closed cleanly to CPU streaming MARI-J before building any integrals.
- *   - Temporary orthonormalization buffers (A_chunk_ds, R_ds) are destroyed
+ *   - Explicit VRAM budget check (`maxRijVramBytes`, clamped to device limits
+ *     on both desktop and mobile/iOS) fails closed cleanly to CPU streaming
+ *     MARI-J before building any integrals.
+ *   - Supports both Dekker DS orthonormalization (`RIJ_ORTHO_CHUNK_DS_WGSL`) on
+ *     discrete GPUs and fast pure-FP32 orthonormalization
+ *     (`RIJ_ORTHO_CHUNK_F32_WGSL`, 4 KiB workgroup storage, 2x smaller staging
+ *     buffers) on mobile/iGPU devices where Dekker DS is disabled.
+ *   - Temporary orthonormalization buffers (A_chunk, R) are destroyed
  *     immediately in finishUpload() after the one-time setup completes.
  */
 
@@ -49,6 +54,107 @@ const MAP_READ = 0x0001;
 // ---------------------------------------------------------------------------
 // WGSL Compute Shaders (WebGPU 1.0 compliant: <= 3 storage bufs, <= 8 KiB)
 // ---------------------------------------------------------------------------
+
+/**
+ * Fast pure-FP32 chunk orthonormalization for mobile/iGPU devices where Dekker
+ * DS is disabled:
+ *   b_mat[(pair_offset + r) * naux + c] = sum_k a_chunk_f32[r, k] * r_f32[k, c]
+ *
+ * 2x2 register-blocked 32x32x16 shared-memory tiled FP32 GEMM:
+ *   - Workgroup storage: 2 * 512 * 4 B = 4 KiB (<= 16 KiB WebGPU 1.0 minimum).
+ *   - Storage buffers: 3 (<= 8 WebGPU 1.0 minimum).
+ */
+export const RIJ_ORTHO_CHUNK_F32_WGSL = /* wgsl */ `
+struct RijOrthoF32Params {
+  pair_offset: u32,
+  pair_count: u32,
+  naux: u32,
+  _pad: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: RijOrthoF32Params;
+@group(0) @binding(1) var<storage, read> a_chunk_f32: array<f32>;
+@group(0) @binding(2) var<storage, read> r_f32: array<f32>;
+@group(0) @binding(3) var<storage, read_write> b_mat: array<f32>;
+
+var<workgroup> sh_a: array<f32, 512>; // 32 x 16
+var<workgroup> sh_r: array<f32, 512>; // 16 x 32
+
+@compute @workgroup_size(16, 16, 1)
+fn rij_ortho_chunk_f32(
+  @builtin(workgroup_id) wg_id: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let tid: u32 = lid.y * 16u + lid.x;
+  let row_base: u32 = wg_id.y * 32u;
+  let col_base: u32 = wg_id.x * 32u;
+  let naux: u32 = params.naux;
+  let pair_count: u32 = params.pair_count;
+
+  var acc00: f32 = 0.0;
+  var acc01: f32 = 0.0;
+  var acc10: f32 = 0.0;
+  var acc11: f32 = 0.0;
+
+  let num_k_tiles: u32 = (naux + 15u) / 16u;
+  for (var kt: u32 = 0u; kt < num_k_tiles; kt = kt + 1u) {
+    let k0: u32 = kt * 16u;
+
+    for (var s: u32 = 0u; s < 2u; s = s + 1u) {
+      let lin: u32 = tid + s * 256u;
+      let a_r: u32 = lin >> 4u;
+      let a_k: u32 = lin & 15u;
+      let g_r: u32 = row_base + a_r;
+      let g_k: u32 = k0 + a_k;
+      var va: f32 = 0.0;
+      if (g_r < pair_count && g_k < naux) {
+        va = a_chunk_f32[g_r * naux + g_k];
+      }
+      sh_a[lin] = va;
+
+      let r_k: u32 = lin >> 5u;
+      let r_c: u32 = lin & 31u;
+      let gr_k: u32 = k0 + r_k;
+      let gr_c: u32 = col_base + r_c;
+      var vr: f32 = 0.0;
+      if (gr_k < naux && gr_c < naux) {
+        vr = r_f32[gr_k * naux + gr_c];
+      }
+      sh_r[lin] = vr;
+    }
+    workgroupBarrier();
+
+    let lr0: u32 = lid.y * 2u;
+    let lc0: u32 = lid.x * 2u;
+    for (var k: u32 = 0u; k < 16u; k = k + 1u) {
+      let a0: f32 = sh_a[lr0 * 16u + k];
+      let a1: f32 = sh_a[(lr0 + 1u) * 16u + k];
+      let r0: f32 = sh_r[k * 32u + lc0];
+      let r1: f32 = sh_r[k * 32u + lc0 + 1u];
+      acc00 = fma(a0, r0, acc00);
+      acc01 = fma(a0, r1, acc01);
+      acc10 = fma(a1, r0, acc10);
+      acc11 = fma(a1, r1, acc11);
+    }
+    workgroupBarrier();
+  }
+
+  let out_r0: u32 = row_base + lid.y * 2u;
+  let out_c0: u32 = col_base + lid.x * 2u;
+  if (out_r0 < pair_count && out_c0 < naux) {
+    b_mat[(params.pair_offset + out_r0) * naux + out_c0] = acc00;
+  }
+  if (out_r0 < pair_count && (out_c0 + 1u) < naux) {
+    b_mat[(params.pair_offset + out_r0) * naux + out_c0 + 1u] = acc01;
+  }
+  if ((out_r0 + 1u) < pair_count && out_c0 < naux) {
+    b_mat[(params.pair_offset + out_r0 + 1u) * naux + out_c0] = acc10;
+  }
+  if ((out_r0 + 1u) < pair_count && (out_c0 + 1u) < naux) {
+    b_mat[(params.pair_offset + out_r0 + 1u) * naux + out_c0 + 1u] = acc11;
+  }
+}
+`;
 
 /**
  * One-time chunk orthonormalization in Dekker Double-Single (~48-bit):
@@ -155,19 +261,24 @@ fn rij_ortho_chunk_ds(
 `;
 
 /**
- * Pass 1: Striped coalesced transpose GEMV:
- *   partials[stripe * naux + p] = sum_{k = k0}^{k1 - 1} B[k * naux + p] * d_pair[k]
+ * Pass 1: Striped coalesced transpose GEMV (supports multi-slab sharded B):
+ *   partials[(stripe_offset + stripe) * naux + p] =
+ *     sum_{k = k0}^{k1 - 1} B_slab[k * naux + p] * d_pair[d_pair_offset + k]
  *
  * Each workgroup (wg_p, stripe) processes 64 contiguous auxiliary indices `p`
- * for 100% coalesced reads across the inner dimension of row-major B[nPairs, naux],
- * broadcasting scalar d_pair[k] across all 64 lanes.
+ * for 100% coalesced reads across the inner dimension of row-major B_slab[nPairs, naux],
+ * broadcasting scalar d_pair[d_pair_offset + k] across all 64 lanes.
  */
 export const RIJ_GAMMA_F32_WGSL = /* wgsl */ `
 struct RijGammaParams {
   n_pairs: u32,
   naux: u32,
   n_stripes: u32,
+  d_pair_offset: u32,
+  stripe_offset: u32,
   _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> params: RijGammaParams;
@@ -187,6 +298,7 @@ fn rij_gamma_f32(
   }
   let n_pairs: u32 = params.n_pairs;
   let naux: u32 = params.naux;
+  let d_off: u32 = params.d_pair_offset;
   let chunk: u32 = (n_pairs + params.n_stripes - 1u) / params.n_stripes;
   let k0: u32 = stripe * chunk;
   let k1: u32 = min(n_pairs, k0 + chunk);
@@ -197,17 +309,17 @@ fn rij_gamma_f32(
   var row_off: u32 = k * naux + p;
   let stride2: u32 = 2u * naux;
   while (k + 1u < k1) {
-    let d0: f32 = d_pair[k];
-    let d1: f32 = d_pair[k + 1u];
+    let d0: f32 = d_pair[d_off + k];
+    let d1: f32 = d_pair[d_off + k + 1u];
     acc0 = fma(b_mat[row_off], d0, acc0);
     acc1 = fma(b_mat[row_off + naux], d1, acc1);
     k = k + 2u;
     row_off = row_off + stride2;
   }
   if (k < k1) {
-    acc0 = fma(b_mat[row_off], d_pair[k], acc0);
+    acc0 = fma(b_mat[row_off], d_pair[d_off + k], acc0);
   }
-  partials[stripe * naux + p] = acc0 + acc1;
+  partials[(params.stripe_offset + stripe) * naux + p] = acc0 + acc1;
 }
 `;
 
@@ -252,8 +364,8 @@ fn rij_reduce_stripes_f32(
 `;
 
 /**
- * Pass 3: Coalesced row dot-product GEMV:
- *   j_pair[k] = sum_{p = 0}^{naux - 1} B[k * naux + p] * q_vec[p]
+ * Pass 3: Coalesced row dot-product GEMV (supports multi-slab sharded B):
+ *   j_pair[j_pair_offset + k] = sum_{p = 0}^{naux - 1} B_slab[k * naux + p] * q_vec[p]
  *
  * Uses a 2D workgroup grid (row_idx = wg_id.y * grid_x + wg_id.x) so large
  * molecules with nPairs > 65535 stay strictly inside WebGPU 1.0's 65535
@@ -265,7 +377,7 @@ struct RijPotParams {
   n_pairs: u32,
   naux: u32,
   grid_x: u32,
-  _pad0: u32,
+  j_pair_offset: u32,
 };
 
 @group(0) @binding(0) var<uniform> params: RijPotParams;
@@ -303,7 +415,7 @@ fn rij_pot_f32(
   }
 
   if (tid == 0u && k < params.n_pairs) {
-    j_pair[k] = sh_dot[0u];
+    j_pair[params.j_pair_offset + k] = sh_dot[0u];
   }
 }
 `;
@@ -355,13 +467,14 @@ export function rijContractionReference(aF64, rF64, dPairF32, nPairs, naux) {
  * reusable vector scratch/readback buffers.
  */
 export class WebGpuResidentRijEngine {
-  constructor(deviceHandle, {maxVramBytes = 512 * 1024 * 1024} = {}) {
+  constructor(deviceHandle, {maxVramBytes = 512 * 1024 * 1024, useFp32Ortho = false} = {}) {
     if (!deviceHandle?.device) {
       throw new TypeError("WebGpuResidentRijEngine requires a valid WebGpuDeviceHandle.");
     }
     this.handle = deviceHandle;
     this.device = deviceHandle.device;
     this.maxVramBytes = Math.max(0, Math.floor(maxVramBytes));
+    this.useFp32Ortho = Boolean(useFp32Ortho);
     this.pipelines = new Map();
     this.state = null;
     this.statsCounters = {prepares: 0, chunksUploaded: 0, contractCalls: 0};
@@ -375,6 +488,7 @@ export class WebGpuResidentRijEngine {
     let pipe = this.pipelines.get(name);
     if (pipe) return pipe;
     const specs = {
+      rij_ortho_chunk_f32: {code: RIJ_ORTHO_CHUNK_F32_WGSL, entryPoint: "rij_ortho_chunk_f32"},
       rij_ortho_chunk_ds: {code: RIJ_ORTHO_CHUNK_DS_WGSL, entryPoint: "rij_ortho_chunk_ds"},
       rij_gamma_f32: {code: RIJ_GAMMA_F32_WGSL, entryPoint: "rij_gamma_f32"},
       rij_reduce_stripes_f32: {
@@ -419,6 +533,11 @@ export class WebGpuResidentRijEngine {
   release() {
     if (!this.state) return;
     this._releaseStaging();
+    for (const slab of this.state.slabs ?? []) {
+      slab.bBuf?.destroy?.();
+      slab.gammaParamBuf?.destroy?.();
+      slab.potParamBuf?.destroy?.();
+    }
     for (const buf of Object.values(this.state.buffers)) {
       buf?.destroy?.();
     }
@@ -426,36 +545,47 @@ export class WebGpuResidentRijEngine {
   }
 
   /**
-   * Allocate resident VRAM for orthonormalized B[nPairs, naux] (FP32) and
-   * temporary staging buffers for R_ds[naux, naux] and A_chunk_ds[maxChunkPairs, naux]
-   * after verifying device limits and mobile/desktop VRAM budget.
+   * Allocate resident VRAM for orthonormalized B[nPairs, naux] (FP32, automatically
+   * sharded into slabs <= maxStorageBufferBindingSize so Safari's 128 MiB binding
+   * cap still handles 204 MiB Ibuprofen seamlessly!) and temporary staging buffers
+   * for R[naux, naux] and A_chunk[maxChunkPairs, naux] after verifying device
+   * limits and mobile/desktop VRAM budget.
    * Fails closed (`{ok: false}`) cleanly without throwing when capacity is exceeded.
+   *
+   * When `fp32Ortho` is true (mobile/iGPU), uploads pure FP32 `rData` and uses
+   * `RIJ_ORTHO_CHUNK_F32_WGSL` (half the staging VRAM & 20x faster upload).
+   * Otherwise expects Dekker DS `rData` (2 * naux * naux floats) and uses
+   * `RIJ_ORTHO_CHUNK_DS_WGSL`.
    */
-  prepare(nPairs, naux, maxChunkPairs, rDsF32) {
+  prepare(nPairs, naux, maxChunkPairs, rData, {fp32Ortho = false} = {}) {
     this._checkActive();
     this.release();
+    const elemFloats = fp32Ortho ? 1 : 2;
+    const elemBytes = elemFloats * 4;
     if (
       !(nPairs > 0) ||
       !(naux > 0) ||
       !(maxChunkPairs > 0) ||
       this.maxVramBytes <= 0 ||
-      !rDsF32 ||
-      rDsF32.length < 2 * naux * naux
+      !rData ||
+      rData.length < elemFloats * naux * naux
     ) {
       return {ok: false, reason: "disabled-or-empty"};
     }
-    const bBytes = nPairs * naux * 4;
-    const rDsBytes = naux * naux * 8;
-    const aChunkDsBytes = Math.min(nPairs, maxChunkPairs) * naux * 8;
-    const totalPeakBytes = bBytes + rDsBytes + aChunkDsBytes;
+    const rowBytes = naux * 4;
+    const bBytes = nPairs * rowBytes;
+    const rBytes = naux * naux * elemBytes;
+    const aChunkBytes = Math.min(nPairs, maxChunkPairs) * naux * elemBytes;
+    const totalPeakBytes = bBytes + rBytes + aChunkBytes;
     const maxStorage = this.handle.limits?.maxStorageBufferBindingSize ?? 128 * 1024 * 1024;
     const maxBuf = this.handle.limits?.maxBufferSize ?? maxStorage;
     const singleBufLimit = Math.min(this.maxVramBytes, maxStorage, maxBuf);
+    const maxPairsPerSlab = Math.floor(singleBufLimit / rowBytes);
     if (
       !Number.isFinite(totalPeakBytes) ||
-      bBytes > singleBufLimit ||
-      rDsBytes > singleBufLimit ||
-      aChunkDsBytes > singleBufLimit ||
+      maxPairsPerSlab < 1 ||
+      rBytes > singleBufLimit ||
+      aChunkBytes > singleBufLimit ||
       totalPeakBytes > this.maxVramBytes
     ) {
       return {
@@ -466,15 +596,8 @@ export class WebGpuResidentRijEngine {
       };
     }
 
-    const nStripes = Math.min(64, Math.max(1, Math.ceil(nPairs / 1024)));
-    const partialsBytes = nStripes * naux * 4;
-    const dPairBytes = nPairs * 4;
-    const qVecBytes = naux * 4;
     const maxWg = this.handle.limits?.maxComputeWorkgroupsPerDimension ?? 65535;
-    const potGridX = Math.min(nPairs, maxWg);
-    const potGridY = Math.ceil(nPairs / potGridX);
     if (
-      potGridY > maxWg ||
       Math.ceil(naux / 64) > maxWg ||
       Math.ceil(naux / 32) > maxWg ||
       Math.ceil(Math.min(nPairs, maxChunkPairs) / 32) > maxWg
@@ -482,8 +605,38 @@ export class WebGpuResidentRijEngine {
       return {ok: false, reason: "exceeds-workgroup-limit"};
     }
 
+    // Partition B[nPairs, naux] into K slabs (K=1 when bBytes <= singleBufLimit;
+    // K=2 for 204 MiB Ibuprofen on Safari's 128 MiB maxStorageBufferBindingSize).
+    const slabDefs = [];
+    let totalStripes = 0;
+    for (let off = 0; off < nPairs; off += maxPairsPerSlab) {
+      const cnt = Math.min(maxPairsPerSlab, nPairs - off);
+      const slabStripes = Math.min(64, Math.max(1, Math.ceil(cnt / 1024)));
+      const potGridX = Math.min(cnt, maxWg);
+      const potGridY = Math.ceil(cnt / potGridX);
+      if (potGridY > maxWg) {
+        return {ok: false, reason: "exceeds-workgroup-limit"};
+      }
+      slabDefs.push({
+        pairOffset: off,
+        pairCount: cnt,
+        bBytes: cnt * rowBytes,
+        nStripes: slabStripes,
+        stripeOffset: totalStripes,
+        potGridX,
+        potGridY,
+      });
+      totalStripes += slabStripes;
+    }
+
+    const partialsBytes = totalStripes * naux * 4;
+    const dPairBytes = nPairs * 4;
+    const qVecBytes = naux * 4;
+    if (partialsBytes > singleBufLimit || dPairBytes > singleBufLimit || qVecBytes > singleBufLimit) {
+      return {ok: false, reason: "exceeds-vram-limit"};
+    }
+
     const buffers = {
-      bBuf: this._makeBuffer(bBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rij-b-mat"),
       dPairBuf: this._makeBuffer(dPairBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rij-d-pair"),
       partialsBuf: this._makeBuffer(partialsBytes, BUF_USAGE.STORAGE, "rij-partials"),
       qVecBuf: this._makeBuffer(qVecBytes, BUF_USAGE.STORAGE, "rij-q-vec"),
@@ -493,67 +646,41 @@ export class WebGpuResidentRijEngine {
         BUF_USAGE.MAP_READ | BUF_USAGE.COPY_DST,
         "rij-j-pair-rb",
       ),
-      gammaParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-gamma-u"),
       reduceParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-reduce-u"),
-      potParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-pot-u"),
     };
 
     const stagingBuffers = {
-      aChunkDsBuf: this._makeBuffer(
-        aChunkDsBytes,
+      aChunkBuf: this._makeBuffer(
+        aChunkBytes,
         BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
-        "rij-a-chunk-ds",
+        fp32Ortho ? "rij-a-chunk-f32" : "rij-a-chunk-ds",
       ),
-      rDsBuf: this._makeBuffer(rDsBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rij-r-ds"),
+      rBuf: this._makeBuffer(
+        rBytes,
+        BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
+        fp32Ortho ? "rij-r-f32" : "rij-r-ds",
+      ),
       orthoParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-ortho-u"),
     };
 
     this.device.queue.writeBuffer(
-      stagingBuffers.rDsBuf,
+      stagingBuffers.rBuf,
       0,
-      rDsF32.buffer,
-      rDsF32.byteOffset,
-      rDsBytes,
-    );
-    this.device.queue.writeBuffer(
-      buffers.gammaParamBuf,
-      0,
-      new Uint32Array([nPairs, naux, nStripes, 0]),
+      rData.buffer,
+      rData.byteOffset,
+      rBytes,
     );
     this.device.queue.writeBuffer(
       buffers.reduceParamBuf,
       0,
-      new Uint32Array([naux, nStripes, 0, 0]),
-    );
-    this.device.queue.writeBuffer(
-      buffers.potParamBuf,
-      0,
-      new Uint32Array([nPairs, naux, potGridX, 0]),
+      new Uint32Array([naux, totalStripes, 0, 0]),
     );
 
-    const orthoPipe = this._getPipeline("rij_ortho_chunk_ds");
+    const orthoPipe = this._getPipeline(fp32Ortho ? "rij_ortho_chunk_f32" : "rij_ortho_chunk_ds");
     const gammaPipe = this._getPipeline("rij_gamma_f32");
     const reducePipe = this._getPipeline("rij_reduce_stripes_f32");
     const potPipe = this._getPipeline("rij_pot_f32");
 
-    const orthoBg = this.device.createBindGroup({
-      layout: orthoPipe.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: stagingBuffers.orthoParamBuf}},
-        {binding: 1, resource: {buffer: stagingBuffers.aChunkDsBuf}},
-        {binding: 2, resource: {buffer: stagingBuffers.rDsBuf}},
-        {binding: 3, resource: {buffer: buffers.bBuf}},
-      ],
-    });
-    const gammaBg = this.device.createBindGroup({
-      layout: gammaPipe.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: buffers.gammaParamBuf}},
-        {binding: 1, resource: {buffer: buffers.bBuf}},
-        {binding: 2, resource: {buffer: buffers.dPairBuf}},
-        {binding: 3, resource: {buffer: buffers.partialsBuf}},
-      ],
-    });
     const reduceBg = this.device.createBindGroup({
       layout: reducePipe.getBindGroupLayout(0),
       entries: [
@@ -562,39 +689,132 @@ export class WebGpuResidentRijEngine {
         {binding: 2, resource: {buffer: buffers.qVecBuf}},
       ],
     });
-    const potBg = this.device.createBindGroup({
-      layout: potPipe.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: buffers.potParamBuf}},
-        {binding: 1, resource: {buffer: buffers.bBuf}},
-        {binding: 2, resource: {buffer: buffers.qVecBuf}},
-        {binding: 3, resource: {buffer: buffers.jPairBuf}},
-      ],
+
+    const slabs = slabDefs.map((def, idx) => {
+      const bBuf = this._makeBuffer(def.bBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, `rij-b-slab-${idx}`);
+      const gammaParamBuf = this._makeBuffer(32, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, `rij-gamma-u-${idx}`);
+      const potParamBuf = this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, `rij-pot-u-${idx}`);
+      this.device.queue.writeBuffer(
+        gammaParamBuf,
+        0,
+        new Uint32Array([def.pairCount, naux, def.nStripes, def.pairOffset, def.stripeOffset, 0, 0, 0]),
+      );
+      this.device.queue.writeBuffer(
+        potParamBuf,
+        0,
+        new Uint32Array([def.pairCount, naux, def.potGridX, def.pairOffset]),
+      );
+      const orthoBg = this.device.createBindGroup({
+        layout: orthoPipe.getBindGroupLayout(0),
+        entries: [
+          {binding: 0, resource: {buffer: stagingBuffers.orthoParamBuf}},
+          {binding: 1, resource: {buffer: stagingBuffers.aChunkBuf}},
+          {binding: 2, resource: {buffer: stagingBuffers.rBuf}},
+          {binding: 3, resource: {buffer: bBuf}},
+        ],
+      });
+      const gammaBg = this.device.createBindGroup({
+        layout: gammaPipe.getBindGroupLayout(0),
+        entries: [
+          {binding: 0, resource: {buffer: gammaParamBuf}},
+          {binding: 1, resource: {buffer: bBuf}},
+          {binding: 2, resource: {buffer: buffers.dPairBuf}},
+          {binding: 3, resource: {buffer: buffers.partialsBuf}},
+        ],
+      });
+      const potBg = this.device.createBindGroup({
+        layout: potPipe.getBindGroupLayout(0),
+        entries: [
+          {binding: 0, resource: {buffer: potParamBuf}},
+          {binding: 1, resource: {buffer: bBuf}},
+          {binding: 2, resource: {buffer: buffers.qVecBuf}},
+          {binding: 3, resource: {buffer: buffers.jPairBuf}},
+        ],
+      });
+      return {...def, bBuf, gammaParamBuf, potParamBuf, orthoBg, gammaBg, potBg};
     });
 
     this.state = {
       nPairs,
       naux,
       maxChunkPairs: Math.min(nPairs, maxChunkPairs),
-      nStripes,
+      totalStripes,
       bBytes,
-      potGridX,
-      potGridY,
+      fp32Ortho: Boolean(fp32Ortho),
+      slabs,
       buffers,
       staging: {
         buffers: stagingBuffers,
         orthoPipe,
-        orthoBg,
       },
       gammaPipe,
       reducePipe,
       potPipe,
-      gammaBg,
       reduceBg,
-      potBg,
     };
     this.statsCounters.prepares++;
-    return {ok: true, vramBytes: bBytes};
+    return {ok: true, vramBytes: bBytes, fp32Ortho: Boolean(fp32Ortho), slabCount: slabs.length};
+  }
+
+  /** Convenience wrapper for pure-FP32 orthonormalization on mobile/iGPU devices. */
+  prepareF32(nPairs, naux, maxChunkPairs, rF32) {
+    return this.prepare(nPairs, naux, maxChunkPairs, rF32, {fp32Ortho: true});
+  }
+
+  /**
+   * Stream one pair chunk A[pairCount, naux] (DS or FP32) and orthonormalize
+   * on the GPU directly into the overlapping resident B slab(s).
+   */
+  _uploadChunk(pairOffset, pairCount, aChunkData, fp32Ortho) {
+    this._checkActive();
+    const st = this.state;
+    if (
+      !st?.staging ||
+      st.fp32Ortho !== fp32Ortho ||
+      pairCount > st.maxChunkPairs ||
+      pairOffset + pairCount > st.nPairs
+    ) {
+      throw new RangeError("RI-J chunk exceeds prepared buffer bounds or precision mode mismatch.");
+    }
+    const floatsPerPair = (fp32Ortho ? 1 : 2) * st.naux;
+    const expectedFloats = pairCount * floatsPerPair;
+    if (aChunkData.length < expectedFloats) {
+      throw new RangeError(
+        `RI-J ${fp32Ortho ? "FP32" : "DS"} chunk shorter than expected float count.`,
+      );
+    }
+    const {buffers: sb, orthoPipe} = st.staging;
+    const chunkEnd = pairOffset + pairCount;
+    for (const slab of st.slabs) {
+      const slabEnd = slab.pairOffset + slab.pairCount;
+      const subStart = Math.max(pairOffset, slab.pairOffset);
+      const subEnd = Math.min(chunkEnd, slabEnd);
+      if (subStart >= subEnd) continue;
+      const subCount = subEnd - subStart;
+      const srcPairOff = subStart - pairOffset;
+      const dstPairOff = subStart - slab.pairOffset;
+      this.device.queue.writeBuffer(
+        sb.aChunkBuf,
+        0,
+        aChunkData.buffer,
+        aChunkData.byteOffset + srcPairOff * floatsPerPair * 4,
+        subCount * floatsPerPair * 4,
+      );
+      this.device.queue.writeBuffer(
+        sb.orthoParamBuf,
+        0,
+        new Uint32Array([dstPairOff, subCount, st.naux, 0]),
+      );
+
+      const enc = this.device.createCommandEncoder({label: "rij-ortho-enc"});
+      const pass = enc.beginComputePass();
+      pass.setPipeline(orthoPipe);
+      pass.setBindGroup(0, slab.orthoBg);
+      pass.dispatchWorkgroups(Math.ceil(st.naux / 32), Math.ceil(subCount / 32), 1);
+      pass.end();
+      this.device.queue.submit([enc.finish()]);
+    }
+    this.statsCounters.chunksUploaded++;
   }
 
   /**
@@ -602,37 +822,15 @@ export class WebGpuResidentRijEngine {
    * on the GPU directly into resident B[pairOffset .. pairOffset + pairCount).
    */
   uploadChunkDs(pairOffset, pairCount, aChunkDsF32) {
-    this._checkActive();
-    const st = this.state;
-    if (!st?.staging || pairCount > st.maxChunkPairs || pairOffset + pairCount > st.nPairs) {
-      throw new RangeError("RI-J DS chunk exceeds prepared buffer bounds.");
-    }
-    const expectedFloats = 2 * pairCount * st.naux;
-    if (aChunkDsF32.length < expectedFloats) {
-      throw new RangeError("RI-J DS chunk shorter than 2 * pairCount * naux.");
-    }
-    const {buffers: sb, orthoPipe, orthoBg} = st.staging;
-    this.device.queue.writeBuffer(
-      sb.aChunkDsBuf,
-      0,
-      aChunkDsF32.buffer,
-      aChunkDsF32.byteOffset,
-      expectedFloats * 4,
-    );
-    this.device.queue.writeBuffer(
-      sb.orthoParamBuf,
-      0,
-      new Uint32Array([pairOffset, pairCount, st.naux, 0]),
-    );
+    this._uploadChunk(pairOffset, pairCount, aChunkDsF32, false);
+  }
 
-    const enc = this.device.createCommandEncoder({label: "rij-ortho-enc"});
-    const pass = enc.beginComputePass();
-    pass.setPipeline(orthoPipe);
-    pass.setBindGroup(0, orthoBg);
-    pass.dispatchWorkgroups(Math.ceil(st.naux / 32), Math.ceil(pairCount / 32), 1);
-    pass.end();
-    this.device.queue.submit([enc.finish()]);
-    this.statsCounters.chunksUploaded++;
+  /**
+   * Stream one pure-FP32 pair chunk A_f32[pairCount, naux] and orthonormalize
+   * on the GPU directly into resident B[pairOffset .. pairOffset + pairCount).
+   */
+  uploadChunkF32(pairOffset, pairCount, aChunkF32) {
+    this._uploadChunk(pairOffset, pairCount, aChunkF32, true);
   }
 
   /** Wait for all orthonormalization chunks to complete and free temporary staging VRAM. */
@@ -668,8 +866,10 @@ export class WebGpuResidentRijEngine {
     const enc = this.device.createCommandEncoder({label: "rij-contract-enc"});
     const p1 = enc.beginComputePass();
     p1.setPipeline(st.gammaPipe);
-    p1.setBindGroup(0, st.gammaBg);
-    p1.dispatchWorkgroups(Math.ceil(st.naux / 64), st.nStripes, 1);
+    for (const slab of st.slabs) {
+      p1.setBindGroup(0, slab.gammaBg);
+      p1.dispatchWorkgroups(Math.ceil(st.naux / 64), slab.nStripes, 1);
+    }
     p1.end();
 
     const p2 = enc.beginComputePass();
@@ -680,8 +880,10 @@ export class WebGpuResidentRijEngine {
 
     const p3 = enc.beginComputePass();
     p3.setPipeline(st.potPipe);
-    p3.setBindGroup(0, st.potBg);
-    p3.dispatchWorkgroups(st.potGridX, st.potGridY, 1);
+    for (const slab of st.slabs) {
+      p3.setBindGroup(0, slab.potBg);
+      p3.dispatchWorkgroups(slab.potGridX, slab.potGridY, 1);
+    }
     p3.end();
 
     const jBytes = st.nPairs * 4;

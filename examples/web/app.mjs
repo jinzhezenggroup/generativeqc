@@ -2429,6 +2429,253 @@ function renderHistory() {
   container.append(table);
 }
 
+let lastPhaseProfileResultRef = null;
+
+function formatPhaseSummaryMs(ms) {
+  const value = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+  if (value >= 100) return `${(value / 1000).toFixed(1)}s`;
+  if (value > 0 && value < 0.5) return "<1ms";
+  return `${Math.round(value)}ms`;
+}
+
+function formatPhaseDetailMs(ms) {
+  const value = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+  if (value >= 1000) return `${(value / 1000).toFixed(2)} s`;
+  if (value > 0 && value < 0.5) return "<1 ms";
+  return `${Math.round(value)} ms`;
+}
+
+function ensurePhaseProfileDetails() {
+  let details = byId("phase-profile-details");
+  if (details) return details;
+  const metricsEl = byId("metrics");
+  if (!metricsEl?.parentElement) return null;
+  details = document.createElement("details");
+  details.id = "phase-profile-details";
+  details.className = "phase-profile-details";
+  details.hidden = true;
+  const anchor = solvationNote && solvationNote.parentElement === metricsEl.parentElement
+    ? solvationNote
+    : metricsEl;
+  anchor.insertAdjacentElement("afterend", details);
+  return details;
+}
+
+/**
+ * Render a compact, collapsed-by-default performance & WebGPU diagnostic breakdown
+ * directly beneath the overview metrics whenever timing or WebGPU telemetry is present.
+ * Uses pure DOM creation (textContent only) and preserves open state on language toggle.
+ */
+function renderPhaseProfile() {
+  const details = ensurePhaseProfileDetails();
+  if (!details) return;
+  const diag = result?.diagnostics;
+  const prof = diag?.phaseProfile ?? null;
+  const num = v => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
+  const intNum = v => Math.round(num(v));
+
+  const prepMs = num(prof?.prepMs);
+  const rijPrepMs = num(prof?.rijPrepMs);
+  const rijGpuPrepMs = num(prof?.rijGpuPrepMs);
+  const rijBuildMs = num(prof?.rijBuildMs);
+  const rijCalls = intNum(prof?.rijCalls);
+  const rijGpuCalls = intNum(prof?.rijGpuCalls);
+  const rijNbf = intNum(prof?.rijNbf);
+  const rijNaux = intNum(prof?.rijNaux);
+  const xcTotalMs = num(prof?.xcTotalMs);
+  const xcCalls = intNum(prof?.xcCalls);
+  const eigMs = num(prof?.eigMs);
+  const eigCalls = intNum(prof?.eigCalls);
+  const gemmMs = num(prof?.gemmMs);
+  const gemmCalls = intNum(prof?.gemmCalls);
+
+  const webgpuXcCalls = intNum(diag?.webgpuXcCalls);
+  const webgpuXcSeconds = num(diag?.webgpuXcSeconds);
+  const webgpuXcProposalCalls = intNum(diag?.webgpuXcProposalCalls);
+  const webgpuXcDsAnchorCalls = intNum(diag?.webgpuXcDsAnchorCalls);
+  const webgpuXcDeltaPolishCalls = intNum(diag?.webgpuXcDeltaPolishCalls);
+  const webgpuXcCpuFallbackCalls = intNum(diag?.webgpuXcCpuFallbackCalls);
+  const webgpuXcMode = typeof diag?.webgpuXcMode === "string" ? diag.webgpuXcMode.trim() : "";
+
+  const hasPhaseData = Boolean(
+    prof && (
+      prepMs > 0 || rijPrepMs > 0 || rijGpuPrepMs > 0 || rijBuildMs > 0 || rijCalls > 0 ||
+      xcTotalMs > 0 || xcCalls > 0 || eigMs > 0 || eigCalls > 0 || gemmMs > 0 || gemmCalls > 0
+    )
+  );
+  const hasWebGpuTelemetry = webgpuXcCalls > 0 || webgpuXcCpuFallbackCalls > 0;
+
+  if (!result || (!hasPhaseData && !hasWebGpuTelemetry)) {
+    details.hidden = true;
+    details.open = false;
+    details.replaceChildren();
+    lastPhaseProfileResultRef = null;
+    return;
+  }
+
+  const preserveOpen = result === lastPhaseProfileResultRef;
+  const wasOpen = preserveOpen ? details.open : false;
+  lastPhaseProfileResultRef = result;
+
+  const summaryParts = [tr("phaseProfileSummaryTitle")];
+  const xcEffectiveMs = xcTotalMs > 0 ? xcTotalMs : (webgpuXcSeconds > 0 ? webgpuXcSeconds * 1000 : 0);
+
+  if (rijCalls > 0 || rijBuildMs > 0 || rijGpuPrepMs > 0) {
+    const rijTime = formatPhaseSummaryMs(rijBuildMs > 0 ? rijBuildMs : rijGpuPrepMs);
+    if (rijGpuCalls > 0) {
+      summaryParts.push(tr("phaseProfileSummaryRijGpu", {
+        time: rijTime,
+        gpu: rijGpuCalls,
+        total: Math.max(rijCalls, rijGpuCalls),
+      }));
+    } else {
+      summaryParts.push(tr("phaseProfileSummaryRij", {time: rijTime}));
+    }
+  }
+
+  if (xcCalls > 0 || xcEffectiveMs > 0 || webgpuXcCalls > 0) {
+    const xcTime = formatPhaseSummaryMs(xcEffectiveMs);
+    if (webgpuXcCalls > 0) {
+      summaryParts.push(tr("phaseProfileSummaryXcGpu", {
+        time: xcTime,
+        gpu: webgpuXcCalls,
+        total: Math.max(xcCalls, webgpuXcCalls),
+      }));
+    } else {
+      summaryParts.push(tr("phaseProfileSummaryXc", {time: xcTime}));
+    }
+  }
+
+  if (eigCalls > 0 || eigMs > 0) {
+    summaryParts.push(tr("phaseProfileSummaryDiag", {time: formatPhaseSummaryMs(eigMs)}));
+  }
+
+  if (summaryParts.length === 1 && (gemmCalls > 0 || gemmMs > 0)) {
+    summaryParts.push(tr("phaseProfileSummaryGemm", {time: formatPhaseSummaryMs(gemmMs)}));
+  }
+  if (summaryParts.length === 1 && (prepMs > 0 || rijPrepMs > 0)) {
+    summaryParts.push(tr("phaseProfileSummaryPrep", {time: formatPhaseSummaryMs(prepMs || rijPrepMs)}));
+  }
+
+  const summary = document.createElement("summary");
+  summary.className = "phase-profile-summary";
+  summary.textContent = summaryParts.join(" · ");
+
+  const body = document.createElement("div");
+  body.className = "phase-profile-body";
+
+  // Acceleration badge row: show active GPU adapter & XC execution mode, or CPU FP64.
+  const usedGpu = rijGpuCalls > 0 || webgpuXcCalls > 0 || Boolean(diag?.webgpuAdapter);
+  const adapterName = (typeof diag?.webgpuAdapter === "string" && diag.webgpuAdapter.trim())
+    || (usedGpu && webgpuXcState.adapterLabel ? webgpuXcState.adapterLabel.trim() : "");
+  const accelRow = document.createElement("div");
+  accelRow.className = "phase-profile-accel";
+
+  const accelLabel = document.createElement("span");
+  accelLabel.className = "phase-profile-key";
+  accelLabel.textContent = tr("phaseProfileAccelLabel");
+  accelRow.append(accelLabel);
+
+  const accelBadge = document.createElement("span");
+  accelBadge.className = "phase-profile-badge";
+  accelBadge.dataset.accel = usedGpu ? "webgpu" : "cpu";
+  accelBadge.textContent = usedGpu
+    ? (adapterName && adapterName.toLowerCase() !== "webgpu"
+      ? tr("phaseProfileAccelWebGpu", {adapter: adapterName})
+      : "WebGPU")
+    : tr("phaseProfileAccelCpu");
+  accelRow.append(accelBadge);
+
+  if (webgpuXcMode) {
+    const modePill = document.createElement("span");
+    modePill.className = "phase-profile-mode";
+    modePill.textContent = tr("phaseProfileModePrefix", {mode: webgpuXcMode});
+    accelRow.append(modePill);
+  }
+  body.append(accelRow);
+
+  const grid = document.createElement("div");
+  grid.className = "phase-profile-grid";
+
+  const addRow = (labelText, detailParts) => {
+    const filtered = detailParts.filter(Boolean);
+    if (!filtered.length) return;
+    const row = document.createElement("div");
+    row.className = "phase-profile-row";
+    const keyEl = document.createElement("span");
+    keyEl.className = "phase-profile-key";
+    keyEl.textContent = labelText;
+    const valEl = document.createElement("span");
+    valEl.className = "phase-profile-val";
+    valEl.textContent = filtered.join(" · ");
+    row.append(keyEl, valEl);
+    grid.append(row);
+  };
+
+  if (rijCalls > 0 || rijBuildMs > 0 || rijGpuPrepMs > 0) {
+    const rijParts = [formatPhaseDetailMs(rijBuildMs > 0 ? rijBuildMs : rijGpuPrepMs)];
+    if (rijGpuCalls > 0) {
+      rijParts.push(tr("phaseProfileGpuCalls", {gpu: rijGpuCalls, total: Math.max(rijCalls, rijGpuCalls)}));
+    } else if (rijCalls > 0) {
+      rijParts.push(tr("phaseProfileCalls", {total: rijCalls}));
+    }
+    if (rijGpuPrepMs > 0) {
+      rijParts.push(tr("phaseProfileGpuPrep", {time: formatPhaseDetailMs(rijGpuPrepMs)}));
+    }
+    if (rijNbf > 0 && rijNaux > 0) {
+      rijParts.push(tr("phaseProfileRijDims", {nbf: rijNbf, naux: rijNaux}));
+    }
+    addRow(tr("phaseProfileRowRij"), rijParts);
+  }
+
+  if (xcCalls > 0 || xcEffectiveMs > 0 || webgpuXcCalls > 0 || webgpuXcCpuFallbackCalls > 0) {
+    const xcParts = [formatPhaseDetailMs(xcEffectiveMs)];
+    if (webgpuXcCalls > 0) {
+      xcParts.push(tr("phaseProfileGpuCalls", {gpu: webgpuXcCalls, total: Math.max(xcCalls, webgpuXcCalls)}));
+    } else if (xcCalls > 0) {
+      xcParts.push(tr("phaseProfileCalls", {total: xcCalls}));
+    }
+    if (webgpuXcProposalCalls > 0) {
+      xcParts.push(tr("phaseProfileXcProposal", {count: webgpuXcProposalCalls}));
+    }
+    if (webgpuXcDsAnchorCalls > 0) {
+      xcParts.push(tr("phaseProfileXcAnchor", {count: webgpuXcDsAnchorCalls}));
+    }
+    if (webgpuXcDeltaPolishCalls > 0) {
+      xcParts.push(tr("phaseProfileXcDelta", {count: webgpuXcDeltaPolishCalls}));
+    }
+    if (webgpuXcCpuFallbackCalls > 0) {
+      xcParts.push(tr("phaseProfileXcFallback", {count: webgpuXcCpuFallbackCalls}));
+    }
+    addRow(tr("phaseProfileRowXc"), xcParts);
+  }
+
+  if (eigCalls > 0 || eigMs > 0 || gemmCalls > 0 || gemmMs > 0) {
+    const laParts = [];
+    if (eigCalls > 0 || eigMs > 0) {
+      laParts.push(tr("phaseProfileDiagDetail", {time: formatPhaseDetailMs(eigMs), calls: eigCalls}));
+    }
+    if (gemmCalls > 0 || gemmMs > 0) {
+      laParts.push(tr("phaseProfileGemmDetail", {time: formatPhaseDetailMs(gemmMs), calls: gemmCalls}));
+    }
+    addRow(tr("phaseProfileRowLinalg"), laParts);
+  }
+
+  if (prepMs > 0 || rijPrepMs > 0) {
+    const prepParts = [];
+    if (prepMs > 0) prepParts.push(formatPhaseDetailMs(prepMs));
+    if (rijPrepMs > 0) {
+      prepParts.push(tr("phaseProfileRijPrepSub", {time: formatPhaseDetailMs(rijPrepMs)}));
+    }
+    addRow(tr("phaseProfileRowPrep"), prepParts);
+  }
+
+  body.append(grid);
+  details.replaceChildren(summary, body);
+  details.open = wasOpen;
+  details.hidden = false;
+}
+
 function renderMetrics() {
   const container = byId("metrics");
   const meta = byId("result-meta");
@@ -2445,6 +2692,7 @@ function renderMetrics() {
     const hint = document.createElement("p");
     hint.className = "placeholder"; hint.textContent = tr("resultsPlaceholder");
     container.append(hint);
+    renderPhaseProfile();
     return;
   }
   if (quickStart) quickStart.hidden = true;
@@ -2517,6 +2765,7 @@ function renderMetrics() {
     }
     container.append(card);
   }
+  renderPhaseProfile();
 }
 
 function syncOverlayBar() {

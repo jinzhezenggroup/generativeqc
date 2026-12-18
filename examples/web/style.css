@@ -1572,6 +1572,102 @@ details summary { cursor: pointer; color: var(--accent-ink); font-weight: 650; u
   font-size: 0.73rem;
   color: var(--accent-ink);
 }
+.phase-profile-details {
+  margin-top: 0.5rem;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 0.74rem;
+  color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
+}
+.phase-profile-summary {
+  padding: 0.42rem 0.62rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.73rem;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--muted);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  list-style-position: inside;
+}
+.phase-profile-details[open] > .phase-profile-summary {
+  color: var(--accent-ink);
+  border-bottom: 1px solid var(--edge);
+}
+.phase-profile-body {
+  padding: 0.5rem 0.62rem 0.58rem;
+  display: grid;
+  gap: 0.44rem;
+  min-width: 0;
+}
+.phase-profile-accel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.36rem;
+}
+.phase-profile-badge,
+.phase-profile-mode {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.71rem;
+  font-weight: 650;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.phase-profile-badge[data-accel="webgpu"] {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent-ink);
+}
+.phase-profile-badge[data-accel="cpu"] {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  color: var(--muted);
+}
+.phase-profile-mode {
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  color: var(--ink);
+}
+.phase-profile-grid {
+  display: grid;
+  gap: 0.28rem;
+  min-width: 0;
+}
+.phase-profile-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.6rem;
+  padding: 0.22rem 0;
+  border-top: 1px dashed var(--edge);
+  min-width: 0;
+}
+.phase-profile-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.phase-profile-key {
+  color: var(--muted);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.phase-profile-val {
+  font-family: ui-monospace, monospace;
+  font-size: 0.72rem;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
 .placeholder { grid-column: 1 / -1; color: var(--muted); font-size: 0.83rem; margin: 0; }
 .chart-box {
   margin-top: 0.65rem;

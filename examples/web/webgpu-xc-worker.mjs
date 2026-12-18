@@ -28,6 +28,11 @@ export const CTRL_ERR_CODE = 3;    // Int32[3]: ERR_*
 export const CTRL_ENERGY_F64 = 2;  // Float64[2] (byte 16): E_xc (FP64)
 export const CTRL_ELEC_F64 = 3;    // Float64[3] (byte 24): integrated electrons (FP64)
 export const CTRL_GPU_MS_F64 = 4;  // Float64[4] (byte 32): GPU elapsed ms
+export const CTRL_CAP_FLAGS = 10;  // Int32[10] (byte 40): responder capability bitmask
+
+export const CAP_FLAG_READY = 1 << 0;
+export const CAP_FLAG_DS_ENABLED = 1 << 1;
+export const CAP_FLAG_RIJ_FP32_ORTHO = 1 << 2;
 
 export const STATUS_IDLE = 0;
 export const STATUS_PENDING = 1;
@@ -49,6 +54,7 @@ export const WEBGPU_XC_DEFAULT_TIMEOUT_MS = 30000;
 export async function createWebGpuXcResponder({
   gpu = globalThis.navigator?.gpu,
   allowFallbackAdapter = false,
+  simulateMobile = false,
   onDeviceLost,
 } = {}) {
   const probe = await probeWebGpu({gpu, allowFallbackAdapter});
@@ -81,10 +87,15 @@ export async function createWebGpuXcResponder({
     deviceHandle = await acquireWebGpuDevice({
       gpu,
       allowFallbackAdapter,
-      requiredLimits: {
-        maxStorageBufferBindingSize: 512 * 1024 * 1024,
-        maxBufferSize: 1024 * 1024 * 1024,
-      },
+      requiredLimits: simulateMobile
+        ? {
+            maxStorageBufferBindingSize: 128 * 1024 * 1024,
+            maxBufferSize: 256 * 1024 * 1024,
+          }
+        : {
+            maxStorageBufferBindingSize: 512 * 1024 * 1024,
+            maxBufferSize: 1024 * 1024 * 1024,
+          },
       label: "generativeqc-webgpu-xc",
       onLost: lostInfo => {
         if (!destroyed) onDeviceLost?.(lostInfo);
@@ -92,7 +103,12 @@ export async function createWebGpuXcResponder({
     });
     if (!deviceHandle) return false;
     adapterLabel = formatWebGpuAdapterLabel(deviceHandle.info ?? probe.info);
-    const baseProfile = detectWebGpuXcProfile(deviceHandle);
+    const baseProfile = simulateMobile
+      ? detectWebGpuXcProfile(deviceHandle, {
+          userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15",
+          maxTouchPoints: 5,
+        })
+      : detectWebGpuXcProfile(deviceHandle);
     engine = new WebGpuResidentXcEngine(deviceHandle, {
       tilePoints: baseProfile.tilePoints,
       dsTilePoints: baseProfile.dsTilePoints,
@@ -103,24 +119,34 @@ export async function createWebGpuXcResponder({
     });
     let dsAllowed = !baseProfile.preferCpuDsFallback;
     let dsProbeGflops = null;
-    try {
-      const cal = await engine.calibrateDsThroughput();
-      if (cal?.supported && Number.isFinite(cal.gflops)) {
-        dsProbeGflops = cal.gflops;
-        const minGflops = baseProfile.preferCpuDsFallback ? 3.0 : 0.8;
-        dsAllowed = cal.gflops >= minGflops;
+    if (simulateMobile) {
+      dsAllowed = false;
+    } else {
+      try {
+        const cal = await engine.calibrateDsThroughput();
+        if (cal?.supported && Number.isFinite(cal.gflops)) {
+          dsProbeGflops = cal.gflops;
+          const minGflops = baseProfile.preferCpuDsFallback ? 3.0 : 0.8;
+          dsAllowed = cal.gflops >= minGflops;
+        }
+      } catch {
+        dsAllowed = !baseProfile.preferCpuDsFallback;
       }
-    } catch {
-      dsAllowed = !baseProfile.preferCpuDsFallback;
     }
+    // Decouple WebGPU RI-J VRAM availability from Dekker DS support: on mobile
+    // and iGPU devices with dsEnabled === false, RI-J uses fast pure-FP32
+    // upload orthonormalization (`useFp32Ortho: true`) + pure-FP32 1-RT contractions.
+    const rijFp32Ortho = !dsAllowed;
     profile = Object.freeze({
       ...baseProfile,
       dsEnabled: dsAllowed,
       dsProbeGflops,
-      maxRijVramBytes: dsAllowed ? baseProfile.maxRijVramBytes : 0,
+      maxRijVramBytes: baseProfile.maxRijVramBytes,
+      rijFp32Ortho,
     });
     rijEngine = new WebGpuResidentRijEngine(deviceHandle, {
       maxVramBytes: profile.maxRijVramBytes,
+      useFp32Ortho: rijFp32Ortho,
     });
     return true;
   };
@@ -158,6 +184,14 @@ export async function createWebGpuXcResponder({
     const maxDoubles = dataF64.length;
     let queue = Promise.resolve();
 
+    const publishCapabilities = () => {
+      let flags = CAP_FLAG_READY;
+      if (profile?.dsEnabled) flags |= CAP_FLAG_DS_ENABLED;
+      if (profile?.rijFp32Ortho) flags |= CAP_FLAG_RIJ_FP32_ORTHO;
+      Atomics.store(ctrlI32, CTRL_CAP_FLAGS, flags);
+    };
+    publishCapabilities();
+
     const finishRequest = (reqId, status, {outFloats = 0, errCode = ERR_NONE, energy = 0, electrons = 0, gpuMs = 0} = {}) => {
       // Guard against writing into the SAB if the caller already timed out and moved on.
       if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
@@ -192,8 +226,10 @@ export async function createWebGpuXcResponder({
             });
             rijEngine = new WebGpuResidentRijEngine(deviceHandle, {
               maxVramBytes: profile.maxRijVramBytes,
+              useFp32Ortho: Boolean(profile.rijFp32Ortho),
             });
           }
+          publishCapabilities();
           finishRequest(reqId, STATUS_OK);
           return;
         }
@@ -205,9 +241,10 @@ export async function createWebGpuXcResponder({
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_DEVICE_LOST});
             return;
           }
-          // After device recovery, geometry VRAM buffers are gone; only `prepare`
-          // or `rijPrepare` can proceed directly, while eval ops fail closed so C++ re-prepares.
-          if (op !== "prepare" && op !== "rijPrepare") {
+          publishCapabilities();
+          // After device recovery, geometry VRAM buffers are gone; only `prepare`,
+          // `rijPrepare`, or `rijPrepareF32` can proceed directly, while eval ops fail closed so C++ re-prepares.
+          if (op !== "prepare" && op !== "rijPrepare" && op !== "rijPrepareF32") {
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_DEVICE_LOST});
             return;
           }
@@ -239,7 +276,9 @@ export async function createWebGpuXcResponder({
         }
 
         if (op === "eval1rt") {
-          const {nao, nocc, isPbe} = msg;
+          const {nao, nocc, isPbe, functionalId} = msg;
+          const effFuncId =
+            Number.isInteger(functionalId) ? functionalId : isPbe ? 1 : 0;
           const useFactor = Number.isInteger(nocc) && nocc > 0;
           const inCount = useFactor ? nao * nocc : nao * nao;
           const outCount = nao * nao;
@@ -249,7 +288,8 @@ export async function createWebGpuXcResponder({
           }
           const inputCopy = dataF32.slice(0, inCount);
           const res = await engine.evaluateInGpuLdaPbe(useFactor ? null : inputCopy, {
-            isPbe: Boolean(isPbe),
+            isPbe: effFuncId === 1,
+            functionalId: effFuncId,
             factorB: useFactor ? inputCopy : null,
             nocc: useFactor ? nocc : 0,
           });
@@ -385,6 +425,23 @@ export async function createWebGpuXcResponder({
           return;
         }
 
+        if (op === "rijPrepareF32") {
+          const {nPairs, naux, maxChunkPairs} = msg;
+          const rFloats = naux * naux;
+          if (!Number.isInteger(rFloats) || rFloats <= 0 || rFloats > maxFloats) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const rF32Copy = dataF32.slice(0, rFloats);
+          const prep = rijEngine.prepareF32(nPairs, naux, maxChunkPairs, rF32Copy);
+          if (!prep.ok) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          finishRequest(reqId, STATUS_OK, {outFloats: 0});
+          return;
+        }
+
         if (op === "rijUploadChunkDs") {
           const {pairOffset, pairCount, naux} = msg;
           const count = 2 * pairCount * naux;
@@ -394,6 +451,19 @@ export async function createWebGpuXcResponder({
           }
           const chunkCopy = dataF32.slice(0, count);
           rijEngine.uploadChunkDs(pairOffset, pairCount, chunkCopy);
+          finishRequest(reqId, STATUS_OK, {outFloats: 0});
+          return;
+        }
+
+        if (op === "rijUploadChunkF32") {
+          const {pairOffset, pairCount, naux} = msg;
+          const count = pairCount * naux;
+          if (!Number.isInteger(count) || count <= 0 || count > maxFloats || !rijEngine.state) {
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const chunkCopy = dataF32.slice(0, count);
+          rijEngine.uploadChunkF32(pairOffset, pairCount, chunkCopy);
           finishRequest(reqId, STATUS_OK, {outFloats: 0});
           return;
         }
@@ -524,6 +594,16 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
   };
 
   return {
+    dsEnabled() {
+      const flags = Atomics.load(ctrlI32, CTRL_CAP_FLAGS);
+      return (flags & CAP_FLAG_READY) !== 0 ? (flags & CAP_FLAG_DS_ENABLED) !== 0 : true;
+    },
+
+    rijUseFp32Ortho() {
+      const flags = Atomics.load(ctrlI32, CTRL_CAP_FLAGS);
+      return (flags & CAP_FLAG_RIJ_FP32_ORTHO) !== 0;
+    },
+
     prepare(basisJsonStr, ptsPtr, wtsPtr, npts, needGrad) {
       if (closed || unhealthy || !isEnabled()) return false;
       const wasm = getWasmModule?.();
@@ -551,7 +631,7 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
       return callSync({op: "prepare", basisJson, npts, needGrad: Boolean(needGrad), pointsF64: sendF64}) !== null;
     },
 
-    eval1rt(densityPtr, nao, factorPtr, nocc, isPbe, outVxcPtr, outSummaryPtr) {
+    eval1rt(densityPtr, nao, factorPtr, nocc, functionalIdOrIsPbe, outVxcPtr, outSummaryPtr) {
       if (closed || unhealthy || !isEnabled()) return false;
       const wasm = getWasmModule?.();
       if (!wasm) return false;
@@ -561,7 +641,19 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
       if (inCount > maxFloats || outCount > maxFloats) return false;
       const srcOff = (useFactor ? factorPtr : densityPtr) >>> 2;
       dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + inCount), 0);
-      const reply = callSync({op: "eval1rt", nao, nocc: useFactor ? nocc : 0, isPbe: Boolean(isPbe)});
+      const functionalId =
+        typeof functionalIdOrIsPbe === "boolean"
+          ? functionalIdOrIsPbe
+            ? 1
+            : 0
+          : Number(functionalIdOrIsPbe) | 0;
+      const reply = callSync({
+        op: "eval1rt",
+        nao,
+        nocc: useFactor ? nocc : 0,
+        isPbe: functionalId === 1,
+        functionalId,
+      });
       if (!reply || reply.outFloats !== outCount) return false;
       wasm.HEAPF32.set(dataF32.subarray(0, outCount), outVxcPtr >>> 2);
       const sumOff = outSummaryPtr >>> 3;
@@ -673,6 +765,19 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
       return callSync({op: "rijPrepare", nPairs, naux, maxChunkPairs}) !== null;
     },
 
+    rijPrepareF32(nPairs, naux, maxChunkPairs, rF32Ptr) {
+      if (closed || unhealthy || !isEnabled()) return false;
+      const wasm = getWasmModule?.();
+      if (!wasm || !Number.isInteger(nPairs) || nPairs <= 0 || !Number.isInteger(naux) || naux <= 0) {
+        return false;
+      }
+      const rFloats = naux * naux;
+      if (nPairs > maxFloats || rFloats > maxFloats) return false;
+      const srcOff = rF32Ptr >>> 2;
+      dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + rFloats), 0);
+      return callSync({op: "rijPrepareF32", nPairs, naux, maxChunkPairs}) !== null;
+    },
+
     rijUploadChunkDs(pairOffset, pairCount, naux, chunkDsPtr) {
       if (closed || unhealthy || !isEnabled()) return false;
       const wasm = getWasmModule?.();
@@ -682,6 +787,17 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
       const srcOff = chunkDsPtr >>> 2;
       dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + count), 0);
       return callSync({op: "rijUploadChunkDs", pairOffset, pairCount, naux}) !== null;
+    },
+
+    rijUploadChunkF32(pairOffset, pairCount, naux, chunkF32Ptr) {
+      if (closed || unhealthy || !isEnabled()) return false;
+      const wasm = getWasmModule?.();
+      if (!wasm) return false;
+      const count = pairCount * naux;
+      if (!Number.isInteger(count) || count <= 0 || count > maxFloats) return false;
+      const srcOff = chunkF32Ptr >>> 2;
+      dataF32.set(wasm.HEAPF32.subarray(srcOff, srcOff + count), 0);
+      return callSync({op: "rijUploadChunkF32", pairOffset, pairCount, naux}) !== null;
     },
 
     rijFinishUpload() {
@@ -747,6 +863,7 @@ if (isEntrypointWorker) {
       try {
         responder = await createWebGpuXcResponder({
           allowFallbackAdapter: Boolean(data.allowFallbackAdapter),
+          simulateMobile: Boolean(data.simulateMobile),
           onDeviceLost: lostInfo => {
             self.postMessage({
               type: "webgpu-xc-lost",

@@ -402,23 +402,41 @@ struct ExternalRksPointXcEval {
  *     eligible for fast single-precision WebGPU 1-RT LDA/PBE or Hybrid FP32.
  *   - `true`: mid/late polish & final closure (`xc_fp32_proposal_enabled() == false`),
  *     requiring full ~12-14 digit precision via Dekker Double-Single (`vec2<f32>`)
- *     WebGPU anchor + exact-by-linearity Delta-FP32 iterative polish.
+ *     WebGPU anchor + exact-by-linearity Delta-FP32 iterative polish (or CPU FP64
+ *     exact anchor capture -> GPU Delta-FP32 polish when GPU Dekker DS is disabled
+ *     on mobile/iGPU devices).
  *
  * `in_gpu_functional_id`:
  *   - `0`: canonical unscaled LDA_XC_PW (eligible for 1-RT in-GPU shader in proposal mode)
  *   - `1`: canonical unscaled PBE with tail (eligible for 1-RT in-GPU shader in proposal mode)
+ *   - `3`: canonical closed-shell r2SCAN (eligible for 1-RT in-GPU shader in proposal mode)
  *   - `-1`: any other functional (Hybrid GPU + live exact-FP64 `point_eval`)
  *
  * Returns `true` iff `out_integral` was fully populated with finite energy,
  * electrons, and symmetric `nao x nao` potential; returns `false` to fall back
- * seamlessly to the standard WASM CPU FP32/FP64 path.
+ * seamlessly to the standard WASM CPU FP32/FP64 path. When returning `false`
+ * with `anchor_capture != nullptr` and `anchor_capture->commit != nullptr`, the
+ * fallback CPU FP64 tile loop captures exact point features & XC weights and
+ * invokes `anchor_capture->commit` once before returning so subsequent polish
+ * iterations can run pure-FP32 GPU Delta-XC without GPU Dekker DS.
  */
+struct ExternalRksXcAnchorCapture {
+  std::vector<double> features_f64;
+  std::vector<double> weights_f64;
+  void* ctx = nullptr;
+  void (*commit)(void* ctx, const AoBasis& basis, const MolecularGrid& grid,
+                 const std::vector<double>& density, unsigned ingredient_mask,
+                 int in_gpu_functional_id, std::vector<double>&& features_f64,
+                 std::vector<double>&& weights_f64, const XcIntegral& integral) noexcept = nullptr;
+};
+
 using ExternalFp32RksXcCallback = bool (*)(const AoBasis& basis, const MolecularGrid& grid,
                                            const std::vector<double>& density,
                                            const scf::OccupiedDensityFactor* factor,
                                            unsigned ingredient_mask, int in_gpu_functional_id,
                                            bool high_precision, ExternalRksPointXcEval point_eval,
-                                           XcIntegral& out_integral) noexcept;
+                                           XcIntegral& out_integral,
+                                           ExternalRksXcAnchorCapture* anchor_capture) noexcept;
 
 /** Register (or clear with nullptr) the Emscripten external RKS XC hook.
  * Returns the previous callback for RAII scoping. */
