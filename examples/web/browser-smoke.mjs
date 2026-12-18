@@ -121,6 +121,7 @@ async function checkPolarizedBasisAndPackedSolve() {
   try {
     await page.goto(url.href);
     await page.waitForSelector('#engine[data-state="ready"]');
+    await page.locator('[data-ui-mode="pro"]').click();
     await page.locator("#method").selectOption("b3lyp");
     await page.locator("#basis").selectOption({label: "6-31G(d,p)"});
     // Non-minimal polarized bases auto-enable RI/DF with a matched JK-fitting set.
@@ -275,6 +276,9 @@ try {
     assert.match(await page.locator("#job-status").textContent(), /已收敛/);
   };
   assert.equal(await page.locator("#with-forces").isChecked(), false);
+  assert.equal(await page.locator("#basis").inputValue(), "def2-svp", "default basis should be def2-svp (not minimal STO-3G)");
+  assert.equal(await page.locator("#minimal-basis-warning").isHidden(), true, "minimal basis warning must be hidden for def2-svp");
+  assert.equal(await page.evaluate(() => document.querySelector("#workspace")?.classList.contains("workspace-simple-mode")), true, "default first-load workspace should start in Simple mode");
   await page.locator("#run").click();
   await converged();
   assert.ok(await page.locator("#force-results").isHidden());
@@ -295,6 +299,8 @@ try {
   assert.equal(await page.locator("#toggle-labels").getAttribute("aria-pressed"), "false");
   await page.locator('[data-view-axis="xy"]').click();
   await page.locator("#with-forces").check();
+  assert.doesNotMatch(await page.locator("#job-status").textContent(), /已收敛/, "changing inputs must immediately invalidate stale 已收敛 status");
+  assert.equal(await page.locator("#stale-result-banner").isVisible(), true, "stale result banner should appear when inputs change");
   await page.evaluate(() => {
     const status = document.querySelector("#job-status");
     const phases = [];
@@ -308,7 +314,8 @@ try {
   assert.ok(calculationPhases.some(phase => phase.includes("准备基组")));
   assert.ok(calculationPhases.some(phase => phase.includes("SCF 第")));
   assert.ok(calculationPhases.some(phase => phase.includes("计算解析力")));
-  assert.ok(Math.abs(Number(await energy()) + 75.2255667) < 1e-4);
+  const pbeDef2SvpEnergy = Number(await energy());
+  assert.ok(pbeDef2SvpEnergy < -76.2 && pbeDef2SvpEnergy > -76.4, `expected PBE/def2-SVP H2O energy near -76.27 Eh, got ${pbeDef2SvpEnergy}`);
   assert.match(await page.locator("#forces").textContent(), /1 O/);
   assert.match(await page.locator("#view-tag").textContent(), /FORCE VECTORS/);
   await openResultTab(page, "details");
@@ -379,6 +386,7 @@ try {
   assert.match(await page.locator("#basis").inputValue(), /def2-mtzvpp/i);
   await page.locator("#method").selectOption("pbe");
   await page.locator("#basis").selectOption("sto-3g");
+  assert.equal(await page.locator("#minimal-basis-warning").isVisible(), true, "minimal basis warning must appear when STO-3G is selected");
   await page.locator("#run").click();
   await converged();
   const uncorrected = Number(await energy());
@@ -507,6 +515,10 @@ try {
   await page.locator("#open-citation").click();
   assert.equal(await page.locator("#citation-bibtex-details").evaluate(el => el.open), true);
   assert.match(await page.locator("#citation-bibtex").textContent(), /@misc\{xu2026generativeqc,/);
+
+  // Switch from Simple mode to Pro mode to test expert controls (RI/DF, custom basis, Scan, NEB/IRC).
+  await page.locator('[data-ui-mode="pro"]').click();
+  assert.equal(await page.evaluate(() => document.querySelector("#workspace")?.classList.contains("workspace-simple-mode")), false, "Pro mode must reveal expert controls");
 
   await fillXyz(page, "H 0 0 0\nH 0 0 .74");
   await page.locator("#with-forces").uncheck();

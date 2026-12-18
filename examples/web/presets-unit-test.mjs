@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import {chooseMethod, groupMethods, supportsScfDf} from "./methods.mjs";
 import {buildMlipCatalogEntries} from "./mlip-loader.mjs";
-import {ACCURACY_PRESET_ORDER, ACCURACY_PRESETS, resolveAccuracyPreset} from "./presets.mjs";
+import {
+  ACCURACY_PRESET_ORDER,
+  ACCURACY_PRESETS,
+  estimateCalculationCost,
+  isMinimalBasis,
+  recommendedVibrationGrid,
+  resolveAccuracyPreset,
+} from "./presets.mjs";
 
 // Representative catalog mirroring the compiled web native_method_catalog.hpp + MLIP entries.
 const fullCatalog = groupMethods([
@@ -303,6 +310,76 @@ for (const tier of ["medium", "high", "xhigh"]) {
   });
   assert.equal(remotePreOpt.preOptEngine, "xtb");
   assert.equal(remotePreOpt.preOptMethod, "gfn2-xtb");
+}
+
+// 8. Minimal basis detection helper.
+{
+  for (const b of ["sto-3g", "STO-3G", "sto-6g", "3-21g", "3-21G", "mini", "minix", " MINIX "]) {
+    assert.equal(isMinimalBasis(b), true, `${b} should be flagged as minimal basis`);
+  }
+  for (const b of ["def2-svp", "def2-tzvp", "def2-mtzvpp", "6-31g*", "6-31g**", "cc-pvdz", "cc-pvtz", "", null]) {
+    assert.equal(isMinimalBasis(b), false, `${b} should not be flagged as minimal basis`);
+  }
+}
+
+// 9. Recommended vibration quadrature grid helper (DFT -> >= 4, non-DFT -> unchanged).
+{
+  assert.equal(recommendedVibrationGrid("r2scan-3c", 1), 4);
+  assert.equal(recommendedVibrationGrid("r2scan-3c-rks", 2), 4);
+  assert.equal(recommendedVibrationGrid("b3lyp-d3(bj)", 3), 4);
+  assert.equal(recommendedVibrationGrid("pbe-rks", 5), 5);
+  assert.equal(recommendedVibrationGrid("libxc:gga_x_pbe+gga_c_pbe", 1), 4);
+  assert.equal(recommendedVibrationGrid("gfn2-xtb", 1), 1);
+  assert.equal(recommendedVibrationGrid("dpa4-neo-omol25", 1), 1);
+  assert.equal(recommendedVibrationGrid("hf", 1), 1);
+  assert.equal(recommendedVibrationGrid("rhf", 2), 2);
+  assert.equal(recommendedVibrationGrid("mp2", 1), 1);
+  assert.equal(recommendedVibrationGrid("ccsd(t)", 2), 2);
+}
+
+// 10. Rough cost estimator: monotonic scaling, WebGPU/thread acceleration, bilingual ranges, no EN CJK leak.
+{
+  const h2oSp = estimateCalculationCost({
+    atomCount: 3, basisName: "def2-svp", methodId: "pbe", grid: 1, threads: 4, webgpu: false,
+  });
+  assert.equal(h2oSp.isRough, true);
+  assert.ok(Number.isFinite(h2oSp.estimatedSeconds) && h2oSp.estimatedSeconds > 0);
+  assert.ok(Number.isFinite(h2oSp.estimatedMemoryMb) && h2oSp.estimatedMemoryMb >= 32);
+  assert.ok(h2oSp.rangeTextEn.length > 0 && h2oSp.rangeTextZh.length > 0);
+  assert.doesNotMatch(h2oSp.rangeTextEn, /[\u4e00-\u9fff]/);
+
+  const ibuCpu = estimateCalculationCost({
+    atomCount: 33, basisName: "def2-mtzvpp", methodId: "r2scan-3c", grid: 1, threads: 12, webgpu: false,
+  });
+  const ibuGpu = estimateCalculationCost({
+    atomCount: 33, basisName: "def2-mtzvpp", methodId: "r2scan-3c", grid: 1, threads: 12, webgpu: true,
+  });
+  const ibuOpt = estimateCalculationCost({
+    atomCount: 33, basisName: "def2-mtzvpp", methodId: "r2scan-3c", grid: 1, optimize: true, threads: 12, webgpu: true,
+  });
+  const ibuTs = estimateCalculationCost({
+    atomCount: 33, basisName: "def2-mtzvpp", methodId: "r2scan-3c", grid: 1, optimize: true, tsMode: true, threads: 12, webgpu: true,
+  });
+  const ibuVib = estimateCalculationCost({
+    atomCount: 33, basisName: "def2-mtzvpp", methodId: "r2scan-3c", grid: 1, withVibrations: true, threads: 12, webgpu: true,
+  });
+  const ibuXtb = estimateCalculationCost({
+    atomCount: 33, basisName: "", methodId: "gfn2-xtb", threads: 4,
+  });
+  const ibuMlipGpu = estimateCalculationCost({
+    atomCount: 33, basisName: "", methodId: "dpa4-neo-omol25", threads: 4, webgpu: true,
+  });
+  assert.ok(ibuGpu.estimatedSeconds < ibuCpu.estimatedSeconds, "WebGPU reduces estimated pure-DFT cost");
+  assert.ok(ibuOpt.estimatedSeconds > ibuGpu.estimatedSeconds, "Optimization > single point");
+  assert.ok(ibuTs.estimatedSeconds > ibuOpt.estimatedSeconds, "TS search > minimum optimization");
+  assert.ok(ibuVib.estimatedSeconds > ibuGpu.estimatedSeconds, "Vibrations > single point");
+  assert.ok(ibuXtb.estimatedSeconds < ibuCpu.estimatedSeconds, "GFN2-xTB << r2SCAN-3c CPU");
+  assert.ok(ibuMlipGpu.estimatedSeconds < ibuGpu.estimatedSeconds, "DPA4 WebGPU < r2SCAN-3c WebGPU");
+  for (const est of [ibuCpu, ibuGpu, ibuOpt, ibuTs, ibuVib, ibuXtb, ibuMlipGpu]) {
+    assert.equal(est.isRough, true);
+    assert.doesNotMatch(est.rangeTextEn, /[\u4e00-\u9fff]/);
+    assert.match(est.rangeTextZh, /秒|分钟|小时/);
+  }
 }
 
 console.log("Web accuracy preset tier unit tests passed.");

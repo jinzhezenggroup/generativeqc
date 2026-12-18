@@ -53,6 +53,8 @@ assert.match(specSvg, /^<svg class="spec-svg"/);
 assert.match(specSvg, /data-mode-index="0"/);
 assert.match(specSvg, /data-mode-index="1"/);
 assert.match(specSvg, /120\.5i cm⁻¹/);
+assert.match(specSvg, /no IR intensities/);
+assert.doesNotMatch(specSvg, /km\/mol/);
 assert.equal(renderSpectrumSvg([]), "");
 
 // 4b. Broadened IR spectrum renders Lorentzian envelope, km/mol tooltips, and transmittance view.

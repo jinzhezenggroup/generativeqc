@@ -20,6 +20,7 @@ import {
   addHydrogens,
   detectPointGroup,
   removeHydrogens,
+  rotationalSymmetryNumber,
   symmetrizeGeometry,
 } from "./symmetry.mjs";
 import {
@@ -75,7 +76,13 @@ import {
   findCachedMlipModelId,
   getMlipPreset,
 } from "./mlip-loader.mjs";
-import {ACCURACY_PRESET_ORDER, resolveAccuracyPreset} from "./presets.mjs";
+import {
+  ACCURACY_PRESET_ORDER,
+  estimateCalculationCost,
+  isMinimalBasis,
+  recommendedVibrationGrid,
+  resolveAccuracyPreset,
+} from "./presets.mjs";
 import {
   deduplicateVertices,
   defaultEspRange,
@@ -503,9 +510,18 @@ const thermoModeSelect = byId("thermo-mode");
 const thermoCutoffInput = byId("thermo-cutoff");
 const thermoScaleInput = byId("thermo-scale");
 const thermoStdStateSelect = byId("thermo-std-state");
+const thermoSigmaModeSelect = byId("thermo-sigma-mode");
+const thermoSigmaInput = byId("thermo-sigma");
 const thermoTempsInput = byId("thermo-temps");
 const thermoExportCsvButton = byId("thermo-export-csv");
 const thermoSweepTable = byId("thermo-sweep-table");
+const minimalBasisWarningEl = byId("minimal-basis-warning");
+const costEstimateBadgeEl = byId("cost-estimate-badge");
+const staleResultBannerEl = byId("stale-result-banner");
+const vibrationIrNoteEl = byId("vibration-ir-note");
+const calculationProgressEl = byId("calculation-progress");
+const outputPanelEl = document.querySelector(".output");
+const uiModeButtons = [...document.querySelectorAll("[data-ui-mode]")];
 const view = moleculeView(byId("molecule"), editAt, () => Number(element.value));
 const presets = {
   water: "3\nWater · Å\nO 0 0.1173 0\nH -0.7572 -0.4692 0\nH 0.7572 -0.4692 0\n",
@@ -524,6 +540,11 @@ const langKey = "gqc.web.lang";
 const themeKey = "gqc.theme";
 const remoteUrlKey = "gqc.web.remoteUrl";
 const webgpuAccelKey = "gqc.webgpuAccel";
+const uiModeKey = "gqc.uiMode";
+let activeUiMode = "simple";
+let resultStale = false;
+let userLockedLowVibGrid = false;
+let vibAutoUpgradedGrid = false;
 let methodDrawerExpanded = true;
 let activeInputTab = "presets";
 let activeResultTab = "overview";
@@ -580,6 +601,8 @@ const thermoConfig = {
   cutoffCm1: 100,
   scaleFactor: 1.0,
   standardState: "gas1atm",
+  sigmaMode: "auto",
+  sigmaManual: 1,
   tempsText: "298.15, 323.15, 373.15, 473.15",
 };
 let cachedWasm, wasmThreads = 1, disableThreads = false, wasmStartupTelemetry = null;
@@ -1048,6 +1071,8 @@ function applyLanguage(lang) {
   renderMlipControls();
   populateSolventOptions();
   refreshScanDialogLabels();
+  renderCostEstimateBadge();
+  syncStaleResultUi();
   agentUi?.refreshLabels?.();
   if (active) updateElapsed();
 }
@@ -1084,7 +1109,101 @@ function persistSession() {
     solvent: solventSelect?.value || "none",
     solventEpsilon: solventEpsilon?.value || "",
     mlipPreOpt: useMlipPreOpt ? useMlipPreOpt.checked : true,
+    thermoSigmaMode: thermoConfig.sigmaMode,
+    thermoSigmaManual: thermoConfig.sigmaManual,
   }));
+}
+
+function applyUiMode(mode, {persist = false} = {}) {
+  activeUiMode = mode === "pro" ? "pro" : "simple";
+  if (workspace) workspace.classList.toggle("workspace-simple-mode", activeUiMode === "simple");
+  syncRadioGroup(uiModeButtons, btn => btn.dataset.uiMode === activeUiMode);
+  if (persist) writeStorage(uiModeKey, activeUiMode);
+}
+
+function syncStaleResultUi() {
+  const showBanner = Boolean(resultStale && result && !active);
+  if (outputPanelEl) outputPanelEl.classList.toggle("is-stale", showBanner);
+  if (staleResultBannerEl) staleResultBannerEl.hidden = !showBanner;
+  if (status) status.dataset.stale = String(Boolean(resultStale && !active));
+}
+
+/** Immediately invalidate stale "已收敛" status whenever any molecular or calculation
+ * input changes while idle, without destroying previous non-geometry results. */
+function markInputsStale({clearResult = false} = {}) {
+  const hadPriorOutput = Boolean(
+    result ||
+    lastStatusSpec?.key === "convergedStatus" ||
+    lastStatusSpec?.key === "remoteConvergedStatus" ||
+    lastStatusSpec?.key === "historyRestoredStatus",
+  );
+  if (clearResult && result) {
+    result = null;
+  }
+  if (!active && !importing && hadPriorOutput) {
+    resultStale = true;
+    messageKey("statusInputChanged");
+  }
+  syncStaleResultUi();
+}
+
+function clearResultStale() {
+  resultStale = false;
+  syncStaleResultUi();
+}
+
+function computeCurrentCostEstimate({optimize: isOpt = false, tsMode = false} = {}) {
+  if (!model?.numbers?.length) return null;
+  const group = catalog.get(method.value);
+  const methodId = method.value || preferredMethod || "pbe";
+  const basisName = isBuiltinBasisMethod(methodId) ? "" : (basis.value || defaultBasis || "def2-svp");
+  return estimateCalculationCost({
+    atomCount: model.numbers.length,
+    basisName,
+    methodId,
+    grid: group?.dft ? (Number(grid.value) || 3) : 1,
+    optimize: Boolean(isOpt || tsMode),
+    withForces: Boolean(checkbox.checked),
+    withVibrations: Boolean((vibrationToggle.checked && !vibrationToggle.disabled) || tsMode),
+    tsMode: Boolean(tsMode),
+    threads: wasmThreads,
+    webgpu: isWebGpuEffective(),
+  });
+}
+
+function renderCostEstimateBadge() {
+  if (!costEstimateBadgeEl) return;
+  if (!model?.numbers?.length || !ready || active) {
+    costEstimateBadgeEl.hidden = true;
+    costEstimateBadgeEl.textContent = "";
+    return;
+  }
+  const est = computeCurrentCostEstimate({optimize: false, tsMode: false});
+  if (!est) {
+    costEstimateBadgeEl.hidden = true;
+    costEstimateBadgeEl.textContent = "";
+    return;
+  }
+  const range = currentLang === "zh" ? est.rangeTextZh : est.rangeTextEn;
+  const mem = Math.max(1, Math.round(est.estimatedMemoryMb || 0));
+  costEstimateBadgeEl.textContent = tr("costEstimateBadge", {range, mem});
+  costEstimateBadgeEl.hidden = false;
+}
+
+/** Auto-upgrade DFT grid to >= 4 when Vibrations or TS is enabled so the UI never
+ * contradicts its own grid-convergence warning. Respects explicit user downgrade locks. */
+function maybeAutoUpgradeVibGrid({forTs = false} = {}) {
+  const group = catalog.get(method.value);
+  if (!group?.dft || userLockedLowVibGrid) return false;
+  const currentGrid = Number(grid.value);
+  if (!Number.isFinite(currentGrid)) return false;
+  const target = recommendedVibrationGrid(method.value, currentGrid);
+  if (Number.isFinite(target) && target > currentGrid && (forTs || vibrationToggle.checked)) {
+    grid.value = String(target);
+    vibAutoUpgradedGrid = true;
+    return true;
+  }
+  return false;
 }
 
 function formatLocalizedError(error) {
@@ -1120,9 +1239,19 @@ function setOrbitalStatus(spec) {
 function updateElapsed() {
   if (!active) return;
   const seconds = Math.floor((performance.now() - active.started) / 1000);
-  elapsed.textContent = seconds < 60
+  const elapsedText = seconds < 60
     ? tr("elapsedSeconds", {seconds})
     : tr("elapsedMinutes", {minutes: Math.floor(seconds / 60), seconds: seconds % 60});
+  const est = active.estimate;
+  if (est) {
+    const range = currentLang === "zh" ? est.rangeTextZh : est.rangeTextEn;
+    elapsed.textContent = tr("elapsedWithEst", {elapsed: elapsedText, range});
+    if (calculationProgressEl) {
+      calculationProgressEl.setAttribute("aria-label", tr("calcActivityAriaEst", {range}));
+    }
+  } else {
+    elapsed.textContent = elapsedText;
+  }
   syncProgressChrome();
 }
 
@@ -1312,8 +1441,15 @@ function buttons() {
   vibrationCost.hidden = temperature.disabled && !active?.job.vibrationTemperature;
   if (!vibrationCost.hidden) {
     const dftLowGrid = group?.dft && Number(grid.value) < 4;
-    vibrationCost.textContent = tr(dftLowGrid ? "vibrationCostLowGrid" : "vibrationCost");
+    if (dftLowGrid) {
+      vibrationCost.textContent = tr("vibrationCostLowGrid");
+    } else if (group?.dft && vibAutoUpgradedGrid) {
+      vibrationCost.textContent = tr("vibrationCostAutoGrid", {grid: grid.value});
+    } else {
+      vibrationCost.textContent = tr("vibrationCost");
+    }
   }
+  renderCostEstimateBadge();
   const editDisabled = busy || Boolean(vibrationFrame);
   for (const btn of editModeButtons) btn.disabled = editDisabled;
   basis.disabled = busy || !ready || isBuiltinBasisMethod(method.value) || Boolean(selected?.basis);
@@ -1472,21 +1608,39 @@ function syncMethod() {
   const menuKey = `${mode}\0${filter.toLowerCase()}\0${currentLang}`;
   if (catalog.size && mode !== "invalid" && menuKey !== lastMenuKey) {
     lastMenuKey = menuKey;
-    const categoryOrder = [
-      ["featured", tr("catFeatured")],
-      ["mlip", tr("catMlip")],
-      ["wavefunction", tr("catWavefunction")],
-      ["dft", tr("catDft")],
-      ["libxc", tr("catLibxc")],
-      ["libxcComponent", tr("catLibxcComponent")],
+    const commonMethodOrder = [
+      "gfn2-xtb", "gfn1-xtb", "r2scan-3c",
+      "pbe", "pbe-d3(bj)", "pbe-d4", "pbe-d4(bj-eeq-atm)",
+      "b3lyp", "b3lyp-d3(bj)", "pbe0", "wb97m-v",
+      "dpa4-nano-omol25", "dpa4-mini-omol25", "dpa4-neo-omol25",
+      "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)",
     ];
+    const commonMethodRank = new Map(commonMethodOrder.map((id, idx) => [id, idx]));
     const {buckets, matchCount, totalRunnable, unavailable} = organizeMethods(catalog, spin, filter, currentLang);
+    const allOrdered = [
+      ...buckets.featured,
+      ...buckets.mlip,
+      ...buckets.wavefunction,
+      ...buckets.dft,
+      ...buckets.libxc,
+      ...buckets.libxcComponent,
+    ];
+    const commonItems = [];
+    const researchItems = [];
+    for (const item of allOrdered) {
+      if (commonMethodRank.has(item.group.id)) commonItems.push(item);
+      else researchItems.push(item);
+    }
+    commonItems.sort((a, b) => commonMethodRank.get(a.group.id) - commonMethodRank.get(b.group.id));
     const populated = [];
-    for (const [key, label] of categoryOrder) {
-      if (!buckets[key].length) continue;
+    for (const [label, items] of [
+      [tr("catCommonMethods"), commonItems],
+      [tr("catResearchMethods"), researchItems],
+    ]) {
+      if (!items.length) continue;
       const optgroup = document.createElement("optgroup");
       optgroup.label = label;
-      for (const {group} of buckets[key]) optgroup.append(new Option(group.label, group.id));
+      for (const {group} of items) optgroup.append(new Option(group.label, group.id));
       populated.push(optgroup);
     }
     if (populated.length) {
@@ -1531,7 +1685,9 @@ function syncMethod() {
     useScfDf.checked = shouldDefaultScfDf(group, selected, basis.value);
   }
   const showAux = Boolean(selected?.auxiliary || (canScfDf && useScfDf.checked));
-  byId("auxiliary-controls").hidden = !showAux;
+  const auxControlsEl = byId("auxiliary-controls");
+  auxControlsEl.hidden = !showAux;
+  auxControlsEl.dataset.required = String(Boolean(selected?.auxiliary));
   if (showAux) {
     const isCorrelationAux = Boolean(selected?.auxiliary);
     const maxZ = model?.numbers?.length ? Math.max(...model.numbers) : 18;
@@ -1566,6 +1722,12 @@ function syncMethod() {
   methodDetail.textContent = mode === "invalid" || (!group && filter) ? explanation
     : group ? [reference || group.label, explanation, switched, filterHint].filter(Boolean).join(" · ") : "";
   byId("basis-controls").hidden = Boolean(selected?.basis) || isBuiltinBasisMethod(method.value);
+  if (minimalBasisWarningEl) {
+    const showMinimalWarn = Boolean(
+      !isBuiltinBasisMethod(method.value) && !selected?.basis && basis.value && isMinimalBasis(basis.value),
+    );
+    minimalBasisWarningEl.hidden = !showMinimalWarn;
+  }
   showBasisStatus();
   renderMlipControls();
   renderPreFlightDiagnostics();
@@ -1734,7 +1896,9 @@ function loadCatalog(data) {
   ];
   catalog = groupMethods(mergedMethods);
   bases = data.bases.filter(name => !isAuxiliaryBasis(name));
-  defaultBasis ??= bases.find(name => name.toLowerCase() === "sto-3g") ?? bases[0];
+  defaultBasis ??= bases.find(name => name.toLowerCase() === "def2-svp")
+    ?? bases.find(name => name.toLowerCase() === "sto-3g")
+    ?? bases[0];
   lastMenuKey = undefined;
   if (activeAccuracyPreset !== "custom") applyAccuracyPreset(activeAccuracyPreset);
   else syncMethod();
@@ -1951,7 +2115,25 @@ function playVibration() {
   vibrationRequest = requestAnimationFrame(animate);
 }
 
-function readThermoOptions(defaultTempK) {
+function detectAutoSymmetryNumber() {
+  const backendSigma = Number(result?.vibrations?.thermo?.symmetryNumber);
+  const pgInfo = result?.numbers?.length && result?.coordinates?.length
+    ? detectPointGroup(result.numbers, result.coordinates)
+    : null;
+  const pgLabel = pgInfo?.pointGroup ?? "C1";
+  const pgSigma = Number.isInteger(pgInfo?.symmetryNumber) && pgInfo.symmetryNumber >= 1
+    ? pgInfo.symmetryNumber
+    : rotationalSymmetryNumber(pgLabel);
+  // Prefer an explicitly detected > 1 backend symmetry number; otherwise derive σ
+  // from the detected molecular point group so symmetric molecules (e.g. H2O C2v σ=2,
+  // CH4 Td σ=12, C6H6 D6h σ=12) never fall back to σ=1.
+  const sigma = Number.isInteger(backendSigma) && backendSigma > 1
+    ? backendSigma
+    : Math.max(1, Math.round(Number(pgSigma) || 1));
+  return {sigma, pointGroup: pgLabel};
+}
+
+function readThermoOptions(defaultTempK, autoSigma = null) {
   const mode = ["rrho", "grimme", "truhlar"].includes(thermoConfig.mode) ? thermoConfig.mode : "rrho";
   const cutoffCm1 = Number.isFinite(thermoConfig.cutoffCm1) && thermoConfig.cutoffCm1 > 0
     ? Math.min(1000, Math.max(1, thermoConfig.cutoffCm1)) : 100;
@@ -1959,19 +2141,26 @@ function readThermoOptions(defaultTempK) {
     ? Math.min(1.5, Math.max(0.5, thermoConfig.scaleFactor)) : 1.0;
   const standardState = thermoConfig.standardState === "sol1M" ? "sol1M" : "gas1atm";
   const temperatureK = Number.isFinite(defaultTempK) && defaultTempK > 0 ? defaultTempK : 298.15;
-  return {mode, cutoffCm1, scaleFactor, standardState, temperatureK};
+  const resolvedAuto = Number.isInteger(autoSigma) && autoSigma >= 1
+    ? autoSigma
+    : detectAutoSymmetryNumber().sigma;
+  const symmetryNumber = thermoConfig.sigmaMode === "manual"
+    ? Math.min(60, Math.max(1, Math.round(Number(thermoConfig.sigmaManual) || 1)))
+    : resolvedAuto;
+  return {mode, cutoffCm1, scaleFactor, standardState, temperatureK, symmetryNumber};
 }
 
 function thermoInputFromResult() {
   const vibrations = result?.vibrations;
   if (!vibrations?.modes?.length || !result?.numbers?.length || !result?.coordinates?.length) return null;
+  const {sigma} = detectAutoSymmetryNumber();
   return {
     frequenciesCm1: vibrations.modes.map(m => m.frequencyCm1),
     numbers: result.numbers,
     coordinates: result.coordinates,
     multiplicity: result.multiplicity ?? 1,
     energyEh: result.energy,
-    symmetryNumber: vibrations.thermo?.symmetryNumber ?? 1,
+    symmetryNumber: sigma,
   };
 }
 
@@ -2063,8 +2252,22 @@ function renderVibrationLabels() {
   const canComputeThermo = Boolean(input && (thermo || stationary));
   if (thermoControlsBox) thermoControlsBox.hidden = !canComputeThermo;
   if (thermoCutoffInput) thermoCutoffInput.disabled = thermoConfig.mode === "rrho";
+  const {sigma: autoSigma, pointGroup: autoPg} = detectAutoSymmetryNumber();
+  if (thermoSigmaModeSelect) {
+    thermoSigmaModeSelect.value = thermoConfig.sigmaMode === "manual" ? "manual" : "auto";
+    const autoOpt = thermoSigmaModeSelect.querySelector('option[value="auto"]');
+    if (autoOpt) {
+      autoOpt.textContent = tr("thermoSigmaAutoResolved", {pg: autoPg, sigma: autoSigma});
+    }
+  }
+  if (thermoSigmaInput) {
+    thermoSigmaInput.hidden = thermoConfig.sigmaMode !== "manual";
+    if (document.activeElement !== thermoSigmaInput) {
+      thermoSigmaInput.value = String(thermoConfig.sigmaManual || autoSigma);
+    }
+  }
   if (canComputeThermo) {
-    const opts = readThermoOptions(temperatureK);
+    const opts = readThermoOptions(temperatureK, autoSigma);
     const computed = computeThermochemistry(input, opts);
     if (computed) {
       const modelLabel = opts.mode === "grimme" ? tr("thermoModeGrimme")
@@ -2112,6 +2315,7 @@ function renderVibrationSpectrum() {
   if (!modes?.length) {
     container.hidden = true;
     container.innerHTML = "";
+    if (vibrationIrNoteEl) { vibrationIrNoteEl.hidden = true; vibrationIrNoteEl.textContent = ""; }
     return;
   }
   const scaledModes = scaleVibrationalModes(modes, readThermoOptions().scaleFactor);
@@ -2127,11 +2331,18 @@ function renderVibrationSpectrum() {
     ? renderRamanSvg(scaledModes, activeIndex, {fwhm: irFwhm})
     : renderSpectrumSvg(scaledModes, activeIndex, {
       spectrumAria: tr("spectrumAria"),
+      freqOnlyLabel: tr("vibFreqOnlyTitle"),
+      freqOnlyAria: tr("vibFreqOnlyTitle"),
       fwhm: irFwhm,
       transmittance: irTransmittance,
       irAxisLabel: tr(irTransmittance ? "irAxisTransmittance" : "irAxisAbsorbance"),
     });
   container.hidden = false;
+  if (vibrationIrNoteEl) {
+    const showNoIrNote = !showRaman && !hasIr;
+    vibrationIrNoteEl.hidden = !showNoIrNote;
+    vibrationIrNoteEl.textContent = showNoIrNote ? tr("vibNoIrIntensityNote") : "";
+  }
   container.querySelectorAll("[data-mode-index]").forEach(node => {
     const pick = () => {
       modePicker.value = node.dataset.modeIndex;
@@ -4091,7 +4302,7 @@ function refreshSurface() {
 function updateGeometry(clearCube = true, nextAtomCharges = null) {
   const detail = byId("input-detail");
   const prevCount = model?.numbers?.length ?? 0;
-  result = null;
+  markInputsStale({clearResult: true});
   if (!suppressTrajectoryClear) clearTrajectory();
   cachedOrbitalBasis = null;
   pendingOrbitalBasis = undefined;
@@ -5115,6 +5326,7 @@ function finalizeJobSuccess(job, started, jobId, payload) {
     clearTrajectory();
   }
   recordLog(job, started, "Converged", result);
+  clearResultStale();
   showResult();
   requestOrbitalBasisForCurrentJob();
   persistCompletedCalculation(job, result, logText);
@@ -5128,6 +5340,14 @@ function finalizeJobSuccess(job, started, jobId, payload) {
       wasm: result.wasmSeconds.toFixed(2),
       total: ((performance.now() - started) / 1000).toFixed(2),
     });
+  }
+  const resultHeading = byId("result-title");
+  if (resultHeading && typeof resultHeading.scrollIntoView === "function") {
+    const rect = resultHeading.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      resultHeading.scrollIntoView({behavior: reduced ? "auto" : "smooth", block: "nearest"});
+    }
   }
   settleJobWaiters(null, result);
 }
@@ -5335,10 +5555,12 @@ function submit(geometry, {task = null} = {}) {
   if (electrons < 1 || job.multiplicity > electrons + 1 || (electrons + job.multiplicity) % 2 === 0) {
     messageKey("errElectronSpin", undefined, true); return;
   }
+  clearResultStale();
   previousResult = result;
   result = null; showResult();
   const jobId = ++nextId;
-  active = {job, id: jobId, started: performance.now()};
+  const runEstimate = computeCurrentCostEstimate({optimize: Boolean(geometry) || isTs, tsMode: isTs});
+  active = {job, id: jobId, started: performance.now(), estimate: runEstimate};
   buttons();
   if (executeRemotely) {
     const controller = new AbortController();
@@ -5561,6 +5783,7 @@ document.querySelectorAll("[data-preset]").forEach(button => button.addEventList
   xyz.value = presets[button.dataset.preset]; charge.value = "0";
   multiplicity.value = radical ? "2" : "1";
   commitGeometrySnapshot();
+  view.reset();
   updateGeometry(); persistSession();
 }));
 xyz.addEventListener("input", () => {
@@ -5583,7 +5806,13 @@ function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
   const changed = preferredMethod !== method.value;
   preferredMethod = method.value;
   if (clearFilter) methodFilter.value = "";
-  if (changed) { setCustomAccuracyPreset(); result = null; showResult(); }
+  if (changed) {
+    userLockedLowVibGrid = false;
+    vibAutoUpgradedGrid = false;
+    setCustomAccuracyPreset();
+    markInputsStale({clearResult: false});
+  }
+  if (vibrationToggle.checked) maybeAutoUpgradeVibGrid();
   syncMethod();
   persistSession();
   if (focusSelect) method.focus();
@@ -5593,6 +5822,8 @@ for (const control of [method, basis, basisRepresentation, charge, multiplicity,
   if (control === method && method.value) {
     preferredMethod = method.value;
     methodInteractedWhileFiltered = false;
+    userLockedLowVibGrid = false;
+    vibAutoUpgradedGrid = false;
     setCustomAccuracyPreset();
   }
   if (control === basis) {
@@ -5600,24 +5831,42 @@ for (const control of [method, basis, basisRepresentation, charge, multiplicity,
     setCustomAccuracyPreset();
   }
   if (control === basisRepresentation || control === grid) setCustomAccuracyPreset();
+  if (control === grid) {
+    const val = Number(grid.value);
+    if (vibrationToggle.checked && Number.isFinite(val) && val < 4) {
+      userLockedLowVibGrid = true;
+      vibAutoUpgradedGrid = false;
+    } else if (Number.isFinite(val) && val >= 4) {
+      userLockedLowVibGrid = false;
+    }
+  }
   if (control === charge && atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) {
     atomCharges = null;
   }
   if (control === charge || control === basis) repairSpin();
-  result = null; showResult();
+  markInputsStale({clearResult: false});
   if ((control === charge || control === multiplicity) && activeAccuracyPreset !== "custom" && catalog.size) {
     applyAccuracyPreset(activeAccuracyPreset);
   } else {
+    if (control === method && vibrationToggle.checked) maybeAutoUpgradeVibGrid();
     syncMethod();
   }
   persistSession();
 });
 for (const control of [charge, multiplicity, grid]) control.addEventListener("input", () => {
-  if (control === grid) setCustomAccuracyPreset();
+  if (control === grid) {
+    setCustomAccuracyPreset();
+    const val = Number(grid.value);
+    if (vibrationToggle.checked && Number.isFinite(val) && val < 4) {
+      userLockedLowVibGrid = true;
+      vibAutoUpgradedGrid = false;
+    }
+  }
   if (control === charge) {
     if (atomCharges && atomCharges.reduce((s, c) => s + c, 0) !== Number(charge.value)) atomCharges = null;
     repairSpin();
   }
+  markInputsStale({clearResult: false});
   if ((control === charge || control === multiplicity) && activeAccuracyPreset !== "custom" && catalog.size) {
     applyAccuracyPreset(activeAccuracyPreset);
   } else {
@@ -5661,33 +5910,50 @@ useScfDf.addEventListener("change", () => {
   // Remember explicit user toggles so switching methods/bases does not fight them.
   scfDfUserOverride = useScfDf.checked;
   setCustomAccuracyPreset();
+  markInputsStale({clearResult: false});
   syncMethod();
 });
 auxiliaryBasis.addEventListener("change", () => {
   auxBasisUserOverride = true;
   setCustomAccuracyPreset();
+  markInputsStale({clearResult: false});
 });
-optForceTol.addEventListener("input", setCustomAccuracyPreset);
+optForceTol.addEventListener("input", () => {
+  setCustomAccuracyPreset();
+  markInputsStale({clearResult: false});
+});
 useXtbPreOpt.addEventListener("change", () => {
   setCustomAccuracyPreset();
   syncPreOptControls();
+  markInputsStale({clearResult: false});
   persistSession();
 });
 useMlipPreOpt?.addEventListener("change", () => {
   if (activeAccuracyPreset !== "custom" && catalog.size) applyAccuracyPreset(activeAccuracyPreset);
+  markInputsStale({clearResult: false});
   persistSession();
 });
 for (const btn of accuracyPresetButtons) {
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
-    result = null; showResult();
+    userLockedLowVibGrid = false;
+    vibAutoUpgradedGrid = false;
+    markInputsStale({clearResult: false});
     applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true, collapseDrawer: true});
+    if (vibrationToggle.checked) { maybeAutoUpgradeVibGrid(); buttons(); }
   });
 }
 wireRadioGroupKeyboard(accuracyPresetButtons, btn => {
-  result = null; showResult();
+  userLockedLowVibGrid = false;
+  vibAutoUpgradedGrid = false;
+  markInputsStale({clearResult: false});
   applyAccuracyPreset(btn.dataset.accuracyPreset, {persist: true, collapseDrawer: true});
+  if (vibrationToggle.checked) { maybeAutoUpgradeVibGrid(); buttons(); }
 });
+for (const btn of uiModeButtons) {
+  btn.addEventListener("click", () => applyUiMode(btn.dataset.uiMode, {persist: true}));
+}
+wireRadioGroupKeyboard(uiModeButtons, btn => applyUiMode(btn.dataset.uiMode, {persist: true}));
 presetConfigToggle?.addEventListener("click", () => {
   methodDrawerExpanded = !methodDrawerExpanded;
   syncMethodDrawer();
@@ -6418,7 +6684,23 @@ complexMergeBtn?.addEventListener("click", () => {
     if (complexSummaryEl) { complexSummaryEl.dataset.error = "true"; complexSummaryEl.textContent = error.message; }
   }
 });
-vibrationToggle.addEventListener("change", buttons);
+checkbox.addEventListener("change", () => {
+  markInputsStale({clearResult: false});
+  buttons();
+});
+temperature.addEventListener("change", () => {
+  markInputsStale({clearResult: false});
+});
+vibrationToggle.addEventListener("change", () => {
+  if (vibrationToggle.checked) {
+    maybeAutoUpgradeVibGrid();
+  } else {
+    userLockedLowVibGrid = false;
+    vibAutoUpgradedGrid = false;
+  }
+  markInputsStale({clearResult: false});
+  buttons();
+});
 modePicker.addEventListener("change", () => {
   renderVibrationSpectrum();
   draw();
@@ -6536,7 +6818,10 @@ byId("redo").addEventListener("click", () => {
 });
 run.addEventListener("click", () => submit(false));
 optimize.addEventListener("click", () => submit(true));
-optimizeTs?.addEventListener("click", () => submit(true, {task: "ts"}));
+optimizeTs?.addEventListener("click", () => {
+  maybeAutoUpgradeVibGrid({forTs: true});
+  submit(true, {task: "ts"});
+});
 cancel.addEventListener("click", () => {
   if (!active) return;
   const cancelledJob = active.job;
@@ -6727,15 +7012,31 @@ const onThermoControlChange = () => {
     if (Number.isFinite(val) && val > 0) thermoConfig.scaleFactor = val;
   }
   if (thermoStdStateSelect) thermoConfig.standardState = thermoStdStateSelect.value;
+  if (thermoSigmaModeSelect) {
+    const prevMode = thermoConfig.sigmaMode;
+    thermoConfig.sigmaMode = thermoSigmaModeSelect.value === "manual" ? "manual" : "auto";
+    if (thermoConfig.sigmaMode === "manual" && prevMode !== "manual" && thermoSigmaInput) {
+      const autoSig = detectAutoSymmetryNumber().sigma;
+      if (!Number.isInteger(thermoConfig.sigmaManual) || thermoConfig.sigmaManual < 1) {
+        thermoConfig.sigmaManual = autoSig;
+      }
+      thermoSigmaInput.value = String(thermoConfig.sigmaManual);
+    }
+  }
+  if (thermoSigmaInput && thermoConfig.sigmaMode === "manual") {
+    const val = Math.round(Number(thermoSigmaInput.value));
+    if (Number.isFinite(val) && val >= 1) thermoConfig.sigmaManual = Math.min(60, val);
+  }
   if (thermoTempsInput) thermoConfig.tempsText = thermoTempsInput.value;
   refreshVibrationModePickerLabels();
   renderVibrationSpectrum();
   renderVibrationLabels();
+  persistSession();
 };
-for (const el of [thermoModeSelect, thermoStdStateSelect]) {
+for (const el of [thermoModeSelect, thermoStdStateSelect, thermoSigmaModeSelect]) {
   el?.addEventListener("change", onThermoControlChange);
 }
-for (const el of [thermoCutoffInput, thermoScaleInput, thermoTempsInput]) {
+for (const el of [thermoCutoffInput, thermoScaleInput, thermoSigmaInput, thermoTempsInput]) {
   el?.addEventListener("input", onThermoControlChange);
 }
 thermoExportCsvButton?.addEventListener("click", () => {
@@ -7204,6 +7505,7 @@ function restoreHistoryRecord(record) {
   } else {
     clearTrajectory();
   }
+  clearResultStale();
   showResult();
   renderHistorySidebar();
   persistSession();
@@ -8895,11 +9197,11 @@ ircExportXyzButton?.addEventListener("click", () => {
 
 solventSelect?.addEventListener("change", () => {
   syncSolventControls();
-  result = null; showResult();
+  markInputsStale({clearResult: false});
   persistSession();
 });
 solventEpsilon?.addEventListener("change", () => {
-  result = null; showResult();
+  markInputsStale({clearResult: false});
   persistSession();
 });
 populateSolventOptions();
@@ -9544,11 +9846,19 @@ if (sharedState) {
       }
       syncSolventControls();
       if (typeof data.mlipPreOpt === "boolean" && useMlipPreOpt) useMlipPreOpt.checked = data.mlipPreOpt;
+      if (data.thermoSigmaMode === "manual" || data.thermoSigmaMode === "auto") {
+        thermoConfig.sigmaMode = data.thermoSigmaMode;
+      }
+      if (Number.isInteger(Number(data.thermoSigmaManual)) && Number(data.thermoSigmaManual) >= 1) {
+        thermoConfig.sigmaManual = Math.min(60, Number(data.thermoSigmaManual));
+      }
       restored = true;
     }
   } catch { /* Ignore corrupted local storage. */ }
 }
 if (!restored) xyz.value = presets.water;
+const savedUiMode = readStorage(uiModeKey);
+applyUiMode(savedUiMode === "pro" ? "pro" : "simple");
 applyTheme(document.documentElement.dataset.theme || "light");
 syncAccuracyPresetPills();
 syncMethodDrawer();
@@ -11019,8 +11329,8 @@ byId("agent-interpret-result")?.addEventListener("click", () => {
   agentUi.openAndSend(tr("agentInterpretPrompt"));
 });
 
-// Empty-state Quick-Start Scientific Scenario Cards inside Overview.
-byId("quick-start-cards")?.addEventListener("click", event => {
+// Quick-Start Scientific Scenario handler shared by top Hero strip & Overview cards.
+function handleQuickStartClick(event) {
   const card = event.target.closest("[data-quickstart]");
   if (!card || active || importing) return;
   const scenario = card.dataset.quickstart;
@@ -11039,9 +11349,12 @@ byId("quick-start-cards")?.addEventListener("click", event => {
     commitGeometrySnapshot();
     repairSpin();
     view.reset();
+    userLockedLowVibGrid = false;
+    vibAutoUpgradedGrid = false;
     if (ready && catalog.size) applyAccuracyPreset(tier);
     if (!vibrationToggle.disabled) {
       vibrationToggle.checked = Boolean(withVib);
+      if (withVib) maybeAutoUpgradeVibGrid();
     }
     syncMethod();
     persistSession();
@@ -11054,7 +11367,9 @@ byId("quick-start-cards")?.addEventListener("click", event => {
   } else if (scenario === "benzene-sym-orb") {
     applyPresetScenario("benzene", "medium", {withVib: false, titleKey: "qsBenzeneTitle"});
   }
-});
+}
+byId("quick-start-cards")?.addEventListener("click", handleQuickStartClick);
+byId("quick-start-strip")?.addEventListener("click", handleQuickStartClick);
 
 // Quick Command Palette (Ctrl+K / Cmd+K) covering all major workbench actions.
 const commandPalette = initCommandPalette({

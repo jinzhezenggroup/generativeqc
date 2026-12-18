@@ -193,7 +193,8 @@ export function computeThermochemistry(input, options = {}) {
 
   const temperatureK = Number(options.temperatureK ?? 298.15);
   const pressurePa = Number(options.pressurePa ?? ATM_PA);
-  const symmetryNumber = Math.max(1, Math.round(Number(options.symmetryNumber ?? 1)));
+  const rawSigma = Number(options.symmetryNumber ?? input?.symmetryNumber ?? 1);
+  const symmetryNumber = Number.isFinite(rawSigma) ? Math.max(1, Math.round(rawSigma)) : 1;
   const mode = options.mode === "grimme" || options.mode === "truhlar" ? options.mode : "rrho";
   const cutoffCm1 = Math.max(0, Number(options.cutoffCm1 ?? 100.0));
   const bAvKgM2 = Number(options.bAvKgM2 ?? DEFAULT_GRIMME_B_AV);

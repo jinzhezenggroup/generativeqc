@@ -388,3 +388,205 @@ export function resolveAccuracyPreset({
     sizeWarning,
   };
 }
+
+const MINIMAL_BASIS_NAMES = new Set(["sto-3g", "sto-6g", "3-21g", "mini", "minix"]);
+
+/**
+ * Return true when `basisName` is a minimal or small teaching basis set
+ * (STO-3G, STO-6G, 3-21G, MINI, MINIX) rather than a polarized production basis.
+ */
+export function isMinimalBasis(basisName) {
+  if (typeof basisName !== "string") return false;
+  const norm = basisName.trim().toLowerCase();
+  if (!norm) return false;
+  return MINIMAL_BASIS_NAMES.has(norm) || /^sto-[2-6]g\*?$/.test(norm);
+}
+
+const NON_DFT_METHOD_IDS = new Set([
+  "hf", "rhf", "uhf",
+  "mp2", "rmp2", "ump2", "df-mp2", "df-rmp2", "df-ump2",
+  "ccsd", "rccsd", "uccsd", "df-ccsd", "df-rccsd", "df-uccsd",
+  "ccsd(t)", "rccsd(t)", "uccsd(t)", "df-ccsd(t)", "df-rccsd(t)", "df-uccsd(t)",
+  "gfn1-xtb", "gfn2-xtb", "xtb",
+]);
+
+function isDftMethodId(methodId) {
+  if (typeof methodId !== "string") return false;
+  const norm = methodId.trim().toLowerCase();
+  if (!norm) return false;
+  if (isMlipMethod(norm) || norm.startsWith("dpa4-")) return false;
+  if (norm.startsWith("libxc:") || norm.startsWith("libxc-uks:")) return true;
+  const base = norm.replace(/-(rks|uks)$/, "");
+  if (NON_DFT_METHOD_IDS.has(norm) || NON_DFT_METHOD_IDS.has(base)) return false;
+  if (base.endsWith("-xtb")) return false;
+  return true;
+}
+
+/**
+ * Recommend a DFT quadrature grid level for harmonic frequency/vibration calculations.
+ * DFT Hessians require Grid >= 4 to suppress integration-grid noise on low/soft modes;
+ * non-DFT methods (xTB, MLIP, HF, MP2, CCSD) keep `currentGrid` unchanged.
+ */
+export function recommendedVibrationGrid(methodId, currentGrid) {
+  if (!isDftMethodId(methodId)) return currentGrid;
+  return Math.max(Number(currentGrid) || 1, 4);
+}
+
+function estimateBasisFunctionsPerAtom(basisName, methodNorm) {
+  const b = String(basisName ?? "").trim().toLowerCase();
+  if (methodNorm.startsWith("r2scan-3c")) return 12.0; // Fixed def2-mTZVPP (~385 bf / 33 atoms).
+  if (!b) return 10.0;
+  if (isMinimalBasis(b)) return b === "3-21g" ? 5.8 : 3.2;
+  if (b === "6-31g") return 6.0;
+  if (b.startsWith("6-31g") || b === "def2-svp" || b === "cc-pvdz") return 10.0;
+  if (b === "def2-svpd" || b === "aug-cc-pvdz" || b.startsWith("6-31+g") || b.startsWith("6-31++g")) return 14.5;
+  if (b === "def2-mtzvpp") return 12.0;
+  if (b === "def2-tzvp" || b === "cc-pvtz" || b.startsWith("6-311g")) return 19.0;
+  if (b === "def2-tzvpd" || b === "def2-tzvpp" || b === "aug-cc-pvtz" || b.startsWith("6-311+")) return 25.0;
+  if (b.includes("qz") || b.includes("5z")) return 38.0;
+  return 12.0;
+}
+
+function roundHumanNumber(value) {
+  if (value < 1) return Math.max(0.1, Math.round(value * 10) / 10);
+  if (value < 10) return Math.round(value * 2) / 2;
+  if (value < 100) return Math.round(value / 5) * 5;
+  return Math.round(value / 10) * 10;
+}
+
+function formatDurationRange(estimatedSeconds) {
+  if (estimatedSeconds < 0.7) {
+    return {rangeTextEn: "< 1 s", rangeTextZh: "< 1 秒"};
+  }
+  const loRaw = Math.max(0.2, estimatedSeconds * 0.55);
+  const hiRaw = Math.max(loRaw * 1.6, estimatedSeconds * 1.75);
+  if (hiRaw < 90) {
+    const lo = roundHumanNumber(loRaw);
+    const hi = Math.max(lo + (lo < 2 ? 0.5 : 1), roundHumanNumber(hiRaw));
+    const loStr = Number.isInteger(lo) ? String(lo) : lo.toFixed(1);
+    const hiStr = Number.isInteger(hi) ? String(hi) : hi.toFixed(1);
+    return {rangeTextEn: `~${loStr}–${hiStr} s`, rangeTextZh: `约 ${loStr}–${hiStr} 秒`};
+  }
+  if (hiRaw < 5400) {
+    const loMin = Math.max(1, Math.round(loRaw / 60));
+    const hiMin = Math.max(loMin + 1, Math.round(hiRaw / 60));
+    return {rangeTextEn: `~${loMin}–${hiMin} min`, rangeTextZh: `约 ${loMin}–${hiMin} 分钟`};
+  }
+  const loHr = Math.max(1, Math.round((loRaw / 3600) * 10) / 10);
+  const hiHr = Math.max(loHr + 0.5, Math.round((hiRaw / 3600) * 10) / 10);
+  const loStr = Number.isInteger(loHr) ? String(loHr) : loHr.toFixed(1);
+  const hiStr = Number.isInteger(hiHr) ? String(hiHr) : hiHr.toFixed(1);
+  return {rangeTextEn: `~${loStr}–${hiStr} h`, rangeTextZh: `约 ${loStr}–${hiStr} 小时`};
+}
+
+/**
+ * Rough order-of-magnitude wall-time and memory heuristic for browser WASM / WebGPU jobs.
+ *
+ * Calibrated against measured WASM-MT and WebGPU benchmarks for xTB, DPA4 MLIP, pure DFT
+ * (RI-J), hybrid DFT (RI-JK), HF, MP2, and CCSD(T). Always returns `isRough: true` so callers
+ * can display an honest range rather than a false-precision ETA.
+ */
+export function estimateCalculationCost({
+  atomCount = 3,
+  basisName = "def2-svp",
+  methodId = "r2scan-3c",
+  grid = 1,
+  optimize = false,
+  withForces = false,
+  withVibrations = false,
+  tsMode = false,
+  threads = 1,
+  webgpu = false,
+} = {}) {
+  const nAtoms = Math.max(1, Math.round(Number(atomCount) || 1));
+  const methodNorm = String(methodId ?? "").trim().toLowerCase();
+  const baseMethod = methodNorm.replace(/-(rks|uks)$/, "");
+  const effGrid = Math.max(1, Math.min(6, Number(grid) || 1));
+  const effThreads = Math.max(1, Math.min(32, Number(threads) || 1));
+  const threadScale = 1 / Math.pow(effThreads, 0.72);
+  const useGpu = Boolean(webgpu);
+
+  let spSeconds = 0.2;
+  let estimatedMemoryMb = 48;
+  let forceOverhead = 1.35;
+
+  if (isMlipMethod(methodNorm) || methodNorm.startsWith("dpa4-")) {
+    // DPA4-OMol25: O(N) message passing; fast on WASM-MT and ~25-45x faster on WebGPU.
+    const cpuSec = (0.025 + 0.009 * Math.pow(nAtoms, 1.25)) * Math.pow(effThreads, -0.55);
+    spSeconds = useGpu ? Math.max(0.015, cpuSec * 0.08) : cpuSec;
+    estimatedMemoryMb = Math.round(64 + 2.2 * nAtoms);
+    forceOverhead = 1.05; // E+F evaluated in one pass.
+  } else if (baseMethod === "gfn2-xtb" || baseMethod === "gfn1-xtb" || baseMethod.endsWith("-xtb")) {
+    // Tight-binding xTB: tiny minimal basis (~4 bf/atom), O(N^3) diagonalization.
+    spSeconds = (0.015 + 1.4e-5 * Math.pow(nAtoms, 3)) * Math.pow(effThreads, -0.5);
+    estimatedMemoryMb = Math.round(32 + 0.06 * nAtoms * nAtoms);
+    forceOverhead = 1.15;
+  } else {
+    const nao = Math.max(2, nAtoms * estimateBasisFunctionsPerAtom(basisName, methodNorm));
+    const gridScale = 1 + 0.35 * (effGrid - 1);
+    const isCcsdT = baseMethod.includes("ccsd(t)");
+    const isCcsd = !isCcsdT && baseMethod.includes("ccsd");
+    const isMp2 = baseMethod.includes("mp2");
+    const isHf = baseMethod === "hf" || baseMethod === "rhf" || baseMethod === "uhf";
+    const isPureDft = !isHf && !isMp2 && !isCcsd && !isCcsdT && isPureDftMethod(baseMethod);
+
+    if (isCcsdT) {
+      spSeconds = (0.2 + 2.5e-8 * Math.pow(nao, 5.2)) * threadScale;
+      estimatedMemoryMb = Math.round(96 + 0.002 * Math.pow(nao, 3));
+      forceOverhead = 2.0;
+    } else if (isCcsd) {
+      spSeconds = (0.15 + 6.0e-8 * Math.pow(nao, 4.7)) * threadScale;
+      estimatedMemoryMb = Math.round(80 + 0.0015 * Math.pow(nao, 3));
+      forceOverhead = 1.8;
+    } else if (isMp2) {
+      spSeconds = (0.1 + 1.2e-7 * Math.pow(nao, 4.2)) * threadScale;
+      estimatedMemoryMb = Math.round(64 + 0.0008 * Math.pow(nao, 3));
+      forceOverhead = 1.5;
+    } else if (isPureDft) {
+      // Pure DFT with RI-J (e.g. r2SCAN-3c, PBE-D3): calibrated to Ibuprofen (385 bf) ~170s 12T CPU / ~19s WebGPU.
+      const gpuFactor = useGpu ? (nao >= 250 ? 0.12 : (nao >= 100 ? 0.28 : 0.65)) : 1.0;
+      spSeconds = (0.08 + 1.6e-5 * Math.pow(nao, 3.0) * gridScale) * threadScale * gpuFactor;
+      estimatedMemoryMb = Math.round(64 + 0.0012 * nao * nao + 0.45 * nao * effGrid);
+      forceOverhead = 1.35;
+    } else if (isHf) {
+      spSeconds = (0.06 + 1.8e-5 * Math.pow(nao, 3.2)) * threadScale;
+      estimatedMemoryMb = Math.round(64 + 0.0018 * nao * nao);
+      forceOverhead = 1.3;
+    } else {
+      // Hybrid DFT (B3LYP, PBE0, wB97M-V): RI-JK exchange + XC grid.
+      const gpuFactor = useGpu && nao >= 100 ? 0.55 : 1.0;
+      spSeconds = (0.1 + 3.8e-5 * Math.pow(nao, 3.2) * (0.65 + 0.35 * gridScale)) * threadScale * gpuFactor;
+      estimatedMemoryMb = Math.round(80 + 0.0022 * nao * nao + 0.45 * nao * effGrid);
+      forceOverhead = 1.4;
+    }
+  }
+
+  let totalSeconds = spSeconds;
+  if (withForces && !optimize && !tsMode && !withVibrations) {
+    totalSeconds *= forceOverhead;
+  }
+  if (optimize || tsMode) {
+    const optSteps = Math.min(28, Math.max(5, Math.round(4 + 0.45 * nAtoms)));
+    const tsMultiplier = tsMode ? 1.6 : 1.0;
+    totalSeconds = spSeconds * forceOverhead * optSteps * tsMultiplier;
+  }
+  if (withVibrations) {
+    // Central finite-difference Hessian with point-group/symmetry reduction typically runs ~3*N..6*N force evals.
+    const vibEvals = Math.max(6, Math.round(3.5 * nAtoms));
+    const vibSp = isDftMethodId(methodNorm) && effGrid < 4
+      ? spSeconds * ((1 + 0.35 * 3) / (1 + 0.35 * (effGrid - 1)))
+      : spSeconds;
+    totalSeconds += vibSp * forceOverhead * vibEvals;
+  }
+
+  const estimatedSeconds = Math.max(0.05, Number(totalSeconds.toFixed(2)));
+  const {rangeTextEn, rangeTextZh} = formatDurationRange(estimatedSeconds);
+
+  return {
+    estimatedSeconds,
+    rangeTextEn,
+    rangeTextZh,
+    estimatedMemoryMb: Math.max(32, estimatedMemoryMb),
+    isRough: true,
+  };
+}

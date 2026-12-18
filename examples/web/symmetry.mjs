@@ -541,12 +541,62 @@ function buildCanonicalGenerators(info, pts) {
 }
 
 /**
+ * Map a Schoenflies point group label to its exact rotational symmetry number (σ),
+ * i.e. the order of the proper rotational subgroup G+ = G ∩ SO(3) (with σ = 1 for C∞v
+ * and σ = 2 for centrosymmetric linear D∞h).
+ *
+ * Examples: C1/Cs/Ci/C∞v -> 1, D∞h -> 2, C2v -> 2, C3v -> 3, D6h -> 12,
+ * S4 -> 2, S6 -> 3, Td -> 12, Oh -> 24, Ih -> 60.
+ */
+export function rotationalSymmetryNumber(pointGroupLabel) {
+  if (typeof pointGroupLabel !== "string") return 1;
+  const raw = pointGroupLabel.trim();
+  if (!raw) return 1;
+  const upper = raw
+    .replace(/[\s_]+/g, "")
+    .replace(/∞|\*/g, "inf")
+    .toUpperCase();
+  if (upper === "C1" || upper === "CS" || upper === "CI" || upper === "CINFV") {
+    return 1;
+  }
+  if (upper === "DINFH") return 2;
+  if (upper === "T" || upper === "TD" || upper === "TH") return 12;
+  if (upper === "O" || upper === "OH") return 24;
+  if (upper === "I" || upper === "IH") return 60;
+  const axial = /^([CDS])(\d+)([VHD]?)$/.exec(upper);
+  if (axial) {
+    const [, family, nStr, suffix] = axial;
+    const n = Number(nStr);
+    if (!Number.isInteger(n) || n < 1) return 1;
+    if (family === "C") {
+      return suffix === "" || suffix === "V" || suffix === "H" ? n : 1;
+    }
+    if (family === "D") {
+      return suffix === "" || suffix === "H" || suffix === "D" ? 2 * n : 1;
+    }
+    if (family === "S" && suffix === "") {
+      // S_{2k} has proper rotational subgroup C_k of order k = n/2; odd S_n is isomorphic to C_{nh}.
+      return n % 2 === 0 ? Math.max(1, n / 2) : n;
+    }
+  }
+  return 1;
+}
+
+/**
  * Detect the molecular Schoenflies point group from atomic numbers and Cartesian Å coordinates.
  *
  * Identifies: C1, Cs, Ci, C2..C6, C2v..C6v, C2h..C6h, S4, S6, D2..D6, D2h..D6h, D2d, D3d,
- * T, Th, Td, O, Oh, I, Ih, C∞v, D∞h.
+ * T, Th, Td, O, Oh, I, Ih, C∞v, D∞h, and attaches exact `symmetryNumber` (σ).
  */
 export function detectPointGroup(numbers, coordinates, tol = 0.08) {
+  const result = detectPointGroupCore(numbers, coordinates, tol);
+  return {
+    ...result,
+    symmetryNumber: rotationalSymmetryNumber(result.pointGroup),
+  };
+}
+
+function detectPointGroupCore(numbers, coordinates, tol = 0.08) {
   if (!Array.isArray(numbers) || !numbers.length) {
     return {pointGroup: "C1", maxError: 0, com: [0, 0, 0], axes: [], planes: []};
   }
