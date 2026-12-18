@@ -95,7 +95,8 @@ export const translations = {
     updateBannerReady: "发现新版本，计算完成后点击更新",
     applyUpdateButton: "立即更新 ↻",
     iosInstallTip: "iOS Safari：点击底部分享按钮 → “添加到主屏幕”即可离线独立打开。",
-    remoteStep1: "安装 Python 包（pip install generativeqc）后直接运行下方命令一键启动并打开：",
+    remoteStep1:
+      '安装 Python 包（CPU：pip install generativeqc；NVIDIA GPU：pip install "generativeqc[cuda]"，自动测速拉取对应单卡 CUDA 后端；也可直接安装 GitHub Release 的 CUDA wheel）后运行下方命令一键启动并打开：',
     remoteStep2: "若已在终端启动，可点击“检测本地引擎”或直接打开终端打印的一键连接链接。",
     remoteStep3: "也可手动填写服务器地址与 Bearer Token，点击“连接 / 测试”立即切换。",
     detectLocalEngineButton: "检测本地引擎",
@@ -171,7 +172,8 @@ export const translations = {
     remoteTokenLabel: "Bearer Token（可选）",
     remoteTokenPlaceholder: "留空表示无鉴权",
     remoteConnectButton: "连接 / 测试",
-    remoteHint: "需先安装并运行 generativeqc-serve --open（pip install generativeqc）；默认浏览器 WASM 模式零服务器开销且不上传任何分子。",
+    remoteHint:
+      '需先安装并运行 generativeqc-serve --open（CPU：pip install generativeqc；NVIDIA GPU：pip install "generativeqc[cuda]"）；默认浏览器 WASM 模式零服务器开销且不上传任何分子。',
     remoteConnecting: "正在连接原生服务器…",
     remoteConnected: "已连接原生服务器（{device}）",
     remoteConnectFailed: "原生服务器连接失败：{message}",
@@ -1348,7 +1350,8 @@ export const translations = {
     updateBannerReady: "New version ready — click to reload after this calculation",
     applyUpdateButton: "Reload Now ↻",
     iosInstallTip: "iOS Safari: tap Share → Add to Home Screen for standalone offline use.",
-    remoteStep1: "Install via pip install generativeqc, then run the command below to launch & auto-connect:",
+    remoteStep1:
+      'Install GenerativeQC (CPU: pip install generativeqc; NVIDIA GPU: pip install "generativeqc[cuda]" to auto-fetch a verified single-arch CUDA backend from the fastest GitHub Release mirror, or install the full GitHub Release CUDA wheel), then run:',
     remoteStep2: "Already running? Click Detect Local Engine or open the one-click link printed in your terminal.",
     remoteStep3: "Or enter a custom URL & Bearer token below and click Connect / Test.",
     detectLocalEngineButton: "Detect Local Engine",
@@ -1424,7 +1427,8 @@ export const translations = {
     remoteTokenLabel: "Bearer token (optional)",
     remoteTokenPlaceholder: "Leave empty if no auth",
     remoteConnectButton: "Connect / Test",
-    remoteHint: "Requires pip install generativeqc and running generativeqc-serve --open; default Browser WASM has zero server cost and never uploads molecules.",
+    remoteHint:
+      'Requires running generativeqc-serve --open (CPU: pip install generativeqc; NVIDIA GPU: pip install "generativeqc[cuda]"); default Browser WASM has zero server cost and never uploads molecules.',
     remoteConnecting: "Connecting to native server…",
     remoteConnected: "Connected to native server ({device})",
     remoteConnectFailed: "Native server connection failed: {message}",
