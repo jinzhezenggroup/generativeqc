@@ -225,12 +225,14 @@ def verify_wheel(
                     "generativeqc/bin/generativeqc"
                 )
                 raise ValueError(msg)
-        elif "generativeqc/bin/generativeqc.exe" in names:
-            if not _has_platform_binary_magic(
+        elif (
+            "generativeqc/bin/generativeqc.exe" in names
+            and not _has_platform_binary_magic(
                 archive.read("generativeqc/bin/generativeqc.exe")[:4], wheel_platform
-            ):
-                msg = "Expected PE binary at generativeqc/bin/generativeqc.exe"
-                raise ValueError(msg)
+            )
+        ):
+            msg = "Expected PE binary at generativeqc/bin/generativeqc.exe"
+            raise ValueError(msg)
 
         for header in ("generativeqc.h", "generated_method_ids.h"):
             source = repo_root / "include/generativeqc" / header

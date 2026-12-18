@@ -56,9 +56,11 @@ def main(argv: list[str] | None = None) -> int:
             extra_paths.append(existing)
         env["DYLD_FALLBACK_LIBRARY_PATH"] = os.pathsep.join(extra_paths)
         delocate_archs = os.environ.get("GQC_DELOCATE_ARCHS", "arm64")
+        delocate_exe = provider_python.parent / "delocate-wheel"
+        delocate_cmd = str(delocate_exe) if delocate_exe.is_file() else "delocate-wheel"
         subprocess.run(
             [
-                "delocate-wheel",
+                delocate_cmd,
                 "--require-archs",
                 delocate_archs,
                 "-w",

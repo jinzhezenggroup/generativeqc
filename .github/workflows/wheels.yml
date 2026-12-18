@@ -519,8 +519,8 @@ jobs:
       - name: Install native CLI build prerequisites, ccache, and OpenBLAS provider
         run: |
           brew install openssl@3 libarchive ccache
-          python3 -m pip install --disable-pip-version-check delocate
           python3 -m venv build/wheel-openblas-provider
+          build/wheel-openblas-provider/bin/python -m pip install --disable-pip-version-check delocate
           build/wheel-openblas-provider/bin/python -m pip install --disable-pip-version-check --no-deps "scipy-openblas32==0.3.34.0.0"
 
       - name: Restore macOS arm64 ccache
@@ -598,6 +598,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
+      - name: Preserve LF line endings for SHA-256 verified manifests and licenses
+        shell: bash
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
