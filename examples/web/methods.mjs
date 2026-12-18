@@ -140,10 +140,10 @@ export function shouldDefaultScfDf(group, entry, basis) {
 }
 
 /** Select the best bundled auxiliary basis for SCF RI/DF or DF-CCSD(T).
- * For H–Ar molecules (the coverage of bundled orbital bases), Weigend's
- * lightweight def2-universal-jfit (pure DFT, ~35 KiB) and def2-universal-jkfit
- * (hybrid DFT/HF, ~62 KiB) give ~10–100 uEh fidelity to exact 4-center ERI.
- * Heavy-atom custom BSE jobs (Z > 18) fall back to Z=1..86 -rifit sets, and
+ * For H–Kr molecules (Z <= 36, including all 1st-row transition metals Sc–Zn),
+ * Weigend's lightweight def2-universal-jfit (pure DFT) and def2-universal-jkfit
+ * (hybrid DFT/HF) give ~10–100 uEh fidelity to exact 4-center ERI.
+ * Heavier custom BSE jobs (Z > 36) fall back to Z=1..86 -rifit sets, and
  * DF-CCSD(T) always selects a correlation-fitting -rifit set. */
 export function recommendedAuxiliaryBasis(methodOrGroup, basis, options = {}) {
   const {correlation = false, maxAtomicNumber = 18} = options;
@@ -156,11 +156,10 @@ export function recommendedAuxiliaryBasis(methodOrGroup, basis, options = {}) {
     if (isDef2Tz) return "def2-tzvp-rifit";
     return "def2-svp-rifit";
   }
-  if (maxZ <= 18) {
+  if (maxZ <= 36) {
     return isPureDftMethod(methodOrGroup) ? "def2-universal-jfit" : "def2-universal-jkfit";
   }
   if (isDef2Tz) return "def2-tzvp-rifit";
-  if (isCcBasis && maxZ <= 36) return "cc-pvdz-rifit";
   return "def2-svp-rifit";
 }
 

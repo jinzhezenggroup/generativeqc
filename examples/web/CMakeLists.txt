@@ -122,7 +122,7 @@ foreach(asset icon.svg icon-192.png icon-512.png)
   configure_file("icons/${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/icons/${asset}" COPYONLY)
 endforeach()
 
-foreach(asset 6-31g 6-31g-d 6-31g-dp cc-pvdz cc-pvtz aug-cc-pvdz def2-tzvpp
+foreach(asset 6-31g 6-31g-d 6-31g-dp cc-pvdz cc-pvtz aug-cc-pvdz def2-svp def2-tzvp def2-tzvpp sto-3g
     cc-pvdz-rifit def2-svp-rifit def2-tzvp-rifit def2-universal-jfit def2-universal-jkfit provenance)
   configure_file("basis-data/${asset}.json" "${GENERATIVEQC_WEB_SITE_DIR}/basis-data/${asset}.json" COPYONLY)
 endforeach()

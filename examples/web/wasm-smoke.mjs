@@ -11,7 +11,7 @@ import {extractIsosurface} from "./marching-cubes.mjs";
 import {orbitalRows} from "./orbitals.mjs";
 import {chooseMethod, groupMethods} from "./methods.mjs";
 import {cleanGeometryMmff94, geometryToOpenChemLibMolecule, molfileToGeometry, smilesToGeometry} from "./smiles.mjs";
-import {extraBases, packBasis, parseBasis} from "./basis.mjs";
+import {extraBases, extendedBuiltinBases, packBasis, parseBasis} from "./basis.mjs";
 
 const site = resolve(process.argv[2] ?? "build-web/examples/web/site");
 const glueName = existsSync(resolve(site, "generativeqc_web.mjs")) ? "generativeqc_web.mjs" : "generativeqc_web_mt.mjs";
@@ -87,6 +87,12 @@ for (const [id] of extraBases) {
   assert.equal(createHash("sha256").update(text).digest("hex"), provenance.find(entry => entry.id === id).assetSha256);
   presets.set(id, parseBasis(text));
   assert.ok(packBasis(presets.get(id), [1, 8]).data.length > 0);
+}
+for (const [id] of extendedBuiltinBases) {
+  const text = await readFile(resolve(site, `basis-data/${id}.json`), "utf8");
+  assert.equal(createHash("sha256").update(text).digest("hex"), provenance.find(entry => entry.id === id).assetSha256);
+  const parsed = parseBasis(text);
+  assert.ok(packBasis(parsed, [1, 6, 26]).data.length > 0, `${id}.json must pack Fe (Z=26)`);
 }
 assert.throws(() => packBasis(presets.get("6-31g"), [35]), /Z=35/);
 assert.throws(() => parseBasis('{"elements":{}}'), /Complete JSON/);

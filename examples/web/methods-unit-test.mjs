@@ -13,7 +13,20 @@ import {
   shouldDefaultScfDf,
   supportsScfDf,
 } from "./methods.mjs";
-import {buildBasisChoices, isAuxiliaryBasis, isExternalBasisChoice} from "./basis.mjs";
+import {
+  buildBasisChoices,
+  extendedBuiltinBases,
+  isAuxiliaryBasis,
+  isExternalBasisChoice,
+  needsExtendedBasisFallback,
+  parseBasis,
+  packBasis,
+  validateBasisElementCoverage,
+} from "./basis.mjs";
+import {readFileSync} from "node:fs";
+import {createHash} from "node:crypto";
+import {fileURLToPath} from "node:url";
+import path from "node:path";
 import {makeJobLog} from "./job-log.mjs";
 import {translations} from "./i18n.mjs";
 
@@ -125,7 +138,7 @@ assert.equal(shouldDefaultScfDf(grouped.get("hf"), chooseMethod(grouped.get("hf"
 assert.equal(shouldDefaultScfDf(grouped.get("mp2"), chooseMethod(grouped.get("mp2"), 1), "def2-svp"), false);
 assert.equal(shouldDefaultScfDf(grouped.get("gfn2-xtb"), chooseMethod(grouped.get("gfn2-xtb"), 1), "def2-svp"), false);
 
-// Lightweight def2-universal-jfit/jkfit for H–Ar, -rifit fallback for Z > 18 and correlation DF-CCSD(T).
+// Lightweight def2-universal-jfit/jkfit for H–Kr (Z <= 36), -rifit fallback for Z > 36 and correlation DF-CCSD(T).
 assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp"), "def2-universal-jfit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("r2scan"), "def2-tzvp"), "def2-universal-jfit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("b3lyp"), "6-31g-dp"), "def2-universal-jkfit");
@@ -137,9 +150,11 @@ assert.equal(recommendedAuxiliaryBasis("pbe0-dh", "def2-svp"), "def2-universal-j
 assert.equal(recommendedAuxiliaryBasis("r2scan0-dh", "def2-svp"), "def2-universal-jkfit");
 assert.equal(recommendedAuxiliaryBasis("r2scan+rvv10", "def2-svp"), "def2-universal-jfit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("hf"), "cc-pvdz"), "def2-universal-jkfit");
-assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp", {maxAtomicNumber: 26}), "def2-svp-rifit");
-assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-tzvp", {maxAtomicNumber: 26}), "def2-tzvp-rifit");
-assert.equal(recommendedAuxiliaryBasis(grouped.get("hf"), "cc-pvdz", {maxAtomicNumber: 26}), "cc-pvdz-rifit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp", {maxAtomicNumber: 26}), "def2-universal-jfit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-tzvp", {maxAtomicNumber: 26}), "def2-universal-jfit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("hf"), "def2-svp", {maxAtomicNumber: 26}), "def2-universal-jkfit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-svp", {maxAtomicNumber: 46}), "def2-svp-rifit");
+assert.equal(recommendedAuxiliaryBasis(grouped.get("pbe"), "def2-tzvp", {maxAtomicNumber: 46}), "def2-tzvp-rifit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "sto-3g", {correlation: true}), "def2-svp-rifit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "def2-tzvp", {correlation: true}), "def2-tzvp-rifit");
 assert.equal(recommendedAuxiliaryBasis(grouped.get("df-ccsd(t)"), "cc-pvdz", {correlation: true}), "cc-pvdz-rifit");
@@ -190,6 +205,71 @@ assert.deepEqual(enKeys, zhKeys, "zh and en translation key sets must match");
 for (const [key, value] of Object.entries(translations.en)) {
   if (key === "langButton") continue;
   assert.doesNotMatch(value, /[\u4e00-\u9fff]/, `English i18n key ${key} leaked Chinese text: ${value}`);
+}
+
+// 8. Transition-metal / H–Kr (Z=1..36) basis fallback, provenance SHA-256, and localized element-coverage guard.
+{
+  const basisDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "basis-data");
+  const provenance = JSON.parse(readFileSync(path.join(basisDir, "provenance.json"), "utf8"));
+  assert.ok(provenance.length >= 15);
+  for (const entry of provenance) {
+    const raw = readFileSync(path.join(basisDir, `${entry.id}.json`));
+    const actualSha = createHash("sha256").update(raw).digest("hex");
+    assert.equal(actualSha, entry.assetSha256, `provenance assetSha256 mismatch for ${entry.id}.json`);
+  }
+  const ferroceneNums = [26, ...Array(10).fill(6), ...Array(10).fill(1)];
+  for (const bid of ["def2-svp", "def2-tzvp", "sto-3g", "def2-tzvpp", "def2-universal-jfit", "def2-universal-jkfit"]) {
+    const parsed = parseBasis(readFileSync(path.join(basisDir, `${bid}.json`), "utf8"), bid);
+    assert.equal(parsed.elements.size, 36, `${bid}.json must cover Z=1..36`);
+    assert.ok(parsed.elements.has(26), `${bid}.json must include Fe (Z=26)`);
+    assert.equal(parsed.representation, "spherical", `${bid}.json must be pure spherical`);
+    const packed = packBasis(parsed, ferroceneNums);
+    assert.ok(packed.data.length > 0);
+  }
+  assert.equal(extendedBuiltinBases.has("def2-svp"), true);
+  assert.equal(needsExtendedBasisFallback("def2-svp", ["sto-3g", "def2-svp"], [1, 8]), false);
+  assert.equal(needsExtendedBasisFallback("def2-svp", ["sto-3g", "def2-svp"], ferroceneNums), true);
+  assert.equal(needsExtendedBasisFallback("sto-3g", ["sto-3g", "def2-svp"], ferroceneNums), true);
+  assert.equal(needsExtendedBasisFallback("def2-tzvpp", ["sto-3g", "def2-svp"], ferroceneNums), false);
+
+  // Valid ferrocene routes pass validation.
+  assert.equal(validateBasisElementCoverage({methodId: "pbe-rks", basisId: "def2-svp", numbers: ferroceneNums, lang: "zh"}), null);
+  assert.equal(validateBasisElementCoverage({methodId: "pbe-rks", basisId: "sto-3g", numbers: ferroceneNums, lang: "en"}), null);
+  assert.equal(validateBasisElementCoverage({methodId: "gfn2-xtb", numbers: ferroceneNums, isBuiltinMethod: true, lang: "zh"}), null);
+
+  // r2SCAN-3c (bound def2-mTZVPP, H–Ar only) rejects Fe with clear localized message (never raw "invalid argument").
+  const r2ErrZh = validateBasisElementCoverage({
+    methodId: "r2scan-3c-rks", methodFixedBasis: "def2-mTZVPP", basisId: "def2-mtzvpp", numbers: ferroceneNums, lang: "zh",
+  });
+  const r2ErrEn = validateBasisElementCoverage({
+    methodId: "r2scan-3c-rks", methodFixedBasis: "def2-mTZVPP", basisId: "def2-mtzvpp", numbers: ferroceneNums, lang: "en",
+  });
+  assert.match(r2ErrZh, /Fe \(Z=26\)/);
+  assert.match(r2ErrZh, /def2-SVP/);
+  assert.match(r2ErrEn, /Fe \(Z=26\)/);
+  assert.doesNotMatch(r2ErrEn, /[\u4e00-\u9fff]/);
+
+  // H–Ar-only external basis (6-31G*) rejects Fe with clear localized alternatives.
+  const b631gd = parseBasis(readFileSync(path.join(basisDir, "6-31g-d.json"), "utf8"), "6-31G(d)");
+  const popleErrEn = validateBasisElementCoverage({
+    methodId: "b3lyp-rks", basisId: "6-31g-d", basisLabel: "6-31G(d)", numbers: ferroceneNums, parsedBasis: b631gd, lang: "en",
+  });
+  assert.match(popleErrEn, /6-31G\(d\)/);
+  assert.match(popleErrEn, /Fe \(Z=26\)/);
+  assert.match(popleErrEn, /def2-SVP/);
+  assert.doesNotMatch(popleErrEn, /[\u4e00-\u9fff]/);
+
+  // Heavy element Au (Z=79) fails clearly on def2-SVP, succeeds on GFN2-xTB and DPA4-OMol25.
+  const auErrZh = validateBasisElementCoverage({methodId: "pbe-rks", basisId: "def2-svp", numbers: [79, 1], lang: "zh"});
+  const auErrEn = validateBasisElementCoverage({methodId: "pbe-rks", basisId: "def2-svp", numbers: [79, 1], lang: "en"});
+  assert.match(auErrZh, /Au \(Z=79\)/);
+  assert.match(auErrZh, /GFN2-xTB/);
+  assert.match(auErrEn, /Au \(Z=79\)/);
+  assert.doesNotMatch(auErrEn, /[\u4e00-\u9fff]/);
+  assert.equal(validateBasisElementCoverage({methodId: "gfn2-xtb", numbers: [79, 1], isBuiltinMethod: true, lang: "en"}), null);
+  assert.equal(validateBasisElementCoverage({methodId: "dpa4-neo-omol25", numbers: [92, 8], isBuiltinMethod: true, lang: "en"}), null);
+  const uXtbErr = validateBasisElementCoverage({methodId: "gfn2-xtb", numbers: [92, 8], isBuiltinMethod: true, lang: "en"});
+  assert.match(uXtbErr, /U \(Z=92\)/);
 }
 
 console.log("Web method & basis selector unit tests passed.");

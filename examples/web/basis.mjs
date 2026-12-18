@@ -1,7 +1,121 @@
+export const BUILTIN_BASIS_MAX_Z = 18;
+export const EXTENDED_BASIS_MAX_Z = 36;
+
 export const extraBases = new Map([
   ["6-31g", "6-31G"], ["6-31g-d", "6-31G(d)"], ["6-31g-dp", "6-31G(d,p)"], ["cc-pvdz", "cc-pVDZ"],
   ["cc-pvtz", "cc-pVTZ"], ["aug-cc-pvdz", "aug-cc-pVDZ"], ["def2-tzvpp", "def2-TZVPP"],
 ]);
+
+/** Built-in WASM orbital bases that only embed H–Ar (Z=1..18) in the binary, paired with
+ * full H–Kr (Z=1..36) all-electron Basis Set Exchange JSON assets in basis-data/<id>.json
+ * for seamless transition-metal (Sc–Zn) and 4th-row fallback. */
+export const extendedBuiltinBases = new Map([
+  ["def2-svp", "def2-SVP"],
+  ["def2-tzvp", "def2-TZVP"],
+  ["sto-3g", "STO-3G"],
+]);
+
+const ELEMENT_SYMBOLS = [
+  "", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+  "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr",
+  "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu",
+  "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr",
+  "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+];
+
+/** Whether a built-in orbital basis choice needs to auto-load its Z=1..36 BSE JSON asset
+ * because the molecule contains elements beyond H–Ar (Z > 18). */
+export function needsExtendedBasisFallback(choice, builtinBases, numbers) {
+  const normalized = String(choice ?? "").trim().toLowerCase();
+  if (!normalized || normalized === "local-bse") return false;
+  if (!extendedBuiltinBases.has(normalized)) return false;
+  if (Array.isArray(builtinBases) && !builtinBases.some(b => String(b).toLowerCase() === normalized)) {
+    return false;
+  }
+  return Array.isArray(numbers) && numbers.some(z => Number.isInteger(z) && z > BUILTIN_BASIS_MAX_Z);
+}
+
+/** Validate element coverage for the chosen method/basis before calling WASM so missing
+ * elements produce an actionable localized message instead of raw C API "invalid argument".
+ * Returns null when covered, or a localized error string when unsupported. */
+export function validateBasisElementCoverage({
+  methodId = "",
+  methodFixedBasis = "",
+  basisId = "",
+  basisLabel = "",
+  numbers = [],
+  parsedBasis = null,
+  isBuiltinMethod = false,
+  lang = "zh",
+} = {}) {
+  if (!Array.isArray(numbers) || !numbers.length) return null;
+  const en = lang === "en";
+  const uniqueZ = [...new Set(numbers.filter(z => Number.isInteger(z) && z > 0))].sort((a, b) => a - b);
+  if (!uniqueZ.length) return null;
+  const symOf = z => ELEMENT_SYMBOLS[z] || `Z=${z}`;
+  const normMethod = String(methodId ?? "").trim().toLowerCase();
+  const normBasis = String(basisId ?? "").trim().toLowerCase();
+  const displayBasis = String(basisLabel || extendedBuiltinBases.get(normBasis) || extraBases.get(normBasis) || basisId || "basis").trim();
+
+  if (isBuiltinMethod) {
+    if (normMethod.includes("xtb")) {
+      const overRn = uniqueZ.find(z => z > 86);
+      if (overRn !== undefined) {
+        const sym = symOf(overRn);
+        return en
+          ? `GFN-xTB covers H–Rn (Z=1–86), but this molecule contains ${sym} (Z=${overRn}). Consider DPA4-OMol25 (H–Og) or a custom BSE JSON basis with DFT.`
+          : `GFN-xTB 仅覆盖 H–Rn (Z=1–86)，当前分子包含 ${sym} (Z=${overRn})。请改用 DPA4-OMol25（支持 H–Og）或导入自定义 BSE JSON 基组运行 DFT。`;
+      }
+    }
+    return null;
+  }
+
+  // Bound-basis composite methods (e.g. r2SCAN-3c -> def2-mTZVPP) cannot accept external basisData.
+  if (methodFixedBasis) {
+    const overAr = uniqueZ.find(z => z > BUILTIN_BASIS_MAX_Z);
+    if (overAr !== undefined) {
+      const sym = symOf(overAr);
+      const methodName = normMethod.startsWith("r2scan-3c") ? "r²SCAN-3c" : methodId;
+      return en
+        ? `${methodName}'s built-in ${methodFixedBasis} basis covers H–Ar (Z=1–18) only, but this molecule contains ${sym} (Z=${overAr}). Switch to r²SCAN / def2-SVP, PBE / def2-SVP (covers H–Kr transition metals), or GFN2-xTB.`
+        : `${methodName} 内置基组 ${methodFixedBasis} 仅覆盖 H–Ar (Z=1–18)，当前分子包含 ${sym} (Z=${overAr})。请改用 r²SCAN / def2-SVP、PBE / def2-SVP（支持 H–Kr 过渡金属）或 GFN2-xTB。`;
+    }
+    return null;
+  }
+
+  // External BSE preset or user-uploaded custom BSE JSON: check exact element map.
+  if (parsedBasis?.elements instanceof Map) {
+    const missing = uniqueZ.find(z => !parsedBasis.elements.has(z));
+    if (missing !== undefined) {
+      const sym = symOf(missing);
+      if (missing <= EXTENDED_BASIS_MAX_Z) {
+        return en
+          ? `Basis set ${displayBasis} does not include ${sym} (Z=${missing}). For K–Kr / 1st-row transition metals (Z=19–36), switch to def2-SVP, def2-TZVP, def2-TZVPP, STO-3G, or GFN2-xTB, or import a custom BSE JSON basis.`
+          : `基组 ${displayBasis} 未包含 ${sym} (Z=${missing})。对于第 4 周期及第一过渡系元素 (K–Kr, Z=19–36)，请改用 def2-SVP、def2-TZVP、def2-TZVPP、STO-3G 或 GFN2-xTB，也可导入自定义 BSE JSON 基组。`;
+      }
+      return en
+        ? `Basis set ${displayBasis} does not include heavy element ${sym} (Z=${missing}) (bundled orbital bases cover up to Kr, Z=36). Switch to GFN2-xTB (H–Rn, Z=1–86), DPA4-OMol25 (H–Og), or import a custom BSE JSON basis (with ECP) covering ${sym}.`
+        : `基组 ${displayBasis} 未包含重元素 ${sym} (Z=${missing})（内置轨道基组最高覆盖至 Kr, Z=36）。请改用 GFN2-xTB（支持 H–Rn, Z=1–86）、DPA4-OMol25（支持 H–Og），或导入包含 ${sym} 的自定义 BSE JSON 基组（含 ECP）。`;
+    }
+    return null;
+  }
+
+  // Built-in WASM orbital basis: H–Ar in binary, or H–Kr via auto-loaded extendedBuiltinBases JSON.
+  const maxAllowed = extendedBuiltinBases.has(normBasis) ? EXTENDED_BASIS_MAX_Z : BUILTIN_BASIS_MAX_Z;
+  const unsupported = uniqueZ.find(z => z > maxAllowed);
+  if (unsupported !== undefined) {
+    const sym = symOf(unsupported);
+    if (unsupported <= EXTENDED_BASIS_MAX_Z) {
+      return en
+        ? `Built-in basis ${displayBasis} covers H–Ar (Z=1–18) only, but this molecule contains ${sym} (Z=${unsupported}). Switch to def2-SVP, def2-TZVP, def2-TZVPP, STO-3G (covers H–Kr), or GFN2-xTB, or import a custom BSE JSON basis.`
+        : `内置基组 ${displayBasis} 仅覆盖 H–Ar (Z=1–18)，当前分子包含 ${sym} (Z=${unsupported})。请改用 def2-SVP、def2-TZVP、def2-TZVPP、STO-3G（支持 H–Kr 过渡金属）或 GFN2-xTB，也可导入自定义 BSE JSON 基组。`;
+    }
+    return en
+      ? `Basis set ${displayBasis} does not include heavy element ${sym} (Z=${unsupported}) (bundled orbital bases cover up to Kr, Z=36). Switch to GFN2-xTB (H–Rn, Z=1–86), DPA4-OMol25 (H–Og), or import a custom BSE JSON basis (with ECP) covering ${sym}.`
+      : `基组 ${displayBasis} 未包含重元素 ${sym} (Z=${unsupported})（内置轨道基组最高覆盖至 Kr, Z=36）。请改用 GFN2-xTB（支持 H–Rn, Z=1–86）、DPA4-OMol25（支持 H–Og），或导入包含 ${sym} 的自定义 BSE JSON 基组（含 ECP）。`;
+  }
+  return null;
+}
 
 const auxiliaryBasisPattern = /(?:-rifit|-jkfit|-jfit|-optri)$/i;
 
