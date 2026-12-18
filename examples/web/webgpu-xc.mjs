@@ -212,6 +212,190 @@ fn ao_eval_tile(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 /**
+ * Order-2 AO evaluation shader for DFT XC analytic forces (Phi, dPhi_{x,y,z},
+ * d2Phi_{xx,xy,xz,yy,yz,zz} through l <= 3 spherical/Cartesian).
+ *
+ * Output layout matches src/dft/xc.cpp (`hessian = {{4,5,6},{5,7,8},{6,8,9}}`):
+ *   jet 0: Phi, 1..3: d_x, d_y, d_z, 4..9: d_xx, d_xy, d_xz, d_yy, d_yz, d_zz
+ * Storage buffers: 6 (<= 8 WebGPU 1.0 minimum), workgroup memory: 0 B.
+ */
+export const AO_EVAL_ORDER2_TILE_WGSL = /* wgsl */ `
+struct AoOrder2Params {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  nshell: u32,
+  jet_stride: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+
+struct XcShellMeta {
+  atom: u32,
+  prim_begin: u32,
+  prim_count: u32,
+  ao_begin: u32,
+  ao_count: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+
+struct XcAoRecord {
+  term_count: u32,
+  l0: u32,
+  l1: u32,
+  l2: u32,
+  w0: f32,
+  w1: f32,
+  w2: f32,
+  _pad: f32,
+};
+
+@group(0) @binding(0) var<uniform> params: AoOrder2Params;
+@group(0) @binding(1) var<storage, read> grid_points: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> centers: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> primitives: array<vec2<f32>>;
+@group(0) @binding(4) var<storage, read> shells: array<XcShellMeta>;
+@group(0) @binding(5) var<storage, read> aos: array<XcAoRecord>;
+@group(0) @binding(6) var<storage, read_write> ao_jets_out: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn ao_eval_order2_tile(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g_local: u32 = gid.x;
+  let s: u32 = gid.y;
+  if (g_local >= params.tile_count || s >= params.nshell) {
+    return;
+  }
+
+  let sh = shells[s];
+  let pt = grid_points[params.point_offset + g_local];
+  let center = centers[sh.atom];
+  let dx: f32 = pt.x - center.x;
+  let dy: f32 = pt.y - center.y;
+  let dz: f32 = pt.z - center.z;
+  let r2: f32 = dx * dx + dy * dy + dz * dz;
+
+  var r0: f32 = 0.0;
+  var r1: f32 = 0.0;
+  var r2_rad: f32 = 0.0;
+  let p_end: u32 = sh.prim_begin + sh.prim_count;
+  for (var p: u32 = sh.prim_begin; p < p_end; p = p + 1u) {
+    let prim = primitives[p];
+    let arg: f32 = -prim.x * r2;
+    if (arg > -87.0) {
+      let e: f32 = prim.y * exp(arg);
+      let m2a: f32 = -2.0 * prim.x;
+      let t1: f32 = m2a * e;
+      r0 = r0 + e;
+      r1 = r1 + t1;
+      r2_rad = r2_rad + m2a * t1;
+    }
+  }
+
+  let row_base: u32 = g_local * params.nao;
+  let ao_end: u32 = sh.ao_begin + sh.ao_count;
+  let stride: u32 = params.jet_stride;
+
+  if (r0 == 0.0 && r1 == 0.0 && r2_rad == 0.0) {
+    for (var ao: u32 = sh.ao_begin; ao < ao_end; ao = ao + 1u) {
+      let idx: u32 = row_base + ao;
+      for (var j: u32 = 0u; j < 10u; j = j + 1u) {
+        ao_jets_out[j * stride + idx] = 0.0;
+      }
+    }
+    return;
+  }
+
+  let dx2: f32 = dx * dx;
+  let dy2: f32 = dy * dy;
+  let dz2: f32 = dz * dz;
+  let dx3: f32 = dx2 * dx;
+  let dy3: f32 = dy2 * dy;
+  let dz3: f32 = dz2 * dz;
+  let dx4: f32 = dx2 * dx2;
+  let dy4: f32 = dy2 * dy2;
+  let dz4: f32 = dz2 * dz2;
+  var xp: array<f32, 6> = array<f32, 6>(1.0, dx, dx2, dx3, dx4, dx4 * dx);
+  var yp: array<f32, 6> = array<f32, 6>(1.0, dy, dy2, dy3, dy4, dy4 * dy);
+  var zp: array<f32, 6> = array<f32, 6>(1.0, dz, dz2, dz3, dz4, dz4 * dz);
+
+  for (var ao: u32 = sh.ao_begin; ao < ao_end; ao = ao + 1u) {
+    let rec = aos[ao];
+    var val: f32 = 0.0;
+    var gx: f32 = 0.0; var gy: f32 = 0.0; var gz: f32 = 0.0;
+    var hxx: f32 = 0.0; var hxy: f32 = 0.0; var hxz: f32 = 0.0;
+    var hyy: f32 = 0.0; var hyz: f32 = 0.0; var hzz: f32 = 0.0;
+
+    for (var t: u32 = 0u; t < rec.term_count; t = t + 1u) {
+      var packed_l: u32 = rec.l0;
+      var w: f32 = rec.w0;
+      if (t == 1u) {
+        packed_l = rec.l1;
+        w = rec.w1;
+      } else if (t == 2u) {
+        packed_l = rec.l2;
+        w = rec.w2;
+      }
+      let lx: u32 = packed_l & 3u;
+      let ly: u32 = (packed_l >> 2u) & 3u;
+      let lz: u32 = (packed_l >> 4u) & 3u;
+
+      let px: f32 = xp[lx];
+      let py: f32 = yp[ly];
+      let pz: f32 = zp[lz];
+      let px1: f32 = xp[lx + 1u];
+      let py1: f32 = yp[ly + 1u];
+      let pz1: f32 = zp[lz + 1u];
+      let px2: f32 = xp[lx + 2u];
+      let py2: f32 = yp[ly + 2u];
+      let pz2: f32 = zp[lz + 2u];
+
+      let lx_m1: u32 = select(0u, lx - 1u, lx > 0u);
+      let ly_m1: u32 = select(0u, ly - 1u, ly > 0u);
+      let lz_m1: u32 = select(0u, lz - 1u, lz > 0u);
+      let lx_m2: u32 = select(0u, lx - 2u, lx > 1u);
+      let ly_m2: u32 = select(0u, ly - 2u, ly > 1u);
+      let lz_m2: u32 = select(0u, lz - 2u, lz > 1u);
+
+      let fx1: f32 = select(0.0, f32(lx) * xp[lx_m1], lx > 0u);
+      let fy1: f32 = select(0.0, f32(ly) * yp[ly_m1], ly > 0u);
+      let fz1: f32 = select(0.0, f32(lz) * zp[lz_m1], lz > 0u);
+      let fx2: f32 = select(0.0, f32(lx * (lx - 1u)) * xp[lx_m2], lx > 1u);
+      let fy2: f32 = select(0.0, f32(ly * (ly - 1u)) * yp[ly_m2], ly > 1u);
+      let fz2: f32 = select(0.0, f32(lz * (lz - 1u)) * zp[lz_m2], lz > 1u);
+
+      val = val + w * r0 * px * py * pz;
+      gx = gx + w * (fx1 * r0 + px1 * r1) * py * pz;
+      gy = gy + w * px * (fy1 * r0 + py1 * r1) * pz;
+      gz = gz + w * px * py * (fz1 * r0 + pz1 * r1);
+
+      hxx = hxx + w * (fx2 * r0 + f32(2u * lx + 1u) * px * r1 + px2 * r2_rad) * py * pz;
+      hyy = hyy + w * px * (fy2 * r0 + f32(2u * ly + 1u) * py * r1 + py2 * r2_rad) * pz;
+      hzz = hzz + w * px * py * (fz2 * r0 + f32(2u * lz + 1u) * pz * r1 + pz2 * r2_rad);
+
+      hxy = hxy + w * (fx1 * fy1 * r0 + (fx1 * py1 + px1 * fy1) * r1 + px1 * py1 * r2_rad) * pz;
+      hxz = hxz + w * (fx1 * fz1 * r0 + (fx1 * pz1 + px1 * fz1) * r1 + px1 * pz1 * r2_rad) * py;
+      hyz = hyz + w * px * (fy1 * fz1 * r0 + (fy1 * pz1 + py1 * fz1) * r1 + py1 * pz1 * r2_rad);
+    }
+
+    let idx: u32 = row_base + ao;
+    ao_jets_out[idx] = val;
+    ao_jets_out[stride + idx] = gx;
+    ao_jets_out[2u * stride + idx] = gy;
+    ao_jets_out[3u * stride + idx] = gz;
+    ao_jets_out[4u * stride + idx] = hxx;
+    ao_jets_out[5u * stride + idx] = hxy;
+    ao_jets_out[6u * stride + idx] = hxz;
+    ao_jets_out[7u * stride + idx] = hyy;
+    ao_jets_out[8u * stride + idx] = hyz;
+    ao_jets_out[9u * stride + idx] = hzz;
+  }
+}
+`;
+
+/**
  * 4x4 register-blocked 64x64x16 shared-memory tiled FP32 GEMM:
  *   C = alpha * op(A) * op(B) + beta * C
  *
@@ -1787,6 +1971,236 @@ fn xc_symmetrize_vxc_ds(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+/**
+ * Per-point DFT XC stationary force contraction (grid-owner translation leg):
+ *   point_grad_ds[g, axis] = sum_{mu: split || center(mu) != owner(g)} contrib(g, mu, axis)
+ *
+ * Uses Knuth two_sum (vec2<f32>) across AOs so summing hundreds of valence terms
+ * preserves full precision and matches XC_FORCE_AO_REDUCE_WGSL for exact sum(F) = 0.
+ * Storage buffers: 6 (<= 8 WebGPU 1.0 minimum), workgroup memory: 0 B.
+ */
+export const XC_FORCE_POINT_SUM_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct XcForceParams {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  jet_stride: u32,
+  p_stride: u32,
+  split_mode: u32,
+  zero_mask: u32,
+  _pad: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: XcForceParams;
+@group(0) @binding(1) var<storage, read> ao_jets: array<f32>;
+@group(0) @binding(2) var<storage, read> p_jets: array<f32>;
+@group(0) @binding(3) var<storage, read> xc_derivs: array<f32>;
+@group(0) @binding(4) var<storage, read> ao_centers: array<u32>;
+@group(0) @binding(5) var<storage, read> point_owners: array<u32>;
+@group(0) @binding(6) var<storage, read_write> point_grad_ds: array<vec2<f32>>;
+
+@compute @workgroup_size(64, 1, 1)
+fn xc_force_point_sum(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g_local: u32 = gid.x;
+  if (g_local >= params.tile_count) {
+    return;
+  }
+  let g: u32 = params.point_offset + g_local;
+  let owner: u32 = point_owners[g];
+  let z: u32 = params.zero_mask;
+  let c_base: u32 = 5u * g;
+  let c0: f32 = xc_derivs[c_base + 0u];
+  let c1: f32 = xc_derivs[c_base + 1u];
+  let c2: f32 = xc_derivs[c_base + 2u];
+  let c3: f32 = xc_derivs[c_base + 3u];
+  let c4: f32 = xc_derivs[c_base + 4u];
+
+  let row_base: u32 = g_local * params.nao;
+  let js: u32 = params.jet_stride;
+  let ps: u32 = params.p_stride;
+  let include_owner: bool = params.split_mode != 0u;
+
+  var ax: vec2<f32> = vec2<f32>(0.0, 0.0);
+  var ay: vec2<f32> = vec2<f32>(0.0, 0.0);
+  var az: vec2<f32> = vec2<f32>(0.0, 0.0);
+
+  for (var mu: u32 = 0u; mu < params.nao; mu = mu + 1u) {
+    if (!include_owner && ao_centers[mu] == owner) {
+      continue;
+    }
+    let idx: u32 = row_base + mu;
+    let p0: f32 = p_jets[idx];
+    let p1: f32 = p_jets[ps + idx];
+    let p2: f32 = p_jets[2u * ps + idx];
+    let p3: f32 = p_jets[3u * ps + idx];
+
+    let d1: f32 = ao_jets[js + idx];
+    let d2: f32 = ao_jets[2u * js + idx];
+    let d3: f32 = ao_jets[3u * js + idx];
+    let hxx: f32 = ao_jets[4u * js + idx];
+    let hxy: f32 = ao_jets[5u * js + idx];
+    let hxz: f32 = ao_jets[6u * js + idx];
+    let hyy: f32 = ao_jets[7u * js + idx];
+    let hyz: f32 = ao_jets[8u * js + idx];
+    let hzz: f32 = ao_jets[9u * js + idx];
+
+    let fx: f32 = c0 * d1 * p0
+      + c1 * (hxx * p0 + d1 * p1)
+      + c2 * (hxy * p0 + d1 * p2)
+      + c3 * (hxz * p0 + d1 * p3)
+      + c4 * (hxx * p1 + hxy * p2 + hxz * p3);
+    let fy: f32 = c0 * d2 * p0
+      + c1 * (hxy * p0 + d2 * p1)
+      + c2 * (hyy * p0 + d2 * p2)
+      + c3 * (hyz * p0 + d2 * p3)
+      + c4 * (hxy * p1 + hyy * p2 + hyz * p3);
+    let fz: f32 = c0 * d3 * p0
+      + c1 * (hxz * p0 + d3 * p1)
+      + c2 * (hyz * p0 + d3 * p2)
+      + c3 * (hzz * p0 + d3 * p3)
+      + c4 * (hxz * p1 + hyz * p2 + hzz * p3);
+
+    ax = ds_add(ax, vec2<f32>(fx, 0.0), z);
+    ay = ds_add(ay, vec2<f32>(fy, 0.0), z);
+    az = ds_add(az, vec2<f32>(fz, 0.0), z);
+  }
+
+  let out_base: u32 = 3u * g;
+  point_grad_ds[out_base + 0u] = ax;
+  point_grad_ds[out_base + 1u] = ay;
+  point_grad_ds[out_base + 2u] = az;
+}
+`;
+
+/**
+ * Per-AO DFT XC stationary force contraction (AO-center leg):
+ *   ao_grad_ds[mu, axis] += sum_{g in tile: split || owner(g) != center(mu)} contrib(g, mu, axis)
+ *
+ * One 64-thread workgroup per AO reduces across all tile points in 1.5 KiB shared
+ * memory using Knuth two_sum (vec2<f32>) and accumulates directly into ao_grad_ds
+ * (zero atomics, zero races). Storage buffers: 6 (<= 8), workgroup memory: 1.5 KiB.
+ */
+export const XC_FORCE_AO_REDUCE_WGSL = /* wgsl */ `
+${DEKKER_XC_DS_WGSL_HELPERS}
+
+struct XcForceParams {
+  point_offset: u32,
+  tile_count: u32,
+  nao: u32,
+  jet_stride: u32,
+  p_stride: u32,
+  split_mode: u32,
+  zero_mask: u32,
+  _pad: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: XcForceParams;
+@group(0) @binding(1) var<storage, read> ao_jets: array<f32>;
+@group(0) @binding(2) var<storage, read> p_jets: array<f32>;
+@group(0) @binding(3) var<storage, read> xc_derivs: array<f32>;
+@group(0) @binding(4) var<storage, read> ao_centers: array<u32>;
+@group(0) @binding(5) var<storage, read> point_owners: array<u32>;
+@group(0) @binding(6) var<storage, read_write> ao_grad_ds: array<vec2<f32>>;
+
+var<workgroup> sh_x: array<vec2<f32>, 64>;
+var<workgroup> sh_y: array<vec2<f32>, 64>;
+var<workgroup> sh_z: array<vec2<f32>, 64>;
+
+@compute @workgroup_size(64, 1, 1)
+fn xc_force_ao_reduce(
+  @builtin(workgroup_id) wg_id: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let mu: u32 = wg_id.x;
+  if (mu >= params.nao) {
+    return;
+  }
+  let tid: u32 = lid.x;
+  let center: u32 = ao_centers[mu];
+  let z: u32 = params.zero_mask;
+  let js: u32 = params.jet_stride;
+  let ps: u32 = params.p_stride;
+  let include_owner: bool = params.split_mode != 0u;
+
+  var ax: vec2<f32> = vec2<f32>(0.0, 0.0);
+  var ay: vec2<f32> = vec2<f32>(0.0, 0.0);
+  var az: vec2<f32> = vec2<f32>(0.0, 0.0);
+
+  var g_local: u32 = tid;
+  while (g_local < params.tile_count) {
+    let g: u32 = params.point_offset + g_local;
+    if (include_owner || point_owners[g] != center) {
+      let c_base: u32 = 5u * g;
+      let c0: f32 = xc_derivs[c_base + 0u];
+      let c1: f32 = xc_derivs[c_base + 1u];
+      let c2: f32 = xc_derivs[c_base + 2u];
+      let c3: f32 = xc_derivs[c_base + 3u];
+      let c4: f32 = xc_derivs[c_base + 4u];
+
+      let idx: u32 = g_local * params.nao + mu;
+      let p0: f32 = p_jets[idx];
+      let p1: f32 = p_jets[ps + idx];
+      let p2: f32 = p_jets[2u * ps + idx];
+      let p3: f32 = p_jets[3u * ps + idx];
+
+      let d1: f32 = ao_jets[js + idx];
+      let d2: f32 = ao_jets[2u * js + idx];
+      let d3: f32 = ao_jets[3u * js + idx];
+      let hxx: f32 = ao_jets[4u * js + idx];
+      let hxy: f32 = ao_jets[5u * js + idx];
+      let hxz: f32 = ao_jets[6u * js + idx];
+      let hyy: f32 = ao_jets[7u * js + idx];
+      let hyz: f32 = ao_jets[8u * js + idx];
+      let hzz: f32 = ao_jets[9u * js + idx];
+
+      let fx: f32 = c0 * d1 * p0
+        + c1 * (hxx * p0 + d1 * p1)
+        + c2 * (hxy * p0 + d1 * p2)
+        + c3 * (hxz * p0 + d1 * p3)
+        + c4 * (hxx * p1 + hxy * p2 + hxz * p3);
+      let fy: f32 = c0 * d2 * p0
+        + c1 * (hxy * p0 + d2 * p1)
+        + c2 * (hyy * p0 + d2 * p2)
+        + c3 * (hyz * p0 + d2 * p3)
+        + c4 * (hxy * p1 + hyy * p2 + hyz * p3);
+      let fz: f32 = c0 * d3 * p0
+        + c1 * (hxz * p0 + d3 * p1)
+        + c2 * (hyz * p0 + d3 * p2)
+        + c3 * (hzz * p0 + d3 * p3)
+        + c4 * (hxz * p1 + hyz * p2 + hzz * p3);
+
+      ax = ds_add(ax, vec2<f32>(fx, 0.0), z);
+      ay = ds_add(ay, vec2<f32>(fy, 0.0), z);
+      az = ds_add(az, vec2<f32>(fz, 0.0), z);
+    }
+    g_local = g_local + 64u;
+  }
+
+  sh_x[tid] = ax;
+  sh_y[tid] = ay;
+  sh_z[tid] = az;
+  workgroupBarrier();
+
+  for (var s: u32 = 32u; s > 0u; s = s >> 1u) {
+    if (tid < s) {
+      sh_x[tid] = ds_add(sh_x[tid], sh_x[tid + s], z);
+      sh_y[tid] = ds_add(sh_y[tid], sh_y[tid + s], z);
+      sh_z[tid] = ds_add(sh_z[tid], sh_z[tid + s], z);
+    }
+    workgroupBarrier();
+  }
+
+  if (tid == 0u) {
+    let out_base: u32 = 3u * mu;
+    ao_grad_ds[out_base + 0u] = ds_add(ao_grad_ds[out_base + 0u], sh_x[0u], z);
+    ao_grad_ds[out_base + 1u] = ds_add(ao_grad_ds[out_base + 1u], sh_y[0u], z);
+    ao_grad_ds[out_base + 2u] = ds_add(ao_grad_ds[out_base + 2u], sh_z[0u], z);
+  }
+}
+`;
+
 // ---------------------------------------------------------------------------
 // Basis & Grid Packing + Pure-JS Reference Mirror (for unit tests)
 // ---------------------------------------------------------------------------
@@ -1934,6 +2348,109 @@ export function evaluateAoGradTileFp32Reference(basisJson, gridPointsF32, pointO
     }
   }
   return {phi, dphiX, dphiY, dphiZ};
+}
+
+/**
+ * Pure-JS FP32 mirror of AO_EVAL_ORDER2_TILE_WGSL for unit-test parity against
+ * finite differences and C++ AoBasis::evaluate(..., order=2).
+ */
+export function evaluateAoOrder2TileFp32Reference(basisJson, gridPointsF32, pointOffset, tileCount) {
+  const f = Math.fround;
+  const packed = packXcBasisForGpu(basisJson);
+  const {nao, nshell, centersF32, primitivesF32, shellsU32, aosRaw} = packed;
+  const aosU32 = new Uint32Array(aosRaw);
+  const aosF32 = new Float32Array(aosRaw);
+  const jetStride = tileCount * nao;
+  const jets = new Float32Array(10 * jetStride);
+
+  for (let s = 0; s < nshell; s++) {
+    const atom = shellsU32[8 * s + 0];
+    const pBeg = shellsU32[8 * s + 1];
+    const pCnt = shellsU32[8 * s + 2];
+    const aoBeg = shellsU32[8 * s + 3];
+    const aoCnt = shellsU32[8 * s + 4];
+    const cx = centersF32[4 * atom + 0];
+    const cy = centersF32[4 * atom + 1];
+    const cz = centersF32[4 * atom + 2];
+
+    for (let g = 0; g < tileCount; g++) {
+      const pIdx = (pointOffset + g) * 4;
+      const dx = f(gridPointsF32[pIdx + 0] - cx);
+      const dy = f(gridPointsF32[pIdx + 1] - cy);
+      const dz = f(gridPointsF32[pIdx + 2] - cz);
+      const r2 = f(f(f(dx * dx) + f(dy * dy)) + f(dz * dz));
+
+      let r0 = f(0), r1 = f(0), r2Rad = f(0);
+      for (let p = pBeg; p < pBeg + pCnt; p++) {
+        const alpha = primitivesF32[2 * p];
+        const coeff = primitivesF32[2 * p + 1];
+        const arg = f(-alpha * r2);
+        if (arg > -87.0) {
+          const e = f(coeff * f(Math.exp(arg)));
+          const m2a = f(-2.0 * alpha);
+          const t1 = f(m2a * e);
+          r0 = f(r0 + e);
+          r1 = f(r1 + t1);
+          r2Rad = f(r2Rad + f(m2a * t1));
+        }
+      }
+      if (r0 === 0 && r1 === 0 && r2Rad === 0) continue;
+
+      const dx2 = f(dx * dx), dy2 = f(dy * dy), dz2 = f(dz * dz);
+      const dx3 = f(dx2 * dx), dy3 = f(dy2 * dy), dz3 = f(dz2 * dz);
+      const dx4 = f(dx2 * dx2), dy4 = f(dy2 * dy2), dz4 = f(dz2 * dz2);
+      const xp = [f(1), dx, dx2, dx3, dx4, f(dx4 * dx)];
+      const yp = [f(1), dy, dy2, dy3, dy4, f(dy4 * dy)];
+      const zp = [f(1), dz, dz2, dz3, dz4, f(dz4 * dz)];
+      const rowBase = g * nao;
+
+      for (let ao = aoBeg; ao < aoBeg + aoCnt; ao++) {
+        const recBase = ao * 8;
+        const tCnt = aosU32[recBase + 0];
+        let val = f(0), gx = f(0), gy = f(0), gz = f(0);
+        let hxx = f(0), hxy = f(0), hxz = f(0), hyy = f(0), hyz = f(0), hzz = f(0);
+        for (let t = 0; t < tCnt; t++) {
+          const pl = aosU32[recBase + 1 + t];
+          const w = aosF32[recBase + 4 + t];
+          const lx = pl & 3, ly = (pl >> 2) & 3, lz = (pl >> 4) & 3;
+          const px = xp[lx], py = yp[ly], pz = zp[lz];
+          const px1 = xp[lx + 1], py1 = yp[ly + 1], pz1 = zp[lz + 1];
+          const px2 = xp[lx + 2], py2 = yp[ly + 2], pz2 = zp[lz + 2];
+          const fx1 = lx > 0 ? f(lx * xp[lx - 1]) : f(0);
+          const fy1 = ly > 0 ? f(ly * yp[ly - 1]) : f(0);
+          const fz1 = lz > 0 ? f(lz * zp[lz - 1]) : f(0);
+          const fx2 = lx > 1 ? f((lx * (lx - 1)) * xp[lx - 2]) : f(0);
+          const fy2 = ly > 1 ? f((ly * (ly - 1)) * yp[ly - 2]) : f(0);
+          const fz2 = lz > 1 ? f((lz * (lz - 1)) * zp[lz - 2]) : f(0);
+
+          val = f(val + f(f(f(w * r0) * px) * f(py * pz)));
+          gx = f(gx + f(f(w * f(f(fx1 * r0) + f(px1 * r1))) * f(py * pz)));
+          gy = f(gy + f(f(w * px) * f(f(f(fy1 * r0) + f(py1 * r1)) * pz)));
+          gz = f(gz + f(f(w * f(px * py)) * f(f(fz1 * r0) + f(pz1 * r1))));
+
+          hxx = f(hxx + f(f(w * f(f(f(fx2 * r0) + f(f((2 * lx + 1) * px) * r1)) + f(px2 * r2Rad))) * f(py * pz)));
+          hyy = f(hyy + f(f(w * px) * f(f(f(f(fy2 * r0) + f(f((2 * ly + 1) * py) * r1)) + f(py2 * r2Rad)) * pz)));
+          hzz = f(hzz + f(f(w * f(px * py)) * f(f(f(fz2 * r0) + f(f((2 * lz + 1) * pz) * r1)) + f(pz2 * r2Rad))));
+
+          hxy = f(hxy + f(f(w * f(f(f(fx1 * fy1) * r0) + f(f(f(fx1 * py1) + f(px1 * fy1)) * r1) + f(f(px1 * py1) * r2Rad))) * pz));
+          hxz = f(hxz + f(f(w * f(f(f(fx1 * fz1) * r0) + f(f(f(fx1 * pz1) + f(px1 * fz1)) * r1) + f(f(px1 * pz1) * r2Rad))) * py));
+          hyz = f(hyz + f(f(w * px) * f(f(f(fy1 * fz1) * r0) + f(f(f(fy1 * pz1) + f(py1 * fz1)) * r1) + f(f(py1 * pz1) * r2Rad))));
+        }
+        const idx = rowBase + ao;
+        jets[0 * jetStride + idx] = val;
+        jets[1 * jetStride + idx] = gx;
+        jets[2 * jetStride + idx] = gy;
+        jets[3 * jetStride + idx] = gz;
+        jets[4 * jetStride + idx] = hxx;
+        jets[5 * jetStride + idx] = hxy;
+        jets[6 * jetStride + idx] = hxz;
+        jets[7 * jetStride + idx] = hyy;
+        jets[8 * jetStride + idx] = hyz;
+        jets[9 * jetStride + idx] = hzz;
+      }
+    }
+  }
+  return jets;
 }
 
 /** Split an FP64 array (or array-like) into interleaved Dekker DS vec2<f32> [hi, lo, ...]. */
@@ -2278,6 +2795,10 @@ const XC_KERNEL_SPECS = Object.freeze({
   xc_weight_gga_ds: {code: XC_WEIGHT_GGA_DS_WGSL, entryPoint: "xc_weight_gga_ds"},
   xc_weight_tau_ds: {code: XC_WEIGHT_TAU_DS_WGSL, entryPoint: "xc_weight_tau_ds"},
   xc_symmetrize_vxc_ds: {code: XC_SYMMETRIZE_VXC_DS_WGSL, entryPoint: "xc_symmetrize_vxc_ds"},
+  // DFT XC analytic nuclear force kernels (order-2 AO jets + Knuth DS reductions):
+  ao_eval_order2_tile: {code: AO_EVAL_ORDER2_TILE_WGSL, entryPoint: "ao_eval_order2_tile"},
+  xc_force_point_sum: {code: XC_FORCE_POINT_SUM_WGSL, entryPoint: "xc_force_point_sum"},
+  xc_force_ao_reduce: {code: XC_FORCE_AO_REDUCE_WGSL, entryPoint: "xc_force_ao_reduce"},
 });
 
 function align4(bytes) {
@@ -3949,6 +4470,248 @@ export class WebGpuResidentXcEngine {
       uploadBytes: this.geometry?.uploadBytes ?? 0,
       vramAoBytes: this.geometry?.vramAoBytes ?? 0,
     };
+  }
+
+  /**
+   * Evaluate the stationary DFT XC nuclear gradient (AO-center + grid-translation
+   * legs, excluding the CPU Becke weight derivative) for one spin density matrix
+   * using GPU order-2 AO jets, 4 tiled FP32 GEMMs P_j = (d_j Phi) * D, and Knuth
+   * double-single (vec2<f32>) reductions so sum(F) = 0 holds to < 1e-12.
+   *
+   * Temporary order-2 VRAM (~15-25 MiB) is destroyed immediately on completion.
+   */
+  async evaluateXcForces(densityF32, xcDerivsF32, pointOwnersU32, {split = false} = {}) {
+    this._checkActive();
+    if (!this.geometry) throw new Error("Call prepareGeometry() before evaluateXcForces().");
+    const t0 = performance.now();
+    const g = this.geometry;
+    const {nao, nshell, npts} = g;
+    const natom = g.packed.natom;
+    const ncoord = 3 * natom;
+    if (
+      densityF32.length < nao * nao ||
+      xcDerivsF32.length < 5 * npts ||
+      pointOwnersU32.length < npts
+    ) {
+      throw new RangeError("XC force input array shorter than expected dimensions.");
+    }
+
+    const u = globalThis.GPUBufferUsage ?? BUFFER_USAGE;
+    const storageIn = u.STORAGE | u.COPY_DST;
+    const storageRw = u.STORAGE | u.COPY_DST | u.COPY_SRC;
+
+    const aoCentersU32 = new Uint32Array(nao);
+    for (let mu = 0; mu < nao; mu++) aoCentersU32[mu] = g.basisJson.aos[mu].atom >>> 0;
+
+    // Choose a compact tile size B so 10-jet AO + 4-plane P buffers stay <= 24 MiB.
+    const bytesPerPt = 14 * nao * 4;
+    const maxForceTile = Math.max(
+      64,
+      Math.min(1024, npts, Math.floor((24 * 1024 * 1024) / Math.max(4, bytesPerPt))),
+    );
+    // Align each plane stride to 64 floats (256 bytes = minStorageBufferOffsetAlignment).
+    const jetStride = Math.ceil((maxForceTile * nao) / 64) * 64;
+    const pStride = jetStride;
+    const aoOrder2Bytes = 10 * jetStride * 4;
+    const pJetsBytes = 4 * pStride * 4;
+    const xcDerivsBytes = 5 * npts * 4;
+    const pointGradBytes = 3 * npts * 8; // vec2<f32>
+    const aoGradBytes = 3 * nao * 8; // vec2<f32>
+
+    const tempBuffers = [];
+    const tempUniforms = [];
+    const trackBuf = buf => {
+      tempBuffers.push(buf);
+      return buf;
+    };
+
+    try {
+      const aoOrder2Buf = trackBuf(this._createBuffer(aoOrder2Bytes, storageRw, "xc-f-ao2"));
+      const pJetsBuf = trackBuf(this._createBuffer(pJetsBytes, storageRw, "xc-f-p"));
+      const densBuf = trackBuf(this._uploadBuffer(densityF32.subarray(0, nao * nao), storageIn, "xc-f-d"));
+      const xcDerivsBuf = trackBuf(this._uploadBuffer(xcDerivsF32.subarray(0, 5 * npts), storageIn, "xc-f-w"));
+      const aoCentersBuf = trackBuf(this._uploadBuffer(aoCentersU32, storageIn, "xc-f-aoc"));
+      const ownersBuf = trackBuf(this._uploadBuffer(pointOwnersU32.subarray(0, npts), storageIn, "xc-f-own"));
+      const pointGradBuf = trackBuf(this._createBuffer(pointGradBytes, storageRw, "xc-f-pg"));
+      const aoGradBuf = trackBuf(this._createBuffer(aoGradBytes, storageRw, "xc-f-aog"));
+      const pointGradRb = trackBuf(this._createBuffer(pointGradBytes, u.MAP_READ | u.COPY_DST, "xc-f-pg-rb"));
+      const aoGradRb = trackBuf(this._createBuffer(aoGradBytes, u.MAP_READ | u.COPY_DST, "xc-f-aog-rb"));
+
+      const ao2Pipe = this._getPipeline("ao_eval_order2_tile");
+      const gemmPipe = this._getPipeline("gemm_64x64_f32");
+      const ptPipe = this._getPipeline("xc_force_point_sum");
+      const aoPipe = this._getPipeline("xc_force_ao_reduce");
+
+      let enc = this.device.createCommandEncoder({label: "xc-force-enc-0"});
+      enc.clearBuffer(aoGradBuf, 0, aoGradBytes);
+      let tilesInEnc = 0;
+      const submitCap = this.maxTilesPerSubmit > 0 ? this.maxTilesPerSubmit : 0;
+
+      for (let offset = 0; offset < npts; offset += maxForceTile) {
+        const count = Math.min(maxForceTile, npts - offset);
+
+        // 1. Evaluate 10 order-2 AO jets for this tile.
+        const aoU = this._makeUniformBuffer(
+          new Uint32Array([offset, count, nao, nshell, jetStride, 0, 0, 0]),
+          "xc-f-ao2-u",
+        );
+        tempUniforms.push(aoU);
+        const aoBg = this.device.createBindGroup({
+          layout: ao2Pipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: aoU}},
+            {binding: 1, resource: {buffer: g.buffers.gridBuf}},
+            {binding: 2, resource: {buffer: g.buffers.centersBuf}},
+            {binding: 3, resource: {buffer: g.buffers.primsBuf}},
+            {binding: 4, resource: {buffer: g.buffers.shellsBuf}},
+            {binding: 5, resource: {buffer: g.buffers.aosBuf}},
+            {binding: 6, resource: {buffer: aoOrder2Buf}},
+          ],
+        });
+        const pAo = enc.beginComputePass();
+        pAo.setPipeline(ao2Pipe);
+        pAo.setBindGroup(0, aoBg);
+        pAo.dispatchWorkgroups(Math.ceil(count / XC_AO_WORKGROUP_SIZE), nshell, 1);
+        pAo.end();
+
+        // 2. Project P_j = (d_j Phi) * D for j in {0, x, y, z}.
+        for (let j = 0; j < 4; j++) {
+          const gRaw = new ArrayBuffer(32);
+          const gu = new Uint32Array(gRaw, 0, 6);
+          const gf = new Float32Array(gRaw, 24, 2);
+          gu[0] = count;
+          gu[1] = nao;
+          gu[2] = nao;
+          gu[3] = 0;
+          gu[4] = j * jetStride;
+          gu[5] = 0;
+          gf[0] = 1.0;
+          gf[1] = 0.0;
+          const gU = this._makeUniformBuffer(gRaw, `xc-f-gemm-u-${j}`);
+          tempUniforms.push(gU);
+          const gBg = this.device.createBindGroup({
+            layout: gemmPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: gU}},
+              {binding: 1, resource: {buffer: aoOrder2Buf}},
+              {binding: 2, resource: {buffer: densBuf}},
+              {
+                binding: 3,
+                resource: {
+                  buffer: pJetsBuf,
+                  offset: j * pStride * 4,
+                  size: pStride * 4,
+                },
+              },
+            ],
+          });
+          const pGemm = enc.beginComputePass();
+          pGemm.setPipeline(gemmPipe);
+          pGemm.setBindGroup(0, gBg);
+          pGemm.dispatchWorkgroups(Math.ceil(nao / XC_GEMM_TILE_N), Math.ceil(count / XC_GEMM_TILE_M), 1);
+          pGemm.end();
+        }
+
+        // 3. Contract per-point (owner) and per-AO (center) force legs in Knuth DS.
+        const fU = this._makeUniformBuffer(
+          new Uint32Array([offset, count, nao, jetStride, pStride, split ? 1 : 0, 0, 0]),
+          "xc-f-u",
+        );
+        tempUniforms.push(fU);
+        const ptBg = this.device.createBindGroup({
+          layout: ptPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: fU}},
+            {binding: 1, resource: {buffer: aoOrder2Buf}},
+            {binding: 2, resource: {buffer: pJetsBuf}},
+            {binding: 3, resource: {buffer: xcDerivsBuf}},
+            {binding: 4, resource: {buffer: aoCentersBuf}},
+            {binding: 5, resource: {buffer: ownersBuf}},
+            {binding: 6, resource: {buffer: pointGradBuf}},
+          ],
+        });
+        const aoRedBg = this.device.createBindGroup({
+          layout: aoPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: fU}},
+            {binding: 1, resource: {buffer: aoOrder2Buf}},
+            {binding: 2, resource: {buffer: pJetsBuf}},
+            {binding: 3, resource: {buffer: xcDerivsBuf}},
+            {binding: 4, resource: {buffer: aoCentersBuf}},
+            {binding: 5, resource: {buffer: ownersBuf}},
+            {binding: 6, resource: {buffer: aoGradBuf}},
+          ],
+        });
+
+        const pPt = enc.beginComputePass();
+        pPt.setPipeline(ptPipe);
+        pPt.setBindGroup(0, ptBg);
+        pPt.dispatchWorkgroups(Math.ceil(count / 64), 1, 1);
+        pPt.end();
+
+        const pRed = enc.beginComputePass();
+        pRed.setPipeline(aoPipe);
+        pRed.setBindGroup(0, aoRedBg);
+        pRed.dispatchWorkgroups(nao, 1, 1);
+        pRed.end();
+
+        tilesInEnc++;
+        if (submitCap > 0 && tilesInEnc >= submitCap && offset + maxForceTile < npts) {
+          this.device.queue.submit([enc.finish()]);
+          enc = this.device.createCommandEncoder({label: `xc-force-enc-${offset}`});
+          tilesInEnc = 0;
+        }
+      }
+
+      enc.copyBufferToBuffer(pointGradBuf, 0, pointGradRb, 0, pointGradBytes);
+      enc.copyBufferToBuffer(aoGradBuf, 0, aoGradRb, 0, aoGradBytes);
+      this.device.queue.submit([enc.finish()]);
+
+      const [pointGradDs, aoGradDs] = await Promise.all([
+        this._readbackF32(pointGradRb, pointGradBytes),
+        this._readbackF32(aoGradRb, aoGradBytes),
+      ]);
+
+      const gradient = new Float64Array(ncoord);
+      const aoComp = split ? new Float64Array(ncoord) : null;
+      const ownerComp = split ? new Float64Array(ncoord) : null;
+      for (let gIdx = 0; gIdx < npts; gIdx++) {
+        const owner = pointOwnersU32[gIdx];
+        const dst = 3 * owner;
+        const src = 6 * gIdx;
+        const vx = pointGradDs[src + 0] + pointGradDs[src + 1];
+        const vy = pointGradDs[src + 2] + pointGradDs[src + 3];
+        const vz = pointGradDs[src + 4] + pointGradDs[src + 5];
+        gradient[dst + 0] += vx;
+        gradient[dst + 1] += vy;
+        gradient[dst + 2] += vz;
+        if (split) {
+          ownerComp[dst + 0] += vx;
+          ownerComp[dst + 1] += vy;
+          ownerComp[dst + 2] += vz;
+        }
+      }
+      for (let mu = 0; mu < nao; mu++) {
+        const center = aoCentersU32[mu];
+        const dst = 3 * center;
+        const src = 6 * mu;
+        const vx = aoGradDs[src + 0] + aoGradDs[src + 1];
+        const vy = aoGradDs[src + 2] + aoGradDs[src + 3];
+        const vz = aoGradDs[src + 4] + aoGradDs[src + 5];
+        gradient[dst + 0] -= vx;
+        gradient[dst + 1] -= vy;
+        gradient[dst + 2] -= vz;
+        if (split) {
+          aoComp[dst + 0] -= vx;
+          aoComp[dst + 1] -= vy;
+          aoComp[dst + 2] -= vz;
+        }
+      }
+      return {gradient, aoComp, ownerComp, elapsedMs: performance.now() - t0};
+    } finally {
+      for (const ub of tempUniforms) ub?.destroy?.();
+      for (const tb of tempBuffers) tb?.destroy?.();
+    }
   }
 
   destroy() {

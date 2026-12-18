@@ -442,6 +442,68 @@ using ExternalFp32RksXcCallback = bool (*)(const AoBasis& basis, const Molecular
  * Returns the previous callback for RAII scoping. */
 ExternalFp32RksXcCallback set_external_fp32_rks_xc_callback(
     ExternalFp32RksXcCallback callback) noexcept;
+
+/** Exact FP64 spin-polarized point-wise XC evaluator passed to an Emscripten
+ * external WebGPU UKS XC bridge during Hybrid FP32 proposal (`fn`), Dekker DS
+ * anchor, and Delta-FP32 polish (`fn_f64`) evaluation. */
+struct ExternalUksPointXcEval {
+  bool (*fn)(const void* ctx, std::size_t npts, const float* alpha_features_f32,
+             const float* beta_features_f32, const double* grid_weights,
+             float* out_alpha_weights_f32, float* out_beta_weights_f32, double& out_energy,
+             double& out_alpha_electrons, double& out_beta_electrons) noexcept;
+  bool (*fn_f64)(const void* ctx, std::size_t npts, const double* alpha_features_f64,
+                 const double* beta_features_f64, const double* grid_weights,
+                 double* out_alpha_weights_f64, double* out_beta_weights_f64, double& out_energy,
+                 double& out_alpha_electrons, double& out_beta_electrons) noexcept;
+  const void* ctx;
+};
+
+struct ExternalUksXcAnchorCapture {
+  std::array<std::vector<double>, 2> features_f64;
+  std::array<std::vector<double>, 2> weights_f64;
+  void* ctx = nullptr;
+  void (*commit)(void* ctx, const AoBasis& basis, const MolecularGrid& grid,
+                 const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
+                 unsigned ingredient_mask, std::array<std::vector<double>, 2>&& features_f64,
+                 std::array<std::vector<double>, 2>&& weights_f64,
+                 const SpinXcIntegral& integral) noexcept = nullptr;
+};
+
+using ExternalFp32UksXcCallback = bool (*)(const AoBasis& basis, const MolecularGrid& grid,
+                                           const std::vector<double>& alpha_density,
+                                           const std::vector<double>& beta_density,
+                                           unsigned ingredient_mask, bool high_precision,
+                                           ExternalUksPointXcEval point_eval,
+                                           SpinXcIntegral& out_integral,
+                                           ExternalUksXcAnchorCapture* anchor_capture) noexcept;
+
+/** Register (or clear with nullptr) the Emscripten external UKS XC hook.
+ * Returns the previous callback for RAII scoping. */
+ExternalFp32UksXcCallback set_external_fp32_uks_xc_callback(
+    ExternalFp32UksXcCallback callback) noexcept;
+
+/** Exact FP64 point-wise XC evaluator for stationary analytic XC nuclear forces
+ * (handles RKS 1-spin and UKS 2-spin, LDA/GGA/mGGA/curated/automatic programs). */
+struct ExternalXcForcePointEval {
+  bool (*fn_f64)(const void* ctx, std::size_t npts, std::size_t spins,
+                 const double* alpha_features_f64, const double* beta_features_f64,
+                 const double* grid_weights, float* out_alpha_derivs_f32,
+                 float* out_beta_derivs_f32, double* out_weight_sensitivity,
+                 double& out_energy) noexcept;
+  const void* ctx;
+};
+
+/** Optional Emscripten-only callback for offloading the AO-center + grid-translation
+ * legs of stationary DFT XC analytic forces to WebGPU (leaving exact FP64 Becke
+ * partition weight derivatives on CPU). */
+using ExternalWebGpuXcForceCallback =
+    bool (*)(const AoBasis& basis, const MolecularGrid& grid,
+             const std::vector<std::vector<double>>& density, ExternalXcForcePointEval point_eval,
+             double& out_energy, std::vector<double>& out_gradient,
+             std::vector<double>& out_weight_sensitivity) noexcept;
+
+ExternalWebGpuXcForceCallback set_external_webgpu_xc_force_callback(
+    ExternalWebGpuXcForceCallback callback) noexcept;
 #endif
 
 }  // namespace generativeqc::dft
