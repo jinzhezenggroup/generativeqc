@@ -1,8 +1,9 @@
 name: Merge queue cleanup
 
 on:
-  pull_request_target:
-    types: [dequeued]
+  # GitHub restricts pull_request_target on public repositories by default,
+  # causing startup_failure on every dequeued PR. Deleting a merge-queue branch
+  # (gh-readonly-queue/*) already fires `delete` immediately on merge or dequeue.
   delete:
   workflow_dispatch:
 

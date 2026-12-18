@@ -186,8 +186,11 @@ def test_ci_aggregate_accepts_only_explicitly_confirmed_orphans() -> None:
 
 def test_dequeue_cleanup_cancels_only_runs_with_deleted_queue_refs() -> None:
     source = (WORKFLOWS / "merge-queue-cleanup.yml").read_text(encoding="utf-8")
-    assert "pull_request_target:" in source
-    assert "types: [dequeued]" in source
+    # Public repos restrict pull_request_target by default (startup_failure);
+    # queue removal deletes gh-readonly-queue/* and fires the `delete` trigger.
+    assert "pull_request_target:" not in source
+    assert "\n  delete:\n" in source
+    assert "startsWith(github.event.ref, 'gh-readonly-queue/')" in source
     assert "actions: write" in source
     assert "-f event=merge_group" in source
     assert "gh-readonly-queue/" in source
