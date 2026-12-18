@@ -944,7 +944,7 @@
           <button type="button" id="select-backend-remote" class="quiet" data-i18n="engineUseRemote">切换到原生引擎</button>
         </div>
         <ol class="quickstart-steps">
-          <li data-i18n="remoteStep1">安装 Python 包（pip install generativeqc）后直接运行下方命令一键启动并打开：</li>
+          <li data-i18n="remoteStep1">安装 Python 包（CPU：pip install generativeqc；NVIDIA GPU：pip install "generativeqc[cuda]"，自动测速拉取对应单卡 CUDA 后端；也可直接安装 GitHub Release 的 CUDA wheel）后运行下方命令一键启动并打开：</li>
           <li data-i18n="remoteStep2">若已在终端启动，可点击“检测本地引擎”或直接打开终端打印的一键连接链接。</li>
           <li data-i18n="remoteStep3">也可手动填写服务器地址与 Bearer Token，点击“连接 / 测试”立即切换。</li>
         </ol>

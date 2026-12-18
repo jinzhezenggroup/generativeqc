@@ -66,9 +66,19 @@ no backend server or Python runtime.
   GenerativeQC and launch the packaged native server:
 
   ```bash
+  # CPU-only
   pip install generativeqc
+
+  # NVIDIA GPU (Linux, Ampere sm_80+; auto-fetches a verified single-arch CUDA
+  # backend from the fastest GitHub Release mirror on first CUDA run)
+  pip install "generativeqc[cuda]"
+
   generativeqc-serve --open
   ```
+
+  See the [installation guide](installation.md#prebuilt-packages) for prebuilt
+  multi-architecture GitHub Release CUDA wheels and offline `generativeqc-cuda`
+  cluster setup.
 
   `generativeqc-serve` binds to `127.0.0.1` by default (`--port 8787`,
   `--device auto|cpu|cuda`), auto-generates a random Bearer token (or accepts
