@@ -3,6 +3,7 @@ import {
   AGENT_DEFAULT_MAX_STEPS,
   AGENT_MAX_STEPS_CEILING,
   AGENT_PROVIDER_PRESETS,
+  AgentRateLimitError,
   buildAgentSystemPrompt,
   clearAgentApiKey,
   createThinkTagSplitter,
@@ -11,7 +12,9 @@ import {
   formatLiveWorkbenchAnchor,
   getAgentProviderPreset,
   isAgentConfigured,
+  isFreeCommunityConfig,
   loadAgentConfig,
+  parseRetryAfterSeconds,
   resolveChatCompletionsUrl,
   resolveModelsUrl,
   runAgentTurn,
@@ -125,8 +128,16 @@ const fetchedModels = await fetchAvailableModels(
 );
 assert.deepEqual(fetchedModels, ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.8-27B"]);
 
-assert.equal(isAgentConfigured({...defaultAgentConfig(), apiKey: ""}), false);
-assert.equal(isAgentConfigured({...defaultAgentConfig(), apiKey: "sk-test"}), true);
+assert.equal(defaultAgentConfig().provider, "kilo-free");
+assert.equal(isAgentConfigured(defaultAgentConfig()), true);
+assert.equal(
+  isAgentConfigured({provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: ""}),
+  false,
+);
+assert.equal(
+  isAgentConfigured({provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: "sk-test"}),
+  true,
+);
 assert.equal(
   isAgentConfigured({provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", apiKey: ""}),
   true,
@@ -891,6 +902,199 @@ assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must matc
   assert.doesNotMatch(translations.en.qsEthanolTitle, /\bIR\b/);
   assert.doesNotMatch(translations.zh.calcActivityAria, /总时间未知/);
   assert.doesNotMatch(translations.en.calcActivityAria, /unknown/i);
+}
+
+// 15. Zero-API-key free trial presets (kilo-free & ovh-free), Retry-After parsing,
+// abortable backoff retry, automatic failover, and structured AgentRateLimitError.
+{
+  const kilo = getAgentProviderPreset("kilo-free");
+  const ovh = getAgentProviderPreset("ovh-free");
+  assert.equal(kilo.id, "kilo-free");
+  assert.equal(kilo.baseUrl, "https://api.kilo.ai/api/gateway");
+  assert.equal(kilo.defaultModel, "kilo-auto/free");
+  assert.equal(kilo.requiresKey, false);
+  assert.equal(kilo.isFreeCommunity, true);
+  assert.equal(kilo.fallbackProviderId, "ovh-free");
+  assert.equal(resolveChatCompletionsUrl(kilo.baseUrl), "https://api.kilo.ai/api/gateway/chat/completions");
+
+  assert.equal(ovh.id, "ovh-free");
+  assert.equal(ovh.baseUrl, "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1");
+  assert.equal(ovh.defaultModel, "gpt-oss-20b");
+  assert.equal(ovh.requiresKey, false);
+  assert.equal(ovh.isFreeCommunity, true);
+  assert.equal(ovh.fallbackProviderId, "kilo-free");
+  assert.equal(
+    resolveChatCompletionsUrl(ovh.baseUrl),
+    "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
+  );
+
+  assert.equal(isFreeCommunityConfig(defaultAgentConfig()), true);
+  assert.equal(isFreeCommunityConfig({provider: "ovh-free", baseUrl: ovh.baseUrl, model: ovh.defaultModel, apiKey: ""}), true);
+  assert.equal(isFreeCommunityConfig({provider: "custom", baseUrl: kilo.baseUrl, model: "m", apiKey: ""}), true);
+  assert.equal(isFreeCommunityConfig({provider: "custom", baseUrl: kilo.baseUrl, model: "m", apiKey: "sk-own"}), false);
+  assert.equal(isFreeCommunityConfig({provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: "sk-own"}), false);
+  assert.equal(isFreeCommunityConfig({provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", apiKey: ""}), false);
+
+  // parseRetryAfterSeconds: numeric header, clamping, HTTP-date, body fallback, absent.
+  assert.equal(parseRetryAfterSeconds(new Headers({"Retry-After": "4"})), 4);
+  assert.equal(parseRetryAfterSeconds({"retry-after": "0.2"}), 1);
+  assert.equal(parseRetryAfterSeconds({"Retry-After": "999"}), 120);
+  const futureDate = new Date(Date.now() + 15_000).toUTCString();
+  const parsedDate = parseRetryAfterSeconds(new Headers({"Retry-After": futureDate}));
+  assert.ok(parsedDate >= 10 && parsedDate <= 20, `expected ~15s from HTTP-date, got ${parsedDate}`);
+  assert.equal(parseRetryAfterSeconds(new Headers(), "Rate limit exceeded, please retry in 7.5 sec"), 7.5);
+  assert.equal(parseRetryAfterSeconds(new Headers(), "Try again; retry after 200 seconds"), 120);
+  assert.equal(parseRetryAfterSeconds(new Headers(), "Rate limit exceeded"), null);
+
+  // Omitted Authorization header when apiKey is empty on kilo-free.
+  let capturedAuth = "SENTINEL";
+  await streamChatCompletion(
+    defaultAgentConfig(),
+    {messages: [{role: "user", content: "hi"}]},
+    {
+      stream: false,
+      fetch: async (_url, init) => {
+        capturedAuth = init.headers.Authorization;
+        return new Response(JSON.stringify({choices: [{message: {content: "ok"}}]}), {
+          status: 200,
+          headers: {"Content-Type": "application/json"},
+        });
+      },
+    },
+  );
+  assert.equal(capturedAuth, undefined, "Authorization header must be omitted when apiKey is empty");
+
+  // 429 + Retry-After: 1 -> automatic retry succeeds on same provider and fires retry event.
+  let retryCalls = 0;
+  const retryEvents = [];
+  const retrySleeps = [];
+  const retryRes = await streamChatCompletion(
+    defaultAgentConfig(),
+    {messages: [{role: "user", content: "test retry"}]},
+    {
+      stream: false,
+      sleep: async ms => { retrySleeps.push(ms); },
+      onRateLimitEvent: evt => retryEvents.push(evt),
+      fetch: async () => {
+        retryCalls += 1;
+        if (retryCalls === 1) {
+          return new Response(JSON.stringify({error: {message: "Too many requests"}}), {
+            status: 429,
+            headers: {"Retry-After": "1"},
+          });
+        }
+        return new Response(JSON.stringify({choices: [{message: {content: "recovered after retry"}}]}), {
+          status: 200,
+          headers: {"Content-Type": "application/json"},
+        });
+      },
+    },
+  );
+  assert.equal(retryCalls, 2);
+  assert.equal(retryRes.content, "recovered after retry");
+  assert.equal(retryEvents.length, 1);
+  assert.equal(retryEvents[0].kind, "retry");
+  assert.equal(retryEvents[0].retryAfterSec, 1);
+  assert.equal(retrySleeps[0], 1500);
+
+  // 429 on kilo-free (no Retry-After) -> seamless failover to ovh-free (gpt-oss-20b) succeeds!
+  const failoverUrls = [];
+  const failoverModels = [];
+  const failoverEvents = [];
+  const failoverRes = await streamChatCompletion(
+    defaultAgentConfig(),
+    {messages: [{role: "user", content: "test failover"}]},
+    {
+      stream: false,
+      sleep: async () => {},
+      onRateLimitEvent: evt => failoverEvents.push(evt),
+      fetch: async (url, init) => {
+        failoverUrls.push(url);
+        failoverModels.push(JSON.parse(init.body).model);
+        if (url.includes("api.kilo.ai")) {
+          return new Response(JSON.stringify({error: {message: "Free quota temporarily busy"}}), {status: 429});
+        }
+        return new Response(JSON.stringify({
+          model: "gpt-oss-20b",
+          choices: [{message: {content: "served by ovh backup"}}],
+        }), {status: 200, headers: {"Content-Type": "application/json"}});
+      },
+    },
+  );
+  assert.equal(failoverRes.content, "served by ovh backup");
+  assert.equal(failoverRes.model, "gpt-oss-20b");
+  assert.deepEqual(failoverUrls, [
+    "https://api.kilo.ai/api/gateway/chat/completions",
+    "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
+  ]);
+  assert.deepEqual(failoverModels, ["kilo-auto/free", "gpt-oss-20b"]);
+  assert.equal(failoverEvents.length, 1);
+  assert.equal(failoverEvents[0].kind, "failover");
+  assert.equal(failoverEvents[0].fromProvider, "kilo-free");
+  assert.equal(failoverEvents[0].toProvider, "ovh-free");
+
+  // 429 on BOTH kilo-free and ovh-free -> throws structured AgentRateLimitError!
+  await assert.rejects(
+    () => streamChatCompletion(
+      defaultAgentConfig(),
+      {messages: [{role: "user", content: "both rate limited"}]},
+      {
+        stream: false,
+        sleep: async () => {},
+        fetch: async () => new Response(JSON.stringify({error: {message: "Busy"}}), {
+          status: 429,
+          headers: {"Retry-After": "30"},
+        }),
+      },
+    ),
+    err => {
+      assert.ok(err instanceof AgentRateLimitError);
+      assert.equal(err.code, "RATE_LIMIT");
+      assert.equal(err.status, 429);
+      assert.equal(err.retryAfterSec, 30);
+      assert.equal(err.isFreeCommunity, true);
+      assert.equal(err.triedFallback, true);
+      return true;
+    },
+  );
+
+  // AbortSignal cancels an active backoff wait immediately.
+  const abortCtrl = new AbortController();
+  const abortPromise = streamChatCompletion(
+    {provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: "sk-1"},
+    {messages: [{role: "user", content: "abort during retry"}]},
+    {
+      stream: false,
+      signal: abortCtrl.signal,
+      onRateLimitEvent: () => abortCtrl.abort(),
+      fetch: async () => new Response("rate limited", {status: 429, headers: {"Retry-After": "5"}}),
+    },
+  );
+  await assert.rejects(() => abortPromise, err => err?.name === "AbortError");
+
+  // New i18n keys: 100% ZH/EN parity, matching placeholders, 0 leaked CJK in EN.
+  const freeTrialKeys = [
+    "agentByokBannerText",
+    "agentByokBannerBtn",
+    "agentFreeTrialBadge",
+    "agentProviderGroupByok",
+    "agentProviderGroupFree",
+    "agentRateLimitRetrying",
+    "agentRateLimitFailover",
+    "agentRateLimitFreeExhausted",
+    "agentRateLimitByokExhausted",
+    "agentRateLimitRetryHint",
+    "agentRateLimitConfigureBtn",
+  ];
+  const extractPlaceholders = s => [...String(s).matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+  for (const key of freeTrialKeys) {
+    const zh = translations.zh[key];
+    const en = translations.en[key];
+    assert.equal(typeof zh, "string", `missing zh key ${key}`);
+    assert.equal(typeof en, "string", `missing en key ${key}`);
+    assert.ok(!/[\u3400-\u9fff]/.test(en), `CJK leaked into en.${key}: ${en}`);
+    assert.deepEqual(extractPlaceholders(zh), extractPlaceholders(en), `placeholder mismatch on ${key}`);
+  }
 }
 
 console.log("agent-unit-test passed");

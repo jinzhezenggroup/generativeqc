@@ -106,12 +106,98 @@ export const AGENT_PROVIDER_PRESETS = Object.freeze([
     requiresKey: true,
     docsUrl: "",
   }),
+  Object.freeze({
+    id: "kilo-free",
+    label: "Kilo Gateway (Free Trial · No Key)",
+    labelZh: "Kilo Gateway（免 Key 免费体验 · 建议改用自有 Key）",
+    baseUrl: "https://api.kilo.ai/api/gateway",
+    defaultModel: "kilo-auto/free",
+    requiresKey: false,
+    isFreeCommunity: true,
+    fallbackProviderId: "ovh-free",
+    docsUrl: "https://kilo.ai/",
+  }),
+  Object.freeze({
+    id: "ovh-free",
+    label: "OVHcloud AI (Free Backup · No Key)",
+    labelZh: "OVHcloud AI（免 Key 备用 · 限 2次/分）",
+    baseUrl: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+    defaultModel: "gpt-oss-20b",
+    requiresKey: false,
+    isFreeCommunity: true,
+    fallbackProviderId: "kilo-free",
+    docsUrl: "https://endpoints.ai.cloud.ovh.net/",
+  }),
 ]);
 
 const providerById = new Map(AGENT_PROVIDER_PRESETS.map(p => [p.id, p]));
 
 export function getAgentProviderPreset(id) {
   return providerById.get(String(id ?? "")) ?? providerById.get("custom");
+}
+
+/** Return true when the active configuration points to a zero-API-key free community trial endpoint. */
+export function isFreeCommunityConfig(cfg) {
+  if (!cfg || typeof cfg !== "object") return false;
+  const preset = getAgentProviderPreset(cfg.provider);
+  if (preset?.isFreeCommunity) return true;
+  if (String(cfg.apiKey ?? "").trim()) return false;
+  const url = String(cfg.baseUrl ?? "").trim().toLowerCase();
+  return (
+    url.includes("api.kilo.ai/api/gateway") ||
+    url.includes("oai.endpoints.kepler.ai.cloud.ovh.net")
+  );
+}
+
+/** Parse Retry-After seconds from HTTP headers (numeric seconds or HTTP-date) or error text.
+ * Clamped to [1, 120] seconds; returns null if unavailable. */
+export function parseRetryAfterSeconds(headers, errorBody = "") {
+  const clamp = sec => Math.min(120, Math.max(1, sec));
+  let rawHeader = null;
+  if (headers) {
+    if (typeof headers.get === "function") {
+      rawHeader = headers.get("retry-after") ?? headers.get("Retry-After");
+    } else if (typeof headers === "object") {
+      rawHeader = headers["retry-after"] ?? headers["Retry-After"] ?? null;
+    }
+  }
+  if (rawHeader !== null && rawHeader !== undefined) {
+    const trimmed = String(rawHeader).trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const val = Number(trimmed);
+      if (Number.isFinite(val) && val > 0) return clamp(val);
+    } else if (trimmed) {
+      const targetMs = Date.parse(trimmed);
+      if (Number.isFinite(targetMs)) {
+        const deltaSec = (targetMs - Date.now()) / 1000;
+        if (deltaSec > 0) return clamp(deltaSec);
+      }
+    }
+  }
+  const text = String(errorBody ?? "");
+  const match = text.match(/retry\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b/i);
+  if (match) {
+    const val = Number(match[1]);
+    if (Number.isFinite(val) && val > 0) return clamp(val);
+  }
+  return null;
+}
+
+/** Structured error thrown when rate-limit retries and free-tier failover are exhausted. */
+export class AgentRateLimitError extends Error {
+  constructor(
+    message,
+    {status = 429, retryAfterSec = null, providerId = "", isFreeCommunity = false, triedFallback = false} = {},
+  ) {
+    super(message);
+    this.name = "AgentRateLimitError";
+    this.code = "RATE_LIMIT";
+    this.status = status;
+    this.retryAfterSec = retryAfterSec;
+    this.providerId = providerId;
+    this.isFreeCommunity = Boolean(isFreeCommunity);
+    this.triedFallback = Boolean(triedFallback);
+  }
 }
 
 /** Validate an OpenAI-compatible base URL: HTTPS anywhere, HTTP strictly on loopback. */
@@ -149,9 +235,10 @@ export function resolveModelsUrl(rawBaseUrl) {
   return `${base}/models`;
 }
 
-/** Default BYOK configuration object. */
+/** Default agent configuration: starts on zero-key Kilo Gateway free trial so first-time
+ * users can test Copilot immediately while strongly recommending BYOK for privacy & limits. */
 export function defaultAgentConfig() {
-  const preset = getAgentProviderPreset("deepseek");
+  const preset = getAgentProviderPreset("kilo-free");
   return {
     provider: preset.id,
     baseUrl: preset.baseUrl,
@@ -409,21 +496,168 @@ function mergeToolCallDeltas(accumulator, deltas) {
 }
 
 /** Format an informative error message from a non-2xx OpenAI-compatible HTTP response. */
-async function readHttpError(response) {
+async function readHttpErrorText(response) {
+  let rawText = "";
   let detail = "";
   try {
-    const text = await response.text();
+    rawText = await response.text();
     try {
-      const parsed = JSON.parse(text);
-      detail = parsed?.error?.message || parsed?.message || text;
+      const parsed = JSON.parse(rawText);
+      detail = parsed?.error?.message || parsed?.message || rawText;
     } catch {
-      detail = text;
+      detail = rawText;
     }
   } catch {
+    rawText = "";
     detail = "";
   }
   const snippet = String(detail).trim().slice(0, 260);
-  return new Error(snippet ? `HTTP ${response.status}: ${snippet}` : `HTTP ${response.status} ${response.statusText || ""}`.trim());
+  return {
+    rawText,
+    message: snippet
+      ? `HTTP ${response.status}: ${snippet}`
+      : `HTTP ${response.status} ${response.statusText || ""}`.trim(),
+  };
+}
+
+async function readHttpError(response) {
+  const {message} = await readHttpErrorText(response);
+  return new Error(message);
+}
+
+function sleepAbortable(ms, signal) {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.("abort", onAbort, {once: true});
+  });
+}
+
+const RATE_LIMIT_STATUSES = new Set([429, 402, 503]);
+
+/** Execute /chat/completions fetch with abortable backoff retry and free-trial failover
+ * (kilo-free <-> ovh-free). Omits Authorization header when apiKey is empty. */
+async function fetchChatWithRateLimitHandling(config, {messages, tools = []}, options = {}) {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetch() is unavailable in this environment.");
+  }
+  const sleepFn = options.sleep ?? sleepAbortable;
+  const initialIsFree = isFreeCommunityConfig(config);
+  let activeConfig = config;
+  let triedFallback = false;
+  let retriedCurrent = false;
+
+  while (true) {
+    const url = resolveChatCompletionsUrl(activeConfig.baseUrl);
+    const headers = {"Content-Type": "application/json"};
+    const key = String(activeConfig.apiKey ?? "").trim();
+    if (key) headers.Authorization = `Bearer ${key}`;
+
+    const body = {
+      model: String(activeConfig.model ?? "").trim(),
+      messages,
+      stream: options.stream !== false,
+      temperature: Number.isFinite(activeConfig.temperature) ? activeConfig.temperature : 0.2,
+    };
+    if (tools.length) {
+      body.tools = tools;
+      body.tool_choice = "auto";
+    }
+
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      throw new Error(`Network/CORS request failed for ${url}: ${error?.message || error}`);
+    }
+
+    if (response.ok) {
+      return {response, effectiveModel: body.model, effectiveProvider: activeConfig.provider || ""};
+    }
+
+    if (!RATE_LIMIT_STATUSES.has(response.status)) {
+      throw await readHttpError(response);
+    }
+
+    const {rawText, message: httpMsg} = await readHttpErrorText(response);
+    const retryAfterSec = parseRetryAfterSeconds(response.headers, rawText);
+    const currentProviderId = String(activeConfig.provider ?? "");
+    const currentIsFree = isFreeCommunityConfig(activeConfig);
+    const currentPreset = getAgentProviderPreset(currentProviderId);
+    const fallbackId = currentIsFree ? currentPreset?.fallbackProviderId : null;
+    const fallbackPreset = fallbackId ? getAgentProviderPreset(fallbackId) : null;
+
+    const doFailover = () => {
+      const fromProvider = currentProviderId;
+      activeConfig = {
+        ...activeConfig,
+        provider: fallbackPreset.id,
+        baseUrl: fallbackPreset.baseUrl,
+        model: fallbackPreset.defaultModel,
+        apiKey: "",
+      };
+      triedFallback = true;
+      retriedCurrent = false;
+      options.onRateLimitEvent?.({
+        kind: "failover",
+        fromProvider,
+        toProvider: fallbackPreset.id,
+        retryAfterSec,
+        status: response.status,
+      });
+    };
+
+    // Seamless failover on free community endpoints when retry-after is unknown/long or a retry already failed.
+    if (fallbackPreset && !triedFallback && (retryAfterSec === null || retryAfterSec > 8 || retriedCurrent)) {
+      doFailover();
+      continue;
+    }
+
+    // One short abortable backoff retry when Retry-After is absent or <= 10s.
+    if (!retriedCurrent && (retryAfterSec ?? 3) <= 10) {
+      const delayMs = Math.min(10000, Math.max(1500, Math.round((retryAfterSec ?? 2.5) * 1000)));
+      options.onRateLimitEvent?.({
+        kind: "retry",
+        delayMs,
+        retryAfterSec,
+        providerId: currentProviderId,
+        status: response.status,
+      });
+      await sleepFn(delayMs, options.signal);
+      retriedCurrent = true;
+      continue;
+    }
+
+    // If a short retry wasn't attempted because retryAfterSec > 10s, still try backup free provider if available.
+    if (fallbackPreset && !triedFallback) {
+      doFailover();
+      continue;
+    }
+
+    throw new AgentRateLimitError(httpMsg, {
+      status: response.status,
+      retryAfterSec,
+      providerId: currentProviderId,
+      isFreeCommunity: initialIsFree || currentIsFree,
+      triedFallback,
+    });
+  }
 }
 
 /** Create a streaming splitter that separates inline `<think>...</think>` blocks
@@ -517,43 +751,13 @@ function extractReasoningField(obj) {
 }
 
 /** Stream one OpenAI-compatible /chat/completions response, supporting SSE, reasoning streams,
- * inline `<think>...</think>` tags, and non-streaming JSON fallback. */
+ * inline `<think>...</think>` tags, rate-limit retry/failover, and non-streaming JSON fallback. */
 export async function streamChatCompletion(config, {messages, tools = []}, options = {}) {
-  const fetchImpl = options.fetch ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") {
-    throw new Error("fetch() is unavailable in this environment.");
-  }
-  const url = resolveChatCompletionsUrl(config.baseUrl);
-  const headers = {"Content-Type": "application/json"};
-  const key = String(config.apiKey ?? "").trim();
-  if (key) headers.Authorization = `Bearer ${key}`;
-
-  const body = {
-    model: String(config.model ?? "").trim(),
-    messages,
-    stream: options.stream !== false,
-    temperature: Number.isFinite(config.temperature) ? config.temperature : 0.2,
-  };
-  if (tools.length) {
-    body.tools = tools;
-    body.tool_choice = "auto";
-  }
-
-  let response;
-  try {
-    response = await fetchImpl(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: options.signal,
-    });
-  } catch (error) {
-    if (error?.name === "AbortError") throw error;
-    throw new Error(`Network/CORS request failed for ${url}: ${error?.message || error}`);
-  }
-  if (!response.ok) {
-    throw await readHttpError(response);
-  }
+  const {response, effectiveModel} = await fetchChatWithRateLimitHandling(
+    config,
+    {messages, tools},
+    options,
+  );
 
   let content = "";
   let reasoning = "";
@@ -599,14 +803,14 @@ export async function streamChatCompletion(config, {messages, tools = []}, optio
       reasoning,
       toolCalls,
       usage: json?.usage ?? null,
-      model: json?.model ?? body.model,
+      model: json?.model ?? effectiveModel,
     };
   }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
-  let resolvedModel = body.model;
+  let resolvedModel = effectiveModel;
   let usage = null;
   const toolAcc = new Map();
 
@@ -723,6 +927,7 @@ export async function runAgentTurn({
   requireConfirmation = async () => true,
   onEvent = () => {},
   fetch: fetchImpl,
+  sleep,
   signal,
 }) {
   const toolByName = new Map(tools.map(t => [t.name, t]));
@@ -786,8 +991,10 @@ export async function runAgentTurn({
       {messages: requestMessages, tools: openAiTools},
       {
         fetch: fetchImpl,
+        sleep,
         signal,
         stream: true,
+        onRateLimitEvent: evt => onEvent({type: "rate-limit", step, ...evt}),
         onReasoningDelta: delta => onEvent({type: "reasoning-delta", step, delta}),
         onDelta: delta => {
           if (thinkingDoneMs === null) {

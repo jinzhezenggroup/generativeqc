@@ -1035,8 +1035,10 @@ try {
   );
   await page.locator("#toggle-agent").click();
   await page.waitForSelector("#agent-drawer:not([hidden])");
-  await page.locator("#agent-banner-setup").click();
+  await page.waitForSelector("#agent-byok-banner:not([hidden])");
+  await page.locator("#agent-byok-setup").click();
   await page.waitForFunction(() => document.querySelector("#agent-settings-dialog")?.open === true);
+  assert.equal(await page.locator("#agent-provider").inputValue(), "deepseek");
   await page.locator("#agent-settings-close").click();
   await page.waitForFunction(() => document.querySelector("#agent-settings-dialog")?.open === false);
   await page.keyboard.press("Escape");

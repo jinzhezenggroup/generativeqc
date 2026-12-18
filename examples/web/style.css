@@ -2851,6 +2851,11 @@ pre {
   color: var(--accent-ink);
   background: var(--accent-soft);
 }
+.agent-provider-badge[data-free="true"] {
+  border-color: var(--warn);
+  color: var(--warn);
+  background: var(--warn-soft);
+}
 .agent-drawer-actions {
   display: flex;
   align-items: center;
@@ -3139,6 +3144,43 @@ pre {
   flex-shrink: 0;
 }
 .agent-config-banner p { margin: 0; font-size: 0.76rem; line-height: 1.45; color: var(--ink); }
+.agent-byok-banner {
+  padding: 0.56rem 0.68rem;
+  border-radius: 10px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+  display: grid;
+  gap: 0.42rem;
+  flex-shrink: 0;
+}
+.agent-byok-banner p {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.44;
+  color: var(--ink);
+}
+.agent-byok-banner button {
+  justify-self: start;
+  font-size: 0.75rem;
+  padding: 0.34rem 0.68rem;
+}
+.agent-rate-limit-card {
+  display: grid;
+  gap: 0.45rem;
+}
+.agent-rate-limit-text {
+  margin: 0;
+  line-height: 1.45;
+}
+.agent-rate-limit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.agent-rate-limit-actions button {
+  font-size: 0.74rem;
+  padding: 0.3rem 0.64rem;
+}
 .agent-quick-prompts {
   display: flex;
   flex-wrap: wrap;

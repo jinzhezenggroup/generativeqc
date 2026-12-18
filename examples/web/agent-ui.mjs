@@ -9,10 +9,12 @@
 import {
   AGENT_DEFAULT_MAX_STEPS,
   AGENT_PROVIDER_PRESETS,
+  AgentRateLimitError,
   clearAgentApiKey,
   fetchAvailableModels,
   getAgentProviderPreset,
   isAgentConfigured,
+  isFreeCommunityConfig,
   loadAgentConfig,
   runAgentTurn,
   saveAgentConfig,
@@ -230,6 +232,9 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
   const clearBtn = byId("agent-clear");
   const configBanner = byId("agent-config-banner");
   const configBannerBtn = byId("agent-banner-setup");
+  const byokBanner = byId("agent-byok-banner");
+  const byokBannerText = byId("agent-byok-banner-text");
+  const byokBannerBtn = byId("agent-byok-setup");
   const providerBadge = byId("agent-provider-badge");
   const messagesEl = byId("agent-messages");
   const emptyEl = byId("agent-empty");
@@ -608,21 +613,40 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     skillsDialog?.showModal?.();
   }
 
+  function shortProviderDisplayName(providerId) {
+    if (providerId === "kilo-free") return "Kilo Gateway";
+    if (providerId === "ovh-free") return "OVHcloud AI";
+    const preset = getAgentProviderPreset(providerId);
+    if (preset.id === "custom") return "Custom";
+    return preset.label;
+  }
+
   function refreshProviderOptionLabels() {
     if (!providerSelect) return;
     const isZh = getLang() === "zh";
-    if (!providerSelect.options.length) {
-      for (const preset of AGENT_PROVIDER_PRESETS) {
+    const prevValue = providerSelect.value || config.provider;
+    const byokPresets = AGENT_PROVIDER_PRESETS.filter(p => !p.isFreeCommunity);
+    const freePresets = AGENT_PROVIDER_PRESETS.filter(p => p.isFreeCommunity);
+    const groups = [];
+    const buildGroup = (label, list) => {
+      if (!list.length) return;
+      const og = document.createElement("optgroup");
+      og.label = label;
+      for (const preset of list) {
         const opt = document.createElement("option");
         opt.value = preset.id;
         opt.textContent = isZh ? (preset.labelZh || preset.label) : preset.label;
-        providerSelect.append(opt);
+        og.append(opt);
       }
-      return;
-    }
-    for (const opt of providerSelect.options) {
-      const preset = getAgentProviderPreset(opt.value);
-      opt.textContent = isZh ? (preset.labelZh || preset.label) : preset.label;
+      groups.push(og);
+    };
+    // Put BYOK providers first (strongly recommended for stability & research privacy),
+    // with rate-limited free-trial community endpoints clearly grouped below.
+    buildGroup(tr("agentProviderGroupByok"), byokPresets);
+    buildGroup(tr("agentProviderGroupFree"), freePresets);
+    providerSelect.replaceChildren(...groups);
+    if (prevValue && providerSelect.querySelector(`option[value="${CSS.escape(prevValue)}"]`)) {
+      providerSelect.value = prevValue;
     }
   }
   refreshProviderOptionLabels();
@@ -652,15 +676,33 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
 
   function syncHeaderAndBanner() {
     const configured = isAgentConfigured(config);
+    const isFree = isFreeCommunityConfig(config);
     if (configBanner) configBanner.hidden = configured;
+    if (byokBanner) {
+      const showByokRec = configured && isFree;
+      byokBanner.hidden = !showByokRec;
+      if (showByokRec && byokBannerText) {
+        byokBannerText.textContent = tr("agentByokBannerText", {
+          provider: shortProviderDisplayName(config.provider),
+        });
+      }
+    }
     if (providerBadge) {
-      if (configured) {
+      if (configured && isFree) {
+        providerBadge.textContent = tr("agentFreeTrialBadge", {
+          provider: shortProviderDisplayName(config.provider),
+        });
+        providerBadge.dataset.configured = "true";
+        providerBadge.dataset.free = "true";
+      } else if (configured) {
         const preset = getAgentProviderPreset(config.provider);
         providerBadge.textContent = `${preset.id === "custom" ? "Custom" : preset.id} · ${config.model}`;
         providerBadge.dataset.configured = "true";
+        providerBadge.dataset.free = "false";
       } else {
         providerBadge.textContent = tr("agentNotConfiguredBadge");
         providerBadge.dataset.configured = "false";
+        providerBadge.dataset.free = "false";
       }
     }
     if (emptyEl) emptyEl.hidden = conversation.length > 0;
@@ -742,10 +784,20 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     label.className = "agent-thinking-label";
     label.textContent = tr("agentThinkingLive", {seconds: "0.0"});
     el.append(dots, label);
+    let overrideText = "";
     return {
       el,
       setElapsed(secStr) {
-        label.textContent = tr("agentThinkingLive", {seconds: secStr});
+        if (!overrideText) {
+          label.textContent = tr("agentThinkingLive", {seconds: secStr});
+        }
+      },
+      setStatusText(text) {
+        overrideText = String(text ?? "");
+        if (overrideText) label.textContent = overrideText;
+      },
+      clearStatusText() {
+        overrideText = "";
       },
     };
   }
@@ -811,12 +863,52 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     return {bubble, body};
   }
 
+  function openByokSettings({preferByokPreset = false} = {}) {
+    syncSettingsFormFromConfig();
+    if (preferByokPreset && isFreeCommunityConfig(config) && providerSelect) {
+      const recommended = getAgentProviderPreset("deepseek");
+      providerSelect.value = recommended.id;
+      baseUrlInput.value = recommended.baseUrl;
+      modelInput.value = recommended.defaultModel;
+      syncProviderDocsLink(recommended.id);
+    }
+    if (settingsStatus) settingsStatus.textContent = "";
+    dialog?.showModal?.();
+    if (preferByokPreset && apiKeyInput) {
+      apiKeyInput.focus();
+    }
+  }
+
   function appendErrorNotice(text) {
     const note = document.createElement("div");
     note.className = "agent-msg agent-msg-error";
     note.textContent = text;
     messagesEl.append(note);
     scrollMessagesToBottom();
+  }
+
+  function appendRateLimitNotice(err) {
+    const card = document.createElement("div");
+    card.className = "agent-msg agent-msg-error agent-rate-limit-card";
+    const msg = document.createElement("p");
+    msg.className = "agent-rate-limit-text";
+    const retryHint = Number.isFinite(err?.retryAfterSec) && err.retryAfterSec > 0
+      ? tr("agentRateLimitRetryHint", {seconds: Math.ceil(err.retryAfterSec)})
+      : "";
+    msg.textContent = err?.isFreeCommunity
+      ? tr("agentRateLimitFreeExhausted", {retryHint})
+      : tr("agentRateLimitByokExhausted", {status: err?.status || 429, retryHint});
+    const actions = document.createElement("div");
+    actions.className = "agent-rate-limit-actions";
+    const byokBtn = document.createElement("button");
+    byokBtn.type = "button";
+    byokBtn.className = "primary";
+    byokBtn.textContent = tr("agentRateLimitConfigureBtn");
+    byokBtn.addEventListener("click", () => openByokSettings({preferByokPreset: true}));
+    actions.append(byokBtn);
+    card.append(msg, actions);
+    messagesEl.append(card);
+    scrollMessagesToBottom({force: true});
   }
 
   function createToolCard(name, args, {scroll = true} = {}) {
@@ -985,7 +1077,14 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
               reasoningCard?.setElapsed(secStr);
             }, 100);
             scrollMessagesToBottom();
+          } else if (evt.type === "rate-limit") {
+            const noticeText = evt.kind === "failover"
+              ? tr("agentRateLimitFailover", {provider: shortProviderDisplayName(evt.toProvider)})
+              : tr("agentRateLimitRetrying", {seconds: Math.max(1, Math.round((evt.delayMs || 2500) / 1000))});
+            thinkingPill?.setStatusText(noticeText);
+            scrollMessagesToBottom();
           } else if (evt.type === "reasoning-delta") {
+            thinkingPill?.clearStatusText();
             if (!currentBubble) currentBubble = createAssistantBubble();
             currentReasoning += evt.delta;
             if (!reasoningCard) {
@@ -1050,6 +1149,8 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
       }
       if (err?.name === "AbortError") {
         appendErrorNotice(tr("agentStopped"));
+      } else if (err instanceof AgentRateLimitError || err?.code === "RATE_LIMIT") {
+        appendRateLimitNotice(err);
       } else {
         appendErrorNotice(tr("agentErrorPrefix", {message: err?.message || String(err)}));
       }
@@ -1166,16 +1267,9 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     }
   });
 
-  settingsBtn?.addEventListener("click", () => {
-    syncSettingsFormFromConfig();
-    if (settingsStatus) settingsStatus.textContent = "";
-    dialog?.showModal?.();
-  });
-  configBannerBtn?.addEventListener("click", () => {
-    syncSettingsFormFromConfig();
-    if (settingsStatus) settingsStatus.textContent = "";
-    dialog?.showModal?.();
-  });
+  settingsBtn?.addEventListener("click", () => openByokSettings({preferByokPreset: false}));
+  configBannerBtn?.addEventListener("click", () => openByokSettings({preferByokPreset: false}));
+  byokBannerBtn?.addEventListener("click", () => openByokSettings({preferByokPreset: true}));
   dialogClose?.addEventListener("click", () => dialog?.close?.());
   dialog?.addEventListener("click", event => {
     if (event.target === dialog) dialog.close();

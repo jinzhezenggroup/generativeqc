@@ -120,6 +120,10 @@
       <p data-i18n="agentBannerText">BYOK 模式：API Key 仅保存在本机浏览器并直连你配置的 OpenAI 兼容服务（支持 DeepSeek、ModelScope、OpenRouter、OpenAI、本地 Ollama 等）。</p>
       <button type="button" id="agent-banner-setup" class="primary" data-i18n="agentBannerSetup">配置 BYOK / Ollama</button>
     </div>
+    <div id="agent-byok-banner" class="agent-byok-banner" role="note" hidden>
+      <p id="agent-byok-banner-text"></p>
+      <button type="button" id="agent-byok-setup" class="primary" data-i18n="agentByokBannerBtn">配置自有 API Key</button>
+    </div>
     <div id="agent-quick-prompts" class="agent-quick-prompts">
       <button type="button" class="quiet agent-chip" data-agent-prompt-key="agentQuickOptFreq" data-i18n="agentQuickOptFreqLabel">优化并查虚频</button>
       <button type="button" class="quiet agent-chip" data-agent-prompt-key="agentQuickRecommend" data-i18n="agentQuickRecommendLabel">推荐方法与基组</button>
@@ -1092,7 +1096,7 @@
         </div>
       </label>
       <label>
-        <span data-i18n="agentApiKeyLabel">API Key（本地 Ollama 可留空）</span>
+        <span data-i18n="agentApiKeyLabel">API Key（免 Key 体验 / 本地 Ollama 可留空）</span>
         <div class="agent-key-row">
           <input id="agent-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
           <button type="button" id="agent-toggle-key" class="quiet" aria-pressed="false" data-i18n="agentToggleKey">显示</button>
