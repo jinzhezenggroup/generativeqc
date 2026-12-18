@@ -5,6 +5,9 @@
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__)) && \
     !defined(GQC_ORDERED_BINARY_FORCE_SCALAR)
 #include <immintrin.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #define GQC_ORDERED_BINARY_AVX2 1
 #else
 #define GQC_ORDERED_BINARY_AVX2 0
@@ -15,7 +18,20 @@ namespace generativeqc::tensor::ordered_binary_contraction {
 /** Runtime capability only; generated layout/alias/finite guards own admission. */
 inline bool available() noexcept {
 #if GQC_ORDERED_BINARY_AVX2
+#if defined(_MSC_VER)
+  // clang-cl defines __clang__ but links against the MSVC runtime without
+  // libclang_rt.builtins' __cpu_model; query CPUID + XCR0 directly instead.
+  int info[4]{};
+  __cpuid(info, 0);
+  if (info[0] < 7) return false;
+  __cpuid(info, 1);
+  if ((info[2] & ((1 << 27) | (1 << 28))) != ((1 << 27) | (1 << 28))) return false;
+  if ((_xgetbv(0) & 0x6) != 0x6) return false;
+  __cpuidex(info, 7, 0);
+  return (info[1] & (1 << 5)) != 0;
+#else
   return __builtin_cpu_supports("avx2");
+#endif
 #else
   return false;
 #endif
