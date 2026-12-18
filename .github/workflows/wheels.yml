@@ -542,14 +542,16 @@ jobs:
           CIBW_TEST_COMMAND: >-
             python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1; xtb=generativeqc.Calculator(method='gfn2-xtb', device='cpu'); xr=xtb.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert xr.energy < -0.5" && generativeqc --version && generativeqc methods --json >/dev/null && generativeqc-cuda status --json >/dev/null
           CIBW_ENVIRONMENT_MACOS: >-
-            MACOSX_DEPLOYMENT_TARGET=14.0
+            MACOSX_DEPLOYMENT_TARGET=15.0
             CMAKE_BUILD_PARALLEL_LEVEL=4
+            SKBUILD_BUILD_DIR=build/skbuild-macos
             GENERATIVEQC_ENABLE_CUDA=OFF
             GENERATIVEQC_ENABLE_AOT_SHELLS=ON
             GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=OFF
             OPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3
             LibArchive_ROOT=/opt/homebrew/opt/libarchive
             CCACHE_DIR=${{ runner.temp }}/ccache-cpu-macos-arm64
+            CCACHE_BASEDIR=${{ github.workspace }}
             CCACHE_MAXSIZE=2G
             CCACHE_COMPILERCHECK=content
         with:
@@ -646,7 +648,8 @@ jobs:
           python -m pip install --disable-pip-version-check "sccache>=0.16.0" ninja delvewheel
           python -m venv build/wheel-openblas-provider
           build/wheel-openblas-provider/Scripts/python.exe -m pip install --disable-pip-version-check --no-deps "scipy-openblas32==0.3.34.0.0"
-          cl.exe 2>&1 | head -n 1 || true
+          mkdir -p "${RUNNER_TEMP}/sccache-cpu-windows-amd64"
+          clang-cl --version
           ninja --version
           sccache --version
 
@@ -655,9 +658,19 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sccache-cpu-windows-amd64
-          key: sccache-cpu-wheel-v1-windows_amd64-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'pyproject.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: sccache-cpu-wheel-v2-windows_amd64-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'include/**', 'src/**', 'python/generativeqc_compiler/**', 'python/generativeqc/**', 'tools/**', 'pyproject.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            sccache-cpu-wheel-v1-windows_amd64-
+            sccache-cpu-wheel-v2-windows_amd64-
+
+      - name: Start Windows sccache server from runner temp
+        shell: bash
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}\sccache-cpu-windows-amd64
+          SCCACHE_CACHE_SIZE: 2G
+        run: |
+          # Start sccache after cache restore and from RUNNER_TEMP so the daemon
+          # sees restored entries and never locks scikit-build-core's build tree.
+          (cd "${RUNNER_TEMP}" && sccache --start-server)
 
       - name: Build and test CPU Windows amd64 wheel
         timeout-minutes: 105
@@ -666,20 +679,23 @@ jobs:
           CIBW_BUILD: cp311-win_amd64
           CIBW_ARCHS_WINDOWS: AMD64
           GQC_OPENBLAS_PROVIDER_PYTHON: "${{ github.workspace }}/build/wheel-openblas-provider/Scripts/python.exe"
+          SCCACHE_DIR: "${{ runner.temp }}\\sccache-cpu-windows-amd64"
+          SCCACHE_CACHE_SIZE: "2G"
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: "python {package}/python/ci/repair-desktop-wheel.py {dest_dir} {wheel}"
           CIBW_TEST_COMMAND: >-
             python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1; xtb=generativeqc.Calculator(method='gfn2-xtb', device='cpu'); xr=xtb.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert xr.energy < -0.5; from generativeqc import cuda_cli; assert cuda_cli.main(['status', '--json']) == 0"
           CIBW_ENVIRONMENT_WINDOWS: >-
             CMAKE_GENERATOR=Ninja
-            CC=cl
-            CXX=cl
+            CC=clang-cl
+            CXX=clang-cl
+            CMAKE_C_COMPILER=clang-cl
+            CMAKE_CXX_COMPILER=clang-cl
             CMAKE_BUILD_PARALLEL_LEVEL=4
+            SKBUILD_BUILD_DIR=build/skbuild-win
             GENERATIVEQC_ENABLE_CUDA=OFF
             GENERATIVEQC_BUILD_CLI=OFF
             GENERATIVEQC_ENABLE_AOT_SHELLS=ON
             GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT=OFF
-            SCCACHE_DIR=${{ runner.temp }}/sccache-cpu-windows-amd64
-            SCCACHE_CACHE_SIZE=2G
         with:
           package-dir: .
           output-dir: wheelhouse-cpu-windows
