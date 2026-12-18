@@ -103,8 +103,15 @@ def test_native_stationary_assembly_smoke(native: Any) -> None:
         assert result[2][0] < 2e-11 and result[2][4] < 2e-9
 
 
-@pytest.mark.parametrize("spins", [1, 2])
-@pytest.mark.parametrize("bj", [0, 1])
+@pytest.mark.parametrize(
+    ("spins", "bj"),
+    [
+        (1, 0),
+        (1, 1),
+        (2, 1),
+        pytest.param(2, 0, marks=pytest.mark.ci_nightly),
+    ],
+)
 def test_independently_batched_complete_raw_columns_and_fallback(
     native: Any, spins: int, bj: int
 ) -> None:
@@ -237,8 +244,17 @@ def _energy(
     return energy
 
 
-@pytest.mark.parametrize("spins", [1, 2])
-@pytest.mark.parametrize("residual", [0, 1, 2])
+@pytest.mark.parametrize(
+    ("spins", "residual"),
+    [
+        (1, 0),
+        (1, 1),
+        (1, 2),
+        (2, 1),
+        pytest.param(2, 0, marks=pytest.mark.ci_nightly),
+        pytest.param(2, 2, marks=pytest.mark.ci_nightly),
+    ],
+)
 def test_stationary_columns_against_independent_reconverged_energies(
     native: Any,
     spins: int,

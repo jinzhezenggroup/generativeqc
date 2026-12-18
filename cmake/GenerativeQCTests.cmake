@@ -215,11 +215,22 @@ macro(generativeqc_add_native_tests)
     generativeqc_native_test(generativeqc_dlpno_ccsd_t_tests
                        tests/native/test_dlpno_ccsd_t.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
-    set_tests_properties(generativeqc_dlpno_ccsd_t_tests PROPERTIES TIMEOUT 900)
+    set_tests_properties(generativeqc_dlpno_ccsd_t_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_DLPNO_CCSDT_SLICE=core")
+    add_test(NAME generativeqc_dlpno_ccsd_t_heldout_tests
+      COMMAND generativeqc_dlpno_ccsd_t_tests --slice=heldout)
+    set_tests_properties(generativeqc_dlpno_ccsd_t_heldout_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_tests
                        tests/native/test_smooth_dlpno_sparse.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
-    set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_SPARSE_SLICE=core")
+    add_test(NAME generativeqc_smooth_dlpno_sparse_local_tests
+      COMMAND generativeqc_smooth_dlpno_sparse_tests --slice=local)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_local_tests PROPERTIES TIMEOUT 900)
+    add_test(NAME generativeqc_smooth_dlpno_sparse_scaling_tests
+      COMMAND generativeqc_smooth_dlpno_sparse_tests --slice=scaling)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_scaling_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_forces_tests
                        tests/native/test_smooth_dlpno_sparse_forces.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
@@ -352,10 +363,21 @@ macro(generativeqc_add_native_tests)
     set_tests_properties(generativeqc_smooth_dlpno_phase4_focal_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_dlpno_ccsd_t_tests
                        tests/native/test_dlpno_ccsd_t.cpp)
-    set_tests_properties(generativeqc_dlpno_ccsd_t_tests PROPERTIES TIMEOUT 900)
+    set_tests_properties(generativeqc_dlpno_ccsd_t_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_DLPNO_CCSDT_SLICE=core")
+    add_test(NAME generativeqc_dlpno_ccsd_t_heldout_tests
+      COMMAND generativeqc_dlpno_ccsd_t_tests --slice=heldout)
+    set_tests_properties(generativeqc_dlpno_ccsd_t_heldout_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_tests
                        tests/native/test_smooth_dlpno_sparse.cpp)
-    set_tests_properties(generativeqc_smooth_dlpno_sparse_tests PROPERTIES TIMEOUT 900)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_tests
+      PROPERTIES TIMEOUT 900 ENVIRONMENT "GENERATIVEQC_SPARSE_SLICE=core")
+    add_test(NAME generativeqc_smooth_dlpno_sparse_local_tests
+      COMMAND generativeqc_smooth_dlpno_sparse_tests --slice=local)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_local_tests PROPERTIES TIMEOUT 900)
+    add_test(NAME generativeqc_smooth_dlpno_sparse_scaling_tests
+      COMMAND generativeqc_smooth_dlpno_sparse_tests --slice=scaling)
+    set_tests_properties(generativeqc_smooth_dlpno_sparse_scaling_tests PROPERTIES TIMEOUT 900)
     generativeqc_native_test(generativeqc_smooth_dlpno_sparse_forces_tests
                        tests/native/test_smooth_dlpno_sparse_forces.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_sparse_forces_tests PROPERTIES TIMEOUT 900)
@@ -411,16 +433,19 @@ macro(generativeqc_add_native_tests)
   # durations so parallel CI runners avoid straggler tails (e.g., stranding
   # generativeqc_dlpno_ccsd_t_tests at the end) without altering any coverage.
   foreach(_cost_entry IN ITEMS
-      "generativeqc_smooth_dlpno_sparse_tests:411"
-      "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:351"
-      "generativeqc_dlpno_ccsd_t_tests:299"
-      "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:247"
-      "generativeqc_smooth_dlpno_phase4_uhf_tests:195"
-      "generativeqc_smooth_dlpno_phase1_tests:189"
-      "generativeqc_f12_3203_3204_tests:136"
-      "generativeqc_smooth_dlpno_local_f12_uhf_tests:103"
-      "generativeqc_smooth_dlpno_audit_calibration_tests:103"
-      "generativeqc_smooth_dlpno_phase3_tests:85"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:250"
+      "generativeqc_smooth_dlpno_sparse_scaling_tests:230"
+      "generativeqc_dlpno_ccsd_t_heldout_tests:210"
+      "generativeqc_smooth_dlpno_phase4_uhf_tests:200"
+      "generativeqc_smooth_dlpno_sparse_local_tests:160"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:150"
+      "generativeqc_dlpno_ccsd_t_tests:140"
+      "generativeqc_f12_3203_3204_tests:130"
+      "generativeqc_smooth_dlpno_sparse_tests:125"
+      "generativeqc_smooth_dlpno_local_f12_uhf_tests:105"
+      "generativeqc_smooth_dlpno_phase1_tests:100"
+      "generativeqc_smooth_dlpno_phase3_tests:90"
+      "generativeqc_smooth_dlpno_audit_calibration_tests:65"
       "generativeqc_f12_3588_part3_track_d_tests:54"
       "generativeqc_smooth_dlpno_audit_crossings_tests:51"
       "generativeqc_smooth_dlpno_phase2_tests:41"

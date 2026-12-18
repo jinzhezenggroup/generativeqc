@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -1391,24 +1392,53 @@ void test_localized_ccsd_nonzero_singles_parity_and_telemetry() {
 
 }  // namespace
 
-int main() {
-  try {
-    test_canonical_parity();
-    test_smooth_and_hard_convergence();
-    test_fragment_additivity();
-    test_host_memory_budget_fail_closed();
-    test_review_guard_and_invariance_regressions();
-    test_local_candidates_3c_provider_and_zero_weight_invariance();
-    test_localized_ccsd_nonzero_singles_parity_and_telemetry();
-    test_alkane_chain_scaling_and_memory();
-#if GENERATIVEQC_HAS_CUDA
-    if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
-      test_cuda_bucketed_parity_and_budget();
+int main(int argc, char** argv) {
+  std::string slice = "all";
+  if (const char* env_slice = std::getenv("GENERATIVEQC_SPARSE_SLICE");
+      env_slice != nullptr && env_slice[0] != '\0') {
+    slice = env_slice;
+  }
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg.rfind("--slice=", 0) == 0) {
+      slice = arg.substr(8);
     } else {
-      std::cout << "[Test 6] Skipped CUDA bucketed parity (no visible CUDA device).\n";
+      std::cerr << "ERROR: unknown argument: " << arg << "\n";
+      return 2;
     }
+  }
+  const bool run_all = (slice == "all");
+  const bool run_core = run_all || (slice == "core");
+  const bool run_local = run_all || (slice == "local");
+  const bool run_scaling = run_all || (slice == "scaling");
+  if (!run_core && !run_local && !run_scaling) {
+    std::cerr << "ERROR: unknown --slice value '" << slice
+              << "' (expected all, core, local, or scaling)\n";
+    return 2;
+  }
+  try {
+    if (run_core) {
+      test_canonical_parity();
+      test_smooth_and_hard_convergence();
+      test_fragment_additivity();
+      test_host_memory_budget_fail_closed();
+      test_review_guard_and_invariance_regressions();
+#if GENERATIVEQC_HAS_CUDA
+      if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
+        test_cuda_bucketed_parity_and_budget();
+      } else {
+        std::cout << "[Test 6] Skipped CUDA bucketed parity (no visible CUDA device).\n";
+      }
 #endif
-    std::cout << "ALL test_smooth_dlpno_sparse TESTS PASSED!\n";
+    }
+    if (run_local) {
+      test_local_candidates_3c_provider_and_zero_weight_invariance();
+      test_localized_ccsd_nonzero_singles_parity_and_telemetry();
+    }
+    if (run_scaling) {
+      test_alkane_chain_scaling_and_memory();
+    }
+    std::cout << "ALL test_smooth_dlpno_sparse (" << slice << ") TESTS PASSED!\n";
     return 0;
   } catch (const std::exception& e) {
     std::cerr << "ERROR: " << e.what() << "\n";

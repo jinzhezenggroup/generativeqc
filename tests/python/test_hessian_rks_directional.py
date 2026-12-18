@@ -342,15 +342,20 @@ def test_global_translation_has_zero_rks_nuclear_rhs(case: typing.Any) -> None:
     )
 
 
-def test_complete_rks_hvp_matches_reconverged_analytic_gradient(
-    case: typing.Any, tmp_path: typing.Any
+@pytest.fixture(scope="module")
+def _shared_rks_hvp_cache(tmp_path_factory: pytest.TempPathFactory) -> typing.Any:
+    """Reuse compiled native HVP probes across tests in this module."""
+    return tmp_path_factory.mktemp("rks-hvp-shared")
+
+
+def _assert_complete_rks_hvp_matches_reconverged_analytic_gradient(
+    case: typing.Any, cache_root: typing.Any, grad_root: typing.Any
 ) -> None:
-    """Gate the first complete LDA/PBE HVP against displaced analytic gradients."""
     method, operator, direction, _ = case
     result = rks_hvp(
         operator,
         direction,
-        cache=tmp_path / "hvp",
+        cache=cache_root,
         solver_options=GMRESOptions(atol=1e-12, rtol=1e-11),
     )
     assert result.directional_response.response.solve_result.converged
@@ -390,7 +395,7 @@ def test_complete_rks_hvp_matches_reconverged_analytic_gradient(
                             complete_rks_gradient_diagnostic(
                                 current.state,
                                 basis,
-                                cache=tmp_path / "gradient",
+                                cache=grad_root,
                                 execution="reference",
                             ).gradient,
                             copy=True,
@@ -402,8 +407,37 @@ def test_complete_rks_hvp_matches_reconverged_analytic_gradient(
     assert errors[-1] < max(0.35 * errors[0], 2e-5), errors
 
 
+def test_complete_rks_hvp_matches_reconverged_analytic_gradient(
+    case: typing.Any, _shared_rks_hvp_cache: typing.Any, tmp_path: typing.Any
+) -> None:
+    """Gate the complete PBE-RKS HVP against displaced analytic gradients on every PR."""
+    method, _, _, _ = case
+    if method != "pbe-rks":
+        pytest.skip(
+            "PBE-RKS covers the routine GGA+semilocal FD convergence gate; LDA-RKS runs nightly"
+        )
+    _assert_complete_rks_hvp_matches_reconverged_analytic_gradient(
+        case, _shared_rks_hvp_cache, tmp_path / "gradient"
+    )
+
+
+@pytest.mark.ci_nightly
+def test_complete_lda_rks_hvp_matches_reconverged_analytic_gradient(
+    case: typing.Any, _shared_rks_hvp_cache: typing.Any, tmp_path: typing.Any
+) -> None:
+    """Gate the alternate LDA-RKS HVP against displaced analytic gradients nightly."""
+    method, _, _, _ = case
+    if method != "lda-rks":
+        pytest.skip(
+            "covered by test_complete_rks_hvp_matches_reconverged_analytic_gradient"
+        )
+    _assert_complete_rks_hvp_matches_reconverged_analytic_gradient(
+        case, _shared_rks_hvp_cache, tmp_path / "gradient"
+    )
+
+
 def test_complete_rks_hvp_many_reuses_one_multi_rhs_response(
-    case: typing.Any, tmp_path: typing.Any, monkeypatch: pytest.MonkeyPatch
+    case: typing.Any, _shared_rks_hvp_cache: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Complete HVP blocks must not fall back to one CPKS solve per direction."""
     import generativeqc.rks_hessian_directional as rks_directional_module
@@ -427,7 +461,7 @@ def test_complete_rks_hvp_many_reuses_one_multi_rhs_response(
     result = rks_hvp_many(
         operator,
         np.stack((direction, other)),
-        cache=tmp_path / "hvp-many",
+        cache=_shared_rks_hvp_cache,
         strategy="blocked",
         solver_options=GMRESOptions(atol=1e-12, rtol=1e-11),
     )
@@ -467,7 +501,7 @@ def test_complete_rks_hvp_many_reuses_one_multi_rhs_response(
 
 
 def test_public_rks_hvp_uses_native_recycled_controller(
-    case: typing.Any, tmp_path: typing.Any, monkeypatch: pytest.MonkeyPatch
+    case: typing.Any, _shared_rks_hvp_cache: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The supported default recycled HVP closes its RHS schedule in native code."""
     from generativeqc import _native, response_solver
@@ -484,7 +518,7 @@ def test_public_rks_hvp_uses_native_recycled_controller(
     other /= np.linalg.norm(other)
     directions = np.stack((direction, other))
     options = GMRESOptions(atol=1e-12, rtol=1e-11)
-    cache = tmp_path / "shared-runtime"
+    cache = _shared_rks_hvp_cache
     reference = rks_hvp_many(
         operator,
         directions,
