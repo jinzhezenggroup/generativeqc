@@ -41,6 +41,7 @@ const swiftshaderMode = cliArgs.includes("--swiftshader");
 const e2eScfMode = cliArgs.includes("--e2e-scf");
 const dsBenchMode = cliArgs.includes("--ds-bench");
 const e2eGpuOnly = cliArgs.includes("--e2e-gpu-only");
+const simulateMobileMode = cliArgs.includes("--simulate-mobile");
 const e2eFilterArg = cliArgs.find(a => a.startsWith("--e2e-filter="))?.slice("--e2e-filter=".length) ?? "";
 const siteArg = cliArgs.find(a => !a.startsWith("--")) ?? "build-web-mt/examples/web/site";
 const siteDir = resolve(siteArg);
@@ -274,7 +275,11 @@ try {
       const gpuReady = await new Promise((resolve, reject) => {
         gpuWorker.onmessage = ({data}) => { if (data?.type === "webgpu-xc-ready") resolve(data); };
         gpuWorker.onerror = err => reject(new Error(err.message || "gpuWorker error"));
-        gpuWorker.postMessage({type: "init", allowFallbackAdapter: ${swiftshaderMode ? "true" : "false"}});
+        gpuWorker.postMessage({
+          type: "init",
+          allowFallbackAdapter: ${swiftshaderMode ? "true" : "false"},
+          simulateMobile: ${simulateMobileMode ? "true" : "false"},
+        });
       });
       if (!gpuReady.available) throw new Error("webgpu-xc-worker unavailable: " + JSON.stringify(gpuReady));
 
@@ -357,6 +362,14 @@ try {
         {
           label: "Ibuprofen (33a) / r2SCAN-3c (grid 1, E+F, Hybrid)",
           job: {...ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 1, withForces: true, optimize: false},
+        },
+        {
+          label: "Ibuprofen (33a) / r2SCAN-3c (grid 2, E, Hybrid)",
+          job: {...ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 2, withForces: false, optimize: false},
+        },
+        {
+          label: "Ibuprofen (33a) / r2SCAN-3c (grid 2, E+F, Hybrid)",
+          job: {...ibuprofen, method: "r2scan-3c-rks", basis: "def2-mTZVPP", charge: 0, multiplicity: 1, grid: 2, withForces: true, optimize: false},
         },
         {
           label: "C18H38 (56a) / r2SCAN-3c (grid 1, E, Hybrid)",
@@ -456,8 +469,16 @@ try {
     assert.doesNotMatch(e2eReport.uiCheck.engineTagOff, /WebGPU/, "engine-tag should hide WebGPU when toggled off");
     for (const r of e2eReport.results) {
       assert.ok(r.webgpuXcCalls > 0, `${r.label}: expected webgpuXcCalls > 0, got ${r.webgpuXcCalls}`);
-      assert.equal(r.cpuFallbackCalls, 0, `${r.label}: expected cpuFallbackCalls == 0, got ${r.cpuFallbackCalls}`);
-      assert.ok(r.dsAnchorCalls >= 1, `${r.label}: expected dsAnchorCalls >= 1, got ${r.dsAnchorCalls}`);
+      if (simulateMobileMode) {
+        // Mobile profile (dsEnabled === false): takes only a few exact CPU FP64 anchors
+        // (<= 5) and keeps subsequent polish iterations on fast pure-FP32 GPU Delta-XC!
+        assert.equal(r.dsAnchorCalls, 0, `${r.label}: mobile profile must not invoke GPU Dekker DS`);
+        assert.ok(r.deltaPolishCalls >= 1, `${r.label}: mobile profile must execute GPU Delta-FP32 polish (got ${r.deltaPolishCalls})`);
+        assert.ok(r.cpuFallbackCalls <= 5, `${r.label}: mobile profile CPU anchors (${r.cpuFallbackCalls}) exceeded bound 5`);
+      } else {
+        assert.equal(r.cpuFallbackCalls, 0, `${r.label}: expected cpuFallbackCalls == 0, got ${r.cpuFallbackCalls}`);
+        assert.ok(r.dsAnchorCalls >= 1, `${r.label}: expected dsAnchorCalls >= 1, got ${r.dsAnchorCalls}`);
+      }
       if (r.absDeltaEHa !== null) {
         assert.ok(r.absDeltaEHa < (r.parityTolHa ?? 1e-10), `${r.label}: |dE|=${r.absDeltaEHa} >= ${r.parityTolHa ?? 1e-10} Ha`);
       }

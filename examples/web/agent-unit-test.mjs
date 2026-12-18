@@ -795,4 +795,50 @@ assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must matc
   assert.equal(draftRes.applied, "sketch2d");
 }
 
+// 13. Phase-profile & WebGPU diagnostic breakdown i18n parity & placeholder consistency.
+{
+  const phaseKeys = [
+    "phaseProfileSummaryTitle",
+    "phaseProfileSummaryRij",
+    "phaseProfileSummaryRijGpu",
+    "phaseProfileSummaryXc",
+    "phaseProfileSummaryXcGpu",
+    "phaseProfileSummaryDiag",
+    "phaseProfileSummaryGemm",
+    "phaseProfileSummaryPrep",
+    "phaseProfileAccelLabel",
+    "phaseProfileAccelCpu",
+    "phaseProfileAccelWebGpu",
+    "phaseProfileModePrefix",
+    "phaseProfileRowRij",
+    "phaseProfileRowXc",
+    "phaseProfileRowLinalg",
+    "phaseProfileRowPrep",
+    "phaseProfileGpuCalls",
+    "phaseProfileCalls",
+    "phaseProfileGpuPrep",
+    "phaseProfileRijDims",
+    "phaseProfileXcProposal",
+    "phaseProfileXcAnchor",
+    "phaseProfileXcDelta",
+    "phaseProfileXcFallback",
+    "phaseProfileDiagDetail",
+    "phaseProfileGemmDetail",
+    "phaseProfileRijPrepSub",
+  ];
+  const extractPlaceholders = s => [...String(s).matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+  for (const key of phaseKeys) {
+    const zh = translations.zh[key];
+    const en = translations.en[key];
+    assert.equal(typeof zh, "string", `missing zh key ${key}`);
+    assert.equal(typeof en, "string", `missing en key ${key}`);
+    assert.ok(!/[\u3400-\u9fff]/.test(en), `CJK leaked into en.${key}: ${en}`);
+    assert.deepEqual(
+      extractPlaceholders(zh),
+      extractPlaceholders(en),
+      `placeholder mismatch on ${key}`,
+    );
+  }
+}
+
 console.log("agent-unit-test passed");

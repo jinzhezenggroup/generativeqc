@@ -756,6 +756,334 @@ fn xc_eval_lda_pbe(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 /**
+ * In-GPU closed-shell RKS r2SCAN (Furness et al., J. Phys. Chem. Lett. 2020)
+ * point functional evaluator for early FP32 SCF proposal iterations (1 round-trip,
+ * zero CPU feature/weight transfers).
+ *
+ * Matches GenerativeQC's compiled Libxc-7.0 `evaluate_r2scan_point` convention:
+ *   - Input features[5*g + 0..4] = (rho, gx, gy, gz, tau) (total RKS quantities)
+ *   - Output xc_weights[5*g + 0..4] = (w*v_rho, w*v_g_scale*gx, ..., w*0.5*v_tau)
+ *   - Output point_scalars[g] = (w * e_xc, w * rho)
+ *
+ * WebGPU 1.0 compliant: 4 storage buffers (<= 8), 0 workgroup storage.
+ */
+export const XC_EVAL_R2SCAN_WGSL = /* wgsl */ `
+struct R2scanEvalParams {
+  point_offset: u32,
+  tile_count: u32,
+  _pad0: u32,
+  _pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: R2scanEvalParams;
+@group(0) @binding(1) var<storage, read> grid_pts: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> features: array<f32>;
+@group(0) @binding(3) var<storage, read_write> xc_weights: array<f32>;
+@group(0) @binding(4) var<storage, read_write> point_scalars: array<vec2<f32>>;
+
+const R2_PI: f32 = 3.141592653589793;
+const R2_CX: f32 = 0.7385587663820224;       // (3/4) * (3/pi)^(1/3)
+const R2_CK: f32 = 2.871234000188191;        // (3/10) * (3*pi^2)^(2/3)
+const R2_K1: f32 = 0.065;
+const R2_MU_GE: f32 = 0.12345679012345678;   // 10/81
+const R2_H0X: f32 = 1.174;
+const R2_A1: f32 = 4.9479;
+const R2_ETA: f32 = 0.001;
+const R2_DP2_4: f32 = 0.016983563041;        // 0.361^4
+const R2_C1X: f32 = 0.667;
+const R2_C2X: f32 = 0.8;
+const R2_DX: f32 = 1.24;
+const R2_CN_C2: f32 = -0.12082102611960825;  // (20/27 + 5*eta/3) * C2
+const R2_P_DENOM: f32 = 38.28312000250922;   // 4 * (3*pi^2)^(2/3)
+const R2_T2_NUM: f32 = 0.06346651825433926;  // pi / (16 * (3*pi^2)^(1/3))
+const R2_RS_C: f32 = 0.6203504908994000;     // (3 / (4*pi))^(1/3)
+
+// PW92 modified LSDA1 parameters (unpolarized)
+const R2_PW_A: f32 = 0.0310907;
+const R2_PW_ALPHA1: f32 = 0.21370;
+const R2_PW_B1: f32 = 7.5957;
+const R2_PW_B2: f32 = 3.5876;
+const R2_PW_B3: f32 = 1.6382;
+const R2_PW_B4: f32 = 0.49294;
+
+// SCAN / r2SCAN correlation parameters
+const R2_B1C: f32 = 0.0285764;
+const R2_B2C: f32 = 0.0889;
+const R2_B3C: f32 = 0.125541;
+const R2_CHI_INF: f32 = 0.12802585262625815;
+const R2_GAMMA: f32 = 0.031090690869654895;  // (1 - ln 2) / pi^2
+const R2_BETA_A: f32 = 0.06672455060314922;
+const R2_BETA_B: f32 = 0.1;
+const R2_BETA_C: f32 = 0.1778;
+const R2_C1C: f32 = 0.64;
+const R2_C2C: f32 = 1.5;
+const R2_DC: f32 = 0.7;
+const R2_K_DY: f32 = -0.8473594772512028;    // f_c'(1) / (27 * gamma)
+
+fn r2scan_expm1_pos(x: f32) -> f32 {
+  if (x < 1.0e-3) {
+    return x * (1.0 + x * (0.5 + x * (0.16666667 + x * 0.041666668)));
+  }
+  return exp(x) - 1.0;
+}
+
+fn r2scan_log1p_pos(x: f32) -> f32 {
+  if (x < 1.0e-3) {
+    return x * (1.0 - x * (0.5 - x * (0.33333334 - x * 0.25)));
+  }
+  return log(1.0 + x);
+}
+
+fn r2scan_f_alpha_x(a: f32) -> vec2<f32> {
+  if (a <= 0.0) {
+    let inv: f32 = 1.0 / (1.0 - a);
+    let arg: f32 = -R2_C1X * a * inv;
+    let e: f32 = select(0.0, exp(arg), arg > -80.0);
+    return vec2<f32>(e, e * (-R2_C1X * inv * inv));
+  }
+  if (a <= 2.5) {
+    // Horner evaluation of degree-7 rSCAN exchange switching polynomial & derivative.
+    var v: f32 = -0.023185843322;
+    var dv: f32 = 0.0;
+    dv = fma(dv, a, v); v = fma(v, a, 0.234528941479);
+    dv = fma(dv, a, v); v = fma(v, a, -0.887998041597);
+    dv = fma(dv, a, v); v = fma(v, a, 1.451297044490);
+    dv = fma(dv, a, v); v = fma(v, a, -0.663086601049);
+    dv = fma(dv, a, v); v = fma(v, a, -0.4445555);
+    dv = fma(dv, a, v); v = fma(v, a, -0.667);
+    dv = fma(dv, a, v); v = fma(v, a, 1.0);
+    return vec2<f32>(v, dv);
+  }
+  let inv: f32 = 1.0 / (1.0 - a);
+  let arg: f32 = R2_C2X * inv;
+  let e: f32 = select(0.0, exp(arg), arg > -80.0);
+  let v: f32 = -R2_DX * e;
+  return vec2<f32>(v, v * (R2_C2X * inv * inv));
+}
+
+fn r2scan_f_alpha_c(a: f32) -> vec2<f32> {
+  if (a <= 0.0) {
+    let inv: f32 = 1.0 / (1.0 - a);
+    let arg: f32 = -R2_C1C * a * inv;
+    let e: f32 = select(0.0, exp(arg), arg > -80.0);
+    return vec2<f32>(e, e * (-R2_C1C * inv * inv));
+  }
+  if (a <= 2.5) {
+    // Horner evaluation of degree-7 rSCAN correlation switching polynomial & derivative.
+    var v: f32 = -0.051848879792;
+    var dv: f32 = 0.0;
+    dv = fma(dv, a, v); v = fma(v, a, 0.516884468372);
+    dv = fma(dv, a, v); v = fma(v, a, -1.915710236206);
+    dv = fma(dv, a, v); v = fma(v, a, 3.061560252175);
+    dv = fma(dv, a, v); v = fma(v, a, -1.535685604549);
+    dv = fma(dv, a, v); v = fma(v, a, -0.4352);
+    dv = fma(dv, a, v); v = fma(v, a, -0.64);
+    dv = fma(dv, a, v); v = fma(v, a, 1.0);
+    return vec2<f32>(v, dv);
+  }
+  let inv: f32 = 1.0 / (1.0 - a);
+  let arg: f32 = R2_C2C * inv;
+  let e: f32 = select(0.0, exp(arg), arg > -80.0);
+  let v: f32 = -R2_DC * e;
+  return vec2<f32>(v, v * (R2_C2C * inv * inv));
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn xc_eval_r2scan(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g_local: u32 = gid.x;
+  if (g_local >= params.tile_count) {
+    return;
+  }
+  let g: u32 = params.point_offset + g_local;
+  let base: u32 = g * 5u;
+  let w: f32 = grid_pts[g].w;
+  let raw_rho: f32 = features[base + 0u];
+  let rho: f32 = max(raw_rho, 0.0);
+
+  if (rho <= 1.0e-14) {
+    xc_weights[base + 0u] = 0.0;
+    xc_weights[base + 1u] = 0.0;
+    xc_weights[base + 2u] = 0.0;
+    xc_weights[base + 3u] = 0.0;
+    xc_weights[base + 4u] = 0.0;
+    point_scalars[g] = vec2<f32>(0.0, w * rho);
+    return;
+  }
+
+  let gx: f32 = features[base + 1u];
+  let gy: f32 = features[base + 2u];
+  let gz: f32 = features[base + 3u];
+  let sigma: f32 = fma(gx, gx, fma(gy, gy, gz * gz));
+  let tau: f32 = max(features[base + 4u], 0.0);
+
+  let rho13: f32 = pow(rho, 1.0 / 3.0);
+  let rho23: f32 = rho13 * rho13;
+  let rho43: f32 = rho23 * rho23;
+  let rho53: f32 = rho * rho23;
+
+  // Dimensionless reduced gradient squared p = s^2 (computed via s to avoid rho^(8/3) underflow).
+  let s_scale: f32 = 1.0 / (sqrt(R2_P_DENOM) * rho43);
+  let s_val: f32 = min(sqrt(sigma) * s_scale, 1.0e18);
+  let p: f32 = s_val * s_val;
+  let dp_dsigma: f32 = s_scale * s_scale;
+  let dp_drho: f32 = -(8.0 / 3.0) * p / rho;
+
+  // Regularized iso-orbital indicator alpha_bar (Eq. S6 of Furness et al. 2020).
+  let tau_w: f32 = sigma / (8.0 * rho);
+  let tau_u: f32 = R2_CK * rho53;
+  let d_alpha: f32 = tau_u + R2_ETA * tau_w;
+  let alpha: f32 = (tau - tau_w) / d_alpha;
+  let da_dtau: f32 = 1.0 / d_alpha;
+  let da_dsigma: f32 = -(1.0 + R2_ETA * alpha) / (8.0 * rho * d_alpha);
+  let da_drho: f32 = ((1.0 + R2_ETA * alpha) * tau_w - (5.0 / 3.0) * alpha * tau_u) / (rho * d_alpha);
+
+  // --- r2SCAN Exchange ---
+  let ex_u: f32 = -R2_CX * rho * rho13;
+  let dex_u_drho: f32 = -(4.0 / 3.0) * R2_CX * rho13;
+  let p2_dp: f32 = (p * p) / R2_DP2_4;
+  let exp_p: f32 = select(0.0, exp(-p2_dp), p2_dp < 80.0);
+  let x_val: f32 = (R2_CN_C2 * exp_p + R2_MU_GE) * p;
+  let dx_dp: f32 = R2_CN_C2 * exp_p * (1.0 - 2.0 * p2_dp) + R2_MU_GE;
+  let k1_px: f32 = R2_K1 + x_val;
+  let h1x: f32 = 1.0 + R2_K1 * (1.0 - R2_K1 / k1_px);
+  let dh1x_dp: f32 = ((R2_K1 * R2_K1) / (k1_px * k1_px)) * dx_dp;
+
+  var gx_val: f32 = 1.0;
+  var dgx_dp: f32 = 0.0;
+  if (s_val > 1.0e-12) {
+    let p14: f32 = sqrt(s_val);
+    let arg_g: f32 = -R2_A1 / p14;
+    if (arg_g > -80.0) {
+      let eg: f32 = exp(arg_g);
+      gx_val = 1.0 - eg;
+      dgx_dp = -eg * (0.25 * R2_A1 / (p * p14));
+    }
+  }
+
+  let fx_pair: vec2<f32> = r2scan_f_alpha_x(alpha);
+  let fx_a: f32 = fx_pair.x;
+  let dfx_da: f32 = fx_pair.y;
+  let hx: f32 = h1x + fx_a * (R2_H0X - h1x);
+  let fx_enh: f32 = hx * gx_val;
+  let dfx_dp: f32 = (1.0 - fx_a) * dh1x_dp * gx_val + hx * dgx_dp;
+  let dfx_da_tot: f32 = dfx_da * (R2_H0X - h1x) * gx_val;
+
+  let ex: f32 = ex_u * fx_enh;
+  let vx_rho: f32 = dex_u_drho * fx_enh + ex_u * (dfx_dp * dp_drho + dfx_da_tot * da_drho);
+  let vx_sigma: f32 = ex_u * (dfx_dp * dp_dsigma + dfx_da_tot * da_dsigma);
+  let vx_tau: f32 = ex_u * (dfx_da_tot * da_dtau);
+
+  // --- r2SCAN Correlation ---
+  let rs: f32 = R2_RS_C / rho13;
+  let srs: f32 = sqrt(rs);
+  let drs_drho: f32 = -rs / (3.0 * rho);
+
+  // LSDA1 (PW92 modified) + 1st & 2nd rs derivatives
+  let q0: f32 = -2.0 * R2_PW_A * (1.0 + R2_PW_ALPHA1 * rs);
+  let dq0: f32 = -2.0 * R2_PW_A * R2_PW_ALPHA1;
+  let q1: f32 = 2.0 * R2_PW_A * (R2_PW_B1 * srs + R2_PW_B2 * rs + R2_PW_B3 * rs * srs + R2_PW_B4 * rs * rs);
+  let dq1: f32 = 2.0 * R2_PW_A * (0.5 * R2_PW_B1 / srs + R2_PW_B2 + 1.5 * R2_PW_B3 * srs + 2.0 * R2_PW_B4 * rs);
+  let ddq1: f32 = 2.0 * R2_PW_A * (-0.25 * R2_PW_B1 / (rs * srs) + 0.75 * R2_PW_B3 / srs + 2.0 * R2_PW_B4);
+  let l1: f32 = r2scan_log1p_pos(1.0 / q1);
+  let u1: f32 = q1 * (q1 + 1.0);
+  let du1: f32 = (2.0 * q1 + 1.0) * dq1;
+  let e_lsda1: f32 = q0 * l1;
+  let de_lsda1: f32 = dq0 * l1 - q0 * dq1 / u1;
+  let dde_lsda1: f32 = (q0 * dq1 * du1 - (2.0 * dq0 * dq1 + q0 * ddq1) * u1) / (u1 * u1);
+
+  // LSDA0 (SCAN e_c^LDA0) + 1st & 2nd rs derivatives
+  let d0: f32 = 1.0 + R2_B2C * srs + R2_B3C * rs;
+  let dd0: f32 = 0.5 * R2_B2C / srs + R2_B3C;
+  let ddd0: f32 = -0.25 * R2_B2C / (rs * srs);
+  let e_lsda0: f32 = -R2_B1C / d0;
+  let de_lsda0: f32 = R2_B1C * dd0 / (d0 * d0);
+  let dde_lsda0: f32 = R2_B1C * (ddd0 * d0 - 2.0 * dd0 * dd0) / (d0 * d0 * d0);
+
+  // ec0 (single-orbital correlation branch)
+  let g_inf: f32 = pow(1.0 + 4.0 * R2_CHI_INF * p, -0.25);
+  let g_inf2: f32 = g_inf * g_inf;
+  let dg_inf_dp: f32 = -R2_CHI_INF * g_inf2 * g_inf2 * g_inf;
+  let w0: f32 = r2scan_expm1_pos(-e_lsda0 / R2_B1C);
+  let dw0: f32 = -(w0 + 1.0) * de_lsda0 / R2_B1C;
+  let den0: f32 = 1.0 + w0 * (1.0 - g_inf);
+  let ec0: f32 = e_lsda0 + R2_B1C * r2scan_log1p_pos(w0 * (1.0 - g_inf));
+  let dec0_drs: f32 = de_lsda0 + (R2_B1C * (1.0 - g_inf) / den0) * dw0;
+  let dec0_dp: f32 = -(R2_B1C * w0 / den0) * dg_inf_dp;
+
+  // ec1 (uniform-gas gradient expansion branch)
+  let t_scale: f32 = sqrt(R2_T2_NUM) / (rho * sqrt(rho13));
+  let t_val: f32 = min(sqrt(sigma) * t_scale, 1.0e18);
+  let t2: f32 = t_val * t_val;
+  let dt2_dsigma: f32 = t_scale * t_scale;
+  let dt2_drho: f32 = -(7.0 / 3.0) * t2 / rho;
+
+  var ec1: f32 = e_lsda1;
+  var dec1_drs: f32 = de_lsda1;
+  var dec1_dp: f32 = 0.0;
+  var dec1_dt2: f32 = 0.0;
+  let x1: f32 = -e_lsda1 / R2_GAMMA;
+  if (x1 < 80.0 && x1 > 1.0e-7) {
+    let w1: f32 = r2scan_expm1_pos(x1);
+    let dw1: f32 = -(w1 + 1.0) * de_lsda1 / R2_GAMMA;
+    let b_den: f32 = 1.0 + R2_BETA_C * rs;
+    let beta: f32 = R2_BETA_A * (1.0 + R2_BETA_B * rs) / b_den;
+    let dbeta: f32 = R2_BETA_A * (R2_BETA_B - R2_BETA_C) / (b_den * b_den);
+
+    let y: f32 = beta * t2 / (R2_GAMMA * w1);
+    let dy_dt2: f32 = beta / (R2_GAMMA * w1);
+    let dy_drs: f32 = y * (dbeta / beta - dw1 / w1);
+
+    let de01: f32 = e_lsda0 - e_lsda1;
+    let dde01: f32 = de_lsda0 - de_lsda1;
+    let ddde01: f32 = dde_lsda0 - dde_lsda1;
+    let m_rs: f32 = 20.0 * rs * dde01 - 45.0 * R2_ETA * de01;
+    let dm_rs: f32 = 20.0 * dde01 + 20.0 * rs * ddde01 - 45.0 * R2_ETA * dde01;
+
+    let ep: f32 = p * exp_p;
+    let dep_dp: f32 = (1.0 - 2.0 * p2_dp) * exp_p;
+    let dy_corr: f32 = (R2_K_DY / w1) * m_rs * ep;
+    let ddy_dp: f32 = (R2_K_DY / w1) * m_rs * dep_dp;
+    let ddy_drs: f32 = (R2_K_DY / w1) * (dm_rs - m_rs * (dw1 / w1)) * ep;
+
+    let ag: f32 = max(1.0 + 4.0 * (y - dy_corr), 1.0e-30);
+    let g_c: f32 = pow(ag, -0.25);
+    let g_c2: f32 = g_c * g_c;
+    let g_c5: f32 = g_c2 * g_c2 * g_c;
+    let den1: f32 = 1.0 + w1 * (1.0 - g_c);
+    ec1 = e_lsda1 + R2_GAMMA * r2scan_log1p_pos(w1 * (1.0 - g_c));
+    dec1_drs = de_lsda1 + (R2_GAMMA / den1) * (dw1 * (1.0 - g_c) + w1 * g_c5 * (dy_drs - ddy_drs));
+    dec1_dp = (R2_GAMMA / den1) * (-w1 * g_c5 * ddy_dp);
+    dec1_dt2 = (R2_GAMMA / den1) * (w1 * g_c5 * dy_dt2);
+  }
+
+  let fc_pair: vec2<f32> = r2scan_f_alpha_c(alpha);
+  let fc_a: f32 = fc_pair.x;
+  let dfc_da: f32 = fc_pair.y;
+  let eps_c: f32 = ec1 + fc_a * (ec0 - ec1);
+  let deps_drs: f32 = (1.0 - fc_a) * dec1_drs + fc_a * dec0_drs;
+  let deps_dp: f32 = (1.0 - fc_a) * dec1_dp + fc_a * dec0_dp;
+  let deps_dt2: f32 = (1.0 - fc_a) * dec1_dt2;
+  let deps_da: f32 = dfc_da * (ec0 - ec1);
+
+  let ec: f32 = rho * eps_c;
+  let vc_rho: f32 = eps_c + rho * (deps_drs * drs_drho + deps_dp * dp_drho + deps_dt2 * dt2_drho + deps_da * da_drho);
+  let vc_sigma: f32 = rho * (deps_dp * dp_dsigma + deps_dt2 * dt2_dsigma + deps_da * da_dsigma);
+  let vc_tau: f32 = rho * (deps_da * da_dtau);
+
+  let v_rho: f32 = vx_rho + vc_rho;
+  let v_g_scale: f32 = 2.0 * (vx_sigma + vc_sigma);
+  let v_kin: f32 = 0.5 * (vx_tau + vc_tau);
+
+  xc_weights[base + 0u] = w * v_rho;
+  xc_weights[base + 1u] = w * v_g_scale * gx;
+  xc_weights[base + 2u] = w * v_g_scale * gy;
+  xc_weights[base + 3u] = w * v_g_scale * gz;
+  xc_weights[base + 4u] = w * v_kin;
+  point_scalars[g] = vec2<f32>(w * (ex + ec), w * rho);
+}
+`;
+
+/**
  * Parallel workgroup reduction of point_scalars[npts] = (w*e_xc, w*rho) into
  * compact per-workgroup partial sums (only ~400 vec2<f32> = 3.2 KB for 100k pts,
  * summed in FP64 on the host for zero accumulation drift).
@@ -1728,6 +2056,203 @@ export function dsExpNegReference(x) {
   return f(p[0] * scale) + f(p[1] * scale);
 }
 
+/**
+ * Pure-JS reference mirror of `XC_EVAL_R2SCAN_WGSL` (closed-shell RKS r2SCAN,
+ * Furness et al. 2020) for unit-testing numerical parity in both FP64 and FP32.
+ * Returns `{energy, vRho, vGScale, vKin}` matching `xc_eval_r2scan` outputs.
+ */
+export function evaluateR2scanPointReference(rhoIn, sigmaIn, tauIn, {fp32 = false} = {}) {
+  const f = fp32 ? Math.fround : x => x;
+  const rho = Math.max(f(rhoIn), 0);
+  if (!(rho > 1e-14)) return {energy: 0, vRho: 0, vGScale: 0, vKin: 0};
+  const sigma = Math.max(f(sigmaIn), 0);
+  const tau = Math.max(f(tauIn), 0);
+
+  const PI = f(Math.PI);
+  const CX = f(0.75 * Math.cbrt(3 / Math.PI));
+  const CK = f(0.3 * Math.pow(3 * Math.PI * Math.PI, 2 / 3));
+  const K1 = f(0.065);
+  const MU_GE = f(10 / 81);
+  const H0X = f(1.174);
+  const A1 = f(4.9479);
+  const ETA = f(0.001);
+  const DP2_4 = f(0.361 ** 4);
+  const C1X = f(0.667), C2X = f(0.8), DX = f(1.24);
+  const FX_POLY = [1, -0.667, -0.4445555, -0.663086601049, 1.45129704449, -0.887998041597, 0.234528941479, -0.023185843322].map(f);
+  const CN_C2 = f(-0.12082102611960825);
+  const P_DENOM = f(4 * Math.pow(3 * Math.PI * Math.PI, 2 / 3));
+  const T2_NUM = f(Math.PI / (16 * Math.cbrt(3 * Math.PI * Math.PI)));
+  const RS_C = f(Math.cbrt(3 / (4 * Math.PI)));
+  const PW_A = f(0.0310907), PW_ALPHA1 = f(0.2137), PW_B1 = f(7.5957), PW_B2 = f(3.5876), PW_B3 = f(1.6382), PW_B4 = f(0.49294);
+  const B1C = f(0.0285764), B2C = f(0.0889), B3C = f(0.125541), CHI_INF = f(0.12802585262625815);
+  const GAMMA = f((1 - Math.LN2) / (Math.PI * Math.PI));
+  const BETA_A = f(0.06672455060314922), BETA_B = f(0.1), BETA_C = f(0.1778);
+  const C1C = f(0.64), C2C = f(1.5), DC = f(0.7);
+  const FC_POLY = [1, -0.64, -0.4352, -1.535685604549, 3.061560252175, -1.915710236206, 0.516884468372, -0.051848879792].map(f);
+  const K_DY = f(-0.8473594772512028);
+
+  const expm1Pos = x => x < 1e-3 ? f(x * f(1 + f(x * f(0.5 + f(x * f(1 / 6 + f(x / 24))))))) : f(f(Math.exp(x)) - 1);
+  const log1pPos = x => x < 1e-3 ? f(x * f(1 - f(x * f(0.5 - f(x * f(1 / 3 - f(x * 0.25))))))) : f(Math.log(f(1 + x)));
+  const evalFAlpha = (a, c1, c2, d, poly) => {
+    if (a <= 0) {
+      const inv = f(1 / f(1 - a));
+      const arg = f(f(-c1 * a) * inv);
+      const e = arg > -80 ? f(Math.exp(arg)) : 0;
+      return [e, f(e * f(-c1 * f(inv * inv)))];
+    }
+    if (a <= 2.5) {
+      let v = poly[7], dv = 0;
+      for (let i = 6; i >= 0; i--) {
+        dv = f(f(dv * a) + v);
+        v = f(f(v * a) + poly[i]);
+      }
+      return [v, dv];
+    }
+    const inv = f(1 / f(1 - a));
+    const arg = f(c2 * inv);
+    const e = arg > -80 ? f(Math.exp(arg)) : 0;
+    const v = f(-d * e);
+    return [v, f(v * f(c2 * f(inv * inv)))];
+  };
+
+  const rho13 = f(Math.pow(rho, 1 / 3));
+  const rho23 = f(rho13 * rho13);
+  const rho43 = f(rho23 * rho23);
+  const rho53 = f(rho * rho23);
+
+  const sScale = f(1 / f(f(Math.sqrt(P_DENOM)) * rho43));
+  const sVal = Math.min(f(f(Math.sqrt(sigma)) * sScale), f(1e18));
+  const p = f(sVal * sVal);
+  const dpDsigma = f(sScale * sScale);
+  const dpDrho = f(f(f(-(8 / 3)) * p) / rho);
+
+  const tauW = f(sigma / f(8 * rho));
+  const tauU = f(CK * rho53);
+  const dAlpha = f(tauU + f(ETA * tauW));
+  const alpha = f(f(tau - tauW) / dAlpha);
+  const daDtau = f(1 / dAlpha);
+  const daDsigma = f(-f(1 + f(ETA * alpha)) / f(f(8 * rho) * dAlpha));
+  const daDrho = f(f(f(f(1 + f(ETA * alpha)) * tauW) - f(f(f(5 / 3) * alpha) * tauU)) / f(rho * dAlpha));
+
+  const exU = f(f(-CX * rho) * rho13);
+  const dexUDrho = f(f(f(-(4 / 3)) * CX) * rho13);
+  const p2Dp = f(f(p * p) / DP2_4);
+  const expP = p2Dp < 80 ? f(Math.exp(-p2Dp)) : 0;
+  const xVal = f(f(f(CN_C2 * expP) + MU_GE) * p);
+  const dxDp = f(f(f(CN_C2 * expP) * f(1 - f(2 * p2Dp))) + MU_GE);
+  const k1Px = f(K1 + xVal);
+  const h1x = f(1 + f(K1 * f(1 - f(K1 / k1Px))));
+  const dh1xDp = f(f(f(K1 * K1) / f(k1Px * k1Px)) * dxDp);
+
+  let gxVal = f(1), dgxDp = f(0);
+  if (sVal > 1e-12) {
+    const p14 = f(Math.sqrt(sVal));
+    const argG = f(-A1 / p14);
+    if (argG > -80) {
+      const eg = f(Math.exp(argG));
+      gxVal = f(1 - eg);
+      dgxDp = f(-eg * f(f(0.25 * A1) / f(p * p14)));
+    }
+  }
+  const [fxA, dfxDa] = evalFAlpha(alpha, C1X, C2X, DX, FX_POLY);
+  const hx = f(h1x + f(fxA * f(H0X - h1x)));
+  const fxEnh = f(hx * gxVal);
+  const dfxDp = f(f(f(f(1 - fxA) * dh1xDp) * gxVal) + f(hx * dgxDp));
+  const dfxDaTot = f(f(dfxDa * f(H0X - h1x)) * gxVal);
+  const ex = f(exU * fxEnh);
+  const vxRho = f(f(dexUDrho * fxEnh) + f(exU * f(f(dfxDp * dpDrho) + f(dfxDaTot * daDrho))));
+  const vxSigma = f(exU * f(f(dfxDp * dpDsigma) + f(dfxDaTot * daDsigma)));
+  const vxTau = f(exU * f(dfxDaTot * daDtau));
+
+  const rs = f(RS_C / rho13);
+  const srs = f(Math.sqrt(rs));
+  const drsDrho = f(-rs / f(3 * rho));
+  const q0 = f(f(-2 * PW_A) * f(1 + f(PW_ALPHA1 * rs)));
+  const dq0 = f(f(-2 * PW_A) * PW_ALPHA1);
+  const q1 = f(f(2 * PW_A) * f(f(f(PW_B1 * srs) + f(PW_B2 * rs)) + f(f(f(PW_B3 * rs) * srs) + f(f(PW_B4 * rs) * rs))));
+  const dq1 = f(f(2 * PW_A) * f(f(f(f(0.5 * PW_B1) / srs) + PW_B2) + f(f(f(1.5 * PW_B3) * srs) + f(f(2 * PW_B4) * rs))));
+  const ddq1 = f(f(2 * PW_A) * f(f(f(-0.25 * PW_B1) / f(rs * srs)) + f(f(f(0.75 * PW_B3) / srs) + f(2 * PW_B4))));
+  const l1 = log1pPos(f(1 / q1));
+  const u1 = f(q1 * f(q1 + 1));
+  const du1 = f(f(f(2 * q1) + 1) * dq1);
+  const eLsda1 = f(q0 * l1);
+  const deLsda1 = f(f(dq0 * l1) - f(f(q0 * dq1) / u1));
+  const ddeLsda1 = f(f(f(f(q0 * dq1) * du1) - f(f(f(f(2 * dq0) * dq1) + f(q0 * ddq1)) * u1)) / f(u1 * u1));
+
+  const d0 = f(1 + f(f(B2C * srs) + f(B3C * rs)));
+  const dd0 = f(f(f(0.5 * B2C) / srs) + B3C);
+  const ddd0 = f(f(-0.25 * B2C) / f(rs * srs));
+  const eLsda0 = f(-B1C / d0);
+  const deLsda0 = f(f(B1C * dd0) / f(d0 * d0));
+  const ddeLsda0 = f(f(B1C * f(f(ddd0 * d0) - f(f(2 * dd0) * dd0))) / f(f(d0 * d0) * d0));
+
+  const gInf = f(Math.pow(f(1 + f(f(4 * CHI_INF) * p)), -0.25));
+  const gInf2 = f(gInf * gInf);
+  const dgInfDp = f(f(f(-CHI_INF * gInf2) * gInf2) * gInf);
+  const w0 = expm1Pos(f(-eLsda0 / B1C));
+  const dw0 = f(f(-f(w0 + 1) * deLsda0) / B1C);
+  const den0 = f(1 + f(w0 * f(1 - gInf)));
+  const ec0 = f(eLsda0 + f(B1C * log1pPos(f(w0 * f(1 - gInf)))));
+  const dec0Drs = f(deLsda0 + f(f(f(B1C * f(1 - gInf)) / den0) * dw0));
+  const dec0Dp = f(-f(f(B1C * w0) / den0) * dgInfDp);
+
+  const tScale = f(f(Math.sqrt(T2_NUM)) / f(rho * f(Math.sqrt(rho13))));
+  const tVal = Math.min(f(f(Math.sqrt(sigma)) * tScale), f(1e18));
+  const t2 = f(tVal * tVal);
+  const dt2Dsigma = f(tScale * tScale);
+  const dt2Drho = f(f(f(-(7 / 3)) * t2) / rho);
+
+  let ec1 = eLsda1, dec1Drs = deLsda1, dec1Dp = f(0), dec1Dt2 = f(0);
+  const x1 = f(-eLsda1 / GAMMA);
+  if (x1 < 80 && x1 > 1e-7) {
+    const w1 = expm1Pos(x1);
+    const dw1 = f(f(-f(w1 + 1) * deLsda1) / GAMMA);
+    const bDen = f(1 + f(BETA_C * rs));
+    const beta = f(f(BETA_A * f(1 + f(BETA_B * rs))) / bDen);
+    const dbeta = f(f(BETA_A * f(BETA_B - BETA_C)) / f(bDen * bDen));
+    const y = f(f(beta * t2) / f(GAMMA * w1));
+    const dyDt2 = f(beta / f(GAMMA * w1));
+    const dyDrs = f(y * f(f(dbeta / beta) - f(dw1 / w1)));
+    const de01 = f(eLsda0 - eLsda1);
+    const dde01 = f(deLsda0 - deLsda1);
+    const ddde01 = f(ddeLsda0 - ddeLsda1);
+    const mRs = f(f(f(20 * rs) * dde01) - f(f(45 * ETA) * de01));
+    const dmRs = f(f(f(20 * dde01) + f(f(20 * rs) * ddde01)) - f(f(45 * ETA) * dde01));
+    const ep = f(p * expP);
+    const depDp = f(f(1 - f(2 * p2Dp)) * expP);
+    const dyCorr = f(f(f(K_DY / w1) * mRs) * ep);
+    const ddyDp = f(f(f(K_DY / w1) * mRs) * depDp);
+    const ddyDrs = f(f(f(K_DY / w1) * f(dmRs - f(mRs * f(dw1 / w1)))) * ep);
+    const ag = Math.max(f(1 + f(4 * f(y - dyCorr))), f(1e-30));
+    const gC = f(Math.pow(ag, -0.25));
+    const gC2 = f(gC * gC);
+    const gC5 = f(f(gC2 * gC2) * gC);
+    const den1 = f(1 + f(w1 * f(1 - gC)));
+    ec1 = f(eLsda1 + f(GAMMA * log1pPos(f(w1 * f(1 - gC)))));
+    dec1Drs = f(deLsda1 + f(f(GAMMA / den1) * f(f(dw1 * f(1 - gC)) + f(f(w1 * gC5) * f(dyDrs - ddyDrs)))));
+    dec1Dp = f(f(GAMMA / den1) * f(f(-w1 * gC5) * ddyDp));
+    dec1Dt2 = f(f(GAMMA / den1) * f(f(w1 * gC5) * dyDt2));
+  }
+
+  const [fcA, dfcDa] = evalFAlpha(alpha, C1C, C2C, DC, FC_POLY);
+  const epsC = f(ec1 + f(fcA * f(ec0 - ec1)));
+  const depsDrs = f(f(f(1 - fcA) * dec1Drs) + f(fcA * dec0Drs));
+  const depsDp = f(f(f(1 - fcA) * dec1Dp) + f(fcA * dec0Dp));
+  const depsDt2 = f(f(1 - fcA) * dec1Dt2);
+  const depsDa = f(dfcDa * f(ec0 - ec1));
+
+  const ec = f(rho * epsC);
+  const vcRho = f(epsC + f(rho * f(f(f(depsDrs * drsDrho) + f(depsDp * dpDrho)) + f(f(depsDt2 * dt2Drho) + f(depsDa * daDrho)))));
+  const vcSigma = f(rho * f(f(f(depsDp * dpDsigma) + f(depsDt2 * dt2Dsigma)) + f(depsDa * daDsigma)));
+  const vcTau = f(rho * f(depsDa * daDtau));
+  return {
+    energy: f(ex + ec),
+    vRho: f(vxRho + vcRho),
+    vGScale: f(2 * f(vxSigma + vcSigma)),
+    vKin: f(0.5 * f(vxTau + vcTau)),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Resident-VRAM WebGPU DFT/XC Engine
 // ---------------------------------------------------------------------------
@@ -1742,6 +2267,7 @@ const XC_KERNEL_SPECS = Object.freeze({
   xc_weight_tau: {code: XC_WEIGHT_TAU_WGSL, entryPoint: "xc_weight_tau"},
   xc_symmetrize_vxc: {code: XC_SYMMETRIZE_VXC_WGSL, entryPoint: "xc_symmetrize_vxc"},
   xc_eval_lda_pbe: {code: XC_EVAL_LDA_PBE_WGSL, entryPoint: "xc_eval_lda_pbe"},
+  xc_eval_r2scan: {code: XC_EVAL_R2SCAN_WGSL, entryPoint: "xc_eval_r2scan"},
   xc_reduce_scalars: {code: XC_REDUCE_SCALARS_WGSL, entryPoint: "xc_reduce_scalars"},
   // Dekker Double-Single (vec2<f32>) high-precision anchor kernels:
   ao_eval_tile_ds: {code: AO_EVAL_TILE_DS_WGSL, entryPoint: "ao_eval_tile_ds"},
@@ -1777,9 +2303,25 @@ export function detectWebGpuXcProfile(deviceHandle, {
     typeof rawAdapterMaxBuffer === "number" &&
     Number.isFinite(rawAdapterMaxBuffer) &&
     rawAdapterMaxBuffer > 0 &&
-    rawAdapterMaxBuffer <= 256 * 1024 * 1024;
+    rawAdapterMaxBuffer < 128 * 1024 * 1024;
   const isMobile = isMobileUa || isSmallBufferAdapter;
   if (isMobile) {
+    const mobileMaxBuf =
+      typeof rawAdapterMaxBuffer === "number" && Number.isFinite(rawAdapterMaxBuffer) && rawAdapterMaxBuffer > 0
+        ? rawAdapterMaxBuffer
+        : typeof deviceHandle?.limits?.maxBufferSize === "number" &&
+            Number.isFinite(deviceHandle.limits.maxBufferSize) &&
+            deviceHandle.limits.maxBufferSize > 0
+          ? deviceHandle.limits.maxBufferSize
+          : 256 * 1024 * 1024;
+    // WebGPU RI-J shards B[nPairs, naux] into slabs <= singleBufLimit (e.g. 128 MiB
+    // on iOS Safari WebKit), so total RI-J VRAM across slabs can safely use up to
+    // 256 MiB on >=128 MiB mobile devices (fitting 33-atom Ibuprofen's 204 MiB B
+    // matrix in 2 slabs) while clamping strictly on smaller adapters.
+    const mobileRijBudget =
+      mobileMaxBuf >= 128 * 1024 * 1024
+        ? Math.min(320 * 1024 * 1024, Math.max(256 * 1024 * 1024, Math.floor(mobileMaxBuf * 0.5)))
+        : Math.floor(mobileMaxBuf * 0.5);
     return Object.freeze({
       isMobile: true,
       isIntegrated: false,
@@ -1787,10 +2329,10 @@ export function detectWebGpuXcProfile(deviceHandle, {
       minWorkScore: 500_000,
       tilePoints: 2048,
       dsTilePoints: 512,
-      maxVramCacheBytes: 48 * 1024 * 1024,
-      maxMemoryBytes: 128 * 1024 * 1024,
-      maxRijVramBytes: 0,
-      maxTilesPerSubmit: 4,
+      maxVramCacheBytes: Math.min(160 * 1024 * 1024, Math.floor(mobileMaxBuf * 0.4)),
+      maxMemoryBytes: Math.min(320 * 1024 * 1024, Math.floor(mobileMaxBuf * 0.65)),
+      maxRijVramBytes: mobileRijBudget,
+      maxTilesPerSubmit: 8,
       dsMaxTilesPerSubmit: 2,
       sharedBufferBytes: 8 * 1024 * 1024,
     });
@@ -1806,16 +2348,22 @@ export function detectWebGpuXcProfile(deviceHandle, {
     /amd/i.test(vendor) &&
     /\bradeon(?:\(tm\))?\s*graphics\b|\b\d{3}m\b|\bvega\b/i.test(desc) &&
     !/\brx\s*\d{3,4}\b/i.test(desc);
-  const isIntegrated = isIntelIntegrated || isAmdIntegrated;
+  const isAppleDesktop = /apple/i.test(vendor) || /\bapple\b/i.test(desc);
+  const isIntegrated = isIntelIntegrated || isAmdIntegrated || isAppleDesktop;
   const maxBuf =
     typeof rawAdapterMaxBuffer === "number" && Number.isFinite(rawAdapterMaxBuffer) && rawAdapterMaxBuffer > 0
       ? rawAdapterMaxBuffer
       : 512 * 1024 * 1024;
   if (isIntegrated) {
-    // Integrated laptop/desktop GPUs (e.g. Intel Arc 140T / Iris / AMD 780M/890M):
-    // Pure FP32 XC is fast, while 120-inst/FMA emulated Dekker DS GEMMs stall on
-    // shared display/compute queues and run slower than 12-16 native FP64 CPU cores.
-    // Chunk submits cleanly and gate Dekker DS / DS RI-J on real probe throughput.
+    // Integrated laptop/desktop GPUs (Apple Silicon M1-M4, Intel Arc 140T / Iris,
+    // AMD 780M/890M): Pure FP32 XC & sharded FP32-ortho RI-J are fast, while
+    // 120-inst/FMA emulated Dekker DS GEMMs can stall on shared queues; gate DS
+    // dynamically on `calibrateDsThroughput()` and rely on CPU FP64 anchors +
+    // pure-FP32 GPU Delta-XC + sharded FP32-ortho GPU RI-J when DS is disabled.
+    const integratedRijBudget =
+      maxBuf >= 128 * 1024 * 1024
+        ? Math.min(384 * 1024 * 1024, Math.max(256 * 1024 * 1024, Math.floor(maxBuf * 0.25)))
+        : Math.floor(maxBuf * 0.5);
     return Object.freeze({
       isMobile: false,
       isIntegrated: true,
@@ -1825,7 +2373,7 @@ export function detectWebGpuXcProfile(deviceHandle, {
       dsTilePoints: 512,
       maxVramCacheBytes: 192 * 1024 * 1024,
       maxMemoryBytes: 384 * 1024 * 1024,
-      maxRijVramBytes: Math.min(256 * 1024 * 1024, Math.floor(maxBuf * 0.25)),
+      maxRijVramBytes: integratedRijBudget,
       maxTilesPerSubmit: 6,
       dsMaxTilesPerSubmit: 2,
       sharedBufferBytes: 16 * 1024 * 1024,
@@ -2253,19 +2801,29 @@ export class WebGpuResidentXcEngine {
   }
 
   /**
-   * Mode 1: True 1-Round-Trip In-GPU LDA (PW92) or GGA (PBE) XC evaluation.
+   * Mode 1: True 1-Round-Trip In-GPU LDA (PW92), GGA (PBE), or mGGA (r2SCAN) XC evaluation.
    *
    * Uploads ONLY D (or low-rank B_occ), runs ALL tiles (AO eval + features +
-   * in-GPU PBE/LDA + potential contraction + symmetrization + E_xc reduction)
-   * inside ONE device.queue.submit(), and reads back ONLY V_xc + [E_xc, electrons].
+   * in-GPU LDA/PBE/r2SCAN + potential contraction + symmetrization + E_xc reduction)
+   * inside ONE device.queue.submit() (or bounded mobile batches), and reads back
+   * ONLY V_xc + [E_xc, electrons].
    */
-  async evaluateInGpuLdaPbe(density, {isPbe = true, factorB = null, nocc = 0} = {}) {
+  async evaluateInGpuLdaPbe(density, {isPbe = true, functionalId = null, factorB = null, nocc = 0} = {}) {
     this._checkActive();
     const t0 = performance.now();
     const g = this.geometry;
     const b = this.scratch.buffers;
     const useFactor = Boolean(factorB && nocc > 0);
-    const needGrad = isPbe && g.needGrad;
+    const effFuncId =
+      functionalId !== null && functionalId !== undefined
+        ? Number(functionalId)
+        : isPbe
+          ? XC_FUNCTIONAL.PBE
+          : XC_FUNCTIONAL.LDA;
+    const isR2scan = effFuncId === XC_FUNCTIONAL.R2SCAN;
+    const effIsPbe = effFuncId === XC_FUNCTIONAL.PBE;
+    const needGrad = (effIsPbe || isR2scan) && g.needGrad;
+    const needTau = isR2scan && g.needGrad;
 
     if (useFactor) {
       this._ensureFactorBuffers(nocc);
@@ -2277,16 +2835,18 @@ export class WebGpuResidentXcEngine {
     }
 
     this.device.queue.writeBuffer(b.reduceParamBuf, 0, new Uint32Array([g.npts, 0, 0, 0]));
-    this._writeSymParams(b.symParamBuf, g.nao, false, 1.0, 1.0);
+    this._writeSymParams(b.symParamBuf, g.nao, needTau, 1.0, 1.0);
 
     const tempUniforms = [];
     try {
-      let encoder = this.device.createCommandEncoder({label: "xc-1rt-lda-pbe"});
+      let encoder = this.device.createCommandEncoder({label: isR2scan ? "xc-1rt-r2scan" : "xc-1rt-lda-pbe"});
 
       const featDensPipe = this._getPipeline("xc_features_density");
+      const featTauPipe = needTau && !useFactor ? this._getPipeline("xc_features_tau_axis") : null;
       const featFactPipe = this._getPipeline("xc_features_factor");
-      const pointXcPipe = this._getPipeline("xc_eval_lda_pbe");
+      const pointXcPipe = this._getPipeline(isR2scan ? "xc_eval_r2scan" : "xc_eval_lda_pbe");
       const weightGgaPipe = this._getPipeline("xc_weight_gga");
+      const weightTauPipe = needTau ? this._getPipeline("xc_weight_tau") : null;
       const reducePipe = this._getPipeline("xc_reduce_scalars");
       const symPipe = this._getPipeline("xc_symmetrize_vxc");
 
@@ -2309,7 +2869,10 @@ export class WebGpuResidentXcEngine {
             this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.myBuf, cnt, nocc, g.nao, {offsetA: 2 * g.jetStride + aoElemOff}, tempUniforms);
             this._encodeGemm(encoder, b.aoJetsBuf, b.factorBuf, b.mzBuf, cnt, nocc, g.nao, {offsetA: 3 * g.jetStride + aoElemOff}, tempUniforms);
           }
-          const fU = this._makeUniformBuffer(new Uint32Array([off, cnt, nocc, needGrad ? 1 : 0]), "xc-ff-u");
+          const fU = this._makeUniformBuffer(
+            new Uint32Array([off, cnt, nocc, (needGrad ? 1 : 0) | (needTau ? 2 : 0)]),
+            "xc-ff-u",
+          );
           tempUniforms.push(fU);
           const fBg = this.device.createBindGroup({
             layout: featFactPipe.getBindGroupLayout(0),
@@ -2348,10 +2911,33 @@ export class WebGpuResidentXcEngine {
           fPass.setBindGroup(0, fBg);
           fPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
           fPass.end();
+
+          if (needTau) {
+            for (let jetK = 1; jetK <= 3; jetK++) {
+              const jetElemOff = jetK * g.jetStride + aoElemOff;
+              this._encodeGemm(encoder, b.aoJetsBuf, b.densityBuf, b.workBuf, cnt, g.nao, g.nao, {offsetA: jetElemOff}, tempUniforms);
+              const tU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff]), "xc-tau-u");
+              tempUniforms.push(tU);
+              const tBg = this.device.createBindGroup({
+                layout: featTauPipe.getBindGroupLayout(0),
+                entries: [
+                  {binding: 0, resource: {buffer: tU}},
+                  {binding: 1, resource: {buffer: b.aoJetsBuf}},
+                  {binding: 2, resource: {buffer: b.workBuf}},
+                  {binding: 3, resource: {buffer: b.featuresBuf}},
+                ],
+              });
+              const tPass = encoder.beginComputePass();
+              tPass.setPipeline(featTauPipe);
+              tPass.setBindGroup(0, tBg);
+              tPass.dispatchWorkgroups(Math.ceil(cnt / 64), 1, 1);
+              tPass.end();
+            }
+          }
         }
 
-        // Inline point LDA/PBE evaluation on this tile so Phi/dPhi stay live in VRAM!
-        const pU = this._makeUniformBuffer(new Uint32Array([off, cnt, isPbe ? 1 : 0, 0]), "xc-pt-u");
+        // Inline point LDA/PBE/r2SCAN evaluation on this tile so Phi/dPhi stay live in VRAM!
+        const pU = this._makeUniformBuffer(new Uint32Array([off, cnt, effIsPbe ? 1 : 0, 0]), "xc-pt-u");
         tempUniforms.push(pU);
         const xcBg = this.device.createBindGroup({
           layout: pointXcPipe.getBindGroupLayout(0),
@@ -2401,13 +2987,47 @@ export class WebGpuResidentXcEngine {
           {transA: true, offsetA: aoElemOff, beta: tileIdx === 0 ? 0 : 1},
           tempUniforms,
         );
+
+        if (needTau) {
+          for (let jetK = 1; jetK <= 3; jetK++) {
+            const jetElemOff = jetK * g.jetStride + aoElemOff;
+            const wtU = this._makeUniformBuffer(new Uint32Array([off, cnt, g.nao, jetElemOff]), "xc-wt-u");
+            tempUniforms.push(wtU);
+            const wtBg = this.device.createBindGroup({
+              layout: weightTauPipe.getBindGroupLayout(0),
+              entries: [
+                {binding: 0, resource: {buffer: wtU}},
+                {binding: 1, resource: {buffer: b.aoJetsBuf}},
+                {binding: 2, resource: {buffer: b.xcWeightsBuf}},
+                {binding: 3, resource: {buffer: b.workBuf}},
+              ],
+            });
+            const wtPass = encoder.beginComputePass();
+            wtPass.setPipeline(weightTauPipe);
+            wtPass.setBindGroup(0, wtBg);
+            wtPass.dispatchWorkgroups(Math.ceil(g.nao / 16), Math.ceil(cnt / 16), 1);
+            wtPass.end();
+
+            this._encodeGemm(
+              encoder,
+              b.aoJetsBuf,
+              b.workBuf,
+              b.matKinBuf,
+              g.nao,
+              g.nao,
+              cnt,
+              {transA: true, offsetA: jetElemOff, beta: tileIdx === 0 && jetK === 1 ? 0 : 1},
+              tempUniforms,
+            );
+          }
+        }
         tileIdx++;
         tilesInBatch++;
         // iOS Metal GPU watchdog guard: flush bounded batches on mobile devices.
         if (this.maxTilesPerSubmit > 0 && tilesInBatch >= this.maxTilesPerSubmit && off + cnt < g.npts) {
           this.device.queue.submit([encoder.finish()]);
           this.statsCounters.submits++;
-          encoder = this.device.createCommandEncoder({label: "xc-1rt-lda-pbe"});
+          encoder = this.device.createCommandEncoder({label: isR2scan ? "xc-1rt-r2scan" : "xc-1rt-lda-pbe"});
           tilesInBatch = 0;
         }
       }
@@ -2468,7 +3088,7 @@ export class WebGpuResidentXcEngine {
         electrons,
         potential: vxcF32,
         elapsedMs: performance.now() - t0,
-        mode: "gpu-1rt-lda-pbe",
+        mode: isR2scan ? "gpu-1rt-r2scan" : "gpu-1rt-lda-pbe",
       };
     } finally {
       for (const buf of tempUniforms) buf.destroy?.();

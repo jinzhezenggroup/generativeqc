@@ -111,13 +111,19 @@ EM_JS(int, em_webgpu_xc_prepare,
                    : 0;
       });
 
+EM_JS(int, em_webgpu_xc_ds_enabled, (), {
+  var bridge = Module['__gqcWebGpuXcBridge'];
+  if (!bridge || !bridge.dsEnabled) return 1;
+  return bridge.dsEnabled() ? 1 : 0;
+});
+
 EM_JS(int, em_webgpu_xc_eval_1rt,
-      (const float* density_f32, unsigned nao, const float* factor_f32, unsigned nocc, int is_pbe,
-       float* out_vxc_f32, double* out_summary_f64),
+      (const float* density_f32, unsigned nao, const float* factor_f32, unsigned nocc,
+       int functional_id, float* out_vxc_f32, double* out_summary_f64),
       {
         var bridge = Module['__gqcWebGpuXcBridge'];
         if (!bridge || !bridge.eval1rt) return 0;
-        return bridge.eval1rt(density_f32, nao, factor_f32, nocc, Boolean(is_pbe), out_vxc_f32,
+        return bridge.eval1rt(density_f32, nao, factor_f32, nocc, functional_id, out_vxc_f32,
                               out_summary_f64)
                    ? 1
                    : 0;
@@ -171,6 +177,12 @@ EM_JS(int, em_webgpu_xc_pass_b_ds,
                    : 0;
       });
 
+EM_JS(int, em_webgpu_rij_use_fp32_ortho, (), {
+  var bridge = Module['__gqcWebGpuXcBridge'];
+  if (!bridge || !bridge.rijUseFp32Ortho) return 0;
+  return bridge.rijUseFp32Ortho() ? 1 : 0;
+});
+
 EM_JS(int, em_webgpu_rij_prepare,
       (unsigned n_pairs, unsigned naux, unsigned max_chunk_pairs, const float* r_ds_f32), {
         var bridge = Module['__gqcWebGpuXcBridge'];
@@ -178,11 +190,25 @@ EM_JS(int, em_webgpu_rij_prepare,
         return bridge.rijPrepare(n_pairs, naux, max_chunk_pairs, r_ds_f32) ? 1 : 0;
       });
 
+EM_JS(int, em_webgpu_rij_prepare_f32,
+      (unsigned n_pairs, unsigned naux, unsigned max_chunk_pairs, const float* r_f32), {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.rijPrepareF32) return 0;
+        return bridge.rijPrepareF32(n_pairs, naux, max_chunk_pairs, r_f32) ? 1 : 0;
+      });
+
 EM_JS(int, em_webgpu_rij_upload_chunk_ds,
       (unsigned pair_offset, unsigned pair_count, unsigned naux, const float* chunk_ds_f32), {
         var bridge = Module['__gqcWebGpuXcBridge'];
         if (!bridge || !bridge.rijUploadChunkDs) return 0;
         return bridge.rijUploadChunkDs(pair_offset, pair_count, naux, chunk_ds_f32) ? 1 : 0;
+      });
+
+EM_JS(int, em_webgpu_rij_upload_chunk_f32,
+      (unsigned pair_offset, unsigned pair_count, unsigned naux, const float* chunk_f32), {
+        var bridge = Module['__gqcWebGpuXcBridge'];
+        if (!bridge || !bridge.rijUploadChunkF32) return 0;
+        return bridge.rijUploadChunkF32(pair_offset, pair_count, naux, chunk_f32) ? 1 : 0;
       });
 
 EM_JS(int, em_webgpu_rij_finish_upload, (), {
@@ -571,13 +597,44 @@ std::uint64_t compute_webgpu_xc_signature(const generativeqc::dft::AoBasis& basi
   return h == 0 ? 1ULL : h;
 }
 
-bool webgpu_rks_xc_callback(const generativeqc::dft::AoBasis& basis,
-                            const generativeqc::dft::MolecularGrid& grid,
-                            const std::vector<double>& density,
-                            const generativeqc::scf::OccupiedDensityFactor* factor,
-                            unsigned ingredient_mask, int in_gpu_functional_id, bool high_precision,
-                            generativeqc::dft::ExternalRksPointXcEval point_eval,
-                            generativeqc::dft::XcIntegral& out_integral) noexcept {
+void commit_cpu_rks_xc_anchor(void* /*ctx*/, const generativeqc::dft::AoBasis& basis,
+                              const generativeqc::dft::MolecularGrid& grid,
+                              const std::vector<double>& density, unsigned ingredient_mask,
+                              int in_gpu_functional_id, std::vector<double>&& features_f64,
+                              std::vector<double>&& weights_f64,
+                              const generativeqc::dft::XcIntegral& integral) noexcept {
+  try {
+    const std::size_t nao = basis.nao;
+    const std::size_t npts = grid.point_count();
+    if (nao == 0 || npts == 0 || density.size() != nao * nao || features_f64.size() != 5 * npts ||
+        weights_f64.size() != 5 * npts || integral.potential.size() != nao * nao ||
+        !std::isfinite(integral.energy) || !std::isfinite(integral.electrons)) {
+      return;
+    }
+    webgpu_xc_anchor.sig = compute_webgpu_xc_signature(basis, grid);
+    webgpu_xc_anchor.nao = nao;
+    webgpu_xc_anchor.npts = npts;
+    webgpu_xc_anchor.ingredient_mask = ingredient_mask;
+    webgpu_xc_anchor.functional_id = in_gpu_functional_id;
+    webgpu_xc_anchor.energy_ref = integral.energy;
+    webgpu_xc_anchor.electrons_ref = integral.electrons;
+    webgpu_xc_anchor.density_ref = density;
+    webgpu_xc_anchor.density_prev = density;
+    webgpu_xc_anchor.features_ref = std::move(features_f64);
+    webgpu_xc_anchor.weights_ref = std::move(weights_f64);
+    webgpu_xc_anchor.vxc_ref = integral.potential;
+  } catch (...) {
+    webgpu_xc_anchor.clear();
+  }
+}
+
+bool webgpu_rks_xc_callback(
+    const generativeqc::dft::AoBasis& basis, const generativeqc::dft::MolecularGrid& grid,
+    const std::vector<double>& density, const generativeqc::scf::OccupiedDensityFactor* factor,
+    unsigned ingredient_mask, int in_gpu_functional_id, bool high_precision,
+    generativeqc::dft::ExternalRksPointXcEval point_eval,
+    generativeqc::dft::XcIntegral& out_integral,
+    generativeqc::dft::ExternalRksXcAnchorCapture* anchor_capture) noexcept {
   if (!webgpu_xc_enabled) return false;
   auto fail_closed = [&](bool reset_prepared) noexcept {
     if (reset_prepared) {
@@ -657,21 +714,21 @@ bool webgpu_rks_xc_callback(const generativeqc::dft::AoBasis& basis,
         ++webgpu_xc_job_calls;
         ++webgpu_xc_delta_polish_calls;
         webgpu_xc_job_seconds += std::chrono::duration<double>(elapsed).count();
-        webgpu_xc_job_mode = "gpu-ds-delta";
+        webgpu_xc_job_mode =
+            (em_webgpu_xc_ds_enabled() != 0) ? "gpu-ds-delta" : "gpu-fp64-anchor-delta";
         return true;
       }
 
-      // Two-tier adaptive shrinking re-anchor: stay on fast Delta-FP32 while
-      // s_d <= 5e-3, taking a fresh DS anchor when SCF steps tighten past 2e-5
-      // (while s_d > 2e-5) and once more past 5e-7 (while s_d > 2e-6), so final
-      // converged density and analytic forces match pure FP64 to < 1e-11 Ha and
-      // ~1e-10 Ha/Bohr at negligible cost.
+      // Geometric shrinking re-anchor: stay on fast Delta-FP32 while s_d <= 5e-3,
+      // taking a fresh high-precision anchor only when the SCF density step has
+      // shrunk 20x below the anchor distance (step_d <= 0.05 * s_d while
+      // s_d > 5e-7). Because s_d == step_d on the iteration immediately following
+      // an anchor, this never triggers back-to-back anchors (typically 3-4 total
+      // across a 31-iter SCF) while bounding final closure error to < 1e-11 Ha.
       constexpr double kDeltaThreshold = 5.0e-3;
-      constexpr double kShrinkTier1Step = 2.0e-5;
-      constexpr double kShrinkTier2Step = 5.0e-7;
-      constexpr double kShrinkTier2Dist = 2.0e-6;
-      const bool needs_shrink_reanchor = (step_d <= kShrinkTier1Step && s_d > kShrinkTier1Step) ||
-                                         (step_d <= kShrinkTier2Step && s_d > kShrinkTier2Dist);
+      constexpr double kXcShrinkRatio = 0.05;
+      constexpr double kXcMinAnchorDist = 5.0e-7;
+      const bool needs_shrink_reanchor = (step_d <= kXcShrinkRatio * s_d && s_d > kXcMinAnchorDist);
       const bool use_delta_fp32 =
           anchor_matches && std::isfinite(s_d) && s_d <= kDeltaThreshold && !needs_shrink_reanchor;
 
@@ -771,11 +828,26 @@ bool webgpu_rks_xc_callback(const generativeqc::dft::AoBasis& basis,
         ++webgpu_xc_job_calls;
         ++webgpu_xc_delta_polish_calls;
         webgpu_xc_job_seconds += std::chrono::duration<double>(elapsed).count();
-        webgpu_xc_job_mode = "gpu-ds-delta";
+        webgpu_xc_job_mode =
+            (em_webgpu_xc_ds_enabled() != 0) ? "gpu-ds-delta" : "gpu-fp64-anchor-delta";
         return true;
       }
 
-      // Dekker Double-Single (vec2<f32>, ~48-bit) WebGPU Anchor build:
+      // High-precision anchor build:
+      //   - Desktop GPUs with Dekker DS enabled: 100% GPU Dekker Double-Single
+      //     (vec2<f32>, ~48-bit) anchor.
+      //   - Mobile / iGPU devices with DS disabled: capture the exact FP64
+      //     anchor from the CPU fallback tile loop WITHOUT resetting
+      //     `webgpu_xc_prepared_sig`, so subsequent polish iterations stay on
+      //     fast pure-FP32 GPU Delta-XC with zero basis/grid re-uploads!
+      const bool ds_enabled = em_webgpu_xc_ds_enabled() != 0;
+      if (!ds_enabled) {
+        if (anchor_capture != nullptr) {
+          anchor_capture->ctx = nullptr;
+          anchor_capture->commit = &commit_cpu_rks_xc_anchor;
+        }
+        return fail_closed(false);
+      }
       const bool use_factor = factor != nullptr && factor->rank() > 0 &&
                               factor->values().size() == nao * factor->rank();
       const unsigned nocc_ds = use_factor ? static_cast<unsigned>(factor->rank()) : 0u;
@@ -784,7 +856,11 @@ bool webgpu_rks_xc_callback(const generativeqc::dft::AoBasis& basis,
                                   use_factor ? factor->values().data() : nullptr, nocc_ds,
                                   need_grad ? 1 : 0, need_tau ? 1 : 0, static_cast<unsigned>(npts),
                                   features_f64.data())) {
-        return fail_closed(true);
+        if (anchor_capture != nullptr) {
+          anchor_capture->ctx = nullptr;
+          anchor_capture->commit = &commit_cpu_rks_xc_anchor;
+        }
+        return fail_closed(false);
       }
 
       std::vector<double> xc_weights_f64(5 * npts, 0.0);
@@ -864,17 +940,18 @@ bool webgpu_rks_xc_callback(const generativeqc::dft::AoBasis& basis,
     double electrons = 0.0;
     const char* mode_label = "gpu-hybrid";
 
-    if (in_gpu_functional_id == 0 || in_gpu_functional_id == 1) {
-      // Mode 1: True 1-round-trip in-GPU LDA (PW92) or GGA (PBE).
+    if (in_gpu_functional_id == 0 || in_gpu_functional_id == 1 || in_gpu_functional_id == 3) {
+      // Mode 1: True 1-round-trip in-GPU LDA (PW92), GGA (PBE), or mGGA (r2SCAN)
+      // for early FP32 proposal iterations (zero CPU feature/weight transfers).
       double summary[2]{0.0, 0.0};
-      const int ok = em_webgpu_xc_eval_1rt(
-          density_f32.empty() ? nullptr : density_f32.data(), static_cast<unsigned>(nao),
-          factor_f32.empty() ? nullptr : factor_f32.data(), nocc, in_gpu_functional_id == 1 ? 1 : 0,
-          vxc_f32.data(), summary);
+      const int ok = em_webgpu_xc_eval_1rt(density_f32.empty() ? nullptr : density_f32.data(),
+                                           static_cast<unsigned>(nao),
+                                           factor_f32.empty() ? nullptr : factor_f32.data(), nocc,
+                                           in_gpu_functional_id, vxc_f32.data(), summary);
       if (!ok) return fail_closed(true);
       energy = summary[0];
       electrons = summary[1];
-      mode_label = "gpu-1rt-lda-pbe";
+      mode_label = (in_gpu_functional_id == 3) ? "gpu-1rt-r2scan" : "gpu-1rt-lda-pbe";
     } else {
       // Mode 2: Hybrid GPU AO+GEMM Pass A -> exact multi-threaded WASM FP64
       // live point XC -> GPU V_xc contraction Pass B (supports 100% of functionals!).
@@ -938,6 +1015,7 @@ struct WebGpuRijSession {
   std::size_t naux{0};
   bool ready{false};
   bool unavailable{false};
+  bool fp32_ortho{false};
   std::vector<std::uint32_t> packed_ao_pairs;
   std::vector<double> anchor_density;
   std::vector<double> anchor_coulomb;
@@ -949,6 +1027,7 @@ struct WebGpuRijSession {
     naux = 0;
     ready = false;
     unavailable = false;
+    fp32_ortho = false;
     packed_ao_pairs.clear();
     anchor_density.clear();
     anchor_coulomb.clear();
@@ -1034,39 +1113,83 @@ bool webgpu_rij_callback(const generativeqc::scf::StreamedCoulombDfScfState& sta
         return false;
       }
 
-      // Split Coulomb metric root R = M^(-1/2) into Dekker double-single [hi, lo].
-      std::vector<float> r_ds_f32(2 * naux * naux);
-      for (std::size_t i = 0; i < naux * naux; ++i) {
-        const double val = root[i];
-        const float hi = static_cast<float>(val);
-        const float lo = static_cast<float>(val - static_cast<double>(hi));
-        r_ds_f32[2 * i] = hi;
-        r_ds_f32[2 * i + 1] = lo;
-      }
+      const bool use_fp32_ortho = em_webgpu_rij_use_fp32_ortho() != 0;
+      webgpu_rij_session.fp32_ortho = use_fp32_ortho;
 
-      // Check WebGPU VRAM budget & upload R_ds BEFORE evaluating any three-center integrals!
-      if (!em_webgpu_rij_prepare(static_cast<unsigned>(n_pairs), static_cast<unsigned>(naux),
-                                 static_cast<unsigned>(std::min(n_pairs, max_chunk_pairs)),
-                                 r_ds_f32.data())) {
-        webgpu_rij_session.unavailable = true;
-        return false;
-      }
+      bool streamed_ok = false;
+      if (use_fp32_ortho) {
+        // Pure-FP32 metric root R = M^(-1/2) upload for mobile/iGPU devices
+        // (half the staging VRAM & 20x faster GPU ortho transform). Tightened
+        // geometric anchor refresh preserves < 1e-11 Ha final SCF parity.
+        std::vector<float> r_f32(naux * naux);
+        for (std::size_t i = 0; i < naux * naux; ++i) {
+          r_f32[i] = static_cast<float>(root[i]);
+        }
+        if (!em_webgpu_rij_prepare_f32(static_cast<unsigned>(n_pairs), static_cast<unsigned>(naux),
+                                       static_cast<unsigned>(std::min(n_pairs, max_chunk_pairs)),
+                                       r_f32.data())) {
+          webgpu_rij_session.unavailable = true;
+          return false;
+        }
+        struct UploadCtxF32 {
+          unsigned naux;
+          std::vector<float> chunk_f32;
+        } upload_ctx{static_cast<unsigned>(naux), {}};
+        streamed_ok =
+            generativeqc::integrals::stream_screened_df_three_center_ds(
+                state.integrals, pair_list, static_cast<std::size_t>(max_chunk_floats),
+                [](void* raw_ctx, std::size_t pair_offset, std::size_t pair_count,
+                   const float* chunk_ds_f32) noexcept -> bool {
+                  auto* ctx = static_cast<UploadCtxF32*>(raw_ctx);
+                  try {
+                    const std::size_t count = pair_count * ctx->naux;
+                    ctx->chunk_f32.resize(count);
+                    for (std::size_t i = 0; i < count; ++i) {
+                      ctx->chunk_f32[i] = chunk_ds_f32[2 * i];
+                    }
+                    return em_webgpu_rij_upload_chunk_f32(static_cast<unsigned>(pair_offset),
+                                                          static_cast<unsigned>(pair_count),
+                                                          ctx->naux, ctx->chunk_f32.data()) != 0;
+                  } catch (...) {
+                    return false;
+                  }
+                },
+                &upload_ctx, 1.0e-11) &&
+            (em_webgpu_rij_finish_upload() != 0);
+      } else {
+        // Split Coulomb metric root R = M^(-1/2) into Dekker double-single [hi, lo].
+        std::vector<float> r_ds_f32(2 * naux * naux);
+        for (std::size_t i = 0; i < naux * naux; ++i) {
+          const double val = root[i];
+          const float hi = static_cast<float>(val);
+          const float lo = static_cast<float>(val - static_cast<double>(hi));
+          r_ds_f32[2 * i] = hi;
+          r_ds_f32[2 * i + 1] = lo;
+        }
 
-      struct UploadCtx {
-        unsigned naux;
-      } upload_ctx{static_cast<unsigned>(naux)};
-      const bool streamed_ok =
-          generativeqc::integrals::stream_screened_df_three_center_ds(
-              state.integrals, pair_list, static_cast<std::size_t>(max_chunk_floats),
-              [](void* raw_ctx, std::size_t pair_offset, std::size_t pair_count,
-                 const float* chunk_ds_f32) noexcept -> bool {
-                const auto* ctx = static_cast<const UploadCtx*>(raw_ctx);
-                return em_webgpu_rij_upload_chunk_ds(static_cast<unsigned>(pair_offset),
-                                                     static_cast<unsigned>(pair_count), ctx->naux,
-                                                     chunk_ds_f32) != 0;
-              },
-              &upload_ctx, 1.0e-11) &&
-          (em_webgpu_rij_finish_upload() != 0);
+        // Check WebGPU VRAM budget & upload R_ds BEFORE evaluating any three-center integrals!
+        if (!em_webgpu_rij_prepare(static_cast<unsigned>(n_pairs), static_cast<unsigned>(naux),
+                                   static_cast<unsigned>(std::min(n_pairs, max_chunk_pairs)),
+                                   r_ds_f32.data())) {
+          webgpu_rij_session.unavailable = true;
+          return false;
+        }
+
+        struct UploadCtx {
+          unsigned naux;
+        } upload_ctx{static_cast<unsigned>(naux)};
+        streamed_ok = generativeqc::integrals::stream_screened_df_three_center_ds(
+                          state.integrals, pair_list, static_cast<std::size_t>(max_chunk_floats),
+                          [](void* raw_ctx, std::size_t pair_offset, std::size_t pair_count,
+                             const float* chunk_ds_f32) noexcept -> bool {
+                            const auto* ctx = static_cast<const UploadCtx*>(raw_ctx);
+                            return em_webgpu_rij_upload_chunk_ds(static_cast<unsigned>(pair_offset),
+                                                                 static_cast<unsigned>(pair_count),
+                                                                 ctx->naux, chunk_ds_f32) != 0;
+                          },
+                          &upload_ctx, 1.0e-11) &&
+                      (em_webgpu_rij_finish_upload() != 0);
+      }
       generativeqc::runtime::web_phase_profile::active().rij_gpu_prep_seconds +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - prep_t0).count();
       if (!streamed_ok) {
@@ -1109,10 +1232,10 @@ bool webgpu_rij_callback(const generativeqc::scf::StreamedCoulombDfScfState& sta
     // FP32 contraction error ~3e-7 * s_d, this bounds relative error against
     // the active DIIS step to <= 6e-6 * step_d with only ~4 exact CPU anchors
     // across an entire 20-35 iteration SCF, achieving < 1e-12 Ha at convergence.
-    constexpr double kRijShrinkRatio = 0.05;
-    constexpr double kRijMinAnchorDist = 5.0e-6;
+    const double rij_shrink_ratio = webgpu_rij_session.fp32_ortho ? 0.2 : 0.05;
+    const double rij_min_anchor_dist = webgpu_rij_session.fp32_ortho ? 2.0e-8 : 1.0e-6;
     const bool needs_anchor =
-        !has_anchor || (step_d <= kRijShrinkRatio * s_d && s_d > kRijMinAnchorDist);
+        !has_anchor || (step_d <= rij_shrink_ratio * s_d && s_d > rij_min_anchor_dist);
     if (needs_anchor) {
       std::vector<double> exact_j;
       if (!exact_eval.fn(exact_eval.ctx, total_density, exact_j) || exact_j.size() != n2) {
