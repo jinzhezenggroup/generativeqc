@@ -17,9 +17,10 @@ Resolution order for ``load_library(device="cuda", device_id=...)`` when
 3. Installed ``generativeqc.cuda_backends`` Python entry-point plugins.
 4. Verified per-user XDG cache
    (``~/.cache/generativeqc/cuda-backends/<version>/<cuda>-<arch>/``).
-5. Optional verified multi-mirror auto-fetch (GitHub Releases, Hugging Face,
-   hf-mirror, ModelScope, or custom ``GENERATIVEQC_CUDA_MIRRORS``), disabled
-   when ``GENERATIVEQC_CUDA_AUTO_FETCH=0``.
+5. Optional verified multi-mirror auto-fetch from GitHub Releases with
+   automatic fastest-mirror racing across direct GitHub Releases and GitHub
+   release proxies (``ghfast.top``, ``gh-proxy.com``) or custom
+   ``GENERATIVEQC_CUDA_MIRRORS``, disabled when ``GENERATIVEQC_CUDA_AUTO_FETCH=0``.
 
 Every downloaded archive is SHA-256 verified against the backend manifest,
 extracted under an exclusive ``fcntl.flock`` lock with strict path-traversal
@@ -62,23 +63,18 @@ MANIFEST_FILENAME = "cuda-backends-manifest.json"
 BACKEND_METADATA_FILENAME = "backend.json"
 ENTRY_POINT_GROUP = "generativeqc.cuda_backends"
 
+_GITHUB_RELEASE_BASE = (
+    "https://github.com/jinzhezenggroup/generativeqc/releases/download/v{version}"
+)
+
+# GitHub Releases is the single release source of truth for compiled CUDA
+# binaries (model hubs such as Hugging Face / ModelScope are reserved for ML
+# models). All entries are raced concurrently so users never pick a mirror
+# manually; every download is strictly SHA-256 verified against the manifest.
 DEFAULT_BACKEND_MIRRORS: tuple[tuple[str, str], ...] = (
-    (
-        "github",
-        "https://github.com/jinzhezenggroup/generativeqc/releases/download/v{version}",
-    ),
-    (
-        "huggingface",
-        "https://huggingface.co/jinzhezenggroup/generativeqc-cuda-backends/resolve/main/v{version}",
-    ),
-    (
-        "hf-mirror",
-        "https://hf-mirror.com/jinzhezenggroup/generativeqc-cuda-backends/resolve/main/v{version}",
-    ),
-    (
-        "modelscope",
-        "https://modelscope.cn/models/jzzeng/generativeqc-cuda-backends/resolve/master/v{version}",
-    ),
+    ("github", _GITHUB_RELEASE_BASE),
+    ("ghfast", f"https://ghfast.top/{_GITHUB_RELEASE_BASE}"),
+    ("gh-proxy", f"https://gh-proxy.com/{_GITHUB_RELEASE_BASE}"),
 )
 
 _CUDA_DEV_ATTR_COMPUTE_CAPABILITY_MAJOR = 75
@@ -887,12 +883,14 @@ def _validate_http_url(url: str) -> str:
 
 
 def _probe_url_latency(url: str, *, timeout: float = _PROBE_TIMEOUT_SECONDS) -> float:
-    """Issue a lightweight HTTP HEAD request and return elapsed seconds."""
+    """Issue a lightweight 1-byte HTTP range probe and return elapsed seconds."""
     _validate_http_url(url)
+    # Use a 1-byte GET range request rather than HEAD so signed GitHub S3
+    # redirects and release proxies that disallow HEAD still answer cleanly.
     request = urllib.request.Request(  # noqa: S310 -- scheme validated above
         url,
-        method="HEAD",
-        headers={"User-Agent": _USER_AGENT},
+        method="GET",
+        headers={"User-Agent": _USER_AGENT, "Range": "bytes=0-0"},
     )
     started = time.monotonic()
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310

@@ -74,7 +74,10 @@ def _build_parser() -> argparse.ArgumentParser:
     install_parser.add_argument(
         "--mirror",
         default=None,
-        help="Mirror name (github, huggingface, hf-mirror, modelscope) or custom base URL.",
+        help=(
+            "Optional mirror override (github, ghfast, gh-proxy, or custom base URL). "
+            "By default the fastest reachable mirror is selected automatically."
+        ),
     )
     install_parser.add_argument(
         "--manifest",

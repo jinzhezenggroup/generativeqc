@@ -29,9 +29,10 @@ single-architecture CUDA backend (`sm_80`, `sm_90`, or `sm_120`) in order:
 1. Explicit `GENERATIVEQC_CUDA_BACKEND_DIR` directory.
 2. Installed `generativeqc.cuda_backends` Python entry-point plugins.
 3. Verified per-user cache (`~/.cache/generativeqc/cuda-backends/<version>/cu129-<arch>/`).
-4. Optional verified multi-mirror fetch (GitHub Releases, Hugging Face,
-   `hf-mirror`, ModelScope, or custom `GENERATIVEQC_CUDA_MIRRORS`), disabled on
-   offline/HPC nodes by setting `GENERATIVEQC_CUDA_AUTO_FETCH=0`.
+4. Optional verified auto-fetch from GitHub Releases with automatic
+   fastest-mirror selection across direct GitHub Releases and GitHub release
+   mirrors (`ghfast.top`, `gh-proxy.com`, or custom `GENERATIVEQC_CUDA_MIRRORS`),
+   disabled on offline/HPC nodes by setting `GENERATIVEQC_CUDA_AUTO_FETCH=0`.
 
 You can pre-populate or manage the cache explicitly with `generativeqc-cuda`:
 

@@ -56,9 +56,11 @@ GPU architecture (for example RTX 5090 `sm_120`).
        1. `GENERATIVEQC_CUDA_BACKEND_DIR`
        2. `generativeqc.cuda_backends` Python entry-point plugins
        3. Verified XDG cache (`~/.cache/generativeqc/cuda-backends/<version>/cu129-<arch>/`)
-       4. Optional multi-mirror fetch (parallel HEAD latency race across GitHub
-          Releases, Hugging Face, `hf-mirror`, ModelScope, or custom
-          `GENERATIVEQC_CUDA_MIRRORS`), fail-closed when
+       4. Optional multi-mirror fetch from GitHub Releases with automatic
+          fastest-mirror racing across direct GitHub Releases and GitHub release
+          mirrors (`ghfast.top`, `gh-proxy.com`, or custom
+          `GENERATIVEQC_CUDA_MIRRORS`), keeping model hubs (Hugging Face,
+          ModelScope) reserved for ML models and failing closed when
           `GENERATIVEQC_CUDA_AUTO_FETCH=0`.
      - Host GPU detection queries `libcuda.so.1` (rejecting toolkit `/stubs/`)
        or preloaded `libcudart.so.12`, always honoring `CUDA_VISIBLE_DEVICES`.
@@ -185,9 +187,10 @@ All local qualification builds (`build-cpu`, `build-sm120-real`,
   (`pip install "generativeqc[cuda]"` + `generativeqc-cuda`) without breaking
   the lightweight CPU-only PyPI wheel or monolithic GitHub Release CUDA wheels.
 - Future release automation can publish single-arch `sm_80`/`sm_90`/`sm_120`
-  `.tar.zst`/`.tar.gz` backends alongside `cuda-backends-manifest.json` to
-  GitHub Releases, Hugging Face, and ModelScope, as well as host a static
-  PEP 503 index pointing directly to release wheels.
+  `.tar.zst`/`.tar.gz` backends alongside `cuda-backends-manifest.json` on
+  GitHub Releases (automatically accelerated by release mirrors with zero
+  separate hub uploads), as well as host a static PEP 503 index pointing
+  directly to release wheels.
 
 ## Revisit when
 

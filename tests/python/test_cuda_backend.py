@@ -375,3 +375,44 @@ def test_cuda_cli_install_status_and_clear_cache(
     assert rc == 0
     clear_payload = json.loads(capsys.readouterr().out)
     assert len(clear_payload["removed"]) == 1
+
+
+def test_default_mirrors_target_github_releases_and_race_fastest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirrors = cuda_backend.configured_mirrors("0.1.0")
+    names = [name for name, _ in mirrors]
+    assert names == ["github", "ghfast", "gh-proxy"]
+    for _, url in mirrors:
+        assert "github.com/jinzhezenggroup/generativeqc/releases/download/v0.1.0" in url
+        assert "huggingface.co" not in url
+        assert "modelscope.cn" not in url
+
+    latencies = {
+        "https://slow.invalid/a": 0.80,
+        "https://fast.invalid/a": 0.05,
+        "https://mid.invalid/a": 0.25,
+    }
+
+    def _fake_probe(url: str, *, timeout: float = 5.0) -> float:
+        _ = timeout
+        if url not in latencies:
+            msg = "unreachable"
+            raise OSError(msg)
+        return latencies[url]
+
+    monkeypatch.setattr(cuda_backend, "_probe_url_latency", _fake_probe)
+    ordered = cuda_backend.select_fastest_mirror(
+        [
+            "https://slow.invalid/a",
+            "https://dead.invalid/a",
+            "https://fast.invalid/a",
+            "https://mid.invalid/a",
+        ]
+    )
+    assert ordered == [
+        "https://fast.invalid/a",
+        "https://mid.invalid/a",
+        "https://slow.invalid/a",
+        "https://dead.invalid/a",
+    ]
