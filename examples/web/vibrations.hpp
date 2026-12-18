@@ -60,12 +60,14 @@ inline void write_number(std::ostream& out, double value) {
 }
 
 /** Compute kJ/mol energy and J/(mol K) entropy/Cv for vibrations plus standard
- * 1 atm ideal-gas translational, rotational (sigma=1), and spin contributions.
+ * 1 atm ideal-gas translational, rigid-rotor rotational (with exact rotational
+ * symmetry number sigma >= 1), and electronic spin contributions.
  * A soft or imaginary mode makes the full harmonic partition function invalid. */
 inline void write_thermo(std::ostream& out, std::span<const double> frequencies, double temperature,
                          double total_mass_amu,
                          const std::array<double, 3>& principal_moments_amu_bohr2,
-                         Eigen::Index rotation_count, unsigned multiplicity) {
+                         Eigen::Index rotation_count, unsigned multiplicity,
+                         unsigned symmetry_number = 1) {
   constexpr double gas_constant = 8.31446261815324;
   constexpr double hc_over_k = 1.4387768775039338;
   constexpr double boltzmann = 1.380649e-23;
@@ -73,6 +75,7 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
   constexpr double amu_kg = 1.66053906892e-27;
   constexpr double bohr_m = 5.29177210544e-11;
   constexpr double pressure_pa = 101325.0;
+  const unsigned sigma = std::max(1u, symmetry_number);
   if (std::ranges::any_of(frequencies, [](double frequency) { return frequency <= 1.; })) {
     out << "null";
     return;
@@ -93,7 +96,7 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
   const double internal_energy = zpe + thermal;
   const double free_energy = (internal_energy - temperature * entropy) / 1000;
 
-  // Ideal-gas translational (3 DOF, P = 1 atm) and rigid-rotor (sigma = 1) terms.
+  // Ideal-gas translational (3 DOF, P = 1 atm) and rigid-rotor (sigma >= 1) terms.
   const double mass_kg = total_mass_amu * amu_kg;
   const double q_trans =
       std::pow(2 * std::numbers::pi * mass_kg * boltzmann * temperature / (planck * planck), 1.5) *
@@ -108,7 +111,7 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
     const double moment =
         0.5 * (principal_moments_amu_bohr2[1] + principal_moments_amu_bohr2[2]) * moment_scale;
     const double theta_rot = rot_prefactor / moment;
-    const double q_rot = temperature / theta_rot;
+    const double q_rot = temperature / (static_cast<double>(sigma) * theta_rot);
     u_rot = gas_constant * temperature;
     s_rot = gas_constant * (std::log(q_rot) + 1.0);
   } else if (rotation_count == 3) {
@@ -116,7 +119,8 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
     const double t1 = rot_prefactor / (principal_moments_amu_bohr2[1] * moment_scale);
     const double t2 = rot_prefactor / (principal_moments_amu_bohr2[2] * moment_scale);
     const double q_rot =
-        std::sqrt(std::numbers::pi * temperature * temperature * temperature / (t0 * t1 * t2));
+        std::sqrt(std::numbers::pi * temperature * temperature * temperature / (t0 * t1 * t2)) /
+        static_cast<double>(sigma);
     u_rot = 1.5 * gas_constant * temperature;
     s_rot = gas_constant * (std::log(q_rot) + 1.5);
   }
@@ -142,7 +146,7 @@ inline void write_thermo(std::ostream& out, std::span<const double> frequencies,
   write_number(out, entropy);
   out << ",\"cvJMolK\":";
   write_number(out, heat_capacity);
-  out << ",\"pressurePa\":" << pressure_pa << ",\"symmetryNumber\":1"
+  out << ",\"pressurePa\":" << pressure_pa << ",\"symmetryNumber\":" << sigma
       << ",\"transInternalKJMol\":";
   write_number(out, u_trans / 1000);
   out << ",\"transEntropyJMolK\":";
@@ -376,6 +380,225 @@ inline std::vector<SymmetryOp> detect_exact_symmetry(
     }
   }
   return group;
+}
+
+/** Detect the exact rotational symmetry number (sigma >= 1) of a molecular geometry
+ * in the center-of-mass frame for rigid-rotor thermochemistry:
+ *   - Monatomic (rotation_count == 0): sigma = 1.
+ *   - Linear (rotation_count == 2): sigma = 2 if centrosymmetric (D_inf_h, e.g. CO2/H2/C2H2),
+ *     else sigma = 1 (C_inf_v, e.g. HCl/HCN/CO).
+ *   - Nonlinear (rotation_count == 3): order of the proper rotational subgroup G+ = G intersect
+ * SO(3) (C1/Cs/Ci -> 1, Cn/Cnv/Cnh -> n, Dn/Dnh/Dnd -> 2n, S2n -> n, T/Td/Th -> 12, O/Oh -> 24,
+ * I/Ih -> 60). Uses a geometry tolerance of `sym_tol = 2e-2` Bohr (~0.01 Å) so converged BFGS/RFO
+ * geometries with 1e-4..1e-3 Bohr numerical drift still receive their exact symmetry number,
+ * while deduplicating proper rotations by Frobenius distance (< 0.15, well below the minimum
+ * separation 2*sqrt(2)*sin(pi/12) = 0.73 between distinct rotations of order <= 12). */
+inline unsigned detect_rotational_symmetry_number(
+    std::span<const int> numbers, std::span<const double> xyz, const Eigen::Vector3d& center,
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>& inertia_eigen,
+    Eigen::Index rotation_count, double sym_tol = 2e-2) {
+  using Eigen::Matrix3d;
+  using Eigen::Vector3d;
+  const std::size_t natoms = numbers.size();
+  if (natoms <= 1 || rotation_count <= 0) return 1u;
+
+  std::vector<Vector3d> centered(natoms);
+  std::vector<double> radii(natoms);
+  for (std::size_t i = 0; i < natoms; ++i) {
+    centered[i] = Eigen::Map<const Vector3d>(xyz.data() + 3 * i) - center;
+    radii[i] = centered[i].norm();
+  }
+
+  auto verify_op = [&](const Matrix3d& R, double tol) -> bool {
+    std::vector<bool> used(natoms, false);
+    for (std::size_t i = 0; i < natoms; ++i) {
+      const Vector3d mapped = R * centered[i];
+      int best = -1;
+      double best_dist = tol;
+      for (std::size_t j = 0; j < natoms; ++j) {
+        if (used[j] || numbers[j] != numbers[i]) continue;
+        const double dist = (mapped - centered[j]).norm();
+        if (dist < best_dist) {
+          best_dist = dist;
+          best = static_cast<int>(j);
+        }
+      }
+      if (best < 0) return false;
+      used[static_cast<std::size_t>(best)] = true;
+    }
+    return true;
+  };
+
+  // Linear molecules (rotation_count == 2): D_inf_h (inversion valid) -> 2, C_inf_v -> 1.
+  if (rotation_count == 2) {
+    return verify_op(-Matrix3d::Identity(), sym_tol) ? 2u : 1u;
+  }
+
+  std::vector<Vector3d> axes;
+  auto add_axis = [&](const Vector3d& raw) {
+    const double nrm = raw.norm();
+    if (nrm < 1e-6) return;
+    Vector3d u = raw / nrm;
+    for (int k = 0; k < 3; ++k) {
+      if (std::abs(u[k]) > 1e-6) {
+        if (u[k] < 0.0) u = -u;
+        break;
+      }
+    }
+    for (const auto& existing : axes) {
+      if ((existing - u).norm() < 5e-3) return;
+    }
+    axes.push_back(u);
+  };
+
+  if (inertia_eigen.info() == Eigen::Success) {
+    const auto& V = inertia_eigen.eigenvectors();
+    for (int c = 0; c < 3; ++c) add_axis(V.col(c));
+    for (int a = 0; a < 3; ++a) {
+      for (int b = a + 1; b < 3; ++b) {
+        add_axis(V.col(a) + V.col(b));
+        add_axis(V.col(a) - V.col(b));
+      }
+    }
+  }
+  for (std::size_t i = 0; i < natoms; ++i) {
+    if (radii[i] > sym_tol) add_axis(centered[i]);
+  }
+
+  // Group non-origin atoms into radial equivalence shells (smallest shells first).
+  struct AtomItem {
+    std::size_t idx;
+    int z;
+    double r;
+  };
+  std::vector<AtomItem> items;
+  items.reserve(natoms);
+  for (std::size_t i = 0; i < natoms; ++i) {
+    if (radii[i] > std::max(sym_tol, 0.05)) items.push_back({i, numbers[i], radii[i]});
+  }
+  std::sort(items.begin(), items.end(), [](const AtomItem& a, const AtomItem& b) {
+    return a.z != b.z ? a.z < b.z : a.r < b.r;
+  });
+  struct Shell {
+    int z;
+    double r_ref;
+    std::vector<std::size_t> atoms;
+  };
+  const double shell_tol = std::max(sym_tol * 3.0, 0.2);
+  std::vector<Shell> shells;
+  for (const auto& it : items) {
+    if (!shells.empty() && shells.back().z == it.z &&
+        std::abs(it.r - shells.back().r_ref) <= shell_tol) {
+      shells.back().atoms.push_back(it.idx);
+    } else {
+      shells.push_back({it.z, it.r, {it.idx}});
+    }
+  }
+  std::sort(shells.begin(), shells.end(), [](const Shell& a, const Shell& b) {
+    return a.atoms.size() != b.atoms.size() ? a.atoms.size() < b.atoms.size() : a.r_ref < b.r_ref;
+  });
+
+  const std::size_t shell_limit = std::min<std::size_t>(shells.size(), 3);
+  for (std::size_t si = 0; si < shell_limit; ++si) {
+    const auto& atoms = shells[si].atoms;
+    const std::size_t m = atoms.size();
+    if (m <= 24) {
+      for (std::size_t a = 0; a < m; ++a) {
+        const Vector3d& ra = centered[atoms[a]];
+        for (std::size_t b = a + 1; b < m; ++b) {
+          const Vector3d& rb = centered[atoms[b]];
+          add_axis(ra + rb);
+          add_axis(ra - rb);
+          add_axis(ra.cross(rb));
+        }
+      }
+      const std::size_t tri_limit = std::min<std::size_t>(m, 14);
+      for (std::size_t a = 0; a < tri_limit; ++a) {
+        const Vector3d& ra = centered[atoms[a]];
+        for (std::size_t b = a + 1; b < tri_limit; ++b) {
+          const Vector3d& rb = centered[atoms[b]];
+          const Vector3d ab = rb - ra;
+          for (std::size_t c = b + 1; c < tri_limit; ++c) {
+            const Vector3d& rc = centered[atoms[c]];
+            add_axis(ab.cross(rc - ra));
+            add_axis(ra + rb + rc);
+          }
+        }
+      }
+    } else {
+      // Large shells (e.g. C60 Ih): sample 4 nearest neighbors per atom in O(m^2) to recover
+      // all pentagon C5, hexagon C3, and bond-midpoint C2 axes cleanly.
+      constexpr std::size_t k_near = 4;
+      std::vector<std::pair<double, std::size_t>> dists;
+      dists.reserve(m);
+      for (std::size_t a = 0; a < m; ++a) {
+        const Vector3d& ra = centered[atoms[a]];
+        dists.clear();
+        for (std::size_t b = 0; b < m; ++b) {
+          if (a == b) continue;
+          dists.push_back({(ra - centered[atoms[b]]).norm(), atoms[b]});
+        }
+        const std::size_t kn = std::min(k_near, dists.size());
+        std::nth_element(dists.begin(), dists.begin() + static_cast<std::ptrdiff_t>(kn),
+                         dists.end(),
+                         [](const auto& x, const auto& y) { return x.first < y.first; });
+        for (std::size_t p = 0; p < kn; ++p) {
+          const Vector3d& rp = centered[dists[p].second];
+          add_axis(ra + rp);
+          add_axis(ra - rp);
+          for (std::size_t q = p + 1; q < kn; ++q) {
+            const Vector3d& rq = centered[dists[q].second];
+            add_axis((rp - ra).cross(rq - ra));
+            add_axis(ra + rp + rq);
+          }
+        }
+      }
+    }
+  }
+
+  constexpr std::size_t max_proper_order = 60;
+  constexpr double mat_dedup_tol = 0.15;
+  std::vector<Matrix3d> proper_group;
+  proper_group.push_back(Matrix3d::Identity());
+  std::vector<Matrix3d> generators;
+
+  auto contains_rot = [&](const Matrix3d& R) -> bool {
+    for (const auto& existing : proper_group) {
+      if ((existing - R).norm() < mat_dedup_tol) return true;
+    }
+    return false;
+  };
+
+  auto try_add_gen = [&](const Matrix3d& R) {
+    if (proper_group.size() >= max_proper_order || contains_rot(R)) return;
+    if (verify_op(R, sym_tol)) {
+      generators.push_back(R);
+      proper_group.push_back(R);
+    }
+  };
+
+  for (const auto& axis : axes) {
+    for (const int order : {2, 3, 4, 5, 6, 7, 8, 10, 12}) {
+      const double angle = 2.0 * std::numbers::pi / static_cast<double>(order);
+      try_add_gen(rotation_matrix(axis, angle));
+    }
+  }
+
+  // BFS closure of the proper rotational subgroup G+ <= SO(3).
+  const double closure_tol = sym_tol * 1.5;
+  for (std::size_t idx = 0; idx < proper_group.size() && proper_group.size() < max_proper_order;
+       ++idx) {
+    const Matrix3d cur_R = proper_group[idx];
+    for (const auto& gen : generators) {
+      if (proper_group.size() >= max_proper_order) break;
+      const Matrix3d prod = cur_R * gen;
+      if (contains_rot(prod)) continue;
+      if (verify_op(prod, closure_tol)) {
+        proper_group.push_back(prod);
+      }
+    }
+  }
+  return static_cast<unsigned>(std::max<std::size_t>(1, proper_group.size()));
 }
 
 enum class AxisEvalMode { PlusMinus, PlusOnly, MappedFromAxis };
@@ -972,11 +1195,13 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   write_number(out, max_force);
   out << ",\"forceToleranceEhBohr\":" << force_tolerance;
   std::vector<double> frequencies;
+  const unsigned rot_symmetry_number = detail::detect_rotational_symmetry_number(
+      numbers, xyz, center, inertia_eigen, rotation_count);
   if (dimension == rigid_count) {
     out << ",\"asymmetry\":0,\"evaluatedDisplacements\":0,\"fullDisplacements\":0"
         << ",\"symmetryOrder\":1,\"hessianMethod\":\"none\",\"modes\":[],\"thermo\":";
     write_thermo(out, frequencies, temperature, total_mass, principal_moments, rotation_count,
-                 multiplicity);
+                 multiplicity, rot_symmetry_number);
     out << '}';
     return;
   }
@@ -1041,7 +1266,7 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   out << "],\"thermo\":";
   if (stationary)
     write_thermo(out, frequencies, temperature, total_mass, principal_moments, rotation_count,
-                 multiplicity);
+                 multiplicity, rot_symmetry_number);
   else
     out << "null";
   out << '}';
@@ -1166,11 +1391,14 @@ inline HarmonicSummary write_modes_from_hessian(std::ostream& out, std::span<con
     out << "]}";
   }
   out << "],\"thermo\":";
-  if (stationary && summary.imaginary_count == 0)
+  if (stationary && summary.imaginary_count == 0) {
+    const unsigned rot_symmetry_number = detail::detect_rotational_symmetry_number(
+        numbers, xyz, center, inertia_eigen, rotation_count);
     write_thermo(out, frequencies, temperature, total_mass, principal_moments, rotation_count,
-                 multiplicity);
-  else
+                 multiplicity, rot_symmetry_number);
+  } else {
     out << "null";
+  }
   out << '}';
   return summary;
 }

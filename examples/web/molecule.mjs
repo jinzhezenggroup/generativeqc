@@ -129,12 +129,18 @@ export function moleculeView(canvas, onPick, getElement) {
     const xyz = numbers.map((_, index) => model.coordinates.slice(index * 3, index * 3 + 3));
     if (!frame) {
       const center = [0, 1, 2].map(axis => xyz.reduce((sum, position) => sum + position[axis], 0) / Math.max(1, xyz.length));
-      frame = {center, extent: xyz.reduce((max, position) => Math.max(max,
-        Math.hypot(...position.map((value, axis) => value - center[axis]))), 1.55)};
+      // Frame tightly to the molecule's actual bounding radius plus visual atom padding
+      // so small molecules (e.g. H2O) fill ~58-65% of the stage instead of appearing tiny.
+      const extent = xyz.reduce((max, position, index) => {
+        const dist = Math.hypot(...position.map((value, axis) => value - center[axis]));
+        const visualPad = Math.min(0.45, Math.max(0.22, radiusOf(numbers[index]) * 0.42));
+        return Math.max(max, dist + visualPad);
+      }, 0.88);
+      frame = {center, extent};
     }
     const {center, extent} = frame;
     const styleZoomFactor = viewStyle === "cpk" ? 0.78 : 1.0;
-    const unit = Math.min(width, height) * .31 * zoom * styleZoomFactor / extent;
+    const unit = Math.min(width, height) * .36 * zoom * styleZoomFactor / extent;
     const sinYaw = Math.sin(yaw), cosYaw = Math.cos(yaw), sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
     const palette = backgroundThemePalette(viewBackground);
     function project(point) {

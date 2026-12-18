@@ -145,10 +145,10 @@ export function renderSpectrumSvg(modes, activeIndex = 0, labels = {}) {
   const fwhm = Number.isFinite(labels.fwhm) && labels.fwhm > 0 ? labels.fwhm : 40;
   const inverted = Boolean(hasIr && labels.transmittance);
   const width = 460;
-  const height = hasIr ? 128 : 84;
+  const height = hasIr ? 128 : 94;
   const padL = hasIr ? 42 : 26;
   const padR = 16;
-  const padT = 16;
+  const padT = hasIr ? 16 : 22;
   const padB = 22;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -216,11 +216,19 @@ export function renderSpectrumSvg(modes, activeIndex = 0, labels = {}) {
       `</g>`;
   }).join("");
 
-  const aria = escapeXml(labels.spectrumAria ?? "Vibrational frequency spectrum (cm⁻¹)");
+  const freqOnlyHeader = !hasIr
+    ? `<text x="${padL}" y="13" font-size="9" font-weight="600" fill="var(--chart-muted, #52645e)">${escapeXml(labels.freqOnlyLabel ?? "Vibrational Frequencies (no IR intensities · uniform stick bars)")}</text>`
+    : "";
+  const aria = escapeXml(
+    hasIr
+      ? (labels.spectrumAria ?? "IR vibrational spectrum (cm⁻¹)")
+      : (labels.freqOnlyAria ?? labels.freqOnlyLabel ?? "Vibrational frequencies (no IR intensities · uniform stick bars)"),
+  );
   return [
     `<svg class="spec-svg" viewBox="0 0 ${width} ${height}" role="group" aria-label="${aria}">`,
     `<line x1="${padL}" y1="${baseY}" x2="${padL + plotW}" y2="${baseY}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="1"/>`,
     yAxisLabels,
+    freqOnlyHeader,
     minF < 0 ? `<line x1="${zeroX.toFixed(1)}" y1="${padT}" x2="${zeroX.toFixed(1)}" y2="${padT + plotH}" stroke="var(--chart-imag, #d9a5a0)" stroke-dasharray="3 2"/>` : "",
     curveMarkup,
     sticks,

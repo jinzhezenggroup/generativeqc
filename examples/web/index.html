@@ -138,12 +138,25 @@
   </aside>
   <div class="app-shell">
   <main>
-    <div class="workspace" id="workspace">
+    <div id="hero-strip" class="hero-strip" aria-label="快捷示例与产品特性" data-i18n-aria="heroStripAria">
+      <span class="hero-tagline" data-i18n="heroValueProp">零安装 · 本机计算不上传 · xTB / DFT / CCSD(T) / MLIP</span>
+      <div id="quick-start-strip" class="quick-start-strip" role="group" aria-label="快捷科研场景模板" data-i18n-aria="quickStartAria">
+        <button type="button" class="quiet qs-chip" data-quickstart="water-opt-orb" data-i18n="qsChipWater">H₂O · 优化+轨道</button>
+        <button type="button" class="quiet qs-chip" data-quickstart="ethanol-xtb-vib" data-i18n="qsChipEthanol">乙醇 · 优化+振动</button>
+        <button type="button" class="quiet qs-chip" data-quickstart="benzene-sym-orb" data-i18n="qsChipBenzene">苯环 · D₆h π轨道</button>
+        <button type="button" class="quiet qs-chip qs-chip-ai" data-quickstart="ai-guided" data-i18n="qsChipAi">✦ AI 帮我搭</button>
+      </div>
+    </div>
+    <div class="workspace workspace-simple-mode" id="workspace">
       <section class="panel setup" aria-labelledby="setup-title">
         <div class="setup-body">
           <div class="section setup-head">
             <span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h4M7 2.5v4.2L3.5 12.6a1.1 1.1 0 0 0 .95 1.65h7.1a1.1 1.1 0 0 0 .95-1.65L9 6.7V2.5"/><line x1="5.2" y1="10.2" x2="10.8" y2="10.2"/></svg></span>
             <h2 id="setup-title" data-i18n="setupTitle">分子与计算</h2>
+            <div id="ui-mode-toggle" class="ui-mode-toggle" role="radiogroup" aria-label="界面简洁与专业模式切换" data-i18n-aria="uiModeToggleAria">
+              <button type="button" role="radio" aria-checked="true" data-ui-mode="simple" data-i18n="uiModeSimple">简洁</button>
+              <button type="button" role="radio" aria-checked="false" data-ui-mode="pro" data-i18n="uiModePro">专业</button>
+            </div>
             <label for="file" class="file-link setup-file-link" data-i18n="openFile">打开文件 ↗</label>
             <input id="file" type="file" accept=".xyz,.mol,.sdf,.cube,.cub,.smi,.smiles,.molden,.gjf,.com,.inp,.fchk,.gqc.json,.json" hidden>
           </div>
@@ -219,6 +232,7 @@
               <label id="basis-representation-control" hidden><span data-i18n="basisRepLabel">轨道表示</span> <select id="basis-representation"><option value="" data-i18n="basisRepAuto">跟随源数据</option><option value="spherical" data-i18n="basisRepSpherical">球谐</option><option value="cartesian" data-i18n="basisRepCartesian">笛卡尔</option></select></label>
             </div>
             <p id="basis-detail" class="input-detail" aria-live="polite" hidden></p>
+            <p id="minimal-basis-warning" class="input-detail minimal-basis-warning" role="alert" hidden data-i18n="minimalBasisWarning">⚠ 极小基组（仅教学/演示用途，请勿用于定量科研）</p>
             <label id="scf-df-option" class="force-option scf-df-option" hidden><input id="use-scf-df" type="checkbox"> <span data-i18n="scfDfLabel">启用密度拟合加速 (RI/DF)</span></label>
             <div id="auxiliary-controls" hidden>
               <label class="field-inline"><span id="auxiliary-label" data-i18n="auxLabelCorr">相关拟合辅助基组</span> <select id="auxiliary-basis">
@@ -294,11 +308,12 @@
           </details>
         </div>
         <div class="setup-footer" id="setup-footer">
+          <p id="cost-estimate-badge" class="input-detail cost-estimate-badge" aria-live="polite" hidden></p>
           <div class="actions"><button type="button" id="run" class="primary" disabled><span data-i18n="runButton">运行单点</span> <span>↗</span></button><button type="button" id="optimize" data-i18n="optimizeButton" disabled>优化结构</button><button type="button" id="optimize-ts" class="quiet" data-i18n="optimizeTsButton" title="使用原生一阶鞍点优化器寻找过渡态并自动做谐振虚频验证" data-i18n-title="optimizeTsTitle" disabled>优化过渡态 (TS)</button><button type="button" id="cancel" data-i18n="stop" hidden>停止</button><button type="button" id="retry-wasm" data-i18n="retryButton" hidden>重试</button></div>
           <p id="job-status" role="status" class="job-status">正在加载计算引擎…</p>
           <progress id="wasm-progress" max="100" aria-label="WASM 下载进度" data-i18n-aria="wasmProgressAria" hidden></progress>
           <div id="calculation-activity" hidden>
-            <span class="activity-dot" aria-hidden="true"></span><progress aria-label="正在本机计算（总时间未知）" data-i18n-aria="calcActivityAria"></progress><span id="calculation-elapsed"></span>
+            <span class="activity-dot" aria-hidden="true"></span><progress id="calculation-progress" aria-label="正在本机计算（正在估算耗时）" data-i18n-aria="calcActivityAria"></progress><span id="calculation-elapsed"></span>
           </div>
         </div>
       </section>
@@ -477,6 +492,7 @@
         <div class="output" aria-labelledby="result-title">
           <div class="section output-head"><span class="sec-ico" aria-hidden="true"><svg class="ico" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="13" x2="13.5" y2="13"/><rect x="3.5" y="8" width="2.2" height="5" rx=".5"/><rect x="6.9" y="5" width="2.2" height="8" rx=".5"/><rect x="10.3" y="2.8" width="2.2" height="10.2" rx=".5"/></svg></span><h2 id="result-title" data-i18n="resultTitle">计算结果</h2><button id="agent-interpret-result" class="quiet tool-accent" type="button" data-i18n="agentInterpretButton" disabled>✦ AI 解读结果</button><select id="energy-unit" class="unit-select" aria-label="能量单位" data-i18n-aria="energyUnitAria"><option value="eh">Eₕ</option><option value="ev">eV</option><option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option></select><button id="download-json" class="quiet" type="button" data-i18n="downloadJson" hidden>下载 JSON ⤓</button><button id="download" class="quiet" type="button" data-i18n="downloadResult" disabled>下载结果 ⤓</button></div>
           <p id="result-meta" class="input-detail result-meta" hidden></p>
+          <p id="stale-result-banner" class="stale-result-banner" role="status" aria-live="polite" hidden data-i18n="staleResultBanner">当前显示上次计算结果；输入已修改，点击「运行单点」或「优化结构」更新。</p>
           <div id="result-tabs" class="result-tabs" role="tablist" aria-label="结果分类标签页" data-i18n-aria="resultTabsAria">
             <button type="button" role="tab" aria-selected="true" data-result-tab="overview" data-has-data="false"><span data-i18n="tabOverview">总览</span><span class="tab-dot" aria-hidden="true"></span></button>
             <button type="button" role="tab" aria-selected="false" data-result-tab="orbitals" data-has-data="false"><span data-i18n="tabOrbitals">分子轨道</span><span class="tab-dot" aria-hidden="true"></span></button>
@@ -512,8 +528,8 @@
               </button>
               <button type="button" class="quick-start-card" data-quickstart="ethanol-xtb-vib">
                 <span class="qs-badge">C₂H₅OH · GFN2-xTB</span>
-                <strong data-i18n="qsEthanolTitle">乙醇极速优化 + 振动 / IR 光谱</strong>
-                <span class="qs-desc" data-i18n="qsEthanolDesc">秒级半经验优化并动画查看简正振动模式</span>
+                <strong data-i18n="qsEthanolTitle">乙醇 · 优化 + 振动频率</strong>
+                <span class="qs-desc" data-i18n="qsEthanolDesc">秒级 GFN2-xTB 优化并动画查看简正振动模式</span>
               </button>
               <button type="button" class="quick-start-card" data-quickstart="benzene-sym-orb">
                 <span class="qs-badge">C₆H₆ · D₆h</span>
@@ -698,6 +714,7 @@
             <details id="vibration-results" open hidden><summary data-i18n="vibrationResultsSummary">振动频率与热力学</summary>
               <p id="vibration-status" class="input-detail" aria-live="polite"></p>
               <div id="vibration-spectrum" class="chart-box" hidden></div>
+              <p id="vibration-ir-note" class="input-detail vib-ir-note" hidden></p>
               <div id="vibration-controls" class="surface-controls" hidden>
                 <label><span data-i18n="vibrationModeLabel">振动模式</span> <select id="vibration-mode"></select></label>
                 <button id="play-vibration" type="button" class="quiet" aria-pressed="false" data-i18n="playVibration">播放</button>
@@ -740,6 +757,15 @@
                       <option value="gas1atm" data-i18n="thermoStdGas">气相 1 atm</option>
                       <option value="sol1M" data-i18n="thermoStdSol">溶液 1 mol/L (+RT ln V)</option>
                     </select>
+                  </label>
+                  <label class="thermo-sigma-field"><span data-i18n="thermoSigmaLabel">旋转对称数 σ</span>
+                    <div class="thermo-sigma-row">
+                      <select id="thermo-sigma-mode" aria-label="旋转对称数模式" data-i18n-aria="thermoSigmaModeAria">
+                        <option value="auto" data-i18n="thermoSigmaAuto">点群自动</option>
+                        <option value="manual" data-i18n="thermoSigmaManual">手动指定</option>
+                      </select>
+                      <input id="thermo-sigma" type="number" min="1" max="60" step="1" value="1" hidden aria-label="手动旋转对称数 σ" data-i18n-aria="thermoSigmaValueAria">
+                    </div>
                   </label>
                   <label class="thermo-temps-field"><span data-i18n="thermoTempsLabel">多温度扫描 (K)</span>
                     <input id="thermo-temps" type="text" spellcheck="false" value="298.15, 323.15, 373.15, 473.15">

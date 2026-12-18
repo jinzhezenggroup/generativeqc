@@ -841,4 +841,56 @@ assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must matc
   }
 }
 
+// 14. P0/P1 scientific correctness & first-screen UX i18n parity & honesty checks.
+{
+  const p0p1Keys = [
+    "calcActivityAria",
+    "calcActivityAriaEst",
+    "heroValueProp",
+    "heroStripAria",
+    "qsChipWater",
+    "qsChipEthanol",
+    "qsChipBenzene",
+    "qsChipAi",
+    "uiModeToggleAria",
+    "uiModeSimple",
+    "uiModePro",
+    "statusInputChanged",
+    "staleResultBanner",
+    "minimalBasisWarning",
+    "vibrationCostAutoGrid",
+    "vibFreqOnlyTitle",
+    "vibNoIrIntensityNote",
+    "thermoSigmaLabel",
+    "thermoSigmaModeAria",
+    "thermoSigmaAuto",
+    "thermoSigmaAutoResolved",
+    "thermoSigmaManual",
+    "thermoSigmaValueAria",
+    "costEstimateBadge",
+    "elapsedWithEst",
+    "catCommonMethods",
+    "catResearchMethods",
+  ];
+  const extractPlaceholders = s => [...String(s).matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+  for (const key of p0p1Keys) {
+    const zh = translations.zh[key];
+    const en = translations.en[key];
+    assert.equal(typeof zh, "string", `missing zh key ${key}`);
+    assert.equal(typeof en, "string", `missing en key ${key}`);
+    assert.ok(!/[\u3400-\u9fff]/.test(en), `CJK leaked into en.${key}: ${en}`);
+    assert.deepEqual(
+      extractPlaceholders(zh),
+      extractPlaceholders(en),
+      `placeholder mismatch on ${key}`,
+    );
+  }
+  // Honest labeling: GFN2-xTB Ethanol quick-start must not claim IR intensities, and
+  // progress aria-label must not claim "total duration unknown".
+  assert.doesNotMatch(translations.zh.qsEthanolTitle, /IR/);
+  assert.doesNotMatch(translations.en.qsEthanolTitle, /\bIR\b/);
+  assert.doesNotMatch(translations.zh.calcActivityAria, /总时间未知/);
+  assert.doesNotMatch(translations.en.calcActivityAria, /unknown/i);
+}
+
 console.log("agent-unit-test passed");

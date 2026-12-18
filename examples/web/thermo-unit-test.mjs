@@ -165,4 +165,79 @@ function assertClose(actual, expected, tol = 1e-10, label = "") {
   assert.match(csvLines[1], /^298\.15,grimme,0\.9800,100\.0,sol1M/);
 }
 
+// 6. Rotational symmetry number resolution (options override > input.symmetryNumber > 1)
+//    and exact RT ln(sigma) Gibbs free-energy shifts at 298.15 K.
+{
+  const baseInput = {
+    frequenciesCm1: [1594.7, 3657.1, 3755.9],
+    numbers: [8, 1, 1],
+    coordinates: [0, 0, 0.1173, 0, 0.7572, -0.4692, 0, -0.7572, -0.4692],
+    energyEh: -76.42,
+    multiplicity: 1,
+  };
+  const refSigma1 = computeThermochemistry(baseInput, {temperatureK: 298.15, mode: "rrho"});
+  assert.equal(refSigma1.symmetryNumber, 1);
+
+  // Verify exact RT ln(sigma) shift for H2O (2), NH3 (3), CH4/C6H6 (12), SF6 (24), C60 (60).
+  const expectedShifts = [
+    {sigma: 2, approxKj: 1.718},
+    {sigma: 3, approxKj: 2.723},
+    {sigma: 12, approxKj: 6.161},
+    {sigma: 24, approxKj: 7.879},
+    {sigma: 60, approxKj: 10.151},
+  ];
+  for (const {sigma, approxKj} of expectedShifts) {
+    const viaInput = computeThermochemistry({...baseInput, symmetryNumber: sigma}, {temperatureK: 298.15, mode: "rrho"});
+    assert.equal(viaInput.symmetryNumber, sigma);
+    const dG = viaInput.gibbsCorrectionKJMol - refSigma1.gibbsCorrectionKJMol;
+    const exactShift = (GAS_CONSTANT * 298.15 * Math.log(sigma)) / 1000.0;
+    assertClose(dG, exactShift, 1e-12, `input.symmetryNumber=${sigma} exact RT ln(sigma)`);
+    assert.ok(Math.abs(dG - approxKj) < 0.002, `sigma=${sigma} shift ${dG} kJ/mol ~= ${approxKj}`);
+    assertClose(
+      refSigma1.rotEntropyJMolK - viaInput.rotEntropyJMolK,
+      GAS_CONSTANT * Math.log(sigma),
+      1e-12,
+      `sigma=${sigma} rotational entropy shift`,
+    );
+  }
+
+  // options.symmetryNumber takes override precedence over input.symmetryNumber.
+  const overridden = computeThermochemistry(
+    {...baseInput, symmetryNumber: 12},
+    {temperatureK: 298.15, mode: "rrho", symmetryNumber: 2},
+  );
+  assert.equal(overridden.symmetryNumber, 2);
+  assertClose(
+    overridden.gibbsCorrectionKJMol - refSigma1.gibbsCorrectionKJMol,
+    (GAS_CONSTANT * 298.15 * Math.log(2)) / 1000.0,
+    1e-12,
+    "options.symmetryNumber overrides input.symmetryNumber",
+  );
+
+  // Linear CO2 (D∞h, sigma=2) also applies exact RT ln(2) shift.
+  const co2Base = {
+    frequenciesCm1: [667, 667, 1333, 2349],
+    numbers: [6, 8, 8],
+    coordinates: [0, 0, 0, 0, 0, 1.16, 0, 0, -1.16],
+  };
+  const co2S1 = computeThermochemistry(co2Base, {temperatureK: 298.15, symmetryNumber: 1});
+  const co2S2 = computeThermochemistry({...co2Base, symmetryNumber: 2}, {temperatureK: 298.15});
+  assert.equal(co2S2.symmetryNumber, 2);
+  assertClose(
+    co2S2.gibbsCorrectionKJMol - co2S1.gibbsCorrectionKJMol,
+    (GAS_CONSTANT * 298.15 * Math.log(2)) / 1000.0,
+    1e-12,
+    "linear CO2 sigma=2 RT ln(2)",
+  );
+
+  // computeTemperatureSweep forwards options.symmetryNumber and respects input.symmetryNumber fallback.
+  const sweepFromInput = computeTemperatureSweep({...baseInput, symmetryNumber: 6}, [298.15, 400.0], {mode: "rrho"});
+  assert.deepEqual(sweepFromInput.map(r => r.symmetryNumber), [6, 6]);
+  const sweepOverride = computeTemperatureSweep({...baseInput, symmetryNumber: 6}, [298.15, 400.0], {
+    mode: "rrho",
+    symmetryNumber: 3,
+  });
+  assert.deepEqual(sweepOverride.map(r => r.symmetryNumber), [3, 3]);
+}
+
 console.log("thermo-unit-test: all assertions passed");

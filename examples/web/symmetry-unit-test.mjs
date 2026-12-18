@@ -3,6 +3,7 @@ import {
   addHydrogens,
   detectPointGroup,
   removeHydrogens,
+  rotationalSymmetryNumber,
   symmetrizeGeometry,
 } from "./symmetry.mjs";
 
@@ -313,4 +314,82 @@ for (const name of ["H2O", "NH3", "CH4", "C6H6", "CO2", "HCl", "C2H6 staggered",
   assert.throws(() => removeHydrogens({numbers: [1, 1], coordinates: [0, 0, 0, 0, 0, 0.74]}));
 }
 
-console.log(`symmetry-unit-test: all ${benchmarks.length} point groups, symmetrization (<1e-10 Å), and add/remove H tests passed`);
+// 4. Rotational symmetry number mapping (pointGroup -> sigma) & detectPointGroup().symmetryNumber.
+{
+  const labelCases = [
+    ["C1", 1], ["Cs", 1], ["Ci", 1],
+    ["C∞v", 1], ["Cinfv", 1], ["C_inf_v", 1],
+    ["D∞h", 2], ["Dinfh", 2], ["D_inf_h", 2],
+    ["C2", 2], ["C2v", 2], ["C2h", 2],
+    ["C3", 3], ["C3v", 3], ["C3h", 3],
+    ["C4v", 4], ["C6h", 6],
+    ["D2", 4], ["D2h", 4], ["D2d", 4],
+    ["D3", 6], ["D3h", 6], ["D3d", 6],
+    ["D4h", 8], ["D6h", 12],
+    ["S2", 1], ["S4", 2], ["S6", 3], ["S8", 4],
+    ["T", 12], ["Td", 12], ["Th", 12],
+    ["O", 24], ["Oh", 24],
+    ["I", 60], ["Ih", 60],
+    ["", 1], ["unknown", 1], [null, 1],
+  ];
+  for (const [label, expectedSigma] of labelCases) {
+    assert.equal(
+      rotationalSymmetryNumber(label),
+      expectedSigma,
+      `rotationalSymmetryNumber(${JSON.stringify(label)}) expected ${expectedSigma}`,
+    );
+  }
+
+  // Verify detectPointGroup attaches exact symmetryNumber on every benchmark molecule.
+  for (const tc of benchmarks) {
+    const det = detectPointGroup(tc.numbers, tc.coords, 0.08);
+    assert.equal(
+      det.symmetryNumber,
+      rotationalSymmetryNumber(tc.expected),
+      `${tc.name} (${tc.expected}): expected symmetryNumber=${rotationalSymmetryNumber(tc.expected)}, got ${det.symmetryNumber}`,
+    );
+  }
+
+  // Explicit S4 molecule check: S4 maps (r cos a, r sin a, +z) -> (r cos(a + pi/2), r sin(a + pi/2), -z).
+  // Adding an asymmetric chiral tilt (+0.4 rad on all 4 orbits) destroys all mirrors and perp C2 axes,
+  // leaving pure S4 = {E, S4, C2, S4^3} whose proper rotational subgroup is C2 (sigma = 2).
+  const s4Numbers = [6, 9, 9, 9, 9, 1, 1, 1, 1];
+  const s4Coords = [
+    0, 0, 0,
+    1.5, 0, 0.7, -1.5, 0, 0.7,
+    0, 1.5, -0.7, 0, -1.5, -0.7,
+    2.1 * Math.cos(0.4), 2.1 * Math.sin(0.4), 1.2,
+    2.1 * Math.cos(Math.PI + 0.4), 2.1 * Math.sin(Math.PI + 0.4), 1.2,
+    2.1 * Math.cos(Math.PI / 2 + 0.4), 2.1 * Math.sin(Math.PI / 2 + 0.4), -1.2,
+    2.1 * Math.cos((3 * Math.PI) / 2 + 0.4), 2.1 * Math.sin((3 * Math.PI) / 2 + 0.4), -1.2,
+  ];
+  const s4Det = detectPointGroup(s4Numbers, s4Coords, 0.08);
+  assert.equal(s4Det.pointGroup, "S4", `expected S4, got ${s4Det.pointGroup}`);
+  assert.equal(s4Det.symmetryNumber, 2, "S4 proper rotational subgroup is C2 (sigma=2)");
+
+  // C60 fullerene (Ih, sigma=60) via truncated icosahedron vertices.
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const c60Verts = [];
+  const evenPerms = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
+  const pushSigns = (v, mask) => {
+    for (const s0 of (mask[0] ? [-1, 1] : [1])) {
+      for (const s1 of (mask[1] ? [-1, 1] : [1])) {
+        for (const s2 of (mask[2] ? [-1, 1] : [1])) {
+          const base = [s0 * v[0], s1 * v[1], s2 * v[2]];
+          for (const p of evenPerms) {
+            c60Verts.push([base[p[0]] * 0.71, base[p[1]] * 0.71, base[p[2]] * 0.71]);
+          }
+        }
+      }
+    }
+  };
+  pushSigns([0, 1, 3 * phi], [0, 1, 1]);
+  pushSigns([2, 1 + 2 * phi, phi], [1, 1, 1]);
+  pushSigns([1, 2 + phi, 2 * phi], [1, 1, 1]);
+  assert.equal(c60Verts.length, 60);
+  const c60Det = detectPointGroup(Array(60).fill(6), c60Verts.flat(), 0.08);
+  assert.equal(c60Det.pointGroup, "Ih");
+  assert.equal(c60Det.symmetryNumber, 60);
+}
+
+console.log(`symmetry-unit-test: all ${benchmarks.length} point groups, rotational symmetry numbers, symmetrization (<1e-10 Å), and add/remove H tests passed`);

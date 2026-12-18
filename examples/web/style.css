@@ -293,14 +293,141 @@ button:enabled:active { transform: translateY(0.5px); }
 main {
   max-width: 1620px;
   margin: 0 auto;
-  padding: 0.85rem clamp(0.75rem, 2vw, 1.5rem) 2.5rem;
+  padding: 0.55rem clamp(0.7rem, 2vw, 1.35rem) 2rem;
+}
+.hero-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  margin-bottom: 0.55rem;
+  padding: 0.36rem 0.65rem;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.hero-tagline {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: -0.005em;
+}
+.quick-start-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+}
+.qs-chip {
+  font-size: 0.72rem;
+  padding: 0.2rem 0.52rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.qs-chip:enabled:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.qs-chip-ai {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--edge));
+  color: var(--accent-ink);
 }
 .workspace {
   display: grid;
   grid-template-columns: minmax(320px, 380px) minmax(0, 1fr);
-  gap: 0.9rem;
+  gap: 0.75rem;
   align-items: start;
 }
+/* Simple Mode hides expert-only controls cleanly without removing DOM nodes. */
+.workspace-simple-mode .interop-bar,
+.workspace-simple-mode #solvent-row,
+.workspace-simple-mode #solver-options,
+.workspace-simple-mode #optimize-ts,
+.workspace-simple-mode #open-scan-dialog,
+.workspace-simple-mode #open-reaction-dialog,
+.workspace-simple-mode #open-diagram-si,
+.workspace-simple-mode #scf-df-option,
+.workspace-simple-mode #auxiliary-controls:not([data-required="true"]) {
+  display: none !important;
+}
+.ui-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--surface-2);
+  margin-left: auto;
+}
+.ui-mode-toggle button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  padding: 0.14rem 0.48rem;
+  font-size: 0.71rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.ui-mode-toggle button[aria-checked="true"] {
+  background: var(--accent-solid);
+  color: #ffffff;
+}
+.minimal-basis-warning {
+  margin: 0.4rem 0 0;
+  padding: 0.38rem 0.56rem;
+  border: 1px solid var(--warn);
+  border-radius: 9px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 0.74rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.cost-estimate-badge {
+  margin: 0 0 0.34rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.71rem;
+  color: var(--muted);
+}
+.job-status[data-stale="true"] {
+  color: var(--warn);
+  font-weight: 650;
+}
+.stale-result-banner {
+  margin: 0.32rem 0 0.45rem;
+  padding: 0.36rem 0.56rem;
+  border: 1px solid var(--warn);
+  border-radius: 9px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.output.is-stale .metrics { opacity: 0.76; }
+.vib-ir-note {
+  margin: 0.34rem 0 0;
+  padding: 0.32rem 0.52rem;
+  border-left: 3px solid var(--edge-strong);
+  background: var(--surface-2);
+  border-radius: 0 8px 8px 0;
+  font-size: 0.73rem;
+  color: var(--muted);
+}
+.thermo-sigma-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.thermo-sigma-row select { flex: 1; min-width: 0; }
+.thermo-sigma-row input { width: 4.4rem; flex-shrink: 0; }
 .workspace[data-expanded="true"] { grid-template-columns: minmax(0, 1fr); }
 .workspace[data-expanded="true"] .inspection { grid-row: 1; }
 .workspace[data-expanded="true"] .viewport { height: clamp(480px, 70vh, 840px); }
@@ -440,7 +567,7 @@ main {
   background: var(--surface);
   border: 1px solid var(--edge);
   border-radius: 16px;
-  padding: 0.95rem 1.05rem;
+  padding: 0.78rem 0.92rem;
   box-shadow: var(--shadow-md);
 }
 .section {
@@ -518,7 +645,7 @@ main {
   gap: 0.7rem;
 }
 .setup-head { margin-bottom: 0; }
-.setup-file-link { margin-left: auto; }
+.setup-file-link { margin-left: 0; }
 .setup-footer {
   flex-shrink: 0;
   position: sticky;
@@ -1244,7 +1371,7 @@ details summary { cursor: pointer; color: var(--accent-ink); font-weight: 650; u
 /* Viewport Stage & Floating Translucent Glass Modeling Bar */
 .viewport-stage { position: relative; }
 .viewport {
-  height: clamp(400px, 53vh, 620px);
+  height: clamp(320px, 42vh, 500px);
   position: relative;
   overflow: hidden;
   isolation: isolate;
@@ -3282,7 +3409,9 @@ pre {
 .agent-settings-actions { display: flex; justify-content: flex-end; gap: 0.45rem; flex-wrap: wrap; margin-top: 0.45rem; }
 @media (max-width: 560px) {
   .agent-settings-two { grid-template-columns: 1fr; }
-  .agent-form textarea, .agent-settings-grid input, .agent-settings-grid select { font-size: 16px; }
+  .agent-form textarea, .agent-settings-grid input, .agent-settings-grid select,
+  .thermo-sigma-row input, .thermo-sigma-row select { font-size: 16px; }
+  .hero-strip { padding: 0.34rem 0.5rem; }
 }
 @media (max-width: 400px) {
   .solver-grid { grid-template-columns: 1fr; }
