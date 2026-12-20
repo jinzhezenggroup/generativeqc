@@ -82,6 +82,7 @@ namespace integrals { struct ElectronInteractionSource {
 struct State {
   Diagnostic diagnostic;
   Performance performance;
+  std::optional<int> t1_diagnostic{77};
   Result result;
   struct { double total_energy{10}; } solved;
   std::optional<int> reference{1};
@@ -186,6 +187,7 @@ struct Owner {
   Execution execution_;
   std::optional<Diagnostic> last_;
   std::optional<Performance> last_performance_;
+  std::optional<int> last_t1_;
   int system_{};
   int warm_state_{-7};
   std::optional<int> cpu_exact_plan_;
@@ -213,7 +215,8 @@ int main(int argc,char** argv) {
   Owner owner;
   try {
     const auto result=owner.run(failure_mode!=0);
-    if(expect_failure || !owner.last_ || result.energy!=10.25 || reclaims!=1) return 1;
+    if(expect_failure || !owner.last_ || !owner.last_t1_ || *owner.last_t1_!=77 ||
+       result.energy!=10.25 || reclaims!=1) return 1;
     if(owner.last_->ccsd_t_virtual_triples!=7) return 2;
     if(owner.warm_state_!=(warm_updates ? 42 : -7) || warm_captures!=(warm_updates ? 1 : 0))
       return 6;
@@ -224,7 +227,7 @@ int main(int argc,char** argv) {
         force_backend!=(cuda_mode ? 2 : 1)))
       return 3;
   } catch(const std::exception&) {
-    if(!expect_failure || !owner.last_ || reclaims!=0) return 4;
+    if(!expect_failure || !owner.last_ || owner.last_t1_ || reclaims!=0) return 4;
     if(owner.warm_state_!=-7 || warm_captures!=(failure_mode==6 ? 1 : 0)) return 8;
     if(owner.last_->ccsd_t_virtual_triples!=0 || owner.last_->ccsd_t_triples_energy!=0 ||
        owner.last_->ccsd_t_equation_hash[0]!='\0') return 5;
