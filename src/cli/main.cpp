@@ -102,6 +102,70 @@ double parse_positive_finite_double(std::string_view text, std::string_view name
   return value;
 }
 
+double parse_finite_double(std::string_view text, std::string_view name) {
+  std::size_t consumed = 0;
+  double value = 0.0;
+  try {
+    value = std::stod(std::string(text), &consumed);
+  } catch (const std::exception&) {
+    throw UsageError(std::string(name) + " must be a finite number");
+  }
+  if (consumed != text.size() || !std::isfinite(value))
+    throw UsageError(std::string(name) + " must be a finite number");
+  return value;
+}
+
+RunOptions::GeometryConstraintOption parse_geometry_constraint(
+    std::string_view text, RunOptions::GeometryConstraintOption::Kind kind, std::string_view flag) {
+  using Kind = RunOptions::GeometryConstraintOption::Kind;
+  const std::size_t expected_atoms =
+      (kind == Kind::Distance) ? 2u : (kind == Kind::Angle ? 3u : 4u);
+  if (text.empty() || text.back() == ',' || text.find_first_of(" \t\r\n") != std::string_view::npos)
+    throw UsageError(std::string(flag) + " requires comma-separated 0-based atom indices" +
+                     " and optional target value without spaces");
+
+  std::vector<std::string_view> tokens;
+  std::size_t pos = 0;
+  while (pos <= text.size()) {
+    const std::size_t comma = text.find(',', pos);
+    const std::string_view part =
+        (comma == std::string_view::npos) ? text.substr(pos) : text.substr(pos, comma - pos);
+    if (part.empty()) throw UsageError(std::string(flag) + " contains an empty field");
+    tokens.push_back(part);
+    if (comma == std::string_view::npos) break;
+    pos = comma + 1;
+  }
+  if (tokens.size() != expected_atoms && tokens.size() != expected_atoms + 1) {
+    throw UsageError(std::string(flag) + " expects " + std::to_string(expected_atoms) +
+                     " 0-based atom indices with an optional target value");
+  }
+
+  RunOptions::GeometryConstraintOption out;
+  out.kind = kind;
+  for (std::size_t i = 0; i < expected_atoms; ++i) {
+    const int idx = parse_int(tokens[i], flag);
+    if (idx < 0) throw UsageError(std::string(flag) + " atom indices must be non-negative 0-based");
+    for (std::size_t j = 0; j < i; ++j) {
+      if (out.atoms[j] == idx)
+        throw UsageError(std::string(flag) + " requires distinct atom indices");
+    }
+    out.atoms[i] = idx;
+  }
+  if (tokens.size() == expected_atoms + 1) {
+    if (kind == Kind::Distance) {
+      out.target = parse_positive_finite_double(tokens[expected_atoms], flag);
+    } else if (kind == Kind::Angle) {
+      const double deg = parse_finite_double(tokens[expected_atoms], flag);
+      if (!(deg > 0.0 && deg < 180.0))
+        throw UsageError(std::string(flag) + " target angle must be in (0, 180) degrees");
+      out.target = deg;
+    } else {
+      out.target = parse_finite_double(tokens[expected_atoms], flag);
+    }
+  }
+  return out;
+}
+
 int atomic_number(std::string token) {
   if (!token.empty() && std::all_of(token.begin(), token.end(),
                                     [](unsigned char c) { return std::isdigit(c) != 0; })) {
@@ -283,6 +347,10 @@ void print_usage(std::ostream& out) {
          "  --opt-fmax F             Final max atomic force (Hartree/Bohr; default: 0.0003)\n"
          "  --opt-max-steps N        Max geometry steps per stage (default: 80)\n"
          "  --opt-max-step F         Max per-atom displacement (Bohr; default: 0.35)\n"
+         "  --opt-constraint-tol F   Max constraint residual tolerance (Bohr/rad; default: 1e-6)\n"
+         "  --freeze-distance I,J[,VAL]  Freeze distance (0-based atoms; VAL in --units)\n"
+         "  --freeze-angle I,J,K[,DEG]   Freeze angle I-J-K (0-based atoms; DEG in degrees)\n"
+         "  --freeze-dihedral I,J,K,L[,DEG]  Freeze proper dihedral (0-based; DEG in degrees)\n"
          "  --plan-only              Print selected stages; do not initialize a device\n"
          "  --output FILE.xyz        Write final Angstrom XYZ, refusing to overwrite\n";
   out << "Native compiler AD Hessian/HVP options (linked CPU/CUDA AOT; no Python/JIT):\n"
@@ -843,6 +911,18 @@ RunOptions parse_run(int argc, char** argv,
     } else if (optimizing && option == "--opt-max-step") {
       options.optimization_max_step =
           parse_positive_finite_double(value(), "optimization max step");
+    } else if (optimizing && option == "--opt-constraint-tol") {
+      options.optimization_constraint_tolerance =
+          parse_positive_finite_double(value(), "optimization constraint tolerance");
+    } else if (optimizing && option == "--freeze-distance") {
+      options.optimization_constraints.push_back(parse_geometry_constraint(
+          value(), RunOptions::GeometryConstraintOption::Kind::Distance, "--freeze-distance"));
+    } else if (optimizing && option == "--freeze-angle") {
+      options.optimization_constraints.push_back(parse_geometry_constraint(
+          value(), RunOptions::GeometryConstraintOption::Kind::Angle, "--freeze-angle"));
+    } else if (optimizing && option == "--freeze-dihedral") {
+      options.optimization_constraints.push_back(parse_geometry_constraint(
+          value(), RunOptions::GeometryConstraintOption::Kind::Dihedral, "--freeze-dihedral"));
     } else if (optimizing && option == "--plan-only") {
       options.optimization_plan_only = true;
     } else if (optimizing && option == "--output") {

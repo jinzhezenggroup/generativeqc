@@ -28,6 +28,63 @@
 namespace generativeqc::cli {
 namespace {
 
+constexpr double kBohrPerAngstrom = 1.8897261254578281;
+constexpr double kRadPerDeg = 3.14159265358979323846 / 180.0;
+constexpr double kDegPerRad = 180.0 / 3.14159265358979323846;
+
+std::string_view constraint_kind_name(geometry::ConstraintKind kind) {
+  switch (kind) {
+    case geometry::ConstraintKind::Distance:
+      return "distance";
+    case geometry::ConstraintKind::Angle:
+      return "angle";
+    case geometry::ConstraintKind::Dihedral:
+      return "dihedral";
+  }
+  return "unknown";
+}
+
+std::string_view constraint_unit_name(geometry::ConstraintKind kind) {
+  return kind == geometry::ConstraintKind::Distance ? "bohr" : "rad";
+}
+
+int constraint_arity(geometry::ConstraintKind kind) {
+  switch (kind) {
+    case geometry::ConstraintKind::Distance:
+      return 2;
+    case geometry::ConstraintKind::Angle:
+      return 3;
+    case geometry::ConstraintKind::Dihedral:
+      return 4;
+  }
+  return 0;
+}
+
+std::vector<geometry::Constraint> resolve_cli_constraints(const RunOptions& options) {
+  using CliKind = RunOptions::GeometryConstraintOption::Kind;
+  std::vector<geometry::Constraint> out;
+  out.reserve(options.optimization_constraints.size());
+  const double dist_scale = options.input_angstrom ? kBohrPerAngstrom : 1.0;
+  for (const auto& raw : options.optimization_constraints) {
+    if (raw.kind == CliKind::Distance) {
+      std::optional<double> target_bohr;
+      if (raw.target.has_value()) target_bohr = *raw.target * dist_scale;
+      out.push_back(geometry::Constraint::distance(raw.atoms[0], raw.atoms[1], target_bohr));
+    } else if (raw.kind == CliKind::Angle) {
+      std::optional<double> target_rad;
+      if (raw.target.has_value()) target_rad = *raw.target * kRadPerDeg;
+      out.push_back(
+          geometry::Constraint::angle(raw.atoms[0], raw.atoms[1], raw.atoms[2], target_rad));
+    } else {
+      std::optional<double> target_rad;
+      if (raw.target.has_value()) target_rad = *raw.target * kRadPerDeg;
+      out.push_back(geometry::Constraint::dihedral(raw.atoms[0], raw.atoms[1], raw.atoms[2],
+                                                   raw.atoms[3], target_rad));
+    }
+  }
+  return out;
+}
+
 struct Stage {
   RunOptions inputs;
   geometry::Options optimizer;
@@ -299,7 +356,8 @@ class Objective {
   generativeqc_backend executed_backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
 };
 
-void print_plan(const std::vector<Stage>& stages) {
+void print_plan(const std::vector<Stage>& stages,
+                const std::vector<geometry::Constraint>& constraints, double constraint_tolerance) {
   std::cout << "{\"status\":\"plan_only\",\"stages\":[";
   for (std::size_t i = 0; i < stages.size(); ++i) {
     if (i) std::cout << ',';
@@ -313,7 +371,27 @@ void print_plan(const std::vector<Stage>& stages) {
               << ",\"max_steps\":" << s.optimizer.max_steps
               << ",\"optional_if_unsupported\":" << (s.auto_preopt ? "true" : "false") << '}';
   }
-  std::cout << "]}\n";
+  std::cout << ']';
+  if (!constraints.empty()) {
+    std::cout << ",\"constraint_tolerance\":" << constraint_tolerance << ",\"constraints\":[";
+    for (std::size_t i = 0; i < constraints.size(); ++i) {
+      if (i) std::cout << ',';
+      const auto& c = constraints[i];
+      const int arity = constraint_arity(c.kind);
+      std::cout << "{\"kind\":\"" << constraint_kind_name(c.kind) << "\",\"atoms\":[";
+      for (int a = 0; a < arity; ++a) {
+        if (a) std::cout << ',';
+        std::cout << c.atoms[static_cast<std::size_t>(a)];
+      }
+      std::cout << "],\"unit\":\"" << constraint_unit_name(c.kind) << "\",\"target\":" << *c.target;
+      if (c.kind != geometry::ConstraintKind::Distance) {
+        std::cout << ",\"target_deg\":" << (*c.target * kDegPerRad);
+      }
+      std::cout << '}';
+    }
+    std::cout << ']';
+  }
+  std::cout << "}\n";
 }
 
 void write_xyz(const std::filesystem::path& path, const std::vector<generativeqc_atom>& atoms,
@@ -350,12 +428,9 @@ void write_xyz(const std::filesystem::path& path, const std::vector<generativeqc
 }  // namespace
 
 int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> atoms) {
-  const auto stages = build_stages(options);
+  auto stages = build_stages(options);
   std::cout << std::setprecision(17);
-  if (options.optimization_plan_only) {
-    print_plan(stages);
-    return 0;
-  }
+
   std::vector<int> atomic_numbers;
   atomic_numbers.reserve(atoms.size());
   std::vector<double> coords;
@@ -366,6 +441,28 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
     coords.push_back(atom.y);
     coords.push_back(atom.z);
   }
+
+  geometry::Options constraint_opts;
+  constraint_opts.constraint_tolerance = options.optimization_constraint_tolerance;
+  constraint_opts.constraints = resolve_cli_constraints(options);
+
+  if (options.optimization_plan_only) {
+    const auto planned_constraints = geometry::validate_constraints_plan(coords, constraint_opts);
+    print_plan(stages, planned_constraints, options.optimization_constraint_tolerance);
+    return 0;
+  }
+
+  // Validate, resolve initial-value targets once, and project onto the
+  // constraint manifold before launching any electronic stage so every stage
+  // preserves the exact same target values and infeasible constraints fail
+  // closed before SCF.
+  const auto prepared = geometry::prepare_constrained_coordinates(coords, constraint_opts);
+  coords = prepared.coordinates;
+  for (auto& stage : stages) {
+    stage.optimizer.constraint_tolerance = options.optimization_constraint_tolerance;
+    stage.optimizer.constraints = prepared.resolved_constraints;
+  }
+
   std::vector<StageRecord> reports;
   geometry::Result final;
   for (const auto& stage : stages) {
@@ -387,15 +484,19 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
         reports.push_back(std::move(record));
         continue;
       }
+      const std::vector<double> initial_coords = coords;
       bool use_first = true;
-      final = geometry::minimize(atomic_numbers, coords, stage.optimizer,
-                                 [&](std::span<const double> position) {
-                                   if (use_first) {
-                                     use_first = false;
-                                     return *initial;
-                                   }
-                                   return objective(position);
-                                 });
+      final = geometry::minimize(
+          atomic_numbers, coords, stage.optimizer, [&](std::span<const double> position) {
+            if (use_first) {
+              use_first = false;
+              if (position.size() == initial_coords.size() &&
+                  std::equal(position.begin(), position.end(), initial_coords.begin())) {
+                return *initial;
+              }
+            }
+            return objective(position);
+          });
       record.backend = objective.executed_backend();
     } catch (const std::exception& error) {
       throw std::runtime_error("optimization stage '" + stage.inputs.method_name +
@@ -412,10 +513,41 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
   if (!options.optimization_output.empty())
     write_xyz(options.optimization_output, atoms, coords, final.energy);
 
+  const bool constrained = !prepared.resolved_constraints.empty();
   if (options.json) {
     std::cout << "{\"status\":\"converged\",\"method\":\"" << json_escape(options.method_name)
               << "\",\"energy_hartree\":" << final.energy
-              << ",\"max_force_hartree_per_bohr\":" << final.max_force << ",\"coordinates_bohr\":[";
+              << ",\"max_force_hartree_per_bohr\":" << final.max_force
+              << ",\"projected_max_force_hartree_per_bohr\":" << final.projected_max_force
+              << ",\"projected_gradient_norm_hartree_per_bohr\":" << final.projected_gradient_norm
+              << ",\"constraint_residual_norm\":" << final.constraint_residual_norm
+              << ",\"max_constraint_residual\":" << final.max_constraint_residual;
+    if (constrained) {
+      std::cout << ",\"constraint_min_singular_value\":" << final.constraint_min_singular_value
+                << ",\"constraints\":[";
+      for (std::size_t i = 0; i < prepared.resolved_constraints.size(); ++i) {
+        if (i) std::cout << ',';
+        const auto& c = prepared.resolved_constraints[i];
+        const int arity = constraint_arity(c.kind);
+        std::cout << "{\"kind\":\"" << constraint_kind_name(c.kind) << "\",\"atoms\":[";
+        for (int a = 0; a < arity; ++a) {
+          if (a) std::cout << ',';
+          std::cout << c.atoms[static_cast<std::size_t>(a)];
+        }
+        std::cout << "],\"unit\":\"" << constraint_unit_name(c.kind)
+                  << "\",\"target\":" << final.constraint_targets[i]
+                  << ",\"value\":" << final.constraint_values[i]
+                  << ",\"residual\":" << final.constraint_residuals[i];
+        if (c.kind != geometry::ConstraintKind::Distance) {
+          std::cout << ",\"target_deg\":" << (final.constraint_targets[i] * kDegPerRad)
+                    << ",\"value_deg\":" << (final.constraint_values[i] * kDegPerRad)
+                    << ",\"residual_deg\":" << (final.constraint_residuals[i] * kDegPerRad);
+        }
+        std::cout << '}';
+      }
+      std::cout << ']';
+    }
+    std::cout << ",\"coordinates_bohr\":[";
     for (std::size_t i = 0; i < atoms.size(); ++i) {
       if (i) std::cout << ',';
       std::cout << '[' << coords[3 * i] << ',' << coords[3 * i + 1] << ',' << coords[3 * i + 2]
@@ -430,7 +562,11 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
                 << "\",\"status\":\"" << r.status << '"';
       if (r.status == "converged")
         std::cout << ",\"energy_hartree\":" << r.outcome.energy
-                  << ",\"max_force\":" << r.outcome.max_force << ",\"steps\":" << r.outcome.steps
+                  << ",\"max_force\":" << r.outcome.max_force
+                  << ",\"projected_max_force\":" << r.outcome.projected_max_force
+                  << ",\"constraint_residual_norm\":" << r.outcome.constraint_residual_norm
+                  << ",\"max_constraint_residual\":" << r.outcome.max_constraint_residual
+                  << ",\"steps\":" << r.outcome.steps
                   << ",\"evaluations\":" << r.outcome.evaluations;
       else
         std::cout << ",\"reason\":\"" << json_escape(r.detail) << '"';
@@ -441,6 +577,20 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
     std::cout << "optimization: converged\nmethod: " << options.method_name
               << "\nenergy_hartree: " << final.energy
               << "\nmax_force_hartree_per_bohr: " << final.max_force << '\n';
+    if (constrained) {
+      std::cout << "projected_max_force_hartree_per_bohr: " << final.projected_max_force
+                << "\nprojected_gradient_norm_hartree_per_bohr: " << final.projected_gradient_norm
+                << "\nconstraint_residual_norm: " << final.constraint_residual_norm
+                << "\nmax_constraint_residual: " << final.max_constraint_residual << '\n';
+      for (std::size_t i = 0; i < prepared.resolved_constraints.size(); ++i) {
+        const auto& c = prepared.resolved_constraints[i];
+        std::cout << "constraint: " << constraint_kind_name(c.kind)
+                  << " unit=" << constraint_unit_name(c.kind)
+                  << " target=" << final.constraint_targets[i]
+                  << " value=" << final.constraint_values[i]
+                  << " residual=" << final.constraint_residuals[i] << '\n';
+      }
+    }
     for (const auto& r : reports) {
       std::cout << "stage: " << r.method << " (" << r.status << ")";
       if (r.status == "converged")
