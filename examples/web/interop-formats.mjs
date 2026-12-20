@@ -22,17 +22,13 @@ const MOLDEN_5D_PERM = [2, 3, 1, 4, 0];
 const MOLDEN_7F_PERM = [3, 4, 2, 5, 1, 6, 0];
 // Cartesian d (6D): GQC CCA = [xx, xy, xz, yy, yz, zz]
 //                   Molden  = [xx, yy, zz, xy, xz, yz]
+// Both GenerativeQC and Molden use component-normalized Cartesian AOs, so only permutation applies.
 const MOLDEN_6D_PERM = [0, 3, 5, 1, 2, 4];
-const MOLDEN_6D_SCALE = [1, 1, 1, Math.sqrt(3), Math.sqrt(3), Math.sqrt(3)];
+const MOLDEN_6D_SCALE = [1, 1, 1, 1, 1, 1];
 // Cartesian f (10F): GQC CCA = [xxx, xxy, xxz, xyy, xyz, xzz, yyy, yyz, yzz, zzz]
 //                    Molden  = [xxx, yyy, zzz, xyy, xxy, xxz, xzz, yzz, yyz, xyz]
 const MOLDEN_10F_PERM = [0, 6, 9, 3, 1, 2, 5, 8, 7, 4];
-const MOLDEN_10F_SCALE = [
-  1, 1, 1,
-  Math.sqrt(5), Math.sqrt(5), Math.sqrt(5),
-  Math.sqrt(5), Math.sqrt(5), Math.sqrt(5),
-  Math.sqrt(15),
-];
+const MOLDEN_10F_SCALE = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
 
 function radialPrimitiveNorm(alpha, l) {
   return Math.pow((2.0 * alpha) / Math.PI, 0.75) * Math.pow(4.0 * alpha, 0.5 * l);
@@ -311,6 +307,31 @@ export function parseGjfInput(text) {
   const multiplicity = Number(csMatch[2]);
   ++i;
 
+  const route = routeLines.join(" ");
+  let coordScale = 1.0;
+  const unitsMatch = route.match(/\bunits\s*=\s*(?:\(([^)]+)\)|([^\s;]+))/i);
+  if (unitsMatch) {
+    const rawUnits = (unitsMatch[1] ?? unitsMatch[2] ?? "").split(/[,\s]+/).filter(Boolean);
+    let sawLengthUnit = false;
+    for (const unitToken of rawUnits) {
+      const u = unitToken.toLowerCase();
+      if (u === "au" || u === "bohr" || u === "bohrs") {
+        coordScale = ANGSTROM_PER_BOHR;
+        sawLengthUnit = true;
+      } else if (u === "ang" || u === "angstrom" || u === "angstroms") {
+        coordScale = 1.0;
+        sawLengthUnit = true;
+      } else if (u === "deg" || u === "degree" || u === "degrees" || u === "rad" || u === "radian" || u === "radians") {
+        // Angle unit option does not affect Cartesian coordinates.
+      } else {
+        throw new Error(`Unsupported Gaussian Units option: ${unitToken}`);
+      }
+    }
+    if (!sawLengthUnit && rawUnits.length === 0) {
+      throw new Error("Empty Gaussian Units option.");
+    }
+  }
+
   const numbers = [];
   const coordinates = [];
   while (i < lines.length && lines[i].trim()) {
@@ -331,21 +352,21 @@ export function parseGjfInput(text) {
       throw new Error(`Non-numeric Cartesian coordinates (Z-matrix not supported): ${lines[i].trim()}`);
     }
     numbers.push(z);
-    coordinates.push(...xyz);
+    coordinates.push(xyz[0] * coordScale, xyz[1] * coordScale, xyz[2] * coordScale);
     ++i;
   }
   if (!numbers.length) {
     throw new Error("No atoms found in Cartesian input file.");
   }
 
-  // Extract optional method/basis hint from `# ... method/basis` token.
-  const route = routeLines.join(" ");
+  // Extract optional method/basis hint from `# ... method/basis` token using whitespace delimiters
+  // so trailing non-word characters in basis names (`6-31g*`, `6-31g**`, `6-31G(d)`) are preserved.
   let methodHint = null;
   let basisHint = null;
-  const mbMatch = route.match(/\b([A-Za-z0-9][A-Za-z0-9_-]{1,20})\/([A-Za-z0-9*+,()-]{2,24})\b/);
+  const mbMatch = route.match(/(?:^|\s)([A-Za-z0-9][A-Za-z0-9_-]{1,20})\/([A-Za-z0-9*+,()-]{2,24})(?=$|[\s;])/);
   if (mbMatch) {
     methodHint = mbMatch[1].toLowerCase();
-    basisHint = mbMatch[2].toLowerCase();
+    basisHint = mbMatch[2].toLowerCase().replace(/\*\*$/, "(d,p)").replace(/\*$/, "(d)");
   }
 
   return {
@@ -375,7 +396,9 @@ export function formatGjfInput({
   if (!Array.isArray(numbers) || !numbers.length || coordinates?.length !== numbers.length * 3) {
     throw new Error("Valid geometry is required for .gjf export.");
   }
-  const m = cleanMethodToken(method);
+  const requested = cleanMethodToken(method);
+  // Gaussian requires documented exchange+correlation keywords PBEPBE (pure) and PBE1PBE (hybrid).
+  const m = requested === "PBE" ? "PBEPBE" : requested === "PBE0" ? "PBE1PBE" : requested;
   const b = cleanBasisToken(basis);
   const routeParts = ["#p", b ? `${m}/${b}` : m];
   if (optimize) routeParts.push("opt");

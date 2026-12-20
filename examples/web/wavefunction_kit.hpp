@@ -1133,6 +1133,7 @@ inline IgmhStats compute_igmh_grid(
     std::vector<double> pro(natom);
     std::vector<std::array<double, 3>> gpro(natom);
     std::vector<std::array<double, 3>> grad_i(natom);
+    std::vector<double> grad_norm(natom, 0.0);
     auto& loc_atom_dg = t_atom_dg[tid];
     double loc_max = 0.0;
     double loc_tot = 0.0;
@@ -1247,7 +1248,7 @@ inline IgmhStats compute_igmh_grid(
         if (dg > loc_max) loc_max = dg;
         loc_tot += dg * dV;
 
-        // Only evaluate Hessian eigenvalues & pairwise atom contributions where dg is non-trivial.
+        // Evaluate Hessian eigenvalues for sign(lambda_2)*rho where dg_inter is non-trivial.
         if (dg > 1e-5) {
           Eigen::Matrix3d hessian;
           hessian << hxx, hxy, hxz, hxy, hyy, hyz, hxz, hyz, hzz;
@@ -1255,24 +1256,29 @@ inline IgmhStats compute_igmh_grid(
           const double lambda2 = eigensolver.eigenvalues()[1];
           const double sign_l2 = (lambda2 < 0.0) ? -1.0 : (lambda2 > 0.0 ? 1.0 : 0.0);
           out_sign_lambda2_rho[begin + p] = sign_l2 * rho;
-
-          // Exact Lu-Chen atomic pair decomposition delta_g_ij >= 0 (triangle inequality).
-          for (const std::size_t ia : frag_a_idx) {
-            const double ni = std::hypot(grad_i[ia][0], grad_i[ia][1], grad_i[ia][2]);
-            if (ni < 1e-6) continue;
-            for (const std::size_t ib : frag_b_idx) {
-              const double nj = std::hypot(grad_i[ib][0], grad_i[ib][1], grad_i[ib][2]);
-              if (nj < 1e-6) continue;
-              const double nij =
-                  std::hypot(grad_i[ia][0] + grad_i[ib][0], grad_i[ia][1] + grad_i[ib][1],
-                             grad_i[ia][2] + grad_i[ib][2]);
-              const double dg_ij = std::max(0.0, ni + nj - nij) * dV;
-              loc_atom_dg[ia] += 0.5 * dg_ij;
-              loc_atom_dg[ib] += 0.5 * dg_ij;
-            }
-          }
         } else {
           out_sign_lambda2_rho[begin + p] = 0.0;
+        }
+
+        // Exact Lu-Chen atomic pair decomposition delta_g_ij >= 0 (triangle inequality),
+        // evaluated independently of the fragment-level dg cutoff because opposite-sign
+        // intra-fragment atomic gradients can cancel in ga while still giving dg_ij > 0.
+        for (std::size_t a = 0; a < natom; ++a) {
+          grad_norm[a] = std::hypot(grad_i[a][0], grad_i[a][1], grad_i[a][2]);
+        }
+        for (const std::size_t ia : frag_a_idx) {
+          const double ni = grad_norm[ia];
+          if (ni < 1e-6) continue;
+          for (const std::size_t ib : frag_b_idx) {
+            const double nj = grad_norm[ib];
+            if (nj < 1e-6) continue;
+            const double nij =
+                std::hypot(grad_i[ia][0] + grad_i[ib][0], grad_i[ia][1] + grad_i[ib][1],
+                           grad_i[ia][2] + grad_i[ib][2]);
+            const double dg_ij = std::max(0.0, ni + nj - nij) * dV;
+            loc_atom_dg[ia] += 0.5 * dg_ij;
+            loc_atom_dg[ib] += 0.5 * dg_ij;
+          }
         }
       }
     }

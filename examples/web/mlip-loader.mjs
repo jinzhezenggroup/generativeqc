@@ -162,7 +162,7 @@ export function validateMlipManifest(manifest) {
     typeof wasm.js_glue !== "string" || !safeFileRe.test(wasm.js_glue) ||
     !Number.isSafeInteger(wasm.bytes) || wasm.bytes <= 0 ||
     !sha256Re.test(String(wasm.sha256 ?? "")) ||
-    (wasm.js_sha256 !== undefined && !sha256Re.test(String(wasm.js_sha256)))
+    !sha256Re.test(String(wasm.js_sha256 ?? ""))
   ) {
     throw new Error("Invalid MLIP manifest wasm section.");
   }
@@ -174,7 +174,7 @@ export function validateMlipManifest(manifest) {
       typeof wmt.js_glue !== "string" || !safeFileRe.test(wmt.js_glue) ||
       !Number.isSafeInteger(wmt.bytes) || wmt.bytes <= 0 ||
       !sha256Re.test(String(wmt.sha256 ?? "")) ||
-      (wmt.js_sha256 !== undefined && !sha256Re.test(String(wmt.js_sha256))) ||
+      !sha256Re.test(String(wmt.js_sha256 ?? "")) ||
       (wmt.max_threads !== undefined && (!Number.isSafeInteger(wmt.max_threads) || wmt.max_threads <= 0))
     ) {
       throw new Error("Invalid MLIP manifest wasm_mt section.");
@@ -467,6 +467,9 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
   onProgress({stage: "download", loaded: 0, total: totalBytes, cacheHit: false});
 
   async function fetchVerifiedArtifact(filename, expectedBytes, expectedSha256) {
+    if (!sha256Re.test(String(expectedSha256 ?? ""))) {
+      throw new Error(`Missing or invalid SHA-256 digest for ${filename}.`);
+    }
     // Content-addressed cache key so Hugging Face and ModelScope share cached weights!
     const cacheKey = mlipArtifactCacheKey(manifest.model_id, expectedSha256, filename);
     if (cache && typeof cache.match === "function") {
@@ -476,7 +479,7 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
           const data = new Uint8Array(await cached.arrayBuffer());
           if (expectedBytes <= 0 || data.byteLength === expectedBytes) {
             const actualSha = await sha256Hex(data, subtle);
-            if (!expectedSha256 || actualSha === expectedSha256) {
+            if (actualSha === expectedSha256) {
               cacheHits += 1;
               loadedBytes += data.byteLength;
               onProgress({stage: "download", loaded: loadedBytes, total: totalBytes, cacheHit: true});
@@ -501,13 +504,11 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
     if (expectedBytes > 0 && data.byteLength !== expectedBytes) {
       throw new Error(`${filename} byte length mismatch: expected ${expectedBytes}, got ${data.byteLength}.`);
     }
-    if (expectedSha256) {
-      const actualSha = await sha256Hex(data, subtle);
-      if (actualSha !== expectedSha256) {
-        throw new Error(`SHA-256 verification failed for ${filename}.`);
-      }
+    const actualSha = await sha256Hex(data, subtle);
+    if (actualSha !== expectedSha256) {
+      throw new Error(`SHA-256 verification failed for ${filename}.`);
     }
-    if (cache && typeof cache.put === "function" && expectedSha256) {
+    if (cache && typeof cache.put === "function") {
       cacheWrites.push(
         Promise.resolve(cache.put(cacheKey, new Response(data, {
           headers: {
@@ -524,7 +525,7 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
     manifest.wasm.file, manifest.wasm.bytes, manifest.wasm.sha256,
   );
   const glueBytes = await fetchVerifiedArtifact(
-    manifest.wasm.js_glue, manifest.wasm.js_bytes ?? 0, manifest.wasm.js_sha256 ?? "",
+    manifest.wasm.js_glue, manifest.wasm.js_bytes ?? 0, manifest.wasm.js_sha256,
   );
   let wasmMtBytes = null;
   let glueMtSource = null;
@@ -534,7 +535,7 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
         manifest.wasm_mt.file, manifest.wasm_mt.bytes, manifest.wasm_mt.sha256,
       );
       const mtGlue = await fetchVerifiedArtifact(
-        manifest.wasm_mt.js_glue, manifest.wasm_mt.js_bytes ?? 0, manifest.wasm_mt.js_sha256 ?? "",
+        manifest.wasm_mt.js_glue, manifest.wasm_mt.js_bytes ?? 0, manifest.wasm_mt.js_sha256,
       );
       wasmMtBytes = mtBin;
       glueMtSource = new TextDecoder("utf-8").decode(mtGlue);
@@ -729,7 +730,7 @@ export async function loadMlipBundleFromFiles(fileMap, options = {}) {
 
   const glueBytes = lookup.get(manifest.wasm.js_glue);
   if (!glueBytes) throw new Error(`Local MLIP bundle is missing ${manifest.wasm.js_glue}.`);
-  if (manifest.wasm.js_sha256 && (await sha256Hex(glueBytes, subtle)) !== manifest.wasm.js_sha256) {
+  if ((await sha256Hex(glueBytes, subtle)) !== manifest.wasm.js_sha256) {
     throw new Error(`SHA-256 verification failed for ${manifest.wasm.js_glue}.`);
   }
 
@@ -745,7 +746,7 @@ export async function loadMlipBundleFromFiles(fileMap, options = {}) {
       if ((await sha256Hex(mtBin, subtle)) !== manifest.wasm_mt.sha256) {
         throw new Error(`SHA-256 verification failed for ${manifest.wasm_mt.file}.`);
       }
-      if (manifest.wasm_mt.js_sha256 && (await sha256Hex(mtGlue, subtle)) !== manifest.wasm_mt.js_sha256) {
+      if ((await sha256Hex(mtGlue, subtle)) !== manifest.wasm_mt.js_sha256) {
         throw new Error(`SHA-256 verification failed for ${manifest.wasm_mt.js_glue}.`);
       }
       wasmMtBytes = mtBin;
@@ -1186,29 +1187,44 @@ function finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, st
       ortho.push(u);
     }
   }
-  // P = I - Q Q^T; projected H_mw = P H_mw P
-  const proj = new Float64Array(dof * dof);
-  for (let i = 0; i < dof; i++) {
-    for (let j = 0; j < dof; j++) {
-      let s = i === j ? 1 : 0;
-      for (const q of ortho) s -= q[i] * q[j];
-      proj[i * dof + j] = s;
+  // Low-rank Eckart projection in O(r * dof^2) (r <= 6) instead of two dense O(dof^3) products:
+  //   (I - Q Q^T) H (I - Q Q^T) = H - Q (H Q)^T - (H Q) Q^T + Q (Q^T H Q) Q^T.
+  const nRigid = ortho.length;
+  const hq = Array.from({length: nRigid}, () => new Float64Array(dof));
+  for (let a = 0; a < nRigid; a++) {
+    const qa = ortho[a];
+    const hqa = hq[a];
+    for (let i = 0; i < dof; i++) {
+      let s = 0;
+      const rowOff = i * dof;
+      for (let k = 0; k < dof; k++) s += mw[rowOff + k] * qa[k];
+      hqa[i] = s;
     }
   }
-  const tmp = new Float64Array(dof * dof);
-  for (let i = 0; i < dof; i++) {
-    for (let j = 0; j < dof; j++) {
+  const qthq = new Float64Array(nRigid * nRigid);
+  for (let a = 0; a < nRigid; a++) {
+    const qa = ortho[a];
+    for (let b = a; b < nRigid; b++) {
+      const hqb = hq[b];
       let s = 0;
-      for (let k = 0; k < dof; k++) s += proj[i * dof + k] * mw[k * dof + j];
-      tmp[i * dof + j] = s;
+      for (let i = 0; i < dof; i++) s += qa[i] * hqb[i];
+      qthq[a * nRigid + b] = s;
+      qthq[b * nRigid + a] = s;
     }
   }
   const mwProj = new Float64Array(dof * dof);
   for (let i = 0; i < dof; i++) {
-    for (let j = 0; j < dof; j++) {
-      let s = 0;
-      for (let k = 0; k < dof; k++) s += tmp[i * dof + k] * proj[k * dof + j];
-      mwProj[i * dof + j] = s;
+    for (let j = i; j < dof; j++) {
+      let val = mw[i * dof + j];
+      for (let a = 0; a < nRigid; a++) {
+        val -= ortho[a][i] * hq[a][j] + hq[a][i] * ortho[a][j];
+        const qai = ortho[a][i];
+        let inner = 0;
+        for (let b = 0; b < nRigid; b++) inner += qthq[a * nRigid + b] * ortho[b][j];
+        val += qai * inner;
+      }
+      mwProj[i * dof + j] = val;
+      mwProj[j * dof + i] = val;
     }
   }
 
@@ -1325,33 +1341,39 @@ function symmetricEigen(matrix, n) {
   return {values, vectors};
 }
 
-/** Build an orthonormal basis for the complement of rigid translations & rotations (3N molecular coords). */
-function buildActiveSubspaceBasis(coordsBohr) {
+/** Build an orthonormal basis for the complement of rigid translations & rotations (3N molecular coords).
+ * When `masses` is provided, constructs exact mass-weighted Eckart rigid modes from the original
+ * Cartesian geometry and atomic masses (required for projecting the mass-weighted Hessian). */
+function buildActiveSubspaceBasis(coordsBohr, masses = null) {
   const dof = coordsBohr.length;
   const nAtoms = Math.floor(dof / 3);
   const com = [0, 0, 0];
+  let totalWeight = 0;
   for (let a = 0; a < nAtoms; a++) {
-    com[0] += coordsBohr[3 * a];
-    com[1] += coordsBohr[3 * a + 1];
-    com[2] += coordsBohr[3 * a + 2];
+    const w = masses ? masses[a] : 1;
+    totalWeight += w;
+    com[0] += w * coordsBohr[3 * a];
+    com[1] += w * coordsBohr[3 * a + 1];
+    com[2] += w * coordsBohr[3 * a + 2];
   }
-  com[0] /= nAtoms; com[1] /= nAtoms; com[2] /= nAtoms;
+  com[0] /= totalWeight; com[1] /= totalWeight; com[2] /= totalWeight;
 
   const rigidRaw = [];
   for (let axis = 0; axis < 3; axis++) {
     const t = new Float64Array(dof);
-    for (let a = 0; a < nAtoms; a++) t[3 * a + axis] = 1;
+    for (let a = 0; a < nAtoms; a++) t[3 * a + axis] = masses ? Math.sqrt(masses[a]) : 1;
     rigidRaw.push(t);
   }
   for (let axis = 0; axis < 3; axis++) {
     const r = new Float64Array(dof);
     for (let a = 0; a < nAtoms; a++) {
+      const sm = masses ? Math.sqrt(masses[a]) : 1;
       const dx = coordsBohr[3 * a] - com[0];
       const dy = coordsBohr[3 * a + 1] - com[1];
       const dz = coordsBohr[3 * a + 2] - com[2];
-      if (axis === 0) { r[3 * a + 1] = -dz; r[3 * a + 2] = dy; }
-      else if (axis === 1) { r[3 * a] = dz; r[3 * a + 2] = -dx; }
-      else { r[3 * a] = -dy; r[3 * a + 1] = dx; }
+      if (axis === 0) { r[3 * a + 1] = -dz * sm; r[3 * a + 2] = dy * sm; }
+      else if (axis === 1) { r[3 * a] = dz * sm; r[3 * a + 2] = -dx * sm; }
+      else { r[3 * a] = -dy * sm; r[3 * a + 1] = dx * sm; }
     }
     rigidRaw.push(r);
   }
@@ -1576,6 +1598,12 @@ export function runSaddleOptimization(coordsBohr, evaluateFn, options = {}) {
   if (tracked) recordTraj();
 
   while (tracked) {
+    // Match src/geometry/saddle_optimizer.hpp: keep the last accepted state at the attempt
+    // cap without running fresh-final verification.
+    if (attempts >= maxAttempts) {
+      status = "attempt_limit";
+      break;
+    }
     const gradRms = rmsVec(current.gradient);
     const gradMax = maxVec(current.gradient);
     const fiveTests = (
@@ -1584,15 +1612,40 @@ export function runSaddleOptimization(coordsBohr, evaluateFn, options = {}) {
           && gradRms <= gradRmsTol && gradMax <= gradMaxTol)
     );
     if (fiveTests) {
+      // Fresh final verification: recompute energy, gradient, Hessian, and mode overlap at x
+      // before setting stationaryVerified, retaining the last accepted state if verification fails.
+      const finalState = evalState(x);
+      const finalHess = evalHessian(x);
+      const finalSpec = computeSpectrum(x, finalHess);
+      const finalTracked = selectMode(finalSpec, tracked.mode);
+      if (!finalTracked) {
+        status = "mode_tracking_lost";
+        break;
+      }
+      const verifiedEnergyChange = Math.max(
+        acceptedSteps === 0 ? 0 : energyChange,
+        Math.abs(finalState.energy - current.energy),
+      );
+      if (
+        verifiedEnergyChange > energyChangeTol ||
+        rmsVec(finalState.gradient) > gradRmsTol ||
+        maxVec(finalState.gradient) > gradMaxTol
+      ) {
+        status = "evaluation_failed";
+        failure = "fresh final verification changed the stationary state";
+        break;
+      }
+      energyChange = verifiedEnergyChange;
+      current = finalState;
+      hessian = finalHess;
+      spectrum = finalSpec;
+      tracked = finalTracked;
       const negCount = spectrum.values.filter(v => v < -curvTol).length;
       const nearZero = spectrum.values.filter(v => Math.abs(v) <= curvTol).length;
       stationaryVerified = true;
       status = nearZero > 0 ? "ambiguous_curvature"
         : (negCount === 1 && spectrum.values[tracked.selected] < -curvTol ? "first_order_saddle" : "other_index");
-      break;
-    }
-    if (attempts >= maxAttempts) {
-      status = "attempt_limit";
+      recordTraj();
       break;
     }
     if (spectrum.values[tracked.selected] >= -curvTol) {
@@ -1686,9 +1739,7 @@ export function runSaddleOptimization(coordsBohr, evaluateFn, options = {}) {
         mw[i * dof + j] = hessian[i * dof + j] * invSqrtM[Math.floor(i / 3)] * invSqrtM[Math.floor(j / 3)];
       }
     }
-    const {rigidCount, activeBasis} = buildActiveSubspaceBasis(
-      Array.from(x, (v, idx) => v * Math.sqrt(masses[Math.floor(idx / 3)])),
-    );
+    const {rigidCount, activeBasis} = buildActiveSubspaceBasis(x, masses);
     const active = activeBasis.length;
     const red = new Float64Array(active * active);
     const tmp = new Float64Array(dof);
@@ -2241,6 +2292,7 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
   let trajectory;
   let tsMeta;
   let tsVibrations;
+  let converged = true;
 
   if (job.task === "ts") {
     onProgress("geometry", 0);
@@ -2258,6 +2310,7 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
     geometryEvaluations = tsRes.evaluationsList;
     tsMeta = tsRes.ts;
     tsVibrations = tsRes.vibrations;
+    converged = Boolean(tsMeta?.stationaryVerified && tsMeta?.status === "first_order_saddle");
   } else if (job.optimize) {
     onProgress("geometry", 0);
     const opt = await runtime.optimize(job.numbers, coordsBohr, job.charge, job.multiplicity, {
@@ -2271,6 +2324,7 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
     finalCoordsBohr = opt.coordinates;
     finalForces = opt.forces;
     geometryEvaluations = opt.evaluationsList;
+    converged = Boolean(opt.converged);
     trajectory = (opt.steps ?? []).slice(0, 500).map(frame => ({
       step: frame.step,
       energy: frame.energy,
@@ -2293,7 +2347,10 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
     energy,
     iterations,
     residual,
-    optimized: isOpt,
+    converged,
+    // Keep optimized=false when geometry optimization fails to converge so callers
+    // preserve the last accepted geometry/diagnostics without claiming convergence.
+    optimized: job.task === "ts" ? true : (job.optimize ? converged : false),
     task: job.task === "ts" ? "ts" : (job.optimize ? "optimize" : "singlepoint"),
     coordinates: finalCoordsAng,
     forces: (isOpt || job.withForces) ? finalForces : null,
@@ -2330,4 +2387,82 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
 
   result.wasmSeconds = (performance.now() - started) / 1000;
   return result;
+}
+
+/** Normalize a custom MLIP bundle URL for source-identity comparison. */
+function normalizeSourceCustomUrl(url) {
+  return String(url ?? "").trim().replace(/\/+$/, "");
+}
+
+/**
+ * Registry managing loaded MLIP runtimes with safe alias replacement/destruction
+ * and source-configuration matching so:
+ *  - replacing any model ID purges all aliases pointing to the old runtime before destroying it;
+ *  - switching custom bundle URLs (A -> B) reloads from B instead of reusing A;
+ *  - deliberately loaded local offline bundles remain reusable unless an explicit custom URL is requested.
+ */
+export function createMlipRuntimeRegistry() {
+  const entries = new Map();
+
+  function register(ids, runtime, source = {}) {
+    const keys = [...new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean))];
+    const entry = {
+      runtime,
+      sourceKind: source.sourceKind || "remote",
+      mirror: source.mirror || "auto",
+      resolvedMirror: source.resolvedMirror || source.mirror || "",
+      customUrl: source.mirror === "custom" ? normalizeSourceCustomUrl(source.customUrl) : "",
+    };
+    const toDestroy = new Set();
+    for (const key of keys) {
+      const prev = entries.get(key);
+      if (prev && prev.runtime !== runtime) toDestroy.add(prev.runtime);
+    }
+    for (const oldRuntime of toDestroy) {
+      for (const [k, v] of entries.entries()) {
+        if (v.runtime === oldRuntime) entries.delete(k);
+      }
+      oldRuntime.destroy();
+    }
+    for (const key of keys) {
+      entries.set(key, entry);
+    }
+    return entry;
+  }
+
+  function getLoaded(modelId) {
+    return entries.get(modelId)?.runtime ?? null;
+  }
+
+  function getForSource(modelId, cfg = {}) {
+    const entry = entries.get(modelId);
+    if (!entry) return null;
+    const reqMirror = cfg?.mirror || "auto";
+    const reqCustomUrl = reqMirror === "custom" ? normalizeSourceCustomUrl(cfg?.customUrl) : "";
+    if (entry.sourceKind === "local") {
+      // Preserve offline local bundle reuse unless the caller explicitly requests a custom URL.
+      if (reqMirror === "custom" && reqCustomUrl) return null;
+      return entry.runtime;
+    }
+    if (entry.sourceKind === "cache") {
+      if (reqMirror === "custom") return null;
+      return entry.runtime;
+    }
+    if (reqMirror === "custom") {
+      return entry.mirror === "custom" && entry.customUrl === reqCustomUrl ? entry.runtime : null;
+    }
+    if (reqMirror === "auto") {
+      return entry.mirror !== "custom" ? entry.runtime : null;
+    }
+    return (entry.mirror === reqMirror || entry.resolvedMirror === reqMirror) ? entry.runtime : null;
+  }
+
+  function clear() {
+    const distinct = new Set();
+    for (const entry of entries.values()) distinct.add(entry.runtime);
+    entries.clear();
+    for (const rt of distinct) rt.destroy();
+  }
+
+  return {register, getLoaded, getForSource, clear};
 }

@@ -9,7 +9,14 @@
  */
 
 import {chooseMethod, formatMethodLabel, isPureDftMethod, recommendedAuxiliaryBasis} from "./methods.mjs";
-import {extraBases, isAuxiliaryBasis} from "./basis.mjs";
+import {
+  BUILTIN_BASIS_MAX_Z,
+  EXTENDED_BASIS_MAX_Z,
+  extendedBuiltinBases,
+  extraBases,
+  isAuxiliaryBasis,
+  validateBasisElementCoverage,
+} from "./basis.mjs";
 import {getMlipPreset, isMlipMethod, MLIP_PREOPT_PRIORITY} from "./mlip-loader.mjs";
 
 export const ACCURACY_PRESET_ORDER = ["mlip", "low", "medium", "high", "xhigh", "custom"];
@@ -93,9 +100,28 @@ function pickRunnableMethod(catalogMap, multiplicity, candidates) {
   return {id: candidates[0], entry: null, group: catalogMap.get(candidates[0]) ?? null};
 }
 
-/** Pick the first available basis id (preserving original casing from catalog). */
-function pickAvailableBasis(basisMap, candidates) {
-  if (!basisMap.size) return candidates[0];
+/** Bundled orbital bases whose JSON assets cover full H–Kr (Z=1..36). */
+const EXTENDED_COVERAGE_BASES = new Set([
+  ...extendedBuiltinBases.keys(),
+  "def2-tzvpp",
+]);
+
+function basisMaxZ(basisName) {
+  const norm = String(basisName ?? "").trim().toLowerCase();
+  return EXTENDED_COVERAGE_BASES.has(norm) ? EXTENDED_BASIS_MAX_Z : BUILTIN_BASIS_MAX_Z;
+}
+
+/** Pick the first available basis id (preserving original casing from catalog) that covers
+ * `maxZ`; falls back to the first available candidate if none cover `maxZ`. */
+function pickAvailableBasis(basisMap, candidates, maxZ = 1) {
+  if (!basisMap.size) {
+    const covering = candidates.find(name => basisMaxZ(name) >= maxZ);
+    return covering ?? candidates[0];
+  }
+  for (const name of candidates) {
+    const match = basisMap.get(name.toLowerCase());
+    if (match && basisMaxZ(match) >= maxZ) return match;
+  }
   for (const name of candidates) {
     const match = basisMap.get(name.toLowerCase());
     if (match) return match;
@@ -273,11 +299,14 @@ export function resolveAccuracyPreset({
         "pbe",
       ]);
       method = picked.id;
-      basis = pickAvailableBasis(basisMap, ["def2-svp", "6-31g-d", "6-31g*", "6-31g"]);
+      basis = pickAvailableBasis(basisMap, ["def2-svp", "def2-tzvp", "def2-tzvpp", "sto-3g", "6-31g-d", "6-31g*", "6-31g"], maxZ);
       dfMode = isPureDftMethod(method) ? "ri-j" : "ri-jk";
       auxBasis = recommendedAuxiliaryBasis(method, basis, {maxAtomicNumber: maxZ});
       const fallbackLabel = `${formatMethodLabel(method)}/${formatBasisDisplay(basis)}`;
-      if (maxZ > 18) {
+      if (maxZ > basisMaxZ(basis)) {
+        // Selected basis does not cover all elements (e.g. Z > 36); do not report a successful switch.
+        domainNote = "";
+      } else if (maxZ > 18) {
         domainNote = en
           ? `System contains Z > 18 elements (r²SCAN-3c covers H–Ar only); automatically switched to ${fallbackLabel} + RI-J.`
           : `体系含 Z > 18 元素（r²SCAN-3c 仅支持 H–Ar），已自动切换为 ${fallbackLabel} + RI-J。`;
@@ -295,15 +324,15 @@ export function resolveAccuracyPreset({
       "pbe0",
     ]);
     method = picked.id;
-    const hasDiffuseTz = basisMap.has("def2-tzvpd");
+    const hasDiffuseTz = basisMap.has("def2-tzvpd") && maxZ <= basisMaxZ("def2-tzvpd");
     if (isAnion && hasDiffuseTz) {
       basis = basisMap.get("def2-tzvpd");
       domainNote = en
         ? "Anionic system (charge < 0): automatically selected diffuse basis def2-TZVPD."
         : "阴离子体系（电荷 < 0）：已自动选用弥散基组 def2-TZVPD。";
     } else {
-      basis = pickAvailableBasis(basisMap, ["def2-tzvp", "def2-tzvpp", "cc-pvtz", "def2-svp"]);
-      if (isAnion) {
+      basis = pickAvailableBasis(basisMap, ["def2-tzvp", "def2-tzvpp", "def2-svp", "cc-pvtz", "sto-3g"], maxZ);
+      if (isAnion && maxZ <= basisMaxZ(basis)) {
         domainNote = en
           ? "Anionic system (charge < 0): consider a diffuse basis such as def2-TZVPD, def2-SVPD, or aug-cc-pVDZ."
           : "阴离子体系（电荷 < 0）：建议选用含弥散函数的基组（如 def2-TZVPD / def2-SVPD / aug-cc-pVDZ）。";
@@ -326,10 +355,10 @@ export function resolveAccuracyPreset({
       "b3lyp-d3(bj)",
     ]);
     method = picked.id;
-    basis = pickAvailableBasis(basisMap, ["def2-tzvpp", "def2-tzvp", "cc-pvtz", "def2-svp"]);
+    basis = pickAvailableBasis(basisMap, ["def2-tzvpp", "def2-tzvp", "def2-svp", "cc-pvtz", "sto-3g"], maxZ);
     dfMode = isPureDftMethod(method) ? "ri-j" : "ri-jk";
     auxBasis = recommendedAuxiliaryBasis(method, basis, {maxAtomicNumber: maxZ});
-    if (isAnion) {
+    if (isAnion && maxZ <= basisMaxZ(basis)) {
       domainNote = en
         ? "Anionic system (charge < 0): consider adding diffuse functions (def2-TZVPD / aug-cc-pVDZ) for electron affinity or loosely bound electrons."
         : "阴离子体系（电荷 < 0）：计算电子亲和能或松散电子时建议选用弥散基组（def2-TZVPD / aug-cc-pVDZ）。";
@@ -338,6 +367,23 @@ export function resolveAccuracyPreset({
       sizeWarning = en
         ? `Large system (${atomCount} atoms) on browser WASM at XHigh tier (ωB97M-V/def2-TZVPP) may be very slow; consider Medium or Local Native Server.`
         : `较大体系（${atomCount} 原子）在纯浏览器 WASM 下运行基准档位（ωB97M-V/def2-TZVPP）可能非常耗时，建议改用「标准」档位或本地原生服务器。`;
+    }
+  }
+
+  // Uniform element-coverage check across Medium, High, and XHigh: if the selected basis
+  // does not cover every element in the molecule (e.g. Z > 36), surface a clear message
+  // naming the uncovered element instead of claiming a successful switch.
+  let coverageError = null;
+  if (basis && maxZ > basisMaxZ(basis)) {
+    coverageError = validateBasisElementCoverage({
+      methodId: method,
+      basisId: basis,
+      basisLabel: formatBasisDisplay(basis),
+      numbers,
+      lang,
+    });
+    if (coverageError) {
+      domainNote = coverageError;
     }
   }
 
@@ -386,6 +432,7 @@ export function resolveAccuracyPreset({
     summaryText: parts.join(" · "),
     domainNote,
     sizeWarning,
+    ...(coverageError ? {coverageError} : {}),
   };
 }
 

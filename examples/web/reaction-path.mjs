@@ -383,17 +383,22 @@ export async function runCiNeb(initialImages, numbers, evaluateImageFn, options 
   let iterations = 0;
   let maxNebForce = Infinity;
   let climbingIndex = Math.floor(count / 2);
+  // Retain the most recent fully evaluated path snapshot so hitting maxIter or cancelling
+  // mid-iteration never pairs moved/unevaluated coordinates with stale energies.
+  let lastEvaluated = null;
 
   for (let iter = 1; iter <= maxIter; ++iter) {
     if (isCancelled()) break;
-    iterations = iter;
+    const iterEnergies = energies.slice();
     for (let m = 1; m < count - 1; ++m) {
       if (isCancelled()) break;
       const res = await evaluateImageFn(Array.from(images[m]), m, iter);
-      energies[m] = res.energy;
+      iterEnergies[m] = res.energy;
       for (let k = 0; k < dof; ++k) rawForcesAng[m][k] = res.forces[k] * BOHR_PER_ANGSTROM;
     }
     if (isCancelled()) break;
+    for (let m = 1; m < count - 1; ++m) energies[m] = iterEnergies[m];
+    iterations = iter;
 
     // Identify highest-energy interior image for Climbing Image.
     let bestIdx = 1;
@@ -437,13 +442,23 @@ export async function runCiNeb(initialImages, numbers, evaluateImageFn, options 
       nebForces.push(fNeb);
     }
 
-    const relativeKcal = energies.map(e => (e - energies[0]) * KCAL_PER_EH);
+    const snapshotImages = images.map(img => Array.from(img));
+    const snapshotEnergies = energies.slice();
+    lastEvaluated = {
+      images: snapshotImages,
+      energies: snapshotEnergies,
+      climbingIndex,
+      iterations: iter,
+      maxNebForce,
+    };
+
+    const relativeKcal = snapshotEnergies.map(e => (e - snapshotEnergies[0]) * KCAL_PER_EH);
     onProgress({
       iteration: iter,
       maxIter,
-      energies: energies.slice(),
+      energies: snapshotEnergies.slice(),
       relativeKcal,
-      images: images.map(img => Array.from(img)),
+      images: snapshotImages.map(img => img.slice()),
       climbingIndex,
       climbActive,
       maxNebForce,
@@ -453,6 +468,8 @@ export async function runCiNeb(initialImages, numbers, evaluateImageFn, options 
       converged = true;
       break;
     }
+    // Do not advance coordinates after the final allowed iteration: no further evaluation runs.
+    if (iter === maxIter) break;
 
     // FIRE velocity-Verlet update over interior images.
     let P = 0, v2 = 0, f2 = 0;
@@ -500,25 +517,31 @@ export async function runCiNeb(initialImages, numbers, evaluateImageFn, options 
     }
   }
 
-  const relativeKcal = energies.map(e => (e - energies[0]) * KCAL_PER_EH);
-  const peakEnergy = energies[climbingIndex];
-  const forwardBarrierKcal = (peakEnergy - energies[0]) * KCAL_PER_EH;
-  const reverseBarrierKcal = (peakEnergy - energies[count - 1]) * KCAL_PER_EH;
-  const reactionEnergyKcal = (energies[count - 1] - energies[0]) * KCAL_PER_EH;
+  const finalImages = lastEvaluated ? lastEvaluated.images : images.map(img => Array.from(img));
+  const finalEnergies = lastEvaluated ? lastEvaluated.energies : energies;
+  const finalClimbIdx = lastEvaluated ? lastEvaluated.climbingIndex : climbingIndex;
+  const finalIterations = lastEvaluated ? lastEvaluated.iterations : iterations;
+  const finalMaxNebForce = lastEvaluated ? lastEvaluated.maxNebForce : maxNebForce;
+
+  const relativeKcal = finalEnergies.map(e => (e - finalEnergies[0]) * KCAL_PER_EH);
+  const peakEnergy = finalEnergies[finalClimbIdx];
+  const forwardBarrierKcal = (peakEnergy - finalEnergies[0]) * KCAL_PER_EH;
+  const reverseBarrierKcal = (peakEnergy - finalEnergies[count - 1]) * KCAL_PER_EH;
+  const reactionEnergyKcal = (finalEnergies[count - 1] - finalEnergies[0]) * KCAL_PER_EH;
 
   return {
-    images: images.map(img => Array.from(img)),
-    energies,
+    images: finalImages.map(img => img.slice()),
+    energies: finalEnergies.slice(),
     relativeKcal,
-    climbingIndex,
-    peakImage: Array.from(images[climbingIndex]),
+    climbingIndex: finalClimbIdx,
+    peakImage: finalImages[finalClimbIdx].slice(),
     peakEnergy,
     forwardBarrierKcal,
     reverseBarrierKcal,
     reactionEnergyKcal,
-    iterations,
+    iterations: finalIterations,
     converged,
-    maxNebForce,
+    maxNebForce: finalMaxNebForce,
   };
 }
 

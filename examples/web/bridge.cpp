@@ -306,6 +306,8 @@ struct OrbitalSnapshot {
   std::string method_name;
   unsigned grid_level = 3;
   std::optional<generativeqc::core::System> auxiliary_system;
+  double solvation_dielectric = 1.0;
+  std::string solvation_solvent = "none";
 };
 std::optional<OrbitalSnapshot> last_orbitals;
 std::optional<web_spectra::TddftResult> last_tddft;
@@ -386,6 +388,8 @@ void save_orbitals(const generativeqc::core::System& system, std::span<const std
     // Property post-processing is optional and must never fail the SCF result.
     snapshot.properties.reset();
   }
+  snapshot.solvation_dielectric = solvation_config.dielectric;
+  snapshot.solvation_solvent = solvation_config.solvent;
   last_orbitals.emplace(std::move(snapshot));
 }
 
@@ -1521,6 +1525,8 @@ std::uint64_t compute_webgpu_rij_signature(
   std::uint64_t h = 1469598103934665603ULL;
   h = mix(h, state.integrals.nbf);
   h = mix(h, state.integrals.naux);
+  h = mix(h, static_cast<std::uint64_t>(state.integrals.orbital_system.basis_representation));
+  h = mix(h, static_cast<std::uint64_t>(state.integrals.auxiliary_system.basis_representation));
   h = mix(h, state.integrals.orbital_system.atoms.size());
   h = mix(h, state.integrals.orbital_system.shells.size());
   h = mix(h, state.integrals.auxiliary_system.shells.size());
@@ -1528,6 +1534,22 @@ std::uint64_t compute_webgpu_rij_signature(
     h = mix(h, static_cast<std::uint64_t>(atom.atomic_number));
     for (double c : atom.position) h = mix_d(h, c);
   }
+  // Hash complete orbital and auxiliary shell definitions (angular momentum, atom index,
+  // exponents, and contraction coefficients) so editing any primitive exponent invalidates
+  // the resident GPU RI-J operator even when shell/AO counts and coordinates are unchanged.
+  auto mix_shells = [&](const std::vector<generativeqc::core::Shell>& shells) noexcept {
+    for (const auto& shell : shells) {
+      h = mix(h, shell.atom_index);
+      h = mix(h, shell.angular_momentum);
+      h = mix(h, shell.primitives.size());
+      for (const auto& prim : shell.primitives) {
+        h = mix_d(h, prim.exponent);
+        h = mix_d(h, prim.coefficient);
+      }
+    }
+  };
+  mix_shells(state.integrals.orbital_system.shells);
+  mix_shells(state.integrals.auxiliary_system.shells);
   const std::size_t nmetric = state.integrals.metric.size();
   if (nmetric > 0) {
     const std::size_t step = std::max<std::size_t>(1, nmetric / 64);
@@ -2430,6 +2452,8 @@ class Model {
         if (last_orbitals) {
           last_orbitals->method_name = method_;
           last_orbitals->grid_level = grid_level_;
+          last_orbitals->solvation_dielectric = solvation_config.dielectric;
+          last_orbitals->solvation_solvent = solvation_config.solvent;
           if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
         }
         return std::move(*two_stage);
@@ -2458,6 +2482,8 @@ class Model {
     if (last_orbitals) {
       last_orbitals->method_name = method_;
       last_orbitals->grid_level = grid_level_;
+      last_orbitals->solvation_dielectric = solvation_config.dielectric;
+      last_orbitals->solvation_solvent = solvation_config.solvent;
       if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
     }
     std::ostringstream diagnostic;
@@ -3045,6 +3071,8 @@ class Model {
       if (last_orbitals) {
         last_orbitals->method_name = method_name_;
         last_orbitals->grid_level = grid_level_;
+        last_orbitals->solvation_dielectric = solvation_config.dielectric;
+        last_orbitals->solvation_solvent = solvation_config.solvent;
         if (aux_template_ && aux_template_->atoms.size() == last_orbitals->system.atoms.size()) {
           auto aux_copy = *aux_template_;
           for (std::size_t a = 0; a < aux_copy.atoms.size(); ++a) {
@@ -3449,6 +3477,52 @@ void write_json_string(std::ostream& out, std::string_view text) {
   out << '"';
 }
 
+/** Estimate peak per-worker C-PCM cavity + Cholesky factorization memory (bytes) for the
+ * active solvation config so parallel Hessian displacements stay within the WASM heap cap. */
+std::size_t estimate_cpcm_cavity_peak_bytes(std::span<const int> numbers,
+                                            std::span<const double> coords_bohr) {
+  if (solvation_config.dielectric <= 1.0 || numbers.empty()) return 0ULL;
+  const std::size_t nat = numbers.size();
+  const bool use_110 = nat <= 25U;
+  const auto& leb = use_110 ? web_cpcm::lebedev_110() : web_cpcm::lebedev_50();
+  const double sw_frac = use_110 ? 0.12 : 0.16;
+  std::vector<double> radii(nat), a_sw2(nat);
+  for (std::size_t a = 0; a < nat; ++a) {
+    radii[a] = web_cpcm::cavity_radius_bohr(numbers[a]);
+    const double w_sw = sw_frac * radii[a];
+    const double ratio = radii[a] / w_sw;
+    const double alpha = 0.5 + ratio - std::sqrt(std::max(0.0, ratio * ratio - 1.0 / 28.0));
+    const double a_sw = std::max(0.0, radii[a] - alpha * w_sw);
+    a_sw2[a] = a_sw * a_sw;
+  }
+  std::size_t exposed = 0;
+  for (std::size_t i = 0; i < nat; ++i) {
+    const double ri = radii[i];
+    const double xi = coords_bohr[3 * i + 0];
+    const double yi = coords_bohr[3 * i + 1];
+    const double zi = coords_bohr[3 * i + 2];
+    for (const auto& pt : leb) {
+      const double rx = xi + ri * pt.x;
+      const double ry = yi + ri * pt.y;
+      const double rz = zi + ri * pt.z;
+      bool buried = false;
+      for (std::size_t j = 0; j < nat; ++j) {
+        if (j == i) continue;
+        const double dx = rx - coords_bohr[3 * j + 0];
+        const double dy = ry - coords_bohr[3 * j + 1];
+        const double dz = rz - coords_bohr[3 * j + 2];
+        if (dx * dx + dy * dy + dz * dz <= a_sw2[j]) {
+          buried = true;
+          break;
+        }
+      }
+      if (!buried) ++exposed;
+    }
+  }
+  // Dense m x m SwIG interaction matrix + LLT Cholesky factor (~2 * m^2 * 8 B) + tessera arrays.
+  return 2ULL * exposed * exposed * sizeof(double) + exposed * 256ULL;
+}
+
 }  // namespace
 
 /** First-order transition state optimization via native saddle_optimizer.hpp
@@ -3521,14 +3595,22 @@ extern "C" int gqc_web_ts_opt(const int* numbers, const double* xyz, unsigned co
         }
         if (same) central_forces = last_eval_forces;
       }
+      constexpr std::size_t outer_budget_bytes = 512ULL << 20;
       const unsigned max_hw = generativeqc::runtime::web_threads::max_web_threads();
+      const std::size_t cpcm_worker_bytes =
+          max_hw > 1U ? estimate_cpcm_cavity_peak_bytes({numbers, count}, point) : 0ULL;
       unsigned outer_workers = 1U;
       if (ts_parallel_displacements) {
-        outer_workers = max_hw;
+        if (cpcm_worker_bytes > 0ULL && max_hw > 1U) {
+          const std::size_t per_worker = std::max<std::size_t>(cpcm_worker_bytes, 16ULL << 20);
+          outer_workers = static_cast<unsigned>(
+              std::clamp<std::size_t>(outer_budget_bytes / per_worker, 1U, max_hw));
+        } else {
+          outer_workers = max_hw;
+        }
       } else if (max_hw > 1U && warm_session.active()) {
-        constexpr std::size_t outer_budget_bytes = 512ULL << 20;
-        const std::size_t per_worker =
-            std::max<std::size_t>(warm_session.estimated_session_bytes(), 16ULL << 20);
+        const std::size_t per_worker = std::max<std::size_t>(
+            warm_session.estimated_session_bytes() + cpcm_worker_bytes, 16ULL << 20);
         outer_workers = static_cast<unsigned>(
             std::clamp<std::size_t>(outer_budget_bytes / per_worker, 1U, max_hw));
       }
@@ -3716,16 +3798,25 @@ extern "C" int gqc_web_vibrations(const int* numbers, const double* xyz, unsigne
         //   back to 1 outer worker + full inner parallelism for large bases (nbf >= 250).
         const bool xtb = is_xtb_method(method);
         const unsigned max_hw = generativeqc::runtime::web_threads::max_web_threads();
+        constexpr std::size_t outer_budget_bytes = 512ULL << 20;
+        const std::size_t cpcm_worker_bytes =
+            max_hw > 1U ? estimate_cpcm_cavity_peak_bytes({numbers, count}, model.coordinates)
+                        : 0ULL;
         std::unique_ptr<Model::WarmOptimizeSession> primary_session;
         unsigned outer_workers = 1U;
         if (xtb) {
-          outer_workers = max_hw;
+          if (cpcm_worker_bytes > 0ULL && max_hw > 1U) {
+            const std::size_t per_worker = std::max<std::size_t>(cpcm_worker_bytes, 16ULL << 20);
+            outer_workers = static_cast<unsigned>(
+                std::clamp<std::size_t>(outer_budget_bytes / per_worker, 1U, max_hw));
+          } else {
+            outer_workers = max_hw;
+          }
         } else {
           primary_session = std::make_unique<Model::WarmOptimizeSession>(model, true);
           if (max_hw > 1U && primary_session->active()) {
-            constexpr std::size_t outer_budget_bytes = 512ULL << 20;
-            const std::size_t per_worker =
-                std::max<std::size_t>(primary_session->estimated_session_bytes(), 16ULL << 20);
+            const std::size_t per_worker = std::max<std::size_t>(
+                primary_session->estimated_session_bytes() + cpcm_worker_bytes, 16ULL << 20);
             outer_workers = static_cast<unsigned>(
                 std::clamp<std::size_t>(outer_budget_bytes / per_worker, 1U, max_hw));
           }
@@ -4904,6 +4995,10 @@ extern "C" int gqc_web_run_tddft(unsigned n_roots, int use_rpa, int triplet) {
           throw std::invalid_argument(
               "TD-DFT requires a converged closed-shell RHF or RKS ground-state calculation "
               "(through-f basis).");
+        if (last_orbitals->solvation_dielectric > 1.0)
+          throw std::invalid_argument(
+              "TD-DFT is currently supported for gas-phase closed-shell calculations only "
+              "(C-PCM solvent linear-response operator is not yet implemented).");
         const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
                                                                last_orbitals->grid_level);
         const generativeqc::core::System* aux =
@@ -4957,6 +5052,10 @@ extern "C" int gqc_web_run_polarizability() {
         if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.size() != 1)
           throw std::invalid_argument(
               "Static polarizability requires a converged closed-shell RHF or RKS calculation.");
+        if (last_orbitals->solvation_dielectric > 1.0)
+          throw std::invalid_argument(
+              "Static polarizability is currently supported for gas-phase closed-shell "
+              "calculations only (C-PCM solvent linear-response operator is not yet implemented).");
         const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
                                                                last_orbitals->grid_level);
         const generativeqc::core::System* aux =
@@ -4981,6 +5080,10 @@ extern "C" int gqc_web_run_nmr() {
         if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.size() != 1)
           throw std::invalid_argument(
               "NMR shielding requires a converged closed-shell RHF or RKS calculation.");
+        if (last_orbitals->solvation_dielectric > 1.0)
+          throw std::invalid_argument(
+              "NMR shielding is currently supported for gas-phase closed-shell calculations only "
+              "(C-PCM solvent response operator is not yet implemented).");
         const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
                                                                last_orbitals->grid_level);
         const generativeqc::core::System* aux =
@@ -5044,8 +5147,8 @@ extern "C" int gqc_web_run_raman(const int* numbers, const double* xyz, unsigned
           aux_template = last_orbitals->auxiliary_system;
         }
 
-        auto eval_alpha_at =
-            [&](const std::vector<double>& coords_bohr) -> std::array<std::array<double, 3>, 3> {
+        auto eval_alpha_at = [&](const std::vector<double>& coords_bohr, unsigned mode_index,
+                                 const char* direction) -> std::array<std::array<double, 3>, 3> {
           tls_raman_orbitals.reset();
           orbital_preview::Capture capture(capture_raman_orbitals);
           (void)model.evaluate(coords_bohr, false, false);
@@ -5062,7 +5165,13 @@ extern "C" int gqc_web_run_raman(const int* numbers, const double* xyz, unsigned
           web_spectra::ResponseOperator op(tls_raman_orbitals->system, ao_basis,
                                            tls_raman_orbitals->nocc, tls_raman_orbitals->channel,
                                            spec, local_aux ? &(*local_aux) : nullptr, true);
-          return web_spectra::solve_static_polarizability(op).tensor_bohr3;
+          const auto pol = web_spectra::solve_static_polarizability(op);
+          if (!pol.converged) {
+            throw std::runtime_error(
+                "Displaced static polarizability CPHF/CPKS solve did not converge for mode " +
+                std::to_string(mode_index + 1) + " (" + direction + " displacement).");
+          }
+          return pol.tensor_bohr3;
         };
 
         std::vector<web_spectra::RamanModeResult> raman_modes;
@@ -5074,8 +5183,8 @@ extern "C" int gqc_web_run_raman(const int* numbers, const double* xyz, unsigned
             plus_coords[c] = model.coordinates[c] + h_q * disp[c];
             minus_coords[c] = model.coordinates[c] - h_q * disp[c];
           }
-          const auto a_plus = eval_alpha_at(plus_coords);
-          const auto a_minus = eval_alpha_at(minus_coords);
+          const auto a_plus = eval_alpha_at(plus_coords, m, "+");
+          const auto a_minus = eval_alpha_at(minus_coords, m, "-");
           raman_modes.push_back(
               web_spectra::compute_raman_mode(m, mode_freqs[m], a_plus, a_minus, h_q));
         }

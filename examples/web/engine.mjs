@@ -438,6 +438,16 @@ export function runRaman(module, job, modes) {
     module.HEAPF64.set(freqs, freqsPtr / 8);
     module.HEAPF64.set(disps, dispPtr / 8);
 
+    const solvationConfig = job.solvation;
+    if (typeof module._gqc_web_set_solvation === "function") {
+      if (solvationConfig?.active && Number.isFinite(solvationConfig.dielectric) && solvationConfig.dielectric > 1.0) {
+        const solventName = string(typeof solvationConfig.id === "string" && solvationConfig.id ? solvationConfig.id : "custom");
+        module._gqc_web_set_solvation(solvationConfig.dielectric, solventName);
+      } else {
+        module._gqc_web_set_solvation(1.0, 0);
+      }
+    }
+
     const status = module._gqc_web_run_raman(
       numbers, xyz, count, job.charge, job.multiplicity, method, basis, grid,
       template, job.basisData?.length ?? 0, auxiliary, job.auxiliaryData?.length ?? 0,
@@ -447,6 +457,7 @@ export function runRaman(module, job, modes) {
     const parsed = JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
     return {...parsed, wasmSeconds: (performance.now() - started) / 1000};
   } finally {
+    if (typeof module._gqc_web_set_solvation === "function") module._gqc_web_set_solvation(1.0, 0);
     for (const pointer of pointers.reverse()) module._free(pointer);
   }
 }
@@ -578,6 +589,15 @@ export function runCdft(module, exact3State = false, job = null, energyNHa = 0) 
     const auxPtr = auxData?.byteLength ? allocate(auxData.byteLength) : 0;
     if (auxPtr) module.HEAPF64.set(auxData, auxPtr / 8);
     const grid = job.grid ?? 3;
+    const solvationConfig = job.solvation;
+    if (typeof module._gqc_web_set_solvation === "function") {
+      if (solvationConfig?.active && Number.isFinite(solvationConfig.dielectric) && solvationConfig.dielectric > 1.0) {
+        const solventName = writeStr(typeof solvationConfig.id === "string" && solvationConfig.id ? solvationConfig.id : "custom");
+        module._gqc_web_set_solvation(solvationConfig.dielectric, solventName);
+      } else {
+        module._gqc_web_set_solvation(1.0, 0);
+      }
+    }
     if (module._gqc_web_cdft(
       1, numbers, xyz, count, job.charge ?? 0, job.multiplicity ?? 1, method, basis, grid,
       basisPtr, basisData?.length ?? 0, auxPtr, auxData?.length ?? 0, energyNHa,
@@ -586,6 +606,7 @@ export function runCdft(module, exact3State = false, job = null, energyNHa = 0) 
     }
     return JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
   } finally {
+    if (typeof module._gqc_web_set_solvation === "function") module._gqc_web_set_solvation(1.0, 0);
     for (const p of pointers.reverse()) module._free(p);
   }
 }

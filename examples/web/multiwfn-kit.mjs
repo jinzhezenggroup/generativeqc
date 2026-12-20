@@ -121,18 +121,28 @@ export function parseFragmentRange(spec, atomCount) {
     throw new Error("IGMH requires at least 2 atoms.");
   }
   const flags = new Int32Array(atomCount);
+  const parseAtomIndex = raw => {
+    const idx = Number(raw);
+    // Reject non-safe integers and out-of-range endpoints before looping so huge inputs
+    // such as "1-9007199254740992" cannot lock up the main thread.
+    if (!Number.isSafeInteger(idx) || idx < 1 || idx > atomCount) {
+      throw new Error(`Atom index "${raw}" is out of range [1, ${atomCount}].`);
+    }
+    return idx;
+  };
   const tokens = String(spec ?? "").split(/[\s,;]+/).filter(Boolean);
   for (const token of tokens) {
     const m = /^(\d+)\s*-\s*(\d+)$/.exec(token);
     if (m) {
-      const lo = Math.min(Number(m[1]), Number(m[2]));
-      const hi = Math.max(Number(m[1]), Number(m[2]));
+      const a = parseAtomIndex(m[1]);
+      const b = parseAtomIndex(m[2]);
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
       for (let idx = lo; idx <= hi; ++idx) {
-        if (idx >= 1 && idx <= atomCount) flags[idx - 1] = 1;
+        flags[idx - 1] = 1;
       }
     } else if (/^\d+$/.test(token)) {
-      const idx = Number(token);
-      if (idx >= 1 && idx <= atomCount) flags[idx - 1] = 1;
+      flags[parseAtomIndex(token) - 1] = 1;
     } else {
       throw new Error(`Invalid atom index token "${token}" in Fragment A.`);
     }

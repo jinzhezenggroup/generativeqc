@@ -121,6 +121,63 @@ const waterCoordsAng = [
 
   // Z-matrix must be cleanly rejected.
   assert.throws(() => parseGjfInput("# HF/STO-3G\n\ntest\n\n0 1\nO\nH 1 R1\n"), /Cartesian|Invalid/);
+
+  // Regression: Cartesian 6D and 10F Molden export must permute without rescaling MO coefficients.
+  const cartNao = 16; // 6D + 10F on one atom
+  const cartMo = new Array(cartNao * cartNao).fill(0);
+  // GQC 6D CCA = [xx, xy, xz, yy, yz, zz] -> Molden = [xx, yy, zz, xy, xz, yz]
+  cartMo[0] = 0.1; cartMo[1] = 0.2; cartMo[2] = 0.3;
+  cartMo[3] = 0.4; cartMo[4] = 0.5; cartMo[5] = 0.6;
+  // GQC 10F CCA = [xxx, xxy, xxz, xyy, xyz, xzz, yyy, yyz, yzz, zzz]
+  // Molden 10F  = [xxx, yyy, zzz, xyy, xxy, xxz, xzz, yzz, yyz, xyz]
+  for (let k = 0; k < 10; ++k) cartMo[6 + k] = (k + 1) * 0.05;
+  for (let m = 1; m < cartNao; ++m) cartMo[m * cartNao + m] = 1.0;
+  const cartMolden = formatMolden({
+    natom: 1,
+    nprimitive: 2,
+    nao: cartNao,
+    cartesian: true,
+    centers: [0, 0, 0],
+    primitives: [1.0, 1.0, 0.8, 1.0],
+    shells: [
+      {atom: 0, angularMomentum: 2, primitiveBegin: 0, primitiveCount: 1, aoBegin: 0, aoCount: 6},
+      {atom: 0, angularMomentum: 3, primitiveBegin: 1, primitiveCount: 1, aoBegin: 6, aoCount: 10},
+    ],
+    channels: [{occupied: 1, energies: new Array(cartNao).fill(-0.5), moVectors: cartMo}],
+  }, [6]);
+  const cartBlock = cartMolden.split("Ene= -0.5000000000")[1].split("Sym=")[0];
+  // xy (GQC idx 1, coeff 0.2) must appear at Molden pos 4 with unit scale (0.2, not 0.2*sqrt(3)).
+  assert.match(cartBlock, /\n\s+4\s+2\.0000000000e-1/);
+  // xyz (GQC idx 4 in 10F, coeff 0.25) must appear at Molden pos 16 with unit scale (0.25, not 0.25*sqrt(15)).
+  assert.match(cartBlock, /\n\s+16\s+2\.5000000000e-1/);
+
+  // Regression: Gaussian Units=AU must convert Bohr coordinates to Å; unsupported units must throw.
+  const auGjf = "# HF/STO-3G Units=AU\n\nH2 in Bohr\n\n0 1\nH 0 0 0\nH 0 0 1.4\n\n";
+  const parsedAu = parseGjfInput(auGjf);
+  assertClose(parsedAu.coordinates[5], 1.4 * ANGSTROM_PER_BOHR, 1e-8, "GJF Units=AU -> Å");
+  const auDegGjf = "# HF/STO-3G Units=(AU,Deg)\n\nH2\n\n0 1\nH 0 0 0\nH 0 0 1.4\n\n";
+  assertClose(parseGjfInput(auDegGjf).coordinates[5], 1.4 * ANGSTROM_PER_BOHR, 1e-8, "GJF Units=(AU,Deg)");
+  assert.throws(() => parseGjfInput("# HF/STO-3G Units=Furlong\n\nH2\n\n0 1\nH 0 0 0\nH 0 0 1.4\n"), /Unsupported Gaussian Units/);
+
+  // Regression: Complete basis suffixes (6-31g*, 6-31g**, 6-31G(d)) must be preserved & normalized.
+  assert.equal(parseGjfInput("# B3LYP/6-31G*\n\nt\n\n0 1\nH 0 0 0\n").basisHint, "6-31g(d)");
+  assert.equal(parseGjfInput("# B3LYP/6-31G**\n\nt\n\n0 1\nH 0 0 0\n").basisHint, "6-31g(d,p)");
+  assert.equal(parseGjfInput("# B3LYP/6-31G(d)\n\nt\n\n0 1\nH 0 0 0\n").basisHint, "6-31g(d)");
+  assert.equal(parseGjfInput("# B3LYP/6-31G(d,p) opt\n\nt\n\n0 1\nH 0 0 0\n").basisHint, "6-31g(d,p)");
+
+  // Regression: Gaussian formatter maps PBE -> PBEPBE and PBE0 -> PBE1PBE while ORCA keeps PBE/PBE0.
+  assert.match(
+    formatGjfInput({numbers: waterNumbers, coordinates: waterCoordsAng, method: "pbe", basis: "def2-svp"}),
+    /^#p PBEPBE\/def2-svp/,
+  );
+  assert.match(
+    formatGjfInput({numbers: waterNumbers, coordinates: waterCoordsAng, method: "pbe0", basis: "def2-svp"}),
+    /^#p PBE1PBE\/def2-svp/,
+  );
+  assert.match(
+    formatOrcaInput({numbers: waterNumbers, coordinates: waterCoordsAng, method: "pbe", basis: "def2-svp"}),
+    /! PBE def2-svp/,
+  );
 }
 
 // 3. .inp (ORCA-style) export + parse round-trip & Bohr/comment handling.
