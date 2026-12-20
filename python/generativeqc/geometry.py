@@ -98,6 +98,7 @@ class DistanceConstraint:
     target_angstrom: float | None = None
 
     def __post_init__(self) -> None:
+        """Validate atom indices and optional target distance bounds."""
         i = _require_atom_index(self.atom_i, "atom_i")
         j = _require_atom_index(self.atom_j, "atom_j")
         _require_distinct_indices((i, j), "DistanceConstraint")
@@ -118,10 +119,12 @@ class DistanceConstraint:
 
     @property
     def atoms(self) -> tuple[int, int]:
+        """Return the ordered pair of 0-based atom indices ``(atom_i, atom_j)``."""
         return (self.atom_i, self.atom_j)
 
     @property
     def target_bohr_resolved(self) -> float | None:
+        """Return the explicit target distance in Bohr, or ``None`` to freeze at start."""
         if self.target_bohr is not None:
             return self.target_bohr
         if self.target_angstrom is not None:
@@ -146,6 +149,7 @@ class AngleConstraint:
     target_rad: float | None = None
 
     def __post_init__(self) -> None:
+        """Validate atom indices and optional target angle bounds."""
         i = _require_atom_index(self.atom_i, "atom_i")
         j = _require_atom_index(self.atom_j, "atom_j")
         k = _require_atom_index(self.atom_k, "atom_k")
@@ -165,10 +169,12 @@ class AngleConstraint:
 
     @property
     def atoms(self) -> tuple[int, int, int]:
+        """Return the ordered 0-based atom indices ``(atom_i, atom_j, atom_k)``."""
         return (self.atom_i, self.atom_j, self.atom_k)
 
     @property
     def target_rad_resolved(self) -> float | None:
+        """Return the explicit target angle in radians, or ``None`` to freeze at start."""
         if self.target_rad is not None:
             return self.target_rad
         if self.target_deg is not None:
@@ -194,6 +200,7 @@ class DihedralConstraint:
     target_rad: float | None = None
 
     def __post_init__(self) -> None:
+        """Validate atom indices and optional target dihedral angle."""
         i = _require_atom_index(self.atom_i, "atom_i")
         j = _require_atom_index(self.atom_j, "atom_j")
         k = _require_atom_index(self.atom_k, "atom_k")
@@ -210,10 +217,12 @@ class DihedralConstraint:
 
     @property
     def atoms(self) -> tuple[int, int, int, int]:
+        """Return the ordered 0-based atom indices ``(atom_i, atom_j, atom_k, atom_l)``."""
         return (self.atom_i, self.atom_j, self.atom_k, self.atom_l)
 
     @property
     def target_rad_resolved(self) -> float | None:
+        """Return the wrapped target dihedral in ``(-pi, pi]`` radians, or ``None``."""
         if self.target_rad is not None:
             return _wrap_angle_rad(self.target_rad)
         if self.target_deg is not None:
@@ -246,6 +255,7 @@ class OptimizationOptions:
     max_projection_iterations: int = 60
 
     def __post_init__(self) -> None:
+        """Validate positive finite step, convergence, and constraint tolerances."""
         for name in (
             "max_steps",
             "history",
@@ -274,6 +284,7 @@ class OptimizationOptions:
 
     @property
     def min_angle_sin(self) -> float:
+        """Return ``sin(radians(min_angle_deg))`` used for near-linear singularity checks."""
         return math.sin(math.radians(self.min_angle_deg))
 
 
@@ -547,11 +558,17 @@ def _resolve_constraints(
             shared = {a1, a2}.intersection((b1, b2))
             if len(shared) != 1:
                 continue
-            others = tuple(sorted(({a1, a2, b1, b2}) - shared))
-            if others not in dist_map:
+            remaining = {a1, a2, b1, b2} - shared
+            if len(remaining) != 2:
+                continue
+            u_atom, v_atom = remaining
+            key3: tuple[int, int] = (
+                (u_atom, v_atom) if u_atom < v_atom else (v_atom, u_atom)
+            )
+            if key3 not in dist_map:
                 continue
             d1, d2, d3 = sorted(
-                (dist_map[(a1, a2)], dist_map[(b1, b2)], dist_map[others])
+                (dist_map[(a1, a2)], dist_map[(b1, b2)], dist_map[key3])
             )
             if d1 + d2 < d3 - 1e-12:
                 raise _ConstraintFailure(
@@ -823,6 +840,9 @@ def project_gradient_to_tangent_space(
     Returns ``(projected_gradient, multipliers, min_singular_value)`` satisfying
     ``gradient == projected_gradient + J.T @ multipliers`` and ``J @ projected_gradient == 0``.
     """
+    tol = _require_real_finite(rank_tolerance, "rank_tolerance")
+    if not (0.0 < tol < 1.0):
+        raise ValueError("rank_tolerance must be finite and strictly in (0, 1)")
     g_arr = np.asarray(gradient, dtype=np.float64)
     original_shape = g_arr.shape
     g_flat = g_arr.reshape(-1)
@@ -841,9 +861,9 @@ def project_gradient_to_tangent_space(
     j_hat = j_arr / row_norms[:, None]
     u_svd, s_svd, vt_svd = np.linalg.svd(j_hat, full_matrices=False)
     min_sv = float(s_svd[-1])
-    if j_arr.shape[0] > g_flat.size or min_sv < rank_tolerance:
+    if j_arr.shape[0] > g_flat.size or min_sv < tol:
         raise ValueError(
-            f"rank-deficient constraint Jacobian (min singular value {min_sv:.3e} < {rank_tolerance:.3e})"
+            f"rank-deficient constraint Jacobian (min singular value {min_sv:.3e} < {tol:.3e})"
         )
     proj = g_flat.copy()
     for _ in range(2):
@@ -1105,7 +1125,7 @@ def minimize_geometry(
                     scale *= 0.5
                     continue
                 if _max_atomic_norm((trial - x).reshape(-1)) > (
-                    1.5 * opts.max_atom_step + 1e-6
+                    opts.max_atom_step + 1e-12
                 ):
                     scale *= 0.5
                     continue

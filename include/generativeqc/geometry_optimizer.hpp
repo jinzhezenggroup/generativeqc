@@ -2133,7 +2133,7 @@ inline Result minimize_constrained(std::span<const double> initial, const Option
       }
       std::vector<double> disp(n);
       for (std::size_t i = 0; i < n; ++i) disp[i] = trial[i] - x[i];
-      if (maximum_atomic_norm(disp) > 1.5 * options.max_atom_step + 1e-6) {
+      if (maximum_atomic_norm(disp) > options.max_atom_step + 1e-12) {
         scale *= 0.5;
         continue;
       }

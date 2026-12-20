@@ -484,15 +484,19 @@ int geometry_command(const RunOptions& options, std::vector<generativeqc_atom> a
         reports.push_back(std::move(record));
         continue;
       }
+      const std::vector<double> initial_coords = coords;
       bool use_first = true;
-      final = geometry::minimize(atomic_numbers, coords, stage.optimizer,
-                                 [&](std::span<const double> position) {
-                                   if (use_first) {
-                                     use_first = false;
-                                     return *initial;
-                                   }
-                                   return objective(position);
-                                 });
+      final = geometry::minimize(
+          atomic_numbers, coords, stage.optimizer, [&](std::span<const double> position) {
+            if (use_first) {
+              use_first = false;
+              if (position.size() == initial_coords.size() &&
+                  std::equal(position.begin(), position.end(), initial_coords.begin())) {
+                return *initial;
+              }
+            }
+            return objective(position);
+          });
       record.backend = objective.executed_backend();
     } catch (const std::exception& error) {
       throw std::runtime_error("optimization stage '" + stage.inputs.method_name +

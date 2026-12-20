@@ -645,3 +645,16 @@ def test_constraint_input_validation_errors() -> None:
             lambda c: (0.0, np.zeros_like(c)),
             constraints=(DistanceConstraint(0, 5, target_bohr=1.8),),
         )
+
+    # rank_tolerance validation in project_gradient_to_tangent_space.
+    g_zero = np.zeros_like(water)
+    j_empty = np.empty((0, 9), dtype=np.float64)
+    for bad_tol in (0.0, -1e-5, 1.0, 1.5, math.nan, math.inf):
+        with pytest.raises(ValueError, match="rank_tolerance"):
+            project_gradient_to_tangent_space(g_zero, j_empty, rank_tolerance=bad_tol)
+    with pytest.raises(TypeError, match="rank_tolerance"):
+        project_gradient_to_tangent_space(
+            g_zero,
+            j_empty,
+            rank_tolerance=True,  # type: ignore[arg-type]
+        )

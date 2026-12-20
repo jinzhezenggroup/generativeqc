@@ -65,6 +65,7 @@ file after final convergence only, and refuses to overwrite an existing file.
 XYZ uses atomic numbers, supported by the native CLI reader. Without an output
 path, the final coordinates are available on stdout.
 
+(python-geometry-constraints)=
 ## Internal-coordinate constraints
 
 Both `generativeqc optimize` and the Python `generativeqc.geometry` module
@@ -125,6 +126,7 @@ finally:
     calc.clear_cache()
 ```
 
+(python-geometry-diagnostics)=
 ### Convergence metrics and fail-closed diagnostics
 
 Constrained optimization runs Riemannian projected L-BFGS on the constraint
