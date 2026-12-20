@@ -332,6 +332,9 @@ function(generativeqc_configure_private_cpu_linalg target)
       else()
         message(FATAL_ERROR "Unsupported LP64 Linux wheel architecture: ${CMAKE_SYSTEM_PROCESSOR}")
       endif()
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/resolve-openblas-wheel.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/scipy_openblas32_manifest.json")
       execute_process(
         COMMAND "${Python3_EXECUTABLE}"
           "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/resolve-openblas-wheel.py"
@@ -387,6 +390,9 @@ function(generativeqc_configure_private_cpu_linalg target)
         endif()
       endif()
       set(_cpu_lp64_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/private_openblas_stage")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/stage-openblas-wheel.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/scipy_openblas32_manifest.json")
       execute_process(
         COMMAND "${Python3_EXECUTABLE}"
           "${CMAKE_CURRENT_SOURCE_DIR}/tools/xtb/stage-openblas-wheel.py"

@@ -317,3 +317,33 @@ def test_verify_wheel_payload_supports_macos_arm64_and_windows_amd64(
         win_wheel, variant="cpu", repo_root=ROOT, check_elf=True
     )
     assert win_ver == base_version
+
+
+def test_pass_job_disallows_all_skips_on_release_tag_pushes() -> None:
+    """Guard against the GitHub Actions truthiness trap: `cond && '' || 'list'` always picks `'list'`."""
+    pass_job = _job("pass")
+    match = re.search(r"allowed-skips:\s*\$\{\{\s*(.+?)\s*\}\}", pass_job)
+    assert match is not None
+    expr = match.group(1)
+
+    # Evaluate the GitHub Actions boolean short-circuit semantics directly:
+    # `A && B || C` yields B when A is truthy and B is truthy, else C.
+    pattern = re.fullmatch(
+        r"!\(github\.event_name == 'push' && startsWith\(github\.ref, 'refs/tags/v'\)\) && '([^']+)' \|\| ''",
+        expr,
+    )
+    assert pattern is not None, (
+        f"Unexpected allowed-skips expression in wheels.yml pass job: {expr}"
+    )
+    non_tag_skips = pattern.group(1)
+    assert non_tag_skips, "Non-tag allowed-skips list must be non-empty"
+
+    def eval_gh_expr(event: str, ref: str) -> str:
+        is_tag_push = event == "push" and ref.startswith("refs/tags/v")
+        lhs = (not is_tag_push) and non_tag_skips
+        return lhs or ""
+
+    assert eval_gh_expr("push", "refs/tags/v0.1.1") == ""
+    assert eval_gh_expr("pull_request", "refs/pull/1/merge") == non_tag_skips
+    assert eval_gh_expr("push", "refs/heads/master") == non_tag_skips
+    assert eval_gh_expr("workflow_dispatch", "refs/tags/v0.1.1") == non_tag_skips

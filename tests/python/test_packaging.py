@@ -21,6 +21,35 @@ def test_installed_package_library_finds_wheel_layout(
     assert _native._installed_package_library() == library
 
 
+def test_register_windows_dll_directory_deduplicates_per_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lib_a = tmp_path / "bin" / "generativeqc.dll"
+    lib_b = tmp_path / "bin" / "other.dll"
+    lib_a.parent.mkdir()
+    lib_a.write_bytes(b"")
+    lib_b.write_bytes(b"")
+
+    registered: list[str] = []
+
+    def fake_add_dll_directory(path: str) -> object:
+        registered.append(path)
+        return object()
+
+    monkeypatch.setattr(_native.os, "name", "nt")
+    monkeypatch.setattr(
+        _native.os, "add_dll_directory", fake_add_dll_directory, raising=False
+    )
+    monkeypatch.setattr(_native, "_WINDOWS_DLL_DIRECTORIES", {})
+
+    _native._register_windows_dll_directory(lib_a)
+    _native._register_windows_dll_directory(lib_a)
+    _native._register_windows_dll_directory(lib_b)
+
+    assert registered == [str(lib_a.parent.resolve())]
+    assert set(_native._WINDOWS_DLL_DIRECTORIES) == {lib_a.parent.resolve()}
+
+
 def test_native_candidates_prefer_override_then_bundled(
     tmp_path: typing.Any, monkeypatch: typing.Any
 ) -> None:

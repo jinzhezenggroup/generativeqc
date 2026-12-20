@@ -146,13 +146,25 @@ must be available.
 
 ## Verify the installation
 
-Python installations provide the native `generativeqc` executable, the
-`generativeqc-cuda` backend manager, and the `generativeqc-tune` Python console
-entry point for [local CUDA autotuning](local_autotuning.md). Check that the
-installed CLI can load its method registry:
+Linux and macOS Python installations provide the native `generativeqc`
+executable alongside the `generativeqc-cuda` backend manager and
+`generativeqc-tune` console entry point for
+[local CUDA autotuning](local_autotuning.md). Check that the installed CLI can
+load its method registry:
 
 ```bash
 generativeqc methods
+generativeqc-cuda status
+generativeqc-tune --help
+```
+
+Windows CPU wheels ship the Python API (`GENERATIVEQC_BUILD_CLI=OFF`, without
+the native `generativeqc` CLI executable) together with `generativeqc-cuda` and
+`generativeqc-tune`. On Windows (or any platform), verify the Python package
+directly:
+
+```bash
+python -c "import generativeqc; print(len(generativeqc.methods()))"
 generativeqc-cuda status
 generativeqc-tune --help
 ```
