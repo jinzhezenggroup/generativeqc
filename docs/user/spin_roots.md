@@ -3,7 +3,7 @@
 `Calculator.stable_singlepoint` explicitly requires a qualified real internal
 UHF/UKS stationary root before returning an energy or analytic force. Ordinary
 `singlepoint` retains its existing convergence contract. Install
-`generativeqc[stability]` for the bounded CPU linear algebra.
+`generativeqc[stability]` for the bounded linear algebra.
 
 ```python
 from generativeqc import Calculator
@@ -32,27 +32,100 @@ An empty rotation space still requires the nonlinear stationary-reference gates.
 This is a local internal-stability certificate, without a global-minimum,
 complex-orbital or spin-flip stability claim.
 
-For each retained spin density `D`, physical stationarity also requires the
-Frobenius norm of `C.T @ (F @ D @ S - S @ D @ F) @ C` to satisfy
-`stationarity_tolerance`, where `F` is rebuilt from the actual density and
-`C.T @ S @ C = I`. This metric-normalized norm is not divided by the number
-of orbitals. Recanonicalizing `F` alone does not qualify a different retained
-occupied projector.
-The dimensionless Frobenius norm of
-`C.T @ S @ D @ S @ C - diag(occupations)` must also satisfy the same tolerance;
-this binds the density to the occupied columns even when `F` is degenerate.
+(spin-root-parameterization)=
+## Orbital-rotation parameterization and classification
+
+Real, `(N_alpha, N_beta)`-conserving internal rotations are packed in
+alpha-then-beta, occupied-major order `x = (x_alpha, x_beta)` of dimension
+`N_alpha * (N_ao - N_alpha) + N_beta * (N_ao - N_beta)`, where occupied columns
+precede virtual columns in the canonical `S`-orthonormal MO frame `C_sigma`.
+A finite rotation by angle `theta` (radians) along direction `x` forms
+skew-symmetric generators `K_sigma` with `K_sigma[:n_occ, n_occ:] = X_sigma`
+and `K_sigma[n_occ:, :n_occ] = -X_sigma.T`, updates canonical orbitals as
+`C_sigma(theta) = C_sigma @ expm(-theta * K_sigma)`, and constructs idempotent
+spin densities `D_sigma(theta) = C_sigma(theta)_occ @ C_sigma(theta)_occ.T`.
+
+Around a stationary determinant, `E(theta) = E(0) + 0.5 * theta^2 * (x^T H x) + O(theta^3)`,
+where the real internal orbital Hessian `H = 2 * A` is twice the coupled spin
+response action `A` (`SpinCPKSOperator`):
+
+```text
+(A x)^sigma_{ia} = (eps^sigma_a - eps^sigma_i) x^sigma_{ia}
+                 + (C^sigma_occ.T @ G^sigma[Delta] @ C^sigma_vir)_{ia}
+```
+
+with symmetric AO density perturbation
+`Delta^sigma = C^sigma_vir X_sigma.T C^sigma_occ.T + C^sigma_occ X_sigma C^sigma_vir.T`
+and linear two-electron plus XC response `G^sigma[Delta] = J[Delta^alpha + Delta^beta] - c_x K[Delta^sigma] + f_xc^sigma[Delta^alpha, Delta^beta]`.
+
+- **Eigenvector normalization**: the symmetrized dense Hessian
+  `0.5 * (H + H.T)` is diagonalized with `numpy.linalg.eigh`, yielding
+  orthonormal unit-Euclidean-norm eigenvectors (`||v_k||_2 = 1`). When the
+  lowest mode is unstable, its eigenvector sign is canonicalized so its
+  largest-magnitude entry is positive, and both signed rotations
+  (`+angle * v_0` and `-angle * v_0`) are tested for each angle in
+  `SpinRootPolicy.angles`.
+- **Residual and stationarity tolerances**:
+  - Physical stationarity (`stationarity_tolerance`, default `1e-8`, hard cap
+    `<= 1e-7`) gates the SCF residual, the max-abs Fock discrepancy against the
+    rebuilt physical Fock `F`, the generalized eigen residual
+    `max|F C - S C diag(eps)|`, the orthonormalized commutator Frobenius norm
+    `||C.T @ (F @ D @ S - S @ D @ F) @ C||_F` (not divided by the number of
+    orbitals), and the dimensionless occupied-projector drift
+    `||C.T @ S @ D @ S @ C - diag(occupations)||_F`.
+  - Nonlinear energy consistency (`energy_tolerance`, default `2e-7` Hartree)
+    verifies the SCF energy against the rebuilt physical energy.
+  - Self-adjointness (`symmetry_tolerance`, default `1e-9` Hartree) requires
+    `||H - H.T||_F <= symmetry_tolerance`.
+  - Fresh-action eigenpair residual (`eigen_residual_tolerance`, default `1e-9`
+    Hartree) requires `sqrt(sum_k ||H(v_k) - lambda_k v_k||_2^2) <= eigen_residual_tolerance`
+    using fresh operator applications on every eigenvector.
+- **Near-zero curvature handling**: the total curvature uncertainty bound is
+  `uncertainty = eigen_residual_bound + symmetry_defect / 2 + reference_curvature_bound`,
+  where `reference_curvature_bound = max_sigma 4 * ||C_sigma.T @ F_sigma @ C_sigma - diag(eps_sigma)||_F`,
+  and the classification threshold is `threshold = curvature_tolerance + uncertainty`
+  (`curvature_tolerance` default `1e-6` Hartree). The spectrum is classified as:
+  - `EMPTY` when `dimension == 0` (stationarity gates still apply);
+  - `UNSTABLE` when `lambda_0 < -threshold`;
+  - `STABLE` when `lambda_0 > threshold`;
+  - `NEAR_SINGULAR` when `|lambda_0| <= threshold`.
+  Any `NEAR_SINGULAR`, unconverged, or unresolved solve fails closed with
+  `SpinRootUnqualified` and never publishes a partial energy or force or claims
+  stability.
+
+Recanonicalizing `F` alone does not qualify a different retained occupied
+projector; binding `D` to the occupied columns catches projector drift even
+when `F` is degenerate.
 
 (spin-root-backends)=
 ## Spin root backends
 
-The endpoint is explicit native CPU, all-electron FP64, direct exact J/K. Native
-SCF candidates use a screening tolerance no larger than 1e-12; certification
-rebuilds unscreened J/K and the complete nonlinear SCF-domain XC potential.
-Polarized LDA/PBE and global-hybrid (`pbe0-uks`, `b3lyp-uks`) point-response
-models are admitted with their native grid, tail and functional identity.
-Unsupported XC response domains, fitting, ECPs,
-CUDA, composite dispersion and application precision budgets fail closed.
-SciPy supplies CPU eigensolves and finite rotations; native SCF/J/K/XC and the
+The endpoint admits explicit native CPU (`device="cpu"`) and CUDA
+(`device="cuda"`), all-electron FP64, Direct exact J/K execution. Native SCF
+candidates use a screening tolerance no larger than `1e-12`; certification
+rebuilds unscreened exact J/K (`FockPlan(..., screening_tolerance=0.0)` on the
+configured CPU or CUDA device) and the complete nonlinear SCF-domain XC
+potential over the live snapshot's quadrature grid.
+
+Supported open-shell methods on both CPU and CUDA:
+- `uhf`
+- `ump2` (qualifying its UHF reference determinant only)
+- polarized `LDA` (`lda-uks` / `lda_xc_pw-uks`), `PBE` (`pbe-uks`)
+- global hybrids `pbe0-uks` and `b3lyp-uks`
+
+On CUDA, `lda-uks`, `pbe-uks`, and `pbe0-uks` execute both exact J/K and the
+polarized XC second-derivative response natively on the selected GPU device,
+borrowing the live SCF snapshot's resident grid and density. `b3lyp-uks`
+executes SCF and unscreened exact J/K on the selected GPU device and pairs them
+with the exact production-domain (`b3lyp-vwn-rpa-tail-v1/density-vacuum-1e-18`)
+polarized B3LYP response over the live CUDA snapshot's quadrature grid.
+
+Unsupported execution modes and models fail closed before native SCF with
+`SpinRootUnqualified`: external instabilities (complex orbitals, spin-flip/GHF),
+density fitting, COSX, ECPs, mixed/lower precision, composite dispersion,
+application precision budgets, user XC, double hybrids, range-separated
+functionals, meta-GGAs, and nonlocal (VV10/rVV10) correlation.
+SciPy supplies eigensolves and finite rotations; native SCF/J/K/XC and the
 shared spin response own the scientific model. No PySCF or developer-tool oracle
 runs in production.
 
@@ -133,9 +206,13 @@ with this workflow.
 ## Independent qualification
 
 `tests/python/test_spin_root_control.py` uses an analytic Hubbard dimer and failure
-injection. `tests/python/test_spin_root_native.py` runs native UHF/LDA-UKS/PBE-UKS
+injection. `tests/python/test_spin_root_native.py` runs native CPU UHF/LDA-UKS/PBE-UKS
 stable and broken H2, open-shell Li, geometry tracking, equivalent spin roots,
-post-HF references and publication failures. PySCF 2.14.0 independently supplies
+post-HF references and publication failures. `tests/python/test_spin_root_cuda.py`
+verifies CUDA admission, out-of-scope rejection, fail-closed near-singular/unresolved
+gates, finite-difference orbital-Hessian parity, and real-GPU RTX 5090 parity
+against CPU and PySCF across `uhf`, `ump2`, `lda-uks`, `pbe-uks`, `pbe0-uks`,
+and `b3lyp-uks`. PySCF 2.14.0 independently supplies
 libcint/Libxc, reconverged energies, determinant spin/populations, full response
 spectra, multi-step finite orbital curvature and analytic moving-grid gradients.
 Reconverged geometry differences verify published forces. The oracle is forbidden

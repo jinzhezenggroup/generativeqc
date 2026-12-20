@@ -1,8 +1,9 @@
 """Explicit bounded real UHF/UKS root qualification and detached provenance.
 
-These contracts describe one completed native CPU call, not complex/spin-flip
-stability or a proof of the globally lowest electronic state. A geometry-step
-receipt must be requalified before any new energy or force is published.
+These contracts describe one completed native CPU or CUDA call, not
+complex/spin-flip stability or a proof of the globally lowest electronic state.
+A geometry-step receipt must be requalified before any new energy or force is
+published.
 """
 
 from __future__ import annotations
@@ -28,12 +29,12 @@ class SpinRootUnqualified(RuntimeError):
 
 @dataclass(frozen=True)
 class SpinRootPolicy:
-    """Finite CPU real-internal stability/restart and intended-root gates.
+    """Finite CPU/CUDA real-internal stability/restart and intended-root gates.
 
     Curvatures and energies are Hartree, angles radians, and projector distances
     dimensionless Hilbert-space Frobenius norms. Numeric bytes cover this
-    controller's references/response/rotation scratch; native SCF/J-K/correlation arenas use their
-    separate resource contracts. No CUDA or default promotion.
+    controller's references/response/rotation scratch; native SCF/J-K/correlation
+    arenas use their separate resource contracts. No default promotion.
     """
 
     recover: bool = True

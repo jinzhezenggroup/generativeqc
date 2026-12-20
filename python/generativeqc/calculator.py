@@ -2702,9 +2702,9 @@ class Calculator(
     ) -> SpinRootResult:
         """Require a stable real-internal UHF/UKS root before publishing E/forces.
 
-        This explicit CPU FP64 all-electron workflow certifies unscreened J/K
-        with SCF screening at most 1e-12. It reuses
-        native SCF, J/K, SCF-domain XC and the shared coupled response action.
+        This explicit CPU/CUDA FP64 all-electron workflow certifies unscreened
+        Direct exact J/K with SCF screening at most 1e-12. It reuses native
+        SCF, J/K, SCF-domain XC and the shared coupled response action.
         ``SpinRootPolicy`` bounds the full spectrum/restarts and failure gates.
         ``previous`` is a completed ``SpinRootResult`` for the same model; its
         occupied spaces are projected as a seed and the new root is independently
@@ -2713,10 +2713,11 @@ class Calculator(
         fully stable restart. Failure publishes no energy or force result.
 
         Coordinates are Bohr, energies Hartree and analytic forces Hartree/Bohr.
-        UHF, native UMP2 UHF references and qualified semilocal polarized LDA/PBE
-        are admitted; CUDA, fitting,
-        ECP, mixed precision, complex/spin-flip stability and unqualified XC fail
-        closed. Install ``generativeqc[stability]`` for the bounded CPU linear
+        UHF, native UMP2 (qualifying the UHF reference determinant), polarized
+        LDA/PBE, ``pbe0-uks`` and ``b3lyp-uks`` are admitted on both CPU and
+        CUDA; density fitting, COSX, ECP, mixed precision, complex/spin-flip
+        stability, range-separated/meta-GGA/VV10 functionals and unqualified XC
+        fail closed. Install ``generativeqc[stability]`` for the bounded linear
         algebra. This is not a global-minimum or arbitrary spatial-symmetry proof.
         """
         from ._spin_root_workflow import stable_singlepoint

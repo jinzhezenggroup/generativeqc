@@ -1,4 +1,4 @@
-"""Explicit native CPU stability-qualified singlepoint and geometry continuation."""
+"""Explicit native CPU/CUDA stability-qualified singlepoint and geometry continuation."""
 
 from __future__ import annotations
 
@@ -12,6 +12,9 @@ from pathlib import Path
 import numpy as np
 from generativeqc_compiler.common.arrays import immutable
 from generativeqc_compiler.dft import NativeAO
+from generativeqc_compiler.dft._generated_native_semilocal import (
+    SEMILOCAL_FAMILY_BY_CODE,
+)
 
 from . import _native
 from ._api_types import Atom
@@ -23,6 +26,7 @@ from ._spin_root_control import (
     _Work,
 )
 from .elements import checked_integer
+from .ks import _native_semilocal_code
 from .overlap import cross_overlap
 from .profiles import canonical_hash
 from .spin_roots import (
@@ -59,16 +63,18 @@ def _preflight(
     multiplicity: int,
     policy: SpinRootPolicy,
 ) -> tuple:
+    backend = calculator._context_descriptor().backend
     if (
-        calculator._context_descriptor().backend != _native.BACKEND_CPU_REFERENCE
+        backend not in (_native.BACKEND_CPU_REFERENCE, _native.BACKEND_CUDA)
         or calculator._precision_mode != _native.PRECISION_FP64
         or calculator._density_fitting_mode != _native.DENSITY_FITTING_NONE
         or not 0.0 <= calculator._screening_tolerance <= 1e-12
         or calculator._dispersion_method_ir is not None
         or getattr(calculator, "_application_precision_budget", None) is not None
+        or getattr(calculator, "_compiled_user_xc", None) is not None
     ):
         raise SpinRootUnqualified(
-            "spin-root qualification requires all-electron CPU FP64 and SCF screening at most 1e-12"
+            "spin-root qualification requires all-electron CPU/CUDA FP64, Direct exact J/K, and SCF screening at most 1e-12"
         )
     hf = _has_uhf_reference(calculator._method)
     if not hf:
@@ -77,13 +83,29 @@ def _preflight(
             or calculator.ks_options.method_ir.spin != "polarized"
         ):
             raise SpinRootUnqualified(
-                "spin-root qualification requires UHF or qualified polarized semilocal KS"
+                "spin-root qualification requires UHF or qualified polarized semilocal/global-hybrid KS"
             )
-        spec = calculator.ks_options.functional
+        ks_options = calculator.ks_options
+        spec = ks_options.functional
+        execution_plan = ks_options.execution_plan
+        family = SEMILOCAL_FAMILY_BY_CODE.get(
+            _native_semilocal_code(ks_options.method_ir)
+        )
         if (
-            spec.range_omega
+            family is None
+            or family["requires_tau"]
+            or family["code"] not in (0, 1, 3)
+            or ks_options.exchange_provider == "cosx-v1"
+            or execution_plan.nonlocal_correlation is not None
+            or bool(getattr(execution_plan, "post_scf", ()))
+            or any(term.operator != "full-range" for term in execution_plan.exchange)
+            or spec.range_omega
             or spec.long_range_exchange
             or spec.ingredients not in (("rho",), ("rho", "sigma"))
+            or (
+                ks_options.coefficients[:2] != (1.0, 1.0)
+                and family["cuda_fast_paths"]["component_scaling"] != "qualified"
+            )
         ):
             raise SpinRootUnqualified(
                 "UKS root point response is qualified for semilocal and global-hybrid LDA/GGA only"
@@ -172,7 +194,7 @@ def stable_singlepoint(
     except ModuleNotFoundError as error:
         if error.name == "scipy" or error.name.startswith("scipy."):
             raise ImportError(
-                "CPU root qualification requires generativeqc[stability]"
+                "root qualification requires generativeqc[stability]"
             ) from error
         raise
     algorithm = _source_identity()
@@ -377,9 +399,21 @@ def stable_singlepoint(
             ].sum()
             atom_populations[1, shell.atom_index] += beta[offset : offset + count].sum()
             offset += count
+        backend_name = (
+            "cuda"
+            if calculator._context_descriptor().backend == _native.BACKEND_CUDA
+            else "cpu"
+        )
         diagnostics = {
             "schema": "generativeqc.native-spin-root/v1",
-            "domain": "complete real internal CPU OV",
+            "domain": (
+                "complete real internal CUDA OV"
+                if backend_name == "cuda"
+                else "complete real internal CPU OV"
+            ),
+            "backend": backend_name,
+            "fock_backend": winner.plan.diagnostics["backend"],
+            "xc_response_backend": winner.xc_response_backend,
             "policy_identity": policy.identity,
             "algorithm_identity": algorithm,
             "initial_reference": initial.reference.identity,
