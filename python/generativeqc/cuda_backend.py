@@ -86,6 +86,9 @@ _CUDA_DEV_ATTR_COMPUTE_CAPABILITY_MINOR = 76
 _TRUE_VALUES = frozenset({"1", "on", "true", "yes"})
 _FALSE_VALUES = frozenset({"0", "off", "false", "no"})
 _ELF_CUDA_CACHE: dict[tuple[str, int, int], bool] = {}
+_ELF_DYNAMIC_CACHE: dict[
+    tuple[str, int, int], tuple[frozenset[str], tuple[str, ...]]
+] = {}
 _DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
 _PROBE_TIMEOUT_SECONDS = 5.0
 _USER_AGENT = "generativeqc-cuda-backend/1"
@@ -503,6 +506,96 @@ def elf_has_cuda_device_image(path: Path) -> bool:
         result = False
 
     _ELF_CUDA_CACHE[cache_key] = result
+    return result
+
+
+def elf_dynamic_info(path: Path) -> tuple[frozenset[str], tuple[str, ...]]:
+    """Inspect ELF64 ``SHT_DYNAMIC`` entries for ``DT_NEEDED`` and runpaths.
+
+    Reads only section headers, the dynamic section, and its linked string
+    table without invoking ``dlopen``. Returns ``(frozenset(), ())`` for
+    non-ELF64 or unreadable files.
+    """
+    try:
+        resolved = path.resolve()
+        stat = resolved.stat()
+    except OSError:
+        return frozenset(), ()
+    cache_key = (str(resolved), stat.st_mtime_ns, stat.st_size)
+    cached = _ELF_DYNAMIC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    needed: set[str] = set()
+    runpaths: list[str] = []
+    try:
+        with resolved.open("rb") as handle:
+            ident = handle.read(64)
+            if len(ident) < 64 or ident[:4] != b"\x7fELF":
+                _ELF_DYNAMIC_CACHE[cache_key] = (frozenset(), ())
+                return frozenset(), ()
+            ei_class = ident[4]
+            ei_data = ident[5]
+            if ei_class != 2 or ei_data not in {1, 2}:
+                _ELF_DYNAMIC_CACHE[cache_key] = (frozenset(), ())
+                return frozenset(), ()
+            endian = "<" if ei_data == 1 else ">"
+            e_shoff = struct.unpack_from(f"{endian}Q", ident, 40)[0]
+            e_shentsize, e_shnum = struct.unpack_from(f"{endian}HH", ident, 58)
+            if e_shoff == 0 or e_shnum == 0 or e_shentsize < 64:
+                _ELF_DYNAMIC_CACHE[cache_key] = (frozenset(), ())
+                return frozenset(), ()
+            dyn_header: tuple[int, int, int] | None = None
+            for index in range(e_shnum):
+                handle.seek(e_shoff + index * e_shentsize)
+                section = handle.read(e_shentsize)
+                if len(section) < 48:
+                    break
+                sh_type = struct.unpack_from(f"{endian}I", section, 4)[0]
+                if sh_type == 6:  # SHT_DYNAMIC
+                    sh_offset, sh_size = struct.unpack_from(f"{endian}QQ", section, 24)
+                    sh_link = struct.unpack_from(f"{endian}I", section, 40)[0]
+                    dyn_header = (sh_offset, sh_size, sh_link)
+                    break
+            if dyn_header is not None:
+                dyn_off, dyn_size, strtab_index = dyn_header
+                if 0 < dyn_size <= 4 * 1024 * 1024 and strtab_index < e_shnum:
+                    handle.seek(e_shoff + strtab_index * e_shentsize)
+                    strtab_hdr = handle.read(e_shentsize)
+                    if len(strtab_hdr) >= 40:
+                        str_off, str_size = struct.unpack_from(
+                            f"{endian}QQ", strtab_hdr, 24
+                        )
+                        if 0 < str_size <= 16 * 1024 * 1024:
+                            handle.seek(str_off)
+                            strtab = handle.read(str_size)
+                            handle.seek(dyn_off)
+                            dyn_bytes = handle.read(dyn_size)
+                            for offset in range(0, len(dyn_bytes) - 15, 16):
+                                d_tag, d_val = struct.unpack_from(
+                                    f"{endian}qQ", dyn_bytes, offset
+                                )
+                                if d_tag == 0:  # DT_NULL
+                                    break
+                                if d_tag not in (1, 15, 29):
+                                    continue
+                                if d_val >= len(strtab):
+                                    continue
+                                end = strtab.find(b"\x00", d_val)
+                                raw = strtab[d_val:] if end == -1 else strtab[d_val:end]
+                                value = raw.decode("utf-8", errors="surrogateescape")
+                                if d_tag == 1:  # DT_NEEDED
+                                    needed.add(value)
+                                elif value:  # DT_RPATH (15) / DT_RUNPATH (29)
+                                    for entry in value.split(os.pathsep):
+                                        if entry:
+                                            runpaths.append(entry)
+    except OSError:
+        needed.clear()
+        runpaths.clear()
+
+    result = (frozenset(needed), tuple(dict.fromkeys(runpaths)))
+    _ELF_DYNAMIC_CACHE[cache_key] = result
     return result
 
 

@@ -1327,10 +1327,14 @@ class ResponseRecycleState(ctypes.Structure):
 
 def optional_response_recycle_library() -> ctypes.CDLL | None:
     """Discover an additive CPU protocol, never suppress a selected-library load error."""
+    from ._cuda_runtime import ensure_cuda_runtime_for_library
+
     selected = next((path for path in _candidate_paths() if path.is_file()), None)
     if selected is None:
         return None
-    library = ctypes.CDLL(str(selected.resolve()))
+    resolved = selected.resolve()
+    ensure_cuda_runtime_for_library(resolved)
+    library = ctypes.CDLL(str(resolved))
     names = (
         "generativeqc_response_recycle_capacity_v1_get",
         "generativeqc_response_recycle_create_v1",
@@ -1592,6 +1596,9 @@ class ResponseBlockSummary(ctypes.Structure):
 @lru_cache(maxsize=8)
 def _load_response_library(path: str) -> ctypes.CDLL | None:
     """Bind only the additive CPU response protocol; an older library is explicit compatibility."""
+    from ._cuda_runtime import ensure_cuda_runtime_for_library
+
+    ensure_cuda_runtime_for_library(Path(path))
     library = ctypes.CDLL(path)
     names = (
         "generativeqc_response_gmres_workspace_v1",
@@ -1847,6 +1854,9 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             selected_path = resolved_cuda
 
     _register_windows_dll_directory(selected_path)
+    from ._cuda_runtime import ensure_cuda_runtime_for_library
+
+    ensure_cuda_runtime_for_library(selected_path)
     library = ctypes.CDLL(str(selected_path))
 
     if device == "cuda":

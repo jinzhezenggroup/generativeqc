@@ -405,7 +405,11 @@ def verify_library(
     require_tuned: bool = True,
 ) -> ctypes.CDLL:
     """Verify the binary itself against source/ABI and actual CUDA identity."""
-    selected = ctypes.CDLL(str(directory / "libgenerativeqc.so"))
+    from ._cuda_runtime import ensure_cuda_runtime_for_library
+
+    library_path = directory / "libgenerativeqc.so"
+    ensure_cuda_runtime_for_library(library_path)
+    selected = ctypes.CDLL(str(library_path))
     actual = probe_device(selected, device_id)
     if require_tuned and actual["device"]["portable"]:
         raise ValueError("cached binary has no tuned profile for the allocated GPU")

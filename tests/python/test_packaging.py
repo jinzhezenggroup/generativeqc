@@ -469,3 +469,176 @@ def test_cibuildwheel_uses_base_dependencies_for_provider_smoke() -> None:
     root = Path(__file__).resolve().parents[2]
     workflow = (root / ".github/workflows/wheels.yml").read_text()
     assert "CIBW_TEST_EXTRAS" not in workflow
+
+
+def _write_synthetic_elf64(
+    path: Path,
+    *,
+    cuda_fatbin: bool = True,
+    needed: tuple[str, ...] = (),
+    runpath: str | None = None,
+) -> Path:
+    """Write a minimal ELF64 file with section headers, SHT_DYNAMIC, and strtab."""
+    import struct
+
+    # Sections: 0=NULL, 1=.shstrtab, 2=.dynstr, 3=.dynamic, [4=.nv_fatbin]
+    shstr_names = [b"", b".shstrtab", b".dynstr", b".dynamic"]
+    if cuda_fatbin:
+        shstr_names.append(b".nv_fatbin")
+    shstrtab = bytearray()
+    shstr_offsets = []
+    for name in shstr_names:
+        shstr_offsets.append(len(shstrtab))
+        shstrtab.extend(name + b"\x00")
+
+    dynstr = bytearray(b"\x00")
+    dyn_entries: list[tuple[int, int]] = []
+    for lib in needed:
+        offset = len(dynstr)
+        dynstr.extend(lib.encode("utf-8") + b"\x00")
+        dyn_entries.append((1, offset))  # DT_NEEDED
+    if runpath is not None:
+        offset = len(dynstr)
+        dynstr.extend(runpath.encode("utf-8") + b"\x00")
+        dyn_entries.append((29, offset))  # DT_RUNPATH
+    dyn_entries.append((0, 0))  # DT_NULL
+    dynamic_bytes = b"".join(struct.pack("<qQ", tag, val) for tag, val in dyn_entries)
+
+    ehdr_size = 64
+    shstr_off = ehdr_size
+    dynstr_off = shstr_off + len(shstrtab)
+    dynamic_off = dynstr_off + len(dynstr)
+    shoff = dynamic_off + len(dynamic_bytes)
+    shnum = len(shstr_names)
+
+    ehdr = bytearray(ehdr_size)
+    ehdr[0:4] = b"\x7fELF"
+    ehdr[4] = 2  # ELFCLASS64
+    ehdr[5] = 1  # ELFDATA2LSB
+    ehdr[6] = 1  # EV_CURRENT
+    struct.pack_into("<Q", ehdr, 40, shoff)
+    struct.pack_into("<HHH", ehdr, 58, 64, shnum, 1)  # shentsize=64, shnum, shstrndx=1
+
+    def _shdr(
+        name_off: int,
+        sh_type: int,
+        sh_offset: int,
+        sh_size: int,
+        sh_link: int = 0,
+    ) -> bytes:
+        return struct.pack(
+            "<IIQQQQIIQQ",
+            name_off,
+            sh_type,
+            0,
+            0,
+            sh_offset,
+            sh_size,
+            sh_link,
+            0,
+            1,
+            0,
+        )
+
+    sections = [
+        _shdr(0, 0, 0, 0),
+        _shdr(shstr_offsets[1], 3, shstr_off, len(shstrtab)),
+        _shdr(shstr_offsets[2], 3, dynstr_off, len(dynstr)),
+        _shdr(shstr_offsets[3], 6, dynamic_off, len(dynamic_bytes), sh_link=2),
+    ]
+    if cuda_fatbin:
+        sections.append(_shdr(shstr_offsets[4], 1, 0, 0))
+
+    path.write_bytes(
+        bytes(ehdr)
+        + bytes(shstrtab)
+        + bytes(dynstr)
+        + dynamic_bytes
+        + b"".join(sections)
+    )
+    return path
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_load_library_raises_oserror_when_implib_cudart_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: str
+) -> None:
+    """Missing libcudart.so.12 for an implib-gen CUDA library must raise OSError, not SIGSEGV."""
+    from generativeqc import cuda_backend
+
+    cuda_lib = _write_synthetic_elf64(
+        tmp_path / "libgenerativeqc.so",
+        cuda_fatbin=True,
+        needed=("libstdc++.so.6", "libc.so.6"),
+    )
+    assert cuda_backend.elf_has_cuda_device_image(cuda_lib)
+    needed, runpaths = cuda_backend.elf_dynamic_info(cuda_lib)
+    assert needed == frozenset({"libstdc++.so.6", "libc.so.6"})
+    assert runpaths == ()
+
+    def fail_cdll(path: str, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        if path == "libcudart.so.12":
+            raise OSError("libcudart.so.12: cannot open shared object file")
+        raise AssertionError(
+            f"ctypes.CDLL must not dlopen {path!r} before libcudart.so.12 is verified"
+        )
+
+    monkeypatch.setattr(_cuda_runtime.sys, "platform", "linux")
+    monkeypatch.setattr(_cuda_runtime, "_cuda_runtime_handles", {})
+    monkeypatch.setattr(_cuda_runtime, "preload_cuda_runtime_libraries", lambda: ())
+    monkeypatch.setattr(_cuda_runtime.ctypes, "CDLL", fail_cdll)
+    monkeypatch.setattr(_native.ctypes, "CDLL", fail_cdll)
+    monkeypatch.setenv("GENERATIVEQC_LIBRARY", str(cuda_lib))
+
+    with pytest.raises(OSError, match=r"libcudart\.so\.12.*LD_LIBRARY_PATH"):
+        _native.load_library(device=device)
+
+
+def test_ensure_cuda_runtime_skips_direct_dt_needed_and_honors_runpath(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Direct DT_NEEDED CUDA binaries rely on dlopen/RUNPATH; implib binaries honor $ORIGIN RUNPATH."""
+    from generativeqc import cuda_backend
+
+    # Case 1: local CMake build with direct DT_NEEDED libcudart.so.12 + RUNPATH.
+    direct_lib = _write_synthetic_elf64(
+        tmp_path / "direct.so",
+        cuda_fatbin=True,
+        needed=("libcudart.so.12", "libc.so.6"),
+        runpath="/opt/cuda-12.9/lib64",
+    )
+    needed, runpaths = cuda_backend.elf_dynamic_info(direct_lib)
+    assert "libcudart.so.12" in needed
+    assert runpaths == ("/opt/cuda-12.9/lib64",)
+
+    def forbid_cdll(path: str, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
+        raise AssertionError(f"unexpected CDLL({path!r}) for DT_NEEDED binary")
+
+    monkeypatch.setattr(_cuda_runtime.sys, "platform", "linux")
+    monkeypatch.setattr(_cuda_runtime, "_cuda_runtime_handles", {})
+    monkeypatch.setattr(_cuda_runtime, "preload_cuda_runtime_libraries", lambda: ())
+    monkeypatch.setattr(_cuda_runtime.ctypes, "CDLL", forbid_cdll)
+    _cuda_runtime.ensure_cuda_runtime_for_library(direct_lib)
+
+    # Case 2: implib-gen binary whose $ORIGIN/cuda_libs runpath provides libcudart.so.12.
+    cudart_dir = tmp_path / "cuda_libs"
+    cudart_dir.mkdir()
+    cudart_file = cudart_dir / "libcudart.so.12"
+    cudart_file.touch()
+    implib_lib = _write_synthetic_elf64(
+        tmp_path / "implib.so",
+        cuda_fatbin=True,
+        needed=("libc.so.6",),
+        runpath="$ORIGIN/cuda_libs",
+    )
+    probed: list[str] = []
+
+    def fake_cdll(path: str, *args: typing.Any, **kwargs: typing.Any) -> object:
+        probed.append(path)
+        return object()
+
+    monkeypatch.setattr(_cuda_runtime, "_cuda_runtime_handles", {})
+    monkeypatch.setattr(_cuda_runtime.ctypes, "CDLL", fake_cdll)
+    _cuda_runtime.ensure_cuda_runtime_for_library(implib_lib)
+    assert probed == [str(cudart_file)]
+    assert "libcudart.so.12" in _cuda_runtime._cuda_runtime_handles

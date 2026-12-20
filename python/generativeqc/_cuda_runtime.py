@@ -128,6 +128,64 @@ def preload_cuda_runtime_libraries() -> tuple[str, ...]:
     return tuple(loaded)
 
 
+def ensure_cuda_runtime_for_library(library_path: Path) -> None:
+    """Ensure ``libcudart.so.12`` can be resolved before loading a CUDA binary.
+
+    CUDA wheel libraries lazily load ``libcudart.so.12`` via ``implib-gen``
+    during ELF static initialization (``__cudaRegisterFatBinary``). When
+    ``libcudart.so.12`` is neither preloaded nor discoverable by the dynamic
+    linker, the generated trampoline crashes with ``SIGSEGV`` instead of
+    allowing ``ctypes.CDLL`` to raise ``OSError``. Checking availability first
+    converts that crash into a descriptive Python ``OSError``.
+
+    Binaries that directly declare ``libcudart.so.12`` in ``DT_NEEDED`` (such
+    as local CMake builds with ``DT_RUNPATH``) already let ``dlopen`` resolve
+    or fail cleanly without triggering ``implib-gen`` stubs.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    from .cuda_backend import elf_dynamic_info, elf_has_cuda_device_image
+
+    if not elf_has_cuda_device_image(library_path):
+        return
+    needed, runpaths = elf_dynamic_info(library_path)
+    if "libcudart.so.12" in needed:
+        return
+    if "libcudart.so.12" in _cuda_runtime_handles:
+        return
+    preload_cuda_runtime_libraries()
+    if "libcudart.so.12" in _cuda_runtime_handles:
+        return
+    # Also honor any RPATH/RUNPATH embedded in the library itself (including
+    # $ORIGIN) before probing the default dynamic-linker search path.
+    origin = str(library_path.resolve().parent)
+    for raw_entry in runpaths:
+        expanded = raw_entry.replace("${ORIGIN}", origin).replace("$ORIGIN", origin)
+        candidate = Path(expanded) / "libcudart.so.12"
+        if not candidate.is_file():
+            continue
+        try:
+            _cuda_runtime_handles["libcudart.so.12"] = ctypes.CDLL(
+                str(candidate), mode=os.RTLD_LOCAL
+            )
+            return
+        except OSError:
+            continue
+    try:
+        _cuda_runtime_handles["libcudart.so.12"] = ctypes.CDLL(
+            "libcudart.so.12", mode=os.RTLD_LOCAL
+        )
+    except OSError as error:
+        raise OSError(
+            f"Cannot load CUDA-enabled native library '{library_path}': "
+            "required CUDA runtime 'libcudart.so.12' could not be loaded "
+            f"({error}). Add your CUDA 12 library directory (for example "
+            "'/opt/cuda-12.9/lib64' or '/usr/local/cuda/lib64') to "
+            "LD_LIBRARY_PATH, set CUDA_HOME/CUDA_PATH, install "
+            "'nvidia-cuda-runtime-cu12', or install the CPU-only 'generativeqc' wheel."
+        ) from error
+
+
 def install_native_loader() -> None:
     """Wrap ``generativeqc._native.load_library`` with CUDA provider discovery."""
     from . import _native
