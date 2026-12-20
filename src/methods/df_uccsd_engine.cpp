@@ -729,6 +729,7 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
   const bool has_singles = (space.oa >= 1 && space.va >= 1) || (space.ob >= 1 && space.vb >= 1);
   if (!has_singles && !has_doubles) {
     out.converged = true;
+    out.t1_diagnostic = cc::compute_unrestricted_t1_diagnostic(space.oa, space.ob, {}, {});
     out.problem_seconds = elapsed_seconds(started);
     if (req.compute_forces) {
       std::array<std::vector<double>, 2> fock_mo;
@@ -948,6 +949,7 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
   diis.reset();
   out.solver_seconds = elapsed_seconds(solve_started);
   if (!out.converged) return out;
+  out.t1_diagnostic = cc::compute_unrestricted_t1_diagnostic(oa, ob, amp.t1a, amp.t1b);
 
   // Spin-blocked perturbative (T) triples (and optional triples VJP in one pass for forces).
   std::optional<f12::detail::UccsdIntegralCotangents> bg;

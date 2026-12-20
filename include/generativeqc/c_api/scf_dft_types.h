@@ -835,6 +835,34 @@ typedef struct generativeqc_cc_performance_diagnostic {
   uint64_t diis_combine_calls;
 } generativeqc_cc_performance_diagnostic;
 
+/** Documented converged coupled-cluster singles-amplitude T1 diagnostic.
+ *
+ * Restricted (`unrestricted == 0`):
+ *   correlated_electrons = 2 * n_occ_act (excluding frozen-core orbitals),
+ *   t1_norm = ||t1||_F in spatial orbitals,
+ *   t1_diagnostic = t1_norm / sqrt(correlated_electrons),
+ *   t1_alpha_norm = t1_beta_norm = 0.0.
+ *
+ * Unrestricted (`unrestricted != 0`):
+ *   correlated_electrons = n_alpha_act + n_beta_act (including singly occupied
+ *   active electrons and excluding frozen-core orbitals),
+ *   t1_alpha_norm = ||t1_alpha||_F, t1_beta_norm = ||t1_beta||_F,
+ *   t1_norm = sqrt(t1_alpha_norm^2 + t1_beta_norm^2) in spin orbitals,
+ *   t1_diagnostic = t1_norm / sqrt(2 * correlated_electrons).
+ *
+ * Never published for non-converged CC solves, MP2/UMP2, or N_corr == 0.
+ */
+typedef struct generativeqc_cc_t1_diagnostic_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t unrestricted;
+  uint64_t correlated_electrons;
+  double t1_norm;
+  double t1_diagnostic;
+  double t1_alpha_norm;
+  double t1_beta_norm;
+} generativeqc_cc_t1_diagnostic_v1;
+
 /** Executable capabilities for one method identifier. */
 typedef struct generativeqc_method_capabilities_descriptor {
   uint32_t struct_size;

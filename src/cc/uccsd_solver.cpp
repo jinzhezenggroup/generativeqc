@@ -509,6 +509,10 @@ UnrestrictedSolve solve_unrestricted(const hf::UnrestrictedPhysicalReference& re
       [&] { result.converged = true; },
       [](const std::runtime_error& error) { throw std::runtime_error(error.what()); });
   result.solver_seconds = seconds(started);
+  if (result.converged) {
+    result.t1_diagnostic = compute_unrestricted_t1_diagnostic(
+        sizes[0], sizes[1], feeds.at("t1a").values, feeds.at("t1b").values);
+  }
   const auto retain = [&] {
     if (retain_amplitudes && result.converged)
       for (unsigned block = 0; block < kAmplitudes.size(); ++block)

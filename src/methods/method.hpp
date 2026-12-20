@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "cc/t1_diagnostic.hpp"
 #include "core/types.hpp"
 #include "generativeqc/generativeqc.h"
 #include "runtime/compiled_execution_region.hpp"
@@ -244,6 +245,9 @@ class PreparedCalculation {
     return std::nullopt;
   }
   [[nodiscard]] virtual std::optional<CcPerformanceDiagnostic> cc_performance_diagnostic() const {
+    return std::nullopt;
+  }
+  [[nodiscard]] virtual std::optional<cc::T1Diagnostic> cc_t1_diagnostic() const {
     return std::nullopt;
   }
 

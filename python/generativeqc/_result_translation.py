@@ -14,7 +14,7 @@ import typing
 import numpy as np
 
 from . import _native
-from ._api_types import CcPerformanceResult, CorrelationResult
+from ._api_types import CcPerformanceResult, CcSinglesDiagnostic, CorrelationResult
 
 
 def read_correlation_result(
@@ -49,11 +49,67 @@ def read_correlation_result(
     if status == _native.STATUS_NOT_IMPLEMENTED:
         return None
     _native.check(library, status, context=context)
-    return correlation_result_from_diagnostic(diag)
+    singles = (
+        None
+        if mp2_component
+        else read_cc_t1_diagnostic(library, owner, index=index, context=context)
+    )
+    return correlation_result_from_diagnostic(diag, singles_diagnostic=singles)
+
+
+def read_cc_t1_diagnostic(
+    library: ctypes.CDLL,
+    owner: ctypes.c_void_p,
+    *,
+    index: int | None = None,
+    context: ctypes.c_void_p | None = None,
+) -> CcSinglesDiagnostic | None:
+    """Decode the additive converged CC singles-amplitude T1 diagnostic."""
+
+    name = (
+        "generativeqc_calculation_get_cc_t1_diagnostic_v1"
+        if index is None
+        else "generativeqc_batch_get_cc_t1_diagnostic_v1"
+    )
+    getter = getattr(library, name, None)
+    if getter is None:
+        return None
+    diag = _native.CcT1Diagnostic()
+    diag.struct_size = ctypes.sizeof(diag)
+    diag.abi_version = _native.ABI_VERSION
+    args = (
+        (owner, ctypes.byref(diag))
+        if index is None
+        else (owner, index, ctypes.byref(diag))
+    )
+    status = getter(*args)
+    if status == _native.STATUS_NOT_IMPLEMENTED:
+        return None
+    _native.check(library, status, context=context)
+    return cc_singles_diagnostic_from_native(diag)
+
+
+def cc_singles_diagnostic_from_native(
+    diag: _native.CcT1Diagnostic,
+) -> CcSinglesDiagnostic:
+    """Decode a detached native CC T1 diagnostic into a public record."""
+    unrestricted = bool(diag.unrestricted)
+    return CcSinglesDiagnostic(
+        t1_diagnostic=float(diag.t1_diagnostic),
+        t1_norm=float(diag.t1_norm),
+        correlated_electrons=int(diag.correlated_electrons),
+        normalization=(
+            "unrestricted_spin_orbital" if unrestricted else "restricted_spatial"
+        ),
+        t1_alpha_norm=float(diag.t1_alpha_norm) if unrestricted else None,
+        t1_beta_norm=float(diag.t1_beta_norm) if unrestricted else None,
+    )
 
 
 def correlation_result_from_diagnostic(
     diag: _native.CorrelationDiagnostic,
+    *,
+    singles_diagnostic: CcSinglesDiagnostic | None = None,
 ) -> CorrelationResult:
     """Decode a detached native correlation diagnostic."""
     values = {
@@ -72,6 +128,14 @@ def correlation_result_from_diagnostic(
         "ccsd_t_equation_hash",
     ):
         values[field_name] = values[field_name].decode("ascii")
+    if singles_diagnostic is not None:
+        values["t1_diagnostic"] = singles_diagnostic.t1_diagnostic
+        values["t1_norm"] = singles_diagnostic.t1_norm
+        values["correlated_electrons"] = singles_diagnostic.correlated_electrons
+        values["t1_alpha_norm"] = singles_diagnostic.t1_alpha_norm
+        values["t1_beta_norm"] = singles_diagnostic.t1_beta_norm
+        values["t1_normalization"] = singles_diagnostic.normalization
+        values["singles_diagnostic"] = singles_diagnostic
     return CorrelationResult(**values)
 
 
@@ -257,8 +321,10 @@ def status_message(library: ctypes.CDLL, status: int) -> str:
 
 __all__ = [
     "backend_name",
+    "cc_singles_diagnostic_from_native",
     "copy_force_array",
     "read_cc_performance_result",
+    "read_cc_t1_diagnostic",
     "read_correlation_result",
     "read_spin_squared",
     "status_message",

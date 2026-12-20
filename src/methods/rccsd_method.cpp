@@ -734,6 +734,10 @@ RccsdNativeState execute_rccsd_prepared(
       std::copy_n(cc::generated::replay_equation_hash,
                   std::min<std::size_t>(64, std::strlen(cc::generated::replay_equation_hash)),
                   diagnostic.ccsd_replay_equation_hash);
+    if (!df_mp2_mode && state.solved.converged()) {
+      state.t1_diagnostic =
+          cc::compute_restricted_t1_diagnostic(state.problem.nocc, state.solved.t1);
+    }
 
     state.result.energy = state.solved.total_energy;
     state.result.convergence = {
@@ -795,10 +799,15 @@ class RccsdPrepared final : public PreparedCalculation,
     std::lock_guard<std::mutex> lock(mutex_);
     return last_performance_;
   }
+  std::optional<cc::T1Diagnostic> cc_t1_diagnostic() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_t1_;
+  }
   void invalidate_result() override {
     std::lock_guard<std::mutex> lock(mutex_);
     last_.reset();
     last_performance_.reset();
+    last_t1_.reset();
   }
 
   Result execute_seeded_reference(bool compute_forces, const scf::HfWarmState* seed, bool* fallback,
@@ -826,6 +835,7 @@ class RccsdPrepared final : public PreparedCalculation,
     std::lock_guard<std::mutex> lock(mutex_);
     last_.reset();
     last_performance_.reset();
+    last_t1_.reset();
     if (reference_options_.reference_provider_initialization_owner)
       reference_options_.reference_provider_initialization_owner->begin_reference_replay();
     const auto warm_capacity =
@@ -878,7 +888,10 @@ class RccsdPrepared final : public PreparedCalculation,
     };
 
     if (!state.solved.converged() || !compute_forces) {
-      if (state.solved.converged()) retain_reference();
+      if (state.solved.converged()) {
+        retain_reference();
+        last_t1_ = state.t1_diagnostic;
+      }
       return std::move(state.result);
     }
     if (!state.reference)
@@ -976,6 +989,7 @@ class RccsdPrepared final : public PreparedCalculation,
     force_prepared_source.reset();
     force_raw_source.reset();
     retain_reference();
+    last_t1_ = state.t1_diagnostic;
     return std::move(state.result);
   }
 
@@ -991,6 +1005,7 @@ class RccsdPrepared final : public PreparedCalculation,
   CorrelatedCudaReferencePlan cuda_reference_plan_;
   std::optional<generativeqc_correlation_diagnostic> last_;
   std::optional<CcPerformanceDiagnostic> last_performance_;
+  std::optional<cc::T1Diagnostic> last_t1_;
   mutable std::mutex mutex_;
 };
 

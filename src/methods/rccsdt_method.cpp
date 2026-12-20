@@ -79,11 +79,16 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
     std::lock_guard<std::mutex> lock(mutex_);
     return last_performance_;
   }
+  std::optional<cc::T1Diagnostic> cc_t1_diagnostic() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_t1_;
+  }
 
   void invalidate_result() override {
     std::lock_guard<std::mutex> lock(mutex_);
     last_.reset();
     last_performance_.reset();
+    last_t1_.reset();
   }
 
   Result execute_seeded_reference(bool compute_forces, const scf::HfWarmState* seed, bool* fallback,
@@ -114,6 +119,7 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
     runtime::df_progress::Scope component_trace("ccsdt_endpoint");
     last_.reset();
     last_performance_.reset();
+    last_t1_.reset();
     const auto warm_capacity =
         warm_reference::reservation_bytes(system_, initial_state, retained_warm_state != nullptr);
     auto state = run_rccsd_native_state(
@@ -510,6 +516,7 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
             cuda_reference_plan_.owned_device_bytes();
       last_ = diagnostic;
       last_performance_ = performance;
+      last_t1_ = state.t1_diagnostic;
       return std::move(state.result);
     } catch (const std::length_error& error) {
       throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY, error.what());
@@ -529,6 +536,7 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
   CorrelatedCudaReferencePlan cuda_reference_plan_;
   std::optional<generativeqc_correlation_diagnostic> last_;
   std::optional<CcPerformanceDiagnostic> last_performance_;
+  std::optional<cc::T1Diagnostic> last_t1_;
   mutable std::mutex mutex_;
 };
 

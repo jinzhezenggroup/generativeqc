@@ -2,9 +2,11 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "cc/solver.hpp"
+#include "cc/t1_diagnostic.hpp"
 #include "hf/reference.hpp"
 #include "integrals/electron_interaction_source.hpp"
 #include "posthf/native_provider.hpp"
@@ -29,6 +31,8 @@ struct UnrestrictedSolve {
   double iteration_seconds{}, replay_seconds{}, update_seconds{}, diis_seconds{};
   // Retained only for an explicitly admitted analytic response consumer.
   std::array<std::vector<double>, 5> amplitudes;
+  // Documented singles-amplitude T1 diagnostic; populated only when converged.
+  std::optional<T1Diagnostic> t1_diagnostic;
 };
 
 /** Admission precedes reference execution and uses maximum configured work.

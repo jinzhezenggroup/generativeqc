@@ -190,6 +190,9 @@ class BatchCcPerformanceDiagnostics {
   virtual ~BatchCcPerformanceDiagnostics() = default;
   [[nodiscard]] virtual std::optional<CcPerformanceDiagnostic> cc_performance_diagnostic(
       std::size_t index) const = 0;
+  [[nodiscard]] virtual std::optional<cc::T1Diagnostic> cc_t1_diagnostic(std::size_t) const {
+    return std::nullopt;
+  }
 };
 
 }  // namespace generativeqc::methods

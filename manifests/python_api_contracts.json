@@ -13,6 +13,7 @@
     "generativeqc.CBSResult": "generativeqc/cbs.py:CBSResult",
     "generativeqc.CCSDTCBSCalculator": "generativeqc/cbs.py:CCSDTCBSCalculator",
     "generativeqc.Calculator": "generativeqc/calculator.py:Calculator",
+    "generativeqc.CcSinglesDiagnostic": "generativeqc/_api_types.py:CcSinglesDiagnostic",
     "generativeqc.CorrelationResult": "generativeqc/_api_types.py:CorrelationResult",
     "generativeqc.ElectronicDensity": "generativeqc/_electronic_properties.py:ElectronicDensity",
     "generativeqc.ElementBasis": "generativeqc/basis.py:ElementBasis",
@@ -429,6 +430,42 @@
         "errors": "docs/reference/python_contracts.md#python-basis-errors",
         "ownership": "docs/reference/python_contracts.md#python-basis-ownership",
         "values": "docs/reference/python_contracts.md#python-basis-values"
+      }
+    },
+    "generativeqc/_api_types.py:CcSinglesDiagnostic": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-results-values"
+      }
+    },
+    "generativeqc/_api_types.py:CcSinglesDiagnostic.from_restricted_amplitudes": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-results-values"
+      }
+    },
+    "generativeqc/_api_types.py:CcSinglesDiagnostic.from_unrestricted_amplitudes": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-results-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-results-values"
+      }
+    },
+    "generativeqc/_api_types.py:CcSinglesDiagnostic.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
       }
     },
     "generativeqc/_api_types.py:CorrelationResult": {

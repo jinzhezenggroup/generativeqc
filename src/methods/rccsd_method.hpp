@@ -38,6 +38,7 @@ struct RccsdNativeState {
   std::vector<double> eps_o, eps_v;
   generativeqc_correlation_diagnostic diagnostic{};
   CcPerformanceDiagnostic performance{};
+  std::optional<cc::T1Diagnostic> t1_diagnostic;
   Result result;
   std::size_t budget{};
   std::size_t external_reservation_bytes{};

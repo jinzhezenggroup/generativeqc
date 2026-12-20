@@ -17,6 +17,7 @@ from . import _generated_methods as _method_manifest
 from . import _model_resolution, _native
 from ._api_types import (
     Atom,
+    CcSinglesDiagnostic,  # noqa: F401 - public diagnostic record re-export
     CorrelationResult,  # noqa: F401 - legacy public import path
     MethodCapabilities,
     Primitive,  # noqa: F401 - re-exported by generativeqc public facade

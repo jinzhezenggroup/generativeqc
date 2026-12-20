@@ -179,6 +179,87 @@ memory raise errors rather than returning partial energies or forces.
 CUDA requests do not silently switch to CPU. To inspect per-molecule
 failures, run a prepared batch in non-strict mode.
 
+(ccsd-t1-diagnostic)=
+## Singles-amplitude $T_1$ diagnostic
+
+Converged restricted and unrestricted coupled-cluster calculations (`rccsd`,
+`rccsd(t)`, `ccsd(t)`, `df-rccsd(t)`, `df-ccsd(t)`, `uccsd`, and `uccsd(t)`)
+expose the Lee–Taylor singles-amplitude $T_1$ diagnostic together with the raw
+singles Frobenius norm and active correlated electron count so downstream
+consumers can audit normalization directly:
+
+```python
+print(result.correlation.t1_diagnostic)         # derived T1 value
+print(result.correlation.t1_norm)               # raw ||t1||_F
+print(result.correlation.correlated_electrons)  # active N_corr
+print(result.correlation.t1_normalization)      # "restricted_spatial" or "unrestricted_spin_orbital"
+print(result.correlation.singles_diagnostic.to_payload())
+```
+
+The exact normalization conventions are:
+
+- **Closed-shell restricted** (`t1_normalization == "restricted_spatial"`):
+  with active correlated spatial occupied count
+  $n_{\mathrm{occ,act}} = n_{\mathrm{occ}} - n_{\mathrm{frozen}}$ (excluding
+  frozen-core orbitals), active correlated electron count
+  $N_{\mathrm{corr}} = 2 \, n_{\mathrm{occ,act}}$, and spatial singles
+  amplitudes $t_1 \in \mathbb{R}^{n_{\mathrm{occ,act}} \times n_{\mathrm{vir}}}$,
+
+  $$
+  \|t_1\|_F = \sqrt{\sum_{i \in \mathrm{act}} \sum_{a \in \mathrm{vir}} t_{1,ia}^2},
+  \qquad
+  T_1 = \frac{\|t_1\|_F}{\sqrt{N_{\mathrm{corr}}}}
+      = \frac{\|t_1\|_F}{\sqrt{2 \, n_{\mathrm{occ,act}}}}.
+  $$
+
+  `t1_alpha_norm` and `t1_beta_norm` are `None` for restricted calculations.
+
+- **Open-shell unrestricted** (`t1_normalization == "unrestricted_spin_orbital"`):
+  with active occupied spin counts
+  $n_{\alpha,\mathrm{act}} = n_\alpha - n_{\mathrm{frozen}}$ and
+  $n_{\beta,\mathrm{act}} = n_\beta - n_{\mathrm{frozen}}$ (explicitly
+  including singly occupied active electrons and excluding frozen-core
+  orbitals), active correlated electron count
+  $N_{\mathrm{corr}} = n_{\alpha,\mathrm{act}} + n_{\beta,\mathrm{act}}$, and
+  spin-block singles amplitudes $t_{1\alpha}$ and $t_{1\beta}$,
+
+  $$
+  \|t_{1\alpha}\|_F = \sqrt{\sum_{i \in \mathrm{act},\alpha} \sum_{a \in \mathrm{vir},\alpha} (t_{1,ia}^\alpha)^2},
+  \qquad
+  \|t_{1\beta}\|_F = \sqrt{\sum_{i \in \mathrm{act},\beta} \sum_{a \in \mathrm{vir},\beta} (t_{1,ia}^\beta)^2},
+  $$
+
+  $$
+  \|t_1^{\mathrm{spin}}\|_F = \sqrt{\|t_{1\alpha}\|_F^2 + \|t_{1\beta}\|_F^2},
+  \qquad
+  T_1 = \frac{\|t_1^{\mathrm{spin}}\|_F}{\sqrt{2 \, N_{\mathrm{corr}}}}
+      = \sqrt{\frac{\|t_{1\alpha}\|_F^2 + \|t_{1\beta}\|_F^2}{2 (n_{\alpha,\mathrm{act}} + n_{\beta,\mathrm{act}})}}.
+  $$
+
+  `t1_alpha_norm` and `t1_beta_norm` report $\|t_{1\alpha}\|_F$ and
+  $\|t_{1\beta}\|_F$, while `t1_norm` reports $\|t_1^{\mathrm{spin}}\|_F$.
+
+- **Symmetry-preserving closed-shell singlet limit**: when an unrestricted
+  calculation preserves closed-shell symmetry ($n_{\alpha,\mathrm{act}} =
+  n_{\beta,\mathrm{act}} = n_{\mathrm{occ,act}}$ and $t_{1\alpha} = t_{1\beta}
+  = t_1$), $\|t_1^{\mathrm{spin}}\|_F = \sqrt{2}\,\|t_1\|_F$ and
+  $N_{\mathrm{corr}} = 2\,n_{\mathrm{occ,act}}$, so the unrestricted formula
+  recovers the restricted $T_1$ value identically. Agreement is not expected
+  for broken-symmetry singlets whose UHF orbitals or $\alpha/\beta$ singles
+  amplitudes break spin symmetry.
+
+- **Interpretation and non-convergence**: $T_1$ is one single-reference
+  quality indicator, not standalone proof of multireference character (or its
+  absence), and it is completely unrelated to iterative local triples `(T1)`
+  approximations. Non-converged CC calculations, MP2/UMP2 calculations, and
+  zero active correlated electrons ($N_{\mathrm{corr}} = 0$) never publish
+  partial $T_1$ values (`None` in Python; `GENERATIVEQC_STATUS_NOT_IMPLEMENTED`
+  from `generativeqc_calculation_get_cc_t1_diagnostic_v1` /
+  `generativeqc_batch_get_cc_t1_diagnostic_v1`). Native composite CBS
+  component `CorrelationResult` snapshots also currently leave these fields
+  `None` because the CBS group diagnostic ABI does not carry a separate $T_1$
+  snapshot; query direct single-point or prepared-batch CC endpoints for $T_1$.
+
 ## Where the details live
 
 - [MP2 energy and forces](../developer/mp2.md) — conventional and RI contracts.

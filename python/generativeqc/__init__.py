@@ -25,6 +25,7 @@ from .batch import BatchItemResult, BatchResult, PreparedBatch
 from .calculator import (
     Atom,
     Calculator,
+    CcSinglesDiagnostic,
     CorrelationResult,
     MethodCapabilities,
     Primitive,
@@ -61,6 +62,7 @@ __all__ = [
     "CBSResult",
     "CCSDTCBSCalculator",
     "Calculator",
+    "CcSinglesDiagnostic",
     "CorrelationResult",
     "ElectronicDensity",
     "ElementBasis",

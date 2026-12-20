@@ -823,6 +823,33 @@ generativeqc_status generativeqc_batch_get_cc_performance_diagnostic(
   }
 }
 
+generativeqc_status generativeqc_batch_get_cc_t1_diagnostic_v1(
+    const generativeqc_batch* batch, uint32_t index, generativeqc_cc_t1_diagnostic_v1* out) {
+  if (!batch || index >= batch->plan->size()) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (out && !generativeqc::api::valid_descriptor(out)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  try {
+    const auto* capability =
+        dynamic_cast<const generativeqc::methods::BatchCcPerformanceDiagnostics*>(
+            batch->plan.get());
+    if (!capability) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const auto value = capability->cc_t1_diagnostic(index);
+    if (!value) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (out)
+      *out = {sizeof(*out),
+              GENERATIVEQC_ABI_VERSION,
+              value->unrestricted ? 1 : 0,
+              value->correlated_electrons,
+              value->t1_norm,
+              value->t1_diagnostic,
+              value->t1_alpha_norm,
+              value->t1_beta_norm};
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
 generativeqc_status generativeqc_batch_get_ks_diagnostic(const generativeqc_batch* batch,
                                                          uint32_t index,
                                                          generativeqc_ks_diagnostic* out,

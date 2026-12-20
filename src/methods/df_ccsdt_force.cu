@@ -228,6 +228,7 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
   result.solver = state.solved.diagnostic;
   result.method_result = state.result;
   result.correlation = state.diagnostic;
+  if (!demand.mp2) result.t1_diagnostic = state.t1_diagnostic;
   const auto reserved_bytes = state.external_reservation_bytes;
   const auto external_bytes = checked_add(reserved_bytes, retained_host_bytes);
   if (reserved_bytes < recycle_bytes || retained_host_bytes >= state.budget)
