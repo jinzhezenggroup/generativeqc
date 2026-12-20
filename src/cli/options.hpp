@@ -1,9 +1,11 @@
 #ifndef GENERATIVEQC_CLI_OPTIONS_HPP
 #define GENERATIVEQC_CLI_OPTIONS_HPP
 
+#include <array>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "generativeqc/ks.hpp"
 #include "methods/named_ks_catalog.hpp"
@@ -76,14 +78,23 @@ struct RunOptions {
   std::uint32_t ccsd_max_iterations{100}, ccsd_diis_history{6};
   double ccsd_energy_tolerance{1e-11}, ccsd_residual_tolerance{1e-9};
   double ccsd_denominator_threshold{1e-10}, ccsd_damping{0}, ccsd_level_shift{0};
-  // Native Cartesian geometry optimization controls; ignored by singlepoints.
+  // Native geometry optimization controls; ignored by singlepoints.
   // Empty stages chooses the automatic GFN2 / PBE / target planner.
+  struct GeometryConstraintOption {
+    enum class Kind { Distance, Angle, Dihedral };
+    Kind kind{Kind::Distance};
+    std::array<int, 4> atoms{};
+    // Raw CLI target: Distance in --units (Angstrom/Bohr); Angle/Dihedral in degrees.
+    std::optional<double> target;
+  };
   std::string optimization_stages;
   std::string preopt_basis_name;
   std::string optimization_output;
   std::uint32_t optimization_max_steps{80};
-  double optimization_fmax{3e-4};      // Hartree/Bohr
-  double optimization_max_step{0.35};  // Bohr per atom
+  double optimization_fmax{3e-4};                  // Hartree/Bohr
+  double optimization_max_step{0.35};              // Bohr per atom
+  double optimization_constraint_tolerance{1e-6};  // Bohr / rad
+  std::vector<GeometryConstraintOption> optimization_constraints;
   bool optimization_plan_only{false};
 };
 

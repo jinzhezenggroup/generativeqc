@@ -606,4 +606,254 @@ int main() {
   test_wilson_b_matrix_finite_difference();
   test_back_transformation_accuracy();
   test_molecular_topologies();
+
+  // ==========================================================================
+  // Constrained geometry optimization unit & regression tests (Issue #3784)
+  // ==========================================================================
+  // 1. Constraint Jacobian FD parity and exact orthogonal tangent projector.
+  {
+    const std::vector<double> chain = {
+        0.1,  1.4,  0.3,   // 0
+        -0.2, 0.0,  0.1,   // 1
+        1.7,  0.2,  -0.4,  // 2
+        2.3,  -1.1, 0.9,   // 3
+    };
+    const std::vector<geo::Constraint> cs = {
+        geo::Constraint::distance(0, 1, 1.5),
+        geo::Constraint::angle(0, 1, 2, 1.8),
+        geo::Constraint::dihedral(0, 1, 2, 3, -2.5),
+    };
+    geo::Options opts;
+    opts.constraints = cs;
+    const auto resolved = detail::validate_and_resolve_constraints(chain, opts);
+    detail::ConstraintState state;
+    std::string err;
+    require(detail::evaluate_constraint_state(resolved, chain, opts, state, err),
+            "constraint state evaluation failed");
+    require(state.min_singular_value > 0.1, "independent constraints should be well conditioned");
+
+    // Verify each analytical Jacobian row against central finite differences (< 1e-8).
+    constexpr double h = 1e-6;
+    std::vector<double> shifted = chain;
+    for (std::size_t m = 0; m < resolved.size(); ++m) {
+      for (std::size_t c = 0; c < chain.size(); ++c) {
+        shifted[c] = chain[c] + h;
+        double qp = 0.0;
+        require(detail::eval_constraint(resolved[m], shifted, opts.constraint_min_angle_sin, qp,
+                                        nullptr, &err),
+                "constraint FD +h failed");
+        shifted[c] = chain[c] - h;
+        double qm = 0.0;
+        require(detail::eval_constraint(resolved[m], shifted, opts.constraint_min_angle_sin, qm,
+                                        nullptr, &err),
+                "constraint FD -h failed");
+        shifted[c] = chain[c];
+        const double fd = detail::constraint_residual(resolved[m], qp, qm) / (2.0 * h);
+        const double analytic = state.j_hat[m * chain.size() + c] * state.row_norms[m];
+        require(std::abs(analytic - fd) < 1e-8, "constraint Jacobian FD mismatch");
+      }
+    }
+
+    // Verify J (P_T g) == 0 and P_T (P_T g) == P_T g to machine precision.
+    std::vector<double> test_g(chain.size());
+    for (std::size_t i = 0; i < chain.size(); ++i) test_g[i] = std::cos(static_cast<double>(i + 1));
+    const auto g_t = detail::project_tangent(state, test_g);
+    const auto g_tt = detail::project_tangent(state, g_t);
+    for (std::size_t i = 0; i < chain.size(); ++i)
+      require(std::abs(g_t[i] - g_tt[i]) < 1e-13, "P_T not idempotent");
+    for (std::size_t m = 0; m < resolved.size(); ++m) {
+      double jgt = 0.0;
+      for (std::size_t c = 0; c < chain.size(); ++c)
+        jgt += (state.j_hat[m * chain.size() + c] * state.row_norms[m]) * g_t[c];
+      require(std::abs(jgt) < 1e-13, "J * (P_T g) != 0");
+    }
+  }
+
+  // 2. Constrained H2O: frozen bond distance, frozen angle, and combined constraints.
+  {
+    ForceField ff;
+    ff.bonds.push_back({0, 1, 1.81, 0.19, 1.15});
+    ff.bonds.push_back({0, 2, 1.81, 0.19, 1.15});
+    ff.angles.push_back({1, 0, 2, 104.5 * detail::kPi / 180.0, 0.16});
+    const std::vector<int> z = {8, 1, 1};
+    const std::vector<double> x0 = {0.0, 0.0, 0.0, 2.35, 0.0, 0.0, -0.70, 2.25, 0.0};
+
+    // 2a. Freeze bond (0, 1) to 2.15 Bohr (stretched away from 1.81 Bohr equilibrium).
+    geo::Options opts;
+    opts.force_tolerance = 1e-6;
+    opts.constraint_tolerance = 1e-8;
+    opts.max_steps = 120;
+    opts.constraints = {geo::Constraint::distance(0, 1, 2.15)};
+
+    std::vector<double> last_x;
+    double last_e = 0.0;
+    auto wrapped = [&](std::span<const double> pos) -> geo::EnergyForces {
+      last_x.assign(pos.begin(), pos.end());
+      auto res = ff(pos);
+      last_e = res.energy;
+      return res;
+    };
+    const auto res = geo::minimize(z, x0, opts, wrapped);
+    require(res.coordinates == last_x, "constrained last-eval coordinates invariant");
+    require(res.energy == last_e, "constrained last-eval energy invariant");
+    require(res.max_constraint_residual <= 1e-8, "frozen bond residual exceeded tolerance");
+    require(res.projected_max_force <= 1e-6, "projected force did not converge");
+    require(res.max_force > 1e-2, "raw Cartesian force must remain nonzero under bond constraint");
+    const double r01 = detail::vnorm(
+        detail::vsub(detail::atom_pos(res.coordinates, 0), detail::atom_pos(res.coordinates, 1)));
+    const double r02 = detail::vnorm(
+        detail::vsub(detail::atom_pos(res.coordinates, 0), detail::atom_pos(res.coordinates, 2)));
+    require(std::abs(r01 - 2.15) < 1e-8, "constrained O-H1 distance mismatch");
+    require(std::abs(r02 - 1.81) < 1e-5, "unconstrained O-H2 did not relax to equilibrium");
+
+    // 2b. Freeze angle (1, 0, 2) to 125 deg and let both bonds relax.
+    opts.constraints = {geo::Constraint::angle(1, 0, 2, 125.0 * detail::kPi / 180.0)};
+    const auto ang_res = geo::minimize(z, x0, opts, ff);
+    require(ang_res.max_constraint_residual <= 1e-8, "frozen angle residual exceeded tolerance");
+    require(ang_res.projected_max_force <= 1e-6, "frozen angle projected force did not converge");
+    require(ang_res.max_force > 1e-2,
+            "raw Cartesian force must remain nonzero under angle constraint");
+    const double r01_a = detail::vnorm(detail::vsub(detail::atom_pos(ang_res.coordinates, 0),
+                                                    detail::atom_pos(ang_res.coordinates, 1)));
+    const double r02_a = detail::vnorm(detail::vsub(detail::atom_pos(ang_res.coordinates, 0),
+                                                    detail::atom_pos(ang_res.coordinates, 2)));
+    require(std::abs(r01_a - 1.81) < 1e-5 && std::abs(r02_a - 1.81) < 1e-5,
+            "bonds did not relax under frozen angle");
+
+    // 2c. Freeze both distance and angle at their initial values (nullopt targets).
+    opts.constraints = {geo::Constraint::distance(0, 1), geo::Constraint::angle(1, 0, 2)};
+    const auto prepared = geo::prepare_constrained_coordinates(x0, opts);
+    require(prepared.resolved_constraints.size() == 2, "prepared constraints count");
+    opts.constraints = prepared.resolved_constraints;
+    const auto both_res = geo::minimize(z, prepared.coordinates, opts, ff);
+    require(both_res.max_constraint_residual <= 1e-8, "combined constraint residual");
+    require(both_res.projected_max_force <= 1e-6, "combined projected force");
+    const double r02_b = detail::vnorm(detail::vsub(detail::atom_pos(both_res.coordinates, 0),
+                                                    detail::atom_pos(both_res.coordinates, 2)));
+    require(std::abs(r02_b - 1.81) < 1e-5, "free bond did not relax under 2 constraints");
+  }
+
+  // 3. Periodic dihedral branch cut (+/-180 deg) constrained optimization.
+  {
+    ForceField ff;
+    ff.bonds.push_back({0, 1, 1.85, 0.20, 1.1});
+    ff.bonds.push_back({1, 2, 2.75, 0.16, 1.0});
+    ff.bonds.push_back({2, 3, 1.85, 0.20, 1.1});
+    ff.angles.push_back({0, 1, 2, 100.0 * detail::kPi / 180.0, 0.15});
+    ff.angles.push_back({1, 2, 3, 100.0 * detail::kPi / 180.0, 0.15});
+    ff.torsions.push_back({0, 1, 2, 3, 110.0 * detail::kPi / 180.0, 0.02, 1});
+    const std::vector<int> z = {1, 8, 8, 1};
+    // Initial dihedral near +172 deg (just below +180 deg cut).
+    const double phi0 = 172.0 * detail::kPi / 180.0;
+    const std::vector<double> x0 = {
+        -0.4,
+        1.8,
+        0.0,  // H0
+        0.0,
+        0.0,
+        0.0,  // O1
+        2.8,
+        0.0,
+        0.0,  // O2
+        3.2,
+        1.8 * std::cos(phi0),
+        1.8 * std::sin(phi0),  // H3
+    };
+    geo::Options opts;
+    opts.force_tolerance = 1e-6;
+    opts.constraint_tolerance = 1e-8;
+    opts.max_steps = 150;
+
+    // 3a. Cross the +/-180 deg branch cut from +172 deg to -175 deg.
+    opts.constraints = {geo::Constraint::dihedral(0, 1, 2, 3, -175.0 * detail::kPi / 180.0)};
+    const auto cross_res = geo::minimize(z, x0, opts, ff);
+    require(cross_res.max_constraint_residual <= 1e-8, "dihedral branch-cut residual");
+    require(cross_res.projected_max_force <= 1e-6, "dihedral branch-cut projected force");
+    require(cross_res.max_force > 1e-3, "dihedral constraint should produce nonzero raw force");
+
+    // 3b. Freeze directly on the +/-180 deg cut (target = +pi rad).
+    opts.constraints = {geo::Constraint::dihedral(0, 1, 2, 3, detail::kPi)};
+    const auto pi_res = geo::minimize(z, x0, opts, ff);
+    require(pi_res.max_constraint_residual <= 1e-8, "dihedral at +/-pi residual");
+    require(pi_res.projected_max_force <= 1e-6, "dihedral at +/-pi projected force");
+  }
+
+  // 4. Fail-closed regression checks: singularities, redundancy, infeasibility, non-convergence.
+  {
+    const std::vector<double> water_x = {0.0, 0.0, 0.0, 1.8, 0.0, 0.0, -0.5, 1.7, 0.0};
+    const std::vector<double> linear_co2 = {0.0, 0.0, -2.2, 0.0, 0.0, 0.0, 0.0, 0.0, 2.2};
+    const std::vector<double> collinear_dihedral = {
+        0.0, 0.0, 0.0, 1.8, 0.0, 0.0, 3.6, 0.0, 0.0, 4.5, 1.5, 0.0,
+    };
+    const std::vector<double> planar_bf3 = {
+        0.0, 0.0, 0.0, 2.4, 0.0, 0.0, -1.2, 2.078460969, 0.0, -1.2, -2.078460969, 0.0,
+    };
+    const std::vector<double> pyramidal_nh3 = {
+        0.0, 0.0, 0.7, 1.8, 0.0, 0.0, -0.9, 1.5588457, 0.0, -0.9, -1.5588457, 0.0,
+    };
+    auto zero_eval = [](std::span<const double> x) -> geo::EnergyForces {
+      return {0.0, std::vector<double>(x.size(), 0.0)};
+    };
+
+    // Near-linear angle target (179 deg and 1 deg) and out-of-domain (180 deg).
+    geo::Options opts;
+    opts.constraints = {geo::Constraint::angle(1, 0, 2, 179.0 * detail::kPi / 180.0)};
+    expect_throw([&] { geo::minimize(water_x, opts, zero_eval); }, "near-linear");
+    opts.constraints = {geo::Constraint::angle(1, 0, 2, 1.0 * detail::kPi / 180.0)};
+    expect_throw([&] { geo::minimize(water_x, opts, zero_eval); }, "near-linear");
+    opts.constraints = {geo::Constraint::angle(1, 0, 2, detail::kPi)};
+    expect_throw([&] { geo::minimize(water_x, opts, zero_eval); }, "between 0 and pi");
+
+    // Collinear initial angle & collinear dihedral triple.
+    opts.constraints = {geo::Constraint::angle(0, 1, 2)};
+    expect_throw([&] { geo::minimize(linear_co2, opts, zero_eval); }, "near-linear");
+    opts.constraints = {geo::Constraint::dihedral(0, 1, 2, 3)};
+    expect_throw([&] { geo::minimize(collinear_dihedral, opts, zero_eval); }, "near-linear");
+
+    // Redundant constraints: duplicate bond (reversed), duplicate dihedral, planar 3-angle sum,
+    // and 4 constraints on 3-atom water.
+    opts.constraints = {geo::Constraint::distance(0, 1, 1.8), geo::Constraint::distance(1, 0, 1.8)};
+    expect_throw([&] { geo::minimize(water_x, opts, zero_eval); }, "redundant");
+    opts.constraints = {geo::Constraint::dihedral(0, 1, 2, 3, 1.0),
+                        geo::Constraint::dihedral(3, 2, 1, 0, 1.0)};
+    expect_throw([&] { geo::minimize(pyramidal_nh3, opts, zero_eval); }, "redundant");
+    opts.constraints = {
+        geo::Constraint::angle(1, 0, 2),
+        geo::Constraint::angle(2, 0, 3),
+        geo::Constraint::angle(3, 0, 1),
+    };
+    expect_throw([&] { geo::minimize(planar_bf3, opts, zero_eval); }, "redundant");
+    opts.constraints = {
+        geo::Constraint::distance(0, 1),
+        geo::Constraint::distance(0, 2),
+        geo::Constraint::distance(1, 2),
+        geo::Constraint::angle(1, 0, 2),
+    };
+    expect_throw([&] { geo::minimize(water_x, opts, zero_eval); }, "redundant");
+
+    // Incompatible / infeasible constraints: contradictory targets, triangle inequality,
+    // and 3 angles summing to 390 deg > 360 deg at one vertex.
+    opts.constraints = {geo::Constraint::distance(0, 1, 1.8), geo::Constraint::distance(1, 0, 2.2)};
+    expect_throw([&] { geo::minimize(water_x, opts, zero_eval); }, "incompatible");
+    opts.constraints = {
+        geo::Constraint::distance(0, 1, 1.5),
+        geo::Constraint::distance(0, 2, 1.5),
+        geo::Constraint::distance(1, 2, 4.0),
+    };
+    expect_throw([&] { geo::minimize(water_x, opts, zero_eval); }, "triangle inequality");
+    opts.constraints = {
+        geo::Constraint::angle(1, 0, 2, 130.0 * detail::kPi / 180.0),
+        geo::Constraint::angle(2, 0, 3, 130.0 * detail::kPi / 180.0),
+        geo::Constraint::angle(3, 0, 1, 130.0 * detail::kPi / 180.0),
+    };
+    expect_throw([&] { geo::minimize(pyramidal_nh3, opts, zero_eval); }, "constraints");
+
+    // Non-converged constrained optimization (max_steps = 1) must fail, never succeed.
+    geo::Options short_opts;
+    short_opts.max_steps = 1;
+    short_opts.max_atom_step = 1e-4;
+    short_opts.force_tolerance = 1e-8;
+    short_opts.constraints = {geo::Constraint::distance(0, 1, 2.0)};
+    expect_throw([&] { geo::minimize(water_x, short_opts, quadratic(0.0, 2.0)); }, "step budget");
+  }
 }

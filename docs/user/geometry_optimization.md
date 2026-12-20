@@ -58,12 +58,103 @@ changes. Input XYZ defaults to Angstrom (`--units bohr` is also supported);
 stages use looser tolerances. Running out of steps or failing a line search
 is **not** convergence. No CCSD(T) analytic Hessian is needed for this search.
 
-Successful `--json` output includes final energy, maximum force, Bohr
-coordinates, and per-stage status, iterations and evaluation counts.
-`--output` creates a separate Angstrom XYZ file after final convergence only,
-and refuses to overwrite an existing file. XYZ uses atomic numbers, supported
-by the native CLI reader. Without an output path, the final coordinates are
-available on stdout.
+Successful `--json` output includes final energy, maximum force, tangent-space
+projected force, constraint residuals, Bohr coordinates, and per-stage status,
+iterations and evaluation counts. `--output` creates a separate Angstrom XYZ
+file after final convergence only, and refuses to overwrite an existing file.
+XYZ uses atomic numbers, supported by the native CLI reader. Without an output
+path, the final coordinates are available on stdout.
+
+## Internal-coordinate constraints
+
+Both `generativeqc optimize` and the Python `generativeqc.geometry` module
+support holonomic internal-coordinate equality constraints without changing the
+underlying electronic-structure method, basis, grid, precision, or analytic
+energy/force contract:
+
+- **Bond distances** `(i, j)` — 0-based distinct atom indices; optional target
+  length in `--units` (`angstrom` by default, `bohr` with `--units bohr`) on
+  the CLI, or explicit `target_bohr` / `target_angstrom` in Python.
+- **Bond angles** `(i, j, k)` with vertex `j` — 0-based distinct atom indices;
+  optional target strictly in `(0, 180)` degrees on the CLI, or explicit
+  `target_deg` / `target_rad` in Python.
+- **Proper dihedrals** `(i, j, k, l)` (IUPAC right-hand sign) — 0-based
+  distinct atom indices; optional target in degrees on the CLI, or explicit
+  `target_deg` / `target_rad` in Python. Periodic residuals wrap smoothly across
+  the `±180°` (`±π` rad) branch cut via `atan2(sin(d), cos(d))`.
+
+Omitting a target freezes that internal coordinate at its initial-geometry value
+(resolved once before any multi-stage progression so every stage enforces the
+exact same targets).
+
+```console
+# Constrained native CLI optimization: freeze O-H1 at 1.15 A and H-O-H at 115 deg.
+generativeqc optimize water.xyz --method rhf --basis sto-3g --stages rhf \
+  --freeze-distance 0,1,1.15 --freeze-angle 1,0,2,115.0 \
+  --opt-fmax 0.0005 --opt-constraint-tol 1e-6 --json
+
+# Freeze a dihedral across/on the +/-180 deg cut using Bohr input coordinates.
+generativeqc optimize h2o2.xyz --method rhf --basis sto-3g --stages rhf \
+  --units bohr --freeze-dihedral 0,1,2,3,-175.0 --json
+```
+
+```python
+from generativeqc import Calculator
+from generativeqc.geometry import (
+    AngleConstraint,
+    DihedralConstraint,
+    DistanceConstraint,
+    OptimizationOptions,
+    optimize_geometry,
+)
+
+calc = Calculator(method="rhf", basis="sto-3g", device="cpu")
+try:
+    result = optimize_geometry(
+        calc,
+        [("O", (0.0, 0.0, 0.0)), ("H", (1.9, 0.0, 0.0)), ("H", (-0.45, 1.8, 0.0))],
+        constraints=(
+            DistanceConstraint(0, 1, target_angstrom=1.15),
+            AngleConstraint(1, 0, 2, target_deg=115.0),
+        ),
+        options=OptimizationOptions(force_tolerance=5e-4, constraint_tolerance=1e-6),
+    )
+    assert result.converged
+    print(result.projected_max_force, result.max_constraint_residual)
+finally:
+    calc.clear_cache()
+```
+
+### Convergence metrics and fail-closed diagnostics
+
+Constrained optimization runs Riemannian projected L-BFGS on the constraint
+manifold $c(x) = 0$ with damped Newton-Raphson (SHAKE/RATTLE) retraction at
+every trial step and exact orthogonal tangent-space projection
+$P_T = I - J^T (J J^T)^{-1} J$ computed from the row-normalized constraint
+Jacobian $\hat{J}$.
+
+- **Separate reporting**: Constraint satisfaction (`constraint_residual_norm`
+  $\|c(q)\|_2$, `max_constraint_residual` $\|c(q)\|_\infty$ in Bohr / rad) is
+  reported separately from tangent-space gradient stationarity
+  (`projected_max_force` $\max_a \|(P_T F)_a\|_2$ and `projected_gradient_norm`
+  $\|P_T \nabla E\|_2$ in Hartree/Bohr) and from the raw unconstrained
+  `max_force`. Convergence requires **both** `projected_max_force <= force_tolerance`
+  and `max_constraint_residual <= constraint_tolerance`, rather than requiring
+  the unconstrained Cartesian gradient to vanish.
+- **Fail-closed checks**: Near-linear angle or dihedral singularities
+  ($\sin\theta \le \sin 2^\circ$ by default), coincident atoms, duplicate or
+  rank-deficient constraint Jacobians ($\sigma_{\min}(\hat{J}) < 10^{-5}$),
+  contradictory targets, triangle-inequality violations, failed manifold
+  projections, electronic evaluation errors, line-search failures, and step
+  exhaustion fail closed. On the CLI they exit non-zero without writing
+  `--output`; in Python `optimize_geometry` / `minimize_geometry` return
+  `converged=False` with an explicit `status` (`singular_constraint`,
+  `redundant_constraints`, `infeasible_constraints`, `max_steps_exceeded`,
+  `line_search_failed`, or `evaluation_failed`) and never report a converged
+  stationary geometry.
+- **Scope**: 1D and multi-D relaxed potential-energy surface scan orchestration
+  is intentionally out of scope; build scans externally on top of single-point
+  constrained optimizations.
 
 ## Limits and accuracy
 
