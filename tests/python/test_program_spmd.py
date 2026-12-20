@@ -321,3 +321,80 @@ def test_invalid_spmd_contracts_fail_closed() -> None:
 def test_invalid_component_contracts(constructor: Callable[[], object]) -> None:
     with pytest.raises((TypeError, ValueError)):
         constructor()
+
+
+def test_multi_axis_reduce_scatter_source_bytes_and_all_to_all_halo_guards() -> None:
+    """Verify multi-axis reduce_scatter source bytes and even-chunk all_to_all/halo guards."""
+    prog = ProgramIR(
+        "mesh2d_rs",
+        (_dense("x", (4, 4)), _dense("y", (4, 4))),
+        ("x",),
+        (PlanCall("work", "provider.work", "v1", ("x",), ("y",)),),
+        ("y",),
+    )
+    mesh = DeviceMesh((("p", 2), ("q", 2)))
+    placements_2d = (
+        BufferPlacement("x", "sharded", "p", 0, extra_shards=(("q", 1),)),
+        BufferPlacement("y", "sharded", "p", 0, extra_shards=(("q", 1),)),
+    )
+    plan_rs = SpmdPlan.lower(
+        prog,
+        mesh,
+        placements_2d,
+        (
+            CollectiveSpec(
+                "rs_q",
+                "reduce_scatter",
+                "y",
+                "q",
+                "work",
+                reduction="sum",
+                tensor_axis=1,
+            ),
+        ),
+    )
+    # Within each q subgroup on a 2x2 mesh, y is already sharded on p -> (2, 4) = 64 B
+    # before scattering along q to (2, 2) = 32 B.
+    for rank in range(4):
+        assert plan_rs._collective_local_bytes(plan_rs.collectives[0], rank) == (64, 32)
+    req = plan_rs.communication_resource_request()
+    assert req is not None
+    assert {est.bytes for est in req.candidates[0].estimates} == {64}
+    assert {est.streamed_bytes for est in req.candidates[0].estimates} == {96}
+
+    # Fixed-count all_to_all must reject extents not divisible by mesh_axis_size**2 (e.g. 6 on 2 ranks).
+    prog6 = ProgramIR(
+        "uneven_a2a",
+        (_dense("x", (6, 2)), _dense("y", (6, 2))),
+        ("x",),
+        (PlanCall("work", "provider.work", "v1", ("x",), ("y",)),),
+        ("y",),
+    )
+    mesh2 = DeviceMesh((("p", 2),))
+    p_sharded = (
+        BufferPlacement("x", "sharded", "p", 0),
+        BufferPlacement("y", "sharded", "p", 0),
+    )
+    with pytest.raises(ValueError, match="all_to_all"):
+        SpmdPlan.lower(
+            prog6,
+            mesh2,
+            p_sharded,
+            (CollectiveSpec("a2a", "all_to_all", "y", "p", "work", tensor_axis=0),),
+        )
+
+    # Whole-shard ring-shift halo_exchange must reject unequal neighbor shard widths (e.g. 5 on 2 ranks).
+    prog5 = ProgramIR(
+        "uneven_halo",
+        (_dense("x", (5, 2)), _dense("y", (5, 2))),
+        ("x",),
+        (PlanCall("work", "provider.work", "v1", ("x",), ("y",)),),
+        ("y",),
+    )
+    with pytest.raises(ValueError, match="halo_exchange"):
+        SpmdPlan.lower(
+            prog5,
+            mesh2,
+            p_sharded,
+            (CollectiveSpec("halo", "halo_exchange", "y", "p", "work", tensor_axis=0),),
+        )

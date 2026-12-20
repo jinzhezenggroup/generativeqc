@@ -91,6 +91,15 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional ModelScope base URL for manifest.mirrors.modelscope",
     )
+    parser.add_argument(
+        "--trust-checkpoint",
+        action="store_true",
+        help=(
+            "Allow unrestricted torch.load(..., weights_only=False) for trusted legacy "
+            "checkpoints that fail restricted weights_only=True loading. Never enable "
+            "this for untrusted .pt files."
+        ),
+    )
     args = parser.parse_args(argv)
 
     artifact = export_dpa4_checkpoint(
@@ -108,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         emxx=args.emxx,
         huggingface_base_url=args.hf_url,
         modelscope_base_url=args.modelscope_url,
+        trust_checkpoint=args.trust_checkpoint,
     )
     print(json.dumps(artifact.manifest, indent=2))
     return 0

@@ -20,6 +20,7 @@ import hashlib
 import importlib
 import json
 import os
+import pickle
 import shutil
 import subprocess
 import typing
@@ -36,6 +37,7 @@ from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 from generativeqc_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
 
 from .array_api_trace import (
+    _TRACE_PATCH_LOCK,
     ArrayApiTracer,
     TracedMlipProgram,
     _DeferredIntGather,
@@ -203,6 +205,7 @@ def load_dpa4_dpmodel(
     checkpoint_path: str | Path,
     *,
     keep_torch_oracle: bool = False,
+    trust_checkpoint: bool = False,
 ) -> LoadedDpa4Model:
     """Load a DeePMD DPA4 (SeZM) or DPA4C ``.pt`` checkpoint into ``deepmd.dpmodel``.
 
@@ -213,6 +216,12 @@ def load_dpa4_dpmodel(
     keep_torch_oracle
         When True, retain the PyTorch model instance on ``torch_oracle`` for
         independent numerical parity verification.
+    trust_checkpoint
+        When False (default), deserialize via ``torch.load(..., weights_only=True)``
+        to prevent arbitrary code execution from untrusted pickle streams.
+        Set to True only for trusted legacy checkpoints that require
+        unrestricted pickle deserialization; unrestricted loading is never
+        invoked automatically as a fallback.
     """
     torch = importlib.import_module("torch")
 
@@ -220,7 +229,19 @@ def load_dpa4_dpmodel(
     if not path.is_file():
         raise FileNotFoundError(f"checkpoint not found: {path}")
 
-    ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+    try:
+        ckpt = torch.load(
+            str(path), map_location="cpu", weights_only=not trust_checkpoint
+        )
+    except (pickle.UnpicklingError, RuntimeError) as exc:
+        if not trust_checkpoint:
+            raise RuntimeError(
+                f"restricted checkpoint loading (weights_only=True) failed for {path}; "
+                "refusing automatic fallback to unrestricted pickle deserialization. "
+                "If this legacy checkpoint is from a trusted source, re-run with "
+                "trust_checkpoint=True (or --trust-checkpoint on the CLI)."
+            ) from exc
+        raise
     if not isinstance(ckpt, dict) or "model" not in ckpt:
         raise ValueError(f"unrecognized DeePMD checkpoint layout in {path}")
     state_dict = ckpt["model"]
@@ -368,66 +389,73 @@ def _patch_dpa4_helpers(
     d4_emb = importlib.import_module("deepmd.dpmodel.descriptor.dpa4_nn.embedding")
     d4_so2 = importlib.import_module("deepmd.dpmodel.descriptor.dpa4_nn.so2")
 
-    saved: list[tuple[object, str, object]] = []
-    orig_add_at = dp_aa.xp_add_at
-    orig_max_at = getattr(d4_att, "xp_maximum_at", None)
-    orig_sg = getattr(d4_att, "_stop_gradient", None)
-    orig_remap = getattr(d4_emb, "remap_atype_to_padding", None)
-    orig_cs_call = d4_emb.ChargeSpinEmbedding.call
+    with _TRACE_PATCH_LOCK:
+        saved: list[tuple[object, str, object]] = []
+        orig_add_at = dp_aa.xp_add_at
+        orig_max_at = getattr(d4_att, "xp_maximum_at", None)
+        orig_sg = getattr(d4_att, "_stop_gradient", None)
+        orig_remap = getattr(d4_emb, "remap_atype_to_padding", None)
+        orig_cs_call = d4_emb.ChargeSpinEmbedding.call
 
-    def _add_at(x: object, indices: object, values: object) -> object:
-        if isinstance(x, SymbolicArray) or isinstance(values, SymbolicArray):
-            return tracer.scatter_add(x, indices, values, axis=0)
-        return orig_add_at(x, indices, values)
+        def _add_at(x: object, indices: object, values: object) -> object:
+            if isinstance(x, SymbolicArray) or isinstance(values, SymbolicArray):
+                return tracer.scatter_add(x, indices, values, axis=0)
+            return orig_add_at(x, indices, values)
 
-    def _max_at(x: object, indices: object, values: object) -> object:
-        if isinstance(x, SymbolicArray) or isinstance(values, SymbolicArray):
-            return tracer.scatter_max(x, indices, values, axis=0)
-        if orig_max_at is None:
-            raise RuntimeError("deepmd xp_maximum_at helper is unavailable")
-        return orig_max_at(x, indices, values)
+        def _max_at(x: object, indices: object, values: object) -> object:
+            if isinstance(x, SymbolicArray) or isinstance(values, SymbolicArray):
+                # DPA4 attention calls xp_maximum_at strictly as a gradient-invariant
+                # softmax stabilization shift, so stop_gradient is exact here.
+                return tracer.stop_gradient(
+                    tracer.scatter_max(x, indices, values, axis=0)
+                )
+            if orig_max_at is None:
+                raise RuntimeError("deepmd xp_maximum_at helper is unavailable")
+            return orig_max_at(x, indices, values)
 
-    def _stop_grad(x: object) -> object:
-        if isinstance(x, SymbolicArray):
-            return tracer.stop_gradient(x)
-        if orig_sg is None:
-            raise RuntimeError("deepmd _stop_gradient helper is unavailable")
-        return orig_sg(x)
+        def _stop_grad(x: object) -> object:
+            if isinstance(x, SymbolicArray):
+                return tracer.stop_gradient(x)
+            if orig_sg is None:
+                raise RuntimeError("deepmd _stop_gradient helper is unavailable")
+            return orig_sg(x)
 
-    def _remap(atype: object, ntypes_plus_1: int) -> object:
-        if isinstance(atype, (SymbolicArray, _DeferredIntGather)):
-            return atype
-        if orig_remap is None:
-            raise RuntimeError("deepmd remap_atype_to_padding helper is unavailable")
-        return orig_remap(atype, ntypes_plus_1)
+        def _remap(atype: object, ntypes_plus_1: int) -> object:
+            if isinstance(atype, (SymbolicArray, _DeferredIntGather)):
+                return atype
+            if orig_remap is None:
+                raise RuntimeError(
+                    "deepmd remap_atype_to_padding helper is unavailable"
+                )
+            return orig_remap(atype, ntypes_plus_1)
 
-    def _cs_call(self: typing.Any, charge_spin: object) -> object:
-        if isinstance(charge_spin, SymbolicArray):
-            assert charge_idx is not None and spin_idx is not None
-            ce = self.charge_embedding(charge_idx)
-            se = self.spin_embedding(spin_idx)
-            return self.mix_layer(tracer.concat((ce, se), axis=-1))
-        return orig_cs_call(self, charge_spin)
+        def _cs_call(self: typing.Any, charge_spin: object) -> object:
+            if isinstance(charge_spin, SymbolicArray):
+                assert charge_idx is not None and spin_idx is not None
+                ce = self.charge_embedding(charge_idx)
+                se = self.spin_embedding(spin_idx)
+                return self.mix_layer(tracer.concat((ce, se), axis=-1))
+            return orig_cs_call(self, charge_spin)
 
-    saved.append((d4_emb.ChargeSpinEmbedding, "call", orig_cs_call))
-    d4_emb.ChargeSpinEmbedding.call = _cs_call
+        saved.append((d4_emb.ChargeSpinEmbedding, "call", orig_cs_call))
+        d4_emb.ChargeSpinEmbedding.call = _cs_call
 
-    for mod in (dp_aa, d4_mod, d4_ec, d4_emb, d4_blk, d4_att, d4_so2):
-        for attr, fn in (
-            ("xp_add_at", _add_at),
-            ("xp_maximum_at", _max_at),
-            ("_stop_gradient", _stop_grad),
-            ("remap_atype_to_padding", _remap),
-        ):
-            if hasattr(mod, attr):
-                saved.append((mod, attr, getattr(mod, attr)))
-                setattr(mod, attr, fn)
+        for mod in (dp_aa, d4_mod, d4_ec, d4_emb, d4_blk, d4_att, d4_so2):
+            for attr, fn in (
+                ("xp_add_at", _add_at),
+                ("xp_maximum_at", _max_at),
+                ("_stop_gradient", _stop_grad),
+                ("remap_atype_to_padding", _remap),
+            ):
+                if hasattr(mod, attr):
+                    saved.append((mod, attr, getattr(mod, attr)))
+                    setattr(mod, attr, fn)
 
-    try:
-        yield
-    finally:
-        for mod, attr, val in saved:
-            setattr(mod, attr, val)
+        try:
+            yield
+        finally:
+            for mod, attr, val in reversed(saved):
+                setattr(mod, attr, val)
 
 
 def trace_dpa4_model(
@@ -1058,9 +1086,10 @@ def export_dpa4_checkpoint(
     modelscope_base_url: str | None = None,
     source_repo: str = "deepmodelingcommunity/DPA4-OMol",
     license_id: str = "CC-BY-NC-4.0",
+    trust_checkpoint: bool = False,
 ) -> Dpa4WasmArtifact:
     """End-to-end export of a DPA4 OMol25 checkpoint to dynamic C++17 + weights + WASM/WebGPU."""
-    loaded = load_dpa4_dpmodel(checkpoint_path)
+    loaded = load_dpa4_dpmodel(checkpoint_path, trust_checkpoint=trust_checkpoint)
     traced = trace_dpa4_model(loaded)
     return export_traced_mlip_bundle(
         traced,

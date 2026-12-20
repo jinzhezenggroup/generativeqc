@@ -284,32 +284,45 @@ def propagate_symbolic_shapes(
     if missing_syms:
         raise ValueError(f"unused symbols in symbol_order: {missing_syms}")
 
-    # Reverse lookup from unique trace extent -> symbol (used for scatter targets
-    # and broadcast-created axes that do not collide with any static input extent).
-    extent_to_syms: dict[int, list[str]] = {}
-    for sym, ext in trace_extents.items():
-        extent_to_syms.setdefault(ext, []).append(sym)
-    static_known_extents: set[int] = set()
-    for idx in plan.inputs:
-        node = plan.steps[idx].node
-        axis_map = dynamic_axes.get(node.attrs["name"], {})
-        for ax, d in enumerate(node.spec.shape):
-            if ax not in axis_map:
-                static_known_extents.add(int(d))
+    # Track proven index-map target dimensions (from runtime_*_select and
+    # explicitly/proven-bound scatters) rather than inferring axis identity
+    # from trace extents alone.
+    map_target_sym: dict[int, set[SymDim]] = {}
 
-    # Also inspect consumers of runtime_indexed_scatter_add to resolve target symbol
-    # whenever a scatter_add feeds directly into an add/where with a known symbolic operand.
-    consumers: dict[int, list[int]] = {i: [] for i in range(len(plan.steps))}
-    for i, step in enumerate(plan.steps):
-        for child in step.inputs:
-            consumers[child].append(i)
-
-    # Track which axes of each step were created by a broadcast (and therefore
-    # carry no literal payload along that axis and may be unified with a
-    # symbolic peer axis in elementwise consumers, e.g. ``1 - tanh(x)^2`` or
-    # ``zeros_like(x)``).
+    # Track which axes of each step carry no static per-index literal table
+    # (broadcast-created axes, zero/uniform constants, and unbound scatter
+    # target axes) and may therefore be unified with a proven symbolic peer
+    # axis in downstream consumers (e.g. ``1 - tanh(x)^2`` or ``concat(h, agg)``).
     broadcast_created: list[set[int]] = [set() for _ in plan.steps]
     bc_reshape_map: dict[tuple[int, int], int] = {}
+
+    def _resolve_scatter_target_axis(
+        step_idx: int,
+        op_name: str,
+        ax: int,
+        extent: int,
+        space_name: str,
+        mapping: int,
+    ) -> tuple[SymDim, bool]:
+        """Resolve a scatter target axis via explicit binding or proven map target.
+
+        Returns ``(dim, upgradeable)``. When neither an explicit ``space_to_sym``
+        binding nor a proven ``map_target_sym`` relationship exists, keeps the
+        axis fixed (``SymDim(None, extent)``) and marks it upgradeable if a
+        downstream consumer later proves a symbolic peer.
+        """
+        if space_name in space_to_sym:
+            return SymDim(space_to_sym[space_name], 1), False
+        targets = map_target_sym.get(mapping, set())
+        matching = {t for t in targets if t.concrete(trace_extents) == extent}
+        if len(matching) > 1:
+            raise ValueError(
+                f"step {step_idx} ({op_name}) axis {ax} has ambiguous target bindings "
+                f"{matching} from index map step {mapping}"
+            )
+        if len(matching) == 1:
+            return next(iter(matching)), False
+        return SymDim(None, extent), True
 
     def _upgrade_broadcast_axis(step_idx: int, ax: int, target: SymDim) -> bool:
         """Promote a broadcast-created or zero-sized static axis to a matching SymDim."""
@@ -395,6 +408,36 @@ def propagate_symbolic_shapes(
             ]
             if not _upgrade_broadcast_axis(step_obj.inputs[0], kept_axes[ax], target):
                 return False
+        elif step_obj.node.op in (
+            "runtime_indexed_scatter_add",
+            "runtime_cartesian_scatter_add",
+        ):
+            selected_axes = tuple(step_obj.node.attrs["axes"])
+            selected_set = set(selected_axes)
+            if ax in selected_set:
+                maps_s = step_obj.inputs[1:]
+                mapping = maps_s[selected_axes.index(ax)]
+                map_target_sym.setdefault(mapping, set()).add(target)
+            elif step_obj.node.op == "runtime_cartesian_scatter_add":
+                if not _upgrade_broadcast_axis(step_obj.inputs[0], ax, target):
+                    return False
+            else:
+                src_ax = 1 + sum(1 for k in range(ax) if k not in selected_set)
+                if not _upgrade_broadcast_axis(step_obj.inputs[0], src_ax, target):
+                    return False
+        elif step_obj.node.op == "runtime_indexed_max":
+            selected_axes = tuple(step_obj.node.attrs["axes"])
+            selected_set = set(selected_axes)
+            if not _upgrade_broadcast_axis(step_obj.inputs[0], ax, target):
+                return False
+            if ax in selected_set:
+                maps_s = step_obj.inputs[2:]
+                mapping = maps_s[selected_axes.index(ax)]
+                map_target_sym.setdefault(mapping, set()).add(target)
+            else:
+                src_ax = 1 + sum(1 for k in range(ax) if k not in selected_set)
+                if not _upgrade_broadcast_axis(step_obj.inputs[1], src_ax, target):
+                    return False
         elif step_obj.node.op == "einsum":
             out_lbl = step_obj.node.attrs["output"][ax]
             for ch, labels in zip(
@@ -488,7 +531,6 @@ def propagate_symbolic_shapes(
                 for src_ax, out_ax in enumerate(a["axes"])
                 if src_ax in broadcast_created[args[0]]
             }
-            has_existing_sym = any(not d.is_static for d in kept.values())
             dims_b: list[SymDim] = []
             for ax, d in enumerate(shape):
                 if ax in kept:
@@ -497,16 +539,10 @@ def propagate_symbolic_shapes(
                     space_name = node.spec.indices[ax].space.name
                     if space_name in space_to_sym:
                         dims_b.append(SymDim(space_to_sym[space_name], 1))
-                        has_existing_sym = True
-                    elif (
-                        not has_existing_sym
-                        and d not in static_known_extents
-                        and d in extent_to_syms
-                        and len(extent_to_syms[d]) == 1
-                    ):
-                        dims_b.append(SymDim(extent_to_syms[d][0], 1))
-                        has_existing_sym = True
                     else:
+                        # Keep broadcast-created axes fixed unless an explicit
+                        # IndexSpace binding or a downstream symbolic peer proves
+                        # otherwise; never infer axis identity from extent alone.
                         dims_b.append(SymDim(None, d))
                     broadcast_created[i].add(ax)
             broadcast_created[i].update(kept_bc)
@@ -676,79 +712,186 @@ def propagate_symbolic_shapes(
                 ):
                     broadcast_created[i].add(out_ax)
         elif node.op == "runtime_indexed_select":
-            src_s = sym_shapes[args[0]]
-            map_s = sym_shapes[args[1]]
-            for extra_map in args[2:]:
+            src_step = args[0]
+            maps_sel = args[1:]
+            map_s = sym_shapes[maps_sel[0]]
+            for extra_map in maps_sel[1:]:
                 if sym_shapes[extra_map] != map_s:
                     raise ValueError(
                         f"step {i} (runtime_indexed_select) maps have mismatched shapes"
                     )
+            for ax, mapping in zip(a["axes"], maps_sel, strict=True):
+                src_dim = sym_shapes[src_step][ax]
+                if src_dim.is_static and ax in broadcast_created[src_step]:
+                    targets = map_target_sym.get(mapping, set())
+                    matching_sym = {
+                        t
+                        for t in targets
+                        if not t.is_static
+                        and t.concrete(trace_extents) == src_dim.factor
+                    }
+                    if len(matching_sym) == 1 and len(targets) == 1:
+                        _upgrade_broadcast_axis(src_step, ax, next(iter(matching_sym)))
+                map_target_sym.setdefault(mapping, set()).add(sym_shapes[src_step][ax])
+            src_s = sym_shapes[src_step]
             selected = set(a["axes"])
             s = (map_s[0],) + tuple(
                 d for ax, d in enumerate(src_s) if ax not in selected
             )
         elif node.op == "runtime_indexed_max":
-            # Target shape matches the init tensor args[0], upgrading any broadcast-created
-            # selected target axis if its trace extent matches a declared symbol.
-            init_s = list(sym_shapes[args[0]])
-            selected_set = set(a["axes"])
-            for ax in selected_set:
-                if init_s[ax].is_static:
-                    space_name = node.spec.indices[ax].space.name
-                    cand_sym: str | None = None
-                    if space_name in space_to_sym:
-                        cand_sym = space_to_sym[space_name]
+            init_step, src_step = args[0], args[1]
+            maps_max = args[2:]
+            init_s = list(sym_shapes[init_step])
+            src_s = sym_shapes[src_step]
+            selected_axes = tuple(a["axes"])
+            selected_set = set(selected_axes)
+            # Validate every index map matches the source domain symbolically so
+            # the scatter loop cannot read past a differently-sized map.
+            for mapping in maps_max:
+                if sym_shapes[mapping][0] != src_s[0]:
+                    raise ValueError(
+                        f"step {i} (runtime_indexed_max) map step {mapping} domain "
+                        f"{sym_shapes[mapping][0]} does not match source domain {src_s[0]}"
+                    )
+            # Validate unselected source axes match initializer destination axes.
+            src_ax = 1
+            for ax in range(len(init_s)):
+                if ax in selected_set:
+                    continue
+                if init_s[ax] != src_s[src_ax]:
+                    if (
+                        init_s[ax].is_static
+                        and not src_s[src_ax].is_static
+                        and _upgrade_broadcast_axis(init_step, ax, src_s[src_ax])
+                    ):
+                        init_s[ax] = src_s[src_ax]
                     elif (
-                        shape[ax] in extent_to_syms
-                        and len(extent_to_syms[shape[ax]]) == 1
+                        src_s[src_ax].is_static
+                        and not init_s[ax].is_static
+                        and _upgrade_broadcast_axis(src_step, src_ax, init_s[ax])
                     ):
-                        cand_sym = extent_to_syms[shape[ax]][0]
-                    if cand_sym is not None and _upgrade_broadcast_axis(
-                        args[0], ax, SymDim(cand_sym, 1)
-                    ):
-                        init_s[ax] = SymDim(cand_sym, 1)
+                        src_s = sym_shapes[src_step]
+                    else:
+                        raise ValueError(
+                            f"step {i} (runtime_indexed_max) unselected axis {ax} "
+                            f"initializer dim {init_s[ax]} does not match source dim "
+                            f"{src_s[src_ax]}"
+                        )
+                src_ax += 1
+            for ax, mapping in zip(selected_axes, maps_max, strict=True):
+                if init_s[ax].is_static:
+                    resolved, upgradeable = _resolve_scatter_target_axis(
+                        i,
+                        "runtime_indexed_max",
+                        ax,
+                        shape[ax],
+                        node.spec.indices[ax].space.name,
+                        mapping,
+                    )
+                    if not resolved.is_static:
+                        if _upgrade_broadcast_axis(init_step, ax, resolved):
+                            init_s[ax] = resolved
+                        else:
+                            raise ValueError(
+                                f"step {i} (runtime_indexed_max) axis {ax} cannot bind "
+                                f"static initializer dim {init_s[ax]} to {resolved}"
+                            )
+                    elif upgradeable and ax in broadcast_created[init_step]:
+                        broadcast_created[i].add(ax)
+                if ax not in broadcast_created[i]:
+                    map_target_sym.setdefault(mapping, set()).add(init_s[ax])
             s = tuple(init_s)
         elif node.op == "runtime_indexed_scatter_add":
             src_s = sym_shapes[args[0]]
+            maps_sc = args[1:]
             selected_axes = tuple(a["axes"])
             selected_set = set(selected_axes)
+            axis_to_map = dict(zip(selected_axes, maps_sc, strict=True))
+            # Validate every index map matches the source domain symbolically.
+            for mapping in maps_sc:
+                if sym_shapes[mapping][0] != src_s[0]:
+                    raise ValueError(
+                        f"step {i} (runtime_indexed_scatter_add) map step {mapping} domain "
+                        f"{sym_shapes[mapping][0]} does not match source domain {src_s[0]}"
+                    )
             dims_out: list[SymDim] = []
             src_ax = 1
             for ax, d in enumerate(shape):
                 if ax in selected_set:
-                    space_name = node.spec.indices[ax].space.name
-                    if space_name in space_to_sym:
-                        dims_out.append(SymDim(space_to_sym[space_name], 1))
-                    elif d in extent_to_syms and len(extent_to_syms[d]) == 1:
-                        dims_out.append(SymDim(extent_to_syms[d][0], 1))
+                    mapping = axis_to_map[ax]
+                    resolved, upgradeable = _resolve_scatter_target_axis(
+                        i,
+                        "runtime_indexed_scatter_add",
+                        ax,
+                        d,
+                        node.spec.indices[ax].space.name,
+                        mapping,
+                    )
+                    dims_out.append(resolved)
+                    if upgradeable:
+                        broadcast_created[i].add(ax)
                     else:
-                        dims_out.append(SymDim(None, d))
+                        map_target_sym.setdefault(mapping, set()).add(resolved)
                 else:
                     dims_out.append(src_s[src_ax])
+                    if src_ax in broadcast_created[args[0]]:
+                        broadcast_created[i].add(ax)
                     src_ax += 1
             s = tuple(dims_out)
         elif node.op == "runtime_cartesian_select":
-            src_s = sym_shapes[args[0]]
+            src_step = args[0]
             axis_to_map = dict(zip(a["axes"], args[1:], strict=True))
+            for ax, mapping in axis_to_map.items():
+                src_dim = sym_shapes[src_step][ax]
+                if src_dim.is_static and ax in broadcast_created[src_step]:
+                    targets = map_target_sym.get(mapping, set())
+                    matching_sym = {
+                        t
+                        for t in targets
+                        if not t.is_static
+                        and t.concrete(trace_extents) == src_dim.factor
+                    }
+                    if len(matching_sym) == 1 and len(targets) == 1:
+                        _upgrade_broadcast_axis(src_step, ax, next(iter(matching_sym)))
+                map_target_sym.setdefault(mapping, set()).add(sym_shapes[src_step][ax])
+            src_s = sym_shapes[src_step]
             s = tuple(
                 sym_shapes[axis_to_map[ax]][0] if ax in axis_to_map else src_s[ax]
                 for ax in range(len(shape))
             )
         elif node.op == "runtime_cartesian_scatter_add":
             src_s = sym_shapes[args[0]]
-            selected_set = set(a["axes"])
+            selected_axes = tuple(a["axes"])
+            selected_set = set(selected_axes)
+            axis_to_map = dict(zip(selected_axes, args[1:], strict=True))
+            # Validate each Cartesian map matches its corresponding source axis domain.
+            for ax, mapping in axis_to_map.items():
+                if sym_shapes[mapping][0] != src_s[ax]:
+                    raise ValueError(
+                        f"step {i} (runtime_cartesian_scatter_add) map step {mapping} domain "
+                        f"{sym_shapes[mapping][0]} does not match source axis {ax} dim {src_s[ax]}"
+                    )
             dims_out = []
             for ax, d in enumerate(shape):
                 if ax in selected_set:
-                    space_name = node.spec.indices[ax].space.name
-                    if space_name in space_to_sym:
-                        dims_out.append(SymDim(space_to_sym[space_name], 1))
-                    elif d in extent_to_syms and len(extent_to_syms[d]) == 1:
-                        dims_out.append(SymDim(extent_to_syms[d][0], 1))
+                    mapping = axis_to_map[ax]
+                    resolved, upgradeable = _resolve_scatter_target_axis(
+                        i,
+                        "runtime_cartesian_scatter_add",
+                        ax,
+                        d,
+                        node.spec.indices[ax].space.name,
+                        mapping,
+                    )
+                    dims_out.append(resolved)
+                    if upgradeable:
+                        broadcast_created[i].add(ax)
                     else:
-                        dims_out.append(SymDim(None, d))
+                        map_target_sym.setdefault(mapping, set()).add(resolved)
                 else:
                     dims_out.append(src_s[ax])
+                    if ax in broadcast_created[args[0]]:
+                        broadcast_created[i].add(ax)
             s = tuple(dims_out)
         else:
             raise ValueError(
@@ -1556,9 +1699,14 @@ using namespace generativeqc_tensor_cpu_resident;
             continue
 
         # 1. Direct GEMM -> Eigen SIMD / portable fallback
+        # Exclude uniform-constant operands since they emit inline scalar reads
+        # and have no static arena offset; they fall through to the general
+        # materialized einsum loop below.
         if (
             step.gemm.startswith("direct-")
             and _accumulation_dtype(plan, i) == node.spec.dtype
+            and step.inputs[0] not in uniform_constants
+            and step.inputs[1] not in uniform_constants
         ):
             b_dim, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
             alpha = _literal(node.spec.dtype, node.attrs["coefficient"])

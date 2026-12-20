@@ -28,6 +28,7 @@ from generativeqc_compiler.common.backend import (
 )
 from generativeqc_compiler.common.cpu_target import CpuTargetInfo
 from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+from generativeqc_compiler.common.layout import DenseLayout
 from generativeqc_compiler.common.lowering_contract import (
     CandidateExecution,
     LoweringConstraints,
@@ -59,6 +60,7 @@ from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
 from .runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
+    _execution_nodes,
     emit_runtime_aot_cpu,
     emit_runtime_aot_cuda,
     prepare_runtime_program,
@@ -76,8 +78,13 @@ TargetDescriptor = (
 
 def _resolve_target(
     target: TargetDescriptor,
-) -> tuple[TargetInfo, tuple[tuple[str, Any], ...], bool]:
-    """Return ``(TargetInfo, target_features, supports_native_fp64)``."""
+) -> tuple[TargetInfo, tuple[tuple[str, Any], ...], bool | None]:
+    """Return ``(TargetInfo, target_features, supports_native_fp64)``.
+
+    Generic :class:`TargetInfo` omits native-FP64 capability (``None``) rather
+    than assuming hardware FP64 support, so strict FP64 lowering fails closed
+    unless a backend-specific descriptor confirms support or the caller opts out.
+    """
     if isinstance(target, CpuTargetInfo):
         return (
             target.target_info,
@@ -118,7 +125,7 @@ def _resolve_target(
             target.supports_native_fp64,
         )
     if isinstance(target, TargetInfo):
-        return (target, (("fp64", True),), True)
+        return (target, (), None)
     raise TypeError(f"unsupported target descriptor {type(target).__name__}")
 
 
@@ -184,7 +191,13 @@ def lower_tensor_program(
     """Lower one TensorIR :class:`Program` through the full target-parameterized pipeline."""
     target_info, features, supports_fp64 = _resolve_target(target)
     backend = target_info.backend
-    if require_native_fp64 and not supports_fp64:
+    if require_native_fp64 and supports_fp64 is not True:
+        if supports_fp64 is None:
+            raise ValueError(
+                f"target {backend}/{target_info.architecture} does not declare native "
+                "IEEE-754 FP64 support (pass a backend-specific target descriptor or "
+                "require_native_fp64=False)"
+            )
         raise ValueError(
             f"target {backend}/{target_info.architecture} does not support native IEEE-754 FP64"
         )
@@ -195,10 +208,14 @@ def lower_tensor_program(
         if optimize_program
         else program
     )
-    fusion = plan_elementwise_fusion(prepared) if fuse_elementwise else None
+    # Use the exact execution order used by CPU/CUDA emission so fusion,
+    # symbolic arena identities, and generated headers agree.
+    exec_nodes = _execution_nodes(prepared)
+    fusion = plan_elementwise_fusion(prepared, exec_nodes) if fuse_elementwise else None
     arena = plan_symbolic_arena(
         prepared,
         dimension_symbol=shape_spec.dimension_for_index,
+        execution_nodes=exec_nodes,
         absorbed_nodes=() if fusion is None else fusion.absorbed,
     )
 
@@ -214,7 +231,8 @@ def lower_tensor_program(
     )
     out_node = next(iter(prepared.outputs.values()))
     out_shape = out_node.spec.shape or (1,)
-    out_strides = (1,) * len(out_shape)
+    # Report C-order dense strides matching runtime_aot's physical flattening.
+    out_strides = DenseLayout(out_shape).element_strides
     out_axes = tuple(range(len(out_shape)))
     operands = (OperandLayout("out", out_axes, out_shape, out_strides, access="write"),)
     request = LoweringRequest(
@@ -247,7 +265,7 @@ def lower_tensor_program(
         f"{backend}_aot",
         version="1",
     )
-    unfused_nodes = len(prepared.live_nodes)
+    unfused_nodes = len(exec_nodes)
     fused_nodes = max(
         1, unfused_nodes - (0 if fusion is None else fusion.absorbed_count)
     )
@@ -320,6 +338,17 @@ def lower_tensor_program(
         shape_bucket=shape_bucket,
     )
     selected_fused = binding.selected.implementation.endswith("_fused")
+    final_fusion = fusion if selected_fused else None
+    final_arena = (
+        arena
+        if selected_fused or fusion is None or not fusion.absorbed
+        else plan_symbolic_arena(
+            prepared,
+            dimension_symbol=shape_spec.dimension_for_index,
+            execution_nodes=exec_nodes,
+            absorbed_nodes=(),
+        )
+    )
 
     fn = RuntimeAotFunction(function_name, prepared)
     if backend == "cpu":
@@ -339,8 +368,8 @@ def lower_tensor_program(
             function_name=function_name,
             namespace=namespace,
             program_hash=prepared.logical_hash,
-            arena=arena,
-            fusion=fusion if selected_fused else None,
+            arena=final_arena,
+            fusion=final_fusion,
         )
         source_language = "hip_stub" if backend == "hip" else "metal_stub"
     else:
@@ -353,16 +382,17 @@ def lower_tensor_program(
             "architecture": target_info.architecture,
             "binding_cache_identity": binding.cache_identity,
             "source_language": source_language,
-            "arena_identity": arena.identity,
-            "fusion_identity": None if fusion is None else fusion.identity,
+            "arena_identity": final_arena.identity,
+            "fusion_identity": None if final_fusion is None else final_fusion.identity,
+            "source_hash": canonical_hash(source),
         }
     )
     return UnifiedLoweringArtifact(
         backend=backend,
         target_info=target_info,
         prepared_program=prepared,
-        fusion_plan=fusion if selected_fused else None,
-        arena_plan=arena,
+        fusion_plan=final_fusion,
+        arena_plan=final_arena,
         lowering_binding=binding,
         source_language=source_language,
         source=source,
