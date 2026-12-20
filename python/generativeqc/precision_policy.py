@@ -899,6 +899,7 @@ class PrecisionCalculator:
                     initial_guess=item.initial_guess,
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
+                    spin_squared=item.spin_squared,
                 )
 
             def _release_native_candidate() -> None:

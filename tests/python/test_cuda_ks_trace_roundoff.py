@@ -226,8 +226,12 @@ def cuda_diagnostic_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
     code = (
         "#include <cstddef>\n#include <cstdint>\n#include <cmath>\n"
         + descriptor
-        + "static_assert(sizeof(Scalars) <= 168);\n"
+        + "static_assert(sizeof(Scalars) == 20 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, electrons) == 11 * sizeof(double));\n"
         + "static_assert(offsetof(Scalars, failure) == 16 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, electronic_energy) == 17 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, electronic_energy_correction) == 18 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, spin_overlap_trace) == 19 * sizeof(double));\n"
         + body.replace(
             "__global__ void diagnostic_kernel",
             'extern "C" __global__ void diagnostic_kernel',
@@ -517,10 +521,10 @@ def test_cuda_parallel_diagnostics_preserve_all_physical_metrics(
     ]
     assert failure == 0
     np.testing.assert_allclose(actual[4:9], expected[:5], rtol=3e-13, atol=0)
-    np.testing.assert_allclose(actual[9:11], expected[5:], rtol=3e-13, atol=1e-13)
+    np.testing.assert_allclose(actual[11:13], expected[5:], rtol=3e-13, atol=1e-13)
     assert actual[8] == expected[4]
-    # The private result includes both energy words; guard its 136-byte extent.
-    assert actual[17] == -99.0
+    # The private result includes both energy words and spin_overlap_trace; guard its 160-byte extent.
+    assert actual[20] == -99.0
 
 
 @pytest.mark.parametrize("invalid", ("residual", "proposal", "overlap"))

@@ -432,6 +432,7 @@ class _NativeSpinModel:
             ),
             initial_guess=item.initial_guess,
             ks_transport_diagnostic=self.batch.ks_transport_diagnostics[0],
+            spin_squared=item.spin_squared,
         )
 
     def close(self) -> None:

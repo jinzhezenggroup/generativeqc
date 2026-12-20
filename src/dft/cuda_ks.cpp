@@ -2927,6 +2927,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // device selection, injected runtime failure, or seed validation can
     // escape.  Never leave the prior successful solve's precision receipt
     // observable after a failed begin().
+    output.spin_squared.reset();
     output.precision = {};
     output.precision.requested_mode = options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64);
     output.precision_work = {};
@@ -3637,6 +3638,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         auditing_phase = false;
       }
       if (is_failed) {
+        output.spin_squared.reset();
         output.dft_diagnostic.coulomb_exchange_work.complete = false;
         occupied_fitted_factor_ready = false;
         pending_fitted_occupied = false;
@@ -3653,6 +3655,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       is_failed = true;
       output.dft_diagnostic.coulomb_exchange_work.complete = false;
       output.converged = final_state_ready = false;
+      output.spin_squared.reset();
       retire_phase_source(false);
       if (auditing_phase) clear_warm_state();
       occupied_fitted_factor_ready = false;
@@ -6088,6 +6091,7 @@ scf::ScfResult CudaKsPlan::result(bool export_density) {
     throw std::logic_error("CUDA KS result is not terminal");
   impl_->publish_diis_receipt();
   auto result = impl_->output;
+  if (impl_->is_failed || !result.converged) result.spin_squared.reset();
   if (impl_->xc)
     result.dft_diagnostic.cuda_ao_selection.xc_evaluations =
         impl_->xc->transfers().evaluations - impl_->initial_xc_evaluations;

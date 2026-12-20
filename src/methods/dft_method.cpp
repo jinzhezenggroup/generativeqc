@@ -3457,6 +3457,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
 
   void apply_pt2_correlation(Result& result) {
     if (!result.convergence.converged || !execution_plan_.pt2_correlation.active()) return;
+    // Double-hybrid PT2 energies are correlated post-KS results; do not expose
+    // the reference Kohn-Sham determinant's <S^2> as a correlated expectation value.
+    result.spin_squared.reset();
     dft::CudaKsFinalStateToken token;
     std::string detail;
     auto status = internal_final_state_token(token, detail);

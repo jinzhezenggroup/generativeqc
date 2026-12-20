@@ -84,9 +84,9 @@ def _pyscf_spin_square(
     dm0: np.ndarray | None = None,
 ) -> tuple[float, float]:
     """Run an independent PySCF UHF/UKS oracle and return (energy, <S^2>)."""
+    mol = _pyscf_mol(calculator, atoms, charge=charge, multiplicity=multiplicity)
     from pyscf import dft, scf
 
-    mol = _pyscf_mol(calculator, atoms, charge=charge, multiplicity=multiplicity)
     if method == "uhf":
         mf = scf.UHF(mol)
     elif method in ("pbe-uks", "pbe0-d3(bj)-uks"):
@@ -200,6 +200,11 @@ def test_broken_symmetry_stretched_h2_spin_contamination_matches_pyscf(
     assert root.result.converged
     # Stretched H2 at R=4.0 Bohr has broken-symmetry singlet <S^2> near 0.9-1.0.
     assert 0.8 < root.spin_squared < 1.05
+    # Verify _NativeSpinModel.result() forwards spin_squared onto root.result.
+    assert root.result.spin_squared is not None
+    np.testing.assert_allclose(
+        root.result.spin_squared, root.spin_squared, rtol=0.0, atol=1e-12
+    )
 
     # Replay the broken-symmetry state directly through PreparedBatch and check
     # BatchItemResult.spin_squared (and KsDiagnostic.spin_squared for UKS).
@@ -369,6 +374,63 @@ def test_calculation_c_api_spin_squared_contract() -> None:
     ).singlepoint(H2O, properties=("energy",))
     assert mp2_res.converged
     assert mp2_res.spin_squared is None
+
+
+def test_precision_calculator_forwards_spin_squared() -> None:
+    """Target-backed PrecisionCalculator preserves Result.spin_squared from native items."""
+    from generativeqc import PrecisionCalculator, PrecisionPolicy
+    from generativeqc.accuracy import ObservableTarget, TargetAccuracy
+
+    reference = _make_calculator("uhf", basis="sto-3g", device="cpu").singlepoint(
+        OH_RADICAL, charge=0, multiplicity=2, properties=("energy",)
+    )
+    assert reference.converged and reference.spin_squared is not None
+
+    policy = PrecisionPolicy(
+        "balanced",
+        target=TargetAccuracy(
+            (ObservableTarget("energy", "absolute", "Eh", absolute=1e-6),)
+        ),
+    )
+    precision_calc = PrecisionCalculator(
+        method="uhf",
+        basis="sto-3g",
+        basis_representation="spherical",
+        device="cpu",
+        policy=policy,
+        initial_guess=None,
+    )
+    result = precision_calc.singlepoint(
+        OH_RADICAL, charge=0, multiplicity=2, properties=("energy",)
+    )
+    assert result.converged
+    assert result.spin_squared is not None
+    np.testing.assert_allclose(
+        result.spin_squared, reference.spin_squared, rtol=0.0, atol=1e-8
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "atoms", "multiplicity"),
+    [
+        ("b2plyp-rks", H2O, 1),
+        ("b2plyp-d3(bj)-uks", OH_RADICAL, 2),
+    ],
+)
+def test_double_hybrid_pt2_leaves_spin_squared_none(
+    method: str,
+    atoms: tuple[tuple[str, tuple[float, float, float]], ...],
+    multiplicity: int,
+) -> None:
+    """PT2-correlated double-hybrid KS calculations expose spin_squared as None."""
+    calc = _make_calculator(method, basis="sto-3g", device="cpu")
+    result = calc.singlepoint(
+        atoms, charge=0, multiplicity=multiplicity, properties=("energy",)
+    )
+    assert result.converged
+    assert result.spin_squared is None
+    if result.ks_diagnostic is not None:
+        assert result.ks_diagnostic.spin_squared is None
 
 
 @pytest.mark.skipif(
