@@ -173,7 +173,6 @@ class _CalculatorExecutionMixin:
         from .ks import (
             cpu_stationary_all_electron_force_eligible,
             cuda_global_hybrid_force_eligible,
-            cuda_libxc_recipe_force_basis_eligible,
             cuda_mixed_density_fitted_force_eligible,
             cuda_nonlocal_force_basis_eligible,
             cuda_range_only_force_basis_eligible,
@@ -245,24 +244,6 @@ class _CalculatorExecutionMixin:
             and density_fitting_mode == _native.DENSITY_FITTING_CUDA
             and self._dispersion_method_ir is None
         )
-        # Match native_cuda_stationary_binding's angular-momentum envelope
-        # before advertising 'forces' in Calculator.capabilities: Direct
-        # all-electron host-range recipes and automatic point programs admit
-        # shells through f (l <= 3); fitted WB97X RKS admits spherical shells
-        # through d (l <= 2).
-        cuda_automatic_basis_ok = (
-            cuda_libxc_recipe_force_basis_eligible(
-                self._basis,
-                density_fitted=density_fitting_mode != _native.DENSITY_FITTING_NONE,
-                allow_d_shells=wb97x_rks_spherical,
-            )
-            if self._cuda_libxc_recipe
-            else (
-                cuda_nonlocal_force_basis_eligible(self._basis)
-                if not basis_has_ecp
-                else True
-            )
-        )
         automatic_cuda_force = False
         if (
             (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
@@ -274,9 +255,15 @@ class _CalculatorExecutionMixin:
                 or automatic_cuda_df
             )
             and self._ks_options.xc_schedule == "device_fused"
-            and cuda_automatic_basis_ok
             and (
-                not basis_has_ecp
+                (
+                    not basis_has_ecp
+                    and (
+                        cuda_range_only_force_basis_eligible(self._basis)
+                        if wb97x_df
+                        else cuda_nonlocal_force_basis_eligible(self._basis)
+                    )
+                )
                 or (
                     self._automatic_libxc_name is not None
                     and not self._cuda_libxc_recipe

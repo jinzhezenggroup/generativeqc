@@ -69,10 +69,15 @@ def test_cuda_host_range_capabilities_gate_forces_by_basis_angular_limit(
         BasisShell,
         Calculator,
         ElementBasis,
+        _native,
         resources_ks,
     )
     from generativeqc.basis import BasisProvenance
 
+    # Isolate capability-only construction from CUDA backend discovery on
+    # CPU-only installations by reusing the local CPU native library.
+    cpu_library = _native.load_library(device="cpu")
+    monkeypatch.setattr(_native, "load_library", lambda **_kwargs: cpu_library)
     # Simulate a wheel with all automatic CUDA stationary profiles linked.
     monkeypatch.setattr(
         resources_ks,

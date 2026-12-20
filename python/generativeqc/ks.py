@@ -789,27 +789,6 @@ def cuda_range_only_force_basis_eligible(
     return _explicit_force_basis_eligible(basis, 2)
 
 
-def cuda_libxc_recipe_force_basis_eligible(
-    basis: str | BasisSet | Sequence[Shell],
-    *,
-    density_fitted: bool = False,
-    allow_d_shells: bool = False,
-) -> bool:
-    """Match the CUDA host-range stationary recipe angular-momentum contract.
-
-    Direct all-electron host-range recipes (WB97X RKS/UKS, WB97, CAM-B3LYP,
-    LC-QTP, WB97X-V, B97M-V, GAS22) admit Cartesian and spherical shells
-    through f (l <= 3). Density-fitted CUDA WB97X remains scoped to spherical
-    uncorrected WB97X RKS through d shells (l <= 2).
-    """
-    if not density_fitted:
-        return cuda_nonlocal_force_basis_eligible(basis)
-    maximum_angular = 2 if allow_d_shells else 1
-    if isinstance(basis, str):
-        return basis in (("sto-3g", "def2-svp") if allow_d_shells else ("sto-3g",))
-    return _explicit_force_basis_eligible(basis, maximum_angular)
-
-
 def cuda_global_hybrid_force_eligible(method_ir: MethodIR) -> bool:
     """Check derivative source coverage for an already admitted CUDA KS graph.
 
