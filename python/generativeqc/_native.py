@@ -1812,19 +1812,19 @@ def _candidate_paths() -> typing.Iterator[Path]:
     yield root / "build" / "Release" / "generativeqc.dll"
 
 
-_WINDOWS_DLL_DIRECTORIES: list[typing.Any] = []
+_WINDOWS_DLL_DIRECTORIES: dict[Path, typing.Any] = {}
 
 
 def _register_windows_dll_directory(library_path: Path) -> None:
-    """Register sibling binary directories so Windows loads bundled OpenBLAS DLLs."""
+    """Register sibling binary directories once so Windows loads bundled OpenBLAS DLLs."""
     if os.name != "nt":
         return
     add_dll_directory = getattr(os, "add_dll_directory", None)
     if add_dll_directory is None:
         return
     directory = library_path.resolve().parent
-    if directory.is_dir():
-        _WINDOWS_DLL_DIRECTORIES.append(add_dll_directory(str(directory)))
+    if directory.is_dir() and directory not in _WINDOWS_DLL_DIRECTORIES:
+        _WINDOWS_DLL_DIRECTORIES[directory] = add_dll_directory(str(directory))
 
 
 def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDLL:
