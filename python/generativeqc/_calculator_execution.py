@@ -1706,7 +1706,7 @@ class _CalculatorExecutionMixin:
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
                     stability=stability_report,
-                    spin_squared=item.spin_squared,
+                    spin_squared=getattr(item, "spin_squared", None),
                     **electronic_outputs,
                 )
         effective_ks_options = self._effective_ks_options(
