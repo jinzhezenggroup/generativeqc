@@ -38,6 +38,12 @@ else:
 
 BACKEND_SCHEMA_VERSION = 1
 DEFAULT_CUDA_LOCAL_VERSION = "cu129"
+DEFAULT_BACKEND_VARIANT = "standard"
+HESSIAN_SLIM_BACKEND_VARIANT = "hessian-slim"
+SUPPORTED_BACKEND_VARIANTS: tuple[str, ...] = (
+    DEFAULT_BACKEND_VARIANT,
+    HESSIAN_SLIM_BACKEND_VARIANT,
+)
 FORBIDDEN_PROVIDER_NEEDED = (
     "libcudart.so.12",
     "libcublas.so.12",
@@ -106,7 +112,8 @@ def _strip_dso(path: Path) -> bool:
     return True
 
 
-def _probe_abi_and_identity(library_path: Path) -> tuple[int, str]:
+def _probe_library_metadata(library_path: Path) -> tuple[int, str, int]:
+    """Probe ABI version, source identity, and linked CUDA Hessian AOT version."""
     handle = ctypes.CDLL(str(library_path), mode=os.RTLD_LOCAL)
     get_abi = handle.generativeqc_get_abi_version
     get_abi.argtypes = []
@@ -121,7 +128,14 @@ def _probe_abi_and_identity(library_path: Path) -> tuple[int, str]:
         raw = get_ident()
         if raw:
             source_identity = raw.decode("utf-8", errors="replace")
-    return abi, source_identity
+
+    hessian_aot_version = 0
+    get_hessian = getattr(handle, "generativeqc_ks_hessian_cuda_version_v2", None)
+    if get_hessian is not None:
+        get_hessian.argtypes = []
+        get_hessian.restype = ctypes.c_uint32
+        hessian_aot_version = int(get_hessian())
+    return abi, source_identity, hessian_aot_version
 
 
 def _write_archive(
@@ -175,6 +189,9 @@ def package_cuda_backend(
     output_dir: Path,
     version: str | None = None,
     cuda_local_version: str = DEFAULT_CUDA_LOCAL_VERSION,
+    variant: str = DEFAULT_BACKEND_VARIANT,
+    hessian_aot_profile: str | None = None,
+    require_hessian_aot: bool | None = None,
     platform_tag: str | None = None,
     archive_format: str = "tar.gz",
     strip_binaries: bool = True,
@@ -183,12 +200,30 @@ def package_cuda_backend(
     probe_abi: bool = True,
     abi_version_override: int | None = None,
     source_identity_override: str | None = None,
+    hessian_aot_version_override: int | None = None,
     urls: Sequence[str] = (),
 ) -> tuple[Path, dict[str, Any]]:
     """Package one single-architecture CUDA backend into a verified archive."""
     if not arch.startswith("sm_"):
         msg = f"Invalid CUDA architecture {arch!r} (expected e.g. sm_80, sm_90, sm_120)"
         raise ValueError(msg)
+    resolved_variant = variant.strip().lower()
+    if resolved_variant not in SUPPORTED_BACKEND_VARIANTS:
+        msg = (
+            f"Unsupported CUDA backend variant {variant!r} "
+            f"(expected one of: {', '.join(SUPPORTED_BACKEND_VARIANTS)})"
+        )
+        raise ValueError(msg)
+    resolved_require_hessian = (
+        resolved_variant == HESSIAN_SLIM_BACKEND_VARIANT
+        if require_hessian_aot is None
+        else require_hessian_aot
+    )
+    resolved_hessian_profile = (
+        ("slim" if resolved_variant == HESSIAN_SLIM_BACKEND_VARIANT else "")
+        if hessian_aot_profile is None
+        else hessian_aot_profile.strip()
+    )
 
     resolved_build = build_dir.expanduser().resolve()
     resolved_output = output_dir.expanduser().resolve()
@@ -249,7 +284,14 @@ def package_cuda_backend(
                         raise ValueError(msg)
 
         if probe_abi and abi_version_override is None:
-            abi_version, source_identity = _probe_abi_and_identity(staged_main)
+            abi_version, source_identity, probed_hessian_version = (
+                _probe_library_metadata(staged_main)
+            )
+            hessian_aot_version = (
+                probed_hessian_version
+                if hessian_aot_version_override is None
+                else int(hessian_aot_version_override)
+            )
         else:
             abi_version = (
                 0 if abi_version_override is None else int(abi_version_override)
@@ -257,8 +299,21 @@ def package_cuda_backend(
             source_identity = (
                 "" if source_identity_override is None else source_identity_override
             )
+            hessian_aot_version = (
+                0
+                if hessian_aot_version_override is None
+                else int(hessian_aot_version_override)
+            )
         if source_identity_override is not None:
             source_identity = source_identity_override
+        if resolved_require_hessian and hessian_aot_version != 2:
+            msg = (
+                f"{main_lib} does not expose linked CUDA Hessian AOT v2 "
+                f"(generativeqc_ks_hessian_cuda_version_v2() == {hessian_aot_version}). "
+                "Build with -DGENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=ON "
+                "-DGENERATIVEQC_HESSIAN_AOT_PROFILE=slim."
+            )
+            raise ValueError(msg)
 
         # Copy stationary manifests and synchronize binary_sha256 to the staged force DSO.
         force_digest = _sha256_file(staged_force) if staged_force is not None else None
@@ -282,6 +337,9 @@ def package_cuda_backend(
             "version": resolved_version,
             "cuda_local_version": cuda_local_version,
             "arch": arch,
+            "variant": resolved_variant,
+            "hessian_aot_version": hessian_aot_version,
+            "hessian_aot_profile": resolved_hessian_profile,
             "platform": resolved_platform,
             "abi_version": abi_version,
             "source_identity": source_identity,
@@ -294,8 +352,13 @@ def package_cuda_backend(
         )
 
         ext = "tar.gz" if archive_format == "tar.gz" else "tar.zst"
+        variant_prefix = (
+            ""
+            if resolved_variant == DEFAULT_BACKEND_VARIANT
+            else f"{resolved_variant}-"
+        )
         archive_name = (
-            f"generativeqc-cuda-{resolved_version}-{cuda_local_version}-"
+            f"generativeqc-cuda-{variant_prefix}{resolved_version}-{cuda_local_version}-"
             f"{arch}-{resolved_platform}.{ext}"
         )
         archive_path = resolved_output / archive_name
@@ -309,6 +372,9 @@ def package_cuda_backend(
 
     artifact_entry: dict[str, Any] = {
         "arch": arch,
+        "variant": resolved_variant,
+        "hessian_aot_version": hessian_aot_version,
+        "hessian_aot_profile": resolved_hessian_profile,
         "filename": archive_name,
         "sha256": archive_sha256,
         "size_bytes": archive_size,
@@ -375,6 +441,9 @@ def build_backend_manifest(
             raise ValueError(msg)
 
         artifact = dict(record["artifact"])
+        artifact.setdefault("variant", DEFAULT_BACKEND_VARIANT)
+        artifact.setdefault("hessian_aot_version", 0)
+        artifact.setdefault("hessian_aot_profile", "")
         urls = list(artifact.get("urls") or [])
         for base in base_urls:
             candidate = f"{base.rstrip('/')}/{artifact['filename']}"
@@ -383,7 +452,25 @@ def build_backend_manifest(
         artifact["urls"] = urls
         artifacts.append(artifact)
 
-    artifacts.sort(key=lambda item: (str(item["platform"]), str(item["arch"])))
+    seen_keys: set[tuple[str, str, str]] = set()
+    for item in artifacts:
+        key = (
+            str(item["platform"]),
+            str(item["arch"]),
+            str(item.get("variant", DEFAULT_BACKEND_VARIANT)),
+        )
+        if key in seen_keys:
+            msg = f"Duplicate CUDA backend artifact entry for {key}"
+            raise ValueError(msg)
+        seen_keys.add(key)
+
+    artifacts.sort(
+        key=lambda item: (
+            str(item["platform"]),
+            str(item["arch"]),
+            str(item.get("variant", DEFAULT_BACKEND_VARIANT)),
+        )
+    )
     manifest = {
         "schema_version": BACKEND_SCHEMA_VERSION,
         "version": inferred_version,
@@ -418,6 +505,23 @@ def _build_parser() -> argparse.ArgumentParser:
     pkg.add_argument("--output-dir", required=True, type=Path)
     pkg.add_argument("--version", default=None)
     pkg.add_argument("--cuda-local-version", default=DEFAULT_CUDA_LOCAL_VERSION)
+    pkg.add_argument(
+        "--variant",
+        choices=list(SUPPORTED_BACKEND_VARIANTS),
+        default=DEFAULT_BACKEND_VARIANT,
+        help="Backend flavor: 'standard' (energy/forces) or 'hessian-slim' (adds slim CUDA Hessian AOT).",
+    )
+    pkg.add_argument(
+        "--hessian-aot-profile",
+        default=None,
+        help="Optional Hessian AOT profile label recorded in metadata (default: 'slim' for hessian-slim).",
+    )
+    pkg.add_argument(
+        "--require-hessian-aot",
+        action="store_true",
+        default=None,
+        help="Fail packaging unless generativeqc_ks_hessian_cuda_version_v2() == 2.",
+    )
     pkg.add_argument("--platform", default=None)
     pkg.add_argument(
         "--format",
@@ -431,6 +535,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pkg.add_argument("--skip-abi-probe", action="store_true")
     pkg.add_argument("--abi-version", type=int, default=None)
     pkg.add_argument("--source-identity", default=None)
+    pkg.add_argument("--hessian-aot-version", type=int, default=None)
     pkg.add_argument("--url", action="append", default=[])
     pkg.add_argument("--write-manifest", action="store_true")
 
@@ -459,6 +564,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_dir=args.output_dir,
             version=args.version,
             cuda_local_version=args.cuda_local_version,
+            variant=args.variant,
+            hessian_aot_profile=args.hessian_aot_profile,
+            require_hessian_aot=args.require_hessian_aot,
             platform_tag=args.platform,
             archive_format=args.archive_format,
             strip_binaries=not args.no_strip,
@@ -467,6 +575,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             probe_abi=not args.skip_abi_probe,
             abi_version_override=args.abi_version,
             source_identity_override=args.source_identity,
+            hessian_aot_version_override=args.hessian_aot_version,
             urls=args.url,
         )
         print(

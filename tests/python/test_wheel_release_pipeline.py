@@ -197,6 +197,7 @@ def test_verify_wheel_payload_enforces_cpu_and_cuda_boundaries(tmp_path: Path) -
             ),
         ),
         ("release_cuda_wheel", ("build_wheels",)),
+        ("release_cuda_backends", ("build_cuda_backends",)),
         (
             "publish_pypi",
             (
@@ -347,3 +348,25 @@ def test_pass_job_disallows_all_skips_on_release_tag_pushes() -> None:
     assert eval_gh_expr("pull_request", "refs/pull/1/merge") == non_tag_skips
     assert eval_gh_expr("push", "refs/heads/master") == non_tag_skips
     assert eval_gh_expr("workflow_dispatch", "refs/tags/v0.1.1") == non_tag_skips
+
+
+def test_wheels_workflow_builds_and_releases_slim_cuda_hessian_backends() -> None:
+    build_job = _job("build_cuda_backends")
+    assert "startsWith(github.ref, 'refs/tags/v')" in build_job
+    assert "github.event_name == 'workflow_dispatch'" in build_job
+    assert "GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=" in build_job
+    assert "GENERATIVEQC_HESSIAN_AOT_PROFILE=" in build_job
+    assert "GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS=ON" in build_job
+    for arch in ("sm_80", "sm_90", "sm_120"):
+        assert f"arch: {arch}" in build_job
+    assert "variant: standard" in build_job
+    assert "variant: hessian-slim" in build_job
+    assert "hessian_profile: slim" in build_job
+    assert "tools/package_cuda_backend.py package" in build_job
+
+    release_job = _job("release_cuda_backends")
+    assert "tools/package_cuda_backend.py manifest" in release_job
+    assert "cuda-backends-manifest.json" in release_job
+    assert 'item["hessian_aot_version"] == 2' in release_job
+    assert 'item["hessian_aot_profile"] == "slim"' in release_job
+    assert "tools/publish_github_release.py" in release_job

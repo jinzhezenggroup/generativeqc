@@ -59,13 +59,17 @@ option(GENERATIVEQC_ENABLE_NATIVE_STATIONARY_CUDA
        ${GENERATIVEQC_ENABLE_STATIONARY_FORCE_AOT})
 option(GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES
        "Build opt-in native compiler-AD Hessians with full f/g closure by default" OFF)
+set(GENERATIVEQC_HESSIAN_AOT_PROFILE
+    "full" CACHE STRING
+    "Default Hessian AOT inventory profile when GENERATIVEQC_HESSIAN_AOT_INVENTORY is empty: full (orbital-f/auxiliary-g) or slim (orbital-d/auxiliary-f)")
+set_property(CACHE GENERATIVEQC_HESSIAN_AOT_PROFILE PROPERTY STRINGS full slim)
 option(GENERATIVEQC_ENABLE_M062X_STATIONARY_POINT
        "Enable the development energy-derived M06-2X CUDA molecular model" OFF)
 option(GENERATIVEQC_ENABLE_MN15_STATIONARY_POINT
        "Enable the development energy-derived MN15 CUDA molecular model" OFF)
 set(GENERATIVEQC_HESSIAN_AOT_INVENTORY
     "" CACHE FILEPATH
-    "Optional explicit Hessian AOT inventory; empty selects complete factorized orbital-f/auxiliary-g closure")
+    "Optional explicit Hessian AOT inventory; empty selects the GENERATIVEQC_HESSIAN_AOT_PROFILE factorized closure")
 option(GENERATIVEQC_ENABLE_HOST_HESSIAN_AOT_LEAVES
        "Build CPU scalar AD leaves only, not a complete native Hessian endpoint" OFF)
 option(GENERATIVEQC_ENABLE_HOST_KS_RESPONSE

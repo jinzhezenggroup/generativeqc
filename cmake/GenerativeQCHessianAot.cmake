@@ -14,6 +14,22 @@ function(generativeqc_resolve_hessian_aot_inventory output_variable inventory)
       message(FATAL_ERROR "Explicit Hessian AOT inventory is missing: ${_inventory}")
     endif()
   else()
+    set(_profile "${GENERATIVEQC_HESSIAN_AOT_PROFILE}")
+    if("${_profile}" STREQUAL "")
+      set(_profile "full")
+    endif()
+    if(_profile STREQUAL "full")
+      set(_max_angular 3)
+      set(_max_auxiliary_angular 4)
+      set(_profile_label "complete factorized orbital-f/auxiliary-g closure (full and erf DF)")
+    elseif(_profile STREQUAL "slim")
+      set(_max_angular 2)
+      set(_max_auxiliary_angular 3)
+      set(_profile_label "slim factorized orbital-d/auxiliary-f closure (full and erf DF)")
+    else()
+      message(FATAL_ERROR
+        "Invalid GENERATIVEQC_HESSIAN_AOT_PROFILE='${_profile}'. Expected 'full' or 'slim'.")
+    endif()
     set(_seed "${PROJECT_SOURCE_DIR}/manifests/hessian_aot_development.json")
     set(_completion "${PROJECT_SOURCE_DIR}/tools/complete_hessian_aot_inventory.py")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -26,14 +42,16 @@ function(generativeqc_resolve_hessian_aot_inventory output_variable inventory)
       COMMAND "${Python3_EXECUTABLE}" "${_completion}"
               --inventory "${_seed}"
               --families overlap kinetic nuclear_attraction eri three_center_eri coulomb_metric
-              --max-angular 3 --max-auxiliary-angular 4 --integral-schedule factorized --df-long-range
+              --max-angular "${_max_angular}"
+              --max-auxiliary-angular "${_max_auxiliary_angular}"
+              --integral-schedule factorized --df-long-range
               --output "${_inventory}"
       WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
       RESULT_VARIABLE _result ERROR_VARIABLE _error)
     if(NOT _result EQUAL 0)
-      message(FATAL_ERROR "Cannot generate complete Hessian AOT inventory: ${_error}")
+      message(FATAL_ERROR "Cannot generate ${_profile} Hessian AOT inventory: ${_error}")
     endif()
-    message(STATUS "Hessian AOT: complete factorized orbital-f/auxiliary-g closure (full and erf DF)")
+    message(STATUS "Hessian AOT (${_profile}): ${_profile_label}")
   endif()
   set(${output_variable} "${_inventory}" PARENT_SCOPE)
 endfunction()

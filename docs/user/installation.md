@@ -41,15 +41,45 @@ single-architecture CUDA backend (`sm_80`, `sm_90`, or `sm_120`) in order:
 You can pre-populate or manage the cache explicitly with `generativeqc-cuda`:
 
 ```bash
-# Auto-detect GPU architecture and install from fastest reachable mirror
+# Auto-detect GPU architecture and install the default energy/forces backend
 generativeqc-cuda install
+
+# Opt in to the prebuilt slim CUDA Hessian AOT backend (max-angular=2 / aux-angular=3;
+# covers s/p/d basis sets such as def2-SVP on CHNO/S/P/halogens across sm_80/sm_90/sm_120)
+generativeqc-cuda install --variant hessian-slim
+# Shorthand:
+generativeqc-cuda install --hessian
 
 # Offline / cluster installation from a local manifest or archive
 generativeqc-cuda install --arch sm_120 --manifest /path/to/cuda-backends-manifest.json
+generativeqc-cuda install --arch sm_120 --variant hessian-slim --manifest /path/to/cuda-backends-manifest.json
 
 # Clear cached backends
 generativeqc-cuda clear-cache
 ```
+
+#### Opt-in slim CUDA Hessian AOT backend (`hessian-slim`)
+
+Default CUDA wheels and `standard` single-architecture backends disable
+build-time CUDA Hessian AOT leaves (`GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=OFF`)
+to keep energy/force-only installations lean. For analytic CUDA DFT Hessians
+and Hessian-vector products without building from source, install the opt-in
+`hessian-slim` variant for `sm_80`, `sm_90`, or `sm_120`. It packages the
+factorized `GENERATIVEQC_HESSIAN_AOT_PROFILE=slim` closure (`max-angular=2`,
+`max-auxiliary-angular=3`, full-range and `erf` density fitting, with
+`GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS=ON`), covering `s/p/d` orbital basis
+sets such as `def2-SVP` on organic CHNO/S/P/halogen systems across core
+functionals (`PBE0`, `B3LYP`, `wB97M-V`, etc.).
+
+- On a `generativeqc[cuda]` PyPI installation, once a verified `hessian-slim`
+  backend is cached under `~/.cache/generativeqc/cuda-backends/<version>/cu129-<arch>-hessian-slim/`,
+  `device="cuda"` selects it automatically.
+- Set `GENERATIVEQC_CUDA_BACKEND_VARIANT=hessian-slim` to require (and
+  auto-fetch when allowed) the `hessian-slim` backend—including overriding a
+  bundled monolithic CUDA wheel that lacks linked CUDA Hessian AOT—or set
+  `GENERATIVEQC_CUDA_BACKEND_VARIANT=standard` to force the lean backend.
+- Run `generativeqc-cuda status` to verify that the active backend reports
+  `hessian_aot=v2/slim`.
 
 ### Monolithic CUDA wheels from GitHub Releases
 

@@ -62,6 +62,23 @@ GENERATIVEQC_CUDA_ARCHITECTURES=120 python -m pip wheel --no-deps \
   --config-settings=cmake.define.GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=ON .
 ```
 
+When `GENERATIVEQC_HESSIAN_AOT_INVENTORY` is empty, `GENERATIVEQC_HESSIAN_AOT_PROFILE`
+selects between the default `full` closure (`max-angular=3`,
+`max-auxiliary-angular=4`) and the opt-in `slim` closure (`max-angular=2`,
+`max-auxiliary-angular=3`, factorized full + `erf` DF, covering `s/p/d` basis
+sets such as `def2-SVP` with ~3.5x fewer translation units). Combine
+`GENERATIVEQC_HESSIAN_AOT_PROFILE=slim` with
+`GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS=ON` for compact single-architecture
+Hessian AOT builds:
+
+```bash
+GENERATIVEQC_CUDA_ARCHITECTURES=120 \
+GENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=ON \
+GENERATIVEQC_HESSIAN_AOT_PROFILE=slim \
+GENERATIVEQC_COMPRESS_COLD_CUDA_FATBINS=ON \
+python -m pip wheel --no-deps .
+```
+
 Choose the architecture for the execution device. The option is off by
 default. Both the wheel library and the installed CLI resolve CUDA providers
 at runtime; the build does not link the provider DSOs. Run the installed
