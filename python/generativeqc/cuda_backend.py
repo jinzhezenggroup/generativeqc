@@ -62,6 +62,12 @@ if TYPE_CHECKING:
 
 CUDA_LOCAL_VERSION = "cu129"
 BACKEND_SCHEMA_VERSION = 1
+DEFAULT_BACKEND_VARIANT = "standard"
+HESSIAN_SLIM_BACKEND_VARIANT = "hessian-slim"
+SUPPORTED_BACKEND_VARIANTS: tuple[str, ...] = (
+    DEFAULT_BACKEND_VARIANT,
+    HESSIAN_SLIM_BACKEND_VARIANT,
+)
 SUPPORTED_BACKEND_ARCHES: tuple[str, ...] = ("sm_80", "sm_90", "sm_120")
 MANIFEST_FILENAME = "cuda-backends-manifest.json"
 BACKEND_METADATA_FILENAME = "backend.json"
@@ -147,6 +153,14 @@ class CudaBackendArtifact:
     platform_tag: str
     source_identity: str = ""
     urls: tuple[str, ...] = ()
+    variant: str = DEFAULT_BACKEND_VARIANT
+    hessian_aot_version: int = 0
+    hessian_aot_profile: str = ""
+
+    @property
+    def has_hessian_aot(self) -> bool:
+        """Return True when this artifact carries linked CUDA Hessian AOT v2."""
+        return self.hessian_aot_version == 2
 
     @classmethod
     def from_dict(
@@ -161,6 +175,9 @@ class CudaBackendArtifact:
         filename = str(payload["filename"]).strip()
         sha256 = str(payload["sha256"]).strip().lower()
         size_bytes = int(payload.get("size_bytes", 0))
+        variant = normalize_backend_variant(payload.get("variant"))
+        hessian_aot_version = int(payload.get("hessian_aot_version", 0))
+        hessian_aot_profile = str(payload.get("hessian_aot_profile", "")).strip()
         if not arch.startswith("sm_"):
             msg = f"Invalid CUDA backend architecture {arch!r}"
             raise ValueError(msg)
@@ -185,12 +202,18 @@ class CudaBackendArtifact:
             platform_tag=str(payload.get("platform", current_platform_tag())),
             source_identity=str(payload.get("source_identity", "")),
             urls=urls,
+            variant=variant,
+            hessian_aot_version=hessian_aot_version,
+            hessian_aot_profile=hessian_aot_profile,
         )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize artifact entry to a JSON-compatible dictionary."""
         return {
             "arch": self.arch,
+            "variant": self.variant,
+            "hessian_aot_version": self.hessian_aot_version,
+            "hessian_aot_profile": self.hessian_aot_profile,
             "filename": self.filename,
             "sha256": self.sha256,
             "size_bytes": self.size_bytes,
@@ -244,22 +267,49 @@ class CudaBackendManifest:
         )
 
     def find(
-        self, arch: str, *, platform_tag: str | None = None
+        self,
+        arch: str,
+        *,
+        platform_tag: str | None = None,
+        variant: str = DEFAULT_BACKEND_VARIANT,
     ) -> CudaBackendArtifact | None:
-        """Return the matching artifact for ``arch`` and platform, if present."""
+        """Return the matching artifact for ``arch``, platform, and variant, if present."""
         target_platform = platform_tag or current_platform_tag()
+        target_variant = normalize_backend_variant(variant)
         for artifact in self.artifacts:
-            if artifact.arch == arch and artifact.platform_tag == target_platform:
+            if (
+                artifact.arch == arch
+                and artifact.platform_tag == target_platform
+                and artifact.variant == target_variant
+            ):
                 return artifact
         return None
 
-    def available_arches(self, *, platform_tag: str | None = None) -> tuple[str, ...]:
-        """Return available SM architectures for the requested platform."""
+    def available_arches(
+        self,
+        *,
+        platform_tag: str | None = None,
+        variant: str = DEFAULT_BACKEND_VARIANT,
+    ) -> tuple[str, ...]:
+        """Return available SM architectures for the requested platform and variant."""
         target_platform = platform_tag or current_platform_tag()
+        target_variant = normalize_backend_variant(variant)
         return tuple(
             artifact.arch
             for artifact in self.artifacts
             if artifact.platform_tag == target_platform
+            and artifact.variant == target_variant
+        )
+
+    def available_variants(self, *, platform_tag: str | None = None) -> tuple[str, ...]:
+        """Return distinct backend variants available for the requested platform."""
+        target_platform = platform_tag or current_platform_tag()
+        return tuple(
+            dict.fromkeys(
+                artifact.variant
+                for artifact in self.artifacts
+                if artifact.platform_tag == target_platform
+            )
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -286,6 +336,14 @@ class InstalledCudaBackend:
     source_identity: str
     origin: str
     files: dict[str, str]
+    variant: str = DEFAULT_BACKEND_VARIANT
+    hessian_aot_version: int = 0
+    hessian_aot_profile: str = ""
+
+    @property
+    def has_hessian_aot(self) -> bool:
+        """Return True when this backend provides linked CUDA Hessian AOT v2."""
+        return self.hessian_aot_version == 2
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize backend descriptor to a JSON-compatible dictionary."""
@@ -293,6 +351,10 @@ class InstalledCudaBackend:
             "root": str(self.root),
             "library_path": str(self.library_path),
             "arch": self.arch,
+            "variant": self.variant,
+            "hessian_aot_version": self.hessian_aot_version,
+            "hessian_aot_profile": self.hessian_aot_profile,
+            "has_hessian_aot": self.has_hessian_aot,
             "version": self.version,
             "cuda_local_version": self.cuda_local_version,
             "abi_version": self.abi_version,
@@ -315,6 +377,12 @@ class CudaBackendStatus:
     active_backend: InstalledCudaBackend | None
     cache_root: str
     auto_fetch_enabled: bool
+    requested_variant: str | None = None
+
+    @property
+    def active_has_hessian_aot(self) -> bool:
+        """Return True when the active CUDA backend provides linked CUDA Hessian AOT v2."""
+        return self.active_backend is not None and self.active_backend.has_hessian_aot
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize diagnostic status to a JSON-compatible dictionary."""
@@ -325,12 +393,36 @@ class CudaBackendStatus:
             "cuda_runtime_providers": dict(self.cuda_runtime_providers),
             "detected_devices": [device.to_dict() for device in self.detected_devices],
             "recommended_arch": self.recommended_arch,
+            "requested_variant": self.requested_variant,
+            "active_has_hessian_aot": self.active_has_hessian_aot,
             "active_backend": (
                 None if self.active_backend is None else self.active_backend.to_dict()
             ),
             "cache_root": self.cache_root,
             "auto_fetch_enabled": self.auto_fetch_enabled,
         }
+
+
+def normalize_backend_variant(variant: str | None) -> str:
+    """Validate and normalize a CUDA backend flavor name."""
+    if variant is None:
+        return DEFAULT_BACKEND_VARIANT
+    normalized = str(variant).strip().lower()
+    if not normalized:
+        return DEFAULT_BACKEND_VARIANT
+    if normalized not in SUPPORTED_BACKEND_VARIANTS:
+        known = ", ".join(SUPPORTED_BACKEND_VARIANTS)
+        msg = f"Unsupported CUDA backend variant {variant!r} (expected one of: {known})"
+        raise ValueError(msg)
+    return normalized
+
+
+def configured_backend_variant() -> str | None:
+    """Return the explicitly configured ``GENERATIVEQC_CUDA_BACKEND_VARIANT`` or ``None``."""
+    raw = os.environ.get("GENERATIVEQC_CUDA_BACKEND_VARIANT")
+    if raw is None or not raw.strip():
+        return None
+    return normalize_backend_variant(raw)
 
 
 def current_platform_tag() -> str:
@@ -375,12 +467,19 @@ def backend_install_dir(
     *,
     version: str | None = None,
     cuda_local_version: str = CUDA_LOCAL_VERSION,
+    variant: str = DEFAULT_BACKEND_VARIANT,
     cache_root: Path | None = None,
 ) -> Path:
-    """Return the deterministic cache directory for one ``(version, cuda, arch)`` backend."""
+    """Return the deterministic cache directory for one ``(version, cuda, arch, variant)`` backend."""
     root = backend_cache_root() if cache_root is None else Path(cache_root).expanduser()
     resolved_version = base_package_version() if version is None else version
-    return root / resolved_version / f"{cuda_local_version}-{arch}"
+    resolved_variant = normalize_backend_variant(variant)
+    leaf = (
+        f"{cuda_local_version}-{arch}"
+        if resolved_variant == DEFAULT_BACKEND_VARIANT
+        else f"{cuda_local_version}-{arch}-{resolved_variant}"
+    )
+    return root / resolved_version / leaf
 
 
 def auto_fetch_enabled() -> bool:
@@ -597,6 +696,30 @@ def elf_dynamic_info(path: Path) -> tuple[frozenset[str], tuple[str, ...]]:
     result = (frozenset(needed), tuple(dict.fromkeys(runpaths)))
     _ELF_DYNAMIC_CACHE[cache_key] = result
     return result
+
+
+def probe_library_hessian_aot_version(library_path: Path) -> int:
+    """Return the linked CUDA Hessian AOT ABI version (``2`` when linked, else ``0``).
+
+    Verifies CUDA runtime availability before ``dlopen`` so implib-linked
+    binaries never crash when ``libcudart.so.12`` is unavailable.
+    """
+    from . import _cuda_runtime
+
+    try:
+        _cuda_runtime.ensure_cuda_runtime_for_library(library_path)
+        handle = ctypes.CDLL(str(library_path), mode=os.RTLD_LOCAL)
+    except OSError:
+        return 0
+    query = getattr(handle, "generativeqc_ks_hessian_cuda_version_v2", None)
+    if query is None:
+        return 0
+    query.argtypes = []
+    query.restype = ctypes.c_uint32
+    try:
+        return int(query())
+    except OSError:
+        return 0
 
 
 def library_supports_cuda(
@@ -895,6 +1018,7 @@ def validate_backend_directory(
         if not elf_has_cuda_device_image(lib_path):
             msg = f"{lib_path} does not contain embedded CUDA device images"
             raise ValueError(msg)
+        hessian_aot_version = probe_library_hessian_aot_version(lib_path)
         return InstalledCudaBackend(
             root=resolved_dir,
             library_path=lib_path,
@@ -905,6 +1029,9 @@ def validate_backend_directory(
             source_identity="",
             origin=origin,
             files={"libgenerativeqc.so": _sha256_file(lib_path)},
+            variant=DEFAULT_BACKEND_VARIANT,
+            hessian_aot_version=hessian_aot_version,
+            hessian_aot_profile="",
         )
 
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -933,6 +1060,9 @@ def validate_backend_directory(
         raise ValueError(msg)
 
     arch = str(metadata["arch"]).strip()
+    variant = normalize_backend_variant(metadata.get("variant"))
+    hessian_aot_version = int(metadata.get("hessian_aot_version", 0))
+    hessian_aot_profile = str(metadata.get("hessian_aot_profile", "")).strip()
     cuda_local = str(metadata.get("cuda_local_version", CUDA_LOCAL_VERSION)).strip()
     source_identity = str(metadata.get("source_identity", "")).strip()
     raw_files = metadata.get("files")
@@ -967,6 +1097,9 @@ def validate_backend_directory(
         source_identity=source_identity,
         origin=origin,
         files=verified_files,
+        variant=variant,
+        hessian_aot_version=hessian_aot_version,
+        hessian_aot_profile=hessian_aot_profile,
     )
 
 
@@ -1242,6 +1375,7 @@ def install_cuda_backend(
     *,
     arch: str = "auto",
     version: str | None = None,
+    variant: str = DEFAULT_BACKEND_VARIANT,
     manifest: str | Path | None = None,
     url: str | None = None,
     sha256: str | None = None,
@@ -1255,6 +1389,7 @@ def install_cuda_backend(
     from . import _native
 
     resolved_version = base_package_version() if version is None else version
+    resolved_variant = normalize_backend_variant(variant)
     root = backend_cache_root() if cache_root is None else Path(cache_root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
 
@@ -1279,6 +1414,7 @@ def install_cuda_backend(
             resolved_arch,
             version=resolved_version,
             cuda_local_version=CUDA_LOCAL_VERSION,
+            variant=resolved_variant,
             cache_root=root,
         )
         candidate_sources: list[str | Path] = [url]
@@ -1289,7 +1425,7 @@ def install_cuda_backend(
             mirror=mirror,
             timeout=timeout,
         )
-        available = loaded_manifest.available_arches()
+        available = loaded_manifest.available_arches(variant=resolved_variant)
         if resolved_arch == "auto":
             detected = detect_host_cuda_devices()
             chosen = select_backend_arch(
@@ -1301,18 +1437,19 @@ def install_cuda_backend(
                     or "no visible NVIDIA GPUs"
                 )
                 msg = (
-                    f"No compatible CUDA backend architecture in manifest "
+                    f"No compatible CUDA backend architecture in manifest for "
+                    f"variant={resolved_variant!r} "
                     f"(available={list(available)}, detected={detected_summary}). "
                     "GenerativeQC CUDA backends require Ampere (sm_80) or newer."
                 )
                 raise RuntimeError(msg)
             resolved_arch = chosen
-        artifact = loaded_manifest.find(resolved_arch)
+        artifact = loaded_manifest.find(resolved_arch, variant=resolved_variant)
         if artifact is None:
             msg = (
                 f"CUDA backend manifest for v{loaded_manifest.version} does not "
-                f"provide {resolved_arch} for {current_platform_tag()} "
-                f"(available: {list(available)})"
+                f"provide {resolved_arch} (variant={resolved_variant!r}) for "
+                f"{current_platform_tag()} (available: {list(available)})"
             )
             raise ValueError(msg)
         if artifact.abi_version != _native.ABI_VERSION:
@@ -1321,11 +1458,21 @@ def install_cuda_backend(
                 f"{artifact.abi_version}, runtime requires {_native.ABI_VERSION}"
             )
             raise ValueError(msg)
+        if (
+            resolved_variant == HESSIAN_SLIM_BACKEND_VARIANT
+            and not artifact.has_hessian_aot
+        ):
+            msg = (
+                f"CUDA backend manifest entry {artifact.filename} for "
+                f"variant={resolved_variant!r} does not advertise linked CUDA Hessian AOT v2"
+            )
+            raise ValueError(msg)
         expected_sha = artifact.sha256
         target_dir = backend_install_dir(
             artifact.arch,
             version=loaded_manifest.version,
             cuda_local_version=artifact.cuda_local_version,
+            variant=resolved_variant,
             cache_root=root,
         )
         candidate_sources = []
@@ -1346,12 +1493,17 @@ def install_cuda_backend(
     with _exclusive_lock(lock_path):
         if not force and target_dir.is_dir():
             try:
-                return validate_backend_directory(
+                existing = validate_backend_directory(
                     target_dir,
                     origin="cache",
                     expected_version=resolved_version,
                     expected_abi=_native.ABI_VERSION,
                 )
+                if (
+                    resolved_variant != HESSIAN_SLIM_BACKEND_VARIANT
+                    or existing.has_hessian_aot
+                ):
+                    return existing
             except (OSError, ValueError):
                 pass
 
@@ -1407,20 +1559,32 @@ def install_cuda_backend(
 
             if not downloaded:
                 detail = "; ".join(errors) if errors else "no download sources"
-                msg = f"Failed to fetch verified CUDA backend for {resolved_arch}: {detail}"
+                msg = (
+                    f"Failed to fetch verified CUDA backend for {resolved_arch} "
+                    f"(variant={resolved_variant}): {detail}"
+                )
                 raise RuntimeError(msg)
 
             payload_dir = temp_root / "payload"
             payload_dir.mkdir(parents=True, exist_ok=True)
             _extract_archive_safely(archive_path, payload_dir)
             # Validate integrity before atomic swap into cache.
-            validate_backend_directory(
+            staged_backend = validate_backend_directory(
                 payload_dir,
                 origin="cache",
                 expected_version=resolved_version if artifact is not None else None,
                 expected_abi=_native.ABI_VERSION,
                 require_metadata=True,
             )
+            if (
+                resolved_variant == HESSIAN_SLIM_BACKEND_VARIANT
+                and not staged_backend.has_hessian_aot
+            ):
+                msg = (
+                    f"Downloaded archive {archive_name} does not provide linked "
+                    f"CUDA Hessian AOT v2 required for variant={resolved_variant!r}"
+                )
+                raise ValueError(msg)
             _atomic_publish_directory(payload_dir, target_dir)
 
         return validate_backend_directory(
@@ -1437,13 +1601,15 @@ def _discover_entry_point_backends(
     expected_version: str,
     expected_abi: int,
     preferred_arch: str | None,
+    variant: str | None = None,
 ) -> InstalledCudaBackend | None:
     """Resolve a validated CUDA backend from installed ``generativeqc.cuda_backends`` entry points."""
     try:
         entries = importlib.metadata.entry_points(group=ENTRY_POINT_GROUP)
     except (OSError, RuntimeError, ValueError, TypeError):
         return None
-    fallback: InstalledCudaBackend | None = None
+    requested_variant = None if variant is None else normalize_backend_variant(variant)
+    candidates: list[InstalledCudaBackend] = []
     for ep in entries:
         try:
             provider = ep.load()
@@ -1459,11 +1625,23 @@ def _discover_entry_point_backends(
             backend = None
         if backend is None:
             continue
-        if preferred_arch is None or backend.arch == preferred_arch:
-            return backend
-        if fallback is None:
-            fallback = backend
-    return fallback
+        if requested_variant == HESSIAN_SLIM_BACKEND_VARIANT:
+            if not backend.has_hessian_aot:
+                continue
+        elif requested_variant is not None and backend.variant != requested_variant:
+            continue
+        candidates.append(backend)
+
+    if not candidates:
+        return None
+
+    def _rank(item: InstalledCudaBackend) -> tuple[int, int]:
+        arch_match = 0 if (preferred_arch is None or item.arch == preferred_arch) else 1
+        hessian_pref = 0 if (requested_variant is None and item.has_hessian_aot) else 1
+        return (arch_match, hessian_pref)
+
+    candidates.sort(key=_rank)
+    return candidates[0]
 
 
 def _discover_cached_backend(
@@ -1471,9 +1649,15 @@ def _discover_cached_backend(
     expected_version: str,
     expected_abi: int,
     preferred_arch: str | None,
+    variant: str | None = None,
     cache_root: Path | None = None,
 ) -> InstalledCudaBackend | None:
-    """Locate an already-installed and SHA-256-verified cached CUDA backend."""
+    """Locate an already-installed and SHA-256-verified cached CUDA backend.
+
+    When ``variant`` is ``None``, automatically prefers an already-installed
+    verified ``hessian-slim`` backend for the matching architecture before
+    falling back to ``standard``.
+    """
     root = backend_cache_root() if cache_root is None else Path(cache_root).expanduser()
     arches_to_check: list[str] = []
     if preferred_arch is not None:
@@ -1484,25 +1668,39 @@ def _discover_cached_backend(
         if arch not in arches_to_check:
             arches_to_check.append(arch)
 
+    variants_to_check: tuple[str, ...] = (
+        (normalize_backend_variant(variant),)
+        if variant is not None
+        else (HESSIAN_SLIM_BACKEND_VARIANT, DEFAULT_BACKEND_VARIANT)
+    )
+
     for arch in arches_to_check:
-        candidate_dir = backend_install_dir(
-            arch,
-            version=expected_version,
-            cuda_local_version=CUDA_LOCAL_VERSION,
-            cache_root=root,
-        )
-        if not candidate_dir.is_dir():
-            continue
-        try:
-            return validate_backend_directory(
-                candidate_dir,
-                origin="cache",
-                expected_version=expected_version,
-                expected_abi=expected_abi,
-                require_metadata=True,
+        for candidate_variant in variants_to_check:
+            candidate_dir = backend_install_dir(
+                arch,
+                version=expected_version,
+                cuda_local_version=CUDA_LOCAL_VERSION,
+                variant=candidate_variant,
+                cache_root=root,
             )
-        except (OSError, ValueError):
-            continue
+            if not candidate_dir.is_dir():
+                continue
+            try:
+                installed = validate_backend_directory(
+                    candidate_dir,
+                    origin="cache",
+                    expected_version=expected_version,
+                    expected_abi=expected_abi,
+                    require_metadata=True,
+                )
+            except (OSError, ValueError):
+                continue
+            if (
+                candidate_variant == HESSIAN_SLIM_BACKEND_VARIANT
+                and not installed.has_hessian_aot
+            ):
+                continue
+            return installed
     return None
 
 
@@ -1511,20 +1709,32 @@ def resolve_cuda_library_path(
     *,
     device_id: int = 0,
     allow_auto_fetch: bool | None = None,
+    variant: str | None = None,
 ) -> Path | None:
     """Resolve the CUDA-capable ``libgenerativeqc.so`` path for ``device="cuda"``.
 
-    Returns ``None`` if ``bundled_library`` already contains CUDA device images
-    so the caller incurs zero overhead on CUDA wheels and local CUDA builds.
-    Otherwise resolves across explicit ``GENERATIVEQC_CUDA_BACKEND_DIR``,
-    entry-point plugins, verified XDG cache, and optional verified auto-fetch.
+    Returns ``None`` if ``bundled_library`` already satisfies the requested
+    CUDA backend (zero overhead on CUDA wheels and local CUDA builds unless
+    ``GENERATIVEQC_CUDA_BACKEND_VARIANT=hessian-slim`` is requested on a
+    bundled library lacking linked CUDA Hessian AOT v2). Otherwise resolves
+    across explicit ``GENERATIVEQC_CUDA_BACKEND_DIR``, entry-point plugins,
+    verified XDG cache (preferring an already-installed ``hessian-slim``
+    backend when no variant is forced), and optional verified auto-fetch.
     """
     from . import _native
 
     if not sys.platform.startswith("linux"):
         return None
+    requested_variant = (
+        configured_backend_variant()
+        if variant is None
+        else normalize_backend_variant(variant)
+    )
     if bundled_library is not None and elf_has_cuda_device_image(bundled_library):
-        return None
+        if requested_variant != HESSIAN_SLIM_BACKEND_VARIANT:
+            return None
+        if probe_library_hessian_aot_version(bundled_library) == 2:
+            return None
 
     expected_version = base_package_version()
     expected_abi = _native.ABI_VERSION
@@ -1548,6 +1758,7 @@ def resolve_cuda_library_path(
         expected_version=expected_version,
         expected_abi=expected_abi,
         preferred_arch=preferred_arch,
+        variant=requested_variant,
     )
     if plugin_backend is not None:
         return plugin_backend.library_path
@@ -1557,11 +1768,13 @@ def resolve_cuda_library_path(
         expected_version=expected_version,
         expected_abi=expected_abi,
         preferred_arch=preferred_arch,
+        variant=requested_variant,
     )
     if cached_backend is not None:
         return cached_backend.library_path
 
     # Tier 5: Optional verified multi-mirror auto-fetch.
+    fetch_variant = requested_variant or DEFAULT_BACKEND_VARIANT
     should_fetch = (
         auto_fetch_enabled() if allow_auto_fetch is None else allow_auto_fetch
     )
@@ -1569,6 +1782,7 @@ def resolve_cuda_library_path(
         installed = install_cuda_backend(
             arch=preferred_arch,
             version=expected_version,
+            variant=fetch_variant,
             device_id=device_id,
         )
         return installed.library_path
@@ -1589,11 +1803,16 @@ def resolve_cuda_library_path(
         )
         raise RuntimeError(msg)
 
+    variant_flag = (
+        f" --variant {fetch_variant}"
+        if fetch_variant != DEFAULT_BACKEND_VARIANT
+        else ""
+    )
     msg = (
-        f"CPU-only GenerativeQC installation has no cached CUDA backend for "
-        f"{preferred_arch} (auto-fetch is disabled via GENERATIVEQC_CUDA_AUTO_FETCH=0). "
-        f"Install one with `generativeqc-cuda install --arch {preferred_arch}` or "
-        "set GENERATIVEQC_CUDA_BACKEND_DIR."
+        f"No cached CUDA backend for {preferred_arch} (variant={fetch_variant}, "
+        "auto-fetch is disabled via GENERATIVEQC_CUDA_AUTO_FETCH=0). "
+        f"Install one with `generativeqc-cuda install --arch {preferred_arch}{variant_flag}` "
+        "or set GENERATIVEQC_CUDA_BACKEND_DIR."
     )
     raise RuntimeError(msg)
 
@@ -1643,9 +1862,24 @@ def backend_status(*, device_id: int = 0) -> CudaBackendStatus:
     devices = detect_host_cuda_devices()
     recommended_arch = select_backend_arch(devices, device_id=device_id)
     expected_version = base_package_version()
+    requested_variant = configured_backend_variant()
     active: InstalledCudaBackend | None = None
 
-    if bundled is not None and bundled_has_cuda:
+    bundled_hessian_version = (
+        probe_library_hessian_aot_version(bundled)
+        if bundled is not None and bundled_has_cuda
+        else 0
+    )
+    bundled_satisfies_request = (
+        bundled is not None
+        and bundled_has_cuda
+        and (
+            requested_variant != HESSIAN_SLIM_BACKEND_VARIANT
+            or bundled_hessian_version == 2
+        )
+    )
+
+    if bundled is not None and bundled_satisfies_request:
         active = InstalledCudaBackend(
             root=bundled.parent,
             library_path=bundled,
@@ -1656,6 +1890,9 @@ def backend_status(*, device_id: int = 0) -> CudaBackendStatus:
             source_identity="",
             origin="bundled",
             files={bundled.name: _sha256_file(bundled)},
+            variant=DEFAULT_BACKEND_VARIANT,
+            hessian_aot_version=bundled_hessian_version,
+            hessian_aot_profile="",
         )
     else:
         if env_dir := os.environ.get("GENERATIVEQC_CUDA_BACKEND_DIR", "").strip():
@@ -1674,12 +1911,14 @@ def backend_status(*, device_id: int = 0) -> CudaBackendStatus:
                 expected_version=expected_version,
                 expected_abi=_native.ABI_VERSION,
                 preferred_arch=recommended_arch,
+                variant=requested_variant,
             )
         if active is None:
             active = _discover_cached_backend(
                 expected_version=expected_version,
                 expected_abi=_native.ABI_VERSION,
                 preferred_arch=recommended_arch,
+                variant=requested_variant,
             )
 
     return CudaBackendStatus(
@@ -1692,4 +1931,5 @@ def backend_status(*, device_id: int = 0) -> CudaBackendStatus:
         active_backend=active,
         cache_root=str(backend_cache_root()),
         auto_fetch_enabled=auto_fetch_enabled(),
+        requested_variant=requested_variant,
     )

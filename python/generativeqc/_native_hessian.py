@@ -85,14 +85,20 @@ def cuda_hessian_bridge(library: typing.Any) -> typing.Any:
     """Resolve the linked ABI without initializing CUDA or preparing a molecule."""
     version = getattr(library, "generativeqc_ks_hessian_cuda_version_v2", None)
     execute = getattr(library, "generativeqc_ks_hessian_cuda_v2", None)
+    install_hint = (
+        "Install the opt-in prebuilt slim CUDA Hessian backend with "
+        "`generativeqc-cuda install --variant hessian-slim` (or build from "
+        "source with -DGENERATIVEQC_ENABLE_HESSIAN_AOT_LEAVES=ON "
+        "-DGENERATIVEQC_HESSIAN_AOT_PROFILE=slim)."
+    )
     if version is None or execute is None:
         raise NotImplementedError(
-            "native CUDA Hessian bridge is unavailable; no Python/JIT fallback"
+            f"native CUDA Hessian bridge is unavailable; no Python/JIT fallback. {install_hint}"
         )
     version.argtypes, version.restype = [], ct.c_uint32
     if version() != 2:
         raise NotImplementedError(
-            "CUDA Hessian requires a linked build-time AOT package; no Python/JIT fallback"
+            f"CUDA Hessian requires a linked build-time AOT package; no Python/JIT fallback. {install_hint}"
         )
     return execute
 

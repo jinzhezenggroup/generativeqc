@@ -15,7 +15,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .cuda_backend import (
+    DEFAULT_BACKEND_VARIANT,
+    HESSIAN_SLIM_BACKEND_VARIANT,
     SUPPORTED_BACKEND_ARCHES,
+    SUPPORTED_BACKEND_VARIANTS,
     CudaBackendStatus,
     backend_status,
     clear_cuda_backend_cache,
@@ -65,6 +68,20 @@ def _build_parser() -> argparse.ArgumentParser:
             + ", ".join(SUPPORTED_BACKEND_ARCHES)
             + "."
         ),
+    )
+    install_parser.add_argument(
+        "--variant",
+        choices=SUPPORTED_BACKEND_VARIANTS,
+        default=None,
+        help=(
+            "CUDA backend flavor: 'standard' (default, energy/forces) or "
+            "'hessian-slim' (opt-in slim max-angular=2 CUDA Hessian AOT)."
+        ),
+    )
+    install_parser.add_argument(
+        "--hessian",
+        action="store_true",
+        help="Shorthand for --variant hessian-slim (opt-in slim CUDA Hessian AOT backend).",
     )
     install_parser.add_argument(
         "--version",
@@ -175,11 +192,21 @@ def _format_status(status: CudaBackendStatus) -> str:
     lines.append(
         f"Recommended backend  : {status.recommended_arch or '(unsupported/none)'}"
     )
+    if status.requested_variant is not None:
+        lines.append(f"Requested variant    : {status.requested_variant}")
     active = status.active_backend
     if active is not None:
+        if active.has_hessian_aot:
+            profile_suffix = (
+                f"/{active.hessian_aot_profile}" if active.hessian_aot_profile else ""
+            )
+            hessian_label = f"v{active.hessian_aot_version}{profile_suffix}"
+        else:
+            hessian_label = "unavailable"
         lines.append(
             f"Active CUDA backend  : {active.library_path} "
-            f"(origin={active.origin}, arch={active.arch})"
+            f"(origin={active.origin}, arch={active.arch}, "
+            f"variant={active.variant}, hessian_aot={hessian_label})"
         )
     else:
         lines.append("Active CUDA backend  : not installed")
@@ -201,9 +228,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "install":
+            if args.hessian and args.variant == DEFAULT_BACKEND_VARIANT:
+                msg = "--hessian cannot be combined with --variant standard"
+                raise ValueError(msg)
+            selected_variant = (
+                HESSIAN_SLIM_BACKEND_VARIANT
+                if args.hessian
+                else (args.variant or DEFAULT_BACKEND_VARIANT)
+            )
             installed = install_cuda_backend(
                 arch=args.arch,
                 version=args.version,
+                variant=selected_variant,
                 manifest=args.manifest,
                 url=args.url,
                 sha256=args.sha256,
@@ -216,7 +252,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(installed.to_dict(), indent=2, sort_keys=True))
             else:
                 print(
-                    f"Installed verified CUDA backend ({installed.arch}, v{installed.version}) "
+                    f"Installed verified CUDA backend ({installed.arch}, "
+                    f"variant={installed.variant}, v{installed.version}) "
                     f"at {installed.root}"
                 )
             return 0

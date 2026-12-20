@@ -82,6 +82,9 @@ def _make_backend_archive(
     arch: str = "sm_120",
     version: str = "0.1.0",
     abi_version: int = 0,
+    variant: str = cuda_backend.DEFAULT_BACKEND_VARIANT,
+    hessian_aot_version: int = 0,
+    hessian_aot_profile: str = "",
     extra_members: list[tuple[tarfile.TarInfo, bytes | None]] | None = None,
 ) -> tuple[Path, Path, str]:
     """Create a verifiable synthetic CUDA backend archive and local manifest."""
@@ -98,6 +101,9 @@ def _make_backend_archive(
         "version": version,
         "cuda_local_version": "cu129",
         "arch": arch,
+        "variant": variant,
+        "hessian_aot_version": hessian_aot_version,
+        "hessian_aot_profile": hessian_aot_profile,
         "platform": cuda_backend.current_platform_tag(),
         "abi_version": abi_version,
         "source_identity": "test-source-identity",
@@ -106,8 +112,11 @@ def _make_backend_archive(
     }
     meta_bytes = json.dumps(backend_meta, indent=2, sort_keys=True).encode("utf-8")
 
+    variant_prefix = (
+        "" if variant == cuda_backend.DEFAULT_BACKEND_VARIANT else f"{variant}-"
+    )
     archive_name = (
-        f"generativeqc-cuda-{version}-cu129-{arch}-"
+        f"generativeqc-cuda-{variant_prefix}{version}-cu129-{arch}-"
         f"{cuda_backend.current_platform_tag()}.tar.gz"
     )
     archive_path = dest_dir / archive_name
@@ -139,6 +148,9 @@ def _make_backend_archive(
         "artifacts": [
             {
                 "arch": arch,
+                "variant": variant,
+                "hessian_aot_version": hessian_aot_version,
+                "hessian_aot_profile": hessian_aot_profile,
                 "filename": archive_name,
                 "sha256": archive_sha,
                 "size_bytes": archive_path.stat().st_size,
@@ -416,3 +428,182 @@ def test_default_mirrors_target_github_releases_and_race_fastest(
         "https://slow.invalid/a",
         "https://dead.invalid/a",
     ]
+
+
+def test_hessian_slim_variant_install_preference_and_env_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    dist_dir = tmp_path / "dist"
+    cache_dir = tmp_path / "cache"
+    std_archive, std_manifest_path, _ = _make_backend_archive(
+        dist_dir,
+        arch="sm_120",
+        version="0.1.0",
+        variant="standard",
+        hessian_aot_version=0,
+    )
+    std_manifest = json.loads(std_manifest_path.read_text(encoding="utf-8"))
+    _, slim_manifest_path, _ = _make_backend_archive(
+        dist_dir,
+        arch="sm_120",
+        version="0.1.0",
+        variant="hessian-slim",
+        hessian_aot_version=2,
+        hessian_aot_profile="slim",
+    )
+    slim_manifest = json.loads(slim_manifest_path.read_text(encoding="utf-8"))
+    combined = {
+        **std_manifest,
+        "artifacts": [*std_manifest["artifacts"], *slim_manifest["artifacts"]],
+    }
+    combined_manifest_path = dist_dir / "cuda-backends-manifest.json"
+    combined_manifest_path.write_text(json.dumps(combined, indent=2), encoding="utf-8")
+
+    # Standard and hessian-slim live in sibling cache slots without colliding.
+    std_installed = cuda_backend.install_cuda_backend(
+        arch="sm_120",
+        version="0.1.0",
+        variant="standard",
+        manifest=combined_manifest_path,
+        cache_root=cache_dir,
+    )
+    slim_installed = cuda_backend.install_cuda_backend(
+        arch="sm_120",
+        version="0.1.0",
+        variant="hessian-slim",
+        manifest=combined_manifest_path,
+        cache_root=cache_dir,
+    )
+    assert std_installed.root.name == "cu129-sm_120"
+    assert slim_installed.root.name == "cu129-sm_120-hessian-slim"
+    assert std_installed.has_hessian_aot is False
+    assert slim_installed.has_hessian_aot is True
+    assert slim_installed.hessian_aot_version == 2
+    assert slim_installed.hessian_aot_profile == "slim"
+
+    # Installing a non-Hessian archive into --variant hessian-slim fails closed.
+    with pytest.raises(ValueError, match="CUDA Hessian AOT v2"):
+        cuda_backend.install_cuda_backend(
+            arch="sm_120",
+            version="0.1.0",
+            variant="hessian-slim",
+            url=str(std_archive),
+            cache_root=tmp_path / "bad_cache",
+        )
+
+    (tmp_path / "cpu").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "cuda").mkdir(parents=True, exist_ok=True)
+    cpu_so = _make_minimal_elf64(
+        tmp_path / "cpu" / "libgenerativeqc.so", sections=(b".text",)
+    )
+    cuda_so = _make_minimal_elf64(
+        tmp_path / "cuda" / "libgenerativeqc.so", sections=(b".text", b".nv_fatbin")
+    )
+    monkeypatch.delenv("GENERATIVEQC_CUDA_BACKEND_DIR", raising=False)
+    monkeypatch.delenv("GENERATIVEQC_CUDA_BACKEND_VARIANT", raising=False)
+    monkeypatch.setenv("GENERATIVEQC_CUDA_CACHE_DIR", str(cache_dir))
+    monkeypatch.setenv("GENERATIVEQC_CUDA_AUTO_FETCH", "0")
+    monkeypatch.setattr(cuda_backend, "base_package_version", lambda: "0.1.0")
+    monkeypatch.setattr(
+        cuda_backend,
+        "detect_host_cuda_devices",
+        lambda: (cuda_backend.CudaDeviceInfo(0, "NVIDIA GeForce RTX 5090", 12, 0),),
+    )
+
+    # Automatic preference picks an already-installed hessian-slim backend.
+    assert cuda_backend.resolve_cuda_library_path(cpu_so) == slim_installed.library_path
+
+    # Explicit GENERATIVEQC_CUDA_BACKEND_VARIANT=standard selects standard.
+    monkeypatch.setenv("GENERATIVEQC_CUDA_BACKEND_VARIANT", "standard")
+    assert cuda_backend.resolve_cuda_library_path(cpu_so) == std_installed.library_path
+
+    # Explicit GENERATIVEQC_CUDA_BACKEND_VARIANT=hessian-slim overrides a bundled
+    # CUDA wheel that lacks linked Hessian AOT, but keeps a bundled Hessian build.
+    monkeypatch.setenv("GENERATIVEQC_CUDA_BACKEND_VARIANT", "hessian-slim")
+    monkeypatch.setattr(cuda_backend, "probe_library_hessian_aot_version", lambda _p: 0)
+    assert (
+        cuda_backend.resolve_cuda_library_path(cuda_so) == slim_installed.library_path
+    )
+    monkeypatch.setattr(cuda_backend, "probe_library_hessian_aot_version", lambda _p: 2)
+    assert cuda_backend.resolve_cuda_library_path(cuda_so) is None
+
+    # Invalid variant environment variable fails closed.
+    monkeypatch.setenv("GENERATIVEQC_CUDA_BACKEND_VARIANT", "invalid-flavor")
+    with pytest.raises(ValueError, match="Unsupported CUDA backend variant"):
+        cuda_backend.resolve_cuda_library_path(cpu_so)
+    monkeypatch.delenv("GENERATIVEQC_CUDA_BACKEND_VARIANT", raising=False)
+
+    # CLI --hessian shorthand, conflict check, and status reporting.
+    rc = cuda_cli.main(
+        [
+            "install",
+            "--arch",
+            "sm_120",
+            "--hessian",
+            "--version",
+            "0.1.0",
+            "--manifest",
+            str(combined_manifest_path),
+            "--dir",
+            str(cache_dir),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["variant"] == "hessian-slim"
+    assert payload["has_hessian_aot"] is True
+    assert payload["hessian_aot_version"] == 2
+
+    rc_conflict = cuda_cli.main(["install", "--hessian", "--variant", "standard"])
+    assert rc_conflict == 1
+    assert "--hessian cannot be combined" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        "generativeqc._native._candidate_paths",
+        lambda: (cpu_so,),
+    )
+    rc_status = cuda_cli.main(["status"])
+    assert rc_status == 0
+    status_text = capsys.readouterr().out
+    assert "variant=hessian-slim" in status_text
+    assert "hessian_aot=v2/slim" in status_text
+
+    rc_status_json = cuda_cli.main(["status", "--json"])
+    assert rc_status_json == 0
+    status_json = json.loads(capsys.readouterr().out)
+    assert status_json["active_has_hessian_aot"] is True
+    assert status_json["active_backend"]["variant"] == "hessian-slim"
+
+
+def test_native_hessian_bridge_error_mentions_hessian_slim_install() -> None:
+    from types import SimpleNamespace
+
+    from generativeqc import _native_hessian
+
+    missing_lib = SimpleNamespace()
+    with pytest.raises(
+        NotImplementedError,
+        match=r"no Python/JIT fallback.*generativeqc-cuda install --variant hessian-slim",
+    ):
+        _native_hessian.cuda_hessian_bridge(missing_lib)
+
+    class _ZeroVersion:
+        def __init__(self) -> None:
+            self.argtypes: list[object] = []
+            self.restype: object = None
+
+        def __call__(self) -> int:
+            return 0
+
+    no_aot_lib = SimpleNamespace(
+        generativeqc_ks_hessian_cuda_version_v2=_ZeroVersion(),
+        generativeqc_ks_hessian_cuda_v2=object(),
+    )
+    with pytest.raises(
+        NotImplementedError,
+        match=r"no Python/JIT fallback.*generativeqc-cuda install --variant hessian-slim",
+    ):
+        _native_hessian.cuda_hessian_bridge(no_aot_lib)

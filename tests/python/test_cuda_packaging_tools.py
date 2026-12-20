@@ -161,3 +161,158 @@ endif()
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_package_cuda_backend_hessian_slim_and_combined_manifest(
+    tmp_path: Path,
+) -> None:
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+    _write_minimal_cuda_elf(build_dir / "libgenerativeqc.so")
+
+    out_dir = tmp_path / "dist"
+    std_archive, std_entry = package_cuda_backend(
+        build_dir=build_dir,
+        arch="sm_120",
+        output_dir=out_dir,
+        version="0.1.0",
+        variant="standard",
+        strip_binaries=False,
+        require_provider_free=False,
+        check_elf=False,
+        probe_abi=False,
+        abi_version_override=0,
+        hessian_aot_version_override=0,
+    )
+    assert std_entry["variant"] == "standard"
+    assert std_entry["hessian_aot_version"] == 0
+    assert "hessian-slim" not in std_archive.name
+
+    # Packaging hessian-slim without linked CUDA Hessian AOT v2 fails closed.
+    with pytest.raises(ValueError, match="does not expose linked CUDA Hessian AOT v2"):
+        package_cuda_backend(
+            build_dir=build_dir,
+            arch="sm_120",
+            output_dir=out_dir,
+            version="0.1.0",
+            variant="hessian-slim",
+            strip_binaries=False,
+            require_provider_free=False,
+            check_elf=False,
+            probe_abi=False,
+            abi_version_override=0,
+            hessian_aot_version_override=0,
+        )
+
+    slim_archive, slim_entry = package_cuda_backend(
+        build_dir=build_dir,
+        arch="sm_120",
+        output_dir=out_dir,
+        version="0.1.0",
+        variant="hessian-slim",
+        strip_binaries=False,
+        require_provider_free=False,
+        check_elf=False,
+        probe_abi=False,
+        abi_version_override=0,
+        hessian_aot_version_override=2,
+    )
+    assert slim_entry["variant"] == "hessian-slim"
+    assert slim_entry["hessian_aot_version"] == 2
+    assert slim_entry["hessian_aot_profile"] == "slim"
+    assert slim_archive.name.startswith(
+        "generativeqc-cuda-hessian-slim-0.1.0-cu129-sm_120-"
+    )
+
+    manifest_path = out_dir / "cuda-backends-manifest.json"
+    manifest = build_backend_manifest(
+        meta_files=list(out_dir.glob("*.meta.json")),
+        output_path=manifest_path,
+        base_urls=["https://example.invalid/v0.1.0"],
+    )
+    assert len(manifest["artifacts"]) == 2
+    by_variant = {item["variant"]: item for item in manifest["artifacts"]}
+    assert set(by_variant) == {"standard", "hessian-slim"}
+    assert by_variant["hessian-slim"]["hessian_aot_version"] == 2
+
+    installed = cuda_backend.install_cuda_backend(
+        arch="sm_120",
+        version="0.1.0",
+        variant="hessian-slim",
+        manifest=manifest_path,
+        cache_root=tmp_path / "cache",
+    )
+    assert installed.variant == "hessian-slim"
+    assert installed.has_hessian_aot is True
+    assert installed.hessian_aot_profile == "slim"
+
+
+def test_cmake_hessian_aot_profile_resolution(tmp_path: Path) -> None:
+    import sys
+
+    cmake_exe = shutil.which("cmake")
+    if cmake_exe is None:
+        pytest.skip("cmake not installed")
+
+    slim_dir = tmp_path / "slim"
+    slim_dir.mkdir()
+    slim_script = slim_dir / "check_slim.cmake"
+    slim_script.write_text(
+        f"""
+set(PROJECT_SOURCE_DIR "{ROOT}")
+set(CMAKE_CURRENT_SOURCE_DIR "{ROOT}")
+set(CMAKE_CURRENT_BINARY_DIR "{slim_dir}")
+set(Python3_EXECUTABLE "{sys.executable}")
+function(set_property)
+endfunction()
+include("{ROOT / "cmake" / "GenerativeQCHessianAot.cmake"}")
+set(GENERATIVEQC_HESSIAN_AOT_PROFILE "slim")
+generativeqc_resolve_hessian_aot_inventory(SLIM_INV "")
+file(WRITE "{slim_dir / "resolved.txt"}" "${{SLIM_INV}}")
+""",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [cmake_exe, "-P", str(slim_script)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert (
+        "Hessian AOT (slim): slim factorized orbital-d/auxiliary-f closure"
+        in res.stdout
+    )
+    inv_path = Path((slim_dir / "resolved.txt").read_text(encoding="utf-8").strip())
+    data = json.loads(inv_path.read_text(encoding="utf-8"))
+    assert data["integral_schedule"] == "factorized"
+    for item in data["integrals"]:
+        ang = item["angular"]
+        if item["family"] == "coulomb_metric":
+            assert max(ang) <= 3
+        elif item["family"] == "three_center_eri":
+            assert max(ang[:2]) <= 2 and ang[2] <= 3
+        else:
+            assert max(ang) <= 2
+
+    bad_script = tmp_path / "check_bad.cmake"
+    bad_script.write_text(
+        f"""
+set(PROJECT_SOURCE_DIR "{ROOT}")
+set(CMAKE_CURRENT_SOURCE_DIR "{ROOT}")
+set(CMAKE_CURRENT_BINARY_DIR "{tmp_path / "bad"}")
+set(Python3_EXECUTABLE "{sys.executable}")
+include("{ROOT / "cmake" / "GenerativeQCHessianAot.cmake"}")
+set(GENERATIVEQC_HESSIAN_AOT_PROFILE "unknown-profile")
+generativeqc_resolve_hessian_aot_inventory(BAD_INV "")
+""",
+        encoding="utf-8",
+    )
+    bad = subprocess.run(
+        [cmake_exe, "-P", str(bad_script)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode != 0
+    assert "Invalid GENERATIVEQC_HESSIAN_AOT_PROFILE" in bad.stderr

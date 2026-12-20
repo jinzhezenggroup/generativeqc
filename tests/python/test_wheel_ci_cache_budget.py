@@ -145,6 +145,7 @@ def test_tool_environment_cache_remains_success_only() -> None:
         "needs: [cross_platform_plan, build_wheels, build_cpu_wheel, "
         "build_cpu_wheel_aarch64, build_cpu_wheel_macos_arm64, "
         "build_cpu_wheel_windows_amd64, release_cpu_wheel, "
-        "release_cuda_wheel, publish_pypi]"
+        "release_cuda_wheel, publish_pypi, build_cuda_backends, "
+        "release_cuda_backends]"
     ) in aggregate
     assert "if: always()" in aggregate
