@@ -172,6 +172,9 @@ class CcPreparedBatch final : public CorrelatedPreparedBatch, public BatchCcPerf
       std::size_t index) const override {
     return owner(index).cc_performance_diagnostic();
   }
+  std::optional<cc::T1Diagnostic> cc_t1_diagnostic(std::size_t index) const override {
+    return owner(index).cc_t1_diagnostic();
+  }
 };
 
 }  // namespace

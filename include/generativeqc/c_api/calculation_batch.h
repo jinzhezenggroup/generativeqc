@@ -657,6 +657,30 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_correlation_di
  */
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_cc_performance_diagnostic(
     const generativeqc_calculation* calculation, generativeqc_cc_performance_diagnostic* out);
+/** Most recent converged coupled-cluster singles-amplitude T1 diagnostic; NULL out probes
+ * availability. */
+/** @native-contract generativeqc_calculation_get_cc_t1_diagnostic_v1
+ * @behavior Read the latest converged coupled-cluster singles-amplitude T1 diagnostic.
+ * @inputs Initialize every supplied versioned descriptor with sizeof(its complete type) and
+ * GENERATIVEQC_ABI_VERSION; zero-initialize other fields before assigning options. NULL out
+ * probes availability.
+ * @outputs Copies the raw singles Frobenius norm, active correlated electron count, derived T1
+ * diagnostic, and unrestricted spin-block norms when unrestricted is nonzero. Restricted solves
+ * use spatial orbitals (T1 = t1_norm / sqrt(correlated_electrons)); unrestricted solves use spin
+ * orbitals (t1_norm = hypot(t1_alpha_norm, t1_beta_norm), T1 = t1_norm / sqrt(2 *
+ * correlated_electrons)).
+ * @errors NOT_IMPLEMENTED means no converged CC singles diagnostic is available (including MP2,
+ * non-converged CC solves, or zero correlated electrons); invalid owner, ABI mismatch, or mapped
+ * failures leave output unchanged.
+ * @lifetime All input/output buffers are borrowed only for this call; successful copies belong
+ * to the caller. Keep the owner and its context alive throughout the call.
+ * @execution Synchronous; serialize calls involving the same owner/context, including queries
+ * and destruction. No concurrent execute/query or destroy/use is supported.
+ * @units Norms and T1 diagnostic are dimensionless; correlated_electrons is an integer electron
+ * count.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_cc_t1_diagnostic_v1(
+    const generativeqc_calculation* calculation, generativeqc_cc_t1_diagnostic_v1* out);
 
 /**
  * Read one batch item's precision record by its original input index.
@@ -1172,6 +1196,26 @@ generativeqc_batch_get_correlation_diagnostic(const generativeqc_batch* batch, u
  */
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_cc_performance_diagnostic(
     const generativeqc_batch* batch, uint32_t index, generativeqc_cc_performance_diagnostic* out);
+/** Input-ordered counterpart of generativeqc_calculation_get_cc_t1_diagnostic_v1. */
+/** @native-contract generativeqc_batch_get_cc_t1_diagnostic_v1
+ * @behavior Read one batch item's latest converged coupled-cluster singles-amplitude T1 diagnostic.
+ * @inputs Initialize every supplied versioned descriptor with sizeof(its complete type) and
+ * GENERATIVEQC_ABI_VERSION; zero-initialize other fields before assigning options. NULL out
+ * probes availability. index is the zero-based original input index, not a bucket index.
+ * @outputs Copies the raw singles Frobenius norm, active correlated electron count, derived T1
+ * diagnostic, and unrestricted spin-block norms when unrestricted is nonzero. Non-converged
+ * batch items never publish partial diagnostic values.
+ * @errors NOT_IMPLEMENTED means no converged CC singles diagnostic is available for this item;
+ * invalid owner/index, ABI mismatch, or mapped failures leave output unchanged.
+ * @lifetime All input/output buffers are borrowed only for this call; successful copies belong
+ * to the caller. Keep the owner and its context alive throughout the call.
+ * @execution Synchronous; serialize calls involving the same owner/context, including queries
+ * and destruction. No concurrent execute/query or destroy/use is supported.
+ * @units Norms and T1 diagnostic are dimensionless; correlated_electrons is an integer electron
+ * count.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_cc_t1_diagnostic_v1(
+    const generativeqc_batch* batch, uint32_t index, generativeqc_cc_t1_diagnostic_v1* out);
 
 /** Input-ordered counterpart of generativeqc_calculation_get_ks_diagnostic.
  * Solves without a completed KS record have none; normal nonconverged solves

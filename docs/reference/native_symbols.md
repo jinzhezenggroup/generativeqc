@@ -126,6 +126,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_calculation_get_precision_work](#native-c-generativeqc-calculation-get-precision-work)
 - [generativeqc_calculation_get_correlation_diagnostic](#native-c-generativeqc-calculation-get-correlation-diagnostic)
 - [generativeqc_calculation_get_cc_performance_diagnostic](#native-c-generativeqc-calculation-get-cc-performance-diagnostic)
+- [generativeqc_calculation_get_cc_t1_diagnostic_v1](#native-c-generativeqc-calculation-get-cc-t1-diagnostic-v1)
 - [generativeqc_batch_get_precision_provenance](#native-c-generativeqc-batch-get-precision-provenance)
 - [generativeqc_batch_get_incremental_direct_jk_diagnostic](#native-c-generativeqc-batch-get-incremental-direct-jk-diagnostic)
 - [generativeqc_batch_get_precision_work](#native-c-generativeqc-batch-get-precision-work)
@@ -147,6 +148,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_batch_get_spin_squared_v1](#native-c-generativeqc-batch-get-spin-squared-v1)
 - [generativeqc_batch_get_correlation_diagnostic](#native-c-generativeqc-batch-get-correlation-diagnostic)
 - [generativeqc_batch_get_cc_performance_diagnostic](#native-c-generativeqc-batch-get-cc-performance-diagnostic)
+- [generativeqc_batch_get_cc_t1_diagnostic_v1](#native-c-generativeqc-batch-get-cc-t1-diagnostic-v1)
 - [generativeqc_batch_get_ks_diagnostic](#native-c-generativeqc-batch-get-ks-diagnostic)
 - [generativeqc_batch_get_ks_coulomb_exchange_work_v1](#native-c-generativeqc-batch-get-ks-coulomb-exchange-work-v1)
 - [generativeqc_batch_get_ks_transport_diagnostic](#native-c-generativeqc-batch-get-ks-transport-diagnostic)
@@ -3633,6 +3635,43 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** *_seconds are seconds; other work fields are logical counts.
 
+(native-c-generativeqc-calculation-get-cc-t1-diagnostic-v1)=
+## generativeqc_calculation_get_cc_t1_diagnostic_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_cc_t1_diagnostic_v1 ( const generativeqc_calculation * calculation , generativeqc_cc_t1_diagnostic_v1 * out ) ;
+```
+
+Most recent converged coupled-cluster singles-amplitude T1 diagnostic; NULL out probes
+availability.
+
+**Behavior.** Read the latest converged coupled-cluster singles-amplitude T1 diagnostic.
+
+**Inputs.** Initialize every supplied versioned descriptor with sizeof(its complete type) and
+GENERATIVEQC_ABI_VERSION; zero-initialize other fields before assigning options. NULL out
+probes availability.
+
+**Outputs.** Copies the raw singles Frobenius norm, active correlated electron count, derived T1
+diagnostic, and unrestricted spin-block norms when unrestricted is nonzero. Restricted solves
+use spatial orbitals (T1 = t1_norm / sqrt(correlated_electrons)); unrestricted solves use spin
+orbitals (t1_norm = hypot(t1_alpha_norm, t1_beta_norm), T1 = t1_norm / sqrt(2 *
+correlated_electrons)).
+
+**Errors.** NOT_IMPLEMENTED means no converged CC singles diagnostic is available (including MP2,
+non-converged CC solves, or zero correlated electrons); invalid owner, ABI mismatch, or mapped
+failures leave output unchanged.
+
+**Lifetime.** All input/output buffers are borrowed only for this call; successful copies belong
+to the caller. Keep the owner and its context alive throughout the call.
+
+**Execution.** Synchronous; serialize calls involving the same owner/context, including queries
+and destruction. No concurrent execute/query or destroy/use is supported.
+
+**Units.** Norms and T1 diagnostic are dimensionless; correlated_electrons is an integer electron
+count.
+
 (native-c-generativeqc-batch-get-precision-provenance)=
 ## generativeqc_batch_get_precision_provenance
 
@@ -4347,6 +4386,39 @@ to the caller. Keep the owner and its context alive throughout the call.
 and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** *_seconds are seconds; other work fields are logical counts.
+
+(native-c-generativeqc-batch-get-cc-t1-diagnostic-v1)=
+## generativeqc_batch_get_cc_t1_diagnostic_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_cc_t1_diagnostic_v1 ( const generativeqc_batch * batch , uint32_t index , generativeqc_cc_t1_diagnostic_v1 * out ) ;
+```
+
+Input-ordered counterpart of generativeqc_calculation_get_cc_t1_diagnostic_v1.
+
+**Behavior.** Read one batch item's latest converged coupled-cluster singles-amplitude T1 diagnostic.
+
+**Inputs.** Initialize every supplied versioned descriptor with sizeof(its complete type) and
+GENERATIVEQC_ABI_VERSION; zero-initialize other fields before assigning options. NULL out
+probes availability. index is the zero-based original input index, not a bucket index.
+
+**Outputs.** Copies the raw singles Frobenius norm, active correlated electron count, derived T1
+diagnostic, and unrestricted spin-block norms when unrestricted is nonzero. Non-converged
+batch items never publish partial diagnostic values.
+
+**Errors.** NOT_IMPLEMENTED means no converged CC singles diagnostic is available for this item;
+invalid owner/index, ABI mismatch, or mapped failures leave output unchanged.
+
+**Lifetime.** All input/output buffers are borrowed only for this call; successful copies belong
+to the caller. Keep the owner and its context alive throughout the call.
+
+**Execution.** Synchronous; serialize calls involving the same owner/context, including queries
+and destruction. No concurrent execute/query or destroy/use is supported.
+
+**Units.** Norms and T1 diagnostic are dimensionless; correlated_electrons is an integer electron
+count.
 
 (native-c-generativeqc-batch-get-ks-diagnostic)=
 ## generativeqc_batch_get_ks_diagnostic

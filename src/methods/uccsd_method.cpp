@@ -103,10 +103,16 @@ class UccsdPrepared final : public PreparedCalculation {
     return performance_;
   }
 
+  std::optional<cc::T1Diagnostic> cc_t1_diagnostic() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return t1_;
+  }
+
   void invalidate_result() override {
     std::lock_guard<std::mutex> lock(mutex_);
     last_.reset();
     performance_.reset();
+    t1_.reset();
   }
 
   Result execute_impl(bool compute_forces) override {
@@ -117,6 +123,7 @@ class UccsdPrepared final : public PreparedCalculation {
     std::lock_guard<std::mutex> lock(mutex_);
     last_.reset();
     performance_.reset();
+    t1_.reset();
     const bool restricted_df = capabilities_.method == GENERATIVEQC_METHOD_DF_RCCSD_T;
     const bool triples = restricted_df || capabilities_.method == GENERATIVEQC_METHOD_UCCSD_T;
     if ((components & ~(kHfComponent | kMp2Component)) || (components && !triples))
@@ -429,6 +436,13 @@ class UccsdPrepared final : public PreparedCalculation {
         performance.iteration_graph_calls = df_res.graph_calls;
         last_ = diagnostic;
         performance_ = performance;
+        if (restricted_df && df_res.t1_diagnostic) {
+          t1_ = cc::compute_restricted_from_spin_blocks(
+              reference.nocc[0] - frozen_core_, reference.nocc[1] - frozen_core_,
+              df_res.t1_diagnostic->t1_alpha_norm, df_res.t1_diagnostic->t1_beta_norm);
+        } else {
+          t1_ = df_res.t1_diagnostic;
+        }
         return result;
       }
       const auto solved =
@@ -518,6 +532,13 @@ class UccsdPrepared final : public PreparedCalculation {
       performance.update_calls = solved.update_calls;
       last_ = diagnostic;
       performance_ = performance;
+      if (restricted_df && solved.t1_diagnostic) {
+        t1_ = cc::compute_restricted_from_spin_blocks(reference.nocc[0], reference.nocc[1],
+                                                      solved.t1_diagnostic->t1_alpha_norm,
+                                                      solved.t1_diagnostic->t1_beta_norm);
+      } else {
+        t1_ = solved.t1_diagnostic;
+      }
       return result;
     } catch (const MethodError&) {
       throw;
@@ -542,6 +563,7 @@ class UccsdPrepared final : public PreparedCalculation {
   mutable std::mutex mutex_;
   std::optional<generativeqc_correlation_diagnostic> last_;
   std::optional<CcPerformanceDiagnostic> performance_;
+  std::optional<cc::T1Diagnostic> t1_;
 };
 
 }  // namespace

@@ -871,4 +871,27 @@ generativeqc_status generativeqc_calculation_get_cc_performance_diagnostic(
   }
 }
 
+generativeqc_status generativeqc_calculation_get_cc_t1_diagnostic_v1(
+    const generativeqc_calculation* calculation, generativeqc_cc_t1_diagnostic_v1* out) {
+  if (!calculation) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (out && !generativeqc::api::valid_descriptor(out)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
+  try {
+    const auto value = calculation->plan->cc_t1_diagnostic();
+    if (!value) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    if (out)
+      *out = {sizeof(*out),
+              GENERATIVEQC_ABI_VERSION,
+              value->unrestricted ? 1 : 0,
+              value->correlated_electrons,
+              value->t1_norm,
+              value->t1_diagnostic,
+              value->t1_alpha_norm,
+              value->t1_beta_norm};
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&calculation->context->last_detail);
+  }
+}
+
 }  // extern "C"

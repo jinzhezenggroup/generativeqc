@@ -1436,6 +1436,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_batch_get_cc_t1_diagnostic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "62213978562ff7fced6848ad8857d5b434762806ddff0b800250cd6061d47cb5",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_batch_get_correlation_diagnostic": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
@@ -2120,6 +2136,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "cb4f7a8f1463dbd2bf6f719daafe1cedd8f128ac4ece17595c0cd3f933d62a90",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_calculation_get_cc_t1_diagnostic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "cd11eedfbe238d40bcddf8dfec6a96dd64833dbff6cb3c98099aea2ce7d29aff",
       "required_facets": [
         "behavior",
         "errors",

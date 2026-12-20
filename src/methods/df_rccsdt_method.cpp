@@ -119,16 +119,22 @@ class CpuDfRccsdtPrepared final : public PreparedCalculation {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_performance_;
   }
+  std::optional<cc::T1Diagnostic> cc_t1_diagnostic() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_t1_;
+  }
   void invalidate_result() override {
     std::lock_guard<std::mutex> lock(mutex_);
     last_correlation_.reset();
     last_performance_.reset();
+    last_t1_.reset();
   }
 
   Result execute_impl(bool compute_forces) override {
     std::lock_guard<std::mutex> lock(mutex_);
     last_correlation_.reset();
     last_performance_.reset();
+    last_t1_.reset();
     try {
       const std::size_t budget =
           descriptor_.correlation_memory_budget_bytes
@@ -307,6 +313,7 @@ class CpuDfRccsdtPrepared final : public PreparedCalculation {
       }
       last_correlation_ = diagnostic;
       last_performance_.emplace();
+      last_t1_ = cc::compute_restricted_t1_diagnostic(o, solved.t1);
       return result;
     } catch (const MethodError&) {
       throw;
@@ -328,6 +335,7 @@ class CpuDfRccsdtPrepared final : public PreparedCalculation {
   generativeqc_method_descriptor descriptor_{};
   std::optional<generativeqc_correlation_diagnostic> last_correlation_;
   std::optional<CcPerformanceDiagnostic> last_performance_;
+  std::optional<cc::T1Diagnostic> last_t1_;
   mutable std::mutex mutex_;
 };
 
@@ -373,10 +381,15 @@ class DfRccsdtPrepared final : public PreparedCalculation {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_performance_;
   }
+  std::optional<cc::T1Diagnostic> cc_t1_diagnostic() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_t1_;
+  }
   void invalidate_result() override {
     std::lock_guard<std::mutex> lock(mutex_);
     last_correlation_.reset();
     last_performance_.reset();
+    last_t1_.reset();
   }
 
   Result execute_impl(bool compute_forces) override { return execute_group(compute_forces, 0); }
@@ -392,6 +405,7 @@ class DfRccsdtPrepared final : public PreparedCalculation {
     std::lock_guard<std::mutex> lock(mutex_);
     last_correlation_.reset();
     last_performance_.reset();
+    last_t1_.reset();
 #if GENERATIVEQC_HAS_CUDA
     auto native =
         companions || descriptor_.method == GENERATIVEQC_METHOD_MP2 || full_df_reference_ ||
@@ -428,6 +442,7 @@ class DfRccsdtPrepared final : public PreparedCalculation {
     }
     last_correlation_ = native.correlation;
     last_performance_ = native.primal;
+    last_t1_ = native.t1_diagnostic;
     return std::move(native.method_result);
 #else
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -447,6 +462,7 @@ class DfRccsdtPrepared final : public PreparedCalculation {
   core::DfPreconvergence preconvergence_{core::DfPreconvergence::Legacy};
   std::optional<generativeqc_correlation_diagnostic> last_correlation_;
   std::optional<CcPerformanceDiagnostic> last_performance_;
+  std::optional<cc::T1Diagnostic> last_t1_;
   mutable std::mutex mutex_;
 };
 

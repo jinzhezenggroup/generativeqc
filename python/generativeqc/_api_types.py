@@ -71,12 +71,155 @@ class Shell:
 
 
 @dataclass(frozen=True)
+class CcSinglesDiagnostic:
+    """Documented singles-amplitude T1 diagnostic for a converged CC solve.
+
+    Reports the derived Lee-Taylor / spin-orbital ``t1_diagnostic``, the raw
+    singles Frobenius norm ``t1_norm``, and the active correlated electron count
+    ``correlated_electrons`` so downstream consumers can audit normalization
+    directly.
+
+    Conventions:
+
+    - Restricted (``normalization == "restricted_spatial"``):
+      ``correlated_electrons = 2 * n_occ_act`` (excluding frozen-core
+      orbitals), ``t1_norm = ||t1||_F`` in spatial orbitals,
+      ``t1_diagnostic = t1_norm / sqrt(correlated_electrons)``, and
+      ``t1_alpha_norm = t1_beta_norm = None``.
+    - Unrestricted (``normalization == "unrestricted_spin_orbital"``):
+      ``correlated_electrons = n_alpha_act + n_beta_act`` (including singly
+      occupied active electrons and excluding frozen-core orbitals),
+      ``t1_alpha_norm = ||t1_alpha||_F``, ``t1_beta_norm = ||t1_beta||_F``,
+      ``t1_norm = hypot(t1_alpha_norm, t1_beta_norm)`` in spin orbitals, and
+      ``t1_diagnostic = t1_norm / sqrt(2 * correlated_electrons)``.
+
+    In the symmetry-preserving closed-shell singlet limit
+    (``n_alpha_act == n_beta_act`` and ``t1_alpha == t1_beta``), the
+    unrestricted formula matches the restricted ``t1_diagnostic`` identically.
+    Non-converged CC calculations, MP2/UMP2, and zero active correlated
+    electrons never publish this record. See :ref:`python-results-values` and
+    :ref:`python-results-ownership`.
+    """
+
+    t1_diagnostic: float
+    t1_norm: float
+    correlated_electrons: int
+    normalization: str
+    t1_alpha_norm: float | None = None
+    t1_beta_norm: float | None = None
+
+    @classmethod
+    def from_restricted_amplitudes(cls, t1: typing.Any) -> CcSinglesDiagnostic:
+        """Compute the restricted spatial-orbital T1 diagnostic from ``t1``.
+
+        ``t1`` must be a finite real 2D array of shape ``(n_occ_act, n_vir)``
+        with ``n_occ_act > 0`` (active correlated spatial occupied orbitals,
+        excluding frozen core). Raises ``ValueError`` for non-2D, complex,
+        non-finite, or zero-occupied inputs. Returns a fresh detached record.
+        """
+        import numpy as np
+
+        arr = np.asarray(t1)
+        if np.iscomplexobj(arr):
+            raise ValueError("t1 amplitudes must be real-valued")
+        arr = np.asarray(arr, dtype=np.float64)
+        if arr.ndim != 2:
+            raise ValueError("restricted t1 must be a 2D (n_occ_act, n_vir) array")
+        n_occ_act = int(arr.shape[0])
+        if n_occ_act <= 0:
+            raise ValueError(
+                "restricted T1 diagnostic requires at least one active occupied orbital"
+            )
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("t1 amplitudes must be finite")
+        n_corr = 2 * n_occ_act
+        t1_norm = float(np.linalg.norm(arr))
+        t1_diag = t1_norm / math.sqrt(n_corr)
+        if not (math.isfinite(t1_norm) and math.isfinite(t1_diag)):
+            raise ValueError("computed T1 diagnostic is not finite")
+        return cls(
+            t1_diagnostic=t1_diag,
+            t1_norm=t1_norm,
+            correlated_electrons=n_corr,
+            normalization="restricted_spatial",
+            t1_alpha_norm=None,
+            t1_beta_norm=None,
+        )
+
+    @classmethod
+    def from_unrestricted_amplitudes(
+        cls, t1_alpha: typing.Any, t1_beta: typing.Any
+    ) -> CcSinglesDiagnostic:
+        """Compute the unrestricted spin-orbital T1 diagnostic from ``(t1_alpha, t1_beta)``.
+
+        Each spin block must be a finite real 2D array of shape
+        ``(n_spin_act, n_vir_spin)`` excluding frozen-core orbitals, with total
+        active correlated electrons ``N_corr = n_alpha_act + n_beta_act > 0``.
+        Raises ``ValueError`` for non-2D, complex, non-finite, or zero-electron
+        inputs. Returns a fresh detached record.
+        """
+        import numpy as np
+
+        arr_a = np.asarray(t1_alpha)
+        arr_b = np.asarray(t1_beta)
+        if np.iscomplexobj(arr_a) or np.iscomplexobj(arr_b):
+            raise ValueError("unrestricted t1 amplitudes must be real-valued")
+        arr_a = np.asarray(arr_a, dtype=np.float64)
+        arr_b = np.asarray(arr_b, dtype=np.float64)
+        if arr_a.ndim != 2 or arr_b.ndim != 2:
+            raise ValueError(
+                "unrestricted t1_alpha and t1_beta must be 2D (n_occ_act, n_vir) arrays"
+            )
+        n_corr = int(arr_a.shape[0]) + int(arr_b.shape[0])
+        if n_corr <= 0:
+            raise ValueError(
+                "unrestricted T1 diagnostic requires at least one active correlated electron"
+            )
+        if not (np.all(np.isfinite(arr_a)) and np.all(np.isfinite(arr_b))):
+            raise ValueError("unrestricted t1 amplitudes must be finite")
+        alpha_norm = float(np.linalg.norm(arr_a))
+        beta_norm = float(np.linalg.norm(arr_b))
+        t1_norm = math.hypot(alpha_norm, beta_norm)
+        t1_diag = t1_norm / math.sqrt(2.0 * n_corr)
+        if not (
+            math.isfinite(alpha_norm)
+            and math.isfinite(beta_norm)
+            and math.isfinite(t1_norm)
+            and math.isfinite(t1_diag)
+        ):
+            raise ValueError("computed unrestricted T1 diagnostic is not finite")
+        return cls(
+            t1_diagnostic=t1_diag,
+            t1_norm=t1_norm,
+            correlated_electrons=n_corr,
+            normalization="unrestricted_spin_orbital",
+            t1_alpha_norm=alpha_norm,
+            t1_beta_norm=beta_norm,
+        )
+
+    def to_payload(self) -> dict[str, object]:
+        """Return a JSON-serializable dictionary of this singles diagnostic."""
+        return {
+            "t1_diagnostic": self.t1_diagnostic,
+            "t1_norm": self.t1_norm,
+            "correlated_electrons": self.correlated_electrons,
+            "normalization": self.normalization,
+            "t1_alpha_norm": self.t1_alpha_norm,
+            "t1_beta_norm": self.t1_beta_norm,
+        }
+
+
+@dataclass(frozen=True)
 class CorrelationResult:
     """Canonical post-HF components and completed phase diagnostics.
 
     Energy components and denominators use Hartree; byte/count fields and
-    millisecond timings follow their names. These are completed-phase
-    observations, not a separate accuracy certificate. See
+    millisecond timings follow their names. Converged coupled-cluster results
+    also populate ``t1_diagnostic``, ``t1_norm``, ``correlated_electrons``,
+    ``t1_normalization``, optional unrestricted ``t1_alpha_norm`` /
+    ``t1_beta_norm``, and the structured ``singles_diagnostic`` record; these
+    remain ``None`` for MP2/UMP2 and non-converged CC calculations. These are
+    completed-phase observations, not a separate accuracy certificate. See
     :ref:`python-results-values` and :ref:`python-results-ownership`."""
 
     reference_energy: float
@@ -126,6 +269,13 @@ class CorrelationResult:
     ccsd_t_equation_hash: str
     reference_execution_plan_reused: bool
     reference_execution_plan_owned_device_bytes: int
+    t1_diagnostic: float | None = None
+    t1_norm: float | None = None
+    correlated_electrons: int | None = None
+    t1_alpha_norm: float | None = None
+    t1_beta_norm: float | None = None
+    t1_normalization: str | None = None
+    singles_diagnostic: CcSinglesDiagnostic | None = None
 
 
 @dataclass(frozen=True)
@@ -276,6 +426,7 @@ class MethodCapabilities:
 __all__ = [
     "Atom",
     "CcPerformanceResult",
+    "CcSinglesDiagnostic",
     "CorrelationResult",
     "MethodCapabilities",
     "Primitive",

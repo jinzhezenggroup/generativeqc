@@ -20,7 +20,17 @@ result = calculator.singlepoint([("Li", (0.0, 0.0, 0.0))], multiplicity=2)
 print(result.energy)
 print(result.correlation.ccsd_correlation_energy)
 print(result.correlation.ccsd_t_triples_energy)
+print(result.correlation.t1_diagnostic, result.correlation.correlated_electrons)
 ```
+
+Converged `uccsd` and `uccsd(t)` calculations report the spin-orbital
+singles-amplitude $T_1$ diagnostic, combined norm `t1_norm`, per-spin norms
+`t1_alpha_norm` and `t1_beta_norm`, and active correlated electron count
+`correlated_electrons` on `result.correlation` (and
+`result.correlation.singles_diagnostic`). See
+[Singles-amplitude T1 diagnostic](correlated_methods.md#ccsd-t1-diagnostic) for
+the exact open-shell normalization formula, symmetry-preserving singlet limit,
+and interpretation caveats.
 
 Coordinates are in bohr and energies in Hartree, as for other `Calculator`
 methods. `ccsd_*` controls apply to the unrestricted CCSD parent as well as

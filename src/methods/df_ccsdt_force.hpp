@@ -44,6 +44,7 @@ struct DFCCSDTResult {
   std::vector<double> forces;
   Result method_result;
   generativeqc_correlation_diagnostic correlation{};
+  std::optional<cc::T1Diagnostic> t1_diagnostic;
   std::size_t numeric_capacity_bytes{}, source_weight_values{}, metric_weight_values{};
   double total_seconds{}, triples_seconds{}, lambda_seconds{}, source_response_seconds{},
       orbital_seconds{};

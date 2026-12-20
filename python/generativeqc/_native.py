@@ -629,6 +629,19 @@ class CcPerformanceDiagnostic(ctypes.Structure):
     ]
 
 
+class CcT1Diagnostic(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("unrestricted", ctypes.c_int32),
+        ("correlated_electrons", ctypes.c_uint64),
+        ("t1_norm", ctypes.c_double),
+        ("t1_diagnostic", ctypes.c_double),
+        ("t1_alpha_norm", ctypes.c_double),
+        ("t1_beta_norm", ctypes.c_double),
+    ]
+
+
 class ResultDescriptor(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -2278,6 +2291,20 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.POINTER(CcPerformanceDiagnostic),
         ]
         performance_diagnostic.restype = ctypes.c_int
+    for name, prefix in (
+        ("generativeqc_calculation_get_cc_t1_diagnostic_v1", [ctypes.c_void_p]),
+        (
+            "generativeqc_batch_get_cc_t1_diagnostic_v1",
+            [ctypes.c_void_p, ctypes.c_uint32],
+        ),
+    ):
+        t1_diagnostic = getattr(library, name, None)
+        if t1_diagnostic is not None:
+            t1_diagnostic.argtypes = [
+                *prefix,
+                ctypes.POINTER(CcT1Diagnostic),
+            ]
+            t1_diagnostic.restype = ctypes.c_int
     library.generativeqc_batch_get_hf_warm_state.argtypes = [
         ctypes.c_void_p,
         ctypes.c_uint32,

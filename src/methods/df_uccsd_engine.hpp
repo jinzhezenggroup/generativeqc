@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
+#include "cc/t1_diagnostic.hpp"
 #include "cc/uccsd_solver.hpp"
 #include "hf/reference.hpp"
 #include "integrals/correlation_backend.hpp"
@@ -57,6 +59,8 @@ struct DfUccsdResult {
   double iteration_seconds{};
   double triples_seconds{};
   std::size_t graph_calls{};
+  // Documented singles-amplitude T1 diagnostic; populated only when converged.
+  std::optional<cc::T1Diagnostic> t1_diagnostic;
 };
 
 /** Pre-flight numeric byte bound for DF-UCCSD / DF-UCCSD(T) without dense O(V^4) storage. */
