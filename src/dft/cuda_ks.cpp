@@ -2927,6 +2927,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // device selection, injected runtime failure, or seed validation can
     // escape.  Never leave the prior successful solve's precision receipt
     // observable after a failed begin().
+    output.spin_squared.reset();
     output.precision = {};
     output.precision.requested_mode = options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64);
     output.precision_work = {};
@@ -3393,6 +3394,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     multiply(fock, true, false, density, true, enabled, tmp1);
     multiply(tmp1, true, false, overlap, false, enabled, residual);
     multiply(overlap, false, false, density, true, enabled, tmp1);
+    if (spins == 2) {
+      cuda_ks_detail::spin_overlap_trace(stream, n, tmp1, enabled, scalar_records + slot);
+      check(cudaGetLastError());
+    }
     multiply(tmp1, true, false, fock, true, enabled, tmp2);
     launch_subtract_matrix_batches_kernel(blocks, 128, 0, stream, 1, spins, n, tmp2, enabled,
                                           residual);
@@ -3420,12 +3425,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
     build_density(tmp1, nullptr, enabled, proposal);
     check(cudaGetLastError());
     auto* record = scalar_records + slot;
-    cuda_ks_detail::diagnostics(
-        stream, n, spins, density, proposal, residual, hcore, overlap, j, exchange,
-        exchange_coefficient, range_exchange, range_exchange_coefficient, potential.totals,
-        potential.error, jk_error, range_jk_error,
-        device_nonlocal ? nonlocal_domain_error : nullptr,
-        device_nonlocal ? nonlocal_pair_error : nullptr, solver_info, enabled, record);
+    cuda_ks_detail::diagnostics(stream, n, spins, density, proposal, residual, hcore, overlap, j,
+                                exchange, exchange_coefficient, range_exchange,
+                                range_exchange_coefficient, potential.totals, potential.error,
+                                jk_error, range_jk_error,
+                                device_nonlocal ? nonlocal_domain_error : nullptr,
+                                device_nonlocal ? nonlocal_pair_error : nullptr, solver_info,
+                                enabled, record, false, spins == 2);
     check(cudaGetLastError());
     cuda_ks_detail::advance(stream, n, spins, provider.one_electron().nuclear_repulsion,
                             static_cast<int>(occupations[0]), static_cast<int>(occupations[1]),
@@ -3540,6 +3546,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (output.converged) {
       final_state_ready = true;
       final_generation = pending_generations[completed - 1U];
+      output.spin_squared =
+          spins == 1 ? std::optional<double>(0.0)
+                     : scf::unrestricted_spin_squared_from_overlap_trace(
+                           occupations[0], occupations[1], last_physical.spin_overlap_trace);
+    } else {
+      output.spin_squared.reset();
     }
     if (is_failed)
       device_chunk_region.mark_failure("CUDA KS device control reported failure");
@@ -3626,6 +3638,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         auditing_phase = false;
       }
       if (is_failed) {
+        output.spin_squared.reset();
         output.dft_diagnostic.coulomb_exchange_work.complete = false;
         occupied_fitted_factor_ready = false;
         pending_fitted_occupied = false;
@@ -3642,6 +3655,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       is_failed = true;
       output.dft_diagnostic.coulomb_exchange_work.complete = false;
       output.converged = final_state_ready = false;
+      output.spin_squared.reset();
       retire_phase_source(false);
       if (auditing_phase) clear_warm_state();
       occupied_fitted_factor_ready = false;
@@ -4575,6 +4589,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
       multiply(fock, true, false, density, true, tmp1);
       multiply(tmp1, true, false, overlap, false, residual);
       multiply(overlap, false, false, density, true, tmp1);
+      if (spins == 2) {
+        cuda_ks_detail::spin_overlap_trace(stream, n, tmp1, enabled, scalar_records);
+        check(cudaGetLastError());
+      }
       multiply(tmp1, true, false, fock, true, tmp2);
       launch_subtract_matrix_batches_kernel(blocks, 128, 0, stream, 1, spins, n, tmp2, enabled,
                                             residual);
@@ -4683,7 +4701,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                   jk_error, range_jk_error,
                                   device_nonlocal ? nonlocal_domain_error : nullptr,
                                   device_nonlocal ? nonlocal_pair_error : nullptr, solver_info,
-                                  enabled, scalar_records, physical_orbital_check);
+                                  enabled, scalar_records, physical_orbital_check, spins == 2);
       if (spins == 2 && !stabilize_occupations && !root_following.active())
         cuda_ks_detail::uks_frontier_gap(stream, n, occupations[0], occupations[1], eigenvalues,
                                          enabled, scalar_records);
@@ -5214,7 +5232,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
         final_generation = generation;
         output.precision_work.returned_solve_epoch = solve_epoch;
         output.precision_work.returned_state_generation = final_generation;
+        output.spin_squared =
+            spins == 1 ? std::optional<double>(0.0)
+                       : scf::unrestricted_spin_squared_from_overlap_trace(
+                             occupations[0], occupations[1], last_physical.spin_overlap_trace);
       } else {
+        output.spin_squared.reset();
         final_fitted_projection_ready = final_occupied_factor_ready = false;
       }
       pending_fitted_occupied = false;
@@ -5223,6 +5246,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       is_active = false;
       is_failed = true;
       output.converged = false;
+      output.spin_squared.reset();
       occupied_fitted_factor_ready = false;
       pending_fitted_occupied = false;
       final_fitted_projection_ready = final_occupied_factor_ready = false;
@@ -5257,6 +5281,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       is_active = false;
       is_failed = true;
       output.converged = false;
+      output.spin_squared.reset();
       final_state_ready = false;
       occupied_fitted_factor_ready = false;
       throw;
@@ -6066,6 +6091,7 @@ scf::ScfResult CudaKsPlan::result(bool export_density) {
     throw std::logic_error("CUDA KS result is not terminal");
   impl_->publish_diis_receipt();
   auto result = impl_->output;
+  if (impl_->is_failed || !result.converged) result.spin_squared.reset();
   if (impl_->xc)
     result.dft_diagnostic.cuda_ao_selection.xc_evaluations =
         impl_->xc->transfers().evaluations - impl_->initial_xc_evaluations;

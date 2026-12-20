@@ -21,6 +21,7 @@
 #include "scf/solver/final_state.hpp"
 #include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
+#include "scf/solver/spin_squared.hpp"
 #include "solver/self_consistent.hpp"
 
 namespace generativeqc::scf::solver {
@@ -389,6 +390,8 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
     });
   }
   result.density = concatenate(alpha_density, beta_density);
+  result.spin_squared = unrestricted_spin_squared(n, alpha_occupied, beta_occupied, alpha_density,
+                                                  beta_density, ints.overlap);
   return physical_fock_builds;
 }
 
@@ -524,6 +527,7 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
   // resulting orbitals define the energy-weighted density in the Pulay term.
   finalize_scf(plan, ints, orthogonalizer, occupied, density, options.compute_forces, result,
                target_eigen);
+  result.spin_squared = 0.0;
   return result;
 }
 

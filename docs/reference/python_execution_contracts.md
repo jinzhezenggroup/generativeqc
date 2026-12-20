@@ -274,7 +274,11 @@ fields; query availability alone does not establish fresh execution or capabilit
 `Result` and `BatchItemResult` distinguish iteration convergence from physical
 stationarity and observable accuracy. `energy_change` is in Hartree;
 `density_rms` is a density-update metric; `physical_residual_rms`, when present,
-is the physical commutator residual. Absence (`None`) means that diagnostic was
+is the physical commutator residual. `spin_squared`, when present, is the
+dimensionless mean-field spin-squared expectation value `<S^2>` (`0.0` for
+converged restricted RHF/RKS and `S_z(S_z+1) + N_beta - Tr(D_a S D_b S)` for
+converged unrestricted UHF/UKS, also mirrored on `KsDiagnostic.spin_squared`).
+Absence (`None`) means that diagnostic was
 not supplied, not zero error. `CorrelationResult` energy components and
 minimum absolute denominator are in Hartree; count fields are counts, byte
 fields capacities or transfer volumes as named, and `_ms` timing fields are

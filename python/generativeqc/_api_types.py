@@ -204,7 +204,14 @@ class Result:
     (Lowdin atomic partial charges), and ``density`` (detached total/spin AO
     density with real-space sampling). Charge units are elementary charge;
     each partition sums to the molecular charge. Unrequested fields are None.
-    These are mean-field, not correlated/relaxed response densities."""
+    These are mean-field, not correlated/relaxed response densities.
+
+    ``spin_squared`` reports the mean-field spin-squared expectation value
+    ``<S^2>`` (dimensionless, ``hbar = 1``) for converged HF/KS calculations:
+    exact ``0.0`` for restricted closed-shell RHF/RKS, and
+    ``S_z (S_z + 1) + N_beta - Tr(D_a S D_b S)`` for unrestricted UHF/UKS.
+    It is ``None`` for unconverged/failed calculations or methods where
+    mean-field ``<S^2>`` is not defined."""
 
     energy: float
     forces: np.ndarray | None
@@ -233,6 +240,7 @@ class Result:
     density: ElectronicDensity | None = None
     fock_builds: int | None = None
     stability: StabilityReport | None = None
+    spin_squared: float | None = None
 
     @property
     def dipole_debye(self) -> np.ndarray | None:

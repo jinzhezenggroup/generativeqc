@@ -117,6 +117,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_calculation_execute_components_v1](#native-c-generativeqc-calculation-execute-components-v1)
 - [generativeqc_calculation_get_mp2_component_diagnostic_v1](#native-c-generativeqc-calculation-get-mp2-component-diagnostic-v1)
 - [generativeqc_calculation_get_scf_diagnostic](#native-c-generativeqc-calculation-get-scf-diagnostic)
+- [generativeqc_calculation_get_spin_squared_v1](#native-c-generativeqc-calculation-get-spin-squared-v1)
 - [generativeqc_calculation_get_ks_diagnostic](#native-c-generativeqc-calculation-get-ks-diagnostic)
 - [generativeqc_calculation_get_ks_coulomb_exchange_work_v1](#native-c-generativeqc-calculation-get-ks-coulomb-exchange-work-v1)
 - [generativeqc_calculation_get_ks_transport_diagnostic](#native-c-generativeqc-calculation-get-ks-transport-diagnostic)
@@ -143,6 +144,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_batch_restore_hf_warm_states](#native-c-generativeqc-batch-restore-hf-warm-states)
 - [generativeqc_batch_clear_warm_starts](#native-c-generativeqc-batch-clear-warm-starts)
 - [generativeqc_batch_get_scf_diagnostic](#native-c-generativeqc-batch-get-scf-diagnostic)
+- [generativeqc_batch_get_spin_squared_v1](#native-c-generativeqc-batch-get-spin-squared-v1)
 - [generativeqc_batch_get_correlation_diagnostic](#native-c-generativeqc-batch-get-correlation-diagnostic)
 - [generativeqc_batch_get_cc_performance_diagnostic](#native-c-generativeqc-batch-get-cc-performance-diagnostic)
 - [generativeqc_batch_get_ks_diagnostic](#native-c-generativeqc-batch-get-ks-diagnostic)
@@ -3324,6 +3326,41 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 **Units.** density_rms is the density-update measure; physical_residual_rms is the RMS of FDS-SDF
 in atomic units.
 
+(native-c-generativeqc-calculation-get-spin-squared-v1)=
+## generativeqc_calculation_get_spin_squared_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_spin_squared_v1 ( const generativeqc_calculation * calculation , double * spin_squared ) ;
+```
+
+Read the converged mean-field spin-squared expectation value <S^2>.
+Returns 0.0 for converged closed-shell restricted RHF/RKS, and
+S_z(S_z+1) + N_beta - Tr(D_a S D_b S) for converged unrestricted UHF/UKS.
+Returns NOT_IMPLEMENTED before execution, after an unconverged or failed
+execution, or for methods where mean-field <S^2> is not defined. A NULL
+spin_squared probes availability; validation failures leave output untouched.
+
+**Behavior.** Read the converged mean-field spin-squared expectation value <S^2>.
+
+**Inputs.** Live calculation handle and optional output double pointer. NULL spin_squared
+probes availability.
+
+**Outputs.** Writes exact 0.0 for converged restricted RHF/RKS or the unrestricted
+determinant <S^2> for converged UHF/UKS. Leaves output untouched on error.
+
+**Errors.** INVALID_ARGUMENT for a NULL calculation handle; NOT_IMPLEMENTED before execution,
+for unconverged or failed solves, or for methods without a mean-field <S^2> record.
+
+**Lifetime.** Output buffer is borrowed only for this call; keep the calculation and its
+context alive throughout the call.
+
+**Execution.** Synchronous; serialize calls involving the same owner/context, including queries
+and destruction. No concurrent execute/query or destroy/use is supported.
+
+**Units.** Dimensionless spin-squared expectation value in atomic units (hbar = 1).
+
 (native-c-generativeqc-calculation-get-ks-diagnostic)=
 ## generativeqc_calculation_get_ks_diagnostic
 
@@ -4205,6 +4242,40 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** density_rms is the density-update measure; physical_residual_rms is the RMS of FDS-SDF
 in atomic units.
+
+(native-c-generativeqc-batch-get-spin-squared-v1)=
+## generativeqc_batch_get_spin_squared_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_spin_squared_v1 ( const generativeqc_batch * batch , uint32_t index , double * spin_squared ) ;
+```
+
+Input-ordered mean-field spin-squared expectation value <S^2> for one converged item.
+Returns 0.0 for converged restricted RHF/RKS, and S_z(S_z+1) + N_beta - Tr(D_a S D_b S)
+for converged unrestricted UHF/UKS. Returns NOT_IMPLEMENTED before execution, for
+unconverged or failed items, or for methods without a mean-field <S^2> record. Every
+batch replay clears cached values before validation. A NULL spin_squared probes availability.
+
+**Behavior.** Read the converged mean-field spin-squared expectation value <S^2> for one item.
+
+**Inputs.** Live batch handle, zero-based original input index, and optional output double
+pointer. NULL spin_squared probes availability.
+
+**Outputs.** Writes exact 0.0 for converged restricted RHF/RKS or the unrestricted
+determinant <S^2> for converged UHF/UKS. Leaves output untouched on error.
+
+**Errors.** INVALID_ARGUMENT for a NULL batch handle or out-of-range index; NOT_IMPLEMENTED
+before execution, for unconverged or failed items, or for unsupported methods.
+
+**Lifetime.** Output buffer is borrowed only for this call; keep the batch and its context
+alive throughout the call.
+
+**Execution.** Synchronous; serialize calls involving the same owner/context, including queries
+and destruction. No concurrent execute/query or destroy/use is supported.
+
+**Units.** Dimensionless spin-squared expectation value in atomic units (hbar = 1).
 
 (native-c-generativeqc-batch-get-correlation-diagnostic)=
 ## generativeqc_batch_get_correlation_diagnostic

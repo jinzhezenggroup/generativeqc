@@ -128,6 +128,9 @@ Result adapt_result(scf::ScfResult native, generativeqc_backend backend) {
   result.convergence.energy_change = native.energy_change;
   result.convergence.residual_rms = native.density_rms;
   result.convergence.converged = native.converged;
+  if (native.converged && native.spin_squared.has_value()) {
+    result.spin_squared = native.spin_squared;
+  }
   result.executed_backend = backend;
   result.fock_builds = native.fock_builds;
   result.precision = native.precision;

@@ -98,6 +98,7 @@ class KsDiagnostic:
     nonlocal_work: dict[str, int] | None = None
     nonlocal_history_scopes: tuple[str, ...] | None = None
     execution_selection: dict[str, int | bool | None] | None = None
+    spin_squared: float | None = None
 
     def to_payload(self) -> typing.Any:
         """Copy every iteration; known unavailable stage baselines are null.
@@ -243,6 +244,15 @@ _EXECUTION_SELECTION_FLAGS = frozenset(
 )
 
 
+def _read_spin_squared(
+    library: typing.Any, handle: typing.Any, index: int | None
+) -> float | None:
+    """Read converged mean-field ``<S^2>`` for this KS solve, or None when unavailable."""
+    from ._result_translation import read_spin_squared
+
+    return read_spin_squared(library, handle, index=index)
+
+
 def _execution_selection(
     library: typing.Any, handle: typing.Any, index: int | None
 ) -> dict[str, int | bool | None] | None:
@@ -367,6 +377,7 @@ def read_ks_diagnostic(
             library, handle, index, len(history)
         ),
         execution_selection=_execution_selection(library, handle, index),
+        spin_squared=_read_spin_squared(library, handle, index),
     )
 
 

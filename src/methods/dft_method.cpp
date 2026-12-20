@@ -124,6 +124,9 @@ Result adapt_result(scf::ScfResult native, generativeqc_backend backend,
   result.convergence.residual_rms = native.density_rms;
   result.physical_residual_rms = native.physical_residual_rms;
   result.convergence.converged = native.converged;
+  if (native.converged && native.spin_squared.has_value()) {
+    result.spin_squared = native.spin_squared;
+  }
   result.executed_backend = backend;
   result.fock_builds = native.fock_builds;
   result.precision = native.precision;
@@ -3454,6 +3457,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
 
   void apply_pt2_correlation(Result& result) {
     if (!result.convergence.converged || !execution_plan_.pt2_correlation.active()) return;
+    // Double-hybrid PT2 energies are correlated post-KS results; do not expose
+    // the reference Kohn-Sham determinant's <S^2> as a correlated expectation value.
+    result.spin_squared.reset();
     dft::CudaKsFinalStateToken token;
     std::string detail;
     auto status = internal_final_state_token(token, detail);

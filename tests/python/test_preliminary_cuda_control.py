@@ -110,6 +110,7 @@ struct ScfResult {
   bool converged{}, initial_density_used{};
   unsigned iterations{}, precision{}, incremental_direct_jk{}, precision_work{};
   double energy{}, energy_change{}, density_rms{}, physical_residual_rms{};
+  std::optional<double> spin_squared;
   std::uint64_t fock_builds{};
   initial_guess::PreliminaryDiagnostic preliminary_guess;
   ::dft::Diagnostic dft_diagnostic;
@@ -124,6 +125,7 @@ struct Result {
   struct { unsigned iterations{}; double energy_change{}, residual_rms{}; bool converged{}; }
       convergence;
   double energy{}, physical_residual_rms{};
+  std::optional<double> spin_squared;
   generativeqc_backend executed_backend{};
   std::uint64_t fock_builds{};
   unsigned precision{}, incremental_direct_jk{}, precision_work{};

@@ -95,6 +95,9 @@ struct Result {
   /** Optional physical commutator at the returned density; zero is a valid
    * measured value, while absence means the method does not report it. */
   std::optional<double> physical_residual_rms;
+  /** Converged mean-field spin-squared expectation value <S^2>. Absent when
+   * unconverged, failed, or not defined for the method. */
+  std::optional<double> spin_squared;
   /** Completed KS solve, moved through the adapter and ABI handle. Keeping a
    * single exported history owner preserves the method resource bound. */
   std::optional<dft::ScfDiagnostic> ks_diagnostic;

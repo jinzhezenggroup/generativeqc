@@ -31,6 +31,7 @@
 #include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "scf/solver/root_following.hpp"
+#include "scf/solver/spin_squared.hpp"
 #include "solver/self_consistent.hpp"
 #include "tensor/cpu_linalg.hpp"
 #include "xc_cpu_generated.hpp"
@@ -763,6 +764,9 @@ ScfResult run_uks_impl(
     if (result.converged || !ordinary_primary || options.max_iterations - used_iterations < 2)
       break;
     diis.clear();
+  }
+  if (result.converged) {
+    result.spin_squared = solver::unrestricted_spin_squared(n, na, nb, alpha, beta, ints.overlap);
   }
   result.density = concatenate(alpha, beta);
   diagnostic.root_followed = root_following.active();

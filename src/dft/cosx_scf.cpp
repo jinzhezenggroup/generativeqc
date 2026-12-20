@@ -15,6 +15,7 @@
 #include "scf/solver/cpu_target_eigen.hpp"
 #include "scf/solver/diis.hpp"
 #include "scf/solver/proposal_control.hpp"
+#include "scf/solver/spin_squared.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -112,6 +113,7 @@ void finalize_rhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& options, st
   result.converged = result.energy_change < options.energy_tolerance &&
                      result.density_rms < options.density_tolerance &&
                      result.physical_residual_rms < residual_gate(options);
+  if (result.converged) result.spin_squared = 0.0;
   result.density = density;
 }
 
@@ -147,6 +149,10 @@ void finalize_uhf(PreparedCosxFockPlan& plan, const scf::ScfOptions& options,
   result.converged = result.energy_change < options.energy_tolerance &&
                      result.density_rms < options.density_tolerance &&
                      std::max(residual_rms(ra), residual_rms(rb)) < residual_gate(options);
+  if (result.converged) {
+    result.spin_squared = scf::solver::unrestricted_spin_squared(n, alpha_occupied, beta_occupied,
+                                                                 alpha, beta, ints.overlap);
+  }
   result.density = concatenate(alpha, beta);
 }
 

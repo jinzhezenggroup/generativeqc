@@ -38,6 +38,7 @@ from ._result_translation import (
 from ._result_translation import (
     read_correlation_result as _read_correlation_result,
 )
+from ._result_translation import read_spin_squared as _read_spin_squared
 from ._warm_state import WarmStartState
 from .host_resources import HostResources
 from .ks_diagnostics import (
@@ -105,6 +106,7 @@ class BatchItemResult:
     precision_validation: PrecisionValidation | None = None
     status_detail: str | None = None
     scc_state: dict[str, typing.Any] | None = None
+    spin_squared: float | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -2736,6 +2738,13 @@ class PreparedBatch:
                 if status != _native.STATUS_NOT_IMPLEMENTED:
                     _native.check(self._library, status, context=self._context)
                     physical_residual_rms = diagnostic.physical_residual_rms
+            spin_squared = (
+                _read_spin_squared(
+                    self._library, self._batch, index=index, context=self._context
+                )
+                if succeeded and bool(output.converged)
+                else None
+            )
             forces = (
                 copy_force_array(force_storage[index], self._atom_counts[index])
                 if succeeded and native_compute_forces[index]
@@ -2837,6 +2846,7 @@ class PreparedBatch:
                     energy_change=output.energy_change,
                     density_rms=output.density_rms,
                     physical_residual_rms=physical_residual_rms,
+                    spin_squared=spin_squared,
                     ks_diagnostic=read_ks_diagnostic(
                         self._library,
                         self._batch,

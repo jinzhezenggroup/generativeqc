@@ -54,6 +54,7 @@
 #include "scf/solver/diis.hpp"
 #include "scf/solver/mean_field_driver.hpp"
 #include "scf/solver/proposal_control.hpp"
+#include "scf/solver/spin_squared.hpp"
 #include "scf/solver/validation_products.hpp"
 
 namespace generativeqc::scf {
@@ -910,6 +911,7 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
     result.energy = electronic_energy(density, data.one_electron.hcore, final_fock) +
                     data.one_electron.nuclear_repulsion;
   }
+  result.spin_squared = 0.0;
   if (options.compute_forces && !cuda_plan)
     weighted = energy_weighted_density(orbitals.vectors, orbitals.values, n, occupied);
   if (options.export_physical_reference) {
@@ -1102,6 +1104,8 @@ EigenResult device_df_eigen(const Matrix& matrix, const Matrix* overlap,
                                           alpha_fock, beta_fock) +
                     data.one_electron.nuclear_repulsion;
   }
+  result.spin_squared = solver::unrestricted_spin_squared(
+      n, alpha_occupied, beta_occupied, alpha_density, beta_density, data.one_electron.overlap);
   if (!options.compute_forces) {
     result.density = concatenate(alpha_density, beta_density);
     return;

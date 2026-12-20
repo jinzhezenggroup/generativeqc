@@ -20,6 +20,7 @@ from ._result_translation import (
     read_cc_performance_result as _read_cc_performance_result,
 )
 from ._result_translation import read_correlation_result as _read_correlation_result
+from ._result_translation import read_spin_squared as _read_spin_squared
 from .basis import BasisSet
 from .initial_guess import read_initial_guess_diagnostic
 
@@ -1705,6 +1706,7 @@ class _CalculatorExecutionMixin:
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
                     stability=stability_report,
+                    spin_squared=getattr(item, "spin_squared", None),
                     **electronic_outputs,
                 )
         effective_ks_options = self._effective_ks_options(
@@ -1952,6 +1954,11 @@ class _CalculatorExecutionMixin:
             if scf_status != _native.STATUS_NOT_IMPLEMENTED:
                 _native.check(self._library, scf_status, context=context)
                 physical_residual_rms = scf_diag.physical_residual_rms
+            spin_squared = (
+                _read_spin_squared(self._library, calculation, context=context)
+                if bool(result_descriptor.converged)
+                else None
+            )
             backend = (
                 "cuda"
                 if result_descriptor.executed_backend == _native.BACKEND_CUDA
@@ -2012,6 +2019,7 @@ class _CalculatorExecutionMixin:
                 else None,
                 initial_guess=read_initial_guess_diagnostic(self._library, calculation),
                 ks_transport_diagnostic=ks_transport_diagnostic,
+                spin_squared=spin_squared,
             )
             if component_outputs is not None:
                 for method, descriptor in component_descriptors.items():

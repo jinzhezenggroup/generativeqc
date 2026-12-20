@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     diagnostic_kernel(matrix, spins, density.data(), density.data(), residual.data(),
                     hcore.data(), overlap.data(), coulomb.data(), exchange.data(), -0.25,
                     range_exchange.data(), -0.5, totals, status, status, nullptr,
-                      nullptr, nullptr, status, nullptr, &output, false);
+                      nullptr, nullptr, status, nullptr, &output, false, false);
   });
   for (auto& lane : lanes) lane.join();
   if (argc > 3) {
@@ -226,8 +226,12 @@ def cuda_diagnostic_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
     code = (
         "#include <cstddef>\n#include <cstdint>\n#include <cmath>\n"
         + descriptor
-        + "static_assert(sizeof(Scalars) <= 136);\n"
-        + "static_assert(offsetof(Scalars, failure) == 14 * sizeof(double));\n"
+        + "static_assert(sizeof(Scalars) == 20 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, electrons) == 11 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, failure) == 16 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, electronic_energy) == 17 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, electronic_energy_correction) == 18 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, spin_overlap_trace) == 19 * sizeof(double));\n"
         + body.replace(
             "__global__ void diagnostic_kernel",
             'extern "C" __global__ void diagnostic_kernel',
@@ -260,7 +264,7 @@ def test_cuda_diagnostic_traces_match_exact_sum(
     range_exchange = -4 * cp.tile(terms, spins)
     totals = cp.zeros(3)
     status = cp.zeros(2, dtype=cp.int32)
-    output = cp.zeros(18)
+    output = cp.zeros(21)
     cuda_diagnostic_probe(
         (1,),
         (256,),
@@ -286,6 +290,8 @@ def test_cuda_diagnostic_traces_match_exact_sum(
             status,
             np.uint64(0),
             output,
+            np.bool_(False),
+            np.bool_(False),
         ),
     )
     reference = (matrix // 3) * 2.0**-54 * spins
@@ -295,7 +301,7 @@ def test_cuda_diagnostic_traces_match_exact_sum(
         atol=1e-15,
         rtol=0,
     )
-    assert int(cp.asnumpy(output).view(np.int32)[28]) == 0
+    assert int(cp.asnumpy(output).view(np.int32)[32]) == 0
 
 
 def _cuda_trace_result(
@@ -336,7 +342,7 @@ def _cuda_trace_result(
     status = [cp.asarray([value], dtype=cp.int32) for value in errors]
     solver = cp.asarray([int(solver_failure)] * spins, dtype=cp.int32)
     mask = np.uint64(0) if enabled is None else cp.asarray([enabled], dtype=cp.uint8)
-    output = cp.full(18, -99.0)
+    output = cp.full(21, -99.0)
     kernel(
         (1,),
         (256,),
@@ -358,10 +364,12 @@ def _cuda_trace_result(
             solver,
             mask,
             output,
+            np.bool_(False),
+            np.bool_(False),
         ),
     )
     copied = cp.asnumpy(output)
-    return copied if full_output else copied[:3], int(copied.view(np.int32)[28])
+    return copied if full_output else copied[:3], int(copied.view(np.int32)[32])
 
 
 def test_cuda_electronic_energy_retains_component_cancellation(
@@ -384,7 +392,7 @@ def test_cuda_electronic_energy_retains_component_cancellation(
         full_output=True,
     )
     assert failure == 0
-    assert math.fsum((actual[15], actual[16], -0.25)) == pytest.approx(
+    assert math.fsum((actual[17], actual[18], -0.25)) == pytest.approx(
         3e-13, rel=1e-12, abs=0
     )
 
@@ -513,10 +521,10 @@ def test_cuda_parallel_diagnostics_preserve_all_physical_metrics(
     ]
     assert failure == 0
     np.testing.assert_allclose(actual[4:9], expected[:5], rtol=3e-13, atol=0)
-    np.testing.assert_allclose(actual[9:11], expected[5:], rtol=3e-13, atol=1e-13)
+    np.testing.assert_allclose(actual[11:13], expected[5:], rtol=3e-13, atol=1e-13)
     assert actual[8] == expected[4]
-    # The private result includes both energy words; guard its 136-byte extent.
-    assert actual[17] == -99.0
+    # The private result includes both energy words and spin_overlap_trace; guard its 160-byte extent.
+    assert actual[20] == -99.0
 
 
 @pytest.mark.parametrize("invalid", ("residual", "proposal", "overlap"))
