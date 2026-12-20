@@ -1122,12 +1122,24 @@ fn xc_eval_r2scan(@builtin(global_invocation_id) gid: vec3<u32>) {
   let da_drho: f32 = ((1.0 + R2_ETA * alpha) * tau_w - (5.0 / 3.0) * alpha * tau_u) / (rho * d_alpha);
 
   // --- r2SCAN Exchange ---
+  // Guard p^2 / R2_DP2_4 before squaring: for p >= 1.2, p^2 / 0.361^4 > 84.7 > 80 so
+  // exp(-p2_dp) underflows to 0; computing p * p at extreme near-node p (~1e36) would
+  // overflow f32 to +Inf and turn exp_p * (1 - 2 * p2_dp) into 0 * (-Inf) = NaN.
   let ex_u: f32 = -R2_CX * rho * rho13;
   let dex_u_drho: f32 = -(4.0 / 3.0) * R2_CX * rho13;
-  let p2_dp: f32 = (p * p) / R2_DP2_4;
-  let exp_p: f32 = select(0.0, exp(-p2_dp), p2_dp < 80.0);
-  let x_val: f32 = (R2_CN_C2 * exp_p + R2_MU_GE) * p;
-  let dx_dp: f32 = R2_CN_C2 * exp_p * (1.0 - 2.0 * p2_dp) + R2_MU_GE;
+  var exp_p: f32 = 0.0;
+  var ep: f32 = 0.0;
+  var dep_dp: f32 = 0.0;
+  if (p < 1.2) {
+    let p2_dp: f32 = (p * p) / R2_DP2_4;
+    if (p2_dp < 80.0) {
+      exp_p = exp(-p2_dp);
+      ep = p * exp_p;
+      dep_dp = (1.0 - 2.0 * p2_dp) * exp_p;
+    }
+  }
+  let x_val: f32 = R2_CN_C2 * ep + R2_MU_GE * p;
+  let dx_dp: f32 = R2_CN_C2 * dep_dp + R2_MU_GE;
   let k1_px: f32 = R2_K1 + x_val;
   let h1x: f32 = 1.0 + R2_K1 * (1.0 - R2_K1 / k1_px);
   let dh1x_dp: f32 = ((R2_K1 * R2_K1) / (k1_px * k1_px)) * dx_dp;
@@ -1223,8 +1235,6 @@ fn xc_eval_r2scan(@builtin(global_invocation_id) gid: vec3<u32>) {
     let m_rs: f32 = 20.0 * rs * dde01 - 45.0 * R2_ETA * de01;
     let dm_rs: f32 = 20.0 * dde01 + 20.0 * rs * ddde01 - 45.0 * R2_ETA * dde01;
 
-    let ep: f32 = p * exp_p;
-    let dep_dp: f32 = (1.0 - 2.0 * p2_dp) * exp_p;
     let dy_corr: f32 = (R2_K_DY / w1) * m_rs * ep;
     let ddy_dp: f32 = (R2_K_DY / w1) * m_rs * dep_dp;
     let ddy_drs: f32 = (R2_K_DY / w1) * (dm_rs - m_rs * (dw1 / w1)) * ep;
@@ -2653,10 +2663,19 @@ export function evaluateR2scanPointReference(rhoIn, sigmaIn, tauIn, {fp32 = fals
 
   const exU = f(f(-CX * rho) * rho13);
   const dexUDrho = f(f(f(-(4 / 3)) * CX) * rho13);
-  const p2Dp = f(f(p * p) / DP2_4);
-  const expP = p2Dp < 80 ? f(Math.exp(-p2Dp)) : 0;
-  const xVal = f(f(f(CN_C2 * expP) + MU_GE) * p);
-  const dxDp = f(f(f(CN_C2 * expP) * f(1 - f(2 * p2Dp))) + MU_GE);
+  let expP = f(0);
+  let ep = f(0);
+  let depDp = f(0);
+  if (p < 1.2) {
+    const p2Dp = f(f(p * p) / DP2_4);
+    if (p2Dp < 80) {
+      expP = f(Math.exp(-p2Dp));
+      ep = f(p * expP);
+      depDp = f(f(1 - f(2 * p2Dp)) * expP);
+    }
+  }
+  const xVal = f(f(CN_C2 * ep) + f(MU_GE * p));
+  const dxDp = f(f(CN_C2 * depDp) + MU_GE);
   const k1Px = f(K1 + xVal);
   const h1x = f(1 + f(K1 * f(1 - f(K1 / k1Px))));
   const dh1xDp = f(f(f(K1 * K1) / f(k1Px * k1Px)) * dxDp);
@@ -2735,8 +2754,6 @@ export function evaluateR2scanPointReference(rhoIn, sigmaIn, tauIn, {fp32 = fals
     const ddde01 = f(ddeLsda0 - ddeLsda1);
     const mRs = f(f(f(20 * rs) * dde01) - f(f(45 * ETA) * de01));
     const dmRs = f(f(f(20 * dde01) + f(f(20 * rs) * ddde01)) - f(f(45 * ETA) * dde01));
-    const ep = f(p * expP);
-    const depDp = f(f(1 - f(2 * p2Dp)) * expP);
     const dyCorr = f(f(f(K_DY / w1) * mRs) * ep);
     const ddyDp = f(f(f(K_DY / w1) * mRs) * depDp);
     const ddyDrs = f(f(f(K_DY / w1) * f(dmRs - f(mRs * f(dw1 / w1)))) * ep);

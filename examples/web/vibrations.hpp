@@ -409,8 +409,10 @@ inline unsigned detect_rotational_symmetry_number(
     radii[i] = centered[i].norm();
   }
 
-  auto verify_op = [&](const Matrix3d& R, double tol) -> bool {
+  auto verify_op = [&](const Matrix3d& R, double tol,
+                       std::vector<int>* perm_out = nullptr) -> bool {
     std::vector<bool> used(natoms, false);
+    if (perm_out) perm_out->assign(natoms, -1);
     for (std::size_t i = 0; i < natoms; ++i) {
       const Vector3d mapped = R * centered[i];
       int best = -1;
@@ -425,6 +427,7 @@ inline unsigned detect_rotational_symmetry_number(
       }
       if (best < 0) return false;
       used[static_cast<std::size_t>(best)] = true;
+      if (perm_out) (*perm_out)[i] = best;
     }
     return true;
   };
@@ -556,24 +559,43 @@ inline unsigned detect_rotational_symmetry_number(
     }
   }
 
+  // Proper rotational subgroup elements paired with their induced atom permutation.
+  // For any genuinely non-linear geometry the action of G+ <= SO(3) on atoms is faithful,
+  // so deduplicating by atom permutation as well as rotation matrix prevents near-linear
+  // geometries (where inertia gives rotation_count == 3) from counting spurious axial
+  // rotations that all induce the identity permutation on atoms.
+  struct ProperOp {
+    Matrix3d R;
+    std::vector<int> perm;
+  };
   constexpr std::size_t max_proper_order = 60;
   constexpr double mat_dedup_tol = 0.15;
-  std::vector<Matrix3d> proper_group;
-  proper_group.push_back(Matrix3d::Identity());
+  std::vector<ProperOp> proper_group;
+  std::vector<int> identity_perm(natoms);
+  for (std::size_t i = 0; i < natoms; ++i) identity_perm[i] = static_cast<int>(i);
+  proper_group.push_back({Matrix3d::Identity(), std::move(identity_perm)});
   std::vector<Matrix3d> generators;
 
   auto contains_rot = [&](const Matrix3d& R) -> bool {
     for (const auto& existing : proper_group) {
-      if ((existing - R).norm() < mat_dedup_tol) return true;
+      if ((existing.R - R).norm() < mat_dedup_tol) return true;
     }
     return false;
   };
 
+  auto contains_perm = [&](const std::vector<int>& perm) -> bool {
+    for (const auto& existing : proper_group) {
+      if (existing.perm == perm) return true;
+    }
+    return false;
+  };
+
+  std::vector<int> cand_perm;
   auto try_add_gen = [&](const Matrix3d& R) {
     if (proper_group.size() >= max_proper_order || contains_rot(R)) return;
-    if (verify_op(R, sym_tol)) {
+    if (verify_op(R, sym_tol, &cand_perm) && !contains_perm(cand_perm)) {
       generators.push_back(R);
-      proper_group.push_back(R);
+      proper_group.push_back({R, cand_perm});
     }
   };
 
@@ -588,13 +610,13 @@ inline unsigned detect_rotational_symmetry_number(
   const double closure_tol = sym_tol * 1.5;
   for (std::size_t idx = 0; idx < proper_group.size() && proper_group.size() < max_proper_order;
        ++idx) {
-    const Matrix3d cur_R = proper_group[idx];
+    const Matrix3d cur_R = proper_group[idx].R;
     for (const auto& gen : generators) {
       if (proper_group.size() >= max_proper_order) break;
       const Matrix3d prod = cur_R * gen;
       if (contains_rot(prod)) continue;
-      if (verify_op(prod, closure_tol)) {
-        proper_group.push_back(prod);
+      if (verify_op(prod, closure_tol, &cand_perm) && !contains_perm(cand_perm)) {
+        proper_group.push_back({prod, cand_perm});
       }
     }
   }
