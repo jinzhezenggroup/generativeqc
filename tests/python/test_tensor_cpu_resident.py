@@ -823,3 +823,152 @@ def test_cpu_resident_dynamic_graph_energy_and_forces_ad(
                 )
     finally:
         lib.dyn_model_destroy(ctx)
+
+
+def test_dynamic_emit_fixed_axis_preservation_map_domain_validation_and_uniform_gemm(
+    tmp_path: Path, required_native_cxx: typing.Any
+) -> None:
+    """Verify no extent-only axis guessing, symbolic map domain checks, and uniform-constant GEMMs."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.tensor import (
+        broadcast,
+        constant,
+        runtime_cartesian_scatter_add,
+    )
+    from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
+        emit_cpu_resident_dynamic_source,
+        pack_cpu_resident_dynamic_bundle,
+    )
+
+    # 1) Independent fixed-length broadcast (length 7) must NOT inherit dynamic symbol N (traced at 7).
+    n7 = _idx("n", 7)
+    f7 = _idx("f7", 7)
+    x = input_tensor("x", _spec((n7,), dtype="float32"))
+    s = input_tensor("s", _spec((), dtype="float32"))
+    fixed_bcast = broadcast(s, (f7,), ())
+    prog_bcast = Program({"y": add(x, x), "fixed": fixed_bcast})
+    plan_bcast = plan_cuda(prog_bcast, TARGET, schedule=SCHED)
+    bundle_bcast = pack_cpu_resident_dynamic_bundle(
+        plan_bcast,
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+        prefix="fx_",
+    )
+    assert bundle_bcast.manifest["outputs"]["fixed"]["sym_shape"] == [7]
+    assert bundle_bcast.manifest["outputs"]["fixed"]["dynamic"] is False
+    assert bundle_bcast.manifest["outputs"]["y"]["sym_shape"] == ["N"]
+
+    # 2) Validate symbolic map domains on runtime_indexed_scatter_add, runtime_indexed_max,
+    #    and runtime_cartesian_scatter_add (E vs M both traced at generic length 7).
+    e7 = _idx("e", 7)
+    t_sp = _idx("t", 5)
+    d4 = _idx("d", 4)
+
+    upd = input_tensor("upd", _spec((e7,), dtype="float32"))
+    idx_m = input_tensor("idx_m", _spec((e7,), dtype="int64"))
+    p_sc = plan_cuda(
+        Program({"out": runtime_indexed_scatter_add(upd, ((0, idx_m),), (t_sp,))}),
+        TARGET,
+        schedule=SCHED,
+    )
+    with pytest.raises(ValueError, match="does not match source domain"):
+        emit_cpu_resident_dynamic_source(
+            p_sc,
+            dynamic_axes={"upd": {0: "E"}, "idx_m": {0: "M"}},
+            symbol_order=("E", "M"),
+        )
+
+    init_t = input_tensor("init_t", _spec((t_sp,), dtype="float32"))
+    p_max_dom = plan_cuda(
+        Program({"out": runtime_indexed_max(init_t, upd, ((0, idx_m),))}),
+        TARGET,
+        schedule=SCHED,
+    )
+    with pytest.raises(ValueError, match="does not match source domain"):
+        emit_cpu_resident_dynamic_source(
+            p_max_dom,
+            dynamic_axes={"upd": {0: "E"}, "idx_m": {0: "M"}},
+            symbol_order=("E", "M"),
+        )
+
+    # Unselected source axis mismatch in runtime_indexed_max (init static 4 vs src dynamic K=4).
+    init_2d = input_tensor("init_2d", _spec((t_sp, d4), dtype="float32"))
+    upd_2d = input_tensor("upd_2d", _spec((e7, d4), dtype="float32"))
+    idx_e = input_tensor("idx_e", _spec((e7,), dtype="int64"))
+    p_max_unsel = plan_cuda(
+        Program({"out": runtime_indexed_max(init_2d, upd_2d, ((0, idx_e),))}),
+        TARGET,
+        schedule=SCHED,
+    )
+    with pytest.raises(ValueError, match="unselected axis"):
+        emit_cpu_resident_dynamic_source(
+            p_max_unsel,
+            dynamic_axes={"upd_2d": {1: "K"}},
+            symbol_order=("K",),
+        )
+
+    p_cart = plan_cuda(
+        Program({"out": runtime_cartesian_scatter_add(upd, ((0, idx_m),), (t_sp,))}),
+        TARGET,
+        schedule=SCHED,
+    )
+    with pytest.raises(ValueError, match="does not match source axis"):
+        emit_cpu_resident_dynamic_source(
+            p_cart,
+            dynamic_axes={"upd": {0: "E"}, "idx_m": {0: "M"}},
+            symbol_order=("E", "M"),
+        )
+
+    # 3) Direct GEMM with a uniform-constant operand must not KeyError on static_offsets.
+    m_i = Index("m", IndexSpace("m_sp", "matrix", 5))
+    k_i = _idx("k", 4)
+    n_i = _idx("n", 3)
+    a_in = input_tensor("a", _spec((m_i, k_i), dtype="float32"))
+    u_const = constant(
+        tuple(Fraction(2) for _ in range(4 * 3)),
+        TensorSpec((k_i, n_i), dtype="float32", role="constant"),
+    )
+    prog_ugemm = Program({"out": einsum("mk,kn->mn", a_in, u_const)})
+    plan_ugemm = plan_cuda(prog_ugemm, TARGET, schedule=SCHED)
+    bundle_ugemm = pack_cpu_resident_dynamic_bundle(
+        plan_ugemm,
+        dynamic_axes={"a": {0: "M"}},
+        symbol_order=("M",),
+        prefix="ug_",
+    )
+    src_path = tmp_path / "ugemm.cpp"
+    src_path.write_text(bundle_ugemm.cpp_source, encoding="utf-8")
+    so = required_native_cxx.build_shared(
+        [src_path],
+        tmp_path / "ugemm.so",
+        compile_args=["-std=c++17", "-O2", "-I", str(ROOT / "src" / "tensor")],
+    )
+    lib = ctypes.CDLL(str(so))
+    lib.ug_model_create.restype = ctypes.c_void_p
+    lib.ug_model_destroy.argtypes = [ctypes.c_void_p]
+    lib.ug_model_prepare.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+    lib.ug_model_prepare.restype = ctypes.c_int
+    lib.ug_model_slot_ptr.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    lib.ug_model_slot_ptr.restype = ctypes.c_void_p
+    lib.ug_model_run.argtypes = [ctypes.c_void_p]
+    lib.ug_model_run.restype = ctypes.c_int
+
+    ctx = lib.ug_model_create()
+    try:
+        a_slot = bundle_ugemm.manifest["dynamic_inputs"]["a"]["slot"]
+        o_slot = bundle_ugemm.manifest["outputs"]["out"]["slot"]
+        for m_val in (3, 9):
+            syms = (ctypes.c_int32 * 1)(m_val)
+            assert lib.ug_model_prepare(ctx, syms, 1) == 0
+            a_np = np.arange(m_val * 4, dtype=np.float32).reshape(m_val, 4)
+            raw = a_np.tobytes()
+            ctypes.memmove(lib.ug_model_slot_ptr(ctx, a_slot), raw, len(raw))
+            assert lib.ug_model_run(ctx) == 0
+            out_buf = (ctypes.c_ubyte * (m_val * 3 * 4))()
+            ctypes.memmove(out_buf, lib.ug_model_slot_ptr(ctx, o_slot), len(out_buf))
+            got = np.frombuffer(out_buf, dtype=np.float32).reshape(m_val, 3)
+            ref = a_np @ np.full((4, 3), 2.0, dtype=np.float32)
+            np.testing.assert_allclose(got, ref, rtol=1e-6, atol=1e-6)
+    finally:
+        lib.ug_model_destroy(ctx)

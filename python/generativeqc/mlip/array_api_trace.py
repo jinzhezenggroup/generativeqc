@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import builtins
 import math
+import threading
 import typing
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -37,6 +38,11 @@ from generativeqc_compiler.tensor import ir as tensor_ir
 # TensorIR's strict IEEE finite checks stay green while ``exp(-1e30) == 0``.
 _FINITE_NEG_INF_F32 = -1.0e30
 _FINITE_NEG_INF_F64 = -1.0e300
+
+# Shared reentrant lock serializing global SymbolicArray / DeePMD helper
+# monkey-patches across threads while allowing nested same-thread activation.
+_TRACE_PATCH_LOCK = threading.RLock()
+_MISSING = object()
 
 
 def _norm_dtype(dtype: object, default: str = "float32") -> str:
@@ -723,7 +729,43 @@ class ArrayApiTracer:
         axis: int | tuple[int, ...] | None = None,
         keepdims: builtins.bool = False,
     ) -> SymbolicArray:
-        return ns.mean(self._as_vibe(x), axis=axis, keepdims=keepdims)
+        val = self._as_vibe(x)
+        axes = ns._reduction_axes(axis, val.ndim, "mean")
+        count_static = math.prod(val.shape[pos] for pos in axes)
+        if count_static == 0:
+            raise ValueError("mean of an empty reduction is unsupported")
+        if (
+            val.node.op == "constant"
+            or not axes
+            or val.dtype not in ("float32", "float64")
+        ):
+            return ns.mean(val, axis=axes, keepdims=keepdims)
+        total = ns.sum(val, axis=axes, keepdims=keepdims)
+        # Derive the reduction divisor from val's runtime shape rather than
+        # baking in trace-time extents so dynamic symbolic axes (and reverse-mode
+        # AD through divide) use the true runtime reduction count.
+        zero_c = tensor_ir.broadcast(
+            tensor_ir.constant(
+                Fraction(0), TensorSpec(dtype=val.dtype, role="constant")
+            ),
+            val.node.spec.indices,
+            (),
+        )
+        one_c = tensor_ir.broadcast(
+            tensor_ir.constant(
+                Fraction(1), TensorSpec(dtype=val.dtype, role="constant")
+            ),
+            val.node.spec.indices,
+            (),
+        )
+        ones = SymbolicArray(
+            tensor_ir.add(
+                tensor_ir.multiply(tensor_ir.stop_gradient(val.node), zero_c),
+                one_c,
+            )
+        )
+        runtime_count = ns.stop_gradient(ns.sum(ones, axis=axes, keepdims=keepdims))
+        return ns.divide(total, runtime_count)
 
     def max(
         self,
@@ -919,14 +961,15 @@ class ArrayApiTracer:
         *,
         axis: int = 0,
     ) -> SymbolicArray:
-        # Stop gradient through segment-max shift (exact for softmax stabilization).
-        return ns.stop_gradient(
-            ns.scatter_max(
-                self._as_vibe(target),
-                self._as_vibe(indices),
-                self._as_vibe(updates),
-                axis=axis,
-            )
+        # Preserve exact scatter_max semantics without unconditionally stopping
+        # gradients; callers using scatter_max strictly as a gradient-invariant
+        # shift (such as DPA4 softmax stabilization) must apply stop_gradient
+        # explicitly so generic differentiable models never get silent zero forces.
+        return ns.scatter_max(
+            self._as_vibe(target),
+            self._as_vibe(indices),
+            self._as_vibe(updates),
+            axis=axis,
         )
 
     def stop_gradient(self, x: object, /) -> SymbolicArray:
@@ -942,35 +985,38 @@ class ArrayApiTracer:
             del api_version
             return self
 
-        orig_getitem = SymbolicArray.__getitem__
+        with _TRACE_PATCH_LOCK:
+            orig_getitem = SymbolicArray.__getitem__
 
-        def _getitem(arr_self: SymbolicArray, key: object) -> SymbolicArray:
-            if (
-                arr_self.dtype == "int64"
-                and id(arr_self.node) in self._const_int_arrays
-            ):
-                sub = self._const_int_arrays[id(arr_self.node)][
-                    typing.cast("typing.Any", key)
-                ]
-                return self.asarray(np.asarray(sub, dtype=np.int64), dtype="int64")
-            return orig_getitem(arr_self, typing.cast("typing.Any", key))
+            def _getitem(arr_self: SymbolicArray, key: object) -> SymbolicArray:
+                if (
+                    arr_self.dtype == "int64"
+                    and id(arr_self.node) in self._const_int_arrays
+                ):
+                    sub = self._const_int_arrays[id(arr_self.node)][
+                        typing.cast("typing.Any", key)
+                    ]
+                    return self.asarray(np.asarray(sub, dtype=np.int64), dtype="int64")
+                return orig_getitem(arr_self, typing.cast("typing.Any", key))
 
-        patches: tuple[tuple[str, object], ...] = (
-            ("__array_namespace__", _array_namespace),
-            ("device", "cpu"),
-            ("__getitem__", _getitem),
-        )
-        previous = {name: getattr(SymbolicArray, name, None) for name, _ in patches}
-        for name, value in patches:
-            setattr(SymbolicArray, name, value)
-        try:
-            yield self
-        finally:
-            for name, old in previous.items():
-                if old is None:
-                    delattr(SymbolicArray, name)
-                else:
-                    setattr(SymbolicArray, name, old)
+            patches: tuple[tuple[str, object], ...] = (
+                ("__array_namespace__", _array_namespace),
+                ("device", "cpu"),
+                ("__getitem__", _getitem),
+            )
+            previous = {
+                name: SymbolicArray.__dict__.get(name, _MISSING) for name, _ in patches
+            }
+            for name, value in patches:
+                setattr(SymbolicArray, name, value)
+            try:
+                yield self
+            finally:
+                for name, old in previous.items():
+                    if old is _MISSING:
+                        delattr(SymbolicArray, name)
+                    else:
+                        setattr(SymbolicArray, name, old)
 
 
 def build_energy_and_forces_program(
@@ -1009,6 +1055,44 @@ def build_energy_and_forces_program(
     grad_coords = rev_prog.outputs[grad_out_name]
     # Conservative force F = -dE/dR
     forces = tensor_ir.add(grad_coords, coefficients=(Fraction(-1),))
+    # If the primal energy is linear in coords (e.g. mean(x) or sum(x)),
+    # grad_coords is built purely from broadcasts/constants with no unreduced
+    # symbolic axis binding. Anchor its shape to coords via an exact +0.0 term
+    # so dynamic lowering binds forces to coords' dynamic axes without guessing
+    # from trace extents.
+    coords_node = rev_inputs.get(coords_name)
+    if coords_node is not None and dynamic_axes.get(coords_name):
+
+        def _is_broadcast_or_const_only(nd: tensor_ir.Node) -> builtins.bool:
+            if nd.op in ("broadcast", "constant"):
+                return True
+            if nd.op in (
+                "add",
+                "cast",
+                "stop_gradient",
+                "transpose",
+                "reshape",
+                "slice",
+            ):
+                return bool(nd.inputs) and all(
+                    _is_broadcast_or_const_only(ch) for ch in nd.inputs
+                )
+            return False
+
+        if _is_broadcast_or_const_only(grad_coords):
+            zero_c = tensor_ir.broadcast(
+                tensor_ir.constant(
+                    Fraction(0),
+                    TensorSpec(dtype=coords_node.spec.dtype, role="constant"),
+                ),
+                coords_node.spec.indices,
+                (),
+            )
+            zero_anchor = tensor_ir.add(
+                tensor_ir.multiply(tensor_ir.stop_gradient(coords_node), zero_c),
+                zero_c,
+            )
+            forces = tensor_ir.add(forces, zero_anchor)
     combined = optimize(
         Program(
             {"energy": rebuilt_primal.outputs["energy"], "forces": forces},

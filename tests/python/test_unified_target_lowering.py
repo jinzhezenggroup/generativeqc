@@ -203,3 +203,75 @@ def test_lower_tensor_program_across_cpu_cuda_hip_metal_with_schedule_cache(
             launcher=resolve_compiler_cache(),
         )
         assert res.returncode == 0 and not res.timed_out, res.stderr or res.stdout
+
+
+def test_unified_lowering_generic_target_fp64_exec_order_strides_and_identity() -> None:
+    """Verify generic TargetInfo FP64 fail-closed, execution-order arena alignment, C-order strides, and source identity."""
+    from generativeqc_compiler.tensor.native_arena import plan_symbolic_arena
+
+    # 1) Bare TargetInfo (e.g. APPLE_M3_METAL_TARGET.target_info) fails closed on strict FP64.
+    prog, spec = _sample_program()
+    with pytest.raises(ValueError, match="native IEEE-754 FP64"):
+        lower_tensor_program(prog, spec, APPLE_M3_METAL_TARGET.target_info)
+    metal_raw = lower_tensor_program(
+        prog,
+        spec,
+        APPLE_M3_METAL_TARGET.target_info,
+        require_native_fp64=False,
+    )
+    assert metal_raw.backend == "metal"
+    assert metal_raw.source_language == "metal_stub"
+
+    # 2) Arena planning uses dependency_order when native_execution_order == "dependencies".
+    s = IndexSpace("n_orb", "orbital", 4)
+    i = Index("i", s)
+    x = input_tensor("x", TensorSpec((i,), role="input", differentiable=True))
+    y = input_tensor("y", TensorSpec((i,), role="input", differentiable=True))
+    out = add(exp(x), y)
+    dep_prog = Program(
+        {"out": out},
+        provenance={"native_execution_order": "dependencies"},
+    )
+    dep_art = lower_tensor_program(
+        dep_prog,
+        spec,
+        AVX2_FMA_TARGET,
+        optimize_program=False,
+        fuse_elementwise=False,
+    )
+    expected_arena = plan_symbolic_arena(
+        dep_prog,
+        dimension_symbol=spec.dimension_for_index,
+        execution_nodes=dep_prog.dependency_order,
+    )
+    assert dep_art.arena_plan.identity == expected_arena.identity
+    assert expected_arena.identity in dep_art.source
+
+    # 3) 2D output shape (2, 3) reports dense C-order strides (3, 1), not (1, 1).
+    s2 = IndexSpace("n_row", "orbital", 2)
+    s3 = IndexSpace("n_col", "orbital", 3)
+    r_idx, c_idx = Index("r", s2), Index("c", s3)
+    a2 = input_tensor("a", TensorSpec((r_idx, c_idx), role="input"))
+    b2 = input_tensor("b", TensorSpec((r_idx, c_idx), role="input"))
+    prog2d = Program({"out": exp(add(a2, b2))})
+    spec2d = RuntimeShapeSpec.from_spaces(
+        dimensions=("n_row", "n_col"),
+        simple_spaces={"n_row": "n_row", "n_col": "n_col"},
+    )
+    art2d = lower_tensor_program(prog2d, spec2d, AVX2_FMA_TARGET)
+    assert art2d.lowering_binding.selected.request.operands[0].strides == (3, 1)
+    assert art2d.lowering_binding.selected.execution.layouts[0].strides == (3, 1)
+
+    # 4) Artifact identity reflects emitted execution contract (runtime_checks and namespace).
+    base_art = lower_tensor_program(prog, spec, AVX2_FMA_TARGET, namespace="ns_a")
+    ns_art = lower_tensor_program(prog, spec, AVX2_FMA_TARGET, namespace="ns_b")
+    checked_spec = RuntimeShapeSpec.from_spaces(
+        dimensions=("n_orb",),
+        simple_spaces={"n_orb": "n_orb"},
+        runtime_checks=(("n_orb > 0", "empty not allowed"),),
+    )
+    chk_art = lower_tensor_program(
+        prog, checked_spec, AVX2_FMA_TARGET, namespace="ns_a"
+    )
+    assert base_art.identity != ns_art.identity
+    assert base_art.identity != chk_art.identity

@@ -370,6 +370,25 @@ class SpmdPlan:
                     raise ValueError(
                         f"{collective.kind} requires sharded buffer placement matching its mesh and tensor axis"
                     )
+                assert buffer.layout is not None
+                axis = typing.cast("int", collective.tensor_axis)
+                extent = buffer.layout.shape[axis]
+                if collective.kind == "all_to_all":
+                    # Fixed-count all-to-all splits every equal-width rank shard
+                    # into axis_size equal peer chunks so destination extents
+                    # match the declared local shard shapes.
+                    if extent % (axis_size * axis_size) != 0:
+                        raise ValueError(
+                            "all_to_all requires tensor axis extent divisible by "
+                            "mesh axis size squared for fixed-count exchange"
+                        )
+                elif extent % axis_size != 0:
+                    # v1 halo_exchange is a whole-shard ring neighbor shift; unequal
+                    # neighbor shard widths would mismatch declared local receive sizes.
+                    raise ValueError(
+                        "halo_exchange requires equal neighbor shard widths "
+                        "(tensor axis extent divisible by mesh axis size)"
+                    )
             else:
                 if placement.kind != "replicated":
                     raise ValueError("all_gather requires replicated result placement")
@@ -466,23 +485,30 @@ class SpmdPlan:
                 return item
         raise ValueError("unknown SPMD buffer")
 
-    def local_shape(self, buffer: str, rank: int) -> tuple[int, ...] | None:
-        placement = self.placement(buffer)
+    def _shape_for_shards(
+        self,
+        buffer: str,
+        shard_axes: tuple[tuple[str, int], ...],
+        rank: int,
+    ) -> tuple[int, ...] | None:
         owner = next(item for item in self.program.buffers if item.name == buffer)
         self.mesh.coordinates(rank)
         if owner.layout is None:
             return None
         shape = list(owner.layout.shape)
-        if placement.kind == "sharded":
-            for mesh_axis, tensor_axis in placement.shard_axes:
-                shard = self.mesh.axis_coordinate(rank, mesh_axis)
-                start, stop = partition_bounds(
-                    shape[tensor_axis],
-                    self.mesh.axis_size(mesh_axis),
-                    shard,
-                )
-                shape[tensor_axis] = stop - start
+        for mesh_axis, tensor_axis in shard_axes:
+            shard = self.mesh.axis_coordinate(rank, mesh_axis)
+            start, stop = partition_bounds(
+                shape[tensor_axis],
+                self.mesh.axis_size(mesh_axis),
+                shard,
+            )
+            shape[tensor_axis] = stop - start
         return tuple(shape)
+
+    def local_shape(self, buffer: str, rank: int) -> tuple[int, ...] | None:
+        placement = self.placement(buffer)
+        return self._shape_for_shards(buffer, placement.shard_axes, rank)
 
     def local_bytes(self, buffer: str, rank: int) -> int:
         placement = self.placement(buffer)
@@ -494,35 +520,59 @@ class SpmdPlan:
         assert shape is not None and owner.itemsize is not None
         return checked_bytes(owner.itemsize * math.prod(shape), "local shard bytes")
 
-    def _collective_local_bytes(
+    def _collective_local_shapes_and_bytes(
         self, collective: CollectiveSpec, rank: int
-    ) -> tuple[int, int]:
-        """Return source/result bytes for one rank around a collective."""
+    ) -> tuple[tuple[int, ...] | None, int, tuple[int, ...] | None, int]:
+        """Return ``(src_shape, src_bytes, dst_shape, dst_bytes)`` for one rank."""
         owner = next(
             item for item in self.program.buffers if item.name == collective.buffer
         )
         self.mesh.coordinates(rank)
+        dst_shape = self.local_shape(collective.buffer, rank)
+        dst_bytes = self.local_bytes(collective.buffer, rank)
         if collective.kind == "all_reduce":
-            return owner.bytes, owner.bytes
+            return dst_shape, owner.bytes, dst_shape, owner.bytes
+        if collective.kind in ("all_to_all", "halo_exchange"):
+            return dst_shape, dst_bytes, dst_shape, dst_bytes
         axis = typing.cast("int", collective.tensor_axis)
         if collective.kind == "reduce_scatter":
-            return owner.bytes, self.local_bytes(collective.buffer, rank)
-        if collective.kind in ("all_to_all", "halo_exchange"):
-            local = self.local_bytes(collective.buffer, rank)
-            return local, local
+            placement = self.placement(collective.buffer)
+            # Keep any other shard axes on the source buffer; only the scattered
+            # axis transitions from unsharded to sharded across this collective.
+            source_shards = tuple(
+                pair
+                for pair in placement.shard_axes
+                if pair != (collective.mesh_axis, axis)
+            )
+            src_shape = self._shape_for_shards(collective.buffer, source_shards, rank)
+            assert src_shape is not None and owner.itemsize is not None
+            src_bytes = (
+                owner.bytes
+                if not source_shards
+                else checked_bytes(
+                    owner.itemsize * math.prod(src_shape),
+                    "reduce_scatter local source bytes",
+                )
+            )
+            return src_shape, src_bytes, dst_shape, dst_bytes
         assert owner.layout is not None and owner.itemsize is not None
-        shape = list(owner.layout.shape)
-        shard = self.mesh.axis_coordinate(rank, collective.mesh_axis)
-        start, stop = partition_bounds(
-            shape[axis],
-            self.mesh.axis_size(collective.mesh_axis),
-            shard,
+        src_shape = self._shape_for_shards(
+            collective.buffer, ((collective.mesh_axis, axis),), rank
         )
-        shape[axis] = stop - start
-        source = checked_bytes(
-            owner.itemsize * math.prod(shape), "all_gather local source bytes"
+        assert src_shape is not None
+        src_bytes = checked_bytes(
+            owner.itemsize * math.prod(src_shape), "all_gather local source bytes"
         )
-        return source, owner.bytes
+        return src_shape, src_bytes, dst_shape, owner.bytes
+
+    def _collective_local_bytes(
+        self, collective: CollectiveSpec, rank: int
+    ) -> tuple[int, int]:
+        """Return source/result bytes for one rank around a collective."""
+        _, src_bytes, _, dst_bytes = self._collective_local_shapes_and_bytes(
+            collective, rank
+        )
+        return src_bytes, dst_bytes
 
     def shard_identity(self, rank: int) -> str:
         coordinates = self.mesh.coordinates(rank)

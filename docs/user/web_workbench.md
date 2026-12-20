@@ -144,7 +144,10 @@ no backend server or Python runtime.
     ```
 
     Pass `--weight-dtype float16` to halve the downloaded `weights.bin` payload
-    (dequantized to FP32 at load time inside WASM linear memory).
+    (dequantized to FP32 at load time inside WASM linear memory). Checkpoints are
+    loaded with PyTorch restricted deserialization (`weights_only=True`) by
+    default; legacy pickle checkpoints from a trusted source require passing
+    `--trust-checkpoint` explicitly.
 - **BYOK AI Copilot & Structured Workbench Tools (`window.gqcAgent` / WebMCP)**:
   - Click **AI Copilot** (`AI 助手`) in the top bar to open the collapsible
     right-hand assistant drawer powered by any user-configured OpenAI-compatible

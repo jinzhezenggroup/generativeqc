@@ -404,3 +404,218 @@ def test_const_int64_rank0_and_take_along_axis_broadcast() -> None:
         np.sum(np.take_along_axis(arr_np, idx_np, axis=1).astype(np.float64))
     )
     assert float(out) == pytest.approx(expected, rel=1e-6, abs=1e-6)
+
+
+def test_dynamic_mean_forward_and_reverse_ad_at_runtime_extent(
+    tmp_path: Path, required_native_cxx: typing.Any
+) -> None:
+    """Verify tracer.mean uses the runtime reduction count for both value and reverse AD."""
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    x = tracer.register_input("x", (7,), dtype="float32", differentiable=True)
+    with tracer.activate():
+        m = tracer.mean(x, axis=0)
+
+    traced = build_energy_and_forces_program(
+        m,
+        coords_name="x",
+        weight_feeds=tracer.weights,
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+    )
+    plan = plan_cuda(traced.program, TARGET, schedule=SCHED)
+    bundle = pack_cpu_resident_dynamic_bundle(
+        plan,
+        dynamic_axes=traced.dynamic_axes,
+        symbol_order=traced.symbol_order,
+        weight_feeds=traced.weight_feeds,
+        prefix="dmean_",
+    )
+    cpp_path = tmp_path / "dyn_mean.cpp"
+    cpp_path.write_text(bundle.cpp_source, encoding="utf-8")
+    so = required_native_cxx.build_shared(
+        [cpp_path],
+        tmp_path / "dyn_mean.so",
+        compile_args=["-std=c++17", "-O2", "-I", str(ROOT / "src" / "tensor")],
+    )
+    lib = ctypes.CDLL(str(so))
+    lib.dmean_model_create.restype = ctypes.c_void_p
+    lib.dmean_model_destroy.argtypes = [ctypes.c_void_p]
+    lib.dmean_model_load_weights.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    lib.dmean_model_load_weights.restype = ctypes.c_int
+    lib.dmean_model_prepare.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    lib.dmean_model_prepare.restype = ctypes.c_int
+    lib.dmean_model_slot_ptr.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    lib.dmean_model_slot_ptr.restype = ctypes.c_void_p
+    lib.dmean_model_slot_bytes.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    lib.dmean_model_slot_bytes.restype = ctypes.c_size_t
+    lib.dmean_model_run.argtypes = [ctypes.c_void_p]
+    lib.dmean_model_run.restype = ctypes.c_int
+
+    ctx = lib.dmean_model_create()
+    try:
+        blob = bundle.weights_blob
+        if blob:
+            buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+            assert lib.dmean_model_load_weights(ctx, buf, len(blob)) == 0
+        x_slot = bundle.manifest["dynamic_inputs"]["x"]["slot"]
+        e_slot = bundle.manifest["outputs"]["energy"]["slot"]
+        f_slot = bundle.manifest["outputs"]["forces"]["slot"]
+
+        for vals in (
+            np.array([1.0, 1.0, 1.0], dtype=np.float32),
+            np.array([1.0, 2.0, 3.0, 4.0, 5.0], dtype=np.float32),
+        ):
+            n = len(vals)
+            syms = (ctypes.c_int32 * 1)(n)
+            assert lib.dmean_model_prepare(ctx, syms, 1) == 0
+            raw = vals.tobytes()
+            assert lib.dmean_model_slot_bytes(ctx, x_slot) == len(raw)
+            ctypes.memmove(lib.dmean_model_slot_ptr(ctx, x_slot), raw, len(raw))
+            assert lib.dmean_model_run(ctx) == 0
+
+            e_buf = (ctypes.c_ubyte * 4)()
+            ctypes.memmove(e_buf, lib.dmean_model_slot_ptr(ctx, e_slot), 4)
+            got_e = float(np.frombuffer(e_buf, dtype=np.float32)[0])
+            f_buf = (ctypes.c_ubyte * (n * 4))()
+            assert lib.dmean_model_slot_bytes(ctx, f_slot) == n * 4
+            ctypes.memmove(f_buf, lib.dmean_model_slot_ptr(ctx, f_slot), n * 4)
+            got_f = np.frombuffer(f_buf, dtype=np.float32).copy()
+
+            assert got_e == pytest.approx(float(np.mean(vals)), rel=1e-6, abs=1e-6)
+            np.testing.assert_allclose(
+                got_f, np.full(n, -1.0 / n, dtype=np.float32), rtol=1e-6, atol=1e-6
+            )
+    finally:
+        lib.dmean_model_destroy(ctx)
+
+
+def test_scatter_max_does_not_silently_stop_gradient() -> None:
+    """Generic scatter_max must not drop gradients; explicit stop_gradient is required when shift-invariant."""
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    x = tracer.register_input("x", (4,), dtype="float32", differentiable=True)
+    idx = tracer.register_input("idx", (4,), dtype="int64")
+    with tracer.activate():
+        init = tracer.full((2,), -1.0e10, dtype="float32")
+        smax = tracer.scatter_max(init, idx, x, axis=0)
+        energy_unstopped = tracer.sum(smax)
+        energy_stopped = tracer.sum(
+            tracer.add(x, tracer.take(tracer.stop_gradient(smax), idx, axis=0))
+        )
+
+    with pytest.raises((ValueError, NotImplementedError)):
+        build_energy_and_forces_program(
+            energy_unstopped,
+            coords_name="x",
+            weight_feeds=tracer.weights,
+            dynamic_axes={"x": {0: "E"}, "idx": {0: "E"}},
+            symbol_order=("E",),
+        )
+    traced_ok = build_energy_and_forces_program(
+        energy_stopped,
+        coords_name="x",
+        weight_feeds=tracer.weights,
+        dynamic_axes={"x": {0: "E"}, "idx": {0: "E"}},
+        symbol_order=("E",),
+    )
+    out = execute(
+        traced_ok.program,
+        {
+            "x": np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32),
+            "idx": np.array([0, 0, 1, 1], dtype=np.int64),
+            **traced_ok.weight_feeds,
+        },
+    ).outputs
+    np.testing.assert_allclose(out["forces"], np.full(4, -1.0, dtype=np.float32))
+
+
+def test_activate_thread_serialization_and_nested_restoration() -> None:
+    """Concurrent threads and nested activations must not clobber SymbolicArray bindings."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from generativeqc_compiler.array_api import SymbolicArray
+
+    orig_ns = SymbolicArray.__dict__.get("__array_namespace__")
+    orig_getitem = SymbolicArray.__getitem__
+
+    def worker(idx: int) -> None:
+        tr = ArrayApiTracer(weight_min_elements=1)
+        arr = tr.register_input(f"x_{idx}", (3,), dtype="float32")
+        for _ in range(5):
+            with tr.activate():
+                assert arr.__array_namespace__() is tr
+                time.sleep(0.005)
+                assert arr.__array_namespace__() is tr
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for fut in [pool.submit(worker, i) for i in range(4)]:
+            fut.result()
+    assert SymbolicArray.__dict__.get("__array_namespace__") is orig_ns
+    assert SymbolicArray.__getitem__ is orig_getitem
+
+    # Nested same-thread activation + exception restoration.
+    t1 = ArrayApiTracer(weight_min_elements=1)
+    t2 = ArrayApiTracer(weight_min_elements=1)
+    a1 = t1.register_input("a1", (2,), dtype="float32")
+    with pytest.raises(RuntimeError, match="boom"), t1.activate():
+        assert a1.__array_namespace__() is t1
+        with t2.activate():
+            assert a1.__array_namespace__() is t2
+            raise RuntimeError("boom")
+    assert SymbolicArray.__dict__.get("__array_namespace__") is orig_ns
+    assert SymbolicArray.__getitem__ is orig_getitem
+
+
+def test_load_dpa4_dpmodel_restricted_by_default_and_explicit_trust(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify load_dpa4_dpmodel defaults to weights_only=True with no automatic unsafe fallback."""
+    import importlib
+    import pickle
+    import types
+
+    from generativeqc.mlip.dpa4_wasm import load_dpa4_dpmodel
+
+    ckpt_path = tmp_path / "dummy.pt"
+    ckpt_path.write_bytes(b"fake")
+    calls: list[dict[str, object]] = []
+
+    fake_torch = types.SimpleNamespace()
+
+    def fake_load(path: str, *, map_location: str, weights_only: bool) -> object:
+        calls.append(
+            {"path": path, "map_location": map_location, "weights_only": weights_only}
+        )
+        if weights_only:
+            raise pickle.UnpicklingError("unsupported global in legacy checkpoint")
+        return {"not_a_model": True}
+
+    fake_torch.load = fake_load
+    orig_import = importlib.import_module
+
+    def patched_import(name: str, package: str | None = None) -> object:
+        if name == "torch":
+            return fake_torch
+        return orig_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", patched_import)
+
+    # Default path uses weights_only=True and refuses automatic fallback to weights_only=False.
+    with pytest.raises(RuntimeError, match="trust_checkpoint=True"):
+        load_dpa4_dpmodel(ckpt_path)
+    assert len(calls) == 1
+    assert calls[0]["weights_only"] is True
+
+    # Explicit trust_checkpoint=True passes weights_only=False (and reaches layout validation).
+    with pytest.raises(ValueError, match="unrecognized DeePMD checkpoint layout"):
+        load_dpa4_dpmodel(ckpt_path, trust_checkpoint=True)
+    assert len(calls) == 2
+    assert calls[1]["weights_only"] is False

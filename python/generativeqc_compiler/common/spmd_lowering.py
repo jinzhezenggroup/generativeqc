@@ -42,6 +42,134 @@ if TYPE_CHECKING:
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
 
+# Complete C++17 reserved keyword and alternative operator token set.
+_CPP17_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "alignas",
+        "alignof",
+        "and",
+        "and_eq",
+        "asm",
+        "auto",
+        "bitand",
+        "bitor",
+        "bool",
+        "break",
+        "case",
+        "catch",
+        "char",
+        "char16_t",
+        "char32_t",
+        "class",
+        "compl",
+        "const",
+        "constexpr",
+        "const_cast",
+        "continue",
+        "decltype",
+        "default",
+        "delete",
+        "do",
+        "double",
+        "dynamic_cast",
+        "else",
+        "enum",
+        "explicit",
+        "export",
+        "extern",
+        "false",
+        "float",
+        "for",
+        "friend",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "mutable",
+        "namespace",
+        "new",
+        "noexcept",
+        "not",
+        "not_eq",
+        "nullptr",
+        "operator",
+        "or",
+        "or_eq",
+        "private",
+        "protected",
+        "public",
+        "register",
+        "reinterpret_cast",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "static_assert",
+        "static_cast",
+        "struct",
+        "switch",
+        "template",
+        "this",
+        "thread_local",
+        "throw",
+        "true",
+        "try",
+        "typedef",
+        "typeid",
+        "typename",
+        "union",
+        "unsigned",
+        "using",
+        "virtual",
+        "void",
+        "volatile",
+        "wchar_t",
+        "while",
+        "xor",
+        "xor_eq",
+    }
+)
+
+
+def _alloc_fresh_name(base: str, used: set[str]) -> str:
+    """Return ``base`` if unused, otherwise a deterministic fresh ``base_<k>``."""
+    if base not in used:
+        used.add(base)
+        return base
+    suffix = 1
+    while f"{base}_{suffix}" in used:
+        suffix += 1
+    fresh = f"{base}_{suffix}"
+    used.add(fresh)
+    return fresh
+
+
+def _cpp_string_literal(text: str) -> str:
+    """Encode a Python string as a valid, lossless C++17 UTF-8 string literal."""
+    out: list[str] = ['"']
+    for byte in text.encode("utf-8"):
+        if byte == 0x5C:  # backslash
+            out.append("\\\\")
+        elif byte == 0x22:  # double quote
+            out.append('\\"')
+        elif byte == 0x0A:
+            out.append("\\n")
+        elif byte == 0x0D:
+            out.append("\\r")
+        elif byte == 0x09:
+            out.append("\\t")
+        elif byte == 0x3F:  # avoid C++ trigraphs like '??='
+            out.append("\\?")
+        elif 0x20 <= byte <= 0x7E:
+            out.append(chr(byte))
+        else:
+            # 3-digit octal escape never consumes a following hex/octal digit.
+            out.append(f"\\{byte:03o}")
+    out.append('"')
+    return "".join(out)
+
 
 @dataclass(frozen=True)
 class CallShardingRule:
@@ -93,7 +221,9 @@ def propagate_spmd_sharding(
             placements[inp] = BufferPlacement(inp, "replicated")
 
     for call in program.calls:
-        rule = rules.get(call.name, CallShardingRule(call.name, "preserve"))
+        # Undeclared opaque calls conservatively fall back to replicated placement;
+        # shard-local calls must declare CallShardingRule(name, "preserve").
+        rule = rules.get(call.name, CallShardingRule(call.name, "replicate"))
         if rule.policy == "explicit":
             explicit_map = dict(rule.output_placements)
             for out_name in call.writes:
@@ -107,14 +237,16 @@ def propagate_spmd_sharding(
             continue
 
         # Conservative "preserve": propagate unique sharding from reads when compatible.
+        # Compare canonical pair sets so equivalent multi-axis mappings such as
+        # ((p, 0), (q, 1)) and ((q, 1), (p, 0)) agree while keeping the first ordering.
         sharded_reads = [
             placements[r].shard_axes
             for r in call.reads
             if placements[r].kind == "sharded"
         ]
-        unique_shardings = set(sharded_reads)
+        canonical_shardings = {frozenset(axes) for axes in sharded_reads}
         chosen: tuple[tuple[str, int], ...] = (
-            next(iter(unique_shardings)) if len(unique_shardings) == 1 else ()
+            sharded_reads[0] if len(canonical_shardings) == 1 else ()
         )
         for out_name in call.writes:
             buf = buf_by_name[out_name]
@@ -181,14 +313,38 @@ def lower_spmd_program(plan: SpmdPlan, *, rank: int) -> SpmdRankProgram:
 
     # Map original buffer name -> current SSA name visible to subsequent calls.
     current_name: dict[str, str] = {buf.name: buf.name for buf in prog.buffers}
+    used_buffer_names: set[str] = {buf.name for buf in prog.buffers}
+    used_call_names: set[str] = {call.name for call in prog.calls}
+
+    collectives_after: dict[str, list[CollectiveSpec]] = {}
+    for coll in plan.collectives:
+        collectives_after.setdefault(coll.after_call, []).append(coll)
+
+    # Identify each buffer's earliest collective in program call order so
+    # shape-changing collectives (all_gather / reduce_scatter) allocate the
+    # pre-collective SSA buffer with the source layout rather than the result layout.
+    first_collective_for_buf: dict[str, CollectiveSpec] = {}
+    for call in prog.calls:
+        for coll in collectives_after.get(call.name, ()):
+            first_collective_for_buf.setdefault(coll.buffer, coll)
+
     local_buffers: list[ProgramBuffer] = []
     local_buf_by_name: dict[str, ProgramBuffer] = {}
 
     for buf in prog.buffers:
-        l_shape = plan.local_shape(buf.name, rank)
-        l_bytes = plan.local_bytes(buf.name, rank)
+        first_coll = first_collective_for_buf.get(buf.name)
+        if first_coll is not None:
+            l_shape, l_bytes, _, _ = plan._collective_local_shapes_and_bytes(
+                first_coll, rank
+            )
+        else:
+            l_shape = plan.local_shape(buf.name, rank)
+            l_bytes = plan.local_bytes(buf.name, rank)
         if buf.layout is not None and buf.itemsize is not None and l_shape is not None:
-            l_layout = DenseLayout(l_shape)
+            # Preserve original physical axis order and alignment on lowered buffers.
+            l_layout = DenseLayout(
+                l_shape, order=buf.layout.order, alignment=buf.layout.alignment
+            )
             l_buf = ProgramBuffer(
                 buf.name, l_bytes, buf.space, layout=l_layout, itemsize=buf.itemsize
             )
@@ -196,10 +352,6 @@ def lower_spmd_program(plan: SpmdPlan, *, rank: int) -> SpmdRankProgram:
             l_buf = ProgramBuffer(buf.name, l_bytes, buf.space)
         local_buffers.append(l_buf)
         local_buf_by_name[l_buf.name] = l_buf
-
-    collectives_after: dict[str, list[CollectiveSpec]] = {}
-    for coll in plan.collectives:
-        collectives_after.setdefault(coll.after_call, []).append(coll)
 
     lowered_calls: list[PlanCall] = []
     lowered_collectives: list[LoweredCollectiveOp] = []
@@ -218,19 +370,39 @@ def lower_spmd_program(plan: SpmdPlan, *, rank: int) -> SpmdRankProgram:
         for coll in collectives_after.get(call.name, ()):
             in_buf_name = current_name[coll.buffer]
             in_buf = local_buf_by_name[in_buf_name]
-            out_buf_name = f"{coll.buffer}__sync_{coll.name}"
-            src_bytes, dst_bytes = plan._collective_local_bytes(coll, rank)
-            # If the pre-collective buffer is local partial data feeding an
-            # all_gather/reduce_scatter, ensure the collective output buffer
-            # carries the exact post-collective shape/bytes.
+            src_shape, src_bytes, dst_shape, dst_bytes = (
+                plan._collective_local_shapes_and_bytes(coll, rank)
+            )
+            if in_buf.bytes != src_bytes:
+                raise ValueError(
+                    f"collective {coll.name!r} ({coll.kind}) expects {src_bytes} input "
+                    f"bytes from {in_buf_name!r}, but buffer carries {in_buf.bytes}"
+                )
+            if (
+                in_buf.layout is not None
+                and src_shape is not None
+                and in_buf.layout.shape != src_shape
+            ):
+                raise ValueError(
+                    f"collective {coll.name!r} ({coll.kind}) expects input shape "
+                    f"{src_shape} from {in_buf_name!r}, but buffer carries {in_buf.layout.shape}"
+                )
+            out_buf_name = _alloc_fresh_name(
+                f"{coll.buffer}__sync_{coll.name}", used_buffer_names
+            )
+            # Allocate the post-collective SSA buffer with the exact result
+            # shape/bytes while preserving physical axis order and alignment.
             if in_buf.layout is not None and in_buf.itemsize is not None:
-                target_shape = plan.local_shape(coll.buffer, rank)
-                assert target_shape is not None
+                assert dst_shape is not None
                 out_buf = ProgramBuffer(
                     out_buf_name,
                     dst_bytes,
                     in_buf.space,
-                    layout=DenseLayout(target_shape),
+                    layout=DenseLayout(
+                        dst_shape,
+                        order=in_buf.layout.order,
+                        alignment=in_buf.layout.alignment,
+                    ),
                     itemsize=in_buf.itemsize,
                 )
             else:
@@ -238,7 +410,7 @@ def lower_spmd_program(plan: SpmdPlan, *, rank: int) -> SpmdRankProgram:
             local_buffers.append(out_buf)
             local_buf_by_name[out_buf_name] = out_buf
 
-            coll_call_name = f"spmd_{coll.name}"
+            coll_call_name = _alloc_fresh_name(f"spmd_{coll.name}", used_call_names)
             lowered_calls.append(
                 PlanCall(
                     name=coll_call_name,
@@ -331,7 +503,7 @@ def emit_spmd_dispatch_cpp(
         raise ValueError(
             f"unsupported SPMD transport {transport!r}; expected 'mpi' or 'device_collective'"
         )
-    if not _IDENT_RE.fullmatch(namespace):
+    if not _IDENT_RE.fullmatch(namespace) or namespace in _CPP17_KEYWORDS:
         raise ValueError(f"invalid C++ namespace identifier {namespace!r}")
 
     symbols = _MPI_OP_SYMBOL if transport == "mpi" else _DEVICE_COLLECTIVE_OP_SYMBOL
@@ -340,8 +512,8 @@ def emit_spmd_dispatch_cpp(
         "#pragma once",
         "#include <cstddef>",
         f"namespace {namespace} {{",
-        f'inline constexpr char k_spmd_rank_identity[] = "{rank_program.identity}";',
-        f'inline constexpr char k_spmd_transport[] = "{transport}";',
+        f"inline constexpr char k_spmd_rank_identity[] = {_cpp_string_literal(rank_program.identity)};",
+        f"inline constexpr char k_spmd_transport[] = {_cpp_string_literal(transport)};",
         f"inline constexpr std::size_t k_spmd_rank = {rank_program.rank}ULL;",
         f"inline constexpr std::size_t k_spmd_collective_count = {len(rank_program.collectives)}ULL;",
         "struct CollectiveDispatchEntry {",
@@ -362,7 +534,8 @@ def emit_spmd_dispatch_cpp(
         for item in rank_program.collectives:
             c = item.collective
             lines.append(
-                f'  {{"{item.call_name}", "{c.kind}", "{symbols[c.kind]}", "{c.mesh_axis}", '
+                f"  {{{_cpp_string_literal(item.call_name)}, {_cpp_string_literal(c.kind)}, "
+                f"{_cpp_string_literal(symbols[c.kind])}, {_cpp_string_literal(c.mesh_axis)}, "
                 f"{item.mesh_axis_size}ULL, {item.axis_coordinate}ULL, "
                 f"{item.local_input_bytes}ULL, {item.local_output_bytes}ULL}},"
             )
@@ -386,15 +559,54 @@ def _slice_global_for_rank(
     return array[tuple(slices)].copy()
 
 
+def _verify_replica_agreement(
+    ref: np.ndarray,
+    arr: np.ndarray,
+    *,
+    context: str,
+) -> None:
+    """Reject shape or numerical disagreement across ranks owning the same logical slice."""
+    if arr.shape != ref.shape:
+        raise ValueError(
+            f"SPMD replica shape mismatch for {context}: {arr.shape} != {ref.shape}"
+        )
+    if np.issubdtype(ref.dtype, np.inexact) or np.issubdtype(arr.dtype, np.inexact):
+        agree = np.allclose(arr, ref, rtol=1e-12, atol=1e-12, equal_nan=True)
+    else:
+        agree = np.array_equal(arr, ref)
+    if not agree:
+        raise ValueError(
+            f"SPMD replica disagreement for {context}: ranks owning the same logical slice "
+            "produced different values (missing synchronization collective)"
+        )
+
+
 def _assemble_global_from_ranks(
     per_rank: Sequence[np.ndarray],
-    global_shape: tuple[int, ...],
+    global_shape: tuple[int, ...] | None,
     placement: BufferPlacement,
     mesh: DeviceMesh,
 ) -> np.ndarray:
     if placement.kind == "replicated":
-        return per_rank[0].copy()
+        ref = per_rank[0]
+        if global_shape is not None and ref.shape != global_shape:
+            raise ValueError(
+                f"replicated output {placement.buffer!r} shape {ref.shape} != declared {global_shape}"
+            )
+        for rank, arr in enumerate(per_rank[1:], start=1):
+            _verify_replica_agreement(
+                ref,
+                arr,
+                context=f"replicated buffer {placement.buffer!r} (rank {rank})",
+            )
+        return ref.copy()
+    assert global_shape is not None
     out = np.empty(global_shape, dtype=per_rank[0].dtype)
+    # Group ranks that own the same logical slice (e.g. unsharded mesh axes)
+    # and require every replica group to agree before writing the global slice.
+    slice_groups: dict[
+        tuple[tuple[int | None, int | None], ...], list[tuple[int, np.ndarray]]
+    ] = {}
     for rank, arr in enumerate(per_rank):
         slices: list[slice] = [slice(None)] * len(global_shape)
         for mesh_axis, tensor_axis in placement.shard_axes:
@@ -403,7 +615,20 @@ def _assemble_global_from_ranks(
                 global_shape[tensor_axis], mesh.axis_size(mesh_axis), coord
             )
             slices[tensor_axis] = slice(start, stop)
-        out[tuple(slices)] = arr
+        key = tuple((s.start, s.stop) for s in slices)
+        slice_groups.setdefault(key, []).append((rank, arr))
+    for key, members in slice_groups.items():
+        ref_rank, ref_arr = members[0]
+        for rank, arr in members[1:]:
+            _verify_replica_agreement(
+                ref_arr,
+                arr,
+                context=(
+                    f"sharded buffer {placement.buffer!r} slice {key} "
+                    f"(rank {rank} vs rank {ref_rank})"
+                ),
+            )
+        out[tuple(slice(start, stop) for start, stop in key)] = ref_arr
     return out
 
 
@@ -468,7 +693,8 @@ def _execute_collective_group(
                     [splits[src][dst] for src in range(n)], axis=t_ax
                 )
         elif coll.kind == "halo_exchange":
-            # Ring neighbor shift along mesh_axis (exchange boundary with (pos + 1) % n).
+            # v1 halo_exchange implements an equal-width whole-shard ring shift
+            # along mesh_axis (each rank receives the full shard of (pos + 1) % n).
             for pos, r in enumerate(ordered_ranks):
                 results[r] = ordered_arrs[(pos + 1) % n].copy()
         else:
@@ -503,9 +729,13 @@ def simulate_spmd_execution(
 
     num_calls = len(rank_progs[0].program.calls)
     coll_by_call = {op.call_name: op.collective for op in rank_progs[0].collectives}
+    rank_buf_by_name = [{b.name: b for b in rp.program.buffers} for rp in rank_progs]
     for step in range(num_calls):
         template_call = rank_progs[0].program.calls[step]
-        if template_call.provider.startswith("spmd.collective."):
+        # Identify materialized collectives via coll_by_call so ordinary PlanCalls
+        # whose provider happens to start with "spmd.collective." still reach
+        # their registered call_executors.
+        if template_call.name in coll_by_call:
             coll = coll_by_call[template_call.name]
             in_vals = [
                 states[r][rank_progs[r].program.calls[step].reads[0]]
@@ -514,6 +744,15 @@ def simulate_spmd_execution(
             out_vals = _execute_collective_group(coll, in_vals, plan.mesh)
             for r in range(plan.mesh.size):
                 out_name = rank_progs[r].program.calls[step].writes[0]
+                expected_buf = rank_buf_by_name[r][out_name]
+                if (
+                    expected_buf.layout is not None
+                    and out_vals[r].shape != expected_buf.layout.shape
+                ):
+                    raise ValueError(
+                        f"collective {coll.name!r} output {out_name!r} on rank {r} has shape "
+                        f"{out_vals[r].shape}, expected {expected_buf.layout.shape}"
+                    )
                 states[r][out_name] = out_vals[r]
         else:
             fn = call_executors[template_call.name]
@@ -526,7 +765,17 @@ def simulate_spmd_execution(
                         f"call {call_r.name!r} returned {len(writes)} outputs, expected {len(call_r.writes)}"
                     )
                 for wname, arr in zip(call_r.writes, writes, strict=True):
-                    states[r][wname] = np.asarray(arr)
+                    arr_np = np.asarray(arr)
+                    expected_buf = rank_buf_by_name[r][wname]
+                    if (
+                        expected_buf.layout is not None
+                        and arr_np.shape != expected_buf.layout.shape
+                    ):
+                        raise ValueError(
+                            f"call {call_r.name!r} wrote {wname!r} on rank {r} with shape "
+                            f"{arr_np.shape}, expected {expected_buf.layout.shape}"
+                        )
+                    states[r][wname] = arr_np
 
     assembled: dict[str, np.ndarray] = {}
     out_map = dict(rank_progs[0].output_buffer_map)
@@ -535,12 +784,9 @@ def simulate_spmd_execution(
         placement = plan.placement(out_name)
         buf = buf_by_name[out_name]
         per_rank = [states[r][mapped] for r in range(plan.mesh.size)]
-        if placement.kind == "replicated":
-            assembled[out_name] = per_rank[0].copy()
-        else:
-            assert buf.layout is not None
-            assembled[out_name] = _assemble_global_from_ranks(
-                per_rank, buf.layout.shape, placement, plan.mesh
-            )
+        global_shape = None if buf.layout is None else buf.layout.shape
+        assembled[out_name] = _assemble_global_from_ranks(
+            per_rank, global_shape, placement, plan.mesh
+        )
     _ = math.prod
     return assembled
