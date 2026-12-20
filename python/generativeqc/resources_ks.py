@@ -2337,9 +2337,14 @@ def _build_ks_controls_and_identity(
         and any(
             item["orbital"]["maximum_angular"]
             > (
-                2
-                if policy.wb97x_rks and item["orbital"]["representation"] == "spherical"
-                else 1
+                3
+                if fitted is None
+                else (
+                    2
+                    if policy.wb97x_rks
+                    and item["orbital"]["representation"] == "spherical"
+                    else 1
+                )
             )
             or any(item["orbital"].get("ecp_core_electrons", ()))
             or item["orbital"].get("ecp_terms")
@@ -2347,8 +2352,8 @@ def _build_ks_controls_and_identity(
         )
     ):
         raise NotImplementedError(
-            "CUDA Libxc recipe forces require all-electron s/p shells "
-            "or spherical shells through d for WB97X RKS"
+            "CUDA Libxc recipe forces require all-electron shells through f "
+            "for Direct or spherical shells through d for fitted WB97X RKS"
         )
     # Serialized generated-force ownership can retain the largest member's
     # arena across the next SCF replay. Charge exactly the execution policy's

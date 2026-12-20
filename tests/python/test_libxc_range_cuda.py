@@ -36,6 +36,100 @@ def test_wb97x_short_selector_matches_libxc_registration(
     assert short == upstream and short.spin == spin
 
 
+@pytest.mark.parametrize(
+    ("method", "basis", "representation", "expect_forces"),
+    (
+        ("wb97x-rks", "sto-3g", "spherical", True),
+        ("wb97x-rks", "sto-3g", "cartesian", True),
+        ("wb97x-rks", "def2-svp", "spherical", True),
+        ("wb97x-rks", "def2-svp", "cartesian", True),
+        ("wb97x-rks", "def2-tzvp", "spherical", True),
+        ("wb97x-rks", "def2-tzvp", "cartesian", True),
+        ("wb97x-uks", "sto-3g", "spherical", True),
+        ("wb97x-uks", "sto-3g", "cartesian", True),
+        ("wb97x-uks", "def2-svp", "spherical", True),
+        ("wb97x-uks", "def2-svp", "cartesian", True),
+        ("wb97x-uks", "def2-tzvp", "spherical", True),
+        ("wb97x-uks", "def2-tzvp", "cartesian", True),
+        ("wb97x-d3-rks", "def2-svp", "spherical", True),
+        ("wb97x-v-uks", "def2-svp", "spherical", True),
+        ("wb97x-v-uks", "def2-tzvp", "spherical", True),
+    ),
+)
+def test_cuda_host_range_capabilities_gate_forces_by_basis_angular_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    basis: str,
+    representation: str,
+    expect_forces: bool,
+) -> None:
+    """Direct CUDA host-range recipes admit forces through f shells and reject g shells / unlinked profiles."""
+    from generativeqc import (
+        BasisSet,
+        BasisShell,
+        Calculator,
+        ElementBasis,
+        _native,
+        resources_ks,
+    )
+    from generativeqc.basis import BasisProvenance
+
+    # Isolate capability-only construction from CUDA backend discovery on
+    # CPU-only installations by reusing the local CPU native library.
+    cpu_library = _native.load_library(device="cpu")
+    monkeypatch.setattr(_native, "load_library", lambda **_kwargs: cpu_library)
+    # Simulate a wheel with all automatic CUDA stationary profiles linked.
+    monkeypatch.setattr(
+        resources_ks,
+        "native_cuda_stationary_model_available",
+        lambda *args, **kwargs: True,
+    )
+    calc = Calculator(
+        method=method,
+        basis=basis,
+        basis_representation=representation,
+        device="cuda",
+    )
+    assert ("forces" in calc.capabilities.supported_properties) is expect_forces
+
+    # Bases with g shells (l=4) must not advertise Direct CUDA forces.
+    g_basis = BasisSet(
+        "synthetic-g",
+        (
+            ElementBasis(
+                1,
+                (
+                    BasisShell(0, ("1.0",), (("1.0",),)),
+                    BasisShell(4, ("1.0",), (("1.0",),)),
+                ),
+            ),
+        ),
+        BasisProvenance("unit-test", "1", "MIT", "0" * 64),
+        representation=representation,
+    )
+    calc_g = Calculator(
+        method=method,
+        basis=g_basis,
+        basis_representation=representation,
+        device="cuda",
+    )
+    assert "forces" not in calc_g.capabilities.supported_properties
+
+    # Unlinked stationary profiles must never advertise forces.
+    monkeypatch.setattr(
+        resources_ks,
+        "native_cuda_stationary_model_available",
+        lambda *args, **kwargs: False,
+    )
+    calc_unlinked = Calculator(
+        method=method,
+        basis=basis,
+        basis_representation=representation,
+        device="cuda",
+    )
+    assert "forces" not in calc_unlinked.capabilities.supported_properties
+
+
 def test_range_package_uses_the_same_point_science_as_host() -> None:
     """Check package parity for every executable recipe without a GPU fixture list."""
     entries = points()
@@ -364,16 +458,51 @@ def test_wb97x_rks_spherical_d_direct_force(
         -(energies[1] - energies[0]) / (2 * step), abs=1e-7, rel=0
     )
 
-    for method, unsupported_basis in (
-        ("wb97x-rks", replace(basis, representation="cartesian")),
-        ("wb97x-uks", basis),
+    # Both Cartesian WB97X RKS and open-shell WB97X UKS are admitted through f shells
+    # on Direct all-electron FP64 CUDA, while g-shell (l=4) bases remain rejected.
+    for method, admitted_basis, charge, mult in (
+        ("wb97x-rks", replace(basis, representation="cartesian"), 0, 1),
+        ("wb97x-uks", basis, 1, 2),
     ):
-        unsupported = Calculator(method=method, basis=unsupported_basis, **controls)
-        with pytest.raises(
-            NotImplementedError,
-            match="all-electron s/p shells|linked stationary binding",
-        ):
-            unsupported.estimate_resources([atoms], properties=properties)
+        admitted = Calculator(method=method, basis=admitted_basis, **controls)
+        assert "forces" in admitted.capabilities.supported_properties
+        admitted_plan = admitted.estimate_resources(
+            [atoms],
+            charges=[charge],
+            multiplicities=[mult],
+            properties=properties,
+        ).require_feasible()
+        assert admitted_plan.peak_bytes["device"] > 0
+        admitted_res = admitted.singlepoint(
+            atoms, charge=charge, multiplicity=mult, properties=properties
+        )
+        assert admitted_res.converged and admitted_res.forces is not None
+        np.testing.assert_allclose(
+            admitted_res.forces.sum(axis=0), 0, atol=2e-8, rtol=0
+        )
+
+    g_basis = replace(
+        basis,
+        elements=(
+            basis.elements[0],
+            replace(
+                basis.elements[1],
+                shells=(
+                    *basis.elements[1].shells,
+                    BasisShell(4, ("1.0",), (("1.0",),)),
+                ),
+            ),
+        ),
+    )
+    unsupported = Calculator(method="wb97x-uks", basis=g_basis, **controls)
+    assert "forces" not in unsupported.capabilities.supported_properties
+    with pytest.raises(
+        NotImplementedError,
+        match=r"l<=3|all-electron shells through f|linked stationary binding",
+    ):
+        unsupported.estimate_resources(
+            [atoms], charges=[1], multiplicities=[2], properties=properties
+        )
 
 
 @pytest.mark.parametrize(

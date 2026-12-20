@@ -221,14 +221,17 @@ class _CalculatorExecutionMixin:
             else None
         )
         self._cuda_libxc_recipe = libxc_point is not None
-        wb97x_df = (
+        wb97x_rks_spherical = (
             libxc_point is not None
             and libxc_point.plan.method.identifier == "WB97X"
             and self._ks_options.method_ir.spin == "unpolarized"
-            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
-            and self._auxiliary_basis is not None
             and self._representation_name == "spherical"
             and self._dispersion_method_ir is None
+        )
+        wb97x_df = (
+            wb97x_rks_spherical
+            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
+            and self._auxiliary_basis is not None
         )
         auxiliary_basis = getattr(self, "_auxiliary_basis", None)
         auxiliary_ecp_free = auxiliary_basis is not None and not (
@@ -253,7 +256,14 @@ class _CalculatorExecutionMixin:
             )
             and self._ks_options.xc_schedule == "device_fused"
             and (
-                not basis_has_ecp
+                (
+                    not basis_has_ecp
+                    and (
+                        cuda_range_only_force_basis_eligible(self._basis)
+                        if wb97x_df
+                        else cuda_nonlocal_force_basis_eligible(self._basis)
+                    )
+                )
                 or (
                     self._automatic_libxc_name is not None
                     and not self._cuda_libxc_recipe

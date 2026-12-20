@@ -448,12 +448,19 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const bool automatic_f_direct = all_electron && automatic_point &&
                                   options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE;
   const auto point_angular_limit = (automatic_fitted || automatic_f_direct) ? 3U : 2U;
-  // WB97X RKS shares the spherical d-shell geometry across radial providers.
+  // Direct all-electron host-range catalog recipes (e.g. WB97X RKS/UKS,
+  // WB97X-V, CAM-B3LYP, WB97, B97M-V) share the exact same through-f Direct
+  // RSH/full-range integral derivatives and AO/partition pullback across both
+  // spins and representations. Density-fitted WB97X remains scoped to
+  // spherical uncorrected WB97X RKS through d shells.
   const bool wb97x_rks = ks_is_wb97x_rks(execution_plan);
   const bool spherical_wb97x_rks = wb97x_rks && representation == core::kSphericalBasis;
   const bool fitted_wb97x_rks = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
                                 (spherical_wb97x_rks || (wb97x_rks && !atoms && !aos));
-  const auto catalog_angular_limit = spherical_wb97x_rks ? 2U : 1U;
+  const auto catalog_angular_limit =
+      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE
+          ? 3U
+          : (spherical_wb97x_rks ? 2U : 1U);
   const bool requires_all_electron = catalog_recipe != nullptr || execution_plan.user_point;
   if ((execution_plan.automatic_program || catalog_recipe) &&
       ((requires_all_electron && !all_electron) ||
@@ -522,11 +529,11 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const bool auto_strict = options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
                            options.application_precision_budget[0] <= 0.0;
   const bool exact_f =
-      exact && all_electron && maximum_angular == 3 && !catalog_recipe &&
+      exact && all_electron && maximum_angular == 3 &&
       !execution_plan.density_fitted_range_exchange &&
       options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE &&
       (options.precision_mode == GENERATIVEQC_PRECISION_FP64 ||
-       (auto_strict && !automatic_point)) &&
+       (auto_strict && !automatic_point && !catalog_recipe)) &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused;
   const auto maximum_direct_angular = exact && !exact_f ? 2U : 3U;
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
