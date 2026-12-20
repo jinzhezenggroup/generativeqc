@@ -1,4 +1,4 @@
-"""Native CPU UHF/UKS root model over existing SCF, J/K, XC and response owners."""
+"""Native CPU/CUDA UHF/UKS root model over existing SCF, J/K, XC and response owners."""
 
 from __future__ import annotations
 
@@ -6,12 +6,18 @@ import ctypes as ct
 import math
 import typing
 from dataclasses import asdict
+from functools import lru_cache
 from types import SimpleNamespace
 
 import numpy as np
+from generativeqc_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.dft.features import density_features
+from generativeqc_compiler.dft._generated_native_semilocal import (
+    SEMILOCAL_FAMILY_BY_CODE,
+)
+from generativeqc_compiler.dft.features import density_features, spin_densities
 from generativeqc_compiler.xc.potential import assemble_coefficients
+from generativeqc_compiler.xc.semilocal_codegen import build_roots
 from scipy.linalg import eigh
 
 from . import _native
@@ -19,7 +25,7 @@ from ._api_types import Result
 from ._dft_gradient import StationaryDerivativeContract, StationaryKsState
 from .checkpoint import _controls, _descriptor, _pointer
 from .fock import FockBuildSpec, FockPlan, FockTerm
-from .orbital_stability import _extract_ks_stability_terms, _StabilityXCKernel
+from .orbital_stability import _extract_ks_stability_terms
 from .overlap import cross_overlap
 from .profiles import canonical_hash
 from .rks_response import _NativeRKSXCKernel
@@ -33,6 +39,217 @@ from .spin_stationary import SpinCPKSOperator
 
 if typing.TYPE_CHECKING:
     from generativeqc_compiler.dft import NativeAO
+
+
+_B3LYP_VACUUM_CUTOFF = 1.0e-18
+
+
+@lru_cache(maxsize=8)
+def _b3lyp_production_response_branches(
+    spec: typing.Any,
+) -> dict[str, tuple[typing.Any, tuple[typing.Any, ...], tuple[str, ...]]]:
+    """Compile the three production-domain B3LYP directional-response branches.
+
+    Matches ``tools/generate_xc_b3lyp_cuda.py`` and
+    ``src/dft/cuda_wb97mv_grid.cu::b3lyp_point``: specializing an empty spin
+    before differentiation avoids singular normal derivatives at zero minority
+    spin density while keeping the exact ``b3lyp-vwn-rpa-tail-v1`` energy model.
+    """
+    features = spec.features[:5]
+    outputs = ((), *((row,) for row in range(5)))
+
+    def compile_branch(
+        frozen: tuple[int, ...],
+    ) -> tuple[typing.Any, tuple[typing.Any, ...], tuple[str, ...]]:
+        graph, roots, _ = build_roots(spec, outputs, production=True)
+        if frozen:
+            roots = graph.replace_subexpressions(
+                roots,
+                {graph.variable(features[i]): graph.constant(0) for i in frozen},
+            )
+            graph, roots = graph.lower_small_integer_powers(roots)
+        directions = {
+            name: graph.constant(0)
+            if index in frozen
+            else graph.variable(f"direction_{index}")
+            for index, name in enumerate(features)
+        }
+        actions = tuple(
+            graph.differentiate(
+                root, graph.variable(features[0]), leaf_derivatives=directions
+            )
+            for root in roots[1:]
+        )
+        return graph, (*roots[1:], *actions), features
+
+    return {
+        "both": compile_branch(()),
+        "no_alpha": compile_branch((0, 2, 3)),
+        "no_beta": compile_branch((1, 3, 4)),
+    }
+
+
+class _ProductionB3lypSpinXCKernel:
+    """Exact production-domain polarized B3LYP XC response over the live SCF grid."""
+
+    def __init__(
+        self,
+        state: StationaryKsState,
+        spec: typing.Any,
+        basis: NativeAO,
+        *,
+        tile_points: int = 128,
+    ) -> None:
+        self.state = state
+        self.spec = spec
+        self.basis = basis
+        self.grid = state.grid
+        self.reference_density = immutable(state.density)
+        self.tile_points = tile_points
+        self._branches = _b3lyp_production_response_branches(spec)
+        self.functional_identity = spec.identity
+        self.grid_identity = state.grid.identity
+        self.identity = canonical_hash(
+            {
+                "owner": "production-b3lyp-spin-xc-response/v1",
+                "functional": spec.identity,
+                "grid": state.grid.identity,
+                "state": state.identity.to_payload(),
+                "tile_points": tile_points,
+            }
+        )
+
+    def apply_spin(self, delta_density: np.ndarray) -> np.ndarray:
+        self.state._source.check_current()
+        if not self.basis._handle:
+            raise SpinRootUnqualified("native spin-root AO basis is closed")
+        direction = spin_densities(delta_density, self.basis.nao)
+        reference = spin_densities(self.reference_density, self.basis.nao)
+        response = np.zeros((2, self.basis.nao, self.basis.nao), dtype=np.float64)
+        for begin in range(0, len(self.grid.points), self.tile_points):
+            end = min(begin + self.tile_points, len(self.grid.points))
+            jets = self.basis.evaluate(self.grid.points[begin:end], 1)
+            base = density_features(jets, reference, ingredients=("rho", "gradient"))
+            delta = density_features(jets, direction, ingredients=("rho", "gradient"))
+            npts = end - begin
+            ra, rb = base["rho"][0], base["rho"][1]
+            ga, gb = base["gradient"][0], base["gradient"][1]
+            dra, drb = delta["rho"][0], delta["rho"][1]
+            dga, dgb = delta["gradient"][0], delta["gradient"][1]
+            saa = np.einsum("pi,pi->p", ga, ga)
+            sab = np.einsum("pi,pi->p", ga, gb)
+            sbb = np.einsum("pi,pi->p", gb, gb)
+            dsaa = 2.0 * np.einsum("pi,pi->p", ga, dga)
+            dsab = np.einsum("pi,pi->p", dga, gb) + np.einsum("pi,pi->p", ga, dgb)
+            dsbb = 2.0 * np.einsum("pi,pi->p", gb, dgb)
+            feats = (ra, rb, saa, sab, sbb)
+            dirs = (dra, drb, dsaa, dsab, dsbb)
+            v_rho = np.zeros((2, npts), dtype=np.float64)
+            v_grad = np.zeros((2, npts, 3), dtype=np.float64)
+            active = (ra + rb) > _B3LYP_VACUUM_CUTOFF
+            no_alpha = (
+                active
+                & (ra == 0.0)
+                & (dra == 0.0)
+                & (saa == 0.0)
+                & (dsaa == 0.0)
+                & (sab == 0.0)
+                & (dsab == 0.0)
+            )
+            no_beta = (
+                active
+                & (~no_alpha)
+                & (rb == 0.0)
+                & (drb == 0.0)
+                & (sab == 0.0)
+                & (dsab == 0.0)
+                & (sbb == 0.0)
+                & (dsbb == 0.0)
+            )
+            both = active & (~no_alpha) & (~no_beta)
+            if np.any(ra[both] <= 0.0) or np.any(rb[both] <= 0.0):
+                raise SpinRootUnqualified(
+                    "B3LYP response direction leaves the zero-spin tangent subspace"
+                )
+            for key, mask in (
+                ("no_alpha", no_alpha),
+                ("no_beta", no_beta),
+                ("both", both),
+            ):
+                if not np.any(mask):
+                    continue
+                graph, roots, names = self._branches[key]
+                variables = {names[i]: feats[i][mask] for i in range(5)}
+                variables.update({f"direction_{i}": dirs[i][mask] for i in range(5)})
+                values = evaluate_array_graph(graph, roots, variables)
+                partials = values[:5]
+                action = values[5:]
+                v_rho[0, mask] = action[0]
+                v_rho[1, mask] = action[1]
+                v_grad[0, mask] = (
+                    2.0
+                    * (action[2][:, None] * ga[mask] + partials[2][:, None] * dga[mask])
+                    + action[3][:, None] * gb[mask]
+                    + partials[3][:, None] * dgb[mask]
+                )
+                v_grad[1, mask] = (
+                    2.0
+                    * (action[4][:, None] * gb[mask] + partials[4][:, None] * dgb[mask])
+                    + action[3][:, None] * ga[mask]
+                    + partials[3][:, None] * dga[mask]
+                )
+            if not (np.isfinite(v_rho).all() and np.isfinite(v_grad).all()):
+                raise SpinRootUnqualified("nonfinite B3LYP XC response output")
+            response += assemble_coefficients(
+                jets,
+                {"rho": v_rho, "gradient": v_grad},
+                self.grid.weights[begin:end],
+            )
+        self.state._source.check_current()
+        return immutable(response)
+
+
+class _NativeCudaSpinXCKernel:
+    """Native CUDA polarized XC response borrowing the live SCF grid and density."""
+
+    def __init__(
+        self,
+        state: StationaryKsState,
+        spec: typing.Any,
+        basis: NativeAO,
+        *,
+        tile_points: int,
+        device_budget_bytes: int,
+    ) -> None:
+        self.state = state
+        self.spec = spec
+        self.basis = basis
+        self._cuda = state._source.prepare_cuda_response(
+            tile_points=tile_points,
+            budget_bytes=device_budget_bytes,
+        )
+        self.functional_identity = spec.identity
+        self.grid_identity = state.grid.identity
+        self.identity = canonical_hash(
+            {
+                "owner": "native-cuda-spin-xc-response/v1",
+                "functional": spec.identity,
+                "cuda_owner": self._cuda.identity,
+            }
+        )
+
+    def validate_current(self) -> None:
+        self._cuda._ensure_open()
+
+    def apply_spin(self, delta_density: np.ndarray) -> np.ndarray:
+        self.state._source.check_current()
+        if not self.basis._handle:
+            raise SpinRootUnqualified("native spin-root AO basis is closed")
+        direction = spin_densities(delta_density, self.basis.nao)
+        return self._cuda.apply(direction)
+
+    def close(self) -> None:
+        self._cuda.close()
 
 
 class _SpinKernel:
@@ -65,6 +282,14 @@ class _Interaction:
 
     def coulomb_exchange(self, density: np.ndarray) -> tuple[np.ndarray, None]:
         value = self.model.plan.evaluate(density)
+        spec = self.model.plan.spec
+        if value.coulomb is not None or value.exchange is not None:
+            result = np.zeros_like(value.fock)
+            if value.coulomb is not None:
+                result += spec.coulomb.coefficient * value.coulomb[None]
+            if value.exchange is not None:
+                result += spec.exchange.coefficient * value.exchange
+            return result, None
         return value.fock - self.model.hcore[None], None
 
 
@@ -127,10 +352,11 @@ def _install_seed(
         batch._library.generativeqc_batch_restore_hf_warm_states(
             batch._batch, states, 1
         ),
+        context=batch._context,
     )
     batch._warm_state.metadata[0] = {
         "controls": _controls(batch._calculator),
-        "backend": "cpu",
+        "backend": batch._calculator._device_name,
     }
     batch._warm_state.restart_indices.add(0)
 
@@ -155,10 +381,23 @@ class _NativeSpinModel:
         self.batch: typing.Any = None
         self.plan: typing.Any = None
         self._snapshot: typing.Any = None
+        self._cuda_xc: typing.Any = None
+        self.xc_response_backend: str = "none"
         self.state: typing.Any = None
         self.item: typing.Any = None
         self._closed = False
         self._signature = calculator._model_signature()
+        backend_code = calculator._context_descriptor().backend
+        if backend_code == _native.BACKEND_CUDA:
+            device = "cuda"
+            device_id = calculator._device_id
+        elif backend_code == _native.BACKEND_CPU_REFERENCE:
+            device = "cpu"
+            device_id = 0
+        else:
+            raise SpinRootUnqualified(
+                "spin-root qualification requires CPU or CUDA backend"
+            )
         n = basis.nao
         if policy.maximum_ao is not None and n > policy.maximum_ao:
             raise SpinRootUnqualified("native root AO domain exceeds policy")
@@ -180,6 +419,10 @@ class _NativeSpinModel:
                 if seed is not None:
                     raise RuntimeError("seeded native spin-root SCF did not converge")
                 raise SpinRootUnqualified("native root SCF did not converge")
+            if self.item.executed_backend != device:
+                raise SpinRootUnqualified(
+                    f"native SCF executed on {self.item.executed_backend!r}, expected {device!r}"
+                )
             if seed is not None and not self.item.warm_start_used:
                 raise SpinRootUnqualified(
                     "native SCF did not consume the requested spin seed"
@@ -209,7 +452,17 @@ class _NativeSpinModel:
                     ),
                 )
             )
-            self.plan = FockPlan(basis, spec, device="cpu", screening_tolerance=0.0)
+            self.plan = FockPlan(
+                basis,
+                spec,
+                device=device,
+                device_id=device_id,
+                screening_tolerance=0.0,
+            )
+            if self.plan.diagnostics["backend"] != device:
+                raise SpinRootUnqualified(
+                    f"Fock plan executed on {self.plan.diagnostics['backend']!r}, expected {device!r}"
+                )
             zero = self.plan.evaluate(np.zeros((2, n, n)))
             self.hcore = immutable(zero.fock[0])
             overlap = cross_overlap(
@@ -275,37 +528,57 @@ class _NativeSpinModel:
             else:
                 self.state = StationaryKsState.from_native(self.batch, basis)
                 self._snapshot = self.state._source
+                family = SEMILOCAL_FAMILY_BY_CODE.get(self._snapshot.functional_code)
                 if (
                     self.state.identity.spin != "polarized"
-                    or self._snapshot.backend != "cpu"
+                    or self._snapshot.backend != device
+                    or family is None
+                    or family["requires_tau"]
+                    or family["code"] not in (0, 1, 3)
                     or self.state.identity.ingredients
                     not in (("rho",), ("rho", "sigma"))
                 ):
                     raise SpinRootUnqualified(
-                        "native UKS stability requires qualified CPU LDA/GGA or global-hybrid point response"
+                        f"native UKS stability requires qualified {device.upper()} LDA/GGA or global-hybrid point response"
                     )
                 self.contract = StationaryDerivativeContract(self.state.identity)
-                if ks_exact_exchange == 0.0 and self._snapshot.coefficients == (
-                    1.0,
-                    1.0,
-                    0.0,
+                if (
+                    device == "cuda"
+                    and family["cuda_fast_paths"]["response"] == "qualified"
                 ):
-                    xc_kernel: typing.Any = _NativeRKSXCKernel(
-                        self.state, self._snapshot.functional, basis, tile_points=128
-                    )
-                else:
-                    xc_kernel = _StabilityXCKernel(
+                    cuda_xc = _NativeCudaSpinXCKernel(
+                        self.state,
                         ks_polarized_spec,
                         basis,
-                        self.state.grid,
-                        self.state.density,
                         tile_points=128,
+                        device_budget_bytes=max(128 << 20, policy.memory_budget_bytes),
+                    )
+                    self._cuda_xc = cuda_xc
+                    xc_kernel: typing.Any = cuda_xc
+                    self.xc_response_backend = "cuda"
+                elif (
+                    device == "cpu"
+                    and family["legacy_cpu_point_response_slot"] is not None
+                ):
+                    xc_kernel = _NativeRKSXCKernel(
+                        self.state, ks_polarized_spec, basis, tile_points=128
+                    )
+                    self.xc_response_backend = "cpu-native-point"
+                elif family["code"] == 3:
+                    xc_kernel = _ProductionB3lypSpinXCKernel(
+                        self.state, ks_polarized_spec, basis, tile_points=128
+                    )
+                    self.xc_response_backend = "production-b3lyp-grid"
+                else:
+                    raise SpinRootUnqualified(
+                        f"native UKS stability has no qualified {device.upper()} XC response owner for {family['name']}"
                     )
                 self.kernel = _SpinKernel(xc_kernel)
                 source_identity = canonical_hash(
                     {
                         "snapshot": self.state.identity.to_payload(),
                         "plan": self.plan.execution_identity,
+                        "xc_response": xc_kernel.identity,
                     }
                 )
                 residual = self.state.physical_residual
@@ -366,6 +639,8 @@ class _NativeSpinModel:
         if self._snapshot is not None:
             self.contract.validate(self.state)
             self._snapshot.check_current()
+        if self._cuda_xc is not None:
+            self._cuda_xc.validate_current()
 
     def evaluate(self, density: np.ndarray) -> typing.Any:
         """Complete nonlinear Fock/energy; never insert a linear XC Hessian here."""
@@ -436,6 +711,6 @@ class _NativeSpinModel:
 
     def close(self) -> None:
         self._closed = True
-        for owner in (self._snapshot, self.plan, self.batch):
+        for owner in (self._cuda_xc, self._snapshot, self.plan, self.batch):
             if owner is not None:
                 owner.close()
