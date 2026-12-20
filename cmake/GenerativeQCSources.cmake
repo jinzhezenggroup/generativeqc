@@ -99,6 +99,7 @@ function(generativeqc_add_dft_sources target)
       src/dft/cuda_ks.cpp
       src/dft/cuda_stationary_controller.cpp
       src/dft/cuda_ks_kernels.cu
+      src/integrals/external_electrostatics_cuda.cu
       src/dft/electronic_properties_cuda.cu
       src/dft/periodic_rks_cuda.cu
       src/dft/cuda_quadrature.cu
@@ -444,6 +445,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/integrals/periodic_gaussian.cpp
       src/integrals/s_integrals_df.cpp
       src/integrals/s_integrals_derivatives.cpp
+      src/integrals/external_electrostatics.cpp
       src/integrals/generated_df_cpu.cpp
       src/integrals/generated_df_derivatives_cpu.cpp
       src/integrals/ecp.cpp

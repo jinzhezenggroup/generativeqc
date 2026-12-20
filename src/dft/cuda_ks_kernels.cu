@@ -202,6 +202,64 @@ struct DiagnosticPartial {
   double maximum_residual;
 };
 
+__global__ void periodic_mulliken_charges_kernel(std::size_t n, unsigned spins, std::size_t natoms,
+                                                 const std::uint32_t* ao_atom,
+                                                 const double* ionic_charges, const double* b_shift,
+                                                 const double* a_response, const double* density,
+                                                 const double* overlap, const std::uint8_t* enabled,
+                                                 double* q_out, double* v_out, double* energy_out) {
+  if (enabled != nullptr && *enabled == 0) return;
+  const std::size_t matrix = n * n;
+  for (std::size_t i = threadIdx.x; i < natoms; i += blockDim.x) q_out[i] = ionic_charges[i];
+  __syncthreads();
+  for (std::size_t mu = threadIdx.x; mu < n; mu += blockDim.x) {
+    const double* s_row = overlap + mu * n;
+    double pop = 0.0;
+    for (unsigned spin = 0; spin < spins; ++spin) {
+      const double* d_row = density + spin * matrix + mu * n;
+      for (std::size_t nu = 0; nu < n; ++nu) pop += d_row[nu] * s_row[nu];
+    }
+    atomicAdd(&q_out[ao_atom[mu]], -pop);
+  }
+  __syncthreads();
+  for (std::size_t i = threadIdx.x; i < natoms; i += blockDim.x) {
+    const double bi = b_shift != nullptr ? b_shift[i] : 0.0;
+    double aq = 0.0;
+    if (a_response != nullptr) {
+      const double* a_row = a_response + i * natoms;
+      for (std::size_t j = 0; j < natoms; ++j) aq += a_row[j] * q_out[j];
+    }
+    v_out[i] = bi + aq;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    double e_lin = 0.0;
+    double e_quad = 0.0;
+    for (std::size_t i = 0; i < natoms; ++i) {
+      const double bi = b_shift != nullptr ? b_shift[i] : 0.0;
+      const double aq = v_out[i] - bi;
+      e_lin += q_out[i] * bi;
+      e_quad += q_out[i] * aq;
+    }
+    *energy_out = e_lin + 0.5 * e_quad;
+  }
+}
+
+__global__ void periodic_mulliken_add_fock_kernel(std::size_t n, unsigned spins,
+                                                  const std::uint32_t* ao_atom,
+                                                  const double* v_atom, const double* overlap,
+                                                  const std::uint8_t* enabled, double* fock) {
+  if (enabled != nullptr && *enabled == 0) return;
+  const std::size_t matrix = n * n;
+  for (std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; idx < spins * matrix;
+       idx += std::size_t(blockDim.x) * gridDim.x) {
+    const std::size_t elem = idx % matrix;
+    const std::size_t mu = elem / n;
+    const std::size_t nu = elem - mu * n;
+    fock[idx] += -0.5 * (v_atom[ao_atom[mu]] + v_atom[ao_atom[nu]]) * overlap[elem];
+  }
+}
+
 __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const double* density,
                                   const double* proposal, const double* residual,
                                   const double* hcore, const double* overlap, const double* coulomb,
@@ -211,7 +269,8 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
                                   const int* range_jk_error, const int* nonlocal_domain_error,
                                   const int* nonlocal_pair_error, const int* solver_info,
                                   const std::uint8_t* enabled, Scalars* output,
-                                  bool retain_orbital_gradient, bool retain_spin_overlap_trace) {
+                                  bool retain_orbital_gradient, bool retain_spin_overlap_trace,
+                                  const double* periodic_energy) {
   // The mask is immutable for this launch, so inactive blocks exit collectively.
   if (enabled != nullptr && *enabled == 0) return;
   __shared__ DiagnosticPartial partials[kDiagnosticThreads];
@@ -272,6 +331,7 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
                    (nonlocal_domain_error != nullptr && *nonlocal_domain_error != 0 ? 32 : 0) |
                    (nonlocal_pair_error != nullptr && *nonlocal_pair_error != 0 ? 64 : 0);
   result.xc = xc_totals[0];
+  result.periodic_energy = periodic_energy != nullptr ? *periodic_energy : 0.0;
   result.grid_electrons[0] = xc_totals[1];
   result.grid_electrons[1] = xc_totals[2];
   result.one_electron = total.energy[0] + total.correction[0];
@@ -287,6 +347,10 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
   }
   accumulate_diagnostic_trace(result.xc, result.electronic_energy,
                               result.electronic_energy_correction);
+  if (periodic_energy != nullptr) {
+    accumulate_diagnostic_trace(result.periodic_energy, result.electronic_energy,
+                                result.electronic_energy_correction);
+  }
   result.maximum_residual = total.maximum_residual;
   for (unsigned spin = 0; spin < spins; ++spin) {
     const double error2 = total.error2[spin], change2 = total.change2[spin];
@@ -305,7 +369,7 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
   result.residual_rms = sqrt(result.residual_rms);
   result.density_rms = sqrt(result.density_rms);
   if (!isfinite(result.one_electron) || !isfinite(result.hartree) ||
-      !isfinite(result.exact_exchange) || !isfinite(result.xc))
+      !isfinite(result.exact_exchange) || !isfinite(result.xc) || !isfinite(result.periodic_energy))
     result.failure |= 8;
   *output = result;
 }
@@ -361,8 +425,8 @@ __global__ void advance_kernel(std::size_t matrix, unsigned spins, double nuclea
     copy_density = 0;
     publish_warm = 0;
     const auto iteration = control->iterations + 1U;
-    const double energy = nuclear_repulsion + current->one_electron + current->hartree +
-                          current->exact_exchange + current->xc;
+    const double energy = nuclear_repulsion + current->periodic_energy + current->one_electron +
+                          current->hartree + current->exact_exchange + current->xc;
     const double change = detail::electronic_energy_change(
         current->electronic_energy, current->electronic_energy_correction, control->previous_energy,
         control->previous_energy_correction);
@@ -416,6 +480,23 @@ void assemble_fock(cudaStream_t stream, std::size_t n, unsigned spins, const dou
   fock_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
       n * n, spins, hcore, coulomb, exchange, exchange_coefficient, range_exchange,
       range_exchange_coefficient, potential, enabled, fock);
+}
+
+void add_periodic_mulliken_fock(cudaStream_t stream, std::size_t n, unsigned spins,
+                                std::size_t natoms, const std::uint32_t* ao_atom,
+                                const double* ionic_charges, const double* b_shift,
+                                const double* a_response, const double* density,
+                                const double* overlap, const std::uint8_t* enabled,
+                                double* scratch_q, double* scratch_v, double* periodic_energy_out,
+                                double* fock) {
+  periodic_mulliken_charges_kernel<<<1, 256, 0, stream>>>(
+      n, spins, natoms, ao_atom, ionic_charges, b_shift, a_response, density, overlap, enabled,
+      scratch_q, scratch_v, periodic_energy_out);
+  if (fock != nullptr) {
+    const auto blocks = std::min<std::size_t>((spins * n * n + 127) / 128, 65535);
+    periodic_mulliken_add_fock_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
+        n, spins, ao_atom, scratch_v, overlap, enabled, fock);
+  }
 }
 
 void merge_grid_contributions(cudaStream_t stream, std::size_t elements, double* potential,
@@ -499,12 +580,12 @@ void diagnostics(cudaStream_t stream, std::size_t n, unsigned spins, const doubl
                  const int* jk_error, const int* range_jk_error, const int* nonlocal_domain_error,
                  const int* nonlocal_pair_error, const int* solver_info,
                  const std::uint8_t* enabled, Scalars* output, bool retain_orbital_gradient,
-                 bool retain_spin_overlap_trace) {
+                 bool retain_spin_overlap_trace, const double* periodic_energy) {
   diagnostic_kernel<<<1, kDiagnosticThreads, 0, stream>>>(
       n * n, spins, density, proposal, residual, hcore, overlap, coulomb, exchange,
       exchange_coefficient, range_exchange, range_exchange_coefficient, xc_totals, xc_error,
       jk_error, range_jk_error, nonlocal_domain_error, nonlocal_pair_error, solver_info, enabled,
-      output, retain_orbital_gradient, retain_spin_overlap_trace);
+      output, retain_orbital_gradient, retain_spin_overlap_trace, periodic_energy);
 }
 
 void uks_frontier_gap(cudaStream_t stream, std::size_t dimension, int alpha, int beta,

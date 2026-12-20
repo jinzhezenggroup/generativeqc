@@ -298,6 +298,10 @@ using PhysicalReference = hf::PhysicalReference;
 struct ScfResult {
   double energy{};
   std::vector<double> forces;
+  /** External MM point-charge forces (-dE/dR_mm, Hartree/Bohr) when forces are requested. */
+  std::vector<double> external_point_forces;
+  /** Converged Mulliken atomic charges q_I = Z_I^ion - sum_{mu in I}(DS)_{mu,mu}. */
+  std::vector<double> mulliken_charges;
   // RHF stores one N x N AO density; UHF stores alpha then beta matrices.
   // The state is explicit and remains private to prepared execution plans.
   std::vector<double> density;

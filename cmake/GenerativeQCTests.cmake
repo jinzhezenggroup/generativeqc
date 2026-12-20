@@ -1174,5 +1174,7 @@ macro(generativeqc_add_native_tests)
         "${GENERATIVEQC_AOT_GENERATED_DIRECTORY}")
     endif()
   endif()
+  generativeqc_native_test(generativeqc_qmmm_embedding_probe
+                           tests/native/qmmm_embedding_probe.cpp NO_SRC_INCLUDE)
   generativeqc_add_ordered_gram_host_admission_test()
 endmacro()

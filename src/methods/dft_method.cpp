@@ -48,6 +48,7 @@
 #include "generated_method_parameters.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/ecp.hpp"
+#include "integrals/external_electrostatics.hpp"
 #include "methods/batch_capabilities.hpp"
 #include "methods/dft_method_owner_port.hpp"
 #include "methods/dft_method_preparation.hpp"
@@ -3459,6 +3460,79 @@ class KsPreparedState final : public KsSingleOwnerPort {
     }
   }
 
+  void apply_external_electrostatics(Result& result, bool compute_forces) {
+    if (!result.convergence.converged || !system_.external_electrostatics.active()) return;
+    dft::CudaKsFinalStateToken token;
+    std::string detail;
+    auto status = internal_final_state_token(token, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) {
+      throw MethodError(status, detail.empty()
+                                    ? "external electrostatics final-state token unavailable"
+                                    : detail);
+    }
+    dft::VerifiedKsFinalState state;
+    status = read_final_state_internal(token, false, state, detail);
+    if (status != GENERATIVEQC_STATUS_SUCCESS || state.density.empty()) {
+      throw MethodError(
+          status != GENERATIVEQC_STATUS_SUCCESS ? status : GENERATIVEQC_STATUS_INTERNAL_ERROR,
+          detail.empty() ? "external electrostatics final density unavailable" : detail);
+    }
+    std::vector<double> total_density = state.density[0];
+    if (state.density.size() == 2) {
+      for (std::size_t idx = 0; idx < total_density.size(); ++idx) {
+        total_density[idx] += state.density[1][idx];
+      }
+    }
+    const auto& overlap = fock_.one_electron().overlap;
+    const auto per = integrals::evaluate_periodic_mulliken(system_, total_density, overlap);
+    result.mulliken_charges = per.mulliken_charges;
+    if (!compute_forces) return;
+
+    const std::size_t ncoord = 3 * system_.atoms.size();
+    if (result.forces.size() != ncoord) {
+      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                        "external electrostatics force vector shape mismatch");
+    }
+    std::vector<double> ext_qm_grad(ncoord, 0.0);
+    std::vector<double> ext_mm_grad;
+    if (system_.external_electrostatics.has_point_charges()) {
+#if GENERATIVEQC_HAS_CUDA
+      if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
+        std::string ext_detail;
+        if (!integrals::evaluate_external_point_charge_gradients_cuda(
+                device_id_, system_, total_density, ext_qm_grad, ext_mm_grad, ext_detail)) {
+          throw MethodError(
+              GENERATIVEQC_STATUS_CUDA_ERROR,
+              ext_detail.empty() ? "CUDA external electrostatics gradient failed" : ext_detail);
+        }
+      } else
+#endif
+      {
+        integrals::evaluate_external_point_charge_gradients_cpu(system_, total_density, ext_qm_grad,
+                                                                ext_mm_grad);
+      }
+    }
+    if (system_.external_electrostatics.has_periodic_mulliken()) {
+      integrals::add_periodic_mulliken_nuclear_gradient(system_, total_density, per.atom_potential,
+                                                        ext_qm_grad);
+    }
+    for (std::size_t k = 0; k < ncoord; ++k) {
+      if (!std::isfinite(ext_qm_grad[k])) {
+        throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                          "nonfinite external electrostatics QM nuclear gradient");
+      }
+      result.forces[k] -= ext_qm_grad[k];
+    }
+    result.external_point_forces.resize(ext_mm_grad.size());
+    for (std::size_t k = 0; k < ext_mm_grad.size(); ++k) {
+      if (!std::isfinite(ext_mm_grad[k])) {
+        throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
+                          "nonfinite external electrostatics MM point force");
+      }
+      result.external_point_forces[k] = -ext_mm_grad[k];
+    }
+  }
+
   void apply_pt2_correlation(Result& result) {
     if (!result.convergence.converged || !execution_plan_.pt2_correlation.active()) return;
     // Double-hybrid PT2 energies are correlated post-KS results; do not expose
@@ -4619,6 +4693,7 @@ class KsPreparedBatch final : public PreparedBatch,
         adapt_result(std::move(native), backend_, items_[i].plan->compact_range_df_eligible());
     if (item_wants_forces && result.calculation.convergence.converged)
       items_[i].plan->add_prepared_native_forces(result.calculation);
+    items_[i].plan->apply_external_electrostatics(result.calculation, item_wants_forces);
     items_[i].plan->apply_dispersion(result.calculation);
     items_[i].plan->apply_pt2_correlation(result.calculation);
     const auto& calculation = result.calculation;

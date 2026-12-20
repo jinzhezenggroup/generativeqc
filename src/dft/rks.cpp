@@ -23,6 +23,7 @@
 #include "dft/rks_ao_cache_policy.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
+#include "integrals/external_electrostatics.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/host_cache_budget.hpp"
 #include "runtime/resource_usage.hpp"
@@ -602,7 +603,13 @@ RksEvaluation evaluate_rks(PrimaryPlan& plan, const PreparedFockPlan* long_range
                                         cpcm_nuc_energy);
   }
 #endif
-  result.components = {ints.nuclear_repulsion + cpcm_energy,
+  double periodic_energy = 0.0;
+  if (plan.system().external_electrostatics.has_periodic_mulliken()) {
+    const auto per =
+        integrals::evaluate_periodic_mulliken(plan.system(), density, ints.overlap, result.fock);
+    periodic_energy = per.energy;
+  }
+  result.components = {ints.nuclear_repulsion + cpcm_energy + periodic_energy,
                        tensor::cpu_compensated_dot(density, ints.hcore), primary_energy.coulomb,
                        xc.energy + (nonlocal_correlation ? nonlocal.energy : 0.0), exact_exchange};
   result.energy = result.components.total();

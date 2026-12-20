@@ -138,6 +138,10 @@ struct generativeqc_calculation {
   std::optional<generativeqc::scf::initial_guess::PreliminaryDiagnostic> initial_guess;
   /** Same-transaction MP2 companion; absent on legacy/rejected/failed replay. */
   std::optional<generativeqc_correlation_diagnostic> mp2_component_diagnostic;
+  /** Completed-run QM/MM external point-charge forces and Mulliken charges. */
+  std::vector<double> external_point_forces;
+  std::vector<double> mulliken_charges;
+  bool qmmm_result_available{false};
 };
 
 struct generativeqc_batch {

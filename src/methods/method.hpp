@@ -125,6 +125,10 @@ struct Result {
   using Companion = ResultCompanion;
   std::optional<Companion> hf_component, mp2_component;
   std::optional<DispersionResult> dispersion;
+  /** External MM point-charge forces (-dE/dR_mm, Hartree/Bohr) when forces are requested. */
+  std::vector<double> external_point_forces;
+  /** Converged Mulliken atomic charges q_I = Z_I^ion - sum_{mu in I}(DS)_{mu,mu}. */
+  std::vector<double> mulliken_charges;
 };
 
 inline constexpr unsigned kHfComponent = 1;

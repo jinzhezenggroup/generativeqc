@@ -8,6 +8,7 @@
 #include <tuple>
 #include <utility>
 
+#include "integrals/external_electrostatics.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
@@ -166,14 +167,22 @@ class ExactIncrementalDirectJk {
 
 std::pair<Matrix, Matrix> build_uhf_focks(const PreparedFockPlan& plan, const Matrix& hcore,
                                           const Matrix& alpha_density, const Matrix& beta_density,
-                                          double* cpcm_nuc_energy = nullptr) {
+                                          double* extra_energy = nullptr) {
   auto fock = assemble_fock(plan.strategy(), hcore, plan.build(alpha_density, beta_density));
-  if (cpcm_nuc_energy) *cpcm_nuc_energy = 0.0;
+  if (extra_energy) *extra_energy = 0.0;
+  Matrix total;
+  const bool need_total =
+#ifdef __EMSCRIPTEN__
+      runtime::web_solvation::active_ao() ||
+#endif
+      plan.system().external_electrostatics.has_periodic_mulliken();
+  if (need_total) {
+    total.resize(alpha_density.size());
+    for (std::size_t i = 0; i < total.size(); ++i) total[i] = alpha_density[i] + beta_density[i];
+  }
 #ifdef __EMSCRIPTEN__
   if (runtime::web_solvation::active_ao()) {
     const std::size_t n = plan.one_electron().nbf;
-    Matrix total(alpha_density.size());
-    for (std::size_t i = 0; i < total.size(); ++i) total[i] = alpha_density[i] + beta_density[i];
     Matrix v_cpcm(total.size(), 0.0);
     double e_pol = 0.0;
     double e_nuc_pol = 0.0;
@@ -182,26 +191,61 @@ std::pair<Matrix, Matrix> build_uhf_focks(const PreparedFockPlan& plan, const Ma
       fock.alpha[i] += v_cpcm[i];
       fock.beta[i] += v_cpcm[i];
     }
-    if (cpcm_nuc_energy) *cpcm_nuc_energy = e_nuc_pol;
+    if (extra_energy) *extra_energy += e_nuc_pol;
   }
 #endif
+  if (plan.system().external_electrostatics.has_periodic_mulliken()) {
+    const auto per = integrals::evaluate_periodic_mulliken(
+        plan.system(), total, plan.one_electron().overlap, fock.alpha, fock.beta);
+    if (extra_energy) *extra_energy += per.energy - 0.5 * per.fock_density_dot;
+  }
   return {std::move(fock.alpha), std::move(fock.beta)};
 }
 
 Matrix build_fock(const PreparedFockPlan& plan, const Matrix& hcore, const Matrix& density,
-                  double* cpcm_nuc_energy = nullptr) {
+                  double* extra_energy = nullptr) {
   Matrix fock = assemble_fock(plan.strategy(), hcore, plan.build(density)).alpha;
-  if (cpcm_nuc_energy) *cpcm_nuc_energy = 0.0;
+  if (extra_energy) *extra_energy = 0.0;
 #ifdef __EMSCRIPTEN__
   if (runtime::web_solvation::active_ao()) {
     double e_pol = 0.0;
     double e_nuc_pol = 0.0;
     runtime::web_solvation::evaluate_ao(density.data(), plan.one_electron().nbf, fock.data(), e_pol,
                                         e_nuc_pol);
-    if (cpcm_nuc_energy) *cpcm_nuc_energy = e_nuc_pol;
+    if (extra_energy) *extra_energy += e_nuc_pol;
   }
 #endif
+  if (plan.system().external_electrostatics.has_periodic_mulliken()) {
+    const auto per = integrals::evaluate_periodic_mulliken(plan.system(), density,
+                                                           plan.one_electron().overlap, fock);
+    if (extra_energy) *extra_energy += per.energy - 0.5 * per.fock_density_dot;
+  }
   return fock;
+}
+
+void attach_hf_external_electrostatics(const core::System& system,
+                                       const integrals::IntegralData& ints,
+                                       std::span<const double> total_density, bool compute_forces,
+                                       ScfResult& result) {
+  if (!system.external_electrostatics.active()) return;
+  const auto per = integrals::evaluate_periodic_mulliken(system, total_density, ints.overlap);
+  result.mulliken_charges = per.mulliken_charges;
+  if (!compute_forces) return;
+  const std::size_t ncoord = 3 * system.atoms.size();
+  std::vector<double> ext_qm_grad(ncoord, 0.0);
+  std::vector<double> ext_mm_grad;
+  if (system.external_electrostatics.has_point_charges()) {
+    integrals::evaluate_external_point_charge_gradients_cpu(system, total_density, ext_qm_grad,
+                                                            ext_mm_grad);
+  }
+  if (system.external_electrostatics.has_periodic_mulliken()) {
+    integrals::add_periodic_mulliken_nuclear_gradient(system, total_density, per.atom_potential,
+                                                      ext_qm_grad);
+  }
+  for (std::size_t k = 0; k < ncoord; ++k) result.forces[k] -= ext_qm_grad[k];
+  result.external_point_forces.resize(ext_mm_grad.size());
+  for (std::size_t k = 0; k < ext_mm_grad.size(); ++k)
+    result.external_point_forces[k] = -ext_mm_grad[k];
 }
 
 /** Substitute only the provider of this actual matrix. Iterative matrices may
@@ -251,6 +295,7 @@ void finalize_scf(const PreparedFockPlan& plan, const integrals::IntegralData& i
     }
 #endif
   }
+  attach_hf_external_electrostatics(plan.system(), ints, density, compute_forces, result);
   result.density = density;
   orbital_preview::record(plan.system(), {occupied}, [&] {
     return std::array{diagonalize(plan, final_fock, ints, orthogonalizer,
@@ -327,6 +372,12 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
       result.energy += e_nuc_pol;
     }
 #endif
+    if (plan.system().external_electrostatics.has_periodic_mulliken()) {
+      Matrix total(alpha_density.size());
+      for (std::size_t i = 0; i < total.size(); ++i) total[i] = alpha_density[i] + beta_density[i];
+      const auto per = integrals::evaluate_periodic_mulliken(plan.system(), total, ints.overlap);
+      result.energy += per.energy - 0.5 * per.fock_density_dot;
+    }
     if (!options.export_physical_reference) {
       orbital_preview::record(plan.system(), {alpha_occupied, beta_occupied}, [&] {
         return std::array{std::move(selected.state->orbitals[0]),
@@ -388,6 +439,11 @@ unsigned finalize_uhf(const PreparedFockPlan& plan, const integrals::IntegralDat
                         diagonalize(plan, beta_fock, ints, orthogonalizer,
                                     PreparedFockPlan::EigenUse::Finalization, target_eigen)};
     });
+  }
+  {
+    Matrix total(alpha_density.size());
+    for (std::size_t i = 0; i < total.size(); ++i) total[i] = alpha_density[i] + beta_density[i];
+    attach_hf_external_electrostatics(plan.system(), ints, total, options.compute_forces, result);
   }
   result.density = concatenate(alpha_density, beta_density);
   result.spin_squared = unrestricted_spin_squared(n, alpha_occupied, beta_occupied, alpha_density,
@@ -465,6 +521,11 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
                                               cpcm_nuc_energy);
         }
 #endif
+        if (system.external_electrostatics.has_periodic_mulliken()) {
+          const auto per =
+              integrals::evaluate_periodic_mulliken(system, current_density, ints.overlap, fock);
+          cpcm_nuc_energy += per.energy - 0.5 * per.fock_density_dot;
+        }
         const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
         const double energy = electronic_energy(current_density, ints.hcore, fock) +
                               ints.nuclear_repulsion + cpcm_nuc_energy;
@@ -616,6 +677,13 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
           }
         }
 #endif
+        if (system.external_electrostatics.has_periodic_mulliken()) {
+          Matrix total(state.alpha.size());
+          for (std::size_t i = 0; i < total.size(); ++i) total[i] = state.alpha[i] + state.beta[i];
+          const auto per = integrals::evaluate_periodic_mulliken(system, total, ints.overlap,
+                                                                 alpha_fock, beta_fock);
+          cpcm_nuc_energy += per.energy - 0.5 * per.fock_density_dot;
+        }
         ++result.fock_builds;
         const double energy =
             uhf_electronic_energy(state.alpha, state.beta, ints.hcore, alpha_fock, beta_fock) +

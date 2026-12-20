@@ -538,4 +538,46 @@ typedef struct generativeqc_inactive_eigensolver_profile_entry {
   int32_t provider_invoked;
 } generativeqc_inactive_eigensolver_profile_entry;
 
+/** External electrostatic-embedding environment for QM/MM calculations.
+ *
+ * point_xyz_bohr holds flat [x, y, z] coordinates in Bohr (length 3 * point_count)
+ * and point_charges holds elementary charges (length point_count). Both pointers
+ * must be NULL when point_count is zero.
+ *
+ * Optional periodic Mulliken embedding (in Hartree) supplies:
+ *   periodic_mm_shift_hartree       length atom_count (or NULL for zero shift)
+ *   periodic_image_response_hartree symmetric row-major atom_count x atom_count
+ *                                   matrix A (or NULL for zero response)
+ * contributing E_per = q^T b + 0.5 * q^T A q self-consistently in SCF, where
+ * q_I = Z_I^ion - sum_{mu in I} (D S)_{mu,mu}.
+ */
+typedef struct generativeqc_external_electrostatics_descriptor_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  const double* point_xyz_bohr;
+  const double* point_charges;
+  size_t point_count;
+  const double* periodic_mm_shift_hartree;
+  const double* periodic_image_response_hartree;
+} generativeqc_external_electrostatics_descriptor_v1;
+
+/** QM/MM outputs from a completed HF or DFT calculation.
+ *
+ * point_forces_hartree_bohr receives -dE/dR_mm in Hartree/Bohr (length 3 * point_count)
+ * when forces were computed and point_count > 0. mulliken_charges receives
+ * q_I = Z_I^ion - sum_{mu in I} (D S)_{mu,mu} (length atom_count).
+ * Either output pointer may be NULL with zero capacity to skip copying that field;
+ * the corresponding *_count field still reports the available element count.
+ */
+typedef struct generativeqc_qmmm_result_descriptor_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  double* point_forces_hartree_bohr;
+  size_t point_force_capacity;
+  size_t point_force_count;
+  double* mulliken_charges;
+  size_t mulliken_charge_capacity;
+  size_t mulliken_charge_count;
+} generativeqc_qmmm_result_descriptor_v1;
+
 #endif
