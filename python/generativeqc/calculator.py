@@ -1788,6 +1788,7 @@ class Calculator(
         }
         model_attributes = self.__dict__.copy() if _execution_selector else None
         self._initialize_execution(**execution_arguments)
+        self._enable_cpu_split_nonlocal_second_order()
         if _execution_selector is not None:
 
             def configure_execution(
@@ -1840,6 +1841,7 @@ class Calculator(
                             "density_tolerance": self._density_tolerance,
                         }
                     )
+                    self._enable_cpu_split_nonlocal_second_order()
                 except BaseException:
                     self.__dict__.clear()
                     self.__dict__.update(previous)
@@ -1847,10 +1849,12 @@ class Calculator(
 
             _execution_selector(self, configure_execution)
 
-    def _initialize_execution(self, **kwargs: typing.Any) -> None:
-        super()._initialize_execution(**kwargs)
-        # Enable CPU composite second-order (e.g. WB97M-V) when an independent
-        # coarser VV10 nonlocal_grid is configured.
+    def _enable_cpu_split_nonlocal_second_order(self) -> None:
+        """Admit CPU composite second-order (e.g. wB97M-V) with separate nonlocal_grid.
+
+        Kept as a distinct helper rather than overriding ``_initialize_execution``
+        so mixin method ownership stays unambiguous for static admission audits.
+        """
         if (
             self._device_name == "cpu"
             and self._composite_rks_second_order
@@ -1893,16 +1897,17 @@ class Calculator(
                     ),
                 )
 
-    def _checked_rks_second_order_atoms(
+    def _checked_public_second_order_atoms(
         self,
         atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
         *,
         multiplicity: int,
         endpoint: str,
     ) -> tuple[Atom, ...]:
+        """Validate atoms for public second-order endpoints, admitting CPU split nonlocal_grid."""
         if (
-            self._device_name == "cpu"
-            and self._composite_rks_second_order
+            getattr(self, "_device_name", None) == "cpu"
+            and getattr(self, "_composite_rks_second_order", False)
             and self._ks_options is not None
             and self._ks_options.has_separate_nonlocal_grid
             and endpoint in self._capabilities.supported_second_order
@@ -1916,7 +1921,7 @@ class Calculator(
             if not native_atoms:
                 raise ValueError("at least one atom is required")
             return native_atoms
-        return super()._checked_rks_second_order_atoms(
+        return self._checked_rks_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint=endpoint
         )
 
@@ -2357,7 +2362,7 @@ class Calculator(
         See :ref:`python-calculation-values` and :ref:`python-calculation-errors`."""
         from ._native_hessian import checked_direction
 
-        native_atoms = self._checked_rks_second_order_atoms(
+        native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hvp"
         )
         vector = checked_direction(direction, len(native_atoms))
@@ -2484,7 +2489,7 @@ class Calculator(
             )
         ):
             raise NotImplementedError("HVP panels require a linked native CPU KS owner")
-        native_atoms = self._checked_rks_second_order_atoms(
+        native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hvp"
         )
         if directions is None:
@@ -2590,7 +2595,7 @@ class Calculator(
         ``(3*natoms, 3*natoms)`` in Hartree/Bohr squared. The qualified context
         and failure/lifetime rules are those of :ref:`python-calculation-backends`,
         :ref:`python-calculation-errors` and :ref:`python-calculation-ownership`."""
-        native_atoms = self._checked_rks_second_order_atoms(
+        native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hessian"
         )
         if self._compiled_user_xc is not None and (
