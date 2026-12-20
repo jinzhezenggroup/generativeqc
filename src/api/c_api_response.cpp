@@ -631,13 +631,9 @@ generativeqc_status generativeqc_orbital_stability_davidson_v1(
         break;
     }
 
-    if (lowest_eigenvector && n > 0) {
-      if (solved.lowest_eigenvector.size() == n) {
-        std::copy(solved.lowest_eigenvector.begin(), solved.lowest_eigenvector.end(),
-                  lowest_eigenvector);
-      } else {
-        std::fill_n(lowest_eigenvector, n, 0.0);
-      }
+    if (lowest_eigenvector && n > 0 && solved.lowest_eigenvector.size() == n) {
+      std::copy(solved.lowest_eigenvector.begin(), solved.lowest_eigenvector.end(),
+                lowest_eigenvector);
     }
 
     *output = {sizeof(*output),

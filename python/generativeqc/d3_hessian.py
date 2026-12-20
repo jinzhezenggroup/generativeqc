@@ -26,6 +26,7 @@ from generativeqc_compiler.method.dispersion import (
 from generativeqc_compiler.method.gcp import (
     GCPSpec,
     GeometricCounterpoisePrimitive,
+    r2scan3c_gcp,
 )
 from generativeqc_compiler.tensor.cpu import NativeTensorProgram
 from generativeqc_compiler.tensor.types import checked_size
@@ -117,7 +118,11 @@ def additive_second_order_specs(
                 return None
             disp_spec = raw
         elif isinstance(raw, D4Spec):
-            if raw.reference_model != "eeq" or raw.charge_model != "eeq2019":
+            if (
+                raw.reference_model != "eeq"
+                or raw.charge_model != "eeq2019"
+                or raw.charge_cn_cutoff != 25.0
+            ):
                 return None
             disp_spec = raw
         else:
@@ -125,7 +130,7 @@ def additive_second_order_specs(
     gcp_spec: GCPSpec | None = None
     if gcp_primitives:
         raw_gcp = gcp_primitives[0].specification
-        if not isinstance(raw_gcp, GCPSpec) or raw_gcp.profile != "r2scan3c":
+        if not isinstance(raw_gcp, GCPSpec) or raw_gcp != r2scan3c_gcp():
             return None
         gcp_spec = raw_gcp
     return disp_spec, gcp_spec
@@ -422,6 +427,14 @@ class NativeD4SecondOrder:
     ) -> None:
         started = time.perf_counter()
         checked_size(max_workspace_bytes, "D4 workspace budget")
+        if (
+            spec.reference_model != "eeq"
+            or spec.charge_model != "eeq2019"
+            or spec.charge_cn_cutoff != 25.0
+        ):
+            raise NotImplementedError(
+                "CPU D4 second order requires the canonical EEQ-2019 model with charge_cn_cutoff=25.0 Bohr"
+            )
         numbers = np.asarray(tuple(elements))
         if numbers.ndim != 1 or numbers.dtype.kind not in "iu" or numbers.size == 0:
             raise ValueError("D4 elements must be a nonempty 1D integer sequence")
@@ -567,11 +580,18 @@ class NativeGcpSecondOrder:
     ) -> None:
         started = time.perf_counter()
         checked_size(max_workspace_bytes, "gCP workspace budget")
-        if spec.profile != "r2scan3c":
-            raise NotImplementedError("CPU gCP second order supports r2SCAN-3c only")
+        if spec != r2scan3c_gcp():
+            raise NotImplementedError(
+                "CPU gCP second order supports the canonical r2SCAN-3c specification only"
+            )
         numbers = np.asarray(tuple(elements))
         if numbers.ndim != 1 or numbers.dtype.kind not in "iu" or numbers.size == 0:
             raise ValueError("gCP elements must be a nonempty 1D integer sequence")
+        supported_elements = frozenset(spec.supported_atomic_numbers)
+        if any(int(z) not in supported_elements for z in numbers.tolist()):
+            raise ValueError(
+                "gCP atomic numbers must belong to the supported r2SCAN-3c element domain"
+            )
         positions_raw = np.asarray(coordinates)
         if (
             positions_raw.ndim != 2

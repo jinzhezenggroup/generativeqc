@@ -39,6 +39,15 @@ struct UnrestrictedFitting {
           sizeof(double),
           posthf::checked_mul(2U, posthf::checked_mul(coords, posthf::checked_mul(nbf, nbf))));
       result = posthf::checked_add(result, one_e_deriv_bytes);
+      if (!full_reference && !cuda) {
+        // Exact CPU force plans also unpack coordinate-indexed ERI derivatives
+        // in Cartesian AO storage before any spherical transform.
+        const auto cart = molecule::cartesian_ao_count(system);
+        const auto cart2 = posthf::checked_mul(cart, cart);
+        const auto eri_deriv_bytes = posthf::checked_mul(
+            sizeof(double), posthf::checked_mul(coords, posthf::checked_mul(cart2, cart2)));
+        result = posthf::checked_add(result, eri_deriv_bytes);
+      }
     }
     if (!full_reference) return result;
     const auto naux = molecule::ao_count(*auxiliary);

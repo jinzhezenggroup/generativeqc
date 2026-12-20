@@ -471,8 +471,9 @@ class RccsdtPrepared final : public PreparedCalculation, public ReferenceSeededC
             diagnostic.numeric_capacity_bytes = std::max<std::uint64_t>(
                 diagnostic.numeric_capacity_bytes,
                 checked_add(force.planned_endpoint_peak_bytes, companion_reservation()));
-            runtime::df_progress::Scope::number("mp2_companion_force_blocks_reused",
-                                                cache_available ? 1 : 0);
+            runtime::df_progress::Scope::number(
+                "mp2_companion_force_blocks_reused",
+                (cache_available && state.frozen_core == 0) ? 1 : 0);
             mp2_diagnostic.response_iterations = force.response.iterations;
             mp2_diagnostic.response_restarts = force.response.restarts;
             mp2_diagnostic.response_absolute_residual = force.response.residual_norm;

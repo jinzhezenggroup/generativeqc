@@ -15,6 +15,9 @@
 
 #if !defined(__EMSCRIPTEN__)
 #include "runtime/resource_ledger.hpp"
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #endif
 
 // Enable the persistent host worker pool on all native platforms as well as
@@ -99,11 +102,20 @@ class PersistentPool {
   }
 
   [[nodiscard]] static bool is_busy() noexcept {
-    return instance().busy_.load(std::memory_order_acquire);
+    const auto& pool = instance();
+    if (pool.forked_from_owner()) return false;
+    return pool.busy_.load(std::memory_order_acquire);
   }
 
   template <class Fn>
   void run(unsigned nthreads, Fn&& fn) {
+    // POSIX fork() drops worker threads while leaving parent mutexes and busy_
+    // in arbitrary states. Fall back to serial execution in a forked child
+    // before touching any shared synchronization primitive.
+    if (forked_from_owner()) {
+      fn(0U, 1U);
+      return;
+    }
     const unsigned cap = max_web_threads();
     const unsigned active = std::min(nthreads, cap);
     if (active <= 1U || in_parallel_region || busy_.exchange(true, std::memory_order_acq_rel)) {
@@ -168,7 +180,17 @@ class PersistentPool {
   }
 
  private:
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+  PersistentPool() : owner_pid_(static_cast<std::int64_t>(::getpid())) {}
+
+  [[nodiscard]] bool forked_from_owner() const noexcept {
+    return static_cast<std::int64_t>(::getpid()) != owner_pid_;
+  }
+#else
   PersistentPool() = default;
+
+  [[nodiscard]] static bool forked_from_owner() noexcept { return false; }
+#endif
 
   void ensure_workers_locked(unsigned total) {
     const unsigned target_workers = total > 1U ? total - 1U : 0U;
@@ -207,6 +229,9 @@ class PersistentPool {
   }
 
   std::atomic<bool> busy_{false};
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+  std::int64_t owner_pid_{0};
+#endif
   std::mutex start_mutex_;
   std::condition_variable cv_start_;
   std::mutex done_mutex_;
