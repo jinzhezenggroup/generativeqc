@@ -69,6 +69,7 @@ def orbital_probe(
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include "scf/coulomb_exchange_work.hpp"
@@ -85,7 +86,13 @@ int cudaStreamSynchronize(void*) { ++fences; return 0; }
 void check(int status, const char* detail = "injected copy failure") {
   if (status) throw std::runtime_error(detail);
 }
-namespace scf { struct PreparedCudaOccupiedFockBinding {}; }
+namespace scf {
+struct PreparedCudaOccupiedFockBinding {};
+inline std::optional<double> unrestricted_spin_squared_from_overlap_trace(
+    std::size_t, std::size_t, double) noexcept {
+  return 0.0;
+}
+}
 namespace runtime::cuda_trace { void trace_counter(const char*, std::uint64_t) {} }
 struct Owner {
   bool is_pending = false;
@@ -145,12 +152,14 @@ struct Owner {
   struct {
     double electronic_energy = -2569.0, electronic_energy_correction = 0x1p-43;
     double xc = -1.0, grid_electrons[2]{1.0, 1.0};
-  } physical;
+    double spin_overlap_trace = 0.0;
+  } physical, last_physical;
   std::size_t elements = 8, matrix = 4;
   std::uint64_t final_generation = 0, generation = 7, solve_epoch = 11;
   struct {
     bool converged = false;
     double energy = 9000.0;
+    std::optional<double> spin_squared;
     struct {
       std::uint64_t returned_solve_epoch = 0, returned_state_generation = 0;
     } precision_work;

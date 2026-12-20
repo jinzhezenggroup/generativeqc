@@ -83,6 +83,7 @@ struct KsDiagnostic {
 struct Result {
  unsigned iterations{}, fock_builds{}; bool converged{};
  double energy{}, energy_change{}, density_rms{}, physical_residual_rms{};
+ std::optional<double> spin_squared;
  Matrix density, ks_physical_fock;
  KsDiagnostic ks;
  std::shared_ptr<const OccupiedDensityFactor> factor;
