@@ -1527,6 +1527,17 @@ for (const tc of parityCases) {
       ["low-rho tail", 1e-6, 1e-11, 1e-8],
       ["zero grad", 0.3, 0.0, 0.4],
     ];
+    // Near-node extreme reduced gradient p >> 1e19: p*p overflows f32, so the
+    // exponential damping must short-circuit before squaring to avoid 0 * (-Inf) = NaN.
+    for (const [name, rho, sigma, tau] of [
+      ["extreme p near-node", 1e-13, 1.0, 1.0],
+      ["extreme p tail", 1e-10, 1e-2, 1e-2],
+    ]) {
+      const ref64 = evaluateR2scanPointReference(rho, sigma, tau, {fp32: false});
+      const val32 = evaluateR2scanPointReference(rho, sigma, tau, {fp32: true});
+      assert.ok(Number.isFinite(ref64.energy) && Number.isFinite(ref64.vRho) && Number.isFinite(ref64.vGScale) && Number.isFinite(ref64.vKin), `r2SCAN FP64 nonfinite on ${name}`);
+      assert.ok(Number.isFinite(val32.energy) && Number.isFinite(val32.vRho) && Number.isFinite(val32.vGScale) && Number.isFinite(val32.vKin), `r2SCAN FP32 nonfinite on ${name}`);
+    }
     for (const [name, rho, sigma, tau] of regimes) {
       const ref64 = evaluateR2scanPointReference(rho, sigma, tau, {fp32: false});
       const val32 = evaluateR2scanPointReference(rho, sigma, tau, {fp32: true});

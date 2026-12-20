@@ -1888,6 +1888,7 @@ function applyAccuracyPreset(presetId, {persist = false, collapseDrawer = false}
       auxiliaryBasis.value = resolved.auxBasis;
     }
     syncMethod();
+    if (vibrationToggle.checked) maybeAutoUpgradeVibGrid();
   } finally {
     applyingAccuracyPreset = false;
   }
@@ -2170,6 +2171,33 @@ function thermoInputFromResult() {
     multiplicity: result.multiplicity ?? 1,
     energyEh: result.energy,
     symmetryNumber: sigma,
+  };
+}
+
+/** Return a shallow snapshot of `result` whose thermochemistry reflects active UI controls
+ * (including manual rotational symmetry number σ, QRRHO mode, scale factor, and std state). */
+function resultSnapshotWithActiveThermo(res) {
+  if (!res || res !== result) return res;
+  const vibrations = res.vibrations;
+  if (!vibrations || (!vibrations.thermo && !vibrations.stationary)) return res;
+  const input = thermoInputFromResult();
+  if (!input) return res;
+  const {sigma: autoSigma} = detectAutoSymmetryNumber();
+  const opts = readThermoOptions(vibrations.temperatureK, autoSigma);
+  const computed = computeThermochemistry(input, opts);
+  if (!computed) return res;
+  return {
+    ...res,
+    vibrations: {
+      ...vibrations,
+      thermo: {
+        ...(vibrations.thermo ?? {}),
+        zpeKJMol: computed.zpeKJMol,
+        enthalpyCorrectionKJMol: computed.enthalpyCorrectionKJMol,
+        gibbsCorrectionKJMol: computed.gibbsCorrectionKJMol,
+        symmetryNumber: computed.symmetryNumber,
+      },
+    },
   };
 }
 
@@ -9447,13 +9475,14 @@ function renderShareBanner() {
 
 async function copyCompressedShareUrl(feedbackTarget = null) {
   if (!model) return;
-  const gap = homoLumoGapEv(result?.orbitals);
-  const modes = result?.vibrations?.modes;
+  const exportResult = resultStale ? null : result;
+  const gap = homoLumoGapEv(exportResult?.orbitals);
+  const modes = exportResult?.vibrations?.modes;
   const imagCount = Array.isArray(modes) ? modes.filter(m => m.frequencyCm1 < 0).length : null;
-  const summary = result && Number.isFinite(result.energy) ? {
-    energyEh: result.energy,
+  const summary = exportResult && Number.isFinite(exportResult.energy) ? {
+    energyEh: exportResult.energy,
     gapEv: gap ? gap.gapEv : null,
-    dipoleDebye: result.properties?.dipoleNormDebye ?? null,
+    dipoleDebye: exportResult.properties?.dipoleNormDebye ?? null,
     imagCount,
   } : null;
   const encoded = await encodeCompressedShareHash({
@@ -9486,12 +9515,14 @@ async function copyCompressedShareUrl(feedbackTarget = null) {
 
 function collectSiEntriesForScope(scope) {
   if (scope === "current") {
-    if (!result && !model) return [];
-    const comp = result
+    const activeResult = resultStale ? null : result;
+    if (!activeResult && !model) return [];
+    const snap = activeResult ? resultSnapshotWithActiveThermo(activeResult) : null;
+    const comp = snap
       ? componentFromHistoryRecord({
-        title: `${formatReferenceName(result.method)} / ${result.basis ?? "built-in"}`,
-        xyz: formatXYZ(result.numbers, result.coordinates),
-        resultSnapshot: result,
+        title: `${formatReferenceName(snap.method)} / ${snap.basis ?? "built-in"}`,
+        xyz: formatXYZ(snap.numbers, snap.coordinates),
+        resultSnapshot: snap,
       })
       : {
         name: "Current Molecule",
@@ -9733,10 +9764,11 @@ byId("diagram-add-current")?.addEventListener("click", () => {
     messageKey("diagramNeedResult", undefined, true);
     return;
   }
+  const snap = resultSnapshotWithActiveThermo(result);
   const comp = componentFromHistoryRecord({
-    title: `${formatReferenceName(result.method)}`,
-    xyz: formatXYZ(result.numbers, result.coordinates),
-    resultSnapshot: result,
+    title: `${formatReferenceName(snap.method)}`,
+    xyz: formatXYZ(snap.numbers, snap.coordinates),
+    resultSnapshot: snap,
   });
   if (!comp) return;
   const pwIdx = Number(byId("diagram-target-pathway")?.value) || 0;
@@ -9820,7 +9852,7 @@ byId("export-gqc-json")?.addEventListener("click", () => {
     auxiliaryBasis: auxiliaryBasis.value || null,
     scfDensityFitting: Boolean(useScfDf.checked),
     grid: Number(grid.value) || 3,
-    result,
+    result: resultStale ? null : resultSnapshotWithActiveThermo(result),
     reactionProfile: diagramProfile,
   });
   download(json, "generativeqc-project.gqc.json", "application/json;charset=utf-8");
@@ -11268,20 +11300,21 @@ const agentController = {
         auxiliaryBasis: auxiliaryBasis.value || null,
         scfDensityFitting: Boolean(useScfDf.checked),
         grid: Number(grid.value) || 3,
-        result,
+        result: resultStale ? null : resultSnapshotWithActiveThermo(result),
         reactionProfile: diagramProfile,
       });
       return {format: "gqc_json", content: json};
     }
     if (format === "share_url") {
       if (!model) throw new Error("No molecule is currently loaded.");
-      const gap = homoLumoGapEv(result?.orbitals);
-      const modes = result?.vibrations?.modes;
+      const exportResult = resultStale ? null : result;
+      const gap = homoLumoGapEv(exportResult?.orbitals);
+      const modes = exportResult?.vibrations?.modes;
       const imagCount = Array.isArray(modes) ? modes.filter(m => m.frequencyCm1 < 0).length : null;
-      const summary = result && Number.isFinite(result.energy) ? {
-        energyEh: result.energy,
+      const summary = exportResult && Number.isFinite(exportResult.energy) ? {
+        energyEh: exportResult.energy,
         gapEv: gap ? gap.gapEv : null,
-        dipoleDebye: result.properties?.dipoleNormDebye ?? null,
+        dipoleDebye: exportResult.properties?.dipoleNormDebye ?? null,
         imagCount,
       } : null;
       const encoded = await encodeCompressedShareHash({
