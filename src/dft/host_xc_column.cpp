@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "host_grid_geometry_ad.hpp"
 #include "host_xc_curvature_maps.hpp"
 #include "runtime/bounded_workspace.hpp"
+#include "runtime/web_threads.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -178,10 +180,11 @@ class HostGgaNuclearColumn::Impl {
         }
   }
 
-  void map(std::string_view name, std::size_t spin, std::size_t count, std::span<const double> jets,
-           std::span<const double> motion, std::span<double> scalar,
-           std::span<const double> coefficients, std::span<double> output,
-           std::span<double> arena) {
+  void map_stateless(std::string_view name, std::size_t spin, std::size_t count,
+                     std::span<const double> jets, std::span<const double> motion,
+                     std::span<double> scalar, std::span<const double> coefficients,
+                     std::span<double> output, std::span<double> arena,
+                     HostGgaColumnWork& local_work) const {
     const auto& entry = program(name);
     const auto lanes = size_mul(count, basis);
     std::array<maps::Input, 17> inputs{};
@@ -193,7 +196,8 @@ class HostGgaNuclearColumn::Impl {
       if (label == "density")
         values = density.subspan(spin * basis * basis, basis * basis);
       else if (label == "d_density")
-        values = std::span(moving_density).subspan(spin * basis * basis, basis * basis);
+        values =
+            std::span<const double>(moving_density).subspan(spin * basis * basis, basis * basis);
       else if (label.starts_with("bar_")) {
         const auto found = std::find(labels.begin(), labels.end(), label.substr(4));
         if (found == labels.end()) throw std::invalid_argument("unknown GGA column field adjoint");
@@ -227,16 +231,28 @@ class HostGgaNuclearColumn::Impl {
     std::size_t work{};
     const maps::Extents shape{basis, count};
     if (!entry.work(shape, work)) throw std::overflow_error("GGA column map work overflow");
-    census.map_terms = size_add(census.map_terms, work);
+    local_work.map_terms = size_add(local_work.map_terms, work);
     if (entry.evaluate(shape, std::span(inputs).first(entry.inputs.size()), outputs, arena) !=
         maps::Status::success)
       throw std::domain_error("linked GGA column map failed");
   }
 
-  void closure(std::span<const double> scalar, std::span<double> values, std::size_t count) {
-    census.scalar_point_visits = size_add(census.scalar_point_visits, count);
+  void map(std::string_view name, std::size_t spin, std::size_t count, std::span<const double> jets,
+           std::span<const double> motion, std::span<double> scalar,
+           std::span<const double> coefficients, std::span<double> output,
+           std::span<double> arena) {
+    map_stateless(name, spin, count, jets, motion, scalar, coefficients, output, arena, census);
+  }
+
+  void closure_stateless(std::span<const double> scalar, std::span<double> values,
+                         std::size_t count, HostGgaColumnWork& local_work) const {
+    local_work.scalar_point_visits = size_add(local_work.scalar_point_visits, count);
     if (field.apply(scalar.data(), scalar.size(), values.data(), values.size(), count))
       throw std::domain_error("linked GGA column mixed-energy action failed");
+  }
+
+  void closure(std::span<const double> scalar, std::span<double> values, std::size_t count) {
+    closure_stateless(scalar, values, count, census);
   }
 
   void apply(std::span<const double> direction, std::span<const double> density_right,
@@ -271,6 +287,190 @@ class HostGgaNuclearColumn::Impl {
     const auto& reader = geometry.geometry();
     const auto tile = reader.tile_points(), points = reader.grid().point_count(),
                ingredients = 4 * spins + 1;
+    const auto num_tiles = (points + tile - 1) / tile;
+    const std::size_t per_worker_bytes =
+        size_add(size_add(size_mul(owned_elements, sizeof(double)),
+                          HostGridColumnGeometry::tape_scratch_bytes(atoms)),
+                 size_mul(sums.size(), sizeof(Sum)));
+    unsigned nthreads = 1U;
+    if (num_tiles >= 2 && per_worker_bytes > 0 && parallel_scratch_budget >= per_worker_bytes) {
+      const unsigned mem_cap = static_cast<unsigned>(
+          std::min<std::size_t>(64U, 1U + parallel_scratch_budget / per_worker_bytes));
+      nthreads = runtime::web_threads::worker_count(num_tiles, mem_cap);
+    }
+    std::vector<std::vector<double>> worker_storage;
+    if (nthreads > 1U) {
+      try {
+        worker_storage.resize(nthreads);
+        // Worker 0 reuses this->storage; workers 1..nthreads-1 allocate bounded tile arenas.
+        for (unsigned tid = 1U; tid < nthreads; ++tid) worker_storage[tid].resize(owned_elements);
+      } catch (const std::bad_alloc&) {
+        worker_storage.clear();
+        nthreads = 1U;
+      }
+    }
+    if (nthreads > 1U) {
+      std::vector<std::vector<Sum>> worker_sums(nthreads, std::vector<Sum>(sums.size()));
+      std::vector<HostGgaColumnWork> worker_work(nthreads);
+      std::vector<HostGridColumnWork> worker_geom_work(nthreads);
+      const auto process_tile = [&](std::size_t tile_idx, std::span<double> tile_buf,
+                                    std::vector<Sum>& local_sums, HostGgaColumnWork& local_work,
+                                    HostGridColumnWork& local_geom_work) {
+        const std::size_t begin = tile_idx * tile;
+        const std::size_t count = std::min(tile, points - begin), lanes = size_mul(count, basis);
+        auto* cursor = tile_buf.data();
+        const auto take = [&cursor](std::size_t size) {
+          auto values = std::span(cursor, size);
+          cursor += size;
+          return values;
+        };
+        auto jets = take(20 * lanes), motion = take(4 * lanes), bar = take(4 * lanes),
+             geometric = take(4 * lanes), induced = take(4 * lanes),
+             weight = take(local_sums.size() * count), scalar = take(field->inputs.size() * count),
+             values = take(4 * count), coefficients = take(2 * ingredients * count);
+        auto arena =
+            std::span(cursor, tile_buf.size() - static_cast<std::size_t>(cursor - tile_buf.data()));
+        const auto gw = geometry.read_stateless(begin, count, right, jets, weight);
+        local_geom_work.tiles_started = size_add(local_geom_work.tiles_started, gw.tiles_started);
+        local_geom_work.tiles_completed =
+            size_add(local_geom_work.tiles_completed, gw.tiles_completed);
+        local_geom_work.point_visits = size_add(local_geom_work.point_visits, gw.point_visits);
+        local_geom_work.ao_point_visits =
+            size_add(local_geom_work.ao_point_visits, gw.ao_point_visits);
+        local_geom_work.pair_visits = size_add(local_geom_work.pair_visits, gw.pair_visits);
+        local_geom_work.forward_nodes = size_add(local_geom_work.forward_nodes, gw.forward_nodes);
+        local_geom_work.reverse_nodes = size_add(local_geom_work.reverse_nodes, gw.reverse_nodes);
+        const std::array<double, 3> zero{};
+        for (std::size_t point = 0; point < count; ++point)
+          for (std::size_t orbital = 0; orbital < basis; ++orbital) {
+            const auto owner = static_cast<std::size_t>(reader.grid().owners()[begin + point]),
+                       center = ao_atoms[orbital];
+            std::array<double, 3> relative;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+              relative[axis] = right[3 * owner + axis] - right[3 * center + axis];
+            std::array<double, 12> moving;
+            ad::ao_motion(jets.data() + point * basis + orbital, lanes, zero.data(),
+                          relative.data(), moving.data());
+            local_work.ao_motion_visits = size_add(local_work.ao_motion_visits, 1);
+            for (std::size_t component = 0; component < 4; ++component)
+              motion[component * lanes + point * basis + orbital] = moving[3 * component + 1];
+          }
+        std::fill(scalar.begin(), scalar.end(), 0);
+        std::copy_n(weight.begin(), count, scalar.begin() + weights[0] * count);
+        std::copy_n(weight.begin() + count, count, scalar.begin() + weights[2] * count);
+        for (std::size_t spin = 0; spin < spins; ++spin) {
+          map_stateless("features", spin, count, jets, motion, scalar, {}, {}, arena, local_work);
+          map_stateless("first_relaxed", spin, count, jets, motion, scalar, {}, {}, arena,
+                        local_work);
+          for (std::size_t point = 0; point < count; ++point) {
+            const auto rho = scalar[fields[0][4 * spin] * count + point];
+            if (!host_gga_spin_fields_admitted(rho,
+                                               {scalar[fields[0][4 * spin + 1] * count + point],
+                                                scalar[fields[0][4 * spin + 2] * count + point],
+                                                scalar[fields[0][4 * spin + 3] * count + point]}))
+              throw std::domain_error("GGA column requires physical spin fields");
+          }
+        }
+        closure_stateless(scalar, values, count, local_work);
+        for (std::size_t point = 0; point < count; ++point) {
+          local_sums[0].add(values[point]);
+          local_sums[1].add(values[2 * count + point]);
+        }
+        for (std::size_t ingredient = 0; ingredient < ingredients; ++ingredient) {
+          const auto slot = ingredient == 4 * spins ? weights[1] : fields[1][ingredient];
+          std::fill_n(scalar.begin() + slot * count, count, 1);
+          closure_stateless(scalar, values, count, local_work);
+          std::copy_n(values.begin() + count, count, coefficients.begin() + ingredient * count);
+          std::copy_n(values.begin() + 3 * count, count,
+                      coefficients.begin() + (ingredients + ingredient) * count);
+          std::fill_n(scalar.begin() + slot * count, count, 0);
+        }
+        for (std::size_t coordinate = 0; coordinate < 3 * atoms; ++coordinate)
+          for (std::size_t point = 0; point < count; ++point) {
+            const auto first = weight[(2 + coordinate) * count + point];
+            local_sums[2 + coordinate].add(coefficients[(ingredients - 1) * count + point] * first);
+            local_sums[2 + 3 * atoms + coordinate].add(
+                coefficients[(2 * ingredients - 1) * count + point] * first +
+                coefficients[(ingredients - 1) * count + point] *
+                    weight[(2 + 3 * atoms + coordinate) * count + point]);
+          }
+        for (std::size_t spin = 0; spin < spins; ++spin) {
+          const auto base = coefficients.subspan(4 * spin * count, 4 * count);
+          const auto delta = coefficients.subspan((ingredients + 4 * spin) * count, 4 * count);
+          map_stateless("pullback", spin, count, jets, motion, scalar, base, bar, arena,
+                        local_work);
+          map_stateless("pullback_direction_relaxed", spin, count, jets, motion, scalar, base,
+                        geometric, arena, local_work);
+          map_stateless("pullback", spin, count, jets, motion, scalar, delta, induced, arena,
+                        local_work);
+          for (std::size_t point = 0; point < count; ++point)
+            for (std::size_t orbital = 0; orbital < basis; ++orbital) {
+              const auto owner = static_cast<std::size_t>(reader.grid().owners()[begin + point]),
+                         center = ao_atoms[orbital];
+              if (owner == center) continue;
+              std::array<double, 3> relative;
+              for (std::size_t axis = 0; axis < 3; ++axis)
+                relative[axis] = right[3 * owner + axis] - right[3 * center + axis];
+              for (std::size_t axis = 0; axis < 3; ++axis) {
+                std::array<double, 3> left{};
+                left[axis] = 1;
+                std::array<double, 12> moving;
+                ad::ao_motion(jets.data() + point * basis + orbital, lanes, left.data(),
+                              relative.data(), moving.data());
+                local_work.ao_motion_visits = size_add(local_work.ao_motion_visits, 1);
+                Sum gradient, mixed;
+                for (std::size_t component = 0; component < 4; ++component) {
+                  const auto lane = component * lanes + point * basis + orbital;
+                  gradient.add(bar[lane] * moving[3 * component]);
+                  mixed.add((geometric[lane] + induced[lane]) * moving[3 * component] +
+                            bar[lane] * moving[3 * component + 2]);
+                }
+                local_sums[2 + 3 * owner + axis].add(gradient.total());
+                local_sums[2 + 3 * center + axis].add(-gradient.total());
+                local_sums[2 + 3 * atoms + 3 * owner + axis].add(mixed.total());
+                local_sums[2 + 3 * atoms + 3 * center + axis].add(-mixed.total());
+              }
+            }
+        }
+        local_work.point_visits = size_add(local_work.point_visits, count);
+        local_work.tiles_completed = size_add(local_work.tiles_completed, 1);
+      };
+      runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+        const std::size_t t_begin = (num_tiles * tid) / active;
+        const std::size_t t_end = (num_tiles * (tid + 1U)) / active;
+        std::span<double> tile_buf =
+            tid == 0U ? std::span(storage.get(), owned_elements) : std::span(worker_storage[tid]);
+        for (std::size_t tile_idx = t_begin; tile_idx < t_end; ++tile_idx)
+          process_tile(tile_idx, tile_buf, worker_sums[tid], worker_work[tid],
+                       worker_geom_work[tid]);
+      });
+      for (unsigned tid = 0U; tid < nthreads; ++tid) {
+        for (std::size_t index = 0; index < sums.size(); ++index) {
+          sums[index].add(worker_sums[tid][index].value);
+          sums[index].add(worker_sums[tid][index].correction);
+        }
+        census.tiles_completed = size_add(census.tiles_completed, worker_work[tid].tiles_completed);
+        census.point_visits = size_add(census.point_visits, worker_work[tid].point_visits);
+        census.map_terms = size_add(census.map_terms, worker_work[tid].map_terms);
+        census.scalar_point_visits =
+            size_add(census.scalar_point_visits, worker_work[tid].scalar_point_visits);
+        census.ao_motion_visits =
+            size_add(census.ao_motion_visits, worker_work[tid].ao_motion_visits);
+        geometry.merge_work(worker_geom_work[tid]);
+      }
+      validate();
+      for (const auto& sum : sums)
+        if (!std::isfinite(sum.total())) throw std::domain_error("nonfinite GGA column sum");
+      validate();
+      if (!std::equal(right.begin(), right.end(), direction.begin()))
+        throw std::invalid_argument("GGA column direction changed during invocation");
+      if (!density_right.empty() &&
+          !std::equal(moving_density.begin(), moving_density.end(), density_right.begin()))
+        throw std::invalid_argument("GGA column density direction changed during invocation");
+      census.columns_completed = size_add(census.columns_completed, 1);
+      for (std::size_t index = 0; index < sums.size(); ++index) output[index] = sums[index].total();
+      return;
+    }
     for (std::size_t begin = 0; begin < points; begin += tile) {
       const auto count = std::min(tile, points - begin), lanes = size_mul(count, basis);
       auto* cursor = storage.get();
@@ -400,6 +600,7 @@ class HostGgaNuclearColumn::Impl {
   std::function<void()> validator;
   HostGgaColumnPlan resources;
   std::size_t atoms, basis, owned_elements{};
+  std::size_t parallel_scratch_budget{128ULL << 20};
   host_hessian_point::GeometryProgram field;
   std::array<std::array<std::size_t, 8>, 4> fields{};
   std::array<std::size_t, 4> weights{};
@@ -423,6 +624,9 @@ HostGgaNuclearColumn::~HostGgaNuclearColumn() = default;
 void HostGgaNuclearColumn::apply(std::span<const double> right,
                                  std::span<const double> density_right, std::span<double> output) {
   impl_->apply(right, density_right, output);
+}
+void HostGgaNuclearColumn::set_parallel_scratch_budget(std::size_t bytes) noexcept {
+  impl_->parallel_scratch_budget = bytes;
 }
 HostGgaColumnPlan HostGgaNuclearColumn::resources() const noexcept { return impl_->resources; }
 HostGgaColumnWork HostGgaNuclearColumn::work() const noexcept { return impl_->census; }

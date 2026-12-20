@@ -1847,6 +1847,79 @@ class Calculator(
 
             _execution_selector(self, configure_execution)
 
+    def _initialize_execution(self, **kwargs: typing.Any) -> None:
+        super()._initialize_execution(**kwargs)
+        # Enable CPU composite second-order (e.g. WB97M-V) when an independent
+        # coarser VV10 nonlocal_grid is configured.
+        if (
+            self._device_name == "cpu"
+            and self._composite_rks_second_order
+            and self._ks_options is not None
+            and self._ks_options.has_separate_nonlocal_grid
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._automatic_libxc_name is None
+            and self._dispersion_method_ir is None
+            and not self._capabilities.supported_second_order
+        ):
+            second_order_basis = self._basis is not None and (
+                isinstance(self._basis, str)
+                or (
+                    isinstance(self._basis, BasisSet)
+                    and all(
+                        shell.angular_momentum <= 3
+                        for element in self._basis.elements
+                        for shell in element.shells
+                    )
+                )
+                or (
+                    not isinstance(self._basis, BasisSet)
+                    and not isinstance(self._basis, str)
+                    and all(shell.angular_momentum <= 3 for shell in self._basis)
+                )
+            )
+            if second_order_basis:
+                self._capabilities = replace(
+                    self._capabilities,
+                    supported_second_order=frozenset(("hvp", "hessian")),
+                    second_order_backend="composite_cpu",
+                    second_order_options=frozenset(
+                        (
+                            "integral_budget_bytes",
+                            "grid_budget_bytes",
+                            "output_budget_bytes",
+                            "solver_options",
+                            "max_nonlocal_pairs",
+                        )
+                    ),
+                )
+
+    def _checked_rks_second_order_atoms(
+        self,
+        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        *,
+        multiplicity: int,
+        endpoint: str,
+    ) -> tuple[Atom, ...]:
+        if (
+            self._device_name == "cpu"
+            and self._composite_rks_second_order
+            and self._ks_options is not None
+            and self._ks_options.has_separate_nonlocal_grid
+            and endpoint in self._capabilities.supported_second_order
+        ):
+            if multiplicity != 1 and self._ks_options.method_ir.spin != "polarized":
+                raise NotImplementedError(
+                    "RKS requires multiplicity=1; open-shell second order requires "
+                    "an admitted polarized graph"
+                )
+            native_atoms = tuple(Atom.from_value(atom) for atom in atoms)
+            if not native_atoms:
+                raise ValueError("at least one atom is required")
+            return native_atoms
+        return super()._checked_rks_second_order_atoms(
+            atoms, multiplicity=multiplicity, endpoint=endpoint
+        )
+
     @property
     def initial_guess(self) -> InitialGuessSpec | None:
         """Resolved guarded cold-start candidate; native CPU admission is per item."""

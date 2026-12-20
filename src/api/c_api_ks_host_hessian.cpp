@@ -522,6 +522,10 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
   reservation = size_add(reservation, resources.reserved_numeric_bytes - base_reserved);
   budget(reservation, options.numeric_bytes,
          "CPU Hessian aggregate numerical reservation exceeded");
+  // Bound per-worker parallel scratch strictly by remaining numeric budget (capped at 256 MiB)
+  // so tight numeric_budget_bytes cleanly falls back to fewer workers / serial execution.
+  owner.set_parallel_scratch_budget(
+      std::min<std::size_t>(options.numeric_bytes - reservation, 256ULL << 20));
   runtime::df_progress::number("admitted_first_eri_primitives",
                                size_mul(first_passes, first.eri_primitives));
   runtime::df_progress::number("admitted_curvature_eri_primitives", curvature_visits);

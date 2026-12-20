@@ -53,6 +53,15 @@ class HostGridGeometry {
   void read(std::size_t begin, std::size_t count, std::span<const double> direction,
             std::span<double> ao, std::span<double> moving_ao, std::span<double> weights,
             std::span<double> moving_weights);
+  /** Thread-safe stateless tile evaluation using caller-owned scratch
+   * (at least scratch_bytes() / sizeof(double) doubles). Does not mutate
+   * busy_, storage_, or work_, and does not call validate_current(). */
+  [[nodiscard]] HostGridGeometryWork read_stateless(
+      std::size_t begin, std::size_t count, std::span<const double> direction, std::span<double> ao,
+      std::span<double> moving_ao, std::span<double> weights, std::span<double> moving_weights,
+      std::span<double> scratch) const;
+  /** Merge work counters from completed stateless tile evaluations on the caller thread. */
+  void merge_work(const HostGridGeometryWork& delta);
 
   [[nodiscard]] HostGridGeometryWork work() const noexcept { return work_; }
   [[nodiscard]] std::size_t scratch_bytes() const noexcept { return plan_.numeric_bytes; }

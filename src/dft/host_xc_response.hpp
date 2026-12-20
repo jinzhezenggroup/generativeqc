@@ -92,6 +92,16 @@ class HostGgaXcResponse {
    * insufficient allowance selects the unchanged streamed evaluator.
    */
   bool admit_primal_cache(std::size_t maximum_bytes);
+  /** Optional thread-safe tile reader for distinct whole tiles (called without
+   * validate_current inside the parallel region; caller commits work counters
+   * via on_complete after the parallel region). */
+  void set_concurrent_tile_reader(HostGgaTileReader reader,
+                                  std::function<void()> on_complete = {}) noexcept {
+    concurrent_reader_ = std::move(reader);
+    concurrent_on_complete_ = std::move(on_complete);
+  }
+  /** Bound extra per-worker scratch memory for multi-threaded tile sweeps. */
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept { parallel_scratch_budget_ = bytes; }
   [[nodiscard]] std::size_t scratch_bytes() const noexcept {
     return (storage_count_ + cache_count_) * sizeof(double);
   }
@@ -105,11 +115,14 @@ class HostGgaXcResponse {
   host_hessian_aot::PointDomain domain_;
   UserLdaResponse user_lda_;
   HostGgaTileReader reader_;
+  HostGgaTileReader concurrent_reader_;
+  std::function<void()> concurrent_on_complete_;
   std::function<void()> validate_current_;
   std::array<std::size_t, 5> feature_inputs_{}, values_{}, tangents_{};
   std::array<std::size_t, 6> gradients_{}, gradient_tangents_{};
   std::unique_ptr<double[]> storage_, cache_;
   std::size_t storage_count_{}, cache_count_{}, cache_points_{};
+  std::size_t parallel_scratch_budget_{128ULL << 20};
   bool cache_ready_{};
   std::atomic_flag busy_ = ATOMIC_FLAG_INIT;
   HostGgaResponseWork work_;

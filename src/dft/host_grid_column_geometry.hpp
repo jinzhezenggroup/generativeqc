@@ -48,6 +48,16 @@ class HostGridColumnGeometry {
    */
   void read(std::size_t begin, std::size_t count, std::span<const double> right,
             std::span<double> ao_jets, std::span<double> weight_column);
+  /** Thread-safe stateless tile evaluation directly into caller-owned ao_jets
+   * and weight_column without mutating busy_ or census or calling validate(). */
+  [[nodiscard]] HostGridColumnWork read_stateless(std::size_t begin, std::size_t count,
+                                                  std::span<const double> right,
+                                                  std::span<double> ao_jets,
+                                                  std::span<double> weight_column) const;
+  /** Per-worker reverse-tape metadata bytes required by read_stateless(). */
+  [[nodiscard]] static std::size_t tape_scratch_bytes(std::size_t atoms);
+  /** Merge work counters from completed stateless tile evaluations on the caller thread. */
+  void merge_work(const HostGridColumnWork& delta);
   [[nodiscard]] HostGridColumnPlan resources() const noexcept;
   [[nodiscard]] HostGridColumnWork work() const noexcept;
   [[nodiscard]] const HostGridGeometry& geometry() const noexcept;

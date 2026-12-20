@@ -102,6 +102,19 @@ class HostKsNuclearResponse::Impl {
         },
         [this](const auto& current) { authenticate(current); }, limits.max_numeric_bytes, 1e-12,
         limits.recycle_rhs_groups, user_method);
+    response->set_concurrent_tile_reader(
+        [this](std::size_t begin, std::size_t count, std::span<double> ao,
+               std::span<double> weights) {
+          const auto delta = ao_prefix.read_concurrent(begin, count, ao, weights);
+          concurrent_ao_reads.fetch_add(delta.reads, std::memory_order_relaxed);
+          concurrent_ao_evaluated.fetch_add(delta.evaluated_points, std::memory_order_relaxed);
+          concurrent_ao_cached.fetch_add(delta.cached_points, std::memory_order_relaxed);
+        },
+        [this] {
+          ao_prefix.merge_work({concurrent_ao_reads.exchange(0, std::memory_order_relaxed),
+                                concurrent_ao_evaluated.exchange(0, std::memory_order_relaxed),
+                                concurrent_ao_cached.exchange(0, std::memory_order_relaxed)});
+        });
     perturbation = std::make_unique<HostKsPerturbation>(
         *response,
         HostKsPerturbationOptions{limits.max_numeric_bytes, limits.perturbation_map_terms});
@@ -265,6 +278,14 @@ class HostKsNuclearResponse::Impl {
             ao_prefix.prefix_points()};
   }
 
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept {
+    parallel_scratch_budget = bytes;
+    if (response) response->set_parallel_scratch_budget(bytes);
+    if (integral_source) integral_source->set_parallel_scratch_budget(bytes);
+    if (coordinate_source) coordinate_source->set_parallel_scratch_budget(bytes);
+    if (xc_source) xc_source->set_parallel_scratch_budget(bytes);
+  }
+
   bool admit_coordinates(const response::GmresOptions& options, std::size_t directions) {
     validate();
     if (census.source_attempts || integral_source->work().directions_started)
@@ -291,6 +312,7 @@ class HostKsNuclearResponse::Impl {
       return false;
     }
     fixed_bytes = size_add(fixed_bytes, plan.numeric_bytes);
+    coordinate_source->set_parallel_scratch_budget(parallel_scratch_budget);
     return true;
   }
 
@@ -305,6 +327,7 @@ class HostKsNuclearResponse::Impl {
   HostKsNuclearLimits limits;
   HostKsResponse::ValidateCurrent validator;
   std::size_t matrix{}, matrices{}, map_bytes{}, assembly_terms{}, fixed_bytes{}, storage_count{};
+  std::size_t parallel_scratch_budget{128ULL << 20};
   maps::Extents shape;
   const maps::Program* assembly{};
   std::unique_ptr<double[]> storage;
@@ -315,6 +338,8 @@ class HostKsNuclearResponse::Impl {
   std::unique_ptr<HostKsNuclearIntegrals> integral_source;
   std::unique_ptr<HostKsNuclearIntegrals> coordinate_source;
   std::unique_ptr<HostGgaNuclearXc> xc_source;
+  std::atomic<std::size_t> concurrent_ao_reads{0}, concurrent_ao_evaluated{0},
+      concurrent_ao_cached{0};
   std::atomic_flag busy = ATOMIC_FLAG_INIT;
   HostKsNuclearWork census;
 };
@@ -359,6 +384,9 @@ void HostKsNuclearResponse::prepare_coordinate_sources() {
   if (!impl_->coordinate_source)
     throw std::logic_error("coordinate first sources were not admitted");
   impl_->coordinate_source->prepare_coordinates();
+}
+void HostKsNuclearResponse::set_parallel_scratch_budget(std::size_t bytes) noexcept {
+  impl_->set_parallel_scratch_budget(bytes);
 }
 void HostKsNuclearResponse::integral_density_response(
     std::span<const double> density_right, std::span<const double> weighted_density_right,

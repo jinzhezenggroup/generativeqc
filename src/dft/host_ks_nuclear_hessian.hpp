@@ -111,6 +111,8 @@ class HostKsNuclearHessian {
    * already reserved response child, after selecting the integral schedule.
    */
   void admit_response_cache(const response::GmresOptions& options);
+  /** Bound extra per-worker scratch memory across child integral/XC/response sources. */
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept;
   /** Select at most four independent coordinate solves before caches/source
    * work. Retained D/W/right/column panels fit the original assembly/aggregate
    * caps; insufficient capacity or optional allocation failure retains width one.

@@ -114,6 +114,8 @@ class HostKsNuclearResponse {
                                    std::size_t directions = 1);
   /** Perform the admitted single source sweep; failures retain actual work. */
   void prepare_coordinate_sources();
+  /** Bound extra per-worker scratch memory across child integral/XC sources. */
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept;
   /** Prepared integral first-source panel only; supplied CPKS D'/W' contract
    * into the physical-coordinate moving-density contribution, without new
    * primitive work. Owner/input/alias checks still precede publication.

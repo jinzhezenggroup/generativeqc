@@ -291,7 +291,11 @@ def test_prepared_hvp_shared_host_lease_exact_and_rollback(method: str) -> None:
             with pytest.raises(MemoryError, match="aggregate numerical reservation"):
                 batch.hessian_vector_products(0, directions)
             smaller = batch.hessian_vector_products(0, directions[:1])
-            np.testing.assert_array_equal(smaller.value, reference.value[:1])
+            # Exact-floor host budgets clamp worker scratch to serial fallback while
+            # unleased execution runs multi-threaded; reductions match to FP64 rounding.
+            np.testing.assert_allclose(
+                smaller.value, reference.value[:1], atol=1e-12, rtol=1e-12
+            )
         assert pool.snapshot().owner_count == 0
     with HostResources(exact) as pool, prepare(pool) as batch:
         before = pool.snapshot()
@@ -303,7 +307,9 @@ def test_prepared_hvp_shared_host_lease_exact_and_rollback(method: str) -> None:
             batch.execute(properties=("energy", "forces"))
         pool.close()
         result = batch.hessian_vector_products(0, directions)
-        np.testing.assert_array_equal(result.value, reference.value)
+        np.testing.assert_allclose(
+            result.value, reference.value, atol=1e-12, rtol=1e-12
+        )
         assert (
             result.diagnostics["resource_admission"]["derivative_host_cap_bytes"]
             == floor

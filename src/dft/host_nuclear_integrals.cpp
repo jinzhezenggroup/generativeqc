@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/host_component_trace.hpp"
+#include "runtime/web_threads.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -296,6 +298,52 @@ bool overlaps(std::span<const double> first, std::span<const double> second) {
 
 void finite(double value) {
   if (!std::isfinite(value)) throw std::domain_error("nonfinite host nuclear integral result");
+}
+
+void merge_integral_work(HostNuclearIntegralWork& dst, const HostNuclearIntegralWork& src) {
+  dst.ao_pairs = add(dst.ao_pairs, src.ao_pairs);
+  dst.ao_quartets = add(dst.ao_quartets, src.ao_quartets);
+  dst.one_electron_primitives = add(dst.one_electron_primitives, src.one_electron_primitives);
+  dst.eri_primitives = add(dst.eri_primitives, src.eri_primitives);
+  dst.projection_lanes = add(dst.projection_lanes, src.projection_lanes);
+  dst.map_terms = add(dst.map_terms, src.map_terms);
+  dst.eri_value_only_primitives = add(dst.eri_value_only_primitives, src.eri_value_only_primitives);
+  dst.eri_first_only_primitives = add(dst.eri_first_only_primitives, src.eri_first_only_primitives);
+  dst.eri_mixed_primitives = add(dst.eri_mixed_primitives, src.eri_mixed_primitives);
+  dst.eri_matrix_primitives = add(dst.eri_matrix_primitives, src.eri_matrix_primitives);
+  dst.eri_matrix_coordinates = add(dst.eri_matrix_coordinates, src.eri_matrix_coordinates);
+  dst.eri_matrix_second_partials =
+      add(dst.eri_matrix_second_partials, src.eri_matrix_second_partials);
+}
+
+std::vector<std::array<std::size_t, 2>> unique_ao_pairs(std::size_t count) {
+  std::vector<std::array<std::size_t, 2>> result;
+  result.reserve(count * (count + 1) / 2);
+  for (std::size_t first = 0; first < count; ++first)
+    for (std::size_t second = 0; second <= first; ++second) result.push_back({first, second});
+  return result;
+}
+
+template <class Fn>
+void for_each_folded_pair(std::size_t num_pairs, unsigned tid, unsigned active, Fn&& fn) {
+  // Pair index k (k+1 inner iterations) with num_pairs-1-k (num_pairs-k inner
+  // iterations) so every worker gets a deterministic, evenly balanced slice.
+  const std::size_t half = (num_pairs + 1) / 2;
+  for (std::size_t k = tid; k < half; k += active) {
+    fn(k);
+    const std::size_t mirror = num_pairs - 1 - k;
+    if (mirror != k) fn(mirror);
+  }
+}
+
+unsigned bounded_integral_workers(std::size_t work_items, std::size_t per_worker_bytes,
+                                  std::size_t budget_bytes) noexcept {
+  if (work_items <= 1U) return 1U;
+  if (per_worker_bytes == 0U) return runtime::web_threads::worker_count(work_items);
+  if (budget_bytes < per_worker_bytes) return 1U;
+  const unsigned mem_cap =
+      static_cast<unsigned>(std::min<std::size_t>(64U, 1U + budget_bytes / per_worker_bytes));
+  return runtime::web_threads::worker_count(work_items, mem_cap);
 }
 
 void symmetric(std::span<const double> panel, std::size_t basis) {
@@ -577,9 +625,11 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
         throw std::invalid_argument("resident nuclear first-source ionic charges changed");
   }
 
-  double project(std::span<const double, 12> gradient, const std::array<std::size_t, 4>& owners,
-                 double scale, std::span<const double> direction, std::span<double> input,
-                 std::span<double> output, std::size_t coordinate = SIZE_MAX) {
+  double project_with(std::span<const double, 12> gradient,
+                      const std::array<std::size_t, 4>& owners, double scale,
+                      std::span<const double> direction, std::span<double> input,
+                      std::span<double> output, HostNuclearIntegralWork& local_work,
+                      std::size_t coordinate = SIZE_MAX) const {
     finite(scale);
     input[projection_input_index] = scale;
     for (std::size_t index = 0; index < 12; ++index) {
@@ -590,16 +640,23 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
           : coordinate != SIZE_MAX   ? (coordinate == 3 * owners[index / 3] + index % 3 ? 1 : 0)
                                      : direction[3 * owners[index / 3] + index % 3];
     }
-    census.projection_lanes = add(census.projection_lanes, 1);
+    local_work.projection_lanes = add(local_work.projection_lanes, 1);
     if (projection->evaluate(input.data(), input.size(), output.data(), output.size(), 1))
       throw std::domain_error("linked integral direction projection failed");
     return output[0];
   }
 
+  double project(std::span<const double, 12> gradient, const std::array<std::size_t, 4>& owners,
+                 double scale, std::span<const double> direction, std::span<double> input,
+                 std::span<double> output, std::size_t coordinate = SIZE_MAX) {
+    return project_with(gradient, owners, scale, direction, input, output, census, coordinate);
+  }
+
   template <class Publish>
-  void project_coordinates(std::span<const double, 12> gradient,
-                           const std::array<std::size_t, 4>& owners, double scale,
-                           std::span<double> input, std::span<double> output, Publish publish) {
+  void project_coordinates_with(std::span<const double, 12> gradient,
+                                const std::array<std::size_t, 4>& owners, double scale,
+                                std::span<double> input, std::span<double> output,
+                                HostNuclearIntegralWork& local_work, Publish publish) const {
     for (std::size_t slot = 0; slot < owners.size(); ++slot) {
       const auto atom = owners[slot];
       if (atom == atoms ||
@@ -607,9 +664,17 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
         continue;
       for (std::size_t axis = 0; axis < 3; ++axis) {
         const auto coordinate = 3 * atom + axis;
-        publish(coordinate, project(gradient, owners, scale, {}, input, output, coordinate));
+        publish(coordinate,
+                project_with(gradient, owners, scale, {}, input, output, local_work, coordinate));
       }
     }
+  }
+
+  template <class Publish>
+  void project_coordinates(std::span<const double, 12> gradient,
+                           const std::array<std::size_t, 4>& owners, double scale,
+                           std::span<double> input, std::span<double> output, Publish publish) {
+    project_coordinates_with(gradient, owners, scale, input, output, census, std::move(publish));
   }
 
   void replay(std::span<const double> direction, std::span<double> output_overlap,
@@ -713,100 +778,200 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
     const auto initial_pairs = census.ao_pairs;
     runtime::df_progress::number("planned_ao_pairs", matrix);
     runtime::df_progress::number("planned_primitives", resources.one_electron_primitives);
-    for (std::size_t row = 0; row < aos; ++row)
-      for (std::size_t column = 0; column < aos; ++column) {
-        const auto& first = orbitals[row];
-        const auto& second = orbitals[column];
-        const auto* center_first = basis.packed.data() + 3 * first.atom;
-        const auto* center_second = basis.packed.data() + 3 * second.atom;
-        const std::array<std::size_t, 4> owners{first.atom, second.atom, atoms, atoms};
-        for (std::size_t term_first = 0; term_first < first.terms; ++term_first)
-          for (std::size_t term_second = 0; term_second < second.terms; ++term_second) {
-            const auto* expansion_first = first.record + 4 + 4 * term_first;
-            const auto* expansion_second = second.record + 4 + 4 * term_second;
-            const auto component_first = primitive::component_index(
-                expansion_first[0], expansion_first[1], expansion_first[2]);
-            const auto component_second = primitive::component_index(
-                expansion_second[0], expansion_second[1], expansion_second[2]);
-            for (std::size_t index_first = first.begin; index_first < first.begin + first.count;
-                 ++index_first)
-              for (std::size_t index_second = second.begin;
-                   index_second < second.begin + second.count; ++index_second) {
-                const auto scale = expansion_first[3] * expansion_second[3] *
-                                   radial[2 * index_first + 1] * radial[2 * index_second + 1];
-                const auto pair =
-                    primitive::make_pair(radial[2 * index_first], radial[2 * index_second],
-                                         center_first[0], center_first[1], center_first[2],
-                                         center_second[0], center_second[1], center_second[2]);
-                census.one_electron_primitives = add(census.one_electron_primitives, 1);
-                const auto st =
-                    primitive::overlap_kinetic_gradient(pair, component_first, component_second);
-                // S/T have only two mathematical centers; translation supplies the second slot.
-                std::array<double, 12> gradient{};
-                for (std::size_t axis = 0; axis < 3; ++axis) {
-                  gradient[axis] = st.first[axis];
-                  gradient[3 + axis] = -st.first[axis];
-                }
-                const auto add_fock = [&](std::size_t coordinate, double value) {
-                  for (std::size_t spin = 0; spin < spins; ++spin)
-                    fock_stage[(coordinate * spins + spin) * matrix + row * aos + column] += value;
-                };
-                if (prepare)
-                  project_coordinates(gradient, owners, scale, projection_input, projection_output,
-                                      [&](std::size_t coordinate, double value) {
-                                        overlap_stage[coordinate * matrix + row * aos + column] +=
-                                            value;
-                                      });
-                else
-                  overlap_stage[row * aos + column] += project(gradient, owners, scale, direction,
-                                                               projection_input, projection_output);
-                for (std::size_t axis = 0; axis < 3; ++axis) {
-                  gradient[axis] = st.second[axis];
-                  gradient[3 + axis] = -st.second[axis];
-                }
-                double value{};
-                if (prepare)
-                  project_coordinates(gradient, owners, scale, projection_input, projection_output,
-                                      add_fock);
-                else
-                  value = project(gradient, owners, scale, direction, projection_input,
-                                  projection_output);
-                for (std::size_t atom = 0; atom < atoms; ++atom) {
-                  const auto* center = basis.packed.data() + 3 * atom;
-                  census.one_electron_primitives = add(census.one_electron_primitives, 1);
-                  const auto attraction = primitive::attraction_gradient(
-                      pair, component_first, component_second, center[0], center[1], center[2]);
-                  // Bind the attraction center independently, even when physical atom slots
-                  // repeat.
-                  for (std::size_t axis = 0; axis < 3; ++axis) {
-                    gradient[axis] = attraction.first[axis];
-                    gradient[3 + axis] = attraction.second[axis];
-                    gradient[6 + axis] = -attraction.first[axis] - attraction.second[axis];
+    const unsigned one_e_workers = aos >= 12 ? runtime::web_threads::worker_count(aos) : 1U;
+    if (one_e_workers > 1U) {
+      std::vector<HostNuclearIntegralWork> worker_work(one_e_workers);
+      runtime::web_threads::run_parallel(one_e_workers, [&](unsigned tid, unsigned active) {
+        std::array<double, 25> local_proj_in{};
+        std::array<double, 1> local_proj_out{};
+        auto& lw = worker_work[tid];
+        const std::size_t row_begin = (aos * tid) / active;
+        const std::size_t row_end = (aos * (tid + 1U)) / active;
+        for (std::size_t row = row_begin; row < row_end; ++row)
+          for (std::size_t column = 0; column < aos; ++column) {
+            const auto& first = orbitals[row];
+            const auto& second = orbitals[column];
+            const auto* center_first = basis.packed.data() + 3 * first.atom;
+            const auto* center_second = basis.packed.data() + 3 * second.atom;
+            const std::array<std::size_t, 4> owners{first.atom, second.atom, atoms, atoms};
+            for (std::size_t term_first = 0; term_first < first.terms; ++term_first)
+              for (std::size_t term_second = 0; term_second < second.terms; ++term_second) {
+                const auto* expansion_first = first.record + 4 + 4 * term_first;
+                const auto* expansion_second = second.record + 4 + 4 * term_second;
+                const auto component_first = primitive::component_index(
+                    expansion_first[0], expansion_first[1], expansion_first[2]);
+                const auto component_second = primitive::component_index(
+                    expansion_second[0], expansion_second[1], expansion_second[2]);
+                for (std::size_t index_first = first.begin; index_first < first.begin + first.count;
+                     ++index_first)
+                  for (std::size_t index_second = second.begin;
+                       index_second < second.begin + second.count; ++index_second) {
+                    const auto scale = expansion_first[3] * expansion_second[3] *
+                                       radial[2 * index_first + 1] * radial[2 * index_second + 1];
+                    const auto pair =
+                        primitive::make_pair(radial[2 * index_first], radial[2 * index_second],
+                                             center_first[0], center_first[1], center_first[2],
+                                             center_second[0], center_second[1], center_second[2]);
+                    lw.one_electron_primitives = add(lw.one_electron_primitives, 1);
+                    const auto st = primitive::overlap_kinetic_gradient(pair, component_first,
+                                                                        component_second);
+                    std::array<double, 12> gradient{};
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                      gradient[axis] = st.first[axis];
+                      gradient[3 + axis] = -st.first[axis];
+                    }
+                    const auto add_fock = [&](std::size_t coordinate, double value) {
+                      for (std::size_t spin = 0; spin < spins; ++spin)
+                        fock_stage[(coordinate * spins + spin) * matrix + row * aos + column] +=
+                            value;
+                    };
+                    if (prepare)
+                      project_coordinates_with(
+                          gradient, owners, scale, local_proj_in, local_proj_out, lw,
+                          [&](std::size_t coordinate, double value) {
+                            overlap_stage[coordinate * matrix + row * aos + column] += value;
+                          });
+                    else
+                      overlap_stage[row * aos + column] += project_with(
+                          gradient, owners, scale, direction, local_proj_in, local_proj_out, lw);
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                      gradient[axis] = st.second[axis];
+                      gradient[3 + axis] = -st.second[axis];
+                    }
+                    double value{};
+                    if (prepare)
+                      project_coordinates_with(gradient, owners, scale, local_proj_in,
+                                               local_proj_out, lw, add_fock);
+                    else
+                      value = project_with(gradient, owners, scale, direction, local_proj_in,
+                                           local_proj_out, lw);
+                    for (std::size_t atom = 0; atom < atoms; ++atom) {
+                      const auto* center = basis.packed.data() + 3 * atom;
+                      lw.one_electron_primitives = add(lw.one_electron_primitives, 1);
+                      const auto attraction = primitive::attraction_gradient(
+                          pair, component_first, component_second, center[0], center[1], center[2]);
+                      for (std::size_t axis = 0; axis < 3; ++axis) {
+                        gradient[axis] = attraction.first[axis];
+                        gradient[3 + axis] = attraction.second[axis];
+                        gradient[6 + axis] = -attraction.first[axis] - attraction.second[axis];
+                      }
+                      if (prepare)
+                        project_coordinates_with(gradient, {first.atom, second.atom, atom, atoms},
+                                                 scale * system.atoms[atom].ionic_charge(),
+                                                 local_proj_in, local_proj_out, lw, add_fock);
+                      else
+                        value += project_with(gradient, {first.atom, second.atom, atom, atoms},
+                                              scale * system.atoms[atom].ionic_charge(), direction,
+                                              local_proj_in, local_proj_out, lw);
+                    }
+                    finite(value);
+                    if (!prepare)
+                      for (std::size_t spin = 0; spin < spins; ++spin)
+                        fock_stage[spin * matrix + row * aos + column] += value;
                   }
+              }
+            lw.ao_pairs = add(lw.ao_pairs, 1);
+          }
+      });
+      for (const auto& lw : worker_work) merge_integral_work(census, lw);
+      validate();
+    } else {
+      for (std::size_t row = 0; row < aos; ++row)
+        for (std::size_t column = 0; column < aos; ++column) {
+          const auto& first = orbitals[row];
+          const auto& second = orbitals[column];
+          const auto* center_first = basis.packed.data() + 3 * first.atom;
+          const auto* center_second = basis.packed.data() + 3 * second.atom;
+          const std::array<std::size_t, 4> owners{first.atom, second.atom, atoms, atoms};
+          for (std::size_t term_first = 0; term_first < first.terms; ++term_first)
+            for (std::size_t term_second = 0; term_second < second.terms; ++term_second) {
+              const auto* expansion_first = first.record + 4 + 4 * term_first;
+              const auto* expansion_second = second.record + 4 + 4 * term_second;
+              const auto component_first = primitive::component_index(
+                  expansion_first[0], expansion_first[1], expansion_first[2]);
+              const auto component_second = primitive::component_index(
+                  expansion_second[0], expansion_second[1], expansion_second[2]);
+              for (std::size_t index_first = first.begin; index_first < first.begin + first.count;
+                   ++index_first)
+                for (std::size_t index_second = second.begin;
+                     index_second < second.begin + second.count; ++index_second) {
+                  const auto scale = expansion_first[3] * expansion_second[3] *
+                                     radial[2 * index_first + 1] * radial[2 * index_second + 1];
+                  const auto pair =
+                      primitive::make_pair(radial[2 * index_first], radial[2 * index_second],
+                                           center_first[0], center_first[1], center_first[2],
+                                           center_second[0], center_second[1], center_second[2]);
+                  census.one_electron_primitives = add(census.one_electron_primitives, 1);
+                  const auto st =
+                      primitive::overlap_kinetic_gradient(pair, component_first, component_second);
+                  // S/T have only two mathematical centers; translation supplies the second slot.
+                  std::array<double, 12> gradient{};
+                  for (std::size_t axis = 0; axis < 3; ++axis) {
+                    gradient[axis] = st.first[axis];
+                    gradient[3 + axis] = -st.first[axis];
+                  }
+                  const auto add_fock = [&](std::size_t coordinate, double value) {
+                    for (std::size_t spin = 0; spin < spins; ++spin)
+                      fock_stage[(coordinate * spins + spin) * matrix + row * aos + column] +=
+                          value;
+                  };
                   if (prepare)
-                    project_coordinates(gradient, {first.atom, second.atom, atom, atoms},
-                                        scale * system.atoms[atom].ionic_charge(), projection_input,
+                    project_coordinates(
+                        gradient, owners, scale, projection_input, projection_output,
+                        [&](std::size_t coordinate, double value) {
+                          overlap_stage[coordinate * matrix + row * aos + column] += value;
+                        });
+                  else
+                    overlap_stage[row * aos + column] += project(
+                        gradient, owners, scale, direction, projection_input, projection_output);
+                  for (std::size_t axis = 0; axis < 3; ++axis) {
+                    gradient[axis] = st.second[axis];
+                    gradient[3 + axis] = -st.second[axis];
+                  }
+                  double value{};
+                  if (prepare)
+                    project_coordinates(gradient, owners, scale, projection_input,
                                         projection_output, add_fock);
                   else
-                    value += project(gradient, {first.atom, second.atom, atom, atoms},
-                                     scale * system.atoms[atom].ionic_charge(), direction,
-                                     projection_input, projection_output);
+                    value = project(gradient, owners, scale, direction, projection_input,
+                                    projection_output);
+                  for (std::size_t atom = 0; atom < atoms; ++atom) {
+                    const auto* center = basis.packed.data() + 3 * atom;
+                    census.one_electron_primitives = add(census.one_electron_primitives, 1);
+                    const auto attraction = primitive::attraction_gradient(
+                        pair, component_first, component_second, center[0], center[1], center[2]);
+                    // Bind the attraction center independently, even when physical atom slots
+                    // repeat.
+                    for (std::size_t axis = 0; axis < 3; ++axis) {
+                      gradient[axis] = attraction.first[axis];
+                      gradient[3 + axis] = attraction.second[axis];
+                      gradient[6 + axis] = -attraction.first[axis] - attraction.second[axis];
+                    }
+                    if (prepare)
+                      project_coordinates(gradient, {first.atom, second.atom, atom, atoms},
+                                          scale * system.atoms[atom].ionic_charge(),
+                                          projection_input, projection_output, add_fock);
+                    else
+                      value += project(gradient, {first.atom, second.atom, atom, atoms},
+                                       scale * system.atoms[atom].ionic_charge(), direction,
+                                       projection_input, projection_output);
+                  }
+                  finite(value);
+                  if (!prepare)
+                    for (std::size_t spin = 0; spin < spins; ++spin)
+                      fock_stage[spin * matrix + row * aos + column] += value;
                 }
-                finite(value);
-                if (!prepare)
-                  for (std::size_t spin = 0; spin < spins; ++spin)
-                    fock_stage[spin * matrix + row * aos + column] += value;
-              }
+            }
+          census.ao_pairs = add(census.ao_pairs, 1);
+          validate();
+          const auto completed_pairs = census.ao_pairs - initial_pairs;
+          if (one_electron_phase.enabled() && completed_pairs % 1024 == 0) {
+            runtime::df_progress::number("ao_pairs_at_sample", completed_pairs);
+            runtime::df_progress::number("primitives_at_sample",
+                                         census.one_electron_primitives - initial_one_electron);
           }
-        census.ao_pairs = add(census.ao_pairs, 1);
-        validate();
-        const auto completed_pairs = census.ao_pairs - initial_pairs;
-        if (one_electron_phase.enabled() && completed_pairs % 1024 == 0) {
-          runtime::df_progress::number("ao_pairs_at_sample", completed_pairs);
-          runtime::df_progress::number("primitives_at_sample",
-                                       census.one_electron_primitives - initial_one_electron);
         }
-      }
+    }
     runtime::df_progress::number("one_electron_primitives",
                                  census.one_electron_primitives - initial_one_electron);
     one_electron_phase.finish();
@@ -835,131 +1000,305 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
     constexpr std::array<std::string_view, 4> names{"coulomb_left", "coulomb_right",
                                                     "exchange_left", "exchange_right"};
     // The compiler supplies every density incidence and scientific coefficient before scatter.
-    std::size_t since_validation{};
-    EriProgress eri_progress{census.eri_primitives};
-    integral_quartets(aos, options.eri_schedule, [&](const auto& indices) {
-      std::array<const Ao*, 4> aos_in_quartet{};
-      std::array<std::size_t, 4> owners{};
-      std::array<double, 17> record{};
-      for (std::size_t slot = 0; slot < 4; ++slot) {
-        aos_in_quartet[slot] = &orbitals[indices[slot]];
-        owners[slot] = aos_in_quartet[slot]->atom;
-        std::copy_n(basis.packed.data() + 3 * owners[slot], 3, record.data() + 4 + 3 * slot);
+    const std::size_t fock_stage_bytes = multiply(fock_stage.size(), sizeof(double));
+    const std::size_t worker_eri_bytes =
+        add(fock_stage_bytes, multiply(add(26 + 8 * spins + 2, arena.size()), sizeof(double)));
+    unsigned eri_workers = 1U;
+    if (aos >= 12 && options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique) {
+      const std::size_t num_pairs = aos * (aos + 1) / 2;
+      eri_workers =
+          bounded_integral_workers((num_pairs + 1) / 2, worker_eri_bytes, parallel_scratch_budget);
+    }
+    std::vector<std::vector<double>> worker_focks;
+    if (eri_workers > 1U) {
+      try {
+        worker_focks.resize(eri_workers);
+        for (unsigned tid = 1U; tid < eri_workers; ++tid)
+          worker_focks[tid].assign(fock_stage.size(), 0.0);
+      } catch (const std::bad_alloc&) {
+        worker_focks.clear();
+        eri_workers = 1U;
       }
-      record[16] = 1;
-      std::array<unsigned, 4> angular{};
-      double value{};
-      std::array<double, 12> contracted_gradient{};
-      const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
-                                double scale) -> void {
-        if (slot == 4) {
-          std::array<double, 12> gradient{};
-          census.eri_primitives = add(census.eri_primitives, 1);
-          census.eri_first_only_primitives = add(census.eri_first_only_primitives, 1);
-          // This consumer never uses the scalar value. Share packaged s/p/d
-          // gradients with stationary contractions, retaining the original
-          // factorized first source for capability misses (including f).
-          auto status = integrals::packaged_eri_primitive_gradient(angular.data(), component,
-                                                                   record.data(), gradient.data());
-          if (status == integrals::PackagedEriGradientStatus::Unavailable) {
-            std::array<double, 13> first{};
-            if (integrals::full_range_primitive_first_cpu(angular.data(), component, record.data(),
-                                                          first.data())) {
-              std::copy_n(first.data() + 1, gradient.size(), gradient.begin());
-              status = integrals::PackagedEriGradientStatus::Success;
-            }
-          }
-          if (status != integrals::PackagedEriGradientStatus::Success)
-            throw std::domain_error("linked full-range nuclear primitive AD failed");
-          if (prepare) {
-            for (std::size_t index = 0; index < gradient.size(); ++index) {
-              contracted_gradient[index] += scale * gradient[index];
-              finite(contracted_gradient[index]);
-            }
-          } else
-            value +=
-                project(gradient, owners, scale, direction, projection_input, projection_output);
-          finite(value);
-          return;
-        }
-        const auto& ao = *aos_in_quartet[slot];
-        for (std::size_t term = 0; term < ao.terms; ++term) {
-          const auto* expansion = ao.record + 4 + 4 * term;
-          const auto degree = static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
-          angular[slot] = degree;
-          const auto local_component =
-              primitive::component_index(expansion[0], expansion[1], expansion[2]) -
-              degree * (degree + 1) * (degree + 2) / 6;
-          const auto count = (degree + 1) * (degree + 2) / 2;
-          for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
-            record[slot] = radial[2 * index];
-            self(self, slot + 1, component * count + local_component,
-                 scale * expansion[3] * radial[2 * index + 1]);
-          }
-        }
-      };
-      const bool common_translation =
-          options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique &&
-          std::all_of(owners.begin() + 1, owners.end(), [&](std::size_t atom) {
-            return prepare ? atom == owners[0]
-                           : std::equal(direction.begin() + 3 * owners[0],
-                                        direction.begin() + 3 * owners[0] + 3,
-                                        direction.begin() + 3 * atom);
-          });
-      // An ERI is unchanged when all four physical centers move together. Use
-      // exact equality, never a displacement tolerance or integral screening.
-      // This only zeros frozen-D Fock': curvature still needs moving-D weights.
-      if (!common_translation) evaluate(evaluate, 0, 0, 1);
-      std::array<std::size_t, 12> coordinates{};
-      std::array<double, 12> partials{};
-      std::size_t partial_count{};
-      if (prepare)
-        project_coordinates(contracted_gradient, owners, 1, projection_input, projection_output,
-                            [&](std::size_t coordinate, double partial) {
-                              coordinates[partial_count] = coordinate;
-                              partials[partial_count++] = partial;
-                            });
-      quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
+    }
+    if (eri_workers > 1U) {
+      const auto pairs = unique_ao_pairs(aos);
+      const std::size_t num_pairs = pairs.size();
+      std::vector<HostNuclearIntegralWork> worker_work(eri_workers);
+      const std::size_t arena_size = arena.size();
+      runtime::web_threads::run_parallel(eri_workers, [&](unsigned tid, unsigned active) {
+        std::span<double> local_fock =
+            tid == 0U ? fock_stage : std::span<double>(worker_focks[tid]);
+        std::array<double, 25> local_proj_in{};
+        std::array<double, 1> local_proj_out{};
+        std::vector<double> local_inputs(4 * spins + 2);
+        std::vector<double> local_outputs(4 * spins);
+        std::vector<double> local_arena(arena_size);
+        std::array<maps::Input, 6> local_in_bindings{};
+        std::array<maps::Output, 4> local_out_bindings{};
+        std::array<std::span<double>, 6> local_panels{};
+        auto rem = std::span<double>(local_inputs);
         for (std::size_t index = 0; index < input_count; ++index) {
-          const auto name = quartet.inputs[index];
-          if (name == "bar_energy")
-            panels[index][0] = 1;
-          else if (name == "d_integrals")
-            panels[index][0] = prepare ? 1 : value;
-          else {
-            const auto found = std::find(names.begin(), names.end(), name);
-            if (found == names.end())
-              throw std::invalid_argument("unknown host nuclear density incidence");
-            const auto pair = positions[static_cast<std::size_t>(found - names.begin())];
-            for (std::size_t spin = 0; spin < spins; ++spin)
-              panels[index][spin] =
-                  density[spin * matrix + incidence[pair[0]] * aos + incidence[pair[1]]];
-          }
+          const auto scalar =
+              quartet.inputs[index] == "bar_energy" || quartet.inputs[index] == "d_integrals";
+          local_panels[index] = rem.first(scalar ? 1 : spins);
+          rem = rem.subspan(local_panels[index].size());
+          local_in_bindings[index] = {local_panels[index].data(), local_panels[index].size()};
         }
-        census.map_terms = add(census.map_terms, map_terms);
-        if (quartet.evaluate(shape, std::span(input_bindings).first(input_count),
-                             std::span(output_bindings).first(incidence_count),
-                             arena) != maps::Status::success)
-          throw std::domain_error("linked nuclear quartet Fock map failed");
         for (std::size_t slot = 0; slot < incidence_count; ++slot)
-          for (std::size_t spin = 0; spin < spins; ++spin) {
-            const auto element =
-                spin * matrix + incidence[positions[slot][0]] * aos + incidence[positions[slot][1]];
-            if (prepare) {
-              for (std::size_t partial = 0; partial < partial_count; ++partial)
-                fock_stage[coordinates[partial] * density.size() + element] +=
-                    outputs[slot * spins + spin] * partials[partial];
-            } else
-              fock_stage[element] += outputs[slot * spins + spin];
+          local_out_bindings[slot] = {local_outputs.data() + slot * spins, spins};
+        auto& lw = worker_work[tid];
+        for_each_folded_pair(num_pairs, tid, active, [&](std::size_t p1) {
+          const auto [i1, j1] = pairs[p1];
+          for (std::size_t p2 = 0; p2 <= p1; ++p2) {
+            const std::array<std::size_t, 4> indices{i1, j1, pairs[p2][0], pairs[p2][1]};
+            std::array<const Ao*, 4> aos_in_quartet{};
+            std::array<std::size_t, 4> owners{};
+            std::array<double, 17> record{};
+            for (std::size_t slot = 0; slot < 4; ++slot) {
+              aos_in_quartet[slot] = &orbitals[indices[slot]];
+              owners[slot] = aos_in_quartet[slot]->atom;
+              std::copy_n(basis.packed.data() + 3 * owners[slot], 3, record.data() + 4 + 3 * slot);
+            }
+            record[16] = 1;
+            std::array<unsigned, 4> angular{};
+            double value{};
+            std::array<double, 12> contracted_gradient{};
+            const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
+                                      double scale) -> void {
+              if (slot == 4) {
+                std::array<double, 12> gradient{};
+                lw.eri_primitives = add(lw.eri_primitives, 1);
+                lw.eri_first_only_primitives = add(lw.eri_first_only_primitives, 1);
+                auto status = integrals::packaged_eri_primitive_gradient(
+                    angular.data(), component, record.data(), gradient.data());
+                if (status == integrals::PackagedEriGradientStatus::Unavailable) {
+                  std::array<double, 13> first{};
+                  if (integrals::full_range_primitive_first_cpu(angular.data(), component,
+                                                                record.data(), first.data())) {
+                    std::copy_n(first.data() + 1, gradient.size(), gradient.begin());
+                    status = integrals::PackagedEriGradientStatus::Success;
+                  }
+                }
+                if (status != integrals::PackagedEriGradientStatus::Success)
+                  throw std::domain_error("linked full-range nuclear primitive AD failed");
+                if (prepare) {
+                  for (std::size_t index = 0; index < gradient.size(); ++index) {
+                    contracted_gradient[index] += scale * gradient[index];
+                    finite(contracted_gradient[index]);
+                  }
+                } else
+                  value += project_with(gradient, owners, scale, direction, local_proj_in,
+                                        local_proj_out, lw);
+                finite(value);
+                return;
+              }
+              const auto& ao = *aos_in_quartet[slot];
+              for (std::size_t term = 0; term < ao.terms; ++term) {
+                const auto* expansion = ao.record + 4 + 4 * term;
+                const auto degree =
+                    static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
+                angular[slot] = degree;
+                const auto local_component =
+                    primitive::component_index(expansion[0], expansion[1], expansion[2]) -
+                    degree * (degree + 1) * (degree + 2) / 6;
+                const auto count = (degree + 1) * (degree + 2) / 2;
+                for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+                  record[slot] = radial[2 * index];
+                  self(self, slot + 1, component * count + local_component,
+                       scale * expansion[3] * radial[2 * index + 1]);
+                }
+              }
+            };
+            const bool common_translation =
+                std::all_of(owners.begin() + 1, owners.end(), [&](std::size_t atom) {
+                  return prepare ? atom == owners[0]
+                                 : std::equal(direction.begin() + 3 * owners[0],
+                                              direction.begin() + 3 * owners[0] + 3,
+                                              direction.begin() + 3 * atom);
+                });
+            if (!common_translation) evaluate(evaluate, 0, 0, 1);
+            std::array<std::size_t, 12> coordinates{};
+            std::array<double, 12> partials{};
+            std::size_t partial_count{};
+            if (prepare)
+              project_coordinates_with(contracted_gradient, owners, 1, local_proj_in,
+                                       local_proj_out, lw,
+                                       [&](std::size_t coordinate, double partial) {
+                                         coordinates[partial_count] = coordinate;
+                                         partials[partial_count++] = partial;
+                                       });
+            quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
+              for (std::size_t index = 0; index < input_count; ++index) {
+                const auto name = quartet.inputs[index];
+                if (name == "bar_energy")
+                  local_panels[index][0] = 1;
+                else if (name == "d_integrals")
+                  local_panels[index][0] = prepare ? 1 : value;
+                else {
+                  const auto found = std::find(names.begin(), names.end(), name);
+                  if (found == names.end())
+                    throw std::invalid_argument("unknown host nuclear density incidence");
+                  const auto pair = positions[static_cast<std::size_t>(found - names.begin())];
+                  for (std::size_t spin = 0; spin < spins; ++spin)
+                    local_panels[index][spin] =
+                        density[spin * matrix + incidence[pair[0]] * aos + incidence[pair[1]]];
+                }
+              }
+              lw.map_terms = add(lw.map_terms, map_terms);
+              if (quartet.evaluate(shape, std::span(local_in_bindings).first(input_count),
+                                   std::span(local_out_bindings).first(incidence_count),
+                                   local_arena) != maps::Status::success)
+                throw std::domain_error("linked nuclear quartet Fock map failed");
+              for (std::size_t slot = 0; slot < incidence_count; ++slot)
+                for (std::size_t spin = 0; spin < spins; ++spin) {
+                  const auto element = spin * matrix + incidence[positions[slot][0]] * aos +
+                                       incidence[positions[slot][1]];
+                  if (prepare) {
+                    for (std::size_t partial = 0; partial < partial_count; ++partial)
+                      local_fock[coordinates[partial] * density.size() + element] +=
+                          local_outputs[slot * spins + spin] * partials[partial];
+                  } else
+                    local_fock[element] += local_outputs[slot * spins + spin];
+                }
+              lw.ao_quartets = add(lw.ao_quartets, 1);
+            });
           }
-        census.ao_quartets = add(census.ao_quartets, 1);
-        if (++since_validation == options.validation_quartets) {
-          validate();
-          since_validation = 0;
-        }
+        });
       });
-      eri_progress.completed(census);
-    });
+      for (unsigned tid = 1U; tid < eri_workers; ++tid) {
+        const auto& src = worker_focks[tid];
+        for (std::size_t element = 0; element < fock_stage.size(); ++element)
+          fock_stage[element] += src[element];
+      }
+      for (const auto& lw : worker_work) merge_integral_work(census, lw);
+      validate();
+    } else {
+      std::size_t since_validation{};
+      EriProgress eri_progress{census.eri_primitives};
+      integral_quartets(aos, options.eri_schedule, [&](const auto& indices) {
+        std::array<const Ao*, 4> aos_in_quartet{};
+        std::array<std::size_t, 4> owners{};
+        std::array<double, 17> record{};
+        for (std::size_t slot = 0; slot < 4; ++slot) {
+          aos_in_quartet[slot] = &orbitals[indices[slot]];
+          owners[slot] = aos_in_quartet[slot]->atom;
+          std::copy_n(basis.packed.data() + 3 * owners[slot], 3, record.data() + 4 + 3 * slot);
+        }
+        record[16] = 1;
+        std::array<unsigned, 4> angular{};
+        double value{};
+        std::array<double, 12> contracted_gradient{};
+        const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
+                                  double scale) -> void {
+          if (slot == 4) {
+            std::array<double, 12> gradient{};
+            census.eri_primitives = add(census.eri_primitives, 1);
+            census.eri_first_only_primitives = add(census.eri_first_only_primitives, 1);
+            // This consumer never uses the scalar value. Share packaged s/p/d
+            // gradients with stationary contractions, retaining the original
+            // factorized first source for capability misses (including f).
+            auto status = integrals::packaged_eri_primitive_gradient(
+                angular.data(), component, record.data(), gradient.data());
+            if (status == integrals::PackagedEriGradientStatus::Unavailable) {
+              std::array<double, 13> first{};
+              if (integrals::full_range_primitive_first_cpu(angular.data(), component,
+                                                            record.data(), first.data())) {
+                std::copy_n(first.data() + 1, gradient.size(), gradient.begin());
+                status = integrals::PackagedEriGradientStatus::Success;
+              }
+            }
+            if (status != integrals::PackagedEriGradientStatus::Success)
+              throw std::domain_error("linked full-range nuclear primitive AD failed");
+            if (prepare) {
+              for (std::size_t index = 0; index < gradient.size(); ++index) {
+                contracted_gradient[index] += scale * gradient[index];
+                finite(contracted_gradient[index]);
+              }
+            } else
+              value +=
+                  project(gradient, owners, scale, direction, projection_input, projection_output);
+            finite(value);
+            return;
+          }
+          const auto& ao = *aos_in_quartet[slot];
+          for (std::size_t term = 0; term < ao.terms; ++term) {
+            const auto* expansion = ao.record + 4 + 4 * term;
+            const auto degree = static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
+            angular[slot] = degree;
+            const auto local_component =
+                primitive::component_index(expansion[0], expansion[1], expansion[2]) -
+                degree * (degree + 1) * (degree + 2) / 6;
+            const auto count = (degree + 1) * (degree + 2) / 2;
+            for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+              record[slot] = radial[2 * index];
+              self(self, slot + 1, component * count + local_component,
+                   scale * expansion[3] * radial[2 * index + 1]);
+            }
+          }
+        };
+        const bool common_translation =
+            options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique &&
+            std::all_of(owners.begin() + 1, owners.end(), [&](std::size_t atom) {
+              return prepare ? atom == owners[0]
+                             : std::equal(direction.begin() + 3 * owners[0],
+                                          direction.begin() + 3 * owners[0] + 3,
+                                          direction.begin() + 3 * atom);
+            });
+        // An ERI is unchanged when all four physical centers move together. Use
+        // exact equality, never a displacement tolerance or integral screening.
+        // This only zeros frozen-D Fock': curvature still needs moving-D weights.
+        if (!common_translation) evaluate(evaluate, 0, 0, 1);
+        std::array<std::size_t, 12> coordinates{};
+        std::array<double, 12> partials{};
+        std::size_t partial_count{};
+        if (prepare)
+          project_coordinates(contracted_gradient, owners, 1, projection_input, projection_output,
+                              [&](std::size_t coordinate, double partial) {
+                                coordinates[partial_count] = coordinate;
+                                partials[partial_count++] = partial;
+                              });
+        quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
+          for (std::size_t index = 0; index < input_count; ++index) {
+            const auto name = quartet.inputs[index];
+            if (name == "bar_energy")
+              panels[index][0] = 1;
+            else if (name == "d_integrals")
+              panels[index][0] = prepare ? 1 : value;
+            else {
+              const auto found = std::find(names.begin(), names.end(), name);
+              if (found == names.end())
+                throw std::invalid_argument("unknown host nuclear density incidence");
+              const auto pair = positions[static_cast<std::size_t>(found - names.begin())];
+              for (std::size_t spin = 0; spin < spins; ++spin)
+                panels[index][spin] =
+                    density[spin * matrix + incidence[pair[0]] * aos + incidence[pair[1]]];
+            }
+          }
+          census.map_terms = add(census.map_terms, map_terms);
+          if (quartet.evaluate(shape, std::span(input_bindings).first(input_count),
+                               std::span(output_bindings).first(incidence_count),
+                               arena) != maps::Status::success)
+            throw std::domain_error("linked nuclear quartet Fock map failed");
+          for (std::size_t slot = 0; slot < incidence_count; ++slot)
+            for (std::size_t spin = 0; spin < spins; ++spin) {
+              const auto element = spin * matrix + incidence[positions[slot][0]] * aos +
+                                   incidence[positions[slot][1]];
+              if (prepare) {
+                for (std::size_t partial = 0; partial < partial_count; ++partial)
+                  fock_stage[coordinates[partial] * density.size() + element] +=
+                      outputs[slot * spins + spin] * partials[partial];
+              } else
+                fock_stage[element] += outputs[slot * spins + spin];
+            }
+          census.ao_quartets = add(census.ao_quartets, 1);
+          if (++since_validation == options.validation_quartets) {
+            validate();
+            since_validation = 0;
+          }
+        });
+        eri_progress.completed(census);
+      });
+    }
     runtime::df_progress::number("eri_primitives", census.eri_primitives - initial_eri);
     eri_phase.finish();
     for (std::size_t coordinate = 0; coordinate < columns; ++coordinate) {
@@ -1037,6 +1376,7 @@ class HostKsNuclearIntegrals::Impl : public IntegralFrame {
 
   HostNuclearIntegralOptions options;
   std::size_t storage_count{}, projection_input_index{};
+  std::size_t parallel_scratch_budget{128ULL << 20};
   HostNuclearIntegralPlan resources;
   const maps::Program& quartet;
   const maps::Program& moving_density;
@@ -1069,6 +1409,9 @@ void HostKsNuclearIntegrals::apply_density_response(std::span<const double> dens
                                                     std::span<double> output,
                                                     std::size_t max_map_terms) {
   impl_->density_response(density_right, weighted_density_right, output, max_map_terms);
+}
+void HostKsNuclearIntegrals::set_parallel_scratch_budget(std::size_t bytes) noexcept {
+  impl_->parallel_scratch_budget = bytes;
 }
 HostNuclearIntegralPlan HostKsNuclearIntegrals::resources() const noexcept {
   return impl_->resources;
@@ -1303,10 +1646,11 @@ class HostKsNuclearIntegralCurvature::Impl : public IntegralFrame {
     runtime::df_progress::number("density_projection_terms", census.density_projection_terms);
   }
 
-  std::array<double, 2> weight(const maps::Program& entry,
-                               const std::array<std::size_t, 4>& indices, std::span<double> panels,
-                               std::span<double> result, std::span<double> arena,
-                               bool projected = false) {
+  std::array<double, 2> weight_with(const maps::Program& entry,
+                                    const std::array<std::size_t, 4>& indices,
+                                    std::span<double> panels, std::span<double> result,
+                                    std::span<double> arena, HostNuclearIntegralWork& local_work,
+                                    bool projected = false) const {
     constexpr std::array<std::array<std::size_t, 2>, 4> positions{
         {{{0, 1}}, {{2, 3}}, {{0, 2}}, {{1, 3}}}};
     constexpr std::array<std::string_view, 4> names{"coulomb_left", "coulomb_right",
@@ -1347,13 +1691,20 @@ class HostKsNuclearIntegralCurvature::Impl : public IntegralFrame {
     const maps::Extents shape{spins, 1};
     std::size_t terms{};
     if (!entry.work(shape, terms)) throw std::overflow_error("curvature weight work overflow");
-    census.map_terms = add(census.map_terms, terms);
+    local_work.map_terms = add(local_work.map_terms, terms);
     const std::array<maps::Output, 2> outputs{{{result.data(), 1}, {result.data() + 1, 1}}};
     if (entry.evaluate(shape, std::span(bindings).first(entry.inputs.size()),
                        std::span(outputs).first(entry.outputs.size()),
                        arena) != maps::Status::success)
       throw std::domain_error("linked integral curvature weight map failed");
     return {result[0], column_schedule ? result[1] : 0};
+  }
+
+  std::array<double, 2> weight(const maps::Program& entry,
+                               const std::array<std::size_t, 4>& indices, std::span<double> panels,
+                               std::span<double> result, std::span<double> arena,
+                               bool projected = false) {
+    return weight_with(entry, indices, panels, result, arena, census, projected);
   }
 
   void apply(std::span<const double> left, std::span<const double> right,
@@ -1416,202 +1767,525 @@ class HostKsNuclearIntegralCurvature::Impl : public IntegralFrame {
         }
     };
     const auto* radial = basis.packed.data() + 3 * atoms;
+    const std::size_t per_worker_matrix_bytes =
+        multiply(add(add(multiply(2, fields), add(4 * spins + 2, arena.size())), std::size_t{0}),
+                 sizeof(double));
     {
       runtime::host_trace::Region phase("cpu_hessian_integral_one_electron", aos);
-      for (std::size_t row = 0; row < aos; ++row)
-        for (std::size_t column = 0; column < aos; ++column) {
-          const auto& first = orbitals[row];
-          const auto& second = orbitals[column];
-          const auto hcore_weight = weight(hcore, {row, column, 0, 0}, panels, result, arena)[0];
-          const auto metric_weight = weight(metric, {row, column, 0, 0}, panels, result, arena)[0];
-          std::array<double, 9> centers{}, moving_left{}, moving_right{};
-          std::copy_n(basis.packed.data() + 3 * first.atom, 3, centers.data());
-          std::copy_n(basis.packed.data() + 3 * second.atom, 3, centers.data() + 3);
-          for (std::size_t term_first = 0; term_first < first.terms; ++term_first)
-            for (std::size_t term_second = 0; term_second < second.terms; ++term_second) {
-              const auto* expansion_first = first.record + 4 + 4 * term_first;
-              const auto* expansion_second = second.record + 4 + 4 * term_second;
-              std::array<unsigned, 6> powers{};
-              for (std::size_t axis = 0; axis < 3; ++axis) {
-                powers[axis] = static_cast<unsigned>(expansion_first[axis]);
-                powers[3 + axis] = static_cast<unsigned>(expansion_second[axis]);
+      unsigned one_e_workers = aos >= 12 ? bounded_integral_workers(aos, per_worker_matrix_bytes,
+                                                                    parallel_scratch_budget)
+                                         : 1U;
+      std::vector<std::vector<double>> worker_stage, worker_comp;
+      if (one_e_workers > 1U) {
+        try {
+          worker_stage.resize(one_e_workers);
+          worker_comp.resize(one_e_workers);
+          for (unsigned tid = 1U; tid < one_e_workers; ++tid) {
+            worker_stage[tid].assign(fields, 0.0);
+            worker_comp[tid].assign(fields, 0.0);
+          }
+        } catch (const std::bad_alloc&) {
+          worker_stage.clear();
+          worker_comp.clear();
+          one_e_workers = 1U;
+        }
+      }
+      if (one_e_workers > 1U) {
+        std::vector<HostNuclearIntegralWork> worker_work(one_e_workers);
+        const std::size_t arena_size = arena.size();
+        runtime::web_threads::run_parallel(one_e_workers, [&](unsigned tid, unsigned active) {
+          std::span<double> l_stage = tid == 0U ? stage : std::span<double>(worker_stage[tid]);
+          std::span<double> l_comp = tid == 0U ? compensation : std::span<double>(worker_comp[tid]);
+          std::vector<double> l_panels(4 * spins + 1), l_result(1), l_arena(arena_size);
+          auto& lw = worker_work[tid];
+          const auto l_acc = [&](std::size_t field, double value) {
+            finite(value);
+            const auto adjusted = value - l_comp[field];
+            const auto next = l_stage[field] + adjusted;
+            l_comp[field] = (next - l_stage[field]) - adjusted;
+            l_stage[field] = next;
+            finite(next);
+          };
+          const auto l_grad = [&](std::size_t atom, std::size_t origin, std::size_t axis,
+                                  double value) {
+            if (atom == origin) return;
+            l_acc(1 + 3 * atom + axis, value);
+            l_acc(1 + 3 * origin + axis, -value);
+          };
+          const auto l_mixed = [&](std::size_t left_atom, std::size_t left_origin,
+                                   std::size_t left_axis, std::size_t right_atom,
+                                   std::size_t right_origin, std::size_t right_axis, double value) {
+            if (left_atom == left_origin || right_atom == right_origin) return;
+            for (std::size_t left_slot = 0; left_slot < 2; ++left_slot)
+              for (std::size_t right_slot = 0; right_slot < 2; ++right_slot) {
+                const auto row = 3 * (left_slot ? left_origin : left_atom) + left_axis;
+                const auto column = 3 * (right_slot ? right_origin : right_atom) + right_axis;
+                l_acc(1 + dimension + row * dimension + column,
+                      left_slot == right_slot ? value : -value);
               }
-              for (std::size_t index_first = first.begin; index_first < first.begin + first.count;
-                   ++index_first)
-                for (std::size_t index_second = second.begin;
-                     index_second < second.begin + second.count; ++index_second) {
-                  const double exponents[]{radial[2 * index_first], radial[2 * index_second]};
-                  const auto scale = expansion_first[3] * expansion_second[3] *
-                                     radial[2 * index_first + 1] * radial[2 * index_second + 1];
-                  for (std::size_t right_axis = 0; right_axis < 3; ++right_axis)
-                    for (std::size_t left_axis = 0; left_axis < 3; ++left_axis) {
-                      moving_left.fill(0);
-                      moving_right.fill(0);
-                      moving_left[left_axis] = 1;
-                      moving_right[right_axis] = 1;
-                      std::array<double, 8> jet{};
-                      census.one_electron_primitives = add(census.one_electron_primitives, 1);
-                      if (!integrals::host_mixed::overlap_kinetic(exponents, centers.data(),
-                                                                  powers.data(), moving_left.data(),
-                                                                  moving_right.data(), jet.data()))
-                        throw std::domain_error("canonical matrix S/T primitive failed");
-                      for (const auto begin : {std::size_t{0}, std::size_t{4}}) {
-                        const auto coefficient = scale * (begin ? hcore_weight : metric_weight);
-                        if (!right_axis) {
-                          if (!left_axis) accumulate(0, coefficient * jet[begin]);
-                          gradient(first.atom, second.atom, left_axis,
-                                   coefficient * jet[begin + 1]);
+          };
+          const std::size_t row_begin = (aos * tid) / active;
+          const std::size_t row_end = (aos * (tid + 1U)) / active;
+          for (std::size_t row = row_begin; row < row_end; ++row)
+            for (std::size_t column = 0; column < aos; ++column) {
+              const auto& first = orbitals[row];
+              const auto& second = orbitals[column];
+              const auto hcore_weight =
+                  weight_with(hcore, {row, column, 0, 0}, l_panels, l_result, l_arena, lw)[0];
+              const auto metric_weight =
+                  weight_with(metric, {row, column, 0, 0}, l_panels, l_result, l_arena, lw)[0];
+              std::array<double, 9> centers{}, moving_left{}, moving_right{};
+              std::copy_n(basis.packed.data() + 3 * first.atom, 3, centers.data());
+              std::copy_n(basis.packed.data() + 3 * second.atom, 3, centers.data() + 3);
+              for (std::size_t term_first = 0; term_first < first.terms; ++term_first)
+                for (std::size_t term_second = 0; term_second < second.terms; ++term_second) {
+                  const auto* expansion_first = first.record + 4 + 4 * term_first;
+                  const auto* expansion_second = second.record + 4 + 4 * term_second;
+                  std::array<unsigned, 6> powers{};
+                  for (std::size_t axis = 0; axis < 3; ++axis) {
+                    powers[axis] = static_cast<unsigned>(expansion_first[axis]);
+                    powers[3 + axis] = static_cast<unsigned>(expansion_second[axis]);
+                  }
+                  for (std::size_t index_first = first.begin;
+                       index_first < first.begin + first.count; ++index_first)
+                    for (std::size_t index_second = second.begin;
+                         index_second < second.begin + second.count; ++index_second) {
+                      const double exponents[]{radial[2 * index_first], radial[2 * index_second]};
+                      const auto scale = expansion_first[3] * expansion_second[3] *
+                                         radial[2 * index_first + 1] * radial[2 * index_second + 1];
+                      for (std::size_t right_axis = 0; right_axis < 3; ++right_axis)
+                        for (std::size_t left_axis = 0; left_axis < 3; ++left_axis) {
+                          moving_left.fill(0);
+                          moving_right.fill(0);
+                          moving_left[left_axis] = 1;
+                          moving_right[right_axis] = 1;
+                          std::array<double, 8> jet{};
+                          lw.one_electron_primitives = add(lw.one_electron_primitives, 1);
+                          if (!integrals::host_mixed::overlap_kinetic(
+                                  exponents, centers.data(), powers.data(), moving_left.data(),
+                                  moving_right.data(), jet.data()))
+                            throw std::domain_error("canonical matrix S/T primitive failed");
+                          for (const auto begin : {std::size_t{0}, std::size_t{4}}) {
+                            const auto coefficient = scale * (begin ? hcore_weight : metric_weight);
+                            if (!right_axis) {
+                              if (!left_axis) l_acc(0, coefficient * jet[begin]);
+                              l_grad(first.atom, second.atom, left_axis,
+                                     coefficient * jet[begin + 1]);
+                            }
+                            l_mixed(first.atom, second.atom, left_axis, first.atom, second.atom,
+                                    right_axis, coefficient * jet[begin + 3]);
+                          }
                         }
-                        mixed(first.atom, second.atom, left_axis, first.atom, second.atom,
-                              right_axis, coefficient * jet[begin + 3]);
+                      for (std::size_t atom = 0; atom < atoms; ++atom) {
+                        std::copy_n(basis.packed.data() + 3 * atom, 3, centers.data() + 6);
+                        const std::array<std::size_t, 2> owners{first.atom, second.atom};
+                        const auto coefficient =
+                            scale * hcore_weight * system.atoms[atom].ionic_charge();
+                        for (std::size_t right_lane = 0; right_lane < 6; ++right_lane)
+                          for (std::size_t left_lane = 0; left_lane < 6; ++left_lane) {
+                            moving_left.fill(0);
+                            moving_right.fill(0);
+                            moving_left[left_lane] = 1;
+                            moving_right[right_lane] = 1;
+                            std::array<double, 4> jet{};
+                            lw.one_electron_primitives = add(lw.one_electron_primitives, 1);
+                            if (!integrals::host_mixed::attraction(
+                                    exponents, centers.data(), powers.data(), moving_left.data(),
+                                    moving_right.data(), jet.data()))
+                              throw std::domain_error(
+                                  "canonical matrix attraction primitive failed");
+                            if (!right_lane) {
+                              if (!left_lane) l_acc(0, coefficient * jet[0]);
+                              l_grad(owners[left_lane / 3], atom, left_lane % 3,
+                                     coefficient * jet[1]);
+                            }
+                            l_mixed(owners[left_lane / 3], atom, left_lane % 3,
+                                    owners[right_lane / 3], atom, right_lane % 3,
+                                    coefficient * jet[3]);
+                          }
                       }
                     }
-                  for (std::size_t atom = 0; atom < atoms; ++atom) {
-                    std::copy_n(basis.packed.data() + 3 * atom, 3, centers.data() + 6);
-                    const std::array<std::size_t, 2> owners{first.atom, second.atom};
-                    const auto coefficient =
-                        scale * hcore_weight * system.atoms[atom].ionic_charge();
-                    for (std::size_t right_lane = 0; right_lane < 6; ++right_lane)
-                      for (std::size_t left_lane = 0; left_lane < 6; ++left_lane) {
+                }
+              lw.ao_pairs = add(lw.ao_pairs, 1);
+            }
+        });
+        for (unsigned tid = 1U; tid < one_e_workers; ++tid) {
+          for (std::size_t field = 0; field < fields; ++field) {
+            accumulate(field, worker_stage[tid][field]);
+            accumulate(field, -worker_comp[tid][field]);
+          }
+        }
+        for (const auto& lw : worker_work) merge_integral_work(census, lw);
+        validate();
+      } else {
+        for (std::size_t row = 0; row < aos; ++row)
+          for (std::size_t column = 0; column < aos; ++column) {
+            const auto& first = orbitals[row];
+            const auto& second = orbitals[column];
+            const auto hcore_weight = weight(hcore, {row, column, 0, 0}, panels, result, arena)[0];
+            const auto metric_weight =
+                weight(metric, {row, column, 0, 0}, panels, result, arena)[0];
+            std::array<double, 9> centers{}, moving_left{}, moving_right{};
+            std::copy_n(basis.packed.data() + 3 * first.atom, 3, centers.data());
+            std::copy_n(basis.packed.data() + 3 * second.atom, 3, centers.data() + 3);
+            for (std::size_t term_first = 0; term_first < first.terms; ++term_first)
+              for (std::size_t term_second = 0; term_second < second.terms; ++term_second) {
+                const auto* expansion_first = first.record + 4 + 4 * term_first;
+                const auto* expansion_second = second.record + 4 + 4 * term_second;
+                std::array<unsigned, 6> powers{};
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                  powers[axis] = static_cast<unsigned>(expansion_first[axis]);
+                  powers[3 + axis] = static_cast<unsigned>(expansion_second[axis]);
+                }
+                for (std::size_t index_first = first.begin; index_first < first.begin + first.count;
+                     ++index_first)
+                  for (std::size_t index_second = second.begin;
+                       index_second < second.begin + second.count; ++index_second) {
+                    const double exponents[]{radial[2 * index_first], radial[2 * index_second]};
+                    const auto scale = expansion_first[3] * expansion_second[3] *
+                                       radial[2 * index_first + 1] * radial[2 * index_second + 1];
+                    for (std::size_t right_axis = 0; right_axis < 3; ++right_axis)
+                      for (std::size_t left_axis = 0; left_axis < 3; ++left_axis) {
                         moving_left.fill(0);
                         moving_right.fill(0);
-                        moving_left[left_lane] = 1;
-                        moving_right[right_lane] = 1;
-                        std::array<double, 4> jet{};
+                        moving_left[left_axis] = 1;
+                        moving_right[right_axis] = 1;
+                        std::array<double, 8> jet{};
                         census.one_electron_primitives = add(census.one_electron_primitives, 1);
-                        if (!integrals::host_mixed::attraction(exponents, centers.data(),
-                                                               powers.data(), moving_left.data(),
-                                                               moving_right.data(), jet.data()))
-                          throw std::domain_error("canonical matrix attraction primitive failed");
-                        if (!right_lane) {
-                          if (!left_lane) accumulate(0, coefficient * jet[0]);
-                          gradient(owners[left_lane / 3], atom, left_lane % 3,
-                                   coefficient * jet[1]);
+                        if (!integrals::host_mixed::overlap_kinetic(
+                                exponents, centers.data(), powers.data(), moving_left.data(),
+                                moving_right.data(), jet.data()))
+                          throw std::domain_error("canonical matrix S/T primitive failed");
+                        for (const auto begin : {std::size_t{0}, std::size_t{4}}) {
+                          const auto coefficient = scale * (begin ? hcore_weight : metric_weight);
+                          if (!right_axis) {
+                            if (!left_axis) accumulate(0, coefficient * jet[begin]);
+                            gradient(first.atom, second.atom, left_axis,
+                                     coefficient * jet[begin + 1]);
+                          }
+                          mixed(first.atom, second.atom, left_axis, first.atom, second.atom,
+                                right_axis, coefficient * jet[begin + 3]);
                         }
-                        mixed(owners[left_lane / 3], atom, left_lane % 3, owners[right_lane / 3],
-                              atom, right_lane % 3, coefficient * jet[3]);
                       }
+                    for (std::size_t atom = 0; atom < atoms; ++atom) {
+                      std::copy_n(basis.packed.data() + 3 * atom, 3, centers.data() + 6);
+                      const std::array<std::size_t, 2> owners{first.atom, second.atom};
+                      const auto coefficient =
+                          scale * hcore_weight * system.atoms[atom].ionic_charge();
+                      for (std::size_t right_lane = 0; right_lane < 6; ++right_lane)
+                        for (std::size_t left_lane = 0; left_lane < 6; ++left_lane) {
+                          moving_left.fill(0);
+                          moving_right.fill(0);
+                          moving_left[left_lane] = 1;
+                          moving_right[right_lane] = 1;
+                          std::array<double, 4> jet{};
+                          census.one_electron_primitives = add(census.one_electron_primitives, 1);
+                          if (!integrals::host_mixed::attraction(exponents, centers.data(),
+                                                                 powers.data(), moving_left.data(),
+                                                                 moving_right.data(), jet.data()))
+                            throw std::domain_error("canonical matrix attraction primitive failed");
+                          if (!right_lane) {
+                            if (!left_lane) accumulate(0, coefficient * jet[0]);
+                            gradient(owners[left_lane / 3], atom, left_lane % 3,
+                                     coefficient * jet[1]);
+                          }
+                          mixed(owners[left_lane / 3], atom, left_lane % 3, owners[right_lane / 3],
+                                atom, right_lane % 3, coefficient * jet[3]);
+                        }
+                    }
                   }
-                }
-            }
-          census.ao_pairs = add(census.ao_pairs, 1);
-          validate();
-        }
+              }
+            census.ao_pairs = add(census.ao_pairs, 1);
+            validate();
+          }
+      }
       runtime::df_progress::number("attempted_one_electron_primitives",
                                    census.one_electron_primitives);
     }
-    std::size_t since_validation{};
     const auto eri_aos = projected_matrix_schedule ? polynomial.orbitals.size() : aos;
     {
       runtime::host_trace::Region phase("cpu_hessian_integral_eri", aos);
-      integral_quartets(eri_aos, options.eri_schedule, [&](const auto& indices) {
-        double quartet_weight{};
-        quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
-          quartet_weight +=
-              weight(quartet, incidence, panels, result, arena, projected_matrix_schedule)[0];
-          finite(quartet_weight);
-          census.ao_quartets = add(census.ao_quartets, 1);
-          if (++since_validation == options.validation_quartets) {
-            validate();
-            since_validation = 0;
+      unsigned eri_workers = 1U;
+      if (eri_aos >= 12 && options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique) {
+        const std::size_t num_pairs = eri_aos * (eri_aos + 1) / 2;
+        eri_workers = bounded_integral_workers((num_pairs + 1) / 2, per_worker_matrix_bytes,
+                                               parallel_scratch_budget);
+      }
+      std::vector<std::vector<double>> worker_stage, worker_comp;
+      if (eri_workers > 1U) {
+        try {
+          worker_stage.resize(eri_workers);
+          worker_comp.resize(eri_workers);
+          for (unsigned tid = 1U; tid < eri_workers; ++tid) {
+            worker_stage[tid].assign(fields, 0.0);
+            worker_comp[tid].assign(fields, 0.0);
           }
-        });
-        std::array<std::size_t, 4> owners{};
-        for (std::size_t slot = 0; slot < 4; ++slot)
-          owners[slot] = projected_matrix_schedule ? polynomial.orbitals[indices[slot]].atom
-                                                   : orbitals[indices[slot]].atom;
-        const auto origin = owners[3];
-        std::array<std::size_t, 3> right_owners{};
-        std::array<unsigned, 4> incidence{};
-        std::size_t active{};
-        if (options.eri_schedule == HostNuclearEriSchedule::Ordered) {
-          right_owners = {owners[0], owners[1], owners[2]};
-          incidence = {0, 1, 2, 3};
-          active = 3;
-        } else {
-          for (std::size_t slot = 0; slot < 3; ++slot) {
-            if (owners[slot] == origin) continue;
-            const auto end = right_owners.begin() + active;
-            const auto found = std::find(right_owners.begin(), end, owners[slot]);
-            incidence[slot] = static_cast<unsigned>(found - right_owners.begin());
-            if (found == end) right_owners[active++] = owners[slot];
-          }
-          for (std::size_t slot = 0; slot < 4; ++slot)
-            if (owners[slot] == origin) incidence[slot] = static_cast<unsigned>(active);
+        } catch (const std::bad_alloc&) {
+          worker_stage.clear();
+          worker_comp.clear();
+          eri_workers = 1U;
         }
-        const auto value_only = active == 0;
-        const auto local_dimension = 3 * active;
-        std::array<double, 17> record{};
-        for (std::size_t slot = 0; slot < 4; ++slot)
-          for (std::size_t axis = 0; axis < 3; ++axis)
-            record[4 + 3 * slot + axis] =
-                basis.packed[3 * owners[slot] + axis] - basis.packed[3 * origin + axis];
-        record[16] = 1;
-        std::array<unsigned, 4> angular{};
-        const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
-                                  double scale) -> void {
-          if (slot == 4) {
-            const auto coefficient = scale * quartet_weight;
-            std::array<double, 91> jet{};
-            census.eri_primitives = add(census.eri_primitives, 1);
-            bool valid{};
-            if (value_only) {
-              census.eri_value_only_primitives = add(census.eri_value_only_primitives, 1);
-              valid = integrals::full_range_primitive_value_cpu(angular.data(), component,
-                                                                record.data(), jet.data());
-            } else {
-              census.eri_mixed_primitives = add(census.eri_mixed_primitives, 1);
-              census.eri_matrix_primitives = add(census.eri_matrix_primitives, 1);
-              census.eri_matrix_coordinates = add(census.eri_matrix_coordinates, local_dimension);
-              census.eri_matrix_second_partials = add(census.eri_matrix_second_partials,
-                                                      multiply(local_dimension, local_dimension));
-              valid = integrals::full_range_primitive_matrix_cpu(
-                  angular.data(), component, record.data(), incidence.data(),
-                  static_cast<unsigned>(active), jet.data());
+      }
+      if (eri_workers > 1U) {
+        const auto pairs = unique_ao_pairs(eri_aos);
+        const std::size_t num_pairs = pairs.size();
+        std::vector<HostNuclearIntegralWork> worker_work(eri_workers);
+        const std::size_t arena_size = arena.size();
+        runtime::web_threads::run_parallel(eri_workers, [&](unsigned tid, unsigned active) {
+          std::span<double> l_stage = tid == 0U ? stage : std::span<double>(worker_stage[tid]);
+          std::span<double> l_comp = tid == 0U ? compensation : std::span<double>(worker_comp[tid]);
+          std::vector<double> l_panels(4 * spins + 1), l_result(1), l_arena(arena_size);
+          auto& lw = worker_work[tid];
+          const auto l_acc = [&](std::size_t field, double value) {
+            finite(value);
+            const auto adjusted = value - l_comp[field];
+            const auto next = l_stage[field] + adjusted;
+            l_comp[field] = (next - l_stage[field]) - adjusted;
+            l_stage[field] = next;
+            finite(next);
+          };
+          const auto l_grad = [&](std::size_t atom, std::size_t origin, std::size_t axis,
+                                  double value) {
+            if (atom == origin) return;
+            l_acc(1 + 3 * atom + axis, value);
+            l_acc(1 + 3 * origin + axis, -value);
+          };
+          const auto l_mixed = [&](std::size_t left_atom, std::size_t left_origin,
+                                   std::size_t left_axis, std::size_t right_atom,
+                                   std::size_t right_origin, std::size_t right_axis, double value) {
+            if (left_atom == left_origin || right_atom == right_origin) return;
+            for (std::size_t left_slot = 0; left_slot < 2; ++left_slot)
+              for (std::size_t right_slot = 0; right_slot < 2; ++right_slot) {
+                const auto row = 3 * (left_slot ? left_origin : left_atom) + left_axis;
+                const auto column = 3 * (right_slot ? right_origin : right_atom) + right_axis;
+                l_acc(1 + dimension + row * dimension + column,
+                      left_slot == right_slot ? value : -value);
+              }
+          };
+          for_each_folded_pair(num_pairs, tid, active, [&](std::size_t p1) {
+            const auto [i1, j1] = pairs[p1];
+            for (std::size_t p2 = 0; p2 <= p1; ++p2) {
+              const std::array<std::size_t, 4> indices{i1, j1, pairs[p2][0], pairs[p2][1]};
+              double quartet_weight{};
+              quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
+                quartet_weight += weight_with(quartet, incidence, l_panels, l_result, l_arena, lw,
+                                              projected_matrix_schedule)[0];
+                finite(quartet_weight);
+                lw.ao_quartets = add(lw.ao_quartets, 1);
+              });
+              std::array<std::size_t, 4> owners{};
+              for (std::size_t slot = 0; slot < 4; ++slot)
+                owners[slot] = projected_matrix_schedule ? polynomial.orbitals[indices[slot]].atom
+                                                         : orbitals[indices[slot]].atom;
+              const auto origin = owners[3];
+              std::array<std::size_t, 3> right_owners{};
+              std::array<unsigned, 4> incidence{};
+              std::size_t active_owners{};
+              for (std::size_t slot = 0; slot < 3; ++slot) {
+                if (owners[slot] == origin) continue;
+                const auto end = right_owners.begin() + active_owners;
+                const auto found = std::find(right_owners.begin(), end, owners[slot]);
+                incidence[slot] = static_cast<unsigned>(found - right_owners.begin());
+                if (found == end) right_owners[active_owners++] = owners[slot];
+              }
+              for (std::size_t slot = 0; slot < 4; ++slot)
+                if (owners[slot] == origin) incidence[slot] = static_cast<unsigned>(active_owners);
+              const auto value_only = active_owners == 0;
+              const auto local_dimension = 3 * active_owners;
+              std::array<double, 17> record{};
+              for (std::size_t slot = 0; slot < 4; ++slot)
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                  record[4 + 3 * slot + axis] =
+                      basis.packed[3 * owners[slot] + axis] - basis.packed[3 * origin + axis];
+              record[16] = 1;
+              std::array<unsigned, 4> angular{};
+              const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
+                                        double scale) -> void {
+                if (slot == 4) {
+                  const auto coefficient = scale * quartet_weight;
+                  std::array<double, 91> jet{};
+                  lw.eri_primitives = add(lw.eri_primitives, 1);
+                  bool valid{};
+                  if (value_only) {
+                    lw.eri_value_only_primitives = add(lw.eri_value_only_primitives, 1);
+                    valid = integrals::full_range_primitive_value_cpu(angular.data(), component,
+                                                                      record.data(), jet.data());
+                  } else {
+                    lw.eri_mixed_primitives = add(lw.eri_mixed_primitives, 1);
+                    lw.eri_matrix_primitives = add(lw.eri_matrix_primitives, 1);
+                    lw.eri_matrix_coordinates = add(lw.eri_matrix_coordinates, local_dimension);
+                    lw.eri_matrix_second_partials = add(lw.eri_matrix_second_partials,
+                                                        multiply(local_dimension, local_dimension));
+                    valid = integrals::full_range_primitive_matrix_cpu(
+                        angular.data(), component, record.data(), incidence.data(),
+                        static_cast<unsigned>(active_owners), jet.data());
+                  }
+                  if (!valid) throw std::domain_error("canonical matrix ERI primitive failed");
+                  l_acc(0, coefficient * jet[0]);
+                  if (!value_only) {
+                    for (std::size_t left = 0; left < local_dimension; ++left) {
+                      l_grad(right_owners[left / 3], origin, left % 3, coefficient * jet[1 + left]);
+                      for (std::size_t right = 0; right < local_dimension; ++right)
+                        l_mixed(right_owners[left / 3], origin, left % 3, right_owners[right / 3],
+                                origin, right % 3,
+                                coefficient *
+                                    jet[1 + local_dimension + local_dimension * left + right]);
+                    }
+                  }
+                  return;
+                }
+                if (projected_matrix_schedule) {
+                  const auto& ao = polynomial.orbitals[indices[slot]];
+                  angular[slot] = ao.degree;
+                  const auto count = (ao.degree + 1) * (ao.degree + 2) / 2;
+                  for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+                    record[slot] = radial[2 * index];
+                    self(self, slot + 1, component * count + ao.component,
+                         scale * radial[2 * index + 1]);
+                  }
+                  return;
+                }
+                const auto& ao = orbitals[indices[slot]];
+                for (std::size_t term = 0; term < ao.terms; ++term) {
+                  const auto* expansion = ao.record + 4 + 4 * term;
+                  const auto degree =
+                      static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
+                  angular[slot] = degree;
+                  const auto local_component =
+                      primitive::component_index(expansion[0], expansion[1], expansion[2]) -
+                      degree * (degree + 1) * (degree + 2) / 6;
+                  const auto count = (degree + 1) * (degree + 2) / 2;
+                  for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+                    record[slot] = radial[2 * index];
+                    self(self, slot + 1, component * count + local_component,
+                         scale * expansion[3] * radial[2 * index + 1]);
+                  }
+                }
+              };
+              evaluate(evaluate, 0, 0, 1);
             }
-            if (!valid) throw std::domain_error("canonical matrix ERI primitive failed");
-            accumulate(0, coefficient * jet[0]);
-            if (!value_only) {
-              // Physical incidence is already applied before factor composition.
-              // Restore the negative origin lanes, without any matrix repair.
-              for (std::size_t left = 0; left < local_dimension; ++left) {
-                gradient(right_owners[left / 3], origin, left % 3, coefficient * jet[1 + left]);
-                for (std::size_t right = 0; right < local_dimension; ++right)
-                  mixed(right_owners[left / 3], origin, left % 3, right_owners[right / 3], origin,
-                        right % 3,
-                        coefficient * jet[1 + local_dimension + local_dimension * left + right]);
+          });
+        });
+        for (unsigned tid = 1U; tid < eri_workers; ++tid) {
+          for (std::size_t field = 0; field < fields; ++field) {
+            accumulate(field, worker_stage[tid][field]);
+            accumulate(field, -worker_comp[tid][field]);
+          }
+        }
+        for (const auto& lw : worker_work) merge_integral_work(census, lw);
+        validate();
+      } else {
+        std::size_t since_validation{};
+        integral_quartets(eri_aos, options.eri_schedule, [&](const auto& indices) {
+          double quartet_weight{};
+          quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
+            quartet_weight +=
+                weight(quartet, incidence, panels, result, arena, projected_matrix_schedule)[0];
+            finite(quartet_weight);
+            census.ao_quartets = add(census.ao_quartets, 1);
+            if (++since_validation == options.validation_quartets) {
+              validate();
+              since_validation = 0;
+            }
+          });
+          std::array<std::size_t, 4> owners{};
+          for (std::size_t slot = 0; slot < 4; ++slot)
+            owners[slot] = projected_matrix_schedule ? polynomial.orbitals[indices[slot]].atom
+                                                     : orbitals[indices[slot]].atom;
+          const auto origin = owners[3];
+          std::array<std::size_t, 3> right_owners{};
+          std::array<unsigned, 4> incidence{};
+          std::size_t active{};
+          if (options.eri_schedule == HostNuclearEriSchedule::Ordered) {
+            right_owners = {owners[0], owners[1], owners[2]};
+            incidence = {0, 1, 2, 3};
+            active = 3;
+          } else {
+            for (std::size_t slot = 0; slot < 3; ++slot) {
+              if (owners[slot] == origin) continue;
+              const auto end = right_owners.begin() + active;
+              const auto found = std::find(right_owners.begin(), end, owners[slot]);
+              incidence[slot] = static_cast<unsigned>(found - right_owners.begin());
+              if (found == end) right_owners[active++] = owners[slot];
+            }
+            for (std::size_t slot = 0; slot < 4; ++slot)
+              if (owners[slot] == origin) incidence[slot] = static_cast<unsigned>(active);
+          }
+          const auto value_only = active == 0;
+          const auto local_dimension = 3 * active;
+          std::array<double, 17> record{};
+          for (std::size_t slot = 0; slot < 4; ++slot)
+            for (std::size_t axis = 0; axis < 3; ++axis)
+              record[4 + 3 * slot + axis] =
+                  basis.packed[3 * owners[slot] + axis] - basis.packed[3 * origin + axis];
+          record[16] = 1;
+          std::array<unsigned, 4> angular{};
+          const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
+                                    double scale) -> void {
+            if (slot == 4) {
+              const auto coefficient = scale * quartet_weight;
+              std::array<double, 91> jet{};
+              census.eri_primitives = add(census.eri_primitives, 1);
+              bool valid{};
+              if (value_only) {
+                census.eri_value_only_primitives = add(census.eri_value_only_primitives, 1);
+                valid = integrals::full_range_primitive_value_cpu(angular.data(), component,
+                                                                  record.data(), jet.data());
+              } else {
+                census.eri_mixed_primitives = add(census.eri_mixed_primitives, 1);
+                census.eri_matrix_primitives = add(census.eri_matrix_primitives, 1);
+                census.eri_matrix_coordinates = add(census.eri_matrix_coordinates, local_dimension);
+                census.eri_matrix_second_partials = add(census.eri_matrix_second_partials,
+                                                        multiply(local_dimension, local_dimension));
+                valid = integrals::full_range_primitive_matrix_cpu(
+                    angular.data(), component, record.data(), incidence.data(),
+                    static_cast<unsigned>(active), jet.data());
+              }
+              if (!valid) throw std::domain_error("canonical matrix ERI primitive failed");
+              accumulate(0, coefficient * jet[0]);
+              if (!value_only) {
+                // Physical incidence is already applied before factor composition.
+                // Restore the negative origin lanes, without any matrix repair.
+                for (std::size_t left = 0; left < local_dimension; ++left) {
+                  gradient(right_owners[left / 3], origin, left % 3, coefficient * jet[1 + left]);
+                  for (std::size_t right = 0; right < local_dimension; ++right)
+                    mixed(right_owners[left / 3], origin, left % 3, right_owners[right / 3], origin,
+                          right % 3,
+                          coefficient * jet[1 + local_dimension + local_dimension * left + right]);
+                }
+              }
+              return;
+            }
+            if (projected_matrix_schedule) {
+              const auto& ao = polynomial.orbitals[indices[slot]];
+              angular[slot] = ao.degree;
+              const auto count = (ao.degree + 1) * (ao.degree + 2) / 2;
+              for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+                record[slot] = radial[2 * index];
+                self(self, slot + 1, component * count + ao.component,
+                     scale * radial[2 * index + 1]);
+              }
+              return;
+            }
+            const auto& ao = orbitals[indices[slot]];
+            for (std::size_t term = 0; term < ao.terms; ++term) {
+              const auto* expansion = ao.record + 4 + 4 * term;
+              const auto degree = static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
+              angular[slot] = degree;
+              const auto local_component =
+                  primitive::component_index(expansion[0], expansion[1], expansion[2]) -
+                  degree * (degree + 1) * (degree + 2) / 6;
+              const auto count = (degree + 1) * (degree + 2) / 2;
+              for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+                record[slot] = radial[2 * index];
+                self(self, slot + 1, component * count + local_component,
+                     scale * expansion[3] * radial[2 * index + 1]);
               }
             }
-            return;
-          }
-          if (projected_matrix_schedule) {
-            const auto& ao = polynomial.orbitals[indices[slot]];
-            angular[slot] = ao.degree;
-            const auto count = (ao.degree + 1) * (ao.degree + 2) / 2;
-            for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
-              record[slot] = radial[2 * index];
-              self(self, slot + 1, component * count + ao.component, scale * radial[2 * index + 1]);
-            }
-            return;
-          }
-          const auto& ao = orbitals[indices[slot]];
-          for (std::size_t term = 0; term < ao.terms; ++term) {
-            const auto* expansion = ao.record + 4 + 4 * term;
-            const auto degree = static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
-            angular[slot] = degree;
-            const auto local_component =
-                primitive::component_index(expansion[0], expansion[1], expansion[2]) -
-                degree * (degree + 1) * (degree + 2) / 6;
-            const auto count = (degree + 1) * (degree + 2) / 2;
-            for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
-              record[slot] = radial[2 * index];
-              self(self, slot + 1, component * count + local_component,
-                   scale * expansion[3] * radial[2 * index + 1]);
-            }
-          }
-        };
-        evaluate(evaluate, 0, 0, 1);
-      });
+          };
+          evaluate(evaluate, 0, 0, 1);
+        });
+      }
       runtime::df_progress::number("attempted_eri_matrix_primitives", census.eri_matrix_primitives);
       runtime::df_progress::number("attempted_eri_matrix_second_partials",
                                    census.eri_matrix_second_partials);
@@ -1794,113 +2468,285 @@ class HostKsNuclearIntegralCurvature::Impl : public IntegralFrame {
         census.ao_pairs = add(census.ao_pairs, 1);
         validate();
       }
-    std::size_t since_validation{};
-    EriProgress eri_progress{census.eri_primitives};
-    integral_quartets(aos, options.eri_schedule, [&](const auto& indices) {
-      // Physical nuclear jets are invariant across this real-ERI orbit. Sum
-      // compiler weights, including explicit D' terms, before canonical scatter.
-      std::array<double, 2> quartet_weight{};
-      quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
-        const auto incidence_weight = weight(quartet, incidence, panels, result, arena);
-        for (std::size_t lane = 0; lane < quartet_weight.size(); ++lane) {
-          quartet_weight[lane] += incidence_weight[lane];
-          finite(quartet_weight[lane]);
+    const std::size_t per_worker_run_bytes = multiply(
+        add(multiply(2, fields), add(panel_count + result_count, arena.size())), sizeof(double));
+    unsigned run_eri_workers = 1U;
+    if (aos >= 12 && options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique) {
+      const std::size_t num_pairs = aos * (aos + 1) / 2;
+      run_eri_workers = bounded_integral_workers((num_pairs + 1) / 2, per_worker_run_bytes,
+                                                 parallel_scratch_budget);
+    }
+    std::vector<std::vector<double>> run_worker_stage, run_worker_corr;
+    if (run_eri_workers > 1U) {
+      try {
+        run_worker_stage.resize(run_eri_workers);
+        run_worker_corr.resize(run_eri_workers);
+        for (unsigned tid = 1U; tid < run_eri_workers; ++tid) {
+          run_worker_stage[tid].assign(fields, 0.0);
+          run_worker_corr[tid].assign(fields, 0.0);
         }
-        census.ao_quartets = add(census.ao_quartets, 1);
-        if (++since_validation == options.validation_quartets) {
-          validate();
-          since_validation = 0;
-        }
+      } catch (const std::bad_alloc&) {
+        run_worker_stage.clear();
+        run_worker_corr.clear();
+        run_eri_workers = 1U;
+      }
+    }
+    if (run_eri_workers > 1U) {
+      const auto pairs = unique_ao_pairs(aos);
+      const std::size_t num_pairs = pairs.size();
+      std::vector<HostNuclearIntegralWork> worker_work(run_eri_workers);
+      const std::size_t arena_size = arena.size();
+      runtime::web_threads::run_parallel(run_eri_workers, [&](unsigned tid, unsigned active) {
+        std::span<double> l_stage = tid == 0U ? stage : std::span<double>(run_worker_stage[tid]);
+        std::span<double> l_corr = tid == 0U ? correction : std::span<double>(run_worker_corr[tid]);
+        std::vector<double> l_panels(panel_count), l_result(result_count), l_arena(arena_size);
+        auto& lw = worker_work[tid];
+        const auto l_acc_field = [&](std::size_t field, double value, double scale) {
+          finite(scale);
+          const auto term = scale * value;
+          const auto adjusted = term - l_corr[field];
+          const auto total = l_stage[field] + adjusted;
+          finite(term);
+          finite(adjusted);
+          finite(total);
+          l_corr[field] = (total - l_stage[field]) - adjusted;
+          finite(l_corr[field]);
+          l_stage[field] = total;
+          lw.projection_lanes = add(lw.projection_lanes, 1);
+        };
+        const auto l_acc = [&](std::span<const double, 4> jet, double scale) {
+          for (std::size_t field = 0; field < 4; ++field) l_acc_field(field, jet[field], scale);
+        };
+        const auto l_scatter = [&](std::size_t atom, std::size_t origin, std::size_t axis,
+                                   double gradient, double mixed, double scale,
+                                   double moving_scale) {
+          if (atom == origin) return;
+          for (const auto field : {std::size_t{2}, 2 + 3 * atoms}) {
+            const auto value = field == 2 ? gradient : mixed;
+            l_acc_field(field + 3 * atom + axis, value, scale);
+            l_acc_field(field + 3 * origin + axis, -value, scale);
+          }
+          l_acc_field(2 + 3 * atoms + 3 * atom + axis, gradient, moving_scale);
+          l_acc_field(2 + 3 * atoms + 3 * origin + axis, -gradient, moving_scale);
+        };
+        for_each_folded_pair(num_pairs, tid, active, [&](std::size_t p1) {
+          const auto [i1, j1] = pairs[p1];
+          for (std::size_t p2 = 0; p2 <= p1; ++p2) {
+            const std::array<std::size_t, 4> indices{i1, j1, pairs[p2][0], pairs[p2][1]};
+            std::array<double, 2> quartet_weight{};
+            quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
+              const auto incidence_weight =
+                  weight_with(quartet, incidence, l_panels, l_result, l_arena, lw);
+              for (std::size_t lane = 0; lane < quartet_weight.size(); ++lane) {
+                quartet_weight[lane] += incidence_weight[lane];
+                finite(quartet_weight[lane]);
+              }
+              lw.ao_quartets = add(lw.ao_quartets, 1);
+            });
+            std::array<double, 17> record{};
+            std::array<double, 12> moving_left{}, moving_right{};
+            const auto origin = orbitals[indices[3]].atom;
+            for (std::size_t slot = 0; slot < 4; ++slot) {
+              const auto atom = orbitals[indices[slot]].atom;
+              for (std::size_t axis = 0; axis < 3; ++axis) {
+                record[4 + 3 * slot + axis] =
+                    basis.packed[3 * atom + axis] - basis.packed[3 * origin + axis];
+                if (!column_schedule)
+                  moving_left[3 * slot + axis] = left[3 * atom + axis] - left[3 * origin + axis];
+                moving_right[3 * slot + axis] = right[3 * atom + axis] - right[3 * origin + axis];
+              }
+            }
+            record[16] = 1;
+            const bool first_only = std::all_of(moving_right.begin(), moving_right.end(),
+                                                [](double value) { return value == 0; });
+            const bool value_only =
+                std::all_of(indices.begin(), indices.end(),
+                            [&](std::size_t index) { return orbitals[index].atom == origin; });
+            std::array<unsigned, 4> angular{};
+            const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
+                                      double scale) -> void {
+              if (slot == 4) {
+                std::array<double, 25> primitive_jet{};
+                lw.eri_primitives = add(lw.eri_primitives, 1);
+                bool valid{};
+                if (value_only) {
+                  lw.eri_value_only_primitives = add(lw.eri_value_only_primitives, 1);
+                  valid = integrals::full_range_primitive_value_cpu(
+                      angular.data(), component, record.data(), primitive_jet.data());
+                } else if (first_only) {
+                  lw.eri_first_only_primitives = add(lw.eri_first_only_primitives, 1);
+                  valid = integrals::full_range_primitive_first_cpu(
+                      angular.data(), component, record.data(), primitive_jet.data());
+                } else {
+                  lw.eri_mixed_primitives = add(lw.eri_mixed_primitives, 1);
+                  valid = integrals::full_range_primitive_mixed_cpu(
+                      angular.data(), component, record.data(), moving_right.data(),
+                      primitive_jet.data());
+                }
+                if (!valid) throw std::domain_error("canonical mixed ERI primitive failed");
+                const auto w0 = scale * quartet_weight[0], w1 = scale * quartet_weight[1];
+                if (column_schedule) {
+                  double directional{};
+                  for (std::size_t coordinate = 0; coordinate < 9; ++coordinate) {
+                    directional += moving_right[coordinate] * primitive_jet[1 + coordinate];
+                    l_scatter(orbitals[indices[coordinate / 3]].atom, origin, coordinate % 3,
+                              primitive_jet[1 + coordinate], primitive_jet[13 + coordinate], w0,
+                              w1);
+                  }
+                  l_acc_field(0, primitive_jet[0], w0);
+                  l_acc_field(1, directional, w0);
+                  l_acc_field(1, primitive_jet[0], w1);
+                } else {
+                  std::array<double, 4> jet{primitive_jet[0], 0, 0, 0};
+                  for (std::size_t coordinate = 0; coordinate < 12; ++coordinate) {
+                    jet[1] += moving_left[coordinate] * primitive_jet[1 + coordinate];
+                    jet[2] += moving_right[coordinate] * primitive_jet[1 + coordinate];
+                    jet[3] += moving_left[coordinate] * primitive_jet[13 + coordinate];
+                  }
+                  l_acc(jet, w0);
+                }
+                return;
+              }
+              const auto& ao = orbitals[indices[slot]];
+              for (std::size_t term = 0; term < ao.terms; ++term) {
+                const auto* expansion = ao.record + 4 + 4 * term;
+                const auto degree =
+                    static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
+                angular[slot] = degree;
+                const auto local_component =
+                    primitive::component_index(expansion[0], expansion[1], expansion[2]) -
+                    degree * (degree + 1) * (degree + 2) / 6;
+                const auto size = (degree + 1) * (degree + 2) / 2;
+                for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+                  record[slot] = radial[2 * index];
+                  self(self, slot + 1, component * size + local_component,
+                       scale * expansion[3] * radial[2 * index + 1]);
+                }
+              }
+            };
+            evaluate(evaluate, 0, 0, 1);
+          }
+        });
       });
-      std::array<double, 17> record{};
-      std::array<double, 12> moving_left{}, moving_right{};
-      const auto origin = orbitals[indices[3]].atom;
-      for (std::size_t slot = 0; slot < 4; ++slot) {
-        const auto atom = orbitals[indices[slot]].atom;
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-          record[4 + 3 * slot + axis] =
-              basis.packed[3 * atom + axis] - basis.packed[3 * origin + axis];
-          if (!column_schedule)
-            moving_left[3 * slot + axis] = left[3 * atom + axis] - left[3 * origin + axis];
-          moving_right[3 * slot + axis] = right[3 * atom + axis] - right[3 * origin + axis];
+      for (unsigned tid = 1U; tid < run_eri_workers; ++tid) {
+        for (std::size_t field = 0; field < fields; ++field) {
+          const auto saved_lanes = census.projection_lanes;
+          accumulate_field(field, run_worker_stage[tid][field], 1.0);
+          accumulate_field(field, -run_worker_corr[tid][field], 1.0);
+          census.projection_lanes = saved_lanes;
         }
       }
-      record[16] = 1;
-      // Only the integral's mixed field vanishes under common right motion.
-      // Its value and first gradients still contract nonzero moving-D/W weights.
-      const bool first_only = options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique &&
-                              std::all_of(moving_right.begin(), moving_right.end(),
-                                          [](double value) { return value == 0; });
-      // A single physical owner also zeros every left nuclear scatter. Keep
-      // the value for scalar and moving-D fields, not independent gradients.
-      const bool value_only = options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique &&
-                              std::all_of(indices.begin(), indices.end(), [&](std::size_t index) {
-                                return orbitals[index].atom == origin;
-                              });
-      std::array<unsigned, 4> angular{};
-      const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
-                                double scale) -> void {
-        if (slot == 4) {
-          std::array<double, 25> primitive_jet{};
-          census.eri_primitives = add(census.eri_primitives, 1);
-          bool valid{};
-          if (value_only) {
-            census.eri_value_only_primitives = add(census.eri_value_only_primitives, 1);
-            valid = integrals::full_range_primitive_value_cpu(angular.data(), component,
-                                                              record.data(), primitive_jet.data());
-          } else if (first_only) {
-            census.eri_first_only_primitives = add(census.eri_first_only_primitives, 1);
-            valid = integrals::full_range_primitive_first_cpu(angular.data(), component,
-                                                              record.data(), primitive_jet.data());
-          } else {
-            census.eri_mixed_primitives = add(census.eri_mixed_primitives, 1);
-            valid = integrals::full_range_primitive_mixed_cpu(angular.data(), component,
-                                                              record.data(), moving_right.data(),
-                                                              primitive_jet.data());
+      for (const auto& lw : worker_work) merge_integral_work(census, lw);
+    } else {
+      std::size_t since_validation{};
+      EriProgress eri_progress{census.eri_primitives};
+      integral_quartets(aos, options.eri_schedule, [&](const auto& indices) {
+        // Physical nuclear jets are invariant across this real-ERI orbit. Sum
+        // compiler weights, including explicit D' terms, before canonical scatter.
+        std::array<double, 2> quartet_weight{};
+        quartet_incidences(indices, options.eri_schedule, [&](const auto& incidence) {
+          const auto incidence_weight = weight(quartet, incidence, panels, result, arena);
+          for (std::size_t lane = 0; lane < quartet_weight.size(); ++lane) {
+            quartet_weight[lane] += incidence_weight[lane];
+            finite(quartet_weight[lane]);
           }
-          if (!valid) throw std::domain_error("canonical mixed ERI primitive failed");
-          const auto weight = scale * quartet_weight[0], moving_weight = scale * quartet_weight[1];
-          if (column_schedule) {
-            double directional{};
-            for (std::size_t coordinate = 0; coordinate < 9; ++coordinate) {
-              directional += moving_right[coordinate] * primitive_jet[1 + coordinate];
-              scatter(orbitals[indices[coordinate / 3]].atom, origin, coordinate % 3,
-                      primitive_jet[1 + coordinate], primitive_jet[13 + coordinate], weight,
-                      moving_weight);
-            }
-            accumulate_field(0, primitive_jet[0], weight);
-            accumulate_field(1, directional, weight);
-            accumulate_field(1, primitive_jet[0], moving_weight);
-          } else {
-            std::array<double, 4> jet{primitive_jet[0], 0, 0, 0};
-            for (std::size_t coordinate = 0; coordinate < 12; ++coordinate) {
-              jet[1] += moving_left[coordinate] * primitive_jet[1 + coordinate];
-              jet[2] += moving_right[coordinate] * primitive_jet[1 + coordinate];
-              jet[3] += moving_left[coordinate] * primitive_jet[13 + coordinate];
-            }
-            accumulate(jet, weight);
+          census.ao_quartets = add(census.ao_quartets, 1);
+          if (++since_validation == options.validation_quartets) {
+            validate();
+            since_validation = 0;
           }
-          return;
-        }
-        const auto& ao = orbitals[indices[slot]];
-        for (std::size_t term = 0; term < ao.terms; ++term) {
-          const auto* expansion = ao.record + 4 + 4 * term;
-          const auto degree = static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
-          angular[slot] = degree;
-          const auto local_component =
-              primitive::component_index(expansion[0], expansion[1], expansion[2]) -
-              degree * (degree + 1) * (degree + 2) / 6;
-          const auto size = (degree + 1) * (degree + 2) / 2;
-          for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
-            record[slot] = radial[2 * index];
-            self(self, slot + 1, component * size + local_component,
-                 scale * expansion[3] * radial[2 * index + 1]);
+        });
+        std::array<double, 17> record{};
+        std::array<double, 12> moving_left{}, moving_right{};
+        const auto origin = orbitals[indices[3]].atom;
+        for (std::size_t slot = 0; slot < 4; ++slot) {
+          const auto atom = orbitals[indices[slot]].atom;
+          for (std::size_t axis = 0; axis < 3; ++axis) {
+            record[4 + 3 * slot + axis] =
+                basis.packed[3 * atom + axis] - basis.packed[3 * origin + axis];
+            if (!column_schedule)
+              moving_left[3 * slot + axis] = left[3 * atom + axis] - left[3 * origin + axis];
+            moving_right[3 * slot + axis] = right[3 * atom + axis] - right[3 * origin + axis];
           }
         }
-      };
-      evaluate(evaluate, 0, 0, 1);
-      eri_progress.completed(census);
-    });
+        record[16] = 1;
+        // Only the integral's mixed field vanishes under common right motion.
+        // Its value and first gradients still contract nonzero moving-D/W weights.
+        const bool first_only = options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique &&
+                                std::all_of(moving_right.begin(), moving_right.end(),
+                                            [](double value) { return value == 0; });
+        // A single physical owner also zeros every left nuclear scatter. Keep
+        // the value for scalar and moving-D fields, not independent gradients.
+        const bool value_only = options.eri_schedule == HostNuclearEriSchedule::SymmetryUnique &&
+                                std::all_of(indices.begin(), indices.end(), [&](std::size_t index) {
+                                  return orbitals[index].atom == origin;
+                                });
+        std::array<unsigned, 4> angular{};
+        const auto evaluate = [&](const auto& self, std::size_t slot, unsigned component,
+                                  double scale) -> void {
+          if (slot == 4) {
+            std::array<double, 25> primitive_jet{};
+            census.eri_primitives = add(census.eri_primitives, 1);
+            bool valid{};
+            if (value_only) {
+              census.eri_value_only_primitives = add(census.eri_value_only_primitives, 1);
+              valid = integrals::full_range_primitive_value_cpu(
+                  angular.data(), component, record.data(), primitive_jet.data());
+            } else if (first_only) {
+              census.eri_first_only_primitives = add(census.eri_first_only_primitives, 1);
+              valid = integrals::full_range_primitive_first_cpu(
+                  angular.data(), component, record.data(), primitive_jet.data());
+            } else {
+              census.eri_mixed_primitives = add(census.eri_mixed_primitives, 1);
+              valid = integrals::full_range_primitive_mixed_cpu(angular.data(), component,
+                                                                record.data(), moving_right.data(),
+                                                                primitive_jet.data());
+            }
+            if (!valid) throw std::domain_error("canonical mixed ERI primitive failed");
+            const auto weight = scale * quartet_weight[0],
+                       moving_weight = scale * quartet_weight[1];
+            if (column_schedule) {
+              double directional{};
+              for (std::size_t coordinate = 0; coordinate < 9; ++coordinate) {
+                directional += moving_right[coordinate] * primitive_jet[1 + coordinate];
+                scatter(orbitals[indices[coordinate / 3]].atom, origin, coordinate % 3,
+                        primitive_jet[1 + coordinate], primitive_jet[13 + coordinate], weight,
+                        moving_weight);
+              }
+              accumulate_field(0, primitive_jet[0], weight);
+              accumulate_field(1, directional, weight);
+              accumulate_field(1, primitive_jet[0], moving_weight);
+            } else {
+              std::array<double, 4> jet{primitive_jet[0], 0, 0, 0};
+              for (std::size_t coordinate = 0; coordinate < 12; ++coordinate) {
+                jet[1] += moving_left[coordinate] * primitive_jet[1 + coordinate];
+                jet[2] += moving_right[coordinate] * primitive_jet[1 + coordinate];
+                jet[3] += moving_left[coordinate] * primitive_jet[13 + coordinate];
+              }
+              accumulate(jet, weight);
+            }
+            return;
+          }
+          const auto& ao = orbitals[indices[slot]];
+          for (std::size_t term = 0; term < ao.terms; ++term) {
+            const auto* expansion = ao.record + 4 + 4 * term;
+            const auto degree = static_cast<unsigned>(expansion[0] + expansion[1] + expansion[2]);
+            angular[slot] = degree;
+            const auto local_component =
+                primitive::component_index(expansion[0], expansion[1], expansion[2]) -
+                degree * (degree + 1) * (degree + 2) / 6;
+            const auto size = (degree + 1) * (degree + 2) / 2;
+            for (std::size_t index = ao.begin; index < ao.begin + ao.count; ++index) {
+              record[slot] = radial[2 * index];
+              self(self, slot + 1, component * size + local_component,
+                   scale * expansion[3] * radial[2 * index + 1]);
+            }
+          }
+        };
+        evaluate(evaluate, 0, 0, 1);
+        eri_progress.completed(census);
+      });
+    }
     validate();
     if (column_schedule &&
         (!std::equal(right.begin(), right.end(), external_right.begin()) ||
@@ -1926,6 +2772,7 @@ class HostKsNuclearIntegralCurvature::Impl : public IntegralFrame {
   const maps::Program& metric;
   const maps::Program& quartet;
   std::size_t storage_count{};
+  std::size_t parallel_scratch_budget{128ULL << 20};
   std::unique_ptr<double[]> storage;
   PolynomialLayout polynomial;
   std::span<double> projected_density, projection_compensation, density_snapshot, basis_snapshot;
@@ -1957,6 +2804,9 @@ void HostKsNuclearIntegralCurvature::apply_column(std::span<const double> right,
 }
 void HostKsNuclearIntegralCurvature::apply_matrix(std::span<double> output) {
   impl_->apply_matrix(output);
+}
+void HostKsNuclearIntegralCurvature::set_parallel_scratch_budget(std::size_t bytes) noexcept {
+  impl_->parallel_scratch_budget = bytes;
 }
 HostNuclearIntegralPlan HostKsNuclearIntegralCurvature::resources() const noexcept {
   return impl_->resources;

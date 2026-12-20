@@ -151,6 +151,8 @@ class HostKsNuclearIntegrals {
   void apply_density_response(std::span<const double> density_right,
                               std::span<const double> weighted_density_right,
                               std::span<double> output, std::size_t max_map_terms);
+  /** Bound extra per-worker scratch memory for multi-threaded integral loops. */
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept;
   [[nodiscard]] HostNuclearIntegralPlan resources() const noexcept;
   [[nodiscard]] HostNuclearIntegralWork work() const noexcept;
 
@@ -237,6 +239,8 @@ class HostKsNuclearIntegralCurvature {
    * Output publishes transactionally; no symmetrization or rigid-mode repair.
    */
   void apply_matrix(std::span<double> output);
+  /** Bound extra per-worker scratch memory for multi-threaded curvature loops. */
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept;
   [[nodiscard]] HostNuclearIntegralPlan resources() const noexcept;
   [[nodiscard]] HostNuclearIntegralWork work() const noexcept;
 

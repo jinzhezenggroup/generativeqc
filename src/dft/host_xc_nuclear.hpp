@@ -49,6 +49,8 @@ class HostGgaNuclearXc {
   HostGgaNuclearXc& operator=(const HostGgaNuclearXc&) = delete;
 
   void apply(std::span<const double> direction, std::span<double> output);
+  /** Bound extra per-worker scratch memory for multi-threaded tile evaluation. */
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept;
   [[nodiscard]] HostGgaNuclearWork work() const noexcept;
   [[nodiscard]] HostGgaNuclearPlan resources() const noexcept;
 

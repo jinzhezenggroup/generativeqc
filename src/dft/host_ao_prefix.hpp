@@ -121,6 +121,61 @@ class HostAoPrefix {
     std::copy_n(grid_.weights().begin() + begin, count, weights.begin());
   }
 
+  struct WorkDelta {
+    std::size_t reads{}, evaluated_points{}, cached_points{};
+  };
+
+  /** Thread-safe tile read for distinct whole tiles (begin = tile_idx * tile_).
+   * Distinct tiles access disjoint entries_ and storage_ slices. Caller validates
+   * frame identity and merges WorkDelta outside the parallel region. */
+  [[nodiscard]] WorkDelta read_concurrent(std::size_t begin, std::size_t count,
+                                          std::span<double> ao, std::span<double> weights) {
+    validate_shape();
+    if (begin > grid_count_ || count > grid_count_ - begin ||
+        count > std::numeric_limits<std::size_t>::max() / basis_count_ / 4 ||
+        ao.size() != 4 * count * basis_count_ || weights.size() != count)
+      throw std::invalid_argument("native AO-prefix tile shape mismatch");
+    WorkDelta delta{1, 0, 0};
+    if (!count) return delta;
+    std::fenv_t before{};
+    const bool environment_valid = std::fegetenv(&before) == 0;
+    const bool cacheable =
+        storage_ && environment_valid && begin % tile_ == 0 && begin < points_ &&
+        count <= points_ - begin && count == std::min(tile_, grid_count_ - begin) &&
+        std::memcmp(storage_.get(), basis_.packed.data(), basis_size_ * sizeof(double)) == 0;
+    auto* saved_points = cacheable ? storage_.get() + basis_size_ + 3 * begin : nullptr;
+    auto* saved_ao =
+        cacheable ? storage_.get() + basis_size_ + 3 * points_ + 4 * begin * basis_count_ : nullptr;
+    auto* entry = cacheable ? &entries_[begin / tile_] : nullptr;
+    const auto* points = grid_.points().data() + 3 * begin;
+    if (entry && entry->ready && std::memcmp(&entry->before, &before, sizeof(before)) == 0 &&
+        std::memcmp(saved_points, points, 3 * count * sizeof(double)) == 0 &&
+        std::fesetenv(&entry->after) == 0) {
+      std::copy_n(saved_ao, ao.size(), ao.begin());
+      delta.cached_points = count;
+    } else {
+      basis_.evaluate(points, count, 1, 0, basis_count_, ao.data(), ao.size());
+      delta.evaluated_points = count;
+      std::fenv_t after{};
+      if (entry && !entry->ready && std::fegetenv(&after) == 0 &&
+          std::all_of(ao.begin(), ao.end(), [](double value) { return std::isfinite(value); })) {
+        std::copy_n(points, 3 * count, saved_points);
+        std::copy(ao.begin(), ao.end(), saved_ao);
+        std::memcpy(&entry->before, &before, sizeof(before));
+        std::memcpy(&entry->after, &after, sizeof(after));
+        entry->ready = true;
+      }
+    }
+    std::copy_n(grid_.weights().begin() + begin, count, weights.begin());
+    return delta;
+  }
+
+  void merge_work(const WorkDelta& delta) noexcept {
+    reads_ += delta.reads;
+    evaluated_points_ += delta.evaluated_points;
+    cached_points_ += delta.cached_points;
+  }
+
   std::size_t numeric_bytes() const noexcept { return elements_ * sizeof(double); }
   std::size_t prefix_points() const noexcept { return points_; }
   std::size_t reads() const noexcept { return reads_; }

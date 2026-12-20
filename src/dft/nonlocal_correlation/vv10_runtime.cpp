@@ -389,4 +389,338 @@ generativeqc_status Vv10Plan::execute(
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+namespace {
+
+/** First-order forward-mode dual number for exact VV10/rVV10 pair JVP. */
+struct Dual {
+  double v{};
+  double d{};
+};
+
+inline Dual operator+(Dual a, Dual b) noexcept { return {a.v + b.v, a.d + b.d}; }
+inline Dual operator-(Dual a, Dual b) noexcept { return {a.v - b.v, a.d - b.d}; }
+inline Dual operator-(Dual a) noexcept { return {-a.v, -a.d}; }
+inline Dual operator*(Dual a, Dual b) noexcept { return {a.v * b.v, a.v * b.d + a.d * b.v}; }
+inline Dual operator*(double s, Dual a) noexcept { return {s * a.v, s * a.d}; }
+inline Dual operator*(Dual a, double s) noexcept { return {a.v * s, a.d * s}; }
+inline Dual operator/(Dual a, Dual b) noexcept {
+  const double inv = 1.0 / b.v;
+  return {a.v * inv, (a.d * b.v - a.v * b.d) * (inv * inv)};
+}
+inline Dual dual_inv(Dual a) noexcept {
+  const double inv = 1.0 / a.v;
+  return {inv, -a.d * (inv * inv)};
+}
+inline Dual dual_sqrt(Dual a) noexcept {
+  const double s = std::sqrt(a.v);
+  return {s, a.d / (2.0 * s)};
+}
+inline Dual dual_pow(Dual a, double p) noexcept {
+  const double val = std::pow(a.v, p);
+  return {val, (p * val / a.v) * a.d};
+}
+inline bool finite_dual(Dual a) noexcept { return std::isfinite(a.v) && std::isfinite(a.d); }
+
+}  // namespace
+
+generativeqc_status execute_vv10_second_order_cpu(
+    Vv10Parameters parameters, std::size_t point_count, std::span<const double> fields,
+    std::span<const double> direction, std::size_t budget_bytes, double& energy,
+    std::span<double> base_partials, std::span<double> directional_partials, std::string& detail) {
+  detail.clear();
+  constexpr std::size_t kFields = 9;
+  if (parameters.variant != Vv10Variant::vv10 && parameters.variant != Vv10Variant::rvv10) {
+    detail = "unsupported VV10/rVV10 second-order variant";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!finite_positive(parameters.b) || !finite_positive(parameters.c) ||
+      !std::isfinite(parameters.coefficient)) {
+    detail = "VV10/rVV10 parameters must be finite with positive b and c";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (point_count > std::numeric_limits<std::size_t>::max() / kFields) {
+    detail = "VV10/rVV10 second-order point count overflow";
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+  const std::size_t total_elements = kFields * point_count;
+  if (fields.size() != total_elements || direction.size() != total_elements ||
+      base_partials.size() != total_elements || directional_partials.size() != total_elements) {
+    detail = "VV10/rVV10 second-order array shape mismatch";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (point_count == 0) {
+    energy = 0.0;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+
+  // O(N) precomputed local dual arrays (16 Duals = 32 doubles per active point).
+  constexpr std::size_t kDoublesPerPoint = 32;
+  if (point_count > std::numeric_limits<std::size_t>::max() / (kDoublesPerPoint * sizeof(double))) {
+    detail = "VV10/rVV10 second-order workspace size overflow";
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+  const std::size_t workspace_bytes = point_count * kDoublesPerPoint * sizeof(double);
+  if (workspace_bytes > budget_bytes) {
+    detail = "VV10/rVV10 second-order workspace exceeds grid_budget_bytes";
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+
+  constexpr double kPi = 3.141592653589793238462643383279502884;
+  constexpr double kFourPiOverThree = (4.0 * kPi) / 3.0;
+  constexpr double kNinePi = 9.0 * kPi;
+  const double b = parameters.b;
+  const double c = parameters.c;
+  const double factor = parameters.coefficient;
+  const double beta = std::pow(3.0 / (b * b), 0.75) / 32.0;
+  const double kappa_pref = 1.5 * kPi * b;
+  if (!std::isfinite(beta)) {
+    detail = "VV10/rVV10 beta is nonfinite";
+    return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  }
+
+  for (std::size_t idx = 0; idx < total_elements; ++idx) {
+    if (!std::isfinite(fields[idx]) || !std::isfinite(direction[idx])) {
+      detail = "VV10/rVV10 second-order inputs must be finite";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+  }
+
+  std::vector<Dual> m_arr, omega_arr, kappa_arr, domega_drho_arr, domega_dsigma_arr,
+      dkappa_drho_arr, u_arr, k32_arr;
+  try {
+    m_arr.resize(point_count);
+    omega_arr.resize(point_count);
+    kappa_arr.resize(point_count);
+    domega_drho_arr.resize(point_count);
+    domega_dsigma_arr.resize(point_count);
+    dkappa_drho_arr.resize(point_count);
+    if (parameters.variant == Vv10Variant::rvv10) {
+      u_arr.resize(point_count);
+      k32_arr.resize(point_count);
+    }
+  } catch (const std::bad_alloc&) {
+    detail = "VV10/rVV10 second-order workspace allocation failed";
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+
+  const auto f_at = [&](std::size_t row, std::size_t i) -> Dual {
+    return {fields[row * point_count + i], direction[row * point_count + i]};
+  };
+
+  for (std::size_t i = 0; i < point_count; ++i) {
+    const Dual rho = f_at(0, i);
+    if (!(rho.v > 0.0)) {
+      detail = "VV10/rVV10 second-order active points require strictly positive density";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    const Dual gx = f_at(1, i);
+    const Dual gy = f_at(2, i);
+    const Dual gz = f_at(3, i);
+    const Dual w = f_at(5, i);
+    const Dual sigma = gx * gx + gy * gy + gz * gz;
+    const Dual rho2 = rho * rho;
+    const Dual rho4 = rho2 * rho2;
+    const Dual inv_rho4 = dual_inv(rho4);
+    const Dual inv_rho5 = inv_rho4 * dual_inv(rho);
+    const Dual arg = c * (sigma * sigma) * inv_rho4 + kFourPiOverThree * rho;
+    if (!(arg.v > 0.0) || !finite_dual(arg)) {
+      detail = "VV10/rVV10 local frequency argument is nonpositive or nonfinite";
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    }
+    const Dual omega = dual_sqrt(arg);
+    const Dual inv_omega = dual_inv(omega);
+    const Dual domega_drho =
+        ((-4.0 * c) * (sigma * sigma) * inv_rho5 + Dual{kFourPiOverThree, 0.0}) * (0.5 * inv_omega);
+    const Dual domega_dsigma = (c * sigma) * inv_rho4 * inv_omega;
+    const Dual kappa = kappa_pref * dual_pow(rho * (1.0 / kNinePi), 1.0 / 6.0);
+    const Dual dkappa_drho = kappa * dual_inv(6.0 * rho);
+    if (!finite_dual(omega) || !finite_dual(kappa) || !(omega.v > 0.0) || !(kappa.v > 0.0) ||
+        !finite_dual(domega_drho) || !finite_dual(domega_dsigma) || !finite_dual(dkappa_drho)) {
+      detail = "VV10/rVV10 local scale derivatives are nonfinite";
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    }
+    m_arr[i] = w * rho;
+    omega_arr[i] = omega;
+    kappa_arr[i] = kappa;
+    domega_drho_arr[i] = domega_drho;
+    domega_dsigma_arr[i] = domega_dsigma;
+    dkappa_drho_arr[i] = dkappa_drho;
+    if (parameters.variant == Vv10Variant::rvv10) {
+      u_arr[i] = omega * dual_inv(kappa);
+      k32_arr[i] = kappa * dual_sqrt(kappa);
+      if (!finite_dual(u_arr[i]) || !finite_dual(k32_arr[i])) {
+        detail = "rVV10 preconditioned local scales are nonfinite";
+        return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      }
+    }
+  }
+
+  std::vector<double> staged_base, staged_delta;
+  try {
+    staged_base.assign(total_elements, 0.0);
+    staged_delta.assign(total_elements, 0.0);
+  } catch (const std::bad_alloc&) {
+    detail = "VV10/rVV10 second-order output staging allocation failed";
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+
+  const bool is_rvv10 = parameters.variant == Vv10Variant::rvv10;
+  const auto eval_row = [&](std::size_t i, double& row_energy) -> bool {
+    const Dual rho_i = f_at(0, i);
+    const Dual gx_i = f_at(1, i);
+    const Dual gy_i = f_at(2, i);
+    const Dual gz_i = f_at(3, i);
+    const Dual w_i = f_at(5, i);
+    const Dual xi = f_at(6, i);
+    const Dual yi = f_at(7, i);
+    const Dual zi = f_at(8, i);
+    const Dual m_i = m_arr[i];
+    const Dual omega_i = omega_arr[i];
+    const Dual kappa_i = kappa_arr[i];
+
+    Dual sum_phi{};
+    Dual sum_omega{};
+    Dual sum_kappa{};
+    Dual sum_rx{};
+    Dual sum_ry{};
+    Dual sum_rz{};
+
+    if (!is_rvv10) {
+      for (std::size_t j = 0; j < point_count; ++j) {
+        const Dual dx = xi - f_at(6, j);
+        const Dual dy = yi - f_at(7, j);
+        const Dual dz = zi - f_at(8, j);
+        const Dual r2 = dx * dx + dy * dy + dz * dz;
+        const Dual g1 = omega_i * r2 + kappa_i;
+        const Dual g2 = omega_arr[j] * r2 + kappa_arr[j];
+        const Dual g12 = g1 + g2;
+        const Dual inv_g1 = dual_inv(g1);
+        const Dual inv_g2 = dual_inv(g2);
+        const Dual inv_g12 = dual_inv(g12);
+        const Dual phi = -1.5 * (inv_g1 * inv_g2 * inv_g12);
+        const Dual dphi_dg1 = -phi * (inv_g1 + inv_g12);
+        const Dual dphi_dg2 = -phi * (inv_g2 + inv_g12);
+        const Dual dphi_dr2 = omega_i * dphi_dg1 + omega_arr[j] * dphi_dg2;
+        const Dual mj = m_arr[j];
+        const Dual mj_dg1 = mj * dphi_dg1;
+        sum_phi = sum_phi + mj * phi;
+        sum_omega = sum_omega + mj_dg1 * r2;
+        sum_kappa = sum_kappa + mj_dg1;
+        const Dual rcoeff = (2.0 * mj) * dphi_dr2;
+        sum_rx = sum_rx + rcoeff * dx;
+        sum_ry = sum_ry + rcoeff * dy;
+        sum_rz = sum_rz + rcoeff * dz;
+      }
+    } else {
+      const Dual u_i = u_arr[i];
+      const Dual inv_k32_i = dual_inv(k32_arr[i]);
+      const Dual inv_kappa_i = dual_inv(kappa_i);
+      for (std::size_t j = 0; j < point_count; ++j) {
+        const Dual dx = xi - f_at(6, j);
+        const Dual dy = yi - f_at(7, j);
+        const Dual dz = zi - f_at(8, j);
+        const Dual r2 = dx * dx + dy * dy + dz * dz;
+        const Dual u_j = u_arr[j];
+        const Dual g1 = u_i * r2 + Dual{1.0, 0.0};
+        const Dual g2 = u_j * r2 + Dual{1.0, 0.0};
+        const Dual g12 = g1 + g2;
+        const Dual inv_g1 = dual_inv(g1);
+        const Dual inv_g2 = dual_inv(g2);
+        const Dual inv_g12 = dual_inv(g12);
+        const Dual inv_k32_j = dual_inv(k32_arr[j]);
+        const Dual phi = -1.5 * (inv_k32_i * inv_k32_j * inv_g1 * inv_g2 * inv_g12);
+        const Dual dphi_dg1 = -phi * (inv_g1 + inv_g12);
+        const Dual dphi_dg2 = -phi * (inv_g2 + inv_g12);
+        const Dual dphi_dui = r2 * dphi_dg1;
+        const Dual dphi_domega = dphi_dui * inv_kappa_i;
+        const Dual dphi_dkappa = -(inv_kappa_i * (1.5 * phi + u_i * dphi_dui));
+        const Dual dphi_dr2 = u_i * dphi_dg1 + u_j * dphi_dg2;
+        const Dual mj = m_arr[j];
+        sum_phi = sum_phi + mj * phi;
+        sum_omega = sum_omega + mj * dphi_domega;
+        sum_kappa = sum_kappa + mj * dphi_dkappa;
+        const Dual rcoeff = (2.0 * mj) * dphi_dr2;
+        sum_rx = sum_rx + rcoeff * dx;
+        sum_ry = sum_ry + rcoeff * dy;
+        sum_rz = sum_rz + rcoeff * dz;
+      }
+    }
+
+    if (!finite_dual(sum_phi) || !finite_dual(sum_omega) || !finite_dual(sum_kappa) ||
+        !finite_dual(sum_rx) || !finite_dual(sum_ry) || !finite_dual(sum_rz))
+      return false;
+
+    const Dual d_rho =
+        factor * (w_i * (sum_phi + Dual{beta, 0.0}) +
+                  m_i * (domega_drho_arr[i] * sum_omega + dkappa_drho_arr[i] * sum_kappa));
+    const Dual g_coeff = (2.0 * factor) * m_i * domega_dsigma_arr[i] * sum_omega;
+    const Dual d_gx = g_coeff * gx_i;
+    const Dual d_gy = g_coeff * gy_i;
+    const Dual d_gz = g_coeff * gz_i;
+    const Dual d_w = factor * rho_i * (sum_phi + Dual{beta, 0.0});
+    const Dual d_x = (factor * m_i) * sum_rx;
+    const Dual d_y = (factor * m_i) * sum_ry;
+    const Dual d_z = (factor * m_i) * sum_rz;
+
+    const std::array<Dual, kFields> out{d_rho, d_gx, d_gy, d_gz, Dual{0.0, 0.0},
+                                        d_w,   d_x,  d_y,  d_z};
+    for (std::size_t row = 0; row < kFields; ++row) {
+      if (!finite_dual(out[row])) return false;
+      staged_base[row * point_count + i] = out[row].v;
+      staged_delta[row * point_count + i] = out[row].d;
+    }
+    row_energy = factor * m_i.v * (0.5 * sum_phi.v + beta);
+    return std::isfinite(row_energy);
+  };
+
+  double total_energy = 0.0;
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+  const unsigned n_threads =
+      point_count >= 32 ? runtime::web_threads::worker_count(point_count) : 1U;
+  if (n_threads > 1U) {
+    std::atomic<bool> failed{false};
+    std::vector<double> partial_energy(n_threads, 0.0);
+    runtime::web_threads::run_parallel(n_threads, [&](unsigned tid, unsigned num_workers) {
+      const std::size_t row_begin = (point_count * tid) / num_workers;
+      const std::size_t row_end = (point_count * (tid + 1U)) / num_workers;
+      double local_energy = 0.0;
+      for (std::size_t i = row_begin; i < row_end; ++i) {
+        if (failed.load(std::memory_order_relaxed)) return;
+        double row_e = 0.0;
+        if (!eval_row(i, row_e)) {
+          failed.store(true, std::memory_order_relaxed);
+          return;
+        }
+        local_energy += row_e;
+      }
+      partial_energy[tid] = local_energy;
+    });
+    if (failed.load(std::memory_order_relaxed)) {
+      detail = "VV10/rVV10 second-order pair kernel produced a nonfinite value";
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    }
+    for (double chunk : partial_energy) total_energy += chunk;
+  } else
+#endif
+  {
+    for (std::size_t i = 0; i < point_count; ++i) {
+      double row_e = 0.0;
+      if (!eval_row(i, row_e)) {
+        detail = "VV10/rVV10 second-order pair kernel produced a nonfinite value";
+        return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      }
+      total_energy += row_e;
+    }
+  }
+
+  if (!std::isfinite(total_energy)) {
+    detail = "VV10/rVV10 second-order total energy is nonfinite";
+    return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+  }
+  energy = total_energy;
+  std::copy(staged_base.begin(), staged_base.end(), base_partials.begin());
+  std::copy(staged_delta.begin(), staged_delta.end(), directional_partials.begin());
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 }  // namespace generativeqc::dft::nlc

@@ -18,6 +18,7 @@ independent molecular, spherical/Ni and resource gates remain prerequisites.
 
 from __future__ import annotations
 
+import ctypes as ct
 import time
 import typing
 from copy import deepcopy
@@ -57,6 +58,7 @@ from generativeqc_compiler.xc.potential import (
     assemble_coefficients_directional,
 )
 
+from . import _native
 from ._dft_gradient import (
     StationaryDerivativeContract,
     StationaryKsState,
@@ -414,8 +416,110 @@ class _NativeSemilocalGridPoints:
         )
 
 
+class _NativeNonlocalPairProvider:
+    """Bind the multi-threaded C++ VV10/rVV10 second-order pair kernel."""
+
+    _SYMBOL = "generativeqc_internal_nonlocal_second_order_cpu_v1"
+
+    def __init__(self, library: typing.Any, primitive: typing.Any) -> None:
+        symbol = getattr(library, self._SYMBOL, None)
+        if symbol is None:
+            raise NotImplementedError("native CPU VV10 second-order symbol unavailable")
+        spec = primitive.spec
+        variant = getattr(spec, "variant", None)
+        if variant == "vv10":
+            self._variant_code = _native.NONLOCAL_VV10
+        elif variant == "rvv10":
+            self._variant_code = _native.NONLOCAL_RVV10
+        else:
+            raise NotImplementedError(f"unsupported nonlocal variant: {variant!r}")
+        self._fn = symbol
+        self._fn.argtypes = [
+            ct.c_int32,
+            ct.c_double,
+            ct.c_double,
+            ct.c_double,
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.POINTER(ct.c_double),
+            ct.c_size_t,
+            ct.POINTER(ct.c_double),
+            ct.POINTER(ct.c_double),
+            ct.POINTER(ct.c_double),
+        ]
+        self._fn.restype = ct.c_int
+        self._b = float(spec.b)
+        self._c = float(spec.c)
+        self._coefficient = float(primitive.coefficient)
+        self.identity = canonical_hash(
+            {
+                "native_nonlocal_second_order": self._SYMBOL,
+                "variant": variant,
+                "b": self._b,
+                "c": self._c,
+                "coefficient": self._coefficient,
+            }
+        )
+
+    @classmethod
+    def for_state(
+        cls, state: StationaryKsState, primitive: typing.Any
+    ) -> _NativeNonlocalPairProvider | None:
+        if primitive is None or state._source.backend != "cpu":
+            return None
+        library = getattr(state._source, "_library", None)
+        if library is None or not hasattr(library, cls._SYMBOL):
+            return None
+        try:
+            return cls(library, primitive)
+        except NotImplementedError:
+            return None
+
+    def evaluate(
+        self,
+        fields: np.ndarray,
+        direction: np.ndarray,
+        *,
+        budget_bytes: int,
+    ) -> tuple[float, np.ndarray, np.ndarray]:
+        count = fields.shape[1]
+        base = np.empty_like(fields, dtype=np.float64, order="C")
+        delta = np.empty_like(fields, dtype=np.float64, order="C")
+        energy = ct.c_double(0.0)
+        status = self._fn(
+            self._variant_code,
+            self._b,
+            self._c,
+            self._coefficient,
+            count,
+            fields.ctypes.data_as(ct.POINTER(ct.c_double)),
+            direction.ctypes.data_as(ct.POINTER(ct.c_double)),
+            max(0, int(budget_bytes)),
+            ct.byref(energy),
+            base.ctypes.data_as(ct.POINTER(ct.c_double)),
+            delta.ctypes.data_as(ct.POINTER(ct.c_double)),
+        )
+        if status == _native.STATUS_OUT_OF_MEMORY:
+            raise MemoryError(
+                "VV10 native second-order workspace exceeds grid_budget_bytes"
+            )
+        if status == _native.STATUS_NUMERICAL_FAILURE:
+            raise FloatingPointError("nonfinite native VV10 second-order grid partials")
+        if status != _native.STATUS_SUCCESS:
+            raise RuntimeError(
+                f"native CPU VV10 second-order kernel failed with status {status}"
+            )
+        return float(energy.value), base, delta
+
+
 class _CompositeGrid:
     """Bind compiler grid partials to native AO jets and moving Becke weights."""
+
+    # Class-level defaults keep lightweight object.__new__(_CompositeGrid) test
+    # fixtures working on the unified single-grid path without duplicating setup.
+    split_nonlocal_grid: bool = False
+    nonlocal_model: StationaryGridSecondOrder | None = None
+    nonlocal_reference: typing.Any = None
 
     def __init__(
         self,
@@ -425,11 +529,10 @@ class _CompositeGrid:
         grid_budget_bytes: int,
         max_nonlocal_pairs: int,
     ) -> None:
-        if getattr(state._source, "nonlocal_grid", state.grid) is not state.grid:
-            raise NotImplementedError(
-                "independent XC/VV10 grids do not yet support coupled response"
-            )
         self.state, self.basis, self.grid = state, basis, state.grid
+        source_nonlocal_grid = getattr(state._source, "nonlocal_grid", state.grid)
+        self.split_nonlocal_grid = source_nonlocal_grid is not state.grid
+        self.nonlocal_grid = source_nonlocal_grid
         # The native carrier can be PBE even when the physical graph is B3LYP.
         # Differentiate the token-bound MethodIR, never the carrier selector.
         self.spec = compile_ks_execution_plan(
@@ -437,6 +540,7 @@ class _CompositeGrid:
         ).semilocal.functional
         self.functional_identity = self.spec.identity
         self.grid_identity = self.grid.identity
+        self.nonlocal_grid_identity = self.nonlocal_grid.identity
         self.basis_identity = _basis_hash(basis)
         self.natom = basis.natom
         self.owners = np.asarray(self.grid.owners, dtype=np.int64)
@@ -462,36 +566,93 @@ class _CompositeGrid:
             ),
             None,
         )
-        ao_bytes = (
+        if self.split_nonlocal_grid:
+            if nonlocal_primitive is None:
+                raise ValueError(
+                    "independent nonlocal grid requires a nonlocal correlation primitive"
+                )
+            self.nonlocal_owners = np.asarray(self.nonlocal_grid.owners, dtype=np.int64)
+            self.nonlocal_atomic_weights = np.asarray(
+                getattr(state._source, "nonlocal_atomic_weights", ())
+            )
+            self.nonlocal_grid_spec = getattr(state._source, "nonlocal_grid_spec", None)
+            self.nonlocal_partition_radii = (
+                self.nonlocal_grid_spec.partition_radii(basis.atoms)
+                if self.nonlocal_grid_spec
+                else None
+            )
+            if (
+                self.nonlocal_grid_spec is None
+                or self.nonlocal_atomic_weights.shape
+                != self.nonlocal_grid.weights.shape
+            ):
+                raise ValueError(
+                    "composite Hessian requires retained native nonlocal grid provenance"
+                )
+        else:
+            self.nonlocal_owners = self.owners
+            self.nonlocal_atomic_weights = self.atomic_weights
+            self.nonlocal_grid_spec = self.grid_spec
+            self.nonlocal_partition_radii = self.partition_radii
+        xc_ao_bytes = (
             basis.numeric_bytes
             + len(self.grid.points) * (basis.nao * 8 * 64 + 64)
             + 4096
         )
+        nl_ao_bytes = (
+            (
+                basis.numeric_bytes
+                + len(self.nonlocal_grid.points) * (basis.nao * 8 * 64 + 64)
+                + 4096
+            )
+            if self.split_nonlocal_grid
+            else 0
+        )
+        ao_bytes = xc_ao_bytes + nl_ao_bytes
         if ao_bytes >= grid_budget_bytes:
             raise MemoryError(
                 "AO jet/motion workspace exceeds grid_budget_bytes "
                 f"(required_ao_bytes={ao_bytes}, cap={grid_budget_bytes})"
             )
+        nonlocal_provider = _NativeNonlocalPairProvider.for_state(
+            state, nonlocal_primitive
+        )
+        point_provider = (
+            _NativeSemilocalGridPoints(state, self.spec)
+            if SEMILOCAL_FAMILY_BY_CODE.get(state._source.functional_code, {}).get(
+                "legacy_cpu_point_response_slot"
+            )
+            is not None
+            else None
+        )
         self.model = StationaryGridSecondOrder(
             self.spec,
-            nonlocal_primitive,
+            None if self.split_nonlocal_grid else nonlocal_primitive,
             budget_bytes=grid_budget_bytes - ao_bytes,
             max_pair_evaluations=max_nonlocal_pairs,
-            point_provider=(
-                _NativeSemilocalGridPoints(state, self.spec)
-                if SEMILOCAL_FAMILY_BY_CODE.get(state._source.functional_code, {}).get(
-                    "legacy_cpu_point_response_slot"
-                )
-                is not None
-                else None
-            ),
+            point_provider=point_provider,
+            nonlocal_provider=None if self.split_nonlocal_grid else nonlocal_provider,
+        )
+        self.nonlocal_model = (
+            StationaryGridSecondOrder(
+                self.spec,
+                nonlocal_primitive,
+                budget_bytes=grid_budget_bytes - ao_bytes,
+                max_pair_evaluations=max_nonlocal_pairs,
+                nonlocal_provider=nonlocal_provider,
+            )
+            if self.split_nonlocal_grid
+            else None
         )
         self.host_workspace_bytes = grid_budget_bytes
         retained_grid_bytes = (
             GRID_FIELD_WORKSPACE_PANELS
             * self.model.field_count
             * 8
-            * len(self.grid.points)
+            * (
+                len(self.grid.points)
+                + (len(self.nonlocal_grid.points) if self.split_nonlocal_grid else 0)
+            )
         )
         self.feature_budget_bytes = self.model.budget_bytes - retained_grid_bytes
         if self.feature_budget_bytes < 1:
@@ -502,7 +663,7 @@ class _CompositeGrid:
         self._point_kernel: np.ndarray | None = None
         # The native tile must consume the admitted reserve, not its unrelated
         # default cap; keep that reserve excluded from the scalar-grid budget.
-        self.jets = basis.evaluate(self.grid.points, 3, budget_bytes=ao_bytes)
+        self.jets = basis.evaluate(self.grid.points, 3, budget_bytes=xc_ao_bytes)
         self.fields = np.vstack(
             (
                 self.feature_fields(),
@@ -511,8 +672,35 @@ class _CompositeGrid:
             )
         )
         self.zero_jets = np.zeros_like(self.jets[:4])
+        if self.split_nonlocal_grid:
+            self.nonlocal_jets = basis.evaluate(
+                self.nonlocal_grid.points, 3, budget_bytes=nl_ao_bytes
+            )
+            self.nonlocal_fields = np.vstack(
+                (
+                    self.feature_fields(jets=self.nonlocal_jets),
+                    self.nonlocal_grid.weights,
+                    self.nonlocal_grid.points.T,
+                )
+            )
+            self.nonlocal_zero_jets = np.zeros_like(self.nonlocal_jets[:4])
+        else:
+            self.nonlocal_jets = self.jets
+            self.nonlocal_fields = self.fields
+            self.nonlocal_zero_jets = self.zero_jets
         self.identity = canonical_hash(
-            {"model": self.model.identity, "state": state.identity.to_payload()}
+            {
+                "model": self.model.identity,
+                "nonlocal_model": (
+                    self.nonlocal_model.identity
+                    if self.nonlocal_model is not None
+                    else None
+                ),
+                "nonlocal_grid": (
+                    self.nonlocal_grid_identity if self.split_nonlocal_grid else None
+                ),
+                "state": state.identity.to_payload(),
+            }
         )
         self.statistics = {
             "actions": 0,
@@ -526,18 +714,28 @@ class _CompositeGrid:
             "point_kernel_fallbacks": 0,
         }
         self.reference = self.evaluate(np.zeros_like(self.fields))
+        self.nonlocal_reference = (
+            self.evaluate_nonlocal(np.zeros_like(self.nonlocal_fields))
+            if self.split_nonlocal_grid
+            else None
+        )
 
     def feature_fields(
-        self, *, delta_density: np.ndarray | None = None, **options: typing.Any
+        self,
+        *,
+        delta_density: np.ndarray | None = None,
+        jets: np.ndarray | None = None,
+        **options: typing.Any,
     ) -> np.ndarray:
         """Evaluate each physical spin density with the same AO TensorIR program."""
+        active_jets = self.jets if jets is None else jets
         if delta_density is not None and delta_density.ndim == 2:
             delta_density = delta_density[None]
         try:
             return np.concatenate(
                 [
                     features(
-                        self.jets,
+                        active_jets,
                         density,
                         delta_density=None
                         if delta_density is None
@@ -552,11 +750,31 @@ class _CompositeGrid:
             if self._point_kernel is None:
                 raise
             self._release_point_kernel()
-        return self.feature_fields(delta_density=delta_density, **options)
+        return self.feature_fields(delta_density=delta_density, jets=jets, **options)
 
     def public_fock(self, values: np.ndarray) -> np.ndarray:
         """Retain a spin axis only for a genuinely unrestricted reference."""
         return values if self.model.spins == 2 else values[0]
+
+    def reference_fock(self) -> np.ndarray:
+        """Assemble the complete primal XC + VV10 Fock matrix across active grids."""
+        fock = self.public_fock(
+            assemble_coefficients(
+                self.jets[:4],
+                _ao_coefficients(self.reference.coefficients),
+                np.ones(len(self.grid.points)),
+            )
+        )
+        if self.split_nonlocal_grid:
+            assert self.nonlocal_reference is not None
+            fock = fock + self.public_fock(
+                assemble_coefficients(
+                    self.nonlocal_jets[:4],
+                    _ao_coefficients(self.nonlocal_reference.coefficients),
+                    np.ones(len(self.nonlocal_grid.points)),
+                )
+            )
+        return fock
 
     def validate_reference(self, reference: typing.Any) -> None:
         self.state._source.check_current()
@@ -581,12 +799,31 @@ class _CompositeGrid:
         self.statistics["pair_evaluations"] += result.pair_evaluations
         return result
 
+    def evaluate_nonlocal(self, direction: np.ndarray) -> typing.Any:
+        assert self.nonlocal_model is not None
+        try:
+            result = self.nonlocal_model.evaluate_nonlocal(
+                self.nonlocal_fields, direction
+            )
+        except MemoryError:
+            if self._point_kernel is None:
+                raise
+            self._release_point_kernel()
+        else:
+            self.statistics["pair_evaluations"] += result.pair_evaluations
+            return result
+        result = self.nonlocal_model.evaluate_nonlocal(self.nonlocal_fields, direction)
+        self.statistics["pair_evaluations"] += result.pair_evaluations
+        return result
+
     def _release_point_kernel(self) -> None:
         """Give required feature/geometry work priority over optional storage."""
         self._point_kernel = None
         reserve = self.statistics["point_kernel_reserved_bytes"]
         self.feature_budget_bytes += reserve
         self.model.budget_bytes += reserve
+        if self.nonlocal_model is not None:
+            self.nonlocal_model.budget_bytes += reserve
         self.statistics["point_kernel_bytes"] = 0
         self.statistics["point_kernel_reserved_bytes"] = 0
         self.statistics["point_kernel_fallbacks"] += 1
@@ -617,6 +854,8 @@ class _CompositeGrid:
         # AO feature TensorIR and the scalar AD tile must see the same lease.
         self.feature_budget_bytes -= reserve
         self.model.budget_bytes -= reserve
+        if self.nonlocal_model is not None:
+            self.nonlocal_model.budget_bytes -= reserve
         started = time.perf_counter()
         try:
             candidate = np.empty((count, count, points))
@@ -632,6 +871,8 @@ class _CompositeGrid:
         except BaseException:
             self.feature_budget_bytes += reserve
             self.model.budget_bytes += reserve
+            if self.nonlocal_model is not None:
+                self.nonlocal_model.budget_bytes += reserve
             raise
         self._point_kernel = candidate
         self.statistics.update(
@@ -643,7 +884,7 @@ class _CompositeGrid:
         return candidate
 
     def apply(self, delta_density: np.ndarray) -> np.ndarray:
-        """Apply the fixed-state XC response with bounded optional point reuse."""
+        """Apply the fixed-state XC (+ VV10) response with bounded optional point reuse."""
         started = time.perf_counter()
         try:
             self._fixed_state_point_kernel()
@@ -679,98 +920,199 @@ class _CompositeGrid:
                 np.ones(len(self.grid.points)),
             )
         )
+        if self.split_nonlocal_grid:
+            nl_moving = self.feature_fields(
+                left=self.nonlocal_zero_jets,
+                delta_density=delta_density,
+                jets=self.nonlocal_jets,
+            )
+            nl_direction = np.zeros_like(self.nonlocal_fields)
+            nl_direction[: self.model.feature_count] = nl_moving
+            nl_coeffs = self.evaluate_nonlocal(nl_direction).directional_coefficients
+            response = response + self.public_fock(
+                assemble_coefficients(
+                    self.nonlocal_jets[:4],
+                    _ao_coefficients(nl_coeffs),
+                    np.ones(len(self.nonlocal_grid.points)),
+                )
+            )
         self.statistics["actions"] += 1
         self.statistics["seconds"] += time.perf_counter() - started
         return immutable(response)
 
     apply_transpose = apply
 
-    def motion(self, centers: np.ndarray, points: np.ndarray) -> np.ndarray:
+    def motion(
+        self,
+        centers: np.ndarray,
+        points: np.ndarray,
+        *,
+        jets: np.ndarray | None = None,
+    ) -> np.ndarray:
         return directional_ao_jets(
-            self.jets,
+            self.jets if jets is None else jets,
             1,
             ao_atoms=self.ao_atoms,
             point_motion=points,
             center_motion=centers,
         )
 
-    def partition(self, vector: np.ndarray) -> typing.Any:
-        result = partition_response(
-            self.grid.points,
-            self.centers,
-            point_motion=vector[self.owners],
-            center_motion=vector,
-            iterations=self.grid_spec.partition_iterations,
-            coincident_tolerance=self.grid_spec.coincident_tolerance,
-            atomic_radii=self.partition_radii,
+    def partition(
+        self,
+        vector: np.ndarray,
+        *,
+        grid: typing.Any | None = None,
+        owners: np.ndarray | None = None,
+        atomic_weights: np.ndarray | None = None,
+        grid_spec: typing.Any | None = None,
+        partition_radii: typing.Any | None = None,
+    ) -> typing.Any:
+        active_grid = self.grid if grid is None else grid
+        active_owners = self.owners if owners is None else owners
+        active_atomic = (
+            self.atomic_weights if atomic_weights is None else atomic_weights
         )
-        selected = (np.arange(len(self.owners)), self.owners)
+        active_spec = self.grid_spec if grid_spec is None else grid_spec
+        active_radii = (
+            self.partition_radii if partition_radii is None else partition_radii
+        )
+        result = partition_response(
+            active_grid.points,
+            self.centers,
+            point_motion=vector[active_owners],
+            center_motion=vector,
+            iterations=active_spec.partition_iterations,
+            coincident_tolerance=active_spec.coincident_tolerance,
+            atomic_radii=active_radii,
+        )
+        selected = (np.arange(len(active_owners)), active_owners)
         _validate_partition_provenance(
-            self.atomic_weights, self.grid.weights, result.weights[selected]
+            active_atomic, active_grid.weights, result.weights[selected]
         )
         return result
 
-    def direction(
-        self, vector: np.ndarray, delta_density: np.ndarray | None = None
+    def _grid_direction(
+        self,
+        vector: np.ndarray,
+        delta_density: np.ndarray | None,
+        *,
+        grid: typing.Any,
+        owners: np.ndarray,
+        atomic_weights: np.ndarray,
+        grid_spec: typing.Any,
+        partition_radii: typing.Any,
+        jets: np.ndarray,
     ) -> tuple:
-        point_motion = vector[self.owners]
-        jets = self.motion(vector, point_motion)
-        partition = self.partition(vector)
-        selected = (np.arange(len(self.owners)), self.owners)
-        weights = self.atomic_weights * partition.directional[selected]
+        point_motion = vector[owners]
+        dir_jets = self.motion(vector, point_motion, jets=jets)
+        partition = self.partition(
+            vector,
+            grid=grid,
+            owners=owners,
+            atomic_weights=atomic_weights,
+            grid_spec=grid_spec,
+            partition_radii=partition_radii,
+        )
+        selected = (np.arange(len(owners)), owners)
+        weights = atomic_weights * partition.directional[selected]
         fields = np.vstack(
             (
                 self.feature_fields(
-                    left=jets,
+                    left=dir_jets,
                     delta_density=delta_density,
+                    jets=jets,
                 ),
                 weights,
                 point_motion.T,
             )
         )
-        return fields, jets, partition.branch_identity
+        return fields, dir_jets, partition.branch_identity
+
+    def direction(
+        self, vector: np.ndarray, delta_density: np.ndarray | None = None
+    ) -> tuple:
+        return self._grid_direction(
+            vector,
+            delta_density,
+            grid=self.grid,
+            owners=self.owners,
+            atomic_weights=self.atomic_weights,
+            grid_spec=self.grid_spec,
+            partition_radii=self.partition_radii,
+            jets=self.jets,
+        )
 
     def frozen_fock(self, vector: np.ndarray) -> np.ndarray:
         direction, jets, _ = self.direction(vector)
         partials = self.evaluate(direction)
-        return immutable(
-            self.public_fock(
-                assemble_coefficients_directional(
-                    self.jets[:4],
-                    jets,
-                    _ao_coefficients(partials.coefficients),
-                    _ao_coefficients(partials.directional_coefficients),
-                    np.ones(len(self.grid.points)),
-                    np.zeros(len(self.grid.points)),
-                )
+        fock = self.public_fock(
+            assemble_coefficients_directional(
+                self.jets[:4],
+                jets,
+                _ao_coefficients(partials.coefficients),
+                _ao_coefficients(partials.directional_coefficients),
+                np.ones(len(self.grid.points)),
+                np.zeros(len(self.grid.points)),
             )
         )
+        if self.split_nonlocal_grid:
+            nl_dir, nl_jets, _ = self._grid_direction(
+                vector,
+                None,
+                grid=self.nonlocal_grid,
+                owners=self.nonlocal_owners,
+                atomic_weights=self.nonlocal_atomic_weights,
+                grid_spec=self.nonlocal_grid_spec,
+                partition_radii=self.nonlocal_partition_radii,
+                jets=self.nonlocal_jets,
+            )
+            nl_partials = self.evaluate_nonlocal(nl_dir)
+            fock = fock + self.public_fock(
+                assemble_coefficients_directional(
+                    self.nonlocal_jets[:4],
+                    nl_jets,
+                    _ao_coefficients(nl_partials.coefficients),
+                    _ao_coefficients(nl_partials.directional_coefficients),
+                    np.ones(len(self.nonlocal_grid.points)),
+                    np.zeros(len(self.nonlocal_grid.points)),
+                )
+            )
+        return immutable(fock)
 
-    def hvp(self, vector: np.ndarray, delta_density: np.ndarray) -> dict:
-        direction, right_jets, branch = self.direction(vector, delta_density)
-        partials = self.evaluate(direction)
-        zeros_points = np.zeros_like(self.grid.points)
+    def _accumulate_grid_hvp(
+        self,
+        vector: np.ndarray,
+        delta_density: np.ndarray,
+        *,
+        grid: typing.Any,
+        owners: np.ndarray,
+        atomic_weights: np.ndarray,
+        grid_spec: typing.Any,
+        partition_radii: typing.Any,
+        jets: np.ndarray,
+        fields_template: np.ndarray,
+        right_jets: np.ndarray,
+        branch: typing.Any,
+        contributions: tuple[tuple[str, tuple[np.ndarray, np.ndarray]], ...],
+        components: dict[str, np.ndarray],
+    ) -> None:
+        zeros_points = np.zeros_like(grid.points)
         zeros_centers = np.zeros_like(vector)
-        selected = (np.arange(len(self.owners)), self.owners)
-        components = {
-            f"{prefix}_{kind}": np.zeros_like(vector)
-            for prefix in ("xc", "nonlocal")
-            for kind in ("ao", "grid", "weight")
-        }
+        selected = (np.arange(len(owners)), owners)
         for coordinate in range(vector.size):
             left = np.zeros_like(vector)
             left.reshape(-1)[coordinate] = 1
-            left_points = left[self.owners]
+            left_points = left[owners]
             partition = partition_mixed_response(
-                self.grid.points,
+                grid.points,
                 self.centers,
                 left_point_motion=left_points,
                 left_center_motion=left,
-                right_point_motion=vector[self.owners],
+                right_point_motion=vector[owners],
                 right_center_motion=vector,
-                iterations=self.grid_spec.partition_iterations,
-                coincident_tolerance=self.grid_spec.coincident_tolerance,
-                atomic_radii=self.partition_radii,
+                iterations=grid_spec.partition_iterations,
+                coincident_tolerance=grid_spec.coincident_tolerance,
+                atomic_radii=partition_radii,
             )
             if partition.branch_identity != branch:
                 raise ValueError("Becke branch changed during Hessian assembly")
@@ -779,14 +1121,14 @@ class _CompositeGrid:
                 ("grid", zeros_centers, left_points),
                 ("weight", zeros_centers, zeros_points),
             ):
-                left_fields = np.zeros_like(self.fields)
-                mixed_fields = np.zeros_like(self.fields)
+                left_fields = np.zeros_like(fields_template)
+                mixed_fields = np.zeros_like(fields_template)
                 # Weight-only motion has no left or mixed AO leg. Its feature
                 # partials are structurally zero, even with a right density JVP.
                 if kind != "weight":
-                    left_jets = self.motion(centers, points)
+                    left_jets = self.motion(centers, points, jets=jets)
                     left_extended = directional_ao_jets(
-                        self.jets,
+                        jets,
                         2,
                         ao_atoms=self.ao_atoms,
                         point_motion=points,
@@ -796,34 +1138,103 @@ class _CompositeGrid:
                         left_extended,
                         1,
                         ao_atoms=self.ao_atoms,
-                        point_motion=vector[self.owners],
+                        point_motion=vector[owners],
                         center_motion=vector,
                     )
                     left_fields[: self.model.feature_count] = self.feature_fields(
                         left=left_jets,
+                        jets=jets,
                     )
                     mixed_fields[: self.model.feature_count] = self.feature_fields(
                         left=left_jets,
                         right=right_jets,
                         mixed=mixed_jets,
                         delta_density=delta_density,
+                        jets=jets,
                     )
                 left_fields[self.model.feature_count + 1 :] = points.T
                 if kind == "weight":
                     left_fields[self.model.feature_count] = (
-                        self.atomic_weights * partition.left[selected]
+                        atomic_weights * partition.left[selected]
                     )
                     mixed_fields[self.model.feature_count] = (
-                        self.atomic_weights * partition.mixed[selected]
+                        atomic_weights * partition.mixed[selected]
                     )
-                for prefix, coefficients in (
-                    ("xc", partials.semilocal),
-                    ("nonlocal", partials.nonlocal_correlation),
-                ):
+                for prefix, coefficients in contributions:
                     base, moving = coefficients
                     components[f"{prefix}_{kind}"].reshape(-1)[coordinate] = np.sum(
                         moving * left_fields + base * mixed_fields
                     )
+
+    def hvp(self, vector: np.ndarray, delta_density: np.ndarray) -> dict:
+        components = {
+            f"{prefix}_{kind}": np.zeros_like(vector)
+            for prefix in ("xc", "nonlocal")
+            for kind in ("ao", "grid", "weight")
+        }
+        direction, right_jets, branch = self.direction(vector, delta_density)
+        partials = self.evaluate(direction)
+        if not self.split_nonlocal_grid:
+            self._accumulate_grid_hvp(
+                vector,
+                delta_density,
+                grid=self.grid,
+                owners=self.owners,
+                atomic_weights=self.atomic_weights,
+                grid_spec=self.grid_spec,
+                partition_radii=self.partition_radii,
+                jets=self.jets,
+                fields_template=self.fields,
+                right_jets=right_jets,
+                branch=branch,
+                contributions=(
+                    ("xc", partials.semilocal),
+                    ("nonlocal", partials.nonlocal_correlation),
+                ),
+                components=components,
+            )
+        else:
+            self._accumulate_grid_hvp(
+                vector,
+                delta_density,
+                grid=self.grid,
+                owners=self.owners,
+                atomic_weights=self.atomic_weights,
+                grid_spec=self.grid_spec,
+                partition_radii=self.partition_radii,
+                jets=self.jets,
+                fields_template=self.fields,
+                right_jets=right_jets,
+                branch=branch,
+                contributions=(("xc", partials.semilocal),),
+                components=components,
+            )
+            nl_dir, nl_right_jets, nl_branch = self._grid_direction(
+                vector,
+                delta_density,
+                grid=self.nonlocal_grid,
+                owners=self.nonlocal_owners,
+                atomic_weights=self.nonlocal_atomic_weights,
+                grid_spec=self.nonlocal_grid_spec,
+                partition_radii=self.nonlocal_partition_radii,
+                jets=self.nonlocal_jets,
+            )
+            nl_partials = self.evaluate_nonlocal(nl_dir)
+            self._accumulate_grid_hvp(
+                vector,
+                delta_density,
+                grid=self.nonlocal_grid,
+                owners=self.nonlocal_owners,
+                atomic_weights=self.nonlocal_atomic_weights,
+                grid_spec=self.nonlocal_grid_spec,
+                partition_radii=self.nonlocal_partition_radii,
+                jets=self.nonlocal_jets,
+                fields_template=self.nonlocal_fields,
+                right_jets=nl_right_jets,
+                branch=nl_branch,
+                contributions=(("nonlocal", nl_partials.nonlocal_correlation),),
+                components=components,
+            )
         return {name: immutable(value) for name, value in components.items()}
 
 
@@ -932,7 +1343,15 @@ class CompositeRKSResponse(CPKSResponseOperator):
                 grid_budget_bytes=grid_budget_bytes,
                 max_nonlocal_pairs=max_nonlocal_pairs,
             )
-            persistent_grid = kernel.jets.nbytes + 7 * kernel.fields.nbytes
+            persistent_grid = (
+                kernel.jets.nbytes
+                + 7 * kernel.fields.nbytes
+                + (
+                    kernel.nonlocal_jets.nbytes + 7 * kernel.nonlocal_fields.nbytes
+                    if kernel.split_nonlocal_grid
+                    else 0
+                )
+            )
             ecp = (
                 ECPSecondOrder(
                     state, basis, budget_bytes=grid_budget_bytes - persistent_grid
@@ -944,13 +1363,7 @@ class CompositeRKSResponse(CPKSResponseOperator):
             interaction, _ = backend.coulomb_exchange(
                 state.density if backend.spins == 2 else state.density[0]
             )
-            grid_fock = kernel.public_fock(
-                assemble_coefficients(
-                    kernel.jets[:4],
-                    _ao_coefficients(kernel.reference.coefficients),
-                    np.ones(len(kernel.grid.points)),
-                )
-            )
+            grid_fock = kernel.reference_fock()
             if (
                 np.max(
                     abs(
