@@ -302,7 +302,10 @@ struct PreparedFockPlan::Impl {
        DfCompactKsPackedRank compact_ks_packed_rank)
       : orbital(system),
         device_id(strategy.backend == FockBackend::Cuda ? device : -1),
-        requested_budget(strategy.backend == FockBackend::Cuda ? budget : 0),
+        requested_budget((strategy.backend == FockBackend::Cuda ||
+                          (strategy.backend == FockBackend::Cpu && aux != nullptr))
+                             ? budget
+                             : 0),
         retained_fitted_derivative_order(retained_fitted_derivative_order_input),
         projection_reservation(projection_reservation_input) {
     validate_resolved_fock_build(strategy);
@@ -529,7 +532,7 @@ struct PreparedFockPlan::Impl {
         if (use_streamed_coulomb) {
           const double streamed_tol = (strategy.screening_tolerance > 0.0)
                                           ? std::min(1.0e-14, strategy.screening_tolerance * 1.0e-2)
-                                          : 1.0e-14;
+                                          : 0.0;
           fitted->streamed_coulomb = prepare_streamed_coulomb_df_scf(
               system, *auxiliary, strategy.metric_relative_threshold, streamed_tol);
 #ifdef __EMSCRIPTEN__

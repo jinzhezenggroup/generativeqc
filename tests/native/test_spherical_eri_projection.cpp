@@ -100,8 +100,8 @@ void exercise_shell_fock() {
     }
     const CoulombShellStream uncached(system, 1e-12, 0);
     const CoulombShellStream cached(system, 1e-12, cache_bytes);
-    require(cached.capacity_bytes() > uncached.capacity_bytes() &&
-                cached.capacity_bytes() - uncached.capacity_bytes() <= cache_bytes,
+    const std::size_t value_cache_bytes = cached.capacity_bytes() - uncached.capacity_bytes();
+    require(value_cache_bytes > 0 && value_cache_bytes <= cache_bytes,
             "shell cache exceeded its requested capacity");
     using Orbit = std::pair<std::array<std::size_t, 4>, double>;
     std::vector<Orbit> first, second;
@@ -110,6 +110,10 @@ void exercise_shell_fock() {
       close(value, dense.eri[index(ao[0], ao[1], ao[2], ao[3], basis)],
             "shell integral differs from dense");
     });
+    // Cold visit populates retained replay checkpoints (`chunks` and
+    // `chunk_cursors`), which must be reflected in observed retained capacity.
+    require(cached.capacity_bytes() >= uncached.capacity_bytes() + value_cache_bytes,
+            "shell stream capacity must include retained replay checkpoints");
     const auto warm =
         cached.visit([&](const auto& ao, double value) { second.emplace_back(ao, value); });
     require(first == second && warm.cached_quartets && warm.computed_quartets &&
@@ -122,7 +126,7 @@ void exercise_shell_fock() {
       struct Refuse {
         explicit Refuse(std::size_t bytes) { refused_allocation_size = bytes; }
         ~Refuse() { refused_allocation_size = 0; }
-      } refuse(cached.capacity_bytes() - uncached.capacity_bytes());
+      } refuse(value_cache_bytes);
       return CoulombShellStream(system, 1e-12, cache_bytes);
     }();
     require(fallback.capacity_bytes() == uncached.capacity_bytes(),

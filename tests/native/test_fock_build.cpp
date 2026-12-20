@@ -11,9 +11,11 @@
 #include <vector>
 
 #include "generativeqc/generativeqc.hpp"
+#include "integrals/packed_spherical_eri.hpp"
 #include "molecule/basis.hpp"
 #include "scf/fleet.hpp"
 #include "scf/fock_build.hpp"
+#include "scf/fock_prepared.hpp"
 #include "scf/mean_field.hpp"
 #include "tensor/cpu_linalg.hpp"
 
@@ -884,6 +886,55 @@ void verify_identity_and_invalid_inputs() {
       [&] { require_exact_direct_strategy(cpu, FockSpin::Restricted, FockBackend::Cuda); },
       "HF entry accepted the wrong backend strategy");
 }
+void verify_packed_unrestricted_grouping_and_cpu_df_plan_contract() {
+  // Regression (PR #3713): unrestricted packed Coulomb must sum each spin-total
+  // density entry (alpha + beta) before combining forward and reverse pairs.
+  generativeqc::integrals::PackedSphericalEri eri(
+      2, generativeqc::integrals::PackedSphericalEri::required_bytes(2));
+  eri.store(1, 0, 0, 0, 1.0);
+  FockBuildSpec spec{};
+  spec.spin = FockSpin::Unrestricted;
+  spec.derivative_order = 0;
+  spec.coulomb = {true, 1.0, FockOperator::FullRange, 0.0, FockApproximation::Exact};
+  spec.exchange = {false, 0.0, FockOperator::FullRange, 0.0, FockApproximation::Exact};
+  const auto strategy = resolve_fock_build(spec, FockBackend::Cpu);
+  const std::array<double, 4> alpha{0.0, 1.0e16, -1.0e16, 0.0};
+  const std::array<double, 4> beta{0.0, 1.0, -1.0, 0.0};
+  const auto jk =
+      build_packed_spherical_jk(strategy, eri, alpha, beta, PackedEriContraction::Streamed);
+  require(jk.coulomb.size() == 4 && jk.coulomb[0] == 0.0,
+          "unrestricted packed Coulomb lost cancellation by misgrouping spin totals");
+
+  // Regression (PR #3730): CPU pure-J PreparedFockPlan must preserve explicit
+  // screening_tolerance == 0.0 for streamed J and record the supplied budget
+  // so PreparedFockPlan::matches honors budget identity.
+  generativeqc::core::System system;
+  system.atoms = {{1, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 1.4}}};
+  system.shells = {{0, 0, {{1.2, 1.0}}}, {1, 0, {{1.2, 1.0}}}};
+  generativeqc::core::System aux = system;
+  std::string detail;
+  require(generativeqc::molecule::validate_and_normalize(system, detail) ==
+                  GENERATIVEQC_STATUS_SUCCESS &&
+              generativeqc::molecule::validate_and_normalize(aux, detail) ==
+                  GENERATIVEQC_STATUS_SUCCESS,
+          "failed to normalize minimal H2 DF fixture");
+  FockBuildSpec df_j_spec{};
+  df_j_spec.spin = FockSpin::Restricted;
+  df_j_spec.derivative_order = 0;
+  df_j_spec.coulomb = {true, 1.0, FockOperator::FullRange, 0.0, FockApproximation::DensityFitted};
+  df_j_spec.exchange = {false, 0.0, FockOperator::FullRange, 0.0, FockApproximation::DensityFitted};
+  const auto df_j_strategy = resolve_fock_build(df_j_spec, FockBackend::Cpu, 0.0, 1.0e-10);
+  const PreparedFockPlan plan(system, &aux, df_j_strategy, -1, 1);
+  require(plan.matches(system, &aux, df_j_strategy, -1, 1),
+          "CPU DF PreparedFockPlan failed to match its own preparation budget");
+  require(!plan.matches(system, &aux, df_j_strategy, -1, 0),
+          "CPU DF PreparedFockPlan accepted a mismatched budget");
+  const auto* fitted = plan.cpu_fitted_data();
+  require(fitted && fitted->streamed_coulomb.has_value(),
+          "budget=1 CPU pure-J plan did not select streamed Coulomb");
+  require(fitted->streamed_coulomb->integrals.screening_tolerance == 0.0,
+          "streamed CPU DF J replaced explicit zero screening_tolerance with nonzero cutoff");
+}
 }  // namespace
 
 int main() {
@@ -898,6 +949,7 @@ int main() {
     verify_cosx_provider_semantics();
     verify_scf_entry_preflight();
     verify_identity_and_invalid_inputs();
+    verify_packed_unrestricted_grouping_and_cpu_df_plan_contract();
     std::cout
         << "exact Fock providers: raw J/K, spin, terms, derivatives, preflight, identity PASS\n";
     return EXIT_SUCCESS;

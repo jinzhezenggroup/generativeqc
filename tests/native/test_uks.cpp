@@ -389,6 +389,38 @@ void run_cam_rsh_case() {
   require(rejected, "CAM-B3LYP value slice incorrectly advertised analytic forces");
 }
 
+void run_fp32_closure_scope_case() {
+  // Regression (PR #3734): UKS closure builds must always execute in strict FP64
+  // even when an outer caller holds ScopedXcFp32Proposal(true), and must restore
+  // the caller's FP32 scope on return.
+  const auto system = hydrogens(3);
+  scf::FockBuildSpec spec;
+  spec.spin = scf::FockSpin::Unrestricted;
+  spec.derivative_order = 0;
+  spec.coulomb = {true, 1.0, scf::FockOperator::FullRange, 0.0, scf::FockApproximation::Exact};
+  spec.exchange = {false, 0.0, scf::FockOperator::FullRange, 0.0, scf::FockApproximation::Exact};
+  const auto strategy = scf::resolve_fock_build(spec, scf::FockBackend::Cpu);
+  const scf::PreparedFockPlan plan(system, nullptr, strategy);
+  const dft::AoBasis basis(system);
+  const dft::MolecularGrid grid(system, {1, 14, 6, 12, 3, 1.0e-12});
+  scf::ScfOptions options;
+  options.max_iterations = 64;
+  options.energy_tolerance = 1.0e-11;
+  options.density_tolerance = 1.0e-9;
+  options.compute_forces = false;
+
+  const auto fp64_ref = scf::run_pbe_uks(plan, basis, grid, options);
+  require(fp64_ref.converged, "baseline FP64 PBE UKS did not converge");
+  {
+    dft::ScopedXcFp32Proposal outer_fp32(true);
+    const auto with_outer = scf::run_pbe_uks(plan, basis, grid, options);
+    require(dft::xc_fp32_proposal_enabled(), "run_pbe_uks did not restore caller's FP32 XC scope");
+    require(with_outer.converged && std::abs(with_outer.energy - fp64_ref.energy) < 1.0e-11,
+            "UKS closure energy drifted under outer ScopedXcFp32Proposal(true)");
+  }
+  require(!dft::xc_fp32_proposal_enabled(), "outer ScopedXcFp32Proposal failed to unwind");
+}
+
 }  // namespace
 
 int main() {
@@ -398,6 +430,7 @@ int main() {
     run_b3lyp_global_case();
     run_generic_semilocal_scf_case();
     run_cam_rsh_case();
+    run_fp32_closure_scope_case();
     std::cout << "UKS physical state, spin, warm and stale-input gates passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

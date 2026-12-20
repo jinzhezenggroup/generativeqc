@@ -2884,6 +2884,100 @@ int main() {
       }
     }
 
+    // Regression: occupied-orbital hints must not drop nonzero exchange when
+    // ||B|| is large and ||D|| is tiny (zero-rank and residual-scale bounds).
+    {
+      generativeqc::scf::DensityFittingThreeCenter synthetic;
+      synthetic.nbf = 2;
+      synthetic.naux = 1;
+      synthetic.effective_rank = 1;
+      synthetic.values = {std::ldexp(1.0, 21), 0.0, 0.0, 0.0};
+      const std::vector<double> tiny_d{std::ldexp(1.0, -42), 0.0, 0.0, 0.0};
+      const generativeqc::scf::DensityFittingOccupiedFactor zero_hint{0, 2, nullptr, 2.0};
+      const auto rhf_tiny = generativeqc::scf::build_density_fitting_rhf_jk(
+          synthetic, tiny_d, {false, true}, &zero_hint);
+      require_close(rhf_tiny.exchange[0], 1.0, 1.0e-12,
+                    "zero-rank occupied hint dropped nonzero RHF exchange");
+      const auto uhf_tiny = generativeqc::scf::build_density_fitting_uhf_jk(
+          synthetic, tiny_d, tiny_d, {false, true}, &zero_hint, &zero_hint);
+      require_close(uhf_tiny.alpha_exchange[0], 1.0, 1.0e-12,
+                    "zero-rank occupied hint dropped nonzero UHF alpha exchange");
+      require_close(uhf_tiny.beta_exchange[0], 1.0, 1.0e-12,
+                    "zero-rank occupied hint dropped nonzero UHF beta exchange");
+      const std::vector<double> exact_zero_d(4, 0.0);
+      const auto rhf_zero = generativeqc::scf::build_density_fitting_rhf_jk(
+          synthetic, exact_zero_d, {false, true}, &zero_hint);
+      require(rhf_zero.exchange == exact_zero_d,
+              "zero-rank hint failed on identically zero density");
+
+      // Nonzero-rank hint whose density residual (2^-42) is amplified to O(1) in K.
+      synthetic.values = {0.0, 0.0, 0.0, std::ldexp(1.0, 21)};
+      const std::vector<double> mixed_d{1.0, 0.0, 0.0, std::ldexp(1.0, -42)};
+      const std::vector<double> rank1_coeff{1.0, 0.0};
+      const generativeqc::scf::DensityFittingOccupiedFactor rank1_hint{1, 2, rank1_coeff.data(),
+                                                                       1.0};
+      const auto rhf_mixed = generativeqc::scf::build_density_fitting_rhf_jk(
+          synthetic, mixed_d, {false, true}, &rank1_hint);
+      require_close(rhf_mixed.exchange[3], 1.0, 1.0e-12,
+                    "nonzero occupied hint bypassed B-scaled exchange residual check");
+    }
+
+    // Regression: GENERATIVEQC_CPU_DF_INCREMENTAL=0 must disable the tail-anchor
+    // incremental shortcut as well as mid-SCF chaining.
+    {
+      struct EnvRestore {
+        const char* name;
+        bool had_value;
+        std::string previous;
+        explicit EnvRestore(const char* env_name) : name(env_name) {
+          if (const char* cur = std::getenv(name)) {
+            had_value = true;
+            previous = cur;
+          } else {
+            had_value = false;
+          }
+        }
+        ~EnvRestore() {
+          if (had_value)
+            setenv(name, previous.c_str(), 1);
+          else
+            unsetenv(name);
+        }
+      } restore_inc("GENERATIVEQC_CPU_DF_INCREMENTAL");
+      setenv("GENERATIVEQC_CPU_DF_INCREMENTAL", "0", 1);
+
+      generativeqc::core::System orb;
+      orb.atoms = {{1, {0.0, 0.0, 0.0}}, {1, {0.0, 0.0, 1.4}}};
+      orb.shells = {{0, 0, {{3.4, 0.3}, {0.6, 0.7}}}, {1, 0, {{3.4, 0.3}, {0.6, 0.7}}}};
+      generativeqc::core::System aux;
+      aux.atoms = orb.atoms;
+      aux.shells = {
+          {0, 0, {{4.5, 1.0}}}, {0, 0, {{0.9, 1.0}}}, {1, 0, {{4.5, 1.0}}}, {1, 0, {{0.9, 1.0}}}};
+      std::string detail;
+      require(generativeqc::molecule::validate_and_normalize(orb, detail) ==
+                      GENERATIVEQC_STATUS_SUCCESS &&
+                  generativeqc::molecule::validate_and_normalize(aux, detail) ==
+                      GENERATIVEQC_STATUS_SUCCESS,
+              "failed to normalize streamed DF incremental fixture");
+      auto state = generativeqc::scf::prepare_streamed_coulomb_df_scf(orb, aux, 1.0e-10, 1.0e-14);
+      const std::size_t nbf = state.integrals.nbf;
+      std::vector<double> d0(nbf * nbf, 0.0);
+      for (std::size_t i = 0; i < nbf; ++i) d0[i * nbf + i] = 0.5;
+      (void)generativeqc::scf::build_streamed_density_fitting_coulomb(state, d0);
+      require(state.anchor_coulomb.size() == nbf * nbf && state.incremental_updates == 0,
+              "streamed DF Coulomb failed to record initial anchor");
+      // Inject a sentinel into the anchor: if the tail branch erroneously fires
+      // despite GENERATIVEQC_CPU_DF_INCREMENTAL=0, the result inherits +10.0.
+      state.anchor_coulomb[0] += 10.0;
+      std::vector<double> d1 = d0;
+      d1[0] += 5.0e-4;
+      const auto j_no_inc = generativeqc::scf::build_streamed_density_fitting_coulomb(state, d1);
+      auto fresh = generativeqc::scf::prepare_streamed_coulomb_df_scf(orb, aux, 1.0e-10, 1.0e-14);
+      const auto j_fresh = generativeqc::scf::build_streamed_density_fitting_coulomb(fresh, d1);
+      require_matrix_close(j_no_inc, j_fresh, 1.0e-13,
+                           "GENERATIVEQC_CPU_DF_INCREMENTAL=0 still executed tail-anchor path");
+    }
+
     std::cout << "validated density-fitting integrals, RI-J/K, and planning\n";
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {

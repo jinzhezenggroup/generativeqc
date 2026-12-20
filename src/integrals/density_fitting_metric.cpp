@@ -16,10 +16,11 @@ std::size_t index(std::size_t row, std::size_t column, std::size_t n) { return r
 using EigenResult = tensor::CpuSymmetricEigenResult;
 
 EigenResult symmetric_eigen(std::vector<double> matrix, std::size_t n) {
-  // Keep small metrics (n <= 128) on the deterministic scalar Jacobi schedule
-  // and exact planned workspace contract while letting large auxiliary metrics
-  // (n > 128, e.g. Benzene/30+ atom DF solves) use the platform dense eigensolver
-  // (OpenBLAS dsyevd on native, Eigen SIMD128 on WASM).
+  // Native builds keep small metrics (n <= 128) on the deterministic scalar Jacobi
+  // schedule and exact planned workspace contract, while routing large auxiliary
+  // metrics (n > 128, e.g. Benzene/30+ atom DF solves) to OpenBLAS dsyevd.
+  // WASM builds with a linked Eigen backend dispatch uncapped scalar plans to
+  // Eigen SIMD128 dsyevd from n >= 16, so this native threshold does not apply there.
   const auto provider =
       n > 128 ? tensor::CpuLinalgProvider::automatic : tensor::CpuLinalgProvider::scalar;
   const tensor::CpuLinalgPlan plan{provider, tensor::CpuLinalgThreadOwnership::task_parallel, 1};

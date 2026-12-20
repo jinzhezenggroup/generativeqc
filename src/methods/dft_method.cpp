@@ -3795,7 +3795,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
         dft::VerifiedKsFinalState verified;
         std::string detail;
         const dft::CudaKsFinalStateToken token{1, cpu_physical_->identity};
-        if (read_final_state(token, false, verified, detail) != GENERATIVEQC_STATUS_SUCCESS) {
+        // Use the internal reader so warm-start UKS certification stays
+        // independent of GENERATIVEQC_BATCH_DISABLE_KS_EXPORT.
+        if (read_final_state_internal(token, false, verified, detail) !=
+            GENERATIVEQC_STATUS_SUCCESS) {
           native.converged = false;
           native.ks_physical_fock.clear();
         }

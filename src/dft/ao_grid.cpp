@@ -731,7 +731,17 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
           if (tile_min_r2 < cut) {
             const double alpha = primitives[2 * p];
             const double coeff = primitives[2 * p + 1];
-            if (std::abs(alpha) > 1e50 || std::abs(coeff) > 1e100) extreme_primitives = true;
+            const double abs_alpha = std::abs(alpha);
+            const double abs_coeff = std::abs(coeff);
+            // Fall back to the generated axis-power evaluator if alpha/coeff can
+            // overflow OR if factored radial derivative prefactors (-2*alpha*c,
+            // 4*alpha^2*c) can underflow before multiplying by coordinate powers.
+            if (abs_alpha > 1e50 || abs_coeff > 1e100 ||
+                (Order >= 1 && abs_alpha > 0.0 && abs_coeff > 0.0 &&
+                 (abs_alpha < 1e-50 || abs_coeff < 1e-100 || 2.0 * abs_alpha * abs_coeff < 1e-200 ||
+                  (Order == 2 && 4.0 * abs_alpha * abs_alpha * abs_coeff < 1e-200)))) {
+              extreme_primitives = true;
+            }
             active_prims.push_back({alpha, coeff, cut});
           }
         }
@@ -761,31 +771,50 @@ void AoBasis::evaluate(const double* points, std::size_t npoint, unsigned order,
                 if (!(dr2 < cut)) continue;
                 const double radial = coeff * std::exp(-alpha * dr2);
                 if (radial == 0.0) continue;
+                if constexpr (Order >= 1) {
+                  const double term1 = neg2a * radial;
+                  if (alpha != 0.0 && (std::abs(term1) < std::numeric_limits<double>::min() ||
+                                       !std::isfinite(term1))) {
+                    handled_factored = false;
+                    break;
+                  }
+                  g1[i] += term1;
+                }
+                if constexpr (Order == 2) {
+                  const double term2 = pos4a2 * radial;
+                  if (alpha != 0.0 && (std::abs(term2) < std::numeric_limits<double>::min() ||
+                                       !std::isfinite(term2))) {
+                    handled_factored = false;
+                    break;
+                  }
+                  g2[i] += term2;
+                }
                 live[i] = 1;
                 any_live = true;
                 g0[i] += radial;
-                if constexpr (Order >= 1) g1[i] += neg2a * radial;
-                if constexpr (Order == 2) g2[i] += pos4a2 * radial;
               }
+              if (!handled_factored) break;
             }
-            if (!any_live) {
-              zero_shell_tile<JetCount>(output, npoint, count, group.group_begin, group.components,
-                                        tile_begin, tile_end);
-              continue;
-            }
-            std::size_t n_active = 0;
-            for (std::size_t i = 0; i < n_tile; ++i) {
-              if (live[i]) {
-                active_idx[n_active++] = i;
-              } else {
-                zero_shell_point<JetCount>(output, npoint, count, group.group_begin,
-                                           group.components, tile_begin + i);
+            if (handled_factored) {
+              if (!any_live) {
+                zero_shell_tile<JetCount>(output, npoint, count, group.group_begin,
+                                          group.components, tile_begin, tile_end);
+                continue;
               }
+              std::size_t n_active = 0;
+              for (std::size_t i = 0; i < n_tile; ++i) {
+                if (live[i]) {
+                  active_idx[n_active++] = i;
+                } else {
+                  zero_shell_point<JetCount>(output, npoint, count, group.group_begin,
+                                             group.components, tile_begin + i);
+                }
+              }
+              evaluate_factored_shell_points<JetCount>(
+                  npoint, count, group.group_begin, group.components, group.expansions,
+                  group.is_pure_s, group.is_pure_p, tile_begin, active_idx.data(), n_active,
+                  rx.data(), ry.data(), rz.data(), g0.data(), g1.data(), g2.data(), output);
             }
-            evaluate_factored_shell_points<JetCount>(
-                npoint, count, group.group_begin, group.components, group.expansions,
-                group.is_pure_s, group.is_pure_p, tile_begin, active_idx.data(), n_active,
-                rx.data(), ry.data(), rz.data(), g0.data(), g1.data(), g2.data(), output);
           }
         }
         if (!handled_factored) {

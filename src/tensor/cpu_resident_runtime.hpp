@@ -594,6 +594,8 @@ inline int load_dynamic_blob_ex(DynamicResidentContext* ctx, const unsigned char
 
 // Compute 16-byte-aligned lifetime-reused offsets for every dynamic tensor slot
 // given concrete runtime symbol extents, growing ``dynamic_arena`` only if needed.
+// Stage all metadata updates locally so validation/overflow failures preserve the
+// previous valid layout, and arena-reallocation OOM cleanly invalidates the context.
 inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t* extents,
                                  std::size_t n_syms, const DynSlotSpec* specs,
                                  std::size_t n_slots) noexcept {
@@ -601,7 +603,6 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
   if (n_syms > 0 && !extents) return -1;
   for (std::size_t s = 0; s < n_syms; ++s) {
     if (extents[s] < 0) return -2;
-    ctx->sym_extents[s] = extents[s];
   }
 
   // Deterministic first-fit interval packing matching cuda_plan's lifetime model.
@@ -610,20 +611,30 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
     std::size_t end;
     std::int32_t last_step;
   };
+  std::vector<std::int32_t> next_extents;
+  std::vector<std::size_t> next_offsets;
+  std::vector<std::size_t> next_nbytes;
   std::vector<Interval> live;
-  live.reserve(n_slots);
+  try {
+    next_extents.assign(extents, extents + n_syms);
+    next_offsets.assign(n_slots, 0);
+    next_nbytes.assign(n_slots, 0);
+    live.reserve(n_slots);
+  } catch (const std::bad_alloc&) {
+    return -4;
+  }
   std::size_t peak = 0;
 
   for (std::size_t i = 0; i < n_slots; ++i) {
     const auto& sp = specs[i];
-    const std::size_t ext = static_cast<std::size_t>(ctx->sym_extents[sp.sym_id]);
+    const std::size_t ext = static_cast<std::size_t>(next_extents[sp.sym_id]);
     if (ext > 0 && sp.bytes_per_unit > (std::numeric_limits<std::size_t>::max() - 16u) / ext) {
       return -3;
     }
     const std::size_t raw_bytes = ext * sp.bytes_per_unit;
-    ctx->dyn_nbytes[i] = raw_bytes;
+    next_nbytes[i] = raw_bytes;
     if (raw_bytes == 0) {
-      ctx->dyn_offsets[i] = 0;
+      next_offsets[i] = 0;
       continue;
     }
     const std::size_t aligned = (raw_bytes + 15u) & ~static_cast<std::size_t>(15u);
@@ -646,13 +657,12 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
       if (iv.end > cursor) cursor = iv.end;
     }
     if (cursor > std::numeric_limits<std::size_t>::max() - aligned) return -3;
-    ctx->dyn_offsets[i] = cursor;
+    next_offsets[i] = cursor;
     const std::size_t end = cursor + aligned;
     if (end > peak) peak = end;
     live.push_back(Interval{cursor, end, sp.last_step});
   }
 
-  ctx->dynamic_used_bytes = peak;
   if (peak > ctx->dynamic_cap_bytes) {
     // Free the previous dynamic arena BEFORE allocating the larger one.
     // Every dynamic slot is overwritten/initialized on each evaluation, so
@@ -683,6 +693,9 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
           static_cast<unsigned char*>(::operator new(target, std::align_val_t{16}, std::nothrow));
     }
     if (!next) {
+      // Old arena was freed; invalidate all prepared layout metadata cleanly.
+      std::fill(ctx->dyn_offsets.begin(), ctx->dyn_offsets.end(), 0);
+      std::fill(ctx->dyn_nbytes.begin(), ctx->dyn_nbytes.end(), 0);
       ctx->dynamic_used_bytes = 0;
       ctx->prepared = false;
       return -4;
@@ -691,6 +704,10 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
     ctx->dynamic_arena = next;
     ctx->dynamic_cap_bytes = target;
   }
+  ctx->sym_extents = std::move(next_extents);
+  ctx->dyn_offsets = std::move(next_offsets);
+  ctx->dyn_nbytes = std::move(next_nbytes);
+  ctx->dynamic_used_bytes = peak;
   ctx->prepared = true;
   return 0;
 }

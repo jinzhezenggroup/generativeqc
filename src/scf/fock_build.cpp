@@ -227,8 +227,9 @@ void contract_packed_orbits(const integrals::PackedSphericalEri& eri,
         if constexpr (Unrestricted) sum += beta[fwd];
         if (high != low) {
           const auto rev = low * basis + high;
-          sum += density[rev];
-          if constexpr (Unrestricted) sum += beta[rev];
+          double rev_sum = density[rev];
+          if constexpr (Unrestricted) rev_sum += beta[rev];
+          sum += rev_sum;
         }
         pair_charge[p] = sum;
       }

@@ -614,8 +614,13 @@ ScfResult run_uks_impl(
     // DIIS/stabilized proposal orbitals are only a convergence device and must
     // never become the derivative-state proof. A small bounded fixed-point
     // correction mirrors the shared final-state policy without another SCF loop.
-    auto final = evaluate(plan, long_range_correction, basis, grid, alpha, beta, evaluate_xc,
-                          options, nonlocal_correlation, nonlocal_domain);
+    // Closure builds must always run in strict FP64 even if an outer caller
+    // entered run_pbe_uks under ScopedXcFp32Proposal(true).
+    auto final = [&] {
+      dft::ScopedXcFp32Proposal fp32_closure_scope(false);
+      return evaluate(plan, long_range_correction, basis, grid, alpha, beta, evaluate_xc, options,
+                      nonlocal_correlation, nonlocal_domain);
+    }();
     ++result.fock_builds;
     diagnostic.coulomb_exchange_work.add(final.coulomb_exchange_work);
     double previous_physical_energy = result.energy;
@@ -636,8 +641,11 @@ ScfResult run_uks_impl(
       const double change_b = density_rms(projected_b, beta);
       const double density_change = std::max(change_a, change_b);
       result.density_rms = std::hypot(change_a, change_b) / std::sqrt(2.0);
-      auto next = evaluate(plan, long_range_correction, basis, grid, projected_a, projected_b,
-                           evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
+      auto next = [&] {
+        dft::ScopedXcFp32Proposal fp32_closure_scope(false);
+        return evaluate(plan, long_range_correction, basis, grid, projected_a, projected_b,
+                        evaluate_xc, options, nonlocal_correlation, nonlocal_domain);
+      }();
       ++result.fock_builds;
       diagnostic.coulomb_exchange_work.add(next.coulomb_exchange_work);
       Matrix ra = compute_residual(next.fock.alpha, projected_a);

@@ -1635,28 +1635,49 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
       throw std::logic_error("packed Coulomb ERI basis count mismatch");
     const auto offsets = cartesian_shell_offsets(system);
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
-    std::vector<std::array<std::size_t, 4>> quartets;
-    for_each_eri_shell_quartet(system, [&](const auto& shells) { quartets.push_back(shells); });
-    const unsigned nthreads = runtime::web_threads::worker_count(quartets.size());
+    const std::size_t nshells = system.shells.size();
+    const std::size_t num_pairs =
+        (nshells % 2 == 0) ? (nshells / 2) * (nshells + 1) : nshells * ((nshells + 1) / 2);
+    const unsigned nthreads = runtime::web_threads::worker_count(num_pairs);
     if (nthreads > 1U) {
-      runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned total_workers) {
-        ValueEriComponents spd;
-        std::vector<ValueEriComponent> f;
-        for (std::size_t idx = tid; idx < quartets.size(); idx += total_workers) {
-          const auto& shells = quartets[idx];
-          if (std::any_of(shells.begin(), shells.end(),
-                          [&](auto shell) { return system.shells[shell].angular_momentum == 3; })) {
-            build_f_value_eri_shell_quartet(system, cartesian, offsets, shells, f);
-            for (const auto& item : f) store(item.indices, item.value);
-          } else {
-            const auto count =
-                build_value_eri_shell_quartet(system, cartesian, offsets, shells, spd);
-            for (std::size_t item = 0; item < count; ++item)
-              store(spd[item].indices, spd[item].value);
+      // Enumerate O(nshells^2) shell pairs instead of materializing all O(nshells^4)
+      // quartets so preparation stays memory-bounded and single-threaded runs stream directly.
+      std::vector<std::array<std::size_t, 2>> shell_pairs;
+      bool pairs_ready = true;
+      try {
+        shell_pairs.reserve(num_pairs);
+        for (std::size_t first = 0; first < nshells; ++first)
+          for (std::size_t second = 0; second <= first; ++second)
+            shell_pairs.push_back({first, second});
+      } catch (const std::bad_alloc&) {
+        shell_pairs.clear();
+        pairs_ready = false;
+      }
+      if (pairs_ready) {
+        runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned total_workers) {
+          ValueEriComponents spd;
+          std::vector<ValueEriComponent> f;
+          for (std::size_t p = tid; p < num_pairs; p += total_workers) {
+            const auto [first, second] = shell_pairs[p];
+            for (std::size_t q = 0; q <= p; ++q) {
+              const auto [third, fourth] = shell_pairs[q];
+              const std::array<std::size_t, 4> shells{first, second, third, fourth};
+              if (std::any_of(shells.begin(), shells.end(), [&](auto shell) {
+                    return system.shells[shell].angular_momentum == 3;
+                  })) {
+                build_f_value_eri_shell_quartet(system, cartesian, offsets, shells, f);
+                for (const auto& item : f) store(item.indices, item.value);
+              } else {
+                const auto count =
+                    build_value_eri_shell_quartet(system, cartesian, offsets, shells, spd);
+                for (std::size_t item = 0; item < count; ++item)
+                  store(spd[item].indices, spd[item].value);
+              }
+            }
           }
-        }
-      });
-      return packed;
+        });
+        return packed;
+      }
     }
 #endif
     const auto publish = [&](const auto&, const auto& components, std::size_t count) {
@@ -1675,39 +1696,58 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
     throw std::logic_error("packed Coulomb ERI basis count mismatch");
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
   {
-    const auto cart_offsets = cartesian_shell_offsets(system);
-    std::vector<std::array<std::size_t, 4>> quartets;
-    for_each_eri_shell_quartet(system, [&](const auto& shells) { quartets.push_back(shells); });
-    const unsigned nthreads = runtime::web_threads::worker_count(quartets.size());
+    const std::size_t nshells = system.shells.size();
+    const std::size_t num_pairs =
+        (nshells % 2 == 0) ? (nshells / 2) * (nshells + 1) : nshells * ((nshells + 1) / 2);
+    const unsigned nthreads = runtime::web_threads::worker_count(num_pairs);
     if (nthreads > 1U) {
-      runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned total_workers) {
-        ValueEriComponents spd;
-        std::vector<ValueEriComponent> f;
-        ValueEriCartesianBlock projection;
-        for (std::size_t idx = tid; idx < quartets.size(); idx += total_workers) {
-          const auto& shells = quartets[idx];
-          std::span<const ValueEriComponent> components;
-          if (std::any_of(shells.begin(), shells.end(),
-                          [&](auto shell) { return system.shells[shell].angular_momentum == 3; })) {
-            build_f_value_eri_shell_quartet(system, cartesian, cart_offsets, shells, f);
-            components = f;
-          } else {
-            const auto count =
-                build_value_eri_shell_quartet(system, cartesian, cart_offsets, shells, spd);
-            components = {spd.data(), count};
+      const auto cart_offsets = cartesian_shell_offsets(system);
+      std::vector<std::array<std::size_t, 2>> shell_pairs;
+      bool pairs_ready = true;
+      try {
+        shell_pairs.reserve(num_pairs);
+        for (std::size_t first = 0; first < nshells; ++first)
+          for (std::size_t second = 0; second <= first; ++second)
+            shell_pairs.push_back({first, second});
+      } catch (const std::bad_alloc&) {
+        shell_pairs.clear();
+        pairs_ready = false;
+      }
+      if (pairs_ready) {
+        runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned total_workers) {
+          ValueEriComponents spd;
+          std::vector<ValueEriComponent> f;
+          ValueEriCartesianBlock projection;
+          for (std::size_t p = tid; p < num_pairs; p += total_workers) {
+            const auto [first, second] = shell_pairs[p];
+            for (std::size_t q = 0; q <= p; ++q) {
+              const auto [third, fourth] = shell_pairs[q];
+              const std::array<std::size_t, 4> shells{first, second, third, fourth};
+              std::span<const ValueEriComponent> components;
+              if (std::any_of(shells.begin(), shells.end(), [&](auto shell) {
+                    return system.shells[shell].angular_momentum == 3;
+                  })) {
+                build_f_value_eri_shell_quartet(system, cartesian, cart_offsets, shells, f);
+                components = f;
+              } else {
+                const auto count =
+                    build_value_eri_shell_quartet(system, cartesian, cart_offsets, shells, spd);
+                components = {spd.data(), count};
+              }
+              std::array<std::size_t, 4> begins{}, extents{};
+              for (unsigned slot = 0; slot < 4; ++slot) {
+                begins[slot] = cart_offsets[shells[slot]];
+                extents[slot] = cart_offsets[shells[slot] + 1] - begins[slot];
+              }
+              assemble_value_eri_cartesian_block(components, components.size(), begins, extents,
+                                                 projection);
+              project_value_eri_shell_quartet(shells, public_offsets, spherical, begins, extents,
+                                              projection, store);
+            }
           }
-          std::array<std::size_t, 4> begins{}, extents{};
-          for (unsigned slot = 0; slot < 4; ++slot) {
-            begins[slot] = cart_offsets[shells[slot]];
-            extents[slot] = cart_offsets[shells[slot] + 1] - begins[slot];
-          }
-          assemble_value_eri_cartesian_block(components, components.size(), begins, extents,
-                                             projection);
-          project_value_eri_shell_quartet(shells, public_offsets, spherical, begins, extents,
-                                          projection, store);
-        }
-      });
-      return packed;
+        });
+        return packed;
+      }
     }
   }
 #endif
@@ -2180,13 +2220,67 @@ struct CoulombShellStream::Impl {
       std::size_t row, column, count, rank;
       Quartet shells;
     };
-    const std::size_t batch_limit = nthreads > 1U ? std::size_t{64} * nthreads : 0;
+    // Bound batch scratch both by quartet count and total ERI elements (~2 MiB)
+    // and fall back cleanly to serial streaming if optional batch scratch cannot
+    // be allocated, so an admitted shell-direct build never aborts on scratch OOM.
+    constexpr std::size_t kMaxPendingElements = std::size_t{262144};
+    std::size_t batch_limit = nthreads > 1U ? std::size_t{64} * nthreads : 0;
+    std::size_t pending_elements = 0;
     std::vector<PendingQuartet> pending;
     std::vector<std::vector<double>> batch_values;
     if (batch_limit) {
-      pending.reserve(batch_limit);
-      batch_values.resize(batch_limit);
+      try {
+        pending.reserve(batch_limit);
+        batch_values.resize(batch_limit);
+      } catch (const std::bad_alloc&) {
+        pending.clear();
+        batch_values.clear();
+        batch_limit = 0;
+      }
     }
+    const auto flush_pending_serial = [&] {
+      for (const auto& item : pending) {
+        const auto& bra = pairs[item.row];
+        const auto& ket = pairs[item.column];
+        auto& cursor = cursors[item.rank];
+        const bool retained = !cache_ready && cache && item.count <= cache_ends[item.rank] - cursor;
+#ifdef __EMSCRIPTEN__
+        std::span<double> spill;
+        if (!retained && !cache_ready) spill = disk.append(item.count);
+        const bool spilled = !spill.empty();
+        const auto begin = cursor;
+        std::size_t pos = 0;
+#else
+        constexpr bool spilled = false;
+#endif
+        record_quartet(item.row, item.column, spilled, cursors);
+        evaluate(item.shells, scratch, [&](const auto& ao, double eri) {
+          if (retained) {
+            cache[cursor++] = std::bit_cast<CacheWord>(eri);
+#ifdef __EMSCRIPTEN__
+            if (cache[cursor - 1] == sparse_tag)
+              throw std::runtime_error("nonfinite shell direct Coulomb integral");
+#endif
+          }
+#ifdef __EMSCRIPTEN__
+          if (!spill.empty()) spill[pos++] = eri;
+#endif
+          sink(0U, ao, eri);
+        });
+#ifdef __EMSCRIPTEN__
+        if (retained) {
+          const auto length = compress_block(cache.get() + begin, item.count);
+          cursor = begin + length;
+          if (length < item.count) ++work.compressed_quartets;
+        }
+#endif
+        ++work.computed_quartets;
+        work.computed_primitive_quartets +=
+            std::uint64_t{bra.primitive_pairs} * ket.primitive_pairs;
+      }
+      pending.clear();
+      pending_elements = 0;
+    };
     const auto flush_pending = [&] {
       if (pending.empty()) return;
       const std::size_t batch_size = pending.size();
@@ -2197,13 +2291,25 @@ struct CoulombShellStream::Impl {
 #else
       const bool need_batch_values = !parallel_sink || (!cache_ready && cache != nullptr);
 #endif
+      if (need_batch_values) {
+        try {
+          if (batch_values.size() < batch_size) batch_values.resize(batch_size);
+          for (std::size_t idx = 0; idx < batch_size; ++idx) {
+            batch_values[idx].clear();
+            batch_values[idx].reserve(pending[idx].count);
+          }
+        } catch (const std::bad_alloc&) {
+          std::vector<std::vector<double>>().swap(batch_values);
+          batch_limit = 0;
+          flush_pending_serial();
+          return;
+        }
+      }
       runtime::web_threads::run_parallel(active_workers, [&](unsigned tid, unsigned total_workers) {
         Scratch local_scratch;
         for (std::size_t idx = tid; idx < batch_size; idx += total_workers) {
           if (need_batch_values) {
             auto& out = batch_values[idx];
-            out.clear();
-            out.reserve(pending[idx].count);
             if (parallel_sink) {
               evaluate(pending[idx].shells, local_scratch, [&](const auto& ao, double eri) {
                 out.push_back(eri);
@@ -2286,6 +2392,7 @@ struct CoulombShellStream::Impl {
             std::uint64_t{bra.primitive_pairs} * ket.primitive_pairs;
       }
       pending.clear();
+      pending_elements = 0;
     };
 #endif
     for (std::size_t row = 0; row < pairs.size(); ++row) {
@@ -2299,9 +2406,14 @@ struct CoulombShellStream::Impl {
         const auto rank = prefix_cache ? 0 : bra.cost_class + ket.cost_class;
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
         if (batch_limit && !cache_ready) {
-          pending.push_back({row, column, count, rank, shells});
-          if (pending.size() == batch_limit) flush_pending();
-          continue;
+          if (!pending.empty() && pending_elements + count > kMaxPendingElements) flush_pending();
+          if (batch_limit) {
+            pending.push_back({row, column, count, rank, shells});
+            pending_elements += count;
+            if (pending.size() >= batch_limit || pending_elements >= kMaxPendingElements)
+              flush_pending();
+            continue;
+          }
         }
 #endif
         auto& cursor = cursors[rank];
@@ -2315,11 +2427,14 @@ struct CoulombShellStream::Impl {
         std::span<double> spill;
         if (!retained) {
           if (cache_ready) {
-#if GENERATIVEQC_HAS_HOST_THREAD_POOL
-            if (batch_limit && !pending.empty()) flush_pending();
-#endif
             const auto values = disk.take(count);
             if (!values.empty()) {
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+              // Flush pending recomputed misses only when disk replay actually
+              // returns a block, preserving canonical order without breaking
+              // batching when no OPFS disk handle is attached.
+              if (batch_limit && !pending.empty()) flush_pending();
+#endif
               std::size_t item = 0;
               for_each_shell_orbit(public_offsets, shells,
                                    [&](const auto& ao) { sink(0U, ao, values[item++]); });
@@ -2353,9 +2468,14 @@ struct CoulombShellStream::Impl {
         } else {
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
           if (batch_limit) {
-            pending.push_back({row, column, count, rank, shells});
-            if (pending.size() == batch_limit) flush_pending();
-            continue;
+            if (!pending.empty() && pending_elements + count > kMaxPendingElements) flush_pending();
+            if (batch_limit) {
+              pending.push_back({row, column, count, rank, shells});
+              pending_elements += count;
+              if (pending.size() >= batch_limit || pending_elements >= kMaxPendingElements)
+                flush_pending();
+              continue;
+            }
           }
 #endif
 #ifdef __EMSCRIPTEN__
@@ -2435,7 +2555,9 @@ CoulombShellStream::~CoulombShellStream() = default;
 std::size_t CoulombShellStream::basis() const noexcept { return impl_->basis(); }
 std::size_t CoulombShellStream::capacity_bytes() const noexcept {
   auto bytes = impl_->cache_capacity * sizeof(Impl::CacheWord) +
-               impl_->pairs.capacity() * sizeof(Impl::Pair);
+               impl_->pairs.capacity() * sizeof(Impl::Pair) +
+               impl_->chunks.capacity() * sizeof(Impl::Chunk) +
+               impl_->chunk_cursors.capacity() * sizeof(std::size_t);
 #ifdef __EMSCRIPTEN__
   bytes += impl_->disk.resident_bytes();
 #endif
