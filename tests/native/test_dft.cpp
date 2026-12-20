@@ -622,6 +622,36 @@ void active_ao_and_fp32_panel_parity() {
   check_uks("Active-AO PBE UKS FP64 parity failed", generativeqc::dft::integrate_pbe_uks_with_tail);
   check_uks("Active-AO r2SCAN UKS FP64 parity failed", generativeqc::dft::integrate_r2scan_uks);
 
+  // Regression (PR #3734): FP32 vacuum shortcut must not zero nonzero meta-GGA
+  // kinetic density tau when ||phi||^2 <= 1e-30 (e.g. near p-shell nodal center).
+  {
+    generativeqc::core::System p_only;
+    p_only.atoms = {{6, {0.0, 0.0, 0.0}}};
+    for (int k = 0; k < 11; ++k) {
+      p_only.shells.push_back({0, 1, {{0.3 + 0.25 * static_cast<double>(k), 1.0}}});
+    }
+    std::string p_detail;
+    require(generativeqc::molecule::validate_and_normalize(p_only, p_detail) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            "p-only meta-GGA fixture failed validation");
+    const generativeqc::dft::AoBasis p_basis(p_only);
+    require(p_basis.nao == 33, "expected 33 AOs for 11 p-shells");
+    // Fine radial grid includes near-nucleus points where p-orbital phi is tiny
+    // while its gradient (and therefore kinetic density tau) is O(1).
+    const generativeqc::dft::MolecularGrid p_grid(p_only, {1, 48, 4, 8, 3, 1.0e-12});
+    std::vector<double> p_density(p_basis.nao * p_basis.nao, 0.0);
+    for (std::size_t i = 0; i < p_basis.nao; ++i) p_density[i * p_basis.nao + i] = 0.05;
+    const auto fp64_mgga = generativeqc::dft::integrate_r2scan_rks(p_basis, p_grid, p_density, 64);
+    generativeqc::dft::XcIntegral fp32_mgga;
+    {
+      generativeqc::dft::ScopedXcFp32Proposal fp32_scope(true);
+      fp32_mgga = generativeqc::dft::integrate_r2scan_rks(p_basis, p_grid, p_density, 64);
+    }
+    require(
+        std::abs(fp32_mgga.energy - fp64_mgga.energy) < 5.0e-6 * (1.0 + std::abs(fp64_mgga.energy)),
+        "FP32-proposal r2SCAN RKS energy drifted on p-shell nodal kinetic density");
+  }
+
 #if !defined(_WIN32)
   // 3) End-to-end SCF FP32-proposal -> Exact-FP64-polish vs pure FP64 SCF (< 1e-10 Ha).
   // Use a compact 8-atom H2-cluster (nao = 40 >= 32 forced via env toggle).
@@ -803,6 +833,27 @@ void check_ao_grid_screening_and_factorization() {
         for (std::size_t ao = 0; ao < basis.nao; ++ao)
           require(o2[(j * npoint + pt) * basis.nao + ao] == 0.0,
                   "far-field screened AO tile did not evaluate to exact zero");
+  }
+
+  // Regression (PR #3713): very diffuse primitive whose factored g2 = 4*alpha^2*radial
+  // underflows must fall back to the generated axis-power evaluator and keep the
+  // positive xx second derivative at x = sqrt(1 / alpha).
+  {
+    generativeqc::core::System diffuse;
+    diffuse.atoms = {{1, {0.0, 0.0, 0.0}}};
+    diffuse.shells = {{0, 0, {{1.0e-125, 1.0}}}};
+    std::string detail;
+    require(validate_and_normalize(diffuse, detail) == GENERATIVEQC_STATUS_SUCCESS,
+            "diffuse s primitive fixture failed validation");
+    const AoBasis basis(diffuse);
+    const double x = std::sqrt(1.0 / 1.0e-125);
+    const std::array<double, 3> pt{x, 0.0, 0.0};
+    std::vector<double> o2(10, 0.0), o3(20, 0.0);
+    basis.evaluate(pt.data(), 1, 2, 0, 1, o2.data(), o2.size());
+    basis.evaluate(pt.data(), 1, 3, 0, 1, o3.data(), o3.size());
+    // Jet index 4 is d^2/dx^2 (after val, dx, dy, dz).
+    require(o3[4] > 0.0 && o2[4] > 0.0 && std::abs(o2[4] - o3[4]) <= 1.0e-12 * std::abs(o3[4]),
+            "diffuse primitive order-2 xx derivative underflowed or flipped sign");
   }
 }
 

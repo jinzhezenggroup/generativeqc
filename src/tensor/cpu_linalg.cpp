@@ -1133,11 +1133,17 @@ const cpu::CpuLinearAlgebraBackend* emscripten_lp64_backend() noexcept {
   };
   static const RuntimeProvider runtime = [] {
     RuntimeProvider state;
-    std::string error;
-    if (cpu::prepare_lp64_runtime_backend(state.backend, error) ==
-            cpu::Lp64BackendStatus::success &&
-        state.backend.ready()) {
-      state.ready = true;
+    try {
+      std::string error;
+      if (cpu::prepare_lp64_runtime_backend(state.backend, error) ==
+              cpu::Lp64BackendStatus::success &&
+          state.backend.ready()) {
+        state.ready = true;
+      }
+    } catch (...) {
+      // Keep provider initialization failure inside the noexcept boundary so
+      // callers fall back cleanly to the scalar linear-algebra path.
+      state.ready = false;
     }
     return state;
   }();
@@ -1283,7 +1289,11 @@ bool try_emscripten_syrk(const cpu::CpuLinearAlgebraBackend& backend, bool upper
   } catch (const std::bad_alloc&) {
     return false;
   }
-  emscripten_gemm(backend, transposed, !transposed, n, n, k, a, a, full.data(), alpha, 0.0, plan);
+  try {
+    emscripten_gemm(backend, transposed, !transposed, n, n, k, a, a, full.data(), alpha, 0.0, plan);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
   // Write only the requested triangle so the one-triangle SYRK contract holds.
   for (std::size_t i = 0; i < n; ++i) {
     const std::size_t first = upper ? i : 0;
@@ -1305,12 +1315,24 @@ bool try_emscripten_trsm(const cpu::CpuLinearAlgebraBackend& backend, bool left,
   if (upper) {
     // A row-major upper triangular matrix U in memory IS column-major lower L = U^T,
     // and row-major B IS column-major B^T. Left/right sides swap under transposition.
-    if (alpha != 1.0)
-      for (std::size_t i = 0; i < n * n; ++i) b[i] *= alpha;
-    cpu::solve_lower_triangular(backend,
-                                left ? cpu::TriangularSide::right : cpu::TriangularSide::left,
-                                transposed ? cpu::Transpose::transpose : cpu::Transpose::none,
-                                static_cast<cpu::LapackInt>(n), a, b);
+    // Stage B locally so a provider std::bad_alloc leaves caller storage unchanged
+    // for the scalar TRSM fallback.
+    std::vector<double> b_staged;
+    try {
+      b_staged.resize(n * n);
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
+    for (std::size_t i = 0; i < n * n; ++i) b_staged[i] = alpha * b[i];
+    try {
+      cpu::solve_lower_triangular(backend,
+                                  left ? cpu::TriangularSide::right : cpu::TriangularSide::left,
+                                  transposed ? cpu::Transpose::transpose : cpu::Transpose::none,
+                                  static_cast<cpu::LapackInt>(n), a, b_staged.data());
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
+    std::copy_n(b_staged.data(), n * n, b);
     return true;
   }
   std::vector<double> l_col;
@@ -1325,10 +1347,14 @@ bool try_emscripten_trsm(const cpu::CpuLinearAlgebraBackend& backend, bool left,
     for (std::size_t j = 0; j <= i; ++j) l_col[j * n + i] = a[i * n + j];
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t j = 0; j < n; ++j) b_col[j * n + i] = alpha * b[i * n + j];
-  cpu::solve_lower_triangular(backend,
-                              left ? cpu::TriangularSide::left : cpu::TriangularSide::right,
-                              transposed ? cpu::Transpose::transpose : cpu::Transpose::none,
-                              static_cast<cpu::LapackInt>(n), l_col.data(), b_col.data());
+  try {
+    cpu::solve_lower_triangular(backend,
+                                left ? cpu::TriangularSide::left : cpu::TriangularSide::right,
+                                transposed ? cpu::Transpose::transpose : cpu::Transpose::none,
+                                static_cast<cpu::LapackInt>(n), l_col.data(), b_col.data());
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t j = 0; j < n; ++j) b[i * n + j] = b_col[j * n + i];
   return true;
@@ -1347,8 +1373,12 @@ bool try_emscripten_cholesky_lower(const cpu::CpuLinearAlgebraBackend& backend, 
   // triangle of `matrix` is never read or modified.
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t j = 0; j <= i; ++j) col[j * n + i] = matrix[i * n + j];
-  info_out =
-      static_cast<int>(cpu::cholesky_lower(backend, static_cast<cpu::LapackInt>(n), col.data()));
+  try {
+    info_out =
+        static_cast<int>(cpu::cholesky_lower(backend, static_cast<cpu::LapackInt>(n), col.data()));
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
   if (info_out == 0) {
     for (std::size_t i = 0; i < n; ++i)
       for (std::size_t j = 0; j <= i; ++j) matrix[i * n + j] = col[j * n + i];
@@ -1367,24 +1397,31 @@ bool try_emscripten_symmetric_eigen(const cpu::CpuLinearAlgebraBackend& backend,
   if (dim > max_int || lwork > max_int || liwork > max_int) return false;
   const auto syevd = cpu::bind_symmetric_eigen(backend);
   if (!syevd) return false;
+  std::vector<double> work_matrix;
   std::vector<double> values;
   std::vector<double> work;
   std::vector<cpu::LapackInt> iwork;
   try {
+    work_matrix = matrix;
     values.resize(n);
     work.resize(static_cast<std::size_t>(lwork));
     iwork.resize(static_cast<std::size_t>(liwork));
   } catch (const std::bad_alloc&) {
     return false;
   }
-  const int info = static_cast<int>(
-      syevd(kEmscriptenRowMajor, 'V', 'L', static_cast<cpu::LapackInt>(n), matrix.data(),
-            static_cast<cpu::LapackInt>(n), values.data(), work.data(),
-            static_cast<cpu::LapackInt>(lwork), iwork.data(), static_cast<cpu::LapackInt>(liwork)));
+  int info = 0;
+  try {
+    info = static_cast<int>(syevd(kEmscriptenRowMajor, 'V', 'L', static_cast<cpu::LapackInt>(n),
+                                  work_matrix.data(), static_cast<cpu::LapackInt>(n), values.data(),
+                                  work.data(), static_cast<cpu::LapackInt>(lwork), iwork.data(),
+                                  static_cast<cpu::LapackInt>(liwork)));
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
   if (info < 0)
     throw std::invalid_argument("WASM Eigen symmetric eigensolver rejected an argument");
   if (info > 0) throw std::runtime_error("WASM Eigen symmetric eigensolver did not converge");
-  out = {std::move(values), std::move(matrix)};
+  out = {std::move(values), std::move(work_matrix)};
   return true;
 }
 
@@ -2615,14 +2652,18 @@ void cpu_gemm(char a_trans, char b_trans, std::size_t m, std::size_t n, std::siz
           (m >= 64 && n >= 64 && k >= 64);
       const auto t0 = track_top_gemm ? std::chrono::steady_clock::now()
                                      : std::chrono::steady_clock::time_point{};
-      emscripten_gemm(*backend, ta, tb, m, n, k, a, b, c, alpha, beta, plan);
-      if (track_top_gemm) {
-        auto& prof = runtime::web_phase_profile::active();
-        ++prof.gemm_calls;
-        prof.gemm_seconds +=
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      try {
+        emscripten_gemm(*backend, ta, tb, m, n, k, a, b, c, alpha, beta, plan);
+        if (track_top_gemm) {
+          auto& prof = runtime::web_phase_profile::active();
+          ++prof.gemm_calls;
+          prof.gemm_seconds +=
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        }
+        return;
+      } catch (const std::bad_alloc&) {
+        // Fall back to scalar GEMM if the Eigen provider runs out of scratch memory.
       }
-      return;
     }
   }
 #endif
@@ -2734,9 +2775,13 @@ void cpu_gemv(char trans, std::size_t m, std::size_t n, const double* a, const d
   if (plan.provider != CpuLinalgProvider::scalar && fits_emscripten_lp64(m, n, 1) &&
       static_cast<double>(m) * static_cast<double>(n) >= 256.0) {
     if (const auto* backend = emscripten_lp64_backend()) {
-      emscripten_gemm(*backend, transposed, false, output_size, 1, input_size, a, x, y, alpha, beta,
-                      plan);
-      return;
+      try {
+        emscripten_gemm(*backend, transposed, false, output_size, 1, input_size, a, x, y, alpha,
+                        beta, plan);
+        return;
+      } catch (const std::bad_alloc&) {
+        // Fall back to scalar GEMV if the Eigen provider runs out of scratch memory.
+      }
     }
   }
 #endif

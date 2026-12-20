@@ -1182,13 +1182,36 @@ void project_semilocal_tile_features_fp32(const RksGgaSgemm& sgemm, const float*
       rho += ph * static_cast<double>(proj[mu]);
       phi_norm_sq += ph * ph;
     }
-    // For early-SCF FP32 proposals, extreme vacuum tails with ||phi||^2 <= 1e-30
-    // have rho <= ||D|| * 1e-30 (far below every XC functional's density cutoff);
-    // treat them as zero directly instead of running O(m^2) scalar pair sums.
+    // Only take the vacuum shortcut when FP32 norms prove both rho and (for
+    // meta-GGAs) tau are strictly below every XC functional's 1e-56 cutoff,
+    // accounting for FP32 subnormal underflow (FLT_TRUE_MIN^2 ~ 2e-90).
+    // Any other tiny-phi point falls back to exact FP64 scalar evaluation so
+    // nonzero density tails or nodal-plane kinetic density are never zeroed.
     if (phi_norm_sq <= 1.0e-30) {
-      projected_ok[p] = 2;
-      double* feat = features_out + 5 * p;
-      feat[0] = feat[1] = feat[2] = feat[3] = feat[4] = 0.0;
+      constexpr double kF32UnderflowSq = 1.0e-88;
+      const double rho_upper =
+          density_norm * (phi_norm_sq + static_cast<double>(n) * kF32UnderflowSq);
+      bool vacuum_proven = std::isfinite(rho_upper) && rho_upper <= 1.0e-56;
+      if (vacuum_proven && need_tau) {
+        double dphi_norm_sq = 0.0;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+          const float* dk = jet_f32[axis] + p * n;
+          for (std::size_t mu = 0; mu < n; ++mu) {
+            const double dv = static_cast<double>(dk[mu]);
+            dphi_norm_sq += dv * dv;
+          }
+        }
+        const double tau_upper =
+            0.5 * density_norm * (dphi_norm_sq + 3.0 * static_cast<double>(n) * kF32UnderflowSq);
+        vacuum_proven = std::isfinite(tau_upper) && tau_upper <= 1.0e-56;
+      }
+      if (vacuum_proven) {
+        projected_ok[p] = 2;
+        double* feat = features_out + 5 * p;
+        feat[0] = feat[1] = feat[2] = feat[3] = feat[4] = 0.0;
+      } else {
+        projected_ok[p] = 0;
+      }
       continue;
     }
     const double roundoff =
@@ -1687,12 +1710,21 @@ bool run_external_rks_point_xc(const EvalType& eval,
           for (std::size_t g = begin; g < end; ++g) {
             const double w = grid_weights[g];
             const double raw_rho = static_cast<double>(features[5 * g + 0]);
-            const double rho_tot = (std::isfinite(raw_rho) && raw_rho > 0.0) ? raw_rho : 0.0;
             const double gx = need_first ? static_cast<double>(features[5 * g + 1]) : 0.0;
             const double gy = need_first ? static_cast<double>(features[5 * g + 2]) : 0.0;
             const double gz = need_first ? static_cast<double>(features[5 * g + 3]) : 0.0;
             const double raw_tau = need_tau ? static_cast<double>(features[5 * g + 4]) : 0.0;
-            const double tau_tot = (std::isfinite(raw_tau) && raw_tau > 0.0) ? raw_tau : 0.0;
+            // Reject any nonfinite input feature used by the functional before
+            // applying the finite negative-tail clamp so invalid GPU Pass-A
+            // features always fail closed to CPU fallback.
+            if (!std::isfinite(w) || !std::isfinite(raw_rho) ||
+                (need_first && (!std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz))) ||
+                (need_tau && !std::isfinite(raw_tau))) {
+              failed.store(true, std::memory_order_relaxed);
+              return;
+            }
+            const double rho_tot = raw_rho > 0.0 ? raw_rho : 0.0;
+            const double tau_tot = raw_tau > 0.0 ? raw_tau : 0.0;
             local_n += w * rho_tot;
 
             double e = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vk = 0.0;
@@ -1785,21 +1817,35 @@ bool run_external_uks_point_xc(const Evaluator& eval, bool need_first, bool need
           const std::size_t end = std::min(begin + kChunk, npts);
           for (std::size_t g = begin; g < end; ++g) {
             const double w = grid_weights[g];
+            if (!std::isfinite(w)) {
+              failed.store(true, std::memory_order_relaxed);
+              return;
+            }
             const InScalar* feat_ptr[2]{alpha_features + 5 * g, beta_features + 5 * g};
             double rho[2]{0.0, 0.0};
             double grad[2][3]{};
             double tau[2]{0.0, 0.0};
             for (unsigned spin = 0; spin < 2; ++spin) {
               const double raw_r = static_cast<double>(feat_ptr[spin][0]);
-              rho[spin] = (std::isfinite(raw_r) && raw_r > 0.0) ? raw_r : 0.0;
+              const double gx = need_first ? static_cast<double>(feat_ptr[spin][1]) : 0.0;
+              const double gy = need_first ? static_cast<double>(feat_ptr[spin][2]) : 0.0;
+              const double gz = need_first ? static_cast<double>(feat_ptr[spin][3]) : 0.0;
+              const double raw_t = need_tau ? static_cast<double>(feat_ptr[spin][4]) : 0.0;
+              if (!std::isfinite(raw_r) ||
+                  (need_first &&
+                   (!std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz))) ||
+                  (need_tau && !std::isfinite(raw_t))) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+              }
+              rho[spin] = raw_r > 0.0 ? raw_r : 0.0;
               if (need_first && rho[spin] > 0.0) {
-                grad[spin][0] = static_cast<double>(feat_ptr[spin][1]);
-                grad[spin][1] = static_cast<double>(feat_ptr[spin][2]);
-                grad[spin][2] = static_cast<double>(feat_ptr[spin][3]);
+                grad[spin][0] = gx;
+                grad[spin][1] = gy;
+                grad[spin][2] = gz;
               }
               if (need_tau && rho[spin] > 0.0) {
-                const double raw_t = static_cast<double>(feat_ptr[spin][4]);
-                tau[spin] = (std::isfinite(raw_t) && raw_t > 0.0) ? raw_t : 0.0;
+                tau[spin] = raw_t > 0.0 ? raw_t : 0.0;
               }
             }
             local_na += w * rho[0];
@@ -1974,16 +2020,21 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
           &point_ctx};
 
       const bool high_precision = !xc_fp32_proposal_enabled();
+      // Pass an isolated candidate so a failed or partial GPU callback cannot
+      // contaminate `result.potential` before CPU fallback accumulation.
+      XcIntegral candidate;
+      candidate.potential.assign(n * n, 0.0);
+      candidate.points = result.points;
       if (g_external_fp32_rks_xc_callback(basis, grid, density, factor, ingredient_mask,
-                                          in_gpu_functional_id, high_precision, point_eval, result,
-                                          &anchor_capture)) {
-        if (std::isfinite(result.energy) && std::isfinite(result.electrons) &&
-            result.potential.size() == n * n) {
+                                          in_gpu_functional_id, high_precision, point_eval,
+                                          candidate, &anchor_capture)) {
+        if (std::isfinite(candidate.energy) && std::isfinite(candidate.electrons) &&
+            candidate.potential.size() == n * n) {
+          result.energy = candidate.energy;
+          result.electrons = candidate.electrons;
+          result.potential = std::move(candidate.potential);
           return result;
         }
-        result.energy = 0.0;
-        result.electrons = 0.0;
-        result.potential.assign(n * n, 0.0);
       } else if (high_precision && anchor_capture.commit != nullptr) {
         try {
           anchor_capture.features_f64.assign(5 * result.points, 0.0);
@@ -2298,10 +2349,25 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
 
 #if GENERATIVEQC_HAS_HOST_THREAD_POOL
   const std::size_t tile_count = (result.points + tile_points - 1) / tile_points;
-  const std::size_t tile_ao_bytes =
-      cache ? 0 : host_xc_ao_tile_elements(n, max_points, need_first ? 1U : 0U) * sizeof(double);
-  const std::size_t active_panel_bytes = use_panel ? (use_fp32 ? panel_bytes / 2 : panel_bytes) : 0;
-  const std::size_t per_thread_bytes = tile_ao_bytes + active_panel_bytes + n * n * sizeof(double);
+  const std::size_t full_ao_bytes =
+      host_xc_ao_tile_elements(n, max_points, need_first ? 1U : 0U) * sizeof(double);
+  const std::size_t tile_ao_bytes = cache ? 0 : full_ao_bytes;
+  // Charge worst-case simultaneously live per-worker buffers (including FP32
+  // panel + fallback FP64 panel, FP32 AO/potential scratch, and active-AO
+  // submatrix scratch). Note: when cpu_resource_observation.active is true,
+  // both use_fp32 and use_active_ao are false so strict observation stays exact.
+  const std::size_t active_panel_bytes =
+      use_panel ? (use_fp32 ? (panel_bytes + panel_bytes / 2) : panel_bytes) : 0;
+  const std::size_t matrix_bytes_f64 = n * n * sizeof(double);
+  const std::size_t matrix_bytes_f32 = n * n * sizeof(float);
+  const std::size_t fp32_worker_extra =
+      use_fp32 ? (full_ao_bytes / 2 + matrix_bytes_f32 + (use_active_ao ? matrix_bytes_f32 : 0))
+               : 0;
+  const std::size_t active_ao_worker_extra =
+      use_active_ao ? (2 * matrix_bytes_f64) : 0;  // d_sub + v_sub
+  const std::size_t worker_scratch_bytes =
+      tile_ao_bytes + active_panel_bytes + fp32_worker_extra + active_ao_worker_extra;
+  const std::size_t per_thread_bytes = worker_scratch_bytes + matrix_bytes_f64;
   const unsigned mem_cap = per_thread_bytes > 0
                                ? static_cast<unsigned>(std::max<std::size_t>(
                                      1, host_xc_parallel_scratch_budget() / per_thread_bytes))
@@ -2343,9 +2409,7 @@ XcIntegral integrate_semilocal_rks(const AoBasis& basis, const MolecularGrid& gr
     record.max_tile_points = std::max(record.max_tile_points, max_points);
     record.owned_numeric_bytes = std::max(
         record.owned_numeric_bytes,
-        runtime::add_capacity(
-            tile_ao_bytes,
-            runtime::add_capacity(active_panel_bytes, runtime::vector_bytes(result.potential))));
+        runtime::add_capacity(worker_scratch_bytes, runtime::vector_bytes(result.potential)));
     if (use_panel) finish_gga_potential(result.potential, n);
     trace.number("grid_points", result.points);
     trace.number("potential_panel_points", use_panel ? result.points : 0);
@@ -2453,16 +2517,21 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
         &point_ctx};
 
     const bool high_precision = !xc_fp32_proposal_enabled();
+    // Pass an isolated candidate so a failed or partial GPU callback cannot
+    // contaminate `result.potential` before CPU fallback accumulation.
+    SpinXcIntegral candidate;
+    for (auto& potential : candidate.potential) potential.assign(n * n, 0.0);
+    candidate.points = result.points;
     if (g_external_fp32_uks_xc_callback(basis, grid, alpha_density, beta_density, ingredient_mask,
-                                        high_precision, point_eval, result, &anchor_capture)) {
-      if (std::isfinite(result.energy) && std::isfinite(result.electrons[0]) &&
-          std::isfinite(result.electrons[1]) && result.potential[0].size() == n * n &&
-          result.potential[1].size() == n * n) {
+                                        high_precision, point_eval, candidate, &anchor_capture)) {
+      if (std::isfinite(candidate.energy) && std::isfinite(candidate.electrons[0]) &&
+          std::isfinite(candidate.electrons[1]) && candidate.potential[0].size() == n * n &&
+          candidate.potential[1].size() == n * n) {
+        result.energy = candidate.energy;
+        result.electrons = candidate.electrons;
+        result.potential = std::move(candidate.potential);
         return result;
       }
-      result.energy = 0.0;
-      result.electrons = {0.0, 0.0};
-      for (auto& potential : result.potential) potential.assign(n * n, 0.0);
     } else if (high_precision && anchor_capture.commit != nullptr) {
       try {
         for (unsigned spin = 0; spin < 2; ++spin) {
@@ -2743,9 +2812,18 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
   const std::size_t uks_tile_count = (result.points + tile_points - 1) / tile_points;
   const std::size_t uks_ao_bytes =
       host_xc_ao_tile_elements(n, max_points, need_first ? 1U : 0U) * sizeof(double);
-  const std::size_t active_panel_bytes = use_panel ? (use_fp32 ? panel_bytes / 2 : panel_bytes) : 0;
-  const std::size_t uks_thread_bytes =
-      uks_ao_bytes + active_panel_bytes + 2 * n * n * sizeof(double);
+  const std::size_t active_panel_bytes =
+      use_panel ? (use_fp32 ? (panel_bytes + panel_bytes / 2) : panel_bytes) : 0;
+  const std::size_t uks_matrix_bytes_f64 = n * n * sizeof(double);
+  const std::size_t uks_matrix_bytes_f32 = n * n * sizeof(float);
+  const std::size_t uks_fp32_extra = use_fp32 ? (uks_ao_bytes / 2 + uks_matrix_bytes_f32 +
+                                                 (use_active_ao ? 2 * uks_matrix_bytes_f32 : 0))
+                                              : 0;
+  const std::size_t uks_active_ao_extra =
+      use_active_ao ? (3 * uks_matrix_bytes_f64) : 0;  // d_sub[2] + v_sub
+  const std::size_t uks_worker_scratch_bytes =
+      uks_ao_bytes + active_panel_bytes + uks_fp32_extra + uks_active_ao_extra;
+  const std::size_t uks_thread_bytes = uks_worker_scratch_bytes + 2 * uks_matrix_bytes_f64;
   const unsigned uks_cap = uks_thread_bytes > 0
                                ? static_cast<unsigned>(std::max<std::size_t>(
                                      1, host_xc_parallel_scratch_budget() / uks_thread_bytes))
@@ -2788,9 +2866,8 @@ SpinXcIntegral integrate_semilocal_uks(const AoBasis& basis, const MolecularGrid
     if (use_panel)
       for (auto& potential : result.potential) finish_gga_potential(potential, n);
     runtime::sample_cpu_capacity(runtime::add_capacity(
-        uks_ao_bytes,
-        runtime::add_capacity(active_panel_bytes, runtime::vector_capacities(
-                                                      result.potential[0], result.potential[1]))));
+        uks_worker_scratch_bytes,
+        runtime::vector_capacities(result.potential[0], result.potential[1])));
     trace.number("grid_points", result.points);
     trace.number("fp32_panel", use_fp32 ? 1U : 0U);
     if (use_fp32) trace.number("fp32_blas", sgemm.uses_blas() ? 1U : 0U);

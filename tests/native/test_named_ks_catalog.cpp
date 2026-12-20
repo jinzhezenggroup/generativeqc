@@ -12,6 +12,7 @@
 #include <string>
 
 #include "api/ks_dispersion.hpp"
+#include "api/ks_snapshot.hpp"
 #include "dft/application_precision.hpp"
 #include "generativeqc/ks.hpp"
 #include "integrals/s_integrals.hpp"
@@ -1107,6 +1108,102 @@ void dump_bound_basis() {
   }
 }
 
+void test_double_hybrid_uks_warm_start_with_disabled_export() {
+  // Regression (PR #3726): warm UKS certification for active PT2 must use the
+  // internal state reader so GENERATIVEQC_BATCH_DISABLE_KS_EXPORT does not
+  // reject converged warm solves into a full cold retry, while still refusing
+  // public KS snapshot export.
+  constexpr auto backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+  generativeqc::Context context(
+      {sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0, backend});
+  const auto* program = generativeqc::methods::named_ks::find_method("b2plyp-uks");
+  require(program && program->cpu, "CPU b2plyp-uks catalog entry is required");
+  generativeqc_named_ks_descriptor named{};
+  named.struct_size = sizeof(named);
+  named.abi_version = GENERATIVEQC_ABI_VERSION;
+  named.name = program->name.data();
+  named.identity = program->identity.data();
+
+  // Open-shell H2+ (1 electron, doublet) with a 2-shell basis so PT2 has active virtuals.
+  const std::array<generativeqc_atom, 2> atoms{{{1, 0.0, 0.0, 0.0}, {1, 0.0, 0.0, 2.0}}};
+  const std::array<generativeqc_primitive, 2> prims{{{1.5, 1.0}, {0.35, 1.0}}};
+  const std::array<generativeqc_shell, 4> shells{
+      {{0, 0, 0, 1}, {0, 0, 1, 1}, {1, 0, 0, 1}, {1, 0, 1, 1}}};
+  generativeqc_system_descriptor sys_desc{};
+  sys_desc.struct_size = sizeof(sys_desc);
+  sys_desc.abi_version = GENERATIVEQC_ABI_VERSION;
+  sys_desc.atoms = atoms.data();
+  sys_desc.atom_count = atoms.size();
+  sys_desc.shells = shells.data();
+  sys_desc.shell_count = shells.size();
+  sys_desc.primitives = prims.data();
+  sys_desc.primitive_count = prims.size();
+  sys_desc.charge = 1;
+  sys_desc.multiplicity = 2;
+  sys_desc.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
+  generativeqc::System sdk_sys(context, sys_desc);
+  auto method = generativeqc::default_method_descriptor("pbe-uks");
+  method.method = program->carrier;
+  method.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE;
+  auto grid = controls();
+  grid.grid_version = 1;
+  grid.radial_points = 12;
+  grid.angular_polar = 6;
+  grid.angular_azimuth = 12;
+  method.ks_options = &grid;
+
+  const generativeqc_system* raw_sys_list[1]{sdk_sys.get()};
+  const generativeqc_batch_flags flags =
+      GENERATIVEQC_BATCH_ENABLE_WARM_STARTS | GENERATIVEQC_BATCH_DISABLE_KS_EXPORT;
+  generativeqc_batch* raw_batch = nullptr;
+  generativeqc::check(generativeqc_batch_prepare_named_ks_v1(context.get(), raw_sys_list, 1,
+                                                             &method, &named, flags, &raw_batch));
+  struct BatchGuard {
+    generativeqc_batch* ptr;
+    ~BatchGuard() { generativeqc_batch_destroy(ptr); }
+  } batch_guard{raw_batch};
+
+  const auto make_result = []() {
+    return generativeqc_batch_item_result_descriptor{
+        sizeof(generativeqc_batch_item_result_descriptor),
+        GENERATIVEQC_ABI_VERSION,
+        GENERATIVEQC_STATUS_INTERNAL_ERROR,
+        0.0,
+        nullptr,
+        0,
+        0,
+        0.0,
+        0.0,
+        0,
+        GENERATIVEQC_BACKEND_CPU_REFERENCE,
+        0,
+        0,
+        0};
+  };
+  auto cold_res = make_result();
+  generativeqc::check(generativeqc_batch_execute(raw_batch, nullptr, 0, &cold_res, 1));
+  require(cold_res.status == GENERATIVEQC_STATUS_SUCCESS && cold_res.converged &&
+              std::isfinite(cold_res.energy),
+          "b2plyp-uks cold solve did not converge as expected");
+
+  // Warm replay at the same geometry must certify internally without triggering
+  // a cold fallback despite GENERATIVEQC_BATCH_DISABLE_KS_EXPORT.
+  auto warm_res = make_result();
+  generativeqc::check(generativeqc_batch_execute(raw_batch, nullptr, 0, &warm_res, 1));
+  require(warm_res.status == GENERATIVEQC_STATUS_SUCCESS && warm_res.converged &&
+              warm_res.warm_start_used != 0 && warm_res.warm_start_fallback == 0 &&
+              std::abs(warm_res.energy - cold_res.energy) < 1.0e-10,
+          "DISABLE_KS_EXPORT rejected warm b2plyp-uks certification into a cold retry");
+
+  // Public KS snapshot export must still be refused.
+  generativeqc_ks_snapshot* snapshot = nullptr;
+  std::uint64_t metadata[16]{};
+  const auto export_status =
+      generativeqc_ks_snapshot_create_v1(raw_batch, 0, &snapshot, metadata, 16);
+  require(export_status == GENERATIVEQC_STATUS_INVALID_ARGUMENT && snapshot == nullptr,
+          "DISABLE_KS_EXPORT did not block public KS snapshot export for b2plyp-uks");
+}
+
 }  // namespace
 
 int main(int argc, char**) {
@@ -1130,6 +1227,7 @@ int main(int argc, char**) {
     test_identity_and_transaction_boundaries();
     test_borrowed_controls_and_extension_aliases();
     test_named_preparation_failures_and_lifetime();
+    test_double_hybrid_uks_warm_start_with_disabled_export();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

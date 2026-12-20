@@ -285,9 +285,62 @@ std::vector<double> build_coulomb(const DensityFittingThreeCenter& three_center,
   return coulomb;
 }
 
+// Bound the worst-case exchange perturbation |K(E)_{mu nu}| induced by a density
+// factorization residual E = L L^T - D using Cauchy-Schwarz across auxiliary indices:
+//   |K(E)_{mu nu}| <= sum_{lam, sig} s[lam] * |E_{lam sig}| * s[sig],
+// where s[lam] = max_mu ||B_{mu, lam, :}||_2. Rejects any factorization whose
+// residual could perturb K beyond tolerance even when ||B|| is large and ||D|| is tiny.
+bool exchange_residual_within_bound(const DensityFittingThreeCenter& three_center,
+                                    const std::vector<double>& density,
+                                    const std::vector<double>& residual) {
+  const std::size_t nbf = three_center.nbf;
+  const std::size_t naux = three_center.naux;
+  bool any_nonzero_residual = false;
+  for (double r : residual) {
+    if (!std::isfinite(r)) return false;
+    if (r != 0.0) any_nonzero_residual = true;
+  }
+  if (!any_nonzero_residual) return true;
+  std::vector<double> col_b_norm;
+  try {
+    col_b_norm.assign(nbf, 0.0);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  const double* vals = three_center.values.data();
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t lam = 0; lam < nbf; ++lam) {
+      const double* row = vals + (mu * nbf + lam) * naux;
+      double sum_sq = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) sum_sq += row[q] * row[q];
+      if (!std::isfinite(sum_sq)) return false;
+      const double norm = std::sqrt(sum_sq);
+      if (norm > col_b_norm[lam]) col_b_norm[lam] = norm;
+    }
+  }
+  double err_k_bound = 0.0;
+  double ref_k_bound = 0.0;
+  for (std::size_t lam = 0; lam < nbf; ++lam) {
+    const double s_lam = col_b_norm[lam];
+    if (s_lam == 0.0) continue;
+    for (std::size_t sig = 0; sig < nbf; ++sig) {
+      const double scale = s_lam * col_b_norm[sig];
+      if (scale == 0.0) continue;
+      const std::size_t idx = lam * nbf + sig;
+      err_k_bound += scale * std::abs(residual[idx]);
+      ref_k_bound += scale * std::abs(density[idx]);
+    }
+  }
+  if (!std::isfinite(err_k_bound) || !std::isfinite(ref_k_bound)) return false;
+  if (ref_k_bound == 0.0) return err_k_bound == 0.0;
+  return err_k_bound <= 1.0e-12 * std::max(1.0, ref_k_bound) &&
+         err_k_bound <= 1.0e-11 * ref_k_bound;
+}
+
 // Verify an explicit occupied-orbital factor D == scale * C_occ * C_occ^T and
 // return transposed scaled factors L^T (rank x nbf) so L * L^T == D.
-bool try_prepare_explicit_factor(const DensityFittingOccupiedFactor* occupied,
+bool try_prepare_explicit_factor(const DensityFittingThreeCenter& three_center,
+                                 const DensityFittingOccupiedFactor* occupied,
                                  const std::vector<double>& density, std::size_t nbf,
                                  std::size_t max_rank, std::vector<double>& factors_t,
                                  std::size_t& rank_out) {
@@ -296,13 +349,15 @@ bool try_prepare_explicit_factor(const DensityFittingOccupiedFactor* occupied,
     return false;
   double max_abs_d = 0.0;
   for (double value : density) max_abs_d = std::max(max_abs_d, std::abs(value));
-  const double tol = 1.0e-12 * std::max(1.0, max_abs_d);
+  // Accept a zero-rank hint only when the density is identically zero; a tiny
+  // nonzero density can still produce O(1) exchange when ||B|| is large.
   if (occupied->nocc == 0 || occupied->occupation_scale == 0.0) {
-    if (max_abs_d > tol) return false;
+    if (max_abs_d != 0.0) return false;
     factors_t.clear();
     rank_out = 0;
     return true;
   }
+  const double tol = 1.0e-12 * std::max(1.0, max_abs_d);
   if (!occupied->coefficients) return false;
   const std::size_t rank = occupied->nocc;
   const double root_scale = std::sqrt(occupied->occupation_scale);
@@ -325,10 +380,16 @@ bool try_prepare_explicit_factor(const DensityFittingOccupiedFactor* occupied,
   tensor::cpu_gemm('T', 'N', nbf, nbf, rank, factors_t.data(), factors_t.data(), check.data(), 1.0,
                    0.0, plan);
   for (std::size_t idx = 0; idx < check.size(); ++idx) {
-    if (!std::isfinite(check[idx]) || std::abs(check[idx] - density[idx]) > tol) {
+    const double diff = check[idx] - density[idx];
+    if (!std::isfinite(check[idx]) || std::abs(diff) > tol) {
       factors_t.clear();
       return false;
     }
+    check[idx] = diff;
+  }
+  if (!exchange_residual_within_bound(three_center, density, check)) {
+    factors_t.clear();
+    return false;
   }
   rank_out = rank;
   return true;
@@ -338,7 +399,8 @@ bool try_prepare_explicit_factor(const DensityFittingOccupiedFactor* occupied,
 // symmetric positive-semidefinite low-rank AO densities (e.g., RHF/RKS/UHF/UKS
 // SCF densities of rank N_occ << N_bf). Outputs L^T (rank x nbf). Rejects
 // asymmetric, indefinite, or high-rank densities cleanly for AO-density fallback.
-bool try_factor_psd_density(const std::vector<double>& density, std::size_t nbf,
+bool try_factor_psd_density(const DensityFittingThreeCenter& three_center,
+                            const std::vector<double>& density, std::size_t nbf,
                             std::size_t max_rank, std::vector<double>& factors_t,
                             std::size_t& rank_out) {
   double max_abs_d = 0.0;
@@ -410,6 +472,10 @@ bool try_factor_psd_density(const std::vector<double>& density, std::size_t nbf,
       factors_t.clear();
       return false;
     }
+  }
+  if (!exchange_residual_within_bound(three_center, density, residual)) {
+    factors_t.clear();
+    return false;
   }
   rank_out = rank;
   return true;
@@ -523,9 +589,10 @@ std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center
     std::vector<double> factors_t;
     std::size_t rank = 0;
     const bool factored =
-        try_prepare_explicit_factor(occupied, density, nbf, max_factor_rank, factors_t, rank) ||
+        try_prepare_explicit_factor(three_center, occupied, density, nbf, max_factor_rank,
+                                    factors_t, rank) ||
         (use_dense_provider &&
-         try_factor_psd_density(density, nbf, max_factor_rank, factors_t, rank));
+         try_factor_psd_density(three_center, density, nbf, max_factor_rank, factors_t, rank));
     if (factored) {
       std::vector<double> exchange;
       if (try_build_exchange_from_factors(three_center, factors_t, rank, exchange)) return exchange;
@@ -542,43 +609,65 @@ std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center
     std::vector<std::vector<double>> local_k;
     std::vector<std::vector<double>> transformed_scratches;
     std::vector<std::vector<double>> bq_scratches;
-    const auto allocate_workers = [&](unsigned workers) {
+    const auto clear_workers = [&]() noexcept {
       local_k.clear();
       transformed_scratches.clear();
       bq_scratches.clear();
-      if (workers > 1U) local_k.assign(workers - 1U, std::vector<double>(pairs, 0.0));
-      transformed_scratches.assign(workers, std::vector<double>(pairs, 0.0));
-      if (!has_aux_major) bq_scratches.assign(workers, std::vector<double>(pairs, 0.0));
     };
+    const auto allocate_workers = [&](unsigned workers) {
+      clear_workers();
+      // Resize each worker buffer directly without constructing a temporary
+      // full-sized fill vector so a 1-worker retry only needs one scratch matrix.
+      if (workers > 1U) {
+        local_k.resize(workers - 1U);
+        for (auto& buf : local_k) buf.assign(pairs, 0.0);
+      }
+      transformed_scratches.resize(workers);
+      for (auto& buf : transformed_scratches) buf.assign(pairs, 0.0);
+      if (!has_aux_major) {
+        bq_scratches.resize(workers);
+        for (auto& buf : bq_scratches) buf.assign(pairs, 0.0);
+      }
+    };
+    bool dense_ready = true;
     try {
       allocate_workers(nthreads);
     } catch (const std::bad_alloc&) {
       nthreads = 1U;
-      allocate_workers(1U);
-    }
-    const auto plan = df_dense_plan(nthreads > 1U);
-    runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
-      const std::size_t q_begin = (naux * tid) / active;
-      const std::size_t q_end = (naux * (tid + 1)) / active;
-      if (q_begin >= q_end) return;
-      double* target_k = tid == 0 ? exchange.data() : local_k[tid - 1].data();
-      double* transformed = transformed_scratches[tid].data();
-      double* bq_scratch = has_aux_major ? nullptr : bq_scratches[tid].data();
-      for (std::size_t q = q_begin; q < q_end; ++q) {
-        const double* bq = nullptr;
-        if (has_aux_major) {
-          bq = three_center.auxiliary_major_values.data() + q * pairs;
-        } else {
-          for (std::size_t p = 0; p < pairs; ++p) bq_scratch[p] = three_center.values[p * naux + q];
-          bq = bq_scratch;
-        }
-        tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), transformed, 1.0, 0.0, plan);
-        tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, transformed, bq, target_k, 1.0, 1.0, plan);
+      try {
+        allocate_workers(1U);
+      } catch (const std::bad_alloc&) {
+        clear_workers();
+        dense_ready = false;
       }
-    });
-    for (std::size_t idx = 0; idx < local_k.size(); ++idx)
-      for (std::size_t p = 0; p < pairs; ++p) exchange[p] += local_k[idx][p];
-    return exchange;
+    }
+    if (dense_ready) {
+      const auto plan = df_dense_plan(nthreads > 1U);
+      runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+        const std::size_t q_begin = (naux * tid) / active;
+        const std::size_t q_end = (naux * (tid + 1)) / active;
+        if (q_begin >= q_end) return;
+        double* target_k = tid == 0 ? exchange.data() : local_k[tid - 1].data();
+        double* transformed = transformed_scratches[tid].data();
+        double* bq_scratch = has_aux_major ? nullptr : bq_scratches[tid].data();
+        for (std::size_t q = q_begin; q < q_end; ++q) {
+          const double* bq = nullptr;
+          if (has_aux_major) {
+            bq = three_center.auxiliary_major_values.data() + q * pairs;
+          } else {
+            for (std::size_t p = 0; p < pairs; ++p)
+              bq_scratch[p] = three_center.values[p * naux + q];
+            bq = bq_scratch;
+          }
+          tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, bq, density.data(), transformed, 1.0, 0.0,
+                           plan);
+          tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, transformed, bq, target_k, 1.0, 1.0, plan);
+        }
+      });
+      for (std::size_t idx = 0; idx < local_k.size(); ++idx)
+        for (std::size_t p = 0; p < pairs; ++p) exchange[p] += local_k[idx][p];
+      return exchange;
+    }
   }
 
   std::vector<double> transformed_density(pairs, 0.0);
@@ -856,11 +945,16 @@ void accumulate_whitened_exchange_weights(const double* fitted_values, const dou
                            : 1U;
   const std::size_t buffers_per_thread = (aux_major ? 0U : 1U) + (symmetric_density ? 2U : 3U);
   std::vector<std::vector<double>> scratches;
+  const auto allocate_scratches = [&](unsigned workers) {
+    scratches.clear();
+    scratches.resize(workers);
+    for (auto& buf : scratches) buf.resize(buffers_per_thread * pairs);
+  };
   try {
-    scratches.assign(q_threads, std::vector<double>(buffers_per_thread * pairs));
+    allocate_scratches(q_threads);
   } catch (const std::bad_alloc&) {
     q_threads = 1U;
-    scratches.assign(1U, std::vector<double>(buffers_per_thread * pairs));
+    allocate_scratches(1U);
   }
   const auto q_plan = df_dense_plan(q_threads > 1U);
   runtime::web_threads::run_parallel(q_threads, [&](unsigned tid, unsigned active) {
@@ -1615,7 +1709,7 @@ std::vector<double> build_streamed_density_fitting_coulomb(
     if (max_delta == 0.0) return state.anchor_coulomb;
 
     // Tight convergence tail: keep fixed exact anchor (refresh once if chained).
-    if (max_delta <= kTailAnchorMaxDelta && state.incremental_updates == 0) {
+    if (incremental_enabled && max_delta <= kTailAnchorMaxDelta && state.incremental_updates == 0) {
       std::vector<double> delta_density(matrix_elements);
       for (std::size_t i = 0; i < matrix_elements; ++i) {
         delta_density[i] = total_density[i] - state.anchor_density[i];

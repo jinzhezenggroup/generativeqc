@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "tensor/cpu_linalg.hpp"
+#include "tensor/cpu_resident_runtime.hpp"
 
 namespace {
 using generativeqc::tensor::CpuLinalgPlan;
@@ -595,9 +596,69 @@ bool check_eigen(CpuLinalgProvider provider,
   return true;
 }
 
+bool check_dynamic_resident_prepare_coherence() {
+  using namespace generativeqc_tensor_cpu_resident;
+  DynamicResidentContext ctx(/*static_bytes=*/16, /*num_dyn_slots=*/2, /*num_syms=*/2);
+  const std::array<DynSlotSpec, 2> specs{{
+      {0, 4, 0, 1},
+      {1, 16, 0, 1},
+  }};
+  const std::array<std::int32_t, 2> initial_extents{1, 2};
+  if (prepare_dynamic_arena(&ctx, initial_extents.data(), initial_extents.size(), specs.data(),
+                            specs.size()) != 0)
+    return false;
+  if (!ctx.prepared || ctx.dynamic_used_bytes != 48 || ctx.dyn_nbytes[0] != 4 ||
+      ctx.dyn_nbytes[1] != 32 || ctx.sym_extents[0] != 1 || ctx.sym_extents[1] != 2)
+    return false;
+  const auto saved_offsets = ctx.dyn_offsets;
+  const auto saved_nbytes = ctx.dyn_nbytes;
+  const auto saved_extents = ctx.sym_extents;
+  const auto saved_used = ctx.dynamic_used_bytes;
+
+  // Negative second extent must fail without mutating the first extent or slot layout.
+  const std::array<std::int32_t, 2> neg_extents{5, -1};
+  if (prepare_dynamic_arena(&ctx, neg_extents.data(), neg_extents.size(), specs.data(),
+                            specs.size()) != -2)
+    return false;
+  if (!ctx.prepared || ctx.sym_extents != saved_extents || ctx.dyn_offsets != saved_offsets ||
+      ctx.dyn_nbytes != saved_nbytes || ctx.dynamic_used_bytes != saved_used)
+    return false;
+
+  // Overflow in second slot must also preserve the previous valid layout intact.
+  const std::array<DynSlotSpec, 2> overflow_specs{{
+      {0, 4, 0, 1},
+      {1, std::numeric_limits<std::size_t>::max() / 2, 0, 1},
+  }};
+  const std::array<std::int32_t, 2> overflow_extents{5, 3};
+  if (prepare_dynamic_arena(&ctx, overflow_extents.data(), overflow_extents.size(),
+                            overflow_specs.data(), overflow_specs.size()) != -3)
+    return false;
+  if (!ctx.prepared || ctx.sym_extents != saved_extents || ctx.dyn_offsets != saved_offsets ||
+      ctx.dyn_nbytes != saved_nbytes || ctx.dynamic_used_bytes != saved_used)
+    return false;
+
+  // Allocation failure after freeing the old arena must invalidate all layout metadata.
+  const std::array<DynSlotSpec, 2> oom_specs{{
+      {0, 4, 0, 1},
+      {1, std::numeric_limits<std::size_t>::max() / 4, 0, 1},
+  }};
+  const std::array<std::int32_t, 2> oom_extents{5, 2};
+  if (prepare_dynamic_arena(&ctx, oom_extents.data(), oom_extents.size(), oom_specs.data(),
+                            oom_specs.size()) != -4)
+    return false;
+  if (ctx.prepared || ctx.dynamic_used_bytes != 0 || ctx.dyn_nbytes[0] != 0 ||
+      ctx.dyn_nbytes[1] != 0 || ctx.dyn_offsets[0] != 0 || ctx.dyn_offsets[1] != 0)
+    return false;
+  return true;
+}
+
 }  // namespace
 
 int main() {
+  if (!check_dynamic_resident_prepare_coherence()) {
+    std::cerr << "dynamic resident prepare coherence check failed\n";
+    return 1;
+  }
   if (!check_gemm(CpuLinalgProvider::scalar) || !check_sgemm(CpuLinalgProvider::scalar) ||
       !check_congruence(CpuLinalgProvider::scalar) || !check_gemv(CpuLinalgProvider::scalar) ||
       !check_ger(CpuLinalgProvider::scalar) || !check_symm(CpuLinalgProvider::scalar) ||
