@@ -255,7 +255,10 @@ The exact normalization conventions are:
   zero active correlated electrons ($N_{\mathrm{corr}} = 0$) never publish
   partial $T_1$ values (`None` in Python; `GENERATIVEQC_STATUS_NOT_IMPLEMENTED`
   from `generativeqc_calculation_get_cc_t1_diagnostic_v1` /
-  `generativeqc_batch_get_cc_t1_diagnostic_v1`).
+  `generativeqc_batch_get_cc_t1_diagnostic_v1`). Native composite CBS
+  component `CorrelationResult` snapshots also currently leave these fields
+  `None` because the CBS group diagnostic ABI does not carry a separate $T_1$
+  snapshot; query direct single-point or prepared-batch CC endpoints for $T_1$.
 
 ## Where the details live
 

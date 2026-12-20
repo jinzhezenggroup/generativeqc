@@ -70,6 +70,18 @@ class Shell:
     primitives: tuple[Primitive, ...]
 
 
+def _scaled_frobenius_norm(arr: typing.Any) -> float:
+    """Compute an overflow/underflow-safe Frobenius norm for a finite real array."""
+    import numpy as np
+
+    if arr.size == 0:
+        return 0.0
+    scale = float(np.max(np.abs(arr)))
+    if scale == 0.0:
+        return 0.0
+    return scale * float(np.linalg.norm(arr / scale))
+
+
 @dataclass(frozen=True)
 class CcSinglesDiagnostic:
     """Documented singles-amplitude T1 diagnostic for a converged CC solve.
@@ -133,7 +145,7 @@ class CcSinglesDiagnostic:
         if not np.all(np.isfinite(arr)):
             raise ValueError("t1 amplitudes must be finite")
         n_corr = 2 * n_occ_act
-        t1_norm = float(np.linalg.norm(arr))
+        t1_norm = _scaled_frobenius_norm(arr)
         t1_diag = t1_norm / math.sqrt(n_corr)
         if not (math.isfinite(t1_norm) and math.isfinite(t1_diag)):
             raise ValueError("computed T1 diagnostic is not finite")
@@ -177,8 +189,8 @@ class CcSinglesDiagnostic:
             )
         if not (np.all(np.isfinite(arr_a)) and np.all(np.isfinite(arr_b))):
             raise ValueError("unrestricted t1 amplitudes must be finite")
-        alpha_norm = float(np.linalg.norm(arr_a))
-        beta_norm = float(np.linalg.norm(arr_b))
+        alpha_norm = _scaled_frobenius_norm(arr_a)
+        beta_norm = _scaled_frobenius_norm(arr_b)
         t1_norm = math.hypot(alpha_norm, beta_norm)
         t1_diag = t1_norm / math.sqrt(2.0 * n_corr)
         if not (

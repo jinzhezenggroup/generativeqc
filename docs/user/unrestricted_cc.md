@@ -28,7 +28,7 @@ singles-amplitude $T_1$ diagnostic, combined norm `t1_norm`, per-spin norms
 `t1_alpha_norm` and `t1_beta_norm`, and active correlated electron count
 `correlated_electrons` on `result.correlation` (and
 `result.correlation.singles_diagnostic`). See
-[Singles-amplitude T1 diagnostic](correlated_methods.md#ccsd-t1-diagnostic) for
+{ref}`Singles-amplitude T1 diagnostic <ccsd-t1-diagnostic>` for
 the exact open-shell normalization formula, symmetry-preserving singlet limit,
 and interpretation caveats.
 

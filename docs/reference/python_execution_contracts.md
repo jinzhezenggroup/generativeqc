@@ -282,11 +282,13 @@ Absence (`None`) means that diagnostic was
 not supplied, not zero error. `CorrelationResult` energy components and
 minimum absolute denominator are in Hartree; count fields are counts, byte
 fields capacities or transfer volumes as named, and `_ms` timing fields are
-milliseconds. Converged coupled-cluster results also expose dimensionless
-singles-amplitude diagnostics (`t1_diagnostic`, `t1_norm`, optional
-unrestricted `t1_alpha_norm` / `t1_beta_norm`, integer `correlated_electrons`,
-and structured `CcSinglesDiagnostic` in `singles_diagnostic`); MP2/UMP2 and
-non-converged CC calculations leave these fields `None`. Execution backend, precision and equation/operator identities
+milliseconds. Converged coupled-cluster results on direct single-point and prepared-batch
+endpoints also expose dimensionless singles-amplitude diagnostics
+(`t1_diagnostic`, `t1_norm`, optional unrestricted `t1_alpha_norm` /
+`t1_beta_norm`, integer `correlated_electrons`, and structured
+`CcSinglesDiagnostic` in `singles_diagnostic`); MP2/UMP2, non-converged CC
+calculations, and native composite CBS component `CorrelationResult` snapshots
+leave these fields `None`. Execution backend, precision and equation/operator identities
 describe the selected/executed path on a successful call. Failed batch items
 can instead expose prior owner diagnostics or conservative/default/empty
 precision, incremental or work records. For example, an MP2/UMP2 nonconvergence

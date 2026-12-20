@@ -309,6 +309,31 @@ def test_analytic_t1_rejects_zero_electrons_and_invalid_inputs() -> None:
         CcSinglesDiagnostic.from_restricted_amplitudes(np.array([[0.1 + 0.2j]]))
 
 
+@pytest.mark.parametrize("scale", (1e-200, 1e200))
+def test_analytic_t1_extreme_scales_avoid_underflow_and_overflow(scale: float) -> None:
+    """Scaled Frobenius accumulation stays accurate at extreme finite IEEE-754 scales."""
+    restricted = CcSinglesDiagnostic.from_restricted_amplitudes(
+        np.array([[3.0 * scale, 4.0 * scale]], dtype=np.float64)
+    )
+    assert restricted.correlated_electrons == 2
+    assert restricted.t1_norm == pytest.approx(5.0 * scale, rel=1e-12, abs=0.0)
+    assert restricted.t1_diagnostic == pytest.approx(
+        (5.0 * scale) / math.sqrt(2.0), rel=1e-12, abs=0.0
+    )
+
+    unrestricted = CcSinglesDiagnostic.from_unrestricted_amplitudes(
+        np.array([[3.0 * scale, 0.0]], dtype=np.float64),
+        np.array([[0.0, 4.0 * scale]], dtype=np.float64),
+    )
+    assert unrestricted.correlated_electrons == 2
+    assert unrestricted.t1_alpha_norm == pytest.approx(3.0 * scale, rel=1e-12, abs=0.0)
+    assert unrestricted.t1_beta_norm == pytest.approx(4.0 * scale, rel=1e-12, abs=0.0)
+    assert unrestricted.t1_norm == pytest.approx(5.0 * scale, rel=1e-12, abs=0.0)
+    assert unrestricted.t1_diagnostic == pytest.approx(
+        (5.0 * scale) / math.sqrt(4.0), rel=1e-12, abs=0.0
+    )
+
+
 def test_result_translation_t1_detached_and_unavailable() -> None:
     """Missing native symbols and STATUS_NOT_IMPLEMENTED decode cleanly to None."""
     empty_lib = SimpleNamespace()

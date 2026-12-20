@@ -889,8 +889,8 @@ class RccsdPrepared final : public PreparedCalculation,
 
     if (!state.solved.converged() || !compute_forces) {
       if (state.solved.converged()) {
-        last_t1_ = state.t1_diagnostic;
         retain_reference();
+        last_t1_ = state.t1_diagnostic;
       }
       return std::move(state.result);
     }
@@ -985,11 +985,11 @@ class RccsdPrepared final : public PreparedCalculation,
                 std::min<std::size_t>(64, force.response_operator_hash.size()),
                 diagnostic.response_operator_hash);
     last_ = diagnostic;
-    last_t1_ = state.t1_diagnostic;
     force_source = nullptr;
     force_prepared_source.reset();
     force_raw_source.reset();
     retain_reference();
+    last_t1_ = state.t1_diagnostic;
     return std::move(state.result);
   }
 
