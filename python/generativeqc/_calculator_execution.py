@@ -246,12 +246,15 @@ class _CalculatorExecutionMixin:
             and self._dispersion_method_ir is None
         )
         # Match native_cuda_stationary_binding's angular-momentum envelope
-        # before advertising 'forces' in Calculator.capabilities: host-range
-        # recipes admit l <= 1 (or l <= 2 for uncorrected spherical WB97X RKS),
-        # whereas automatic all-electron point programs admit through f shells.
+        # before advertising 'forces' in Calculator.capabilities: Direct
+        # all-electron host-range recipes and automatic point programs admit
+        # shells through f (l <= 3); fitted WB97X RKS admits spherical shells
+        # through d (l <= 2).
         cuda_automatic_basis_ok = (
             cuda_libxc_recipe_force_basis_eligible(
-                self._basis, allow_d_shells=wb97x_rks_spherical
+                self._basis,
+                density_fitted=density_fitting_mode != _native.DENSITY_FITTING_NONE,
+                allow_d_shells=wb97x_rks_spherical,
             )
             if self._cuda_libxc_recipe
             else (
