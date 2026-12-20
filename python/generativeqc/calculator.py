@@ -2218,8 +2218,8 @@ class Calculator(
         cache: typing.Any = ".artifacts",
         integral_budget_bytes: int = 64 << 20,
         solver_options: typing.Any = None,
-        grid_budget_bytes: int = 128 << 20,
-        max_nonlocal_pairs: int = 16_777_216,
+        grid_budget_bytes: int | None = None,
+        max_nonlocal_pairs: int = 2_000_000_000,
         max_eri_primitives: int | None = None,
         max_map_terms: int | None = None,
         numeric_budget_bytes: int | None = None,
@@ -2269,8 +2269,13 @@ class Calculator(
         execution paths reject this control.
         For the linked native CPU owner, ``numeric_budget_bytes`` and
         ``response_budget_bytes`` bound aggregate derivative storage and its
-        response subreservation (defaults 512 and 128 MiB). They do not bound
-        process RSS or relax any scientific or work gate.
+        response subreservation (default ``response_budget_bytes`` is 128 MiB;
+        when ``numeric_budget_bytes`` is omitted it auto-sizes to at least
+        512 MiB and enough to cover the active sub-budgets). Inspect
+        ``capabilities.second_order_backend`` and
+        ``capabilities.second_order_options`` to discover which execution route
+        and keyword arguments are accepted without probing private attributes.
+        They do not bound process RSS or relax any scientific or work gate.
 
         ``direction`` must be finite real with shape ``(natoms, 3)``.
         Return a detached response record whose ``value`` has that shape;
@@ -2304,6 +2309,9 @@ class Calculator(
         if getattr(self, "_native_cpu_second_order", False):
             from ._native_cpu_hessian import run_native_cpu
 
+            resolved_grid_budget = (
+                (128 << 20) if grid_budget_bytes is None else grid_budget_bytes
+            )
             return run_native_cpu(
                 self,
                 native_atoms,
@@ -2315,12 +2323,15 @@ class Calculator(
                 numeric_budget_bytes=numeric_budget_bytes,
                 response_budget_bytes=response_budget_bytes,
                 integral_budget_bytes=integral_budget_bytes,
-                grid_budget_bytes=grid_budget_bytes,
+                grid_budget_bytes=resolved_grid_budget,
                 solver_options=solver_options,
             )
         if self._cuda_rks_second_order:
             from ._native_hessian import run_native_cuda
 
+            resolved_grid_budget = (
+                (1 << 30) if grid_budget_bytes is None else grid_budget_bytes
+            )
             return run_native_cuda(
                 self,
                 native_atoms,
@@ -2328,19 +2339,22 @@ class Calculator(
                 multiplicity=multiplicity,
                 direction=vector,
                 integral_budget_bytes=integral_budget_bytes,
-                grid_budget_bytes=grid_budget_bytes,
+                grid_budget_bytes=resolved_grid_budget,
                 max_nonlocal_pairs=max_nonlocal_pairs,
                 solver_options=solver_options,
             )
         if self._composite_rks_second_order:
             from .composite_rks_hessian import composite_rks_hvp
 
+            resolved_grid_budget = (
+                (2 << 30) if grid_budget_bytes is None else grid_budget_bytes
+            )
             return self._run_public_rks_second_order(
                 native_atoms,
                 charge=charge,
                 multiplicity=multiplicity,
                 cache=cache,
-                grid_budget_bytes=grid_budget_bytes,
+                grid_budget_bytes=resolved_grid_budget,
                 max_nonlocal_pairs=max_nonlocal_pairs,
                 operation=lambda operator: composite_rks_hvp(
                     operator,
@@ -2363,7 +2377,7 @@ class Calculator(
         multiplicity: int = 1,
         output_budget_bytes: int = 64 << 20,
         integral_budget_bytes: int = 64 << 20,
-        grid_budget_bytes: int = 128 << 20,
+        grid_budget_bytes: int | None = None,
         solver_options: typing.Any = None,
         max_eri_primitives: int | None = None,
         max_map_terms: int | None = None,
@@ -2412,7 +2426,9 @@ class Calculator(
             directions=directions,
             output_budget_bytes=output_budget_bytes,
             integral_budget_bytes=integral_budget_bytes,
-            grid_budget_bytes=grid_budget_bytes,
+            grid_budget_bytes=(
+                (128 << 20) if grid_budget_bytes is None else grid_budget_bytes
+            ),
             solver_options=solver_options,
             max_eri_primitives=max_eri_primitives,
             max_map_terms=max_map_terms,
@@ -2432,8 +2448,8 @@ class Calculator(
         output_budget_bytes: int = 64 << 20,
         integral_budget_bytes: int = 64 << 20,
         solver_options: typing.Any = None,
-        grid_budget_bytes: int = 128 << 20,
-        max_nonlocal_pairs: int = 16_777_216,
+        grid_budget_bytes: int | None = None,
+        max_nonlocal_pairs: int = 2_000_000_000,
         max_eri_primitives: int | None = None,
         max_map_terms: int | None = None,
         numeric_budget_bytes: int | None = None,
@@ -2475,8 +2491,14 @@ class Calculator(
         Other execution paths reject this control.
         For the linked native CPU owner, ``numeric_budget_bytes`` and
         ``response_budget_bytes`` bound aggregate derivative storage and its
-        response subreservation (defaults 512 and 128 MiB). Additional space
-        can admit reusable coordinate sources without changing work limits.
+        response subreservation (default ``response_budget_bytes`` is 128 MiB;
+        when ``numeric_budget_bytes`` is omitted it auto-sizes to at least
+        512 MiB and enough to cover the active sub-budgets). Inspect
+        ``capabilities.second_order_backend`` and
+        ``capabilities.second_order_options`` to discover which execution route
+        and keyword arguments are accepted without probing private attributes.
+        Additional space can admit reusable coordinate sources without changing
+        work limits.
 
         The native CUDA endpoint uses compiler automatic differentiation and implicit CPKS, not
         displaced SCFs. Its RKS/UKS owner assembles scalar columns
@@ -2596,7 +2618,9 @@ class Calculator(
                 charge=charge,
                 multiplicity=multiplicity,
                 integral_budget_bytes=integral_budget_bytes,
-                grid_budget_bytes=grid_budget_bytes,
+                grid_budget_bytes=(
+                    (128 << 20) if grid_budget_bytes is None else grid_budget_bytes
+                ),
                 output_budget_bytes=output_budget_bytes,
                 solver_options=solver_options,
                 max_eri_primitives=max_eri_primitives,
@@ -2624,7 +2648,9 @@ class Calculator(
                 multiplicity=multiplicity,
                 integral_budget_bytes=integral_budget_bytes,
                 output_budget_bytes=output_budget_bytes,
-                grid_budget_bytes=grid_budget_bytes,
+                grid_budget_bytes=(
+                    (1 << 30) if grid_budget_bytes is None else grid_budget_bytes
+                ),
                 max_nonlocal_pairs=max_nonlocal_pairs,
                 solver_options=solver_options,
                 response_cache_precision=response_cache_precision,
@@ -2648,7 +2674,9 @@ class Calculator(
                 multiplicity=multiplicity,
                 cache=cache,
                 output_budget_bytes=output_budget_bytes,
-                grid_budget_bytes=grid_budget_bytes,
+                grid_budget_bytes=(
+                    (2 << 30) if grid_budget_bytes is None else grid_budget_bytes
+                ),
                 max_nonlocal_pairs=max_nonlocal_pairs,
                 operation=lambda operator: composite_rks_hessian(
                     operator,

@@ -965,9 +965,39 @@ class _CalculatorExecutionMixin:
             except NotImplementedError as error:
                 self._cuda_hessian_package_error = str(error)
         if public_rks_second_order and self._cuda_hessian_package_error is None:
+            common_second_order_options = frozenset(
+                (
+                    "integral_budget_bytes",
+                    "grid_budget_bytes",
+                    "output_budget_bytes",
+                    "solver_options",
+                )
+            )
+            if self._native_cpu_second_order:
+                second_order_backend = "native_cpu"
+                second_order_options = common_second_order_options | frozenset(
+                    (
+                        "numeric_budget_bytes",
+                        "response_budget_bytes",
+                        "max_eri_primitives",
+                        "max_map_terms",
+                    )
+                )
+            elif self._cuda_rks_second_order:
+                second_order_backend = "native_cuda"
+                second_order_options = common_second_order_options | frozenset(
+                    ("max_nonlocal_pairs", "response_cache_precision")
+                )
+            else:
+                second_order_backend = "composite_cpu"
+                second_order_options = common_second_order_options | frozenset(
+                    ("max_nonlocal_pairs",)
+                )
             self._capabilities = replace(
                 self._capabilities,
                 supported_second_order=frozenset(("hvp", "hessian")),
+                second_order_backend=second_order_backend,
+                second_order_options=second_order_options,
             )
 
     def _validate_method_specific_execution_options(
@@ -1358,8 +1388,8 @@ class _CalculatorExecutionMixin:
         operation: typing.Callable[[typing.Any], typing.Any],
         cache: typing.Any = ".artifacts",
         output_budget_bytes: int | None = None,
-        grid_budget_bytes: int = 128 << 20,
-        max_nonlocal_pairs: int = 16_777_216,
+        grid_budget_bytes: int = 2 << 30,
+        max_nonlocal_pairs: int = 2_000_000_000,
     ) -> typing.Any:
         import time
         from types import MappingProxyType

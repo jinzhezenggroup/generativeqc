@@ -517,8 +517,12 @@ class StationaryGridSecondOrder:
         delta = np.zeros_like(fields)
         if self.nonlocal_primitive is not None:
             count = np.count_nonzero(_nonlocal_active(fields))
-            if count * count > self.max_pair_evaluations:
-                raise ValueError("VV10 second-order work exceeds max_nonlocal_pairs")
+            pairs = count * count
+            if pairs > self.max_pair_evaluations:
+                raise ValueError(
+                    "VV10 second-order work exceeds max_nonlocal_pairs "
+                    f"(required={pairs}, cap={self.max_pair_evaluations})"
+                )
         active_indices = np.flatnonzero(
             fields[0] >= DENSITY_THRESHOLD if self.libxc_work else fields[0] > 1e-18
         )
@@ -803,7 +807,10 @@ class StationaryGridSecondOrder:
         count = len(indices)
         pairs = count * count
         if pairs > self.max_pair_evaluations:
-            raise ValueError("VV10 second-order work exceeds max_nonlocal_pairs")
+            raise ValueError(
+                "VV10 second-order work exceeds max_nonlocal_pairs "
+                f"(required={pairs}, cap={self.max_pair_evaluations})"
+            )
         base, delta = np.zeros_like(fields), np.zeros_like(fields)
         energy = 0.0
         primitive = self.nonlocal_primitive

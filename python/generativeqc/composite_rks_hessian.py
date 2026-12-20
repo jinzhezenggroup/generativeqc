@@ -468,7 +468,10 @@ class _CompositeGrid:
             + 4096
         )
         if ao_bytes >= grid_budget_bytes:
-            raise MemoryError("AO jet/motion workspace exceeds grid_budget_bytes")
+            raise MemoryError(
+                "AO jet/motion workspace exceeds grid_budget_bytes "
+                f"(required_ao_bytes={ao_bytes}, cap={grid_budget_bytes})"
+            )
         self.model = StationaryGridSecondOrder(
             self.spec,
             nonlocal_primitive,
@@ -484,15 +487,18 @@ class _CompositeGrid:
             ),
         )
         self.host_workspace_bytes = grid_budget_bytes
-        self.feature_budget_bytes = (
-            self.model.budget_bytes
-            - GRID_FIELD_WORKSPACE_PANELS
+        retained_grid_bytes = (
+            GRID_FIELD_WORKSPACE_PANELS
             * self.model.field_count
             * 8
             * len(self.grid.points)
         )
+        self.feature_budget_bytes = self.model.budget_bytes - retained_grid_bytes
         if self.feature_budget_bytes < 1:
-            raise MemoryError("retained grid partials exceed grid_budget_bytes")
+            raise MemoryError(
+                "retained grid partials exceed grid_budget_bytes "
+                f"(required>{ao_bytes + retained_grid_bytes}, cap={grid_budget_bytes})"
+            )
         self._point_kernel: np.ndarray | None = None
         # The native tile must consume the admitted reserve, not its unrelated
         # default cap; keep that reserve excluded from the scalar-grid budget.
@@ -830,8 +836,8 @@ class CompositeRKSResponse(CPKSResponseOperator):
         batch: typing.Any,
         basis: typing.Any,
         *,
-        grid_budget_bytes: int = 128 << 20,
-        max_nonlocal_pairs: int = 16_777_216,
+        grid_budget_bytes: int = 2 << 30,
+        max_nonlocal_pairs: int = 2_000_000_000,
     ) -> typing.Self:
         """Bind qualified or explicitly low-level candidate graphs to native state.
 

@@ -687,6 +687,8 @@ class PrecisionCalculator:
             ),
             supports_batch=self._candidate.capabilities.supports_batch,
             supported_second_order=frozenset(),
+            second_order_backend=None,
+            second_order_options=frozenset(),
         )
 
     def clear_cache(self) -> None:
