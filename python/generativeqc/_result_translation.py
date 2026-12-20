@@ -201,6 +201,36 @@ def cc_performance_result_from_diagnostic(
     return CcPerformanceResult(**values)
 
 
+def read_spin_squared(
+    library: ctypes.CDLL,
+    owner: ctypes.c_void_p,
+    *,
+    index: int | None = None,
+    context: ctypes.c_void_p | None = None,
+) -> float | None:
+    """Read the converged mean-field ``<S^2>`` scalar, or None when unavailable."""
+
+    name = (
+        "generativeqc_calculation_get_spin_squared_v1"
+        if index is None
+        else "generativeqc_batch_get_spin_squared_v1"
+    )
+    getter = getattr(library, name, None)
+    if getter is None:
+        return None
+    value = ctypes.c_double()
+    args = (
+        (owner, ctypes.byref(value))
+        if index is None
+        else (owner, index, ctypes.byref(value))
+    )
+    status = getter(*args)
+    if status == _native.STATUS_NOT_IMPLEMENTED:
+        return None
+    _native.check(library, status, context=context)
+    return float(value.value)
+
+
 def backend_name(executed_backend: int) -> str:
     """Translate the native backend enum without consulting model metadata."""
 
@@ -230,5 +260,6 @@ __all__ = [
     "copy_force_array",
     "read_cc_performance_result",
     "read_correlation_result",
+    "read_spin_squared",
     "status_message",
 ]

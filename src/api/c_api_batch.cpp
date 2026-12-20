@@ -453,6 +453,7 @@ static generativeqc_status prepare_batch(
     candidate->incremental_direct_jk.resize(system_count);
     candidate->precision_work.resize(system_count);
     candidate->scf_diagnostics.resize(system_count);
+    candidate->spin_squared.resize(system_count);
     candidate->ks_diagnostics.resize(system_count);
     candidate->initial_guesses.resize(system_count);
     candidate->dispersion.resize(system_count);
@@ -743,6 +744,16 @@ generativeqc_status generativeqc_batch_get_scf_diagnostic(const generativeqc_bat
   std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
   if (!batch->scf_diagnostics[index]) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (out) *out = *batch->scf_diagnostics[index];
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status generativeqc_batch_get_spin_squared_v1(const generativeqc_batch* batch,
+                                                           uint32_t index, double* spin_squared) {
+  if (!batch || index >= batch->plan->size() || index >= batch->spin_squared.size())
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  if (!batch->spin_squared[index]) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (spin_squared) *spin_squared = *batch->spin_squared[index];
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
@@ -1317,6 +1328,7 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
   std::fill(batch->precision.begin(), batch->precision.end(), std::nullopt);
   std::fill(batch->incremental_direct_jk.begin(), batch->incremental_direct_jk.end(), std::nullopt);
   std::fill(batch->scf_diagnostics.begin(), batch->scf_diagnostics.end(), std::nullopt);
+  std::fill(batch->spin_squared.begin(), batch->spin_squared.end(), std::nullopt);
   std::fill(batch->ks_diagnostics.begin(), batch->ks_diagnostics.end(), std::nullopt);
   std::fill(batch->dispersion.begin(), batch->dispersion.end(), std::nullopt);
   std::fill(batch->gfn2_scc_states.begin(), batch->gfn2_scc_states.end(), std::nullopt);
@@ -1461,8 +1473,11 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
       output.status = valid_force_buffer ? item.status : GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       if (valid_force_buffer && item.status != GENERATIVEQC_STATUS_SUCCESS && !item.detail.empty())
         batch->item_failure_details[i] = std::move(item.detail);
-      if (output.status == GENERATIVEQC_STATUS_SUCCESS)
+      if (output.status == GENERATIVEQC_STATUS_SUCCESS) {
         batch->dispersion[i] = std::move(item.calculation.dispersion);
+        if (item.calculation.convergence.converged && item.calculation.spin_squared.has_value())
+          batch->spin_squared[i] = *item.calculation.spin_squared;
+      }
       if (output.status == GENERATIVEQC_STATUS_SUCCESS ||
           output.status == GENERATIVEQC_STATUS_NOT_CONVERGED) {
         batch->precision_work[i] = std::move(item.calculation.precision_work);

@@ -110,4 +110,9 @@ void launch_select_final_fock_rebuild_kernel(dim3 grid, dim3 block, std::size_t 
                                              const std::uint8_t* failed, std::uint8_t* reuse_mask,
                                              std::uint8_t* active, std::uint32_t* rebuild_count);
 
+/** Reduce Tr((S D_alpha)(S D_beta)) per system from batched [S D_alpha, S D_beta]. */
+void launch_uhf_spin_overlap_trace_kernel(cudaStream_t stream, std::int32_t batch_size,
+                                          std::int32_t nbf, const double* overlap_density,
+                                          double* trace);
+
 }  // namespace generativeqc::scf::cuda_execution

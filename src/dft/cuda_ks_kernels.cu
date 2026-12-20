@@ -211,7 +211,7 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
                                   const int* range_jk_error, const int* nonlocal_domain_error,
                                   const int* nonlocal_pair_error, const int* solver_info,
                                   const std::uint8_t* enabled, Scalars* output,
-                                  bool retain_orbital_gradient) {
+                                  bool retain_orbital_gradient, bool retain_spin_overlap_trace) {
   // The mask is immutable for this launch, so inactive blocks exit collectively.
   if (enabled != nullptr && *enabled == 0) return;
   __shared__ DiagnosticPartial partials[kDiagnosticThreads];
@@ -266,6 +266,7 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
   }
   Scalars result{};
   if (retain_orbital_gradient) result.orbital_gradient = output->orbital_gradient;
+  if (retain_spin_overlap_trace) result.spin_overlap_trace = output->spin_overlap_trace;
   result.failure = (*xc_error != 0 ? 1 : 0) | (*jk_error != 0 ? 2 : 0) |
                    (range_jk_error != nullptr && *range_jk_error != 0 ? 16 : 0) |
                    (nonlocal_domain_error != nullptr && *nonlocal_domain_error != 0 ? 32 : 0) |
@@ -307,6 +308,39 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
       !isfinite(result.exact_exchange) || !isfinite(result.xc))
     result.failure |= 8;
   *output = result;
+}
+
+__global__ void spin_overlap_trace_kernel(std::size_t n, const double* overlap_density,
+                                          const std::uint8_t* enabled, Scalars* output) {
+  if (enabled != nullptr && *enabled == 0) return;
+  __shared__ double partial_sum[kDiagnosticThreads];
+  __shared__ double partial_corr[kDiagnosticThreads];
+  const std::size_t matrix = n * n;
+  const double* alpha_sd = overlap_density;
+  const double* beta_sd = overlap_density + matrix;
+  const std::size_t quotient = matrix / blockDim.x;
+  const std::size_t remainder = matrix % blockDim.x;
+  const std::size_t begin =
+      quotient * threadIdx.x + (threadIdx.x < remainder ? threadIdx.x : remainder);
+  const std::size_t end = begin + quotient + (threadIdx.x < remainder ? 1 : 0);
+  double sum = 0.0;
+  double corr = 0.0;
+  for (std::size_t index = begin; index < end; ++index) {
+    const std::size_t row = index / n;
+    const std::size_t col = index - row * n;
+    accumulate_diagnostic_trace(alpha_sd[index] * beta_sd[col * n + row], sum, corr);
+  }
+  partial_sum[threadIdx.x] = sum;
+  partial_corr[threadIdx.x] = corr;
+  __syncthreads();
+  if (threadIdx.x != 0) return;
+  double total_sum = 0.0;
+  double total_corr = 0.0;
+  for (unsigned lane = 0; lane < blockDim.x; ++lane) {
+    accumulate_diagnostic_trace(partial_sum[lane], total_sum, total_corr);
+    accumulate_diagnostic_trace(partial_corr[lane], total_sum, total_corr);
+  }
+  output->spin_overlap_trace = total_sum + total_corr;
 }
 
 __global__ void advance_kernel(std::size_t matrix, unsigned spins, double nuclear_repulsion,
@@ -451,6 +485,12 @@ void orbital_gradient(cudaStream_t stream, std::size_t n, const double* transfor
                                                                 enabled, output);
 }
 
+void spin_overlap_trace(cudaStream_t stream, std::size_t n, const double* overlap_density,
+                        const std::uint8_t* enabled, Scalars* output) {
+  spin_overlap_trace_kernel<<<1, kDiagnosticThreads, 0, stream>>>(n, overlap_density, enabled,
+                                                                  output);
+}
+
 void diagnostics(cudaStream_t stream, std::size_t n, unsigned spins, const double* density,
                  const double* proposal, const double* residual, const double* hcore,
                  const double* overlap, const double* coulomb, const double* exchange,
@@ -458,12 +498,13 @@ void diagnostics(cudaStream_t stream, std::size_t n, unsigned spins, const doubl
                  double range_exchange_coefficient, const double* xc_totals, const int* xc_error,
                  const int* jk_error, const int* range_jk_error, const int* nonlocal_domain_error,
                  const int* nonlocal_pair_error, const int* solver_info,
-                 const std::uint8_t* enabled, Scalars* output, bool retain_orbital_gradient) {
+                 const std::uint8_t* enabled, Scalars* output, bool retain_orbital_gradient,
+                 bool retain_spin_overlap_trace) {
   diagnostic_kernel<<<1, kDiagnosticThreads, 0, stream>>>(
       n * n, spins, density, proposal, residual, hcore, overlap, coulomb, exchange,
       exchange_coefficient, range_exchange, range_exchange_coefficient, xc_totals, xc_error,
       jk_error, range_jk_error, nonlocal_domain_error, nonlocal_pair_error, solver_info, enabled,
-      output, retain_orbital_gradient);
+      output, retain_orbital_gradient, retain_spin_overlap_trace);
 }
 
 void uks_frontier_gap(cudaStream_t stream, std::size_t dimension, int alpha, int beta,

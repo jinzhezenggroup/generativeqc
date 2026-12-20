@@ -454,6 +454,30 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_mp2_component_
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_scf_diagnostic(
     const generativeqc_calculation* calculation, generativeqc_scf_diagnostic* out);
 
+/** Read the converged mean-field spin-squared expectation value <S^2>.
+ * Returns 0.0 for converged closed-shell restricted RHF/RKS, and
+ * S_z(S_z+1) + N_beta - Tr(D_a S D_b S) for converged unrestricted UHF/UKS.
+ * Returns NOT_IMPLEMENTED before execution, after an unconverged or failed
+ * execution, or for methods where mean-field <S^2> is not defined. A NULL
+ * spin_squared probes availability; validation failures leave output untouched.
+ */
+/** @native-contract generativeqc_calculation_get_spin_squared_v1
+ * @behavior Read the converged mean-field spin-squared expectation value <S^2>.
+ * @inputs Live calculation handle and optional output double pointer. NULL spin_squared
+ * probes availability.
+ * @outputs Writes exact 0.0 for converged restricted RHF/RKS or the unrestricted
+ * determinant <S^2> for converged UHF/UKS. Leaves output untouched on error.
+ * @errors INVALID_ARGUMENT for a NULL calculation handle; NOT_IMPLEMENTED before execution,
+ * for unconverged or failed solves, or for methods without a mean-field <S^2> record.
+ * @lifetime Output buffer is borrowed only for this call; keep the calculation and its
+ * context alive throughout the call.
+ * @execution Synchronous; serialize calls involving the same owner/context, including queries
+ * and destruction. No concurrent execute/query or destroy/use is supported.
+ * @units Dimensionless spin-squared expectation value in atomic units (hbar = 1).
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_spin_squared_v1(
+    const generativeqc_calculation* calculation, double* spin_squared);
+
 /** Query completed KS state and optionally copy its entire iteration history.
  * NULL history/zero capacity queries summary or availability only. To copy
  * history, allocate at least out->history_count initialized descriptors and
@@ -1078,6 +1102,29 @@ generativeqc_batch_clear_warm_starts(generativeqc_batch* batch);
  */
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_scf_diagnostic(
     const generativeqc_batch* batch, uint32_t index, generativeqc_scf_diagnostic* out);
+
+/** Input-ordered mean-field spin-squared expectation value <S^2> for one converged item.
+ * Returns 0.0 for converged restricted RHF/RKS, and S_z(S_z+1) + N_beta - Tr(D_a S D_b S)
+ * for converged unrestricted UHF/UKS. Returns NOT_IMPLEMENTED before execution, for
+ * unconverged or failed items, or for methods without a mean-field <S^2> record. Every
+ * batch replay clears cached values before validation. A NULL spin_squared probes availability.
+ */
+/** @native-contract generativeqc_batch_get_spin_squared_v1
+ * @behavior Read the converged mean-field spin-squared expectation value <S^2> for one item.
+ * @inputs Live batch handle, zero-based original input index, and optional output double
+ * pointer. NULL spin_squared probes availability.
+ * @outputs Writes exact 0.0 for converged restricted RHF/RKS or the unrestricted
+ * determinant <S^2> for converged UHF/UKS. Leaves output untouched on error.
+ * @errors INVALID_ARGUMENT for a NULL batch handle or out-of-range index; NOT_IMPLEMENTED
+ * before execution, for unconverged or failed items, or for unsupported methods.
+ * @lifetime Output buffer is borrowed only for this call; keep the batch and its context
+ * alive throughout the call.
+ * @execution Synchronous; serialize calls involving the same owner/context, including queries
+ * and destruction. No concurrent execute/query or destroy/use is supported.
+ * @units Dimensionless spin-squared expectation value in atomic units (hbar = 1).
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_spin_squared_v1(
+    const generativeqc_batch* batch, uint32_t index, double* spin_squared);
 
 /** Input-ordered correlated-method diagnostic. The current complete descriptor
  * contract matches generativeqc_calculation_get_correlation_diagnostic. Record

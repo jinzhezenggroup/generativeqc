@@ -1,7 +1,10 @@
 #ifndef GENERATIVEQC_SCF_TYPES_HPP
 #define GENERATIVEQC_SCF_TYPES_HPP
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -309,6 +312,11 @@ struct ScfResult {
    * KS separately gates the maximum per-spin value in dft_diagnostic.
    * Zero means the backend does not report this field separately. */
   double physical_residual_rms{};
+  /** Mean-field spin-squared expectation value <S^2> for a converged solve.
+   * Exact 0.0 for restricted closed-shell RHF/RKS, and
+   * S_z(S_z+1) + N_beta - Tr(D_a S D_b S) for unrestricted UHF/UKS.
+   * Absent when unconverged or not applicable. */
+  std::optional<double> spin_squared;
   bool converged{};
   bool initial_density_used{};
   /** CPU physical operator evaluations, counting a joint UHF J/K as one build. */
@@ -338,6 +346,26 @@ struct ScfResult {
   dft::ScfDiagnostic dft_diagnostic;
   initial_guess::PreliminaryDiagnostic preliminary_guess;
 };
+
+/** Compute exact unrestricted <S^2> from a precomputed Tr(D_a S D_b S).
+ *
+ * Uses the AO density normalization Tr(D_a S) = N_alpha, Tr(D_b S) = N_beta:
+ *   S_z = (N_alpha - N_beta) / 2
+ *   <S^2> = S_z (S_z + 1) + N_beta - Tr(D_a S D_b S)
+ *
+ * Clamps tiny negative FP64 roundoff (e.g. -1e-16 on pure singlets) to 0.0.
+ * Returns std::nullopt if the overlap trace or resulting value is nonfinite.
+ */
+[[nodiscard]] inline std::optional<double> unrestricted_spin_squared_from_overlap_trace(
+    std::size_t alpha_occupied, std::size_t beta_occupied, double overlap_trace) noexcept {
+  if (!std::isfinite(overlap_trace)) return std::nullopt;
+  const double na = static_cast<double>(alpha_occupied);
+  const double nb = static_cast<double>(beta_occupied);
+  const double sz = 0.5 * (na - nb);
+  const double value = sz * (sz + 1.0) + nb - overlap_trace;
+  if (!std::isfinite(value)) return std::nullopt;
+  return std::max(0.0, value);
+}
 
 }  // namespace generativeqc::scf
 

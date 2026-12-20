@@ -1120,6 +1120,7 @@ ScfResult run_rks(
 
     diagnostic.physical_residual = ks.physical_residual;
     retain_factor();
+    if (result.converged) result.spin_squared = 0.0;
     result.density = std::move(density);
     runtime::df_progress::number("terminal_iterations", result.iterations);
     runtime::df_progress::number("terminal_fock_builds", result.fock_builds);
@@ -1231,6 +1232,7 @@ ScfResult run_rks(
   }
   diagnostic.physical_residual = ks.physical_residual;
   retain_factor();
+  if (result.converged) result.spin_squared = 0.0;
   result.density = std::move(density);
   runtime::df_progress::number("terminal_iterations", result.iterations);
   runtime::df_progress::number("terminal_fock_builds", result.fock_builds);

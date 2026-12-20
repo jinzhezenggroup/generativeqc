@@ -94,6 +94,39 @@ __global__ void compute_uhf_energy_kernel(std::int32_t batch_size, std::int32_t 
   if (threadIdx.x == 0) energy[system] = nuclear_repulsion[system] + value;
 }
 
+__global__ void uhf_spin_overlap_trace_kernel(std::int32_t batch_size, std::int32_t nbf,
+                                              const double* overlap_density, double* trace) {
+  const std::int32_t system = static_cast<std::int32_t>(blockIdx.x);
+  if (system >= batch_size) return;
+  const std::size_t n = static_cast<std::size_t>(nbf);
+  const std::size_t matrix_size = n * n;
+  const std::size_t alpha_offset = static_cast<std::size_t>(system) * 2 * matrix_size;
+  const double* alpha_sd = overlap_density + alpha_offset;
+  const double* beta_sd = alpha_sd + matrix_size;
+  double value = 0.0;
+  for (std::size_t element = threadIdx.x; element < matrix_size; element += blockDim.x) {
+    const std::size_t row = element / n;
+    const std::size_t col = element - row * n;
+    value += alpha_sd[element] * beta_sd[col * n + row];
+  }
+  for (unsigned delta = warpSize / 2; delta != 0; delta >>= 1) {
+    value += __shfl_down_sync(0xffffffffU, value, delta);
+  }
+  if (blockDim.x > warpSize) {
+    __shared__ double partial[32];
+    const unsigned warps = blockDim.x / warpSize;
+    if (threadIdx.x % warpSize == 0) partial[threadIdx.x / warpSize] = value;
+    __syncthreads();
+    if (threadIdx.x < warpSize) {
+      value = threadIdx.x < warps ? partial[threadIdx.x] : 0.0;
+      for (unsigned delta = warpSize / 2; delta != 0; delta >>= 1) {
+        value += __shfl_down_sync(0xffffffffU, value, delta);
+      }
+    }
+  }
+  if (threadIdx.x == 0) trace[system] = value;
+}
+
 // Shared-policy convergence state transitions.
 template <bool RetainConvergedDensity, unsigned ReductionThreads = 32>
 __global__ void update_convergence_kernel(
@@ -551,6 +584,14 @@ void launch_select_final_fock_rebuild_kernel(dim3 grid, dim3 block, std::size_t 
   select_final_fock_rebuild_kernel<<<grid, block, shared_bytes, stream>>>(
       batch_size, reuse_density_rms, density_rms, converged, failed, reuse_mask, active,
       rebuild_count);
+}
+
+void launch_uhf_spin_overlap_trace_kernel(cudaStream_t stream, std::int32_t batch_size,
+                                          std::int32_t nbf, const double* overlap_density,
+                                          double* trace) {
+  if (batch_size <= 0 || nbf <= 0) return;
+  uhf_spin_overlap_trace_kernel<<<static_cast<unsigned>(batch_size), 128, 0, stream>>>(
+      batch_size, nbf, overlap_density, trace);
 }
 
 }  // namespace generativeqc::scf::cuda_execution

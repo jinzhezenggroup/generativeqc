@@ -1739,6 +1739,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_batch_get_spin_squared_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "502eb532f106565c76f69abdeb79980a63898060bdc25ae6b4a8234f2bd9f210",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_batch_get_system_count": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
@@ -2280,6 +2296,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "4081a6eacc0cdecebd93b4349e5fcdff67ce49fae9e22852e14af0989687ecaf",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_calculation_get_spin_squared_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "fe088efa1a4a3fb31089e36abc227cd406a9a272db870d16db4b22d64130799b",
       "required_facets": [
         "behavior",
         "errors",

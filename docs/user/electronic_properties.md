@@ -49,6 +49,11 @@ their native energy/force contract.
   alpha plus beta and `spin_matrix` is alpha minus beta. Restricted
   `spin_matrix` is `None`, and spin sampling returns zero. The AO conventions
   match the calculation's normalized Cartesian or real-spherical basis.
+- Converged mean-field calculations also populate `Result.spin_squared` (and
+  `BatchItemResult.spin_squared` / `KsDiagnostic.spin_squared`) automatically
+  without requesting electronic properties: exact `0.0` for restricted RHF/RKS,
+  and `S_z(S_z+1) + N_beta - Tr(D_a S D_b S)` for unrestricted UHF/UKS, with
+  `None` when unconverged or not defined for the method.
 - These are HF/KS densities, not relaxed MP2/CC densities, Hirshfeld/ESP charges
   or a promise of numerical equivalence to every ORCA population scheme.
 

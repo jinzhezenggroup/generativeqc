@@ -384,6 +384,7 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_resu
     owner->incremental_direct_jk.resize(count);
     owner->precision_work.resize(count);
     owner->scf_diagnostics.resize(count);
+    owner->spin_squared.resize(count);
     owner->ks_diagnostics.resize(count);
     owner->initial_guesses.resize(count);
     owner->dispersion.resize(count);
@@ -465,6 +466,7 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_prep
     owner->incremental_direct_jk.resize(1);
     owner->precision_work.resize(1);
     owner->scf_diagnostics.resize(1);
+    owner->spin_squared.resize(1);
     owner->ks_diagnostics.resize(1);
     owner->initial_guesses.resize(1);
     owner->dispersion.resize(1);

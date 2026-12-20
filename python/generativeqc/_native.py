@@ -2071,6 +2071,19 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
         ctypes.POINTER(ScfDiagnostic),
     ]
     library.generativeqc_batch_get_scf_diagnostic.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_calculation_get_spin_squared_v1"):
+        library.generativeqc_calculation_get_spin_squared_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        library.generativeqc_calculation_get_spin_squared_v1.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_batch_get_spin_squared_v1"):
+        library.generativeqc_batch_get_spin_squared_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        library.generativeqc_batch_get_spin_squared_v1.restype = ctypes.c_int
     library.generativeqc_batch_prepare.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),

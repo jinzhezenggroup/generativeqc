@@ -5686,6 +5686,23 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
         static_cast<std::int32_t>(nbf), final_fock_reuse_mask, next_density, density);
   }
 
+  // Compute Tr(D_a S D_b S) per UHF item on-device using dead scratch buffers
+  // (eigensystem and temporary) before the existing terminal readback fence.
+  // Pass active=nullptr so converged items are always evaluated even when
+  // compute_forces is false and the SCF active mask has already cleared.
+  if (unrestricted) {
+    const generativeqc_status spin_status = launch_spin_matrix_product(
+        resources.matrix_view(masked_matrix_output, spin_matrix_elements),
+        static_cast<int>(batch_size), 2, static_cast<int>(nbf), overlap, false, false, density,
+        true, nullptr, eigensystem);
+    if (spin_status != GENERATIVEQC_STATUS_SUCCESS) {
+      fill_global_failure(outputs, spin_status);
+      return outputs;
+    }
+    launch_uhf_spin_overlap_trace_kernel(resources.stream_, static_cast<std::int32_t>(batch_size),
+                                         static_cast<std::int32_t>(nbf), eigensystem, temporary);
+  }
+
   cuda_error = cudaGetLastError();
   if (cuda_error != cudaSuccess) {
     fill_global_failure(outputs, cuda_status(cuda_error));
@@ -5696,6 +5713,7 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
   std::vector<double> host_energy_change(batch_size);
   std::vector<double> host_density_rms(batch_size);
   std::vector<double> host_density(spin_matrix_elements);
+  std::vector<double> host_spin_overlap_trace(unrestricted ? batch_size : 0U);
   std::vector<double> host_forces(options.compute_forces ? total_atoms * 3 : 0U);
   std::vector<unsigned long long> host_gradient_precision_work(mixed_gradient ? 3 * batch_size
                                                                               : 0U);
@@ -5787,6 +5805,16 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
     cuda_error = runtime::residency_memcpy_async(
         residency_execution, SourceRole::publication, SourceSite::hf_results, download.payload,
         download.host, download.device, download.bytes, cudaMemcpyDeviceToHost, resources.stream_);
+    if (cuda_error != cudaSuccess) {
+      fill_global_failure(outputs, cuda_status(cuda_error));
+      return outputs;
+    }
+  }
+  if (unrestricted) {
+    cuda_error = runtime::residency_memcpy_async(
+        residency_execution, SourceRole::publication, SourceSite::hf_results, SourcePayload::none,
+        host_spin_overlap_trace.data(), temporary, batch_size * sizeof(double),
+        cudaMemcpyDeviceToHost, resources.stream_);
     if (cuda_error != cudaSuccess) {
       fill_global_failure(outputs, cuda_status(cuda_error));
       return outputs;
@@ -6040,6 +6068,16 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
     result.energy_change = host_energy_change[system];
     result.density_rms = host_density_rms[system];
     result.converged = host_converged[system] != 0 && host_failed[system] == 0;
+    if (result.converged) {
+      if (!unrestricted) {
+        result.spin_squared = 0.0;
+      } else {
+        const auto alpha_occ = static_cast<std::size_t>(host.occupied[system * 2]);
+        const auto beta_occ = static_cast<std::size_t>(host.occupied[system * 2 + 1]);
+        result.spin_squared = unrestricted_spin_squared_from_overlap_trace(
+            alpha_occ, beta_occ, host_spin_overlap_trace[system]);
+      }
+    }
     result.initial_density_used = host.warm_mask[system] != 0;
     if (result.converged) result.executed_fock_builds = host_executed_fock_builds[system];
     result.precision.requested_mode = requested_precision_mode;

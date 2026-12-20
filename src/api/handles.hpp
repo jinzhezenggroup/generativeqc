@@ -128,6 +128,8 @@ struct generativeqc_calculation {
   std::optional<generativeqc::scf::PrecisionWork> precision_work;
   /** Completed-run SCF measures; cleared before a new backend execution. */
   std::optional<generativeqc_scf_diagnostic> scf_diagnostic;
+  /** Converged mean-field <S^2>; cleared before execution and absent on nonconvergence. */
+  std::optional<double> spin_squared;
   std::optional<generativeqc::dft::ScfDiagnostic> ks_diagnostic;
   std::optional<generativeqc::scf::initial_guess::PreliminaryDiagnostic> initial_guess;
   /** Same-transaction MP2 companion; absent on legacy/rejected/failed replay. */
@@ -158,6 +160,8 @@ struct generativeqc_batch {
   std::vector<std::optional<generativeqc::scf::PrecisionWork>> precision_work;
   /** Separate from the fixed-stride legacy batch output array. */
   std::vector<std::optional<generativeqc_scf_diagnostic>> scf_diagnostics;
+  /** Converged per-item mean-field <S^2>; cleared before each batch replay. */
+  std::vector<std::optional<double>> spin_squared;
   std::vector<std::optional<generativeqc::dft::ScfDiagnostic>> ks_diagnostics;
   std::vector<std::optional<generativeqc::scf::initial_guess::PreliminaryDiagnostic>>
       initial_guesses;

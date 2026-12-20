@@ -25,6 +25,7 @@ struct Scalars {
   double maximum_residual{};
   double orbital_gradient{};
   double frontier_gap{};
+  double spin_overlap_trace{};
   double electrons[2]{}, grid_electrons[2]{};
   double energy_change{};
   int failure{};
@@ -81,8 +82,11 @@ void diagnostics(cudaStream_t stream, std::size_t n, unsigned spins, const doubl
                  double range_exchange_coefficient, const double* xc_totals, const int* xc_error,
                  const int* jk_error, const int* range_jk_error, const int* nonlocal_domain_error,
                  const int* nonlocal_pair_error, const int* solver_info,
-                 const std::uint8_t* enabled, Scalars* output,
-                 bool retain_orbital_gradient = false);
+                 const std::uint8_t* enabled, Scalars* output, bool retain_orbital_gradient = false,
+                 bool retain_spin_overlap_trace = false);
+/** Reduce Tr((S D_alpha)(S D_beta)) from [S D_alpha, S D_beta] into Scalars. */
+void spin_overlap_trace(cudaStream_t stream, std::size_t n, const double* overlap_density,
+                        const std::uint8_t* enabled, Scalars* output);
 /** Reduce X^T(FDS-SDF)X without retaining an extra resident matrix. */
 void orbital_gradient(cudaStream_t stream, std::size_t n, const double* transformed_residual,
                       const std::uint8_t* enabled, Scalars* output);
