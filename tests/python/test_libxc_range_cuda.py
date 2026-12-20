@@ -36,6 +36,50 @@ def test_wb97x_short_selector_matches_libxc_registration(
     assert short == upstream and short.spin == spin
 
 
+@pytest.mark.parametrize(
+    ("method", "basis", "representation", "expect_forces"),
+    (
+        ("wb97x-rks", "sto-3g", "spherical", True),
+        ("wb97x-rks", "sto-3g", "cartesian", True),
+        ("wb97x-rks", "def2-svp", "spherical", True),
+        ("wb97x-rks", "def2-svp", "cartesian", False),
+        ("wb97x-rks", "def2-tzvp", "spherical", False),
+        ("wb97x-uks", "sto-3g", "spherical", True),
+        ("wb97x-uks", "sto-3g", "cartesian", True),
+        ("wb97x-uks", "def2-svp", "spherical", False),
+        ("wb97x-uks", "def2-svp", "cartesian", False),
+        ("wb97x-uks", "def2-tzvp", "spherical", False),
+        ("wb97x-d3-rks", "def2-svp", "spherical", False),
+        ("wb97x-v-uks", "def2-svp", "spherical", False),
+        ("wb97x-v-uks", "sto-3g", "spherical", True),
+    ),
+)
+def test_cuda_host_range_capabilities_gate_forces_by_basis_angular_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    basis: str,
+    representation: str,
+    expect_forces: bool,
+) -> None:
+    """Calculator.capabilities must not advertise CUDA forces above the recipe's angular cap."""
+    from generativeqc import Calculator, resources_ks
+
+    # Simulate a wheel with all automatic CUDA stationary profiles linked
+    # (native_cuda_stationary_model_available probes with l=1).
+    monkeypatch.setattr(
+        resources_ks,
+        "native_cuda_stationary_model_available",
+        lambda *args, **kwargs: True,
+    )
+    calc = Calculator(
+        method=method,
+        basis=basis,
+        basis_representation=representation,
+        device="cuda",
+    )
+    assert ("forces" in calc.capabilities.supported_properties) is expect_forces
+
+
 def test_range_package_uses_the_same_point_science_as_host() -> None:
     """Check package parity for every executable recipe without a GPU fixture list."""
     entries = points()

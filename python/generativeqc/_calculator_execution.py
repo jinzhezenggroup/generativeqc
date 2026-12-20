@@ -173,6 +173,7 @@ class _CalculatorExecutionMixin:
         from .ks import (
             cpu_stationary_all_electron_force_eligible,
             cuda_global_hybrid_force_eligible,
+            cuda_libxc_recipe_force_basis_eligible,
             cuda_mixed_density_fitted_force_eligible,
             cuda_nonlocal_force_basis_eligible,
             cuda_range_only_force_basis_eligible,
@@ -221,14 +222,17 @@ class _CalculatorExecutionMixin:
             else None
         )
         self._cuda_libxc_recipe = libxc_point is not None
-        wb97x_df = (
+        wb97x_rks_spherical = (
             libxc_point is not None
             and libxc_point.plan.method.identifier == "WB97X"
             and self._ks_options.method_ir.spin == "unpolarized"
-            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
-            and self._auxiliary_basis is not None
             and self._representation_name == "spherical"
             and self._dispersion_method_ir is None
+        )
+        wb97x_df = (
+            wb97x_rks_spherical
+            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
+            and self._auxiliary_basis is not None
         )
         auxiliary_basis = getattr(self, "_auxiliary_basis", None)
         auxiliary_ecp_free = auxiliary_basis is not None and not (
@@ -241,6 +245,21 @@ class _CalculatorExecutionMixin:
             and density_fitting_mode == _native.DENSITY_FITTING_CUDA
             and self._dispersion_method_ir is None
         )
+        # Match native_cuda_stationary_binding's angular-momentum envelope
+        # before advertising 'forces' in Calculator.capabilities: host-range
+        # recipes admit l <= 1 (or l <= 2 for uncorrected spherical WB97X RKS),
+        # whereas automatic all-electron point programs admit through f shells.
+        cuda_automatic_basis_ok = (
+            cuda_libxc_recipe_force_basis_eligible(
+                self._basis, allow_d_shells=wb97x_rks_spherical
+            )
+            if self._cuda_libxc_recipe
+            else (
+                cuda_nonlocal_force_basis_eligible(self._basis)
+                if not basis_has_ecp
+                else True
+            )
+        )
         automatic_cuda_force = False
         if (
             (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
@@ -252,6 +271,7 @@ class _CalculatorExecutionMixin:
                 or automatic_cuda_df
             )
             and self._ks_options.xc_schedule == "device_fused"
+            and cuda_automatic_basis_ok
             and (
                 not basis_has_ecp
                 or (
