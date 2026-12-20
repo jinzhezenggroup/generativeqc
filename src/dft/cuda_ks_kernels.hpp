@@ -25,12 +25,12 @@ struct Scalars {
   double maximum_residual{};
   double orbital_gradient{};
   double frontier_gap{};
-  double spin_overlap_trace{};
   double electrons[2]{}, grid_electrons[2]{};
   double energy_change{};
   int failure{};
   // Preserve the unrounded compensated electronic trace for convergence.
   double electronic_energy{}, electronic_energy_correction{};
+  double spin_overlap_trace{};
 };
 
 struct Control {
