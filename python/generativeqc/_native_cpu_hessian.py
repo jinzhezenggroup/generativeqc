@@ -159,17 +159,38 @@ class _OrbitalFrame:
 
 
 def _numeric_budgets(
-    numeric_budget_bytes: int | None, response_budget_bytes: int | None
+    numeric_budget_bytes: int | None,
+    response_budget_bytes: int | None,
+    *,
+    grid_budget_bytes: int = 128 << 20,
+    integral_budget_bytes: int = _DEFAULT_INTEGRAL_BYTES,
+    output_budget_bytes: int = 64 << 20,
 ) -> tuple[int, int]:
-    """Resolve the Hessian and nested response reservations for either caller."""
-    numeric = _capacity(
-        (512 << 20) if numeric_budget_bytes is None else numeric_budget_bytes,
-        "numeric_budget_bytes",
-    )
+    """Resolve the Hessian and nested response reservations for either caller.
+
+    When ``numeric_budget_bytes`` is omitted, auto-size it to at least the
+    512 MiB baseline and enough to cover the active grid, integral, response,
+    and output budgets plus 128 MiB of frame/assembly headroom. When the caller
+    supplies an explicit ``numeric_budget_bytes``, enforce it strictly.
+    """
     response = _capacity(
         (128 << 20) if response_budget_bytes is None else response_budget_bytes,
         "response_budget_bytes",
     )
+    if numeric_budget_bytes is None:
+        auto_floor = (
+            grid_budget_bytes
+            + integral_budget_bytes
+            + response
+            + output_budget_bytes
+            + (128 << 20)
+        )
+        numeric = _capacity(
+            min(max(512 << 20, auto_floor), (1 << 63) - 1),
+            "numeric_budget_bytes",
+        )
+    else:
+        numeric = _capacity(numeric_budget_bytes, "numeric_budget_bytes")
     if response > numeric:
         raise ValueError("response_budget_bytes must fit within numeric_budget_bytes")
     return numeric, response
@@ -202,19 +223,28 @@ def _options(
         raise ValueError("reorthogonalize must fit a positive uint32")
     if not (solver.rtol > 0 or solver.atol > 0):
         raise ValueError("native CPU response requires a positive residual tolerance")
-    numeric, response = _numeric_budgets(numeric_budget_bytes, response_budget_bytes)
+    integral_bytes = _capacity(integral_budget_bytes, "integral_budget_bytes")
+    grid_bytes = _capacity(grid_budget_bytes, "grid_budget_bytes")
+    output_bytes = _capacity(output_budget_bytes, "output_budget_bytes")
+    numeric, response = _numeric_budgets(
+        numeric_budget_bytes,
+        response_budget_bytes,
+        grid_budget_bytes=grid_bytes,
+        integral_budget_bytes=integral_bytes,
+        output_budget_bytes=output_bytes,
+    )
     return _Options(
         struct_size=ct.sizeof(_Options),
         abi_version=_native.ABI_VERSION,
         numeric_bytes=numeric,
-        integral_bytes=_capacity(integral_budget_bytes, "integral_budget_bytes"),
-        grid_bytes=_capacity(grid_budget_bytes, "grid_budget_bytes"),
+        integral_bytes=integral_bytes,
+        grid_bytes=grid_bytes,
         response_bytes=response,
         ecp_bytes=128 << 20,
         dispersion_bytes=_capacity(
             dispersion_budget_bytes, "dispersion_memory_budget_bytes"
         ),
-        output_bytes=_capacity(output_budget_bytes, "output_budget_bytes"),
+        output_bytes=output_bytes,
         max_eri_primitives=_capacity(
             100_000_000 if max_eri_primitives is None else max_eri_primitives,
             "max_eri_primitives",
@@ -903,7 +933,8 @@ def run_prepared_panel(
     if minimum.value > options.numeric_bytes:
         raise MemoryError(
             "CPU Hessian aggregate numerical reservation exceeded "
-            f"(required={minimum.value}, cap={options.numeric_bytes})"
+            f"(required={minimum.value}, cap={options.numeric_bytes}; "
+            "raise numeric_budget_bytes or omit it to auto-size above sub-budgets)"
         )
     derivative_plan = None
     if batch.resource_plan is not None:
@@ -1014,7 +1045,8 @@ def run_native_cpu(
         if minimum > options.numeric_bytes:
             raise MemoryError(
                 "CPU Hessian aggregate numerical reservation exceeded "
-                f"(required={minimum}, cap={options.numeric_bytes})"
+                f"(required={minimum}, cap={options.numeric_bytes}; "
+                "raise numeric_budget_bytes or omit it to auto-size above sub-budgets)"
             )
         if calculator._resource_budget is not None:
             from ._hessian_resources import plan_cpu_hessian

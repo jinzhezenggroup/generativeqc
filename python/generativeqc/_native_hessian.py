@@ -277,7 +277,7 @@ def run_native_cuda(
     integral_budget_bytes: int = 64 << 20,
     grid_budget_bytes: int = 128 << 20,
     output_budget_bytes: int = 64 << 20,
-    max_nonlocal_pairs: int = 16_777_216,
+    max_nonlocal_pairs: int = 2_000_000_000,
     solver_options: GMRESOptions | None = None,
     response_cache_precision: str = "fp64",
 ) -> NativeKsHVPResult | NativeKsHessianResult:

@@ -261,6 +261,8 @@ class MethodCapabilities:
     supports_batch: bool
     supported_properties: frozenset[str]
     supported_second_order: frozenset[str] = field(default_factory=frozenset)
+    second_order_backend: str | None = None
+    second_order_options: frozenset[str] = field(default_factory=frozenset)
 
 
 __all__ = [
