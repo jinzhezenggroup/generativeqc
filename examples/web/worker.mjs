@@ -35,6 +35,7 @@ import {
   MLIP_PREOPT_PRIORITY,
   buildMlipCatalogEntries,
   clearMlipCache,
+  createMlipRuntimeRegistry,
   findCachedMlipModelId,
   getMlipPreset,
   instantiateMlipRuntime,
@@ -388,9 +389,10 @@ if (!waitForInit) {
 
 // A single Worker serializes jobs; cancellation terminates its native instance.
 let orbitalSource;
+let lastJobSolvation = null;
 let orbitalSampler;
 let orbitalSamplerModule;
-const mlipRuntimes = new Map();
+const mlipRuntimes = createMlipRuntimeRegistry();
 
 async function loadRemoteMlipWithFallback(modelId, mirror = "auto", customUrl = "", onProgress = () => {}) {
   const preset = getMlipPreset(modelId);
@@ -403,8 +405,12 @@ async function loadRemoteMlipWithFallback(modelId, mirror = "auto", customUrl = 
   });
   onProgress({stage: "instantiate", loaded: 1, total: 1, cacheHit: bundle.cacheHit, mirror: resolvedMirror, modelId});
   const runtime = await instantiateMlipRuntime(bundle, {preferWebGpu: webgpuAccelEnabled});
-  mlipRuntimes.get(modelId)?.destroy();
-  mlipRuntimes.set(modelId, runtime);
+  mlipRuntimes.register([modelId], runtime, {
+    sourceKind: "remote",
+    mirror: mirror || "auto",
+    resolvedMirror,
+    customUrl,
+  });
   return {runtime, mirror: resolvedMirror};
 }
 
@@ -412,7 +418,7 @@ async function loadRemoteMlipWithFallback(modelId, mirror = "auto", customUrl = 
  * Strictly never triggers network fetches; returns null if no DPA4 model is locally cached. */
 async function resolveCachedMlipPreOptRuntime() {
   for (const modelId of MLIP_PREOPT_PRIORITY) {
-    const existing = mlipRuntimes.get(modelId);
+    const existing = mlipRuntimes.getLoaded(modelId);
     if (existing) return {modelId, runtime: existing};
   }
   const cachedId = await findCachedMlipModelId();
@@ -420,8 +426,7 @@ async function resolveCachedMlipPreOptRuntime() {
   const bundle = await loadCachedMlipBundle(cachedId);
   if (!bundle) return null;
   const runtime = await instantiateMlipRuntime(bundle);
-  mlipRuntimes.get(cachedId)?.destroy();
-  mlipRuntimes.set(cachedId, runtime);
+  mlipRuntimes.register([cachedId], runtime, {sourceKind: "cache", mirror: "auto"});
   self.postMessage({
     type: "mlip-loaded",
     modelId: cachedId,
@@ -465,7 +470,6 @@ self.onmessage = async event => {
     if (nextEnabled !== webgpuAccelEnabled) {
       webgpuAccelEnabled = nextEnabled;
       // Release cached MLIP runtimes so the next job honours the updated WebGPU toggle.
-      for (const rt of new Set(mlipRuntimes.values())) rt.destroy();
       mlipRuntimes.clear();
     }
     syncWebGpuXcModuleState();
@@ -671,6 +675,12 @@ self.onmessage = async event => {
         const basis = await loadFittingBasis(ramanJob.auxiliaryBasis);
         ramanJob = {...ramanJob, auxiliaryData: packBasis(basis, ramanJob.numbers).data};
       }
+      // Forward the parent calculation's C-PCM solvation when not already carried on the request
+      // so displaced Raman SCF evaluations match the solvated vibrational modes.
+      const parentSolvation = ramanJob?.solvation ?? orbitalSource?.solvation ?? lastJobSolvation;
+      if (ramanJob && parentSolvation && !ramanJob.solvation) {
+        ramanJob = {...ramanJob, solvation: parentSolvation};
+      }
       const result = runRaman(module, ramanJob, data.modes);
       self.postMessage({type: "raman", id: data.id, result});
     } catch (error) {
@@ -738,6 +748,10 @@ self.onmessage = async event => {
         const basis = await loadFittingBasis(job.auxiliaryBasis);
         job = {...job, auxiliaryData: packBasis(basis, job.numbers).data};
       }
+      // Ensure E(N+1) and E(N-1) use the same C-PCM solvent model as E(N).
+      if (data.exact3State && job && !job.solvation && orbitalSource?.solvation) {
+        job = {...job, solvation: orbitalSource.solvation};
+      }
       const result = runCdft(module, Boolean(data.exact3State), job, data.energyNHa ?? 0);
       self.postMessage({type: "cdft", id: data.id, result, elapsedMs: performance.now() - started});
     } catch (error) {
@@ -778,12 +792,13 @@ self.onmessage = async event => {
       const bundle = await loadMlipBundleFromFiles(data.files);
       const runtime = await instantiateMlipRuntime(bundle, {preferWebGpu: webgpuAccelEnabled});
       const targetId = data.modelId || bundle.manifest.model_id;
-      mlipRuntimes.get(targetId)?.destroy();
-      mlipRuntimes.set(targetId, runtime);
-      // Also register under the manifest's own model_id when different.
+      const ids = [targetId];
+      // Also register under the manifest's own model_id when different; replacing either key
+      // later purges all aliases pointing to this runtime before destruction.
       if (bundle.manifest.model_id && bundle.manifest.model_id !== targetId) {
-        mlipRuntimes.set(bundle.manifest.model_id, runtime);
+        ids.push(bundle.manifest.model_id);
       }
+      mlipRuntimes.register(ids, runtime, {sourceKind: "local"});
       self.postMessage({
         type: "mlip-loaded",
         modelId: targetId,
@@ -824,7 +839,6 @@ self.onmessage = async event => {
   }
   if (data.type === "mlip-clear-cache") {
     try {
-      for (const rt of new Set(mlipRuntimes.values())) rt.destroy();
       mlipRuntimes.clear();
       await clearMlipCache();
       self.postMessage({type: "mlip-cache-cleared"});
@@ -834,14 +848,15 @@ self.onmessage = async event => {
     return;
   }
   orbitalSource = undefined;
+  lastJobSolvation = null;
   orbitalSampler?.invalidate();
   const publish = (phase, count = 0, detail) => self.postMessage({type: "job-progress", id: data.id, phase, count, detail});
   if (isMlipMethod(data.job?.method)) {
     try {
       const modelId = data.job.method;
-      let runtime = mlipRuntimes.get(modelId);
+      const cfg = data.job.mlipConfig ?? {};
+      let runtime = mlipRuntimes.getForSource(modelId, cfg);
       if (!runtime) {
-        const cfg = data.job.mlipConfig ?? {};
         publish("mlip-load", 0);
         const loaded = await loadRemoteMlipWithFallback(
           modelId,
@@ -1115,8 +1130,14 @@ self.onmessage = async event => {
     if (scratch?.stats.writtenBytes || scratch?.stats.failures) {
       result.diagnostics.integralScratch = {...scratch.stats};
     }
+    lastJobSolvation = stage2Job.solvation ?? null;
     if (result.orbitals?.canSample) {
-      orbitalSource = {id: data.id, numbers: stage2Job.numbers, coordinates: result.coordinates};
+      orbitalSource = {
+        id: data.id,
+        numbers: stage2Job.numbers,
+        coordinates: result.coordinates,
+        solvation: lastJobSolvation,
+      };
     }
     self.postMessage({type: "result", id: data.id, result});
   } catch (error) {

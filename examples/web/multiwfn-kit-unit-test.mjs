@@ -46,6 +46,12 @@ const siteDir = path.resolve(process.argv[2] || "build-web-mt/examples/web/site"
   assert.deepEqual(Array.from(parsed), [1, 1, 1, 0, 1, 0]);
   assert.equal(formatFragmentRange(parsed), "1-3, 5");
   assert.throws(() => parseFragmentRange("1-6", 6));
+  // Regression: unsafe/out-of-range endpoints must be rejected immediately before looping.
+  assert.throws(() => parseFragmentRange("1-9007199254740992", 6), /out of range/i);
+  assert.throws(() => parseFragmentRange("0-3", 6), /out of range/i);
+  assert.throws(() => parseFragmentRange("1-7", 6), /out of range/i);
+  assert.throws(() => parseFragmentRange("0", 6), /out of range/i);
+  assert.throws(() => parseFragmentRange("9", 6), /out of range/i);
 
   const lapDisp = preparePlaneDisplay(new Float64Array([-1.5, 0.0, 1.5]), 5);
   assert.equal(lapDisp.colormap, "rdbu");

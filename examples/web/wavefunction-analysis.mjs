@@ -58,9 +58,12 @@ export function analyzeEspSurface(mesh, {mergeRadiusAng = 0.25, maxExtrema = 12}
   }
 
   // Pass 1: Build vertex adjacency graph + compute triangle areas & area-weighted means.
+  // Mixed-sign triangles are split along linearly interpolated V=0 crossings so positive and
+  // negative regions contribute accurately to area, means, and Politzer variances.
   const adjacency = Array.from({length: nUnique}, () => new Set());
-  const triAreas = new Float64Array(nTri);
-  const triValues = new Float64Array(nTri);
+  const subAreas = [];
+  const subValues = [];
+  const subPositive = [];
 
   let totalArea = 0;
   let posArea = 0;
@@ -68,6 +71,22 @@ export function analyzeEspSurface(mesh, {mergeRadiusAng = 0.25, maxExtrema = 12}
   let sumAll = 0;
   let sumPos = 0;
   let sumNeg = 0;
+
+  const pushSubTriangle = (subArea, subVal, isPositive) => {
+    if (!(subArea > 0)) return;
+    subAreas.push(subArea);
+    subValues.push(subVal);
+    subPositive.push(isPositive);
+    totalArea += subArea;
+    sumAll += subArea * subVal;
+    if (isPositive) {
+      posArea += subArea;
+      sumPos += subArea * subVal;
+    } else {
+      negArea += subArea;
+      sumNeg += subArea * subVal;
+    }
+  };
 
   for (let t = 0; t < nTri; ++t) {
     const base = 3 * t;
@@ -101,18 +120,38 @@ export function analyzeEspSurface(mesh, {mergeRadiusAng = 0.25, maxExtrema = 12}
     const area = 0.5 * Math.hypot(cx, cy, cz);
     if (!(area > 0)) continue;
 
-    const vt = (va + vb + vc) / 3.0;
-    triAreas[t] = area;
-    triValues[t] = vt;
-    totalArea += area;
-    sumAll += area * vt;
-    if (vt >= 0) {
-      posArea += area;
-      sumPos += area * vt;
-    } else {
-      negArea += area;
-      sumNeg += area * vt;
+    // Fast path: all three vertices have the same sign (all >= 0 or all <= 0).
+    const hasPos = va > 0 || vb > 0 || vc > 0;
+    const hasNeg = va < 0 || vb < 0 || vc < 0;
+    if (!hasPos || !hasNeg) {
+      const vt = (va + vb + vc) / 3.0;
+      pushSubTriangle(area, vt, !hasNeg);
+      continue;
     }
+
+    // Mixed-sign triangle: isolate the lone-sign vertex v0 vs the opposite-sign pair (v1, v2).
+    // If one vertex is exactly 0, treat it as belonging to the non-lone pair so t1 or t2 = 1.
+    const posCount = (va > 0 ? 1 : 0) + (vb > 0 ? 1 : 0) + (vc > 0 ? 1 : 0);
+    const negCount = (va < 0 ? 1 : 0) + (vb < 0 ? 1 : 0) + (vc < 0 ? 1 : 0);
+    const loneIsPos = posCount === 1 && negCount >= 1;
+    let v0, v1, v2;
+    if (loneIsPos) {
+      if (va > 0) { v0 = va; v1 = vb; v2 = vc; }
+      else if (vb > 0) { v0 = vb; v1 = vc; v2 = va; }
+      else { v0 = vc; v1 = va; v2 = vb; }
+    } else {
+      if (va < 0) { v0 = va; v1 = vb; v2 = vc; }
+      else if (vb < 0) { v0 = vb; v1 = vc; v2 = va; }
+      else { v0 = vc; v1 = va; v2 = vb; }
+    }
+    // Linear zero-crossing parameters along edges (v0 -> v1) and (v0 -> v2).
+    const t1 = v0 / (v0 - v1);
+    const t2 = v0 / (v0 - v2);
+    // Lone-sign corner sub-triangle (v0, p1, p2) has values (v0, 0, 0) and area fraction t1 * t2.
+    pushSubTriangle(area * t1 * t2, v0 / 3.0, loneIsPos);
+    // Opposite-sign quad (p1, v1, v2, p2) split into (p1, v1, v2) and (p1, v2, p2).
+    pushSubTriangle(area * (1.0 - t1), (v1 + v2) / 3.0, !loneIsPos);
+    pushSubTriangle(area * t1 * (1.0 - t2), v2 / 3.0, !loneIsPos);
   }
 
   if (!(totalArea > 0)) return null;
@@ -125,15 +164,14 @@ export function analyzeEspSurface(mesh, {mergeRadiusAng = 0.25, maxExtrema = 12}
   let piSum = 0;
   let varPosSum = 0;
   let varNegSum = 0;
-  for (let t = 0; t < nTri; ++t) {
-    const area = triAreas[t];
-    if (!(area > 0)) continue;
-    const vt = triValues[t];
+  for (let s = 0; s < subAreas.length; ++s) {
+    const area = subAreas[s];
+    const vt = subValues[s];
     piSum += area * Math.abs(vt - meanAllAu);
-    if (vt >= 0 && posArea > 0) {
+    if (subPositive[s] && posArea > 0) {
       const diff = vt - meanPosAu;
       varPosSum += area * diff * diff;
-    } else if (vt < 0 && negArea > 0) {
+    } else if (!subPositive[s] && negArea > 0) {
       const diff = vt - meanNegAu;
       varNegSum += area * diff * diff;
     }
@@ -408,8 +446,15 @@ export function computeDosCurves(source, numbers, {
 
   const specMin = Math.min(...energiesEv);
   const specMax = Math.max(...energiesEv);
-  const lo = Number.isFinite(minEv) ? minEv : Math.max(specMin - 2.5, fermiEv - 18);
-  const hi = Number.isFinite(maxEv) ? maxEv : Math.min(specMax + 2.5, fermiEv + 12);
+  const padEv = Math.max(2.5, 3 * (Math.max(0.05, Number(fwhmEv) || 0.8)));
+  // Always keep both HOMO and LUMO (plus peak broadening margin) inside the default DOS window,
+  // even for wide-gap molecules such as H2 (~34 eV), while preserving explicit minEv/maxEv.
+  let defaultLo = Math.max(specMin - padEv, fermiEv - 18);
+  let defaultHi = Math.min(specMax + padEv, fermiEv + 12);
+  if (homoEv !== null) defaultLo = Math.min(defaultLo, homoEv - padEv);
+  if (lumoEv !== null) defaultHi = Math.max(defaultHi, lumoEv + padEv);
+  const lo = Number.isFinite(minEv) ? minEv : defaultLo;
+  const hi = Number.isFinite(maxEv) ? maxEv : defaultHi;
   const xMin = Math.min(lo, hi - 1);
   const xMax = Math.max(hi, xMin + 1);
 

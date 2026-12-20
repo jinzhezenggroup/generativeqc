@@ -610,11 +610,48 @@ export class WebGpuResidentRijEngine {
     this.useFp32Ortho = Boolean(useFp32Ortho);
     this.pipelines = new Map();
     this.state = null;
+    this._pendingErrorChecks = [];
     this.statsCounters = {prepares: 0, chunksUploaded: 0, contractCalls: 0, exchangeCalls: 0};
   }
 
   _checkActive() {
     if (this.handle.lost) throw new Error("WebGPU device lost");
+  }
+
+  _supportsErrorScopes() {
+    return (
+      typeof this.device.pushErrorScope === "function" &&
+      typeof this.device.popErrorScope === "function"
+    );
+  }
+
+  _pushErrorScopes() {
+    if (!this._supportsErrorScopes()) return false;
+    this.device.pushErrorScope("out-of-memory");
+    this.device.pushErrorScope("validation");
+    return true;
+  }
+
+  _popErrorScopes(active, label = "webgpu-rij") {
+    if (!active) return Promise.resolve(null);
+    const valP = Promise.resolve(this.device.popErrorScope()).catch(err => err);
+    const oomP = Promise.resolve(this.device.popErrorScope()).catch(err => err);
+    const check = Promise.all([valP, oomP]).then(([valErr, oomErr]) => {
+      const err = oomErr || valErr;
+      if (!err) return null;
+      return new Error(`${label}: ${err.message || String(err)}`);
+    });
+    this._pendingErrorChecks.push(check);
+    return check;
+  }
+
+  /** Await and drain all pending WebGPU validation/allocation error scopes.
+   * Returns the first captured Error, or null if all GPU operations succeeded cleanly. */
+  async verifyPendingErrors() {
+    if (!this._pendingErrorChecks.length) return null;
+    const checks = this._pendingErrorChecks.splice(0);
+    const results = await Promise.all(checks);
+    return results.find(Boolean) ?? null;
   }
 
   _getPipeline(name) {
@@ -681,6 +718,7 @@ export class WebGpuResidentRijEngine {
   }
 
   release() {
+    this._pendingErrorChecks.length = 0;
     if (!this.state) return;
     this._releaseStaging();
     this._releaseExchange();
@@ -787,103 +825,125 @@ export class WebGpuResidentRijEngine {
       return {ok: false, reason: "exceeds-vram-limit"};
     }
 
-    const buffers = {
-      dPairBuf: this._makeBuffer(dPairBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rij-d-pair"),
-      partialsBuf: this._makeBuffer(partialsBytes, BUF_USAGE.STORAGE, "rij-partials"),
-      qVecBuf: this._makeBuffer(qVecBytes, BUF_USAGE.STORAGE, "rij-q-vec"),
-      jPairBuf: this._makeBuffer(dPairBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_SRC, "rij-j-pair"),
-      jPairReadback: this._makeBuffer(
-        dPairBytes,
-        BUF_USAGE.MAP_READ | BUF_USAGE.COPY_DST,
-        "rij-j-pair-rb",
-      ),
-      reduceParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-reduce-u"),
-    };
+    const scopeActive = this._pushErrorScopes();
+    let buffers;
+    let stagingBuffers;
+    let orthoPipe;
+    let gammaPipe;
+    let reducePipe;
+    let potPipe;
+    let reduceBg;
+    let slabs;
+    try {
+      buffers = {
+        dPairBuf: this._makeBuffer(dPairBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rij-d-pair"),
+        partialsBuf: this._makeBuffer(partialsBytes, BUF_USAGE.STORAGE, "rij-partials"),
+        qVecBuf: this._makeBuffer(qVecBytes, BUF_USAGE.STORAGE, "rij-q-vec"),
+        jPairBuf: this._makeBuffer(dPairBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_SRC, "rij-j-pair"),
+        jPairReadback: this._makeBuffer(
+          dPairBytes,
+          BUF_USAGE.MAP_READ | BUF_USAGE.COPY_DST,
+          "rij-j-pair-rb",
+        ),
+        reduceParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-reduce-u"),
+      };
 
-    const stagingBuffers = {
-      aChunkBuf: this._makeBuffer(
-        aChunkBytes,
-        BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
-        fp32Ortho ? "rij-a-chunk-f32" : "rij-a-chunk-ds",
-      ),
-      rBuf: this._makeBuffer(
+      stagingBuffers = {
+        aChunkBuf: this._makeBuffer(
+          aChunkBytes,
+          BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
+          fp32Ortho ? "rij-a-chunk-f32" : "rij-a-chunk-ds",
+        ),
+        rBuf: this._makeBuffer(
+          rBytes,
+          BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
+          fp32Ortho ? "rij-r-f32" : "rij-r-ds",
+        ),
+        orthoParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-ortho-u"),
+      };
+
+      this.device.queue.writeBuffer(
+        stagingBuffers.rBuf,
+        0,
+        rData.buffer,
+        rData.byteOffset,
         rBytes,
-        BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST,
-        fp32Ortho ? "rij-r-f32" : "rij-r-ds",
-      ),
-      orthoParamBuf: this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rij-ortho-u"),
-    };
-
-    this.device.queue.writeBuffer(
-      stagingBuffers.rBuf,
-      0,
-      rData.buffer,
-      rData.byteOffset,
-      rBytes,
-    );
-    this.device.queue.writeBuffer(
-      buffers.reduceParamBuf,
-      0,
-      new Uint32Array([naux, totalStripes, 0, 0]),
-    );
-
-    const orthoPipe = this._getPipeline(fp32Ortho ? "rij_ortho_chunk_f32" : "rij_ortho_chunk_ds");
-    const gammaPipe = this._getPipeline("rij_gamma_f32");
-    const reducePipe = this._getPipeline("rij_reduce_stripes_f32");
-    const potPipe = this._getPipeline("rij_pot_f32");
-
-    const reduceBg = this.device.createBindGroup({
-      layout: reducePipe.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: buffers.reduceParamBuf}},
-        {binding: 1, resource: {buffer: buffers.partialsBuf}},
-        {binding: 2, resource: {buffer: buffers.qVecBuf}},
-      ],
-    });
-
-    const slabs = slabDefs.map((def, idx) => {
-      const bBuf = this._makeBuffer(def.bBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, `rij-b-slab-${idx}`);
-      const gammaParamBuf = this._makeBuffer(32, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, `rij-gamma-u-${idx}`);
-      const potParamBuf = this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, `rij-pot-u-${idx}`);
-      this.device.queue.writeBuffer(
-        gammaParamBuf,
-        0,
-        new Uint32Array([def.pairCount, naux, def.nStripes, def.pairOffset, def.stripeOffset, 0, 0, 0]),
       );
       this.device.queue.writeBuffer(
-        potParamBuf,
+        buffers.reduceParamBuf,
         0,
-        new Uint32Array([def.pairCount, naux, def.potGridX, def.pairOffset]),
+        new Uint32Array([naux, totalStripes, 0, 0]),
       );
-      const orthoBg = this.device.createBindGroup({
-        layout: orthoPipe.getBindGroupLayout(0),
+
+      orthoPipe = this._getPipeline(fp32Ortho ? "rij_ortho_chunk_f32" : "rij_ortho_chunk_ds");
+      gammaPipe = this._getPipeline("rij_gamma_f32");
+      reducePipe = this._getPipeline("rij_reduce_stripes_f32");
+      potPipe = this._getPipeline("rij_pot_f32");
+
+      reduceBg = this.device.createBindGroup({
+        layout: reducePipe.getBindGroupLayout(0),
         entries: [
-          {binding: 0, resource: {buffer: stagingBuffers.orthoParamBuf}},
-          {binding: 1, resource: {buffer: stagingBuffers.aChunkBuf}},
-          {binding: 2, resource: {buffer: stagingBuffers.rBuf}},
-          {binding: 3, resource: {buffer: bBuf}},
-        ],
-      });
-      const gammaBg = this.device.createBindGroup({
-        layout: gammaPipe.getBindGroupLayout(0),
-        entries: [
-          {binding: 0, resource: {buffer: gammaParamBuf}},
-          {binding: 1, resource: {buffer: bBuf}},
-          {binding: 2, resource: {buffer: buffers.dPairBuf}},
-          {binding: 3, resource: {buffer: buffers.partialsBuf}},
-        ],
-      });
-      const potBg = this.device.createBindGroup({
-        layout: potPipe.getBindGroupLayout(0),
-        entries: [
-          {binding: 0, resource: {buffer: potParamBuf}},
-          {binding: 1, resource: {buffer: bBuf}},
+          {binding: 0, resource: {buffer: buffers.reduceParamBuf}},
+          {binding: 1, resource: {buffer: buffers.partialsBuf}},
           {binding: 2, resource: {buffer: buffers.qVecBuf}},
-          {binding: 3, resource: {buffer: buffers.jPairBuf}},
         ],
       });
-      return {...def, bBuf, gammaParamBuf, potParamBuf, orthoBg, gammaBg, potBg};
-    });
+
+      slabs = slabDefs.map((def, idx) => {
+        const bBuf = this._makeBuffer(def.bBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, `rij-b-slab-${idx}`);
+        const gammaParamBuf = this._makeBuffer(32, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, `rij-gamma-u-${idx}`);
+        const potParamBuf = this._makeBuffer(16, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, `rij-pot-u-${idx}`);
+        this.device.queue.writeBuffer(
+          gammaParamBuf,
+          0,
+          new Uint32Array([def.pairCount, naux, def.nStripes, def.pairOffset, def.stripeOffset, 0, 0, 0]),
+        );
+        this.device.queue.writeBuffer(
+          potParamBuf,
+          0,
+          new Uint32Array([def.pairCount, naux, def.potGridX, def.pairOffset]),
+        );
+        const orthoBg = this.device.createBindGroup({
+          layout: orthoPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: stagingBuffers.orthoParamBuf}},
+            {binding: 1, resource: {buffer: stagingBuffers.aChunkBuf}},
+            {binding: 2, resource: {buffer: stagingBuffers.rBuf}},
+            {binding: 3, resource: {buffer: bBuf}},
+          ],
+        });
+        const gammaBg = this.device.createBindGroup({
+          layout: gammaPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: gammaParamBuf}},
+            {binding: 1, resource: {buffer: bBuf}},
+            {binding: 2, resource: {buffer: buffers.dPairBuf}},
+            {binding: 3, resource: {buffer: buffers.partialsBuf}},
+          ],
+        });
+        const potBg = this.device.createBindGroup({
+          layout: potPipe.getBindGroupLayout(0),
+          entries: [
+            {binding: 0, resource: {buffer: potParamBuf}},
+            {binding: 1, resource: {buffer: bBuf}},
+            {binding: 2, resource: {buffer: buffers.qVecBuf}},
+            {binding: 3, resource: {buffer: buffers.jPairBuf}},
+          ],
+        });
+        return {...def, bBuf, gammaParamBuf, potParamBuf, orthoBg, gammaBg, potBg};
+      });
+    } catch (err) {
+      this._popErrorScopes(scopeActive, "rij-prepare");
+      for (const buf of Object.values(buffers ?? {})) buf?.destroy?.();
+      for (const buf of Object.values(stagingBuffers ?? {})) buf?.destroy?.();
+      for (const slab of slabs ?? []) {
+        slab.bBuf?.destroy?.();
+        slab.gammaParamBuf?.destroy?.();
+        slab.potParamBuf?.destroy?.();
+      }
+      throw err;
+    }
+    this._popErrorScopes(scopeActive, "rij-prepare");
 
     this.state = {
       nPairs,
@@ -936,34 +996,39 @@ export class WebGpuResidentRijEngine {
     }
     const {buffers: sb, orthoPipe} = st.staging;
     const chunkEnd = pairOffset + pairCount;
-    for (const slab of st.slabs) {
-      const slabEnd = slab.pairOffset + slab.pairCount;
-      const subStart = Math.max(pairOffset, slab.pairOffset);
-      const subEnd = Math.min(chunkEnd, slabEnd);
-      if (subStart >= subEnd) continue;
-      const subCount = subEnd - subStart;
-      const srcPairOff = subStart - pairOffset;
-      const dstPairOff = subStart - slab.pairOffset;
-      this.device.queue.writeBuffer(
-        sb.aChunkBuf,
-        0,
-        aChunkData.buffer,
-        aChunkData.byteOffset + srcPairOff * floatsPerPair * 4,
-        subCount * floatsPerPair * 4,
-      );
-      this.device.queue.writeBuffer(
-        sb.orthoParamBuf,
-        0,
-        new Uint32Array([dstPairOff, subCount, st.naux, 0]),
-      );
+    const scopeActive = this._pushErrorScopes();
+    try {
+      for (const slab of st.slabs) {
+        const slabEnd = slab.pairOffset + slab.pairCount;
+        const subStart = Math.max(pairOffset, slab.pairOffset);
+        const subEnd = Math.min(chunkEnd, slabEnd);
+        if (subStart >= subEnd) continue;
+        const subCount = subEnd - subStart;
+        const srcPairOff = subStart - pairOffset;
+        const dstPairOff = subStart - slab.pairOffset;
+        this.device.queue.writeBuffer(
+          sb.aChunkBuf,
+          0,
+          aChunkData.buffer,
+          aChunkData.byteOffset + srcPairOff * floatsPerPair * 4,
+          subCount * floatsPerPair * 4,
+        );
+        this.device.queue.writeBuffer(
+          sb.orthoParamBuf,
+          0,
+          new Uint32Array([dstPairOff, subCount, st.naux, 0]),
+        );
 
-      const enc = this.device.createCommandEncoder({label: "rij-ortho-enc"});
-      const pass = enc.beginComputePass();
-      pass.setPipeline(orthoPipe);
-      pass.setBindGroup(0, slab.orthoBg);
-      pass.dispatchWorkgroups(Math.ceil(st.naux / 32), Math.ceil(subCount / 32), 1);
-      pass.end();
-      this.device.queue.submit([enc.finish()]);
+        const enc = this.device.createCommandEncoder({label: "rij-ortho-enc"});
+        const pass = enc.beginComputePass();
+        pass.setPipeline(orthoPipe);
+        pass.setBindGroup(0, slab.orthoBg);
+        pass.dispatchWorkgroups(Math.ceil(st.naux / 32), Math.ceil(subCount / 32), 1);
+        pass.end();
+        this.device.queue.submit([enc.finish()]);
+      }
+    } finally {
+      this._popErrorScopes(scopeActive, "rij-upload-chunk");
     }
     this.statsCounters.chunksUploaded++;
   }
@@ -991,6 +1056,11 @@ export class WebGpuResidentRijEngine {
     if (this.device.queue.onSubmittedWorkDone) {
       await this.device.queue.onSubmittedWorkDone();
     }
+    const gpuErr = await this.verifyPendingErrors();
+    if (gpuErr) {
+      this.release();
+      throw gpuErr;
+    }
     this._releaseStaging();
   }
 
@@ -1006,41 +1076,51 @@ export class WebGpuResidentRijEngine {
     if (!st) throw new Error("RI-J engine not prepared.");
     const t0 = performance.now();
     const b = st.buffers;
-    this.device.queue.writeBuffer(
-      b.dPairBuf,
-      0,
-      dPairF32.buffer,
-      dPairF32.byteOffset,
-      st.nPairs * 4,
-    );
-
-    const enc = this.device.createCommandEncoder({label: "rij-contract-enc"});
-    const p1 = enc.beginComputePass();
-    p1.setPipeline(st.gammaPipe);
-    for (const slab of st.slabs) {
-      p1.setBindGroup(0, slab.gammaBg);
-      p1.dispatchWorkgroups(Math.ceil(st.naux / 64), slab.nStripes, 1);
-    }
-    p1.end();
-
-    const p2 = enc.beginComputePass();
-    p2.setPipeline(st.reducePipe);
-    p2.setBindGroup(0, st.reduceBg);
-    p2.dispatchWorkgroups(Math.ceil(st.naux / 64), 1, 1);
-    p2.end();
-
-    const p3 = enc.beginComputePass();
-    p3.setPipeline(st.potPipe);
-    for (const slab of st.slabs) {
-      p3.setBindGroup(0, slab.potBg);
-      p3.dispatchWorkgroups(slab.potGridX, slab.potGridY, 1);
-    }
-    p3.end();
-
     const jBytes = st.nPairs * 4;
-    enc.copyBufferToBuffer(b.jPairBuf, 0, b.jPairReadback, 0, jBytes);
-    this.device.queue.submit([enc.finish()]);
+    const scopeActive = this._pushErrorScopes();
+    try {
+      this.device.queue.writeBuffer(
+        b.dPairBuf,
+        0,
+        dPairF32.buffer,
+        dPairF32.byteOffset,
+        st.nPairs * 4,
+      );
 
+      const enc = this.device.createCommandEncoder({label: "rij-contract-enc"});
+      const p1 = enc.beginComputePass();
+      p1.setPipeline(st.gammaPipe);
+      for (const slab of st.slabs) {
+        p1.setBindGroup(0, slab.gammaBg);
+        p1.dispatchWorkgroups(Math.ceil(st.naux / 64), slab.nStripes, 1);
+      }
+      p1.end();
+
+      const p2 = enc.beginComputePass();
+      p2.setPipeline(st.reducePipe);
+      p2.setBindGroup(0, st.reduceBg);
+      p2.dispatchWorkgroups(Math.ceil(st.naux / 64), 1, 1);
+      p2.end();
+
+      const p3 = enc.beginComputePass();
+      p3.setPipeline(st.potPipe);
+      for (const slab of st.slabs) {
+        p3.setBindGroup(0, slab.potBg);
+        p3.dispatchWorkgroups(slab.potGridX, slab.potGridY, 1);
+      }
+      p3.end();
+
+      enc.copyBufferToBuffer(b.jPairBuf, 0, b.jPairReadback, 0, jBytes);
+      this.device.queue.submit([enc.finish()]);
+    } finally {
+      this._popErrorScopes(scopeActive, "rij-contract");
+    }
+
+    const gpuErr = await this.verifyPendingErrors();
+    if (gpuErr) {
+      this.release();
+      throw gpuErr;
+    }
     const jPairF32 = await this._readbackF32(b.jPairReadback, jBytes);
     this.statsCounters.contractCalls++;
     return {jPairF32, elapsedMs: performance.now() - t0};
@@ -1087,65 +1167,78 @@ export class WebGpuResidentRijEngine {
     // 2 sign passes (pos/neg) * (2 GEMM + 1 transpose) uniform slots per batch.
     const opUniformBytes = align256(numBatches * 6 * 256);
 
-    const buffers = {
-      packedPairsBuf: this._makeBuffer(pairIndexBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rik-pairs"),
-      bDenseBatchBuf: this._makeBuffer(bDenseBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rik-b-dense"),
-      kBuf: this._makeBuffer(matBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_SRC | BUF_USAGE.COPY_DST, "rik-k"),
-      kReadbackBuf: this._makeBuffer(matBytes, BUF_USAGE.MAP_READ | BUF_USAGE.COPY_DST, "rik-k-rb"),
-      unpackUniformBuf: this._makeBuffer(unpackUniformBytes, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rik-unpack-u"),
-      opUniformBuf: this._makeBuffer(opUniformBytes, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rik-op-u"),
-      factorBuf: null,
-      wBuf: null,
-      wtBuf: null,
-    };
+    const scopeActive = this._pushErrorScopes();
+    let buffers;
+    let unpackPipe;
+    let transposePipe;
+    let gemmPipe;
+    let batchUnpacks;
+    try {
+      buffers = {
+        packedPairsBuf: this._makeBuffer(pairIndexBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rik-pairs"),
+        bDenseBatchBuf: this._makeBuffer(bDenseBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST, "rik-b-dense"),
+        kBuf: this._makeBuffer(matBytes, BUF_USAGE.STORAGE | BUF_USAGE.COPY_SRC | BUF_USAGE.COPY_DST, "rik-k"),
+        kReadbackBuf: this._makeBuffer(matBytes, BUF_USAGE.MAP_READ | BUF_USAGE.COPY_DST, "rik-k-rb"),
+        unpackUniformBuf: this._makeBuffer(unpackUniformBytes, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rik-unpack-u"),
+        opUniformBuf: this._makeBuffer(opUniformBytes, BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST, "rik-op-u"),
+        factorBuf: null,
+        wBuf: null,
+        wtBuf: null,
+      };
 
-    this.device.queue.writeBuffer(
-      buffers.packedPairsBuf,
-      0,
-      packedAoPairsU32.buffer,
-      packedAoPairsU32.byteOffset,
-      pairIndexBytes,
-    );
+      this.device.queue.writeBuffer(
+        buffers.packedPairsBuf,
+        0,
+        packedAoPairsU32.buffer,
+        packedAoPairsU32.byteOffset,
+        pairIndexBytes,
+      );
 
-    const unpackPipe = this._getPipeline("rik_unpack_slab_q_batch_f32");
-    const transposePipe = this._getPipeline("rik_transpose_w_f32");
-    const gemmPipe = this._getPipeline("gemm_64x64_f32");
+      unpackPipe = this._getPipeline("rik_unpack_slab_q_batch_f32");
+      transposePipe = this._getPipeline("rik_transpose_w_f32");
+      gemmPipe = this._getPipeline("gemm_64x64_f32");
 
-    // Pre-populate unpack uniforms & bind groups for all (batch, slab) pairs.
-    const unpackData = new Uint32Array((unpackSlots * 256) / 4);
-    const batchUnpacks = [];
-    let slot = 0;
-    for (let bIdx = 0; bIdx < numBatches; bIdx++) {
-      const qOffset = bIdx * qBatch;
-      const qCount = Math.min(qBatch, st.naux - qOffset);
-      const slabEntries = [];
-      for (const slab of st.slabs) {
-        const uOff = slot * 64; // 64 uint32s = 256 bytes
-        unpackData[uOff + 0] = slab.pairCount;
-        unpackData[uOff + 1] = st.naux;
-        unpackData[uOff + 2] = nbf;
-        unpackData[uOff + 3] = qOffset;
-        unpackData[uOff + 4] = qCount;
-        unpackData[uOff + 5] = slab.pairOffset;
-        const bg = this.device.createBindGroup({
-          layout: unpackPipe.getBindGroupLayout(0),
-          entries: [
-            {binding: 0, resource: {buffer: buffers.unpackUniformBuf, offset: slot * 256, size: 32}},
-            {binding: 1, resource: {buffer: slab.bBuf}},
-            {binding: 2, resource: {buffer: buffers.packedPairsBuf}},
-            {binding: 3, resource: {buffer: buffers.bDenseBatchBuf}},
-          ],
-        });
-        slabEntries.push({
-          bg,
-          wgX: Math.ceil(qCount / 16),
-          wgY: Math.ceil(slab.pairCount / 16),
-        });
-        slot++;
+      // Pre-populate unpack uniforms & bind groups for all (batch, slab) pairs.
+      const unpackData = new Uint32Array((unpackSlots * 256) / 4);
+      batchUnpacks = [];
+      let slot = 0;
+      for (let bIdx = 0; bIdx < numBatches; bIdx++) {
+        const qOffset = bIdx * qBatch;
+        const qCount = Math.min(qBatch, st.naux - qOffset);
+        const slabEntries = [];
+        for (const slab of st.slabs) {
+          const uOff = slot * 64; // 64 uint32s = 256 bytes
+          unpackData[uOff + 0] = slab.pairCount;
+          unpackData[uOff + 1] = st.naux;
+          unpackData[uOff + 2] = nbf;
+          unpackData[uOff + 3] = qOffset;
+          unpackData[uOff + 4] = qCount;
+          unpackData[uOff + 5] = slab.pairOffset;
+          const bg = this.device.createBindGroup({
+            layout: unpackPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: buffers.unpackUniformBuf, offset: slot * 256, size: 32}},
+              {binding: 1, resource: {buffer: slab.bBuf}},
+              {binding: 2, resource: {buffer: buffers.packedPairsBuf}},
+              {binding: 3, resource: {buffer: buffers.bDenseBatchBuf}},
+            ],
+          });
+          slabEntries.push({
+            bg,
+            wgX: Math.ceil(qCount / 16),
+            wgY: Math.ceil(slab.pairCount / 16),
+          });
+          slot++;
+        }
+        batchUnpacks.push({qOffset, qCount, slabEntries});
       }
-      batchUnpacks.push({qOffset, qCount, slabEntries});
+      this.device.queue.writeBuffer(buffers.unpackUniformBuf, 0, unpackData);
+    } catch (err) {
+      this._popErrorScopes(scopeActive, "rik-enable");
+      for (const buf of Object.values(buffers ?? {})) buf?.destroy?.();
+      throw err;
     }
-    this.device.queue.writeBuffer(buffers.unpackUniformBuf, 0, unpackData);
+    this._popErrorScopes(scopeActive, "rik-enable");
 
     st.exchange = {
       nbf,
@@ -1202,136 +1295,146 @@ export class WebGpuResidentRijEngine {
     if (factorsF32.length < nbf * totalRank) {
       throw new RangeError("RI-K factorsF32 shorter than nbf * (rankPos + rankNeg).");
     }
-    if (!this._ensureExchangeRankBuffers(ex, totalRank)) {
-      throw new RangeError("RI-K rank scratch exceeds WebGPU single-buffer limit.");
-    }
-
     const t0 = performance.now();
-    const b = ex.buffers;
-    this.device.queue.writeBuffer(
-      b.factorBuf,
-      0,
-      factorsF32.buffer,
-      factorsF32.byteOffset,
-      nbf * totalRank * 4,
-    );
-
-    // Pre-write all GEMM & transpose uniforms into opUniformBuf (256 B stride).
-    const opBytes = ex.numBatches * 6 * 256;
-    const opU32 = new Uint32Array(opBytes / 4);
-    const opF32 = new Float32Array(opU32.buffer);
-    const writeGemmSlot = (slotIdx, m, n, k, flags, offA, offB, alpha, beta) => {
-      const o = slotIdx * 64;
-      opU32[o + 0] = m;
-      opU32[o + 1] = n;
-      opU32[o + 2] = k;
-      opU32[o + 3] = flags;
-      opU32[o + 4] = offA;
-      opU32[o + 5] = offB;
-      opF32[o + 6] = alpha;
-      opF32[o + 7] = beta;
-    };
-    const writeTransSlot = (slotIdx, qCount, rank) => {
-      const o = slotIdx * 64;
-      opU32[o + 0] = qCount;
-      opU32[o + 1] = nbf;
-      opU32[o + 2] = rank;
-      opU32[o + 3] = 0;
-    };
-
-    const signPasses = [];
-    if (rPos > 0) signPasses.push({rank: rPos, factorOff: 0, alpha: 1.0, idx: 0});
-    if (rNeg > 0) signPasses.push({rank: rNeg, factorOff: nbf * rPos, alpha: -1.0, idx: 1});
-
-    for (let bIdx = 0; bIdx < ex.numBatches; bIdx++) {
-      const {qCount} = ex.batchUnpacks[bIdx];
-      for (const sp of signPasses) {
-        const baseSlot = bIdx * 6 + sp.idx * 3;
-        writeGemmSlot(baseSlot + 0, qCount * nbf, sp.rank, nbf, 0, 0, sp.factorOff, 1.0, 0.0);
-        writeTransSlot(baseSlot + 1, qCount, sp.rank);
-        writeGemmSlot(baseSlot + 2, nbf, nbf, qCount * sp.rank, 2, 0, 0, sp.alpha, 1.0);
-      }
-    }
-    this.device.queue.writeBuffer(b.opUniformBuf, 0, opU32);
-
     const kBytes = nbf * nbf * 4;
-    let enc = this.device.createCommandEncoder({label: "rik-eval-enc-0"});
-    enc.clearBuffer(b.kBuf, 0, kBytes);
-    let batchesInEnc = 0;
-
-    for (let bIdx = 0; bIdx < ex.numBatches; bIdx++) {
-      const bu = ex.batchUnpacks[bIdx];
-      const denseBytes = bu.qCount * nbf * nbf * 4;
-      enc.clearBuffer(b.bDenseBatchBuf, 0, denseBytes);
-
-      const pUnpack = enc.beginComputePass();
-      pUnpack.setPipeline(ex.unpackPipe);
-      for (const se of bu.slabEntries) {
-        pUnpack.setBindGroup(0, se.bg);
-        pUnpack.dispatchWorkgroups(se.wgX, se.wgY, 1);
-      }
-      pUnpack.end();
-
-      for (const sp of signPasses) {
-        const baseSlot = bIdx * 6 + sp.idx * 3;
-        const g1Bg = this.device.createBindGroup({
-          layout: ex.gemmPipe.getBindGroupLayout(0),
-          entries: [
-            {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 0) * 256, size: 32}},
-            {binding: 1, resource: {buffer: b.bDenseBatchBuf}},
-            {binding: 2, resource: {buffer: b.factorBuf}},
-            {binding: 3, resource: {buffer: b.wBuf}},
-          ],
-        });
-        const tBg = this.device.createBindGroup({
-          layout: ex.transposePipe.getBindGroupLayout(0),
-          entries: [
-            {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 1) * 256, size: 16}},
-            {binding: 1, resource: {buffer: b.wBuf}},
-            {binding: 2, resource: {buffer: b.wtBuf}},
-          ],
-        });
-        const g2Bg = this.device.createBindGroup({
-          layout: ex.gemmPipe.getBindGroupLayout(0),
-          entries: [
-            {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 2) * 256, size: 32}},
-            {binding: 1, resource: {buffer: b.wtBuf}},
-            {binding: 2, resource: {buffer: b.wtBuf}},
-            {binding: 3, resource: {buffer: b.kBuf}},
-          ],
-        });
-
-        const pGemm1 = enc.beginComputePass();
-        pGemm1.setPipeline(ex.gemmPipe);
-        pGemm1.setBindGroup(0, g1Bg);
-        pGemm1.dispatchWorkgroups(Math.ceil(sp.rank / 64), Math.ceil((bu.qCount * nbf) / 64), 1);
-        pGemm1.end();
-
-        const pTrans = enc.beginComputePass();
-        pTrans.setPipeline(ex.transposePipe);
-        pTrans.setBindGroup(0, tBg);
-        pTrans.dispatchWorkgroups(Math.ceil((bu.qCount * sp.rank) / 16), Math.ceil(nbf / 16), 1);
-        pTrans.end();
-
-        const pGemm2 = enc.beginComputePass();
-        pGemm2.setPipeline(ex.gemmPipe);
-        pGemm2.setBindGroup(0, g2Bg);
-        pGemm2.dispatchWorkgroups(Math.ceil(nbf / 64), Math.ceil(nbf / 64), 1);
-        pGemm2.end();
+    const scopeActive = this._pushErrorScopes();
+    try {
+      if (!this._ensureExchangeRankBuffers(ex, totalRank)) {
+        throw new RangeError("RI-K rank scratch exceeds WebGPU single-buffer limit.");
       }
 
-      batchesInEnc++;
-      if (batchesInEnc >= ex.maxBatchesPerSubmit && bIdx + 1 < ex.numBatches) {
-        this.device.queue.submit([enc.finish()]);
-        enc = this.device.createCommandEncoder({label: `rik-eval-enc-${bIdx + 1}`});
-        batchesInEnc = 0;
+      const b = ex.buffers;
+      this.device.queue.writeBuffer(
+        b.factorBuf,
+        0,
+        factorsF32.buffer,
+        factorsF32.byteOffset,
+        nbf * totalRank * 4,
+      );
+
+      // Pre-write all GEMM & transpose uniforms into opUniformBuf (256 B stride).
+      const opBytes = ex.numBatches * 6 * 256;
+      const opU32 = new Uint32Array(opBytes / 4);
+      const opF32 = new Float32Array(opU32.buffer);
+      const writeGemmSlot = (slotIdx, m, n, k, flags, offA, offB, alpha, beta) => {
+        const o = slotIdx * 64;
+        opU32[o + 0] = m;
+        opU32[o + 1] = n;
+        opU32[o + 2] = k;
+        opU32[o + 3] = flags;
+        opU32[o + 4] = offA;
+        opU32[o + 5] = offB;
+        opF32[o + 6] = alpha;
+        opF32[o + 7] = beta;
+      };
+      const writeTransSlot = (slotIdx, qCount, rank) => {
+        const o = slotIdx * 64;
+        opU32[o + 0] = qCount;
+        opU32[o + 1] = nbf;
+        opU32[o + 2] = rank;
+        opU32[o + 3] = 0;
+      };
+
+      const signPasses = [];
+      if (rPos > 0) signPasses.push({rank: rPos, factorOff: 0, alpha: 1.0, idx: 0});
+      if (rNeg > 0) signPasses.push({rank: rNeg, factorOff: nbf * rPos, alpha: -1.0, idx: 1});
+
+      for (let bIdx = 0; bIdx < ex.numBatches; bIdx++) {
+        const {qCount} = ex.batchUnpacks[bIdx];
+        for (const sp of signPasses) {
+          const baseSlot = bIdx * 6 + sp.idx * 3;
+          writeGemmSlot(baseSlot + 0, qCount * nbf, sp.rank, nbf, 0, 0, sp.factorOff, 1.0, 0.0);
+          writeTransSlot(baseSlot + 1, qCount, sp.rank);
+          writeGemmSlot(baseSlot + 2, nbf, nbf, qCount * sp.rank, 2, 0, 0, sp.alpha, 1.0);
+        }
       }
+      this.device.queue.writeBuffer(b.opUniformBuf, 0, opU32);
+
+      let enc = this.device.createCommandEncoder({label: "rik-eval-enc-0"});
+      enc.clearBuffer(b.kBuf, 0, kBytes);
+      let batchesInEnc = 0;
+
+      for (let bIdx = 0; bIdx < ex.numBatches; bIdx++) {
+        const bu = ex.batchUnpacks[bIdx];
+        const denseBytes = bu.qCount * nbf * nbf * 4;
+        enc.clearBuffer(b.bDenseBatchBuf, 0, denseBytes);
+
+        const pUnpack = enc.beginComputePass();
+        pUnpack.setPipeline(ex.unpackPipe);
+        for (const se of bu.slabEntries) {
+          pUnpack.setBindGroup(0, se.bg);
+          pUnpack.dispatchWorkgroups(se.wgX, se.wgY, 1);
+        }
+        pUnpack.end();
+
+        for (const sp of signPasses) {
+          const baseSlot = bIdx * 6 + sp.idx * 3;
+          const g1Bg = this.device.createBindGroup({
+            layout: ex.gemmPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 0) * 256, size: 32}},
+              {binding: 1, resource: {buffer: b.bDenseBatchBuf}},
+              {binding: 2, resource: {buffer: b.factorBuf}},
+              {binding: 3, resource: {buffer: b.wBuf}},
+            ],
+          });
+          const tBg = this.device.createBindGroup({
+            layout: ex.transposePipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 1) * 256, size: 16}},
+              {binding: 1, resource: {buffer: b.wBuf}},
+              {binding: 2, resource: {buffer: b.wtBuf}},
+            ],
+          });
+          const g2Bg = this.device.createBindGroup({
+            layout: ex.gemmPipe.getBindGroupLayout(0),
+            entries: [
+              {binding: 0, resource: {buffer: b.opUniformBuf, offset: (baseSlot + 2) * 256, size: 32}},
+              {binding: 1, resource: {buffer: b.wtBuf}},
+              {binding: 2, resource: {buffer: b.wtBuf}},
+              {binding: 3, resource: {buffer: b.kBuf}},
+            ],
+          });
+
+          const pGemm1 = enc.beginComputePass();
+          pGemm1.setPipeline(ex.gemmPipe);
+          pGemm1.setBindGroup(0, g1Bg);
+          pGemm1.dispatchWorkgroups(Math.ceil(sp.rank / 64), Math.ceil((bu.qCount * nbf) / 64), 1);
+          pGemm1.end();
+
+          const pTrans = enc.beginComputePass();
+          pTrans.setPipeline(ex.transposePipe);
+          pTrans.setBindGroup(0, tBg);
+          pTrans.dispatchWorkgroups(Math.ceil((bu.qCount * sp.rank) / 16), Math.ceil(nbf / 16), 1);
+          pTrans.end();
+
+          const pGemm2 = enc.beginComputePass();
+          pGemm2.setPipeline(ex.gemmPipe);
+          pGemm2.setBindGroup(0, g2Bg);
+          pGemm2.dispatchWorkgroups(Math.ceil(nbf / 64), Math.ceil(nbf / 64), 1);
+          pGemm2.end();
+        }
+
+        batchesInEnc++;
+        if (batchesInEnc >= ex.maxBatchesPerSubmit && bIdx + 1 < ex.numBatches) {
+          this.device.queue.submit([enc.finish()]);
+          enc = this.device.createCommandEncoder({label: `rik-eval-enc-${bIdx + 1}`});
+          batchesInEnc = 0;
+        }
+      }
+
+      enc.copyBufferToBuffer(b.kBuf, 0, b.kReadbackBuf, 0, kBytes);
+      this.device.queue.submit([enc.finish()]);
+    } finally {
+      this._popErrorScopes(scopeActive, "rik-eval-signed");
     }
 
-    enc.copyBufferToBuffer(b.kBuf, 0, b.kReadbackBuf, 0, kBytes);
-    this.device.queue.submit([enc.finish()]);
-
-    const kF32 = await this._readbackF32(b.kReadbackBuf, kBytes);
+    const gpuErr = await this.verifyPendingErrors();
+    if (gpuErr) {
+      this._releaseExchange();
+      throw gpuErr;
+    }
+    const kF32 = await this._readbackF32(ex.buffers.kReadbackBuf, kBytes);
     this.statsCounters.exchangeCalls++;
     return {kF32, elapsedMs: performance.now() - t0};
   }

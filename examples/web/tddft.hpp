@@ -101,6 +101,7 @@ struct TddftResult {
   std::size_t nao{};
   std::size_t davidson_iterations{};
   bool converged{false};
+  bool stagnated{false};
   std::vector<ExcitedState> states;
 };
 
@@ -133,6 +134,7 @@ struct NmrResult {
   std::string method;
   std::string gauge_model{"Becke-IGAIM/CSGT"};
   bool coupled_cphf{false};
+  bool converged{true};
   std::vector<NmrAtomShielding> atoms;
 };
 
@@ -337,6 +339,7 @@ struct ResponseMethodSpec {
   double c_hf_full{1.0};
   double c_hf_lr{0.0};
   double range_omega{0.0};
+  bool has_nonlocal_correlation{false};
   unsigned ingredient_mask{0};  // 1=LDA, 7=GGA, 15=mGGA
   generativeqc::dft::GridSpec grid_spec{generativeqc::dft::default_grid_spec()};
   std::function<generativeqc::dft::SemilocalPointValue(const double[2], const double (&)[2][3],
@@ -398,6 +401,7 @@ inline ResponseMethodSpec resolve_response_method(std::string_view method_name,
   auto scf_opts =
       generativeqc::methods::detail::dft_options(desc, GENERATIVEQC_BACKEND_CPU_REFERENCE, plan);
   spec.is_dft = true;
+  spec.has_nonlocal_correlation = plan.nonlocal_correlation;
   spec.grid_spec = generativeqc::dft::default_grid_spec();
   spec.grid_spec.radial_points = default_grid.radial_points;
 
@@ -1233,17 +1237,32 @@ class ResponseOperator {
     const auto n = static_cast<Eigen::Index>(nao_);
     const std::size_t naux = b_tensor.naux;
     const std::size_t n2 = nao_ * nao_;
-    const double* b_aux = b_tensor.auxiliary_major_values.data();
+    const bool has_aux_major = b_tensor.auxiliary_major_values.size() == naux * n2;
+    if (!has_aux_major && b_tensor.values.size() != n2 * naux) {
+      throw std::runtime_error("Density-fitting three-center tensor is unpopulated.");
+    }
 
     if (do_j) {
       std::vector<double> d_flat(n2);
       Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(
           d_flat.data(), n, n) = d_sym;
-      Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
-          b_mat(b_aux, static_cast<Eigen::Index>(naux), static_cast<Eigen::Index>(n2));
       Eigen::Map<const Eigen::VectorXd> d_vec(d_flat.data(), static_cast<Eigen::Index>(n2));
-      const Eigen::VectorXd gamma = b_mat * d_vec;
-      const Eigen::VectorXd j_vec = b_mat.transpose() * gamma;
+      Eigen::VectorXd j_vec;
+      if (has_aux_major) {
+        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+            b_mat(b_tensor.auxiliary_major_values.data(), static_cast<Eigen::Index>(naux),
+                  static_cast<Eigen::Index>(n2));
+        const Eigen::VectorXd gamma = b_mat * d_vec;
+        j_vec = b_mat.transpose() * gamma;
+      } else {
+        // Pair-major fallback ((mu * nbf + nu) * naux + Q) used when the Q-major cache is absent
+        // (e.g. small AO bases with nao < 16).
+        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+            b_pair(b_tensor.values.data(), static_cast<Eigen::Index>(n2),
+                   static_cast<Eigen::Index>(naux));
+        const Eigen::VectorXd gamma = b_pair.transpose() * d_vec;
+        j_vec = b_pair * gamma;
+      }
       j_out =
           Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(
               j_vec.data(), n, n);
@@ -1255,16 +1274,35 @@ class ResponseOperator {
       generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid,
                                                                      unsigned workers) {
         Eigen::MatrixXd tmp(n, n);
+        Eigen::MatrixXd bq_buf;
+        if (!has_aux_major) bq_buf.resize(n, n);
         for (std::size_t q = tid; q < naux; q += workers) {
-          Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
-              bq(b_aux + q * n2, n, n);
-          if (do_ks) {
-            tmp.noalias() = bq * d_sym;
-            tks[tid].noalias() += tmp * bq;
-          }
-          if (do_ka) {
-            tmp.noalias() = bq * d_anti;
-            tka[tid].noalias() += tmp * bq;
+          if (has_aux_major) {
+            Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                bq(b_tensor.auxiliary_major_values.data() + q * n2, n, n);
+            if (do_ks) {
+              tmp.noalias() = bq * d_sym;
+              tks[tid].noalias() += tmp * bq;
+            }
+            if (do_ka) {
+              tmp.noalias() = bq * d_anti;
+              tka[tid].noalias() += tmp * bq;
+            }
+          } else {
+            for (std::size_t mu = 0; mu < nao_; ++mu) {
+              for (std::size_t nu = 0; nu < nao_; ++nu) {
+                bq_buf(static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(nu)) =
+                    b_tensor.values[(mu * nao_ + nu) * naux + q];
+              }
+            }
+            if (do_ks) {
+              tmp.noalias() = bq_buf * d_sym;
+              tks[tid].noalias() += tmp * bq_buf;
+            }
+            if (do_ka) {
+              tmp.noalias() = bq_buf * d_anti;
+              tka[tid].noalias() += tmp * bq_buf;
+            }
           }
         }
       });
@@ -1377,11 +1415,14 @@ inline HoleElectronIndices compute_hole_electron_indices(
     }
   }
 
-  // Pass 1: integrate Sr, norm_h, norm_e, centroids r_h, r_e, and second moments <r_a^2>.
+  // Pass 1: integrate Sr, norm_h, norm_e, centroids r_h, r_e, and full 3x3 second moments.
   struct Accum {
     double nh{0.0}, ne{0.0}, sr{0.0};
     std::array<double, 3> rh{0.0, 0.0, 0.0}, re{0.0, 0.0, 0.0};
     std::array<double, 3> r2h{0.0, 0.0, 0.0}, r2e{0.0, 0.0, 0.0};
+    // Mixed second moments [xy, xz, yz] for rotationally invariant directional variance
+    // u^T Sigma u.
+    std::array<double, 3> rxy_h{0.0, 0.0, 0.0}, rxy_e{0.0, 0.0, 0.0};
   };
   constexpr std::size_t tile = 256;
   const std::size_t ntiles = (npts + tile - 1) / tile;
@@ -1430,9 +1471,15 @@ inline HoleElectronIndices compute_hole_electron_indices(
         loc.r2h[0] += wh * x * x;
         loc.r2h[1] += wh * y * y;
         loc.r2h[2] += wh * z * z;
+        loc.rxy_h[0] += wh * x * y;
+        loc.rxy_h[1] += wh * x * z;
+        loc.rxy_h[2] += wh * y * z;
         loc.r2e[0] += we * x * x;
         loc.r2e[1] += we * y * y;
         loc.r2e[2] += we * z * z;
+        loc.rxy_e[0] += we * x * y;
+        loc.rxy_e[1] += we * x * z;
+        loc.rxy_e[2] += we * y * z;
       }
     }
     tacc[tid] = loc;
@@ -1448,23 +1495,35 @@ inline HoleElectronIndices compute_hole_electron_indices(
       tot.re[k] += a.re[k];
       tot.r2h[k] += a.r2h[k];
       tot.r2e[k] += a.r2e[k];
+      tot.rxy_h[k] += a.rxy_h[k];
+      tot.rxy_e[k] += a.rxy_e[k];
     }
   }
   if (tot.nh <= 1e-10 || tot.ne <= 1e-10) return out;
 
   out.sr = std::clamp(tot.sr / std::sqrt(tot.nh * tot.ne), 0.0, 1.0);
-  std::array<double, 3> rh{}, re{}, sig_h{}, sig_e{}, h_vec{};
+  std::array<double, 3> rh{}, re{}, sig_h{}, sig_e{};
+  Eigen::Matrix3d cov_h = Eigen::Matrix3d::Zero();
+  Eigen::Matrix3d cov_e = Eigen::Matrix3d::Zero();
   for (int k = 0; k < 3; ++k) {
     rh[k] = tot.rh[k] / tot.nh;
     re[k] = tot.re[k] / tot.ne;
     const double vh = std::max(0.0, tot.r2h[k] / tot.nh - rh[k] * rh[k]);
     const double ve = std::max(0.0, tot.r2e[k] / tot.ne - re[k] * re[k]);
+    cov_h(k, k) = vh;
+    cov_e(k, k) = ve;
     sig_h[k] = std::sqrt(vh);
     sig_e[k] = std::sqrt(ve);
-    h_vec[k] = 0.5 * (sig_h[k] + sig_e[k]);
     out.r_hole_angstrom[k] = rh[k] * kBohrToAngstrom;
     out.r_elec_angstrom[k] = re[k] * kBohrToAngstrom;
   }
+  cov_h(0, 1) = cov_h(1, 0) = tot.rxy_h[0] / tot.nh - rh[0] * rh[1];
+  cov_h(0, 2) = cov_h(2, 0) = tot.rxy_h[1] / tot.nh - rh[0] * rh[2];
+  cov_h(1, 2) = cov_h(2, 1) = tot.rxy_h[2] / tot.nh - rh[1] * rh[2];
+  cov_e(0, 1) = cov_e(1, 0) = tot.rxy_e[0] / tot.ne - re[0] * re[1];
+  cov_e(0, 2) = cov_e(2, 0) = tot.rxy_e[1] / tot.ne - re[0] * re[2];
+  cov_e(1, 2) = cov_e(2, 1) = tot.rxy_e[2] / tot.ne - re[1] * re[2];
+
   const double dx = re[0] - rh[0];
   const double dy = re[1] - rh[1];
   const double dz = re[2] - rh[2];
@@ -1474,7 +1533,12 @@ inline HoleElectronIndices compute_hole_electron_indices(
   const double h_bohr = 0.5 * (sig_h_norm + sig_e_norm);
   double h_ct_bohr = h_bohr;
   if (d_bohr > 1e-10) {
-    h_ct_bohr = std::abs((dx * h_vec[0] + dy * h_vec[1] + dz * h_vec[2]) / d_bohr);
+    // Rotationally invariant directional width along unit centroid-separation vector u:
+    //   H_CT = 0.5 * (sqrt(u^T Sigma_h u) + sqrt(u^T Sigma_e u)).
+    const Eigen::Vector3d u(dx / d_bohr, dy / d_bohr, dz / d_bohr);
+    const double var_h_u = std::max(0.0, u.dot(cov_h * u));
+    const double var_e_u = std::max(0.0, u.dot(cov_e * u));
+    h_ct_bohr = 0.5 * (std::sqrt(var_h_u) + std::sqrt(var_e_u));
   }
   out.d_angstrom = d_bohr * kBohrToAngstrom;
   out.h_angstrom = h_bohr * kBohrToAngstrom;
@@ -1489,6 +1553,13 @@ inline HoleElectronIndices compute_hole_electron_indices(
  * dominant transitions, NTOs, and Multiwfn Hole-Electron spatial indices. */
 inline TddftResult solve_tddft(ResponseOperator& op, std::size_t requested_roots, bool use_rpa,
                                bool triplet) {
+  if (!triplet && op.method().has_nonlocal_correlation) {
+    throw std::invalid_argument(
+        "Singlet TD-DFT is not yet supported for nonlocal-correlation (VV10) functionals such as " +
+        op.method().method_name +
+        " because the nonlocal response kernel f_c^NL is omitted; use a functional without VV10 "
+        "(e.g. B3LYP, PBE0, CAM-B3LYP, r2SCAN, or PBE).");
+  }
   const std::size_t nia = op.nia();
   const std::size_t n_roots =
       std::clamp<std::size_t>(requested_roots, 1, std::min<std::size_t>(nia, 20));
@@ -1531,6 +1602,7 @@ inline TddftResult solve_tddft(ResponseOperator& op, std::size_t requested_roots
   std::vector<Eigen::VectorXd> y_vecs(n_roots);
   std::vector<double> residuals(n_roots, 0.0);
   bool converged = false;
+  bool stagnated = false;
   std::size_t iter = 0;
   constexpr std::size_t kMaxIter = 60;
   constexpr double kResTol = 1e-5;
@@ -1613,7 +1685,10 @@ inline TddftResult solve_tddft(ResponseOperator& op, std::size_t requested_roots
         if (orthogonalize_append(basis_u, std::move(d))) ++added;
       }
       if (added == 0) {
-        converged = true;
+        // At least one root failed the residual gate (`all_ok == false`), yet no new
+        // linearly independent correction direction could be appended: report stagnation
+        // rather than claiming convergence.
+        stagnated = true;
         ++iter;
         break;
       }
@@ -1710,7 +1785,7 @@ inline TddftResult solve_tddft(ResponseOperator& op, std::size_t requested_roots
         if (orthogonalize_append(basis_u, std::move(d))) ++added;
       }
       if (added == 0) {
-        converged = true;
+        stagnated = true;
         ++iter;
         break;
       }
@@ -1830,7 +1905,7 @@ inline TddftResult solve_tddft(ResponseOperator& op, std::size_t requested_roots
         if (orthogonalize_append(basis_u, std::move(d))) ++added;
       }
       if (added == 0) {
-        converged = true;
+        stagnated = true;
         ++iter;
         break;
       }
@@ -1884,6 +1959,7 @@ inline TddftResult solve_tddft(ResponseOperator& op, std::size_t requested_roots
   result.nao = nao;
   result.davidson_iterations = iter;
   result.converged = converged;
+  result.stagnated = stagnated;
   result.states.reserve(n_roots);
 
   for (std::size_t r = 0; r < n_roots; ++r) {
@@ -1974,6 +2050,14 @@ inline TddftResult solve_tddft(ResponseOperator& op, std::size_t requested_roots
  *    alpha_{ab} = 4 * r_a^T (A + B)^{-1} r_b   (Bohr^3).
  * Solved via preconditioned CG on the exact (A + B) singlet linear-response operator. */
 inline PolarizabilityResult solve_static_polarizability(ResponseOperator& op) {
+  if (op.method().has_nonlocal_correlation) {
+    throw std::invalid_argument(
+        "Static polarizability is not yet supported for nonlocal-correlation (VV10) functionals "
+        "such as " +
+        op.method().method_name +
+        " because the nonlocal response kernel f_c^NL is omitted; use a functional without VV10 "
+        "(e.g. B3LYP, PBE0, r2SCAN, or PBE).");
+  }
   const std::size_t nao = op.nao();
   const auto n = static_cast<Eigen::Index>(nao);
   std::vector<double> r_ao_buf(3 * nao * nao, 0.0);
@@ -2081,12 +2165,25 @@ inline NmrResult solve_nmr_shielding(ResponseOperator& op) {
       u_L = rhs_L.cwiseQuotient(op.diag_de());
       u_P = rhs_P.cwiseQuotient(op.diag_de());
     } else {
+      bool ok_L = false;
+      bool ok_P = false;
+      static constexpr const char* kAxes[3] = {"x", "y", "z"};
       u_L = op.solve_pcg([&](const Eigen::VectorXd& v) { return op.apply_a_minus_b(v); }, rhs_L,
-                         1e-9, 60)
+                         1e-9, 60, &ok_L)
                 .first;
+      if (!ok_L) {
+        throw std::runtime_error(
+            std::string("Coupled magnetic CPHF/CPKS response equation failed to converge for L_") +
+            kAxes[a] + ".");
+      }
       u_P = op.solve_pcg([&](const Eigen::VectorXd& v) { return op.apply_a_minus_b(v); }, rhs_P,
-                         1e-9, 60)
+                         1e-9, 60, &ok_P)
                 .first;
+      if (!ok_P) {
+        throw std::runtime_error(
+            std::string("Coupled magnetic CPHF/CPKS response equation failed to converge for P_") +
+            kAxes[a] + ".");
+      }
     }
     w_L[a] = op.c_virt() * op.unflatten_ov(u_L).transpose();
     w_P[a] = op.c_virt() * op.unflatten_ov(u_P).transpose();
@@ -2341,7 +2438,8 @@ inline void write_tddft_json(std::ostream& out, const TddftResult& res) {
       << ",\"usedDf\":" << (res.used_df ? "true" : "false") << ",\"nocc\":" << res.nocc
       << ",\"nvirt\":" << res.nvirt << ",\"nao\":" << res.nao
       << ",\"iterations\":" << res.davidson_iterations
-      << ",\"converged\":" << (res.converged ? "true" : "false") << ",\"states\":[";
+      << ",\"converged\":" << (res.converged ? "true" : "false")
+      << ",\"stagnated\":" << (res.stagnated ? "true" : "false") << ",\"states\":[";
   for (std::size_t i = 0; i < res.states.size(); ++i) {
     if (i) out << ',';
     const auto& s = res.states[i];
@@ -2427,7 +2525,8 @@ inline void write_polarizability_json(std::ostream& out, const PolarizabilityRes
 inline void write_nmr_json(std::ostream& out, const NmrResult& res) {
   auto num = [&](double v) { web_properties::write_json_number(out, v); };
   out << "{\"method\":\"" << res.method << "\",\"gaugeModel\":\"" << res.gauge_model
-      << "\",\"coupledCphf\":" << (res.coupled_cphf ? "true" : "false") << ",\"atoms\":[";
+      << "\",\"coupledCphf\":" << (res.coupled_cphf ? "true" : "false")
+      << ",\"converged\":" << (res.converged ? "true" : "false") << ",\"atoms\":[";
   for (std::size_t i = 0; i < res.atoms.size(); ++i) {
     if (i) out << ',';
     const auto& a = res.atoms[i];

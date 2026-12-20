@@ -185,4 +185,126 @@ if (siteArg && existsSync(resolve(siteArg))) {
   process.exit(0);
 }
 
+// Regression: CI-NEB returns the last fully evaluated snapshot (consistent coordinates & energies)
+// both when reaching maxIter without convergence and when cancelled between image evaluations.
+{
+  // Simple 1-atom 3D double-well along x: E(x,y,z) = (x^2 - 1)^2 + 0.5*(y^2 + z^2).
+  const evalDoubleWell = coords => {
+    const [x, y, z] = coords;
+    const e = (x * x - 1) ** 2 + 0.5 * (y * y + z * z);
+    const gx = 4 * x * (x * x - 1);
+    const gy = y;
+    const gz = z;
+    // Forces in Hartree/Bohr (runCiNeb converts using BOHR_PER_ANGSTROM).
+    return {energy: e, forces: [-gx, -gy, -gz]};
+  };
+  const initialImages = [
+    [-1.0, 0.0, 0.0],
+    [-0.4, 0.5, 0.0],
+    [0.0, 0.8, 0.0],
+    [0.4, 0.5, 0.0],
+    [1.0, 0.0, 0.0],
+  ];
+
+  // Case A: Hit maxIter=2 before convergence -> returned energies must match returned coordinates.
+  const capRes = await runCiNeb(initialImages, [1], async coords => evalDoubleWell(coords), {
+    maxIter: 2,
+    forceTol: 1e-12,
+    climbStartIter: 1,
+  });
+  assert.equal(capRes.converged, false);
+  assert.equal(capRes.iterations, 2);
+  for (let m = 0; m < capRes.images.length; ++m) {
+    const expectedE = evalDoubleWell(capRes.images[m]).energy;
+    assert.ok(
+      Math.abs(capRes.energies[m] - expectedE) < 1e-12,
+      `Image ${m} energy ${capRes.energies[m]} mismatched returned coordinates (expected ${expectedE})`,
+    );
+  }
+
+  // Case B: Cancel mid-iteration 2 (after image 1 is evaluated) -> must return complete iter-1 snapshot.
+  let cancelled = false;
+  const snapshots = [];
+  const cancelRes = await runCiNeb(
+    initialImages,
+    [1],
+    async (coords, imgIdx, iter) => {
+      if (iter === 2 && imgIdx === 2) cancelled = true;
+      return evalDoubleWell(coords);
+    },
+    {
+      maxIter: 5,
+      forceTol: 1e-12,
+      climbStartIter: 1,
+      isCancelled: () => cancelled,
+      onProgress: snap => snapshots.push(snap),
+    },
+  );
+  assert.equal(snapshots.length, 1);
+  assert.equal(cancelRes.iterations, 1);
+  assert.deepEqual(cancelRes.energies, snapshots[0].energies);
+  assert.deepEqual(cancelRes.images, snapshots[0].images);
+  assert.equal(cancelRes.climbingIndex, snapshots[0].climbingIndex);
+}
+
+// Regression: runSaddleOptimization performs fresh final verification before setting stationaryVerified,
+// and builds mass-weighted Eckart rigid modes from the original geometry & masses on heteronuclear diatomics.
+{
+  // Case A: Fresh verification changes gradient above tolerance -> must fail verification & keep last accepted state.
+  let calls = 0;
+  const unstableSaddle = runSaddleOptimization(
+    [0.0, 0.0],
+    () => {
+      calls += 1;
+      // First call looks stationary; fresh final verification returns a large gradient.
+      if (calls === 1) return {energy: 1.0, forces: [0.0, 0.0]};
+      return {energy: 1.0, forces: [0.05, 0.0]};
+    },
+    {
+      projectRigidMotions: false,
+      hessianFn: () => [-0.2, 0.0, 0.0, 0.5],
+      maxAttempts: 5,
+    },
+  );
+  assert.equal(unstableSaddle.ts.stationaryVerified, false);
+  assert.equal(unstableSaddle.ts.status, "evaluation_failed");
+  assert.equal(unstableSaddle.residual, 0.0, "must retain last accepted stationary state");
+
+  // Case B: Heteronuclear diatomic (H=1, Cl=17) with pure axial saddle curvature -k along z:
+  // Exact imaginary frequency is -sqrt(k / mu) * AU_TO_CM1 with zero COM momentum (m1*d1 + m2*d2 = 0).
+  const k = 0.04;
+  const r0 = 2.4;
+  const mH = 1.007825032;
+  const mCl = 34.968852682;
+  const mu = (mH * mCl) / (mH + mCl);
+  const AU_TO_CM1 = 5140.48714376;
+  const expectedImagCm1 = -Math.sqrt(k / mu) * AU_TO_CM1;
+  const evalDiatomic = pos => {
+    const dx = pos[3] - pos[0], dy = pos[4] - pos[1], dz = pos[5] - pos[2];
+    const r = Math.hypot(dx, dy, dz);
+    const dr = r - r0;
+    const e = -0.5 * k * dr * dr;
+    const factor = k * dr / r;
+    return {
+      energy: e,
+      forces: [-factor * dx, -factor * dy, -factor * dz, factor * dx, factor * dy, factor * dz],
+    };
+  };
+  const diatomicRes = runSaddleOptimization(
+    [0, 0, 0, 0, 0, r0],
+    evalDiatomic,
+    {numbers: [1, 17], projectRigidMotions: true, maxAttempts: 5},
+  );
+  assert.equal(diatomicRes.ts.stationaryVerified, true);
+  assert.equal(diatomicRes.ts.status, "first_order_saddle");
+  assert.equal(diatomicRes.vibrations.modeCount, 1);
+  assert.ok(
+    Math.abs(diatomicRes.vibrations.modes[0].frequencyCm1 - expectedImagCm1) < 1e-2,
+    `Expected exact reduced-mass frequency ${expectedImagCm1}, got ${diatomicRes.vibrations.modes[0].frequencyCm1}`,
+  );
+  const disp = diatomicRes.vibrations.modes[0].displacements;
+  const comMomentumZ = mH * disp[2] + mCl * disp[5];
+  assert.ok(Math.abs(comMomentumZ) < 1e-10, `Nonzero COM momentum in mass-weighted mode: ${comMomentumZ}`);
+}
+
 console.log("reaction-path-unit-test: all analytical Müller-Brown TS, IDPP, and helper assertions passed");

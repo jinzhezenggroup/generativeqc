@@ -12,7 +12,7 @@ import {
   formatSolvationModel,
 } from "./solvation.mjs";
 import {makeJobLog} from "./job-log.mjs";
-import {execute} from "./engine.mjs";
+import {execute, runCdft, runRaman} from "./engine.mjs";
 import {parseXYZ} from "./molecule.mjs";
 
 const BOHR_PER_ANGSTROM = 1.0 / 0.529177210903;
@@ -84,6 +84,73 @@ const sampleLog = makeJobLog(
 );
 assert.match(sampleLog, /Implicit solvation \(C-PCM\): water/);
 assert.match(sampleLog, /dG_solv: -6\.5888 kcal\/mol/);
+
+// Regression: runRaman and exact 3-state runCdft scope parent C-PCM solvation and always reset to gas phase.
+{
+  const makeMockEngineModule = ({failRaman = false, failCdft = false} = {}) => {
+    const mem = new ArrayBuffer(65536);
+    const HEAPU8 = new Uint8Array(mem);
+    const HEAP32 = new Int32Array(mem);
+    const HEAPF64 = new Float64Array(mem);
+    let cursor = 64;
+    const solvCalls = [];
+    const readStr = ptr => {
+      if (!ptr) return "";
+      let end = ptr;
+      while (HEAPU8[end] !== 0) end++;
+      return new TextDecoder().decode(HEAPU8.subarray(ptr, end));
+    };
+    return {
+      solvCalls,
+      HEAPU8,
+      HEAP32,
+      HEAPF64,
+      UTF8ToString: ptr => ptr,
+      _malloc(size) {
+        const p = (cursor + 7) & ~7;
+        cursor = p + Math.max(8, size);
+        return p;
+      },
+      _free() {},
+      _gqc_web_set_solvation(eps, namePtr) {
+        solvCalls.push({eps, name: readStr(namePtr)});
+      },
+      _gqc_web_run_raman() { return failRaman ? 1 : 0; },
+      _gqc_web_cdft() { return failCdft ? 1 : 0; },
+      _gqc_web_last_error: () => "mock failure",
+      _gqc_web_last_diagnostics: () => "{\"modes\":[],\"ok\":true}",
+    };
+  };
+
+  const solvJob = {
+    numbers: [1, 1],
+    coordinates: [0, 0, 0, 0, 0, 0.74],
+    charge: 0,
+    multiplicity: 1,
+    method: "pbe-rks",
+    basis: "sto-3g",
+    grid: 2,
+    solvation: resolveSolventConfig("water"),
+  };
+  const modes = [{frequencyCm1: 4200, displacements: [0, 0, -0.7, 0, 0, 0.7]}];
+
+  const modRamanOk = makeMockEngineModule();
+  runRaman(modRamanOk, solvJob, modes);
+  assert.deepEqual(modRamanOk.solvCalls, [{eps: 78.3553, name: "water"}, {eps: 1.0, name: ""}]);
+
+  const modRamanFail = makeMockEngineModule({failRaman: true});
+  assert.throws(() => runRaman(modRamanFail, solvJob, modes), /mock failure/);
+  assert.deepEqual(modRamanFail.solvCalls, [{eps: 78.3553, name: "water"}, {eps: 1.0, name: ""}]);
+
+  const modCdftOk = makeMockEngineModule();
+  runCdft(modCdftOk, true, solvJob, -1.1);
+  assert.deepEqual(modCdftOk.solvCalls, [{eps: 78.3553, name: "water"}, {eps: 1.0, name: ""}]);
+
+  const modCdftFail = makeMockEngineModule({failCdft: true});
+  assert.throws(() => runCdft(modCdftFail, true, solvJob, -1.1), /mock failure/);
+  assert.deepEqual(modCdftFail.solvCalls, [{eps: 78.3553, name: "water"}, {eps: 1.0, name: ""}]);
+}
+
 console.log("Solvation JS unit tests passed (15 presets, validation, localization, job log).");
 
 // 2. Live WASM C-PCM scientific oracle tests when a built site directory is passed.

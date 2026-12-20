@@ -155,4 +155,46 @@ function assertClose(actual, expected, tol = 1e-9, label = "") {
   assert.match(svg, /— H</);
 }
 
+// Regression: mixed-sign ESP triangle [-1, +1, +1] must split along V=0 zero crossing
+// (1/4 negative area with mean -1/3, 3/4 positive area with mean 5/9, total mean 1/3).
+{
+  const positions = new Float32Array([
+    0, 0, 0,
+    2, 0, 0,
+    0, 2, 0,
+  ]);
+  const {stats} = analyzeEspSurface({
+    positions,
+    uniquePositions: Float64Array.from(positions),
+    indexOf: new Uint32Array([0, 1, 2]),
+    uniqueValues: new Float64Array([-1.0, 1.0, 1.0]),
+  });
+  assert.ok(stats);
+  assertClose(stats.totalAreaAng2, 2.0, 1e-12, "triangle total area");
+  assertClose(stats.negativeAreaAng2, 0.5, 1e-12, "mixed-sign negative area = 1/4 of total");
+  assertClose(stats.positiveAreaAng2, 1.5, 1e-12, "mixed-sign positive area = 3/4 of total");
+  assertClose(stats.meanNegAu, -1.0 / 3.0, 1e-12, "mixed-sign negative mean");
+  assertClose(stats.meanPosAu, 5.0 / 9.0, 1e-12, "mixed-sign positive mean");
+  assertClose(stats.meanAllAu, 1.0 / 3.0, 1e-12, "mixed-sign overall mean");
+}
+
+// Regression: wide HOMO-LUMO gap (e.g. H2 ~34 eV) keeps both HOMO & LUMO inside default DOS window,
+// while preserving explicitly supplied minEv/maxEv bounds.
+{
+  const wideGapSource = {
+    channels: [{
+      occupied: 1,
+      // HOMO = -16.3 eV (-0.599 Eh), LUMO = +17.7 eV (+0.650 Eh), gap = 34.0 eV.
+      energies: [-16.3 / 27.211386245988, 17.7 / 27.211386245988],
+    }],
+  };
+  const dosDefault = computeDosCurves(wideGapSource, [1, 1]);
+  assert.ok(dosDefault.xMin < dosDefault.homoEv - 2.0, `HOMO ${dosDefault.homoEv} must fit inside [${dosDefault.xMin}, ${dosDefault.xMax}]`);
+  assert.ok(dosDefault.xMax > dosDefault.lumoEv + 2.0, `LUMO ${dosDefault.lumoEv} must fit inside [${dosDefault.xMin}, ${dosDefault.xMax}]`);
+
+  const dosExplicit = computeDosCurves(wideGapSource, [1, 1], {minEv: -5, maxEv: 5});
+  assertClose(dosExplicit.xMin, -5, 1e-12, "explicit minEv preserved");
+  assertClose(dosExplicit.xMax, 5, 1e-12, "explicit maxEv preserved");
+}
+
 console.log("wavefunction-analysis-unit-test: all assertions passed");

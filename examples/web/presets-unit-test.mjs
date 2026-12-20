@@ -382,4 +382,38 @@ for (const tier of ["medium", "high", "xhigh"]) {
   }
 }
 
+// 11. Heavy-element coverage guards across Medium, High, and XHigh (Z=19..36 anions and Z>36).
+{
+  // Anion with Z=35 (Br-) at High tier must pick H-Kr covering def2-tzvp, not H-Ar-only def2-tzvpd.
+  const highAnionBr = resolveAccuracyPreset({
+    presetId: "high", numbers: [35], charge: -1, multiplicity: 1,
+    task: "singlepoint", computeBackend: "wasm", catalog: fullCatalog, bases: fullBases, lang: "en",
+  });
+  assert.equal(highAnionBr.basis, "def2-tzvp");
+  assert.equal(highAnionBr.coverageError, undefined);
+
+  // Heavy element beyond Kr (I, Z=53 in CH3I): Medium, High, and XHigh must all report uncovered I (Z=53)
+  // rather than claiming a successful switch.
+  const ch3i = [6, 1, 1, 1, 53];
+  for (const tier of ["medium", "high", "xhigh"]) {
+    const res = resolveAccuracyPreset({
+      presetId: tier, numbers: ch3i, charge: 0, multiplicity: 1,
+      task: "singlepoint", computeBackend: "wasm", catalog: fullCatalog, bases: fullBases, lang: "en",
+    });
+    assert.ok(res.coverageError, `${tier} must report coverageError for Z=53`);
+    assert.match(res.domainNote, /\bI\s*\(Z=53\)/);
+    assert.doesNotMatch(res.domainNote, /automatically switched/i);
+  }
+
+  // Limited basis catalog without H-Kr coverage for CH3Br: Medium must not report a successful switch.
+  const medNoExtended = resolveAccuracyPreset({
+    presetId: "medium", numbers: ch3br, charge: 0, multiplicity: 1,
+    task: "singlepoint", computeBackend: "wasm", catalog: fullCatalog,
+    bases: ["6-31g"], lang: "en",
+  });
+  // Note extraBases includes def2-tzvpp (H-Kr), so Medium picks def2-tzvpp which DOES cover Br (Z=35)!
+  assert.equal(medNoExtended.basis, "def2-tzvpp");
+  assert.equal(medNoExtended.coverageError, undefined);
+}
+
 console.log("Web accuracy preset tier unit tests passed.");

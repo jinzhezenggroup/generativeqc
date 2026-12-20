@@ -465,6 +465,12 @@ export async function createWebGpuXcResponder({
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
             return;
           }
+          const prepErr = await rijEngine.verifyPendingErrors();
+          if (prepErr) {
+            rijEngine.release();
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_RUNTIME});
+            return;
+          }
           finishRequest(reqId, STATUS_OK, {outFloats: 0});
           return;
         }
@@ -493,6 +499,12 @@ export async function createWebGpuXcResponder({
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
             return;
           }
+          const prepErr = await rijEngine.verifyPendingErrors();
+          if (prepErr) {
+            rijEngine.release();
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_RUNTIME});
+            return;
+          }
           finishRequest(reqId, STATUS_OK, {outFloats: 0});
           return;
         }
@@ -506,6 +518,12 @@ export async function createWebGpuXcResponder({
           }
           const chunkCopy = dataF32.slice(0, count);
           rijEngine.uploadChunkDs(pairOffset, pairCount, chunkCopy);
+          const chunkErr = await rijEngine.verifyPendingErrors();
+          if (chunkErr) {
+            rijEngine.release();
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_RUNTIME});
+            return;
+          }
           finishRequest(reqId, STATUS_OK, {outFloats: 0});
           return;
         }
@@ -519,6 +537,12 @@ export async function createWebGpuXcResponder({
           }
           const chunkCopy = dataF32.slice(0, count);
           rijEngine.uploadChunkF32(pairOffset, pairCount, chunkCopy);
+          const chunkErr = await rijEngine.verifyPendingErrors();
+          if (chunkErr) {
+            rijEngine.release();
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_RUNTIME});
+            return;
+          }
           finishRequest(reqId, STATUS_OK, {outFloats: 0});
           return;
         }
@@ -564,6 +588,12 @@ export async function createWebGpuXcResponder({
           const res = rijEngine.enableExchange(nbf, pairsU32);
           if (!res.ok) {
             finishRequest(reqId, STATUS_ERROR, {errCode: ERR_CAPACITY});
+            return;
+          }
+          const exErr = await rijEngine.verifyPendingErrors();
+          if (exErr) {
+            rijEngine._releaseExchange();
+            finishRequest(reqId, STATUS_ERROR, {errCode: ERR_RUNTIME});
             return;
           }
           finishRequest(reqId, STATUS_OK, {outFloats: 0});

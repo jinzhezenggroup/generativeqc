@@ -9,6 +9,7 @@ import {
   buildMlipCatalogEntries,
   canUseMlipWasmMt,
   clearMlipCache,
+  createMlipRuntimeRegistry,
   createWasmMlipRuntimeFromModule,
   findCachedMlipModelId,
   formatMlipRuntimeError,
@@ -1127,6 +1128,123 @@ if (wasmSiteDir && existsSync(path.join(wasmSiteDir, "generativeqc_web_mt.mjs"))
   rtOom.destroy();
   assert.equal(oomMod.stats.destroys, 2);
   assert.match(formatMlipRuntimeError(-3, {displayName: "DPA4", nAtoms: 93}), /overflow/i);
+}
+
+// 13. Regression: required glue js_sha256, unconverged optimization flag, low-rank Eckart
+//     vibration accuracy, and MLIP runtime registry alias-cleanup & source-matched reuse.
+{
+  // (a) validateMlipManifest must reject missing wasm.js_sha256 and missing wasm_mt.js_sha256.
+  const noGlueSha = {
+    ...validManifest,
+    wasm: {...validManifest.wasm},
+  };
+  delete noGlueSha.wasm.js_sha256;
+  assert.throws(() => validateMlipManifest(noGlueSha), /Invalid MLIP manifest wasm/);
+
+  const noMtGlueSha = {
+    ...validManifest,
+    wasm_mt: {
+      file: "dpa4-nano-omol25-mt.wasm",
+      bytes: wasmBytes.byteLength,
+      sha256: await sha256Hex(wasmBytes),
+      js_glue: "dpa4-nano-omol25-mt.mjs",
+    },
+  };
+  assert.throws(() => validateMlipManifest(noMtGlueSha), /Invalid MLIP manifest wasm_mt/);
+
+  // (b) runMlipJob must preserve converged:false (and not mark optimized:true) when optimizer hits step cap.
+  const stubRuntime = {
+    manifest: {model_id: "dpa4-nano-omol25", display_name: "DPA4-Nano", architecture: "dpa4"},
+    backend: "wasm-st",
+    threads: 1,
+    sourceUrl: "local",
+    cacheHit: false,
+    optimize() {
+      return {
+        coordinates: [0, 0, 0, 0, 0, 2.0],
+        energy: -1.23,
+        forces: [0, 0, 0.05, 0, 0, -0.05],
+        converged: false,
+        iterations: 5,
+        residual: 0.05,
+        evaluationsList: [[-1.23, 0.05]],
+        steps: [{step: 0, energy: -1.23, maxForce: 0.05, coordinates: [0, 0, 0, 0, 0, 2.0]}],
+      };
+    },
+  };
+  const unconvRes = await runMlipJob(stubRuntime, {
+    numbers: [1, 1],
+    coordinates: [0, 0, 0, 0, 0, 1.0],
+    charge: 0,
+    multiplicity: 1,
+    optimize: true,
+    withForces: true,
+    solverOptions: {maxOptSteps: 5, optForceTolerance: 1e-4},
+  });
+  assert.equal(unconvRes.converged, false);
+  assert.equal(unconvRes.optimized, false);
+  assert.equal(unconvRes.task, "optimize");
+  assert.equal(unconvRes.coordinates.length, 6);
+  assert.equal(unconvRes.forces.length, 6);
+
+  // (c) Low-rank O(r * dof^2) Eckart projection in runNumericalVibrations matches exact H-Cl stretch.
+  const kHCl = 0.35;
+  const r0HCl = 2.41;
+  const mH = 1.007825032;
+  const mCl = 34.968852682;
+  const muHCl = (mH * mCl) / (mH + mCl);
+  const expectedHClCm1 = Math.sqrt(kHCl / muHCl) * 5140.48714376;
+  const vibHCl = runNumericalVibrations(
+    [1, 17],
+    [0, 0, 0, 0, 0, r0HCl],
+    pos => {
+      const dx = pos[3] - pos[0], dy = pos[4] - pos[1], dz = pos[5] - pos[2];
+      const r = Math.hypot(dx, dy, dz);
+      const dr = r - r0HCl;
+      const f = -kHCl * dr / r;
+      return {energy: 0.5 * kHCl * dr * dr, forces: [-f * dx, -f * dy, -f * dz, f * dx, f * dy, f * dz]};
+    },
+    {allowSymmetry: false},
+  );
+  assert.equal(vibHCl.modeCount, 1);
+  assert.ok(
+    Math.abs(vibHCl.modes[0].frequencyCm1 - expectedHClCm1) < 1e-2,
+    `Low-rank Eckart H-Cl freq mismatch: got ${vibHCl.modes[0].frequencyCm1}, expected ${expectedHClCm1}`,
+  );
+
+  // (d) MlipRuntimeRegistry: alias cleanup before destruction + source-matched reuse.
+  const registry = createMlipRuntimeRegistry();
+  let rt1Destroyed = 0;
+  let rt2Destroyed = 0;
+  const rt1 = {id: "mini-local", destroy() { rt1Destroyed += 1; }};
+  const rt2 = {id: "nano-url-a", destroy() { rt2Destroyed += 1; }};
+  const rt3 = {id: "nano-url-b", destroy() {}};
+
+  // Import Mini while Nano selected -> both IDs alias rt1.
+  registry.register(["dpa4-nano-omol25", "dpa4-mini-omol25"], rt1, {sourceKind: "local"});
+  // Offline reuse preserved for local bundle when mirror is auto / huggingface.
+  assert.equal(registry.getForSource("dpa4-nano-omol25", {mirror: "auto"}), rt1);
+  assert.equal(registry.getForSource("dpa4-mini-omol25", {mirror: "huggingface"}), rt1);
+  // Reloading Nano must destroy rt1 AND purge the stale Mini alias so Mini never sees a destroyed runtime.
+  registry.register(["dpa4-nano-omol25"], rt2, {
+    sourceKind: "remote",
+    mirror: "custom",
+    customUrl: "https://a.example/bundle/",
+  });
+  assert.equal(rt1Destroyed, 1);
+  assert.equal(registry.getLoaded("dpa4-mini-omol25"), null, "stale alias must be removed when runtime is destroyed");
+  // Same custom URL reuses rt2; changed custom URL B or mirror=auto must miss and trigger reload.
+  assert.equal(registry.getForSource("dpa4-nano-omol25", {mirror: "custom", customUrl: "https://a.example/bundle"}), rt2);
+  assert.equal(registry.getForSource("dpa4-nano-omol25", {mirror: "custom", customUrl: "https://b.example/bundle"}), null);
+  assert.equal(registry.getForSource("dpa4-nano-omol25", {mirror: "auto"}), null);
+  registry.register(["dpa4-nano-omol25"], rt3, {
+    sourceKind: "remote",
+    mirror: "custom",
+    customUrl: "https://b.example/bundle",
+  });
+  assert.equal(rt2Destroyed, 1);
+  assert.equal(registry.getForSource("dpa4-nano-omol25", {mirror: "custom", customUrl: "https://b.example/bundle"}), rt3);
+  registry.clear();
 }
 
 console.log("mlip-loader-unit-test passed");
