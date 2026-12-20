@@ -64,7 +64,9 @@ MOLECULES: dict[str, list[tuple[str, tuple[float, float, float]]]] = {
     ],
 }
 
-HAS_SLURM_GPU = bool(os.environ.get("SLURM_JOB_ID"))
+HAS_SLURM_GPU = os.environ.get("GENERATIVEQC_RESOURCE_CUDA_TEST") == "1" and bool(
+    os.environ.get("SLURM_JOB_ID")
+)
 
 
 def _pyscf_basis_dict(

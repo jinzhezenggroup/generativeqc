@@ -127,6 +127,82 @@ def test_stability_check_options_validation() -> None:
         StabilityCheckOptions(davidson_residual_tolerance=-1e-6)
     with pytest.raises(ValueError, match="screening_tolerance"):
         StabilityCheckOptions(screening_tolerance=-1.0)
+    with pytest.raises(ValueError, match="tile_points"):
+        StabilityCheckOptions(tile_points=2**31)
+    normalized = StabilityCheckOptions(tile_points=np.int64(256))  # type: ignore[arg-type]
+    assert type(normalized.tile_points) is int
+    assert normalized.tile_points == 256
+    with pytest.raises(ValueError, match="finite 1D FP64"):
+        solve_orbital_stability_davidson(
+            np.array([1.0j]),
+            lambda v: v,
+            channel="internal",
+            transition="RHF->RHF",
+        )
+
+
+def test_d4_and_gcp_second_order_reject_noncanonical_specs_and_wrapped_elements() -> (
+    None
+):
+    """D4/gCP second-order admission rejects non-canonical cutoffs/specs and int32-wrapped Z."""
+    from dataclasses import replace
+
+    from generativeqc.d3_hessian import (
+        NativeD4SecondOrder,
+        NativeGcpSecondOrder,
+        additive_second_order_specs,
+    )
+    from generativeqc_compiler.method import resolve_method
+    from generativeqc_compiler.method.dispersion import (
+        D4Spec,
+        DispersionCorrectionPrimitive,
+    )
+    from generativeqc_compiler.method.gcp import (
+        GeometricCounterpoisePrimitive,
+        r2scan3c_gcp,
+    )
+
+    graph = resolve_method("R2SCAN-3c", spin="unpolarized")
+    disp_spec, gcp_spec = additive_second_order_specs(graph) or (None, None)
+    assert isinstance(disp_spec, D4Spec)
+    assert gcp_spec == r2scan3c_gcp()
+
+    bad_d4 = replace(disp_spec, charge_cn_cutoff=10.0)
+    bad_d4_graph = replace(
+        graph,
+        identifier="custom-r2scan-3c-bad-d4",
+        primitives=tuple(
+            replace(p, specification=bad_d4)
+            if isinstance(p, DispersionCorrectionPrimitive)
+            else p
+            for p in graph.primitives
+        ),
+    )
+    assert additive_second_order_specs(bad_d4_graph) is None
+    with pytest.raises(NotImplementedError, match="charge_cn_cutoff=25.0"):
+        NativeD4SecondOrder(bad_d4, [1, 1], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]])
+
+    bad_gcp = replace(r2scan3c_gcp(), sigma=2.0 * r2scan3c_gcp().sigma)
+    bad_gcp_graph = replace(
+        graph,
+        identifier="custom-r2scan-3c-bad-gcp",
+        primitives=tuple(
+            replace(p, specification=bad_gcp)
+            if isinstance(p, GeometricCounterpoisePrimitive)
+            else p
+            for p in graph.primitives
+        ),
+    )
+    assert additive_second_order_specs(bad_gcp_graph) is None
+    with pytest.raises(NotImplementedError, match="canonical r2SCAN-3c"):
+        NativeGcpSecondOrder(bad_gcp, [1, 1], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]])
+
+    with pytest.raises(ValueError, match="supported r2SCAN-3c element domain"):
+        NativeGcpSecondOrder(
+            r2scan3c_gcp(),
+            [4294967297, 1],
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]],
+        )
 
 
 def test_stability_report_serialization() -> None:

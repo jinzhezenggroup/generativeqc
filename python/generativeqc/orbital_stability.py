@@ -48,6 +48,7 @@ from generativeqc_compiler.xc.spec import UnsupportedXC
 from . import _native
 from ._dft_gradient import StationaryKsState
 from ._generated_methods import METHOD_CONSTANTS
+from .basis import BasisSet
 from .checkpoint import _descriptor as _warm_descriptor
 from .checkpoint import _pointer as _warm_pointer
 from .elements import checked_integer
@@ -112,18 +113,20 @@ class StabilityCheckOptions:
             raise ValueError(
                 "StabilityCheckOptions requires at least one of internal=True or external=True"
             )
-        for name, low in (
-            ("max_subspace_directions", 1),
-            ("complete_space_limit", 0),
-            ("unit_seed_count", 1),
-            ("dense_seed_count", 0),
-            ("complement_probe_iterations", 0),
-            ("tracked_roots", 1),
-            ("max_davidson_iterations", 0),
-            ("tile_points", 1),
-            ("device_budget_bytes", 1),
+        for name, low, high in (
+            ("max_subspace_directions", 1, 2**64 - 1),
+            ("complete_space_limit", 0, 2**64 - 1),
+            ("unit_seed_count", 1, 2**64 - 1),
+            ("dense_seed_count", 0, 2**64 - 1),
+            ("complement_probe_iterations", 0, 2**64 - 1),
+            ("tracked_roots", 1, 2**64 - 1),
+            ("max_davidson_iterations", 0, 2**64 - 1),
+            # Downstream KS grid kernels require built-in int in 1..2**31-1.
+            ("tile_points", 1, 2**31 - 1),
+            ("device_budget_bytes", 1, 2**64 - 1),
         ):
-            checked_integer(getattr(self, name), name, low=low, high=2**64 - 1)
+            normalized = checked_integer(getattr(self, name), name, low=low, high=high)
+            object.__setattr__(self, name, int(normalized))
         for name in ("instability_threshold", "davidson_residual_tolerance"):
             value = getattr(self, name)
             if (
@@ -297,7 +300,10 @@ def solve_orbital_stability_davidson(
 ) -> StabilityChannelResult:
     """Invoke the native C++ Davidson orbital-stability solver over a real Hessian action."""
     opts = StabilityCheckOptions() if options is None else options
-    diag = np.ascontiguousarray(diagonal, dtype=np.float64)
+    raw_diag = np.asarray(diagonal)
+    if np.iscomplexobj(raw_diag):
+        raise ValueError("orbital stability diagonal must be a finite 1D FP64 vector")
+    diag = np.ascontiguousarray(raw_diag, dtype=np.float64)
     if diag.ndim != 1 or not np.isfinite(diag).all():
         raise ValueError("orbital stability diagonal must be a finite 1D FP64 vector")
     dimension = int(diag.shape[0])
@@ -338,12 +344,13 @@ def solve_orbital_stability_davidson(
             # Copy native input so callbacks never hold views into temporary C++ memory.
             vec = np.ctypeslib.as_array(source, shape=(count,)).copy()
             vec.flags.writeable = False
-            out = np.asarray(action(vec), dtype=np.float64)
-            if (
-                out.shape != (count,)
-                or np.iscomplexobj(out)
-                or not np.isfinite(out).all()
-            ):
+            raw_out = np.asarray(action(vec))
+            if raw_out.shape != (count,) or np.iscomplexobj(raw_out):
+                raise ValueError(
+                    "orbital stability Hessian action returned invalid output"
+                )
+            out = np.asarray(raw_out, dtype=np.float64)
+            if not np.isfinite(out).all():
                 raise ValueError(
                     "orbital stability Hessian action returned invalid output"
                 )
@@ -542,11 +549,16 @@ def _fock_approximation_and_aux(
             "density-fitted orbital stability check requires an explicit auxiliary basis"
         )
     aux_shells = calculator._shells_for_atoms(atoms, calculator._auxiliary_basis)
+    aux_representation = (
+        calculator._auxiliary_basis.representation
+        if isinstance(calculator._auxiliary_basis, BasisSet)
+        else calculator._representation_name
+    )
     aux_basis = owners.enter_context(
         NativeAO(
             atoms,
             basis=aux_shells,
-            representation=calculator._representation_name,
+            representation=aux_representation,
             charge=charge,
             multiplicity=multiplicity,
         )
@@ -595,6 +607,7 @@ def _build_jk_evaluators(
     options: StabilityCheckOptions,
     owners: ExitStack,
     need_coulomb: bool,
+    metric_relative_threshold: float = 1.0e-10,
 ) -> tuple[FockPlan | None, np.ndarray | None, FockPlan | None, np.ndarray | None]:
     """Prepare exact or DF FockPlan instances for internal (J+K) and external (K-only) actions."""
     # Prefer the calculator's configured device; fall back to CPU if a schedule is CPU-only.
@@ -603,6 +616,7 @@ def _build_jk_evaluators(
         "device": device,
         "device_id": device_id,
         "screening_tolerance": options.screening_tolerance,
+        "metric_relative_threshold": metric_relative_threshold,
         "device_budget_bytes": options.device_budget_bytes,
     }
     nbf = basis.nao
@@ -662,6 +676,7 @@ def _apply_restricted_k_only(
     device_id: int,
     options: StabilityCheckOptions,
     owners: ExitStack,
+    metric_relative_threshold: float = 1.0e-10,
 ) -> np.ndarray:
     """Evaluate ``-c_x K[delta]`` for external RHF->UHF / RKS->UKS stability."""
     if exact_exchange == 0.0:
@@ -691,6 +706,7 @@ def _apply_restricted_k_only(
                 device=device,
                 device_id=device_id,
                 screening_tolerance=options.screening_tolerance,
+                metric_relative_threshold=metric_relative_threshold,
                 device_budget_bytes=options.device_budget_bytes,
             )
         )
@@ -764,10 +780,15 @@ def evaluate_batch_orbital_stability(
         approximation, aux_basis = _fock_approximation_and_aux(
             calculator, atoms, charge, multiplicity, owners
         )
+        metric_threshold = float(calculator._density_fitting_relative_threshold)
 
         # Build the reference MO frame, orbital energies, and XC response kernel (if KS).
         xc_kernel: FixedDensityXCDerivativeKernel | None = None
         if is_ks:
+            if getattr(calculator.ks_options, "exchange_provider", None) == "cosx-v1":
+                raise NotImplementedError(
+                    "Davidson orbital stability does not yet support exchange_provider='cosx-v1' references"
+                )
             try:
                 polarized_spec, exact_exchange = _extract_ks_stability_terms(calculator)
             except UnsupportedXC as error:
@@ -778,6 +799,10 @@ def evaluate_batch_orbital_stability(
                 orb_energies = np.asarray(ks_state.orbital_energies, dtype=np.float64)
                 n_occ_a = int(np.sum(ks_state.occupations[0] > 0.5))
                 n_occ_b = int(np.sum(ks_state.occupations[1] > 0.5))
+                if n_occ_a == 0 or n_occ_b == 0:
+                    raise NotImplementedError(
+                        "Davidson orbital stability for UKS requires both occupied alpha and beta channels"
+                    )
                 spin_ref_density = np.asarray(ks_state.density, dtype=np.float64)
             else:
                 coeffs = np.asarray(ks_state.coefficients[0], dtype=np.float64)
@@ -824,6 +849,7 @@ def evaluate_batch_orbital_stability(
                     device=calculator._device_name,
                     device_id=calculator._device_id,
                     screening_tolerance=options.screening_tolerance,
+                    metric_relative_threshold=metric_threshold,
                     device_budget_bytes=options.device_budget_bytes,
                 )
             )
@@ -861,6 +887,7 @@ def evaluate_batch_orbital_stability(
                 options=options,
                 owners=owners,
                 need_coulomb=options.internal,
+                metric_relative_threshold=metric_threshold,
             )
 
             if options.internal:
@@ -910,6 +937,7 @@ def evaluate_batch_orbital_stability(
                             calculator._device_id,
                             options,
                             owners,
+                            metric_relative_threshold=metric_threshold,
                         )
                     if xc_kernel is not None:
                         xc_resp = xc_kernel.apply_spin(
@@ -953,6 +981,7 @@ def evaluate_batch_orbital_stability(
                 options=options,
                 owners=owners,
                 need_coulomb=True,
+                metric_relative_threshold=metric_threshold,
             )
 
             def uhf_internal_action(vec: np.ndarray) -> np.ndarray:

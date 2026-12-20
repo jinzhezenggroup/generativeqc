@@ -239,11 +239,16 @@ class UccsdPrepared final : public PreparedCalculation {
         // restricted dual-auxiliary MP2 energy and analytic-force path directly.
         if (restricted_df && !cuda_ && fitting_.full_reference && fitting_.correlation_auxiliary &&
             closed_shell_rhf) {
+          // This branch builds independent RawSource objects while `fitted`
+          // stays live, so keep the unsubtracted reference reservation.
+          if (retained_reference_capacity >= options_.max_bytes)
+            throw std::length_error("UMP2 companion reference/source exceeds endpoint budget");
+          const auto restricted_phase_budget = options_.max_bytes - retained_reference_capacity;
           posthf::RawSource ref_raw(system_, &*fitting_.auxiliary);
           posthf::RawSource corr_raw(system_, &*fitting_.correlation_auxiliary);
-          const auto corr =
-              mp2::density_fitted_energy(*closed_shell_rhf, corr_raw, phase_budget, mp2_threshold_,
-                                         fitting_.threshold, 8, false, 0, frozen_core_);
+          const auto corr = mp2::density_fitted_energy(
+              *closed_shell_rhf, corr_raw, restricted_phase_budget, mp2_threshold_,
+              fitting_.threshold, 8, false, 0, frozen_core_);
           result.mp2_component.emplace();
           auto& companion = *result.mp2_component;
           companion.energy = closed_shell_rhf->energy + corr.opposite_spin + corr.same_spin;
@@ -254,10 +259,10 @@ class UccsdPrepared final : public PreparedCalculation {
             response_options.absolute_tolerance = 1e-11;
             response_options.restart = 30;
             response_options.max_iterations = 200;
-            response_options.max_workspace_bytes = phase_budget;
+            response_options.max_workspace_bytes = restricted_phase_budget;
             companion_force = mp2::density_fitted_force_cpu(
-                *closed_shell_rhf, ref_raw, phase_budget, mp2_threshold_, fitting_.threshold, 1e-10,
-                response_options, &corr_raw, frozen_core_);
+                *closed_shell_rhf, ref_raw, restricted_phase_budget, mp2_threshold_,
+                fitting_.threshold, 1e-10, response_options, &corr_raw, frozen_core_);
             companion.forces = std::move(companion_force->forces);
           }
           if (!std::isfinite(companion.energy))
@@ -272,7 +277,7 @@ class UccsdPrepared final : public PreparedCalculation {
           diagnostic.same_spin_energy = corr.same_spin;
           diagnostic.minimum_absolute_denominator = corr.minimum_denominator;
           diagnostic.numeric_capacity_bytes =
-              posthf::checked_add(mp2_reference_capacity, corr.numeric_capacity_bytes);
+              posthf::checked_add(retained_reference_capacity, corr.numeric_capacity_bytes);
           diagnostic.energy_tile_count = corr.tiles;
           diagnostic.mo_host_staging = 0;
           if (companion_force) {
@@ -287,13 +292,14 @@ class UccsdPrepared final : public PreparedCalculation {
             diagnostic.response_workspace_allocation_count =
                 force.response.workspace_allocation_count;
             diagnostic.derivative_workspace_bytes = force.derivative_workspace_bytes;
-            diagnostic.planned_endpoint_peak_bytes = std::max<std::uint64_t>(
-                diagnostic.numeric_capacity_bytes,
-                posthf::checked_add(mp2_reference_capacity, force.planned_endpoint_peak_bytes));
+            diagnostic.planned_endpoint_peak_bytes =
+                std::max<std::uint64_t>(diagnostic.numeric_capacity_bytes,
+                                        posthf::checked_add(retained_reference_capacity,
+                                                            force.planned_endpoint_peak_bytes));
             diagnostic.numeric_capacity_bytes = diagnostic.planned_endpoint_peak_bytes;
             diagnostic.force_provenance_flags = 0x7;
           }
-          std::copy_n(mp2::generated::kUmp2InventoryHash, 64, diagnostic.equation_hash);
+          std::copy_n(corr.equation_hash, 64, diagnostic.equation_hash);
         } else {
           // Finish the bounded MP2 phase before CC allocates its solver workspace.
           // Both phases use this exact physical UHF frame and interaction owner.
