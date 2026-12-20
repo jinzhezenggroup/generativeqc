@@ -87,6 +87,13 @@ class HostKsResponse {
    */
   std::size_t admit_xc_cache(const response::GmresOptions& options, std::size_t maximum_extra_bytes,
                              std::size_t directions = 1);
+  void set_concurrent_tile_reader(HostGgaTileReader reader,
+                                  std::function<void()> on_complete = {}) noexcept {
+    if (xc_) xc_->set_concurrent_tile_reader(std::move(reader), std::move(on_complete));
+  }
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept {
+    if (xc_) xc_->set_parallel_scratch_budget(bytes);
+  }
 
   void apply(std::span<const double> input, std::span<double> output);
   /** One to four independent same-frame actions, transactionally published.

@@ -562,6 +562,7 @@ class HostKsNuclearHessian::Impl {
   std::unique_ptr<double[]> integral_matrix_storage;
   std::span<double> frozen_integral_matrix, integral_response;
   std::size_t integral_matrix_bytes{};
+  std::size_t parallel_scratch_budget{128ULL << 20};
   bool coordinate_first_admitted{}, integral_matrix_ready{};
   std::unique_ptr<HostGgaNuclearColumn> xc;
   std::unique_ptr<dispersion::HostD3Column> dispersion;
@@ -632,6 +633,7 @@ bool HostKsNuclearHessian::admit_integral_matrix(HostNuclearIntegralPlan allowan
     return false;
   }
   impl_->integral_matrix_source = std::move(candidate);
+  impl_->integral_matrix_source->set_parallel_scratch_budget(impl_->parallel_scratch_budget);
   impl_->integral_matrix_storage = std::move(storage);
   impl_->frozen_integral_matrix = {impl_->integral_matrix_storage.get(), matrix_fields};
   impl_->integral_response = {impl_->integral_matrix_storage.get() + matrix_fields,
@@ -653,6 +655,14 @@ void HostKsNuclearHessian::admit_response_cache(const response::GmresOptions& op
   SourceInvocation guard(impl_->busy);
   impl_->validate();
   impl_->response->admit_response_cache(options, impl_->batch_width);
+}
+void HostKsNuclearHessian::set_parallel_scratch_budget(std::size_t bytes) noexcept {
+  impl_->parallel_scratch_budget = bytes;
+  if (impl_->response) impl_->response->set_parallel_scratch_budget(bytes);
+  if (impl_->integral) impl_->integral->set_parallel_scratch_budget(bytes);
+  if (impl_->integral_matrix_source)
+    impl_->integral_matrix_source->set_parallel_scratch_budget(bytes);
+  if (impl_->xc) impl_->xc->set_parallel_scratch_budget(bytes);
 }
 std::size_t HostKsNuclearHessian::admit_response_batch(const response::GmresOptions& options,
                                                        std::size_t maximum_directions) {

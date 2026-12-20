@@ -62,6 +62,8 @@ class HostGgaNuclearColumn {
    */
   void apply(std::span<const double> right, std::span<const double> density_right,
              std::span<double> output);
+  /** Bound extra per-worker scratch memory for multi-threaded tile evaluation. */
+  void set_parallel_scratch_budget(std::size_t bytes) noexcept;
   [[nodiscard]] HostGgaColumnPlan resources() const noexcept;
   [[nodiscard]] HostGgaColumnWork work() const noexcept;
 

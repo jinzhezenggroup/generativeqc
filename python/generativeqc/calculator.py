@@ -1788,6 +1788,7 @@ class Calculator(
         }
         model_attributes = self.__dict__.copy() if _execution_selector else None
         self._initialize_execution(**execution_arguments)
+        self._enable_cpu_split_nonlocal_second_order()
         if _execution_selector is not None:
 
             def configure_execution(
@@ -1840,12 +1841,89 @@ class Calculator(
                             "density_tolerance": self._density_tolerance,
                         }
                     )
+                    self._enable_cpu_split_nonlocal_second_order()
                 except BaseException:
                     self.__dict__.clear()
                     self.__dict__.update(previous)
                     raise
 
             _execution_selector(self, configure_execution)
+
+    def _enable_cpu_split_nonlocal_second_order(self) -> None:
+        """Admit CPU composite second-order (e.g. wB97M-V) with separate nonlocal_grid.
+
+        Kept as a distinct helper rather than overriding ``_initialize_execution``
+        so mixin method ownership stays unambiguous for static admission audits.
+        """
+        if (
+            self._device_name == "cpu"
+            and self._composite_rks_second_order
+            and self._ks_options is not None
+            and self._ks_options.has_separate_nonlocal_grid
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._automatic_libxc_name is None
+            and self._dispersion_method_ir is None
+            and not self._capabilities.supported_second_order
+        ):
+            second_order_basis = self._basis is not None and (
+                isinstance(self._basis, str)
+                or (
+                    isinstance(self._basis, BasisSet)
+                    and all(
+                        shell.angular_momentum <= 3
+                        for element in self._basis.elements
+                        for shell in element.shells
+                    )
+                )
+                or (
+                    not isinstance(self._basis, BasisSet)
+                    and not isinstance(self._basis, str)
+                    and all(shell.angular_momentum <= 3 for shell in self._basis)
+                )
+            )
+            if second_order_basis:
+                self._capabilities = replace(
+                    self._capabilities,
+                    supported_second_order=frozenset(("hvp", "hessian")),
+                    second_order_backend="composite_cpu",
+                    second_order_options=frozenset(
+                        (
+                            "integral_budget_bytes",
+                            "grid_budget_bytes",
+                            "output_budget_bytes",
+                            "solver_options",
+                            "max_nonlocal_pairs",
+                        )
+                    ),
+                )
+
+    def _checked_public_second_order_atoms(
+        self,
+        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        *,
+        multiplicity: int,
+        endpoint: str,
+    ) -> tuple[Atom, ...]:
+        """Validate atoms for public second-order endpoints, admitting CPU split nonlocal_grid."""
+        if (
+            getattr(self, "_device_name", None) == "cpu"
+            and getattr(self, "_composite_rks_second_order", False)
+            and self._ks_options is not None
+            and self._ks_options.has_separate_nonlocal_grid
+            and endpoint in self._capabilities.supported_second_order
+        ):
+            if multiplicity != 1 and self._ks_options.method_ir.spin != "polarized":
+                raise NotImplementedError(
+                    "RKS requires multiplicity=1; open-shell second order requires "
+                    "an admitted polarized graph"
+                )
+            native_atoms = tuple(Atom.from_value(atom) for atom in atoms)
+            if not native_atoms:
+                raise ValueError("at least one atom is required")
+            return native_atoms
+        return self._checked_rks_second_order_atoms(
+            atoms, multiplicity=multiplicity, endpoint=endpoint
+        )
 
     @property
     def initial_guess(self) -> InitialGuessSpec | None:
@@ -2284,7 +2362,7 @@ class Calculator(
         See :ref:`python-calculation-values` and :ref:`python-calculation-errors`."""
         from ._native_hessian import checked_direction
 
-        native_atoms = self._checked_rks_second_order_atoms(
+        native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hvp"
         )
         vector = checked_direction(direction, len(native_atoms))
@@ -2411,7 +2489,7 @@ class Calculator(
             )
         ):
             raise NotImplementedError("HVP panels require a linked native CPU KS owner")
-        native_atoms = self._checked_rks_second_order_atoms(
+        native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hvp"
         )
         if directions is None:
@@ -2517,7 +2595,7 @@ class Calculator(
         ``(3*natoms, 3*natoms)`` in Hartree/Bohr squared. The qualified context
         and failure/lifetime rules are those of :ref:`python-calculation-backends`,
         :ref:`python-calculation-errors` and :ref:`python-calculation-ownership`."""
-        native_atoms = self._checked_rks_second_order_atoms(
+        native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hessian"
         )
         if self._compiled_user_xc is not None and (

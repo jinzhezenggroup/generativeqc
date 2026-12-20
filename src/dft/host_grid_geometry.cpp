@@ -226,4 +226,67 @@ void HostGridGeometry::read(std::size_t begin, std::size_t count, std::span<cons
   std::copy(delta_weight.begin(), delta_weight.end(), moving_weights.begin());
 }
 
+HostGridGeometryWork HostGridGeometry::read_stateless(
+    std::size_t begin, std::size_t count, std::span<const double> direction, std::span<double> ao,
+    std::span<double> moving_ao, std::span<double> weights, std::span<double> moving_weights,
+    std::span<double> scratch) const {
+  HostGridGeometryWork local_work{};
+  const auto lanes = multiply(count, aos_);
+  if (begin > points_ || count > points_ - begin || count > tile_points_ ||
+      direction.size() != multiply(3, atoms_) || !direction.data() ||
+      ao.size() != multiply(4, lanes) || moving_ao.size() != ao.size() || weights.size() != count ||
+      moving_weights.size() != count || scratch.size() < plan_.numeric_bytes / sizeof(double))
+    throw std::invalid_argument("invalid host grid geometry stateless tile binding");
+  if (!count) return local_work;
+  auto* cursor = scratch.data();
+  const auto take = [&cursor](std::size_t size) {
+    auto result = std::span<double>(cursor, size);
+    cursor += size;
+    return result;
+  };
+  auto jets = take(10 * lanes), input = take(12 * lanes), tangent = take(4 * lanes);
+  auto weight = take(count), delta_weight = take(count);
+  auto workspace = take(grid_.weight_direction_workspace_bytes(count) / sizeof(double));
+  const auto scheduled = grid_.weight_direction_work(count);
+  local_work.tiles_started = 1;
+  local_work.point_visits = count;
+  local_work.ao_point_visits = lanes;
+  basis_.evaluate(grid_.points().data() + 3 * begin, count, 2, 0, aos_, jets.data(), jets.size());
+  finite(jets);
+  for (std::size_t index = 0; index < 9; ++index)
+    std::copy_n(jets.data() + (index + 1) * lanes, lanes, input.data() + inputs_[index] * lanes);
+  for (std::size_t point = 0; point < count; ++point) {
+    const auto owner = grid_.owners()[begin + point];
+    if (owner >= atoms_) throw std::invalid_argument("invalid host grid point owner");
+    for (std::size_t orbital = 0; orbital < aos_; ++orbital)
+      for (std::size_t axis = 0; axis < 3; ++axis)
+        input[inputs_[9 + axis] * lanes + point * aos_ + orbital] =
+            direction[3 * owner + axis] - direction[3 * ao_atoms_[orbital] + axis];
+  }
+  finite(input);
+  const auto status =
+      motion_->evaluate(input.data(), input.size(), tangent.data(), tangent.size(), lanes);
+  if (status) throw std::domain_error("linked host AO motion evaluation failed");
+  local_work.grid_pair_visits = scheduled.pair_visits;
+  grid_.weight_direction(begin, count, direction, delta_weight, workspace);
+  std::copy_n(grid_.weights().data() + begin, count, weight.data());
+  finite(weight);
+  finite(delta_weight);
+  finite(tangent);
+  local_work.tiles_completed = 1;
+  std::copy_n(jets.data(), ao.size(), ao.data());
+  std::copy(tangent.begin(), tangent.end(), moving_ao.begin());
+  std::copy(weight.begin(), weight.end(), weights.begin());
+  std::copy(delta_weight.begin(), delta_weight.end(), moving_weights.begin());
+  return local_work;
+}
+
+void HostGridGeometry::merge_work(const HostGridGeometryWork& delta) {
+  work_.tiles_started = add(work_.tiles_started, delta.tiles_started);
+  work_.tiles_completed = add(work_.tiles_completed, delta.tiles_completed);
+  work_.point_visits = add(work_.point_visits, delta.point_visits);
+  work_.ao_point_visits = add(work_.ao_point_visits, delta.ao_point_visits);
+  work_.grid_pair_visits = add(work_.grid_pair_visits, delta.grid_pair_visits);
+}
+
 }  // namespace generativeqc::dft

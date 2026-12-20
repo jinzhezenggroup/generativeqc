@@ -344,6 +344,22 @@ class SemilocalPointProvider(typing.Protocol):
         ...
 
 
+class NonlocalPairProvider(typing.Protocol):
+    """Bounded native VV10/rVV10 second-order pair kernel contract."""
+
+    identity: str
+
+    def evaluate(
+        self,
+        fields: np.ndarray,
+        direction: np.ndarray,
+        *,
+        budget_bytes: int,
+    ) -> tuple[float, np.ndarray, np.ndarray]:
+        """Evaluate active-point nonlocal energy, first partials, and their JVP."""
+        ...
+
+
 class StationaryGridSecondOrder:
     """Bounded compiler-AD grid partials with an optional VV10 contribution.
 
@@ -374,6 +390,7 @@ class StationaryGridSecondOrder:
         budget_bytes: int = 128 << 20,
         max_pair_evaluations: int = 16_777_216,
         point_provider: SemilocalPointProvider | None = None,
+        nonlocal_provider: NonlocalPairProvider | None = None,
     ) -> None:
         if functional.spin not in ("unpolarized", "polarized"):
             raise NotImplementedError("stationary grid second order requires RKS/UKS")
@@ -410,6 +427,7 @@ class StationaryGridSecondOrder:
         self.budget_bytes = budget_bytes
         self.max_pair_evaluations = max_pair_evaluations
         self.point_provider = point_provider
+        self.nonlocal_provider = nonlocal_provider
         self.wb97x_graph: tuple[typing.Any, tuple[typing.Any, ...], str] | None = None
         if point_provider is not None:
             if (
@@ -456,6 +474,11 @@ class StationaryGridSecondOrder:
             point_identity = point_provider.identity
         pair_identity = None
         if nonlocal_primitive is not None:
+            if nonlocal_provider is not None and (
+                not isinstance(nonlocal_provider.identity, str)
+                or not nonlocal_provider.identity
+            ):
+                raise ValueError("nonlocal pair provider requires a non-empty identity")
             pair_graph, pair_roots = _pair_program(nonlocal_primitive.spec)
             order = pair_graph.topological_order(pair_roots)
             positions = {identifier: index for index, identifier in enumerate(order)}
@@ -797,6 +820,59 @@ class StationaryGridSecondOrder:
             energy, base, delta, self.identity, 0, (base, delta), absent
         )
 
+    def evaluate_nonlocal(
+        self, fields: np.ndarray, direction: np.ndarray
+    ) -> GridPartials:
+        """Evaluate only the nonlocal VV10/rVV10 second-order partials on a grid."""
+        expected_rows = 14 if self.spins == 2 else FIELD_COUNT
+        if (
+            fields.ndim != 2
+            or fields.shape != direction.shape
+            or fields.shape[0] != expected_rows
+        ):
+            raise ValueError(
+                f"nonlocal grid fields/directions require [{expected_rows},point]"
+            )
+        if not np.isfinite(fields).all() or not np.isfinite(direction).all():
+            raise ValueError("grid fields/directions must be finite")
+        remaining = self.budget_bytes - fields.nbytes * GRID_FIELD_WORKSPACE_PANELS
+        if remaining < 1:
+            raise MemoryError("retained grid partials exceed grid_budget_bytes")
+        zeros = np.zeros_like(fields)
+        if self.nonlocal_primitive is None:
+            return GridPartials(
+                0.0, zeros, zeros, self.identity, 0, (zeros, zeros), (zeros, zeros)
+            )
+        if self.spins == 2:
+            total = np.vstack((fields[:5] + fields[5:10], fields[10:]))
+            moving_total = np.vstack((direction[:5] + direction[5:10], direction[10:]))
+            pair_energy, pair_base, pair_delta, pairs = self._nonlocal_partials(
+                total, moving_total, remaining
+            )
+            lifted_base = np.vstack((pair_base[:5], pair_base[:5], pair_base[5:]))
+            lifted_delta = np.vstack((pair_delta[:5], pair_delta[:5], pair_delta[5:]))
+            return GridPartials(
+                pair_energy,
+                lifted_base,
+                lifted_delta,
+                self.identity,
+                pairs,
+                (zeros, zeros),
+                (lifted_base, lifted_delta),
+            )
+        pair_energy, pair_base, pair_delta, pairs = self._nonlocal_partials(
+            fields, direction, remaining
+        )
+        return GridPartials(
+            pair_energy,
+            pair_base,
+            pair_delta,
+            self.identity,
+            pairs,
+            (zeros, zeros),
+            (pair_base, pair_delta),
+        )
+
     def _nonlocal_partials(
         self, fields: np.ndarray, direction: np.ndarray, remaining: int
     ) -> tuple:
@@ -812,6 +888,25 @@ class StationaryGridSecondOrder:
                 f"(required={pairs}, cap={self.max_pair_evaluations})"
             )
         base, delta = np.zeros_like(fields), np.zeros_like(fields)
+        if count == 0:
+            return 0.0, base, delta, 0
+        if self.nonlocal_provider is not None:
+            active_fields = np.ascontiguousarray(fields[:, indices], dtype=np.float64)
+            active_direction = np.ascontiguousarray(
+                direction[:, indices], dtype=np.float64
+            )
+            energy, active_base, active_delta = self.nonlocal_provider.evaluate(
+                active_fields, active_direction, budget_bytes=remaining
+            )
+            base[:, indices] = active_base
+            delta[:, indices] = active_delta
+            if (
+                not np.isfinite(energy)
+                or not np.isfinite(base).all()
+                or not np.isfinite(delta).all()
+            ):
+                raise FloatingPointError("nonfinite native VV10 grid partials")
+            return float(energy), base, delta, pairs
         energy = 0.0
         primitive = self.nonlocal_primitive
         graph, roots = _pair_program(primitive.spec)

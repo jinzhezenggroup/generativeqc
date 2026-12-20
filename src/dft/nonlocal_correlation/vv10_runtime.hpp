@@ -83,6 +83,18 @@ class Vv10Plan {
   std::vector<double> dkappa_drho_;
 };
 
+/** Multi-threaded FP64 dual-number second-order VV10/rVV10 grid partials.
+ * Inputs/outputs use [9, point_count] row-major layout:
+ *   [rho, gx, gy, gz, tau, weight, x, y, z].
+ * Evaluates the exact nonlocal pair + local beta energy, first partials w.r.t.
+ * all 9 fields (base_partials), and their directional derivative along
+ * direction (directional_partials). Strictly bounded by budget_bytes.
+ */
+generativeqc_status execute_vv10_second_order_cpu(
+    Vv10Parameters parameters, std::size_t point_count, std::span<const double> fields,
+    std::span<const double> direction, std::size_t budget_bytes, double& energy,
+    std::span<double> base_partials, std::span<double> directional_partials, std::string& detail);
+
 #if GENERATIVEQC_HAS_CUDA
 /** Enqueue one resident fixed-grid evaluation on the caller stream.
  * All scientific inputs and outputs are device-resident. No allocation,

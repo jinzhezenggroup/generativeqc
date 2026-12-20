@@ -524,4 +524,33 @@ GENERATIVEQC_API generativeqc_status generativeqc_internal_nonlocal_cuda_force_m
 }
 #endif
 
+GENERATIVEQC_API generativeqc_status generativeqc_internal_nonlocal_second_order_cpu_v1(
+    std::int32_t variant_code, double b, double c, double coefficient, std::size_t point_count,
+    const double* fields, const double* direction, std::size_t budget_bytes, double* energy,
+    double* base_partials, double* directional_partials) {
+  if (!energy) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (point_count > 0 && (!fields || !direction || !base_partials || !directional_partials))
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  try {
+    const generativeqc::dft::nlc::Vv10Parameters params{
+        variant(static_cast<generativeqc_nonlocal_variant>(variant_code)), b, c, coefficient};
+    const std::size_t total = point_count * 9u;
+    std::string detail;
+    double out_energy = 0.0;
+    const auto status = generativeqc::dft::nlc::execute_vv10_second_order_cpu(
+        params, point_count, std::span<const double>(fields, total),
+        std::span<const double>(direction, total), budget_bytes, out_energy,
+        std::span<double>(base_partials, total), std::span<double>(directional_partials, total),
+        detail);
+    if (status == GENERATIVEQC_STATUS_SUCCESS) *energy = out_energy;
+    return status;
+  } catch (const std::invalid_argument&) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  } catch (const std::bad_alloc&) {
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  } catch (...) {
+    return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+  }
+}
+
 }  // extern "C"

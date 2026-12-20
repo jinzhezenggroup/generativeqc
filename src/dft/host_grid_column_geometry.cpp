@@ -273,39 +273,47 @@ class HostGridColumnGeometry::Impl {
     return {3 * atom, 3 * atom + 1, 3 * atom + 2};
   }
 
-  std::size_t clamped(std::size_t value) {
-    const auto primal = tape.nodes[value].value[0];
-    if (primal <= -1) return tape.leaf(-1);
-    if (primal >= 1) return tape.leaf(1);
+  std::size_t clamped_tape(Tape& active_tape, std::size_t value) const {
+    const auto primal = active_tape.nodes[value].value[0];
+    if (primal <= -1) return active_tape.leaf(-1);
+    if (primal >= 1) return active_tape.leaf(1);
     return value;
   }
 
-  std::size_t partition(std::size_t point, const std::array<std::size_t, 3>& position) {
+  std::size_t clamped(std::size_t value) { return clamped_tape(tape, value); }
+
+  std::size_t partition_with(Tape& active_tape, const std::vector<std::size_t>& active_distances,
+                             std::vector<std::size_t>& active_products,
+                             std::vector<std::size_t>& active_radii,
+                             std::vector<long long>& active_exponents,
+                             HostGridColumnWork& active_work, std::size_t point,
+                             const std::array<std::size_t, 3>& position) const {
     const auto& grid = reader.grid();
     for (std::size_t atom = 0; atom < atoms; ++atom) {
-      products[atom] = tape.leaf(1);
-      exponents[atom] = 0;
+      active_products[atom] = active_tape.leaf(1);
+      active_exponents[atom] = 0;
     }
     for (std::size_t atom = 0; atom < atoms; ++atom) {
-      radii[atom] = tape.norm(position, coordinates(atom));
-      if (!(tape.nodes[radii[atom]].value[0] > 0))
+      active_radii[atom] = active_tape.norm(position, coordinates(atom));
+      if (!(active_tape.nodes[active_radii[atom]].value[0] > 0))
         throw std::domain_error("grid column point coincides with a nucleus");
     }
     for (std::size_t first = 0; first < atoms; ++first)
       for (std::size_t second = 0; second < first; ++second) {
-        auto coordinate = tape.binary(tape.binary(radii[first], radii[second], ad::subtract),
-                                      distances[pairs(first) + second], ad::ratio);
-        coordinate = clamped(coordinate);
+        auto coordinate = active_tape.binary(
+            active_tape.binary(active_radii[first], active_radii[second], ad::subtract),
+            active_distances[pairs(first) + second], ad::ratio);
+        coordinate = clamped_tape(active_tape, coordinate);
         if (grid.spec().version == 4) {
           const auto adjustment =
               grid_radius_adjustment(grid.spec(), grid.system().atoms[first].atomic_number,
                                      grid.system().atoms[second].atomic_number);
-          coordinate = tape.action(std::array{coordinate}, [adjustment](auto inputs) {
+          coordinate = active_tape.action(std::array{coordinate}, [adjustment](auto inputs) {
             return ad::treutler_adjust(inputs[0], {adjustment, 0, 0, 0});
           });
-          coordinate = clamped(coordinate);
+          coordinate = clamped_tape(active_tape, coordinate);
         }
-        auto factor = tape.action(std::array{coordinate}, [&grid](auto inputs) {
+        auto factor = active_tape.action(std::array{coordinate}, [&grid](auto inputs) {
           switch (grid.spec().partition_iterations) {
             case 1:
               return ad::becke_1(inputs[0]);
@@ -319,33 +327,40 @@ class HostGridColumnGeometry::Impl {
               return ad::becke_5(inputs[0]);
           }
         });
-        if (tape.nodes[factor].value[0] < 0) factor = tape.leaf(0);
-        if (tape.nodes[factor].value[0] > 1) factor = tape.leaf(1);
-        const auto complement =
-            tape.action(std::array{factor}, [](auto inputs) { return ad::complement(inputs[0]); });
+        if (active_tape.nodes[factor].value[0] < 0) factor = active_tape.leaf(0);
+        if (active_tape.nodes[factor].value[0] > 1) factor = active_tape.leaf(1);
+        const auto complement = active_tape.action(
+            std::array{factor}, [](auto inputs) { return ad::complement(inputs[0]); });
         for (const auto& [atom, multiplier] :
              std::array{std::pair{first, factor}, std::pair{second, complement}}) {
           long long factor_exponent{};
-          const auto normalized = tape.normalize(multiplier, factor_exponent);
-          exponents[atom] += factor_exponent;
-          products[atom] = tape.normalize(tape.binary(products[atom], normalized, ad::multiply),
-                                          exponents[atom]);
+          const auto normalized = active_tape.normalize(multiplier, factor_exponent);
+          active_exponents[atom] += factor_exponent;
+          active_products[atom] = active_tape.normalize(
+              active_tape.binary(active_products[atom], normalized, ad::multiply),
+              active_exponents[atom]);
         }
-        census.pair_visits = size_add(census.pair_visits, 1);
+        active_work.pair_visits = size_add(active_work.pair_visits, 1);
       }
     auto common = std::numeric_limits<long long>::min();
     for (std::size_t atom = 0; atom < atoms; ++atom)
-      if (tape.nodes[products[atom]].value != Dual{}) common = std::max(common, exponents[atom]);
+      if (active_tape.nodes[active_products[atom]].value != Dual{})
+        common = std::max(common, active_exponents[atom]);
     if (common == std::numeric_limits<long long>::min())
       throw std::domain_error("grid column partition has no finite product");
-    auto total = tape.leaf(0);
+    auto total = active_tape.leaf(0);
     for (std::size_t atom = 0; atom < atoms; ++atom) {
-      products[atom] = tape.rescale(products[atom], exponents[atom] - common);
-      total = tape.binary(total, products[atom], ad::add);
+      active_products[atom] =
+          active_tape.rescale(active_products[atom], active_exponents[atom] - common);
+      total = active_tape.binary(total, active_products[atom], ad::add);
     }
-    if (!(tape.nodes[total].value[0] > 0))
+    if (!(active_tape.nodes[total].value[0] > 0))
       throw std::domain_error("invalid grid column partition normalization");
-    return tape.binary(products[grid.owners()[point]], total, ad::ratio);
+    return active_tape.binary(active_products[grid.owners()[point]], total, ad::ratio);
+  }
+
+  std::size_t partition(std::size_t point, const std::array<std::size_t, 3>& position) {
+    return partition_with(tape, distances, products, radii, exponents, census, point, position);
   }
 
   void read(std::size_t begin, std::size_t count, std::span<const double> direction,
@@ -430,6 +445,90 @@ class HostGridColumnGeometry::Impl {
     census.tiles_completed = size_add(census.tiles_completed, 1);
   }
 
+  HostGridColumnWork read_stateless(std::size_t begin, std::size_t count,
+                                    std::span<const double> direction, std::span<double> ao,
+                                    std::span<double> weights) const {
+    HostGridColumnWork local_work{};
+    const auto& grid = reader.grid();
+    const auto lanes = size_mul(count, reader.basis().nao),
+               fields = size_add(2, size_mul(6, atoms));
+    if (begin > grid.point_count() || count > grid.point_count() - begin ||
+        count > reader.tile_points() || direction.size() != right.size() || !direction.data() ||
+        ao.size() != size_mul(20, lanes) || weights.size() != size_mul(fields, count) ||
+        (!ao.empty() && !ao.data()) || (!weights.empty() && !weights.data()))
+      throw std::invalid_argument("grid column stateless geometry shape mismatch");
+    if (!count) return local_work;
+    local_work.tiles_started = 1;
+    reader.basis().evaluate(grid.points().data() + 3 * begin, count, 3, 0, reader.basis().nao,
+                            ao.data(), ao.size());
+    local_work.ao_point_visits = lanes;
+    finite(ao);
+    Tape local_tape(capacity(atoms), local_work);
+    local_tape.nodes.reserve(local_tape.bound);
+    std::vector<std::size_t> local_distances(pairs(atoms)), local_products(atoms),
+        local_radii(atoms);
+    std::vector<long long> local_exponents(atoms);
+    for (std::size_t atom = 0; atom < atoms; ++atom)
+      for (std::size_t axis = 0; axis < 3; ++axis)
+        (void)local_tape.leaf(grid.system().atoms[atom].position[axis], direction[3 * atom + axis]);
+    for (std::size_t first = 0; first < atoms; ++first)
+      for (std::size_t second = 0; second < first; ++second) {
+        const auto index = local_tape.norm(coordinates(first), coordinates(second));
+        if (!(local_tape.nodes[index].value[0] > grid.spec().coincident_tolerance))
+          throw std::domain_error("grid column requires separated nuclear centers");
+        local_distances[pairs(first) + second] = index;
+        local_work.pair_visits = size_add(local_work.pair_visits, 1);
+      }
+    const auto prefix = local_tape.nodes.size();
+    for (std::size_t point = 0; point < count; ++point) {
+      local_tape.nodes.resize(prefix);
+      const auto owner = grid.owners()[begin + point];
+      if (owner >= atoms) throw std::invalid_argument("invalid grid column point owner");
+      std::array<std::size_t, 3> position;
+      for (std::size_t axis = 0; axis < 3; ++axis)
+        position[axis] =
+            local_tape.leaf(grid.points()[3 * (begin + point) + axis], direction[3 * owner + axis]);
+      const auto root = partition_with(local_tape, local_distances, local_products, local_radii,
+                                       local_exponents, local_work, begin + point, position);
+      const auto value = local_tape.nodes[root].value;
+      const auto measure = measures[begin + point], retained = grid.weights()[begin + point];
+      finite(std::array{measure, retained});
+      if (measure == 0 && retained != 0)
+        throw std::domain_error("inconsistent grid column zero atomic measure");
+      const auto expected = measure == 0 ? 0 : retained / measure;
+      if (!std::isfinite(expected) ||
+          (measure != 0 && std::abs(value[0] - expected) >
+                               1e-12 + 1e-10 * std::max(std::abs(value[0]), std::abs(expected))))
+        throw std::domain_error("grid column retained partition identity mismatch");
+      local_tape.reverse(root);
+      weights[point] = retained;
+      weights[count + point] = measure * value[1];
+      for (std::size_t atom = 0; atom < atoms; ++atom)
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          auto adjoint = local_tape.nodes[3 * atom + axis].adjoint;
+          if (atom == owner) adjoint.accumulate(local_tape.nodes[position[axis]].adjoint);
+          const auto result = adjoint.total();
+          const auto coordinate = 3 * atom + axis;
+          weights[(2 + coordinate) * count + point] = measure * result[0];
+          weights[(2 + 3 * atoms + coordinate) * count + point] = measure * result[1];
+        }
+      local_work.point_visits = size_add(local_work.point_visits, 1);
+    }
+    finite(weights);
+    local_work.tiles_completed = 1;
+    return local_work;
+  }
+
+  void merge_work(const HostGridColumnWork& delta) {
+    census.tiles_started = size_add(census.tiles_started, delta.tiles_started);
+    census.tiles_completed = size_add(census.tiles_completed, delta.tiles_completed);
+    census.point_visits = size_add(census.point_visits, delta.point_visits);
+    census.ao_point_visits = size_add(census.ao_point_visits, delta.ao_point_visits);
+    census.pair_visits = size_add(census.pair_visits, delta.pair_visits);
+    census.forward_nodes = size_add(census.forward_nodes, delta.forward_nodes);
+    census.reverse_nodes = size_add(census.reverse_nodes, delta.reverse_nodes);
+  }
+
   void reject(std::span<const double> values) const {
     reader.reject_borrowed_alias(values);
     if (overlaps(values, measures))
@@ -461,6 +560,21 @@ void HostGridColumnGeometry::read(std::size_t begin, std::size_t count,
                                   std::span<const double> right, std::span<double> ao_jets,
                                   std::span<double> weight_column) {
   impl_->read(begin, count, right, ao_jets, weight_column);
+}
+HostGridColumnWork HostGridColumnGeometry::read_stateless(std::size_t begin, std::size_t count,
+                                                          std::span<const double> right,
+                                                          std::span<double> ao_jets,
+                                                          std::span<double> weight_column) const {
+  return impl_->read_stateless(begin, count, right, ao_jets, weight_column);
+}
+std::size_t HostGridColumnGeometry::tape_scratch_bytes(std::size_t atoms) {
+  return size_add(
+      size_mul(capacity(atoms), sizeof(Node)),
+      size_add(size_mul(size_add(size_mul(2, atoms), pairs(atoms)), sizeof(std::size_t)),
+               size_mul(atoms, sizeof(long long))));
+}
+void HostGridColumnGeometry::merge_work(const HostGridColumnWork& delta) {
+  impl_->merge_work(delta);
 }
 HostGridColumnPlan HostGridColumnGeometry::resources() const noexcept { return impl_->resources; }
 HostGridColumnWork HostGridColumnGeometry::work() const noexcept { return impl_->census; }
