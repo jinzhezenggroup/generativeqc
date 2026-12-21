@@ -93,9 +93,29 @@
       "classification": "gfn2-science",
       "role": "Native CPU periodic Gamma-point GFN2-xTB energy, analytic force, and analytic Cauchy stress solver (periodic integrals/derivatives, Ewald/Wigner-Seitz ES2, multipole Ewald AES2, periodic D4, SCC and warm-start lattice invalidation).",
       "cpu": "source-present",
-      "cuda": "unsupported",
+      "cuda": "not-applicable",
       "evidence": [
         "src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.cpp"
+      ]
+    },
+    {
+      "path": "src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.hpp",
+      "classification": "gfn2-science",
+      "role": "Native CUDA periodic Gamma-point GFN2-xTB energy, analytic force, and analytic Cauchy stress execution contract.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.hpp"
+      ]
+    },
+    {
+      "path": "src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.cu",
+      "classification": "gfn2-science",
+      "role": "Device-resident native CUDA periodic Gamma-point GFN2-xTB energy, analytic force, and analytic Cauchy stress solver with cuBLAS/cuSOLVER SCC and warm-start lattice invalidation.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.cu"
       ]
     },
     {

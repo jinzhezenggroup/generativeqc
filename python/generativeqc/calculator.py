@@ -1898,7 +1898,13 @@ class Calculator(
                         )
                     ),
                 )
-        if self._method == _native.METHOD_GFN2_XTB and self._device_name == "cpu":
+        if self._method == _native.METHOD_GFN2_XTB and (
+            self._device_name == "cpu"
+            or (
+                self._device_name == "cuda"
+                and self._native_periodic_gfn2_cuda_available()
+            )
+        ):
             from .periodic import PeriodicCapabilities
 
             self._capabilities = replace(
@@ -1907,13 +1913,81 @@ class Calculator(
                     supported=True,
                     supported_dimensionalities=frozenset({3}),
                     supported_properties=frozenset({"energy", "forces", "stress"}),
-                    supported_backends=frozenset({"cpu"}),
+                    supported_backends=frozenset({self._device_name}),
                     supports_gamma_only=True,
                     supports_kpoints=False,
                     supports_metallic_occupations=False,
                     supports_exact_exchange=False,
                 ),
             )
+
+    def _native_periodic_gfn2_cuda_available(self) -> bool:
+        """Query the loaded native library for periodic GFN2-xTB CUDA runtime support."""
+        create_periodic = getattr(
+            self._library, "generativeqc_system_create_periodic_v1", None
+        )
+        if create_periodic is None:
+            return False
+        context = ctypes.c_void_p()
+        system = ctypes.c_void_p()
+        calculation = ctypes.c_void_p()
+        try:
+            ctx_desc = self._context_descriptor()
+            if (
+                self._library.generativeqc_context_create(
+                    ctypes.byref(ctx_desc), ctypes.byref(context)
+                )
+                != _native.STATUS_SUCCESS
+            ):
+                return False
+            atom_array = (_native.AtomDescriptor * 1)(
+                _native.AtomDescriptor(2, 0.0, 0.0, 0.0)
+            )
+            sys_desc = _native.SystemDescriptor(
+                ctypes.sizeof(_native.SystemDescriptor),
+                _native.ABI_VERSION,
+                atom_array,
+                1,
+                None,
+                0,
+                None,
+                0,
+                0,
+                1,
+                _native.BASIS_CARTESIAN,
+            )
+            periodic_desc = _native.PeriodicSystemDescriptorV1(
+                ctypes.sizeof(_native.PeriodicSystemDescriptorV1),
+                _native.ABI_VERSION,
+                ctypes.pointer(sys_desc),
+                (ctypes.c_double * 9)(6.0, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 6.0),
+                (ctypes.c_uint8 * 3)(1, 1, 1),
+                (ctypes.c_uint8 * 5)(0, 0, 0, 0, 0),
+            )
+            if (
+                create_periodic(
+                    context, ctypes.byref(periodic_desc), ctypes.byref(system)
+                )
+                != _native.STATUS_SUCCESS
+            ):
+                return False
+            method_desc = self._method_descriptor()
+            return (
+                self._library.generativeqc_calculation_prepare(
+                    context,
+                    system,
+                    ctypes.byref(method_desc),
+                    ctypes.byref(calculation),
+                )
+                == _native.STATUS_SUCCESS
+            )
+        finally:
+            if calculation.value:
+                self._library.generativeqc_calculation_destroy(calculation)
+            if system.value:
+                self._library.generativeqc_system_destroy(system)
+            if context.value:
+                self._library.generativeqc_context_destroy(context)
 
     def _checked_public_second_order_atoms(
         self,

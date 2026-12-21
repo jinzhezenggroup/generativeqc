@@ -462,12 +462,12 @@ Non-Bohr lattice units raise `ValueError`. Partial periodic boundary conditions
 silently coerced to 3-D periodicity. `Cell` is intentionally non-iterable so it
 cannot be silently unpacked as a finite atom list.
 
-Currently, CPU `gfn2-xtb` admits neutral 3-D Gamma-only `energy`, analytic
-`forces`, and analytic Cauchy `stress` calculations through
+Currently, CPU and CUDA `gfn2-xtb` admit neutral 3-D Gamma-only `energy`,
+analytic `forces`, and analytic Cauchy `stress` calculations through
 `Calculator.singlepoint` and `PreparedBatch` (with Fermi-Dirac occupations at
-300 K targeting Mermin free energy). Charged periodic cells, CUDA periodic
-execution, mixed periodic/molecular batches, other methods, and non-admitted
-endpoints (`singlepoint_components`, `hessian`, `hessian_vector_product`,
+300 K targeting Mermin free energy). Charged periodic cells, mixed
+periodic/molecular batches, other methods, and non-admitted endpoints
+(`singlepoint_components`, `hessian`, `hessian_vector_product`,
 `check_stability`, `estimate_resources`, and `PrecisionCalculator`) raise
 `NotImplementedError` before native allocation or SCF work begins.
 

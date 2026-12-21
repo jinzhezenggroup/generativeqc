@@ -40,6 +40,7 @@ function(generativeqc_add_gfn2_runtime target)
       ${_gfn2_root}/src/runtime/cuda_descriptor_validation.cu
       ${_gfn2_root}/src/runtime/gfn2_cuda_topology_staging.cu
       ${_gfn2_root}/src/runtime/gfn2_cuda_execution.cu
+      ${_gfn2_root}/src/runtime/gfn2_periodic_cuda_execution.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_aes2.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_classical_force.cu
       ${_gfn2_root}/src/backends/cuda/gfn2_d4.cu
