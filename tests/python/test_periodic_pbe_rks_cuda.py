@@ -361,7 +361,7 @@ def test_periodic_pbe_cuda_fail_closed_guards() -> None:
     with pytest.raises(NotImplementedError, match="singlet"):
         calc.singlepoint(triplet_cell, properties=("energy",))
 
-    for method in ("b3lyp-rks", "pbe0-rks", "r2scan-rks", "pbe-d4-rks"):
+    for method in ("b3lyp-rks", "pbe0-rks", "lda-rks", "pbe-d4-rks"):
         other = Calculator(method, basis="sto-3g", device="cuda")
         assert other.capabilities.periodic.supported is False
         with pytest.raises(NotImplementedError):

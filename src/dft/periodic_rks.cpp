@@ -15,6 +15,7 @@
 
 #include "core/periodic_cell.hpp"
 #include "dft/grid.hpp"
+#include "dft/xc.hpp"
 #include "dft/xc_point.hpp"
 #include "integrals/periodic_gaussian.hpp"
 #include "molecule/basis.hpp"
@@ -625,19 +626,26 @@ struct PeriodicAoGridCache {
   std::vector<double> gz;
 };
 
-/** Integrate periodic PBE XC energy and matrix V_xc over periodic AO values/gradients
- * using the shared compiler-owned point::evaluate PBE Graph. */
-bool integrate_periodic_pbe_rks(
-    const core::PeriodicCell& cell, const std::vector<PeriodicGridShell>& shells,
-    const std::vector<core::LatticeTranslation>& ao_trans, const PeriodicUnitCellGrid& grid,
-    std::size_t nbf, const PeriodicAoGridCache& ao_cache, const std::vector<double>& density,
-    double& exc_out, double& electrons_out, std::vector<double>& vxc_out, std::string& error) {
+/** Integrate periodic semilocal XC (PBE or r2SCAN) energy and matrix V_xc over
+ * periodic AO values/gradients using shared compiler-owned point evaluators. */
+bool integrate_periodic_pbe_rks(const core::PeriodicCell& cell,
+                                const std::vector<PeriodicGridShell>& shells,
+                                const std::vector<core::LatticeTranslation>& ao_trans,
+                                const PeriodicUnitCellGrid& grid, std::size_t nbf,
+                                const PeriodicAoGridCache& ao_cache,
+                                const std::vector<double>& density, PeriodicXcFunctional functional,
+                                double& exc_out, double& electrons_out,
+                                std::vector<double>& vxc_out, std::string& error) {
   exc_out = 0.0;
   electrons_out = 0.0;
   vxc_out.assign(nbf * nbf, 0.0);
 
+  const bool is_r2scan = (functional == PeriodicXcFunctional::R2scan);
   std::vector<double> phi, dphix, dphiy, dphiz;
   std::vector<double> d_phi(kXcTilePoints * nbf, 0.0);
+  std::vector<double> d_gx(is_r2scan ? kXcTilePoints * nbf : 0u, 0.0);
+  std::vector<double> d_gy(is_r2scan ? kXcTilePoints * nbf : 0u, 0.0);
+  std::vector<double> d_gz(is_r2scan ? kXcTilePoints * nbf : 0u, 0.0);
 
   const std::size_t npts = grid.size();
   for (std::size_t offset = 0; offset < npts; offset += kXcTilePoints) {
@@ -661,15 +669,39 @@ bool integrate_periodic_pbe_rks(
       tile_gz = dphiz.data();
     }
 
-    // Contract X[g, mu] = sum_nu D[mu, nu] * phi[g, nu].
+    // Contract X[g, mu] = sum_nu D[mu, nu] * phi[g, nu] (and D * grad(phi) for meta-GGA).
     for (std::size_t g = 0; g < count; ++g) {
       const double* pg = tile_phi + g * nbf;
       double* xg = d_phi.data() + g * nbf;
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        const double* drow = density.data() + mu * nbf;
-        double acc = 0.0;
-        for (std::size_t nu = 0; nu < nbf; ++nu) acc += drow[nu] * pg[nu];
-        xg[mu] = acc;
+      if (is_r2scan) {
+        const double* gxg = tile_gx + g * nbf;
+        const double* gyg = tile_gy + g * nbf;
+        const double* gzg = tile_gz + g * nbf;
+        double* yxg = d_gx.data() + g * nbf;
+        double* yyg = d_gy.data() + g * nbf;
+        double* yzg = d_gz.data() + g * nbf;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const double* drow = density.data() + mu * nbf;
+          double acc = 0.0, ax = 0.0, ay = 0.0, az = 0.0;
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            const double d = drow[nu];
+            acc += d * pg[nu];
+            ax += d * gxg[nu];
+            ay += d * gyg[nu];
+            az += d * gzg[nu];
+          }
+          xg[mu] = acc;
+          yxg[mu] = ax;
+          yyg[mu] = ay;
+          yzg[mu] = az;
+        }
+      } else {
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const double* drow = density.data() + mu * nbf;
+          double acc = 0.0;
+          for (std::size_t nu = 0; nu < nbf; ++nu) acc += drow[nu] * pg[nu];
+          xg[mu] = acc;
+        }
       }
     }
 
@@ -683,25 +715,49 @@ bool integrate_periodic_pbe_rks(
 
       double rho = 0.0;
       double grx = 0.0, gry = 0.0, grz = 0.0;
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        const double xm = xg[mu];
-        rho += xm * pg[mu];
-        grx += xm * gx[mu];
-        gry += xm * gy[mu];
-        grz += xm * gz[mu];
+      double tau_tot = 0.0;
+      if (is_r2scan) {
+        const double* yxg = d_gx.data() + g * nbf;
+        const double* yyg = d_gy.data() + g * nbf;
+        const double* yzg = d_gz.data() + g * nbf;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const double xm = xg[mu];
+          rho += xm * pg[mu];
+          grx += xm * gx[mu];
+          gry += xm * gy[mu];
+          grz += xm * gz[mu];
+          tau_tot += yxg[mu] * gx[mu] + yyg[mu] * gy[mu] + yzg[mu] * gz[mu];
+        }
+        tau_tot *= 0.5;
+      } else {
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const double xm = xg[mu];
+          rho += xm * pg[mu];
+          grx += xm * gx[mu];
+          gry += xm * gy[mu];
+          grz += xm * gz[mu];
+        }
       }
       grx *= 2.0;
       gry *= 2.0;
       grz *= 2.0;
 
-      // Guard tiny numerical negative density residue from finite precision.
+      // Guard tiny numerical negative density/tau residue from finite precision.
       if (rho < 0.0 && rho > -1.0e-12) {
         rho = 0.0;
         grx = gry = grz = 0.0;
+        tau_tot = 0.0;
       }
       if (rho < 0.0 || !std::isfinite(rho)) {
-        error = "periodic PBE quadrature encountered negative or non-finite density";
+        error = "periodic RKS quadrature encountered negative or non-finite density";
         return false;
+      }
+      if (is_r2scan) {
+        if (tau_tot < 0.0 && tau_tot > -1.0e-12) tau_tot = 0.0;
+        if (tau_tot < 0.0 || !std::isfinite(tau_tot)) {
+          error = "periodic r2SCAN quadrature encountered negative or non-finite kinetic density";
+          return false;
+        }
       }
       electrons_out += wg * rho;
       if (rho == 0.0) continue;
@@ -709,29 +765,56 @@ bool integrate_periodic_pbe_rks(
       const double rho_spin[2]{0.5 * rho, 0.5 * rho};
       const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
                                    {0.5 * grx, 0.5 * gry, 0.5 * grz}};
-      // Shared compiler-owned PBE XC evaluator (zero functional duplication).
-      const auto val = point::evaluate(true, rho_spin, grad_spin);
-      if (!val.valid) {
-        error = "shared PBE XC point evaluator rejected periodic density feature";
-        return false;
+      double exc_pt = 0.0;
+      double v_r = 0.0, v_gx = 0.0, v_gy = 0.0, v_gz = 0.0, v_t = 0.0;
+      if (is_r2scan) {
+        const double tau_spin[2]{0.5 * tau_tot, 0.5 * tau_tot};
+        try {
+          const auto val = evaluate_r2scan_point(rho_spin, grad_spin, tau_spin);
+          exc_pt = val.energy;
+          v_r = wg * val.rho[0];
+          v_gx = wg * val.gradient[0][0];
+          v_gy = wg * val.gradient[0][1];
+          v_gz = wg * val.gradient[0][2];
+          v_t = wg * val.kinetic[0];
+        } catch (const std::exception& exc) {
+          error = std::string("shared r2SCAN XC evaluator failed: ") + exc.what();
+          return false;
+        }
+      } else {
+        // Shared compiler-owned PBE XC evaluator (zero functional duplication).
+        const auto val = point::evaluate(true, rho_spin, grad_spin);
+        if (!val.valid) {
+          error = "shared PBE XC point evaluator rejected periodic density feature";
+          return false;
+        }
+        exc_pt = val.energy;
+        v_r = wg * val.rho[0];
+        v_gx = wg * val.gradient[0][0];
+        v_gy = wg * val.gradient[0][1];
+        v_gz = wg * val.gradient[0][2];
       }
-      exc_out += wg * val.energy;
-
-      const double v_r = wg * val.rho[0];
-      const double v_gx = wg * val.gradient[0][0];
-      const double v_gy = wg * val.gradient[0][1];
-      const double v_gz = wg * val.gradient[0][2];
+      exc_out += wg * exc_pt;
 
       // Symmetric Vxc accumulation: v_r * phi_mu * phi_nu + v_g . (phi_mu grad_nu + grad_mu
-      // phi_nu).
+      // phi_nu) + v_t * (grad_mu . grad_nu).
       for (std::size_t mu = 0; mu < nbf; ++mu) {
         const double pm = pg[mu];
-        const double gm = v_gx * gx[mu] + v_gy * gy[mu] + v_gz * gz[mu];
+        const double gxm = gx[mu], gym = gy[mu], gzm = gz[mu];
+        const double gm = v_gx * gxm + v_gy * gym + v_gz * gzm;
         const double c_phi = v_r * pm + gm;
         double* vrow = vxc_out.data() + mu * nbf;
-        for (std::size_t nu = 0; nu <= mu; ++nu) {
-          const double gn = v_gx * gx[nu] + v_gy * gy[nu] + v_gz * gz[nu];
-          vrow[nu] += c_phi * pg[nu] + pm * gn;
+        if (is_r2scan && v_t != 0.0) {
+          for (std::size_t nu = 0; nu <= mu; ++nu) {
+            const double gn = v_gx * gx[nu] + v_gy * gy[nu] + v_gz * gz[nu];
+            vrow[nu] +=
+                c_phi * pg[nu] + pm * gn + v_t * (gxm * gx[nu] + gym * gy[nu] + gzm * gz[nu]);
+          }
+        } else {
+          for (std::size_t nu = 0; nu <= mu; ++nu) {
+            const double gn = v_gx * gx[nu] + v_gy * gy[nu] + v_gz * gz[nu];
+            vrow[nu] += c_phi * pg[nu] + pm * gn;
+          }
         }
       }
     }
@@ -834,7 +917,9 @@ bool evaluate_periodic_pbe_xc_derivatives(
     const std::vector<PeriodicGridShell>& shells,
     const std::vector<core::LatticeTranslation>& ao_trans, const PeriodicUnitCellGrid& grid,
     const GridSpec& spec, std::size_t nbf, const std::vector<double>& density,
-    std::vector<double>* grad_out, std::array<double, 9>* strain_grad_out, std::string& error) {
+    PeriodicXcFunctional functional, std::vector<double>* grad_out,
+    std::array<double, 9>* strain_grad_out, std::string& error) {
+  const bool is_r2scan = (functional == PeriodicXcFunctional::R2scan);
   const std::size_t nat = system.atoms.size();
   const std::size_t npts = grid.size();
   if (grad_out != nullptr) grad_out->assign(3u * nat, 0.0);
@@ -1063,7 +1148,7 @@ bool evaluate_periodic_pbe_xc_derivatives(
         }
       }
 
-      double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0;
+      double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0, tau_tot = 0.0;
       for (std::size_t mu = 0; mu < nbf; ++mu) {
         const double* drow = density.data() + mu * nbf;
         double sx = 0.0, syx = 0.0, syy = 0.0, syz = 0.0;
@@ -1082,51 +1167,86 @@ bool evaluate_periodic_pbe_xc_derivatives(
         grx += sx * gx[mu];
         gry += sx * gy[mu];
         grz += sx * gz[mu];
+        if (is_r2scan) {
+          tau_tot += syx * gx[mu] + syy * gy[mu] + syz * gz[mu];
+        }
       }
       grx *= 2.0;
       gry *= 2.0;
       grz *= 2.0;
+      tau_tot *= 0.5;
 
       if (rho < 0.0 && rho > -1.0e-12) {
         rho = 0.0;
         grx = gry = grz = 0.0;
+        tau_tot = 0.0;
       }
       if (rho < 0.0 || !std::isfinite(rho)) {
         if (tls_err[tid].empty()) {
-          tls_err[tid] = "periodic PBE XC gradient encountered negative or non-finite density";
+          tls_err[tid] = "periodic RKS XC gradient encountered negative or non-finite density";
         }
         return;
+      }
+      if (is_r2scan) {
+        if (tau_tot < 0.0 && tau_tot > -1.0e-12) tau_tot = 0.0;
+        if (tau_tot < 0.0 || !std::isfinite(tau_tot)) {
+          if (tls_err[tid].empty()) {
+            tls_err[tid] =
+                "periodic r2SCAN XC gradient encountered negative or non-finite kinetic density";
+          }
+          return;
+        }
       }
       if (rho == 0.0) continue;
 
       const double rho_spin[2]{0.5 * rho, 0.5 * rho};
       const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
                                    {0.5 * grx, 0.5 * gry, 0.5 * grz}};
-      const auto val = point::evaluate(true, rho_spin, grad_spin);
-      if (!val.valid) {
-        if (tls_err[tid].empty()) {
-          tls_err[tid] = "shared PBE XC evaluator rejected density during force evaluation";
+      double exc_pt = 0.0;
+      double vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
+      if (is_r2scan) {
+        const double tau_spin[2]{0.5 * tau_tot, 0.5 * tau_tot};
+        try {
+          const auto val = evaluate_r2scan_point(rho_spin, grad_spin, tau_spin);
+          exc_pt = val.energy;
+          vr = wg * val.rho[0];
+          vgx = wg * val.gradient[0][0];
+          vgy = wg * val.gradient[0][1];
+          vgz = wg * val.gradient[0][2];
+          vt = wg * val.kinetic[0];
+        } catch (const std::exception& exc) {
+          if (tls_err[tid].empty()) {
+            tls_err[tid] = std::string("shared r2SCAN XC evaluator failed: ") + exc.what();
+          }
+          return;
         }
-        return;
+      } else {
+        const auto val = point::evaluate(true, rho_spin, grad_spin);
+        if (!val.valid) {
+          if (tls_err[tid].empty()) {
+            tls_err[tid] = "shared PBE XC evaluator rejected density during force evaluation";
+          }
+          return;
+        }
+        exc_pt = val.energy;
+        vr = wg * val.rho[0];
+        vgx = wg * val.gradient[0][0];
+        vgy = wg * val.gradient[0][1];
+        vgz = wg * val.gradient[0][2];
       }
-
-      const double vr = wg * val.rho[0];
-      const double vgx = wg * val.gradient[0][0];
-      const double vgy = wg * val.gradient[0][1];
-      const double vgz = wg * val.gradient[0][2];
 
       if (need_grad) {
         double sum_ao[3]{0.0, 0.0, 0.0};
         for (std::size_t mu = 0; mu < nbf; ++mu) {
           const std::size_t at = ao_atom[mu];
           const double xmu = xm[mu];
-          const double vdot_y = vgx * yx[mu] + vgy * yy[mu] + vgz * yz[mu];
-          const double d_x = -2.0 * ((vr * xmu + vdot_y) * gx[mu] +
-                                     xmu * (vgx * hxx[mu] + vgy * hxy[mu] + vgz * hxz[mu]));
-          const double d_y = -2.0 * ((vr * xmu + vdot_y) * gy[mu] +
-                                     xmu * (vgx * hxy[mu] + vgy * hyy[mu] + vgz * hyz[mu]));
-          const double d_z = -2.0 * ((vr * xmu + vdot_y) * gz[mu] +
-                                     xmu * (vgx * hxz[mu] + vgy * hyz[mu] + vgz * hzz[mu]));
+          const double c1 = -2.0 * (vr * xmu + vgx * yx[mu] + vgy * yy[mu] + vgz * yz[mu]);
+          const double hx_c = -2.0 * (xmu * vgx + vt * yx[mu]);
+          const double hy_c = -2.0 * (xmu * vgy + vt * yy[mu]);
+          const double hz_c = -2.0 * (xmu * vgz + vt * yz[mu]);
+          const double d_x = c1 * gx[mu] + hx_c * hxx[mu] + hy_c * hxy[mu] + hz_c * hxz[mu];
+          const double d_y = c1 * gy[mu] + hx_c * hxy[mu] + hy_c * hyy[mu] + hz_c * hyz[mu];
+          const double d_z = c1 * gz[mu] + hx_c * hxz[mu] + hy_c * hyz[mu] + hz_c * hzz[mu];
           lg[3u * at] += d_x;
           lg[3u * at + 1u] += d_y;
           lg[3u * at + 2u] += d_z;
@@ -1142,24 +1262,23 @@ bool evaluate_periodic_pbe_xc_derivatives(
         for (std::size_t mu = 0; mu < nbf; ++mu) {
           const double xmu = xm[mu];
           const double c1 = -2.0 * (vr * xmu + vgx * yx[mu] + vgy * yy[mu] + vgz * yz[mu]);
-          const double c2 = -2.0 * xmu;
+          const double hx_c = -2.0 * (xmu * vgx + vt * yx[mu]);
+          const double hy_c = -2.0 * (xmu * vgy + vt * yy[mu]);
+          const double hz_c = -2.0 * (xmu * vgz + vt * yz[mu]);
           const double* eg = eps_g.data() + 9u * mu;
           const double* eh = eps_h.data() + 18u * mu;
           for (int b = 0; b < 3; ++b) {
-            ls[static_cast<std::size_t>(0 * 3 + b)] +=
-                c1 * eg[0 * 3 + b] +
-                c2 * (vgx * eh[0 * 3 + b] + vgy * eh[1 * 3 + b] + vgz * eh[2 * 3 + b]);
-            ls[static_cast<std::size_t>(1 * 3 + b)] +=
-                c1 * eg[1 * 3 + b] +
-                c2 * (vgx * eh[1 * 3 + b] + vgy * eh[3 * 3 + b] + vgz * eh[4 * 3 + b]);
-            ls[static_cast<std::size_t>(2 * 3 + b)] +=
-                c1 * eg[2 * 3 + b] +
-                c2 * (vgx * eh[2 * 3 + b] + vgy * eh[4 * 3 + b] + vgz * eh[5 * 3 + b]);
+            ls[static_cast<std::size_t>(0 * 3 + b)] += c1 * eg[0 * 3 + b] + hx_c * eh[0 * 3 + b] +
+                                                       hy_c * eh[1 * 3 + b] + hz_c * eh[2 * 3 + b];
+            ls[static_cast<std::size_t>(1 * 3 + b)] += c1 * eg[1 * 3 + b] + hx_c * eh[1 * 3 + b] +
+                                                       hy_c * eh[3 * 3 + b] + hz_c * eh[4 * 3 + b];
+            ls[static_cast<std::size_t>(2 * 3 + b)] += c1 * eg[2 * 3 + b] + hx_c * eh[2 * 3 + b] +
+                                                       hy_c * eh[4 * 3 + b] + hz_c * eh[5 * 3 + b];
           }
         }
       }
 
-      const double eps_w = wg * val.energy;
+      const double eps_w = wg * exc_pt;
       if (eps_w == 0.0) continue;
       const double r_owner =
           std::sqrt(pt_off[0] * pt_off[0] + pt_off[1] * pt_off[1] + pt_off[2] * pt_off[2]);
@@ -1543,8 +1662,8 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
 
   for (iter = 1u; iter <= options.max_iterations; ++iter) {
     if (!df.build_coulomb_j(density, j_mat, error)) return false;
-    if (!integrate_periodic_pbe_rks(cell, grid_shells, ao_trans, grid, nbf, ao_cache, density, exc,
-                                    quad_e, vxc_mat, error)) {
+    if (!integrate_periodic_pbe_rks(cell, grid_shells, ao_trans, grid, nbf, ao_cache, density,
+                                    options.xc_functional, exc, quad_e, vxc_mat, error)) {
       return false;
     }
 
@@ -1580,8 +1699,8 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
 
   // Strict final physical verification at the converged density.
   if (!df.build_coulomb_j(density, j_mat, error)) return false;
-  if (!integrate_periodic_pbe_rks(cell, grid_shells, ao_trans, grid, nbf, ao_cache, density, exc,
-                                  quad_e, vxc_mat, error)) {
+  if (!integrate_periodic_pbe_rks(cell, grid_shells, ao_trans, grid, nbf, ao_cache, density,
+                                  options.xc_functional, exc, quad_e, vxc_mat, error)) {
     return false;
   }
   for (std::size_t i = 0; i < nbf * nbf; ++i) {
@@ -1617,8 +1736,8 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
         !integrals::evaluate_periodic_rs_gdf_gamma_derivatives(
             cell, normalized_orb, normalized_aux, df, density, gopt, p_g_df, p_s_df, error) ||
         !evaluate_periodic_pbe_xc_derivatives(cell, normalized_orb, grid_shells, ao_trans, grid,
-                                              options.grid_spec, nbf, density, p_g_xc, p_s_xc,
-                                              error)) {
+                                              options.grid_spec, nbf, density,
+                                              options.xc_functional, p_g_xc, p_s_xc, error)) {
       return false;
     }
     if (options.compute_forces) {

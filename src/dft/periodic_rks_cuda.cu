@@ -15,6 +15,7 @@
 #include "core/periodic_cell.hpp"
 #include "dft/periodic_rks_cuda.hpp"
 #include "dft/xc_point.hpp"
+#include "generated_r2scan_device.cuh"
 #include "integrals/periodic_gaussian.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
@@ -317,13 +318,68 @@ __global__ void periodic_ao_grid_kernel(DeviceCellData cell, const DeviceShellDe
   }
 }
 
-/** Evaluate PBE XC via shared compiler-owned point::evaluate on device and form
- * half-symmetric GGA weight matrix A[g, mu] so V_xc = Phi^T A + A^T Phi. */
+/** Shared device XC point evaluation for periodic PBE and r2SCAN.
+ * Outputs: energy density f_xc, v_rho = df/drho_a, v_g = df/d(grad rho_a),
+ * and v_tau_half = 0.5 * df/dtau_a (0 for PBE). */
+__device__ inline bool eval_periodic_xc_point_dev(bool is_r2scan, double rho, double grx,
+                                                  double gry, double grz, double tau_tot,
+                                                  double& energy, double& v_rho, double& v_gx,
+                                                  double& v_gy, double& v_gz, double& v_tau_half) {
+  if (!is_r2scan) {
+    const double rho_spin[2]{0.5 * rho, 0.5 * rho};
+    const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
+                                 {0.5 * grx, 0.5 * gry, 0.5 * grz}};
+    const auto val = point::evaluate(true, rho_spin, grad_spin);
+    if (!val.valid) return false;
+    energy = val.energy;
+    v_rho = val.rho[0];
+    v_gx = val.gradient[0][0];
+    v_gy = val.gradient[0][1];
+    v_gz = val.gradient[0][2];
+    v_tau_half = 0.0;
+    return true;
+  }
+  if (tau_tot < 0.0 && tau_tot > -1.0e-12) tau_tot = 0.0;
+  if (tau_tot < 0.0 || !::isfinite(tau_tot)) return false;
+  const double rho_s = 0.5 * rho;
+  const double gx_s = 0.5 * grx;
+  const double gy_s = 0.5 * gry;
+  const double gz_s = 0.5 * grz;
+  const double tau_s = 0.5 * tau_tot;
+#ifdef GENERATIVEQC_R2SCAN_VARIATIONAL_VALUE
+  const double pt[10]{rho_s, rho_s, gx_s, gy_s, gz_s, gx_s, gy_s, gz_s, tau_s, tau_s};
+  const auto val = generated::r2scan_stationary_value(pt);
+  energy = val.energy;
+  v_rho = 0.5 * (val.potential[0] + val.potential[1]);
+  v_gx = 0.5 * (val.potential[2] + val.potential[5]);
+  v_gy = 0.5 * (val.potential[3] + val.potential[6]);
+  v_gz = 0.5 * (val.potential[4] + val.potential[7]);
+  v_tau_half = 0.25 * (val.potential[8] + val.potential[9]);
+#else
+  const double sig_s = gx_s * gx_s + gy_s * gy_s + gz_s * gz_s;
+  const auto raw =
+      generated::r2scan_device_equal_spin(rho_s, rho_s, sig_s, sig_s, sig_s, tau_s, tau_s);
+  energy = raw.energy_density;
+  v_rho = raw.feature_derivative[0];
+  const double vg_scale = 2.0 * raw.feature_derivative[2] + raw.feature_derivative[3];
+  v_gx = vg_scale * gx_s;
+  v_gy = vg_scale * gy_s;
+  v_gz = vg_scale * gz_s;
+  v_tau_half = 0.5 * raw.feature_derivative[5];
+#endif
+  return ::isfinite(energy) && ::isfinite(v_rho) && ::isfinite(v_gx) && ::isfinite(v_gy) &&
+         ::isfinite(v_gz) && ::isfinite(v_tau_half);
+}
+
+/** Evaluate PBE or r2SCAN XC via shared compiler-owned device evaluators and form
+ * half-symmetric weight matrix A[g, mu] (plus in-place scaled gradients 0.5*v_t*G
+ * for meta-GGA tau) so V_xc = (Phi^T A + 0.5*G^T (v_t*G)) + transpose. */
 __global__ void periodic_pbe_xc_point_kernel(const double* phi, const double* gx, const double* gy,
-                                             const double* gz, const double* x_dphi,
-                                             const double* weights, std::size_t count,
-                                             std::size_t nbf, double* a_mat, double* block_exc,
-                                             double* block_nelec, int* error_flag) {
+                                             const double* gz, const double* x_dphi, double* y_dgx,
+                                             double* y_dgy, double* y_dgz, const double* weights,
+                                             std::size_t count, std::size_t nbf, bool is_r2scan,
+                                             double* a_mat, double* block_exc, double* block_nelec,
+                                             int* error_flag) {
   __shared__ double sh_exc[kXcBlockThreads];
   __shared__ double sh_nel[kXcBlockThreads];
 
@@ -339,47 +395,82 @@ __global__ void periodic_pbe_xc_point_kernel(const double* phi, const double* gx
     const double* gzg = gz + g * nbf;
     const double* xg = x_dphi + g * nbf;
     double* ag = a_mat + g * nbf;
+    double* yxg = is_r2scan ? (y_dgx + g * nbf) : nullptr;
+    double* yyg = is_r2scan ? (y_dgy + g * nbf) : nullptr;
+    double* yzg = is_r2scan ? (y_dgz + g * nbf) : nullptr;
 
     double rho = 0.0;
     double grx = 0.0, gry = 0.0, grz = 0.0;
+    double tau_tot = 0.0;
     for (std::size_t mu = 0; mu < nbf; ++mu) {
       const double xm = xg[mu];
       rho += xm * pg[mu];
       grx += xm * gxg[mu];
       gry += xm * gyg[mu];
       grz += xm * gzg[mu];
+      if (is_r2scan) {
+        tau_tot += yxg[mu] * gxg[mu] + yyg[mu] * gyg[mu] + yzg[mu] * gzg[mu];
+      }
     }
     grx *= 2.0;
     gry *= 2.0;
     grz *= 2.0;
+    tau_tot *= 0.5;
 
     if (rho < 0.0 && rho > -1.0e-12) {
       rho = 0.0;
       grx = gry = grz = 0.0;
+      tau_tot = 0.0;
     }
     if (rho < 0.0 || !::isfinite(rho)) {
       atomicCAS(error_flag, 0, 1);
-      for (std::size_t mu = 0; mu < nbf; ++mu) ag[mu] = 0.0;
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        ag[mu] = 0.0;
+        if (is_r2scan) {
+          yxg[mu] = 0.0;
+          yyg[mu] = 0.0;
+          yzg[mu] = 0.0;
+        }
+      }
     } else {
       local_nel = wg * rho;
       if (rho == 0.0) {
-        for (std::size_t mu = 0; mu < nbf; ++mu) ag[mu] = 0.0;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          ag[mu] = 0.0;
+          if (is_r2scan) {
+            yxg[mu] = 0.0;
+            yyg[mu] = 0.0;
+            yzg[mu] = 0.0;
+          }
+        }
       } else {
-        const double rho_spin[2]{0.5 * rho, 0.5 * rho};
-        const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
-                                     {0.5 * grx, 0.5 * gry, 0.5 * grz}};
-        const auto val = point::evaluate(true, rho_spin, grad_spin);
-        if (!val.valid) {
+        double exc_pt = 0.0, v_r_raw = 0.0, v_gx_raw = 0.0, v_gy_raw = 0.0, v_gz_raw = 0.0,
+               v_t_raw = 0.0;
+        if (!eval_periodic_xc_point_dev(is_r2scan, rho, grx, gry, grz, tau_tot, exc_pt, v_r_raw,
+                                        v_gx_raw, v_gy_raw, v_gz_raw, v_t_raw)) {
           atomicCAS(error_flag, 0, 2);
-          for (std::size_t mu = 0; mu < nbf; ++mu) ag[mu] = 0.0;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            ag[mu] = 0.0;
+            if (is_r2scan) {
+              yxg[mu] = 0.0;
+              yyg[mu] = 0.0;
+              yzg[mu] = 0.0;
+            }
+          }
         } else {
-          local_exc = wg * val.energy;
-          const double half_vr = 0.5 * wg * val.rho[0];
-          const double vgx = wg * val.gradient[0][0];
-          const double vgy = wg * val.gradient[0][1];
-          const double vgz = wg * val.gradient[0][2];
+          local_exc = wg * exc_pt;
+          const double half_vr = 0.5 * wg * v_r_raw;
+          const double vgx = wg * v_gx_raw;
+          const double vgy = wg * v_gy_raw;
+          const double vgz = wg * v_gz_raw;
+          const double half_vt = 0.5 * wg * v_t_raw;
           for (std::size_t mu = 0; mu < nbf; ++mu) {
             ag[mu] = half_vr * pg[mu] + vgx * gxg[mu] + vgy * gyg[mu] + vgz * gzg[mu];
+            if (is_r2scan) {
+              yxg[mu] = half_vt * gxg[mu];
+              yyg[mu] = half_vt * gyg[mu];
+              yzg[mu] = half_vt * gzg[mu];
+            }
           }
         }
       }
@@ -478,13 +569,13 @@ __device__ inline void becke_step_and_deriv_dev(double mu, unsigned iterations, 
   ds_out = -0.5 * dx;
 }
 
-/** Evaluate PBE XC potential derivatives (w*v_rho, w*v_gx, w*v_gy, w*v_gz, w*e_xc)
- * per quadrature point on device for force and Cauchy stress contraction. */
-__global__ void periodic_pbe_xc_deriv_prep_kernel(const double* phi, const double* gx,
-                                                  const double* gy, const double* gz,
-                                                  const double* x_dphi, const double* weights,
-                                                  std::size_t count, std::size_t nbf,
-                                                  double* xc_derivs, int* error_flag) {
+/** Evaluate PBE or r2SCAN XC potential derivatives
+ * (w*v_rho, w*v_gx, w*v_gy, w*v_gz, w*e_xc, w*v_tau_half) per quadrature point
+ * on device for force and Cauchy stress contraction. */
+__global__ void periodic_pbe_xc_deriv_prep_kernel(
+    const double* phi, const double* gx, const double* gy, const double* gz, const double* x_dphi,
+    const double* yx, const double* yy, const double* yz, const double* weights, std::size_t count,
+    std::size_t nbf, bool is_r2scan, double* xc_derivs, int* error_flag) {
   const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (g >= count) return;
 
@@ -494,53 +585,61 @@ __global__ void periodic_pbe_xc_deriv_prep_kernel(const double* phi, const doubl
   const double* gyg = gy + g * nbf;
   const double* gzg = gz + g * nbf;
   const double* xg = x_dphi + g * nbf;
-  double* dst = xc_derivs + 5u * g;
+  const double* yxg = yx + g * nbf;
+  const double* yyg = yy + g * nbf;
+  const double* yzg = yz + g * nbf;
+  double* dst = xc_derivs + 6u * g;
 
   double rho = 0.0;
   double grx = 0.0, gry = 0.0, grz = 0.0;
+  double tau_tot = 0.0;
   for (std::size_t mu = 0; mu < nbf; ++mu) {
     const double xm = xg[mu];
     rho += xm * pg[mu];
     grx += xm * gxg[mu];
     gry += xm * gyg[mu];
     grz += xm * gzg[mu];
+    if (is_r2scan) {
+      tau_tot += yxg[mu] * gxg[mu] + yyg[mu] * gyg[mu] + yzg[mu] * gzg[mu];
+    }
   }
   grx *= 2.0;
   gry *= 2.0;
   grz *= 2.0;
+  tau_tot *= 0.5;
 
   if (rho < 0.0 && rho > -1.0e-12) {
     rho = 0.0;
     grx = gry = grz = 0.0;
+    tau_tot = 0.0;
   }
   if (rho < 0.0 || !::isfinite(rho)) {
     atomicCAS(error_flag, 0, 1);
-    for (int k = 0; k < 5; ++k) dst[k] = 0.0;
+    for (int k = 0; k < 6; ++k) dst[k] = 0.0;
     return;
   }
   if (rho == 0.0) {
-    for (int k = 0; k < 5; ++k) dst[k] = 0.0;
+    for (int k = 0; k < 6; ++k) dst[k] = 0.0;
     return;
   }
 
-  const double rho_spin[2]{0.5 * rho, 0.5 * rho};
-  const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
-                               {0.5 * grx, 0.5 * gry, 0.5 * grz}};
-  const auto val = point::evaluate(true, rho_spin, grad_spin);
-  if (!val.valid) {
+  double exc_pt = 0.0, v_r_raw = 0.0, v_gx_raw = 0.0, v_gy_raw = 0.0, v_gz_raw = 0.0, v_t_raw = 0.0;
+  if (!eval_periodic_xc_point_dev(is_r2scan, rho, grx, gry, grz, tau_tot, exc_pt, v_r_raw, v_gx_raw,
+                                  v_gy_raw, v_gz_raw, v_t_raw)) {
     atomicCAS(error_flag, 0, 2);
-    for (int k = 0; k < 5; ++k) dst[k] = 0.0;
+    for (int k = 0; k < 6; ++k) dst[k] = 0.0;
     return;
   }
-  dst[0] = wg * val.rho[0];
-  dst[1] = wg * val.gradient[0][0];
-  dst[2] = wg * val.gradient[0][1];
-  dst[3] = wg * val.gradient[0][2];
-  dst[4] = wg * val.energy;
+  dst[0] = wg * v_r_raw;
+  dst[1] = wg * v_gx_raw;
+  dst[2] = wg * v_gy_raw;
+  dst[3] = wg * v_gz_raw;
+  dst[4] = wg * exc_pt;
+  dst[5] = wg * v_t_raw;
 }
 
-/** GPU kernel for periodic PBE XC AO 1st/2nd-derivative nuclear gradient and
- * homogeneous strain derivative using pre-contracted Cartesian shell weights. */
+/** GPU kernel for periodic PBE/r2SCAN XC AO 1st/2nd-derivative nuclear gradient
+ * and homogeneous strain derivative using pre-contracted Cartesian shell weights. */
 __global__ void periodic_pbe_xc_ao_deriv_kernel(
     DeviceCellData cell, const DeviceShellDesc* shells, std::uint32_t nshells,
     const DevicePrim* prims, const DeviceCartExp* cart_exps, const double* cart_to_ao,
@@ -551,12 +650,13 @@ __global__ void periodic_pbe_xc_ao_deriv_kernel(
   const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (g >= count) return;
 
-  const double* xcd = xc_derivs + 5u * g;
+  const double* xcd = xc_derivs + 6u * g;
   const double vr = xcd[0];
   const double vgx = xcd[1];
   const double vgy = xcd[2];
   const double vgz = xcd[3];
-  if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0) return;
+  const double vt = xcd[5];
+  if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) return;
 
   const std::uint32_t owner = owners[g];
   const double rx = pts[3u * g];
@@ -572,7 +672,9 @@ __global__ void periodic_pbe_xc_ao_deriv_kernel(
 
   constexpr std::uint32_t kMaxCart = 15u;
   double c1[kMaxCart];
-  double c2[kMaxCart];
+  double c2x[kMaxCart];
+  double c2y[kMaxCart];
+  double c2z[kMaxCart];
 
   double sum_ao[3]{0.0, 0.0, 0.0};
   double local_s[9]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -582,20 +684,26 @@ __global__ void periodic_pbe_xc_ao_deriv_kernel(
     const std::uint32_t ncart = sh.ncart;
     for (std::uint32_t c = 0; c < ncart; ++c) {
       c1[c] = 0.0;
-      c2[c] = 0.0;
+      c2x[c] = 0.0;
+      c2y[c] = 0.0;
+      c2z[c] = 0.0;
     }
     const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
     for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
       const std::size_t mu = sh.ao_begin + a;
       const double xmu = xg[mu];
       const double w1 = -2.0 * (vr * xmu + vgx * yxg[mu] + vgy * yyg[mu] + vgz * yzg[mu]);
-      const double w2 = -2.0 * xmu;
+      const double w2x = -2.0 * (xmu * vgx + vt * yxg[mu]);
+      const double w2y = -2.0 * (xmu * vgy + vt * yyg[mu]);
+      const double w2z = -2.0 * (xmu * vgz + vt * yzg[mu]);
       const double* wrow = c2a + a * ncart;
       for (std::uint32_t c = 0; c < ncart; ++c) {
         const double w = wrow[c];
         if (w == 0.0) continue;
         c1[c] += w * w1;
-        c2[c] += w * w2;
+        c2x[c] += w * w2x;
+        c2y[c] += w * w2y;
+        c2z[c] += w * w2z;
       }
     }
 
@@ -671,10 +779,12 @@ __global__ void periodic_pbe_xc_ao_deriv_kernel(
         const double v_yz = p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
 
         const double w1 = c1[c];
-        const double w2 = c2[c];
-        img_d[0] += w1 * v_gx + w2 * (vgx * v_xx + vgy * v_xy + vgz * v_xz);
-        img_d[1] += w1 * v_gy + w2 * (vgx * v_xy + vgy * v_yy + vgz * v_yz);
-        img_d[2] += w1 * v_gz + w2 * (vgx * v_xz + vgy * v_yz + vgz * v_zz);
+        const double w2x = c2x[c];
+        const double w2y = c2y[c];
+        const double w2z = c2z[c];
+        img_d[0] += w1 * v_gx + w2x * v_xx + w2y * v_xy + w2z * v_xz;
+        img_d[1] += w1 * v_gy + w2x * v_xy + w2y * v_yy + w2z * v_yz;
+        img_d[2] += w1 * v_gz + w2x * v_xz + w2y * v_yz + w2z * v_zz;
       }
 
       if (compute_forces) {
@@ -725,7 +835,7 @@ __global__ void periodic_pbe_becke_deriv_kernel(
   const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (g >= count) return;
 
-  const double eps_w = xc_derivs[5u * g + 4u];
+  const double eps_w = xc_derivs[6u * g + 4u];
   if (eps_w == 0.0) return;
 
   constexpr double kZeroEps = 1.0e-12;
@@ -1184,6 +1294,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
 
   // Allocate mandatory SCF, XC, and eigensolver device workspaces BEFORE the
   // optional AO-grid cache so optional caching can never starve required buffers.
+  const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
   const std::size_t npts = grid.size();
   const std::size_t xc_tile_cap = std::min(npts, kCudaXcTilePoints);
   const int max_xc_blocks =
@@ -1191,6 +1302,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   DeviceBuffer<double> d_density, d_fock, d_jmat, d_vxc, d_vxc_tmp;
   DeviceBuffer<double> d_dpacked, d_q, d_jpacked;
   DeviceBuffer<double> d_xdphi, d_amat, d_block_exc, d_block_nel;
+  DeviceBuffer<double> d_scf_ydx, d_scf_ydy, d_scf_ydz;
   DeviceBuffer<double> d_temp_nmo_nbf, d_fprime, d_eps, d_cmat;
   DeviceBuffer<int> d_info, d_xc_err;
 
@@ -1206,6 +1318,13 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
       !d_eps.allocate(nmo, error) || !d_cmat.allocate(nmo * nbf, error) ||
       !d_info.allocate(1u, error) || !d_xc_err.allocate(1u, error)) {
     return false;
+  }
+  if (is_r2scan) {
+    if (!d_scf_ydx.allocate(xc_tile_cap * nbf, error) ||
+        !d_scf_ydy.allocate(xc_tile_cap * nbf, error) ||
+        !d_scf_ydz.allocate(xc_tile_cap * nbf, error)) {
+      return false;
+    }
   }
 
   std::size_t syevd_dbytes = 0;
@@ -1334,22 +1453,52 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
       if (cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one,
                       d_density.ptr, nbf_i, tile_phi, nbf_i, &zero, d_xdphi.ptr,
                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
-        error = "cuBLAS D*Phi failed in periodic PBE CUDA";
+        error = "cuBLAS D*Phi failed in periodic RKS CUDA";
         return false;
+      }
+      if (is_r2scan) {
+        if (cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one,
+                        d_density.ptr, nbf_i, tile_gx, nbf_i, &zero, d_scf_ydx.ptr,
+                        nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one,
+                        d_density.ptr, nbf_i, tile_gy, nbf_i, &zero, d_scf_ydy.ptr,
+                        nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one,
+                        d_density.ptr, nbf_i, tile_gz, nbf_i, &zero, d_scf_ydz.ptr,
+                        nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS D*grad(Phi) failed in periodic r2SCAN CUDA";
+          return false;
+        }
       }
 
       const int xc_blocks = static_cast<int>((count + kXcBlockThreads - 1u) / kXcBlockThreads);
       periodic_pbe_xc_point_kernel<<<xc_blocks, kXcBlockThreads>>>(
-          tile_phi, tile_gx, tile_gy, tile_gz, d_xdphi.ptr, d_weights.ptr + offset, count, nbf,
-          d_amat.ptr, d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
+          tile_phi, tile_gx, tile_gy, tile_gz, d_xdphi.ptr, d_scf_ydx.ptr, d_scf_ydy.ptr,
+          d_scf_ydz.ptr, d_weights.ptr + offset, count, nbf, is_r2scan, d_amat.ptr, d_block_exc.ptr,
+          d_block_nel.ptr, d_xc_err.ptr);
 
       // Accumulate d_vxc_tmp += Phi_col * A_col^T  ([nbf x nbf]).
       const double beta_acc = (offset == 0u) ? 0.0 : 1.0;
       if (cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_T, nbf_i, nbf_i, count_i, &one,
                       tile_phi, nbf_i, d_amat.ptr, nbf_i, &beta_acc, d_vxc_tmp.ptr,
                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
-        error = "cuBLAS Phi^T*A failed in periodic PBE CUDA";
+        error = "cuBLAS Phi^T*A failed in periodic RKS CUDA";
         return false;
+      }
+      if (is_r2scan) {
+        // Add 0.5 * v_t * G^T * G into d_vxc_tmp (symmetrize_add_transpose doubles to 1.0 * v_t).
+        if (cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_T, nbf_i, nbf_i, count_i, &one,
+                        tile_gx, nbf_i, d_scf_ydx.ptr, nbf_i, &one, d_vxc_tmp.ptr,
+                        nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_T, nbf_i, nbf_i, count_i, &one,
+                        tile_gy, nbf_i, d_scf_ydy.ptr, nbf_i, &one, d_vxc_tmp.ptr,
+                        nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            cublasDgemm(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_T, nbf_i, nbf_i, count_i, &one,
+                        tile_gz, nbf_i, d_scf_ydz.ptr, nbf_i, &one, d_vxc_tmp.ptr,
+                        nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS G^T*(v_tau*G) failed in periodic r2SCAN CUDA";
+          return false;
+        }
       }
 
       if (!d_block_exc.download(h_block_exc.data(), static_cast<std::size_t>(xc_blocks), error) ||
@@ -1480,10 +1629,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   if (options.compute_forces || options.compute_stress) {
     // Re-diagonalize final physical Fock on GPU to obtain exact C_occ and eps_occ,
     // then build energy-weighted density W = 2 C_occ diag(eps_occ) C_occ^T on GPU.
-    if (!solve_canonical_roothaan_cuda(cublas.handle, cusolver.handle, d_fock.ptr, d_xmat.ptr, nbf,
-                                       nmo, nocc, d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr,
-                                       d_cmat.ptr, d_vxc_tmp.ptr, d_syevd_work.ptr, syevd_lwork,
-                                       d_info.ptr, error)) {
+    if (!solve_canonical_roothaan_cuda(
+            cublas.handle, cusolver.handle, cusolver.params, d_fock.ptr, d_xmat.ptr, nbf, nmo, nocc,
+            d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_vxc_tmp.ptr,
+            d_syevd_work.ptr, syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
       return false;
     }
     DeviceBuffer<double> d_cmat_w, d_wmat;
@@ -1528,7 +1677,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
         !d_owner_sh.upload(grid.owner_shifted.data(), grid.owner_shifted.size(), error) ||
         !d_ydx.allocate(xc_tile_cap * nbf, error) || !d_ydy.allocate(xc_tile_cap * nbf, error) ||
         !d_ydz.allocate(xc_tile_cap * nbf, error) ||
-        !d_xc_derivs.allocate(5u * xc_tile_cap, error) ||
+        !d_xc_derivs.allocate(6u * xc_tile_cap, error) ||
         !d_bimgs.upload(h_bimgs.data(), h_bimgs.size(), error) ||
         !d_a_adj_atom.upload(cluster.a_adj_atom.data(), cluster.a_adj_atom.size(), error) ||
         !d_inv_rab.upload(cluster.inv_rab.data(), cluster.inv_rab.size(), error) ||
@@ -1605,8 +1754,8 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
 
       const int xc_blocks = static_cast<int>((count + kXcBlockThreads - 1u) / kXcBlockThreads);
       periodic_pbe_xc_deriv_prep_kernel<<<xc_blocks, kXcBlockThreads>>>(
-          tile_phi, tile_gx, tile_gy, tile_gz, d_xdphi.ptr, d_weights.ptr + offset, count, nbf,
-          d_xc_derivs.ptr, d_xc_err.ptr);
+          tile_phi, tile_gx, tile_gy, tile_gz, d_xdphi.ptr, d_ydx.ptr, d_ydy.ptr, d_ydz.ptr,
+          d_weights.ptr + offset, count, nbf, is_r2scan, d_xc_derivs.ptr, d_xc_err.ptr);
 
       periodic_pbe_xc_ao_deriv_kernel<<<xc_blocks, kXcBlockThreads>>>(
           dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
@@ -1623,7 +1772,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
             d_bimgs.ptr, m_base, nat, d_a_adj_atom.ptr, d_inv_rab.ptr, d_inv_rab2.ptr,
             d_rab_vec.ptr, d_pair_a_adj.ptr, becke_iters, d_points.ptr + 3u * (offset + sub),
             d_owners.ptr + (offset + sub), d_owner_sh.ptr + 3u * (offset + sub),
-            d_xc_derivs.ptr + 5u * sub, sub_count, d_b_dists.ptr, d_b_p.ptr, d_b_w.ptr,
+            d_xc_derivs.ptr + 6u * sub, sub_count, d_b_dists.ptr, d_b_p.ptr, d_b_w.ptr,
             options.compute_forces, options.compute_stress, d_grad_xc.ptr, d_stress_xc.ptr);
       }
     }

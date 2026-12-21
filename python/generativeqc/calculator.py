@@ -1898,30 +1898,17 @@ class Calculator(
                         )
                     ),
                 )
-        if self._method == _native.METHOD_GFN2_XTB and (
-            self._device_name == "cpu"
-            or (
-                self._device_name == "cuda"
-                and self._native_periodic_gfn2_cuda_available()
+        if (
+            self._method == _native.METHOD_GFN2_XTB
+            and (
+                self._device_name == "cpu"
+                or (
+                    self._device_name == "cuda"
+                    and self._native_periodic_gfn2_cuda_available()
+                )
             )
-        ):
-            from .periodic import PeriodicCapabilities
-
-            self._capabilities = replace(
-                self._capabilities,
-                periodic=PeriodicCapabilities(
-                    supported=True,
-                    supported_dimensionalities=frozenset({3}),
-                    supported_properties=frozenset({"energy", "forces", "stress"}),
-                    supported_backends=frozenset({self._device_name}),
-                    supports_gamma_only=True,
-                    supports_kpoints=False,
-                    supports_metallic_occupations=False,
-                    supports_exact_exchange=False,
-                ),
-            )
-        elif (
-            self._method == _native.METHOD_PBE_RKS
+        ) or (
+            self._method in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS)
             and (
                 self._device_name == "cpu"
                 or (
@@ -1933,7 +1920,7 @@ class Calculator(
             and self._dispersion_method_ir is None
             and self._automatic_libxc_name is None
             and self._ks_options is not None
-            and self._ks_options.method_ir.identifier == "PBE"
+            and self._ks_options.method_ir.identifier in ("PBE", "R2SCAN")
             and self._ks_options.method_ir.spin == "unpolarized"
             and len(self._ks_options.method_ir.primitives) == 1
         ):

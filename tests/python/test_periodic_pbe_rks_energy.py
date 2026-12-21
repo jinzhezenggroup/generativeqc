@@ -324,7 +324,7 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
         calc.singlepoint(odd_cell, properties=("energy",))
 
     # Non-admitted DFT variants must NOT inherit periodic PBE admission.
-    for method in ("b3lyp-rks", "pbe0-rks", "r2scan-rks", "pbe-d4-rks"):
+    for method in ("b3lyp-rks", "pbe0-rks", "lda-rks", "pbe-d4-rks"):
         other = Calculator(method, basis="sto-3g", device="cpu")
         assert other.capabilities.periodic.supported is False
         with pytest.raises(NotImplementedError):

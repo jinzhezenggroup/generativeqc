@@ -14,8 +14,15 @@
 
 namespace generativeqc::dft {
 
-/** Options controlling CPU Gamma-point periodic RKS PBE execution. */
+/** Semilocal XC functional admitted by the periodic Gamma-point RKS solver. */
+enum class PeriodicXcFunctional : std::uint8_t {
+  Pbe = 0,
+  R2scan = 1,
+};
+
+/** Options controlling CPU/CUDA Gamma-point periodic RKS (PBE / r2SCAN) execution. */
 struct PeriodicRksOptions {
+  PeriodicXcFunctional xc_functional{PeriodicXcFunctional::Pbe};
   unsigned max_iterations{100};
   unsigned diis_history{8};
   double energy_tolerance{1.0e-9};
