@@ -567,12 +567,12 @@
     "src/dft/periodic_rks_cuda.cu": {
       "classification": "provider",
       "contract": "src/dft/periodic_rks_cuda.hpp",
-      "reason": "Device-resident Gamma-point periodic all-electron RKS CUDA provider owns its cuBLAS and cuSOLVER handles for RS-GDF Coulomb contraction, symmetric eigensolves, and density matrix assembly; scientific admission, integral construction, and fallback policy remain in periodic_rks and dft_method.",
+      "reason": "Device-resident Gamma-point periodic all-electron RKS CUDA provider owns its cuBLAS and cuSOLVER handles for RS-GDF Coulomb contraction, symmetric eigensolves, and density/derivative matrix assembly; scientific admission, integral construction, and fallback policy remain in periodic_rks and dft_method.",
       "references": {
         "cublasCreate": 1,
         "cublasDestroy": 1,
-        "cublasDgemm": 1,
-        "cublasDgemv": 1,
+        "cublasDgemm": 11,
+        "cublasDgemv": 2,
         "cusolverDnCreate": 1,
         "cusolverDnCreateParams": 1,
         "cusolverDnDestroy": 1,

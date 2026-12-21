@@ -108,7 +108,7 @@ def test_periodic_pbe_capabilities_and_metadata_contract() -> None:
     pcaps = calc.capabilities.periodic
     assert pcaps.supported is True
     assert pcaps.supported_dimensionalities == frozenset({3})
-    assert pcaps.supported_properties == frozenset({"energy", "forces"})
+    assert pcaps.supported_properties == frozenset({"energy", "forces", "stress"})
     assert pcaps.supported_backends == frozenset({"cpu"})
     assert pcaps.supports_gamma_only is True
     assert pcaps.supports_kpoints is False
@@ -287,8 +287,6 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
 
     # Non-admitted properties and endpoints.
     with pytest.raises(NotImplementedError):
-        calc.singlepoint(cell, properties=("energy", "stress"))
-    with pytest.raises(NotImplementedError):
         calc.prepare_batch([cell])
     with pytest.raises(NotImplementedError):
         calc.singlepoint_components(cell)
@@ -326,7 +324,7 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
         calc.singlepoint(odd_cell, properties=("energy",))
 
     # Non-admitted DFT variants must NOT inherit periodic PBE admission.
-    for method in ("b3lyp-rks", "pbe0-rks", "r2scan-rks", "pbe-d4-rks"):
+    for method in ("b3lyp-rks", "pbe0-rks", "lda-rks", "pbe-d4-rks"):
         other = Calculator(method, basis="sto-3g", device="cpu")
         assert other.capabilities.periodic.supported is False
         with pytest.raises(NotImplementedError):

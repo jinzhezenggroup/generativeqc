@@ -60,7 +60,7 @@
     {
       "path": "src/integrals/periodic_gaussian.hpp",
       "classification": "reusable-runtime",
-      "role": "Native periodic Gamma-point Gaussian one-electron operators and analytic nuclear gradients (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb and gradient contract.",
+      "role": "Native periodic Gamma-point Gaussian one-electron operators and analytic nuclear/strain derivatives (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb and derivative contract.",
       "cpu": "source-present",
       "cuda": "unsupported",
       "evidence": [
@@ -70,7 +70,7 @@
     {
       "path": "src/integrals/periodic_gaussian.cpp",
       "classification": "reusable-runtime",
-      "role": "CPU implementation of periodic Gamma-point Gaussian one-electron operators, even-tempered auxiliary basis generation, diagonally equilibrated half-transformed RS-GDF Coulomb reconstruction, and analytic Ewald/1e/RS-GDF nuclear gradients.",
+      "role": "CPU implementation of periodic Gamma-point Gaussian one-electron operators, even-tempered auxiliary basis generation, diagonally equilibrated half-transformed RS-GDF Coulomb reconstruction, and analytic Ewald/1e/RS-GDF nuclear and homogeneous strain derivatives.",
       "cpu": "source-present",
       "cuda": "not-applicable",
       "evidence": [
@@ -80,7 +80,7 @@
     {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU Gamma-point periodic all-electron RKS PBE energy and analytic force solver contract and shared periodic Becke grid/orthogonalizer helpers.",
+      "role": "Native CPU/CUDA Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract and shared periodic Becke grid/orthogonalizer helpers.",
       "cpu": "source-present",
       "cuda": "source-present",
       "evidence": [
@@ -90,7 +90,7 @@
     {
       "path": "src/dft/periodic_rks.cpp",
       "classification": "reusable-runtime",
-      "role": "CPU Gamma-point periodic all-electron RKS PBE energy and analytic force solver combining periodic Becke unit-cell quadrature and weight derivatives, the shared compiler-owned PBE XC evaluator, RS-GDF Coulomb and gradients, canonical Lowdin orthogonalization, and DIIS SCF.",
+      "role": "CPU Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver combining periodic Becke unit-cell quadrature and derivatives, shared compiler-owned PBE/r2SCAN XC evaluators, RS-GDF Coulomb and derivatives, canonical Lowdin orthogonalization, and DIIS SCF.",
       "cpu": "source-present",
       "cuda": "not-applicable",
       "evidence": [
@@ -100,7 +100,7 @@
     {
       "path": "src/dft/periodic_rks_cuda.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CUDA Gamma-point periodic all-electron RKS PBE solver contract.",
+      "role": "Native CUDA Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract.",
       "cpu": "not-applicable",
       "cuda": "source-present",
       "evidence": [
@@ -110,7 +110,7 @@
     {
       "path": "src/dft/periodic_rks_cuda.cu",
       "classification": "reusable-runtime",
-      "role": "Device-resident CUDA Gamma-point periodic all-electron RKS PBE solver using GPU Bloch-sum AO grid evaluation, the shared compiler-owned PBE XC point evaluator, cuBLAS GGA V_xc and RS-GDF Coulomb contractions, and cuSOLVER canonical Roothaan diagonalization.",
+      "role": "Device-resident CUDA Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver using GPU Bloch-sum AO/derivative grid evaluation, GPU periodic Becke weight derivatives, shared compiler-owned PBE/r2SCAN XC device evaluators, cuBLAS GGA/meta-GGA V_xc/RS-GDF Coulomb/W contractions, and cuSOLVER canonical Roothaan diagonalization.",
       "cpu": "not-applicable",
       "cuda": "source-present",
       "evidence": [

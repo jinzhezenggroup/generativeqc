@@ -116,11 +116,32 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
                                  std::string& error);
 
 /** Evaluate exact analytic nuclear gradient dE_ion/dR_I [3 * nat] (Hartree/Bohr)
+ * and/or homogeneous strain derivative dE_ion/d(eps_{a,b}) [9, row-major] (Hartree)
+ * of the 3-D neutral-cell ion-ion Ewald energy. Either output pointer may be null. */
+bool evaluate_periodic_ion_ewald_derivatives(const core::PeriodicCell& cell,
+                                             const std::vector<core::Atom>& atoms,
+                                             double eta_override, double tolerance,
+                                             std::vector<double>* grad_out,
+                                             std::array<double, 9>* strain_grad_out,
+                                             std::string& error);
+
+/** Evaluate exact analytic nuclear gradient dE_ion/dR_I [3 * nat] (Hartree/Bohr)
  * of the 3-D neutral-cell ion-ion Ewald energy. */
 bool evaluate_periodic_ion_ewald_gradient(const core::PeriodicCell& cell,
                                           const std::vector<core::Atom>& atoms, double eta_override,
                                           double tolerance, std::vector<double>& grad_out,
                                           std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] (Hartree/Bohr) and/or
+ * homogeneous strain derivative dE/d(eps_{a,b}) [9, row-major] (Hartree) of the
+ * periodic one-electron and Pulay terms:
+ *   -Tr(W dS) + Tr(D dT) + Tr(D dV_nuc).
+ * Either output pointer may be null. */
+bool evaluate_periodic_one_electron_gamma_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const std::vector<double>& density, const std::vector<double>& energy_weighted_density,
+    const PeriodicGaussianOptions& options, std::vector<double>* grad_out,
+    std::array<double, 9>* strain_grad_out, std::string& error);
 
 /** Evaluate exact analytic nuclear gradient [3 * nat] (Hartree/Bohr) of the
  * periodic one-electron and Pulay terms:
@@ -131,6 +152,16 @@ bool evaluate_periodic_one_electron_gamma_gradient(
     const core::PeriodicCell& cell, const core::System& orbital_system,
     const std::vector<double>& density, const std::vector<double>& energy_weighted_density,
     const PeriodicGaussianOptions& options, std::vector<double>& grad_out, std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] (Hartree/Bohr) and/or
+ * homogeneous strain derivative dE_J/d(eps_{a,b}) [9, row-major] (Hartree) of the
+ * periodic RS-GDF Hartree energy E_J = c^T b - 1/2 c^T M c.
+ * Either output pointer may be null. */
+bool evaluate_periodic_rs_gdf_gamma_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const PeriodicRsGdfGamma& df,
+    const std::vector<double>& density, const PeriodicGaussianOptions& options,
+    std::vector<double>* grad_out, std::array<double, 9>* strain_grad_out, std::string& error);
 
 /** Evaluate exact analytic nuclear gradient [3 * nat] (Hartree/Bohr) of the
  * periodic RS-GDF Hartree energy E_J = 1/2 b^T M^{-1} b = c^T b - 1/2 c^T M c:

@@ -14,8 +14,15 @@
 
 namespace generativeqc::dft {
 
-/** Options controlling CPU Gamma-point periodic RKS PBE execution. */
+/** Semilocal XC functional admitted by the periodic Gamma-point RKS solver. */
+enum class PeriodicXcFunctional : std::uint8_t {
+  Pbe = 0,
+  R2scan = 1,
+};
+
+/** Options controlling CPU/CUDA Gamma-point periodic RKS (PBE / r2SCAN) execution. */
 struct PeriodicRksOptions {
+  PeriodicXcFunctional xc_functional{PeriodicXcFunctional::Pbe};
   unsigned max_iterations{100};
   unsigned diis_history{8};
   double energy_tolerance{1.0e-9};
@@ -34,6 +41,8 @@ struct PeriodicRksOptions {
   std::size_t df_memory_budget_bytes{512ull * 1024ull * 1024ull};
   /** When true, also compute exact analytic periodic atomic forces (-dE/dR). */
   bool compute_forces{false};
+  /** When true, also compute exact analytic Cauchy stress (1/V) dE/d(eps) [3x3]. */
+  bool compute_stress{false};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */
@@ -61,6 +70,9 @@ struct PeriodicRksResult {
   std::vector<double> orbital_energies;
   /** Analytic periodic atomic forces -dE/dR [3 * nat] (Hartree/Bohr) when requested. */
   std::vector<double> forces;
+  /** Analytic periodic Cauchy stress (1/V) dE/d(eps) [9, row-major] (Hartree/Bohr^3). */
+  std::array<double, 9> stress{};
+  bool has_stress{false};
 };
 
 /** Run native CPU Gamma-point all-electron periodic RKS PBE using:
@@ -101,6 +113,28 @@ struct PeriodicUnitCellGrid {
 std::vector<PeriodicGridShell> prepare_periodic_grid_shells(const core::System& system,
                                                             double screening,
                                                             std::size_t& total_ao);
+
+struct BeckeClusterImage {
+  std::size_t atom{};
+  std::array<double, 3> pos{};
+};
+
+/** Precomputed fixed periodic Becke atom-image cluster centered on [-0.5, 0.5)^3. */
+struct PeriodicBeckeCluster {
+  std::size_t nat{};
+  std::vector<std::array<double, 3>> wrapped_atoms;
+  std::vector<BeckeClusterImage> images;
+  std::vector<double> a_adj_atom;
+  std::vector<double> rab;
+  std::vector<double> inv_rab;
+  std::vector<double> inv_rab2;
+  std::vector<double> rab_vec;
+  std::vector<double> pair_a_adj;
+};
+
+bool build_periodic_becke_cluster(const core::PeriodicCell& cell, const core::System& system,
+                                  const GridSpec& spec, PeriodicBeckeCluster& cluster,
+                                  std::string& error);
 
 bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::System& system,
                                const GridSpec& spec, unsigned level, PeriodicUnitCellGrid& grid,

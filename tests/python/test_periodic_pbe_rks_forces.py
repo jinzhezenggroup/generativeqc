@@ -101,7 +101,7 @@ def test_periodic_pbe_forces_capability_and_metadata() -> None:
     calc = Calculator("pbe-rks", basis="sto-3g", device="cpu")
     pcaps = calc.capabilities.periodic
     assert pcaps.supported is True
-    assert pcaps.supported_properties == frozenset({"energy", "forces"})
+    assert pcaps.supported_properties == frozenset({"energy", "forces", "stress"})
     assert pcaps.supported_backends == frozenset({"cpu"})
 
     cell = _h2_cubic_cell()
@@ -124,9 +124,7 @@ def test_periodic_pbe_forces_capability_and_metadata() -> None:
     assert res.periodic.periodic_backend == "cpu"
     assert res.periodic.stress_convention is None
 
-    # Stress and batch remain fail-closed.
-    with pytest.raises(NotImplementedError):
-        calc.singlepoint(cell, properties=("energy", "stress"))
+    # Batch remains fail-closed.
     with pytest.raises(NotImplementedError):
         calc.prepare_batch([cell])
 

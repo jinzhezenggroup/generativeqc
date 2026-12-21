@@ -5956,9 +5956,13 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "DFT tolerances and density-fitting threshold must be finite and valid");
     }
-    if (descriptor.method != GENERATIVEQC_METHOD_PBE_RKS) {
+    if (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS) {
+      xc_functional_ = dft::PeriodicXcFunctional::Pbe;
+    } else if (descriptor.method == GENERATIVEQC_METHOD_R2SCAN_RKS) {
+      xc_functional_ = dft::PeriodicXcFunctional::R2scan;
+    } else {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic Gaussian DFT currently admits only RKS PBE");
+                        "periodic Gaussian DFT currently admits only RKS PBE and r2SCAN");
     }
     if (descriptor.ks_options != nullptr) {
       const auto& ks = *descriptor.ks_options;
@@ -5969,21 +5973,27 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       if (ks.exchange_term_count != 0u || ks.has_nonlocal_correlation != 0u ||
           ks.semilocal_range_omega != 0.0 || ks.semilocal_component_count != 2u ||
           ks.semilocal_components == nullptr) {
-        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                          "periodic Gaussian DFT currently admits only pure semilocal RKS PBE");
+        throw MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "periodic Gaussian DFT currently admits only pure semilocal RKS PBE and r2SCAN");
       }
-      bool has_pbe_x = false;
-      bool has_pbe_c = false;
+      const std::string_view expected_x =
+          (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_X_R2SCAN" : "GGA_X_PBE";
+      const std::string_view expected_c =
+          (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_C_R2SCAN" : "GGA_C_PBE";
+      bool has_x = false;
+      bool has_c = false;
       for (std::uint32_t i = 0; i < ks.semilocal_component_count; ++i) {
         const auto& comp = ks.semilocal_components[i];
         if (comp.component_id == nullptr) continue;
         const std::string_view cid(comp.component_id);
-        if (cid == "GGA_X_PBE" && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_pbe_x = true;
-        if (cid == "GGA_C_PBE" && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_pbe_c = true;
+        if (cid == expected_x && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_x = true;
+        if (cid == expected_c && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_c = true;
       }
-      if (!has_pbe_x || !has_pbe_c) {
-        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                          "periodic Gaussian DFT currently admits only pure semilocal RKS PBE");
+      if (!has_x || !has_c) {
+        throw MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "periodic Gaussian DFT currently admits only pure semilocal RKS PBE and r2SCAN");
       }
       if (ks.grid_version != 4u) {
         throw MethodError(
@@ -6052,19 +6062,18 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   [[nodiscard]] std::size_t atom_count() const noexcept override { return system_.atoms.size(); }
   [[nodiscard]] const Capabilities& capabilities() const noexcept override { return capabilities_; }
   [[nodiscard]] generativeqc_property_flags supported_properties() const noexcept override {
-    if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      return GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES;
-    }
-    return GENERATIVEQC_PROPERTY_ENERGY;
+    return GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES |
+           GENERATIVEQC_PROPERTY_STRESS;
   }
 
  protected:
   Result execute_impl(bool compute_forces) override {
-    if (compute_forces && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic PBE RKS analytic forces are currently qualified on CPU only");
-    }
+    return execute_periodic_impl(compute_forces, false);
+  }
+
+  Result execute_periodic_impl(bool compute_forces, bool compute_stress) override {
     dft::PeriodicRksOptions options;
+    options.xc_functional = xc_functional_;
     options.max_iterations = max_iterations_;
     options.diis_history = diis_history_;
     options.energy_tolerance = energy_tolerance_;
@@ -6074,6 +6083,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     options.grid_level = grid_level_;
     options.df_metric_threshold = df_metric_threshold_;
     options.compute_forces = compute_forces;
+    options.compute_stress = compute_stress;
     if (df_memory_budget_bytes_ > 0u) {
       options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
     }
@@ -6102,6 +6112,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     if (compute_forces) {
       result.forces = std::move(periodic_result.forces);
     }
+    if (compute_stress && periodic_result.has_stress) {
+      result.stress = periodic_result.stress;
+    }
     result.convergence.iterations = periodic_result.iterations;
     result.convergence.energy_change = periodic_result.energy_change;
     result.convergence.residual_rms = periodic_result.density_rms;
@@ -6116,6 +6129,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   core::System system_;
   std::optional<core::System> auxiliary_basis_;
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
+  dft::PeriodicXcFunctional xc_functional_{dft::PeriodicXcFunctional::Pbe};
   int device_id_{0};
   unsigned max_iterations_{100};
   unsigned diis_history_{8};
