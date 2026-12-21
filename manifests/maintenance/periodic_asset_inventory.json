@@ -30,11 +30,31 @@
     {
       "path": "python/generativeqc/periodic.py",
       "classification": "generic-lattice",
-      "role": "Backend-neutral public Cell, periodic result metadata, and fail-closed periodic capability contracts.",
+      "role": "Backend-neutral public Cell, periodic result metadata, and periodic capability contracts.",
       "cpu": "backend-neutral",
       "cuda": "backend-neutral",
       "evidence": [
         "python/generativeqc/periodic.py"
+      ]
+    },
+    {
+      "path": "src/core/periodic_cell.hpp",
+      "classification": "generic-lattice",
+      "role": "Backend-neutral native 3-D periodic lattice, fractional transforms, reciprocal/direct enumeration, and smooth Wigner-Seitz image weights.",
+      "cpu": "backend-neutral",
+      "cuda": "backend-neutral",
+      "evidence": [
+        "src/core/periodic_cell.hpp"
+      ]
+    },
+    {
+      "path": "src/core/periodic_cell.cpp",
+      "classification": "generic-lattice",
+      "role": "Backend-neutral native implementation of PeriodicCell lattice validation, enumeration, and smooth Wigner-Seitz image weights.",
+      "cpu": "backend-neutral",
+      "cuda": "backend-neutral",
+      "evidence": [
+        "src/core/periodic_cell.cpp"
       ]
     },
     {
@@ -56,6 +76,26 @@
       "evidence": [
         "src/xtb/native/src/runtime/gfn2_cpu_execution.cpp",
         "tests/python/test_gfn2_runtime_bridge_boundary.py"
+      ]
+    },
+    {
+      "path": "src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.hpp",
+      "classification": "gfn2-science",
+      "role": "Native CPU periodic Gamma-point GFN2-xTB energy execution contract and decomposed energy diagnostics.",
+      "cpu": "source-present",
+      "cuda": "unsupported",
+      "evidence": [
+        "src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.hpp"
+      ]
+    },
+    {
+      "path": "src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.cpp",
+      "classification": "gfn2-science",
+      "role": "Native CPU periodic Gamma-point GFN2-xTB energy solver (periodic integrals, Ewald/Wigner-Seitz ES2, multipole Ewald AES2, periodic D4, SCC and warm-start lattice invalidation).",
+      "cpu": "source-present",
+      "cuda": "unsupported",
+      "evidence": [
+        "src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.cpp"
       ]
     },
     {

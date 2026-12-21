@@ -81,17 +81,19 @@ struct IntegralKernelTable {
 [[nodiscard]] const IntegralKernelTable& integral_kernels_for_cpu_isa(
     generativeqc::runtime::CpuIsa isa) noexcept;
 
-generativeqc_xtb_status_t make_integral_plan(const BasisPlan& basis, IntegralPlan& plan, std::string& error,
-                                    double integral_cutoff = kDefaultIntegralCutoff);
+generativeqc_xtb_status_t make_integral_plan(const BasisPlan& basis, IntegralPlan& plan,
+                                             std::string& error,
+                                             double integral_cutoff = kDefaultIntegralCutoff);
 
 generativeqc_xtb_status_t evaluate_overlap_cpu(const BasisPlan& basis, const IntegralPlan& plan,
-                                      const double* positions, double* overlap, void* workspace,
-                                      std::size_t workspace_size, std::string& error);
+                                               const double* positions, double* overlap,
+                                               void* workspace, std::size_t workspace_size,
+                                               std::string& error);
 
 generativeqc_xtb_status_t evaluate_multipole_cpu(const BasisPlan& basis, const IntegralPlan& plan,
-                                        const double* positions, double* dipole, double* quadrupole,
-                                        void* workspace, std::size_t workspace_size,
-                                        std::string& error);
+                                                 const double* positions, double* dipole,
+                                                 double* quadrupole, void* workspace,
+                                                 std::size_t workspace_size, std::string& error);
 
 generativeqc_xtb_status_t add_multipole_gradient_cpu(
     const BasisPlan& basis, const IntegralPlan& plan, const double* positions,
@@ -100,9 +102,20 @@ generativeqc_xtb_status_t add_multipole_gradient_cpu(
     generativeqc::runtime::CpuIsa cpu_isa = generativeqc::runtime::CpuIsa::kBaseline);
 
 generativeqc_xtb_status_t add_overlap_gradient_cpu(const BasisPlan& basis, const IntegralPlan& plan,
-                                          const double* positions, const double* dE_doverlap,
-                                          double* gradients, void* workspace,
-                                          std::size_t workspace_size, std::string& error);
+                                                   const double* positions,
+                                                   const double* dE_doverlap, double* gradients,
+                                                   void* workspace, std::size_t workspace_size,
+                                                   std::string& error);
+
+/*
+ * Evaluate one shell pair's spherical overlap, dipole, and traceless quadrupole
+ * blocks for an explicit ket-minus-bra displacement vector = R_ket - R_bra (in
+ * Bohr), storing outputs in scratch.spherical and scratch.spherical_multipole.
+ * Shared by periodic Bloch-sum evaluation without duplicating recurrence logic.
+ */
+void evaluate_shell_pair_sdq_cpu(const BasisPlan& basis, std::size_t bra_shell,
+                                 std::size_t ket_shell, const double vector[3],
+                                 double integral_cutoff, IntegralWorkspace& scratch) noexcept;
 
 }  // namespace generativeqc::xtb::detail::common
 

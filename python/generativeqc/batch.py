@@ -54,7 +54,7 @@ if typing.TYPE_CHECKING:
     from ._api_types import CcPerformanceResult, CorrelationResult
     from .accuracy import AccuracyAssessment
     from .calculator import Calculator
-    from .periodic import PeriodicMetadata
+    from .periodic import Cell, PeriodicMetadata
     from .precision_policy import PrecisionValidation
 
 
@@ -259,7 +259,7 @@ class PreparedBatch:
     def __init__(
         self,
         calculator: Calculator,
-        systems: Sequence[Iterable[Atom | tuple[str | int, Sequence[float]]]],
+        systems: Sequence[Cell | Iterable[Atom | tuple[str | int, Sequence[float]]]],
         *,
         charges: Sequence[int] | None = None,
         multiplicities: Sequence[int] | None = None,
@@ -424,9 +424,9 @@ class PreparedBatch:
         self._calculator = calculator
         self._initial_guess_spec = calculator._initial_guess
         self._library = calculator._library
-        from .periodic import _normalize_finite_systems
+        from .periodic import _normalize_batch_systems
 
-        self._systems = _normalize_finite_systems(
+        self._systems, self._periodic_cells = _normalize_batch_systems(
             systems,
             method_name=getattr(
                 calculator,
@@ -444,16 +444,36 @@ class PreparedBatch:
             raise ValueError("every batch item requires at least one atom")
         count = len(self._systems)
         self._warm_state = WarmStartState(count, enabled=warm_start)
-        self._charges = (
-            tuple(0 for _ in range(count)) if charges is None else tuple(charges)
-        )
-        self._multiplicities = (
-            tuple(1 for _ in range(count))
-            if multiplicities is None
-            else tuple(multiplicities)
-        )
-        if len(self._charges) != count or len(self._multiplicities) != count:
-            raise ValueError("charges and multiplicities must match the batch size")
+        if self._periodic_cells is not None:
+            default_charges = tuple(cell.charge for cell in self._periodic_cells)
+            default_mults = tuple(cell.multiplicity for cell in self._periodic_cells)
+            self._charges = default_charges if charges is None else tuple(charges)
+            self._multiplicities = (
+                default_mults if multiplicities is None else tuple(multiplicities)
+            )
+            if len(self._charges) != count or len(self._multiplicities) != count:
+                raise ValueError("charges and multiplicities must match the batch size")
+            for idx, cell in enumerate(self._periodic_cells):
+                if self._charges[idx] != cell.charge:
+                    raise ValueError(
+                        f"charges[{idx}]={self._charges[idx]} conflicts with Cell.charge={cell.charge}"
+                    )
+                if self._multiplicities[idx] != cell.multiplicity:
+                    raise ValueError(
+                        f"multiplicities[{idx}]={self._multiplicities[idx]} conflicts with "
+                        f"Cell.multiplicity={cell.multiplicity}"
+                    )
+        else:
+            self._charges = (
+                tuple(0 for _ in range(count)) if charges is None else tuple(charges)
+            )
+            self._multiplicities = (
+                tuple(1 for _ in range(count))
+                if multiplicities is None
+                else tuple(multiplicities)
+            )
+            if len(self._charges) != count or len(self._multiplicities) != count:
+                raise ValueError("charges and multiplicities must match the batch size")
         self._ks_profile_selection = calculator._effective_ks_selection(
             self._systems,
             charges=self._charges,
@@ -948,12 +968,20 @@ class PreparedBatch:
         )
         system_handles: list[ctypes.c_void_p] = []
         try:
-            for atoms, charge, multiplicity in zip(
-                self._systems, self._charges, self._multiplicities, strict=True
+            for idx, (atoms, charge, multiplicity) in enumerate(
+                zip(self._systems, self._charges, self._multiplicities, strict=True)
             ):
                 system_handles.append(
                     calculator._create_native_system(
-                        self._context, atoms, charge, multiplicity
+                        self._context,
+                        atoms,
+                        charge,
+                        multiplicity,
+                        cell=(
+                            None
+                            if self._periodic_cells is None
+                            else self._periodic_cells[idx]
+                        ),
                     )
                 )
             handle_array = (ctypes.c_void_p * count)(
@@ -2364,6 +2392,13 @@ class PreparedBatch:
             properties = (
                 ("energy", "forces") if self._packed_force_plan else ("energy",)
             )
+        if properties is None and self._periodic_cells is not None:
+            periodic_props = (
+                self._calculator._capabilities.periodic.supported_properties
+            )
+            properties = (
+                ("energy", "forces") if "forces" in periodic_props else ("energy",)
+            )
         if properties is None:
             properties = self._calculator._default_properties(
                 batch=True,
@@ -2382,6 +2417,15 @@ class PreparedBatch:
             ) from error
         if "energy" not in requested:
             raise ValueError("properties must include 'energy'")
+        if self._periodic_cells is not None:
+            periodic_caps = self._calculator._capabilities.periodic
+            unadmitted = requested - periodic_caps.supported_properties
+            if unadmitted:
+                names = ", ".join(sorted(unadmitted))
+                raise NotImplementedError(
+                    f"periodic {self._calculator._method_name!r} PreparedBatch "
+                    f"does not yet admit properties: {names}"
+                )
         unknown = requested - {"energy", "forces"}
         if unknown:
             names = ", ".join(sorted(repr(name) for name in unknown))
@@ -2845,6 +2889,58 @@ class PreparedBatch:
                 precision = dict(precision)
                 if not succeeded or forces is None:
                     precision.pop("gradient", None)
+            periodic_item_meta = None
+            if self._periodic_cells is not None:
+                from .periodic import (
+                    KPointSampling,
+                    OccupationMetadata,
+                    PeriodicMetadata,
+                )
+
+                cell_obj = self._periodic_cells[index]
+                energy_components: dict[str, float] | None = None
+                entropy_eh: float | None = None
+                diag_fn = getattr(
+                    self._library,
+                    "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1",
+                    None,
+                )
+                if diag_fn is not None and succeeded and bool(output.converged):
+                    pdiag = _native.Gfn2PeriodicEnergyDiagnosticV1(
+                        ctypes.sizeof(_native.Gfn2PeriodicEnergyDiagnosticV1),
+                        _native.ABI_VERSION,
+                    )
+                    pstatus = diag_fn(self._batch, index, ctypes.byref(pdiag))
+                    if pstatus == _native.STATUS_SUCCESS and pdiag.available:
+                        energy_components = {
+                            "core": float(pdiag.core_energy),
+                            "es2": float(pdiag.es2_energy),
+                            "es3": float(pdiag.es3_energy),
+                            "aes2": float(pdiag.aes2_energy),
+                            "spin": float(pdiag.spin_energy),
+                            "d4_two_body": float(pdiag.d4_two_body_energy),
+                            "d4_atm": float(pdiag.d4_atm_energy),
+                            "repulsion": float(pdiag.repulsion_energy),
+                            "entropy": float(pdiag.entropy_energy),
+                            "internal": float(pdiag.internal_energy),
+                            "total": float(pdiag.total_energy),
+                            "ewald_alpha_es2": float(pdiag.ewald_alpha_es2),
+                            "ewald_alpha_aes2": float(pdiag.ewald_alpha_aes2),
+                        }
+                        entropy_eh = float(pdiag.entropy_energy)
+                periodic_item_meta = PeriodicMetadata.from_cell(
+                    cell_obj,
+                    periodic_backend=backend_name(output.executed_backend),
+                    kpoints=KPointSampling.gamma(),
+                    occupations=OccupationMetadata(
+                        scheme="fermi_dirac",
+                        electronic_temperature_k=300.0,
+                        objective="mermin_free_energy",
+                        entropy_contribution_eh=entropy_eh,
+                    ),
+                    stress_convention=None,
+                    energy_components=energy_components,
+                )
             items.append(
                 BatchItemResult(
                     index=index,
@@ -2897,6 +2993,7 @@ class PreparedBatch:
                         warm_start_used=bool(output.warm_start_used),
                         warm_start_fallback=bool(output.warm_start_fallback),
                     ),
+                    periodic=periodic_item_meta,
                 )
             )
         result = BatchResult(tuple(items))

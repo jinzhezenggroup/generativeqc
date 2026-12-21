@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/periodic_cell.hpp"
 #include "methods/batch_capabilities.hpp"
 #include "methods/geometry.hpp"
 #include "methods/gfn1_runtime_bridge.hpp"
@@ -82,6 +83,29 @@ void validate_xtb_descriptor_options(generativeqc_method method,
                       std::string(label) + " SCC tolerances must be positive finite values");
 }
 
+generativeqc_gfn2_periodic_energy_diagnostic_v1 to_c_periodic_diagnostic(
+    const Gfn2PeriodicEnergyDiagnostic& src) noexcept {
+  generativeqc_gfn2_periodic_energy_diagnostic_v1 out{};
+  out.struct_size = sizeof(out);
+  out.abi_version = GENERATIVEQC_ABI_VERSION;
+  out.available = src.available ? 1 : 0;
+  out.reserved = 0u;
+  out.total_energy = src.total_energy;
+  out.core_energy = src.core_energy;
+  out.es2_energy = src.es2_energy;
+  out.es3_energy = src.es3_energy;
+  out.aes2_energy = src.aes2_energy;
+  out.spin_energy = src.spin_energy;
+  out.d4_two_body_energy = src.d4_two_body_energy;
+  out.d4_atm_energy = src.d4_atm_energy;
+  out.repulsion_energy = src.repulsion_energy;
+  out.entropy_energy = src.entropy_energy;
+  out.internal_energy = src.internal_energy;
+  out.ewald_alpha_es2 = src.ewald_alpha_es2;
+  out.ewald_alpha_aes2 = src.ewald_alpha_aes2;
+  return out;
+}
+
 Gfn2RuntimeBackend runtime_backend(generativeqc_backend backend) {
   if (backend == GENERATIVEQC_BACKEND_CPU_REFERENCE) return Gfn2RuntimeBackend::kCpu;
   if (backend == GENERATIVEQC_BACKEND_CUDA) return Gfn2RuntimeBackend::kCuda;
@@ -96,6 +120,7 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
       : PreparedCalculation(context.requested_backend, context.device_id),
         capabilities_(capabilities),
         atoms_(system.atoms),
+        periodic_(system.periodic),
         charge_(system.charge),
         multiplicity_(system.multiplicity),
         backend_(context.requested_backend),
@@ -113,6 +138,9 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
         !(charge_tolerance_ > 0.0) || !std::isfinite(charge_tolerance_))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "GFN2-xTB SCC tolerances must be positive finite values");
+    if (periodic_.enabled && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic GFN2-xTB is currently qualified on CPU only");
     // The context is locked by preparation's ABI boundary. Reuse only the
     // backend owner: execute still submits the full request with FRESH SCC,
     // and the bridge validates topology/options and refreshes coordinates.
@@ -125,8 +153,18 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
 
   [[nodiscard]] std::size_t atom_count() const noexcept override { return atoms_.size(); }
   [[nodiscard]] const Capabilities& capabilities() const noexcept override { return capabilities_; }
+  [[nodiscard]] generativeqc_property_flags supported_properties() const noexcept override {
+    return periodic_.enabled
+               ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_ENERGY)
+               : capabilities_.supported_properties;
+  }
 
   Result execute_impl(bool compute_forces) override {
+    if (periodic_.enabled && compute_forces) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic GFN2-xTB analytic forces are not yet admitted; energy-only "
+                        "CPU execution is currently supported");
+    }
     std::vector<std::int32_t> atomic_numbers;
     atomic_numbers.reserve(atoms_.size());
     for (const core::Atom& atom : atoms_) {
@@ -137,6 +175,7 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     Gfn2RuntimeRequest request;
     request.atomic_numbers = atomic_numbers;
     request.positions = positions;
+    request.periodic = periodic_;
     request.charge = charge_;
     request.multiplicity = multiplicity_;
     request.compute_forces = compute_forces;
@@ -157,12 +196,18 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     result.convergence.residual_rms = std::numeric_limits<double>::quiet_NaN();
     result.convergence.converged = runtime_result.converged;
     result.executed_backend = backend_;
+    if (runtime_result.periodic_energy_diagnostic &&
+        runtime_result.periodic_energy_diagnostic->available) {
+      result.gfn2_periodic_energy_diagnostic =
+          to_c_periodic_diagnostic(*runtime_result.periodic_energy_diagnostic);
+    }
     return result;
   }
 
  private:
   const Capabilities& capabilities_;
   std::vector<core::Atom> atoms_;
+  core::PeriodicBoundary periodic_;
   int charge_{};
   unsigned multiplicity_{1u};
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
@@ -191,6 +236,24 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         runtime_(
             std::make_unique<Gfn2RuntimeBridge>(runtime_backend(backend_), context.device_id)) {
     const std::size_t count = systems_.size();
+    bool any_periodic = false;
+    bool any_molecular = false;
+    for (const auto& sys : systems_) {
+      if (sys.periodic.enabled) {
+        any_periodic = true;
+      } else {
+        any_molecular = true;
+      }
+    }
+    if (any_periodic && any_molecular) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "GFN2-xTB prepared batch cannot mix periodic and molecular systems");
+    }
+    if (any_periodic && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic GFN2-xTB prepared batches are currently qualified on CPU only");
+    }
+    periodic_batch_ = any_periodic;
     atomic_numbers_.resize(count);
     last_valid_coordinates_.resize(count);
     bucket_ids_.resize(count);
@@ -212,7 +275,9 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
   [[nodiscard]] std::optional<generativeqc_property_flags> supported_properties(
       std::size_t index) const noexcept override {
     if (index >= systems_.size()) return std::nullopt;
-    return capabilities_.supported_properties;
+    return systems_[index].periodic.enabled
+               ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_ENERGY)
+               : capabilities_.supported_properties;
   }
 
   void clear_warm_starts() override {
@@ -227,6 +292,10 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
     if (!coordinates.empty() && coordinates.size() != size()) {
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "GFN2-xTB batch coordinates do not match system count");
+    }
+    if (periodic_batch_ && compute_forces) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic GFN2-xTB analytic forces are not yet admitted");
     }
 
     const std::size_t count = size();
@@ -250,7 +319,8 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
                             systems_[i].multiplicity,
                             /*active=*/true,
                             /*warm_start=*/warm_enabled_,
-                            /*update_warm_state=*/warm_enabled_ && warm_updates_};
+                            /*update_warm_state=*/warm_enabled_ && warm_updates_,
+                            systems_[i].periodic};
       } catch (const std::invalid_argument& error) {
         // Isolate malformed coordinates without mutating this slot's retained
         // warm checkpoint or rebuilding the ragged batch topology.
@@ -262,11 +332,14 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         result.gfn2_scc_state = Gfn2SccStateDiagnostic{
             false, false, false,
             static_cast<std::uint32_t>(Gfn2SccStateDisposition::kFreshInvalidatedState)};
-        runtime_items[i] = {atomic_numbers_[i],         last_valid_coordinates_[i],
-                            systems_[i].charge,         systems_[i].multiplicity,
+        runtime_items[i] = {atomic_numbers_[i],
+                            last_valid_coordinates_[i],
+                            systems_[i].charge,
+                            systems_[i].multiplicity,
                             /*active=*/false,
                             /*warm_start=*/false,
-                            /*update_warm_state=*/false};
+                            /*update_warm_state=*/false,
+                            systems_[i].periodic};
       }
     }
 
@@ -316,6 +389,10 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         dst.status = GENERATIVEQC_STATUS_SUCCESS;
         dst.calculation.energy = src.energy;
         dst.calculation.forces = std::move(src.forces);
+        if (src.periodic_energy_diagnostic && src.periodic_energy_diagnostic->available) {
+          dst.calculation.gfn2_periodic_energy_diagnostic =
+              to_c_periodic_diagnostic(*src.periodic_energy_diagnostic);
+        }
       } else {
         dst.status = map_gfn2_runtime_status(src.status);
         dst.detail = src.detail.empty() ? gfn2_runtime_status_name(src.status) : src.detail;
@@ -333,6 +410,7 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
   std::vector<std::vector<double>> last_valid_coordinates_;
   std::vector<std::size_t> bucket_ids_;
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
+  bool periodic_batch_{false};
   bool warm_enabled_{};
   bool warm_updates_{true};
   unsigned maximum_iterations_{};
@@ -615,6 +693,29 @@ generativeqc_status validate_xtb_system(generativeqc_method method, const core::
   if (!system.ecp_terms.empty()) {
     detail = std::string(label) + " does not accept Gaussian ECP descriptors";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (system.periodic.enabled) {
+    if (method != GENERATIVEQC_METHOD_GFN2_XTB) {
+      detail = "periodic boundary conditions are not admitted for GFN1-xTB";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    if (!(system.periodic.pbc[0] && system.periodic.pbc[1] && system.periodic.pbc[2])) {
+      detail = "periodic GFN2-xTB requires full 3-D periodicity";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    core::PeriodicCell validated_cell;
+    std::string cell_error;
+    if (!core::PeriodicCell::create(system.periodic.lattice, system.periodic.pbc, validated_cell,
+                                    cell_error)) {
+      detail = cell_error;
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    if (system.charge != 0) {
+      detail =
+          "periodic GFN2-xTB currently requires a neutral unit cell (charge == 0); "
+          "charged-cell background conventions are not yet admitted";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
   }
   for (const core::Atom& atom : system.atoms) {
     if (atom.atomic_number < 1 || atom.atomic_number > 86) {

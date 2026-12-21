@@ -51,6 +51,23 @@ struct Gfn2RuntimeOrbitals {
   std::vector<double> occupations;
 };
 
+struct Gfn2PeriodicEnergyDiagnostic {
+  bool available = false;
+  double total_energy = 0.0;
+  double core_energy = 0.0;
+  double es2_energy = 0.0;
+  double es3_energy = 0.0;
+  double aes2_energy = 0.0;
+  double spin_energy = 0.0;
+  double d4_two_body_energy = 0.0;
+  double d4_atm_energy = 0.0;
+  double repulsion_energy = 0.0;
+  double entropy_energy = 0.0;
+  double internal_energy = 0.0;
+  double ewald_alpha_es2 = 0.0;
+  double ewald_alpha_aes2 = 0.0;
+};
+
 struct Gfn2RuntimeRequest {
   std::span<const std::int32_t> atomic_numbers;
   std::span<const double> positions;
@@ -66,6 +83,7 @@ struct Gfn2RuntimeRequest {
   std::int32_t mixer_history = 0;
   double energy_tolerance = 0.0;
   double charge_tolerance = 0.0;
+  core::PeriodicBoundary periodic{};
 };
 
 struct Gfn2RuntimeResult {
@@ -75,6 +93,7 @@ struct Gfn2RuntimeResult {
   std::vector<double> forces;
   std::vector<double> atomic_charges;
   std::optional<Gfn2RuntimeOrbitals> orbitals;
+  std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
   unsigned iterations = 0u;
   bool converged = false;
   bool workspace_reused = false;
@@ -91,6 +110,7 @@ struct Gfn2RuntimeBatchItemRequest {
   bool active = true;
   bool warm_start = false;
   bool update_warm_state = true;
+  core::PeriodicBoundary periodic{};
 };
 
 struct Gfn2RuntimeBatchRequest {
@@ -110,6 +130,7 @@ struct Gfn2RuntimeBatchItemResult {
   double energy = 0.0;
   std::vector<double> forces;
   std::vector<double> atomic_charges;
+  std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
   unsigned iterations = 0u;
   bool converged = false;
   bool workspace_reused = false;

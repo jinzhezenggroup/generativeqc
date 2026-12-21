@@ -47,6 +47,13 @@ struct Shell {
   std::vector<Primitive> primitives;
 };
 
+struct PeriodicBoundary {
+  bool enabled{false};
+  std::array<bool, 3> pbc{false, false, false};
+  /** Row-major 3x3 direct lattice vectors (a, b, c) in Bohr. */
+  std::array<double, 9> lattice{};
+};
+
 struct System {
   std::vector<Atom> atoms;
   std::vector<Shell> shells;
@@ -55,6 +62,7 @@ struct System {
   int electron_count{};
   BasisRepresentation basis_representation{kCartesianBasis};
   std::vector<EcpTerm> ecp_terms;
+  PeriodicBoundary periodic;
 };
 
 /** One context-owned execution workspace, independent of method interfaces.

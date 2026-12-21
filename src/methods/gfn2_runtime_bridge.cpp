@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "runtime/gfn2_cpu_execution.hpp"
+#include "runtime/gfn2_periodic_cpu_execution.hpp"
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
 #include "runtime/gfn2_cuda_execution.hpp"
 #endif
@@ -57,6 +58,14 @@ Gfn2RuntimeStatus map_status(generativeqc_xtb_status_t status) noexcept {
 Gfn2SccStateDisposition map_disposition(
     generativeqc::xtb::detail::Gfn2SccDisposition disposition) noexcept {
   return static_cast<Gfn2SccStateDisposition>(static_cast<std::uint32_t>(disposition));
+}
+
+Gfn2PeriodicEnergyDiagnostic map_periodic_diagnostics(
+    const generativeqc::xtb::detail::Gfn2PeriodicEnergyDiagnostics& src) noexcept {
+  return {src.available,       src.total_energy,     src.core_energy,    src.es2_energy,
+          src.es3_energy,      src.aes2_energy,      src.spin_energy,    src.d4_two_body_energy,
+          src.d4_atm_energy,   src.repulsion_energy, src.entropy_energy, src.internal_energy,
+          src.ewald_alpha_es2, src.ewald_alpha_aes2};
 }
 
 double gfn2_radial_to_generativeqc(unsigned angular_momentum) {
@@ -198,6 +207,7 @@ struct Gfn2RuntimeBridge::Impl {
   std::mutex execution_mutex;
   Gfn2RuntimeBackend backend;
   generativeqc::xtb::detail::Gfn2CpuExecutionCache cpu_cache;
+  generativeqc::xtb::detail::Gfn2PeriodicCpuExecutionCache periodic_cpu_cache;
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
   std::unique_ptr<generativeqc::xtb::detail::Gfn2CudaExecutionCache> cuda_cache;
 #endif
@@ -226,6 +236,82 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   if (request.compute_orbitals && impl_->backend != Gfn2RuntimeBackend::kCpu) {
     result.status = Gfn2RuntimeStatus::kNotSupported;
     result.detail = "GFN2 orbital export is currently qualified only for the CPU runtime";
+    return result;
+  }
+
+  if (request.periodic.enabled) {
+    if (impl_->backend != Gfn2RuntimeBackend::kCpu) {
+      result.status = Gfn2RuntimeStatus::kNotImplemented;
+      result.detail = "periodic GFN2-xTB is currently qualified on CPU only";
+      return result;
+    }
+    if (request.compute_forces) {
+      result.status = Gfn2RuntimeStatus::kNotImplemented;
+      result.detail = "periodic GFN2-xTB analytic forces are not yet admitted";
+      return result;
+    }
+    if (request.compute_orbitals) {
+      result.status = Gfn2RuntimeStatus::kNotImplemented;
+      result.detail = "periodic GFN2-xTB orbital export is not yet admitted";
+      return result;
+    }
+
+    generativeqc::xtb::detail::Gfn2PeriodicBatchRequest periodic_request;
+    periodic_request.compute_atomic_charges = request.compute_atomic_charges;
+    periodic_request.allow_warm_fallback = request.allow_warm_fallback;
+    periodic_request.maximum_iterations = request.maximum_iterations;
+    periodic_request.mixer_history = request.mixer_history;
+    periodic_request.mixer_damping = 0.4;
+    periodic_request.charge_tolerance = request.charge_tolerance;
+    periodic_request.energy_tolerance = request.energy_tolerance;
+    periodic_request.electronic_temperature = GENERATIVEQC_XTB_DEFAULT_ELECTRONIC_TEMPERATURE;
+
+    generativeqc::xtb::detail::Gfn2PeriodicSystemRequest sys;
+    sys.atomic_numbers.assign(request.atomic_numbers.begin(), request.atomic_numbers.end());
+    sys.positions.assign(request.positions.begin(), request.positions.end());
+    sys.lattice = request.periodic.lattice;
+    sys.pbc = request.periodic.pbc;
+    sys.charge = request.charge;
+    sys.unpaired_electrons = static_cast<std::int32_t>(request.multiplicity - 1u);
+    sys.active = true;
+    sys.warm_start = request.scc_start_mode == Gfn2SccStartMode::kWarm;
+    sys.update_warm_state = request.update_warm_state;
+    periodic_request.systems.push_back(std::move(sys));
+
+    std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
+    std::vector<generativeqc::xtb::detail::Gfn2PeriodicSystemResult> periodic_results;
+    std::string execution_error;
+    const auto execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cpu(
+        impl_->periodic_cpu_cache, periodic_request, periodic_results, execution_error);
+    if (execution_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+      result.status = map_status(execution_status);
+      result.detail = std::move(execution_error);
+      return result;
+    }
+    const auto& sys_res = periodic_results[0];
+    result.workspace_reused = sys_res.workspace_reused;
+    result.warm_scc_state_used = sys_res.warm_scc_state_used;
+    result.warm_scc_fallback = sys_res.warm_scc_fallback;
+    result.scc_state_disposition = map_disposition(sys_res.scc_disposition);
+    result.iterations = sys_res.iterations < 0 ? 0u : static_cast<unsigned>(sys_res.iterations);
+    if (sys_res.status == GENERATIVEQC_XTB_STATUS_EIGENSOLVER_FAILED) {
+      result.status = Gfn2RuntimeStatus::kEigensolverFailed;
+      result.detail = sys_res.detail.empty() ? "generalized eigensolver failed" : sys_res.detail;
+      return result;
+    }
+    if (sys_res.status != GENERATIVEQC_XTB_STATUS_SUCCESS &&
+        sys_res.status != GENERATIVEQC_XTB_STATUS_SCC_NOT_CONVERGED) {
+      result.status = map_status(sys_res.status);
+      result.detail = sys_res.detail.empty() ? "periodic GFN2 execution failed" : sys_res.detail;
+      return result;
+    }
+    result.status = Gfn2RuntimeStatus::kSuccess;
+    result.converged = sys_res.status == GENERATIVEQC_XTB_STATUS_SUCCESS && sys_res.converged;
+    result.energy = result.converged ? sys_res.energy : std::numeric_limits<double>::quiet_NaN();
+    result.atomic_charges = sys_res.atomic_charges;
+    if (result.converged && sys_res.diagnostics.available) {
+      result.periodic_energy_diagnostic = map_periodic_diagnostics(sys_res.diagnostics);
+    }
     return result;
   }
 
@@ -375,6 +461,103 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
   }
 
   const std::size_t batch_count = request.items.size();
+  bool any_periodic = false;
+  bool any_molecular = false;
+  for (const auto& item : request.items) {
+    if (item.periodic.enabled) {
+      any_periodic = true;
+    } else {
+      any_molecular = true;
+    }
+  }
+  if (any_periodic && any_molecular) {
+    result.status = Gfn2RuntimeStatus::kNotImplemented;
+    result.detail = "GFN2 runtime batch cannot mix periodic and molecular systems";
+    return result;
+  }
+  if (any_periodic) {
+    if (impl_->backend != Gfn2RuntimeBackend::kCpu) {
+      result.status = Gfn2RuntimeStatus::kNotImplemented;
+      result.detail = "periodic GFN2-xTB batches are currently qualified on CPU only";
+      return result;
+    }
+    if (request.compute_forces) {
+      result.status = Gfn2RuntimeStatus::kNotImplemented;
+      result.detail = "periodic GFN2-xTB analytic forces are not yet admitted";
+      return result;
+    }
+
+    generativeqc::xtb::detail::Gfn2PeriodicBatchRequest periodic_request;
+    periodic_request.compute_atomic_charges = request.compute_atomic_charges;
+    periodic_request.allow_warm_fallback = request.allow_warm_fallback;
+    periodic_request.maximum_iterations = request.maximum_iterations;
+    periodic_request.mixer_history = request.mixer_history;
+    periodic_request.mixer_damping = 0.4;
+    periodic_request.charge_tolerance = request.charge_tolerance;
+    periodic_request.energy_tolerance = request.energy_tolerance;
+    periodic_request.electronic_temperature = GENERATIVEQC_XTB_DEFAULT_ELECTRONIC_TEMPERATURE;
+    periodic_request.systems.reserve(batch_count);
+    for (const auto& item : request.items) {
+      if (item.atomic_numbers.empty() || item.positions.size() != 3u * item.atomic_numbers.size()) {
+        result.status = Gfn2RuntimeStatus::kInvalidArgument;
+        result.detail = "GFN2 runtime batch item has inconsistent atom/position extents";
+        return result;
+      }
+      if (item.multiplicity == 0u) {
+        result.status = Gfn2RuntimeStatus::kInvalidArgument;
+        result.detail = "GFN2 runtime batch multiplicity must be positive";
+        return result;
+      }
+      generativeqc::xtb::detail::Gfn2PeriodicSystemRequest sys;
+      sys.atomic_numbers.assign(item.atomic_numbers.begin(), item.atomic_numbers.end());
+      sys.positions.assign(item.positions.begin(), item.positions.end());
+      sys.lattice = item.periodic.lattice;
+      sys.pbc = item.periodic.pbc;
+      sys.charge = item.charge;
+      sys.unpaired_electrons = static_cast<std::int32_t>(item.multiplicity - 1u);
+      sys.active = item.active;
+      sys.warm_start = item.warm_start;
+      sys.update_warm_state = item.update_warm_state;
+      periodic_request.systems.push_back(std::move(sys));
+    }
+
+    std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
+    std::vector<generativeqc::xtb::detail::Gfn2PeriodicSystemResult> periodic_results;
+    std::string execution_error;
+    const auto execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cpu(
+        impl_->periodic_cpu_cache, periodic_request, periodic_results, execution_error);
+    if (execution_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+      result.status = map_status(execution_status);
+      result.detail = std::move(execution_error);
+      return result;
+    }
+
+    result.status = Gfn2RuntimeStatus::kSuccess;
+    result.items.resize(batch_count);
+    for (std::size_t idx = 0u; idx < batch_count; ++idx) {
+      const auto& src = periodic_results[idx];
+      auto& dst = result.items[idx];
+      dst.iterations = src.iterations < 0 ? 0u : static_cast<unsigned>(src.iterations);
+      dst.converged = src.status == GENERATIVEQC_XTB_STATUS_SUCCESS && src.converged;
+      dst.workspace_reused = src.workspace_reused;
+      dst.warm_scc_state_used = src.warm_scc_state_used;
+      dst.warm_scc_fallback = src.warm_scc_fallback;
+      dst.scc_state_disposition = map_disposition(src.scc_disposition);
+      if (dst.converged) {
+        dst.status = Gfn2RuntimeStatus::kSuccess;
+        dst.energy = src.energy;
+        dst.atomic_charges = src.atomic_charges;
+        if (src.diagnostics.available) {
+          dst.periodic_energy_diagnostic = map_periodic_diagnostics(src.diagnostics);
+        }
+      } else {
+        dst.status = map_status(src.status);
+        dst.detail = src.detail.empty() ? gfn2_runtime_status_name(dst.status) : src.detail;
+        dst.energy = std::numeric_limits<double>::quiet_NaN();
+      }
+    }
+    return result;
+  }
   std::vector<std::int64_t> atom_offsets;
   atom_offsets.reserve(batch_count + 1u);
   atom_offsets.push_back(0);
@@ -539,6 +722,7 @@ void Gfn2RuntimeBridge::clear_warm_states() noexcept {
   std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
   if (impl_->backend == Gfn2RuntimeBackend::kCpu) {
     impl_->cpu_cache.clear_warm_checkpoints();
+    impl_->periodic_cpu_cache.clear_warm_checkpoints();
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
   } else if (impl_->backend == Gfn2RuntimeBackend::kCuda && impl_->cuda_cache) {
     impl_->cuda_cache->clear_warm_checkpoints();

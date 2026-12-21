@@ -296,6 +296,39 @@ class SystemDescriptor(ctypes.Structure):
     ]
 
 
+class PeriodicSystemDescriptorV1(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("system", ctypes.POINTER(SystemDescriptor)),
+        ("lattice", ctypes.c_double * 9),
+        ("pbc", ctypes.c_uint8 * 3),
+        ("reserved", ctypes.c_uint8 * 5),
+    ]
+
+
+class Gfn2PeriodicEnergyDiagnosticV1(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("available", ctypes.c_int32),
+        ("reserved", ctypes.c_uint32),
+        ("total_energy", ctypes.c_double),
+        ("core_energy", ctypes.c_double),
+        ("es2_energy", ctypes.c_double),
+        ("es3_energy", ctypes.c_double),
+        ("aes2_energy", ctypes.c_double),
+        ("spin_energy", ctypes.c_double),
+        ("d4_two_body_energy", ctypes.c_double),
+        ("d4_atm_energy", ctypes.c_double),
+        ("repulsion_energy", ctypes.c_double),
+        ("entropy_energy", ctypes.c_double),
+        ("internal_energy", ctypes.c_double),
+        ("ewald_alpha_es2", ctypes.c_double),
+        ("ewald_alpha_aes2", ctypes.c_double),
+    ]
+
+
 class KsSemilocalComponentDescriptor(ctypes.Structure):
     _fields_ = [
         ("component_id", ctypes.c_char_p),
@@ -1928,6 +1961,13 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
         library.generativeqc_system_create_basis_template_auxiliary_v1.restype = (
             ctypes.c_int
         )
+    if hasattr(library, "generativeqc_system_create_periodic_v1"):
+        library.generativeqc_system_create_periodic_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(PeriodicSystemDescriptorV1),
+            void_pp,
+        ]
+        library.generativeqc_system_create_periodic_v1.restype = ctypes.c_int
     for name in (
         "generativeqc_correlation_auxiliary_system_create_v1",
         "generativeqc_ks_auxiliary_system_create_v1",
@@ -2097,6 +2137,23 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.POINTER(ctypes.c_double),
         ]
         library.generativeqc_batch_get_spin_squared_v1.restype = ctypes.c_int
+    if hasattr(
+        library, "generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1"
+    ):
+        library.generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(Gfn2PeriodicEnergyDiagnosticV1),
+        ]
+        library.generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1"):
+        library.generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(Gfn2PeriodicEnergyDiagnosticV1),
+        ]
+        library.generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1.restype = (
+            ctypes.c_int
+        )
     library.generativeqc_batch_prepare.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),

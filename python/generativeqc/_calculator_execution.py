@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from .accuracy import TargetAccuracy
+    from .periodic import Cell
 
 
 def _calc_mod() -> ModuleType:
@@ -1524,7 +1525,7 @@ class _CalculatorExecutionMixin:
 
     def _singlepoint(
         self,
-        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
         *,
         charge: int = 0,
         multiplicity: int = 1,
@@ -1534,7 +1535,13 @@ class _CalculatorExecutionMixin:
         stability_check: typing.Any = None,
     ) -> Result:
         """Execute under the retained context's transaction lock, when present."""
-        from .periodic import _reject_unadmitted_periodic_system
+        from .periodic import (
+            Cell,
+            KPointSampling,
+            OccupationMetadata,
+            PeriodicMetadata,
+            _reject_unadmitted_periodic_system,
+        )
 
         _reject_unadmitted_periodic_system(
             atoms,
@@ -1542,6 +1549,7 @@ class _CalculatorExecutionMixin:
             capabilities=self._capabilities,
             operation="singlepoint",
         )
+        periodic_cell: Cell | None = atoms if isinstance(atoms, Cell) else None
         intent = getattr(self, "_provider_initialization_intent", None)
         if intent is not None:
             from ._provider_initialization_lifetime import require_no_pending_owner
@@ -1549,7 +1557,13 @@ class _CalculatorExecutionMixin:
             require_no_pending_owner()
         default_properties = properties is None
         if default_properties:
-            properties = self._default_properties()
+            if periodic_cell is not None:
+                periodic_props = self._capabilities.periodic.supported_properties
+                properties = (
+                    ("energy", "forces") if "forces" in periodic_props else ("energy",)
+                )
+            else:
+                properties = self._default_properties()
         if isinstance(properties, (str, bytes)):
             raise TypeError("properties must be an iterable of property names")
         try:
@@ -1564,6 +1578,37 @@ class _CalculatorExecutionMixin:
         from ._electronic_properties import PROPERTY_NAMES, DensityCapture
 
         electronic_properties = requested_properties & PROPERTY_NAMES
+        if periodic_cell is not None:
+            periodic_caps = self._capabilities.periodic
+            if self._device_name not in periodic_caps.supported_backends:
+                raise NotImplementedError(
+                    f"periodic Cell execution for {self._method_name!r} is not "
+                    f"admitted on backend {self._device_name!r}"
+                )
+            if charge not in (0, periodic_cell.charge):
+                raise ValueError(
+                    f"explicit charge={charge} conflicts with Cell.charge={periodic_cell.charge}"
+                )
+            if multiplicity not in (1, periodic_cell.multiplicity):
+                raise ValueError(
+                    f"explicit multiplicity={multiplicity} conflicts with "
+                    f"Cell.multiplicity={periodic_cell.multiplicity}"
+                )
+            charge = periodic_cell.charge
+            multiplicity = periodic_cell.multiplicity
+            unadmitted_periodic_props = (
+                requested_properties - periodic_caps.supported_properties
+            )
+            if unadmitted_periodic_props:
+                names = ", ".join(sorted(unadmitted_periodic_props))
+                raise NotImplementedError(
+                    f"periodic {self._method_name!r} on {self._device_name!r} "
+                    f"does not yet admit properties: {names}"
+                )
+            if stability_check is not None:
+                raise NotImplementedError(
+                    "periodic Cell execution is not yet supported for orbital stability checks"
+                )
         unknown_properties = (
             requested_properties - {"energy", "forces"} - PROPERTY_NAMES
         )
@@ -1586,7 +1631,11 @@ class _CalculatorExecutionMixin:
                 self._unsupported_properties_message(unsupported_properties)
             )
         compute_forces = "forces" in requested_properties
-        native_atoms = tuple(Atom.from_value(atom) for atom in atoms)
+        native_atoms = (
+            periodic_cell.atoms
+            if periodic_cell is not None
+            else tuple(Atom.from_value(atom) for atom in atoms)
+        )
         if not native_atoms:
             raise ValueError("at least one atom is required")
         density_capture = (
@@ -1781,7 +1830,7 @@ class _CalculatorExecutionMixin:
                 )
                 resource_prepare = ledger.prepared_call
             system = self._create_native_system(
-                context, native_atoms, charge, multiplicity
+                context, native_atoms, charge, multiplicity, cell=periodic_cell
             )
             if provider_transaction is not None:
                 provider_transaction.system = system
@@ -1998,6 +2047,53 @@ class _CalculatorExecutionMixin:
                 ks_transport_diagnostic = read_ks_transport_diagnostic(
                     self._library, calculation
                 )
+            periodic_metadata = None
+            if periodic_cell is not None:
+                energy_components: dict[str, float] | None = None
+                entropy_eh: float | None = None
+                diag_fn = getattr(
+                    self._library,
+                    "generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1",
+                    None,
+                )
+                if diag_fn is not None and bool(result_descriptor.converged):
+                    pdiag = _native.Gfn2PeriodicEnergyDiagnosticV1(
+                        ctypes.sizeof(_native.Gfn2PeriodicEnergyDiagnosticV1),
+                        _native.ABI_VERSION,
+                    )
+                    pstatus = diag_fn(calculation, ctypes.byref(pdiag))
+                    if pstatus == _native.STATUS_SUCCESS and pdiag.available:
+                        energy_components = {
+                            "core": float(pdiag.core_energy),
+                            "es2": float(pdiag.es2_energy),
+                            "es3": float(pdiag.es3_energy),
+                            "aes2": float(pdiag.aes2_energy),
+                            "spin": float(pdiag.spin_energy),
+                            "d4_two_body": float(pdiag.d4_two_body_energy),
+                            "d4_atm": float(pdiag.d4_atm_energy),
+                            "repulsion": float(pdiag.repulsion_energy),
+                            "entropy": float(pdiag.entropy_energy),
+                            "internal": float(pdiag.internal_energy),
+                            "total": float(pdiag.total_energy),
+                            "ewald_alpha_es2": float(pdiag.ewald_alpha_es2),
+                            "ewald_alpha_aes2": float(pdiag.ewald_alpha_aes2),
+                        }
+                        entropy_eh = float(pdiag.entropy_energy)
+                    elif pstatus != _native.STATUS_NOT_IMPLEMENTED:
+                        _native.check(self._library, pstatus, context=context)
+                periodic_metadata = PeriodicMetadata.from_cell(
+                    periodic_cell,
+                    periodic_backend=backend,
+                    kpoints=KPointSampling.gamma(),
+                    occupations=OccupationMetadata(
+                        scheme="fermi_dirac",
+                        electronic_temperature_k=300.0,
+                        objective="mermin_free_energy",
+                        entropy_contribution_eh=entropy_eh,
+                    ),
+                    stress_convention=None,
+                    energy_components=energy_components,
+                )
             native_result = Result(
                 **(
                     density_capture.analyze(context, system)
@@ -2038,6 +2134,7 @@ class _CalculatorExecutionMixin:
                 initial_guess=read_initial_guess_diagnostic(self._library, calculation),
                 ks_transport_diagnostic=ks_transport_diagnostic,
                 spin_squared=spin_squared,
+                periodic=periodic_metadata,
             )
             if component_outputs is not None:
                 for method, descriptor in component_descriptors.items():

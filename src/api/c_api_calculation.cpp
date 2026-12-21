@@ -482,6 +482,7 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
   calculation->precision_available = false;
   calculation->scf_diagnostic.reset();
   calculation->spin_squared.reset();
+  calculation->gfn2_periodic_energy_diagnostic.reset();
   calculation->ks_diagnostic.reset();
   // An attempted execution revokes any internal final-state token even if
   // the output descriptor is rejected before the method can run.
@@ -625,6 +626,8 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
     if (native.mp2_component)
       calculation->mp2_component_diagnostic = native.mp2_component->correlation;
     if (native.spin_squared.has_value()) calculation->spin_squared = *native.spin_squared;
+    if (native.gfn2_periodic_energy_diagnostic.has_value())
+      calculation->gfn2_periodic_energy_diagnostic = *native.gfn2_periodic_energy_diagnostic;
     calculation->precision_work = std::move(native.precision_work);
     publication.commit();
     return GENERATIVEQC_STATUS_SUCCESS;
@@ -659,6 +662,18 @@ generativeqc_status generativeqc_calculation_get_spin_squared_v1(
   std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
   if (!calculation->spin_squared) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (spin_squared) *spin_squared = *calculation->spin_squared;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1(
+    const generativeqc_calculation* calculation,
+    generativeqc_gfn2_periodic_energy_diagnostic_v1* diagnostic) {
+  if (!calculation) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (diagnostic && !generativeqc::api::valid_descriptor(diagnostic))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
+  if (!calculation->gfn2_periodic_energy_diagnostic) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (diagnostic) *diagnostic = *calculation->gfn2_periodic_energy_diagnostic;
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 

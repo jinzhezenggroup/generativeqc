@@ -182,6 +182,28 @@ typedef struct generativeqc_basis_template_descriptor_v1 {
 GENERATIVEQC_API generativeqc_status generativeqc_system_create(
     generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
     generativeqc_system** system);
+/** Create a 3-D periodic system from a standard system descriptor and direct lattice in Bohr. */
+/** @native-contract generativeqc_system_create_periodic_v1
+ * @behavior Validate and copy atoms, optional Gaussian basis data, and a 3-D periodic lattice
+ * into an owning periodic system handle.
+ * @inputs Initialize every supplied versioned descriptor with sizeof(its complete type) and
+ * GENERATIVEQC_ABI_VERSION; zero-initialize reserved fields before assigning options. context,
+ * descriptor, descriptor->system, and system output are required. lattice holds nine finite
+ * row-major Bohr entries with positive right-handed determinant; pbc must be {1, 1, 1}.
+ * @outputs Writes a new owning periodic system handle on success. Clears *system to NULL on
+ * entry after required nonnull argument checks, leaving *system NULL on any failure.
+ * @lifetime Copies atom, basis, and lattice buffers; caller descriptors need not survive the
+ * call. Prepared consumers copy system data, so the source system may be destroyed after prepare.
+ * @errors ABI_MISMATCH for version/size mismatch; INVALID_ARGUMENT for NULL pointers, nonzero
+ * reserved bytes, non-binary pbc flags, or singular/left-handed lattices; NOT_IMPLEMENTED for
+ * partial periodicity (pbc != {1, 1, 1}). Does not itself admit periodic execution for methods
+ * without periodic capability.
+ * @execution Synchronous; serialize calls involving the same context.
+ * @units Atom coordinates and direct lattice vectors are Bohr; basis data follow system_create.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_periodic_v1(
+    generativeqc_context* context, const generativeqc_periodic_system_descriptor_v1* descriptor,
+    generativeqc_system** system);
 /** @native-contract generativeqc_bundled_basis_catalog_sha256
  * @behavior Query the canonical-JSON SHA-256 of the compiled bundled basis source pack.
  * @outputs Returns a nonnull, lowercase 64-digit NUL-terminated checksum, not a method

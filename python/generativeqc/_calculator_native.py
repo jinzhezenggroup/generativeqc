@@ -923,6 +923,7 @@ class _CalculatorNativeMixin:
         operator: str | None = None,
         derivative_order: int = 0,
         consumer: str | None = None,
+        cell: typing.Any = None,
     ) -> ctypes.c_void_p:
         if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
             if basis is not None:
@@ -955,13 +956,40 @@ class _CalculatorNativeMixin:
                 _native.BASIS_CARTESIAN,
             )
             system = ctypes.c_void_p()
-            _native.check(
-                self._library,
-                self._library.generativeqc_system_create(
-                    context, ctypes.byref(descriptor), ctypes.byref(system)
-                ),
-                context=context,
-            )
+            if cell is not None:
+                create_periodic = getattr(
+                    self._library, "generativeqc_system_create_periodic_v1", None
+                )
+                if create_periodic is None:
+                    raise NotImplementedError(
+                        "loaded native library does not support periodic Cell systems"
+                    )
+                flat_lattice = [float(entry) for row in cell.lattice for entry in row]
+                periodic_descriptor = _native.PeriodicSystemDescriptorV1(
+                    ctypes.sizeof(_native.PeriodicSystemDescriptorV1),
+                    _native.ABI_VERSION,
+                    ctypes.pointer(descriptor),
+                    (ctypes.c_double * 9)(*flat_lattice),
+                    (ctypes.c_uint8 * 3)(*(1 if flag else 0 for flag in cell.pbc)),
+                    (ctypes.c_uint8 * 5)(0, 0, 0, 0, 0),
+                )
+                _native.check(
+                    self._library,
+                    create_periodic(
+                        context,
+                        ctypes.byref(periodic_descriptor),
+                        ctypes.byref(system),
+                    ),
+                    context=context,
+                )
+            else:
+                _native.check(
+                    self._library,
+                    self._library.generativeqc_system_create(
+                        context, ctypes.byref(descriptor), ctypes.byref(system)
+                    ),
+                    context=context,
+                )
             return system
         selected_basis = self._basis_for_atoms(
             atoms,

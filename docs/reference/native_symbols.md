@@ -71,6 +71,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_context_get_last_detail](#native-c-generativeqc-context-get-last-detail)
 - [generativeqc_context_last_error](#native-c-generativeqc-context-last-error)
 - [generativeqc_system_create](#native-c-generativeqc-system-create)
+- [generativeqc_system_create_periodic_v1](#native-c-generativeqc-system-create-periodic-v1)
 - [generativeqc_bundled_basis_catalog_sha256](#native-c-generativeqc-bundled-basis-catalog-sha256)
 - [generativeqc_system_create_bundled](#native-c-generativeqc-system-create-bundled)
 - [generativeqc_system_create_basis_template_v1](#native-c-generativeqc-system-create-basis-template-v1)
@@ -118,6 +119,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_calculation_get_mp2_component_diagnostic_v1](#native-c-generativeqc-calculation-get-mp2-component-diagnostic-v1)
 - [generativeqc_calculation_get_scf_diagnostic](#native-c-generativeqc-calculation-get-scf-diagnostic)
 - [generativeqc_calculation_get_spin_squared_v1](#native-c-generativeqc-calculation-get-spin-squared-v1)
+- [generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1](#native-c-generativeqc-calculation-get-gfn2-periodic-energy-diagnostic-v1)
 - [generativeqc_calculation_get_ks_diagnostic](#native-c-generativeqc-calculation-get-ks-diagnostic)
 - [generativeqc_calculation_get_ks_coulomb_exchange_work_v1](#native-c-generativeqc-calculation-get-ks-coulomb-exchange-work-v1)
 - [generativeqc_calculation_get_ks_transport_diagnostic](#native-c-generativeqc-calculation-get-ks-transport-diagnostic)
@@ -146,6 +148,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_batch_clear_warm_starts](#native-c-generativeqc-batch-clear-warm-starts)
 - [generativeqc_batch_get_scf_diagnostic](#native-c-generativeqc-batch-get-scf-diagnostic)
 - [generativeqc_batch_get_spin_squared_v1](#native-c-generativeqc-batch-get-spin-squared-v1)
+- [generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1](#native-c-generativeqc-batch-get-gfn2-periodic-energy-diagnostic-v1)
 - [generativeqc_batch_get_correlation_diagnostic](#native-c-generativeqc-batch-get-correlation-diagnostic)
 - [generativeqc_batch_get_cc_performance_diagnostic](#native-c-generativeqc-batch-get-cc-performance-diagnostic)
 - [generativeqc_batch_get_cc_t1_diagnostic_v1](#native-c-generativeqc-batch-get-cc-t1-diagnostic-v1)
@@ -1901,6 +1904,40 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 **Units.** Atom xyz are Bohr; Gaussian exponents use inverse Bohr squared and coefficients follow
 the shell/basis normalization contract.
 
+(native-c-generativeqc-system-create-periodic-v1)=
+## generativeqc_system_create_periodic_v1
+
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_periodic_v1 ( generativeqc_context * context , const generativeqc_periodic_system_descriptor_v1 * descriptor , generativeqc_system * * system ) ;
+```
+
+Create a 3-D periodic system from a standard system descriptor and direct lattice in Bohr.
+
+**Behavior.** Validate and copy atoms, optional Gaussian basis data, and a 3-D periodic lattice
+into an owning periodic system handle.
+
+**Inputs.** Initialize every supplied versioned descriptor with sizeof(its complete type) and
+GENERATIVEQC_ABI_VERSION; zero-initialize reserved fields before assigning options. context,
+descriptor, descriptor->system, and system output are required. lattice holds nine finite
+row-major Bohr entries with positive right-handed determinant; pbc must be {1, 1, 1}.
+
+**Outputs.** Writes a new owning periodic system handle on success. Clears *system to NULL on
+entry after required nonnull argument checks, leaving *system NULL on any failure.
+
+**Lifetime.** Copies atom, basis, and lattice buffers; caller descriptors need not survive the
+call. Prepared consumers copy system data, so the source system may be destroyed after prepare.
+
+**Errors.** ABI_MISMATCH for version/size mismatch; INVALID_ARGUMENT for NULL pointers, nonzero
+reserved bytes, non-binary pbc flags, or singular/left-handed lattices; NOT_IMPLEMENTED for
+partial periodicity (pbc != {1, 1, 1}). Does not itself admit periodic execution for methods
+without periodic capability.
+
+**Execution.** Synchronous; serialize calls involving the same context.
+
+**Units.** Atom coordinates and direct lattice vectors are Bohr; basis data follow system_create.
+
 (native-c-generativeqc-bundled-basis-catalog-sha256)=
 ## generativeqc_bundled_basis_catalog_sha256
 
@@ -3363,6 +3400,38 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** Dimensionless spin-squared expectation value in atomic units (hbar = 1).
 
+(native-c-generativeqc-calculation-get-gfn2-periodic-energy-diagnostic-v1)=
+## generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1 ( const generativeqc_calculation * calculation , generativeqc_gfn2_periodic_energy_diagnostic_v1 * diagnostic ) ;
+```
+
+Read decomposed energy terms from a converged periodic GFN2-xTB calculation.
+Returns NOT_IMPLEMENTED before execution, after an unconverged or failed
+solve, or for non-periodic / non-GFN2 methods. NULL diagnostic probes
+availability; validation failures leave caller output untouched.
+
+**Behavior.** Copy decomposed periodic Gamma-point GFN2-xTB energy terms and Ewald parameters.
+
+**Inputs.** Live calculation handle and optional initialized versioned diagnostic descriptor. NULL
+diagnostic probes availability.
+
+**Outputs.** Copies core, ES2, ES3, AES2, spin, D4 two-body, D4 ATM, repulsion, entropy, internal,
+and total energies plus Ewald splitting parameters. Leaves caller output untouched on error.
+
+**Errors.** INVALID_ARGUMENT for a NULL calculation handle; ABI_MISMATCH for descriptor size/version
+mismatch; NOT_IMPLEMENTED when no converged periodic GFN2-xTB diagnostic is retained.
+
+**Lifetime.** Output buffer is borrowed only for this call; keep the calculation and its context
+alive throughout the call.
+
+**Execution.** Synchronous; serialize calls involving the same owner/context.
+
+**Units.** All energy components are Hartree; Ewald alpha parameters are inverse Bohr.
+
 (native-c-generativeqc-calculation-get-ks-diagnostic)=
 ## generativeqc_calculation_get_ks_diagnostic
 
@@ -4315,6 +4384,34 @@ alive throughout the call.
 and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** Dimensionless spin-squared expectation value in atomic units (hbar = 1).
+
+(native-c-generativeqc-batch-get-gfn2-periodic-energy-diagnostic-v1)=
+## generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1 ( const generativeqc_batch * batch , uint32_t index , generativeqc_gfn2_periodic_energy_diagnostic_v1 * diagnostic ) ;
+```
+
+Input-ordered counterpart of generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1.
+
+**Behavior.** Copy one batch item's converged periodic Gamma-point GFN2-xTB energy decomposition.
+
+**Inputs.** Live batch handle, zero-based original input index, and optional initialized versioned
+diagnostic descriptor. NULL diagnostic probes availability.
+
+**Outputs.** Copies decomposed periodic GFN2-xTB energies and Ewald splitting parameters for the
+selected converged item; leaves output untouched on error.
+
+**Errors.** INVALID_ARGUMENT for NULL batch or out-of-range index; ABI_MISMATCH for descriptor
+size/version mismatch; NOT_IMPLEMENTED when no converged periodic GFN2-xTB diagnostic exists.
+
+**Lifetime.** Output buffer is borrowed only for this call; keep the batch and its context alive.
+
+**Execution.** Synchronous; serialize calls involving the same owner/context.
+
+**Units.** All energy components are Hartree; Ewald alpha parameters are inverse Bohr.
 
 (native-c-generativeqc-batch-get-correlation-diagnostic)=
 ## generativeqc_batch_get_correlation_diagnostic
