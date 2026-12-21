@@ -326,6 +326,7 @@ int main(){
     binary = native_cxx.build_executable(
         [
             source,
+            ROOT / "src/core/periodic_cell.cpp",
             ROOT / "src/methods/xtb_method.cpp",
             ROOT / "src/methods/prepared_execution.cpp",
         ],

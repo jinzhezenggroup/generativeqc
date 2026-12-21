@@ -25,6 +25,10 @@ using generativeqc::xtb::detail::Gfn2PeriodicSystemRequest;
 using generativeqc::xtb::detail::Gfn2PeriodicSystemResult;
 using generativeqc::xtb::detail::Gfn2SccDisposition;
 
+struct SkipTest : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 void require(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
@@ -179,7 +183,11 @@ void test_periodic_gfn2_ewald_alpha_invariance() {
 
     std::vector<Gfn2PeriodicSystemResult> base_res;
     std::string err;
-    require(execute_periodic_gfn2_cpu(cache, req, base_res, err) == GENERATIVEQC_XTB_STATUS_SUCCESS,
+    const auto base_status = execute_periodic_gfn2_cpu(cache, req, base_res, err);
+    if (base_status == GENERATIVEQC_XTB_STATUS_BACKEND_UNAVAILABLE) {
+      throw SkipTest("CPU GFN2 LP64 runtime backend unavailable: " + err);
+    }
+    require(base_status == GENERATIVEQC_XTB_STATUS_SUCCESS,
             name + " base execution failed: " + err);
     require(base_res.size() == 1u && base_res[0].converged && base_res[0].diagnostics.available,
             name + " base result did not converge");
@@ -440,6 +448,9 @@ int main() {
     test_periodic_gfn2_c_api_and_batch();
     std::cout << "PASS: periodic GFN2-xTB CPU tests\n";
     return 0;
+  } catch (const SkipTest& skip) {
+    std::cout << "SKIP: " << skip.what() << "\n";
+    return 77;
   } catch (const std::exception& exc) {
     std::cerr << "FAIL: " << exc.what() << "\n";
     return 1;
