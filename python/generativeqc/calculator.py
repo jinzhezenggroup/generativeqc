@@ -1906,6 +1906,14 @@ class Calculator(
         endpoint: str,
     ) -> tuple[Atom, ...]:
         """Validate atoms for public second-order endpoints, admitting CPU split nonlocal_grid."""
+        from .periodic import _reject_unadmitted_periodic_system
+
+        _reject_unadmitted_periodic_system(
+            atoms,
+            method_name=getattr(self, "_method_name", "<unknown>"),
+            capabilities=getattr(self, "_capabilities", None),
+            operation=endpoint,
+        )
         if (
             getattr(self, "_device_name", None) == "cpu"
             and getattr(self, "_composite_rks_second_order", False)
@@ -2153,10 +2161,14 @@ class Calculator(
         """
         from generativeqc_compiler.common.resources import ResourceBudget
 
+        from .periodic import _normalize_finite_systems
         from .resources_planning import plan_resources
 
-        systems = tuple(
-            tuple(Atom.from_value(atom) for atom in system) for system in systems
+        systems = _normalize_finite_systems(
+            systems,
+            method_name=self._method_name,
+            capabilities=self._capabilities,
+            operation="estimate_resources",
         )
         count = len(systems)
         charges = tuple(0 for _ in range(count)) if charges is None else tuple(charges)
@@ -2800,7 +2812,14 @@ class Calculator(
         algebra. This is not a global-minimum or arbitrary spatial-symmetry proof.
         """
         from ._spin_root_workflow import stable_singlepoint
+        from .periodic import _reject_unadmitted_periodic_system
 
+        _reject_unadmitted_periodic_system(
+            atoms,
+            method_name=self._method_name,
+            capabilities=self._capabilities,
+            operation="stable_singlepoint",
+        )
         owner = self._singlepoint_context
         with owner.lock if owner is not None else nullcontext():
             return stable_singlepoint(
@@ -2934,6 +2953,14 @@ class Calculator(
         selected integral source and compatible restricted correction-basis OVOV
         block are shared. Unrestricted phases own bounded spin-aware transforms.
         """
+        from .periodic import _reject_unadmitted_periodic_system
+
+        _reject_unadmitted_periodic_system(
+            atoms,
+            method_name=self._method_name,
+            capabilities=self._capabilities,
+            operation="singlepoint_components",
+        )
         if getattr(self, "_provider_initialization_intent", None) is not None:
             raise NotImplementedError(
                 "provider initialization intent does not admit companion execution"

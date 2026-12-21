@@ -28,6 +28,16 @@
       ]
     },
     {
+      "path": "python/generativeqc/periodic.py",
+      "classification": "generic-lattice",
+      "role": "Backend-neutral public Cell, periodic result metadata, and fail-closed periodic capability contracts.",
+      "cpu": "backend-neutral",
+      "cuda": "backend-neutral",
+      "evidence": [
+        "python/generativeqc/periodic.py"
+      ]
+    },
+    {
       "path": "src/xtb/native/src/runtime/types.hpp",
       "classification": "reusable-runtime",
       "role": "Native periodic-cell descriptor plus result storage for additive strain derivatives.",

@@ -21,6 +21,7 @@ if typing.TYPE_CHECKING:
     from .accuracy import AccuracyAssessment
     from .ks_diagnostics import KsDiagnostic, KsTransportDiagnostic
     from .orbital_stability import StabilityReport
+    from .periodic import PeriodicCapabilities, PeriodicMetadata
     from .precision_policy import PrecisionValidation
 
 
@@ -373,7 +374,12 @@ class Result:
     exact ``0.0`` for restricted closed-shell RHF/RKS, and
     ``S_z (S_z + 1) + N_beta - Tr(D_a S D_b S)`` for unrestricted UHF/UKS.
     It is ``None`` for unconverged/failed calculations or methods where
-    mean-field ``<S^2>`` is not defined."""
+    mean-field ``<S^2>`` is not defined.
+
+    Optional ``stress`` (shape ``(3, 3)`` in Hartree/Bohr^3, Cauchy stress
+    ``sigma = (1 / V) * dE / d_eps``) and ``periodic`` (``PeriodicMetadata``)
+    are reserved for admitted periodic calculations and remain ``None`` for
+    finite molecular calculations."""
 
     energy: float
     forces: np.ndarray | None
@@ -403,6 +409,8 @@ class Result:
     fock_builds: int | None = None
     stability: StabilityReport | None = None
     spin_squared: float | None = None
+    stress: np.ndarray | None = None
+    periodic: PeriodicMetadata | None = None
 
     @property
     def dipole_debye(self) -> np.ndarray | None:
@@ -416,6 +424,13 @@ class Result:
         return None if self.dipole is None else self.dipole * AU_TO_DEBYE
 
 
+def _default_periodic_capabilities() -> PeriodicCapabilities:
+    """Return the default fail-closed periodic capability record."""
+    from .periodic import PeriodicCapabilities
+
+    return PeriodicCapabilities()
+
+
 @dataclass(frozen=True)
 class MethodCapabilities:
     """Executable properties exposed by one public capability boundary.
@@ -423,6 +438,9 @@ class MethodCapabilities:
     ``method_capabilities()`` reports the backend-neutral registry view.
     ``Calculator.capabilities`` and ``PreparedBatch.capabilities`` may refine
     that view after backend, basis, and composed endpoint admission are known.
+    ``periodic`` reports explicit endpoint-specific periodic boundary-condition
+    capabilities and defaults to ``supported=False`` until a periodic endpoint
+    is independently qualified and admitted.
     """
 
     method: str
@@ -433,6 +451,9 @@ class MethodCapabilities:
     supported_second_order: frozenset[str] = field(default_factory=frozenset)
     second_order_backend: str | None = None
     second_order_options: frozenset[str] = field(default_factory=frozenset)
+    periodic: PeriodicCapabilities = field(
+        default_factory=_default_periodic_capabilities
+    )
 
 
 __all__ = [

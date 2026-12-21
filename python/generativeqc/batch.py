@@ -54,6 +54,7 @@ if typing.TYPE_CHECKING:
     from ._api_types import CcPerformanceResult, CorrelationResult
     from .accuracy import AccuracyAssessment
     from .calculator import Calculator
+    from .periodic import PeriodicMetadata
     from .precision_policy import PrecisionValidation
 
 
@@ -107,6 +108,8 @@ class BatchItemResult:
     status_detail: str | None = None
     scc_state: dict[str, typing.Any] | None = None
     spin_squared: float | None = None
+    stress: np.ndarray | None = None
+    periodic: PeriodicMetadata | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -421,8 +424,13 @@ class PreparedBatch:
         self._calculator = calculator
         self._initial_guess_spec = calculator._initial_guess
         self._library = calculator._library
-        self._systems = tuple(
-            tuple(Atom.from_value(atom) for atom in system) for system in systems
+        from .periodic import _normalize_finite_systems
+
+        self._systems = _normalize_finite_systems(
+            systems,
+            method_name=calculator._method_name,
+            capabilities=calculator._capabilities,
+            operation="PreparedBatch",
         )
         if any(not system for system in self._systems):
             raise ValueError("every batch item requires at least one atom")

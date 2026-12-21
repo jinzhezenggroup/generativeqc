@@ -830,6 +830,14 @@ class PrecisionCalculator:
         it retains native final-state checks but does not estimate observable
         errors. No geometry-independent calibration is presented as a bound.
         """
+        from .periodic import _reject_unadmitted_periodic_system
+
+        _reject_unadmitted_periodic_system(
+            atoms,
+            method_name=self._options.get("method", "<unknown>"),
+            capabilities=self.capabilities,
+            operation="PrecisionCalculator.singlepoint",
+        )
         with self._lock:
             started = perf_counter()
             native_atoms = tuple(Atom.from_value(atom) for atom in atoms)
@@ -900,6 +908,8 @@ class PrecisionCalculator:
                     ks_transport_diagnostic=batch.ks_transport_diagnostics[0],
                     dispersion=item.dispersion,
                     spin_squared=getattr(item, "spin_squared", None),
+                    stress=getattr(item, "stress", None),
+                    periodic=getattr(item, "periodic", None),
                 )
 
             def _release_native_candidate() -> None:

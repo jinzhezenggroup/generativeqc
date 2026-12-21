@@ -415,3 +415,61 @@ energy only. The wrapper does not add force capability. A supplied prepared batc
 and topology admission. Native second-order admission follows the calculator;
 integral second order follows the explicit owner's derivative order and backend.
 A CUDA tensor alone does not authorize CUDA scientific execution.
+
+(python-periodic-values)=
+## Periodic cell, metadata and stress conventions
+
+`Cell` represents an immutable 3-D periodic atomic system independently of
+`Calculator` method identity. Direct lattice vectors `a`, `b`, and `c` are
+stored as finite, nonsingular, right-handed `(3, 3)` rows in Bohr such that a
+fractional row vector `u` maps to Cartesian coordinates via `u @ lattice`, and
+reciprocal lattice rows satisfy `A @ B.T = 2*pi*I`. Atom positions remain
+unwrapped Cartesian Bohr coordinates in input order; constructing or updating a
+`Cell` never implicitly wraps or reorders atoms. `charge` is an integer and
+`multiplicity` is a positive integer `2S + 1`.
+
+`KPointSampling` records Brillouin-zone sampling in fractional coordinates of
+the reciprocal lattice with strictly positive weights summing to `1.0` within
+`1e-12`. `OccupationMetadata` records both the occupation scheme (`fixed`,
+`fermi_dirac`, `gaussian`, `methfessel_paxton`) and the differentiated
+thermodynamic objective (`internal_energy`, `mermin_free_energy`, or
+`extrapolated_zero_smearing`). `StressConvention` freezes the single public
+Cauchy stress convention: `sigma_ab = (1 / V) * dE / d_eps_ab` in
+`Hartree/Bohr^3` under infinitesimal homogeneous strain `A' = A @ (I + eps^T)`,
+so positive tensile strain increasing energy produces positive stress and
+hydrostatic pressure is `P = -(1 / 3) * Tr(sigma)`. `PeriodicMetadata` binds
+the executed direct lattice, volume, canonical `cell_identity`, `kpoints`,
+`occupations`, `periodic_backend`, and optional `stress_convention`.
+
+`PeriodicCapabilities` and `MethodCapabilities.periodic` report endpoint-specific
+periodic admission across dimensionality, properties (`energy`, `forces`,
+`stress`), backends (`cpu`, `cuda`), Gamma-only versus general k-points,
+metallic occupations, and exact exchange. Finite molecular calculations leave
+`Result.stress`, `Result.periodic`, `BatchItemResult.stress`, and
+`BatchItemResult.periodic` unset (`None`).
+
+(python-periodic-errors)=
+## Periodic validation and fail-closed admission
+
+Invalid types, boolean atomic numbers or counts, complex coordinates, or
+non-finite, singular, or left-handed lattices raise `TypeError` or `ValueError`.
+Non-Bohr lattice units raise `ValueError`. Partial periodic boundary conditions
+(`pbc != (True, True, True)`) raise `NotImplementedError` rather than being
+silently coerced to 3-D periodicity. `Cell` is intentionally non-iterable so it
+cannot be silently unpacked as a finite atom list.
+
+Until a method and backend explicitly admit periodic execution in
+`capabilities.periodic`, passing a `Cell` to `Calculator`, `PreparedBatch`, or
+`PrecisionCalculator` entrypoints raises `NotImplementedError` before native
+allocation or SCF work begins.
+
+(python-periodic-ownership)=
+## Periodic record ownership and cache identity
+
+`Cell`, `KPointSampling`, `OccupationMetadata`, `StressConvention`,
+`PeriodicCapabilities`, and `PeriodicMetadata` are frozen records whose array
+accessors (`positions`, `lattice_matrix`, `reciprocal_lattice`) and
+`to_payload()` methods return fresh detached copies. `Cell.identity` tracks
+scientific equality (geometry, lattice, PBC, charge, spin), while
+`Cell.prepared_identity` also includes monotonic `geometry_generation` and
+`cell_generation` counters updated by `with_positions` and `with_lattice`.

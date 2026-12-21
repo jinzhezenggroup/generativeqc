@@ -14,6 +14,7 @@
     "generativeqc.CCSDTCBSCalculator": "generativeqc/cbs.py:CCSDTCBSCalculator",
     "generativeqc.Calculator": "generativeqc/calculator.py:Calculator",
     "generativeqc.CcSinglesDiagnostic": "generativeqc/_api_types.py:CcSinglesDiagnostic",
+    "generativeqc.Cell": "generativeqc/periodic.py:Cell",
     "generativeqc.CorrelationResult": "generativeqc/_api_types.py:CorrelationResult",
     "generativeqc.ElectronicDensity": "generativeqc/_electronic_properties.py:ElectronicDensity",
     "generativeqc.ElementBasis": "generativeqc/basis.py:ElementBasis",
@@ -335,6 +336,12 @@
     "generativeqc.orbital_stability.evaluate_batch_orbital_stability": "generativeqc/orbital_stability.py:evaluate_batch_orbital_stability",
     "generativeqc.orbital_stability.normalize_stability_check": "generativeqc/orbital_stability.py:normalize_stability_check",
     "generativeqc.orbital_stability.solve_orbital_stability_davidson": "generativeqc/orbital_stability.py:solve_orbital_stability_davidson",
+    "generativeqc.periodic.Cell": "generativeqc/periodic.py:Cell",
+    "generativeqc.periodic.KPointSampling": "generativeqc/periodic.py:KPointSampling",
+    "generativeqc.periodic.OccupationMetadata": "generativeqc/periodic.py:OccupationMetadata",
+    "generativeqc.periodic.PeriodicCapabilities": "generativeqc/periodic.py:PeriodicCapabilities",
+    "generativeqc.periodic.PeriodicMetadata": "generativeqc/periodic.py:PeriodicMetadata",
+    "generativeqc.periodic.StressConvention": "generativeqc/periodic.py:StressConvention",
     "generativeqc.resources_planning.ResourceCandidate": "generativeqc_compiler/common/resources.py:ResourceCandidate",
     "generativeqc.resources_planning.ResourceEstimate": "generativeqc_compiler/common/resources.py:ResourceEstimate",
     "generativeqc.resources_planning.ResourceIdentity": "generativeqc_compiler/common/resources.py:ResourceIdentity",
@@ -4966,6 +4973,344 @@
         "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
         "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
         "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends"
+      }
+    },
+    "generativeqc/periodic.py:Cell": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.atomic_numbers": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.cartesian_to_fractional": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.cell_identity": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.fractional_to_cartesian": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.from_fractional": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.geometry_identity": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.identity": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.lattice_image_offsets": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.lattice_matrix": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.periodic_cell": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.periodic_system": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.positions": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.prepared_identity": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.reciprocal_lattice": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.spin": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.volume": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:Cell.with_lattice": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.with_positions": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.wrap_cartesian": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:Cell.wrap_fractional": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:KPointSampling": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:KPointSampling.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:KPointSampling.gamma": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:KPointSampling.identity": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:KPointSampling.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:OccupationMetadata": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:OccupationMetadata.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:OccupationMetadata.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicCapabilities": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicCapabilities.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicCapabilities.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicMetadata": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicMetadata.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicMetadata.from_cell": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicMetadata.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:StressConvention": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:StressConvention.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:StressConvention.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
       }
     },
     "generativeqc/precision_policy.py:PrecisionBudgetError": {
