@@ -35,11 +35,11 @@
 #include "scf/gradient/hf_gradient.hpp"
 #endif
 #include "dft/grid.hpp"
-#include "dft/periodic_rks.hpp"
 #include "dft/host_force_resources.hpp"
 #include "dft/ks_tile_policy.hpp"
 #include "dft/mixed_rsh_df_sources.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
+#include "dft/periodic_rks.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "generated_method_parameters.hpp"
@@ -5935,8 +5935,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
         backend_(context.requested_backend),
         max_iterations_(descriptor.max_iterations == 0u ? 100u : descriptor.max_iterations),
         diis_history_(descriptor.diis_history == 0u ? 8u : descriptor.diis_history),
-        energy_tolerance_(descriptor.energy_tolerance > 0.0 ? descriptor.energy_tolerance
-                                                            : 1.0e-9),
+        energy_tolerance_(descriptor.energy_tolerance > 0.0 ? descriptor.energy_tolerance : 1.0e-9),
         density_tolerance_(descriptor.density_tolerance > 0.0 ? descriptor.density_tolerance
                                                               : 1.0e-6),
         screening_tolerance_(descriptor.screening_tolerance > 0.0 ? descriptor.screening_tolerance
@@ -5977,8 +5976,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
                         "periodic PBE RKS currently requires FP64 precision");
     }
     if (system_.charge != 0) {
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic PBE RKS currently requires electrically neutral cells (charge == 0)");
+      throw MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "periodic PBE RKS currently requires electrically neutral cells (charge == 0)");
     }
     if (system_.multiplicity != 1u || system_.electron_count <= 0 ||
         (system_.electron_count % 2) != 0) {
@@ -6020,9 +6020,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
 
     dft::PeriodicRksResult periodic_result;
     std::string detail;
-    if (!dft::run_periodic_pbe_rks_cpu(system_,
-                                       auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr, options,
-                                       periodic_result, detail)) {
+    if (!dft::run_periodic_pbe_rks_cpu(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
+                                       options, periodic_result, detail)) {
       throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
                         detail.empty() ? "periodic PBE RKS execution failed" : detail);
     }
