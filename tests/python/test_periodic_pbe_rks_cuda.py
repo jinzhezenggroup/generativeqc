@@ -27,13 +27,12 @@ ANGSTROM_TO_BOHR = 1.0 / 0.529177210903
 def _cuda_available() -> bool:
     """Probe CUDA runtime availability independently of periodic PBE admission."""
     try:
-        from generativeqc import _native
-
-        lib = _native.load_library(device="cuda", device_id=0)
-        if getattr(lib, "generativeqc_context_create_cuda", None) is None:
-            return False
         calc = Calculator("rhf", basis="sto-3g", device="cuda")
-        return calc.device == "cuda"
+        calc.singlepoint(
+            [Atom("H", (0.0, 0.0, 0.0)), Atom("H", (0.0, 0.0, 1.4))],
+            properties=("energy",),
+        )
+        return True
     except (RuntimeError, OSError, NotImplementedError, ValueError):
         return False
 
