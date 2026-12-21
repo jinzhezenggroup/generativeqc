@@ -1,0 +1,7 @@
+{
+  "path": "src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.cu",
+  "reason": "Native CUDA Gamma-point periodic GFN2-xTB energy, force, and Cauchy stress runtime (Issue #805 P1.4) combining device-resident pair integrals, 3-D Ewald ES2/AES2, D4 dispersion, cuSOLVER generalized eigensolver, and warm-start SCC checkpoints.",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "gfn2"
+}
