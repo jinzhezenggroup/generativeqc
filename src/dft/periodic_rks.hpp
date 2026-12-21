@@ -32,6 +32,8 @@ struct PeriodicRksOptions {
   double df_omega_override{0.0};
   double df_metric_threshold{1.0e-9};
   std::size_t df_memory_budget_bytes{512ull * 1024ull * 1024ull};
+  /** When true, also compute exact analytic periodic atomic forces (-dE/dR). */
+  bool compute_forces{false};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */
@@ -57,6 +59,8 @@ struct PeriodicRksResult {
   std::vector<double> density;
   std::vector<double> fock;
   std::vector<double> orbital_energies;
+  /** Analytic periodic atomic forces -dE/dR [3 * nat] (Hartree/Bohr) when requested. */
+  std::vector<double> forces;
 };
 
 /** Run native CPU Gamma-point all-electron periodic RKS PBE using:
@@ -71,6 +75,7 @@ namespace detail {
 
 /** Precomputed public AO shell metadata for periodic Bloch-sum grid evaluation. */
 struct PeriodicGridShell {
+  std::size_t atom_index{};
   std::size_t ao_begin{};
   std::size_t ao_count{};
   unsigned l{};
@@ -82,10 +87,13 @@ struct PeriodicGridShell {
   std::vector<double> cart_to_ao;
 };
 
-/** Periodic Becke unit-cell quadrature grid (wrapped Bohr coordinates and weights). */
+/** Periodic Becke unit-cell quadrature grid (wrapped Bohr coordinates, weights,
+ * and owner-atom metadata for analytic Becke weight derivatives). */
 struct PeriodicUnitCellGrid {
   std::vector<double> points;
   std::vector<double> weights;
+  std::vector<std::uint32_t> owner_atom;
+  std::vector<double> owner_shifted;
 
   [[nodiscard]] std::size_t size() const noexcept { return weights.size(); }
 };

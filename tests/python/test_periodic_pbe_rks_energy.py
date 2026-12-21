@@ -108,7 +108,7 @@ def test_periodic_pbe_capabilities_and_metadata_contract() -> None:
     pcaps = calc.capabilities.periodic
     assert pcaps.supported is True
     assert pcaps.supported_dimensionalities == frozenset({3})
-    assert pcaps.supported_properties == frozenset({"energy"})
+    assert pcaps.supported_properties == frozenset({"energy", "forces"})
     assert pcaps.supported_backends == frozenset({"cpu"})
     assert pcaps.supports_gamma_only is True
     assert pcaps.supports_kpoints is False
@@ -286,8 +286,6 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
     calc = Calculator("pbe-rks", basis="sto-3g", device="cpu")
 
     # Non-admitted properties and endpoints.
-    with pytest.raises(NotImplementedError):
-        calc.singlepoint(cell, properties=("energy", "forces"))
     with pytest.raises(NotImplementedError):
         calc.singlepoint(cell, properties=("energy", "stress"))
     with pytest.raises(NotImplementedError):

@@ -26,7 +26,7 @@ namespace generativeqc::dft {
 namespace {
 
 constexpr double kZeroDistEps = 1.0e-12;
-constexpr double kBeckeClusterCutoffBohr = 12.0;
+constexpr double kBeckeClusterRadiusBohr = 15.0;
 constexpr double kBeckeWeightFloor = 1.0e-15;
 constexpr std::size_t kXcTilePoints = 256u;
 constexpr std::size_t kMaxPrecomputedAoGridBytes = 128ull * 1024ull * 1024ull;
@@ -40,11 +40,116 @@ inline std::array<double, 3> min_image_displacement(const core::PeriodicCell& ce
   return cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(first, second));
 }
 
-inline std::array<double, 3> wrap_into_cell(const core::PeriodicCell& cell,
-                                            const std::array<double, 3>& pos) noexcept {
+inline std::array<double, 3> wrap_into_centered_cell(const core::PeriodicCell& cell,
+                                                     const std::array<double, 3>& pos) noexcept {
   const auto f = cell.cartesian_to_fractional(pos);
   return cell.fractional_to_cartesian(
-      {f[0] - std::floor(f[0]), f[1] - std::floor(f[1]), f[2] - std::floor(f[2])});
+      {f[0] - std::round(f[0]), f[1] - std::round(f[1]), f[2] - std::round(f[2])});
+}
+
+struct BeckeClusterImage {
+  std::size_t atom{};
+  std::array<double, 3> pos{};
+};
+
+/** Precomputed fixed periodic Becke atom-image cluster centered on [-0.5, 0.5)^3.
+ *
+ * Using a fixed lattice-index cluster (independent of pairwise distances to each
+ * quadrature point) eliminates hard-cutoff discontinuities in Becke weights
+ * under nuclear displacements while allowing pairwise inter-image distances
+ * R_{ab} and Bragg-Slater adjustments a_{ab} to be precomputed once per cell.
+ */
+struct PeriodicBeckeCluster {
+  std::size_t nat{};
+  std::vector<std::array<double, 3>> wrapped_atoms;
+  std::vector<BeckeClusterImage> images;
+  std::vector<double> a_adj_atom;
+  std::vector<double> rab;
+  std::vector<double> inv_rab;
+  std::vector<double> inv_rab2;
+  std::vector<double> rab_vec;
+  std::vector<double> pair_a_adj;
+};
+
+bool build_periodic_becke_cluster(const core::PeriodicCell& cell, const core::System& system,
+                                  const GridSpec& spec, PeriodicBeckeCluster& cluster,
+                                  std::string& error) {
+  const std::size_t nat = system.atoms.size();
+  cluster = {};
+  cluster.nat = nat;
+  cluster.wrapped_atoms.resize(nat);
+  for (std::size_t i = 0; i < nat; ++i) {
+    cluster.wrapped_atoms[i] = wrap_into_centered_cell(cell, system.atoms[i].position);
+  }
+  cluster.a_adj_atom.assign(nat * nat, 0.0);
+  for (std::size_t i = 0; i < nat; ++i) {
+    const unsigned zi = static_cast<unsigned>(system.atoms[i].atomic_number);
+    for (std::size_t j = 0; j < nat; ++j) {
+      if (i == j) continue;
+      const unsigned zj = static_cast<unsigned>(system.atoms[j].atomic_number);
+      cluster.a_adj_atom[i * nat + j] = grid_radius_adjustment(spec, zi, zj);
+    }
+  }
+
+  // Always include the [-1, 1]^3 nearest-neighbor shell around [-0.5, 0.5)^3
+  // plus all lattice translations with |T| <= kBeckeClusterRadiusBohr.
+  std::array<std::int32_t, 3> bounds{};
+  if (!cell.direct_search_bounds(kBeckeClusterRadiusBohr, 0.5, bounds, error)) {
+    return false;
+  }
+  const int bx = std::max<int>(1, bounds[0]);
+  const int by = std::max<int>(1, bounds[1]);
+  const int bz = std::max<int>(1, bounds[2]);
+  const double r_cut_sq = kBeckeClusterRadiusBohr * kBeckeClusterRadiusBohr;
+
+  for (int nx = -bx; nx <= bx; ++nx) {
+    for (int ny = -by; ny <= by; ++ny) {
+      for (int nz = -bz; nz <= bz; ++nz) {
+        const auto t = cell.fractional_to_cartesian(
+            {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
+        const double t2 = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+        const bool in_nearest = (std::abs(nx) <= 1 && std::abs(ny) <= 1 && std::abs(nz) <= 1);
+        if (!in_nearest && t2 > r_cut_sq) continue;
+        for (std::size_t j = 0; j < nat; ++j) {
+          cluster.images.push_back(
+              {j,
+               {cluster.wrapped_atoms[j][0] + t[0], cluster.wrapped_atoms[j][1] + t[1],
+                cluster.wrapped_atoms[j][2] + t[2]}});
+        }
+      }
+    }
+  }
+
+  const std::size_t m = cluster.images.size();
+  cluster.rab.assign(m * m, 0.0);
+  cluster.inv_rab.assign(m * m, 0.0);
+  cluster.inv_rab2.assign(m * m, 0.0);
+  cluster.rab_vec.assign(3u * m * m, 0.0);
+  cluster.pair_a_adj.assign(m * m, 0.0);
+  for (std::size_t a = 0; a < m; ++a) {
+    const auto& pa = cluster.images[a].pos;
+    const std::size_t ata = cluster.images[a].atom;
+    for (std::size_t b = 0; b < m; ++b) {
+      if (a == b) continue;
+      const auto& pb = cluster.images[b].pos;
+      const double dx = pa[0] - pb[0];
+      const double dy = pa[1] - pb[1];
+      const double dz = pa[2] - pb[2];
+      const double d2 = dx * dx + dy * dy + dz * dz;
+      const double d = std::sqrt(d2);
+      const std::size_t idx = a * m + b;
+      cluster.rab[idx] = d;
+      if (d > kZeroDistEps) {
+        cluster.inv_rab[idx] = 1.0 / d;
+        cluster.inv_rab2[idx] = 1.0 / d2;
+      }
+      cluster.rab_vec[3u * idx] = dx;
+      cluster.rab_vec[3u * idx + 1u] = dy;
+      cluster.rab_vec[3u * idx + 2u] = dz;
+      cluster.pair_a_adj[idx] = cluster.a_adj_atom[ata * nat + cluster.images[b].atom];
+    }
+  }
+  return true;
 }
 
 inline double becke_step(double mu, unsigned iterations) noexcept {
@@ -53,6 +158,28 @@ inline double becke_step(double mu, unsigned iterations) noexcept {
     x = 0.5 * x * (3.0 - x * x);
   }
   return 0.5 * (1.0 - x);
+}
+
+inline void becke_step_and_deriv(double mu, unsigned iterations, double& s_out,
+                                 double& ds_dmu_out) noexcept {
+  if (mu <= -1.0) {
+    s_out = 1.0;
+    ds_dmu_out = 0.0;
+    return;
+  }
+  if (mu >= 1.0) {
+    s_out = 0.0;
+    ds_dmu_out = 0.0;
+    return;
+  }
+  double x = mu;
+  double dx = 1.0;
+  for (unsigned it = 0; it < iterations; ++it) {
+    dx *= 1.5 * (1.0 - x * x);
+    x = 0.5 * x * (3.0 - x * x);
+  }
+  s_out = 0.5 * (1.0 - x);
+  ds_dmu_out = -0.5 * dx;
 }
 
 }  // namespace
@@ -68,6 +195,7 @@ std::vector<PeriodicGridShell> prepare_periodic_grid_shells(const core::System& 
   const double log_tol = std::max(1.0, -std::log(std::max(screening, 1.0e-16)) + 4.0);
   for (const core::Shell& shell : system.shells) {
     PeriodicGridShell info;
+    info.atom_index = shell.atom_index;
     info.l = shell.angular_momentum;
     info.center = system.atoms[shell.atom_index].position;
     info.primitives = shell.primitives;
@@ -110,48 +238,11 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
     return false;
   }
 
-  // Wrap atomic centers into the fundamental unit cell for uniform neighbor search.
-  std::vector<std::array<double, 3>> wrapped_atoms(nat);
-  for (std::size_t i = 0; i < nat; ++i) {
-    wrapped_atoms[i] = wrap_into_cell(cell, system.atoms[i].position);
+  PeriodicBeckeCluster cluster;
+  if (!build_periodic_becke_cluster(cell, system, spec, cluster, error)) {
+    return false;
   }
-
-  // Precompute pairwise Bragg-Slater radius adjustments a_ij.
-  std::vector<double> a_adj(nat * nat, 0.0);
-  for (std::size_t i = 0; i < nat; ++i) {
-    const unsigned zi = static_cast<unsigned>(system.atoms[i].atomic_number);
-    for (std::size_t j = 0; j < nat; ++j) {
-      if (i == j) continue;
-      const unsigned zj = static_cast<unsigned>(system.atoms[j].atomic_number);
-      a_adj[i * nat + j] = grid_radius_adjustment(spec, zi, zj);
-    }
-  }
-
-  // Enumerate direct translations covering the Becke partition cluster around
-  // the unit cell. Use a full-cell (1.0) fractional margin because wrapped
-  // atoms and wrapped quadrature points both span [0, 1) and can differ by
-  // almost one lattice vector across opposite faces of large cells.
-  std::array<std::int32_t, 3> bounds{};
-  if (!cell.direct_search_bounds(kBeckeClusterCutoffBohr, 1.0, bounds, error)) return false;
-
-  struct ClusterImage {
-    std::size_t atom{};
-    std::array<double, 3> pos{};
-  };
-  std::vector<ClusterImage> all_images;
-  for (int nx = -bounds[0]; nx <= bounds[0]; ++nx) {
-    for (int ny = -bounds[1]; ny <= bounds[1]; ++ny) {
-      for (int nz = -bounds[2]; nz <= bounds[2]; ++nz) {
-        const auto t = cell.fractional_to_cartesian(
-            {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
-        for (std::size_t j = 0; j < nat; ++j) {
-          all_images.push_back({j,
-                                {wrapped_atoms[j][0] + t[0], wrapped_atoms[j][1] + t[1],
-                                 wrapped_atoms[j][2] + t[2]}});
-        }
-      }
-    }
-  }
+  const std::size_t m_base = cluster.images.size();
 
   // Precompute atomic quadrature rules per unique atomic number.
   std::vector<std::vector<std::array<double, 4>>> atom_rules(nat);
@@ -182,6 +273,8 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
 
   std::vector<std::vector<double>> tls_points(nthreads);
   std::vector<std::vector<double>> tls_weights(nthreads);
+  std::vector<std::vector<std::uint32_t>> tls_owners(nthreads);
+  std::vector<std::vector<double>> tls_owner_shifted(nthreads);
 
   auto worker = [&](unsigned tid) {
     const std::size_t n = raw_points.size();
@@ -189,101 +282,99 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
     const std::size_t end = (n * (tid + 1u)) / nthreads;
     auto& out_pts = tls_points[tid];
     auto& out_wts = tls_weights[tid];
+    auto& out_own = tls_owners[tid];
+    auto& out_osh = tls_owner_shifted[tid];
     out_pts.reserve(3u * (end - begin));
     out_wts.reserve(end - begin);
+    out_own.reserve(end - begin);
+    out_osh.reserve(3u * (end - begin));
 
-    std::vector<ClusterImage> local_imgs;
-    std::vector<double> dists;
-    std::vector<double> cell_p;
+    std::vector<double> dists(m_base + 1u, 0.0);
+    std::vector<double> cell_p(m_base + 1u, 0.0);
 
     for (std::size_t idx = begin; idx < end; ++idx) {
       const std::size_t owner = raw_points[idx].owner;
       const auto& pt = raw_points[idx].pt;
-      const auto& owner_pos = wrapped_atoms[owner];
+      const auto& owner_pos = cluster.wrapped_atoms[owner];
       const double rx = owner_pos[0] + pt[0];
       const double ry = owner_pos[1] + pt[1];
       const double rz = owner_pos[2] + pt[2];
       const double r_owner = std::sqrt(pt[0] * pt[0] + pt[1] * pt[1] + pt[2] * pt[2]);
 
-      // Shift r into the unit cell by integer lattice translation T_shift;
-      // the owner image shifts by the exact same -T_shift.
+      // Shift r into the centered unit cell [-0.5, 0.5)^3 by integer lattice
+      // translation T_shift; the owner image shifts by the exact same -T_shift.
       const auto frac = cell.cartesian_to_fractional({rx, ry, rz});
-      const double sx = std::floor(frac[0]);
-      const double sy = std::floor(frac[1]);
-      const double sz = std::floor(frac[2]);
+      const double sx = std::round(frac[0]);
+      const double sy = std::round(frac[1]);
+      const double sz = std::round(frac[2]);
       const auto shift_cart = cell.fractional_to_cartesian({sx, sy, sz});
       const std::array<double, 3> r_wrapped{rx - shift_cart[0], ry - shift_cart[1],
                                             rz - shift_cart[2]};
       const std::array<double, 3> owner_shifted{
           owner_pos[0] - shift_cart[0], owner_pos[1] - shift_cart[1], owner_pos[2] - shift_cart[2]};
 
-      local_imgs.clear();
-      dists.clear();
       std::size_t owner_local_idx = std::numeric_limits<std::size_t>::max();
-      double min_dist = r_owner;
-
-      for (const auto& im : all_images) {
+      for (std::size_t a = 0; a < m_base; ++a) {
+        const auto& im = cluster.images[a];
         const double dx = r_wrapped[0] - im.pos[0];
         const double dy = r_wrapped[1] - im.pos[1];
         const double dz = r_wrapped[2] - im.pos[2];
-        const double d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < min_dist * min_dist) min_dist = std::sqrt(d2);
-      }
-
-      if (r_owner > min_dist + kBeckeClusterCutoffBohr) continue;
-      const double local_cut = min_dist + 8.0;
-      const double local_cut_sq = local_cut * local_cut;
-
-      for (const auto& im : all_images) {
-        const double dx = r_wrapped[0] - im.pos[0];
-        const double dy = r_wrapped[1] - im.pos[1];
-        const double dz = r_wrapped[2] - im.pos[2];
-        const double d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > local_cut_sq) continue;
-        const double d = std::sqrt(d2);
-        if (im.atom == owner) {
+        dists[a] = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (owner_local_idx == std::numeric_limits<std::size_t>::max() && im.atom == owner) {
           const double odx = im.pos[0] - owner_shifted[0];
           const double ody = im.pos[1] - owner_shifted[1];
           const double odz = im.pos[2] - owner_shifted[2];
           if (odx * odx + ody * ody + odz * odz < 1.0e-18) {
-            owner_local_idx = local_imgs.size();
+            owner_local_idx = a;
           }
         }
-        local_imgs.push_back(im);
-        dists.push_back(d);
       }
-      if (owner_local_idx == std::numeric_limits<std::size_t>::max()) {
-        owner_local_idx = local_imgs.size();
-        local_imgs.push_back({owner, owner_shifted});
-        dists.push_back(r_owner);
+      const bool extra_owner = (owner_local_idx == std::numeric_limits<std::size_t>::max());
+      const std::size_t m = extra_owner ? (m_base + 1u) : m_base;
+      if (extra_owner) {
+        owner_local_idx = m_base;
+        dists[m_base] = r_owner;
       }
 
-      const std::size_t m = local_imgs.size();
-      cell_p.assign(m, 0.0);
-      for (std::size_t a = 0; a < m; ++a) {
-        const auto& ima = local_imgs[a];
+      std::fill(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m), 0.0);
+      for (std::size_t a = 0; a < m_base; ++a) {
         const double ra = dists[a];
+        const double* inv_row = cluster.inv_rab.data() + a * m_base;
+        const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
         for (std::size_t b = 0; b < a; ++b) {
-          const auto& imb = local_imgs[b];
-          const double dx = ima.pos[0] - imb.pos[0];
-          const double dy = ima.pos[1] - imb.pos[1];
-          const double dz = ima.pos[2] - imb.pos[2];
-          const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
-          if (rab < kZeroDistEps) continue;
-          const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
-          const double aij = a_adj[ima.atom * nat + imb.atom];
-          const double nu = mu + aij * (1.0 - mu * mu);
+          const double inv_rab = inv_row[b];
+          if (inv_rab == 0.0) continue;
+          const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
+          const double nu = mu + adj_row[b] * (1.0 - mu * mu);
           const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
           cell_p[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
           cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
         }
       }
+      if (extra_owner) {
+        const double ra = dists[m_base];
+        for (std::size_t b = 0; b < m_base; ++b) {
+          const auto& imb = cluster.images[b];
+          const double dx = owner_shifted[0] - imb.pos[0];
+          const double dy = owner_shifted[1] - imb.pos[1];
+          const double dz = owner_shifted[2] - imb.pos[2];
+          const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
+          if (rab < kZeroDistEps) continue;
+          const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
+          const double aij = cluster.a_adj_atom[owner * nat + imb.atom];
+          const double nu = mu + aij * (1.0 - mu * mu);
+          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
+          cell_p[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
+          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
+        }
+      }
 
-      const double max_log = *std::max_element(cell_p.begin(), cell_p.end());
+      const double max_log =
+          *std::max_element(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m));
       double p_sum = 0.0;
-      for (double& v : cell_p) {
-        v = std::exp(v - max_log);
-        p_sum += v;
+      for (std::size_t a = 0; a < m; ++a) {
+        cell_p[a] = std::exp(cell_p[a] - max_log);
+        p_sum += cell_p[a];
       }
       if (!(p_sum > 0.0) || !std::isfinite(p_sum)) continue;
       const double w_becke = cell_p[owner_local_idx] / p_sum;
@@ -295,6 +386,10 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
       out_pts.push_back(r_wrapped[1]);
       out_pts.push_back(r_wrapped[2]);
       out_wts.push_back(w_tot);
+      out_own.push_back(static_cast<std::uint32_t>(owner));
+      out_osh.push_back(owner_shifted[0]);
+      out_osh.push_back(owner_shifted[1]);
+      out_osh.push_back(owner_shifted[2]);
     }
   };
 
@@ -336,13 +431,20 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
 
   grid.points.clear();
   grid.weights.clear();
+  grid.owner_atom.clear();
+  grid.owner_shifted.clear();
   std::size_t total_kept = 0;
   for (const auto& wv : tls_weights) total_kept += wv.size();
   grid.points.reserve(3u * total_kept);
   grid.weights.reserve(total_kept);
+  grid.owner_atom.reserve(total_kept);
+  grid.owner_shifted.reserve(3u * total_kept);
   for (unsigned tid = 0; tid < nthreads; ++tid) {
     grid.points.insert(grid.points.end(), tls_points[tid].begin(), tls_points[tid].end());
     grid.weights.insert(grid.weights.end(), tls_weights[tid].begin(), tls_weights[tid].end());
+    grid.owner_atom.insert(grid.owner_atom.end(), tls_owners[tid].begin(), tls_owners[tid].end());
+    grid.owner_shifted.insert(grid.owner_shifted.end(), tls_owner_shifted[tid].begin(),
+                              tls_owner_shifted[tid].end());
   }
 
   if (grid.size() == 0u) {
@@ -727,6 +829,456 @@ std::vector<double> density_from_canonical_orbitals(const std::vector<double>& c
   return d;
 }
 
+std::vector<double> energy_weighted_density_from_orbitals(const std::vector<double>& c_mat,
+                                                          const std::vector<double>& eps,
+                                                          std::size_t nbf, std::size_t nmo,
+                                                          std::size_t nocc) {
+  std::vector<double> w(nbf * nbf, 0.0);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    const double* ci = c_mat.data() + i * nmo;
+    for (std::size_t j = 0; j <= i; ++j) {
+      const double* cj = c_mat.data() + j * nmo;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < nocc; ++k) acc += eps[k] * ci[k] * cj[k];
+      w[i * nbf + j] = 2.0 * acc;
+      w[j * nbf + i] = 2.0 * acc;
+    }
+  }
+  return w;
+}
+
+/** Evaluate exact analytic periodic Becke XC nuclear gradient dE_xc/dR_I [3 * nat]
+ * including: (a) AO basis-center 1st and 2nd spatial derivatives, (b) grid-point
+ * rigid translation with its owner atom, and (c) exact periodic Becke partition
+ * weight derivatives dW_owner/dR_K in log-space. */
+bool evaluate_periodic_pbe_xc_gradient(const core::PeriodicCell& cell, const core::System& system,
+                                       const std::vector<PeriodicGridShell>& shells,
+                                       const std::vector<core::LatticeTranslation>& ao_trans,
+                                       const PeriodicUnitCellGrid& grid, const GridSpec& spec,
+                                       std::size_t nbf, const std::vector<double>& density,
+                                       std::vector<double>& grad_out, std::string& error) {
+  const std::size_t nat = system.atoms.size();
+  const std::size_t npts = grid.size();
+  grad_out.assign(3u * nat, 0.0);
+  if (npts == 0u || nat == 0u || nbf == 0u) return true;
+
+  std::vector<std::size_t> ao_atom(nbf, 0u);
+  for (const auto& sh : shells) {
+    for (std::size_t a = 0; a < sh.ao_count; ++a) ao_atom[sh.ao_begin + a] = sh.atom_index;
+  }
+
+  PeriodicBeckeCluster cluster;
+  if (!build_periodic_becke_cluster(cell, system, spec, cluster, error)) {
+    return false;
+  }
+  const std::size_t m_base = cluster.images.size();
+
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+  const unsigned iters = spec.partition_iterations == 0u ? 3u : spec.partition_iterations;
+  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned nthreads = static_cast<unsigned>(
+      std::min<std::size_t>(std::min(hw, 32u), std::max<std::size_t>(1u, npts / 256u)));
+
+  std::vector<std::vector<double>> tls_grad(nthreads, std::vector<double>(3u * nat, 0.0));
+  std::vector<std::string> tls_err(nthreads);
+
+  auto worker = [&](unsigned tid) {
+    const std::size_t begin = (npts * tid) / nthreads;
+    const std::size_t end = (npts * (tid + 1u)) / nthreads;
+    auto& lg = tls_grad[tid];
+
+    std::vector<double> phi(nbf, 0.0), gx(nbf, 0.0), gy(nbf, 0.0), gz(nbf, 0.0);
+    std::vector<double> hxx(nbf, 0.0), hxy(nbf, 0.0), hxz(nbf, 0.0);
+    std::vector<double> hyy(nbf, 0.0), hyz(nbf, 0.0), hzz(nbf, 0.0);
+    std::vector<double> xm(nbf, 0.0), yx(nbf, 0.0), yy(nbf, 0.0), yz(nbf, 0.0);
+    std::vector<double> c_val, c_gx, c_gy, c_gz, c_xx, c_xy, c_xz, c_yy, c_yz, c_zz;
+    std::vector<double> dists(m_base + 1u, 0.0);
+    std::vector<double> cell_p(m_base + 1u, 0.0);
+    std::vector<double> cell_w(m_base + 1u, 0.0);
+
+    for (std::size_t g = begin; g < end; ++g) {
+      const double wg = grid.weights[g];
+      const std::size_t owner = grid.owner_atom[g];
+      const std::array<double, 3> r{grid.points[3u * g], grid.points[3u * g + 1u],
+                                    grid.points[3u * g + 2u]};
+
+      std::fill(phi.begin(), phi.end(), 0.0);
+      std::fill(gx.begin(), gx.end(), 0.0);
+      std::fill(gy.begin(), gy.end(), 0.0);
+      std::fill(gz.begin(), gz.end(), 0.0);
+      std::fill(hxx.begin(), hxx.end(), 0.0);
+      std::fill(hxy.begin(), hxy.end(), 0.0);
+      std::fill(hxz.begin(), hxz.end(), 0.0);
+      std::fill(hyy.begin(), hyy.end(), 0.0);
+      std::fill(hyz.begin(), hyz.end(), 0.0);
+      std::fill(hzz.begin(), hzz.end(), 0.0);
+
+      for (const auto& sh : shells) {
+        const std::size_t ncart = sh.cart_components.size();
+        c_val.assign(ncart, 0.0);
+        c_gx.assign(ncart, 0.0);
+        c_gy.assign(ncart, 0.0);
+        c_gz.assign(ncart, 0.0);
+        c_xx.assign(ncart, 0.0);
+        c_xy.assign(ncart, 0.0);
+        c_xz.assign(ncart, 0.0);
+        c_yy.assign(ncart, 0.0);
+        c_yz.assign(ncart, 0.0);
+        c_zz.assign(ncart, 0.0);
+
+        const auto base_d = min_image_displacement(cell, r, sh.center);
+        const double tr_break_sq = (std::sqrt(sh.cutoff_radius_sq) + half_diag) *
+                                   (std::sqrt(sh.cutoff_radius_sq) + half_diag);
+        bool any_hit = false;
+
+        for (const auto& tr : ao_trans) {
+          if (tr.norm_squared > tr_break_sq) break;
+          const double dx = base_d[0] - tr.vector[0];
+          const double dy = base_d[1] - tr.vector[1];
+          const double dz = base_d[2] - tr.vector[2];
+          const double r2 = dx * dx + dy * dy + dz * dz;
+          if (r2 > sh.cutoff_radius_sq) continue;
+
+          double r0 = 0.0, r1 = 0.0, r2d = 0.0;
+          for (const auto& pr : sh.primitives) {
+            const double e = pr.coefficient * std::exp(-pr.exponent * r2);
+            const double m2a = -2.0 * pr.exponent;
+            r0 += e;
+            r1 += m2a * e;
+            r2d += m2a * m2a * e;
+          }
+          if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
+          any_hit = true;
+
+          double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          for (unsigned k = 1u; k <= sh.l; ++k) {
+            px[k] = px[k - 1u] * dx;
+            py[k] = py[k - 1u] * dy;
+            pz[k] = pz[k - 1u] * dz;
+          }
+
+          for (std::size_t c = 0; c < ncart; ++c) {
+            const auto& lc = sh.cart_components[c];
+            const unsigned lx = lc[0], ly = lc[1], lz = lc[2];
+            const double p = px[lx] * py[ly] * pz[lz];
+            const double p_x =
+                (lx > 0u) ? static_cast<double>(lx) * px[lx - 1u] * py[ly] * pz[lz] : 0.0;
+            const double p_y =
+                (ly > 0u) ? static_cast<double>(ly) * px[lx] * py[ly - 1u] * pz[lz] : 0.0;
+            const double p_z =
+                (lz > 0u) ? static_cast<double>(lz) * px[lx] * py[ly] * pz[lz - 1u] : 0.0;
+            const double p_xx =
+                (lx > 1u) ? static_cast<double>(lx * (lx - 1u)) * px[lx - 2u] * py[ly] * pz[lz]
+                          : 0.0;
+            const double p_yy =
+                (ly > 1u) ? static_cast<double>(ly * (ly - 1u)) * px[lx] * py[ly - 2u] * pz[lz]
+                          : 0.0;
+            const double p_zz =
+                (lz > 1u) ? static_cast<double>(lz * (lz - 1u)) * px[lx] * py[ly] * pz[lz - 2u]
+                          : 0.0;
+            const double p_xy = (lx > 0u && ly > 0u) ? static_cast<double>(lx * ly) * px[lx - 1u] *
+                                                           py[ly - 1u] * pz[lz]
+                                                     : 0.0;
+            const double p_xz = (lx > 0u && lz > 0u) ? static_cast<double>(lx * lz) * px[lx - 1u] *
+                                                           py[ly] * pz[lz - 1u]
+                                                     : 0.0;
+            const double p_yz = (ly > 0u && lz > 0u) ? static_cast<double>(ly * lz) * px[lx] *
+                                                           py[ly - 1u] * pz[lz - 1u]
+                                                     : 0.0;
+
+            c_val[c] += p * r0;
+            c_gx[c] += p_x * r0 + p * dx * r1;
+            c_gy[c] += p_y * r0 + p * dy * r1;
+            c_gz[c] += p_z * r0 + p * dz * r1;
+
+            c_xx[c] += p_xx * r0 + (2.0 * dx * p_x + p) * r1 + p * dx * dx * r2d;
+            c_yy[c] += p_yy * r0 + (2.0 * dy * p_y + p) * r1 + p * dy * dy * r2d;
+            c_zz[c] += p_zz * r0 + (2.0 * dz * p_z + p) * r1 + p * dz * dz * r2d;
+            c_xy[c] += p_xy * r0 + (dy * p_x + dx * p_y) * r1 + p * dx * dy * r2d;
+            c_xz[c] += p_xz * r0 + (dz * p_x + dx * p_z) * r1 + p * dx * dz * r2d;
+            c_yz[c] += p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
+          }
+        }
+        if (!any_hit) continue;
+
+        for (std::size_t a = 0; a < sh.ao_count; ++a) {
+          const std::size_t mu = sh.ao_begin + a;
+          for (std::size_t c = 0; c < ncart; ++c) {
+            const double w = sh.cart_to_ao[a * ncart + c];
+            if (w == 0.0) continue;
+            phi[mu] += w * c_val[c];
+            gx[mu] += w * c_gx[c];
+            gy[mu] += w * c_gy[c];
+            gz[mu] += w * c_gz[c];
+            hxx[mu] += w * c_xx[c];
+            hxy[mu] += w * c_xy[c];
+            hxz[mu] += w * c_xz[c];
+            hyy[mu] += w * c_yy[c];
+            hyz[mu] += w * c_yz[c];
+            hzz[mu] += w * c_zz[c];
+          }
+        }
+      }
+
+      double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0;
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const double* drow = density.data() + mu * nbf;
+        double sx = 0.0, syx = 0.0, syy = 0.0, syz = 0.0;
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          const double d = drow[nu];
+          sx += d * phi[nu];
+          syx += d * gx[nu];
+          syy += d * gy[nu];
+          syz += d * gz[nu];
+        }
+        xm[mu] = sx;
+        yx[mu] = syx;
+        yy[mu] = syy;
+        yz[mu] = syz;
+        rho += sx * phi[mu];
+        grx += sx * gx[mu];
+        gry += sx * gy[mu];
+        grz += sx * gz[mu];
+      }
+      grx *= 2.0;
+      gry *= 2.0;
+      grz *= 2.0;
+
+      if (rho < 0.0 && rho > -1.0e-12) {
+        rho = 0.0;
+        grx = gry = grz = 0.0;
+      }
+      if (rho < 0.0 || !std::isfinite(rho)) {
+        if (tls_err[tid].empty()) {
+          tls_err[tid] = "periodic PBE XC gradient encountered negative or non-finite density";
+        }
+        return;
+      }
+      if (rho == 0.0) continue;
+
+      const double rho_spin[2]{0.5 * rho, 0.5 * rho};
+      const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
+                                   {0.5 * grx, 0.5 * gry, 0.5 * grz}};
+      const auto val = point::evaluate(true, rho_spin, grad_spin);
+      if (!val.valid) {
+        if (tls_err[tid].empty()) {
+          tls_err[tid] = "shared PBE XC evaluator rejected density during force evaluation";
+        }
+        return;
+      }
+
+      const double vr = wg * val.rho[0];
+      const double vgx = wg * val.gradient[0][0];
+      const double vgy = wg * val.gradient[0][1];
+      const double vgz = wg * val.gradient[0][2];
+
+      double sum_ao[3]{0.0, 0.0, 0.0};
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const std::size_t at = ao_atom[mu];
+        const double xmu = xm[mu];
+        const double vdot_y = vgx * yx[mu] + vgy * yy[mu] + vgz * yz[mu];
+        const double d_x = -2.0 * ((vr * xmu + vdot_y) * gx[mu] +
+                                   xmu * (vgx * hxx[mu] + vgy * hxy[mu] + vgz * hxz[mu]));
+        const double d_y = -2.0 * ((vr * xmu + vdot_y) * gy[mu] +
+                                   xmu * (vgx * hxy[mu] + vgy * hyy[mu] + vgz * hyz[mu]));
+        const double d_z = -2.0 * ((vr * xmu + vdot_y) * gz[mu] +
+                                   xmu * (vgx * hxz[mu] + vgy * hyz[mu] + vgz * hzz[mu]));
+        lg[3u * at] += d_x;
+        lg[3u * at + 1u] += d_y;
+        lg[3u * at + 2u] += d_z;
+        sum_ao[0] += d_x;
+        sum_ao[1] += d_y;
+        sum_ao[2] += d_z;
+      }
+      lg[3u * owner] -= sum_ao[0];
+      lg[3u * owner + 1u] -= sum_ao[1];
+      lg[3u * owner + 2u] -= sum_ao[2];
+
+      const double eps_w = wg * val.energy;
+      if (eps_w == 0.0) continue;
+      const std::array<double, 3> owner_shifted{grid.owner_shifted[3u * g],
+                                                grid.owner_shifted[3u * g + 1u],
+                                                grid.owner_shifted[3u * g + 2u]};
+      const double r_owner = std::sqrt((r[0] - owner_shifted[0]) * (r[0] - owner_shifted[0]) +
+                                       (r[1] - owner_shifted[1]) * (r[1] - owner_shifted[1]) +
+                                       (r[2] - owner_shifted[2]) * (r[2] - owner_shifted[2]));
+
+      std::size_t owner_local_idx = std::numeric_limits<std::size_t>::max();
+      for (std::size_t a = 0; a < m_base; ++a) {
+        const auto& im = cluster.images[a];
+        const double dx = r[0] - im.pos[0];
+        const double dy = r[1] - im.pos[1];
+        const double dz = r[2] - im.pos[2];
+        dists[a] = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (owner_local_idx == std::numeric_limits<std::size_t>::max() && im.atom == owner) {
+          const double odx = im.pos[0] - owner_shifted[0];
+          const double ody = im.pos[1] - owner_shifted[1];
+          const double odz = im.pos[2] - owner_shifted[2];
+          if (odx * odx + ody * ody + odz * odz < 1.0e-18) owner_local_idx = a;
+        }
+      }
+      const bool extra_owner = (owner_local_idx == std::numeric_limits<std::size_t>::max());
+      const std::size_t m = extra_owner ? (m_base + 1u) : m_base;
+      if (extra_owner) {
+        owner_local_idx = m_base;
+        dists[m_base] = r_owner;
+      }
+      if (m <= 1u) continue;
+
+      std::fill(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m), 0.0);
+      for (std::size_t a = 0; a < m_base; ++a) {
+        const double ra = dists[a];
+        const double* inv_row = cluster.inv_rab.data() + a * m_base;
+        const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
+        for (std::size_t b = 0; b < a; ++b) {
+          const double inv_rab = inv_row[b];
+          if (inv_rab == 0.0) continue;
+          const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
+          const double nu = mu + adj_row[b] * (1.0 - mu * mu);
+          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
+          cell_p[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
+          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
+        }
+      }
+      if (extra_owner) {
+        const double ra = dists[m_base];
+        for (std::size_t b = 0; b < m_base; ++b) {
+          const auto& imb = cluster.images[b];
+          const double dx = owner_shifted[0] - imb.pos[0];
+          const double dy = owner_shifted[1] - imb.pos[1];
+          const double dz = owner_shifted[2] - imb.pos[2];
+          const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
+          if (rab < kZeroDistEps) continue;
+          const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
+          const double aij = cluster.a_adj_atom[owner * nat + imb.atom];
+          const double nu = mu + aij * (1.0 - mu * mu);
+          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
+          cell_p[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
+          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
+        }
+      }
+      const double max_log =
+          *std::max_element(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m));
+      double p_sum = 0.0;
+      for (std::size_t a = 0; a < m; ++a) {
+        cell_w[a] = std::exp(cell_p[a] - max_log);
+        p_sum += cell_w[a];
+      }
+      if (!(p_sum > 0.0) || !std::isfinite(p_sum)) continue;
+      const double inv_p_sum = 1.0 / p_sum;
+      for (std::size_t a = 0; a < m; ++a) cell_w[a] *= inv_p_sum;
+
+      auto accumulate_pair = [&](std::size_t a, std::size_t b, std::size_t atom_a,
+                                 std::size_t atom_b, const std::array<double, 3>& pos_a,
+                                 const std::array<double, 3>& pos_b, double rab_x, double rab_y,
+                                 double rab_z, double inv_rab, double inv_rab2, double aij) {
+        if (atom_a == atom_b && atom_a == owner) return;
+        const bool active_a = (a == owner_local_idx || cell_w[a] > 1.0e-18);
+        const bool active_b = (b == owner_local_idx || cell_w[b] > 1.0e-18);
+        if (!active_a && !active_b) return;
+        if (inv_rab == 0.0) return;
+
+        const double ra = dists[a];
+        const double rb = dists[b];
+        const double mu = std::clamp((ra - rb) * inv_rab, -1.0, 1.0);
+        const double nu = mu + aij * (1.0 - mu * mu);
+        const double dnu_dmu = 1.0 - 2.0 * aij * mu;
+        double s_ab = 0.0, ds_dnu = 0.0;
+        becke_step_and_deriv(nu, iters, s_ab, ds_dnu);
+        const double ds_dmu = ds_dnu * dnu_dmu;
+        if (ds_dmu == 0.0) return;
+
+        double gamma = 0.0;
+        if (active_a && s_ab > 1.0e-15) {
+          gamma += ((a == owner_local_idx ? 1.0 : 0.0) - cell_w[a]) * (ds_dmu / s_ab);
+        }
+        if (active_b && 1.0 - s_ab > 1.0e-15) {
+          gamma -= ((b == owner_local_idx ? 1.0 : 0.0) - cell_w[b]) * (ds_dmu / (1.0 - s_ab));
+        }
+        if (gamma == 0.0) return;
+
+        const double scale = eps_w * gamma;
+        double gra_x = -mu * rab_x * inv_rab2;
+        double gra_y = -mu * rab_y * inv_rab2;
+        double gra_z = -mu * rab_z * inv_rab2;
+        if (ra > kZeroDistEps) {
+          const double inv_ra_rab = inv_rab / ra;
+          gra_x -= (r[0] - pos_a[0]) * inv_ra_rab;
+          gra_y -= (r[1] - pos_a[1]) * inv_ra_rab;
+          gra_z -= (r[2] - pos_a[2]) * inv_ra_rab;
+        }
+        double grb_x = mu * rab_x * inv_rab2;
+        double grb_y = mu * rab_y * inv_rab2;
+        double grb_z = mu * rab_z * inv_rab2;
+        if (rb > kZeroDistEps) {
+          const double inv_rb_rab = inv_rab / rb;
+          grb_x += (r[0] - pos_b[0]) * inv_rb_rab;
+          grb_y += (r[1] - pos_b[1]) * inv_rb_rab;
+          grb_z += (r[2] - pos_b[2]) * inv_rb_rab;
+        }
+
+        lg[3u * atom_a] += scale * gra_x;
+        lg[3u * atom_a + 1u] += scale * gra_y;
+        lg[3u * atom_a + 2u] += scale * gra_z;
+        lg[3u * atom_b] += scale * grb_x;
+        lg[3u * atom_b + 1u] += scale * grb_y;
+        lg[3u * atom_b + 2u] += scale * grb_z;
+        lg[3u * owner] -= scale * (gra_x + grb_x);
+        lg[3u * owner + 1u] -= scale * (gra_y + grb_y);
+        lg[3u * owner + 2u] -= scale * (gra_z + grb_z);
+      };
+
+      for (std::size_t a = 0; a < m_base; ++a) {
+        const auto& ima = cluster.images[a];
+        const double* inv_row = cluster.inv_rab.data() + a * m_base;
+        const double* inv2_row = cluster.inv_rab2.data() + a * m_base;
+        const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
+        const double* vec_row = cluster.rab_vec.data() + 3u * a * m_base;
+        for (std::size_t b = 0; b < a; ++b) {
+          const auto& imb = cluster.images[b];
+          accumulate_pair(a, b, ima.atom, imb.atom, ima.pos, imb.pos, vec_row[3u * b],
+                          vec_row[3u * b + 1u], vec_row[3u * b + 2u], inv_row[b], inv2_row[b],
+                          adj_row[b]);
+        }
+      }
+      if (extra_owner) {
+        for (std::size_t b = 0; b < m_base; ++b) {
+          const auto& imb = cluster.images[b];
+          const double dx = owner_shifted[0] - imb.pos[0];
+          const double dy = owner_shifted[1] - imb.pos[1];
+          const double dz = owner_shifted[2] - imb.pos[2];
+          const double d2 = dx * dx + dy * dy + dz * dz;
+          const double d = std::sqrt(d2);
+          if (d < kZeroDistEps) continue;
+          accumulate_pair(m_base, b, owner, imb.atom, owner_shifted, imb.pos, dx, dy, dz, 1.0 / d,
+                          1.0 / d2, cluster.a_adj_atom[owner * nat + imb.atom]);
+        }
+      }
+    }
+  };
+
+  if (nthreads <= 1u) {
+    worker(0u);
+  } else {
+    std::vector<std::thread> threads;
+    threads.reserve(nthreads);
+    for (unsigned tid = 0; tid < nthreads; ++tid) threads.emplace_back(worker, tid);
+    for (auto& th : threads) th.join();
+  }
+
+  for (unsigned tid = 0; tid < nthreads; ++tid) {
+    if (!tls_err[tid].empty()) {
+      error = tls_err[tid];
+      return false;
+    }
+    for (std::size_t k = 0; k < grad_out.size(); ++k) grad_out[k] += tls_grad[tid][k];
+  }
+  return true;
+}
+
 double trace_product(const std::vector<double>& a, const std::vector<double>& b) noexcept {
   double sum = 0.0;
   for (std::size_t i = 0; i < a.size(); ++i) sum += a[i] * b[i];
@@ -934,6 +1486,29 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
   const auto final_res = scf::reference::commutator_residual(fock, density, one_e.overlap, nbf);
   last_rrms = scf::reference::residual_rms(final_res);
+
+  if (options.compute_forces) {
+    solve_canonical_roothaan(fock, x_mat, nbf, nmo, eps, coeff);
+    const auto w_mat = energy_weighted_density_from_orbitals(coeff, eps, nbf, nmo, nocc);
+
+    std::vector<double> g_ion, g_1e, g_df, g_xc;
+    if (!integrals::evaluate_periodic_ion_ewald_gradient(
+            cell, normalized_orb.atoms, options.ewald_eta_override, options.screening_tolerance,
+            g_ion, error) ||
+        !integrals::evaluate_periodic_one_electron_gamma_gradient(cell, normalized_orb, density,
+                                                                  w_mat, gopt, g_1e, error) ||
+        !integrals::evaluate_periodic_rs_gdf_gamma_gradient(cell, normalized_orb, normalized_aux,
+                                                            df, density, gopt, g_df, error) ||
+        !evaluate_periodic_pbe_xc_gradient(cell, normalized_orb, grid_shells, ao_trans, grid,
+                                           options.grid_spec, nbf, density, g_xc, error)) {
+      return false;
+    }
+    const std::size_t n3 = 3u * normalized_orb.atoms.size();
+    result.forces.assign(n3, 0.0);
+    for (std::size_t k = 0; k < n3; ++k) {
+      result.forces[k] = -(g_ion[k] + g_1e[k] + g_df[k] + g_xc[k]);
+    }
+  }
 
   result.converged = converged;
   result.iterations = std::min(iter, options.max_iterations);

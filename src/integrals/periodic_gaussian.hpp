@@ -88,6 +88,9 @@ struct PeriodicRsGdfGamma {
   /** Half-transformed DF factor L = (mu nu | P) * M^{-1/2} [nbf_pair x metric_rank]
    * so J[D] = L * (L^T * D_packed) is strictly PSD with sqrt(kappa) conditioning. */
   std::vector<double> three_center_fit;
+  /** Equilibrated metric inverse square-root V_scaled [naux x metric_rank] such
+   * that M^{-1} = V_scaled * V_scaled^T and fitted coefficients c = V_scaled * (L^T D). */
+  std::vector<double> metric_inv_sqrt;
   /** Symmetric naux x naux periodic Coulomb metric (P|Q)_{G!=0}. */
   std::vector<double> metric;
   /** Pseudoinverse of metric via equilibrated eigendecomposition. */
@@ -98,6 +101,11 @@ struct PeriodicRsGdfGamma {
    * symmetric Gamma-point AO density matrix D. */
   bool build_coulomb_j(const std::vector<double>& density, std::vector<double>& j_matrix,
                        std::string& error) const;
+
+  /** Compute the sqrt(kappa)-conditioned fitted auxiliary coefficients
+   * c = M^{-1} b = V_scaled * (L^T * D_packed) [naux] for density D. */
+  bool build_fitted_coefficients(const std::vector<double>& density,
+                                 std::vector<double>& coeffs_out, std::string& error) const;
 };
 
 /** Construct the Gamma-point RS-GDF Coulomb engine with explicit byte accounting. */
@@ -106,6 +114,35 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
                                  const std::vector<double>& overlap,
                                  const PeriodicGaussianOptions& options, PeriodicRsGdfGamma& out,
                                  std::string& error);
+
+/** Evaluate exact analytic nuclear gradient dE_ion/dR_I [3 * nat] (Hartree/Bohr)
+ * of the 3-D neutral-cell ion-ion Ewald energy. */
+bool evaluate_periodic_ion_ewald_gradient(const core::PeriodicCell& cell,
+                                          const std::vector<core::Atom>& atoms, double eta_override,
+                                          double tolerance, std::vector<double>& grad_out,
+                                          std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] (Hartree/Bohr) of the
+ * periodic one-electron and Pulay terms:
+ *   -Tr(W dS/dR_I) + Tr(D dT/dR_I) + Tr(D dV_nuc/dR_I),
+ * where D is the symmetric Gamma-point AO density and W is the symmetric
+ * energy-weighted density 2 C_occ eps_occ C_occ^T. */
+bool evaluate_periodic_one_electron_gamma_gradient(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const std::vector<double>& density, const std::vector<double>& energy_weighted_density,
+    const PeriodicGaussianOptions& options, std::vector<double>& grad_out, std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] (Hartree/Bohr) of the
+ * periodic RS-GDF Hartree energy E_J = 1/2 b^T M^{-1} b = c^T b - 1/2 c^T M c:
+ *   dE_J/dR_I = c^T (db/dR_I) - 1/2 c^T (dM/dR_I) c,
+ * contracting D_{mu nu} and c_P on the fly with zero 4-D gradient storage. */
+bool evaluate_periodic_rs_gdf_gamma_gradient(const core::PeriodicCell& cell,
+                                             const core::System& orbital_system,
+                                             const core::System& auxiliary_system,
+                                             const PeriodicRsGdfGamma& df,
+                                             const std::vector<double>& density,
+                                             const PeriodicGaussianOptions& options,
+                                             std::vector<double>& grad_out, std::string& error);
 
 }  // namespace generativeqc::integrals
 

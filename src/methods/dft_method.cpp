@@ -6052,14 +6052,17 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   [[nodiscard]] std::size_t atom_count() const noexcept override { return system_.atoms.size(); }
   [[nodiscard]] const Capabilities& capabilities() const noexcept override { return capabilities_; }
   [[nodiscard]] generativeqc_property_flags supported_properties() const noexcept override {
+    if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+      return GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES;
+    }
     return GENERATIVEQC_PROPERTY_ENERGY;
   }
 
  protected:
   Result execute_impl(bool compute_forces) override {
-    if (compute_forces) {
+    if (compute_forces && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic PBE RKS analytic forces are not yet admitted");
+                        "periodic PBE RKS analytic forces are currently qualified on CPU only");
     }
     dft::PeriodicRksOptions options;
     options.max_iterations = max_iterations_;
@@ -6070,6 +6073,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     options.grid_spec = grid_spec_;
     options.grid_level = grid_level_;
     options.df_metric_threshold = df_metric_threshold_;
+    options.compute_forces = compute_forces;
     if (df_memory_budget_bytes_ > 0u) {
       options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
     }
@@ -6095,6 +6099,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
 
     Result result;
     result.energy = periodic_result.total_energy;
+    if (compute_forces) {
+      result.forces = std::move(periodic_result.forces);
+    }
     result.convergence.iterations = periodic_result.iterations;
     result.convergence.energy_change = periodic_result.energy_change;
     result.convergence.residual_rms = periodic_result.density_rms;
