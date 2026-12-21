@@ -741,6 +741,10 @@ generativeqc_status validate_xtb_system(generativeqc_method method, const core::
           "charged-cell background conventions are not yet admitted";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
+    if (!system.periodic.is_gamma_only()) {
+      detail = "periodic GFN2-xTB currently admits Gamma-only Brillouin-zone sampling";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
   }
   for (const core::Atom& atom : system.atoms) {
     if (atom.atomic_number < 1 || atom.atomic_number > 86) {

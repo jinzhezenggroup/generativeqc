@@ -218,6 +218,48 @@ generativeqc_status generativeqc_system_create_periodic_v1(
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+generativeqc_status generativeqc_system_set_periodic_kpoints_v1(generativeqc_context* context,
+                                                                generativeqc_system* system,
+                                                                const double* kpoints_fractional,
+                                                                const double* weights,
+                                                                uint32_t kpoint_count) {
+  if (context == nullptr || system == nullptr || kpoints_fractional == nullptr ||
+      weights == nullptr || kpoint_count == 0u) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!system->data.periodic.enabled) {
+    std::lock_guard<std::recursive_mutex> lock(context->mutex);
+    context->last_detail =
+        "generativeqc_system_set_periodic_kpoints_v1 requires a periodic system handle";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::vector<generativeqc::core::PeriodicKPoint> parsed;
+  parsed.reserve(kpoint_count);
+  double weight_sum = 0.0;
+  for (std::uint32_t i = 0; i < kpoint_count; ++i) {
+    const double kx = kpoints_fractional[3u * i];
+    const double ky = kpoints_fractional[3u * i + 1u];
+    const double kz = kpoints_fractional[3u * i + 2u];
+    const double w = weights[i];
+    if (!std::isfinite(kx) || !std::isfinite(ky) || !std::isfinite(kz) || !std::isfinite(w) ||
+        !(w > 0.0)) {
+      std::lock_guard<std::recursive_mutex> lock(context->mutex);
+      context->last_detail =
+          "periodic k-points must have finite fractional coordinates and strictly positive weights";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    weight_sum += w;
+    parsed.push_back({{kx, ky, kz}, w});
+  }
+  if (std::abs(weight_sum - 1.0) > 1.0e-10) {
+    std::lock_guard<std::recursive_mutex> lock(context->mutex);
+    context->last_detail = "periodic k-point weights must sum to 1.0 within 1e-10";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  system->data.periodic.kpoints = std::move(parsed);
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
 /** Private Python bridge for the correlation source's auxiliary-through-g domain.
  * Normalization remains host metadata work; this does not create a CPU reference
  * context or evaluate integrals. Preparation enforces source-only handle roles.

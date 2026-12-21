@@ -607,6 +607,114 @@ class KPointSampling:
             symmetry_reduced=False,
         )
 
+    @classmethod
+    def gamma_centered(
+        cls,
+        mesh: Sequence[int],
+        *,
+        shift: Sequence[float] = (0.0, 0.0, 0.0),
+    ) -> KPointSampling:
+        """Build a uniform Gamma-centered Brillouin-zone k-point mesh.
+
+        Generates ``nx * ny * nz`` fractional reciprocal-space points
+        ``(i / nx + sx, j / ny + sy, k / nz + sz)`` for ``0 <= i < nx``,
+        ``0 <= j < ny``, ``0 <= k < nz`` with uniform weights
+        ``1 / (nx * ny * nz)``. ``shift`` is specified in fractional reciprocal
+        lattice units.
+        """
+        raw_mesh = tuple(mesh)
+        if len(raw_mesh) != 3:
+            raise ValueError("k-point mesh must have exactly three positive ints")
+        nx = _strict_int(raw_mesh[0], label="mesh[0]", minimum=1)
+        ny = _strict_int(raw_mesh[1], label="mesh[1]", minimum=1)
+        nz = _strict_int(raw_mesh[2], label="mesh[2]", minimum=1)
+        sx, sy, sz = _vector3_tuple(shift, label="k-point shift")
+        points = tuple(
+            (i / nx + sx, j / ny + sy, k / nz + sz)
+            for i in range(nx)
+            for j in range(ny)
+            for k in range(nz)
+        )
+        weight = 1.0 / len(points)
+        return cls(
+            mode="gamma_centered",
+            mesh=(nx, ny, nz),
+            shift=(sx, sy, sz),
+            kpoints_fractional=points,
+            weights=(weight,) * len(points),
+            symmetry_reduced=False,
+        )
+
+    @classmethod
+    def monkhorst_pack(
+        cls,
+        mesh: Sequence[int],
+        *,
+        shift: Sequence[float] = (0.0, 0.0, 0.0),
+    ) -> KPointSampling:
+        """Build a uniform Monkhorst-Pack Brillouin-zone k-point mesh.
+
+        Generates ``nx * ny * nz`` fractional reciprocal-space points
+        ``((2*i - nx + 1) / (2*nx) + sx, (2*j - ny + 1) / (2*ny) + sy,
+        (2*k - nz + 1) / (2*nz) + sz)`` with uniform weights
+        ``1 / (nx * ny * nz)``. ``shift`` is specified in fractional reciprocal
+        lattice units.
+        """
+        raw_mesh = tuple(mesh)
+        if len(raw_mesh) != 3:
+            raise ValueError("k-point mesh must have exactly three positive ints")
+        nx = _strict_int(raw_mesh[0], label="mesh[0]", minimum=1)
+        ny = _strict_int(raw_mesh[1], label="mesh[1]", minimum=1)
+        nz = _strict_int(raw_mesh[2], label="mesh[2]", minimum=1)
+        sx, sy, sz = _vector3_tuple(shift, label="k-point shift")
+        points = tuple(
+            (
+                (2 * i - nx + 1) / (2 * nx) + sx,
+                (2 * j - ny + 1) / (2 * ny) + sy,
+                (2 * k - nz + 1) / (2 * nz) + sz,
+            )
+            for i in range(nx)
+            for j in range(ny)
+            for k in range(nz)
+        )
+        weight = 1.0 / len(points)
+        return cls(
+            mode="monkhorst_pack",
+            mesh=(nx, ny, nz),
+            shift=(sx, sy, sz),
+            kpoints_fractional=points,
+            weights=(weight,) * len(points),
+            symmetry_reduced=False,
+        )
+
+    @classmethod
+    def explicit(
+        cls,
+        kpoints_fractional: Iterable[Sequence[float]],
+        weights: Iterable[float] | None = None,
+    ) -> KPointSampling:
+        """Build an explicit Brillouin-zone k-point sampling descriptor.
+
+        When ``weights`` is ``None``, equal weights ``1 / N`` are assigned to
+        all ``N`` fractional k-points.
+        """
+        points = tuple(
+            _vector3_tuple(point, label="kpoint") for point in kpoints_fractional
+        )
+        if not points:
+            raise ValueError("kpoints_fractional must be non-empty")
+        resolved_weights = (
+            (1.0 / len(points),) * len(points) if weights is None else tuple(weights)
+        )
+        return cls(
+            mode="explicit",
+            mesh=None,
+            shift=(0.0, 0.0, 0.0),
+            kpoints_fractional=points,
+            weights=resolved_weights,
+            symmetry_reduced=False,
+        )
+
     @property
     def identity(self) -> str:
         """Return the canonical scientific hash of this k-point sampling."""

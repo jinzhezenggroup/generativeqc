@@ -6034,6 +6034,10 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "periodic PBE RKS is currently qualified on CPU and CUDA only");
     }
+    if (!system_.periodic.is_gamma_only() && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "general k-point periodic Gaussian DFT is currently admitted on CPU only");
+    }
     if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "periodic PBE RKS currently requires FP64 precision");

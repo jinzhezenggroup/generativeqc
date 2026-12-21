@@ -4746,6 +4746,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_system_set_periodic_kpoints_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/system_hf.h",
+      "signature_sha256": "3e281c1aa29017c4f61742dabde4773d49a97bf8fe1cff2687b087bc4c286de4",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_warm_seed_snapshot_destroy": {
       "kind": "c-function",
       "header": "include/generativeqc/warm_seed.h",

@@ -60,7 +60,7 @@
     {
       "path": "src/integrals/periodic_gaussian.hpp",
       "classification": "reusable-runtime",
-      "role": "Native periodic Gamma-point Gaussian one-electron operators and analytic nuclear/strain derivatives (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb and derivative contract.",
+      "role": "Native periodic Gamma-point and general k-point Gaussian one-electron operators and analytic nuclear/strain derivatives (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb and derivative contract.",
       "cpu": "source-present",
       "cuda": "unsupported",
       "evidence": [
@@ -70,7 +70,7 @@
     {
       "path": "src/integrals/periodic_gaussian.cpp",
       "classification": "reusable-runtime",
-      "role": "CPU implementation of periodic Gamma-point Gaussian one-electron operators, even-tempered auxiliary basis generation, diagonally equilibrated half-transformed RS-GDF Coulomb reconstruction, and analytic Ewald/1e/RS-GDF nuclear and homogeneous strain derivatives.",
+      "role": "CPU implementation of periodic Gamma-point and general k-point Bloch Gaussian one-electron operators, even-tempered auxiliary basis generation, diagonally equilibrated half-transformed RS-GDF Coulomb reconstruction, and analytic Ewald/1e/RS-GDF nuclear and homogeneous strain derivatives.",
       "cpu": "source-present",
       "cuda": "not-applicable",
       "evidence": [
@@ -80,7 +80,7 @@
     {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU/CUDA Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract and shared periodic Becke grid/orthogonalizer helpers.",
+      "role": "Native CPU/CUDA Gamma-point and CPU general k-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract and shared periodic Becke grid/orthogonalizer helpers.",
       "cpu": "source-present",
       "cuda": "source-present",
       "evidence": [
@@ -90,7 +90,7 @@
     {
       "path": "src/dft/periodic_rks.cpp",
       "classification": "reusable-runtime",
-      "role": "CPU Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver combining periodic Becke unit-cell quadrature and derivatives, shared compiler-owned PBE/r2SCAN XC evaluators, RS-GDF Coulomb and derivatives, canonical Lowdin orthogonalization, and DIIS SCF.",
+      "role": "CPU Gamma-point and general k-point complex Bloch periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver combining periodic Becke unit-cell quadrature and derivatives, shared compiler-owned PBE/r2SCAN XC evaluators, RS-GDF Coulomb and derivatives, canonical Lowdin orthogonalization, and DIIS SCF.",
       "cpu": "source-present",
       "cuda": "not-applicable",
       "evidence": [

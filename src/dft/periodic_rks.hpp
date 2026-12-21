@@ -43,6 +43,9 @@ struct PeriodicRksOptions {
   bool compute_forces{false};
   /** When true, also compute exact analytic Cauchy stress (1/V) dE/d(eps) [3x3]. */
   bool compute_stress{false};
+  /** When true, execute the complex Bloch k-point path even for Gamma-only input
+   * (used by tests verifying exact Gamma-limit parity of the general-k solver). */
+  bool force_kpoint_path{false};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */

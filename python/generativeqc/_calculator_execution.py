@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from .accuracy import TargetAccuracy
-    from .periodic import Cell
+    from .periodic import Cell, KPointSampling
 
 
 def _calc_mod() -> ModuleType:
@@ -1534,6 +1534,7 @@ class _CalculatorExecutionMixin:
         component_methods: tuple[str, ...] = (),
         component_outputs: dict[str, Result] | None = None,
         stability_check: typing.Any = None,
+        kpoints: KPointSampling | None = None,
     ) -> Result:
         """Execute under the retained context's transaction lock, when present."""
         from .periodic import (
@@ -1552,6 +1553,14 @@ class _CalculatorExecutionMixin:
             operation="singlepoint",
         )
         periodic_cell: Cell | None = atoms if isinstance(atoms, Cell) else None
+        if kpoints is not None:
+            if periodic_cell is None:
+                raise ValueError(
+                    "kpoints can only be specified for periodic Cell calculations"
+                )
+            if not isinstance(kpoints, KPointSampling):
+                raise TypeError("kpoints must be a KPointSampling instance or None")
+        resolved_kpoints = KPointSampling.gamma() if kpoints is None else kpoints
         intent = getattr(self, "_provider_initialization_intent", None)
         if intent is not None:
             from ._provider_initialization_lifetime import require_no_pending_owner
@@ -1619,6 +1628,14 @@ class _CalculatorExecutionMixin:
                         f"periodic {self._method_name!r} requires a closed-shell "
                         "even-electron singlet cell"
                     )
+            is_non_gamma_kpoints = len(resolved_kpoints.kpoints_fractional) != 1 or any(
+                abs(coord) > 1e-12 for coord in resolved_kpoints.kpoints_fractional[0]
+            )
+            if is_non_gamma_kpoints and not periodic_caps.supports_kpoints:
+                raise NotImplementedError(
+                    f"general k-point sampling is not yet admitted for periodic "
+                    f"{self._method_name!r} on backend {self._device_name!r}"
+                )
             unadmitted_periodic_props = (
                 requested_properties - periodic_caps.supported_properties
             )
@@ -1873,7 +1890,12 @@ class _CalculatorExecutionMixin:
                 )
                 resource_prepare = ledger.prepared_call
             system = self._create_native_system(
-                context, native_atoms, charge, multiplicity, cell=periodic_cell
+                context,
+                native_atoms,
+                charge,
+                multiplicity,
+                cell=periodic_cell,
+                kpoints=resolved_kpoints if periodic_cell is not None else None,
             )
             if provider_transaction is not None:
                 provider_transaction.system = system
@@ -2168,7 +2190,7 @@ class _CalculatorExecutionMixin:
                 periodic_metadata = PeriodicMetadata.from_cell(
                     periodic_cell,
                     periodic_backend=backend,
-                    kpoints=KPointSampling.gamma(),
+                    kpoints=resolved_kpoints,
                     occupations=occupations,
                     stress_convention=(
                         StressConvention() if stress is not None else None
