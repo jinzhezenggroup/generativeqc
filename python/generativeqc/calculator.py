@@ -1935,8 +1935,7 @@ class Calculator(
                     supported_backends=frozenset({self._device_name}),
                     supports_gamma_only=True,
                     supports_kpoints=(
-                        self._device_name == "cpu"
-                        and self._method
+                        self._method
                         in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS)
                     ),
                     supports_metallic_occupations=False,

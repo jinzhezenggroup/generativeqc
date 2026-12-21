@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, Cell
+from generativeqc import Atom, Calculator, Cell
 from generativeqc.periodic import KPointSampling
 
 BOHR_PER_ANGSTROM = 1.0 / 0.529177210903
@@ -385,3 +385,173 @@ def test_kpoint_fail_closed_guards() -> None:
     assert calc_gfn2.capabilities.periodic.supports_kpoints is False
     with pytest.raises(NotImplementedError, match="general k-point"):
         calc_gfn2.singlepoint(cell, properties=("energy",), kpoints=kpts)
+
+
+def _cuda_kpoints_available() -> bool:
+    """Check CUDA runtime availability via an independent non-periodic probe."""
+    try:
+        calc = Calculator("rhf", basis="sto-3g", device="cuda", precision="fp64")
+        mol = [Atom("H", (0.0, 0.0, 0.0)), Atom("H", (0.0, 0.0, 1.4))]
+        res = calc.singlepoint(mol, properties=("energy",))
+        return res.converged and res.executed_backend == "cuda"
+    except (NotImplementedError, RuntimeError):
+        return False
+
+
+@pytest.mark.parametrize(
+    ("method", "cell_fn", "kpoints", "aux_kwargs"),
+    [
+        (
+            "pbe-rks",
+            lambda: _h2_cubic_cell(a=6.8, distorted=True),
+            KPointSampling.monkhorst_pack((2, 2, 1)),
+            {},
+        ),
+        (
+            "r2scan-rks",
+            lambda: _h2_cubic_cell(a=6.8, distorted=True),
+            KPointSampling.monkhorst_pack((2, 2, 1)),
+            {},
+        ),
+        (
+            "pbe-rks",
+            _h2o_triclinic_cell,
+            KPointSampling.explicit([(0.25, 0.125, -0.375), (-0.25, -0.125, 0.375)]),
+            {},
+        ),
+        (
+            "r2scan-rks",
+            _h2o_triclinic_cell,
+            KPointSampling.explicit([(0.25, 0.125, -0.375)]),
+            {},
+        ),
+        (
+            "pbe-rks",
+            _diamond_c_cell,
+            KPointSampling.gamma_centered((2, 2, 2)),
+            {"auxiliary_basis": "def2-universal-jkfit", "density_fitting": "cuda"},
+        ),
+        (
+            "r2scan-rks",
+            _diamond_c_cell,
+            KPointSampling.gamma_centered((2, 2, 2)),
+            {"auxiliary_basis": "def2-universal-jkfit", "density_fitting": "cuda"},
+        ),
+    ],
+)
+def test_periodic_kpoints_cuda_matches_cpu_energy_forces_and_stress(
+    method: str,
+    cell_fn: object,
+    kpoints: KPointSampling,
+    aux_kwargs: dict[str, object],
+) -> None:
+    if not _cuda_kpoints_available():
+        pytest.skip(
+            "CUDA periodic k-point RKS requires a CUDA build and live NVIDIA GPU"
+        )
+    cell = cell_fn()
+    cpu_aux = dict(aux_kwargs)
+    if cpu_aux.get("density_fitting") == "cuda":
+        cpu_aux["density_fitting"] = "cpu"
+    cpu = Calculator(
+        method,
+        basis="sto-3g",
+        device="cpu",
+        precision="fp64",
+        energy_tolerance=1e-11,
+        density_tolerance=1e-9,
+        **cpu_aux,
+    )
+    cuda = Calculator(
+        method,
+        basis="sto-3g",
+        device="cuda",
+        precision="fp64",
+        energy_tolerance=1e-11,
+        density_tolerance=1e-9,
+        **aux_kwargs,
+    )
+    assert cuda.capabilities.periodic.supports_kpoints is True
+    ref = cpu.singlepoint(
+        cell, properties=("energy", "forces", "stress"), kpoints=kpoints
+    )
+    got = cuda.singlepoint(
+        cell, properties=("energy", "forces", "stress"), kpoints=kpoints
+    )
+    assert got.converged is True
+    assert got.executed_backend == "cuda"
+    assert got.periodic is not None
+    assert got.periodic.periodic_backend == "cuda"
+    assert got.periodic.kpoints == kpoints
+    assert ref.forces is not None and got.forces is not None
+    assert ref.stress is not None and got.stress is not None
+
+    e_tol = 1.0e-8 if method == "r2scan-rks" else 1.0e-9
+    f_tol = 1.0e-7 if method == "r2scan-rks" else 1.0e-8
+    s_tol = 1.0e-8 if method == "r2scan-rks" else 1.0e-9
+    assert abs(got.energy - ref.energy) < e_tol
+    np.testing.assert_allclose(got.forces, ref.forces, atol=f_tol, rtol=0.0)
+    np.testing.assert_allclose(got.stress, ref.stress, atol=s_tol, rtol=0.0)
+    np.testing.assert_allclose(got.stress, got.stress.T, atol=1.0e-12, rtol=0.0)
+
+
+@pytest.mark.parametrize("method", ["pbe-rks", "r2scan-rks"])
+def test_periodic_kpoints_cuda_direct_finite_difference_forces_and_stress(
+    method: str,
+) -> None:
+    if not _cuda_kpoints_available():
+        pytest.skip(
+            "CUDA periodic k-point RKS requires a CUDA build and live NVIDIA GPU"
+        )
+    cell = _h2_cubic_cell(a=6.8, distorted=True)
+    kpoints = KPointSampling.explicit([(0.25, 0.125, -0.375)])
+    cuda = Calculator(
+        method,
+        basis="sto-3g",
+        device="cuda",
+        precision="fp64",
+        energy_tolerance=1e-11,
+        density_tolerance=1e-9,
+    )
+    res = cuda.singlepoint(
+        cell, properties=("energy", "forces", "stress"), kpoints=kpoints
+    )
+    assert res.converged is True and res.executed_backend == "cuda"
+    assert res.forces is not None and res.stress is not None
+
+    h = 1.0e-4
+    pos = cell.positions
+    fd_force = np.zeros(3, dtype=np.float64)
+    for axis in range(3):
+        pos_p = pos.copy()
+        pos_m = pos.copy()
+        pos_p[0, axis] += h
+        pos_m[0, axis] -= h
+        ep = cuda.singlepoint(
+            cell.with_positions(pos_p), properties=("energy",), kpoints=kpoints
+        ).energy
+        em = cuda.singlepoint(
+            cell.with_positions(pos_m), properties=("energy",), kpoints=kpoints
+        ).energy
+        fd_force[axis] = -(ep - em) / (2.0 * h)
+    np.testing.assert_allclose(res.forces[0], fd_force, atol=2.5e-5, rtol=0.0)
+
+    eps = 1.0e-4
+    lat = cell.lattice_matrix
+    vol = cell.volume
+    for a_idx, b_idx in ((0, 0), (0, 1)):
+        strain = np.zeros((3, 3), dtype=np.float64)
+        strain[a_idx, b_idx] = 1.0
+        if a_idx != b_idx:
+            strain[b_idx, a_idx] = 1.0
+            factor = 2.0
+        else:
+            factor = 1.0
+        fp = np.eye(3) + eps * strain
+        fm = np.eye(3) - eps * strain
+        cell_p = cell.with_lattice(lat @ fp.T).with_positions(pos @ fp.T)
+        cell_m = cell.with_lattice(lat @ fm.T).with_positions(pos @ fm.T)
+        ep = cuda.singlepoint(cell_p, properties=("energy",), kpoints=kpoints).energy
+        em = cuda.singlepoint(cell_m, properties=("energy",), kpoints=kpoints).energy
+        s_fd = (ep - em) / (2.0 * eps * factor * vol)
+        assert abs(res.stress[a_idx, b_idx] - s_fd) < 1.0e-6

@@ -1,3 +1,4 @@
+#include <cuComplex.h>
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cusolverDn.h>
@@ -5,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -186,7 +188,38 @@ struct DeviceTrans {
   double y;
   double z;
   double norm_sq;
+  std::int32_t sx;
+  std::int32_t sy;
+  std::int32_t sz;
+  std::int32_t pad;
 };
+
+constexpr double kTwoPiDev = 6.283185307179586476925286766559;
+
+__device__ inline void min_image_disp_shift_dev(const DeviceCellData& cell, double rx, double ry,
+                                                double rz, double cx, double cy, double cz,
+                                                double& dx, double& dy, double& dz,
+                                                std::int32_t& n0x, std::int32_t& n0y,
+                                                std::int32_t& n0z) {
+  const double vx = rx - cx;
+  const double vy = ry - cy;
+  const double vz = rz - cz;
+  double fx = vx * cell.inv_lattice[0] + vy * cell.inv_lattice[3] + vz * cell.inv_lattice[6];
+  double fy = vx * cell.inv_lattice[1] + vy * cell.inv_lattice[4] + vz * cell.inv_lattice[7];
+  double fz = vx * cell.inv_lattice[2] + vy * cell.inv_lattice[5] + vz * cell.inv_lattice[8];
+  const double rx0 = ::round(fx);
+  const double ry0 = ::round(fy);
+  const double rz0 = ::round(fz);
+  n0x = static_cast<std::int32_t>(rx0);
+  n0y = static_cast<std::int32_t>(ry0);
+  n0z = static_cast<std::int32_t>(rz0);
+  fx -= rx0;
+  fy -= ry0;
+  fz -= rz0;
+  dx = fx * cell.lattice[0] + fy * cell.lattice[3] + fz * cell.lattice[6];
+  dy = fx * cell.lattice[1] + fy * cell.lattice[4] + fz * cell.lattice[7];
+  dz = fx * cell.lattice[2] + fy * cell.lattice[5] + fz * cell.lattice[8];
+}
 
 __device__ inline void min_image_disp_dev(const DeviceCellData& cell, double rx, double ry,
                                           double rz, double cx, double cy, double cz, double& dx,
@@ -1104,6 +1137,1693 @@ bool solve_canonical_roothaan_cuda(cublasHandle_t cublas, cusolverDnHandle_t cus
   return true;
 }
 
+// ============================================================================
+// General Brillouin-zone k-point complex Bloch RKS CUDA kernels & solver (P4.2)
+// ============================================================================
+
+/** Evaluate complex Bloch AO values and Cartesian gradients for a single
+ * fractional k-point (kx, ky, kz) on [npt x nbf] (column-major [nbf x npt]). */
+__global__ void periodic_ao_grid_kpoint_kernel(
+    DeviceCellData cell, const DeviceShellDesc* shells, std::uint32_t nshells,
+    const DevicePrim* prims, const DeviceCartExp* cart_exps, const double* cart_to_ao,
+    const DeviceTrans* trans, std::uint32_t ntrans, const double* pts, std::size_t npt,
+    std::size_t nbf, double kx, double ky, double kz, cuDoubleComplex* val, cuDoubleComplex* gx,
+    cuDoubleComplex* gy, cuDoubleComplex* gz) {
+  const std::size_t ip = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (ip >= npt) return;
+
+  const double rx = pts[3u * ip];
+  const double ry = pts[3u * ip + 1u];
+  const double rz = pts[3u * ip + 2u];
+
+  cuDoubleComplex* v_row = val + ip * nbf;
+  cuDoubleComplex* x_row = gx + ip * nbf;
+  cuDoubleComplex* y_row = gy + ip * nbf;
+  cuDoubleComplex* z_row = gz + ip * nbf;
+
+  constexpr std::uint32_t kMaxCart = 15u;
+  cuDoubleComplex c_val[kMaxCart];
+  cuDoubleComplex c_gx[kMaxCart];
+  cuDoubleComplex c_gy[kMaxCart];
+  cuDoubleComplex c_gz[kMaxCart];
+
+  for (std::uint32_t s = 0; s < nshells; ++s) {
+    const DeviceShellDesc sh = shells[s];
+    const std::uint32_t ncart = sh.ncart;
+    for (std::uint32_t c = 0; c < ncart; ++c) {
+      c_val[c] = make_cuDoubleComplex(0.0, 0.0);
+      c_gx[c] = make_cuDoubleComplex(0.0, 0.0);
+      c_gy[c] = make_cuDoubleComplex(0.0, 0.0);
+      c_gz[c] = make_cuDoubleComplex(0.0, 0.0);
+    }
+
+    double base_x, base_y, base_z;
+    std::int32_t n0x = 0, n0y = 0, n0z = 0;
+    min_image_disp_shift_dev(cell, rx, ry, rz, sh.center[0], sh.center[1], sh.center[2], base_x,
+                             base_y, base_z, n0x, n0y, n0z);
+
+    bool any_hit = false;
+    for (std::uint32_t it = 0; it < ntrans; ++it) {
+      const DeviceTrans tr = trans[it];
+      if (tr.norm_sq > sh.tr_break_sq) break;
+      const double dx = base_x - tr.x;
+      const double dy = base_y - tr.y;
+      const double dz = base_z - tr.z;
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > sh.cutoff_radius_sq) continue;
+
+      double rad = 0.0;
+      double drad = 0.0;
+      for (std::uint32_t ipr = 0; ipr < sh.prim_count; ++ipr) {
+        const DevicePrim pr = prims[sh.prim_begin + ipr];
+        const double e = pr.coefficient * ::exp(-pr.exponent * r2);
+        rad += e;
+        drad += (-2.0 * pr.exponent) * e;
+      }
+      if (rad == 0.0 && drad == 0.0) continue;
+      any_hit = true;
+
+      const double theta = kTwoPiDev * (kx * static_cast<double>(n0x + tr.sx) +
+                                        ky * static_cast<double>(n0y + tr.sy) +
+                                        kz * static_cast<double>(n0z + tr.sz));
+      double ph_im = 0.0, ph_re = 1.0;
+      ::sincos(theta, &ph_im, &ph_re);
+
+      double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      for (std::uint32_t k = 1u; k <= sh.l; ++k) {
+        px[k] = px[k - 1u] * dx;
+        py[k] = py[k - 1u] * dy;
+        pz[k] = pz[k - 1u] * dz;
+      }
+
+      for (std::uint32_t c = 0; c < ncart; ++c) {
+        const DeviceCartExp lc = cart_exps[sh.cart_exp_begin + c];
+        const std::uint32_t lx = lc.lx, ly = lc.ly, lz = lc.lz;
+        const double poly = px[lx] * py[ly] * pz[lz];
+        const double fv = poly * rad;
+        const double dpx =
+            (lx > 0u) ? static_cast<double>(lx) * px[lx - 1u] * py[ly] * pz[lz] : 0.0;
+        const double dpy =
+            (ly > 0u) ? static_cast<double>(ly) * px[lx] * py[ly - 1u] * pz[lz] : 0.0;
+        const double dpz =
+            (lz > 0u) ? static_cast<double>(lz) * px[lx] * py[ly] * pz[lz - 1u] : 0.0;
+        const double fx = dpx * rad + poly * dx * drad;
+        const double fy = dpy * rad + poly * dy * drad;
+        const double fz = dpz * rad + poly * dz * drad;
+
+        c_val[c].x += fv * ph_re;
+        c_val[c].y += fv * ph_im;
+        c_gx[c].x += fx * ph_re;
+        c_gx[c].y += fx * ph_im;
+        c_gy[c].x += fy * ph_re;
+        c_gy[c].y += fy * ph_im;
+        c_gz[c].x += fz * ph_re;
+        c_gz[c].y += fz * ph_im;
+      }
+    }
+
+    const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
+    for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
+      cuDoubleComplex vv = make_cuDoubleComplex(0.0, 0.0);
+      cuDoubleComplex vx = make_cuDoubleComplex(0.0, 0.0);
+      cuDoubleComplex vy = make_cuDoubleComplex(0.0, 0.0);
+      cuDoubleComplex vz = make_cuDoubleComplex(0.0, 0.0);
+      if (any_hit) {
+        const double* wrow = c2a + a * ncart;
+        for (std::uint32_t c = 0; c < ncart; ++c) {
+          const double w = wrow[c];
+          if (w == 0.0) continue;
+          vv.x += w * c_val[c].x;
+          vv.y += w * c_val[c].y;
+          vx.x += w * c_gx[c].x;
+          vx.y += w * c_gx[c].y;
+          vy.x += w * c_gy[c].x;
+          vy.y += w * c_gy[c].y;
+          vz.x += w * c_gz[c].x;
+          vz.y += w * c_gz[c].y;
+        }
+      }
+      v_row[sh.ao_begin + a] = vv;
+      x_row[sh.ao_begin + a] = vx;
+      y_row[sh.ao_begin + a] = vy;
+      z_row[sh.ao_begin + a] = vz;
+    }
+  }
+}
+
+/** Accumulate real cell-periodic density, gradient, and kinetic energy density
+ * contributions from one k-point (u_dphi = D(k)^T * Phi(k) so z_mu = conj(u_mu)). */
+__global__ void periodic_xc_density_accum_kpoint_kernel(
+    const cuDoubleComplex* phi, const cuDoubleComplex* gx, const cuDoubleComplex* gy,
+    const cuDoubleComplex* gz, const cuDoubleComplex* u_dphi, const cuDoubleComplex* yx,
+    const cuDoubleComplex* yy, const cuDoubleComplex* yz, double wk, std::size_t count,
+    std::size_t nbf, bool is_r2scan, bool reset_first, double* rho_buf, double* grx_buf,
+    double* gry_buf, double* grz_buf, double* tau_buf) {
+  const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g >= count) return;
+
+  const cuDoubleComplex* pg = phi + g * nbf;
+  const cuDoubleComplex* gxg = gx + g * nbf;
+  const cuDoubleComplex* gyg = gy + g * nbf;
+  const cuDoubleComplex* gzg = gz + g * nbf;
+  const cuDoubleComplex* ug = u_dphi + g * nbf;
+  const cuDoubleComplex* yxg = is_r2scan ? (yx + g * nbf) : nullptr;
+  const cuDoubleComplex* yyg = is_r2scan ? (yy + g * nbf) : nullptr;
+  const cuDoubleComplex* yzg = is_r2scan ? (yz + g * nbf) : nullptr;
+
+  double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0, tk = 0.0;
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    // Re(a * conj(b)) = a.x * b.x + a.y * b.y
+    const cuDoubleComplex u = ug[mu];
+    rk += pg[mu].x * u.x + pg[mu].y * u.y;
+    gxk += gxg[mu].x * u.x + gxg[mu].y * u.y;
+    gyk += gyg[mu].x * u.x + gyg[mu].y * u.y;
+    gzk += gzg[mu].x * u.x + gzg[mu].y * u.y;
+    if (is_r2scan) {
+      tk += (gxg[mu].x * yxg[mu].x + gxg[mu].y * yxg[mu].y) +
+            (gyg[mu].x * yyg[mu].x + gyg[mu].y * yyg[mu].y) +
+            (gzg[mu].x * yzg[mu].x + gzg[mu].y * yzg[mu].y);
+    }
+  }
+  const double dr = wk * rk;
+  const double dgx = 2.0 * wk * gxk;
+  const double dgy = 2.0 * wk * gyk;
+  const double dgz = 2.0 * wk * gzk;
+  const double dt = 0.5 * wk * tk;
+  if (reset_first) {
+    rho_buf[g] = dr;
+    grx_buf[g] = dgx;
+    gry_buf[g] = dgy;
+    grz_buf[g] = dgz;
+    tau_buf[g] = dt;
+  } else {
+    rho_buf[g] += dr;
+    grx_buf[g] += dgx;
+    gry_buf[g] += dgy;
+    grz_buf[g] += dgz;
+    tau_buf[g] += dt;
+  }
+}
+
+/** Evaluate PBE or r2SCAN XC energy/potentials from accumulated cell-periodic
+ * real density features and store xc_derivs[6*g] = {w*vr, w*vgx, w*vgy, w*vgz, w*exc, w*vt}. */
+__global__ void periodic_xc_point_from_dens_kernel(const double* rho_buf, const double* grx_buf,
+                                                   const double* gry_buf, const double* grz_buf,
+                                                   const double* tau_buf, const double* weights,
+                                                   std::size_t count, bool is_r2scan,
+                                                   double* xc_derivs, double* block_exc,
+                                                   double* block_nelec, int* error_flag) {
+  __shared__ double sh_exc[kXcBlockThreads];
+  __shared__ double sh_nel[kXcBlockThreads];
+
+  const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  double local_exc = 0.0;
+  double local_nel = 0.0;
+
+  if (g < count) {
+    const double wg = weights[g];
+    double rho = rho_buf[g];
+    double grx = grx_buf[g];
+    double gry = gry_buf[g];
+    double grz = grz_buf[g];
+    double tau = tau_buf[g];
+    double* dst = xc_derivs + 6u * g;
+
+    if (rho < 0.0 && rho > -1.0e-12) {
+      rho = 0.0;
+      grx = gry = grz = 0.0;
+      tau = 0.0;
+    }
+    if (rho < 0.0 || !::isfinite(rho)) {
+      atomicCAS(error_flag, 0, 1);
+      for (int k = 0; k < 6; ++k) dst[k] = 0.0;
+    } else {
+      local_nel = wg * rho;
+      if (rho == 0.0) {
+        for (int k = 0; k < 6; ++k) dst[k] = 0.0;
+      } else {
+        double exc_pt = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
+        if (!eval_periodic_xc_point_dev(is_r2scan, rho, grx, gry, grz, tau, exc_pt, vr, vgx, vgy,
+                                        vgz, vt)) {
+          atomicCAS(error_flag, 0, 2);
+          for (int k = 0; k < 6; ++k) dst[k] = 0.0;
+        } else {
+          local_exc = wg * exc_pt;
+          dst[0] = wg * vr;
+          dst[1] = wg * vgx;
+          dst[2] = wg * vgy;
+          dst[3] = wg * vgz;
+          dst[4] = local_exc;
+          dst[5] = wg * vt;
+        }
+      }
+    }
+  }
+
+  if (block_exc != nullptr && block_nelec != nullptr) {
+    sh_exc[threadIdx.x] = local_exc;
+    sh_nel[threadIdx.x] = local_nel;
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+      if (threadIdx.x < stride) {
+        sh_exc[threadIdx.x] += sh_exc[threadIdx.x + stride];
+        sh_nel[threadIdx.x] += sh_nel[threadIdx.x + stride];
+      }
+      __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+      block_exc[blockIdx.x] = sh_exc[0];
+      block_nelec[blockIdx.x] = sh_nel[0];
+    }
+  }
+}
+
+/** Form complex XC contraction matrices A[g, mu] and optional meta-GGA scaled
+ * gradients Bx, By, Bz[g, mu] for one k-point. */
+__global__ void periodic_xc_vxc_weight_kpoint_kernel(
+    const cuDoubleComplex* phi, const cuDoubleComplex* gx, const cuDoubleComplex* gy,
+    const cuDoubleComplex* gz, const double* xc_derivs, std::size_t count, std::size_t nbf,
+    bool is_r2scan, cuDoubleComplex* a_mat, cuDoubleComplex* bx_mat, cuDoubleComplex* by_mat,
+    cuDoubleComplex* bz_mat) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= count * nbf) return;
+  const std::size_t g = idx / nbf;
+  const double* xcd = xc_derivs + 6u * g;
+  const double half_vr = 0.5 * xcd[0];
+  const double vgx = xcd[1];
+  const double vgy = xcd[2];
+  const double vgz = xcd[3];
+  const cuDoubleComplex p = phi[idx];
+  const cuDoubleComplex px = gx[idx];
+  const cuDoubleComplex py = gy[idx];
+  const cuDoubleComplex pz = gz[idx];
+  a_mat[idx] = make_cuDoubleComplex(half_vr * p.x + vgx * px.x + vgy * py.x + vgz * pz.x,
+                                    half_vr * p.y + vgx * px.y + vgy * py.y + vgz * pz.y);
+  if (is_r2scan) {
+    const double half_vt = 0.5 * xcd[5];
+    bx_mat[idx] = make_cuDoubleComplex(half_vt * px.x, half_vt * px.y);
+    by_mat[idx] = make_cuDoubleComplex(half_vt * py.x, half_vt * py.y);
+    bz_mat[idx] = make_cuDoubleComplex(half_vt * pz.x, half_vt * pz.y);
+  }
+}
+
+/** Finalize column-major Hermitian V_xc(k)[mu, nu] = conj(N[mu, nu]) + N[nu, mu]
+ * from N = A * Phi^dagger + Bx * Gx^dagger + By * Gy^dagger + Bz * Gz^dagger. */
+__global__ void hermitian_vxc_finalize_kernel(const cuDoubleComplex* src_col,
+                                              cuDoubleComplex* dst_col, std::size_t nbf) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nbf * nbf) return;
+  const std::size_t col = idx / nbf;
+  const std::size_t row = idx - col * nbf;
+  const cuDoubleComplex n_rc = src_col[col * nbf + row];
+  const cuDoubleComplex n_cr = src_col[row * nbf + col];
+  const double re = n_rc.x + n_cr.x;
+  const double im = (row == col) ? 0.0 : (-n_rc.y + n_cr.y);
+  dst_col[idx] = make_cuDoubleComplex(re, im);
+}
+
+/** Pack weighted column-major Hermitian D(k) into lower-triangle real/imag vectors. */
+__global__ void pack_hermitian_kpoint_density_kernel(const cuDoubleComplex* d_col, double wk,
+                                                     double* d_re, double* d_im, std::size_t nbf) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nbf * nbf) return;
+  const std::size_t mu = idx / nbf;
+  const std::size_t nu = idx - mu * nbf;
+  if (nu > mu) return;
+  const std::size_t p = mu * (mu + 1u) / 2u + nu;
+  // Column-major D(row=mu, col=nu) is at nu * nbf + mu.
+  const cuDoubleComplex val = d_col[nu * nbf + mu];
+  if (nu < mu) {
+    d_re[p] = 2.0 * wk * val.x;
+    d_im[p] = 2.0 * wk * val.y;
+  } else {
+    d_re[p] = wk * val.x;
+    d_im[p] = 0.0;
+  }
+}
+
+/** Unpack lower-triangle real/imag RS-GDF J(k) into column-major Hermitian matrix. */
+__global__ void unpack_hermitian_kpoint_j_kernel(const double* j_re, const double* j_im,
+                                                 cuDoubleComplex* j_col, std::size_t nbf) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nbf * nbf) return;
+  const std::size_t mu = idx / nbf;
+  const std::size_t nu = idx - mu * nbf;
+  if (nu > mu) return;
+  const std::size_t p = mu * (mu + 1u) / 2u + nu;
+  if (nu < mu) {
+    const double re = j_re[p];
+    const double im = j_im[p];
+    j_col[nu * nbf + mu] = make_cuDoubleComplex(re, im);
+    j_col[mu * nbf + nu] = make_cuDoubleComplex(re, -im);
+  } else {
+    j_col[mu * nbf + mu] = make_cuDoubleComplex(j_re[p], 0.0);
+  }
+}
+
+__global__ void sum_three_complex_matrices_kernel(const cuDoubleComplex* a,
+                                                  const cuDoubleComplex* b,
+                                                  const cuDoubleComplex* c, cuDoubleComplex* out,
+                                                  std::size_t n) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= n) return;
+  out[idx] = make_cuDoubleComplex(a[idx].x + b[idx].x + c[idx].x, a[idx].y + b[idx].y + c[idx].y);
+}
+
+/** Scale first nocc columns of column-major C_col [nbf x nmo] by eps[col]. */
+__global__ void scale_complex_occ_columns_kernel(const cuDoubleComplex* c_col, const double* eps,
+                                                 cuDoubleComplex* out_col, std::size_t nbf,
+                                                 std::size_t nocc) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nocc * nbf) return;
+  const std::size_t col = idx / nbf;
+  const double e = eps[col];
+  const cuDoubleComplex v = c_col[idx];
+  out_col[idx] = make_cuDoubleComplex(v.x * e, v.y * e);
+}
+
+/** GPU kernel for complex Bloch periodic XC AO 1st/2nd-derivative nuclear gradient
+ * and homogeneous strain derivative for a single k-point (kx, ky, kz, wk). */
+__global__ void periodic_xc_ao_deriv_kpoint_kernel(
+    DeviceCellData cell, const DeviceShellDesc* shells, std::uint32_t nshells,
+    const DevicePrim* prims, const DeviceCartExp* cart_exps, const double* cart_to_ao,
+    const DeviceTrans* trans, std::uint32_t ntrans, const double* pts, const std::uint32_t* owners,
+    const double* owner_shifted, const cuDoubleComplex* u_dphi, const cuDoubleComplex* yx,
+    const cuDoubleComplex* yy, const cuDoubleComplex* yz, const double* xc_derivs,
+    std::size_t count, std::size_t nbf, double kx, double ky, double kz, double wk,
+    bool compute_forces, bool compute_stress, double* d_grad, double* d_stress) {
+  const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g >= count) return;
+
+  const double* xcd = xc_derivs + 6u * g;
+  const double vr = xcd[0];
+  const double vgx = xcd[1];
+  const double vgy = xcd[2];
+  const double vgz = xcd[3];
+  const double vt = xcd[5];
+  if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) return;
+
+  const std::uint32_t owner = owners[g];
+  const double rx = pts[3u * g];
+  const double ry = pts[3u * g + 1u];
+  const double rz = pts[3u * g + 2u];
+  const double pt_off[3]{rx - owner_shifted[3u * g], ry - owner_shifted[3u * g + 1u],
+                         rz - owner_shifted[3u * g + 2u]};
+
+  const cuDoubleComplex* ug = u_dphi + g * nbf;
+  const cuDoubleComplex* yxg = yx + g * nbf;
+  const cuDoubleComplex* yyg = yy + g * nbf;
+  const cuDoubleComplex* yzg = yz + g * nbf;
+
+  constexpr std::uint32_t kMaxCart = 15u;
+  cuDoubleComplex c1[kMaxCart];
+  cuDoubleComplex c2x[kMaxCart];
+  cuDoubleComplex c2y[kMaxCart];
+  cuDoubleComplex c2z[kMaxCart];
+
+  double sum_ao[3]{0.0, 0.0, 0.0};
+  double local_s[9]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  const double m2w = -2.0 * wk;
+
+  for (std::uint32_t s = 0; s < nshells; ++s) {
+    const DeviceShellDesc sh = shells[s];
+    const std::uint32_t ncart = sh.ncart;
+    for (std::uint32_t c = 0; c < ncart; ++c) {
+      c1[c] = make_cuDoubleComplex(0.0, 0.0);
+      c2x[c] = make_cuDoubleComplex(0.0, 0.0);
+      c2y[c] = make_cuDoubleComplex(0.0, 0.0);
+      c2z[c] = make_cuDoubleComplex(0.0, 0.0);
+    }
+    const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
+    for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
+      const std::size_t mu = sh.ao_begin + a;
+      // z_mu = conj(u_mu), y*_mu = conj(Y*_mu).
+      const double zr = ug[mu].x, zi = -ug[mu].y;
+      const double yxr = yxg[mu].x, yxi = -yxg[mu].y;
+      const double yyr = yyg[mu].x, yyi = -yyg[mu].y;
+      const double yzr = yzg[mu].x, yzi = -yzg[mu].y;
+
+      const double w1r = m2w * (vr * zr + vgx * yxr + vgy * yyr + vgz * yzr);
+      const double w1i = m2w * (vr * zi + vgx * yxi + vgy * yyi + vgz * yzi);
+      const double w2xr = m2w * (vgx * zr + vt * yxr);
+      const double w2xi = m2w * (vgx * zi + vt * yxi);
+      const double w2yr = m2w * (vgy * zr + vt * yyr);
+      const double w2yi = m2w * (vgy * zi + vt * yyi);
+      const double w2zr = m2w * (vgz * zr + vt * yzr);
+      const double w2zi = m2w * (vgz * zi + vt * yzi);
+
+      const double* wrow = c2a + a * ncart;
+      for (std::uint32_t c = 0; c < ncart; ++c) {
+        const double w = wrow[c];
+        if (w == 0.0) continue;
+        c1[c].x += w * w1r;
+        c1[c].y += w * w1i;
+        c2x[c].x += w * w2xr;
+        c2x[c].y += w * w2xi;
+        c2y[c].x += w * w2yr;
+        c2y[c].y += w * w2yi;
+        c2z[c].x += w * w2zr;
+        c2z[c].y += w * w2zi;
+      }
+    }
+
+    double base_x, base_y, base_z;
+    std::int32_t n0x = 0, n0y = 0, n0z = 0;
+    min_image_disp_shift_dev(cell, rx, ry, rz, sh.center[0], sh.center[1], sh.center[2], base_x,
+                             base_y, base_z, n0x, n0y, n0z);
+
+    double sh_g[3]{0.0, 0.0, 0.0};
+    for (std::uint32_t it = 0; it < ntrans; ++it) {
+      const DeviceTrans tr = trans[it];
+      if (tr.norm_sq > sh.tr_break_sq) break;
+      const double dx = base_x - tr.x;
+      const double dy = base_y - tr.y;
+      const double dz = base_z - tr.z;
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > sh.cutoff_radius_sq) continue;
+
+      double r0 = 0.0, r1 = 0.0, r2d = 0.0;
+      for (std::uint32_t ipr = 0; ipr < sh.prim_count; ++ipr) {
+        const DevicePrim pr = prims[sh.prim_begin + ipr];
+        const double e = pr.coefficient * ::exp(-pr.exponent * r2);
+        const double m2a = -2.0 * pr.exponent;
+        r0 += e;
+        r1 += m2a * e;
+        r2d += m2a * m2a * e;
+      }
+      if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
+
+      const double theta = kTwoPiDev * (kx * static_cast<double>(n0x + tr.sx) +
+                                        ky * static_cast<double>(n0y + tr.sy) +
+                                        kz * static_cast<double>(n0z + tr.sz));
+      double ph_im = 0.0, ph_re = 1.0;
+      ::sincos(theta, &ph_im, &ph_re);
+
+      double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      for (std::uint32_t k = 1u; k <= sh.l; ++k) {
+        px[k] = px[k - 1u] * dx;
+        py[k] = py[k - 1u] * dy;
+        pz[k] = pz[k - 1u] * dz;
+      }
+
+      double img_d[3]{0.0, 0.0, 0.0};
+      for (std::uint32_t c = 0; c < ncart; ++c) {
+        const DeviceCartExp lc = cart_exps[sh.cart_exp_begin + c];
+        const std::uint32_t lx = lc.lx, ly = lc.ly, lz = lc.lz;
+        const double p = px[lx] * py[ly] * pz[lz];
+        const double p_x =
+            (lx > 0u) ? static_cast<double>(lx) * px[lx - 1u] * py[ly] * pz[lz] : 0.0;
+        const double p_y =
+            (ly > 0u) ? static_cast<double>(ly) * px[lx] * py[ly - 1u] * pz[lz] : 0.0;
+        const double p_z =
+            (lz > 0u) ? static_cast<double>(lz) * px[lx] * py[ly] * pz[lz - 1u] : 0.0;
+        const double p_xx =
+            (lx > 1u) ? static_cast<double>(lx * (lx - 1u)) * px[lx - 2u] * py[ly] * pz[lz] : 0.0;
+        const double p_yy =
+            (ly > 1u) ? static_cast<double>(ly * (ly - 1u)) * px[lx] * py[ly - 2u] * pz[lz] : 0.0;
+        const double p_zz =
+            (lz > 1u) ? static_cast<double>(lz * (lz - 1u)) * px[lx] * py[ly] * pz[lz - 2u] : 0.0;
+        const double p_xy = (lx > 0u && ly > 0u)
+                                ? static_cast<double>(lx * ly) * px[lx - 1u] * py[ly - 1u] * pz[lz]
+                                : 0.0;
+        const double p_xz = (lx > 0u && lz > 0u)
+                                ? static_cast<double>(lx * lz) * px[lx - 1u] * py[ly] * pz[lz - 1u]
+                                : 0.0;
+        const double p_yz = (ly > 0u && lz > 0u)
+                                ? static_cast<double>(ly * lz) * px[lx] * py[ly - 1u] * pz[lz - 1u]
+                                : 0.0;
+
+        const double v_gx = p_x * r0 + p * dx * r1;
+        const double v_gy = p_y * r0 + p * dy * r1;
+        const double v_gz = p_z * r0 + p * dz * r1;
+        const double v_xx = p_xx * r0 + (2.0 * dx * p_x + p) * r1 + p * dx * dx * r2d;
+        const double v_yy = p_yy * r0 + (2.0 * dy * p_y + p) * r1 + p * dy * dy * r2d;
+        const double v_zz = p_zz * r0 + (2.0 * dz * p_z + p) * r1 + p * dz * dz * r2d;
+        const double v_xy = p_xy * r0 + (dy * p_x + dx * p_y) * r1 + p * dx * dy * r2d;
+        const double v_xz = p_xz * r0 + (dz * p_x + dx * p_z) * r1 + p * dx * dz * r2d;
+        const double v_yz = p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
+
+        // Re(w * phase) = w.x * ph_re - w.y * ph_im
+        const double w1 = c1[c].x * ph_re - c1[c].y * ph_im;
+        const double w2x = c2x[c].x * ph_re - c2x[c].y * ph_im;
+        const double w2y = c2y[c].x * ph_re - c2y[c].y * ph_im;
+        const double w2z = c2z[c].x * ph_re - c2z[c].y * ph_im;
+        img_d[0] += w1 * v_gx + w2x * v_xx + w2y * v_xy + w2z * v_xz;
+        img_d[1] += w1 * v_gy + w2x * v_xy + w2y * v_yy + w2z * v_yz;
+        img_d[2] += w1 * v_gz + w2x * v_xz + w2y * v_yz + w2z * v_zz;
+      }
+
+      if (compute_forces) {
+        sh_g[0] += img_d[0];
+        sh_g[1] += img_d[1];
+        sh_g[2] += img_d[2];
+      }
+      if (compute_stress) {
+        const double r_rel[3]{pt_off[0] - dx, pt_off[1] - dy, pt_off[2] - dz};
+        for (int a = 0; a < 3; ++a) {
+          for (int b = 0; b < 3; ++b) {
+            local_s[3 * a + b] += img_d[a] * r_rel[b];
+          }
+        }
+      }
+    }
+
+    if (compute_forces) {
+      atomicAdd(d_grad + 3u * sh.atom_index, sh_g[0]);
+      atomicAdd(d_grad + 3u * sh.atom_index + 1u, sh_g[1]);
+      atomicAdd(d_grad + 3u * sh.atom_index + 2u, sh_g[2]);
+      sum_ao[0] += sh_g[0];
+      sum_ao[1] += sh_g[1];
+      sum_ao[2] += sh_g[2];
+    }
+  }
+
+  if (compute_forces) {
+    atomicAdd(d_grad + 3u * owner, -sum_ao[0]);
+    atomicAdd(d_grad + 3u * owner + 1u, -sum_ao[1]);
+    atomicAdd(d_grad + 3u * owner + 2u, -sum_ao[2]);
+  }
+  if (compute_stress) {
+    for (int k = 0; k < 9; ++k) {
+      atomicAdd(d_stress + k, local_s[k]);
+    }
+  }
+}
+
+/** Convert row-major Hermitian matrix H[i*n+j] = H_{ij} <-> column-major
+ * Hermitian matrix H_col[j*n+i] = H_{ij} = conj(H_{ji}). */
+std::vector<cuDoubleComplex> hermitian_row_to_col(
+    const std::vector<std::complex<double>>& row_mat) {
+  std::vector<cuDoubleComplex> out(row_mat.size());
+  for (std::size_t i = 0; i < row_mat.size(); ++i) {
+    out[i] = make_cuDoubleComplex(row_mat[i].real(), -row_mat[i].imag());
+  }
+  return out;
+}
+
+std::vector<std::complex<double>> hermitian_col_to_row(
+    const std::vector<cuDoubleComplex>& col_mat) {
+  std::vector<std::complex<double>> out(col_mat.size());
+  for (std::size_t i = 0; i < col_mat.size(); ++i) {
+    out[i] = {col_mat[i].x, -col_mat[i].y};
+  }
+  return out;
+}
+
+double trace_hermitian_col(const std::vector<cuDoubleComplex>& a_col,
+                           const std::vector<cuDoubleComplex>& b_col) noexcept {
+  // For Hermitian A, B: Tr(A B) = sum_{i,j} A_{ij} B_{ji} = sum_{i,j} A_{ij} conj(B_{ij})
+  // = sum_k (A_k.re * B_k.re + A_k.im * B_k.im).
+  double sum = 0.0;
+  for (std::size_t i = 0; i < a_col.size(); ++i) {
+    sum += a_col[i].x * b_col[i].x + a_col[i].y * b_col[i].y;
+  }
+  return sum;
+}
+
+/** Compute complex Pulay commutator residual E = F D S - S D F in row-major
+ * form and append real/imag entries weighted by sqrt(wk) into flat_err. */
+double append_commutator_residual_kpoint(const std::vector<std::complex<double>>& f_row,
+                                         const std::vector<std::complex<double>>& s_row,
+                                         const std::vector<std::complex<double>>& d_row,
+                                         std::size_t nbf, double wk,
+                                         std::vector<double>& flat_err) {
+  std::vector<std::complex<double>> ds(nbf * nbf, {0.0, 0.0});
+  std::vector<std::complex<double>> fds(nbf * nbf, {0.0, 0.0});
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t k = 0; k < nbf; ++k) {
+      const auto dik = d_row[i * nbf + k];
+      for (std::size_t j = 0; j < nbf; ++j) {
+        ds[i * nbf + j] += dik * s_row[k * nbf + j];
+      }
+    }
+  }
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t k = 0; k < nbf; ++k) {
+      const auto fik = f_row[i * nbf + k];
+      for (std::size_t j = 0; j < nbf; ++j) {
+        fds[i * nbf + j] += fik * ds[k * nbf + j];
+      }
+    }
+  }
+  // Since F, D, S are Hermitian, (S D F)_{ij} = conj((F D S)_{ji}).
+  const double sw = std::sqrt(wk);
+  double norm_sq = 0.0;
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < nbf; ++j) {
+      const auto e = fds[i * nbf + j] - std::conj(fds[j * nbf + i]);
+      flat_err.push_back(sw * e.real());
+      flat_err.push_back(sw * e.imag());
+      norm_sq += wk * std::norm(e);
+    }
+  }
+  return norm_sq;
+}
+
+/** Complex FP64 GEMM via cublasGemmEx (pinned NVIDIA wheel host ABI). */
+inline cublasStatus_t zgemm_cuda(cublasHandle_t handle, cublasOperation_t transa,
+                                 cublasOperation_t transb, int m, int n, int k,
+                                 const cuDoubleComplex* alpha, const cuDoubleComplex* a, int lda,
+                                 const cuDoubleComplex* b, int ldb, const cuDoubleComplex* beta,
+                                 cuDoubleComplex* c, int ldc) {
+  return cublasGemmEx(handle, transa, transb, m, n, k, alpha, a, CUDA_C_64F, lda, b, CUDA_C_64F,
+                      ldb, beta, c, CUDA_C_64F, ldc, CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
+}
+
+/** Solve canonical complex Hermitian Roothaan equations on GPU for one k-point
+ * (all matrices stored in true column-major layout). */
+bool solve_canonical_roothaan_kpoint_cuda(
+    cublasHandle_t cublas, cusolverDnHandle_t cusolver, cusolverDnParams_t cusolver_params,
+    const cuDoubleComplex* d_fock_col, const cuDoubleComplex* d_xmat_col, std::size_t nbf,
+    std::size_t nmo, std::size_t nocc, cuDoubleComplex* d_temp_nbf_nmo,
+    cuDoubleComplex* d_fprime_col, double* d_eps, cuDoubleComplex* d_cmat_col,
+    cuDoubleComplex* d_density_col, char* d_heevd_work, std::size_t heevd_dbytes,
+    char* h_heevd_work, std::size_t heevd_hbytes, int* d_info, std::string& error) {
+  const cuDoubleComplex one = make_cuDoubleComplex(1.0, 0.0);
+  const cuDoubleComplex zero = make_cuDoubleComplex(0.0, 0.0);
+  const cuDoubleComplex two = make_cuDoubleComplex(2.0, 0.0);
+  const int nbf_i = static_cast<int>(nbf);
+  const int nmo_i = static_cast<int>(nmo);
+  const int nocc_i = static_cast<int>(nocc);
+
+  // T = F * X [nbf x nmo]
+  if (zgemm_cuda(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nmo_i, nbf_i, &one, d_fock_col, nbf_i,
+                 d_xmat_col, nbf_i, &zero, d_temp_nbf_nmo, nbf_i) != CUBLAS_STATUS_SUCCESS) {
+    error = "cuBLAS F(k)*X(k) failed in periodic k-point CUDA";
+    return false;
+  }
+  // F' = X^dagger * T [nmo x nmo]
+  if (zgemm_cuda(cublas, CUBLAS_OP_C, CUBLAS_OP_N, nmo_i, nmo_i, nbf_i, &one, d_xmat_col, nbf_i,
+                 d_temp_nbf_nmo, nbf_i, &zero, d_fprime_col, nmo_i) != CUBLAS_STATUS_SUCCESS) {
+    error = "cuBLAS X(k)^dagger*F(k)*X(k) failed in periodic k-point CUDA";
+    return false;
+  }
+  if (cusolverDnXsyevd(cusolver, cusolver_params, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER,
+                       static_cast<std::int64_t>(nmo), CUDA_C_64F, d_fprime_col,
+                       static_cast<std::int64_t>(nmo), CUDA_R_64F, d_eps, CUDA_C_64F, d_heevd_work,
+                       heevd_dbytes, h_heevd_work, heevd_hbytes,
+                       d_info) != CUSOLVER_STATUS_SUCCESS) {
+    error = "cuSOLVER cusolverDnXsyevd failed in periodic k-point CUDA";
+    return false;
+  }
+  int host_info = 0;
+  if (cudaMemcpy(&host_info, d_info, sizeof(int), cudaMemcpyDeviceToHost) != cudaSuccess ||
+      host_info != 0) {
+    error =
+        "cuSOLVER complex Hermitian eigensolver returned non-zero info in periodic k-point CUDA";
+    return false;
+  }
+  // C = X * C' [nbf x nmo]
+  if (zgemm_cuda(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nmo_i, nmo_i, &one, d_xmat_col, nbf_i,
+                 d_fprime_col, nmo_i, &zero, d_cmat_col, nbf_i) != CUBLAS_STATUS_SUCCESS) {
+    error = "cuBLAS back-transform C(k) = X(k) C'(k) failed in periodic k-point CUDA";
+    return false;
+  }
+  // D = 2 * C_occ * C_occ^dagger [nbf x nbf]
+  if (zgemm_cuda(cublas, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, nocc_i, &two, d_cmat_col, nbf_i,
+                 d_cmat_col, nbf_i, &zero, d_density_col, nbf_i) != CUBLAS_STATUS_SUCCESS) {
+    error = "cuBLAS complex density build D(k) failed in periodic k-point CUDA";
+    return false;
+  }
+  return true;
+}
+
+bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
+                                        const core::System* aux_ptr, const core::PeriodicCell& cell,
+                                        const PeriodicRksOptions& options,
+                                        PeriodicRksResult& result, std::string& error) {
+  std::vector<core::PeriodicKPoint> kpoints = orbital_system.periodic.kpoints;
+  if (kpoints.empty()) {
+    kpoints.push_back({{0.0, 0.0, 0.0}, 1.0});
+  }
+  const std::size_t nk = kpoints.size();
+  const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
+
+  integrals::PeriodicGaussianOptions gopt;
+  gopt.screening_tolerance = options.screening_tolerance;
+  gopt.ewald_eta_override = options.ewald_eta_override;
+  gopt.df_omega_override = options.df_omega_override;
+  gopt.df_metric_threshold = options.df_metric_threshold;
+  gopt.df_memory_budget_bytes = options.df_memory_budget_bytes;
+
+  integrals::PeriodicOneElectronKPoints one_e;
+  if (!integrals::build_periodic_one_electron_kpoints(cell, orbital_system, kpoints, gopt, one_e,
+                                                      error)) {
+    return false;
+  }
+  const std::size_t nbf = one_e.nbf;
+  const std::size_t nocc = static_cast<std::size_t>(orbital_system.electron_count / 2);
+
+  integrals::PeriodicRsGdfKPoints df;
+  if (!integrals::build_periodic_rs_gdf_kpoints(cell, orbital_system, *aux_ptr, kpoints,
+                                                one_e.overlap_k, gopt, df, error)) {
+    return false;
+  }
+
+  detail::PeriodicUnitCellGrid grid;
+  if (!detail::build_periodic_becke_grid(cell, orbital_system, options.grid_spec,
+                                         options.grid_level, grid, error)) {
+    return false;
+  }
+
+  std::size_t grid_nbf = 0;
+  const auto grid_shells =
+      detail::prepare_periodic_grid_shells(orbital_system, options.screening_tolerance, grid_nbf);
+  double max_shell_r = 0.0;
+  for (const auto& s : grid_shells) {
+    if (s.l > 4u || s.cart_components.size() > 15u) {
+      error = "periodic k-point CUDA currently supports orbital shells through g (l <= 4)";
+      return false;
+    }
+    max_shell_r = std::max(max_shell_r, std::sqrt(s.cutoff_radius_sq));
+  }
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+  std::vector<core::LatticeTranslation> ao_trans;
+  if (!cell.enumerate_lattice_translations(max_shell_r + half_diag, core::kDefaultMaxLatticeImages,
+                                           true, ao_trans, error)) {
+    return false;
+  }
+  std::sort(ao_trans.begin(), ao_trans.end(),
+            [](const core::LatticeTranslation& a, const core::LatticeTranslation& b) {
+              return a.norm_squared < b.norm_squared;
+            });
+
+  DeviceCellData dev_cell{};
+  const auto& lat = cell.lattice();
+  const auto& inv_lat = cell.inverse_lattice();
+  for (int k = 0; k < 9; ++k) {
+    dev_cell.lattice[k] = lat[static_cast<std::size_t>(k)];
+    dev_cell.inv_lattice[k] = inv_lat[static_cast<std::size_t>(k)];
+  }
+  dev_cell.half_diag = half_diag;
+
+  std::vector<DeviceShellDesc> h_shells;
+  std::vector<DevicePrim> h_prims;
+  std::vector<DeviceCartExp> h_cart_exps;
+  std::vector<double> h_cart_to_ao;
+  h_shells.reserve(grid_shells.size());
+  for (const auto& sh : grid_shells) {
+    DeviceShellDesc ds{};
+    ds.atom_index = static_cast<std::uint32_t>(sh.atom_index);
+    ds.ao_begin = static_cast<std::uint32_t>(sh.ao_begin);
+    ds.ao_count = static_cast<std::uint32_t>(sh.ao_count);
+    ds.l = static_cast<std::uint32_t>(sh.l);
+    ds.ncart = static_cast<std::uint32_t>(sh.cart_components.size());
+    ds.prim_begin = static_cast<std::uint32_t>(h_prims.size());
+    ds.prim_count = static_cast<std::uint32_t>(sh.primitives.size());
+    ds.cart_exp_begin = static_cast<std::uint32_t>(h_cart_exps.size());
+    ds.cart_to_ao_begin = static_cast<std::uint32_t>(h_cart_to_ao.size());
+    ds.cutoff_radius_sq = sh.cutoff_radius_sq;
+    const double r_break = std::sqrt(sh.cutoff_radius_sq) + half_diag;
+    ds.tr_break_sq = r_break * r_break;
+    ds.center[0] = sh.center[0];
+    ds.center[1] = sh.center[1];
+    ds.center[2] = sh.center[2];
+    for (const auto& pr : sh.primitives) h_prims.push_back({pr.exponent, pr.coefficient});
+    for (const auto& lc : sh.cart_components) {
+      h_cart_exps.push_back({static_cast<std::uint8_t>(lc[0]), static_cast<std::uint8_t>(lc[1]),
+                             static_cast<std::uint8_t>(lc[2]), 0u});
+    }
+    h_cart_to_ao.insert(h_cart_to_ao.end(), sh.cart_to_ao.begin(), sh.cart_to_ao.end());
+    h_shells.push_back(ds);
+  }
+  std::vector<DeviceTrans> h_trans;
+  h_trans.reserve(ao_trans.size());
+  for (const auto& tr : ao_trans) {
+    h_trans.push_back({tr.vector[0], tr.vector[1], tr.vector[2], tr.norm_squared, tr.shift[0],
+                       tr.shift[1], tr.shift[2], 0});
+  }
+
+  CublasGuard cublas;
+  CusolverGuard cusolver;
+  if (!cublas.create(error) || !cusolver.create(error)) return false;
+
+  // Query 64-bit cuSOLVER Xsyevd (complex Hermitian) workspace for max dimension nbf.
+  const int nbf_i = static_cast<int>(nbf);
+  DeviceBuffer<cuDoubleComplex> d_eig_mat;
+  DeviceBuffer<char> d_heevd_work;
+  DeviceBuffer<double> d_eig_vals;
+  DeviceBuffer<int> d_info;
+  if (!d_eig_mat.allocate(nbf * nbf, error) || !d_eig_vals.allocate(nbf, error) ||
+      !d_info.allocate(1u, error)) {
+    return false;
+  }
+  std::size_t heevd_dbytes = 0u;
+  std::size_t heevd_hbytes = 0u;
+  if (cusolverDnXsyevd_bufferSize(cusolver.handle, cusolver.params, CUSOLVER_EIG_MODE_VECTOR,
+                                  CUBLAS_FILL_MODE_LOWER, static_cast<std::int64_t>(nbf),
+                                  CUDA_C_64F, d_eig_mat.ptr, static_cast<std::int64_t>(nbf),
+                                  CUDA_R_64F, d_eig_vals.ptr, CUDA_C_64F, &heevd_dbytes,
+                                  &heevd_hbytes) != CUSOLVER_STATUS_SUCCESS) {
+    error = "cusolverDnXsyevd_bufferSize failed in periodic k-point CUDA";
+    return false;
+  }
+  if (!d_heevd_work.allocate(std::max<std::size_t>(1u, heevd_dbytes), error)) {
+    return false;
+  }
+  std::vector<char> h_heevd_work(std::max<std::size_t>(1u, heevd_hbytes), 0);
+
+  // Build per-k canonical orthogonalizers X(k) [nbf x nmo_k] (column-major) on GPU.
+  std::vector<std::size_t> nmo_k(nk, 0u);
+  std::vector<DeviceBuffer<cuDoubleComplex>> d_xmat_k(nk);
+  std::vector<DeviceBuffer<cuDoubleComplex>> d_hcore_k(nk);
+  std::vector<std::vector<cuDoubleComplex>> h_hcore_col_k(nk);
+  std::vector<std::vector<cuDoubleComplex>> h_kin_col_k(nk);
+  std::vector<std::vector<cuDoubleComplex>> h_nuc_col_k(nk);
+  std::vector<cuDoubleComplex> eig_host(nbf * nbf);
+  std::vector<double> evals_host(nbf);
+  std::size_t min_nmo = nbf;
+
+  for (std::size_t m = 0; m < nk; ++m) {
+    const auto s_col = hermitian_row_to_col(one_e.overlap_k[m]);
+    if (!d_eig_mat.upload(s_col.data(), s_col.size(), error)) return false;
+    if (cusolverDnXsyevd(cusolver.handle, cusolver.params, CUSOLVER_EIG_MODE_VECTOR,
+                         CUBLAS_FILL_MODE_LOWER, static_cast<std::int64_t>(nbf), CUDA_C_64F,
+                         d_eig_mat.ptr, static_cast<std::int64_t>(nbf), CUDA_R_64F, d_eig_vals.ptr,
+                         CUDA_C_64F, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(),
+                         heevd_hbytes, d_info.ptr) != CUSOLVER_STATUS_SUCCESS) {
+      error = "cuSOLVER overlap diagonalization failed in periodic k-point CUDA";
+      return false;
+    }
+    int host_info = 0;
+    if (!d_info.download(&host_info, 1u, error) || host_info != 0) {
+      error = "cuSOLVER overlap eigensolver returned non-zero info in periodic k-point CUDA";
+      return false;
+    }
+    if (!d_eig_mat.download(eig_host.data(), eig_host.size(), error) ||
+        !d_eig_vals.download(evals_host.data(), evals_host.size(), error)) {
+      return false;
+    }
+    std::vector<std::size_t> kept;
+    kept.reserve(nbf);
+    for (std::size_t j = 0; j < nbf; ++j) {
+      if (evals_host[j] > options.overlap_lindep_threshold) kept.push_back(j);
+    }
+    if (kept.size() < nocc) {
+      error = "periodic k-point basis has fewer linearly independent orbitals than occupied pairs";
+      return false;
+    }
+    nmo_k[m] = kept.size();
+    min_nmo = std::min(min_nmo, kept.size());
+    std::vector<cuDoubleComplex> x_col(nbf * kept.size());
+    for (std::size_t r = 0; r < kept.size(); ++r) {
+      const std::size_t col = kept[r];
+      const double inv_sqrt = 1.0 / std::sqrt(evals_host[col]);
+      for (std::size_t i = 0; i < nbf; ++i) {
+        const auto u = eig_host[col * nbf + i];
+        x_col[r * nbf + i] = make_cuDoubleComplex(u.x * inv_sqrt, u.y * inv_sqrt);
+      }
+    }
+    if (!d_xmat_k[m].upload(x_col.data(), x_col.size(), error)) return false;
+
+    h_kin_col_k[m] = hermitian_row_to_col(one_e.kinetic_k[m]);
+    h_nuc_col_k[m] = hermitian_row_to_col(one_e.nuclear_k[m]);
+    h_hcore_col_k[m].resize(nbf * nbf);
+    for (std::size_t i = 0; i < nbf * nbf; ++i) {
+      h_hcore_col_k[m][i] = make_cuDoubleComplex(h_kin_col_k[m][i].x + h_nuc_col_k[m][i].x,
+                                                 h_kin_col_k[m][i].y + h_nuc_col_k[m][i].y);
+    }
+    if (!d_hcore_k[m].upload(h_hcore_col_k[m].data(), h_hcore_col_k[m].size(), error)) return false;
+  }
+
+  // Upload RS-GDF L_re(k), L_im(k) and periodic grid/shell descriptors.
+  std::vector<DeviceBuffer<double>> d_L_re(nk), d_L_im(nk);
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (!d_L_re[m].upload(df.three_center_fit_re[m].data(), df.three_center_fit_re[m].size(),
+                          error) ||
+        !d_L_im[m].upload(df.three_center_fit_im[m].data(), df.three_center_fit_im[m].size(),
+                          error)) {
+      return false;
+    }
+  }
+  DeviceBuffer<double> d_points, d_weights, d_cart_to_ao;
+  DeviceBuffer<DeviceShellDesc> d_shells;
+  DeviceBuffer<DevicePrim> d_prims;
+  DeviceBuffer<DeviceCartExp> d_cart_exps;
+  DeviceBuffer<DeviceTrans> d_trans;
+  if (!d_points.upload(grid.points.data(), grid.points.size(), error) ||
+      !d_weights.upload(grid.weights.data(), grid.weights.size(), error) ||
+      !d_cart_to_ao.upload(h_cart_to_ao.data(), h_cart_to_ao.size(), error) ||
+      !d_shells.upload(h_shells.data(), h_shells.size(), error) ||
+      !d_prims.upload(h_prims.data(), h_prims.size(), error) ||
+      !d_cart_exps.upload(h_cart_exps.data(), h_cart_exps.size(), error) ||
+      !d_trans.upload(h_trans.data(), h_trans.size(), error)) {
+    return false;
+  }
+
+  const std::size_t npts = grid.size();
+  const std::size_t xc_tile_cap = std::min(npts, kCudaXcTilePoints);
+
+  // Allocate mandatory per-k SCF matrices and bounded XC/DF workspaces BEFORE
+  // the optional full-grid AO cache so caching can never starve required buffers.
+  std::vector<DeviceBuffer<cuDoubleComplex>> d_density_k(nk), d_fock_k(nk), d_j_k(nk), d_vxc_k(nk);
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (!d_density_k[m].allocate(nbf * nbf, error) || !d_fock_k[m].allocate(nbf * nbf, error) ||
+        !d_j_k[m].allocate(nbf * nbf, error) || !d_vxc_k[m].allocate(nbf * nbf, error)) {
+      return false;
+    }
+  }
+  DeviceBuffer<cuDoubleComplex> d_temp_nbf_nmo, d_fprime, d_cmat, d_vxc_tmp;
+  DeviceBuffer<cuDoubleComplex> d_u_dphi, d_yx, d_yy, d_yz, d_amat;
+  DeviceBuffer<double> d_rho_buf, d_grx_buf, d_gry_buf, d_grz_buf, d_tau_buf, d_xc_derivs;
+  DeviceBuffer<double> d_d_re, d_d_im, d_q, d_j_re, d_j_im;
+  DeviceBuffer<double> d_block_exc, d_block_nel;
+  DeviceBuffer<int> d_xc_err;
+  const std::size_t max_xc_blocks = (xc_tile_cap + kXcBlockThreads - 1u) / kXcBlockThreads;
+  if (!d_temp_nbf_nmo.allocate(nbf * nbf, error) || !d_fprime.allocate(nbf * nbf, error) ||
+      !d_cmat.allocate(nbf * nbf, error) || !d_vxc_tmp.allocate(nbf * nbf, error) ||
+      !d_u_dphi.allocate(xc_tile_cap * nbf, error) ||
+      !d_yx.allocate(
+          (is_r2scan || options.compute_forces || options.compute_stress) ? xc_tile_cap * nbf : 1u,
+          error) ||
+      !d_yy.allocate(
+          (is_r2scan || options.compute_forces || options.compute_stress) ? xc_tile_cap * nbf : 1u,
+          error) ||
+      !d_yz.allocate(
+          (is_r2scan || options.compute_forces || options.compute_stress) ? xc_tile_cap * nbf : 1u,
+          error) ||
+      !d_amat.allocate(xc_tile_cap * nbf, error) || !d_rho_buf.allocate(xc_tile_cap, error) ||
+      !d_grx_buf.allocate(xc_tile_cap, error) || !d_gry_buf.allocate(xc_tile_cap, error) ||
+      !d_grz_buf.allocate(xc_tile_cap, error) || !d_tau_buf.allocate(xc_tile_cap, error) ||
+      !d_xc_derivs.allocate(6u * xc_tile_cap, error) || !d_d_re.allocate(df.nbf_pair, error) ||
+      !d_d_im.allocate(df.nbf_pair, error) ||
+      !d_q.allocate(std::max<std::size_t>(1u, df.metric_rank), error) ||
+      !d_j_re.allocate(df.nbf_pair, error) || !d_j_im.allocate(df.nbf_pair, error) ||
+      !d_block_exc.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
+      !d_block_nel.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
+      !d_xc_err.allocate(1u, error)) {
+    return false;
+  }
+
+  // Optional full-grid complex Bloch AO cache with automatic tile-streaming fallback.
+  const std::size_t ao_bytes_per_pt = 4u * nk * nbf * sizeof(cuDoubleComplex);
+  bool cache_ao_on_device =
+      (npts > 0u && ao_bytes_per_pt > 0u && npts <= kMaxDeviceAoCacheBytes / ao_bytes_per_pt);
+  DeviceBuffer<cuDoubleComplex> d_phi, d_gx, d_gy, d_gz;
+  if (cache_ao_on_device) {
+    std::string cache_err;
+    if (!d_phi.allocate(nk * npts * nbf, cache_err) || !d_gx.allocate(nk * npts * nbf, cache_err) ||
+        !d_gy.allocate(nk * npts * nbf, cache_err) || !d_gz.allocate(nk * npts * nbf, cache_err)) {
+      d_phi.reset();
+      d_gx.reset();
+      d_gy.reset();
+      d_gz.reset();
+      (void)cudaGetLastError();
+      cache_ao_on_device = false;
+    }
+  }
+  if (!cache_ao_on_device) {
+    if (!d_phi.allocate(xc_tile_cap * nbf, error) || !d_gx.allocate(xc_tile_cap * nbf, error) ||
+        !d_gy.allocate(xc_tile_cap * nbf, error) || !d_gz.allocate(xc_tile_cap * nbf, error)) {
+      return false;
+    }
+  }
+  if (cache_ao_on_device) {
+    const int ao_blocks = static_cast<int>((npts + kAoBlockThreads - 1u) / kAoBlockThreads);
+    for (std::size_t m = 0; m < nk; ++m) {
+      const std::size_t koff = m * npts * nbf;
+      const auto& kf = kpoints[m].fractional;
+      periodic_ao_grid_kpoint_kernel<<<ao_blocks, kAoBlockThreads>>>(
+          dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
+          d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr,
+          static_cast<std::uint32_t>(h_trans.size()), d_points.ptr, npts, nbf, kf[0], kf[1], kf[2],
+          d_phi.ptr + koff, d_gx.ptr + koff, d_gy.ptr + koff, d_gz.ptr + koff);
+    }
+    const cudaError_t kst = cudaGetLastError();
+    if (kst != cudaSuccess) {
+      error = std::string("periodic k-point AO kernel launch failed: ") + cudaGetErrorString(kst);
+      return false;
+    }
+  }
+
+  std::vector<double> host_block_exc(std::max<std::size_t>(1u, max_xc_blocks), 0.0);
+  std::vector<double> host_block_nel(std::max<std::size_t>(1u, max_xc_blocks), 0.0);
+
+  auto eval_fock_and_energy_cuda =
+      [&](double& e_tot_out, double& e_kin_out, double& e_nuc_out, double& e_hartree_out,
+          double& e_xc_out, double& quad_e_out,
+          std::vector<std::vector<cuDoubleComplex>>& h_d_col_k,
+          std::vector<std::vector<cuDoubleComplex>>& h_f_col_k) -> bool {
+    const double one_d = 1.0;
+    const double zero_d = 0.0;
+    const cuDoubleComplex one_z = make_cuDoubleComplex(1.0, 0.0);
+    const cuDoubleComplex zero_z = make_cuDoubleComplex(0.0, 0.0);
+
+    // 1. Device-resident RS-GDF Coulomb J(k) across all k-points.
+    if (df.metric_rank > 0u && df.nbf_pair > 0u) {
+      const int rank_i = static_cast<int>(df.metric_rank);
+      const int pair_i = static_cast<int>(df.nbf_pair);
+      const int mat_blocks = static_cast<int>((nbf * nbf + 127u) / 128u);
+      for (std::size_t m = 0; m < nk; ++m) {
+        pack_hermitian_kpoint_density_kernel<<<mat_blocks, 128>>>(
+            d_density_k[m].ptr, kpoints[m].weight, d_d_re.ptr, d_d_im.ptr, nbf);
+        const double beta_q = (m == 0u) ? 0.0 : 1.0;
+        if (cublasDgemv(cublas.handle, CUBLAS_OP_N, rank_i, pair_i, &one_d, d_L_re[m].ptr, rank_i,
+                        d_d_re.ptr, 1, &beta_q, d_q.ptr, 1) != CUBLAS_STATUS_SUCCESS ||
+            cublasDgemv(cublas.handle, CUBLAS_OP_N, rank_i, pair_i, &one_d, d_L_im[m].ptr, rank_i,
+                        d_d_im.ptr, 1, &one_d, d_q.ptr, 1) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS k-point RS-GDF forward contraction failed";
+          return false;
+        }
+      }
+      for (std::size_t m = 0; m < nk; ++m) {
+        if (cublasDgemv(cublas.handle, CUBLAS_OP_T, rank_i, pair_i, &one_d, d_L_re[m].ptr, rank_i,
+                        d_q.ptr, 1, &zero_d, d_j_re.ptr, 1) != CUBLAS_STATUS_SUCCESS ||
+            cublasDgemv(cublas.handle, CUBLAS_OP_T, rank_i, pair_i, &one_d, d_L_im[m].ptr, rank_i,
+                        d_q.ptr, 1, &zero_d, d_j_im.ptr, 1) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS k-point RS-GDF back contraction failed";
+          return false;
+        }
+        unpack_hermitian_kpoint_j_kernel<<<mat_blocks, 128>>>(d_j_re.ptr, d_j_im.ptr, d_j_k[m].ptr,
+                                                              nbf);
+      }
+    } else {
+      for (std::size_t m = 0; m < nk; ++m) {
+        cudaMemset(d_j_k[m].ptr, 0, nbf * nbf * sizeof(cuDoubleComplex));
+      }
+    }
+
+    // 2. Device-resident complex Bloch XC integration (PBE or r2SCAN).
+    for (std::size_t m = 0; m < nk; ++m) {
+      if (cudaMemset(d_vxc_k[m].ptr, 0, nbf * nbf * sizeof(cuDoubleComplex)) != cudaSuccess) {
+        error = "cudaMemset V_xc(k) failed in periodic k-point CUDA";
+        return false;
+      }
+    }
+    if (cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess) {
+      error = "cudaMemset error flag failed in periodic k-point CUDA";
+      return false;
+    }
+
+    double exc_sum = 0.0;
+    double nel_sum = 0.0;
+    for (std::size_t offset = 0; offset < npts; offset += kCudaXcTilePoints) {
+      const std::size_t count = std::min(kCudaXcTilePoints, npts - offset);
+      const int count_i = static_cast<int>(count);
+      const int ao_blocks = static_cast<int>((count + kAoBlockThreads - 1u) / kAoBlockThreads);
+      const int xc_blocks = static_cast<int>((count + kXcBlockThreads - 1u) / kXcBlockThreads);
+
+      // Pass 1: Accumulate real cell-periodic rho, grad rho, tau across all k-points.
+      for (std::size_t m = 0; m < nk; ++m) {
+        const cuDoubleComplex* tile_phi = nullptr;
+        const cuDoubleComplex* tile_gx = nullptr;
+        const cuDoubleComplex* tile_gy = nullptr;
+        const cuDoubleComplex* tile_gz = nullptr;
+        if (cache_ao_on_device) {
+          const std::size_t base = (m * npts + offset) * nbf;
+          tile_phi = d_phi.ptr + base;
+          tile_gx = d_gx.ptr + base;
+          tile_gy = d_gy.ptr + base;
+          tile_gz = d_gz.ptr + base;
+        } else {
+          const auto& kf = kpoints[m].fractional;
+          periodic_ao_grid_kpoint_kernel<<<ao_blocks, kAoBlockThreads>>>(
+              dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
+              d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr,
+              static_cast<std::uint32_t>(h_trans.size()), d_points.ptr + 3u * offset, count, nbf,
+              kf[0], kf[1], kf[2], d_phi.ptr, d_gx.ptr, d_gy.ptr, d_gz.ptr);
+          tile_phi = d_phi.ptr;
+          tile_gx = d_gx.ptr;
+          tile_gy = d_gy.ptr;
+          tile_gz = d_gz.ptr;
+        }
+        // U = D(k)^T * Phi(k) [nbf x count], so z_mu = conj(U_mu).
+        if (zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_phi, nbf_i, &zero_z, d_u_dphi.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS D(k)^T * Phi(k) failed in periodic k-point CUDA";
+          return false;
+        }
+        if (is_r2scan) {
+          if (zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                         d_density_k[m].ptr, nbf_i, tile_gx, nbf_i, &zero_z, d_yx.ptr,
+                         nbf_i) != CUBLAS_STATUS_SUCCESS ||
+              zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                         d_density_k[m].ptr, nbf_i, tile_gy, nbf_i, &zero_z, d_yy.ptr,
+                         nbf_i) != CUBLAS_STATUS_SUCCESS ||
+              zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                         d_density_k[m].ptr, nbf_i, tile_gz, nbf_i, &zero_z, d_yz.ptr,
+                         nbf_i) != CUBLAS_STATUS_SUCCESS) {
+            error = "cuBLAS meta-GGA D(k)^T * grad Phi(k) failed in periodic k-point CUDA";
+            return false;
+          }
+        }
+        periodic_xc_density_accum_kpoint_kernel<<<xc_blocks, kXcBlockThreads>>>(
+            tile_phi, tile_gx, tile_gy, tile_gz, d_u_dphi.ptr, d_yx.ptr, d_yy.ptr, d_yz.ptr,
+            kpoints[m].weight, count, nbf, is_r2scan, m == 0u, d_rho_buf.ptr, d_grx_buf.ptr,
+            d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr);
+      }
+
+      // Evaluate XC energy & potentials once per tile from total real density.
+      periodic_xc_point_from_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
+          d_rho_buf.ptr, d_grx_buf.ptr, d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr,
+          d_weights.ptr + offset, count, is_r2scan, d_xc_derivs.ptr, d_block_exc.ptr,
+          d_block_nel.ptr, d_xc_err.ptr);
+
+      if (!d_block_exc.download(host_block_exc.data(), static_cast<std::size_t>(xc_blocks),
+                                error) ||
+          !d_block_nel.download(host_block_nel.data(), static_cast<std::size_t>(xc_blocks),
+                                error)) {
+        return false;
+      }
+      for (int b = 0; b < xc_blocks; ++b) {
+        exc_sum += host_block_exc[static_cast<std::size_t>(b)];
+        nel_sum += host_block_nel[static_cast<std::size_t>(b)];
+      }
+
+      // Pass 2: Contract V_xc(k) += A(k) * Phi(k)^dagger (+ meta-GGA tau terms).
+      const int elem_blocks = static_cast<int>((count * nbf + 127u) / 128u);
+      for (std::size_t m = 0; m < nk; ++m) {
+        const cuDoubleComplex* tile_phi = nullptr;
+        const cuDoubleComplex* tile_gx = nullptr;
+        const cuDoubleComplex* tile_gy = nullptr;
+        const cuDoubleComplex* tile_gz = nullptr;
+        if (cache_ao_on_device) {
+          const std::size_t base = (m * npts + offset) * nbf;
+          tile_phi = d_phi.ptr + base;
+          tile_gx = d_gx.ptr + base;
+          tile_gy = d_gy.ptr + base;
+          tile_gz = d_gz.ptr + base;
+        } else {
+          const auto& kf = kpoints[m].fractional;
+          periodic_ao_grid_kpoint_kernel<<<ao_blocks, kAoBlockThreads>>>(
+              dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
+              d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr,
+              static_cast<std::uint32_t>(h_trans.size()), d_points.ptr + 3u * offset, count, nbf,
+              kf[0], kf[1], kf[2], d_phi.ptr, d_gx.ptr, d_gy.ptr, d_gz.ptr);
+          tile_phi = d_phi.ptr;
+          tile_gx = d_gx.ptr;
+          tile_gy = d_gy.ptr;
+          tile_gz = d_gz.ptr;
+        }
+        periodic_xc_vxc_weight_kpoint_kernel<<<elem_blocks, 128>>>(
+            tile_phi, tile_gx, tile_gy, tile_gz, d_xc_derivs.ptr, count, nbf, is_r2scan, d_amat.ptr,
+            d_yx.ptr, d_yy.ptr, d_yz.ptr);
+        if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, count_i, &one_z,
+                       d_amat.ptr, nbf_i, tile_phi, nbf_i, &one_z, d_vxc_k[m].ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS k-point V_xc contraction failed";
+          return false;
+        }
+        if (is_r2scan) {
+          if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, count_i, &one_z,
+                         d_yx.ptr, nbf_i, tile_gx, nbf_i, &one_z, d_vxc_k[m].ptr,
+                         nbf_i) != CUBLAS_STATUS_SUCCESS ||
+              zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, count_i, &one_z,
+                         d_yy.ptr, nbf_i, tile_gy, nbf_i, &one_z, d_vxc_k[m].ptr,
+                         nbf_i) != CUBLAS_STATUS_SUCCESS ||
+              zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, count_i, &one_z,
+                         d_yz.ptr, nbf_i, tile_gz, nbf_i, &one_z, d_vxc_k[m].ptr,
+                         nbf_i) != CUBLAS_STATUS_SUCCESS) {
+            error = "cuBLAS k-point meta-GGA tau V_xc contraction failed";
+            return false;
+          }
+        }
+      }
+    }
+
+    int host_xc_err = 0;
+    if (!d_xc_err.download(&host_xc_err, 1u, error)) return false;
+    if (host_xc_err != 0) {
+      error = "periodic k-point CUDA XC evaluator rejected density feature";
+      return false;
+    }
+
+    const int mat_blocks = static_cast<int>((nbf * nbf + 127u) / 128u);
+    e_kin_out = 0.0;
+    e_nuc_out = 0.0;
+    e_hartree_out = 0.0;
+    e_xc_out = exc_sum;
+    quad_e_out = nel_sum;
+    h_d_col_k.resize(nk);
+    h_f_col_k.resize(nk);
+    std::vector<cuDoubleComplex> h_j_col(nbf * nbf);
+
+    for (std::size_t m = 0; m < nk; ++m) {
+      hermitian_vxc_finalize_kernel<<<mat_blocks, 128>>>(d_vxc_k[m].ptr, d_vxc_tmp.ptr, nbf);
+      sum_three_complex_matrices_kernel<<<mat_blocks, 128>>>(
+          d_hcore_k[m].ptr, d_j_k[m].ptr, d_vxc_tmp.ptr, d_fock_k[m].ptr, nbf * nbf);
+      h_d_col_k[m].resize(nbf * nbf);
+      h_f_col_k[m].resize(nbf * nbf);
+      if (!d_density_k[m].download(h_d_col_k[m].data(), nbf * nbf, error) ||
+          !d_fock_k[m].download(h_f_col_k[m].data(), nbf * nbf, error) ||
+          !d_j_k[m].download(h_j_col.data(), nbf * nbf, error)) {
+        return false;
+      }
+      const double wk = kpoints[m].weight;
+      e_kin_out += wk * trace_hermitian_col(h_d_col_k[m], h_kin_col_k[m]);
+      e_nuc_out += wk * trace_hermitian_col(h_d_col_k[m], h_nuc_col_k[m]);
+      e_hartree_out += 0.5 * wk * trace_hermitian_col(h_d_col_k[m], h_j_col);
+    }
+    e_tot_out = one_e.ion_ewald_energy + e_kin_out + e_nuc_out + e_hartree_out + e_xc_out;
+    return true;
+  };
+
+  // 3. Initial H_core(k) guess on GPU.
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (!solve_canonical_roothaan_kpoint_cuda(
+            cublas.handle, cusolver.handle, cusolver.params, d_hcore_k[m].ptr, d_xmat_k[m].ptr, nbf,
+            nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
+            d_density_k[m].ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
+            d_info.ptr, error)) {
+      return false;
+    }
+  }
+
+  std::vector<std::vector<cuDoubleComplex>> h_d_col_k, h_f_col_k, prev_d_col_k;
+  double e_tot = 0.0, e_kin = 0.0, e_nuc = 0.0, e_hartree = 0.0, e_xc = 0.0, quad_e = 0.0;
+  if (!eval_fock_and_energy_cuda(e_tot, e_kin, e_nuc, e_hartree, e_xc, quad_e, h_d_col_k,
+                                 h_f_col_k)) {
+    return false;
+  }
+
+  scf::solver::Diis diis(options.diis_history == 0u ? 8u : options.diis_history,
+                         /*normalize_metric=*/true);
+  const std::size_t flat_fock_len = 2u * nk * nbf * nbf;
+
+  bool converged = false;
+  unsigned iter = 0;
+  double d_e = std::numeric_limits<double>::infinity();
+  double d_rms = std::numeric_limits<double>::infinity();
+  double res_rms = std::numeric_limits<double>::infinity();
+
+  for (unsigned it = 1u; it <= options.max_iterations; ++it) {
+    iter = it;
+    const double prev_e = e_tot;
+    prev_d_col_k = h_d_col_k;
+
+    std::vector<double> flat_f;
+    std::vector<double> flat_err;
+    flat_f.reserve(flat_fock_len);
+    flat_err.reserve(flat_fock_len);
+    double err_norm_sq = 0.0;
+    for (std::size_t m = 0; m < nk; ++m) {
+      const auto f_row = hermitian_col_to_row(h_f_col_k[m]);
+      const auto d_row = hermitian_col_to_row(h_d_col_k[m]);
+      for (const auto& z : h_f_col_k[m]) {
+        flat_f.push_back(z.x);
+        flat_f.push_back(z.y);
+      }
+      err_norm_sq += append_commutator_residual_kpoint(f_row, one_e.overlap_k[m], d_row, nbf,
+                                                       kpoints[m].weight, flat_err);
+    }
+    res_rms = std::sqrt(err_norm_sq / static_cast<double>(std::max<std::size_t>(1u, nbf * nbf)));
+
+    if (it > 1u && std::abs(d_e) <= options.energy_tolerance &&
+        d_rms <= options.density_tolerance &&
+        res_rms <= std::max(options.density_tolerance * 10.0, 1.0e-7)) {
+      converged = true;
+      break;
+    }
+
+    const auto f_extrap = diis.update(flat_f, flat_err);
+
+    // Upload extrapolated F(k) and solve canonical Roothaan per k-point on GPU.
+    std::vector<cuDoubleComplex> f_upload(nbf * nbf);
+    for (std::size_t m = 0; m < nk; ++m) {
+      const std::size_t base = 2u * m * nbf * nbf;
+      for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        f_upload[i] = make_cuDoubleComplex(f_extrap[base + 2u * i], f_extrap[base + 2u * i + 1u]);
+      }
+      if (!d_fock_k[m].upload(f_upload.data(), f_upload.size(), error)) return false;
+      if (!solve_canonical_roothaan_kpoint_cuda(
+              cublas.handle, cusolver.handle, cusolver.params, d_fock_k[m].ptr, d_xmat_k[m].ptr,
+              nbf, nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
+              d_density_k[m].ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
+              d_info.ptr, error)) {
+        return false;
+      }
+    }
+
+    if (!eval_fock_and_energy_cuda(e_tot, e_kin, e_nuc, e_hartree, e_xc, quad_e, h_d_col_k,
+                                   h_f_col_k)) {
+      return false;
+    }
+    d_e = e_tot - prev_e;
+    double d_diff_sq = 0.0;
+    for (std::size_t m = 0; m < nk; ++m) {
+      const double wk = kpoints[m].weight;
+      for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        const double dr = h_d_col_k[m][i].x - prev_d_col_k[m][i].x;
+        const double di = h_d_col_k[m][i].y - prev_d_col_k[m][i].y;
+        d_diff_sq += wk * (dr * dr + di * di);
+      }
+    }
+    d_rms = std::sqrt(d_diff_sq / static_cast<double>(std::max<std::size_t>(1u, nbf * nbf)));
+
+    if (std::abs(d_e) <= options.energy_tolerance && d_rms <= options.density_tolerance) {
+      double final_err_sq = 0.0;
+      std::vector<double> tmp_err;
+      for (std::size_t m = 0; m < nk; ++m) {
+        const auto f_row = hermitian_col_to_row(h_f_col_k[m]);
+        const auto d_row = hermitian_col_to_row(h_d_col_k[m]);
+        final_err_sq += append_commutator_residual_kpoint(f_row, one_e.overlap_k[m], d_row, nbf,
+                                                          kpoints[m].weight, tmp_err);
+      }
+      res_rms = std::sqrt(final_err_sq / static_cast<double>(std::max<std::size_t>(1u, nbf * nbf)));
+      if (res_rms <= std::max(options.density_tolerance * 10.0, 1.0e-7)) {
+        converged = true;
+        break;
+      }
+    }
+  }
+
+  double nelec_trace = 0.0;
+  for (std::size_t m = 0; m < nk; ++m) {
+    const auto s_col = hermitian_row_to_col(one_e.overlap_k[m]);
+    nelec_trace += kpoints[m].weight * trace_hermitian_col(h_d_col_k[m], s_col);
+  }
+
+  result.converged = converged;
+  result.iterations = iter;
+  result.total_energy = e_tot;
+  result.ion_ewald_energy = one_e.ion_ewald_energy;
+  result.kinetic_energy = e_kin;
+  result.nuclear_energy = e_nuc;
+  result.hartree_energy = e_hartree;
+  result.xc_energy = e_xc;
+  result.energy_change = d_e;
+  result.density_rms = d_rms;
+  result.residual_rms = res_rms;
+  result.electron_count = nelec_trace;
+  result.quadrature_electrons = quad_e;
+  result.ewald_eta = one_e.ewald_eta;
+  result.df_omega = df.omega;
+  result.grid_points = npts;
+  result.canonical_mo_count = min_nmo;
+  result.df_retained_bytes = df.retained_bytes;
+
+  if (converged && (options.compute_forces || options.compute_stress)) {
+    const cuDoubleComplex one_z = make_cuDoubleComplex(1.0, 0.0);
+    const cuDoubleComplex zero_z = make_cuDoubleComplex(0.0, 0.0);
+    const cuDoubleComplex two_z = make_cuDoubleComplex(2.0, 0.0);
+
+    // Prepare periodic Becke cluster metadata on host, then allocate all
+    // post-SCF derivative device workspaces; if the optional full-grid AO cache
+    // leaves insufficient device memory, release it and fall back to tile streaming.
+    detail::PeriodicBeckeCluster cluster;
+    if (!detail::build_periodic_becke_cluster(cell, orbital_system, options.grid_spec, cluster,
+                                              error)) {
+      return false;
+    }
+    const std::size_t nat = orbital_system.atoms.size();
+    const std::size_t m_base = cluster.images.size();
+    std::vector<DeviceBeckeImage> h_bimgs;
+    h_bimgs.reserve(m_base);
+    for (const auto& im : cluster.images) {
+      h_bimgs.push_back({static_cast<std::uint32_t>(im.atom), 0u, im.pos[0], im.pos[1], im.pos[2]});
+    }
+
+    const std::size_t stride = m_base + 1u;
+    const std::size_t max_becke_pts =
+        std::max<std::size_t>(128u, (64ull * 1024ull * 1024ull) / (3u * stride * sizeof(double)));
+    const std::size_t becke_tile_cap = std::min(xc_tile_cap, max_becke_pts);
+
+    DeviceBuffer<cuDoubleComplex> d_cmat_w, d_wmat;
+    DeviceBuffer<std::uint32_t> d_owners;
+    DeviceBuffer<double> d_owner_sh;
+    DeviceBuffer<DeviceBeckeImage> d_bimgs;
+    DeviceBuffer<double> d_a_adj_atom, d_inv_rab, d_inv_rab2, d_rab_vec, d_pair_a_adj;
+    DeviceBuffer<double> d_grad_xc, d_stress_xc;
+    DeviceBuffer<double> d_b_dists, d_b_p, d_b_w;
+
+    auto reset_deriv_workspace = [&]() {
+      d_cmat_w.reset();
+      d_wmat.reset();
+      d_owners.reset();
+      d_owner_sh.reset();
+      d_bimgs.reset();
+      d_a_adj_atom.reset();
+      d_inv_rab.reset();
+      d_inv_rab2.reset();
+      d_rab_vec.reset();
+      d_pair_a_adj.reset();
+      d_grad_xc.reset();
+      d_stress_xc.reset();
+      d_b_dists.reset();
+      d_b_p.reset();
+      d_b_w.reset();
+    };
+    auto allocate_deriv_workspace = [&](std::string& alloc_err) -> bool {
+      return d_cmat_w.allocate(nbf * nbf, alloc_err) && d_wmat.allocate(nbf * nbf, alloc_err) &&
+             d_owners.upload(grid.owner_atom.data(), grid.owner_atom.size(), alloc_err) &&
+             d_owner_sh.upload(grid.owner_shifted.data(), grid.owner_shifted.size(), alloc_err) &&
+             d_bimgs.upload(h_bimgs.data(), h_bimgs.size(), alloc_err) &&
+             d_a_adj_atom.upload(cluster.a_adj_atom.data(), cluster.a_adj_atom.size(), alloc_err) &&
+             d_inv_rab.upload(cluster.inv_rab.data(), cluster.inv_rab.size(), alloc_err) &&
+             d_inv_rab2.upload(cluster.inv_rab2.data(), cluster.inv_rab2.size(), alloc_err) &&
+             d_rab_vec.upload(cluster.rab_vec.data(), cluster.rab_vec.size(), alloc_err) &&
+             d_pair_a_adj.upload(cluster.pair_a_adj.data(), cluster.pair_a_adj.size(), alloc_err) &&
+             d_grad_xc.allocate(3u * nat, alloc_err) && d_stress_xc.allocate(9u, alloc_err) &&
+             d_b_dists.allocate(becke_tile_cap * stride, alloc_err) &&
+             d_b_p.allocate(becke_tile_cap * stride, alloc_err) &&
+             d_b_w.allocate(becke_tile_cap * stride, alloc_err);
+    };
+
+    std::string deriv_alloc_err;
+    if (!allocate_deriv_workspace(deriv_alloc_err)) {
+      if (!cache_ao_on_device) {
+        error = std::move(deriv_alloc_err);
+        return false;
+      }
+      reset_deriv_workspace();
+      d_phi.reset();
+      d_gx.reset();
+      d_gy.reset();
+      d_gz.reset();
+      (void)cudaGetLastError();
+      cache_ao_on_device = false;
+      if (!d_phi.allocate(xc_tile_cap * nbf, error) || !d_gx.allocate(xc_tile_cap * nbf, error) ||
+          !d_gy.allocate(xc_tile_cap * nbf, error) || !d_gz.allocate(xc_tile_cap * nbf, error) ||
+          !allocate_deriv_workspace(error)) {
+        return false;
+      }
+    }
+
+    // 4a. Build per-k energy-weighted densities W(k) = 2 C_occ(k) diag(eps_occ(k)) C_occ(k)^dagger
+    // on GPU.
+    const int nocc_i = static_cast<int>(nocc);
+    const int scale_blocks = static_cast<int>((nocc * nbf + 127u) / 128u);
+
+    std::vector<std::vector<std::complex<double>>> densities_row_k(nk);
+    std::vector<std::vector<std::complex<double>>> w_row_k(nk);
+    std::vector<cuDoubleComplex> w_col_host(nbf * nbf);
+    for (std::size_t m = 0; m < nk; ++m) {
+      densities_row_k[m] = hermitian_col_to_row(h_d_col_k[m]);
+      if (!solve_canonical_roothaan_kpoint_cuda(
+              cublas.handle, cusolver.handle, cusolver.params, d_fock_k[m].ptr, d_xmat_k[m].ptr,
+              nbf, nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
+              d_vxc_tmp.ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
+              d_info.ptr, error)) {
+        return false;
+      }
+      scale_complex_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_eig_vals.ptr,
+                                                              d_cmat_w.ptr, nbf, nocc);
+      if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, nocc_i, &two_z,
+                     d_cmat_w.ptr, nbf_i, d_cmat.ptr, nbf_i, &zero_z, d_wmat.ptr,
+                     nbf_i) != CUBLAS_STATUS_SUCCESS) {
+        error = "cuBLAS k-point energy-weighted density W(k) build failed";
+        return false;
+      }
+      if (!d_wmat.download(w_col_host.data(), nbf * nbf, error)) return false;
+      w_row_k[m] = hermitian_col_to_row(w_col_host);
+    }
+
+    // 4b. GPU complex Bloch XC AO derivatives + shared GPU periodic Becke weight derivatives.
+    if (cudaMemset(d_grad_xc.ptr, 0, 3u * nat * sizeof(double)) != cudaSuccess ||
+        cudaMemset(d_stress_xc.ptr, 0, 9u * sizeof(double)) != cudaSuccess ||
+        cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess) {
+      error = "cudaMemset k-point XC derivative accumulators failed";
+      return false;
+    }
+    const unsigned becke_iters =
+        options.grid_spec.partition_iterations == 0u ? 3u : options.grid_spec.partition_iterations;
+
+    for (std::size_t offset = 0; offset < npts; offset += kCudaXcTilePoints) {
+      const std::size_t count = std::min(kCudaXcTilePoints, npts - offset);
+      const int count_i = static_cast<int>(count);
+      const int ao_blocks = static_cast<int>((count + kAoBlockThreads - 1u) / kAoBlockThreads);
+      const int xc_blocks = static_cast<int>((count + kXcBlockThreads - 1u) / kXcBlockThreads);
+
+      // Pass 1: Accumulate total density features across k-points on tile.
+      for (std::size_t m = 0; m < nk; ++m) {
+        const cuDoubleComplex* tile_phi = nullptr;
+        const cuDoubleComplex* tile_gx = nullptr;
+        const cuDoubleComplex* tile_gy = nullptr;
+        const cuDoubleComplex* tile_gz = nullptr;
+        if (cache_ao_on_device) {
+          const std::size_t base = (m * npts + offset) * nbf;
+          tile_phi = d_phi.ptr + base;
+          tile_gx = d_gx.ptr + base;
+          tile_gy = d_gy.ptr + base;
+          tile_gz = d_gz.ptr + base;
+        } else {
+          const auto& kf = kpoints[m].fractional;
+          periodic_ao_grid_kpoint_kernel<<<ao_blocks, kAoBlockThreads>>>(
+              dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
+              d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr,
+              static_cast<std::uint32_t>(h_trans.size()), d_points.ptr + 3u * offset, count, nbf,
+              kf[0], kf[1], kf[2], d_phi.ptr, d_gx.ptr, d_gy.ptr, d_gz.ptr);
+          tile_phi = d_phi.ptr;
+          tile_gx = d_gx.ptr;
+          tile_gy = d_gy.ptr;
+          tile_gz = d_gz.ptr;
+        }
+        if (zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_phi, nbf_i, &zero_z, d_u_dphi.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_gx, nbf_i, &zero_z, d_yx.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_gy, nbf_i, &zero_z, d_yy.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_gz, nbf_i, &zero_z, d_yz.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS k-point D(k)^T * {Phi,Gx,Gy,Gz} failed in derivatives";
+          return false;
+        }
+        periodic_xc_density_accum_kpoint_kernel<<<xc_blocks, kXcBlockThreads>>>(
+            tile_phi, tile_gx, tile_gy, tile_gz, d_u_dphi.ptr, d_yx.ptr, d_yy.ptr, d_yz.ptr,
+            kpoints[m].weight, count, nbf, is_r2scan, m == 0u, d_rho_buf.ptr, d_grx_buf.ptr,
+            d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr);
+      }
+
+      // Evaluate XC potential derivatives once per tile.
+      periodic_xc_point_from_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
+          d_rho_buf.ptr, d_grx_buf.ptr, d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr,
+          d_weights.ptr + offset, count, is_r2scan, d_xc_derivs.ptr, nullptr, nullptr,
+          d_xc_err.ptr);
+
+      // Pass 2: Accumulate complex Bloch AO 1st/2nd + strain derivatives per k-point.
+      for (std::size_t m = 0; m < nk; ++m) {
+        const auto& kf = kpoints[m].fractional;
+        const cuDoubleComplex* tile_phi = nullptr;
+        const cuDoubleComplex* tile_gx = nullptr;
+        const cuDoubleComplex* tile_gy = nullptr;
+        const cuDoubleComplex* tile_gz = nullptr;
+        if (cache_ao_on_device) {
+          const std::size_t base = (m * npts + offset) * nbf;
+          tile_phi = d_phi.ptr + base;
+          tile_gx = d_gx.ptr + base;
+          tile_gy = d_gy.ptr + base;
+          tile_gz = d_gz.ptr + base;
+        } else {
+          periodic_ao_grid_kpoint_kernel<<<ao_blocks, kAoBlockThreads>>>(
+              dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
+              d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr,
+              static_cast<std::uint32_t>(h_trans.size()), d_points.ptr + 3u * offset, count, nbf,
+              kf[0], kf[1], kf[2], d_phi.ptr, d_gx.ptr, d_gy.ptr, d_gz.ptr);
+          tile_phi = d_phi.ptr;
+          tile_gx = d_gx.ptr;
+          tile_gy = d_gy.ptr;
+          tile_gz = d_gz.ptr;
+        }
+        if (zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_phi, nbf_i, &zero_z, d_u_dphi.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_gx, nbf_i, &zero_z, d_yx.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_gy, nbf_i, &zero_z, d_yy.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            zgemm_cuda(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, count_i, nbf_i, &one_z,
+                       d_density_k[m].ptr, nbf_i, tile_gz, nbf_i, &zero_z, d_yz.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS k-point derivative contraction failed";
+          return false;
+        }
+        periodic_xc_ao_deriv_kpoint_kernel<<<xc_blocks, kXcBlockThreads>>>(
+            dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
+            d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr,
+            static_cast<std::uint32_t>(h_trans.size()), d_points.ptr + 3u * offset,
+            d_owners.ptr + offset, d_owner_sh.ptr + 3u * offset, d_u_dphi.ptr, d_yx.ptr, d_yy.ptr,
+            d_yz.ptr, d_xc_derivs.ptr, count, nbf, kf[0], kf[1], kf[2], kpoints[m].weight,
+            options.compute_forces, options.compute_stress, d_grad_xc.ptr, d_stress_xc.ptr);
+      }
+
+      // Real periodic Becke partition weight nuclear and strain derivatives (shared kernel).
+      for (std::size_t sub = 0; sub < count; sub += becke_tile_cap) {
+        const std::size_t sub_count = std::min(becke_tile_cap, count - sub);
+        const int b_blocks = static_cast<int>((sub_count + kXcBlockThreads - 1u) / kXcBlockThreads);
+        periodic_pbe_becke_deriv_kernel<<<b_blocks, kXcBlockThreads>>>(
+            d_bimgs.ptr, m_base, nat, d_a_adj_atom.ptr, d_inv_rab.ptr, d_inv_rab2.ptr,
+            d_rab_vec.ptr, d_pair_a_adj.ptr, becke_iters, d_points.ptr + 3u * (offset + sub),
+            d_owners.ptr + (offset + sub), d_owner_sh.ptr + 3u * (offset + sub),
+            d_xc_derivs.ptr + 6u * sub, sub_count, d_b_dists.ptr, d_b_p.ptr, d_b_w.ptr,
+            options.compute_forces, options.compute_stress, d_grad_xc.ptr, d_stress_xc.ptr);
+      }
+    }
+
+    int host_xc_err = 0;
+    if (!d_xc_err.download(&host_xc_err, 1u, error)) return false;
+    if (host_xc_err != 0) {
+      error = "periodic k-point CUDA XC derivative evaluation rejected density feature";
+      return false;
+    }
+
+    std::vector<double> g_xc(options.compute_forces ? 3u * nat : 0u, 0.0);
+    std::array<double, 9> s_xc{};
+    if (options.compute_forces && !d_grad_xc.download(g_xc.data(), g_xc.size(), error)) {
+      return false;
+    }
+    if (options.compute_stress && !d_stress_xc.download(s_xc.data(), 9u, error)) {
+      return false;
+    }
+
+    // 4c. Exact Ewald, 1e/Pulay, and RS-GDF k-point nuclear and strain derivatives.
+    std::vector<double> g_ion, g_1e, g_df;
+    std::array<double, 9> s_ion{}, s_1e{}, s_df{};
+    std::vector<double>* p_g_ion = options.compute_forces ? &g_ion : nullptr;
+    std::vector<double>* p_g_1e = options.compute_forces ? &g_1e : nullptr;
+    std::vector<double>* p_g_df = options.compute_forces ? &g_df : nullptr;
+    std::array<double, 9>* p_s_ion = options.compute_stress ? &s_ion : nullptr;
+    std::array<double, 9>* p_s_1e = options.compute_stress ? &s_1e : nullptr;
+    std::array<double, 9>* p_s_df = options.compute_stress ? &s_df : nullptr;
+
+    if (!integrals::evaluate_periodic_ion_ewald_derivatives(
+            cell, orbital_system.atoms, options.ewald_eta_override, options.screening_tolerance,
+            p_g_ion, p_s_ion, error) ||
+        !integrals::evaluate_periodic_one_electron_kpoints_derivatives(
+            cell, orbital_system, kpoints, densities_row_k, w_row_k, gopt, p_g_1e, p_s_1e, error) ||
+        !integrals::evaluate_periodic_rs_gdf_kpoints_derivatives(
+            cell, orbital_system, *aux_ptr, df, densities_row_k, gopt, p_g_df, p_s_df, error)) {
+      return false;
+    }
+
+    if (options.compute_forces) {
+      result.forces.assign(3u * nat, 0.0);
+      for (std::size_t k = 0; k < 3u * nat; ++k) {
+        result.forces[k] = -(g_ion[k] + g_1e[k] + g_df[k] + g_xc[k]);
+      }
+    }
+    if (options.compute_stress) {
+      const double inv_vol = 1.0 / cell.volume();
+      std::array<double, 9> raw{};
+      for (std::size_t k = 0; k < 9u; ++k) {
+        raw[k] = (s_ion[k] + s_1e[k] + s_df[k] + s_xc[k]) * inv_vol;
+      }
+      for (int a = 0; a < 3; ++a) {
+        for (int b = 0; b < 3; ++b) {
+          result.stress[static_cast<std::size_t>(3 * a + b)] =
+              0.5 *
+              (raw[static_cast<std::size_t>(3 * a + b)] + raw[static_cast<std::size_t>(3 * b + a)]);
+        }
+      }
+      result.has_stress = true;
+    }
+  }
+
+  return true;
+}
+
 }  // namespace
 
 bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
@@ -1154,6 +2874,11 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
       return false;
     }
     aux_ptr = &generated_aux;
+  }
+
+  if (options.force_kpoint_path || !orbital_system.periodic.is_gamma_only()) {
+    return run_periodic_kpoints_rks_cuda_impl(orbital_system, aux_ptr, cell, options, result,
+                                              error);
   }
 
   // 1. Build Gamma-point periodic 1e operators, canonical orthogonalizer, RS-GDF L,
@@ -1262,7 +2987,8 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   std::vector<DeviceTrans> h_trans;
   h_trans.reserve(ao_trans.size());
   for (const auto& tr : ao_trans) {
-    h_trans.push_back({tr.vector[0], tr.vector[1], tr.vector[2], tr.norm_squared});
+    h_trans.push_back({tr.vector[0], tr.vector[1], tr.vector[2], tr.norm_squared, tr.shift[0],
+                       tr.shift[1], tr.shift[2], 0});
   }
 
   // 2. Initialize cuBLAS / cuSOLVER and upload device-resident tensors.

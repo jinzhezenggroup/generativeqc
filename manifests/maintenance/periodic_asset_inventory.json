@@ -80,7 +80,7 @@
     {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU/CUDA Gamma-point and CPU general k-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract and shared periodic Becke grid/orthogonalizer helpers.",
+      "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract and shared periodic Becke grid/orthogonalizer helpers.",
       "cpu": "source-present",
       "cuda": "source-present",
       "evidence": [
@@ -100,7 +100,7 @@
     {
       "path": "src/dft/periodic_rks_cuda.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CUDA Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract.",
+      "role": "Native CUDA Gamma-point and general k-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract.",
       "cpu": "not-applicable",
       "cuda": "source-present",
       "evidence": [
@@ -110,7 +110,7 @@
     {
       "path": "src/dft/periodic_rks_cuda.cu",
       "classification": "reusable-runtime",
-      "role": "Device-resident CUDA Gamma-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver using GPU Bloch-sum AO/derivative grid evaluation, GPU periodic Becke weight derivatives, shared compiler-owned PBE/r2SCAN XC device evaluators, cuBLAS GGA/meta-GGA V_xc/RS-GDF Coulomb/W contractions, and cuSOLVER canonical Roothaan diagonalization.",
+      "role": "Device-resident CUDA Gamma-point and general k-point complex Bloch periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver using GPU Bloch-sum AO/derivative grid evaluation, GPU periodic Becke weight derivatives, shared compiler-owned PBE/r2SCAN XC device evaluators, cuBLAS GGA/meta-GGA V_xc/RS-GDF Coulomb/W contractions, and cuSOLVER real/Hermitian canonical Roothaan diagonalization.",
       "cpu": "not-applicable",
       "cuda": "source-present",
       "evidence": [
