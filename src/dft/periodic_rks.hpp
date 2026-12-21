@@ -107,6 +107,28 @@ std::vector<PeriodicGridShell> prepare_periodic_grid_shells(const core::System& 
                                                             double screening,
                                                             std::size_t& total_ao);
 
+struct BeckeClusterImage {
+  std::size_t atom{};
+  std::array<double, 3> pos{};
+};
+
+/** Precomputed fixed periodic Becke atom-image cluster centered on [-0.5, 0.5)^3. */
+struct PeriodicBeckeCluster {
+  std::size_t nat{};
+  std::vector<std::array<double, 3>> wrapped_atoms;
+  std::vector<BeckeClusterImage> images;
+  std::vector<double> a_adj_atom;
+  std::vector<double> rab;
+  std::vector<double> inv_rab;
+  std::vector<double> inv_rab2;
+  std::vector<double> rab_vec;
+  std::vector<double> pair_a_adj;
+};
+
+bool build_periodic_becke_cluster(const core::PeriodicCell& cell, const core::System& system,
+                                  const GridSpec& spec, PeriodicBeckeCluster& cluster,
+                                  std::string& error);
+
 bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::System& system,
                                const GridSpec& spec, unsigned level, PeriodicUnitCellGrid& grid,
                                std::string& error);

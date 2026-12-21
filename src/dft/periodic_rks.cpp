@@ -31,6 +31,9 @@ constexpr double kBeckeWeightFloor = 1.0e-15;
 constexpr std::size_t kXcTilePoints = 256u;
 constexpr std::size_t kMaxPrecomputedAoGridBytes = 128ull * 1024ull * 1024ull;
 
+using detail::BeckeClusterImage;
+using detail::build_periodic_becke_cluster;
+using detail::PeriodicBeckeCluster;
 using detail::PeriodicGridShell;
 using detail::PeriodicUnitCellGrid;
 
@@ -47,29 +50,39 @@ inline std::array<double, 3> wrap_into_centered_cell(const core::PeriodicCell& c
       {f[0] - std::round(f[0]), f[1] - std::round(f[1]), f[2] - std::round(f[2])});
 }
 
-struct BeckeClusterImage {
-  std::size_t atom{};
-  std::array<double, 3> pos{};
-};
+inline double becke_step(double mu, unsigned iterations) noexcept {
+  double x = std::clamp(mu, -1.0, 1.0);
+  for (unsigned it = 0; it < iterations; ++it) {
+    x = 0.5 * x * (3.0 - x * x);
+  }
+  return 0.5 * (1.0 - x);
+}
 
-/** Precomputed fixed periodic Becke atom-image cluster centered on [-0.5, 0.5)^3.
- *
- * Using a fixed lattice-index cluster (independent of pairwise distances to each
- * quadrature point) eliminates hard-cutoff discontinuities in Becke weights
- * under nuclear displacements while allowing pairwise inter-image distances
- * R_{ab} and Bragg-Slater adjustments a_{ab} to be precomputed once per cell.
- */
-struct PeriodicBeckeCluster {
-  std::size_t nat{};
-  std::vector<std::array<double, 3>> wrapped_atoms;
-  std::vector<BeckeClusterImage> images;
-  std::vector<double> a_adj_atom;
-  std::vector<double> rab;
-  std::vector<double> inv_rab;
-  std::vector<double> inv_rab2;
-  std::vector<double> rab_vec;
-  std::vector<double> pair_a_adj;
-};
+inline void becke_step_and_deriv(double mu, unsigned iterations, double& s_out,
+                                 double& ds_dmu_out) noexcept {
+  if (mu <= -1.0) {
+    s_out = 1.0;
+    ds_dmu_out = 0.0;
+    return;
+  }
+  if (mu >= 1.0) {
+    s_out = 0.0;
+    ds_dmu_out = 0.0;
+    return;
+  }
+  double x = mu;
+  double dx = 1.0;
+  for (unsigned it = 0; it < iterations; ++it) {
+    dx *= 1.5 * (1.0 - x * x);
+    x = 0.5 * x * (3.0 - x * x);
+  }
+  s_out = 0.5 * (1.0 - x);
+  ds_dmu_out = -0.5 * dx;
+}
+
+}  // namespace
+
+namespace detail {
 
 bool build_periodic_becke_cluster(const core::PeriodicCell& cell, const core::System& system,
                                   const GridSpec& spec, PeriodicBeckeCluster& cluster,
@@ -91,8 +104,6 @@ bool build_periodic_becke_cluster(const core::PeriodicCell& cell, const core::Sy
     }
   }
 
-  // Always include the [-1, 1]^3 nearest-neighbor shell around [-0.5, 0.5)^3
-  // plus all lattice translations with |T| <= kBeckeClusterRadiusBohr.
   std::array<std::int32_t, 3> bounds{};
   if (!cell.direct_search_bounds(kBeckeClusterRadiusBohr, 0.5, bounds, error)) {
     return false;
@@ -151,40 +162,6 @@ bool build_periodic_becke_cluster(const core::PeriodicCell& cell, const core::Sy
   }
   return true;
 }
-
-inline double becke_step(double mu, unsigned iterations) noexcept {
-  double x = std::clamp(mu, -1.0, 1.0);
-  for (unsigned it = 0; it < iterations; ++it) {
-    x = 0.5 * x * (3.0 - x * x);
-  }
-  return 0.5 * (1.0 - x);
-}
-
-inline void becke_step_and_deriv(double mu, unsigned iterations, double& s_out,
-                                 double& ds_dmu_out) noexcept {
-  if (mu <= -1.0) {
-    s_out = 1.0;
-    ds_dmu_out = 0.0;
-    return;
-  }
-  if (mu >= 1.0) {
-    s_out = 0.0;
-    ds_dmu_out = 0.0;
-    return;
-  }
-  double x = mu;
-  double dx = 1.0;
-  for (unsigned it = 0; it < iterations; ++it) {
-    dx *= 1.5 * (1.0 - x * x);
-    x = 0.5 * x * (3.0 - x * x);
-  }
-  s_out = 0.5 * (1.0 - x);
-  ds_dmu_out = -0.5 * dx;
-}
-
-}  // namespace
-
-namespace detail {
 
 std::vector<PeriodicGridShell> prepare_periodic_grid_shells(const core::System& system,
                                                             double screening,

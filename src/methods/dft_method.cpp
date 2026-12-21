@@ -6052,11 +6052,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   [[nodiscard]] std::size_t atom_count() const noexcept override { return system_.atoms.size(); }
   [[nodiscard]] const Capabilities& capabilities() const noexcept override { return capabilities_; }
   [[nodiscard]] generativeqc_property_flags supported_properties() const noexcept override {
-    if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      return GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES |
-             GENERATIVEQC_PROPERTY_STRESS;
-    }
-    return GENERATIVEQC_PROPERTY_ENERGY;
+    return GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES |
+           GENERATIVEQC_PROPERTY_STRESS;
   }
 
  protected:
@@ -6065,11 +6062,6 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   }
 
   Result execute_periodic_impl(bool compute_forces, bool compute_stress) override {
-    if ((compute_forces || compute_stress) && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
-      throw MethodError(
-          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "periodic PBE RKS analytic forces and stress are currently qualified on CPU only");
-    }
     dft::PeriodicRksOptions options;
     options.max_iterations = max_iterations_;
     options.diis_history = diis_history_;
