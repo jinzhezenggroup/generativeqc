@@ -20,6 +20,7 @@
 #include "dft/xc_point.hpp"
 #include "integrals/periodic_gaussian.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/web_threads.hpp"
 #include "scf/reference/linalg.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
@@ -246,7 +247,7 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
   }
 
   const unsigned iters = spec.partition_iterations == 0u ? 3u : spec.partition_iterations;
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads = static_cast<unsigned>(std::min<std::size_t>(
       std::min(hw, 32u), std::max<std::size_t>(1u, raw_points.size() / 256u)));
 
@@ -478,7 +479,7 @@ void evaluate_periodic_ao_tile(const core::PeriodicCell& cell,
 
   const auto& dnorms = cell.direct_norms();
   const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads = static_cast<unsigned>(
       std::min<std::size_t>(std::min(hw, 32u), std::max<std::size_t>(1u, npt / 256u)));
 
@@ -945,7 +946,7 @@ bool evaluate_periodic_pbe_xc_derivatives(
   const auto& dnorms = cell.direct_norms();
   const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
   const unsigned iters = spec.partition_iterations == 0u ? 3u : spec.partition_iterations;
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads = static_cast<unsigned>(
       std::min<std::size_t>(std::min(hw, 32u), std::max<std::size_t>(1u, npts / 256u)));
 
@@ -2131,7 +2132,7 @@ bool evaluate_periodic_kpoints_xc_derivatives(
   const auto& dnorms = cell.direct_norms();
   const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
   const unsigned iters = spec.partition_iterations == 0u ? 3u : spec.partition_iterations;
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads = static_cast<unsigned>(
       std::min<std::size_t>(std::min(hw, 32u), std::max<std::size_t>(1u, npts / 256u)));
 

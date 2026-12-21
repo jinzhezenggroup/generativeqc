@@ -16,6 +16,7 @@
 #include "integrals/range_moments.hpp"
 #include "integrals/s_integrals_internal.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/web_threads.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::integrals {
@@ -1443,7 +1444,7 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
       aux_shell_pairs.push_back({sp, sq});
     }
   }
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads_2c =
       static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), aux_shell_pairs.size()));
   std::atomic<bool> failed_2c{false};
@@ -2345,7 +2346,7 @@ bool accumulate_ft_ao_orbital_derivatives(
     for (std::size_t sj = 0; sj <= si; ++sj) tasks.push_back({si, sj});
   }
 
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads =
       static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), tasks.size()));
   std::vector<std::vector<double>> tls_grad;
@@ -2713,7 +2714,7 @@ bool evaluate_periodic_one_electron_derivatives_impl(
   for (std::size_t si = 0; si < shells.size(); ++si) {
     for (std::size_t sj = 0; sj <= si; ++sj) tasks.push_back({si, sj});
   }
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads =
       static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), tasks.size()));
   std::vector<std::vector<double>> tls_grad;
@@ -3481,7 +3482,7 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
       }
     }
   }
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   std::atomic<bool> failed_df{false};
   std::mutex err_mutex_df;
 
@@ -4691,7 +4692,7 @@ bool build_periodic_rs_gdf_kpoints(const core::PeriodicCell& cell,
 
   std::atomic<bool> failed_2c{false};
   std::mutex err_mutex_2c;
-  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned hw = runtime::web_threads::max_web_threads();
   const unsigned nthreads_2c =
       static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), aux_shell_pairs.size()));
   detail::run_df_host_parallel_workers(nthreads_2c, [&](unsigned tid, unsigned nthreads) {
