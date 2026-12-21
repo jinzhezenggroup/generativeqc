@@ -245,11 +245,6 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
       result.detail = "periodic GFN2-xTB is currently qualified on CPU only";
       return result;
     }
-    if (request.compute_forces) {
-      result.status = Gfn2RuntimeStatus::kNotImplemented;
-      result.detail = "periodic GFN2-xTB analytic forces are not yet admitted";
-      return result;
-    }
     if (request.compute_orbitals) {
       result.status = Gfn2RuntimeStatus::kNotImplemented;
       result.detail = "periodic GFN2-xTB orbital export is not yet admitted";
@@ -257,6 +252,7 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
     }
 
     generativeqc::xtb::detail::Gfn2PeriodicBatchRequest periodic_request;
+    periodic_request.compute_forces = request.compute_forces;
     periodic_request.compute_atomic_charges = request.compute_atomic_charges;
     periodic_request.allow_warm_fallback = request.allow_warm_fallback;
     periodic_request.maximum_iterations = request.maximum_iterations;
@@ -308,6 +304,9 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
     result.status = Gfn2RuntimeStatus::kSuccess;
     result.converged = sys_res.status == GENERATIVEQC_XTB_STATUS_SUCCESS && sys_res.converged;
     result.energy = result.converged ? sys_res.energy : std::numeric_limits<double>::quiet_NaN();
+    if (result.converged && request.compute_forces) {
+      result.forces = sys_res.forces;
+    }
     result.atomic_charges = sys_res.atomic_charges;
     if (result.converged && sys_res.diagnostics.available) {
       result.periodic_energy_diagnostic = map_periodic_diagnostics(sys_res.diagnostics);
@@ -481,13 +480,8 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
       result.detail = "periodic GFN2-xTB batches are currently qualified on CPU only";
       return result;
     }
-    if (request.compute_forces) {
-      result.status = Gfn2RuntimeStatus::kNotImplemented;
-      result.detail = "periodic GFN2-xTB analytic forces are not yet admitted";
-      return result;
-    }
-
     generativeqc::xtb::detail::Gfn2PeriodicBatchRequest periodic_request;
+    periodic_request.compute_forces = request.compute_forces;
     periodic_request.compute_atomic_charges = request.compute_atomic_charges;
     periodic_request.allow_warm_fallback = request.allow_warm_fallback;
     periodic_request.maximum_iterations = request.maximum_iterations;
@@ -546,6 +540,9 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
       if (dst.converged) {
         dst.status = Gfn2RuntimeStatus::kSuccess;
         dst.energy = src.energy;
+        if (request.compute_forces) {
+          dst.forces = src.forces;
+        }
         dst.atomic_charges = src.atomic_charges;
         if (src.diagnostics.available) {
           dst.periodic_energy_diagnostic = map_periodic_diagnostics(src.diagnostics);

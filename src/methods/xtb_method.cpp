@@ -154,17 +154,12 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
   [[nodiscard]] std::size_t atom_count() const noexcept override { return atoms_.size(); }
   [[nodiscard]] const Capabilities& capabilities() const noexcept override { return capabilities_; }
   [[nodiscard]] generativeqc_property_flags supported_properties() const noexcept override {
-    return periodic_.enabled
-               ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_ENERGY)
-               : capabilities_.supported_properties;
+    return periodic_.enabled ? static_cast<generativeqc_property_flags>(
+                                   GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES)
+                             : capabilities_.supported_properties;
   }
 
   Result execute_impl(bool compute_forces) override {
-    if (periodic_.enabled && compute_forces) {
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic GFN2-xTB analytic forces are not yet admitted; energy-only "
-                        "CPU execution is currently supported");
-    }
     std::vector<std::int32_t> atomic_numbers;
     atomic_numbers.reserve(atoms_.size());
     for (const core::Atom& atom : atoms_) {
@@ -276,7 +271,8 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
       std::size_t index) const noexcept override {
     if (index >= systems_.size()) return std::nullopt;
     return systems_[index].periodic.enabled
-               ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_ENERGY)
+               ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_ENERGY |
+                                                          GENERATIVEQC_PROPERTY_FORCES)
                : capabilities_.supported_properties;
   }
 
@@ -292,10 +288,6 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
     if (!coordinates.empty() && coordinates.size() != size()) {
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "GFN2-xTB batch coordinates do not match system count");
-    }
-    if (periodic_batch_ && compute_forces) {
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic GFN2-xTB analytic forces are not yet admitted");
     }
 
     const std::size_t count = size();

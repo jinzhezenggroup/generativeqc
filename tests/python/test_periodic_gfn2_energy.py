@@ -87,7 +87,7 @@ def test_periodic_gfn2_cpu_capabilities_and_fail_closed_boundaries() -> None:
     assert pcaps == PeriodicCapabilities(
         supported=True,
         supported_dimensionalities=frozenset({3}),
-        supported_properties=frozenset({"energy"}),
+        supported_properties=frozenset({"energy", "forces"}),
         supported_backends=frozenset({"cpu"}),
         supports_gamma_only=True,
         supports_kpoints=False,
@@ -97,9 +97,7 @@ def test_periodic_gfn2_cpu_capabilities_and_fail_closed_boundaries() -> None:
 
     cell = _lif_rocksalt_cell()
 
-    # Forces, stress, and molecular electronic properties remain fail-closed.
-    with pytest.raises(NotImplementedError):
-        calc.singlepoint(cell, properties=("energy", "forces"))
+    # Stress and molecular electronic properties remain fail-closed.
     with pytest.raises(NotImplementedError):
         calc.singlepoint(cell, properties=("energy", "stress"))
     with pytest.raises(NotImplementedError):
@@ -258,7 +256,7 @@ def test_periodic_gfn2_symmetry_invariances_and_energy_conservation(
         energy_tolerance=1.0e-11,
         density_tolerance=1.0e-9,
     )
-    base = calc.singlepoint(cell)
+    base = calc.singlepoint(cell, properties=("energy",))
     assert base.converged
     assert base.forces is None
     assert base.stress is None
@@ -292,7 +290,9 @@ def test_periodic_gfn2_symmetry_invariances_and_energy_conservation(
 
     # 1. Rigid Cartesian translation invariance.
     shifted_pos = cell.positions + np.array([3.14, -2.71, 1.61])
-    res_shift = calc.singlepoint(cell.with_positions(shifted_pos))
+    res_shift = calc.singlepoint(
+        cell.with_positions(shifted_pos), properties=("energy",)
+    )
     assert res_shift.energy == pytest.approx(base.energy, abs=1.0e-10)
 
     # 2. Integer lattice-image translation of individual atoms (unwrapped equivalence).
@@ -300,17 +300,21 @@ def test_periodic_gfn2_symmetry_invariances_and_energy_conservation(
     img_pos = cell.positions.copy()
     img_pos[0] = img_pos[0] + 2.0 * L[0] - L[1] + 3.0 * L[2]
     img_pos[-1] = img_pos[-1] - L[0] + 2.0 * L[2]
-    res_img = calc.singlepoint(cell.with_positions(img_pos))
+    res_img = calc.singlepoint(cell.with_positions(img_pos), properties=("energy",))
     assert res_img.energy == pytest.approx(base.energy, abs=1.0e-10)
 
     # 3. Atom permutation invariance.
     rev_atoms = list(reversed(cell.atoms))
-    res_perm = calc.singlepoint(Cell(atoms=rev_atoms, lattice=L))
+    res_perm = calc.singlepoint(
+        Cell(atoms=rev_atoms, lattice=L), properties=("energy",)
+    )
     assert res_perm.energy == pytest.approx(base.energy, abs=1.0e-10)
 
     # 4. Unimodular lattice-basis transformation invariance (L' = U @ L, det(U) = +1).
     U = np.array([[1, 1, 0], [0, 1, 1], [0, 0, 1]], dtype=np.float64)
-    res_unimod = calc.singlepoint(Cell(atoms=cell.atoms, lattice=U @ L))
+    res_unimod = calc.singlepoint(
+        Cell(atoms=cell.atoms, lattice=U @ L), properties=("energy",)
+    )
     assert res_unimod.energy == pytest.approx(base.energy, abs=1.0e-10)
 
 
