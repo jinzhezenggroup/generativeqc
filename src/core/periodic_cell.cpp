@@ -347,8 +347,11 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
     return false;
   }
 
-  // Exact reciprocal-norm search box covering all vectors with |vec|^2 <= best_r2 + tol.
-  const double search_cutoff = std::sqrt(best_r2 + tolerance_bohr2 + 1.0e-12);
+  // Exact reciprocal-norm search box covering all vectors that contribute above
+  // machine precision to the smooth LogSumExp minimum reference (exp(-40) < eps)
+  // and the compact quintic support window [smooth_min_r2, smooth_min_r2 + tol].
+  const double search_margin = tolerance_bohr2 > 0.0 ? (2.0 * tolerance_bohr2) : 0.0;
+  const double search_cutoff = std::sqrt(best_r2 + search_margin + 1.0e-12);
   std::array<std::int32_t, 3> bounds{};
   if (!direct_search_bounds(search_cutoff, exclude_zero ? 0.0 : 0.5, bounds, error)) {
     return false;
@@ -357,7 +360,7 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
   // First pass finds the true global minimum r^2 (needed for skewed/unimodular cells).
   double min_r2 = best_r2;
   std::vector<WignerSeitzImage> candidates;
-  const double upper_r2 = best_r2 + tolerance_bohr2 + 1.0e-12;
+  const double upper_r2 = best_r2 + search_margin + 1.0e-12;
   for (std::int32_t i = -bounds[0]; i <= bounds[0]; ++i) {
     for (std::int32_t j = -bounds[1]; j <= bounds[1]; ++j) {
       for (std::int32_t k = -bounds[2]; k <= bounds[2]; ++k) {
@@ -381,36 +384,70 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
     }
   }
 
-  // Average displacement and outer product only across images with exact
-  // equality to min_r2 so any unique floating-point minimizer (even 1 ULP from
-  // a zone boundary) is never diluted by strictly farther images when forming
-  // d(min_r2)/d(R_first) = 2 * min_vec_avg and d(min_r2)/deps = 2 * min_vv_avg.
-  std::array<double, 3> min_vec_sum{0.0, 0.0, 0.0};
-  std::array<double, 9> min_vv_sum{};
-  std::size_t min_vec_count = 0u;
-  for (const auto& candidate : candidates) {
-    if (candidate.norm_squared == min_r2) {
-      min_vec_sum[0] += candidate.vector[0];
-      min_vec_sum[1] += candidate.vector[1];
-      min_vec_sum[2] += candidate.vector[2];
+  // Use a C^infinity LogSumExp smooth minimum reference
+  //   ref_r2 = min_r2 - (1 / alpha) * log(sum_j exp(-alpha * (r_j^2 - min_r2)))
+  // with alpha = 20 / tolerance_bohr2 when tolerance_bohr2 > 0. Because ref_r2
+  // is strictly smooth everywhere (including exact and near-degenerate image
+  // ties when farther images lie inside the switching window), both nuclear
+  // gradients d(ref_r2)/d(R_first) = 2 * ref_vec_avg and strain derivatives
+  // d(ref_r2)/d(eps) = 2 * ref_vv_avg are continuous with no zone-boundary cusp.
+  // Beyond 2 * tolerance_bohr2, exp(-40) < DBL_EPSILON so the candidate search
+  // cutoff is invisible to IEEE-754 double precision.
+  double ref_r2 = min_r2;
+  std::array<double, 3> ref_vec_avg{0.0, 0.0, 0.0};
+  std::array<double, 9> ref_vv_avg{};
+  if (tolerance_bohr2 > 0.0) {
+    const double alpha = 20.0 / tolerance_bohr2;
+    double lse_sum = 0.0;
+    std::array<double, 3> vec_sum{0.0, 0.0, 0.0};
+    std::array<double, 9> vv_sum{};
+    for (const auto& candidate : candidates) {
+      const double diff = candidate.norm_squared - min_r2;
+      const double boltz = std::exp(-alpha * diff);
+      if (boltz == 0.0) {
+        continue;
+      }
+      lse_sum += boltz;
+      vec_sum[0] += boltz * candidate.vector[0];
+      vec_sum[1] += boltz * candidate.vector[1];
+      vec_sum[2] += boltz * candidate.vector[2];
       for (int a = 0; a < 3; ++a) {
         for (int b = 0; b < 3; ++b) {
-          min_vv_sum[3 * a + b] += candidate.vector[a] * candidate.vector[b];
+          vv_sum[3 * a + b] += boltz * candidate.vector[a] * candidate.vector[b];
         }
       }
-      ++min_vec_count;
     }
-  }
-  const double inv_min_count =
-      min_vec_count > 0u ? (1.0 / static_cast<double>(min_vec_count)) : 0.0;
-  const std::array<double, 3> min_vec_avg{
-      min_vec_sum[0] * inv_min_count,
-      min_vec_sum[1] * inv_min_count,
-      min_vec_sum[2] * inv_min_count,
-  };
-  std::array<double, 9> min_vv_avg{};
-  for (int idx = 0; idx < 9; ++idx) {
-    min_vv_avg[idx] = min_vv_sum[idx] * inv_min_count;
+    ref_r2 = min_r2 - std::log(lse_sum) / alpha;
+    const double inv_lse = 1.0 / lse_sum;
+    for (int axis = 0; axis < 3; ++axis) {
+      ref_vec_avg[axis] = vec_sum[axis] * inv_lse;
+    }
+    for (int idx = 0; idx < 9; ++idx) {
+      ref_vv_avg[idx] = vv_sum[idx] * inv_lse;
+    }
+  } else {
+    std::size_t min_vec_count = 0u;
+    for (const auto& candidate : candidates) {
+      if (candidate.norm_squared == min_r2) {
+        ref_vec_avg[0] += candidate.vector[0];
+        ref_vec_avg[1] += candidate.vector[1];
+        ref_vec_avg[2] += candidate.vector[2];
+        for (int a = 0; a < 3; ++a) {
+          for (int b = 0; b < 3; ++b) {
+            ref_vv_avg[3 * a + b] += candidate.vector[a] * candidate.vector[b];
+          }
+        }
+        ++min_vec_count;
+      }
+    }
+    const double inv_min_count =
+        min_vec_count > 0u ? (1.0 / static_cast<double>(min_vec_count)) : 0.0;
+    for (int axis = 0; axis < 3; ++axis) {
+      ref_vec_avg[axis] *= inv_min_count;
+    }
+    for (int idx = 0; idx < 9; ++idx) {
+      ref_vv_avg[idx] *= inv_min_count;
+    }
   }
 
   std::vector<WignerSeitzImage> selected;
@@ -418,7 +455,7 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
   std::array<double, 3> weight_grad_sum{0.0, 0.0, 0.0};
   std::array<double, 9> weight_strain_sum{};
   for (const auto& candidate : candidates) {
-    const double delta = std::max(0.0, candidate.norm_squared - min_r2);
+    const double delta = std::max(0.0, candidate.norm_squared - ref_r2);
     if (delta <= tolerance_bohr2) {
       const double w = smooth_quintic_weight(delta, tolerance_bohr2);
       if (w > 0.0) {
@@ -427,14 +464,14 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
         const double dw_ddelta = smooth_quintic_weight_derivative(delta, tolerance_bohr2);
         if (dw_ddelta != 0.0) {
           for (int axis = 0; axis < 3; ++axis) {
-            const double gw = dw_ddelta * 2.0 * (img.vector[axis] - min_vec_avg[axis]);
+            const double gw = dw_ddelta * 2.0 * (img.vector[axis] - ref_vec_avg[axis]);
             img.weight_gradient[axis] = gw;
             weight_grad_sum[axis] += gw;
           }
           for (int a = 0; a < 3; ++a) {
             for (int b = 0; b < 3; ++b) {
               const int idx = 3 * a + b;
-              const double sw = dw_ddelta * 2.0 * (img.vector[a] * img.vector[b] - min_vv_avg[idx]);
+              const double sw = dw_ddelta * 2.0 * (img.vector[a] * img.vector[b] - ref_vv_avg[idx]);
               img.weight_strain[idx] = sw;
               weight_strain_sum[idx] += sw;
             }

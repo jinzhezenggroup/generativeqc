@@ -151,8 +151,8 @@ def test_periodic_gfn2_analytic_stress_matches_reconverged_fd(
     res_es = calc.singlepoint(cell, properties=("energy", "stress"))
     assert res_es.forces is None
     assert res_es.stress is not None
-    np.testing.assert_allclose(res_es.energy, res.energy, atol=1.0e-13)
-    np.testing.assert_allclose(res_es.stress, res.stress, atol=1.0e-13)
+    np.testing.assert_allclose(res_es.energy, res.energy, rtol=0.0, atol=1.0e-13)
+    np.testing.assert_allclose(res_es.stress, res.stress, rtol=0.0, atol=1.0e-13)
 
     # Energy + forces without stress leaves stress and stress_convention unset.
     res_ef = calc.singlepoint(cell, properties=("energy", "forces"))
@@ -160,10 +160,10 @@ def test_periodic_gfn2_analytic_stress_matches_reconverged_fd(
     assert res_ef.stress is None
     assert res_ef.periodic is not None
     assert res_ef.periodic.stress_convention is None
-    np.testing.assert_allclose(res_ef.forces, res.forces, atol=1.0e-13)
+    np.testing.assert_allclose(res_ef.forces, res.forces, rtol=0.0, atol=1.0e-13)
 
     # Raw Cauchy stress must be symmetric by rotational invariance without post-hoc symmetrization.
-    np.testing.assert_allclose(res.stress, res.stress.T, atol=1.0e-11)
+    np.testing.assert_allclose(res.stress, res.stress.T, rtol=0.0, atol=1.0e-11)
 
     # Nonzero stress tensor is actively exercised.
     assert float(np.max(np.abs(res.stress))) > 1.0e-5, fixture_name
@@ -215,7 +215,7 @@ def test_periodic_gfn2_stress_invariances_and_rotation_equivariance() -> None:
     translated = cell.with_positions(cell.positions + np.array([1.7, -2.3, 0.9]))
     res_t = calc.singlepoint(translated, properties=("energy", "stress"))
     assert res_t.stress is not None
-    np.testing.assert_allclose(res_t.stress, base.stress, atol=1.0e-11)
+    np.testing.assert_allclose(res_t.stress, base.stress, rtol=0.0, atol=1.0e-11)
 
     # 2. Lattice-image wrapping invariance.
     shifted_pos = cell.positions.copy()
@@ -224,7 +224,7 @@ def test_periodic_gfn2_stress_invariances_and_rotation_equivariance() -> None:
         cell.with_positions(shifted_pos), properties=("energy", "stress")
     )
     assert res_img.stress is not None
-    np.testing.assert_allclose(res_img.stress, base.stress, atol=1.0e-11)
+    np.testing.assert_allclose(res_img.stress, base.stress, rtol=0.0, atol=1.0e-11)
 
     # 3. Unimodular lattice transformation invariance (det U = +1).
     u_mat = np.array([[1, 1, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
@@ -232,7 +232,7 @@ def test_periodic_gfn2_stress_invariances_and_rotation_equivariance() -> None:
         cell.with_lattice(u_mat @ cell.lattice_matrix), properties=("energy", "stress")
     )
     assert res_u.stress is not None
-    np.testing.assert_allclose(res_u.stress, base.stress, atol=1.0e-10)
+    np.testing.assert_allclose(res_u.stress, base.stress, rtol=0.0, atol=1.0e-10)
 
     # 4. Global 3-D rotation equivariance: sigma' = R @ sigma @ R^T.
     theta = 0.63
@@ -259,7 +259,9 @@ def test_periodic_gfn2_stress_invariances_and_rotation_equivariance() -> None:
     )
     res_rot = calc.singlepoint(rotated, properties=("energy", "stress"))
     assert res_rot.stress is not None
-    np.testing.assert_allclose(res_rot.stress, rot @ base.stress @ rot.T, atol=1.0e-10)
+    np.testing.assert_allclose(
+        res_rot.stress, rot @ base.stress @ rot.T, rtol=0.0, atol=1.0e-10
+    )
 
 
 def test_periodic_gfn2_batch_stress_parity_and_molecular_fail_closed() -> None:
@@ -284,9 +286,9 @@ def test_periodic_gfn2_batch_stress_parity_and_molecular_fail_closed() -> None:
             assert item.stress is not None
             assert item.periodic is not None
             assert item.periodic.stress_convention == StressConvention()
-            np.testing.assert_allclose(item.energy, ref.energy, atol=1.0e-12)
-            np.testing.assert_allclose(item.forces, ref.forces, atol=1.0e-12)
-            np.testing.assert_allclose(item.stress, ref.stress, atol=1.0e-12)
+            np.testing.assert_allclose(item.energy, ref.energy, rtol=0.0, atol=1.0e-12)
+            np.testing.assert_allclose(item.forces, ref.forces, rtol=0.0, atol=1.0e-12)
+            np.testing.assert_allclose(item.stress, ref.stress, rtol=0.0, atol=1.0e-12)
 
         # Energy-only batch replay leaves stress and stress_convention unset.
         batch_e = batch.execute(properties=("energy",))
