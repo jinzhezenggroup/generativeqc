@@ -574,9 +574,11 @@
         "cublasDgemm": 1,
         "cublasDgemv": 1,
         "cusolverDnCreate": 1,
+        "cusolverDnCreateParams": 1,
         "cusolverDnDestroy": 1,
-        "cusolverDnDsyevd": 1,
-        "cusolverDnDsyevd_bufferSize": 1
+        "cusolverDnDestroyParams": 1,
+        "cusolverDnXsyevd": 1,
+        "cusolverDnXsyevd_bufferSize": 1
       }
     }
   }

@@ -114,6 +114,7 @@ struct CublasGuard {
 
 struct CusolverGuard {
   cusolverDnHandle_t handle{nullptr};
+  cusolverDnParams_t params{nullptr};
   bool create(std::string& error) {
     const cusolverStatus_t st = cusolverDnCreate(&handle);
     if (st != CUSOLVER_STATUS_SUCCESS) {
@@ -121,9 +122,17 @@ struct CusolverGuard {
       handle = nullptr;
       return false;
     }
+    if (cusolverDnCreateParams(&params) != CUSOLVER_STATUS_SUCCESS) {
+      cusolverDnDestroy(handle);
+      handle = nullptr;
+      params = nullptr;
+      error = "cusolverDnCreateParams failed in periodic PBE CUDA";
+      return false;
+    }
     return true;
   }
   ~CusolverGuard() {
+    if (params != nullptr) cusolverDnDestroyParams(params);
     if (handle != nullptr) cusolverDnDestroy(handle);
   }
 };
@@ -428,11 +437,12 @@ double trace_product(const std::vector<double>& a, const std::vector<double>& b)
 }
 
 bool solve_canonical_roothaan_cuda(cublasHandle_t cublas, cusolverDnHandle_t cusolver,
-                                   const double* d_fock, const double* d_xmat, std::size_t nbf,
-                                   std::size_t nmo, std::size_t nocc, double* d_temp_nmo_nbf,
-                                   double* d_fprime, double* d_eps, double* d_cmat,
-                                   double* d_density, double* d_syevd_work, int syevd_lwork,
-                                   int* d_info, std::string& error) {
+                                   cusolverDnParams_t cusolver_params, const double* d_fock,
+                                   const double* d_xmat, std::size_t nbf, std::size_t nmo,
+                                   std::size_t nocc, double* d_temp_nmo_nbf, double* d_fprime,
+                                   double* d_eps, double* d_cmat, double* d_density,
+                                   void* d_syevd_work, std::size_t syevd_dbytes, void* h_syevd_work,
+                                   std::size_t syevd_hbytes, int* d_info, std::string& error) {
   const double one = 1.0;
   const double zero = 0.0;
   const double two = 2.0;
@@ -454,11 +464,13 @@ bool solve_canonical_roothaan_cuda(cublasHandle_t cublas, cusolverDnHandle_t cus
     return false;
   }
 
-  // Eigendecompose F' on device via cuSOLVER.
-  if (cusolverDnDsyevd(cusolver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER, nmo_i, d_fprime,
-                       nmo_i, d_eps, d_syevd_work, syevd_lwork,
+  // Eigendecompose F' on device via 64-bit cuSOLVER Xsyevd (checked-in NVIDIA host ABI).
+  if (cusolverDnXsyevd(cusolver, cusolver_params, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER,
+                       static_cast<std::int64_t>(nmo), CUDA_R_64F, d_fprime,
+                       static_cast<std::int64_t>(nmo), CUDA_R_64F, d_eps, CUDA_R_64F, d_syevd_work,
+                       syevd_dbytes, h_syevd_work, syevd_hbytes,
                        d_info) != CUSOLVER_STATUS_SUCCESS) {
-    error = "cuSOLVER cusolverDnDsyevd failed in periodic PBE CUDA";
+    error = "cuSOLVER cusolverDnXsyevd failed in periodic PBE CUDA";
     return false;
   }
   int host_info = 0;
@@ -721,17 +733,21 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     return false;
   }
 
-  int syevd_lwork = 0;
-  if (cusolverDnDsyevd_bufferSize(cusolver.handle, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_LOWER,
-                                  static_cast<int>(nmo), d_fprime.ptr, static_cast<int>(nmo),
-                                  d_eps.ptr, &syevd_lwork) != CUSOLVER_STATUS_SUCCESS) {
-    error = "cusolverDnDsyevd_bufferSize failed in periodic PBE CUDA";
+  std::size_t syevd_dbytes = 0;
+  std::size_t syevd_hbytes = 0;
+  if (cusolverDnXsyevd_bufferSize(cusolver.handle, cusolver.params, CUSOLVER_EIG_MODE_VECTOR,
+                                  CUBLAS_FILL_MODE_LOWER, static_cast<std::int64_t>(nmo),
+                                  CUDA_R_64F, d_fprime.ptr, static_cast<std::int64_t>(nmo),
+                                  CUDA_R_64F, d_eps.ptr, CUDA_R_64F, &syevd_dbytes,
+                                  &syevd_hbytes) != CUSOLVER_STATUS_SUCCESS) {
+    error = "cusolverDnXsyevd_bufferSize failed in periodic PBE CUDA";
     return false;
   }
-  DeviceBuffer<double> d_syevd_work;
-  if (!d_syevd_work.allocate(static_cast<std::size_t>(std::max(1, syevd_lwork)), error)) {
+  DeviceBuffer<char> d_syevd_work;
+  if (!d_syevd_work.allocate(std::max<std::size_t>(1u, syevd_dbytes), error)) {
     return false;
   }
+  std::vector<char> h_syevd_work(std::max<std::size_t>(1u, syevd_hbytes), 0);
 
   std::vector<double> h_block_exc(static_cast<std::size_t>(max_xc_blocks), 0.0);
   std::vector<double> h_block_nel(static_cast<std::size_t>(max_xc_blocks), 0.0);
@@ -859,10 +875,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   };
 
   // 3. Initial H_core diagonalization on GPU.
-  if (!solve_canonical_roothaan_cuda(cublas.handle, cusolver.handle, d_hcore.ptr, d_xmat.ptr, nbf,
-                                     nmo, nocc, d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr,
-                                     d_cmat.ptr, d_density.ptr, d_syevd_work.ptr, syevd_lwork,
-                                     d_info.ptr, error)) {
+  if (!solve_canonical_roothaan_cuda(
+          cublas.handle, cusolver.handle, cusolver.params, d_hcore.ptr, d_xmat.ptr, nbf, nmo, nocc,
+          d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_density.ptr, d_syevd_work.ptr,
+          syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
     return false;
   }
 
@@ -916,10 +932,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
       error = "CUDA H2D copy of DIIS Fock failed in periodic PBE CUDA";
       return false;
     }
-    if (!solve_canonical_roothaan_cuda(cublas.handle, cusolver.handle, d_fock.ptr, d_xmat.ptr, nbf,
-                                       nmo, nocc, d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr,
-                                       d_cmat.ptr, d_density.ptr, d_syevd_work.ptr, syevd_lwork,
-                                       d_info.ptr, error)) {
+    if (!solve_canonical_roothaan_cuda(
+            cublas.handle, cusolver.handle, cusolver.params, d_fock.ptr, d_xmat.ptr, nbf, nmo, nocc,
+            d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_density.ptr,
+            d_syevd_work.ptr, syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
       return false;
     }
     if (!d_density.download(next_density.data(), next_density.size(), error)) return false;
