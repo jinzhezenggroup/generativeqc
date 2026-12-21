@@ -60,7 +60,7 @@
     {
       "path": "src/integrals/periodic_gaussian.hpp",
       "classification": "reusable-runtime",
-      "role": "Native periodic Gamma-point Gaussian one-electron operators (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb contract.",
+      "role": "Native periodic Gamma-point Gaussian one-electron operators and analytic nuclear gradients (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb and gradient contract.",
       "cpu": "source-present",
       "cuda": "unsupported",
       "evidence": [
@@ -70,7 +70,7 @@
     {
       "path": "src/integrals/periodic_gaussian.cpp",
       "classification": "reusable-runtime",
-      "role": "CPU implementation of periodic Gamma-point Gaussian one-electron operators, even-tempered auxiliary basis generation, and diagonally equilibrated half-transformed RS-GDF Coulomb reconstruction.",
+      "role": "CPU implementation of periodic Gamma-point Gaussian one-electron operators, even-tempered auxiliary basis generation, diagonally equilibrated half-transformed RS-GDF Coulomb reconstruction, and analytic Ewald/1e/RS-GDF nuclear gradients.",
       "cpu": "source-present",
       "cuda": "not-applicable",
       "evidence": [
@@ -80,7 +80,7 @@
     {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU Gamma-point periodic all-electron RKS PBE solver contract and shared periodic Becke grid/orthogonalizer helpers.",
+      "role": "Native CPU Gamma-point periodic all-electron RKS PBE energy and analytic force solver contract and shared periodic Becke grid/orthogonalizer helpers.",
       "cpu": "source-present",
       "cuda": "source-present",
       "evidence": [
@@ -90,7 +90,7 @@
     {
       "path": "src/dft/periodic_rks.cpp",
       "classification": "reusable-runtime",
-      "role": "CPU Gamma-point periodic all-electron RKS PBE solver combining periodic Becke unit-cell quadrature, the shared compiler-owned PBE XC evaluator, RS-GDF Coulomb, canonical Lowdin orthogonalization, and DIIS SCF.",
+      "role": "CPU Gamma-point periodic all-electron RKS PBE energy and analytic force solver combining periodic Becke unit-cell quadrature and weight derivatives, the shared compiler-owned PBE XC evaluator, RS-GDF Coulomb and gradients, canonical Lowdin orthogonalization, and DIIS SCF.",
       "cpu": "source-present",
       "cuda": "not-applicable",
       "evidence": [

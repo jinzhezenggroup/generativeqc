@@ -1944,7 +1944,11 @@ class Calculator(
                 periodic=PeriodicCapabilities(
                     supported=True,
                     supported_dimensionalities=frozenset({3}),
-                    supported_properties=frozenset({"energy"}),
+                    supported_properties=(
+                        frozenset({"energy", "forces"})
+                        if self._device_name == "cpu"
+                        else frozenset({"energy"})
+                    ),
                     supported_backends=frozenset({self._device_name}),
                     supports_gamma_only=True,
                     supports_kpoints=False,

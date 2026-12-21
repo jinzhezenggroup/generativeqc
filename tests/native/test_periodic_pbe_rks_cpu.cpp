@@ -246,12 +246,125 @@ void test_periodic_pbe_rks_convergence_and_guards() {
   check(!dft::run_periodic_pbe_rks_cpu(ecp_sys, nullptr, ropt, res, err), "rejects ECP atoms");
 }
 
+void test_periodic_pbe_rks_gradient_invariances_and_forces() {
+  core::System h2o = make_triclinic_h2o_sto3g_periodic();
+  std::string err;
+  check(molecule::validate_and_normalize(h2o, err, 4u) == GENERATIVEQC_STATUS_SUCCESS,
+        "H2O grad normalize: " + err);
+  core::PeriodicCell cell;
+  check(core::PeriodicCell::create(h2o.periodic.lattice, h2o.periodic.pbc, cell, err),
+        "H2O grad PeriodicCell::create: " + err);
+
+  // 1. Ion Ewald and one-electron gradient eta invariance.
+  integrals::PeriodicGaussianOptions gopt1;
+  gopt1.ewald_eta_override = 0.32;
+  integrals::PeriodicGaussianOptions gopt2;
+  gopt2.ewald_eta_override = 0.56;
+
+  std::vector<double> g_ion1, g_ion2;
+  check(
+      integrals::evaluate_periodic_ion_ewald_gradient(cell, h2o.atoms, 0.32, 1.0e-13, g_ion1, err),
+      "ion gradient eta=0.32: " + err);
+  check(
+      integrals::evaluate_periodic_ion_ewald_gradient(cell, h2o.atoms, 0.56, 1.0e-13, g_ion2, err),
+      "ion gradient eta=0.56: " + err);
+  double max_ion_diff = 0.0;
+  for (std::size_t i = 0; i < g_ion1.size(); ++i) {
+    max_ion_diff = std::max(max_ion_diff, std::abs(g_ion1[i] - g_ion2[i]));
+  }
+  check(max_ion_diff < 1.0e-10, "ion Ewald gradient eta invariance < 1e-10");
+
+  // Run converged SCF to obtain realistic D and approximate W for 1e and RS-GDF gradient checks.
+  dft::PeriodicRksOptions ropt;
+  ropt.energy_tolerance = 1.0e-11;
+  ropt.density_tolerance = 1.0e-9;
+  ropt.compute_forces = true;
+  dft::PeriodicRksResult h2o_res;
+  check(dft::run_periodic_pbe_rks_cpu(h2o, nullptr, ropt, h2o_res, err),
+        "H2O periodic PBE forces: " + err);
+  check(h2o_res.converged, "H2O periodic PBE forces converged");
+  check(h2o_res.forces.size() == h2o.atoms.size() * 3u, "H2O force vector length == 3 * nat");
+
+  // Check translational net-force conservation |sum_I F_I| < 1e-11.
+  for (int axis = 0; axis < 3; ++axis) {
+    double sum_f = 0.0;
+    for (std::size_t a = 0; a < h2o.atoms.size(); ++a) {
+      sum_f += h2o_res.forces[3u * a + static_cast<std::size_t>(axis)];
+    }
+    check(std::abs(sum_f) < 1.0e-11, "H2O analytic net force zero-sum");
+  }
+
+  std::vector<double> g_1e1, g_1e2;
+  check(integrals::evaluate_periodic_one_electron_gamma_gradient(
+            cell, h2o, h2o_res.density, h2o_res.density, gopt1, g_1e1, err),
+        "1e gradient eta=0.32: " + err);
+  check(integrals::evaluate_periodic_one_electron_gamma_gradient(
+            cell, h2o, h2o_res.density, h2o_res.density, gopt2, g_1e2, err),
+        "1e gradient eta=0.56: " + err);
+  double max_1e_diff = 0.0;
+  for (std::size_t i = 0; i < g_1e1.size(); ++i) {
+    max_1e_diff = std::max(max_1e_diff, std::abs(g_1e1[i] - g_1e2[i]));
+  }
+  check(max_1e_diff < 1.0e-10, "1e gradient Ewald eta invariance < 1e-10");
+
+  // 2. RS-GDF gradient omega invariance.
+  integrals::PeriodicOneElectronGamma oe;
+  check(integrals::build_periodic_one_electron_gamma(cell, h2o, {}, oe, err),
+        "H2O 1e for RS-GDF grad: " + err);
+  core::System aux;
+  check(integrals::make_even_tempered_auxiliary_basis(h2o, aux, err), "H2O ETB aux: " + err);
+  integrals::PeriodicGaussianOptions df_opt1, df_opt2;
+  df_opt1.df_omega_override = 0.28;
+  df_opt2.df_omega_override = 0.52;
+  integrals::PeriodicRsGdfGamma df1, df2;
+  check(integrals::build_periodic_rs_gdf_gamma(cell, h2o, aux, oe.overlap, df_opt1, df1, err),
+        "RS-GDF build omega=0.28: " + err);
+  check(integrals::build_periodic_rs_gdf_gamma(cell, h2o, aux, oe.overlap, df_opt2, df2, err),
+        "RS-GDF build omega=0.52: " + err);
+  std::vector<double> g_df1, g_df2;
+  check(integrals::evaluate_periodic_rs_gdf_gamma_gradient(cell, h2o, aux, df1, h2o_res.density,
+                                                           df_opt1, g_df1, err),
+        "RS-GDF grad omega=0.28: " + err);
+  check(integrals::evaluate_periodic_rs_gdf_gamma_gradient(cell, h2o, aux, df2, h2o_res.density,
+                                                           df_opt2, g_df2, err),
+        "RS-GDF grad omega=0.52: " + err);
+  double max_df_diff = 0.0;
+  for (std::size_t i = 0; i < g_df1.size(); ++i) {
+    max_df_diff = std::max(max_df_diff, std::abs(g_df1[i] - g_df2[i]));
+  }
+  check(max_df_diff < 1.0e-8, "RS-GDF gradient omega invariance < 1e-8");
+
+  // 3. Centered finite-difference check on H2 z-coordinate.
+  core::System h2 = make_h2_sto3g_periodic();
+  check(molecule::validate_and_normalize(h2, err, 4u) == GENERATIVEQC_STATUS_SUCCESS,
+        "H2 grad normalize: " + err);
+  dft::PeriodicRksResult h2_res;
+  check(dft::run_periodic_pbe_rks_cpu(h2, nullptr, ropt, h2_res, err), "H2 PBE forces: " + err);
+  check(h2_res.converged && h2_res.forces.size() == 6u, "H2 PBE forces converged");
+  const double h = 1.0e-4;
+  dft::PeriodicRksOptions eopt = ropt;
+  eopt.compute_forces = false;
+  core::System h2_p = h2;
+  core::System h2_m = h2;
+  h2_p.atoms[1].position[2] += h;
+  h2_m.atoms[1].position[2] -= h;
+  dft::PeriodicRksResult res_p, res_m;
+  check(dft::run_periodic_pbe_rks_cpu(h2_p, nullptr, eopt, res_p, err) &&
+            dft::run_periodic_pbe_rks_cpu(h2_m, nullptr, eopt, res_m, err),
+        "H2 FD energy solves: " + err);
+  const double fz_fd = -(res_p.total_energy - res_m.total_energy) / (2.0 * h);
+  check(std::abs(h2_res.forces[5] - fz_fd) < 1.0e-5,
+        "H2 analytic force matches centered FD < 1e-5");
+  check(std::abs(h2_res.forces[2] + h2_res.forces[5]) < 1.0e-12, "H2 net force zero-sum < 1e-12");
+}
+
 }  // namespace
 
 int main() {
   std::cout << std::setprecision(12) << std::fixed;
   test_ewald_and_rsgdf_invariances();
   test_periodic_pbe_rks_convergence_and_guards();
+  test_periodic_pbe_rks_gradient_invariances_and_forces();
   if (g_failures != 0) {
     std::cerr << g_failures << " periodic PBE RKS CPU native test check(s) failed\n";
     return 1;
