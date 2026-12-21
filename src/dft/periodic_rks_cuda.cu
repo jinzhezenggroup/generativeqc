@@ -2204,7 +2204,10 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       }
     } else {
       for (std::size_t m = 0; m < nk; ++m) {
-        cudaMemset(d_j_k[m].ptr, 0, nbf * nbf * sizeof(cuDoubleComplex));
+        if (cudaMemset(d_j_k[m].ptr, 0, nbf * nbf * sizeof(cuDoubleComplex)) != cudaSuccess) {
+          error = "cudaMemset J(k) failed in periodic k-point CUDA";
+          return false;
+        }
       }
     }
 

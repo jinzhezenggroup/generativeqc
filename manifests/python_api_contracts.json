@@ -5182,6 +5182,15 @@
         "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
       }
     },
+    "generativeqc/periodic.py:KPointSampling.explicit": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
     "generativeqc/periodic.py:KPointSampling.gamma": {
       "kind": "function",
       "profile": "accessor",
@@ -5189,11 +5198,29 @@
         "behavior": "docstring"
       }
     },
+    "generativeqc/periodic.py:KPointSampling.gamma_centered": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
     "generativeqc/periodic.py:KPointSampling.identity": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:KPointSampling.monkhorst_pack": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
       }
     },
     "generativeqc/periodic.py:KPointSampling.to_payload": {

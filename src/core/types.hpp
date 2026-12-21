@@ -2,6 +2,7 @@
 #define GENERATIVEQC_CORE_TYPES_HPP
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
