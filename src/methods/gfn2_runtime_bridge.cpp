@@ -253,6 +253,7 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
 
     generativeqc::xtb::detail::Gfn2PeriodicBatchRequest periodic_request;
     periodic_request.compute_forces = request.compute_forces;
+    periodic_request.compute_stress = request.compute_stress;
     periodic_request.compute_atomic_charges = request.compute_atomic_charges;
     periodic_request.allow_warm_fallback = request.allow_warm_fallback;
     periodic_request.maximum_iterations = request.maximum_iterations;
@@ -307,10 +308,19 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
     if (result.converged && request.compute_forces) {
       result.forces = sys_res.forces;
     }
+    if (result.converged && request.compute_stress && sys_res.stress_available) {
+      result.stress = sys_res.stress;
+    }
     result.atomic_charges = sys_res.atomic_charges;
     if (result.converged && sys_res.diagnostics.available) {
       result.periodic_energy_diagnostic = map_periodic_diagnostics(sys_res.diagnostics);
     }
+    return result;
+  }
+
+  if (request.compute_stress) {
+    result.status = Gfn2RuntimeStatus::kNotImplemented;
+    result.detail = "GFN2 stress requires a periodic system";
     return result;
   }
 
@@ -482,6 +492,7 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
     }
     generativeqc::xtb::detail::Gfn2PeriodicBatchRequest periodic_request;
     periodic_request.compute_forces = request.compute_forces;
+    periodic_request.compute_stress = request.compute_stress;
     periodic_request.compute_atomic_charges = request.compute_atomic_charges;
     periodic_request.allow_warm_fallback = request.allow_warm_fallback;
     periodic_request.maximum_iterations = request.maximum_iterations;
@@ -543,6 +554,9 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
         if (request.compute_forces) {
           dst.forces = src.forces;
         }
+        if (request.compute_stress && src.stress_available) {
+          dst.stress = src.stress;
+        }
         dst.atomic_charges = src.atomic_charges;
         if (src.diagnostics.available) {
           dst.periodic_energy_diagnostic = map_periodic_diagnostics(src.diagnostics);
@@ -553,6 +567,11 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
         dst.energy = std::numeric_limits<double>::quiet_NaN();
       }
     }
+    return result;
+  }
+  if (request.compute_stress) {
+    result.status = Gfn2RuntimeStatus::kNotImplemented;
+    result.detail = "GFN2 batch stress requires periodic systems";
     return result;
   }
   std::vector<std::int64_t> atom_offsets;

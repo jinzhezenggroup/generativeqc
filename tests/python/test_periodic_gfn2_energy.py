@@ -87,7 +87,7 @@ def test_periodic_gfn2_cpu_capabilities_and_fail_closed_boundaries() -> None:
     assert pcaps == PeriodicCapabilities(
         supported=True,
         supported_dimensionalities=frozenset({3}),
-        supported_properties=frozenset({"energy", "forces"}),
+        supported_properties=frozenset({"energy", "forces", "stress"}),
         supported_backends=frozenset({"cpu"}),
         supports_gamma_only=True,
         supports_kpoints=False,
@@ -97,9 +97,7 @@ def test_periodic_gfn2_cpu_capabilities_and_fail_closed_boundaries() -> None:
 
     cell = _lif_rocksalt_cell()
 
-    # Stress and molecular electronic properties remain fail-closed.
-    with pytest.raises(NotImplementedError):
-        calc.singlepoint(cell, properties=("energy", "stress"))
+    # Molecular electronic properties remain fail-closed on periodic cells.
     with pytest.raises(NotImplementedError):
         calc.singlepoint(cell, properties=("energy", "dipole"))
 

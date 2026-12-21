@@ -75,11 +75,13 @@ struct Gfn2RuntimeRequest {
  bool update_warm_state=true,allow_warm_fallback=true;
  std::int32_t maximum_iterations=0,mixer_history=0;double energy_tolerance=0,charge_tolerance=0;
  generativeqc::core::PeriodicBoundary periodic{};
+ bool compute_stress=false;
 };
 struct Gfn2RuntimeOrbitals {int marker=0;};
 struct Gfn2RuntimeResult {
  Gfn2RuntimeStatus status=Gfn2RuntimeStatus::kInternalError;std::string detail;double energy=0;
- std::vector<double> forces,atomic_charges;std::optional<Gfn2RuntimeOrbitals> orbitals;
+ std::vector<double> forces;std::optional<std::array<double,9>> stress;std::vector<double> atomic_charges;
+ std::optional<Gfn2RuntimeOrbitals> orbitals;
  std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
  unsigned iterations=0;bool converged=false;
  bool workspace_reused=false,warm_scc_state_used=false,warm_scc_fallback=false;
@@ -107,12 +109,13 @@ struct Gfn2PeriodicSystemRequest {
 };
 struct Gfn2PeriodicBatchRequest {
  std::vector<Gfn2PeriodicSystemRequest> systems;
- bool compute_forces=false,compute_atomic_charges=false,allow_warm_fallback=true;
+ bool compute_forces=false,compute_stress=false,compute_atomic_charges=false,allow_warm_fallback=true;
  std::int32_t maximum_iterations=250,mixer_history=8;
  double mixer_damping=0.4,charge_tolerance=1e-6,energy_tolerance=1e-8,electronic_temperature=300;
 };
 struct Gfn2PeriodicSystemResult {
- int status=0;std::string detail;double energy=0;std::vector<double> forces,atomic_charges;
+ int status=0;std::string detail;double energy=0;std::vector<double> forces;std::array<double,9> stress{};
+ bool stress_available=false;std::vector<double> atomic_charges;
  std::int32_t iterations=0;bool converged=false,workspace_reused=false,warm_scc_state_used=false,warm_scc_fallback=false;
  Gfn2SccDisposition scc_disposition=Gfn2SccDisposition::kFreshRequested;
  Gfn2PeriodicEnergyDiagnostics diagnostics{};

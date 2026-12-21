@@ -18,7 +18,11 @@ enum {
 };
 
 typedef uint32_t generativeqc_property_flags;
-enum { GENERATIVEQC_PROPERTY_ENERGY = 1u << 0, GENERATIVEQC_PROPERTY_FORCES = 1u << 1 };
+enum {
+  GENERATIVEQC_PROPERTY_ENERGY = 1u << 0,
+  GENERATIVEQC_PROPERTY_FORCES = 1u << 1,
+  GENERATIVEQC_PROPERTY_STRESS = 1u << 2
+};
 
 typedef int32_t generativeqc_backend;
 enum {

@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_METHODS_METHOD_HPP
 #define GENERATIVEQC_METHODS_METHOD_HPP
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -78,6 +79,8 @@ struct DispersionResult {
 struct Result {
   double energy{};
   std::vector<double> forces;
+  /** Periodic 3x3 Cauchy stress tensor (Hartree / Bohr^3, row-major) when requested. */
+  std::optional<std::array<double, 9>> stress;
   /** Detached HF AO density, moved from the completed solve without a replay.
    * KS state remains owned by its token-checked final-state exporter. */
   std::vector<double> density;
@@ -228,6 +231,8 @@ class PreparedCalculation {
   /** Execute only the requested output work. Energy and convergence
    * diagnostics are always produced; forces are opt-in per execution. */
   Result execute(bool compute_forces, unsigned components = 0);
+  /** Execute a periodic calculation with optional forces and analytic stress. */
+  Result execute_periodic(bool compute_forces, bool compute_stress);
   /** The original owner supplies scientific identity/leases and budget admission.
    * This gate reports the endpoint transaction, not buffer/cache hit counts. */
   [[nodiscard]] const runtime::CompiledExecutionRegion& execution_lifecycle() const noexcept {
@@ -259,6 +264,7 @@ class PreparedCalculation {
     if (components) throw std::invalid_argument("method does not support correlated companions");
     return execute_impl(compute_forces);
   }
+  virtual Result execute_periodic_impl(bool compute_forces, bool compute_stress);
   virtual Result execute_impl(bool compute_forces) = 0;
   virtual void reset_execution_impl() {}
 
@@ -288,6 +294,9 @@ class PreparedBatch {
   /** Output selection is per replay; retained scientific controls stay immutable.
    * A false force request skips response evaluation for the complete fleet. */
   std::vector<BatchItemResult> execute(const Coordinates& coordinates, bool compute_forces = true);
+  /** Execute a periodic batch with optional forces and analytic stress. */
+  std::vector<BatchItemResult> execute_periodic(const Coordinates& coordinates, bool compute_forces,
+                                                bool compute_stress);
   /** Select force work per original input slot under the same lifecycle gate.
    * Each byte is 0 or 1. Owners without this optional execution policy reject
    * it explicitly; ordinary whole-fleet execution retains its existing contract. */
@@ -310,13 +319,16 @@ class PreparedBatch {
  protected:
   virtual std::vector<BatchItemResult> execute_impl(const Coordinates& coordinates,
                                                     bool compute_forces) = 0;
+  virtual std::vector<BatchItemResult> execute_periodic_impl(const Coordinates& coordinates,
+                                                             bool compute_forces,
+                                                             bool compute_stress);
   virtual std::vector<BatchItemResult> execute_selected_forces_impl(
       const Coordinates& coordinates, std::span<const std::uint8_t> forces);
 
  private:
   std::vector<BatchItemResult> execute_request(
       const Coordinates& coordinates, bool compute_forces,
-      std::optional<std::span<const std::uint8_t>> selected_forces);
+      std::optional<std::span<const std::uint8_t>> selected_forces, bool compute_stress = false);
   runtime::CompiledExecutionRegion lifecycle_;
 };
 

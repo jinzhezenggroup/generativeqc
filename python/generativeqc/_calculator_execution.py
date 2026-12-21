@@ -1541,6 +1541,7 @@ class _CalculatorExecutionMixin:
             KPointSampling,
             OccupationMetadata,
             PeriodicMetadata,
+            StressConvention,
             _reject_unadmitted_periodic_system,
         )
 
@@ -1623,17 +1624,25 @@ class _CalculatorExecutionMixin:
                 charge = 0
             if multiplicity is _UNSET:
                 multiplicity = 1
-        unknown_properties = (
-            requested_properties - {"energy", "forces"} - PROPERTY_NAMES
+        known_properties = (
+            {"energy", "forces", "stress"}
+            if periodic_cell is not None
+            else {"energy", "forces"}
         )
+        unknown_properties = requested_properties - known_properties - PROPERTY_NAMES
         if unknown_properties:
             raise ValueError(
                 self._unsupported_properties_message(
                     repr(name) for name in unknown_properties
                 )
             )
+        effective_supported = (
+            supported_properties | self._capabilities.periodic.supported_properties
+            if periodic_cell is not None
+            else supported_properties
+        )
         unsupported_properties = (
-            requested_properties - supported_properties - PROPERTY_NAMES
+            requested_properties - effective_supported - PROPERTY_NAMES
         )
         # DFT forces are admitted by the prepared context after the actual
         # basis, operators and linked derivative providers are known.
@@ -1645,6 +1654,7 @@ class _CalculatorExecutionMixin:
                 self._unsupported_properties_message(unsupported_properties)
             )
         compute_forces = "forces" in requested_properties
+        compute_stress = "stress" in requested_properties
         native_atoms = (
             periodic_cell.atoms
             if periodic_cell is not None
@@ -1963,9 +1973,31 @@ class _CalculatorExecutionMixin:
                 for method, buffer in component_buffers.items()
             }
 
+            stress_descriptor = (
+                _native.PeriodicStressV1(
+                    ctypes.sizeof(_native.PeriodicStressV1),
+                    _native.ABI_VERSION,
+                )
+                if compute_stress
+                else None
+            )
+
             def execute() -> int:
                 if density_capture is not None:
                     return density_capture.execute(calculation, result_descriptor)
+                if stress_descriptor is not None:
+                    exec_periodic = getattr(
+                        self._library,
+                        "generativeqc_calculation_execute_periodic_v1",
+                        None,
+                    )
+                    if exec_periodic is None:
+                        return _native.STATUS_NOT_IMPLEMENTED
+                    return exec_periodic(
+                        calculation,
+                        ctypes.byref(result_descriptor),
+                        ctypes.byref(stress_descriptor),
+                    )
                 if not component_methods:
                     return self._library.generativeqc_calculation_execute(
                         calculation, ctypes.byref(result_descriptor)
@@ -2013,6 +2045,11 @@ class _CalculatorExecutionMixin:
             forces = (
                 np.ctypeslib.as_array(force_storage).copy().reshape(-1, 3)
                 if force_storage is not None
+                else None
+            )
+            stress = (
+                np.ctypeslib.as_array(stress_descriptor.stress).copy().reshape(3, 3)
+                if stress_descriptor is not None and bool(result_descriptor.converged)
                 else None
             )
             correlation = (
@@ -2105,7 +2142,9 @@ class _CalculatorExecutionMixin:
                         objective="mermin_free_energy",
                         entropy_contribution_eh=entropy_eh,
                     ),
-                    stress_convention=None,
+                    stress_convention=(
+                        StressConvention() if stress is not None else None
+                    ),
                     energy_components=energy_components,
                 )
             native_result = Result(
@@ -2148,6 +2187,7 @@ class _CalculatorExecutionMixin:
                 initial_guess=read_initial_guess_diagnostic(self._library, calculation),
                 ks_transport_diagnostic=ks_transport_diagnostic,
                 spin_squared=spin_squared,
+                stress=stress,
                 periodic=periodic_metadata,
             )
             if component_outputs is not None:

@@ -43,6 +43,9 @@ struct WignerSeitzImage {
   /// Analytical gradient d(weight)/d(R_first) = -d(weight)/d(R_second) in Bohr^-1.
   /// Sums to zero across the selected image set.
   std::array<double, 3> weight_gradient{};
+  /// Analytical homogeneous strain derivative d(weight)/d(eps_{alpha,beta})
+  /// (row-major symmetric 3x3, dimensionless). Sums to zero across images.
+  std::array<double, 9> weight_strain{};
 };
 
 /**

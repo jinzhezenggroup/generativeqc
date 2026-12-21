@@ -201,6 +201,48 @@ void test_periodic_cell_transforms_and_wigner_seitz() {
     require_near(analytic_d_avg_r2[c], (rp - rm) / (2.0 * h), 1.0e-8,
                  "WS smooth <r^2> analytic vs FD gradient");
   }
+
+  // Smooth Wigner-Seitz weight strain derivatives vs centered finite-strain FD.
+  double strain_sum[9] = {};
+  double analytic_d_avg_r2_deps[9] = {};
+  for (const auto& img : ws_b) {
+    for (int a = 0; a < 3; ++a) {
+      for (int b = 0; b < 3; ++b) {
+        const int idx = 3 * a + b;
+        strain_sum[idx] += img.weight_strain[idx];
+        analytic_d_avg_r2_deps[idx] += img.weight * 2.0 * img.vector[a] * img.vector[b] +
+                                       img.norm_squared * img.weight_strain[idx];
+      }
+    }
+  }
+  const auto& lat0 = box.lattice();
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      const int idx = 3 * a + b;
+      require_near(strain_sum[idx], 0.0, 1.0e-13, "WS weight strain sum");
+      const double h = 1.0e-6;
+      auto eval_avg_r2 = [&](double eps_ab) {
+        std::array<double, 9> lat_s = lat0;
+        for (int row = 0; row < 3; ++row) {
+          lat_s[3 * row + a] += eps_ab * lat0[3 * row + b];
+        }
+        auto p1_s = p1;
+        auto p2_s = p2;
+        p1_s[a] += eps_ab * p1[b];
+        p2_s[a] += eps_ab * p2[b];
+        PeriodicCell c_s;
+        require(PeriodicCell::create(lat_s, {true, true, true}, c_s, err), "strained box failed");
+        std::vector<generativeqc::core::WignerSeitzImage> ws_s;
+        require(c_s.wigner_seitz_images(p1_s, p2_s, false, 0.3, ws_s, err), "strained WS failed");
+        double acc = 0.0;
+        for (const auto& img : ws_s) acc += img.weight * img.norm_squared;
+        return acc;
+      };
+      const double fd = (eval_avg_r2(h) - eval_avg_r2(-h)) / (2.0 * h);
+      require_near(analytic_d_avg_r2_deps[idx], fd, 1.0e-7,
+                   "WS smooth <r^2> analytic vs FD strain derivative");
+    }
+  }
 }
 
 void test_periodic_gfn2_ewald_alpha_invariance() {
@@ -407,8 +449,9 @@ void test_periodic_gfn2_c_api_and_batch() {
   require(generativeqc_calculation_get_supported_properties_v1(calc, &supported_props) ==
               GENERATIVEQC_STATUS_SUCCESS,
           "get_supported_properties_v1 failed");
-  require(supported_props == (GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES),
-          "periodic GFN2 P1.2 must advertise energy and forces properties");
+  require(supported_props == (GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES |
+                              GENERATIVEQC_PROPERTY_STRESS),
+          "periodic GFN2 P1.3 must advertise energy, forces, and stress properties");
 
   generativeqc_result_descriptor res{};
   res.struct_size = sizeof(res);
@@ -438,6 +481,25 @@ void test_periodic_gfn2_c_api_and_batch() {
   require(force_res.converged == 1, "periodic GFN2 forces calculation did not converge");
   for (int c = 0; c < 3; ++c) {
     require_near(force_buf[c] + force_buf[3 + c], 0.0, 1.0e-10, "C API net force neutrality");
+  }
+
+  // Periodic analytic Cauchy stress via C API.
+  generativeqc_result_descriptor stress_res{};
+  stress_res.struct_size = sizeof(stress_res);
+  stress_res.abi_version = GENERATIVEQC_ABI_VERSION;
+  generativeqc_periodic_stress_v1 stress_out{};
+  stress_out.struct_size = sizeof(stress_out);
+  stress_out.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(generativeqc_calculation_execute_periodic_v1(calc, &stress_res, &stress_out) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "periodic GFN2 stress execution failed");
+  require(stress_res.converged == 1, "periodic GFN2 stress calculation did not converge");
+  require_near(stress_res.energy, res.energy, 1.0e-12, "stress execute energy parity");
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      require_near(stress_out.stress[3 * a + b], stress_out.stress[3 * b + a], 1.0e-11,
+                   "C API Cauchy stress symmetry");
+    }
   }
   generativeqc_calculation_destroy(calc);
 
@@ -500,15 +562,31 @@ void test_periodic_gfn2_c_api_and_batch() {
   require(scc_state[3] == static_cast<uint32_t>(Gfn2SccDisposition::kWarmStateReused),
           "expected kWarmStateReused when lattice is unchanged");
 
+  // Periodic batch stress matches singlepoint stress on prepared geometry.
+  generativeqc_batch_item_result_descriptor item_stress{};
+  item_stress.struct_size = sizeof(item_stress);
+  item_stress.abi_version = GENERATIVEQC_ABI_VERSION;
+  generativeqc_periodic_stress_v1 batch_stress{};
+  batch_stress.struct_size = sizeof(batch_stress);
+  batch_stress.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(generativeqc_batch_execute_periodic_v1(batch, nullptr, 0, &item_stress, 1, &batch_stress,
+                                                 1) == GENERATIVEQC_STATUS_SUCCESS &&
+              item_stress.status == GENERATIVEQC_STATUS_SUCCESS,
+          "periodic batch_execute_periodic_v1 failed");
+  for (int k = 0; k < 9; ++k) {
+    require_near(batch_stress.stress[k], stress_out.stress[k], 1.0e-12,
+                 "batch vs singlepoint Cauchy stress");
+  }
+
   generativeqc_batch_destroy(batch);
   generativeqc_system_destroy(sys0);
   generativeqc_context_destroy(context);
 }
 
 void test_wigner_seitz_near_degenerate_unique_minimum_gradient() {
-  // Regression test for unique minimum close to a zone boundary (difference ~8e-13 Bohr^2):
-  // analytic d<r^2>/dx must match centered finite difference rather than diluting the
-  // minimizing image into a fake tie average.
+  // Smooth LogSumExp minimum reference must remain C^2 differentiable across
+  // exact and near-degenerate Wigner-Seitz zone boundaries (both left-sided
+  // and right-sided finite differences must match the analytic derivative).
   PeriodicCell cell;
   std::string err;
   require(PeriodicCell::create({8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0}, {true, true, true},
@@ -525,8 +603,8 @@ void test_wigner_seitz_near_degenerate_unique_minimum_gradient() {
     return acc;
   };
 
-  const double h = 1.0e-6;
-  for (const double x0 : {3.99999999999995, std::nextafter(4.0, 0.0)}) {
+  const double h = 1.0e-7;
+  for (const double x0 : {3.998, 3.99999999999995, std::nextafter(4.0, 0.0), 4.0}) {
     std::vector<generativeqc::core::WignerSeitzImage> imgs;
     require(cell.wigner_seitz_images({x0, 3.99, 0.0}, {0.0, 0.0, 0.0}, false, tol, imgs, err),
             "wigner_seitz_images at x0 failed: " + err);
@@ -534,10 +612,54 @@ void test_wigner_seitz_near_degenerate_unique_minimum_gradient() {
     for (const auto& im : imgs) {
       analytic_dx += im.weight_gradient[0] * im.norm_squared + im.weight * 2.0 * im.vector[0];
     }
-    const double fd_dx = (mean_r2(x0) - mean_r2(x0 - h)) / h;
-    require_near(analytic_dx, fd_dx, 1.0e-3, "unique near-boundary WS d<r^2>/dx matches FD");
-    require(analytic_dx > 3.0, "unique near-boundary WS d<r^2>/dx must not collapse to 0");
+    const double left_fd = (mean_r2(x0) - mean_r2(x0 - h)) / h;
+    const double right_fd = (mean_r2(x0 + h) - mean_r2(x0)) / h;
+    const double centered_fd = (mean_r2(x0 + h) - mean_r2(x0 - h)) / (2.0 * h);
+    require_near(analytic_dx, left_fd, 5.0e-3, "smooth WS d<r^2>/dx matches left FD");
+    require_near(analytic_dx, right_fd, 5.0e-3, "smooth WS d<r^2>/dx matches right FD");
+    require_near(analytic_dx, centered_fd, 1.0e-6, "smooth WS d<r^2>/dx matches centered FD");
   }
+
+  // Exact tie with farther images inside the switching window under shear strain
+  // eps_xy (L = diag(8, 8.2, 8.4), r = (4, 4.09, 0), tol = 0.3): both one-sided
+  // strain derivatives must agree with the analytic strain derivative (no cusp).
+  PeriodicCell ortho;
+  require(PeriodicCell::create({8.0, 0.0, 0.0, 0.0, 8.2, 0.0, 0.0, 0.0, 8.4}, {true, true, true},
+                               ortho, err),
+          "ortho cell create failed: " + err);
+  const std::array<double, 3> p_tie{4.0, 4.09, 0.0};
+  const std::array<double, 3> p_zero{0.0, 0.0, 0.0};
+  std::vector<generativeqc::core::WignerSeitzImage> ws_tie;
+  require(ortho.wigner_seitz_images(p_tie, p_zero, false, tol, ws_tie, err), "tie WS failed");
+  require(ws_tie.size() >= 4u, "expected tied nearest images plus farther images in window");
+  double analytic_deps_xy = 0.0;
+  for (const auto& im : ws_tie) {
+    analytic_deps_xy +=
+        im.weight * 2.0 * im.vector[0] * im.vector[1] + im.norm_squared * im.weight_strain[1];
+  }
+  const auto& lat_ortho = ortho.lattice();
+  auto eval_tie_strain = [&](double eps_xy) {
+    std::array<double, 9> lat_s = lat_ortho;
+    for (int row = 0; row < 3; ++row) {
+      lat_s[3 * row + 0] += eps_xy * lat_ortho[3 * row + 1];
+    }
+    auto p_s = p_tie;
+    p_s[0] += eps_xy * p_tie[1];
+    PeriodicCell c_s;
+    require(PeriodicCell::create(lat_s, {true, true, true}, c_s, err), "strained ortho failed");
+    std::vector<generativeqc::core::WignerSeitzImage> ws_s;
+    require(c_s.wigner_seitz_images(p_s, p_zero, false, tol, ws_s, err), "strained tie WS failed");
+    double acc = 0.0;
+    for (const auto& im : ws_s) acc += im.weight * im.norm_squared;
+    return acc;
+  };
+  const double h_s = 1.0e-8;
+  const double f0 = eval_tie_strain(0.0);
+  const double left_s = (f0 - eval_tie_strain(-h_s)) / h_s;
+  const double right_s = (eval_tie_strain(h_s) - f0) / h_s;
+  require_near(analytic_deps_xy, 0.0, 1.0e-12, "exact tie analytic d<r^2>/deps_xy is zero");
+  require_near(left_s, analytic_deps_xy, 5.0e-2, "exact tie left FD d<r^2>/deps_xy has no cusp");
+  require_near(right_s, analytic_deps_xy, 5.0e-2, "exact tie right FD d<r^2>/deps_xy has no cusp");
 }
 
 }  // namespace
