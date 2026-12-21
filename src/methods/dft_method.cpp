@@ -39,6 +39,7 @@
 #include "dft/ks_tile_policy.hpp"
 #include "dft/mixed_rsh_df_sources.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
+#include "dft/periodic_rks.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "generated_method_parameters.hpp"
@@ -5922,11 +5923,193 @@ class KsPreparedCalculation final : public PreparedCalculation, public KsSingleO
   std::size_t atoms_;
   std::unique_ptr<KsPreparedBatch> owner_;
 };
+class PeriodicPbePreparedCalculation final : public PreparedCalculation {
+ public:
+  PeriodicPbePreparedCalculation(const Capabilities& capabilities, core::ContextState& context,
+                                 core::System system,
+                                 const generativeqc_method_descriptor& descriptor,
+                                 const core::System* auxiliary_basis)
+      : PreparedCalculation(context.requested_backend, context.device_id),
+        capabilities_(capabilities),
+        system_(std::move(system)),
+        backend_(context.requested_backend),
+        max_iterations_(descriptor.max_iterations == 0u ? 100u : descriptor.max_iterations),
+        diis_history_(descriptor.diis_history == 0u ? 8u : descriptor.diis_history),
+        energy_tolerance_(descriptor.energy_tolerance > 0.0 ? descriptor.energy_tolerance : 1.0e-9),
+        density_tolerance_(descriptor.density_tolerance > 0.0 ? descriptor.density_tolerance
+                                                              : 1.0e-6),
+        screening_tolerance_(descriptor.screening_tolerance > 0.0 ? descriptor.screening_tolerance
+                                                                  : 1.0e-13),
+        df_memory_budget_bytes_(descriptor.density_fitting_memory_budget_bytes),
+        df_metric_threshold_(descriptor.density_fitting_relative_threshold > 0.0
+                                 ? descriptor.density_fitting_relative_threshold
+                                 : 1.0e-9) {
+    if (!std::isfinite(descriptor.energy_tolerance) ||
+        !std::isfinite(descriptor.density_tolerance) ||
+        !std::isfinite(descriptor.screening_tolerance) ||
+        !std::isfinite(descriptor.density_fitting_relative_threshold) ||
+        descriptor.density_fitting_relative_threshold < 0.0) {
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "DFT tolerances and density-fitting threshold must be finite and valid");
+    }
+    if (descriptor.method != GENERATIVEQC_METHOD_PBE_RKS) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic Gaussian DFT currently admits only RKS PBE");
+    }
+    if (descriptor.ks_options != nullptr) {
+      const auto& ks = *descriptor.ks_options;
+      if (ks.struct_size < sizeof(generativeqc_ks_options) ||
+          ks.abi_version != GENERATIVEQC_ABI_VERSION) {
+        throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
+      }
+      if (ks.exchange_term_count != 0u || ks.has_nonlocal_correlation != 0u ||
+          ks.semilocal_range_omega != 0.0 || ks.semilocal_component_count != 2u ||
+          ks.semilocal_components == nullptr) {
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "periodic Gaussian DFT currently admits only pure semilocal RKS PBE");
+      }
+      bool has_pbe_x = false;
+      bool has_pbe_c = false;
+      for (std::uint32_t i = 0; i < ks.semilocal_component_count; ++i) {
+        const auto& comp = ks.semilocal_components[i];
+        if (comp.component_id == nullptr) continue;
+        const std::string_view cid(comp.component_id);
+        if (cid == "GGA_X_PBE" && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_pbe_x = true;
+        if (cid == "GGA_C_PBE" && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_pbe_c = true;
+      }
+      if (!has_pbe_x || !has_pbe_c) {
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "periodic Gaussian DFT currently admits only pure semilocal RKS PBE");
+      }
+      if (ks.grid_version != 4u) {
+        throw MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "periodic Gaussian DFT currently requires grid_version == 4 (Treutler-Becke)");
+      }
+      dft::GridSpec parsed_grid = dft::default_grid_spec();
+      parsed_grid.version = ks.grid_version;
+      parsed_grid.radial_points = ks.radial_points;
+      parsed_grid.angular_polar = ks.angular_polar;
+      parsed_grid.angular_azimuth = ks.angular_azimuth;
+      parsed_grid.partition_iterations = ks.partition_iterations;
+      parsed_grid.coincident_tolerance = ks.coincident_tolerance;
+      if ((ks.element_radii == nullptr) != (ks.element_radius_count == 0u) ||
+          (ks.element_radii != nullptr &&
+           ks.element_radius_count != parsed_grid.element_radii.size())) {
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "KS element radii require 119 entries or NULL/zero");
+      }
+      if (ks.element_radii != nullptr) {
+        for (std::size_t z = 1; z < parsed_grid.element_radii.size(); ++z) {
+          const double radius = ks.element_radii[z];
+          if (!std::isfinite(radius) || radius < 0.0) {
+            throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid KS element radius");
+          }
+          parsed_grid.element_radii[z] = radius;
+        }
+      }
+      dft::validate_grid_spec(parsed_grid);
+      grid_spec_ = parsed_grid;
+      grid_level_ = static_cast<unsigned>(parsed_grid.radial_points);
+    }
+    if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic PBE RKS is currently qualified on CPU only");
+    }
+    if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic PBE RKS currently requires FP64 precision");
+    }
+    if (system_.charge != 0) {
+      throw MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "periodic PBE RKS currently requires electrically neutral cells (charge == 0)");
+    }
+    if (system_.multiplicity != 1u || system_.electron_count <= 0 ||
+        (system_.electron_count % 2) != 0) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic PBE RKS requires a closed-shell even-electron singlet cell");
+    }
+    if (!system_.ecp_terms.empty() ||
+        std::any_of(system_.atoms.begin(), system_.atoms.end(),
+                    [](const core::Atom& a) { return a.ecp_core != 0; })) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic PBE RKS does not yet admit effective core potentials");
+    }
+    if (auxiliary_basis != nullptr) {
+      auxiliary_basis_ = *auxiliary_basis;
+    }
+  }
+
+  [[nodiscard]] std::size_t atom_count() const noexcept override { return system_.atoms.size(); }
+  [[nodiscard]] const Capabilities& capabilities() const noexcept override { return capabilities_; }
+  [[nodiscard]] generativeqc_property_flags supported_properties() const noexcept override {
+    return GENERATIVEQC_PROPERTY_ENERGY;
+  }
+
+ protected:
+  Result execute_impl(bool compute_forces) override {
+    if (compute_forces) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic PBE RKS analytic forces are not yet admitted");
+    }
+    dft::PeriodicRksOptions options;
+    options.max_iterations = max_iterations_;
+    options.diis_history = diis_history_;
+    options.energy_tolerance = energy_tolerance_;
+    options.density_tolerance = density_tolerance_;
+    options.screening_tolerance = screening_tolerance_;
+    options.grid_spec = grid_spec_;
+    options.grid_level = grid_level_;
+    options.df_metric_threshold = df_metric_threshold_;
+    if (df_memory_budget_bytes_ > 0u) {
+      options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
+    }
+
+    dft::PeriodicRksResult periodic_result;
+    std::string detail;
+    if (!dft::run_periodic_pbe_rks_cpu(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
+                                       options, periodic_result, detail)) {
+      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                        detail.empty() ? "periodic PBE RKS execution failed" : detail);
+    }
+
+    Result result;
+    result.energy = periodic_result.total_energy;
+    result.convergence.iterations = periodic_result.iterations;
+    result.convergence.energy_change = periodic_result.energy_change;
+    result.convergence.residual_rms = periodic_result.density_rms;
+    result.convergence.converged = periodic_result.converged;
+    result.physical_residual_rms = periodic_result.residual_rms;
+    result.executed_backend = backend_;
+    return result;
+  }
+
+ private:
+  Capabilities capabilities_;
+  core::System system_;
+  std::optional<core::System> auxiliary_basis_;
+  generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
+  unsigned max_iterations_{100};
+  unsigned diis_history_{8};
+  double energy_tolerance_{1.0e-9};
+  double density_tolerance_{1.0e-6};
+  double screening_tolerance_{1.0e-13};
+  std::uint64_t df_memory_budget_bytes_{0};
+  double df_metric_threshold_{1.0e-9};
+  dft::GridSpec grid_spec_{dft::default_grid_spec()};
+  unsigned grid_level_{dft::kDefaultTreutlerLevel};
+};
+
 }  // namespace
 
 std::unique_ptr<PreparedCalculation> prepare_dft_calculation(
     const Capabilities& capabilities, core::ContextState& context, const core::System& system,
     const generativeqc_method_descriptor& descriptor, const core::System* auxiliary_basis) {
+  if (system.periodic.enabled) {
+    return std::make_unique<PeriodicPbePreparedCalculation>(capabilities, context, system,
+                                                            descriptor, auxiliary_basis);
+  }
   // Retained native calculations historically reuse their last good density.
   // Python singlepoint remains cold by constructing a fresh owner per call.
   auto owner = prepare_ks_batch(capabilities, context, {system}, descriptor,
@@ -5942,6 +6125,11 @@ std::unique_ptr<PreparedBatch> prepare_dft_batch(const Capabilities& capabilitie
                                                  const generativeqc_method_descriptor& descriptor,
                                                  generativeqc_batch_flags flags,
                                                  const core::System* auxiliary_basis) {
+  if (std::any_of(systems.begin(), systems.end(),
+                  [](const core::System& s) { return s.periodic.enabled; })) {
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "periodic PBE RKS prepared batches are not yet admitted");
+  }
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis);
 }
@@ -5952,6 +6140,14 @@ std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
     const named_ks::Dispersion* dispersion, std::uint64_t maximum_bytes,
     std::uint64_t cpu_packed_eri_bytes, std::uint64_t cpu_shell_eri_cache_bytes,
     const named_ks::Pt2Correlation* pt2) {
+  if (system.periodic.enabled) {
+    if (dispersion != nullptr || pt2 != nullptr) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic PBE RKS does not yet admit composed dispersion or PT2 terms");
+    }
+    return std::make_unique<PeriodicPbePreparedCalculation>(capabilities, context, system,
+                                                            descriptor, auxiliary_basis);
+  }
   auto owner = prepare_ks_batch(capabilities, context, {system}, descriptor,
                                 GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,
                                 maximum_bytes, cpu_packed_eri_bytes, nullptr,
@@ -5970,6 +6166,11 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
     std::uint64_t cpu_shell_eri_cache_bytes,
     std::shared_ptr<const dft::SemilocalPointProgram> user_point,
     const named_ks::Pt2Correlation* pt2) {
+  if (std::any_of(systems.begin(), systems.end(),
+                  [](const core::System& s) { return s.periodic.enabled; })) {
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "periodic PBE RKS prepared batches are not yet admitted");
+  }
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,
                           cold_damping, cpu_shell_eri_cache_bytes, std::move(user_point), pt2);

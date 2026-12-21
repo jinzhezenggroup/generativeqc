@@ -134,11 +134,11 @@ def test_periodic_gfn2_cpu_capabilities_and_fail_closed_boundaries() -> None:
     with pytest.raises(NotImplementedError):
         calc.prepare_batch([cell, finite_h2])  # type: ignore[list-item]
 
-    # Other methods remain fail-closed.
+    # Other unadmitted methods remain fail-closed.
     for method, kwargs in (
         ("gfn1-xtb", {}),
         ("rhf", {"basis": "sto-3g"}),
-        ("pbe-rks", {"basis": "sto-3g"}),
+        ("b3lyp-rks", {"basis": "sto-3g"}),
     ):
         other = Calculator(method, device="cpu", **kwargs)
         assert not other.capabilities.periodic.supported
