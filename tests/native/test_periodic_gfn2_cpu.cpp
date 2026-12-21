@@ -505,11 +505,46 @@ void test_periodic_gfn2_c_api_and_batch() {
   generativeqc_context_destroy(context);
 }
 
+void test_wigner_seitz_near_degenerate_unique_minimum_gradient() {
+  // Regression test for unique minimum close to a zone boundary (difference ~8e-13 Bohr^2):
+  // analytic d<r^2>/dx must match centered finite difference rather than diluting the
+  // minimizing image into a fake tie average.
+  PeriodicCell cell;
+  std::string err;
+  require(PeriodicCell::create({8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0}, {true, true, true},
+                               cell, err),
+          "cubic 8-Bohr cell create failed: " + err);
+
+  const double tol = 0.3;
+  auto mean_r2 = [&](double x) {
+    std::vector<generativeqc::core::WignerSeitzImage> imgs;
+    require(cell.wigner_seitz_images({x, 3.99, 0.0}, {0.0, 0.0, 0.0}, false, tol, imgs, err),
+            "wigner_seitz_images failed: " + err);
+    double acc = 0.0;
+    for (const auto& im : imgs) acc += im.weight * im.norm_squared;
+    return acc;
+  };
+
+  const double x0 = 3.99999999999995;
+  std::vector<generativeqc::core::WignerSeitzImage> imgs;
+  require(cell.wigner_seitz_images({x0, 3.99, 0.0}, {0.0, 0.0, 0.0}, false, tol, imgs, err),
+          "wigner_seitz_images at x0 failed: " + err);
+  double analytic_dx = 0.0;
+  for (const auto& im : imgs) {
+    analytic_dx += im.weight_gradient[0] * im.norm_squared + im.weight * 2.0 * im.vector[0];
+  }
+  const double h = 1.0e-6;
+  const double fd_dx = (mean_r2(x0) - mean_r2(x0 - h)) / h;
+  require_near(analytic_dx, fd_dx, 1.0e-3, "unique near-boundary WS d<r^2>/dx matches FD");
+  require(analytic_dx > 3.0, "unique near-boundary WS d<r^2>/dx must not collapse to 0");
+}
+
 }  // namespace
 
 int main() {
   try {
     test_periodic_cell_transforms_and_wigner_seitz();
+    test_wigner_seitz_near_degenerate_unique_minimum_gradient();
     test_periodic_gfn2_ewald_alpha_invariance();
     test_periodic_gfn2_warm_lattice_invalidation_direct();
     test_periodic_gfn2_c_api_and_batch();

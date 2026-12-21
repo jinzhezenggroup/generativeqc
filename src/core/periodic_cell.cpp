@@ -381,12 +381,14 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
     }
   }
 
-  // Average displacement of all images tied at the global minimum r^2 (used for
-  // d(min_r2)/d(R_first) = 2 * min_vec_avg; unique minimum gives exact gradient).
+  // Average displacement only across images genuinely tied at min_r2 (within
+  // rounding precision) so a unique minimizer is never diluted by nearby but
+  // strictly farther images when forming d(min_r2)/d(R_first) = 2 * min_vec.
+  const double tie_eps = 4.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, min_r2);
   std::array<double, 3> min_vec_sum{0.0, 0.0, 0.0};
   std::size_t min_vec_count = 0u;
   for (const auto& candidate : candidates) {
-    if (candidate.norm_squared <= min_r2 + 1.0e-12) {
+    if (candidate.norm_squared <= min_r2 + tie_eps) {
       min_vec_sum[0] += candidate.vector[0];
       min_vec_sum[1] += candidate.vector[1];
       min_vec_sum[2] += candidate.vector[2];
