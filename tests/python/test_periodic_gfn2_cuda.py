@@ -142,16 +142,16 @@ def test_periodic_gfn2_cuda_matches_cpu_energy_forces_and_stress(
     assert ref.stress is not None and got.stress is not None
 
     np.testing.assert_allclose(
-        got.energy, ref.energy, atol=1.0e-10, err_msg=fixture_name
+        got.energy, ref.energy, atol=1.0e-10, rtol=0.0, err_msg=fixture_name
     )
     np.testing.assert_allclose(
-        got.forces, ref.forces, atol=1.0e-9, err_msg=fixture_name
+        got.forces, ref.forces, atol=1.0e-9, rtol=0.0, err_msg=fixture_name
     )
     np.testing.assert_allclose(
-        got.stress, ref.stress, atol=1.0e-9, err_msg=fixture_name
+        got.stress, ref.stress, atol=1.0e-9, rtol=0.0, err_msg=fixture_name
     )
     np.testing.assert_allclose(
-        got.stress, got.stress.T, atol=1.0e-11, err_msg=fixture_name
+        got.stress, got.stress.T, atol=1.0e-11, rtol=0.0, err_msg=fixture_name
     )
 
     assert ref.periodic is not None
@@ -173,6 +173,7 @@ def test_periodic_gfn2_cuda_matches_cpu_energy_forces_and_stress(
             got.periodic.energy_components[key],
             ref.periodic.energy_components[key],
             atol=1.0e-10,
+            rtol=0.0,
             err_msg=f"{fixture_name} component {key}",
         )
 
@@ -206,9 +207,9 @@ def test_periodic_gfn2_cuda_batch_and_warm_start_parity() -> None:
             assert item.periodic.stress_convention == StressConvention()
             assert item.forces is not None and ref.forces is not None
             assert item.stress is not None and ref.stress is not None
-            np.testing.assert_allclose(item.energy, ref.energy, atol=1.0e-10)
-            np.testing.assert_allclose(item.forces, ref.forces, atol=1.0e-9)
-            np.testing.assert_allclose(item.stress, ref.stress, atol=1.0e-9)
+            np.testing.assert_allclose(item.energy, ref.energy, atol=1.0e-10, rtol=0.0)
+            np.testing.assert_allclose(item.forces, ref.forces, atol=1.0e-9, rtol=0.0)
+            np.testing.assert_allclose(item.stress, ref.stress, atol=1.0e-9, rtol=0.0)
 
         # Displaced coordinates at fixed lattice reuse device warm checkpoint.
         disp_coords = [c.positions + np.array([[0.03, -0.02, 0.01]]) for c in cells]
@@ -224,9 +225,15 @@ def test_periodic_gfn2_cuda_batch_and_warm_start_parity() -> None:
             )
             assert item.forces is not None and ref_disp.forces is not None
             assert item.stress is not None and ref_disp.stress is not None
-            np.testing.assert_allclose(item.energy, ref_disp.energy, atol=1.0e-10)
-            np.testing.assert_allclose(item.forces, ref_disp.forces, atol=1.0e-9)
-            np.testing.assert_allclose(item.stress, ref_disp.stress, atol=1.0e-9)
+            np.testing.assert_allclose(
+                item.energy, ref_disp.energy, atol=1.0e-10, rtol=0.0
+            )
+            np.testing.assert_allclose(
+                item.forces, ref_disp.forces, atol=1.0e-9, rtol=0.0
+            )
+            np.testing.assert_allclose(
+                item.stress, ref_disp.stress, atol=1.0e-9, rtol=0.0
+            )
 
 
 def test_periodic_gfn2_cuda_independent_finite_difference_forces_and_stress() -> None:
@@ -260,7 +267,7 @@ def test_periodic_gfn2_cuda_independent_finite_difference_forces_and_stress() ->
                 cell.with_positions(pos_m), properties=("energy",)
             ).energy
             fd_forces[atom_idx, axis] = -(ep - em) / (2.0 * h_pos)
-    np.testing.assert_allclose(analytic.forces, fd_forces, atol=1.0e-6)
+    np.testing.assert_allclose(analytic.forces, fd_forces, atol=1.0e-6, rtol=0.0)
 
     # Centered homogeneous finite-strain Cauchy stress under A' = A @ (I + eps^T), r' = r @ (I + eps^T).
     h_eps = 1.0e-5
@@ -290,8 +297,10 @@ def test_periodic_gfn2_cuda_independent_finite_difference_forces_and_stress() ->
             ep = cuda.singlepoint(cell_p, properties=("energy",)).energy
             em = cuda.singlepoint(cell_m, properties=("energy",)).energy
             fd_stress[alpha, beta] = (ep - em) / (2.0 * h_eps * vol)
-    np.testing.assert_allclose(analytic.stress, fd_stress, atol=1.0e-6)
-    np.testing.assert_allclose(analytic.stress, analytic.stress.T, atol=1.0e-11)
+    np.testing.assert_allclose(analytic.stress, fd_stress, atol=1.0e-6, rtol=0.0)
+    np.testing.assert_allclose(
+        analytic.stress, analytic.stress.T, atol=1.0e-11, rtol=0.0
+    )
 
 
 def test_periodic_gfn2_cuda_fail_closed_contracts() -> None:

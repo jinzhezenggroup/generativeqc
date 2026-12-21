@@ -2816,21 +2816,41 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
   explicit Impl(int dev_id, void* user_stream)
       : device_id(dev_id), stream(static_cast<cudaStream_t>(user_stream)) {}
 
-  ~Impl() {
-    if (initialized) {
-      int prev_dev = 0;
-      const bool restore = (cudaGetDevice(&prev_dev) == cudaSuccess && prev_dev != device_id);
-      cudaSetDevice(device_id);
+  ~Impl() { reset_resources(); }
+
+  void reset_resources() noexcept {
+    const bool has_any = initialized || !systems.empty() || d_d4_elements.ptr != nullptr ||
+                         d_d4_references.ptr != nullptr || d_d4_ref_c6.ptr != nullptr ||
+                         cusolver_params != nullptr || cusolver != nullptr || cublas != nullptr ||
+                         (owns_stream && stream != nullptr);
+    if (!has_any) return;
+    int prev_dev = 0;
+    const bool restore = (cudaGetDevice(&prev_dev) == cudaSuccess && prev_dev != device_id);
+    if (cudaSetDevice(device_id) == cudaSuccess) {
       systems.clear();
       d_d4_elements.release();
       d_d4_references.release();
       d_d4_ref_c6.release();
-      if (cusolver_params != nullptr) cusolverDnDestroyParams(cusolver_params);
-      if (cusolver != nullptr) cusolverDnDestroy(cusolver);
-      if (cublas != nullptr) cublasDestroy(cublas);
-      if (owns_stream && stream != nullptr) cudaStreamDestroy(stream);
+      if (cusolver_params != nullptr) {
+        cusolverDnDestroyParams(cusolver_params);
+        cusolver_params = nullptr;
+      }
+      if (cusolver != nullptr) {
+        cusolverDnDestroy(cusolver);
+        cusolver = nullptr;
+      }
+      if (cublas != nullptr) {
+        cublasDestroy(cublas);
+        cublas = nullptr;
+      }
+      if (owns_stream && stream != nullptr) {
+        cudaStreamDestroy(stream);
+        stream = nullptr;
+        owns_stream = false;
+      }
       if (restore) cudaSetDevice(prev_dev);
     }
+    initialized = false;
   }
 
   std::mutex mutex;
@@ -2874,6 +2894,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
         cusolverDnCreate(&cusolver) != CUSOLVER_STATUS_SUCCESS ||
         cusolverDnSetStream(cusolver, stream) != CUSOLVER_STATUS_SUCCESS ||
         cusolverDnCreateParams(&cusolver_params) != CUSOLVER_STATUS_SUCCESS) {
+      reset_resources();
       error = "failed to initialize cuBLAS/cuSOLVER handles for periodic GFN2-xTB";
       return GENERATIVEQC_XTB_STATUS_BACKEND_UNAVAILABLE;
     }
@@ -2886,6 +2907,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
             cudaSuccess ||
         d_d4_ref_c6.upload(host_tables.reference_c6, host_tables.reference_c6_count, stream) !=
             cudaSuccess) {
+      reset_resources();
       error = "failed to upload GFN2 D4 tables to CUDA device";
       return GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED;
     }
@@ -3548,22 +3570,33 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       }
     }
 
-    // Save warm SCC checkpoint on device if requested.
+    // Save warm SCC checkpoint on device if requested. Clear validity before
+    // overwriting any checkpoint buffer so a partial copy failure can never
+    // leave a stale or half-replaced warm state marked valid.
     if (sys_req.update_warm_state) {
-      if (cudaMemcpyAsync(st.warm.d_qsh.ptr, st.d_qsh.ptr, nsh * sizeof(double),
-                          cudaMemcpyDeviceToDevice, stream) == cudaSuccess &&
-          cudaMemcpyAsync(st.warm.d_qat.ptr, st.d_qat.ptr, nat * sizeof(double),
-                          cudaMemcpyDeviceToDevice, stream) == cudaSuccess &&
-          cudaMemcpyAsync(st.warm.d_dipole.ptr, st.d_dipole.ptr, 3u * nat * sizeof(double),
-                          cudaMemcpyDeviceToDevice, stream) == cudaSuccess &&
-          cudaMemcpyAsync(st.warm.d_quadrupole.ptr, st.d_quadrupole.ptr, 6u * nat * sizeof(double),
-                          cudaMemcpyDeviceToDevice, stream) == cudaSuccess) {
-        st.warm.lattice = sys_req.lattice;
-        st.warm.valid = true;
-        st.warm.cleared = false;
-        st.warm.prior_failed = false;
-        st.warm.invalidated = false;
+      st.warm.valid = false;
+      if (!check_cuda(cudaMemcpyAsync(st.warm.d_qsh.ptr, st.d_qsh.ptr, nsh * sizeof(double),
+                                      cudaMemcpyDeviceToDevice, stream),
+                      "save warm qsh") ||
+          !check_cuda(cudaMemcpyAsync(st.warm.d_qat.ptr, st.d_qat.ptr, nat * sizeof(double),
+                                      cudaMemcpyDeviceToDevice, stream),
+                      "save warm qat") ||
+          !check_cuda(cudaMemcpyAsync(st.warm.d_dipole.ptr, st.d_dipole.ptr,
+                                      3u * nat * sizeof(double), cudaMemcpyDeviceToDevice, stream),
+                      "save warm dipole") ||
+          !check_cuda(cudaMemcpyAsync(st.warm.d_quadrupole.ptr, st.d_quadrupole.ptr,
+                                      6u * nat * sizeof(double), cudaMemcpyDeviceToDevice, stream),
+                      "save warm quadrupole") ||
+          !check_cuda(cudaStreamSynchronize(stream), "sync warm checkpoint")) {
+        st.warm.valid = false;
+        st.warm.prior_failed = true;
+        return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
       }
+      st.warm.lattice = sys_req.lattice;
+      st.warm.valid = true;
+      st.warm.cleared = false;
+      st.warm.prior_failed = false;
+      st.warm.invalidated = false;
     }
 
     if (batch_req.compute_atomic_charges) {
