@@ -237,12 +237,17 @@ def test_periodic_r2scan_cpu_matches_pyscf_pbc_oracle(
             5.0e-7,
         ),
         (
-            "distorted_diamond_c_jkfit",
+            # Dense covalent distorted diamond uses full-rank ETB auxiliary
+            # fitting for strict finite-strain FD verification; diffuse
+            # def2-universal-jkfit modes cross the RS-GDF metric rank cutoff
+            # under strain in this 76 Bohr^3 cell and are covered separately by
+            # the PySCF energy and CUDA-vs-CPU analytic parity tests.
+            "distorted_diamond_c_etb",
             _distorted_diamond_cell,
             "sto-3g",
-            "def2-universal-jkfit",
+            None,
             3.0e-5,
-            2.0e-6,
+            2.0e-7,
         ),
     ],
 )
