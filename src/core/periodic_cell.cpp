@@ -375,35 +375,48 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
           if (r2 < min_r2) {
             min_r2 = r2;
           }
-          candidates.push_back({{i, j, k}, vec, r2, 0.0, {0.0, 0.0, 0.0}});
+          candidates.push_back({{i, j, k}, vec, r2, 0.0, {0.0, 0.0, 0.0}, {}});
         }
       }
     }
   }
 
-  // Average displacement only across images with exact equality to min_r2 so
-  // any unique floating-point minimizer (even 1 ULP from a zone boundary) is
-  // never diluted by strictly farther images when forming d(min_r2)/d(R_first).
+  // Average displacement and outer product only across images with exact
+  // equality to min_r2 so any unique floating-point minimizer (even 1 ULP from
+  // a zone boundary) is never diluted by strictly farther images when forming
+  // d(min_r2)/d(R_first) = 2 * min_vec_avg and d(min_r2)/deps = 2 * min_vv_avg.
   std::array<double, 3> min_vec_sum{0.0, 0.0, 0.0};
+  std::array<double, 9> min_vv_sum{};
   std::size_t min_vec_count = 0u;
   for (const auto& candidate : candidates) {
     if (candidate.norm_squared == min_r2) {
       min_vec_sum[0] += candidate.vector[0];
       min_vec_sum[1] += candidate.vector[1];
       min_vec_sum[2] += candidate.vector[2];
+      for (int a = 0; a < 3; ++a) {
+        for (int b = 0; b < 3; ++b) {
+          min_vv_sum[3 * a + b] += candidate.vector[a] * candidate.vector[b];
+        }
+      }
       ++min_vec_count;
     }
   }
-  const std::array<double, 3> min_vec_avg =
-      min_vec_count > 0u
-          ? std::array<double, 3>{min_vec_sum[0] / static_cast<double>(min_vec_count),
-                                  min_vec_sum[1] / static_cast<double>(min_vec_count),
-                                  min_vec_sum[2] / static_cast<double>(min_vec_count)}
-          : std::array<double, 3>{0.0, 0.0, 0.0};
+  const double inv_min_count =
+      min_vec_count > 0u ? (1.0 / static_cast<double>(min_vec_count)) : 0.0;
+  const std::array<double, 3> min_vec_avg{
+      min_vec_sum[0] * inv_min_count,
+      min_vec_sum[1] * inv_min_count,
+      min_vec_sum[2] * inv_min_count,
+  };
+  std::array<double, 9> min_vv_avg{};
+  for (int idx = 0; idx < 9; ++idx) {
+    min_vv_avg[idx] = min_vv_sum[idx] * inv_min_count;
+  }
 
   std::vector<WignerSeitzImage> selected;
   double weight_sum = 0.0;
   std::array<double, 3> weight_grad_sum{0.0, 0.0, 0.0};
+  std::array<double, 9> weight_strain_sum{};
   for (const auto& candidate : candidates) {
     const double delta = std::max(0.0, candidate.norm_squared - min_r2);
     if (delta <= tolerance_bohr2) {
@@ -417,6 +430,14 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
             const double gw = dw_ddelta * 2.0 * (img.vector[axis] - min_vec_avg[axis]);
             img.weight_gradient[axis] = gw;
             weight_grad_sum[axis] += gw;
+          }
+          for (int a = 0; a < 3; ++a) {
+            for (int b = 0; b < 3; ++b) {
+              const int idx = 3 * a + b;
+              const double sw = dw_ddelta * 2.0 * (img.vector[a] * img.vector[b] - min_vv_avg[idx]);
+              img.weight_strain[idx] = sw;
+              weight_strain_sum[idx] += sw;
+            }
           }
         }
         selected.push_back(img);
@@ -434,6 +455,10 @@ bool PeriodicCell::wigner_seitz_images(const std::array<double, 3>& first,
     for (int axis = 0; axis < 3; ++axis) {
       img.weight_gradient[axis] =
           (img.weight_gradient[axis] - norm_w * weight_grad_sum[axis]) * inv_weight_sum;
+    }
+    for (int idx = 0; idx < 9; ++idx) {
+      img.weight_strain[idx] =
+          (img.weight_strain[idx] - norm_w * weight_strain_sum[idx]) * inv_weight_sum;
     }
     img.weight = norm_w;
   }

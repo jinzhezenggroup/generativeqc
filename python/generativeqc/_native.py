@@ -38,6 +38,7 @@ METHOD_FAMILY_PERTURBATION = 4
 METHOD_FAMILY_SEMIEMPIRICAL = 5
 PROPERTY_ENERGY = 1 << 0
 PROPERTY_FORCES = 1 << 1
+PROPERTY_STRESS = 1 << 2
 INITIAL_GUESS_MINAO = 3
 INITIAL_GUESS_AUTO_CPU = 4
 INITIAL_GUESS_HUCKEL = 5
@@ -326,6 +327,14 @@ class Gfn2PeriodicEnergyDiagnosticV1(ctypes.Structure):
         ("internal_energy", ctypes.c_double),
         ("ewald_alpha_es2", ctypes.c_double),
         ("ewald_alpha_aes2", ctypes.c_double),
+    ]
+
+
+class PeriodicStressV1(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("stress", ctypes.c_double * 9),
     ]
 
 
@@ -2098,6 +2107,13 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
         ctypes.POINTER(ResultDescriptor),
     ]
     library.generativeqc_calculation_execute.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_calculation_execute_periodic_v1"):
+        library.generativeqc_calculation_execute_periodic_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ResultDescriptor),
+            ctypes.POINTER(PeriodicStressV1),
+        ]
+        library.generativeqc_calculation_execute_periodic_v1.restype = ctypes.c_int
     if hasattr(library, "generativeqc_calculation_execute_components_v1"):
         library.generativeqc_calculation_execute_components_v1.argtypes = [
             ctypes.c_void_p,
@@ -2389,6 +2405,17 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
         ctypes.c_uint32,
     ]
     library.generativeqc_batch_execute.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_batch_execute_periodic_v1"):
+        library.generativeqc_batch_execute_periodic_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(BatchInputDescriptor),
+            ctypes.c_uint32,
+            ctypes.POINTER(BatchItemResultDescriptor),
+            ctypes.c_uint32,
+            ctypes.POINTER(PeriodicStressV1),
+            ctypes.c_uint32,
+        ]
+        library.generativeqc_batch_execute_periodic_v1.restype = ctypes.c_int
     selected_forces = getattr(
         library, "generativeqc_ks_batch_execute_selected_forces_v1", None
     )

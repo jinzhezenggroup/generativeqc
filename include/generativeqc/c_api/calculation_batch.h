@@ -391,6 +391,25 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_supported_prop
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_execute(
     generativeqc_calculation* calculation, generativeqc_result_descriptor* result);
 
+/** @native-contract generativeqc_calculation_execute_periodic_v1
+ * @behavior Execute a prepared periodic calculation with optional analytic Cauchy stress output.
+ * @inputs Initialize result and, when non-NULL, stress with sizeof(its complete type) and
+ * GENERATIVEQC_ABI_VERSION; zero-initialize fields before setting optional force buffers. Passing
+ * stress=NULL omits strain-derivative work and preserves generativeqc_calculation_execute.
+ * @outputs Populates energy, convergence diagnostics, optional forces, and when stress is non-NULL
+ * and the solve converges, writes the row-major 3x3 Cauchy stress tensor into stress->stress.
+ * @errors INVALID_ARGUMENT for NULL calculation/result or invalid force buffers; ABI_MISMATCH for
+ * descriptor size/version mismatch; NOT_IMPLEMENTED when stress is requested on a calculation that
+ * does not advertise GENERATIVEQC_PROPERTY_STRESS; NOT_CONVERGED leaves stress untouched.
+ * @lifetime Borrowed output descriptors and buffers must remain alive for the call; successful
+ * copies belong to the caller. Keep calculation and context alive throughout the call.
+ * @execution Synchronous; serialize execution, queries, and destruction on this owner/context.
+ * @units Energy is Hartree, forces are Hartree/Bohr, and Cauchy stress is Hartree/Bohr^3.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_execute_periodic_v1(
+    generativeqc_calculation* calculation, generativeqc_result_descriptor* result,
+    generativeqc_periodic_stress_v1* stress);
+
 /** @native-contract generativeqc_calculation_execute_components_v1
  * @behavior Execute MP2 or CCSD(T) with optional same-reference companions.
  * @inputs Initialize every supplied result with its full struct_size and GENERATIVEQC_ABI_VERSION.
@@ -1405,5 +1424,25 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_execute(
     generativeqc_batch* batch, const generativeqc_batch_input_descriptor* inputs,
     uint32_t input_count, generativeqc_batch_item_result_descriptor* results,
     uint32_t result_count);
+
+/** @native-contract generativeqc_batch_execute_periodic_v1
+ * @behavior Execute a prepared periodic batch with optional per-item analytic Cauchy stress output.
+ * @inputs Follow generativeqc_batch_execute descriptor rules for inputs and results. Pass
+ * stresses=NULL and stress_count=0 to omit strain-derivative work, or provide one initialized
+ * generativeqc_periodic_stress_v1 descriptor per prepared system (stress_count == result_count).
+ * @outputs Populates item-indexed energies, optional forces, and for converged SUCCESS items when
+ * stresses is supplied, writes the row-major 3x3 Cauchy stress tensor into stresses[i].stress.
+ * @errors INVALID_ARGUMENT for NULL batch/results or mismatched counts; ABI_MISMATCH for any
+ * invalid descriptor header; NOT_IMPLEMENTED when stresses is requested on a batch whose items do
+ * not all advertise GENERATIVEQC_PROPERTY_STRESS. Failed or unconverged items leave stress unset.
+ * @lifetime All input and output buffers are borrowed only for this call; keep batch and context
+ * alive throughout the call.
+ * @execution Synchronous; serialize execution, queries, and destruction on this owner/context.
+ * @units Coordinates are Bohr, energies Hartree, forces Hartree/Bohr, stress Hartree/Bohr^3.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_execute_periodic_v1(
+    generativeqc_batch* batch, const generativeqc_batch_input_descriptor* inputs,
+    uint32_t input_count, generativeqc_batch_item_result_descriptor* results, uint32_t result_count,
+    generativeqc_periodic_stress_v1* stresses, uint32_t stress_count);
 
 #endif

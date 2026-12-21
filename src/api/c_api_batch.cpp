@@ -1350,7 +1350,9 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
                                          const generativeqc_batch_input_descriptor* inputs,
                                          uint32_t input_count,
                                          generativeqc_batch_item_result_descriptor* results,
-                                         uint32_t result_count, BatchExecution execution) {
+                                         uint32_t result_count, BatchExecution execution,
+                                         generativeqc_periodic_stress_v1* stresses = nullptr,
+                                         uint32_t stress_count = 0) {
   generativeqc::runtime::host_trace::Region trace("batch_execute");
   if (batch == nullptr) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -1387,12 +1389,27 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
   if (results == nullptr) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   const std::uint32_t system_count = generativeqc_batch_get_system_count(batch);
   if (result_count != system_count || ((inputs == nullptr) != (input_count == 0)) ||
-      (inputs != nullptr && input_count != system_count)) {
+      (inputs != nullptr && input_count != system_count) ||
+      ((stresses == nullptr) != (stress_count == 0)) ||
+      (stresses != nullptr && stress_count != system_count)) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   for (std::uint32_t i = 0; i < result_count; ++i) {
     if (!generativeqc::api::valid_descriptor(&results[i])) {
       return GENERATIVEQC_STATUS_ABI_MISMATCH;
+    }
+  }
+  if (stresses != nullptr) {
+    for (std::uint32_t i = 0; i < stress_count; ++i) {
+      if (!generativeqc::api::valid_descriptor(&stresses[i])) {
+        return GENERATIVEQC_STATUS_ABI_MISMATCH;
+      }
+      const auto props = batch->plan->supported_properties(i);
+      if (!props.has_value() || (*props & GENERATIVEQC_PROPERTY_STRESS) == 0u) {
+        batch->context->last_detail =
+            "prepared batch does not support periodic Cauchy stress for all items";
+        return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+      }
     }
   }
   if (inputs != nullptr) {
@@ -1471,6 +1488,8 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
       for (std::uint32_t i = 0; i < system_count; ++i)
         requests[i] = results[i].forces != nullptr || results[i].force_count != 0;
       native = batch->plan->execute_selected_forces(coordinates, requests);
+    } else if (stresses != nullptr) {
+      native = batch->plan->execute_periodic(coordinates, compute_forces, true);
     } else {
       native = batch->plan->execute(coordinates, compute_forces);
     }
@@ -1552,6 +1571,14 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
       if (!omit_forces && item.status == GENERATIVEQC_STATUS_SUCCESS) {
         std::copy(item.calculation.forces.begin(), item.calculation.forces.end(), output.forces);
       }
+      if (stresses != nullptr && item.status == GENERATIVEQC_STATUS_SUCCESS) {
+        if (!item.calculation.stress.has_value()) {
+          output.status = GENERATIVEQC_STATUS_INTERNAL_ERROR;
+          continue;
+        }
+        std::copy(item.calculation.stress->begin(), item.calculation.stress->end(),
+                  stresses[i].stress);
+      }
     }
     publication.commit();
     return GENERATIVEQC_STATUS_SUCCESS;
@@ -1566,6 +1593,14 @@ generativeqc_status generativeqc_batch_execute(generativeqc_batch* batch,
                                                generativeqc_batch_item_result_descriptor* results,
                                                uint32_t result_count) {
   return execute_batch(batch, inputs, input_count, results, result_count, BatchExecution::Standard);
+}
+
+generativeqc_status generativeqc_batch_execute_periodic_v1(
+    generativeqc_batch* batch, const generativeqc_batch_input_descriptor* inputs,
+    uint32_t input_count, generativeqc_batch_item_result_descriptor* results, uint32_t result_count,
+    generativeqc_periodic_stress_v1* stresses, uint32_t stress_count) {
+  return execute_batch(batch, inputs, input_count, results, result_count, BatchExecution::Standard,
+                       stresses, stress_count);
 }
 
 /** Private additive bridge for Python/native KS mixed force consumers. NULL/0

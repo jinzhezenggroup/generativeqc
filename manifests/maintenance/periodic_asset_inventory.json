@@ -81,7 +81,7 @@
     {
       "path": "src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.hpp",
       "classification": "gfn2-science",
-      "role": "Native CPU periodic Gamma-point GFN2-xTB energy and analytic force execution contract and decomposed energy diagnostics.",
+      "role": "Native CPU periodic Gamma-point GFN2-xTB energy, analytic force, and analytic Cauchy stress execution contract and decomposed energy diagnostics.",
       "cpu": "source-present",
       "cuda": "unsupported",
       "evidence": [
@@ -91,7 +91,7 @@
     {
       "path": "src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.cpp",
       "classification": "gfn2-science",
-      "role": "Native CPU periodic Gamma-point GFN2-xTB energy and analytic force solver (periodic integrals/derivatives, Ewald/Wigner-Seitz ES2, multipole Ewald AES2, periodic D4, SCC and warm-start lattice invalidation).",
+      "role": "Native CPU periodic Gamma-point GFN2-xTB energy, analytic force, and analytic Cauchy stress solver (periodic integrals/derivatives, Ewald/Wigner-Seitz ES2, multipole Ewald AES2, periodic D4, SCC and warm-start lattice invalidation).",
       "cpu": "source-present",
       "cuda": "unsupported",
       "evidence": [

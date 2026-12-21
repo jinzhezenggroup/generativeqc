@@ -443,11 +443,18 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
                                                generativeqc_result_descriptor* output,
                                                generativeqc_result_descriptor* hf,
                                                generativeqc_result_descriptor* mp2, double* density,
-                                               size_t density_count, bool capture_density);
+                                               size_t density_count, bool capture_density,
+                                               generativeqc_periodic_stress_v1* stress = nullptr);
 
 generativeqc_status generativeqc_calculation_execute(generativeqc_calculation* calculation,
                                                      generativeqc_result_descriptor* output) {
   return generativeqc_calculation_execute_components_v1(calculation, output, nullptr, nullptr);
+}
+
+generativeqc_status generativeqc_calculation_execute_periodic_v1(
+    generativeqc_calculation* calculation, generativeqc_result_descriptor* output,
+    generativeqc_periodic_stress_v1* stress) {
+  return execute_calculation(calculation, output, nullptr, nullptr, nullptr, 0, false, stress);
 }
 
 generativeqc_status generativeqc_calculation_execute_components_v1(
@@ -466,7 +473,8 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
                                                generativeqc_result_descriptor* output,
                                                generativeqc_result_descriptor* hf,
                                                generativeqc_result_descriptor* mp2, double* density,
-                                               size_t density_count, bool capture_density) {
+                                               size_t density_count, bool capture_density,
+                                               generativeqc_periodic_stress_v1* stress) {
   generativeqc::runtime::host_trace::Region trace("calculation_execute");
   if (calculation == nullptr) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -495,6 +503,16 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
   if (output == nullptr) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(output)) {
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (stress != nullptr) {
+    if (!generativeqc::api::valid_descriptor(stress)) {
+      return GENERATIVEQC_STATUS_ABI_MISMATCH;
+    }
+    if ((calculation->plan->supported_properties() & GENERATIVEQC_PROPERTY_STRESS) == 0u) {
+      calculation->context->last_detail =
+          "prepared calculation does not support periodic Cauchy stress";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
   }
   const bool omit_forces = output->forces == nullptr && output->force_count == 0;
   if (!generativeqc::api::cpu_df_host_replay_allowed(calculation->cpu_df_host_properties,
@@ -546,9 +564,11 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
                                                   : std::unique_lock<std::mutex>{};
     // NULL/zero is an execution request, not merely a copy-out choice: the
     // backend must not launch or assemble analytic-force work in this mode.
-    generativeqc::methods::Result native = calculation->plan->execute(
-        !omit_forces, (hf ? generativeqc::methods::kHfComponent : 0) |
-                          (mp2 ? generativeqc::methods::kMp2Component : 0));
+    generativeqc::methods::Result native =
+        stress != nullptr ? calculation->plan->execute_periodic(!omit_forces, true)
+                          : calculation->plan->execute(
+                                !omit_forces, (hf ? generativeqc::methods::kHfComponent : 0) |
+                                                  (mp2 ? generativeqc::methods::kMp2Component : 0));
     if (density) {
       if (!native.convergence.converged) return GENERATIVEQC_STATUS_NOT_CONVERGED;
       if (family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL) {
@@ -609,6 +629,12 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       }
       std::copy(native.forces.begin(), native.forces.end(), output->forces);
+    }
+    if (stress != nullptr) {
+      if (!native.stress.has_value()) {
+        return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+      }
+      std::copy(native.stress->begin(), native.stress->end(), stress->stress);
     }
     for (const auto& pair :
          {std::pair{hf, &native.hf_component}, std::pair{mp2, &native.mp2_component}}) {

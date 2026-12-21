@@ -154,12 +154,22 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
   [[nodiscard]] std::size_t atom_count() const noexcept override { return atoms_.size(); }
   [[nodiscard]] const Capabilities& capabilities() const noexcept override { return capabilities_; }
   [[nodiscard]] generativeqc_property_flags supported_properties() const noexcept override {
-    return periodic_.enabled ? static_cast<generativeqc_property_flags>(
-                                   GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES)
-                             : capabilities_.supported_properties;
+    return periodic_.enabled
+               ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_ENERGY |
+                                                          GENERATIVEQC_PROPERTY_FORCES |
+                                                          GENERATIVEQC_PROPERTY_STRESS)
+               : capabilities_.supported_properties;
   }
 
   Result execute_impl(bool compute_forces) override {
+    return execute_periodic_impl(compute_forces, false);
+  }
+
+  Result execute_periodic_impl(bool compute_forces, bool compute_stress) override {
+    if (compute_stress && !periodic_.enabled) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "GFN2-xTB stress requires a periodic system");
+    }
     std::vector<std::int32_t> atomic_numbers;
     atomic_numbers.reserve(atoms_.size());
     for (const core::Atom& atom : atoms_) {
@@ -174,6 +184,7 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     request.charge = charge_;
     request.multiplicity = multiplicity_;
     request.compute_forces = compute_forces;
+    request.compute_stress = compute_stress;
     request.maximum_iterations = static_cast<std::int32_t>(maximum_iterations_);
     request.mixer_history = static_cast<std::int32_t>(mixer_history_);
     request.energy_tolerance = energy_tolerance_;
@@ -186,6 +197,7 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     Result result;
     result.energy = runtime_result.energy;
     result.forces = std::move(runtime_result.forces);
+    result.stress = runtime_result.stress;
     result.convergence.iterations = runtime_result.iterations;
     result.convergence.energy_change = std::numeric_limits<double>::quiet_NaN();
     result.convergence.residual_rms = std::numeric_limits<double>::quiet_NaN();
@@ -272,7 +284,8 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
     if (index >= systems_.size()) return std::nullopt;
     return systems_[index].periodic.enabled
                ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_ENERGY |
-                                                          GENERATIVEQC_PROPERTY_FORCES)
+                                                          GENERATIVEQC_PROPERTY_FORCES |
+                                                          GENERATIVEQC_PROPERTY_STRESS)
                : capabilities_.supported_properties;
   }
 
@@ -285,6 +298,16 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
  protected:
   std::vector<BatchItemResult> execute_impl(const Coordinates& coordinates,
                                             bool compute_forces) override {
+    return execute_periodic_impl(coordinates, compute_forces, false);
+  }
+
+  std::vector<BatchItemResult> execute_periodic_impl(const Coordinates& coordinates,
+                                                     bool compute_forces,
+                                                     bool compute_stress) override {
+    if (compute_stress && !periodic_batch_) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "GFN2-xTB batch stress requires periodic systems");
+    }
     if (!coordinates.empty() && coordinates.size() != size()) {
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "GFN2-xTB batch coordinates do not match system count");
@@ -340,6 +363,7 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
     Gfn2RuntimeBatchRequest batch_request;
     batch_request.items = runtime_items;
     batch_request.compute_forces = compute_forces;
+    batch_request.compute_stress = compute_stress;
     batch_request.allow_warm_fallback = true;
     batch_request.maximum_iterations = static_cast<std::int32_t>(maximum_iterations_);
     batch_request.mixer_history = static_cast<std::int32_t>(mixer_history_);
@@ -381,6 +405,7 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         dst.status = GENERATIVEQC_STATUS_SUCCESS;
         dst.calculation.energy = src.energy;
         dst.calculation.forces = std::move(src.forces);
+        dst.calculation.stress = src.stress;
         if (src.periodic_energy_diagnostic && src.periodic_energy_diagnostic->available) {
           dst.calculation.gfn2_periodic_energy_diagnostic =
               to_c_periodic_diagnostic(*src.periodic_energy_diagnostic);

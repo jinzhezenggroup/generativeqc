@@ -909,6 +909,25 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc::KsDiagnostics": {
+      "kind": "cpp-type",
+      "header": "include/generativeqc/generativeqc.hpp",
+      "signature_sha256": "f9b8c6a3c59eace22699ec623024d87b1b4a1de3ca01ca7a8148532f34b7bca3",
+      "required_facets": [
+        "behavior",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [
+        "summary",
+        "iterations"
+      ],
+      "field_declarations": [
+        "generativeqc_ks_diagnostic summary { } ;",
+        "std :: vector < generativeqc_ks_iteration > iterations ;"
+      ]
+    },
     "generativeqc::KsGrid": {
       "kind": "cpp-type",
       "header": "include/generativeqc/ks.hpp",
@@ -1067,25 +1086,6 @@
       ],
       "fields": [],
       "field_declarations": []
-    },
-    "generativeqc::KsDiagnostics": {
-      "kind": "cpp-type",
-      "header": "include/generativeqc/generativeqc.hpp",
-      "signature_sha256": "f9b8c6a3c59eace22699ec623024d87b1b4a1de3ca01ca7a8148532f34b7bca3",
-      "required_facets": [
-        "behavior",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [
-        "summary",
-        "iterations"
-      ],
-      "field_declarations": [
-        "generativeqc_ks_diagnostic summary { } ;",
-        "std :: vector < generativeqc_ks_iteration > iterations ;"
-      ]
     },
     "generativeqc::System": {
       "kind": "cpp-type",
@@ -1408,6 +1408,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "7d5f02f16035b92cb37675c6275c956ff600ada4e01d41a990b04fd6a860a939",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_batch_execute_periodic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "3576edc2b88819b0c5b0db6ce80755e5a75d5b9607461551235145e17b2af175",
       "required_facets": [
         "behavior",
         "errors",
@@ -2136,6 +2152,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/electronic_properties.h",
       "signature_sha256": "677fa4fced417f32febe66adcdff76fa739f09022762b52e513e8ff8019c0b0f",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_calculation_execute_periodic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "8f6365d7863d3d53bd68969b71cb8b6dfaea15eea9040352851ce110f1696223",
       "required_facets": [
         "behavior",
         "errors",
@@ -3795,6 +3827,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_orbital_stability_davidson_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/response.h",
+      "signature_sha256": "a815c69a15d6b2d58b228d532b3ba330f3030901a606bfa1de96298f3ca45d87",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_precision_admission_query_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/precision_admission.h",
@@ -4036,22 +4084,6 @@
       "kind": "c-callback",
       "header": "include/generativeqc/c_api/response.h",
       "signature_sha256": "9fd7c4ce9993923b1f5f204a94cbc182fac6b3e5b03460361d7dbe3b33eb0d7c",
-      "required_facets": [
-        "behavior",
-        "errors",
-        "execution",
-        "inputs",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [],
-      "field_declarations": []
-    },
-    "generativeqc_orbital_stability_davidson_v1": {
-      "kind": "c-function",
-      "header": "include/generativeqc/c_api/response.h",
-      "signature_sha256": "a815c69a15d6b2d58b228d532b3ba330f3030901a606bfa1de96298f3ca45d87",
       "required_facets": [
         "behavior",
         "errors",

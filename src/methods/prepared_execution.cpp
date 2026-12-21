@@ -41,6 +41,38 @@ Result PreparedCalculation::execute(bool compute_forces, unsigned components) {
   }
 }
 
+Result PreparedCalculation::execute_periodic(bool compute_forces, bool compute_stress) {
+  if (!compute_stress) return execute(compute_forces, 0);
+  if (lifecycle_.failed()) reset_execution();
+  lifecycle_.begin();
+  try {
+    invalidate_result();
+    auto result = execute_periodic_impl(compute_forces, compute_stress);
+    if (result.convergence.converged) {
+      lifecycle_.mark_success();
+    } else {
+      lifecycle_.mark_failure("endpoint did not converge");
+    }
+    return result;
+  } catch (...) {
+    lifecycle_.abort();
+    try {
+      invalidate_result();
+    } catch (...) {
+      // Cleanup cannot replace the numerical/driver/allocation exception.
+    }
+    throw;
+  }
+}
+
+Result PreparedCalculation::execute_periodic_impl(bool compute_forces, bool compute_stress) {
+  if (compute_stress) {
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "method does not support periodic stress");
+  }
+  return execute_impl(compute_forces);
+}
+
 void PreparedCalculation::reset_execution() {
   if (lifecycle_.running() || lifecycle_.closed())
     throw std::logic_error("cannot reset a running or closed prepared calculation");
@@ -77,12 +109,28 @@ PreparedBatch::PreparedBatch(generativeqc_backend backend, int device) {
 
 std::vector<BatchItemResult> PreparedBatch::execute(const Coordinates& coordinates,
                                                     bool compute_forces) {
-  return execute_request(coordinates, compute_forces, std::nullopt);
+  return execute_request(coordinates, compute_forces, std::nullopt, false);
+}
+
+std::vector<BatchItemResult> PreparedBatch::execute_periodic(const Coordinates& coordinates,
+                                                             bool compute_forces,
+                                                             bool compute_stress) {
+  return execute_request(coordinates, compute_forces, std::nullopt, compute_stress);
 }
 
 std::vector<BatchItemResult> PreparedBatch::execute_selected_forces(
     const Coordinates& coordinates, std::span<const std::uint8_t> forces) {
-  return execute_request(coordinates, false, forces);
+  return execute_request(coordinates, false, forces, false);
+}
+
+std::vector<BatchItemResult> PreparedBatch::execute_periodic_impl(const Coordinates& coordinates,
+                                                                  bool compute_forces,
+                                                                  bool compute_stress) {
+  if (compute_stress) {
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "prepared batch does not support periodic stress");
+  }
+  return execute_impl(coordinates, compute_forces);
 }
 
 std::vector<BatchItemResult> PreparedBatch::execute_selected_forces_impl(
@@ -93,7 +141,7 @@ std::vector<BatchItemResult> PreparedBatch::execute_selected_forces_impl(
 
 std::vector<BatchItemResult> PreparedBatch::execute_request(
     const Coordinates& coordinates, bool compute_forces,
-    std::optional<std::span<const std::uint8_t>> selected_forces) {
+    std::optional<std::span<const std::uint8_t>> selected_forces, bool compute_stress) {
   if (lifecycle_.failed()) reset_execution();
   lifecycle_.begin();
   try {
@@ -102,8 +150,10 @@ std::vector<BatchItemResult> PreparedBatch::execute_request(
                             std::any_of(selected_forces->begin(), selected_forces->end(),
                                         [](auto value) { return value > 1; })))
       throw std::invalid_argument("force selection must contain one boolean per batch item");
-    auto results = selected_forces ? execute_selected_forces_impl(coordinates, *selected_forces)
-                                   : execute_impl(coordinates, compute_forces);
+    auto results = selected_forces
+                       ? execute_selected_forces_impl(coordinates, *selected_forces)
+                       : (compute_stress ? execute_periodic_impl(coordinates, compute_forces, true)
+                                         : execute_impl(coordinates, compute_forces));
     if (results.size() != size())
       throw std::logic_error("prepared batch returned an incomplete result fleet");
     // A completed ragged dispatch is not a claim that every item succeeded.

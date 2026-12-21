@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_METHODS_GFN2_RUNTIME_BRIDGE_HPP
 #define GENERATIVEQC_METHODS_GFN2_RUNTIME_BRIDGE_HPP
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -84,6 +85,7 @@ struct Gfn2RuntimeRequest {
   double energy_tolerance = 0.0;
   double charge_tolerance = 0.0;
   core::PeriodicBoundary periodic{};
+  bool compute_stress = false;
 };
 
 struct Gfn2RuntimeResult {
@@ -91,6 +93,7 @@ struct Gfn2RuntimeResult {
   std::string detail;
   double energy = 0.0;
   std::vector<double> forces;
+  std::optional<std::array<double, 9>> stress;
   std::vector<double> atomic_charges;
   std::optional<Gfn2RuntimeOrbitals> orbitals;
   std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
@@ -122,6 +125,7 @@ struct Gfn2RuntimeBatchRequest {
   std::int32_t mixer_history = 0;
   double energy_tolerance = 0.0;
   double charge_tolerance = 0.0;
+  bool compute_stress = false;
 };
 
 struct Gfn2RuntimeBatchItemResult {
@@ -129,6 +133,7 @@ struct Gfn2RuntimeBatchItemResult {
   std::string detail;
   double energy = 0.0;
   std::vector<double> forces;
+  std::optional<std::array<double, 9>> stress;
   std::vector<double> atomic_charges;
   std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
   unsigned iterations = 0u;

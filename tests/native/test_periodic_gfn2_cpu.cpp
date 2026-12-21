@@ -201,6 +201,48 @@ void test_periodic_cell_transforms_and_wigner_seitz() {
     require_near(analytic_d_avg_r2[c], (rp - rm) / (2.0 * h), 1.0e-8,
                  "WS smooth <r^2> analytic vs FD gradient");
   }
+
+  // Smooth Wigner-Seitz weight strain derivatives vs centered finite-strain FD.
+  double strain_sum[9] = {};
+  double analytic_d_avg_r2_deps[9] = {};
+  for (const auto& img : ws_b) {
+    for (int a = 0; a < 3; ++a) {
+      for (int b = 0; b < 3; ++b) {
+        const int idx = 3 * a + b;
+        strain_sum[idx] += img.weight_strain[idx];
+        analytic_d_avg_r2_deps[idx] += img.weight * 2.0 * img.vector[a] * img.vector[b] +
+                                       img.norm_squared * img.weight_strain[idx];
+      }
+    }
+  }
+  const auto& lat0 = box.lattice();
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      const int idx = 3 * a + b;
+      require_near(strain_sum[idx], 0.0, 1.0e-13, "WS weight strain sum");
+      const double h = 1.0e-6;
+      auto eval_avg_r2 = [&](double eps_ab) {
+        std::array<double, 9> lat_s = lat0;
+        for (int row = 0; row < 3; ++row) {
+          lat_s[3 * row + a] += eps_ab * lat0[3 * row + b];
+        }
+        auto p1_s = p1;
+        auto p2_s = p2;
+        p1_s[a] += eps_ab * p1[b];
+        p2_s[a] += eps_ab * p2[b];
+        PeriodicCell c_s;
+        require(PeriodicCell::create(lat_s, {true, true, true}, c_s, err), "strained box failed");
+        std::vector<generativeqc::core::WignerSeitzImage> ws_s;
+        require(c_s.wigner_seitz_images(p1_s, p2_s, false, 0.3, ws_s, err), "strained WS failed");
+        double acc = 0.0;
+        for (const auto& img : ws_s) acc += img.weight * img.norm_squared;
+        return acc;
+      };
+      const double fd = (eval_avg_r2(h) - eval_avg_r2(-h)) / (2.0 * h);
+      require_near(analytic_d_avg_r2_deps[idx], fd, 1.0e-7,
+                   "WS smooth <r^2> analytic vs FD strain derivative");
+    }
+  }
 }
 
 void test_periodic_gfn2_ewald_alpha_invariance() {
@@ -407,8 +449,9 @@ void test_periodic_gfn2_c_api_and_batch() {
   require(generativeqc_calculation_get_supported_properties_v1(calc, &supported_props) ==
               GENERATIVEQC_STATUS_SUCCESS,
           "get_supported_properties_v1 failed");
-  require(supported_props == (GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES),
-          "periodic GFN2 P1.2 must advertise energy and forces properties");
+  require(supported_props == (GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES |
+                              GENERATIVEQC_PROPERTY_STRESS),
+          "periodic GFN2 P1.3 must advertise energy, forces, and stress properties");
 
   generativeqc_result_descriptor res{};
   res.struct_size = sizeof(res);
@@ -438,6 +481,25 @@ void test_periodic_gfn2_c_api_and_batch() {
   require(force_res.converged == 1, "periodic GFN2 forces calculation did not converge");
   for (int c = 0; c < 3; ++c) {
     require_near(force_buf[c] + force_buf[3 + c], 0.0, 1.0e-10, "C API net force neutrality");
+  }
+
+  // Periodic analytic Cauchy stress via C API.
+  generativeqc_result_descriptor stress_res{};
+  stress_res.struct_size = sizeof(stress_res);
+  stress_res.abi_version = GENERATIVEQC_ABI_VERSION;
+  generativeqc_periodic_stress_v1 stress_out{};
+  stress_out.struct_size = sizeof(stress_out);
+  stress_out.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(generativeqc_calculation_execute_periodic_v1(calc, &stress_res, &stress_out) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "periodic GFN2 stress execution failed");
+  require(stress_res.converged == 1, "periodic GFN2 stress calculation did not converge");
+  require_near(stress_res.energy, res.energy, 1.0e-12, "stress execute energy parity");
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      require_near(stress_out.stress[3 * a + b], stress_out.stress[3 * b + a], 1.0e-11,
+                   "C API Cauchy stress symmetry");
+    }
   }
   generativeqc_calculation_destroy(calc);
 
@@ -499,6 +561,22 @@ void test_periodic_gfn2_c_api_and_batch() {
           "get_gfn2_scc_state_v1 displaced failed");
   require(scc_state[3] == static_cast<uint32_t>(Gfn2SccDisposition::kWarmStateReused),
           "expected kWarmStateReused when lattice is unchanged");
+
+  // Periodic batch stress matches singlepoint stress on prepared geometry.
+  generativeqc_batch_item_result_descriptor item_stress{};
+  item_stress.struct_size = sizeof(item_stress);
+  item_stress.abi_version = GENERATIVEQC_ABI_VERSION;
+  generativeqc_periodic_stress_v1 batch_stress{};
+  batch_stress.struct_size = sizeof(batch_stress);
+  batch_stress.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(generativeqc_batch_execute_periodic_v1(batch, nullptr, 0, &item_stress, 1, &batch_stress,
+                                                 1) == GENERATIVEQC_STATUS_SUCCESS &&
+              item_stress.status == GENERATIVEQC_STATUS_SUCCESS,
+          "periodic batch_execute_periodic_v1 failed");
+  for (int k = 0; k < 9; ++k) {
+    require_near(batch_stress.stress[k], stress_out.stress[k], 1.0e-12,
+                 "batch vs singlepoint Cauchy stress");
+  }
 
   generativeqc_batch_destroy(batch);
   generativeqc_system_destroy(sys0);

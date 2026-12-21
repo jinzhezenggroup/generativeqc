@@ -109,6 +109,16 @@ typedef struct generativeqc_gfn2_periodic_energy_diagnostic_v1 {
   double ewald_alpha_aes2;
 } generativeqc_gfn2_periodic_energy_diagnostic_v1;
 
+/** Periodic 3x3 Cauchy stress tensor output (Hartree / Bohr^3, row-major).
+ * Follows sigma_{ab} = (1 / V) * dE / d(epsilon_{ab}) under homogeneous strain
+ * A' = A * (I + eps^T), so positive tensile strain increasing energy gives
+ * positive stress and hydrostatic pressure is P = -Tr(sigma) / 3. */
+typedef struct generativeqc_periodic_stress_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  double stress[9];
+} generativeqc_periodic_stress_v1;
+
 /** One semilocal XC component from the compiler-owned KS execution plan. */
 typedef struct generativeqc_ks_semilocal_component {
   /** Stable compiler component identifier such as GGA_X_PBE. */

@@ -48,6 +48,7 @@ struct Gfn2PeriodicSystemRequest {
 struct Gfn2PeriodicBatchRequest {
   std::vector<Gfn2PeriodicSystemRequest> systems;
   bool compute_forces = false;
+  bool compute_stress = false;
   bool compute_atomic_charges = false;
   bool allow_warm_fallback = true;
   std::int32_t maximum_iterations = 250;
@@ -68,6 +69,8 @@ struct Gfn2PeriodicSystemResult {
   std::string detail;
   double energy = 0.0;
   std::vector<double> forces;
+  std::array<double, 9> stress{};
+  bool stress_available = false;
   std::vector<double> atomic_charges;
   std::int32_t iterations = 0;
   bool converged = false;

@@ -2431,12 +2431,24 @@ class PreparedBatch:
                     f"periodic {self._calculator._method_name!r} PreparedBatch "
                     f"does not yet admit properties: {names}"
                 )
-        unknown = requested - {"energy", "forces"}
+        known_properties = (
+            {"energy", "forces", "stress"}
+            if self._periodic_cells is not None
+            else {"energy", "forces"}
+        )
+        unknown = requested - known_properties
         if unknown:
             names = ", ".join(sorted(repr(name) for name in unknown))
             raise ValueError(f"unsupported properties: {names}")
-        unsupported = requested - self._calculator._capabilities.supported_properties
+        effective_supported = (
+            self._calculator._capabilities.supported_properties
+            | self._calculator._capabilities.periodic.supported_properties
+            if self._periodic_cells is not None
+            else self._calculator._capabilities.supported_properties
+        )
+        unsupported = requested - effective_supported
         compute_forces = "forces" in requested
+        compute_stress = "stress" in requested
         if (
             compute_forces
             and self._cuda_ks_host_plan
@@ -2679,8 +2691,38 @@ class PreparedBatch:
                 for index in range(count)
             )
         )
+        stress_array = (
+            (_native.PeriodicStressV1 * count)(
+                *(
+                    _native.PeriodicStressV1(
+                        ctypes.sizeof(_native.PeriodicStressV1),
+                        _native.ABI_VERSION,
+                    )
+                    for _ in range(count)
+                )
+            )
+            if compute_stress
+            else None
+        )
         execution_plan = self.resource_plan
-        if execution_plan is None:
+        if compute_stress:
+            exec_periodic_batch = getattr(
+                self._library, "generativeqc_batch_execute_periodic_v1", None
+            )
+            if exec_periodic_batch is None:
+                raise NotImplementedError(
+                    "native library does not support periodic batch stress execution"
+                )
+            status = exec_periodic_batch(
+                self._batch,
+                inputs_pointer,
+                input_count,
+                output_array,
+                count,
+                stress_array,
+                count,
+            )
+        elif execution_plan is None:
             status = execute_native(
                 self._batch,
                 inputs_pointer,
@@ -2895,11 +2937,17 @@ class PreparedBatch:
                 if not succeeded or forces is None:
                     precision.pop("gradient", None)
             periodic_item_meta = None
+            item_stress = (
+                np.ctypeslib.as_array(stress_array[index].stress).copy().reshape(3, 3)
+                if stress_array is not None and succeeded and bool(output.converged)
+                else None
+            )
             if self._periodic_cells is not None:
                 from .periodic import (
                     KPointSampling,
                     OccupationMetadata,
                     PeriodicMetadata,
+                    StressConvention,
                 )
 
                 cell_obj = self._periodic_cells[index]
@@ -2943,7 +2991,9 @@ class PreparedBatch:
                         objective="mermin_free_energy",
                         entropy_contribution_eh=entropy_eh,
                     ),
-                    stress_convention=None,
+                    stress_convention=(
+                        StressConvention() if item_stress is not None else None
+                    ),
                     energy_components=energy_components,
                 )
             items.append(
@@ -2998,6 +3048,7 @@ class PreparedBatch:
                         warm_start_used=bool(output.warm_start_used),
                         warm_start_fallback=bool(output.warm_start_fallback),
                     ),
+                    stress=item_stress,
                     periodic=periodic_item_meta,
                 )
             )
