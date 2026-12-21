@@ -100,6 +100,7 @@ function(generativeqc_add_dft_sources target)
       src/dft/cuda_stationary_controller.cpp
       src/dft/cuda_ks_kernels.cu
       src/dft/electronic_properties_cuda.cu
+      src/dft/periodic_rks_cuda.cu
       src/dft/cuda_quadrature.cu
       src/dft/dispersion/d3_cuda.cu
       src/dft/dispersion/d4_cuda.cu

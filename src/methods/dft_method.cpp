@@ -40,6 +40,9 @@
 #include "dft/mixed_rsh_df_sources.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
 #include "dft/periodic_rks.hpp"
+#if GENERATIVEQC_HAS_CUDA
+#include "dft/periodic_rks_cuda.hpp"
+#endif
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
 #include "generated_method_parameters.hpp"
@@ -5933,6 +5936,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
         capabilities_(capabilities),
         system_(std::move(system)),
         backend_(context.requested_backend),
+        device_id_(context.device_id),
         max_iterations_(descriptor.max_iterations == 0u ? 100u : descriptor.max_iterations),
         diis_history_(descriptor.diis_history == 0u ? 8u : descriptor.diis_history),
         energy_tolerance_(descriptor.energy_tolerance > 0.0 ? descriptor.energy_tolerance : 1.0e-9),
@@ -6012,9 +6016,13 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       grid_spec_ = parsed_grid;
       grid_level_ = static_cast<unsigned>(parsed_grid.radial_points);
     }
-    if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+    if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE
+#if GENERATIVEQC_HAS_CUDA
+        && backend_ != GENERATIVEQC_BACKEND_CUDA
+#endif
+    ) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic PBE RKS is currently qualified on CPU only");
+                        "periodic PBE RKS is currently qualified on CPU and CUDA only");
     }
     if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -6068,8 +6076,19 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
 
     dft::PeriodicRksResult periodic_result;
     std::string detail;
-    if (!dft::run_periodic_pbe_rks_cpu(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
-                                       options, periodic_result, detail)) {
+    bool ok = false;
+    if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+      ok = dft::run_periodic_pbe_rks_cpu(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
+                                         options, periodic_result, detail);
+    }
+#if GENERATIVEQC_HAS_CUDA
+    else if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
+      ok =
+          dft::run_periodic_pbe_rks_cuda(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
+                                         device_id_, options, periodic_result, detail);
+    }
+#endif
+    if (!ok) {
       throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
                         detail.empty() ? "periodic PBE RKS execution failed" : detail);
     }
@@ -6090,6 +6109,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   core::System system_;
   std::optional<core::System> auxiliary_basis_;
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
+  int device_id_{0};
   unsigned max_iterations_{100};
   unsigned diis_history_{8};
   double energy_tolerance_{1.0e-9};

@@ -1,0 +1,7 @@
+{
+  "path": "src/dft/periodic_rks_cuda.hpp",
+  "reason": "Public native contract for device-resident CUDA Gamma-point periodic all-electron RKS PBE solver (Issue #805 P2.2).",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "xc"
+}
