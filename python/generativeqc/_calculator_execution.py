@@ -1606,7 +1606,7 @@ class _CalculatorExecutionMixin:
                     f"periodic {self._method_name!r} currently requires "
                     "electrically neutral cells (charge == 0)"
                 )
-            if self._method == _native.METHOD_PBE_RKS:
+            if self._method in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS):
                 electron_count = (
                     sum(atom.atomic_number for atom in periodic_cell.atoms) - charge
                 )
@@ -1616,7 +1616,8 @@ class _CalculatorExecutionMixin:
                     or (electron_count % 2) != 0
                 ):
                     raise NotImplementedError(
-                        "periodic 'pbe-rks' requires a closed-shell even-electron singlet cell"
+                        f"periodic {self._method_name!r} requires a closed-shell "
+                        "even-electron singlet cell"
                     )
             unadmitted_periodic_props = (
                 requested_properties - periodic_caps.supported_properties

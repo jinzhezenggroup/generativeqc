@@ -448,3 +448,24 @@ def test_periodic_r2scan_cuda_cpu_parity(
     np.testing.assert_allclose(
         cuda_res.stress, cuda_res.stress.T, rtol=0.0, atol=1.0e-12
     )
+
+
+def test_periodic_r2scan_rejects_triplet_before_native_allocation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Open-shell periodic r2SCAN cells must fail closed before native context creation."""
+    calc = Calculator("r2scan-rks", basis="sto-3g", device="cpu")
+    triplet_cell = Cell(
+        atoms=[Atom("H", (0.0, 0.0, 0.0)), Atom("H", (0.0, 0.0, 1.4))],
+        lattice=np.eye(3) * 8.0,
+        charge=0,
+        multiplicity=3,
+    )
+
+    def _forbid_native(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("native allocation should not run on invalid spin")
+
+    monkeypatch.setattr(calc, "_create_native_system", _forbid_native)
+    monkeypatch.setattr(calc._library, "generativeqc_context_create", _forbid_native)
+    with pytest.raises(NotImplementedError, match="closed-shell"):
+        calc.singlepoint(triplet_cell, properties=("energy",))

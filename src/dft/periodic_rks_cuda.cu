@@ -1635,8 +1635,99 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
             d_syevd_work.ptr, syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
       return false;
     }
+
+    // Build periodic Becke cluster metadata on host first, then allocate all
+    // post-SCF derivative device buffers. If the optional full-grid AO cache
+    // leaves insufficient device memory for derivative workspaces, release the
+    // optional cache, fall back to bounded tile streaming, and retry once.
+    detail::PeriodicBeckeCluster cluster;
+    if (!detail::build_periodic_becke_cluster(cell, orbital_system, options.grid_spec, cluster,
+                                              error)) {
+      return false;
+    }
+    const std::size_t nat = orbital_system.atoms.size();
+    const std::size_t m_base = cluster.images.size();
+    std::vector<DeviceBeckeImage> h_bimgs;
+    h_bimgs.reserve(m_base);
+    for (const auto& im : cluster.images) {
+      h_bimgs.push_back({static_cast<std::uint32_t>(im.atom), 0u, im.pos[0], im.pos[1], im.pos[2]});
+    }
+
+    // Bounded Becke scratch per sub-tile (<= 64 MiB).
+    const std::size_t stride = m_base + 1u;
+    const std::size_t max_becke_pts =
+        std::max<std::size_t>(128u, (64ull * 1024ull * 1024ull) / (3u * stride * sizeof(double)));
+    const std::size_t becke_tile_cap = std::min(xc_tile_cap, max_becke_pts);
+
     DeviceBuffer<double> d_cmat_w, d_wmat;
-    if (!d_cmat_w.allocate(nmo * nbf, error) || !d_wmat.allocate(nbf * nbf, error)) return false;
+    DeviceBuffer<std::uint32_t> d_owners;
+    DeviceBuffer<double> d_owner_sh, d_ydx, d_ydy, d_ydz, d_xc_derivs;
+    DeviceBuffer<DeviceBeckeImage> d_bimgs;
+    DeviceBuffer<double> d_a_adj_atom, d_inv_rab, d_inv_rab2, d_rab_vec, d_pair_a_adj;
+    DeviceBuffer<double> d_grad_xc, d_stress_xc;
+    DeviceBuffer<double> d_b_dists, d_b_p, d_b_w;
+
+    auto reset_deriv_workspace = [&]() {
+      d_cmat_w.reset();
+      d_wmat.reset();
+      d_owners.reset();
+      d_owner_sh.reset();
+      d_ydx.reset();
+      d_ydy.reset();
+      d_ydz.reset();
+      d_xc_derivs.reset();
+      d_bimgs.reset();
+      d_a_adj_atom.reset();
+      d_inv_rab.reset();
+      d_inv_rab2.reset();
+      d_rab_vec.reset();
+      d_pair_a_adj.reset();
+      d_grad_xc.reset();
+      d_stress_xc.reset();
+      d_b_dists.reset();
+      d_b_p.reset();
+      d_b_w.reset();
+    };
+    auto allocate_deriv_workspace = [&](std::string& alloc_err) -> bool {
+      return d_cmat_w.allocate(nmo * nbf, alloc_err) && d_wmat.allocate(nbf * nbf, alloc_err) &&
+             d_owners.upload(grid.owner_atom.data(), grid.owner_atom.size(), alloc_err) &&
+             d_owner_sh.upload(grid.owner_shifted.data(), grid.owner_shifted.size(), alloc_err) &&
+             d_ydx.allocate(xc_tile_cap * nbf, alloc_err) &&
+             d_ydy.allocate(xc_tile_cap * nbf, alloc_err) &&
+             d_ydz.allocate(xc_tile_cap * nbf, alloc_err) &&
+             d_xc_derivs.allocate(6u * xc_tile_cap, alloc_err) &&
+             d_bimgs.upload(h_bimgs.data(), h_bimgs.size(), alloc_err) &&
+             d_a_adj_atom.upload(cluster.a_adj_atom.data(), cluster.a_adj_atom.size(), alloc_err) &&
+             d_inv_rab.upload(cluster.inv_rab.data(), cluster.inv_rab.size(), alloc_err) &&
+             d_inv_rab2.upload(cluster.inv_rab2.data(), cluster.inv_rab2.size(), alloc_err) &&
+             d_rab_vec.upload(cluster.rab_vec.data(), cluster.rab_vec.size(), alloc_err) &&
+             d_pair_a_adj.upload(cluster.pair_a_adj.data(), cluster.pair_a_adj.size(), alloc_err) &&
+             d_grad_xc.allocate(3u * nat, alloc_err) && d_stress_xc.allocate(9u, alloc_err) &&
+             d_b_dists.allocate(becke_tile_cap * stride, alloc_err) &&
+             d_b_p.allocate(becke_tile_cap * stride, alloc_err) &&
+             d_b_w.allocate(becke_tile_cap * stride, alloc_err);
+    };
+
+    std::string deriv_alloc_err;
+    if (!allocate_deriv_workspace(deriv_alloc_err)) {
+      if (!cache_ao_on_device) {
+        error = std::move(deriv_alloc_err);
+        return false;
+      }
+      reset_deriv_workspace();
+      d_phi.reset();
+      d_gx.reset();
+      d_gy.reset();
+      d_gz.reset();
+      (void)cudaGetLastError();
+      cache_ao_on_device = false;
+      if (!d_phi.allocate(xc_tile_cap * nbf, error) || !d_gx.allocate(xc_tile_cap * nbf, error) ||
+          !d_gy.allocate(xc_tile_cap * nbf, error) || !d_gz.allocate(xc_tile_cap * nbf, error) ||
+          !allocate_deriv_workspace(error)) {
+        return false;
+      }
+    }
+
     const int scale_blocks = static_cast<int>((nocc * nbf + 127u) / 128u);
     scale_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_eps.ptr, d_cmat_w.ptr, nmo, nbf,
                                                     nocc);
@@ -1654,55 +1745,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     std::vector<double> w_mat(nbf * nbf, 0.0);
     if (!d_wmat.download(w_mat.data(), w_mat.size(), error)) return false;
 
-    // Upload periodic Becke cluster + owner metadata and evaluate XC AO + Becke derivatives on GPU.
-    detail::PeriodicBeckeCluster cluster;
-    if (!detail::build_periodic_becke_cluster(cell, orbital_system, options.grid_spec, cluster,
-                                              error)) {
-      return false;
-    }
-    const std::size_t nat = orbital_system.atoms.size();
-    const std::size_t m_base = cluster.images.size();
-    std::vector<DeviceBeckeImage> h_bimgs;
-    h_bimgs.reserve(m_base);
-    for (const auto& im : cluster.images) {
-      h_bimgs.push_back({static_cast<std::uint32_t>(im.atom), 0u, im.pos[0], im.pos[1], im.pos[2]});
-    }
-
-    DeviceBuffer<std::uint32_t> d_owners;
-    DeviceBuffer<double> d_owner_sh, d_ydx, d_ydy, d_ydz, d_xc_derivs;
-    DeviceBuffer<DeviceBeckeImage> d_bimgs;
-    DeviceBuffer<double> d_a_adj_atom, d_inv_rab, d_inv_rab2, d_rab_vec, d_pair_a_adj;
-    DeviceBuffer<double> d_grad_xc, d_stress_xc;
-    if (!d_owners.upload(grid.owner_atom.data(), grid.owner_atom.size(), error) ||
-        !d_owner_sh.upload(grid.owner_shifted.data(), grid.owner_shifted.size(), error) ||
-        !d_ydx.allocate(xc_tile_cap * nbf, error) || !d_ydy.allocate(xc_tile_cap * nbf, error) ||
-        !d_ydz.allocate(xc_tile_cap * nbf, error) ||
-        !d_xc_derivs.allocate(6u * xc_tile_cap, error) ||
-        !d_bimgs.upload(h_bimgs.data(), h_bimgs.size(), error) ||
-        !d_a_adj_atom.upload(cluster.a_adj_atom.data(), cluster.a_adj_atom.size(), error) ||
-        !d_inv_rab.upload(cluster.inv_rab.data(), cluster.inv_rab.size(), error) ||
-        !d_inv_rab2.upload(cluster.inv_rab2.data(), cluster.inv_rab2.size(), error) ||
-        !d_rab_vec.upload(cluster.rab_vec.data(), cluster.rab_vec.size(), error) ||
-        !d_pair_a_adj.upload(cluster.pair_a_adj.data(), cluster.pair_a_adj.size(), error) ||
-        !d_grad_xc.allocate(3u * nat, error) || !d_stress_xc.allocate(9u, error)) {
-      return false;
-    }
     if (cudaMemset(d_grad_xc.ptr, 0, 3u * nat * sizeof(double)) != cudaSuccess ||
         cudaMemset(d_stress_xc.ptr, 0, 9u * sizeof(double)) != cudaSuccess ||
         cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess) {
       error = "cudaMemset XC derivative accumulators failed in periodic PBE CUDA";
-      return false;
-    }
-
-    // Bounded Becke scratch per sub-tile (<= 64 MiB).
-    const std::size_t stride = m_base + 1u;
-    const std::size_t max_becke_pts =
-        std::max<std::size_t>(128u, (64ull * 1024ull * 1024ull) / (3u * stride * sizeof(double)));
-    const std::size_t becke_tile_cap = std::min(xc_tile_cap, max_becke_pts);
-    DeviceBuffer<double> d_b_dists, d_b_p, d_b_w;
-    if (!d_b_dists.allocate(becke_tile_cap * stride, error) ||
-        !d_b_p.allocate(becke_tile_cap * stride, error) ||
-        !d_b_w.allocate(becke_tile_cap * stride, error)) {
       return false;
     }
 
