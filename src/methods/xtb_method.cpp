@@ -138,9 +138,13 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
         !(charge_tolerance_ > 0.0) || !std::isfinite(charge_tolerance_))
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "GFN2-xTB SCC tolerances must be positive finite values");
-    if (periodic_.enabled && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE)
+    if (periodic_.enabled && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+        && backend_ != GENERATIVEQC_BACKEND_CUDA
+#endif
+    )
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic GFN2-xTB is currently qualified on CPU only");
+                        "periodic GFN2-xTB requires CPU or CUDA runtime support");
     // The context is locked by preparation's ABI boundary. Reuse only the
     // backend owner: execute still submits the full request with FRESH SCC,
     // and the bridge validates topology/options and refreshes coordinates.
@@ -256,9 +260,13 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "GFN2-xTB prepared batch cannot mix periodic and molecular systems");
     }
-    if (any_periodic && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+    if (any_periodic && backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+        && backend_ != GENERATIVEQC_BACKEND_CUDA
+#endif
+    ) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic GFN2-xTB prepared batches are currently qualified on CPU only");
+                        "periodic GFN2-xTB prepared batches require CPU or CUDA runtime support");
     }
     periodic_batch_ = any_periodic;
     atomic_numbers_.resize(count);

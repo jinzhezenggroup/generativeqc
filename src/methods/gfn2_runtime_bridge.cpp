@@ -15,6 +15,7 @@
 #include "runtime/gfn2_periodic_cpu_execution.hpp"
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
 #include "runtime/gfn2_cuda_execution.hpp"
+#include "runtime/gfn2_periodic_cuda_execution.hpp"
 #endif
 
 namespace generativeqc::methods::detail {
@@ -196,9 +197,12 @@ bool convert_cpu_orbitals(const Gfn2RuntimeRequest& request,
 struct Gfn2RuntimeBridge::Impl {
   Impl(Gfn2RuntimeBackend requested_backend, int device_id) : backend(requested_backend) {
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
-    if (backend == Gfn2RuntimeBackend::kCuda)
+    if (backend == Gfn2RuntimeBackend::kCuda) {
       cuda_cache =
           std::make_unique<generativeqc::xtb::detail::Gfn2CudaExecutionCache>(device_id, nullptr);
+      periodic_cuda_cache =
+          std::make_unique<generativeqc::xtb::detail::Gfn2PeriodicCudaExecutionCache>(device_id);
+    }
 #else
     (void)device_id;
 #endif
@@ -210,6 +214,7 @@ struct Gfn2RuntimeBridge::Impl {
   generativeqc::xtb::detail::Gfn2PeriodicCpuExecutionCache periodic_cpu_cache;
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
   std::unique_ptr<generativeqc::xtb::detail::Gfn2CudaExecutionCache> cuda_cache;
+  std::unique_ptr<generativeqc::xtb::detail::Gfn2PeriodicCudaExecutionCache> periodic_cuda_cache;
 #endif
 };
 
@@ -240,9 +245,13 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   }
 
   if (request.periodic.enabled) {
-    if (impl_->backend != Gfn2RuntimeBackend::kCpu) {
+    bool use_periodic_cuda = false;
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+    use_periodic_cuda = impl_->backend == Gfn2RuntimeBackend::kCuda && impl_->periodic_cuda_cache;
+#endif
+    if (impl_->backend != Gfn2RuntimeBackend::kCpu && !use_periodic_cuda) {
       result.status = Gfn2RuntimeStatus::kNotImplemented;
-      result.detail = "periodic GFN2-xTB is currently qualified on CPU only";
+      result.detail = "periodic GFN2-xTB requires CPU or CUDA runtime support";
       return result;
     }
     if (request.compute_orbitals) {
@@ -278,8 +287,16 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
     std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
     std::vector<generativeqc::xtb::detail::Gfn2PeriodicSystemResult> periodic_results;
     std::string execution_error;
-    const auto execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cpu(
-        impl_->periodic_cpu_cache, periodic_request, periodic_results, execution_error);
+    generativeqc_xtb_status_t execution_status = GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED;
+    if (impl_->backend == Gfn2RuntimeBackend::kCpu) {
+      execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cpu(
+          impl_->periodic_cpu_cache, periodic_request, periodic_results, execution_error);
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+    } else if (use_periodic_cuda) {
+      execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cuda(
+          *impl_->periodic_cuda_cache, periodic_request, periodic_results, execution_error);
+#endif
+    }
     if (execution_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
       result.status = map_status(execution_status);
       result.detail = std::move(execution_error);
@@ -485,9 +502,13 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
     return result;
   }
   if (any_periodic) {
-    if (impl_->backend != Gfn2RuntimeBackend::kCpu) {
+    bool use_periodic_cuda = false;
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+    use_periodic_cuda = impl_->backend == Gfn2RuntimeBackend::kCuda && impl_->periodic_cuda_cache;
+#endif
+    if (impl_->backend != Gfn2RuntimeBackend::kCpu && !use_periodic_cuda) {
       result.status = Gfn2RuntimeStatus::kNotImplemented;
-      result.detail = "periodic GFN2-xTB batches are currently qualified on CPU only";
+      result.detail = "periodic GFN2-xTB batches require CPU or CUDA runtime support";
       return result;
     }
     generativeqc::xtb::detail::Gfn2PeriodicBatchRequest periodic_request;
@@ -529,8 +550,16 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
     std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
     std::vector<generativeqc::xtb::detail::Gfn2PeriodicSystemResult> periodic_results;
     std::string execution_error;
-    const auto execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cpu(
-        impl_->periodic_cpu_cache, periodic_request, periodic_results, execution_error);
+    generativeqc_xtb_status_t execution_status = GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED;
+    if (impl_->backend == Gfn2RuntimeBackend::kCpu) {
+      execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cpu(
+          impl_->periodic_cpu_cache, periodic_request, periodic_results, execution_error);
+#if defined(GENERATIVEQC_HAS_GFN2_CUDA)
+    } else if (use_periodic_cuda) {
+      execution_status = generativeqc::xtb::detail::execute_periodic_gfn2_cuda(
+          *impl_->periodic_cuda_cache, periodic_request, periodic_results, execution_error);
+#endif
+    }
     if (execution_status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
       result.status = map_status(execution_status);
       result.detail = std::move(execution_error);
@@ -740,8 +769,9 @@ void Gfn2RuntimeBridge::clear_warm_states() noexcept {
     impl_->cpu_cache.clear_warm_checkpoints();
     impl_->periodic_cpu_cache.clear_warm_checkpoints();
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
-  } else if (impl_->backend == Gfn2RuntimeBackend::kCuda && impl_->cuda_cache) {
-    impl_->cuda_cache->clear_warm_checkpoints();
+  } else if (impl_->backend == Gfn2RuntimeBackend::kCuda) {
+    if (impl_->cuda_cache) impl_->cuda_cache->clear_warm_checkpoints();
+    if (impl_->periodic_cuda_cache) impl_->periodic_cuda_cache->clear_warm_checkpoints();
 #endif
   }
 }

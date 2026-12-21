@@ -542,6 +542,27 @@
         "cublasDdot": 1,
         "cublasDnrm2": 1
       }
+    },
+    "src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.cu": {
+      "classification": "provider",
+      "contract": "src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.hpp",
+      "reason": "Device-resident Gamma-point periodic GFN2-xTB CUDA provider owns its stream-bound cuBLAS and cuSOLVER handles for generalized Cholesky/Hermitian SCC eigensolves and density builds; scientific admission and warm-start policy stay in xtb_method.",
+      "references": {
+        "cublasCreate": 1,
+        "cublasDestroy": 1,
+        "cublasDgemm": 2,
+        "cublasDtrsm": 3,
+        "cublasSetStream": 1,
+        "cusolverDnCreate": 1,
+        "cusolverDnCreateParams": 1,
+        "cusolverDnDestroy": 1,
+        "cusolverDnDestroyParams": 1,
+        "cusolverDnDpotrf": 1,
+        "cusolverDnDpotrf_bufferSize": 1,
+        "cusolverDnSetStream": 1,
+        "cusolverDnXsyevd": 1,
+        "cusolverDnXsyevd_bufferSize": 1
+      }
     }
   }
 }

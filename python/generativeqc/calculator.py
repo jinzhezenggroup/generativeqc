@@ -1898,7 +1898,10 @@ class Calculator(
                         )
                     ),
                 )
-        if self._method == _native.METHOD_GFN2_XTB and self._device_name == "cpu":
+        if self._method == _native.METHOD_GFN2_XTB and self._device_name in (
+            "cpu",
+            "cuda",
+        ):
             from .periodic import PeriodicCapabilities
 
             self._capabilities = replace(
@@ -1907,7 +1910,7 @@ class Calculator(
                     supported=True,
                     supported_dimensionalities=frozenset({3}),
                     supported_properties=frozenset({"energy", "forces", "stress"}),
-                    supported_backends=frozenset({"cpu"}),
+                    supported_backends=frozenset({self._device_name}),
                     supports_gamma_only=True,
                     supports_kpoints=False,
                     supports_metallic_occupations=False,
