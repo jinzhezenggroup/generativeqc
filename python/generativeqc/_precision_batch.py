@@ -333,8 +333,17 @@ class PreparedPrecisionBatch:
         self._calculator, self._precision, self._reasons = facade._candidate_for(
             facade.capabilities.supported_properties
         )
-        self._systems = tuple(
-            tuple(Atom.from_value(atom) for atom in system) for system in systems
+        from .periodic import _normalize_finite_systems
+
+        self._systems = _normalize_finite_systems(
+            systems,
+            method_name=getattr(
+                self._calculator,
+                "_method_name",
+                getattr(facade.capabilities, "method", "<unknown>"),
+            ),
+            capabilities=facade.capabilities,
+            operation="PreparedPrecisionBatch",
         )
         self._model_cache: list[tuple[tuple[Atom, ...], str] | None] = [
             None for _ in self._systems

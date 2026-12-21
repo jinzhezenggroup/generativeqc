@@ -36,6 +36,7 @@ from .calculator import (
 from .cbs import CBSBasis, CBSComponent, CBSResult, CCSDTCBSCalculator
 from .initial_guess import InitialGuessSpec
 from .ks import FunctionalSpec, KsOptions
+from .periodic import Cell
 from .precision_policy import (
     PrecisionBudgetError,
     PrecisionCalculator,
@@ -63,6 +64,7 @@ __all__ = [
     "CCSDTCBSCalculator",
     "Calculator",
     "CcSinglesDiagnostic",
+    "Cell",
     "CorrelationResult",
     "ElectronicDensity",
     "ElementBasis",

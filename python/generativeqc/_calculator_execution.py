@@ -1318,6 +1318,14 @@ class _CalculatorExecutionMixin:
         multiplicity: int,
         endpoint: str,
     ) -> tuple[Atom, ...]:
+        from .periodic import _reject_unadmitted_periodic_system
+
+        _reject_unadmitted_periodic_system(
+            atoms,
+            method_name=getattr(self, "_method_name", "<unknown>"),
+            capabilities=getattr(self, "_capabilities", None),
+            operation=endpoint,
+        )
         if (
             self._ks_options is not None
             and self._ks_options.has_separate_nonlocal_grid
@@ -1526,6 +1534,14 @@ class _CalculatorExecutionMixin:
         stability_check: typing.Any = None,
     ) -> Result:
         """Execute under the retained context's transaction lock, when present."""
+        from .periodic import _reject_unadmitted_periodic_system
+
+        _reject_unadmitted_periodic_system(
+            atoms,
+            method_name=self._method_name,
+            capabilities=self._capabilities,
+            operation="singlepoint",
+        )
         intent = getattr(self, "_provider_initialization_intent", None)
         if intent is not None:
             from ._provider_initialization_lifetime import require_no_pending_owner
@@ -1707,6 +1723,8 @@ class _CalculatorExecutionMixin:
                     dispersion=item.dispersion,
                     stability=stability_report,
                     spin_squared=getattr(item, "spin_squared", None),
+                    stress=getattr(item, "stress", None),
+                    periodic=getattr(item, "periodic", None),
                     **electronic_outputs,
                 )
         effective_ks_options = self._effective_ks_options(

@@ -708,6 +708,8 @@ class _NativeSpinModel:
             initial_guess=item.initial_guess,
             ks_transport_diagnostic=self.batch.ks_transport_diagnostics[0],
             spin_squared=getattr(item, "spin_squared", None),
+            stress=getattr(item, "stress", None),
+            periodic=getattr(item, "periodic", None),
         )
 
     def close(self) -> None:
